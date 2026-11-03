@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Nhiko — AI Real Estate Voice Assistant",
+  "description": "Analiza, guarda, compara y ordena tus pisos de compra mediante un asistente de voz IA en Picture-in-Picture.",
+  "version": "1.0.0",
+  "permissions": [],
+  "background": {
+    "service_worker": "engine/index.mjs",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Nhiko"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["surface/shards/main.mts"],
+      "run_at": "document_idle"
+    }
+  ]
+}

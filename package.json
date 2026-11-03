@@ -1,0 +1,34 @@
+{
+  "name": "nhiko",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Nhiko — AI Voice Assistant & Picture-in-Picture Real Estate Extension powered by Extensio & UCA Verticals",
+  "type": "module",
+  "scripts": {
+    "build": "npm --prefix packages/ucas/application run build",
+    "start": "npm --prefix packages/ucas/application run dev"
+  },
+  "workspaces": [
+    "packages/capabilities/*",
+    "packages/ucas/*"
+  ],
+  "dependencies": {
+    "@extensio/cli": "file:../extensio/packages/cli",
+    "@extensio/core": "file:../extensio/packages/core",
+    "@extensio/driver-action": "file:../extensio/packages/drivers/action",
+    "@extensio/driver-document-pip": "file:../extensio/packages/drivers/document-pip",
+    "@extensio/driver-neural-tts": "file:../extensio/packages/drivers/neural-tts",
+    "@extensio/driver-offscreen": "file:../extensio/packages/drivers/offscreen",
+    "@extensio/driver-prompt": "file:../extensio/packages/drivers/prompt",
+    "@extensio/driver-runtime": "file:../extensio/packages/drivers/runtime",
+    "@extensio/driver-speech-recognition": "file:../extensio/packages/drivers/speech-recognition",
+    "@extensio/driver-speech-synthesis": "file:../extensio/packages/drivers/speech-synthesis",
+    "@extensio/driver-storage": "file:../extensio/packages/drivers/storage",
+    "@extensio/driver-tabs": "file:../extensio/packages/drivers/tabs",
+    "@extensio/uca": "file:../uca-specification",
+    "zod": "file:../uca-specification/node_modules/zod"
+  },
+  "extensio": {
+    "project": true
+  }
+}

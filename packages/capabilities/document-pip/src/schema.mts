@@ -1,0 +1,46 @@
+import { z } from 'zod';
+
+export const oscillatorModeSchema = z.enum([
+  'idle',
+  'listening',
+  'thinking',
+  'speaking',
+]);
+
+export const openPayloadSchema = z.object({
+  width: z.number().optional(),
+  height: z.number().optional(),
+  mode: oscillatorModeSchema.optional(),
+  caption: z.string().optional(),
+});
+
+export const updatePayloadSchema = z.object({
+  mode: oscillatorModeSchema,
+  caption: z.string().optional(),
+});
+
+export const closePayloadSchema = z.object({
+  reason: z.string().optional(),
+});
+
+export const statePayloadSchema = z.object({
+  active: z.boolean(),
+  mode: oscillatorModeSchema,
+  caption: z.string().optional(),
+});
+
+export const bodySchema = z.object({
+  id: z.string().optional(),
+  context: z.string().optional(),
+  active: z.boolean().optional(),
+  mode: oscillatorModeSchema.optional(),
+  caption: z.string().optional(),
+});
+
+export type OscillatorMode = z.infer<typeof oscillatorModeSchema>;
+export type OpenPayload = z.infer<typeof openPayloadSchema>;
+export type UpdatePayload = z.infer<typeof updatePayloadSchema>;
+export type ClosePayload = z.infer<typeof closePayloadSchema>;
+export type StatePayload = z.infer<typeof statePayloadSchema>;
+export type Body = z.infer<typeof bodySchema>;
+
