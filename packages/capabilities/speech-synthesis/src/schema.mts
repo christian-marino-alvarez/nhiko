@@ -32,6 +32,7 @@ export const bodySchema = z.object({
   pitch: z.number().optional(),
   volume: z.number().optional(),
   voiceName: z.string().optional(),
+  preloadText: z.string().optional(),
 });
 
 export type SpeakPayload = z.infer<typeof speakPayloadSchema>;

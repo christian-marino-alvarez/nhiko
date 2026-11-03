@@ -117,13 +117,25 @@ export class SpeechSynthesis extends Capability<Body> {
     if (typeof globalThis.speechSynthesis !== 'undefined') {
       globalThis.speechSynthesis.getVoices();
     }
-    void NeuralTts.prefetchAudio(
-      '¡Hola! Soy Nhiko, tu asistente inmobiliario personal. Encantado de acompañarte hoy; dime qué piso o qué web te gustaría que veamos juntos.',
-      DEFAULT_LANGUAGE,
-    );
-    console.info(
-      '[Nhiko:SpeechSynthesis] Motor NeuralTts Español de España (es-ES, voz masculina natural) inicializado y saludo de sesión pre-cacheado.',
-    );
+    queueMicrotask(() => {
+      if (!this.target) {
+        return;
+      }
+      const preloadText = this.body?.preloadText;
+      if (preloadText) {
+        void NeuralTts.prefetchAudio(
+          preloadText,
+          this.body?.lang ?? DEFAULT_LANGUAGE,
+        );
+      } else {
+        void NeuralTts.preloadModel(
+          SpeechSynthesis.resolveNeuralVoiceId(this.body?.voiceName),
+        );
+      }
+      console.info(
+        '[Nhiko:SpeechSynthesis] Motor NeuralTts Español de España (es-ES, voz masculina natural) inicializado.',
+      );
+    });
   }
 
   public override denervate(): void {

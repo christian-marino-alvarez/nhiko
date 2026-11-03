@@ -678,7 +678,7 @@ export class NhikoUca extends Uca<Body> {
     this.pulse(DocumentPipSignalType.OPEN, {
       mode: 'speaking',
       caption:
-        '¡Hola! Soy Nhiko, tu asistente inmobiliario personal. Encantado de acompañarte hoy; dime qué piso o qué web te gustaría que veamos juntos.',
+        'Hola, soy Nhiko, tu asesor inmobiliario. Estoy a tu lado para analizar cada piso con calma y detalle; dime qué zona o qué vivienda quieres que revisemos.',
     });
   }
 
@@ -761,27 +761,120 @@ export class NhikoUca extends Uca<Body> {
     if (!payload) {
       return;
     }
+
+    const announcesSearchOrNavigation =
+      /\b(buscar[eé]|buscando|abriendo|vamos\s+a\s+(?:ver|revisar|buscar)|revisemos\s+(?:los\s+pisos|las\s+viviendas)|veamos\s+(?:los\s+pisos|las\s+viviendas))\b/i.test(
+        payload.spokenResponse,
+      );
+
+    const hasExplicitTarget = Boolean(
+      payload.targetUrl?.trim() || payload.searchQuery?.trim(),
+    );
+
+    if (
+      payload.action === 'chat' &&
+      !hasExplicitTarget &&
+      !announcesSearchOrNavigation
+    ) {
+      return;
+    }
+
+    const explicitNavRequest =
+      /\b(abre|abrir|mu[eé]strame(?:los)?|ense[ñn]a(?:me)?|ver(?:los)?|ir\s+a|ve\s+a|busca(?:r)?|recarga|atr[aá]s|adelante|cierra)\b/i.test(
+        payload.transcript,
+      );
+    const isOnlyClarifyingQuestion =
+      payload.spokenResponse.trim().endsWith('?') &&
+      !explicitNavRequest &&
+      !announcesSearchOrNavigation &&
+      !hasExplicitTarget;
+
+    if (isOnlyClarifyingQuestion) {
+      console.info(
+        `[Nhiko:NhikoUca] Nhiko está haciendo una pregunta de aclaración ("${payload.spokenResponse}"), omitiendo navegación prematura.`,
+      );
+      return;
+    }
+
+    let resolvedAction =
+      payload.action === 'chat' ? 'navigate' : payload.action;
+    let resolvedTargetUrl = payload.targetUrl?.trim() || undefined;
+    let resolvedSearchQuery = payload.searchQuery?.trim() || undefined;
+    let resolvedNavigationType =
+      payload.navigationType === 'none' ? undefined : payload.navigationType;
+
+    if (!resolvedNavigationType) {
+      if (resolvedTargetUrl) {
+        resolvedNavigationType = 'open_url';
+      } else if (resolvedSearchQuery) {
+        resolvedNavigationType = 'search_google';
+      } else if (resolvedAction === 'navigate' || announcesSearchOrNavigation) {
+        resolvedAction = 'navigate';
+        resolvedNavigationType = 'search_google';
+        const contextHint = [payload.memorySummary, payload.transcript]
+          .filter(Boolean)
+          .join(' ')
+          .trim();
+        resolvedSearchQuery = `pisos ${contextHint} Idealista Fotocasa`.trim();
+      }
+    }
+
     const shouldNavigate =
-      payload.action === 'navigate' ||
-      Boolean(payload.navigationType && payload.navigationType !== 'none') ||
-      Boolean(payload.targetUrl) ||
-      Boolean(payload.searchQuery);
+      resolvedAction === 'navigate' ||
+      Boolean(resolvedNavigationType) ||
+      Boolean(resolvedTargetUrl) ||
+      Boolean(resolvedSearchQuery);
 
     if (!shouldNavigate) {
       return;
     }
 
+    // Si Gemini Nano arrastra "/madrid" en targetUrl pero el usuario o Nhiko hablan de otra localidad (ej. Portugalete),
+    // corregimos dinámicamente la URL o búsqueda a la localidad real.
+    const combinedContext = `${payload.transcript} ${payload.spokenResponse} ${payload.memorySummary ?? ''}`;
+    if (
+      resolvedTargetUrl &&
+      /\/madrid\/?$/i.test(resolvedTargetUrl) &&
+      !/\bmadrid\b/i.test(`${payload.transcript} ${payload.spokenResponse}`)
+    ) {
+      const placeMatch = /(?:en\s+alquiler\s+en|en\s+venta\s+en|pisos\s+en|buscar[eé]\s+en)\s+([A-ZÁÉÍÓÚÑa-záéíóúñ]+(?:\s+[A-ZÁÉÍÓÚÑa-záéíóúñ]+)?)/i.exec(
+        combinedContext,
+      );
+      const rawPlace = placeMatch?.[1]?.trim();
+      if (rawPlace) {
+        const slug = rawPlace
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '');
+        if (/pisos\.com/i.test(resolvedTargetUrl) && slug) {
+          resolvedTargetUrl = resolvedTargetUrl.replace(/\/madrid\/?$/i, `/${slug}/`);
+        } else {
+          resolvedNavigationType = 'search_google';
+          resolvedTargetUrl = undefined;
+          resolvedSearchQuery = `pisos en ${rawPlace} Idealista Pisos.com`;
+        }
+      }
+    }
+
     console.info(
       '[Nhiko:NhikoUca] Acción de navegación resuelta por AssistantUca -> enviando a NavigationUca a través de Engine:',
-      payload,
+      {
+        ...payload,
+        action: resolvedAction,
+        navigationType: resolvedNavigationType,
+        targetUrl: resolvedTargetUrl,
+        searchQuery: resolvedSearchQuery,
+      },
     );
     this.pulse(EngineSignalType.UPDATE, {
       navigationCommand: {
         transcript: payload.transcript,
-        action: payload.action,
-        navigationType: payload.navigationType,
-        targetUrl: payload.targetUrl,
-        searchQuery: payload.searchQuery,
+        action: resolvedAction,
+        navigationType: resolvedNavigationType,
+        targetUrl: resolvedTargetUrl,
+        searchQuery: resolvedSearchQuery,
         requestedAt: Date.now(),
       },
     });

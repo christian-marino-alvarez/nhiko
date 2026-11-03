@@ -1,38 +1,29 @@
 import { z } from 'zod';
-import { NeuralTts } from '@extensio/driver-neural-tts';
 import {
   Prompt as PromptDriver,
   PromptAvailability,
   PromptEvent,
-  PromptRole,
-  type PromptMessage,
   type PromptSession,
 } from '@extensio/driver-prompt';
+import {
+  Summarizer,
+  SummarizerAvailability,
+  SummarizerFormat,
+  SummarizerLength,
+  SummarizerType,
+  type SummarizerSession,
+} from '@extensio/driver-summarizer';
 import { Capability, type Disposition, type Signal } from '@extensio/uca/core';
 import {
   __ID__,
   AIM,
-  CONVERSATION_STORAGE_KEY,
   DEFAULT_IMAGINATION,
   DEFAULT_LANGUAGE,
+  DEFAULT_STORAGE_KEY,
+  DEFAULT_SYSTEM_INSTRUCTION,
   DEFAULT_TOP_K,
   MAX_PERSISTED_TURNS,
-  SYSTEM_INSTRUCTION,
 } from './constants.mts';
-
-export interface PersistedConversationTurn {
-  user: string;
-  assistant: string;
-  assistantJson: string;
-  action?: string;
-  timestamp: number;
-}
-
-export interface PersistedConversationMemory {
-  turns: PersistedConversationTurn[];
-  memorySummary: string;
-  updatedAt: number;
-}
 import {
   abortPayloadSchema,
   availabilityPayloadSchema,
@@ -54,6 +45,20 @@ import {
   type InferStreamPayload,
 } from './types.mts';
 
+export interface PersistedConversationTurn {
+  user: string;
+  assistant: string;
+  assistantJson: string;
+  action?: string;
+  timestamp: number;
+}
+
+export interface PersistedConversationMemory {
+  turns: PersistedConversationTurn[];
+  memorySummary: string;
+  updatedAt: number;
+}
+
 export class Prompt extends Capability<Body> {
   public static readonly __ID__: string = __ID__;
   public static readonly AIM: string = AIM;
@@ -64,6 +69,7 @@ export class Prompt extends Capability<Body> {
       body: {
         imagination: DEFAULT_IMAGINATION,
         topK: DEFAULT_TOP_K,
+        language: DEFAULT_LANGUAGE,
       },
     },
     reactTo: Prompt.resolveReactTo(),
@@ -79,14 +85,14 @@ export class Prompt extends Capability<Body> {
         signal: SignalType.INFER_STREAM,
         type: DataType.INFER_STREAM_PAYLOAD,
         schema: inferStreamPayloadSchema,
-        description: 'Leer un ReadableStream de transcripciones en vivo y crear peticiones estructuradas al modelo de la Prompt API',
+        description: 'Leer un ReadableStream de entradas en vivo y crear peticiones estructuradas al modelo de la Prompt API',
         handler: Prompt.prototype.handleInferStream,
       },
       {
         signal: SignalType.DOWNLOAD,
         type: DataType.DOWNLOAD_PAYLOAD,
         schema: downloadPayloadSchema,
-        description: 'Iniciar o verificar la descarga del modelo local Gemini Nano emitiendo progreso (0-100%)',
+        description: 'Iniciar o verificar la descarga del modelo local emitiendo progreso (0-100%)',
         handler: Prompt.prototype.handleDownload,
       },
       {
@@ -102,7 +108,7 @@ export class Prompt extends Capability<Body> {
         signal: SignalType.STREAM_CHUNK,
         type: DataType.STREAM_CHUNK_PAYLOAD,
         schema: streamChunkPayloadSchema,
-        description: 'Fragmento en vivo de spokenResponse emitido durante el streaming antes de que finalice la respuesta del modelo',
+        description: 'Fragmento en vivo del primer campo de texto emitido durante el streaming antes de que finalice la respuesta del modelo',
       },
       {
         signal: SignalType.INFERRED,
@@ -114,13 +120,13 @@ export class Prompt extends Capability<Body> {
         signal: SignalType.DOWNLOAD_PROGRESS,
         type: DataType.DOWNLOAD_PROGRESS_PAYLOAD,
         schema: downloadProgressPayloadSchema,
-        description: 'Progreso de descarga del modelo local Gemini Nano (loaded 0..1 y percent 0..100)',
+        description: 'Progreso de descarga y precalentamiento del modelo local (loaded 0..1 y percent 0..100)',
       },
       {
         signal: SignalType.AVAILABILITY,
         type: DataType.AVAILABILITY_PAYLOAD,
         schema: availabilityPayloadSchema,
-        description: 'Estado de disponibilidad del modelo local Gemini Nano (Prompt API)',
+        description: 'Estado de disponibilidad del modelo local (Prompt API)',
       },
       {
         signal: SignalType.ERROR,
@@ -136,36 +142,11 @@ export class Prompt extends Capability<Body> {
     Record<string, unknown>
   >();
 
-  private static readonly ASSISTANT_WARMUP_SCHEMA = z.object({
-    spokenResponse: z.string().min(1),
-    action: z.enum([
-      'save',
-      'sort',
-      'compare',
-      'filter',
-      'evaluate',
-      'navigate',
-    ]),
-    score: z.number().min(0).max(100).optional(),
-    navigationType: z
-      .enum([
-        'open_url',
-        'search_google',
-        'go_back',
-        'go_forward',
-        'reload',
-        'close_tab',
-        'none',
-      ])
-      .optional(),
-    targetUrl: z.string().optional(),
-    searchQuery: z.string().optional(),
-    memorySummary: z.string().optional(),
-    updatedRequirements: z.record(z.string(), z.unknown()).optional(),
-  });
-
+  private static summarizerSessions = new Map<string, SummarizerSession>();
+  private static summarizerPromises = new Map<string, Promise<SummarizerSession | null>>();
   private session?: PromptSession;
   private sessionPromise?: Promise<PromptSession>;
+  private activeSystemInstruction?: string;
   private grammarWarmedUp = false;
   private abortController?: AbortController;
   private streamReaderAbortController?: AbortController;
@@ -190,7 +171,6 @@ export class Prompt extends Capability<Body> {
         )) {
           if (typeof propDef === 'object' && propDef !== null) {
             const defRecord = propDef as Record<string, unknown>;
-            // Chrome LanguageModel GBNF compiler rejects open-ended record objects without fixed properties
             if (defRecord.type === 'object' && !('properties' in defRecord)) {
               continue;
             }
@@ -266,7 +246,11 @@ export class Prompt extends Capability<Body> {
     if (!Prompt.isActiveDomScope()) {
       return;
     }
-    void this.checkAvailability();
+    queueMicrotask(() => {
+      if (this.target) {
+        void this.checkAvailability();
+      }
+    });
   }
 
   public override denervate(): void {
@@ -286,19 +270,45 @@ export class Prompt extends Capability<Body> {
     );
   }
 
-  public static loadConversationMemory(): PersistedConversationMemory {
+  private getStorageKey(): string {
+    return this.body?.storageKey ?? DEFAULT_STORAGE_KEY;
+  }
+
+  private getLanguage(): string {
+    return this.body?.language ?? DEFAULT_LANGUAGE;
+  }
+
+  private static sanitizeSummaryText(summary?: string): string {
+    if (!summary) {
+      return '';
+    }
+    const trimmed = summary.trim();
+    if (
+      trimmed.includes('Usuario: Carlos | Ciudad: Madrid | Presupuesto: 350.000€')
+    ) {
+      return '';
+    }
+    return trimmed;
+  }
+
+  public static loadConversationMemory(
+    storageKey: string = DEFAULT_STORAGE_KEY,
+  ): PersistedConversationMemory {
     try {
       if (typeof localStorage === 'undefined') {
         return { turns: [], memorySummary: '', updatedAt: 0 };
       }
-      const raw = localStorage.getItem(CONVERSATION_STORAGE_KEY);
+      const raw = localStorage.getItem(storageKey);
       if (!raw) {
         return { turns: [], memorySummary: '', updatedAt: 0 };
       }
       const parsed = JSON.parse(raw) as Partial<PersistedConversationMemory>;
+      const rawTurns = Array.isArray(parsed.turns)
+        ? parsed.turns.slice(-MAX_PERSISTED_TURNS)
+        : [];
       return {
-        turns: Array.isArray(parsed.turns) ? parsed.turns.slice(-MAX_PERSISTED_TURNS) : [],
-        memorySummary: typeof parsed.memorySummary === 'string' ? parsed.memorySummary : '',
+        turns: rawTurns,
+        memorySummary: Prompt.sanitizeSummaryText(parsed.memorySummary),
         updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
       };
     } catch {
@@ -306,17 +316,157 @@ export class Prompt extends Capability<Body> {
     }
   }
 
-  public static saveConversationTurn(turn: {
-    user: string;
-    assistant: string;
-    assistantJson?: string;
-    action?: string;
-    memorySummary?: string;
-  }): PersistedConversationMemory {
-    const current = Prompt.loadConversationMemory();
-    const updatedSummary = turn.memorySummary?.trim()
-      ? turn.memorySummary.trim()
-      : current.memorySummary;
+  private static buildDeterministicCompactSummary(
+    turns: PersistedConversationTurn[],
+    fallbackSummary: string,
+  ): string {
+    const recentTurns = turns.slice(-4);
+    if (recentTurns.length === 0) {
+      return Prompt.sanitizeSummaryText(fallbackSummary);
+    }
+    const digest = recentTurns
+      .map((t) => `Input: "${t.user}" → Output: "${t.assistant}"`)
+      .join(' | ');
+    return digest.slice(0, 420);
+  }
+
+  private static async getOrCreateSummarizerSession(
+    sharedContext = '',
+    lang: string = DEFAULT_LANGUAGE,
+  ): Promise<SummarizerSession | null> {
+    const cacheKey = `${lang}::${sharedContext}`;
+    const existing = Prompt.summarizerSessions.get(cacheKey);
+    if (existing) {
+      return existing;
+    }
+    const inflight = Prompt.summarizerPromises.get(cacheKey);
+    if (inflight) {
+      return inflight;
+    }
+    const promise = (async () => {
+      try {
+        const availability = await Summarizer.availability({
+          type: SummarizerType.Tldr,
+          format: SummarizerFormat.PlainText,
+          length: SummarizerLength.Short,
+          expectedInputLanguages: [lang],
+          outputLanguage: lang,
+        });
+        if (availability !== SummarizerAvailability.Available) {
+          return null;
+        }
+        const created = await Summarizer.create({
+          type: SummarizerType.Tldr,
+          format: SummarizerFormat.PlainText,
+          length: SummarizerLength.Short,
+          ...(sharedContext && { sharedContext }),
+          expectedInputLanguages: [lang],
+          expectedContextLanguages: [lang],
+          outputLanguage: lang,
+        });
+        Prompt.summarizerSessions.set(cacheKey, created);
+        return created;
+      } catch {
+        return null;
+      } finally {
+        Prompt.summarizerPromises.delete(cacheKey);
+      }
+    })();
+    Prompt.summarizerPromises.set(cacheKey, promise);
+    return promise;
+  }
+
+  public static async summarizeConversationWithSummarizer(
+    turns: PersistedConversationTurn[],
+    existingSummary = '',
+    options: {
+      storageKey?: string;
+      summarizerContext?: string;
+      language?: string;
+    } = {},
+  ): Promise<string> {
+    const storageKey = options.storageKey ?? DEFAULT_STORAGE_KEY;
+    const lang = options.language ?? DEFAULT_LANGUAGE;
+    const cleanExisting = Prompt.sanitizeSummaryText(existingSummary);
+    if (turns.length === 0) {
+      return cleanExisting;
+    }
+
+    const transcriptText = turns
+      .slice(-6)
+      .map((t) => `Usuario: ${t.user}\nRespuesta: ${t.assistant}`)
+      .join('\n');
+
+    try {
+      const summarizer = await Prompt.getOrCreateSummarizerSession(
+        options.summarizerContext,
+        lang,
+      );
+      if (summarizer) {
+        const start = Date.now();
+        const summary = await summarizer.summarize(transcriptText, {
+          context: cleanExisting
+            ? `Contexto previo: ${cleanExisting}. Prioriza siempre los datos más recientes.`
+            : options.summarizerContext,
+        });
+        const cleanResult = summary.replace(/\s+/g, ' ').trim();
+        if (cleanResult) {
+          console.info(
+            `[Extensio:Prompt] Sesión resumida con Summarizer API en ${Date.now() - start}ms: "${cleanResult}"`,
+          );
+          Prompt.persistSummaryOnly(cleanResult, storageKey);
+          return cleanResult;
+        }
+      }
+    } catch {
+      // Fallback to deterministic compact summary
+    }
+
+    const fallback = Prompt.buildDeterministicCompactSummary(turns, cleanExisting);
+    if (fallback) {
+      Prompt.persistSummaryOnly(fallback, storageKey);
+    }
+    return fallback;
+  }
+
+  private static persistSummaryOnly(
+    summary: string,
+    storageKey: string = DEFAULT_STORAGE_KEY,
+  ): void {
+    try {
+      if (typeof localStorage === 'undefined') {
+        return;
+      }
+      const current = Prompt.loadConversationMemory(storageKey);
+      const updated: PersistedConversationMemory = {
+        ...current,
+        memorySummary: Prompt.sanitizeSummaryText(summary),
+        updatedAt: Date.now(),
+      };
+      localStorage.setItem(storageKey, JSON.stringify(updated));
+    } catch {
+      // Ignore storage write errors
+    }
+  }
+
+  public static saveConversationTurn(
+    turn: {
+      user: string;
+      assistant: string;
+      assistantJson?: string;
+      action?: string;
+      memorySummary?: string;
+    },
+    options: {
+      storageKey?: string;
+      summarizerContext?: string;
+      language?: string;
+    } = {},
+  ): PersistedConversationMemory {
+    const storageKey = options.storageKey ?? DEFAULT_STORAGE_KEY;
+    const current = Prompt.loadConversationMemory(storageKey);
+    const candidateSummary = Prompt.sanitizeSummaryText(turn.memorySummary);
+    const updatedSummary = candidateSummary || current.memorySummary;
     const nextTurns = [
       ...current.turns,
       {
@@ -325,8 +475,8 @@ export class Prompt extends Capability<Body> {
         assistantJson:
           turn.assistantJson ??
           JSON.stringify({
-            spokenResponse: turn.assistant,
-            action: turn.action ?? 'navigate',
+            response: turn.assistant,
+            ...(turn.action && { action: turn.action }),
             ...(updatedSummary && { memorySummary: updatedSummary }),
           }),
         action: turn.action,
@@ -341,35 +491,14 @@ export class Prompt extends Capability<Body> {
     };
     try {
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(CONVERSATION_STORAGE_KEY, JSON.stringify(updated));
+        localStorage.setItem(storageKey, JSON.stringify(updated));
       }
-    } catch (err) {
-      console.warn('[Nhiko:Prompt] No se pudo guardar la conversación en localStorage:', err);
+    } catch {
+      // Ignore storage write errors
     }
-    return updated;
-  }
 
-  private buildInitialPrompts(): PromptMessage[] {
-    if (!this.id.includes('assistant')) {
-      return [];
-    }
-    const memory = Prompt.loadConversationMemory();
-    const messages: PromptMessage[] = [];
-    for (const turn of memory.turns.slice(-8)) {
-      if (turn.user && turn.assistantJson) {
-        messages.push(
-          {
-            role: PromptRole.User,
-            content: turn.user,
-          },
-          {
-            role: PromptRole.Assistant,
-            content: turn.assistantJson,
-          },
-        );
-      }
-    }
-    return messages;
+    void Prompt.summarizeConversationWithSummarizer(nextTurns, updatedSummary, options);
+    return updated;
   }
 
   private async ensureBaseSession(
@@ -377,13 +506,31 @@ export class Prompt extends Capability<Body> {
     topK?: number,
     signal?: AbortSignal,
   ): Promise<PromptSession> {
+    const storageKey = this.getStorageKey();
+    const lang = this.getLanguage();
+    const hasStatefulMemory = Boolean(this.body?.storageKey);
+    const baseSystemInstruction =
+      this.body?.systemInstruction ?? DEFAULT_SYSTEM_INSTRUCTION;
+
     if (this.session) {
+      const instructionChanged =
+        Boolean(this.activeSystemInstruction) &&
+        this.activeSystemInstruction !== baseSystemInstruction;
       const quota = this.session.inputQuota ?? 0;
       const usage = this.session.inputUsage ?? 0;
-      if (quota > 0 && usage > quota * 0.8) {
-        console.info(
-          `[Nhiko:Prompt] (${this.id}) Cuota de contexto al 80% (${usage}/${quota}), rotando sesión con historial de localStorage...`,
-        );
+      if (instructionChanged || (quota > 0 && usage > quota * 0.75)) {
+        if (hasStatefulMemory && !instructionChanged) {
+          const currentMem = Prompt.loadConversationMemory(storageKey);
+          await Prompt.summarizeConversationWithSummarizer(
+            currentMem.turns,
+            currentMem.memorySummary,
+            {
+              storageKey,
+              summarizerContext: this.body?.summarizerContext,
+              language: lang,
+            },
+          );
+        }
         try {
           this.session.destroy();
         } catch {
@@ -397,32 +544,45 @@ export class Prompt extends Capability<Body> {
     if (this.sessionPromise) {
       return this.sessionPromise;
     }
-    const warmStart = Date.now();
-    const initialPrompts = this.buildInitialPrompts();
-    const memory = Prompt.loadConversationMemory();
-    const systemPromptWithMemory =
-      this.id.includes('assistant') && memory.memorySummary
-        ? `${SYSTEM_INSTRUCTION}\nMEMORIA ACUMULADA DEL USUARIO: ${memory.memorySummary}`
-        : SYSTEM_INSTRUCTION;
 
-    console.info(
-      `[Nhiko:Prompt] (${this.id}) Creando sesión persistente de Gemini Nano (turnos restaurados de localStorage: ${initialPrompts.length / 2}, memoria="${memory.memorySummary || 'vacía'}")...`,
-    );
+    const warmStart = Date.now();
+    this.activeSystemInstruction = baseSystemInstruction;
+
+    let compactSummary = '';
+    if (hasStatefulMemory) {
+      const memory = Prompt.loadConversationMemory(storageKey);
+      compactSummary = memory.memorySummary;
+      if (!compactSummary && memory.turns.length > 0) {
+        compactSummary = await Prompt.summarizeConversationWithSummarizer(
+          memory.turns,
+          memory.memorySummary,
+          {
+            storageKey,
+            summarizerContext: this.body?.summarizerContext,
+            language: lang,
+          },
+        );
+      }
+    }
+
+    const systemPromptWithSummary = compactSummary
+      ? `${baseSystemInstruction}\nRESUMEN DE LA SESIÓN PREVIA (Summarizer API): ${compactSummary}`
+      : baseSystemInstruction;
+
     this.sessionPromise = PromptDriver.create({
-      systemPrompt: systemPromptWithMemory,
-      ...(initialPrompts.length > 0 && { initialPrompts }),
+      systemPrompt: systemPromptWithSummary,
       temperature: imagination ?? this.body?.imagination ?? DEFAULT_IMAGINATION,
       topK: topK ?? this.body?.topK ?? DEFAULT_TOP_K,
-      expectedInputs: [{ type: 'text', languages: [DEFAULT_LANGUAGE] }],
-      expectedOutputs: [{ type: 'text', languages: [DEFAULT_LANGUAGE] }],
+      expectedInputs: [{ type: 'text', languages: [lang] }],
+      expectedOutputs: [{ type: 'text', languages: [lang] }],
       ...(signal && { signal }),
     })
       .then(async (created) => {
         this.session = created;
         console.info(
-          `[Nhiko:Prompt] (${this.id}) Sesión persistente de Gemini Nano lista en ${Date.now() - warmStart}ms (tokens iniciales=${created.inputUsage}/${created.inputQuota}).`,
+          `[Extensio:Prompt] (${this.id}) Sesión de LanguageModel lista en ${Date.now() - warmStart}ms (tokens iniciales=${created.inputUsage}/${created.inputQuota}).`,
         );
-        if (this.id.includes('assistant') && !this.grammarWarmedUp) {
+        if (this.body?.warmupSchema && !this.grammarWarmedUp) {
           this.grammarWarmedUp = true;
           this.pulse(SignalType.DOWNLOAD_PROGRESS, {
             loaded: 0.65,
@@ -441,21 +601,26 @@ export class Prompt extends Capability<Body> {
   }
 
   private async prewarmGrammarOnClone(baseSession: PromptSession): Promise<void> {
+    if (!this.body?.warmupSchema) {
+      return;
+    }
     const start = Date.now();
     let warmClone: PromptSession | undefined;
     try {
       const exactConstraint = Prompt.resolveResponseConstraint(
-        Prompt.ASSISTANT_WARMUP_SCHEMA,
+        this.body.warmupSchema,
       );
       warmClone = await baseSession.clone();
-      await warmClone.prompt('{"mensajeUsuario":"hola"}', {
+      const warmupInput =
+        this.body.warmupPrompt ?? '{"input":"warmup"}';
+      await warmClone.prompt(warmupInput, {
         ...(exactConstraint && { responseConstraint: exactConstraint }),
       });
       console.info(
-        `[Nhiko:Prompt] (${this.id}) Pre-warm de pesos GPU + gramática GBNF exacta completado en ${Date.now() - start}ms.`,
+        `[Extensio:Prompt] (${this.id}) Pre-warm de pesos GPU + gramática GBNF completado en ${Date.now() - start}ms.`,
       );
     } catch (err) {
-      console.warn(`[Nhiko:Prompt] (${this.id}) Aviso en pre-warm de gramática:`, err);
+      console.warn(`[Extensio:Prompt] (${this.id}) Aviso en pre-warm de gramática:`, err);
     } finally {
       try {
         warmClone?.destroy();
@@ -466,30 +631,24 @@ export class Prompt extends Capability<Body> {
   }
 
   private async checkAvailability(): Promise<void> {
+    const lang = this.getLanguage();
     const availability = await PromptDriver.availability({
-      expectedInputs: [{ type: 'text', languages: [DEFAULT_LANGUAGE] }],
-      expectedOutputs: [{ type: 'text', languages: [DEFAULT_LANGUAGE] }],
+      expectedInputs: [{ type: 'text', languages: [lang] }],
+      expectedOutputs: [{ type: 'text', languages: [lang] }],
     });
-    console.info(`[Nhiko:Prompt] (${this.id}) Disponibilidad de Gemini Nano: "${availability}"`);
     if (
       availability === PromptAvailability.Available &&
       Prompt.isOffscreenContext() &&
-      this.id.includes('assistant')
+      Boolean(this.body?.warmupSchema)
     ) {
       this.pulse(SignalType.DOWNLOAD_PROGRESS, {
         loaded: 0.25,
         percent: 25,
       });
       try {
-        await Promise.all([
-          this.ensureBaseSession(),
-          NeuralTts.prefetchAudio(
-            '¡Hola! Soy Nhiko, tu asistente inmobiliario personal. Encantado de acompañarte hoy; dime qué piso o qué web te gustaría que veamos juntos.',
-            DEFAULT_LANGUAGE,
-          ),
-        ]);
+        await this.ensureBaseSession();
       } catch (err) {
-        console.warn(`[Nhiko:Prompt] (${this.id}) Aviso al precalentar sesión:`, err);
+        console.warn(`[Extensio:Prompt] (${this.id}) Aviso al precalentar sesión:`, err);
       }
       this.pulse(SignalType.DOWNLOAD_PROGRESS, {
         loaded: 1,
@@ -516,15 +675,13 @@ export class Prompt extends Capability<Body> {
     const rawPayload = this.extractPayload<DownloadPayload>(value);
     const parsed = downloadPayloadSchema.safeParse(rawPayload ?? {});
     const payload = parsed.success ? parsed.data : {};
+    const lang = this.getLanguage();
 
     try {
       const availability = await PromptDriver.availability({
-        expectedInputs: [{ type: 'text', languages: [DEFAULT_LANGUAGE] }],
-        expectedOutputs: [{ type: 'text', languages: [DEFAULT_LANGUAGE] }],
+        expectedInputs: [{ type: 'text', languages: [lang] }],
+        expectedOutputs: [{ type: 'text', languages: [lang] }],
       });
-      console.info(
-        `[Nhiko:Prompt] (${this.id}) handleDownload — availability="${availability}"`,
-      );
       if (availability === PromptAvailability.Available) {
         this.pulse(
           SignalType.DOWNLOAD_PROGRESS,
@@ -536,17 +693,10 @@ export class Prompt extends Capability<Body> {
         );
 
         if (Prompt.isOffscreenContext()) {
-          await Promise.all([
-            this.ensureBaseSession(payload.imagination, payload.topK).catch(
-              () => undefined,
-            ),
-            NeuralTts.prefetchAudio(
-              '¡Hola! Soy Nhiko, tu asistente inmobiliario personal. Encantado de acompañarte hoy; dime qué piso o qué web te gustaría que veamos juntos.',
-              DEFAULT_LANGUAGE,
-            ).catch(() => undefined),
-          ]);
+          await this.ensureBaseSession(payload.imagination, payload.topK).catch(
+            () => undefined,
+          );
         } else {
-          // En la Page (Start Page), dejamos que Offscreen precaliente la sesión y gramática GBNF en GPU sin competir
           await new Promise((resolve) => setTimeout(resolve, 650));
           this.pulse(
             SignalType.DOWNLOAD_PROGRESS,
@@ -587,17 +737,17 @@ export class Prompt extends Capability<Body> {
       );
 
       const session = await PromptDriver.create({
-        systemPrompt: SYSTEM_INSTRUCTION,
+        systemPrompt:
+          this.body?.systemInstruction ?? DEFAULT_SYSTEM_INSTRUCTION,
         temperature: payload.imagination ?? this.body?.imagination ?? DEFAULT_IMAGINATION,
         topK: payload.topK ?? this.body?.topK ?? DEFAULT_TOP_K,
-        expectedInputs: [{ type: 'text', languages: [DEFAULT_LANGUAGE] }],
-        expectedOutputs: [{ type: 'text', languages: [DEFAULT_LANGUAGE] }],
+        expectedInputs: [{ type: 'text', languages: [lang] }],
+        expectedOutputs: [{ type: 'text', languages: [lang] }],
         monitor: (monitor: EventTarget) => {
           monitor.addEventListener(PromptEvent.DownloadProgress, (event: Event) => {
             const progressEvent = event as Event & { loaded?: number };
             const loaded = Math.min(1, Math.max(0, Number(progressEvent.loaded ?? 0)));
             const percent = Math.round(loaded * 100);
-            console.info(`[Nhiko:Prompt] Descargando modelo Gemini Nano: ${percent}%`);
             this.pulse(
               SignalType.DOWNLOAD_PROGRESS,
               {
@@ -612,7 +762,6 @@ export class Prompt extends Capability<Body> {
 
       this.session?.destroy();
       this.session = session;
-      console.info(`[Nhiko:Prompt] (${this.id}) Modelo Gemini Nano descargado y sesión creada (100%).`);
 
       this.pulse(
         SignalType.DOWNLOAD_PROGRESS,
@@ -671,15 +820,11 @@ export class Prompt extends Capability<Body> {
     const streamController = new AbortController();
     this.streamReaderAbortController = streamController;
 
-    console.info(
-      `[Nhiko:Prompt] (${this.id}) Lector de ReadableStream iniciado en Offscreen (id="${id ?? 'stream'}"). Esperando transcripciones...`,
-    );
     const reader = stream.getReader();
     try {
       while (!streamController.signal.aborted) {
         const { done, value: chunk } = await reader.read();
         if (done || streamController.signal.aborted) {
-          console.info(`[Nhiko:Prompt] (${this.id}) ReadableStream finalizado (done=${done}).`);
           break;
         }
 
@@ -687,10 +832,6 @@ export class Prompt extends Capability<Body> {
         if (!transcript) {
           continue;
         }
-
-        console.info(
-          `[Nhiko:Prompt] (${this.id}) Chunk leído del ReadableStream: "${transcript}" -> Creando petición en streaming a Gemini Nano...`,
-        );
 
         void this.executePromptInference(
           {
@@ -727,14 +868,16 @@ export class Prompt extends Capability<Body> {
   }
 
   /**
-   * Extrae de forma incremental el primer campo `"spokenResponse"` mientras el JSON se está
-   * generando por stream (`session.promptStreaming`), permitiendo locutar frases (alphas)
-   * antes de que termine el stream completo (`stream ended`).
+   * Extrae de forma incremental el campo de texto configurado en `streamFieldName`
+   * mientras el JSON se está generando por stream (`session.promptStreaming`).
    */
-  private static extractStreamingSpokenResponse(
+  private static extractStreamingField(
     partialJson: string,
+    fieldName: string,
   ): { text: string; isComplete: boolean } | null {
-    const keyMatch = /"spokenResponse"\s*:\s*"/.exec(partialJson);
+    const escapedField = fieldName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const keyRegex = new RegExp(`"${escapedField}"\\s*:\\s*"`);
+    const keyMatch = keyRegex.exec(partialJson);
     if (!keyMatch || keyMatch.index === undefined) {
       return null;
     }
@@ -791,21 +934,14 @@ export class Prompt extends Capability<Body> {
     return { text: decoded, isComplete: false };
   }
 
-  /**
-   * Detecta si el fragmento acumulado de `spokenResponse` contiene ya una cláusula o frase
-   * pronunciable (con caracteres alfabéticos y puntuación o pausa natural) para hablar en vivo
-   * sin esperar al cierre del stream.
-   */
   private static findSpeakablePhraseBoundary(unspoken: string): number {
     if (unspoken.length < 12) {
       return -1;
     }
-    // Fin de oración (. ? ! ; :) seguido de espacio
     const sentenceMatch = /^(.{10,}?[.?!;:])\s+/.exec(unspoken);
     if (sentenceMatch?.[1] && /[a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]{2,}/.test(sentenceMatch[1])) {
       return sentenceMatch[0].length;
     }
-    // Pausa de coma tras al menos 26 caracteres alfabéticos
     const commaMatch = /^(.{26,}?,)\s+/.exec(unspoken);
     if (commaMatch?.[1] && /[a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]{3,}/.test(commaMatch[1])) {
       return commaMatch[0].length;
@@ -818,7 +954,7 @@ export class Prompt extends Capability<Body> {
     serializedPrompt: string,
     responseConstraint: Record<string, unknown> | undefined,
     controller: AbortController,
-    emitSpeechProgress: boolean,
+    streamFieldName: string | undefined,
     id: string | undefined,
     context: Record<string, unknown> | undefined,
     replyTo: string | undefined,
@@ -853,15 +989,17 @@ export class Prompt extends Capability<Body> {
         if (!chunkText) {
           continue;
         }
-        // Soporta tanto deltas incrementales (Chrome 132+) como snapshots acumulativos (Chrome 128-131)
         if (accumulated.length > 0 && chunkText.startsWith(accumulated)) {
           accumulated = chunkText;
         } else {
           accumulated += chunkText;
         }
 
-        if (emitSpeechProgress && !spokenFieldCompleted) {
-          const extracted = Prompt.extractStreamingSpokenResponse(accumulated);
+        if (streamFieldName && !spokenFieldCompleted) {
+          const extracted = Prompt.extractStreamingField(
+            accumulated,
+            streamFieldName,
+          );
           if (extracted) {
             if (!extracted.isComplete) {
               const unspoken = extracted.text.slice(emittedSpeechLength);
@@ -872,7 +1010,7 @@ export class Prompt extends Capability<Body> {
                 if (phrase.length > 0) {
                   alreadySpoken = true;
                   console.info(
-                    `[Nhiko:Prompt] (${this.id}) Stream alpha/frase #${chunkIndex} lista en ${Date.now() - startTime}ms (antes de stream ended): "${phrase}"`,
+                    `[Extensio:Prompt] (${this.id}) Stream alpha/frase #${chunkIndex} lista en ${Date.now() - startTime}ms (antes de stream ended): "${phrase}"`,
                   );
                   this.pulse(
                     SignalType.STREAM_CHUNK,
@@ -897,7 +1035,7 @@ export class Prompt extends Capability<Body> {
               if (remainder.length > 0) {
                 alreadySpoken = true;
                 console.info(
-                  `[Nhiko:Prompt] (${this.id}) Primer campo "spokenResponse" completado en stream a los ${Date.now() - startTime}ms (antes de stream ended): "${remainder}"`,
+                  `[Extensio:Prompt] (${this.id}) Campo "${streamFieldName}" completado en stream a los ${Date.now() - startTime}ms (antes de stream ended): "${remainder}"`,
                 );
                 this.pulse(
                   SignalType.STREAM_CHUNK,
@@ -985,6 +1123,10 @@ export class Prompt extends Capability<Body> {
     const controller = new AbortController();
     this.abortController = controller;
     const startTime = Date.now();
+    const storageKey = this.getStorageKey();
+    const lang = this.getLanguage();
+    const streamFieldName = this.body?.streamFieldName;
+    const memoryFieldName = this.body?.memoryFieldName;
 
     try {
       const session = await this.ensureBaseSession(
@@ -993,26 +1135,21 @@ export class Prompt extends Capability<Body> {
         controller.signal,
       );
 
-      const isAssistantTranscript =
-        this.id.includes('assistant') &&
+      const hasTranscript =
+        Boolean(streamFieldName) &&
         typeof context?.transcript === 'string' &&
         context.transcript.trim().length > 0;
 
-      const memory = isAssistantTranscript
-        ? Prompt.loadConversationMemory()
+      const memory = hasTranscript
+        ? Prompt.loadConversationMemory(storageKey)
         : undefined;
 
-      const serializedPrompt = isAssistantTranscript
+      const serializedPrompt = hasTranscript
         ? JSON.stringify({
-            mensajeUsuario: String(context.transcript).trim(),
+            ...context,
+            transcript: String(context?.transcript ?? '').trim(),
             ...(memory?.memorySummary && {
-              memoriaAcumulada: memory.memorySummary,
-            }),
-            ...(Boolean(context.propertyData) && {
-              pisoActual: context.propertyData,
-            }),
-            ...(Boolean(context.requirements) && {
-              requisitos: context.requirements,
+              memorySummary: memory.memorySummary,
             }),
           })
         : JSON.stringify({
@@ -1024,10 +1161,6 @@ export class Prompt extends Capability<Body> {
           });
 
       const responseConstraint = Prompt.resolveResponseConstraint(outputSchema);
-      console.info(
-        `[Nhiko:Prompt] (${this.id}) Enviando petición a sesión persistente de Gemini Nano (id="${id ?? 'infer'}", turnosEnMemoria=${memory?.turns.length ?? 0}, memoria="${memory?.memorySummary ?? ''}"):`,
-        { prompt: serializedPrompt, responseConstraint },
-      );
 
       let response: string;
       let alreadySpoken = false;
@@ -1037,7 +1170,7 @@ export class Prompt extends Capability<Body> {
           serializedPrompt,
           responseConstraint,
           controller,
-          isAssistantTranscript,
+          hasTranscript ? streamFieldName : undefined,
           id,
           context,
           replyTo,
@@ -1047,17 +1180,13 @@ export class Prompt extends Capability<Body> {
         alreadySpoken = streamed.alreadySpoken;
       } catch (constraintErr) {
         if (responseConstraint && !controller.signal.aborted) {
-          console.warn(
-            `[Nhiko:Prompt] (${this.id}) Aviso en responseConstraint, reintentando por stream con esquema en prompt:`,
-            constraintErr,
-          );
-          const fallbackPrompt = `${serializedPrompt}\nResponde exclusivamente con un objeto JSON válido cuyo primer campo sea "spokenResponse" y que cumpla este esquema: ${JSON.stringify(responseConstraint)}`;
+          const fallbackPrompt = `${serializedPrompt}\nResponde exclusivamente con un objeto JSON válido que cumpla este esquema: ${JSON.stringify(responseConstraint)}`;
           const fallbackStreamed = await this.consumePromptStream(
             session,
             fallbackPrompt,
             undefined,
             controller,
-            isAssistantTranscript,
+            hasTranscript ? streamFieldName : undefined,
             id,
             context,
             replyTo,
@@ -1082,11 +1211,6 @@ export class Prompt extends Capability<Body> {
         if (outputSchema instanceof z.ZodType) {
           const validated = outputSchema.safeParse(rawJson);
           if (!validated.success) {
-            console.error(
-              `[Nhiko:Prompt] (${this.id}) Respuesta de Gemini Nano no superó validación Zod:`,
-              validated.error.issues,
-              rawJson,
-            );
             this.emitError(
               new Error('Prompt response failed Zod schema validation'),
               id,
@@ -1104,35 +1228,35 @@ export class Prompt extends Capability<Body> {
         }
       }
 
-      if (isAssistantTranscript && typeof data === 'object' && data !== null) {
+      if (hasTranscript && typeof data === 'object' && data !== null) {
         const dataRecord = data as Record<string, unknown>;
-        const spokenResponse =
-          typeof dataRecord.spokenResponse === 'string'
-            ? dataRecord.spokenResponse
+        const primaryText =
+          streamFieldName && typeof dataRecord[streamFieldName] === 'string'
+            ? (dataRecord[streamFieldName] as string)
             : cleanedResponse;
         const action =
           typeof dataRecord.action === 'string' ? dataRecord.action : undefined;
-        const memorySummary =
-          typeof dataRecord.memorySummary === 'string'
-            ? dataRecord.memorySummary
+        const extractedMemory =
+          memoryFieldName && typeof dataRecord[memoryFieldName] === 'string'
+            ? (dataRecord[memoryFieldName] as string)
             : undefined;
-        const savedMemory = Prompt.saveConversationTurn({
-          user: String(context.transcript).trim(),
-          assistant: spokenResponse,
-          assistantJson: cleanedResponse,
-          action,
-          memorySummary,
-        });
-        console.info(
-          `[Nhiko:Prompt] (${this.id}) Conversación persistida en localStorage (turnos=${savedMemory.turns.length}, memoria="${savedMemory.memorySummary}", tokens=${session.inputUsage ?? 0}/${session.inputQuota ?? 0})`,
+        Prompt.saveConversationTurn(
+          {
+            user: String(context?.transcript ?? '').trim(),
+            assistant: primaryText,
+            assistantJson: cleanedResponse,
+            action,
+            memorySummary: extractedMemory,
+          },
+          {
+            storageKey,
+            summarizerContext: this.body?.summarizerContext,
+            language: lang,
+          },
         );
       }
 
       const latencyMs = Date.now() - startTime;
-      console.info(
-        `[Nhiko:Prompt] (${this.id}) Inferencia completada en ${latencyMs}ms (id="${id ?? 'infer'}", tokens=${session.inputUsage ?? 0}/${session.inputQuota ?? 0}):`,
-        data ?? cleanedResponse,
-      );
       const result = inferResultSchema.parse({
         id,
         response: cleanedResponse,
@@ -1172,7 +1296,6 @@ export class Prompt extends Capability<Body> {
     replyTo?: string,
   ): void {
     const message = error instanceof Error ? error.message : String(error);
-    console.error(`[Nhiko:Prompt] (${this.id}) Error (id="${id ?? 'unknown'}"):`, message, context);
     this.pulse(
       SignalType.ERROR,
       {

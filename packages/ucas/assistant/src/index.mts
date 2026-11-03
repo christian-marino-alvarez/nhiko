@@ -54,13 +54,18 @@ import {
 } from '@extensio/uca/core';
 import {
   __ID__,
+  ALLOWED_REAL_ESTATE_SITES,
   ASSISTANT_LIMITS,
+  ASSISTANT_MEMORY_STORAGE_KEY,
+  ASSISTANT_SUMMARIZER_CONTEXT,
+  ASSISTANT_SYSTEM_INSTRUCTION,
   DEFAULT_AIM_DESCRIPTION,
   DEFAULT_CONTEXT,
   DEFAULT_IMAGINATION,
   DEFAULT_LANGUAGE,
   DEFAULT_PURPOSE,
   PROMPT_CAPABILITY_ID,
+  REAL_ESTATE_SEARCH_KEYWORDS,
   REFLEX_COMMANDS,
   REFLEX_STOP_PATTERNS,
   SESSION_GREETING,
@@ -399,6 +404,13 @@ export class AssistantUca extends Uca<Body> {
       PROMPT_CAPABILITY_ID,
       {
         imagination: DEFAULT_IMAGINATION,
+        systemInstruction: ASSISTANT_SYSTEM_INSTRUCTION,
+        storageKey: ASSISTANT_MEMORY_STORAGE_KEY,
+        summarizerContext: ASSISTANT_SUMMARIZER_CONTEXT,
+        streamFieldName: 'spokenResponse',
+        memoryFieldName: 'memorySummary',
+        warmupSchema: assistantInferenceSchema,
+        warmupPrompt: '{"transcript":"busca pisos en Madrid"}',
       },
     );
     return [
@@ -414,6 +426,7 @@ export class AssistantUca extends Uca<Body> {
       SPEECH_SYNTHESIS_CAPABILITY_ID,
       {
         lang: DEFAULT_LANGUAGE,
+        preloadText: SESSION_GREETING,
       },
     );
     return [
@@ -524,11 +537,17 @@ export class AssistantUca extends Uca<Body> {
     console.info(
       '[Nhiko:AssistantUca] ReadableStream recibido en Offscreen -> presentando a Nhiko en la sesión y conectando vía filtro reflejo (<5ms) a Prompt (prompt.infer-stream)...',
     );
-    Prompt.saveConversationTurn({
-      user: '[Inicio de sesión]',
-      assistant: SESSION_GREETING,
-      action: 'evaluate',
-    });
+    Prompt.saveConversationTurn(
+      {
+        user: '[Inicio de sesión]',
+        assistant: SESSION_GREETING,
+        action: 'chat',
+      },
+      {
+        storageKey: ASSISTANT_MEMORY_STORAGE_KEY,
+        summarizerContext: ASSISTANT_SUMMARIZER_CONTEXT,
+      },
+    );
     this.pulse(SignalType.STATE, {
       mode: 'speaking',
       caption: SESSION_GREETING,
@@ -576,11 +595,17 @@ export class AssistantUca extends Uca<Body> {
             console.info(
               `[Nhiko:AssistantUca] Vía Refleja (<5ms) para "${cleanText}" -> "${reflexMatch.spokenResponse}"`,
             );
-            Prompt.saveConversationTurn({
-              user: cleanText,
-              assistant: reflexMatch.spokenResponse,
-              action: reflexMatch.action,
-            });
+            Prompt.saveConversationTurn(
+              {
+                user: cleanText,
+                assistant: reflexMatch.spokenResponse,
+                action: reflexMatch.action,
+              },
+              {
+                storageKey: ASSISTANT_MEMORY_STORAGE_KEY,
+                summarizerContext: ASSISTANT_SUMMARIZER_CONTEXT,
+              },
+            );
             this.pulse(SignalType.STATE, {
               mode: 'speaking',
               caption: reflexMatch.spokenResponse,
@@ -604,11 +629,17 @@ export class AssistantUca extends Uca<Body> {
               `[Nhiko:AssistantUca] Navegación directa (<5ms) para "${cleanText}":`,
               directNav,
             );
-            Prompt.saveConversationTurn({
-              user: cleanText,
-              assistant: directNav.spokenResponse,
-              action: 'navigate',
-            });
+            Prompt.saveConversationTurn(
+              {
+                user: cleanText,
+                assistant: directNav.spokenResponse,
+                action: directNav.action,
+              },
+              {
+                storageKey: ASSISTANT_MEMORY_STORAGE_KEY,
+                summarizerContext: ASSISTANT_SUMMARIZER_CONTEXT,
+              },
+            );
             this.pulse(SignalType.STATE, {
               mode: 'speaking',
               caption: directNav.spokenResponse,
@@ -619,7 +650,7 @@ export class AssistantUca extends Uca<Body> {
             });
             this.pulse(SignalType.RESOLVED, {
               transcript: cleanText,
-              action: 'navigate',
+              action: directNav.action,
               navigationType: directNav.navigationType,
               targetUrl: directNav.targetUrl,
               searchQuery: directNav.searchQuery,
@@ -723,7 +754,8 @@ export class AssistantUca extends Uca<Body> {
 
   private static resolveDirectNavigation(cleanText: string):
     | {
-        navigationType: 'open_url' | 'search_google';
+        action: 'navigate' | 'chat';
+        navigationType: 'open_url' | 'search_google' | 'none';
         targetUrl?: string;
         searchQuery?: string;
         spokenResponse: string;
@@ -735,10 +767,34 @@ export class AssistantUca extends Uca<Body> {
     if (searchMatch?.[1]) {
       const query = searchMatch[1].replace(/[.,;!?]+$/g, '').trim();
       if (query) {
+        if (!REAL_ESTATE_SEARCH_KEYWORDS.test(query)) {
+          return {
+            action: 'chat',
+            navigationType: 'none',
+            spokenResponse:
+              'Disculpa, como asesor inmobiliario solo puedo realizar búsquedas sobre pisos, precios por zona y características de viviendas. Si quieres, dime qué barrio o tipo de piso te interesa.',
+          };
+        }
         return {
+          action: 'navigate',
           navigationType: 'search_google',
           searchQuery: query,
-          spokenResponse: `¡Por supuesto! Buscando ${query} en Google ahora mismo.`,
+          spokenResponse: `Voy a buscar ${query} en Google para revisar los datos con calma.`,
+        };
+      }
+    }
+
+    const directPropertySearchMatch = cleanText.match(
+      /^(?:busca(?:r)?|b[uú]scame|mu[eé]strame|ense[ñn]a(?:me)?|quiero\s+ver|ver)\s+((?:pisos?|viviendas?|casas?|[aá]ticos?|estudios?|d[uú]plex|alquiler(?:es)?)\s+.+)$/i,
+    );
+    if (directPropertySearchMatch?.[1]) {
+      const query = directPropertySearchMatch[1].replace(/[.,;!?]+$/g, '').trim();
+      if (query) {
+        return {
+          action: 'navigate',
+          navigationType: 'search_google',
+          searchQuery: `${query} Idealista Fotocasa`,
+          spokenResponse: `Vamos a revisar con calma las opciones de ${query}.`,
         };
       }
     }
@@ -749,10 +805,19 @@ export class AssistantUca extends Uca<Body> {
     if (openMatch?.[1]) {
       const site = openMatch[1].replace(/[.,;!?]+$/g, '').trim();
       if (site) {
+        if (!ALLOWED_REAL_ESTATE_SITES.test(site)) {
+          return {
+            action: 'chat',
+            navigationType: 'none',
+            spokenResponse:
+              'Disculpa, solo puedo abrir portales inmobiliarios y herramientas de análisis de vivienda como Idealista, Fotocasa, Pisos.com, Habitaclia o el Catastro. Dime cuál de ellos prefieres que revisemos.',
+          };
+        }
         return {
+          action: 'navigate',
           navigationType: 'open_url',
           targetUrl: site,
-          spokenResponse: `¡Claro que sí! Abriendo ${site} para ti.`,
+          spokenResponse: `Abriendo ${site} para revisar las viviendas disponibles.`,
         };
       }
     }
@@ -777,11 +842,17 @@ export class AssistantUca extends Uca<Body> {
     // Nivel 1: Vía Refleja (Patrones directos instantáneos < 10ms)
     const reflexMatch = REFLEX_COMMANDS.find(({ pattern }) => pattern.test(cleanText));
     if (reflexMatch) {
-      Prompt.saveConversationTurn({
-        user: cleanText,
-        assistant: reflexMatch.spokenResponse,
-        action: reflexMatch.action,
-      });
+      Prompt.saveConversationTurn(
+        {
+          user: cleanText,
+          assistant: reflexMatch.spokenResponse,
+          action: reflexMatch.action,
+        },
+        {
+          storageKey: ASSISTANT_MEMORY_STORAGE_KEY,
+          summarizerContext: ASSISTANT_SUMMARIZER_CONTEXT,
+        },
+      );
       this.pulse(SignalType.STATE, {
         mode: 'speaking',
         caption: reflexMatch.spokenResponse,
@@ -801,11 +872,17 @@ export class AssistantUca extends Uca<Body> {
 
     const directNav = AssistantUca.resolveDirectNavigation(cleanText);
     if (directNav) {
-      Prompt.saveConversationTurn({
-        user: cleanText,
-        assistant: directNav.spokenResponse,
-        action: 'navigate',
-      });
+      Prompt.saveConversationTurn(
+        {
+          user: cleanText,
+          assistant: directNav.spokenResponse,
+          action: directNav.action,
+        },
+        {
+          storageKey: ASSISTANT_MEMORY_STORAGE_KEY,
+          summarizerContext: ASSISTANT_SUMMARIZER_CONTEXT,
+        },
+      );
       this.pulse(SignalType.STATE, {
         mode: 'speaking',
         caption: directNav.spokenResponse,
@@ -816,7 +893,7 @@ export class AssistantUca extends Uca<Body> {
       });
       this.pulse(SignalType.RESOLVED, {
         transcript: cleanText,
-        action: 'navigate',
+        action: directNav.action,
         navigationType: directNav.navigationType,
         targetUrl: directNav.targetUrl,
         searchQuery: directNav.searchQuery,

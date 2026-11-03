@@ -89,6 +89,14 @@ export const bodySchema = z.object({
   context: z.string().optional(),
   imagination: z.number().optional(),
   topK: z.number().optional(),
+  language: z.string().optional(),
+  systemInstruction: z.string().optional(),
+  storageKey: z.string().optional(),
+  summarizerContext: z.string().optional(),
+  streamFieldName: z.string().optional(),
+  memoryFieldName: z.string().optional(),
+  warmupSchema: contractSchema.optional(),
+  warmupPrompt: z.string().optional(),
   availability: z.string().optional(),
 });
 

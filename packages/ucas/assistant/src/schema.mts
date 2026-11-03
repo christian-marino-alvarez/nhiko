@@ -1,12 +1,13 @@
 import { z } from 'zod';
 
 export const commandActionSchema = z.enum([
-  'save',
+  'navigate',
+  'evaluate',
+  'filter',
   'sort',
   'compare',
-  'filter',
-  'evaluate',
-  'navigate',
+  'save',
+  'chat',
 ]);
 
 export const assistantModeSchema = z.enum([
