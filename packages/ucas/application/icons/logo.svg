@@ -1,0 +1,61 @@
+<svg width="512" height="512" viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <!-- Obsidian Nocturne & Slate Velvet Radial Surface -->
+    <radialGradient id="obsidianBg" cx="50%" cy="34%" r="72%" fx="50%" fy="28%">
+      <stop offset="0%" stop-color="#181E29" />
+      <stop offset="55%" stop-color="#0E1219" />
+      <stop offset="100%" stop-color="#080A0F" />
+    </radialGradient>
+
+    <!-- Subtle Champagne Ambient Halo -->
+    <radialGradient id="champagneAmbient" cx="50%" cy="35%" r="48%">
+      <stop offset="0%" stop-color="#D4AF7A" stop-opacity="0.20" />
+      <stop offset="65%" stop-color="#D4AF7A" stop-opacity="0.04" />
+      <stop offset="100%" stop-color="#0A0D12" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Brushed Champagne Metallic Gradient -->
+    <linearGradient id="brushedChampagne" x1="18" y1="14" x2="102" y2="106" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F5E6C8" />
+      <stop offset="35%" stop-color="#DFC092" />
+      <stop offset="70%" stop-color="#C89E65" />
+      <stop offset="100%" stop-color="#F7F4EF" />
+    </linearGradient>
+
+    <!-- Alabaster & Champagne Monogram Gradient -->
+    <linearGradient id="monogramLux" x1="34" y1="34" x2="86" y2="88" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F7F4EF" />
+      <stop offset="52%" stop-color="#E7CFA8" />
+      <stop offset="100%" stop-color="#D4AF7A" />
+    </linearGradient>
+
+    <!-- Serene AI Pearl Halo -->
+    <radialGradient id="pearlHalo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#F7F4EF" stop-opacity="0.95" />
+      <stop offset="38%" stop-color="#F3E5AB" stop-opacity="0.55" />
+      <stop offset="75%" stop-color="#D4AF7A" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#D4AF7A" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <!-- Squircle Luxury Tile Background -->
+  <rect x="4" y="4" width="112" height="112" rx="26" fill="url(#obsidianBg)" />
+  <rect x="4" y="4" width="112" height="112" rx="26" fill="url(#champagneAmbient)" />
+
+  <!-- Outer Architectural Bezel -->
+  <rect x="4.75" y="4.75" width="110.5" height="110.5" rx="25.25" stroke="url(#brushedChampagne)" stroke-width="1.5" stroke-opacity="0.42" />
+  <rect x="11" y="11" width="98" height="98" rx="20" stroke="url(#brushedChampagne)" stroke-width="0.9" stroke-opacity="0.18" />
+
+  <!-- Penthouse Roofline Pavilion Silhouette -->
+  <path d="M30 85V41L60 20L90 41V85" stroke="url(#brushedChampagne)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" opacity="0.48" />
+
+  <!-- Architectural Monogram 'N' -->
+  <path d="M38 84V46L82 84V37" stroke="url(#monogramLux)" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round" />
+
+  <!-- Cantilever Horizon Plinth -->
+  <line x1="24" y1="84.5" x2="96" y2="84.5" stroke="url(#brushedChampagne)" stroke-width="2" stroke-linecap="round" stroke-opacity="0.65" />
+
+  <!-- Suspended Serene AI Voice Pearl -->
+  <circle cx="60" cy="39" r="12" fill="url(#pearlHalo)" />
+  <circle cx="60" cy="39" r="3.9" fill="#F7F4EF" />
+</svg>

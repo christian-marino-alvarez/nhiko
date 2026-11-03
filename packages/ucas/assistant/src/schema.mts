@@ -1,13 +1,13 @@
 import { z } from 'zod';
 
 export const commandActionSchema = z.enum([
-  'navigate',
-  'evaluate',
-  'filter',
+  'chat',
+  'save',
   'sort',
   'compare',
-  'save',
-  'chat',
+  'filter',
+  'evaluate',
+  'navigate',
 ]);
 
 export const assistantModeSchema = z.enum([
@@ -20,6 +20,49 @@ export const assistantModeSchema = z.enum([
 export const readableStreamSchema = z.custom<ReadableStream<unknown>>(
   (val) => typeof ReadableStream !== 'undefined' && val instanceof ReadableStream,
 );
+
+export const domOperationSchema = z.enum([
+  'apply_filters',
+  'sort_listings',
+  'open_listing',
+  'click_element',
+  'scroll',
+]);
+
+export const sortCriteriaSchema = z.enum([
+  'price_asc',
+  'price_desc',
+  'recent',
+  'size_desc',
+]);
+
+export const extraFeatureSchema = z.enum([
+  'terrace',
+  'elevator',
+  'garage',
+  'pool',
+  'exterior',
+  'air_conditioning',
+]);
+
+export const domFilterCriteriaSchema = z.object({
+  maxPrice: z.number().positive().optional(),
+  minPrice: z.number().nonnegative().optional(),
+  minRooms: z.number().int().min(1).max(10).optional(),
+  minSqm: z.number().positive().optional(),
+  extras: z.array(extraFeatureSchema).optional(),
+});
+
+export const domActionSchema = z.object({
+  operation: domOperationSchema,
+  listingIndex: z.number().int().min(1).max(50).optional(),
+  targetLabel: z.string().optional(),
+  sortBy: sortCriteriaSchema.optional(),
+  scrollDirection: z.enum(['down', 'up', 'top', 'bottom']).optional(),
+  filters: domFilterCriteriaSchema.optional(),
+});
+
+export const pageSnapshotPayloadSchema = z.record(z.string(), z.unknown());
 
 export const commandPayloadSchema = z.object({
   transcript: z.string().min(1),
@@ -68,6 +111,7 @@ export const assistantInferenceSchema = z.object({
   navigationType: navigationTypeSchema.optional(),
   targetUrl: z.string().optional(),
   searchQuery: z.string().optional(),
+  domAction: domActionSchema.optional(),
   memorySummary: z.string().optional(),
   updatedRequirements: z.record(z.string(), z.unknown()).optional(),
 });
@@ -80,6 +124,7 @@ export const resolvedPayloadSchema = z.object({
   navigationType: navigationTypeSchema.optional(),
   targetUrl: z.string().optional(),
   searchQuery: z.string().optional(),
+  domAction: domActionSchema.optional(),
   memorySummary: z.string().optional(),
   updatedRequirements: z.record(z.string(), z.unknown()).optional(),
 });
@@ -100,6 +145,12 @@ export const bodySchema = z.object({
 
 export type CommandAction = z.infer<typeof commandActionSchema>;
 export type AssistantMode = z.infer<typeof assistantModeSchema>;
+export type DomOperation = z.infer<typeof domOperationSchema>;
+export type SortCriteria = z.infer<typeof sortCriteriaSchema>;
+export type ExtraFeature = z.infer<typeof extraFeatureSchema>;
+export type DomFilterCriteria = z.infer<typeof domFilterCriteriaSchema>;
+export type DomAction = z.infer<typeof domActionSchema>;
+export type PageSnapshotPayload = z.infer<typeof pageSnapshotPayloadSchema>;
 export type CommandPayload = z.infer<typeof commandPayloadSchema>;
 export type StreamPayload = z.infer<typeof streamPayloadSchema>;
 export type StartListeningPayload = z.infer<typeof startListeningPayloadSchema>;

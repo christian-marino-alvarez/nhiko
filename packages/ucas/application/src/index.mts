@@ -11,6 +11,7 @@ import { Engine } from '@nhiko/capability-engine';
 import {
   installedPayloadSchema,
   navigationCommandSchema,
+  pageSnapshotPayloadSchema,
   streamReadyPayloadSchema,
   updatePayloadSchema,
 } from '@nhiko/capability-engine/schema';
@@ -19,6 +20,7 @@ import {
   SignalType as EngineSignalType,
   type InstalledPayload,
   type NavigationCommand,
+  type PageSnapshotPayload,
   type StreamReadyPayload,
 } from '@nhiko/capability-engine/types';
 import { Page } from '@nhiko/capability-page';
@@ -160,6 +162,13 @@ export class NhikoUca extends Uca<Body> {
         handler: NhikoUca.prototype.handleEngineNavigationCommand,
       },
       {
+        signal: EngineSignalType.PAGE_SNAPSHOT,
+        type: EngineDataType.PAGE_SNAPSHOT_PAYLOAD,
+        schema: pageSnapshotPayloadSchema,
+        description: 'Recibir en Offscreen el resumen ultraligero del DOM indexado por el Shard y entregarlo a AssistantUca',
+        handler: NhikoUca.prototype.handleEnginePageSnapshot,
+      },
+      {
         signal: PageSignalType.REQUEST_DOWNLOAD,
         type: PageDataType.REQUEST_DOWNLOAD_PAYLOAD,
         schema: pageRequestDownloadPayloadSchema,
@@ -279,6 +288,12 @@ export class NhikoUca extends Uca<Body> {
         description: 'Entregar el ReadableStream de transcripciones al Asistente en Offscreen',
       },
       {
+        signal: AssistantSignalType.PAGE_SNAPSHOT,
+        type: AssistantDataType.PAGE_SNAPSHOT_PAYLOAD,
+        schema: pageSnapshotPayloadSchema,
+        description: 'Actualizar en AssistantUca el contexto ultraligero (<100 tokens) del DOM de la página activa',
+      },
+      {
         signal: NavigationSignalType.OPEN_URL,
         type: NavigationDataType.OPEN_URL_PAYLOAD,
         schema: openUrlPayloadSchema,
@@ -348,6 +363,7 @@ export class NhikoUca extends Uca<Body> {
       EngineSignalType.ACTION_CLICKED,
       EngineSignalType.STREAM_READY,
       EngineSignalType.NAVIGATION_COMMAND,
+      EngineSignalType.PAGE_SNAPSHOT,
       EngineSignalType.UPDATED,
     ];
   }
@@ -394,6 +410,9 @@ export class NhikoUca extends Uca<Body> {
       ...reactTo,
       ShardSignalType.MOUNTED,
       ShardSignalType.SYNCED,
+      ShardSignalType.EXECUTED,
+      ShardSignalType.SNAPSHOT,
+      ShardSignalType.ERROR,
     ];
   }
 
@@ -598,6 +617,17 @@ export class NhikoUca extends Uca<Body> {
     });
   }
 
+  private handleEnginePageSnapshot(signal: Signal): void {
+    const {
+      value,
+    } = signal;
+    const payload = this.extractPayload<PageSnapshotPayload>(value);
+    if (!payload) {
+      return;
+    }
+    this.pulse(AssistantSignalType.PAGE_SNAPSHOT, payload);
+  }
+
   private handleEngineNavigationCommand(signal: Signal): void {
     const {
       value,
@@ -760,6 +790,23 @@ export class NhikoUca extends Uca<Body> {
     const payload = this.extractPayload<AssistantResolvedPayload>(value);
     if (!payload) {
       return;
+    }
+
+    if (payload.domAction) {
+      console.info(
+        '[Nhiko:NhikoUca] Interacción DOM resuelta por AssistantUca -> despachando shardCommand hacia Shard a través de Engine:',
+        payload.domAction,
+      );
+      this.pulse(EngineSignalType.UPDATE, {
+        shardCommand: {
+          ...payload.domAction,
+          transcript: payload.transcript,
+          requestedAt: Date.now(),
+        },
+      });
+      if (!payload.targetUrl && !payload.searchQuery) {
+        return;
+      }
     }
 
     const announcesSearchOrNavigation =

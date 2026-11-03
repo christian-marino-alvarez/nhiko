@@ -5,6 +5,8 @@ export type {
   InstalledPayload,
   NavigationCommand,
   OpenPagePayload,
+  PageSnapshotPayload,
+  ShardCommand,
   StreamReadyPayload,
   UpdatePayload,
 } from './schema.mts';
@@ -17,6 +19,7 @@ export enum SignalType {
   ACTION_CLICKED = 'engine.action-clicked',
   STREAM_READY = 'engine.stream-ready',
   NAVIGATION_COMMAND = 'engine.navigation-command',
+  PAGE_SNAPSHOT = 'engine.page-snapshot',
 }
 
 export enum DataType {
@@ -26,5 +29,6 @@ export enum DataType {
   OPEN_PAGE_PAYLOAD = 'OpenPagePayload',
   STREAM_READY_PAYLOAD = 'StreamReadyPayload',
   NAVIGATION_COMMAND_PAYLOAD = 'NavigationCommandPayload',
+  PAGE_SNAPSHOT_PAYLOAD = 'PageSnapshotPayload',
   UPDATE_PAYLOAD = 'UpdatePayload',
 }

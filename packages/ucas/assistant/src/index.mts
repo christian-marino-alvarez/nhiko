@@ -78,6 +78,7 @@ import {
   commandPayloadSchema,
   downloadProgressPayloadSchema,
   errorPayloadSchema,
+  pageSnapshotPayloadSchema,
   requestDownloadPayloadSchema,
   resolvedPayloadSchema,
   startListeningPayloadSchema,
@@ -88,10 +89,31 @@ import {
   SignalType,
   type AssistantInference,
   type Body,
+  type CommandAction,
   type CommandPayload,
+  type DomAction,
+  type ExtraFeature,
+  type PageSnapshotPayload,
   type StartListeningPayload,
   type StreamPayload,
 } from './types.mts';
+
+const ORDINAL_INDEX_MAP: Record<string, number> = {
+  primer: 1,
+  primero: 1,
+  primera: 1,
+  segundo: 2,
+  segunda: 2,
+  tercer: 3,
+  tercero: 3,
+  tercera: 3,
+  cuarto: 4,
+  cuarta: 4,
+  quinto: 5,
+  quinta: 5,
+  sexto: 6,
+  sexta: 6,
+};
 
 export class AssistantUca extends Uca<Body> {
   public static readonly __ID__: string = __ID__;
@@ -141,6 +163,13 @@ export class AssistantUca extends Uca<Body> {
         schema: requestDownloadPayloadSchema,
         description: 'Iniciar o verificar la descarga del modelo local Gemini Nano desde la Page',
         handler: AssistantUca.prototype.handleRequestDownload,
+      },
+      {
+        signal: SignalType.PAGE_SNAPSHOT,
+        type: DataType.PAGE_SNAPSHOT_PAYLOAD,
+        schema: pageSnapshotPayloadSchema,
+        description: 'Recibir en Offscreen el resumen ultraligero (<100 tokens) del DOM indexado por el Shard',
+        handler: AssistantUca.prototype.handlePageSnapshot,
       },
       {
         signal: PromptSignalType.AVAILABILITY,
@@ -295,6 +324,8 @@ export class AssistantUca extends Uca<Body> {
     ],
   };
 
+  private latestPageSnapshot?: PageSnapshotPayload;
+
   private static isOffscreenContext(): boolean {
     return (
       typeof document !== 'undefined' &&
@@ -313,6 +344,7 @@ export class AssistantUca extends Uca<Body> {
       SignalType.START_LISTENING,
       SignalType.STOP_LISTENING,
       SignalType.REQUEST_DOWNLOAD,
+      SignalType.PAGE_SNAPSHOT,
       ...AssistantUca.reactToSpeechRecognition(),
       ...promptReactTo,
       ...AssistantUca.reactToSpeechSynthesis(),
@@ -433,6 +465,17 @@ export class AssistantUca extends Uca<Body> {
       SpeechSynthesis as unknown as CapabilityConstructor,
       disposition,
     ];
+  }
+
+  private handlePageSnapshot(signal: Signal): void {
+    const {
+      value,
+    } = signal;
+    const payload = this.extractPayload<PageSnapshotPayload>(value);
+    if (!payload) {
+      return;
+    }
+    this.latestPageSnapshot = payload;
   }
 
   private handleRequestDownload(): void {
@@ -588,6 +631,41 @@ export class AssistantUca extends Uca<Body> {
             return;
           }
 
+          const domReflex = AssistantUca.resolveDirectDomAction(cleanText);
+          if (domReflex) {
+            console.info(
+              `[Nhiko:AssistantUca] Interacción DOM directa (<5ms) para "${cleanText}":`,
+              domReflex.domAction,
+            );
+            Prompt.saveConversationTurn(
+              {
+                user: cleanText,
+                assistant: domReflex.spokenResponse,
+                action: domReflex.action,
+              },
+              {
+                storageKey: ASSISTANT_MEMORY_STORAGE_KEY,
+                summarizerContext: ASSISTANT_SUMMARIZER_CONTEXT,
+              },
+            );
+            this.pulse(SignalType.STATE, {
+              mode: 'speaking',
+              caption: domReflex.spokenResponse,
+            });
+            this.pulse(SpeechSynthesisSignalType.SPEAK, {
+              text: domReflex.spokenResponse,
+              lang: DEFAULT_LANGUAGE,
+            });
+            this.pulse(SignalType.RESOLVED, {
+              transcript: cleanText,
+              action: domReflex.action,
+              navigationType: 'none',
+              domAction: domReflex.domAction,
+              spokenResponse: domReflex.spokenResponse,
+            });
+            return;
+          }
+
           const reflexMatch = REFLEX_COMMANDS.find(({ pattern }) =>
             pattern.test(cleanText),
           );
@@ -668,6 +746,8 @@ export class AssistantUca extends Uca<Body> {
       }),
     );
 
+    const activePropertyData = payload.propertyData ?? this.latestPageSnapshot;
+
     this.pulse(PromptSignalType.INFER_STREAM, {
       id: `stream:${Date.now()}`,
       stream: filteredStream,
@@ -676,7 +756,7 @@ export class AssistantUca extends Uca<Body> {
       limits: [...ASSISTANT_LIMITS],
       imagination: DEFAULT_IMAGINATION,
       context: {
-        ...(payload.propertyData && { propertyData: payload.propertyData }),
+        ...(activePropertyData && { propertyData: activePropertyData }),
         ...(payload.requirements && { requirements: payload.requirements }),
       },
       outputSchema: assistantInferenceSchema,
@@ -750,6 +830,184 @@ export class AssistantUca extends Uca<Body> {
       return;
     }
     this.processVoiceCommand(parsed.data);
+  }
+
+  private static resolveDirectDomAction(cleanText: string):
+    | {
+        action: CommandAction;
+        domAction: DomAction;
+        spokenResponse: string;
+      }
+    | undefined {
+    // 1. Scroll commands
+    if (/^(?:baja|bajar|desplaza(?:\s+hacia)?\s+abajo|m[aá]s\s+abajo)$/i.test(cleanText)) {
+      return {
+        action: 'navigate',
+        domAction: {
+          operation: 'scroll',
+          scrollDirection: 'down',
+        },
+        spokenResponse: 'Desplazando la vista hacia abajo para examinar más datos.',
+      };
+    }
+    if (/^(?:sube|subir|desplaza(?:\s+hacia)?\s+arriba|m[aá]s\s+arriba)$/i.test(cleanText)) {
+      return {
+        action: 'navigate',
+        domAction: {
+          operation: 'scroll',
+          scrollDirection: 'up',
+        },
+        spokenResponse: 'Subiendo hacia la parte superior de la página.',
+      };
+    }
+
+    // 2. Open Nth listing ("abre el primer piso", "entra en el segundo anuncio", "haz clic en el piso 3")
+    const openListingMatch = cleanText.match(
+      /^(?:abre|abrir|entra\s+en|ve\s+al?|ver|haz\s+clic\s+en|pulsa\s+en|selecciona)\s+(?:el\s+|la\s+)?(?:(primer|primero|primera|segundo|segunda|tercer|tercero|tercera|cuarto|cuarta|quinto|quinta|sexto|sexta)\s+(?:piso|anuncio|inmueble|vivienda|resultado)|(?:piso|anuncio|inmueble|vivienda|resultado)\s+(?:n[uú]mero\s+)?(\d+))$/i,
+    );
+    if (openListingMatch) {
+      const ordinalWord = openListingMatch[1]?.toLowerCase();
+      const numericIndex = openListingMatch[2]
+        ? Number(openListingMatch[2])
+        : ordinalWord
+          ? ORDINAL_INDEX_MAP[ordinalWord]
+          : undefined;
+
+      if (numericIndex && numericIndex >= 1 && numericIndex <= 50) {
+        return {
+          action: 'evaluate',
+          domAction: {
+            operation: 'open_listing',
+            listingIndex: numericIndex,
+          },
+          spokenResponse: `Abriendo el anuncio número ${numericIndex} para analizar sus características con detalle.`,
+        };
+      }
+    }
+
+    // 3. Sort listings ("ordena por los más baratos", "ordena por más recientes", "ordena por más grandes")
+    if (/\b(?:ordena|ordenar|ordenados?)\b/i.test(cleanText)) {
+      if (/\b(?:baratos?|menor\s+precio|precio\s+m[aá]s\s+bajo|econ[oó]micos?)\b/i.test(cleanText)) {
+        return {
+          action: 'sort',
+          domAction: {
+            operation: 'sort_listings',
+            sortBy: 'price_asc',
+          },
+          spokenResponse: 'Ordenando los pisos de menor a mayor precio para revisar las opciones más ajustadas.',
+        };
+      }
+      if (/\b(?:caros?|mayor\s+precio|precio\s+m[aá]s\s+alto)\b/i.test(cleanText)) {
+        return {
+          action: 'sort',
+          domAction: {
+            operation: 'sort_listings',
+            sortBy: 'price_desc',
+          },
+          spokenResponse: 'Ordenando los anuncios de mayor a menor precio.',
+        };
+      }
+      if (/\b(?:recientes?|[uú]ltimos?|nuevos?|novedades)\b/i.test(cleanText)) {
+        return {
+          action: 'sort',
+          domAction: {
+            operation: 'sort_listings',
+            sortBy: 'recent',
+          },
+          spokenResponse: 'Ordenando el listado por los anuncios publicados más recientemente.',
+        };
+      }
+      if (/\b(?:grandes?|m[aá]s\s+metros|superficie|tama[ñn]o)\b/i.test(cleanText)) {
+        return {
+          action: 'sort',
+          domAction: {
+            operation: 'sort_listings',
+            sortBy: 'size_desc',
+          },
+          spokenResponse: 'Ordenando las viviendas de mayor a menor superficie.',
+        };
+      }
+    }
+
+    // 4. Apply filters ("filtra hasta 300.000 euros con 3 habitaciones y terraza", "filtra con ascensor y garaje")
+    if (/^(?:filtra|filtrar|pon\s+filtro|aplica\s+filtro|solo\s+pisos\s+con)\b/i.test(cleanText)) {
+      const priceMatch = cleanText.match(
+        /(?:hasta|m[aá]ximo|menos\s+de)\s+(\d{1,3}(?:[.\s]?\d{3})*|\d+)\s*(?:mil\b|€|euros?)?/i,
+      );
+      let maxPrice: number | undefined;
+      if (priceMatch?.[1]) {
+        const rawNum = Number(priceMatch[1].replace(/[.\s]/g, ''));
+        if (!Number.isNaN(rawNum) && rawNum > 0) {
+          maxPrice =
+            /\bmil\b/i.test(priceMatch[0]) && rawNum < 1000
+              ? rawNum * 1000
+              : rawNum;
+        }
+      }
+
+      const roomsMatch = cleanText.match(
+        /(\d+)\s*(?:o\s+m[aá]s\s+)?(?:habitaciones|hab\b|dormitorios)/i,
+      );
+      const minRooms = roomsMatch?.[1] ? Number(roomsMatch[1]) : undefined;
+
+      const sqmMatch = cleanText.match(
+        /(\d+)\s*(?:metros|m2|m²)/i,
+      );
+      const minSqm = sqmMatch?.[1] ? Number(sqmMatch[1]) : undefined;
+
+      const extras: ExtraFeature[] = [];
+      if (/\b(?:terraza|balc[oó]n)\b/i.test(cleanText)) extras.push('terrace');
+      if (/\bascensor\b/i.test(cleanText)) extras.push('elevator');
+      if (/\b(?:garaje|parking|aparcamiento)\b/i.test(cleanText)) extras.push('garage');
+      if (/\bpiscina\b/i.test(cleanText)) extras.push('pool');
+      if (/\bexterior\b/i.test(cleanText)) extras.push('exterior');
+      if (/\baire\s+acondicionado\b/i.test(cleanText)) extras.push('air_conditioning');
+
+      if (maxPrice || minRooms || minSqm || extras.length > 0) {
+        const summaryParts: string[] = [];
+        if (maxPrice) summaryParts.push(`hasta ${maxPrice} euros`);
+        if (minRooms) summaryParts.push(`mínimo ${minRooms} habitaciones`);
+        if (minSqm) summaryParts.push(`desde ${minSqm} metros`);
+        if (extras.length > 0) summaryParts.push(`con ${extras.join(', ')}`);
+
+        return {
+          action: 'filter',
+          domAction: {
+            operation: 'apply_filters',
+            filters: {
+              ...(maxPrice && { maxPrice }),
+              ...(minRooms && { minRooms }),
+              ...(minSqm && { minSqm }),
+              ...(extras.length > 0 && { extras }),
+            },
+          },
+          spokenResponse: `Aplicando los filtros en la página ${summaryParts.join(', ')}.`,
+        };
+      }
+    }
+
+    // 5. Direct click on visible UI controls ("haz clic en ver mapa", "pulsa en aceptar cookies", "ver fotos")
+    const clickMatch = cleanText.match(
+      /^(?:haz\s+clic\s+en|clica\s+en|pulsa(?:\s+en|\s+el\s+bot[oó]n)?|dale\s+a(?:l\s+bot[oó]n)?)\s+(.+)$/i,
+    );
+    if (clickMatch?.[1]) {
+      const targetLabel = clickMatch[1]
+        .replace(/^(?:el\s+bot[oó]n\s+(?:de\s+)?|el\s+enlace\s+(?:de\s+)?)/i, '')
+        .replace(/[.,;!?]+$/g, '')
+        .trim();
+      if (targetLabel) {
+        return {
+          action: 'navigate',
+          domAction: {
+            operation: 'click_element',
+            targetLabel,
+          },
+          spokenResponse: `Pulsando sobre ${targetLabel} en la página.`,
+        };
+      }
+    }
+
+    return undefined;
   }
 
   private static resolveDirectNavigation(cleanText: string):
@@ -839,6 +1097,37 @@ export class AssistantUca extends Uca<Body> {
       return;
     }
 
+    const domReflex = AssistantUca.resolveDirectDomAction(cleanText);
+    if (domReflex) {
+      Prompt.saveConversationTurn(
+        {
+          user: cleanText,
+          assistant: domReflex.spokenResponse,
+          action: domReflex.action,
+        },
+        {
+          storageKey: ASSISTANT_MEMORY_STORAGE_KEY,
+          summarizerContext: ASSISTANT_SUMMARIZER_CONTEXT,
+        },
+      );
+      this.pulse(SignalType.STATE, {
+        mode: 'speaking',
+        caption: domReflex.spokenResponse,
+      });
+      this.pulse(SpeechSynthesisSignalType.SPEAK, {
+        text: domReflex.spokenResponse,
+        lang: DEFAULT_LANGUAGE,
+      });
+      this.pulse(SignalType.RESOLVED, {
+        transcript: cleanText,
+        action: domReflex.action,
+        navigationType: 'none',
+        domAction: domReflex.domAction,
+        spokenResponse: domReflex.spokenResponse,
+      });
+      return;
+    }
+
     // Nivel 1: Vía Refleja (Patrones directos instantáneos < 10ms)
     const reflexMatch = REFLEX_COMMANDS.find(({ pattern }) => pattern.test(cleanText));
     if (reflexMatch) {
@@ -907,6 +1196,7 @@ export class AssistantUca extends Uca<Body> {
       mode: 'thinking',
       caption: cleanText,
     });
+    const activePropertyData = payload.propertyData ?? this.latestPageSnapshot;
     this.pulse(PromptSignalType.INFER, {
       id: `command:${Date.now()}`,
       purpose: AssistantUca.purpose,
@@ -915,7 +1205,7 @@ export class AssistantUca extends Uca<Body> {
       imagination: DEFAULT_IMAGINATION,
       context: {
         transcript: cleanText,
-        ...(payload.propertyData && { propertyData: payload.propertyData }),
+        ...(activePropertyData && { propertyData: activePropertyData }),
         ...(payload.requirements && { requirements: payload.requirements }),
       },
       outputSchema: assistantInferenceSchema,
@@ -989,6 +1279,7 @@ export class AssistantUca extends Uca<Body> {
       navigationType: inference.navigationType,
       targetUrl: inference.targetUrl,
       searchQuery: inference.searchQuery,
+      domAction: inference.domAction,
       memorySummary: inference.memorySummary,
       updatedRequirements: inference.updatedRequirements,
     });

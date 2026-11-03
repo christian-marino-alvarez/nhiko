@@ -24,6 +24,7 @@ import {
   installedPayloadSchema,
   navigationCommandSchema,
   openPagePayloadSchema,
+  pageSnapshotPayloadSchema,
   streamReadyPayloadSchema,
   updatePayloadSchema,
 } from './schema.mts';
@@ -33,6 +34,7 @@ import {
   type Body,
   type NavigationCommand,
   type OpenPagePayload,
+  type PageSnapshotPayload,
   type UpdatePayload,
 } from './types.mts';
 
@@ -51,6 +53,12 @@ class EngineRunner extends ExtensioEngine {
 
   @property({ storage: AreaName.Session })
   accessor navigationCommand: Record<string, unknown> | null = null;
+
+  @property({ storage: AreaName.Session })
+  accessor shardCommand: Record<string, unknown> | null = null;
+
+  @property({ storage: AreaName.Session })
+  accessor pageSnapshot: Record<string, unknown> | null = null;
 
   @property({ storage: AreaName.Session })
   accessor transcriptStream: ReadableStream<unknown> | null = null;
@@ -124,10 +132,17 @@ class EngineContextRunner extends ExtensioContext {
   accessor navigationCommand: Record<string, unknown> | null = null;
 
   @property({ storage: AreaName.Session })
+  accessor shardCommand: Record<string, unknown> | null = null;
+
+  @property({ storage: AreaName.Session })
+  accessor pageSnapshot: Record<string, unknown> | null = null;
+
+  @property({ storage: AreaName.Session })
   accessor transcriptStream: ReadableStream<unknown> | null = null;
 
   public onRuntimeInstalled?: (reason: OnInstalledReasonType) => void;
   public onTranscriptStreamReady?: (stream: ReadableStream<unknown>) => void;
+  public onPageSnapshotChanged?: (snapshot: PageSnapshotPayload) => void;
 
   public constructor(namespace: string) {
     super(namespace);
@@ -152,6 +167,15 @@ class EngineContextRunner extends ExtensioContext {
     );
     if (isStream(streamCandidate) && streamCandidate instanceof ReadableStream) {
       this.onTranscriptStreamReady?.(streamCandidate);
+    }
+  }
+
+  @onChanged({ property: 'pageSnapshot', storage: AreaName.Session })
+  public handlePageSnapshotChanged(change: Change): void {
+    const rawSnapshot = change.newValue?.value;
+    const parsed = pageSnapshotPayloadSchema.safeParse(rawSnapshot);
+    if (parsed.success) {
+      this.onPageSnapshotChanged?.(parsed.data);
     }
   }
 }
@@ -209,6 +233,12 @@ export class Engine extends Capability<Body> {
         type: DataType.NAVIGATION_COMMAND_PAYLOAD,
         schema: navigationCommandSchema,
         description: 'Señal emitida en el Service Worker cuando el Asistente solicita ejecutar una navegación en las pestañas',
+      },
+      {
+        signal: SignalType.PAGE_SNAPSHOT,
+        type: DataType.PAGE_SNAPSHOT_PAYLOAD,
+        schema: pageSnapshotPayloadSchema,
+        description: 'Señal emitida en Offscreen cuando el Shard actualiza el resumen ultraligero del DOM de la página activa',
       },
       {
         signal: SignalType.UPDATED,
@@ -272,6 +302,8 @@ export class Engine extends Capability<Body> {
         this.emitInstalled(reason);
       ctxRunner.onTranscriptStreamReady = (stream: ReadableStream<unknown>) =>
         this.emitStreamReady(stream);
+      ctxRunner.onPageSnapshotChanged = (snapshot: PageSnapshotPayload) =>
+        this.emitPageSnapshot(snapshot);
       this.runner = ctxRunner;
       void ctxRunner.run();
     }
@@ -286,6 +318,7 @@ export class Engine extends Capability<Body> {
       }
       if (this.runner instanceof EngineContextRunner) {
         this.runner.onTranscriptStreamReady = undefined;
+        this.runner.onPageSnapshotChanged = undefined;
       }
       this.runner.stop();
     }
@@ -301,6 +334,7 @@ export class Engine extends Capability<Body> {
       status,
       assistantState,
       navigationCommand,
+      shardCommand,
     } = this.extractPayload<UpdatePayload>(value) ?? {};
     if (!this.runner) {
       return;
@@ -317,11 +351,15 @@ export class Engine extends Capability<Body> {
     if (navigationCommand) {
       this.runner.navigationCommand = navigationCommand;
     }
+    if (shardCommand) {
+      this.runner.shardCommand = shardCommand;
+    }
     this.pulse(SignalType.UPDATED, {
       disposition,
       status,
       assistantState,
       navigationCommand,
+      shardCommand,
     });
   }
 
@@ -359,5 +397,9 @@ export class Engine extends Capability<Body> {
   private emitNavigationCommand(cmd: NavigationCommand): void {
     console.info('[Nhiko:Engine:SW] Emitiendo señal engine.navigation-command hacia NhikoUca:', cmd);
     this.pulse(SignalType.NAVIGATION_COMMAND, cmd);
+  }
+
+  private emitPageSnapshot(snapshot: PageSnapshotPayload): void {
+    this.pulse(SignalType.PAGE_SNAPSHOT, snapshot);
   }
 }
