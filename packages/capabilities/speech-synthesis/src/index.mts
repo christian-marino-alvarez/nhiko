@@ -103,7 +103,7 @@ export class SpeechSynthesis extends Capability<Body> {
     if (voiceName && voiceName in NEURAL_VOICE_CATALOG) {
       return voiceName as NeuralTtsVoiceIdType;
     }
-    return NeuralTtsVoiceId.SharvardEs;
+    return NeuralTtsVoiceId.DavefxEs;
   }
 
   public constructor(id: string = __ID__) {
@@ -117,8 +117,12 @@ export class SpeechSynthesis extends Capability<Body> {
     if (typeof globalThis.speechSynthesis !== 'undefined') {
       globalThis.speechSynthesis.getVoices();
     }
+    void NeuralTts.prefetchAudio(
+      '¡Hola! Soy Nhiko, tu asistente inmobiliario personal. Encantado de acompañarte hoy; dime qué piso o qué web te gustaría que veamos juntos.',
+      DEFAULT_LANGUAGE,
+    );
     console.info(
-      '[Nhiko:SpeechSynthesis] Motor NeuralTts Español de España (es-ES) inicializado con cadena de audio cálida WebAudio.',
+      '[Nhiko:SpeechSynthesis] Motor NeuralTts Español de España (es-ES, voz masculina natural) inicializado y saludo de sesión pre-cacheado.',
     );
   }
 

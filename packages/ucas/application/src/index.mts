@@ -676,11 +676,9 @@ export class NhikoUca extends Uca<Body> {
 
   private handlePageStartAssistant(): void {
     this.pulse(DocumentPipSignalType.OPEN, {
-      mode: 'listening',
-      caption: 'NHIKO // ESCUCHANDO...',
-    });
-    this.pulse(AssistantSignalType.START_LISTENING, {
-      lang: DEFAULT_LANGUAGE,
+      mode: 'speaking',
+      caption:
+        '¡Hola! Soy Nhiko, tu asistente inmobiliario personal. Encantado de acompañarte hoy; dime qué piso o qué web te gustaría que veamos juntos.',
     });
   }
 

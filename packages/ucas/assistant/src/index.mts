@@ -63,6 +63,7 @@ import {
   PROMPT_CAPABILITY_ID,
   REFLEX_COMMANDS,
   REFLEX_STOP_PATTERNS,
+  SESSION_GREETING,
   SPEECH_RECOGNITION_CAPABILITY_ID,
   SPEECH_SYNTHESIS_CAPABILITY_ID,
 } from './constants.mts';
@@ -521,11 +522,20 @@ export class AssistantUca extends Uca<Body> {
 
     const payload = parsed.data;
     console.info(
-      '[Nhiko:AssistantUca] ReadableStream recibido en Offscreen -> conectando vía filtro reflejo (<5ms) a Prompt (prompt.infer-stream)...',
+      '[Nhiko:AssistantUca] ReadableStream recibido en Offscreen -> presentando a Nhiko en la sesión y conectando vía filtro reflejo (<5ms) a Prompt (prompt.infer-stream)...',
     );
+    Prompt.saveConversationTurn({
+      user: '[Inicio de sesión]',
+      assistant: SESSION_GREETING,
+      action: 'evaluate',
+    });
     this.pulse(SignalType.STATE, {
-      mode: 'listening',
-      caption: 'STREAM DE VOZ CONECTADO',
+      mode: 'speaking',
+      caption: SESSION_GREETING,
+    });
+    this.pulse(SpeechSynthesisSignalType.SPEAK, {
+      text: SESSION_GREETING,
+      lang: DEFAULT_LANGUAGE,
     });
 
     const filteredStream = payload.stream.pipeThrough(
@@ -728,7 +738,7 @@ export class AssistantUca extends Uca<Body> {
         return {
           navigationType: 'search_google',
           searchQuery: query,
-          spokenResponse: `Buscando ${query} en Google.`,
+          spokenResponse: `¡Por supuesto! Buscando ${query} en Google ahora mismo.`,
         };
       }
     }
@@ -742,7 +752,7 @@ export class AssistantUca extends Uca<Body> {
         return {
           navigationType: 'open_url',
           targetUrl: site,
-          spokenResponse: `Abriendo ${site}.`,
+          spokenResponse: `¡Claro que sí! Abriendo ${site} para ti.`,
         };
       }
     }

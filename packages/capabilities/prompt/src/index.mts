@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { NeuralTts } from '@extensio/driver-neural-tts';
 import {
   Prompt as PromptDriver,
   PromptAvailability,
@@ -480,7 +481,13 @@ export class Prompt extends Capability<Body> {
         percent: 25,
       });
       try {
-        await this.ensureBaseSession();
+        await Promise.all([
+          this.ensureBaseSession(),
+          NeuralTts.prefetchAudio(
+            '¡Hola! Soy Nhiko, tu asistente inmobiliario personal. Encantado de acompañarte hoy; dime qué piso o qué web te gustaría que veamos juntos.',
+            DEFAULT_LANGUAGE,
+          ),
+        ]);
       } catch (err) {
         console.warn(`[Nhiko:Prompt] (${this.id}) Aviso al precalentar sesión:`, err);
       }
@@ -529,9 +536,15 @@ export class Prompt extends Capability<Body> {
         );
 
         if (Prompt.isOffscreenContext()) {
-          await this.ensureBaseSession(payload.imagination, payload.topK).catch(
-            () => undefined,
-          );
+          await Promise.all([
+            this.ensureBaseSession(payload.imagination, payload.topK).catch(
+              () => undefined,
+            ),
+            NeuralTts.prefetchAudio(
+              '¡Hola! Soy Nhiko, tu asistente inmobiliario personal. Encantado de acompañarte hoy; dime qué piso o qué web te gustaría que veamos juntos.',
+              DEFAULT_LANGUAGE,
+            ).catch(() => undefined),
+          ]);
         } else {
           // En la Page (Start Page), dejamos que Offscreen precaliente la sesión y gramática GBNF en GPU sin competir
           await new Promise((resolve) => setTimeout(resolve, 650));
