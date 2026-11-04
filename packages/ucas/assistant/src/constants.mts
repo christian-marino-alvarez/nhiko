@@ -6,6 +6,8 @@ export const ASSISTANT_NAME = 'Nhiko';
 
 export const PROMPT_CAPABILITY_ID = 'prompt';
 
+export const SPEECH_RECOGNITION_CAPABILITY_ID = 'speech-recognition';
+
 export const TELEMETRY_CAPABILITY_ID = 'telemetry';
 
 export const DEFAULT_LANGUAGE = 'es-ES';

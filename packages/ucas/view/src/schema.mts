@@ -5,26 +5,12 @@ import { eventContextSchema } from '@nhiko/capability-web-component/schema';
 export const componentTypeSchema = z.enum([
   'box',
   'card',
-  'list',
   'heading',
   'paragraph',
-  'separator',
   'symbol',
-  'status',
   'progress',
   'picture',
-  'chip',
   'action',
-  'access',
-  'input',
-  'toggle',
-  'choice',
-  'slider',
-  'range',
-  'quantity',
-  'moment',
-  'dialog',
-  'toast',
 ]);
 
 export const componentQualitiesSchema = visualQualitiesSchema.pick({

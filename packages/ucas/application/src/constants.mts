@@ -18,7 +18,6 @@ export const DEFAULT_AIM_BODY = {
 
 export const COMMUNICATION_CAPABILITY_ID = 'communication';
 export const ENGINE_CAPABILITY_ID = 'engine';
-export const SHARD_CAPABILITY_ID = 'shard';
 export const TELEMETRY_CAPABILITY_ID = 'telemetry';
 export const DOCUMENT_PIP_CAPABILITY_ID = 'document-pip';
 export const SETUP_UCA_ID = 'setup';

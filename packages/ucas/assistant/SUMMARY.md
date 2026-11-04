@@ -5,13 +5,16 @@
 - **Source Files**: `src/constants.mts`, `src/index.mts`, `src/schema.mts`, `src/types.mts`
 - **Purpose**: Actuar como Nhiko, un asesor inmobiliario personal sereno, cauto, minucioso y profundamente empático integrado localmente en el navegador del usuario para acompañarle en la búsqueda, análisis, comparación y elección de su próximo piso.
 - **AIM**: Generar la respuesta hablada (speakText para speechSynth y Picture-in-Picture) y las acciones estructuradas (actions) de Nhiko ante el usuario, comenzando por presentarse con serenidad, cercanía, rigor inmobiliario y privacidad total en su propio idioma.
-- **Cataloged Children (`catalog()`)**: Prompt (`@nhiko/capability-prompt`), Telemetry (`@nhiko/capability-telemetry`)
+- **Cataloged Children (`catalog()`)**: Prompt (`@nhiko/capability-prompt`), SpeechRecognition (`@nhiko/capability-speech-recognition`), Telemetry (`@nhiko/capability-telemetry`)
 
 ## Signal Contract (`SignalType`)
 - `SignalType.PREPARE` = `"assistant.prepare"`
 - `SignalType.READY` = `"assistant.ready"`
 - `SignalType.INTRODUCE` = `"assistant.introduce"`
 - `SignalType.INTERACT` = `"assistant.interact"`
+- `SignalType.LISTEN` = `"assistant.listen"`
+- `SignalType.STOP_LISTENING` = `"assistant.stop-listening"`
+- `SignalType.LISTENING` = `"assistant.listening"`
 - `SignalType.PRESENTED` = `"assistant.presented"`
 - `SignalType.RESPONDED` = `"assistant.responded"`
 - `SignalType.ERROR` = `"assistant.error"`
@@ -24,7 +27,14 @@
 | `SignalType.PREPARE` | `handlePrepare` | `DataType.PREPARE_PAYLOAD` | `preparePayloadSchema` | Precalentar la sesión de LanguageModel y pre-generar en segundo plano la presentación inicial de Nhiko para que esté lista instantáneamente al pulsar Start |
 | `SignalType.INTRODUCE` | `handleIntroduce` | `DataType.INTRODUCE_PAYLOAD` | `introducePayloadSchema` | Solicitar a la capacidad Prompt la inferencia inicial para que el asistente se presente como Nhiko devolviendo { speakText, actions } |
 | `SignalType.INTERACT` | `handleInteract` | `DataType.INTERACT_PAYLOAD` | `interactPayloadSchema` | Procesar el texto del usuario y generar la respuesta de Nhiko con { speakText, actions } |
-| `PromptSignalType.AVAILABILITY` | `handlePromptAvailability` | `PromptDataType.AVAILABILITY_RESULT` | `promptAvailabilityResultSchema` | Confirmar la disponibilidad y precalentamiento de la sesión de LanguageModel durante assistant.prepare y dejar lista la presentación inicial de Nhiko |
+| `SignalType.LISTEN` | `handleListen` | `DataType.LISTEN_PAYLOAD` | `listenPayloadSchema` | Iniciar la escucha de la voz del participante mediante SpeechRecognition |
+| `SignalType.STOP_LISTENING` | `handleStopListening` | `DataType.STOP_LISTENING_PAYLOAD` | `stopListeningPayloadSchema` | Detener la escucha de la voz del participante en SpeechRecognition |
+| `SpeechRecognitionSignalType.STARTED` | `handleSpeechRecognitionStarted` | `SpeechRecognitionDataType.STATUS_PAYLOAD` | `speechRecognitionStatusPayloadSchema` | Confirmar que SpeechRecognition está escuchando activamente al participante |
+| `SpeechRecognitionSignalType.TRANSCRIPT` | `handleSpeechRecognitionTranscript` | `SpeechRecognitionDataType.TRANSCRIPT_PAYLOAD` | `speechRecognitionTranscriptPayloadSchema` | Recibir la transcripción de voz del participante desde SpeechRecognition y lanzar la respuesta de Nhiko en streaming cuando es final |
+| `SpeechRecognitionSignalType.STOPPED` | `handleSpeechRecognitionStopped` | `SpeechRecognitionDataType.STATUS_PAYLOAD` | `speechRecognitionStatusPayloadSchema` | Confirmar que SpeechRecognition ha detenido la escucha del participante |
+| `SpeechRecognitionSignalType.ERROR` | `handleSpeechRecognitionError` | `SpeechRecognitionDataType.ERROR_PAYLOAD` | `speechRecognitionErrorPayloadSchema` | Gestionar errores emitidos por SpeechRecognition durante la escucha del participante |
+| `PromptSignalType.AVAILABILITY` | `handlePromptAvailability` | `PromptDataType.AVAILABILITY_RESULT` | `promptAvailabilityResultSchema` | Confirmar la disponibilidad y precalentamiento de la sesión de LanguageModel durante assistant.prepare y disparar la generación en streaming de la presentación inicial de Nhiko |
+| `PromptSignalType.STREAMED` | `handlePromptStreamed` | `PromptDataType.STREAM_RESULT` | `promptStreamResultSchema` | Consumir en streaming el ReadableStream<string> de la capacidad Prompt para leer progresivamente la respuesta de Nhiko ({ speakText, actions }) |
 | `PromptSignalType.INFERRED` | `handlePromptInferred` | `PromptDataType.INFER_RESULT` | `promptInferResultSchema` | Recibir la respuesta estructurada { speakText, actions } generada por el modelo local desde la capacidad Prompt y actualizar la disposición |
 | `PromptSignalType.ERROR` | `handlePromptError` | `PromptDataType.ERROR` | `promptErrorPayloadSchema` | Aplicar la presentación de respaldo de Nhiko con { speakText, actions } si la capacidad Prompt falla o no está disponible |
 
@@ -32,7 +42,11 @@
 | Signal | DataType | Schema | Description |
 | :--- | :--- | :--- | :--- |
 | `PromptSignalType.PREPARE` | `PromptDataType.PREPARE_PAYLOAD` | `promptPreparePayloadSchema` | Solicitar a la capacidad Prompt la creación y precalentamiento de la sesión de LanguageModel |
+| `PromptSignalType.STREAM` | `PromptDataType.INFER_PAYLOAD` | `promptInferPayloadSchema` | Solicitar a la capacidad Prompt la generación en streaming de la respuesta de Nhiko con el esquema { speakText, actions } |
 | `PromptSignalType.INFER` | `PromptDataType.INFER_PAYLOAD` | `promptInferPayloadSchema` | Enviar la configuración ontológica de Nhiko y el esquema { speakText, actions } a la capacidad Prompt |
+| `SpeechRecognitionSignalType.START` | `SpeechRecognitionDataType.START_PAYLOAD` | `speechRecognitionStartPayloadSchema` | Solicitar a SpeechRecognition iniciar la escucha de la voz del participante |
+| `SpeechRecognitionSignalType.STOP` | `SpeechRecognitionDataType.STOP_PAYLOAD` | `speechRecognitionStopPayloadSchema` | Solicitar a SpeechRecognition detener la escucha de la voz del participante |
+| `SignalType.LISTENING` | `DataType.LISTENING_PAYLOAD` | `listeningPayloadSchema` | Notificar el estado activo de escucha de voz del participante |
 | `SignalType.READY` | `DataType.READY_PAYLOAD` | `readyPayloadSchema` | Confirmar que el precalentamiento de la sesión y la presentación inicial de Nhiko (`speakText`, `presentation`, `heading`, `actions`) están listos para habilitar el botón Start en OnboardingUca y abrir Document PiP directamente sin estado de preparación |
 | `SignalType.PRESENTED` | `DataType.PRESENTED_PAYLOAD` | `presentedPayloadSchema` | Emitir la presentación inicial de Nhiko con speakText (para speechSynth y PiP) y el array actions |
 | `SignalType.RESPONDED` | `DataType.RESPONDED_PAYLOAD` | `respondedPayloadSchema` | Emitir la respuesta de Nhiko ante una consulta del usuario con speakText y actions |

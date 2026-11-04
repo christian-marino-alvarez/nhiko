@@ -62,6 +62,25 @@ export const interactPayloadSchema = z.object({
   context: z.string().optional(),
 });
 
+export const listenPayloadSchema = z
+  .object({
+    language: z.string().optional(),
+    continuous: z.boolean().optional(),
+    interimResults: z.boolean().optional(),
+  })
+  .optional();
+
+export const stopListeningPayloadSchema = z
+  .object({
+    abort: z.boolean().optional(),
+  })
+  .optional();
+
+export const listeningPayloadSchema = z.object({
+  listening: z.boolean(),
+  language: z.string().optional(),
+});
+
 export const presentedPayloadSchema = z.object({
   speakText: z.string().min(1),
   actions: z.array(assistantActionSchema),
@@ -103,6 +122,9 @@ export type PreparePayload = z.infer<typeof preparePayloadSchema>;
 export type ReadyPayload = z.infer<typeof readyPayloadSchema>;
 export type IntroducePayload = z.infer<typeof introducePayloadSchema>;
 export type InteractPayload = z.infer<typeof interactPayloadSchema>;
+export type ListenPayload = z.infer<typeof listenPayloadSchema>;
+export type StopListeningPayload = z.infer<typeof stopListeningPayloadSchema>;
+export type ListeningPayload = z.infer<typeof listeningPayloadSchema>;
 export type PresentedPayload = z.infer<typeof presentedPayloadSchema>;
 export type RespondedPayload = z.infer<typeof respondedPayloadSchema>;
 export type ErrorPayload = z.infer<typeof errorPayloadSchema>;

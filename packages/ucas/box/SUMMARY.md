@@ -4,8 +4,8 @@
 - **ID**: `box`
 - **Source Files**: `src/constants.mts`, `src/index.mts`, `src/schema.mts`, `src/types.mts`
 - **Purpose**: Contenedor espacial autónomo que agrupa, distribuye y alinea componentes o subregiones mediante cualidades de dimensión, flujo y ritmo espacial
-- **AIM**: Articular agrupaciones estructurales limpias en fila, columna o cuadrícula (qualities: direction, division, gap, alignment, distribution) sin texto propio directo (sin content), organizando ergonómicamente la lectura e interacción de sus componentes hijos y gestionando el estado de carga (skeleton)
-- **Cataloged Children (`catalog()`)**: Css (`@nhiko/capability-css`), Material (`@nhiko/capability-material`), Skeleton (`@nhiko/capability-skeleton`), WebComponent (`@nhiko/capability-web-component`)
+- **AIM**: Articular agrupaciones estructurales limpias en fila, columna o cuadrícula (qualities: direction, division, gap, alignment, distribution) sin texto propio directo (sin content), organizando ergonómicamente la lectura e interacción de sus componentes hijos
+- **Cataloged Children (`catalog()`)**: Css (`@nhiko/capability-css`), Material (`@nhiko/capability-material`), WebComponent (`@nhiko/capability-web-component`)
 
 ## Signal Contract (`SignalType`)
 - `SignalType.RENDER` = `"box.render"`
@@ -21,8 +21,8 @@
 | Signal | Handler | DataType | Schema | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `DispositionSignal.UPDATED` | `handleUpdated` | `DataType.BODY` | `bodySchema` | Continuar el flujo reactivo del contenedor espacial tras actualizar su disposición |
-| `SignalType.RENDER` | `handleRender` | `DataType.BODY` | `bodySchema` | Materializar el contenedor espacial en el DOM aplicando sus cualidades y estado de skeleton |
-| `SignalType.UPDATE` | `handleUpdate` | `DataType.BODY` | `bodySchema` | Actualizar las cualidades, el contenido o el estado de skeleton del contenedor espacial |
+| `SignalType.RENDER` | `handleRender` | `DataType.BODY` | `bodySchema` | Materializar el contenedor espacial en el DOM aplicando sus cualidades |
+| `SignalType.UPDATE` | `handleUpdate` | `DataType.BODY` | `bodySchema` | Actualizar las cualidades o el contenido del contenedor espacial |
 | `SignalType.REMOVE` | `handleRemove` | `DataType.BODY` | `bodySchema` | Eliminar el contenedor espacial y sus reglas de estilo asociadas del DOM |
 | `WebComponentSignalType.RENDERED` | `handleWebComponentRendered` | `DataType.BODY` | `bodySchema` | Confirmación de elemento del contenedor espacial renderizado en el DOM |
 | `WebComponentSignalType.UPDATED` | `handleWebComponentModified` | `DataType.BODY` | `bodySchema` | Confirmación de elemento del contenedor espacial actualizado en el DOM |
@@ -36,10 +36,6 @@
 | `CssSignalType.APPLIED` | `handleCssApplied` | `DataType.BODY` | `bodySchema` | Confirmación de regla CSS aplicada al elemento en el DOM |
 | `CssSignalType.REMOVED` | `handleCssRemoved` | `DataType.BODY` | `bodySchema` | Confirmación de reglas CSS retiradas del elemento en el DOM |
 | `CssSignalType.ERROR` | `handleCssError` | `DataType.ERROR` | `errorSchema` | Error emitido por la capacidad de estilos CSS |
-| `SkeletonSignalType.MOUNTED` | `handleSkeletonMounted` | `DataType.BODY` | `bodySchema` | Confirmación de hoja de estilos de skeleton montada en el documento |
-| `SkeletonSignalType.SHOWN` | `handleSkeletonShown` | `DataType.BODY` | `bodySchema` | Confirmación de marcador visual de carga renderizado en el contenedor |
-| `SkeletonSignalType.REMOVED` | `handleSkeletonRemoved` | `DataType.BODY` | `bodySchema` | Confirmación de marcador visual de carga retirado del contenedor |
-| `SkeletonSignalType.ERROR` | `handleSkeletonError` | `DataType.ERROR` | `errorSchema` | Error emitido por la capacidad de skeleton |
 
 ## Disposition Outputs (`outputs`)
 | Signal | DataType | Schema | Description |

@@ -30,25 +30,25 @@ import {
   SignalType as EngineSignalType,
   type InstalledPayload,
 } from '@nhiko/capability-engine/types';
-import { Shard } from '@nhiko/capability-shard';
-import { mountPayloadSchema } from '@nhiko/capability-shard/schema';
-import {
-  DataType as ShardDataType,
-  SignalType as ShardSignalType,
-} from '@nhiko/capability-shard/types';
 import { Telemetry } from '@nhiko/capability-telemetry';
 import { AssistantUca } from '@nhiko/uca-assistant';
 import {
+  interactPayloadSchema as assistantInteractPayloadSchema,
   introducePayloadSchema as assistantIntroducePayloadSchema,
+  listeningPayloadSchema as assistantListeningPayloadSchema,
+  listenPayloadSchema as assistantListenPayloadSchema,
   preparePayloadSchema as assistantPreparePayloadSchema,
   presentedPayloadSchema as assistantPresentedPayloadSchema,
   readyPayloadSchema as assistantReadyPayloadSchema,
   respondedPayloadSchema as assistantRespondedPayloadSchema,
+  stopListeningPayloadSchema as assistantStopListeningPayloadSchema,
 } from '@nhiko/uca-assistant/schema';
 import {
   DataType as AssistantDataType,
   SignalType as AssistantSignalType,
+  type InteractPayload as AssistantInteractPayload,
   type IntroducePayload as AssistantIntroducePayload,
+  type ListeningPayload as AssistantListeningPayload,
   type PreparePayload as AssistantPreparePayload,
   type PresentedPayload as AssistantPresentedPayload,
   type ReadyPayload as AssistantReadyPayload,
@@ -100,7 +100,6 @@ import {
   ONBOARDING_UCA_ID,
   SETUP_PAGE_PATH,
   SETUP_UCA_ID,
-  SHARD_CAPABILITY_ID,
   TELEMETRY_CAPABILITY_ID,
 } from './constants.mts';
 import { bodySchema } from './schema.mts';
@@ -110,6 +109,7 @@ const SUBSCRIBED_COMMUNICATION_EVENTS = [
   AssistantSignalType.PREPARE,
   AssistantSignalType.READY,
   AssistantSignalType.INTRODUCE,
+  AssistantSignalType.INTERACT,
   AssistantSignalType.PRESENTED,
   AssistantSignalType.RESPONDED,
 ] as const;
@@ -124,6 +124,8 @@ export class NhikoUca extends Uca<Body> {
   private cachedReadyPresentation?: AssistantPresentedPayload;
   private onboardingRenderedInContext = false;
   private syncedAssistantReadyLanguage?: string;
+  private pendingListenAfterPresent = false;
+  private pendingStopListeningAfterClose = false;
 
   public static override disposition: Disposition<Body> = {
     aim: {
@@ -139,7 +141,6 @@ export class NhikoUca extends Uca<Body> {
         ...NhikoUca.reactToTelemetry(),
         ...NhikoUca.reactToCommunication(),
         ...NhikoUca.reactToEngine(),
-        ...NhikoUca.reactToShard(),
         ...NhikoUca.reactToDocumentPip(),
         ...NhikoUca.reactToSetup(),
         ...NhikoUca.reactToOnboarding(),
@@ -220,6 +221,14 @@ export class NhikoUca extends Uca<Body> {
         handler: NhikoUca.prototype.handleOnboardingEvent,
       },
       {
+        signal: OnboardingSignalType.PRESENTED,
+        type: OnboardingDataType.PRESENT_PAYLOAD,
+        schema: onboardingPresentPayloadSchema,
+        description:
+          'Iniciar la escucha de la voz del participante en AssistantUca una vez reflejada la presentación en OnboardingUca',
+        handler: NhikoUca.prototype.handleOnboardingPresented,
+      },
+      {
         signal: DocumentPipSignalType.OPENED,
         type: DocumentPipDataType.STATE_PAYLOAD,
         schema: documentPipStatePayloadSchema,
@@ -266,6 +275,22 @@ export class NhikoUca extends Uca<Body> {
         description:
           'Recibir la respuesta { speakText, actions } de AssistantUca y mostrarla en la ventana Document PiP junto al texto del usuario',
         handler: NhikoUca.prototype.handleAssistantResponded,
+      },
+      {
+        signal: AssistantSignalType.INTERACT,
+        type: AssistantDataType.INTERACT_PAYLOAD,
+        schema: assistantInteractPayloadSchema,
+        description:
+          'Recibir la transcripción de voz capturada por AssistantUca y sincronizarla hacia Offscreen mediante Communication',
+        handler: NhikoUca.prototype.handleAssistantInteract,
+      },
+      {
+        signal: AssistantSignalType.LISTENING,
+        type: AssistantDataType.LISTENING_PAYLOAD,
+        schema: assistantListeningPayloadSchema,
+        description:
+          'Actualizar el estado de la ventana Document PiP cuando AssistantUca activa o detiene la escucha de voz',
+        handler: NhikoUca.prototype.handleAssistantListening,
       },
     ],
     outputs: [
@@ -361,10 +386,25 @@ export class NhikoUca extends Uca<Body> {
           'Ordenar a AssistantUca presentarse como Nhiko devolviendo { speakText, actions } tras abrir Document PiP',
       },
       {
-        signal: ShardSignalType.MOUNT,
-        type: ShardDataType.MOUNT_PAYLOAD,
-        schema: mountPayloadSchema,
-        description: 'Montar y sincronizar el ámbito Shard en la página activa',
+        signal: AssistantSignalType.INTERACT,
+        type: AssistantDataType.INTERACT_PAYLOAD,
+        schema: assistantInteractPayloadSchema,
+        description:
+          'Ordenar a AssistantUca en Offscreen procesar la transcripción de voz del participante y responder en streaming',
+      },
+      {
+        signal: AssistantSignalType.LISTEN,
+        type: AssistantDataType.LISTEN_PAYLOAD,
+        schema: assistantListenPayloadSchema,
+        description:
+          'Ordenar a AssistantUca iniciar la escucha de voz del participante mediante SpeechRecognition',
+      },
+      {
+        signal: AssistantSignalType.STOP_LISTENING,
+        type: AssistantDataType.STOP_LISTENING_PAYLOAD,
+        schema: assistantStopListeningPayloadSchema,
+        description:
+          'Ordenar a AssistantUca detener la escucha de voz del participante',
       },
     ],
   };
@@ -400,18 +440,6 @@ export class NhikoUca extends Uca<Body> {
           EngineSignalType.INSTALLED,
           EngineSignalType.OPENED,
           EngineSignalType.ACTION_CLICKED,
-        ];
-  }
-
-  private static reactToShard(): string[] {
-    const {
-      reactTo = [],
-    } = Shard.disposition;
-    return reactTo.length === 0
-      ? []
-      : [
-          ...reactTo,
-          ShardSignalType.MOUNTED,
         ];
   }
 
@@ -477,6 +505,8 @@ export class NhikoUca extends Uca<Body> {
               signal !== DispositionSignal.UPDATED,
           ),
           AssistantSignalType.READY,
+          AssistantSignalType.INTERACT,
+          AssistantSignalType.LISTENING,
           AssistantSignalType.PRESENTED,
           AssistantSignalType.RESPONDED,
           AssistantSignalType.ERROR,
@@ -492,7 +522,6 @@ export class NhikoUca extends Uca<Body> {
       this.catalogTelemetry(),
       this.catalogCommunication(),
       this.catalogEngine(),
-      this.catalogShard(),
       this.catalogDocumentPip(),
       this.catalogSetup(),
       this.catalogOnboarding(),
@@ -542,21 +571,6 @@ export class NhikoUca extends Uca<Body> {
     );
     return [
       Engine as unknown as CapabilityConstructor,
-      disposition,
-    ];
-  }
-
-  private catalogShard(): Cooky[number] {
-    const disposition = this.createDisposition(
-      Shard.disposition,
-      Shard.AIM,
-      SHARD_CAPABILITY_ID,
-      {
-        namespace: __ID__,
-      },
-    );
-    return [
-      Shard as unknown as CapabilityConstructor,
       disposition,
     ];
   }
@@ -741,6 +755,22 @@ export class NhikoUca extends Uca<Body> {
         );
         break;
 
+      case 'interacting':
+        if (userText) {
+          this.pulse(
+            CommunicationSignalType.SET,
+            {
+              event: AssistantSignalType.INTERACT,
+              value: {
+                ...(language && { language }),
+                userText,
+              },
+            },
+            communicationTargetId,
+          );
+        }
+        break;
+
       case 'presented':
         if (speakText) {
           this.pulse(
@@ -791,7 +821,14 @@ export class NhikoUca extends Uca<Body> {
     const changed = this.extractPayload<CommunicationChangedPayload>(value);
     const isOnboardingContext =
       (OnboardingUca.disposition.reactTo ?? []).length > 0;
-    if (
+    if (this.pendingStopListeningAfterClose) {
+      this.pendingStopListeningAfterClose = false;
+      this.pulse(
+        AssistantSignalType.STOP_LISTENING,
+        {},
+        `${this.id}:${ASSISTANT_UCA_ID}`,
+      );
+    } else if (
       changed?.event === AssistantSignalType.READY &&
       isOnboardingContext &&
       !DocumentPip.isOpen()
@@ -890,6 +927,28 @@ export class NhikoUca extends Uca<Body> {
             },
             `${this.id}:${ASSISTANT_UCA_ID}`,
           );
+        }
+        break;
+      }
+
+      case AssistantSignalType.INTERACT: {
+        if (isAssistantContext) {
+          const payload =
+            typeof rawValue === 'object' && rawValue !== null
+              ? (rawValue as AssistantInteractPayload)
+              : undefined;
+          if (payload?.userText) {
+            const language = payload.language ?? this.body?.language;
+            this.pulse(
+              AssistantSignalType.INTERACT,
+              {
+                ...(payload.context && { context: payload.context }),
+                ...(language && { language }),
+                userText: payload.userText,
+              },
+              `${this.id}:${ASSISTANT_UCA_ID}`,
+            );
+          }
         }
         break;
       }
@@ -1087,6 +1146,7 @@ export class NhikoUca extends Uca<Body> {
           ...(this.body?.userText && { userText: this.body.userText }),
         };
       this.cachedReadyPresentation = presentationPayload;
+      this.pendingListenAfterPresent = true;
       this.pulse(
         OnboardingSignalType.PRESENT,
         presentationPayload,
@@ -1104,6 +1164,7 @@ export class NhikoUca extends Uca<Body> {
     if (this.pendingPresentation) {
       const payload = this.pendingPresentation;
       this.pendingPresentation = undefined;
+      this.pendingListenAfterPresent = true;
       this.pulse(
         OnboardingSignalType.PRESENT,
         payload,
@@ -1112,11 +1173,58 @@ export class NhikoUca extends Uca<Body> {
     }
   }
 
+  private handleOnboardingPresented(): void {
+    if (this.pendingListenAfterPresent && DocumentPip.isOpen()) {
+      this.pendingListenAfterPresent = false;
+      const language =
+        this.body?.language ?? this.syncedAssistantReadyLanguage;
+      this.pulse(
+        AssistantSignalType.LISTEN,
+        {
+          ...(language && { language }),
+        },
+        `${this.id}:${ASSISTANT_UCA_ID}`,
+      );
+    }
+  }
+
   private handleDocumentPipClosed(): void {
     this.pendingPresentation = undefined;
+    this.pendingListenAfterPresent = false;
+    this.pendingStopListeningAfterClose = true;
     this.updateDispositionBody({
       status: 'assistant-ready',
     });
+  }
+
+  private handleAssistantInteract(signal: Signal): void {
+    const {
+      value,
+    } = signal;
+    const payload = this.extractPayload<AssistantInteractPayload>(value);
+    if (payload?.userText) {
+      this.updateDispositionBody({
+        ...(payload.language && { language: payload.language }),
+        status: 'interacting',
+        userText: payload.userText,
+      });
+    }
+  }
+
+  private handleAssistantListening(signal: Signal): void {
+    const {
+      value,
+    } = signal;
+    const payload = this.extractPayload<AssistantListeningPayload>(value);
+    if (payload?.listening && DocumentPip.isOpen()) {
+      this.pulse(
+        DocumentPipSignalType.UPDATE,
+        {
+          mode: 'listening',
+        },
+        `${this.id}:${DOCUMENT_PIP_CAPABILITY_ID}`,
+      );
+    }
   }
 
   private handleAssistantReady(signal: Signal): void {

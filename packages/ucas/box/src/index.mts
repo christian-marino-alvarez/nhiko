@@ -8,8 +8,6 @@ import {
   SignalType as MaterialSignalType,
   type ResolvedQualities,
 } from '@nhiko/capability-material/types';
-import { Skeleton } from '@nhiko/capability-skeleton';
-import { SignalType as SkeletonSignalType } from '@nhiko/capability-skeleton/types';
 import { WebComponent } from '@nhiko/capability-web-component';
 import { SignalType as WebComponentSignalType } from '@nhiko/capability-web-component/types';
 import {
@@ -54,7 +52,6 @@ export class Box extends Uca<Body> {
       ...Box.reactToWebComponent(),
       ...Box.reactToMaterial(),
       ...Box.reactToCss(),
-      ...Box.reactToSkeleton(),
     ],
     inputs: [
       {
@@ -68,14 +65,14 @@ export class Box extends Uca<Body> {
         signal: SignalType.RENDER,
         type: DataType.BODY,
         schema: bodySchema,
-        description: 'Materializar el contenedor espacial en el DOM aplicando sus cualidades y estado de skeleton',
+        description: 'Materializar el contenedor espacial en el DOM aplicando sus cualidades',
         handler: Box.prototype.handleRender,
       },
       {
         signal: SignalType.UPDATE,
         type: DataType.BODY,
         schema: bodySchema,
-        description: 'Actualizar las cualidades, el contenido o el estado de skeleton del contenedor espacial',
+        description: 'Actualizar las cualidades o el contenido del contenedor espacial',
         handler: Box.prototype.handleUpdate,
       },
       {
@@ -169,34 +166,6 @@ export class Box extends Uca<Body> {
         description: 'Error emitido por la capacidad de estilos CSS',
         handler: Box.prototype.handleCssError,
       },
-      {
-        signal: SkeletonSignalType.MOUNTED,
-        type: DataType.BODY,
-        schema: bodySchema,
-        description: 'Confirmación de hoja de estilos de skeleton montada en el documento',
-        handler: Box.prototype.handleSkeletonMounted,
-      },
-      {
-        signal: SkeletonSignalType.SHOWN,
-        type: DataType.BODY,
-        schema: bodySchema,
-        description: 'Confirmación de marcador visual de carga renderizado en el contenedor',
-        handler: Box.prototype.handleSkeletonShown,
-      },
-      {
-        signal: SkeletonSignalType.REMOVED,
-        type: DataType.BODY,
-        schema: bodySchema,
-        description: 'Confirmación de marcador visual de carga retirado del contenedor',
-        handler: Box.prototype.handleSkeletonRemoved,
-      },
-      {
-        signal: SkeletonSignalType.ERROR,
-        type: DataType.ERROR,
-        schema: errorSchema,
-        description: 'Error emitido por la capacidad de skeleton',
-        handler: Box.prototype.handleSkeletonError,
-      },
     ],
     outputs: [
       {
@@ -271,19 +240,6 @@ export class Box extends Uca<Body> {
     ];
   }
 
-  private static reactToSkeleton(): string[] {
-    const {
-      reactTo = [],
-    } = Skeleton.disposition;
-    return [
-      ...reactTo,
-      SkeletonSignalType.MOUNTED,
-      SkeletonSignalType.SHOWN,
-      SkeletonSignalType.REMOVED,
-      SkeletonSignalType.ERROR,
-    ];
-  }
-
   public constructor(id: string = __ID__) {
     super(id);
   }
@@ -292,12 +248,10 @@ export class Box extends Uca<Body> {
     const webComponent = this.catalogWebComponent();
     const material = this.catalogMaterial();
     const css = this.catalogCss();
-    const skeleton = this.catalogSkeleton();
     return [
       webComponent,
       material,
       css,
-      skeleton,
     ];
   }
 
@@ -333,18 +287,6 @@ export class Box extends Uca<Body> {
     );
     return [
       Css as unknown as CapabilityConstructor,
-      disposition,
-    ];
-  }
-
-  private catalogSkeleton(): Cooky[number] {
-    const disposition = this.createDisposition(
-      Skeleton.disposition,
-      Skeleton.AIM,
-      'skeleton',
-    );
-    return [
-      Skeleton as unknown as CapabilityConstructor,
       disposition,
     ];
   }
@@ -463,63 +405,6 @@ export class Box extends Uca<Body> {
   }
 
   private handleCssApplied(): void {
-    const {
-      elementId = this.id,
-      skeleton,
-    } = this.body ?? {};
-    switch (skeleton) {
-      case true:
-        this.pulse(SkeletonSignalType.MOUNT, {});
-        break;
-      case false:
-        this.pulse(SkeletonSignalType.REMOVE, {
-          elementId,
-        });
-        break;
-      default: {
-        const signalType = this.isUpdating ? SignalType.UPDATED : SignalType.CREATED;
-        this.isUpdating = false;
-        this.pulse(signalType, this.body);
-        break;
-      }
-    }
-  }
-
-  private handleSkeletonMounted(): void {
-    const {
-      elementId = this.id,
-      language,
-      skeletonText: text,
-    } = this.body ?? {};
-    this.pulse(SkeletonSignalType.SHOW, {
-      elementId,
-      ...(language && {
-        language,
-      }),
-      ...(text && {
-        text,
-      }),
-    });
-  }
-
-  private handleSkeletonShown(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    const {
-      dimensions,
-    } = this.extractPayload<Body>(value) ?? {};
-    const signalType = this.isUpdating ? SignalType.UPDATED : SignalType.CREATED;
-    this.isUpdating = false;
-    this.pulse(signalType, {
-      ...this.body,
-      ...(dimensions && {
-        dimensions,
-      }),
-    });
-  }
-
-  private handleSkeletonRemoved(): void {
     const signalType = this.isUpdating ? SignalType.UPDATED : SignalType.CREATED;
     this.isUpdating = false;
     this.pulse(signalType, this.body);
@@ -571,13 +456,6 @@ export class Box extends Uca<Body> {
   }
 
   private handleCssError(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    this.pulse(SignalType.ERROR, value);
-  }
-
-  private handleSkeletonError(signal: Signal): void {
     const {
       value,
     } = signal;
