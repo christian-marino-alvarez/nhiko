@@ -1,7 +1,7 @@
 import { DocumentPip } from '@nhiko/capability-document-pip';
 import {
-  openPayloadSchema as pipOpenPayloadSchema,
-  updatePayloadSchema as pipUpdatePayloadSchema,
+  openPayloadSchema as documentPipOpenPayloadSchema,
+  updatePayloadSchema as documentPipUpdatePayloadSchema,
 } from '@nhiko/capability-document-pip/schema';
 import {
   DataType as DocumentPipDataType,
@@ -9,82 +9,64 @@ import {
 } from '@nhiko/capability-document-pip/types';
 import { Engine } from '@nhiko/capability-engine';
 import {
+  actionClickedPayloadSchema,
   installedPayloadSchema,
-  navigationCommandSchema,
-  pageSnapshotPayloadSchema,
-  streamReadyPayloadSchema,
+  openPagePayloadSchema,
   updatePayloadSchema,
 } from '@nhiko/capability-engine/schema';
 import {
   DataType as EngineDataType,
   SignalType as EngineSignalType,
+  type ActionClickedPayload,
   type InstalledPayload,
-  type NavigationCommand,
-  type PageSnapshotPayload,
-  type StreamReadyPayload,
 } from '@nhiko/capability-engine/types';
-import { Page } from '@nhiko/capability-page';
-import {
-  assistantStateSchema,
-  enqueueTranscriptPayloadSchema,
-  renderPayloadSchema,
-  requestDownloadPayloadSchema as pageRequestDownloadPayloadSchema,
-  startAssistantPayloadSchema,
-} from '@nhiko/capability-page/schema';
-import {
-  DataType as PageDataType,
-  SignalType as PageSignalType,
-  type AssistantState,
-} from '@nhiko/capability-page/types';
 import { Shard } from '@nhiko/capability-shard';
-import { SignalType as ShardSignalType } from '@nhiko/capability-shard/types';
-import { transcriptPayloadSchema } from '@nhiko/capability-speech-recognition/schema';
+import { mountPayloadSchema } from '@nhiko/capability-shard/schema';
 import {
-  DataType as SpeechRecognitionDataType,
-  type TranscriptPayload,
-} from '@nhiko/capability-speech-recognition/types';
+  DataType as ShardDataType,
+  SignalType as ShardSignalType,
+} from '@nhiko/capability-shard/types';
+import { Telemetry } from '@nhiko/capability-telemetry';
 import { AssistantUca } from '@nhiko/uca-assistant';
 import {
-  assistantStatePayloadSchema,
-  downloadProgressPayloadSchema,
-  errorPayloadSchema as assistantErrorPayloadSchema,
-  requestDownloadPayloadSchema as assistantRequestDownloadPayloadSchema,
-  resolvedPayloadSchema as assistantResolvedPayloadSchema,
-  startListeningPayloadSchema,
-  streamPayloadSchema,
+  introducePayloadSchema as assistantIntroducePayloadSchema,
+  preparePayloadSchema as assistantPreparePayloadSchema,
+  presentedPayloadSchema as assistantPresentedPayloadSchema,
+  readyPayloadSchema as assistantReadyPayloadSchema,
+  respondedPayloadSchema as assistantRespondedPayloadSchema,
 } from '@nhiko/uca-assistant/schema';
 import {
   DataType as AssistantDataType,
   SignalType as AssistantSignalType,
-  type AssistantStatePayload,
-  type DownloadProgressPayload,
-  type ErrorPayload as AssistantErrorPayload,
-  type ResolvedPayload as AssistantResolvedPayload,
+  type PresentedPayload as AssistantPresentedPayload,
+  type ReadyPayload as AssistantReadyPayload,
+  type RespondedPayload as AssistantRespondedPayload,
 } from '@nhiko/uca-assistant/types';
-import { NavigationUca } from '@nhiko/uca-navigation';
+import { OnboardingUca } from '@nhiko/uca-onboarding';
 import {
-  closeTabPayloadSchema,
-  errorPayloadSchema as navigationErrorPayloadSchema,
-  executeCommandPayloadSchema as navigationExecutePayloadSchema,
-  historyNavigationPayloadSchema,
-  openUrlPayloadSchema,
-  reloadTabPayloadSchema,
-  searchGooglePayloadSchema,
-} from '@nhiko/uca-navigation/schema';
+  bodySchema as onboardingBodySchema,
+  eventContextSchema as onboardingEventContextSchema,
+  presentPayloadSchema as onboardingPresentPayloadSchema,
+  readyPayloadSchema as onboardingReadyPayloadSchema,
+  renderPayloadSchema as onboardingRenderPayloadSchema,
+} from '@nhiko/uca-onboarding/schema';
 import {
-  DataType as NavigationDataType,
-  SignalType as NavigationSignalType,
-  type ErrorPayload as NavigationErrorPayload,
-} from '@nhiko/uca-navigation/types';
-import { GuardianUca } from '@nhiko/uca-guardian';
+  DataType as OnboardingDataType,
+  SignalType as OnboardingSignalType,
+  type Body as OnboardingBody,
+  type EventContext as OnboardingEventContext,
+} from '@nhiko/uca-onboarding/types';
+import { SetupUca } from '@nhiko/uca-setup';
 import {
-  auditDispositionPayloadSchema,
-  errorReportPayloadSchema,
-} from '@nhiko/uca-guardian/schema';
+  completedPayloadSchema as setupCompletedPayloadSchema,
+  navigatePayloadSchema as setupNavigatePayloadSchema,
+  renderPayloadSchema as setupRenderPayloadSchema,
+} from '@nhiko/uca-setup/schema';
 import {
-  DataType as GuardianDataType,
-  SignalType as GuardianSignalType,
-} from '@nhiko/uca-guardian/types';
+  DataType as SetupDataType,
+  SignalType as SetupSignalType,
+  type CompletedPayload as SetupCompletedPayload,
+} from '@nhiko/uca-setup/types';
 import {
   DispositionSignal,
   Uca,
@@ -98,14 +80,15 @@ import {
   ASSISTANT_UCA_ID,
   DEFAULT_AIM_BODY,
   DEFAULT_AIM_DESCRIPTION,
-  DEFAULT_LANGUAGE,
   DEFAULT_PURPOSE,
   DOCUMENT_PIP_CAPABILITY_ID,
   ENGINE_CAPABILITY_ID,
-  GUARDIAN_UCA_ID,
-  NAVIGATION_UCA_ID,
-  PAGE_CAPABILITY_ID,
+  ONBOARDING_PAGE_PATH,
+  ONBOARDING_UCA_ID,
+  SETUP_PAGE_PATH,
+  SETUP_UCA_ID,
   SHARD_CAPABILITY_ID,
+  TELEMETRY_CAPABILITY_ID,
 } from './constants.mts';
 import { bodySchema } from './schema.mts';
 import { DataType, type Body } from './types.mts';
@@ -122,114 +105,89 @@ export class NhikoUca extends Uca<Body> {
       },
     },
     reactTo: [
-      DispositionSignal.INNERVATED,
-      DispositionSignal.UPDATED,
-      ...NhikoUca.reactToEngine(),
-      ...NhikoUca.reactToPage(),
-      ...NhikoUca.reactToDocumentPip(),
-      ...NhikoUca.reactToShard(),
-      ...NhikoUca.reactToAssistant(),
-      ...NhikoUca.reactToNavigation(),
-      ...NhikoUca.reactToGuardian(),
+      ...new Set([
+        DispositionSignal.UPDATED,
+        ...NhikoUca.reactToTelemetry(),
+        ...NhikoUca.reactToEngine(),
+        ...NhikoUca.reactToShard(),
+        ...NhikoUca.reactToDocumentPip(),
+        ...NhikoUca.reactToSetup(),
+        ...NhikoUca.reactToOnboarding(),
+        ...NhikoUca.reactToAssistant(),
+      ]),
     ],
     inputs: [
       {
         signal: DispositionSignal.UPDATED,
         type: DataType.BODY,
         schema: bodySchema,
-        description: 'Actualizar la disposición de la aplicación y persistirla en Session Storage a través de Engine',
+        description:
+          'Actualizar la disposición de la aplicación y persistirla en Session Storage a través de Engine',
         handler: NhikoUca.prototype.handleUpdated,
       },
       {
         signal: EngineSignalType.INSTALLED,
         type: EngineDataType.INSTALLED_PAYLOAD,
         schema: installedPayloadSchema,
-        description: 'Reaccionar al evento de instalación o actualización de la extensión comunicado por Engine',
+        description:
+          'Reaccionar al evento de instalación o actualización de la extensión y ordenar a Engine abrir la página de Setup para verificar y preparar el modelo',
         handler: NhikoUca.prototype.handleEngineInstalled,
       },
       {
-        signal: EngineSignalType.STREAM_READY,
-        type: EngineDataType.STREAM_READY_PAYLOAD,
-        schema: streamReadyPayloadSchema,
-        description: 'Recibir en Offscreen el ReadableStream de transcripciones enviado desde la Page y conectarlo con AssistantUca',
-        handler: NhikoUca.prototype.handleEngineStreamReady,
+        signal: EngineSignalType.ACTION_CLICKED,
+        type: EngineDataType.ACTION_CLICKED_PAYLOAD,
+        schema: actionClickedPayloadSchema,
+        description:
+          'Reaccionar al clic en el icono de la extensión abriendo Setup si el modelo aún no está verificado u Onboarding si ya está listo',
+        handler: NhikoUca.prototype.handleEngineActionClicked,
       },
       {
-        signal: EngineSignalType.NAVIGATION_COMMAND,
-        type: EngineDataType.NAVIGATION_COMMAND_PAYLOAD,
-        schema: navigationCommandSchema,
-        description: 'Recibir en el Service Worker el comando de navegación del Asistente y ejecutarlo en NavigationUca',
-        handler: NhikoUca.prototype.handleEngineNavigationCommand,
+        signal: SetupSignalType.COMPLETED,
+        type: SetupDataType.COMPLETED_PAYLOAD,
+        schema: setupCompletedPayloadSchema,
+        description:
+          'Recibir la confirmación de que SetupUca ha verificado y cargado el modelo operativo local al 100% y coordinar la transición hacia OnboardingUca',
+        handler: NhikoUca.prototype.handleSetupCompleted,
       },
       {
-        signal: EngineSignalType.PAGE_SNAPSHOT,
-        type: EngineDataType.PAGE_SNAPSHOT_PAYLOAD,
-        schema: pageSnapshotPayloadSchema,
-        description: 'Recibir en Offscreen el resumen ultraligero del DOM indexado por el Shard y entregarlo a AssistantUca',
-        handler: NhikoUca.prototype.handleEnginePageSnapshot,
+        signal: OnboardingSignalType.RENDERED,
+        type: OnboardingDataType.BODY,
+        schema: onboardingBodySchema,
+        description:
+          'Precalentar la sesión de AssistantUca y pre-generar la presentación inicial de Nhiko mientras el usuario revisa la página de bienvenida',
+        handler: NhikoUca.prototype.handleOnboardingRendered,
       },
       {
-        signal: PageSignalType.REQUEST_DOWNLOAD,
-        type: PageDataType.REQUEST_DOWNLOAD_PAYLOAD,
-        schema: pageRequestDownloadPayloadSchema,
-        description: 'Iniciar la descarga del modelo local Gemini Nano desde la Page',
-        handler: NhikoUca.prototype.handlePageRequestDownload,
+        signal: OnboardingSignalType.EVENT,
+        type: OnboardingDataType.EVENT_CONTEXT,
+        schema: onboardingEventContextSchema,
+        description:
+          'Recibir el clic en Start desde OnboardingUca, abrir la ventana Document PiP y ordenar a AssistantUca presentarse como Nhiko',
+        handler: NhikoUca.prototype.handleOnboardingEvent,
       },
       {
-        signal: PageSignalType.START_ASSISTANT,
-        type: PageDataType.START_ASSISTANT_PAYLOAD,
-        schema: startAssistantPayloadSchema,
-        description: 'Abrir el Document PiP (oscilador Nhiko) e iniciar la escucha de SpeechRecognition al pulsar Start en la Page',
-        handler: NhikoUca.prototype.handlePageStartAssistant,
+        signal: AssistantSignalType.READY,
+        type: AssistantDataType.READY_PAYLOAD,
+        schema: assistantReadyPayloadSchema,
+        description:
+          'Recibir la confirmación de que AssistantUca ha finalizado el warmup y habilitar el botón Start en OnboardingUca',
+        handler: NhikoUca.prototype.handleAssistantReady,
       },
       {
-        signal: PageSignalType.ASSISTANT_STATE_CHANGED,
-        type: PageDataType.ASSISTANT_STATE_PAYLOAD,
-        schema: assistantStateSchema,
-        description: 'Sincronizar el estado del asistente proveniente de Offscreen con el oscilador del Document PiP',
-        handler: NhikoUca.prototype.handlePageAssistantStateChanged,
+        signal: AssistantSignalType.PRESENTED,
+        type: AssistantDataType.PRESENTED_PAYLOAD,
+        schema: assistantPresentedPayloadSchema,
+        description:
+          'Recibir la presentación inicial { speakText, actions } de AssistantUca y actualizar la ventana Document PiP y OnboardingUca',
+        handler: NhikoUca.prototype.handleAssistantPresented,
       },
       {
-        signal: AssistantSignalType.DOWNLOAD_PROGRESS,
-        type: AssistantDataType.DOWNLOAD_PROGRESS_PAYLOAD,
-        schema: downloadProgressPayloadSchema,
-        description: 'Actualizar la barra de progreso centrada de la Page durante la descarga del modelo',
-        handler: NhikoUca.prototype.handleAssistantDownloadProgress,
-      },
-      {
-        signal: AssistantSignalType.TRANSCRIPT,
-        type: SpeechRecognitionDataType.TRANSCRIPT_PAYLOAD,
-        schema: transcriptPayloadSchema,
-        description: 'Enviar la transcripción capturada en la Page hacia el ReadableStream conectado con Offscreen',
-        handler: NhikoUca.prototype.handleAssistantTranscript,
-      },
-      {
-        signal: AssistantSignalType.STATE,
-        type: AssistantDataType.STATE_PAYLOAD,
-        schema: assistantStatePayloadSchema,
-        description: 'Actualizar el estado del oscilador Nhiko y persistirlo en Session Storage',
-        handler: NhikoUca.prototype.handleAssistantState,
-      },
-      {
-        signal: AssistantSignalType.RESOLVED,
-        type: AssistantDataType.RESOLVED_PAYLOAD,
-        schema: assistantResolvedPayloadSchema,
-        description: 'Recibir la resolución del Asistente y despachar acciones de navegación hacia NavigationUca',
-        handler: NhikoUca.prototype.handleAssistantResolved,
-      },
-      {
-        signal: AssistantSignalType.ERROR,
-        type: AssistantDataType.ERROR_PAYLOAD,
-        schema: assistantErrorPayloadSchema,
-        description: 'Canalizar errores de validación de schema o de capacidades del Asistente hacia el Guardián',
-        handler: NhikoUca.prototype.handleAssistantError,
-      },
-      {
-        signal: NavigationSignalType.ERROR,
-        type: NavigationDataType.ERROR_PAYLOAD,
-        schema: navigationErrorPayloadSchema,
-        description: 'Canalizar errores de navegación o de pestañas hacia el Guardián',
-        handler: NhikoUca.prototype.handleNavigationError,
+        signal: AssistantSignalType.RESPONDED,
+        type: AssistantDataType.RESPONDED_PAYLOAD,
+        schema: assistantRespondedPayloadSchema,
+        description:
+          'Recibir la respuesta { speakText, actions } de AssistantUca y mostrarla en la ventana Document PiP junto al texto del usuario',
+        handler: NhikoUca.prototype.handleAssistantResponded,
       },
     ],
     outputs: [
@@ -237,118 +195,94 @@ export class NhikoUca extends Uca<Body> {
         signal: EngineSignalType.UPDATE,
         type: EngineDataType.UPDATE_PAYLOAD,
         schema: updatePayloadSchema,
-        description: 'Persistir la disposición activa, estado del asistente y comandos de navegación en Session Storage del Engine',
+        description:
+          'Persistir la disposición activa y el estado en Session Storage del Engine',
       },
       {
-        signal: PageSignalType.RENDER,
-        type: PageDataType.RENDER_PAYLOAD,
-        schema: renderPayloadSchema,
-        description: 'Actualizar el paso y el progreso de descarga en la Page',
+        signal: EngineSignalType.OPEN_PAGE,
+        type: EngineDataType.OPEN_PAGE_PAYLOAD,
+        schema: openPagePayloadSchema,
+        description:
+          'Solicitar a Engine abrir la página correspondiente (Setup u Onboarding)',
       },
       {
-        signal: PageSignalType.ENQUEUE_TRANSCRIPT,
-        type: PageDataType.ENQUEUE_TRANSCRIPT_PAYLOAD,
-        schema: enqueueTranscriptPayloadSchema,
-        description: 'Empujar la transcripción capturada al ReadableStream de la Page hacia Offscreen',
+        signal: SetupSignalType.RENDER,
+        type: SetupDataType.RENDER_PAYLOAD,
+        schema: setupRenderPayloadSchema,
+        description:
+          'Ordenar a SetupUca renderizar y verificar el modelo operativo local con la barra de progreso',
+      },
+      {
+        signal: SetupSignalType.NAVIGATE,
+        type: SetupDataType.NAVIGATE_PAYLOAD,
+        schema: setupNavigatePayloadSchema,
+        description:
+          'Ordenar a SetupUca navegar hacia la página de bienvenida (OnboardingUca) una vez verificado el modelo',
       },
       {
         signal: DocumentPipSignalType.OPEN,
         type: DocumentPipDataType.OPEN_PAYLOAD,
-        schema: pipOpenPayloadSchema,
-        description: 'Abrir la ventana flotante Document PiP con el oscilador armónico de voz de Nhiko',
+        schema: documentPipOpenPayloadSchema,
+        description:
+          'Abrir la ventana flotante Document Picture-in-Picture al pulsar Start en el onboarding',
       },
       {
         signal: DocumentPipSignalType.UPDATE,
         type: DocumentPipDataType.UPDATE_PAYLOAD,
-        schema: pipUpdatePayloadSchema,
-        description: 'Actualizar el modo y subtítulo del oscilador de voz de Nhiko en el Document PiP',
+        schema: documentPipUpdatePayloadSchema,
+        description:
+          'Actualizar en Document Picture-in-Picture el texto del usuario y la respuesta speakText de Nhiko',
       },
       {
-        signal: AssistantSignalType.REQUEST_DOWNLOAD,
-        type: AssistantDataType.REQUEST_DOWNLOAD_PAYLOAD,
-        schema: assistantRequestDownloadPayloadSchema,
-        description: 'Solicitar al Asistente la descarga o verificación del modelo local',
+        signal: OnboardingSignalType.RENDER,
+        type: OnboardingDataType.RENDER_PAYLOAD,
+        schema: onboardingRenderPayloadSchema,
+        description:
+          'Ordenar a OnboardingUca renderizar y sincronizar la vista principal de bienvenida y condiciones de uso',
       },
       {
-        signal: AssistantSignalType.START_LISTENING,
-        type: AssistantDataType.START_LISTENING_PAYLOAD,
-        schema: startListeningPayloadSchema,
-        description: 'Ordenar al Asistente que inicie la escucha de SpeechRecognition en la Page',
+        signal: OnboardingSignalType.READY,
+        type: OnboardingDataType.READY_PAYLOAD,
+        schema: onboardingReadyPayloadSchema,
+        description:
+          'Notificar a OnboardingUca que el warmup ha terminado para activar el botón Start',
       },
       {
-        signal: AssistantSignalType.STOP_LISTENING,
-        type: AssistantDataType.START_LISTENING_PAYLOAD,
-        schema: startListeningPayloadSchema,
-        description: 'Ordenar al Asistente que pause SpeechRecognition en la Page mientras el asistente habla (anti-eco)',
+        signal: OnboardingSignalType.PRESENT,
+        type: OnboardingDataType.PRESENT_PAYLOAD,
+        schema: onboardingPresentPayloadSchema,
+        description:
+          'Ordenar a OnboardingUca reflejar en la página la presentación generada por AssistantUca',
       },
       {
-        signal: AssistantSignalType.STREAM,
-        type: AssistantDataType.STREAM_PAYLOAD,
-        schema: streamPayloadSchema,
-        description: 'Entregar el ReadableStream de transcripciones al Asistente en Offscreen',
+        signal: AssistantSignalType.PREPARE,
+        type: AssistantDataType.PREPARE_PAYLOAD,
+        schema: assistantPreparePayloadSchema,
+        description:
+          'Ordenar a AssistantUca precalentar la sesión de LanguageModel y preparar la presentación de Nhiko en segundo plano',
       },
       {
-        signal: AssistantSignalType.PAGE_SNAPSHOT,
-        type: AssistantDataType.PAGE_SNAPSHOT_PAYLOAD,
-        schema: pageSnapshotPayloadSchema,
-        description: 'Actualizar en AssistantUca el contexto ultraligero (<100 tokens) del DOM de la página activa',
+        signal: AssistantSignalType.INTRODUCE,
+        type: AssistantDataType.INTRODUCE_PAYLOAD,
+        schema: assistantIntroducePayloadSchema,
+        description:
+          'Ordenar a AssistantUca presentarse como Nhiko devolviendo { speakText, actions } tras pulsar Start',
       },
       {
-        signal: NavigationSignalType.OPEN_URL,
-        type: NavigationDataType.OPEN_URL_PAYLOAD,
-        schema: openUrlPayloadSchema,
-        description: 'Ordenar a NavigationUca abrir una URL o portal inmobiliario',
-      },
-      {
-        signal: NavigationSignalType.SEARCH_GOOGLE,
-        type: NavigationDataType.SEARCH_GOOGLE_PAYLOAD,
-        schema: searchGooglePayloadSchema,
-        description: 'Ordenar a NavigationUca realizar una búsqueda en Google',
-      },
-      {
-        signal: NavigationSignalType.RELOAD,
-        type: NavigationDataType.RELOAD_PAYLOAD,
-        schema: reloadTabPayloadSchema,
-        description: 'Ordenar a NavigationUca recargar la pestaña web activa',
-      },
-      {
-        signal: NavigationSignalType.GO_BACK,
-        type: NavigationDataType.HISTORY_NAVIGATION_PAYLOAD,
-        schema: historyNavigationPayloadSchema,
-        description: 'Ordenar a NavigationUca retroceder en el historial de la pestaña activa',
-      },
-      {
-        signal: NavigationSignalType.GO_FORWARD,
-        type: NavigationDataType.HISTORY_NAVIGATION_PAYLOAD,
-        schema: historyNavigationPayloadSchema,
-        description: 'Ordenar a NavigationUca avanzar en el historial de la pestaña activa',
-      },
-      {
-        signal: NavigationSignalType.CLOSE_TAB,
-        type: NavigationDataType.CLOSE_TAB_PAYLOAD,
-        schema: closeTabPayloadSchema,
-        description: 'Ordenar a NavigationUca cerrar la pestaña web activa',
-      },
-      {
-        signal: NavigationSignalType.EXECUTE,
-        type: NavigationDataType.EXECUTE_PAYLOAD,
-        schema: navigationExecutePayloadSchema,
-        description: 'Ordenar a NavigationUca interpretar un transcript de navegación en lenguaje natural',
-      },
-      {
-        signal: GuardianSignalType.AUDIT_DISPOSITION,
-        type: GuardianDataType.AUDIT_DISPOSITION_PAYLOAD,
-        schema: auditDispositionPayloadSchema,
-        description: 'Enviar la disposición actualizada al Guardián para su medición y optimización',
-      },
-      {
-        signal: GuardianSignalType.HANDLE_ERROR,
-        type: GuardianDataType.ERROR_REPORT_PAYLOAD,
-        schema: errorReportPayloadSchema,
-        description: 'Solicitar diagnóstico y recuperación al Guardián ante un error del sistema o de validación',
+        signal: ShardSignalType.MOUNT,
+        type: ShardDataType.MOUNT_PAYLOAD,
+        schema: mountPayloadSchema,
+        description: 'Montar y sincronizar el ámbito Shard en la página activa',
       },
     ],
   };
+
+  private static reactToTelemetry(): string[] {
+    const {
+      reactTo = [],
+    } = Telemetry.disposition;
+    return reactTo.filter((signal) => signal !== '*');
+  }
 
   private static reactToEngine(): string[] {
     const {
@@ -361,41 +295,7 @@ export class NhikoUca extends Uca<Body> {
       ...reactTo,
       EngineSignalType.INSTALLED,
       EngineSignalType.ACTION_CLICKED,
-      EngineSignalType.STREAM_READY,
-      EngineSignalType.NAVIGATION_COMMAND,
-      EngineSignalType.PAGE_SNAPSHOT,
       EngineSignalType.UPDATED,
-    ];
-  }
-
-  private static reactToPage(): string[] {
-    const {
-      reactTo = [],
-    } = Page.disposition;
-    if (reactTo.length === 0) {
-      return [];
-    }
-    return [
-      ...reactTo,
-      PageSignalType.RENDERED,
-      PageSignalType.SYNCED,
-      PageSignalType.REQUEST_DOWNLOAD,
-      PageSignalType.START_ASSISTANT,
-      PageSignalType.ASSISTANT_STATE_CHANGED,
-    ];
-  }
-
-  private static reactToDocumentPip(): string[] {
-    const {
-      reactTo = [],
-    } = DocumentPip.disposition;
-    if (reactTo.length === 0) {
-      return [];
-    }
-    return [
-      ...reactTo,
-      DocumentPipSignalType.OPENED,
-      DocumentPipSignalType.CLOSED,
     ];
   }
 
@@ -410,9 +310,60 @@ export class NhikoUca extends Uca<Body> {
       ...reactTo,
       ShardSignalType.MOUNTED,
       ShardSignalType.SYNCED,
-      ShardSignalType.EXECUTED,
-      ShardSignalType.SNAPSHOT,
-      ShardSignalType.ERROR,
+    ];
+  }
+
+  private static reactToDocumentPip(): string[] {
+    const {
+      reactTo = [],
+    } = DocumentPip.disposition;
+    if (reactTo.length === 0) {
+      return [];
+    }
+    return [
+      ...reactTo,
+      DocumentPipSignalType.OPENED,
+      DocumentPipSignalType.UPDATED,
+      DocumentPipSignalType.CLOSED,
+    ];
+  }
+
+  private static reactToSetup(): string[] {
+    const {
+      reactTo = [],
+    } = SetupUca.disposition;
+    if (reactTo.length === 0) {
+      return [];
+    }
+    return [
+      ...reactTo.filter(
+        (signal) =>
+          signal !== DispositionSignal.INNERVATED &&
+          signal !== DispositionSignal.UPDATED,
+      ),
+      SetupSignalType.RENDERED,
+      SetupSignalType.COMPLETED,
+      SetupSignalType.SYNCED,
+    ];
+  }
+
+  private static reactToOnboarding(): string[] {
+    const {
+      reactTo = [],
+    } = OnboardingUca.disposition;
+    if (reactTo.length === 0) {
+      return [];
+    }
+    return [
+      ...reactTo.filter(
+        (signal) =>
+          signal !== DispositionSignal.INNERVATED &&
+          signal !== DispositionSignal.UPDATED,
+      ),
+      OnboardingSignalType.RENDERED,
+      OnboardingSignalType.PRESENTED,
+      OnboardingSignalType.SYNCED,
+      OnboardingSignalType.EVENT,
     ];
   }
 
@@ -424,40 +375,15 @@ export class NhikoUca extends Uca<Body> {
       return [];
     }
     return [
-      ...reactTo,
-      AssistantSignalType.DOWNLOAD_PROGRESS,
-      AssistantSignalType.TRANSCRIPT,
-      AssistantSignalType.STATE,
-      AssistantSignalType.RESOLVED,
+      ...reactTo.filter(
+        (signal) =>
+          signal !== DispositionSignal.INNERVATED &&
+          signal !== DispositionSignal.UPDATED,
+      ),
+      AssistantSignalType.READY,
+      AssistantSignalType.PRESENTED,
+      AssistantSignalType.RESPONDED,
       AssistantSignalType.ERROR,
-    ];
-  }
-
-  private static reactToNavigation(): string[] {
-    const {
-      reactTo = [],
-    } = NavigationUca.disposition;
-    if (reactTo.length === 0) {
-      return [];
-    }
-    return [
-      ...reactTo,
-      NavigationSignalType.NAVIGATED,
-      NavigationSignalType.ERROR,
-    ];
-  }
-
-  private static reactToGuardian(): string[] {
-    const {
-      reactTo = [],
-    } = GuardianUca.disposition;
-    if (reactTo.length === 0) {
-      return [];
-    }
-    return [
-      ...reactTo,
-      GuardianSignalType.OPTIMIZED,
-      GuardianSignalType.RECOVERED,
     ];
   }
 
@@ -466,21 +392,29 @@ export class NhikoUca extends Uca<Body> {
   }
 
   protected override catalog(): Cooky {
-    const engine = this.catalogEngine();
-    const page = this.catalogPage();
-    const documentPip = this.catalogDocumentPip();
-    const shard = this.catalogShard();
-    const assistant = this.catalogAssistant();
-    const navigation = this.catalogNavigation();
-    const guardian = this.catalogGuardian();
     return [
-      engine,
-      page,
-      documentPip,
-      shard,
-      assistant,
-      navigation,
-      guardian,
+      this.catalogTelemetry(),
+      this.catalogEngine(),
+      this.catalogShard(),
+      this.catalogDocumentPip(),
+      this.catalogSetup(),
+      this.catalogOnboarding(),
+      this.catalogAssistant(),
+    ];
+  }
+
+  private catalogTelemetry(): Cooky[number] {
+    const disposition = this.createDisposition(
+      Telemetry.disposition,
+      Telemetry.AIM,
+      TELEMETRY_CAPABILITY_ID,
+      {
+        ucaId: this.id,
+      },
+    );
+    return [
+      Telemetry as unknown as CapabilityConstructor,
+      disposition,
     ];
   }
 
@@ -495,33 +429,6 @@ export class NhikoUca extends Uca<Body> {
     );
     return [
       Engine as unknown as CapabilityConstructor,
-      disposition,
-    ];
-  }
-
-  private catalogPage(): Cooky[number] {
-    const disposition = this.createDisposition(
-      Page.disposition,
-      Page.AIM,
-      PAGE_CAPABILITY_ID,
-      {
-        namespace: __ID__,
-      },
-    );
-    return [
-      Page as unknown as CapabilityConstructor,
-      disposition,
-    ];
-  }
-
-  private catalogDocumentPip(): Cooky[number] {
-    const disposition = this.createDisposition(
-      DocumentPip.disposition,
-      DocumentPip.AIM,
-      DOCUMENT_PIP_CAPABILITY_ID,
-    );
-    return [
-      DocumentPip as unknown as CapabilityConstructor,
       disposition,
     ];
   }
@@ -541,11 +448,56 @@ export class NhikoUca extends Uca<Body> {
     ];
   }
 
+  private catalogDocumentPip(): Cooky[number] {
+    const disposition = this.createDisposition(
+      DocumentPip.disposition,
+      DocumentPip.AIM,
+      DOCUMENT_PIP_CAPABILITY_ID,
+    );
+    return [
+      DocumentPip as unknown as CapabilityConstructor,
+      disposition,
+    ];
+  }
+
+  private catalogSetup(): Cooky[number] {
+    const disposition = this.createDisposition(
+      SetupUca.disposition,
+      SetupUca.purpose,
+      SETUP_UCA_ID,
+      {
+        namespace: __ID__,
+      },
+    );
+    return [
+      SetupUca as unknown as CapabilityConstructor,
+      disposition,
+    ];
+  }
+
+  private catalogOnboarding(): Cooky[number] {
+    const disposition = this.createDisposition(
+      OnboardingUca.disposition,
+      OnboardingUca.purpose,
+      ONBOARDING_UCA_ID,
+      {
+        namespace: __ID__,
+      },
+    );
+    return [
+      OnboardingUca as unknown as CapabilityConstructor,
+      disposition,
+    ];
+  }
+
   private catalogAssistant(): Cooky[number] {
     const disposition = this.createDisposition(
       AssistantUca.disposition,
       AssistantUca.purpose,
       ASSISTANT_UCA_ID,
+      {
+        language: this.body?.language,
+      },
     );
     return [
       AssistantUca as unknown as CapabilityConstructor,
@@ -553,39 +505,25 @@ export class NhikoUca extends Uca<Body> {
     ];
   }
 
-  private catalogNavigation(): Cooky[number] {
-    const disposition = this.createDisposition(
-      NavigationUca.disposition,
-      NavigationUca.purpose,
-      NAVIGATION_UCA_ID,
-    );
-    return [
-      NavigationUca as unknown as CapabilityConstructor,
-      disposition,
-    ];
-  }
-
-  private catalogGuardian(): Cooky[number] {
-    const disposition = this.createDisposition(
-      GuardianUca.disposition,
-      GuardianUca.purpose,
-      GUARDIAN_UCA_ID,
-    );
-    return [
-      GuardianUca as unknown as CapabilityConstructor,
-      disposition,
-    ];
-  }
-
   private handleUpdated(): void {
+    const {
+      reactTo = [],
+    } = Engine.disposition;
+    if (reactTo.length === 0) {
+      return;
+    }
     const dispositionSnapshot = {
       aim: this.disposition.aim,
       reactTo: this.disposition.reactTo,
     };
-    this.pulse(EngineSignalType.UPDATE, {
-      disposition: dispositionSnapshot,
-      status: this.body?.status,
-    });
+    this.pulse(
+      EngineSignalType.UPDATE,
+      {
+        disposition: dispositionSnapshot,
+        status: this.body?.status,
+      },
+      `${this.id}:${ENGINE_CAPABILITY_ID}`,
+    );
   }
 
   private handleEngineInstalled(signal: Signal): void {
@@ -595,366 +533,181 @@ export class NhikoUca extends Uca<Body> {
     const {
       reason = '',
     } = this.extractPayload<InstalledPayload>(value) ?? {};
-    console.info(`[Nhiko:NhikoUca] Evento de instalación recibido: "${reason}"`);
     this.updateDispositionBody({
-      status: reason,
+      status: 'loading',
     });
-  }
-
-  private handleEngineStreamReady(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    const payload = this.extractPayload<StreamReadyPayload>(value);
-    if (!payload?.stream) {
-      return;
-    }
-    console.info(
-      '[Nhiko:NhikoUca] ReadableStream recibido en Offscreen desde Engine -> enviando a AssistantUca (assistant.stream)',
-    );
-    this.pulse(AssistantSignalType.STREAM, {
-      stream: payload.stream,
-    });
-  }
-
-  private handleEnginePageSnapshot(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    const payload = this.extractPayload<PageSnapshotPayload>(value);
-    if (!payload) {
-      return;
-    }
-    this.pulse(AssistantSignalType.PAGE_SNAPSHOT, payload);
-  }
-
-  private handleEngineNavigationCommand(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    const payload = this.extractPayload<NavigationCommand>(value);
-    if (!payload) {
-      return;
-    }
-    console.info(
-      '[Nhiko:NhikoUca] Comando de navegación recibido en Service Worker -> despachando a NavigationUca:',
-      payload,
-    );
-
-    switch (payload.navigationType) {
-      case 'open_url':
-        if (payload.targetUrl) {
-          this.pulse(NavigationSignalType.OPEN_URL, {
-            targetUrl: payload.targetUrl,
-          });
-          return;
-        }
-        break;
-
-      case 'search_google':
-        if (payload.searchQuery) {
-          this.pulse(NavigationSignalType.SEARCH_GOOGLE, {
-            searchQuery: payload.searchQuery,
-          });
-          return;
-        }
-        break;
-
-      case 'reload':
-        this.pulse(NavigationSignalType.RELOAD, {});
-        return;
-
-      case 'go_back':
-        this.pulse(NavigationSignalType.GO_BACK, {});
-        return;
-
-      case 'go_forward':
-        this.pulse(NavigationSignalType.GO_FORWARD, {});
-        return;
-
-      case 'close_tab':
-        this.pulse(NavigationSignalType.CLOSE_TAB, {});
-        return;
-
-      default:
-        break;
-    }
-
-    if (payload.targetUrl) {
-      this.pulse(NavigationSignalType.OPEN_URL, {
-        targetUrl: payload.targetUrl,
-      });
-      return;
-    }
-    if (payload.searchQuery) {
-      this.pulse(NavigationSignalType.SEARCH_GOOGLE, {
-        searchQuery: payload.searchQuery,
-      });
-      return;
-    }
-
-    this.pulse(NavigationSignalType.EXECUTE, {
-      transcript: payload.transcript,
-    });
-  }
-
-  private handlePageRequestDownload(): void {
-    this.pulse(AssistantSignalType.REQUEST_DOWNLOAD, {
-      requestedAt: Date.now(),
-    });
-  }
-
-  private handlePageStartAssistant(): void {
-    this.pulse(DocumentPipSignalType.OPEN, {
-      mode: 'speaking',
-      caption:
-        'Hola, soy Nhiko, tu asesor inmobiliario. Estoy a tu lado para analizar cada piso con calma y detalle; dime qué zona o qué vivienda quieres que revisemos.',
-    });
-  }
-
-  private handlePageAssistantStateChanged(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    const payload = this.extractPayload<AssistantState>(value);
-    if (!payload) {
-      return;
-    }
-    this.pulse(DocumentPipSignalType.UPDATE, {
-      mode: payload.mode,
-      caption: payload.caption,
-    });
-    if (payload.mode === 'speaking') {
-      this.pulse(AssistantSignalType.STOP_LISTENING, {
-        lang: DEFAULT_LANGUAGE,
-      });
-    } else if (payload.mode === 'listening') {
-      this.pulse(AssistantSignalType.START_LISTENING, {
-        lang: DEFAULT_LANGUAGE,
-      });
-    }
-  }
-
-  private handleAssistantDownloadProgress(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    const payload = this.extractPayload<DownloadProgressPayload>(value);
-    if (!payload) {
-      return;
-    }
-    this.pulse(PageSignalType.RENDER, {
-      downloadPercent: payload.percent,
-      step: payload.percent >= 100 ? 'permissions' : 'downloading',
-    });
-  }
-
-  private handleAssistantTranscript(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    const payload = this.extractPayload<TranscriptPayload>(value);
-    if (!payload) {
-      return;
-    }
-    this.pulse(PageSignalType.ENQUEUE_TRANSCRIPT, payload);
-  }
-
-  private handleAssistantState(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    const payload = this.extractPayload<AssistantStatePayload>(value);
-    if (!payload) {
-      return;
-    }
-    console.info(
-      `[Nhiko:NhikoUca] Actualizando estado del asistente: mode="${payload.mode}", caption="${payload.caption ?? ''}"`,
-    );
-    this.pulse(DocumentPipSignalType.UPDATE, {
-      mode: payload.mode,
-      caption: payload.caption,
-    });
-    this.pulse(EngineSignalType.UPDATE, {
-      assistantState: {
-        mode: payload.mode,
-        caption: payload.caption,
-      },
-    });
-  }
-
-  private handleAssistantResolved(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    const payload = this.extractPayload<AssistantResolvedPayload>(value);
-    if (!payload) {
-      return;
-    }
-
-    if (payload.domAction) {
-      console.info(
-        '[Nhiko:NhikoUca] Interacción DOM resuelta por AssistantUca -> despachando shardCommand hacia Shard a través de Engine:',
-        payload.domAction,
-      );
-      this.pulse(EngineSignalType.UPDATE, {
-        shardCommand: {
-          ...payload.domAction,
-          transcript: payload.transcript,
-          requestedAt: Date.now(),
+    if (reason === 'install' || reason === 'update') {
+      this.pulse(
+        EngineSignalType.OPEN_PAGE,
+        {
+          path: SETUP_PAGE_PATH,
         },
-      });
-      if (!payload.targetUrl && !payload.searchQuery) {
-        return;
-      }
-    }
-
-    const announcesSearchOrNavigation =
-      /\b(buscar[eé]|buscando|abriendo|vamos\s+a\s+(?:ver|revisar|buscar)|revisemos\s+(?:los\s+pisos|las\s+viviendas)|veamos\s+(?:los\s+pisos|las\s+viviendas))\b/i.test(
-        payload.spokenResponse,
+        `${this.id}:${ENGINE_CAPABILITY_ID}`,
       );
-
-    const hasExplicitTarget = Boolean(
-      payload.targetUrl?.trim() || payload.searchQuery?.trim(),
-    );
-
-    if (
-      payload.action === 'chat' &&
-      !hasExplicitTarget &&
-      !announcesSearchOrNavigation
-    ) {
-      return;
     }
+  }
 
-    const explicitNavRequest =
-      /\b(abre|abrir|mu[eé]strame(?:los)?|ense[ñn]a(?:me)?|ver(?:los)?|ir\s+a|ve\s+a|busca(?:r)?|recarga|atr[aá]s|adelante|cierra)\b/i.test(
-        payload.transcript,
-      );
-    const isOnlyClarifyingQuestion =
-      payload.spokenResponse.trim().endsWith('?') &&
-      !explicitNavRequest &&
-      !announcesSearchOrNavigation &&
-      !hasExplicitTarget;
-
-    if (isOnlyClarifyingQuestion) {
-      console.info(
-        `[Nhiko:NhikoUca] Nhiko está haciendo una pregunta de aclaración ("${payload.spokenResponse}"), omitiendo navegación prematura.`,
-      );
-      return;
-    }
-
-    let resolvedAction =
-      payload.action === 'chat' ? 'navigate' : payload.action;
-    let resolvedTargetUrl = payload.targetUrl?.trim() || undefined;
-    let resolvedSearchQuery = payload.searchQuery?.trim() || undefined;
-    let resolvedNavigationType =
-      payload.navigationType === 'none' ? undefined : payload.navigationType;
-
-    if (!resolvedNavigationType) {
-      if (resolvedTargetUrl) {
-        resolvedNavigationType = 'open_url';
-      } else if (resolvedSearchQuery) {
-        resolvedNavigationType = 'search_google';
-      } else if (resolvedAction === 'navigate' || announcesSearchOrNavigation) {
-        resolvedAction = 'navigate';
-        resolvedNavigationType = 'search_google';
-        const contextHint = [payload.memorySummary, payload.transcript]
-          .filter(Boolean)
-          .join(' ')
-          .trim();
-        resolvedSearchQuery = `pisos ${contextHint} Idealista Fotocasa`.trim();
-      }
-    }
-
-    const shouldNavigate =
-      resolvedAction === 'navigate' ||
-      Boolean(resolvedNavigationType) ||
-      Boolean(resolvedTargetUrl) ||
-      Boolean(resolvedSearchQuery);
-
-    if (!shouldNavigate) {
-      return;
-    }
-
-    // Si Gemini Nano arrastra "/madrid" en targetUrl pero el usuario o Nhiko hablan de otra localidad (ej. Portugalete),
-    // corregimos dinámicamente la URL o búsqueda a la localidad real.
-    const combinedContext = `${payload.transcript} ${payload.spokenResponse} ${payload.memorySummary ?? ''}`;
-    if (
-      resolvedTargetUrl &&
-      /\/madrid\/?$/i.test(resolvedTargetUrl) &&
-      !/\bmadrid\b/i.test(`${payload.transcript} ${payload.spokenResponse}`)
-    ) {
-      const placeMatch = /(?:en\s+alquiler\s+en|en\s+venta\s+en|pisos\s+en|buscar[eé]\s+en)\s+([A-ZÁÉÍÓÚÑa-záéíóúñ]+(?:\s+[A-ZÁÉÍÓÚÑa-záéíóúñ]+)?)/i.exec(
-        combinedContext,
-      );
-      const rawPlace = placeMatch?.[1]?.trim();
-      if (rawPlace) {
-        const slug = rawPlace
-          .toLowerCase()
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/^-+|-+$/g, '');
-        if (/pisos\.com/i.test(resolvedTargetUrl) && slug) {
-          resolvedTargetUrl = resolvedTargetUrl.replace(/\/madrid\/?$/i, `/${slug}/`);
-        } else {
-          resolvedNavigationType = 'search_google';
-          resolvedTargetUrl = undefined;
-          resolvedSearchQuery = `pisos en ${rawPlace} Idealista Pisos.com`;
-        }
-      }
-    }
-
-    console.info(
-      '[Nhiko:NhikoUca] Acción de navegación resuelta por AssistantUca -> enviando a NavigationUca a través de Engine:',
+  private handleEngineActionClicked(signal: Signal): void {
+    const {
+      value,
+    } = signal;
+    const payload = this.extractPayload<ActionClickedPayload>(value);
+    const status = payload?.status ?? this.body?.status;
+    const targetPath =
+      status === 'ready' || status === 'presented'
+        ? ONBOARDING_PAGE_PATH
+        : SETUP_PAGE_PATH;
+    this.pulse(
+      EngineSignalType.OPEN_PAGE,
       {
-        ...payload,
-        action: resolvedAction,
-        navigationType: resolvedNavigationType,
-        targetUrl: resolvedTargetUrl,
-        searchQuery: resolvedSearchQuery,
+        path: targetPath,
       },
+      `${this.id}:${ENGINE_CAPABILITY_ID}`,
     );
-    this.pulse(EngineSignalType.UPDATE, {
-      navigationCommand: {
-        transcript: payload.transcript,
-        action: resolvedAction,
-        navigationType: resolvedNavigationType,
-        targetUrl: resolvedTargetUrl,
-        searchQuery: resolvedSearchQuery,
-        requestedAt: Date.now(),
+  }
+
+  private handleSetupCompleted(signal: Signal): void {
+    const {
+      value,
+    } = signal;
+    const payload = this.extractPayload<SetupCompletedPayload>(value);
+    const nextPath = payload?.nextPagePath ?? ONBOARDING_PAGE_PATH;
+    this.updateDispositionBody({
+      ...(payload?.language && { language: payload.language }),
+      status: 'ready',
+    });
+    this.pulse(
+      SetupSignalType.NAVIGATE,
+      {
+        path: nextPath,
+        status: 'ready',
       },
-    });
+      `${this.id}:${SETUP_UCA_ID}`,
+    );
   }
 
-  private handleAssistantError(signal: Signal): void {
+  private handleOnboardingRendered(signal: Signal): void {
     const {
       value,
     } = signal;
-    const payload = this.extractPayload<AssistantErrorPayload>(value);
-    if (!payload) {
-      return;
-    }
-    this.pulse(GuardianSignalType.HANDLE_ERROR, {
-      source: payload.source,
-      error: payload.error,
-      context: payload.context,
-    });
+    const payload = this.extractPayload<OnboardingBody>(value);
+    const language = payload?.language ?? this.body?.language;
+    this.pulse(
+      AssistantSignalType.PREPARE,
+      {
+        ...(language && { language }),
+      },
+      `${this.id}:${ASSISTANT_UCA_ID}`,
+    );
   }
 
-  private handleNavigationError(signal: Signal): void {
+  private handleOnboardingEvent(signal: Signal): void {
     const {
       value,
     } = signal;
-    const payload = this.extractPayload<NavigationErrorPayload>(value);
+    const eventContext = this.extractPayload<OnboardingEventContext>(value);
+    if (!eventContext) {
+      return;
+    }
+    const isStartAction =
+      eventContext.action === 'start' ||
+      eventContext.elementId === 'onboarding-action';
+    if (!isStartAction) {
+      return;
+    }
+    const contextObj =
+      typeof eventContext.context === 'object' && eventContext.context !== null
+        ? (eventContext.context as Record<string, unknown>)
+        : undefined;
+    const language =
+      typeof contextObj?.language === 'string'
+        ? contextObj.language
+        : this.body?.language;
+
+    this.pulse(
+      DocumentPipSignalType.OPEN,
+      {
+        mode: 'thinking',
+        speakText: 'Preparando la presentación de Nhiko...',
+        userText: 'Start · Iniciando sesión con Nhiko',
+      },
+      `${this.id}:${DOCUMENT_PIP_CAPABILITY_ID}`,
+    );
+
+    this.pulse(
+      AssistantSignalType.INTRODUCE,
+      {
+        ...(language && { language }),
+        userText: 'Start · Iniciando sesión con Nhiko',
+      },
+      `${this.id}:${ASSISTANT_UCA_ID}`,
+    );
+  }
+
+  private handleAssistantReady(signal: Signal): void {
+    const {
+      value,
+    } = signal;
+    const payload = this.extractPayload<AssistantReadyPayload>(value);
+    this.pulse(
+      OnboardingSignalType.READY,
+      {
+        ...(payload?.language && { language: payload.language }),
+        ready: payload?.ready ?? true,
+      },
+      `${this.id}:${ONBOARDING_UCA_ID}`,
+    );
+  }
+
+  private handleAssistantPresented(signal: Signal): void {
+    const {
+      value,
+    } = signal;
+    const payload = this.extractPayload<AssistantPresentedPayload>(value);
     if (!payload) {
       return;
     }
-    this.pulse(GuardianSignalType.HANDLE_ERROR, {
-      source: payload.source,
-      error: payload.error,
-      context: payload.context,
+    this.updateDispositionBody({
+      ...(payload.language && { language: payload.language }),
+      status: 'presented',
     });
+    this.pulse(
+      DocumentPipSignalType.UPDATE,
+      {
+        actions: payload.actions,
+        caption: payload.speakText,
+        mode: 'speaking',
+        speakText: payload.speakText,
+        ...(payload.userText && { userText: payload.userText }),
+      },
+      `${this.id}:${DOCUMENT_PIP_CAPABILITY_ID}`,
+    );
+    this.pulse(
+      OnboardingSignalType.PRESENT,
+      payload,
+      `${this.id}:${ONBOARDING_UCA_ID}`,
+    );
+  }
+
+  private handleAssistantResponded(signal: Signal): void {
+    const {
+      value,
+    } = signal;
+    const payload = this.extractPayload<AssistantRespondedPayload>(value);
+    if (!payload) {
+      return;
+    }
+    this.pulse(
+      DocumentPipSignalType.UPDATE,
+      {
+        actions: payload.actions,
+        caption: payload.speakText,
+        mode: 'speaking',
+        speakText: payload.speakText,
+        ...(payload.userText && { userText: payload.userText }),
+      },
+      `${this.id}:${DOCUMENT_PIP_CAPABILITY_ID}`,
+    );
   }
 
   private updateDispositionBody(partial: Partial<Body>): void {

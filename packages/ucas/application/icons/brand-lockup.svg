@@ -1,40 +1,35 @@
 <svg width="840" height="280" viewBox="0 0 840 280" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <defs>
-    <radialGradient id="lockupBg" cx="25%" cy="35%" r="85%">
-      <stop offset="0%" stop-color="#161B25" />
-      <stop offset="55%" stop-color="#0B0E14" />
-      <stop offset="100%" stop-color="#07090D" />
-    </radialGradient>
-    <linearGradient id="champagneGold" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#F5E6C8" />
-      <stop offset="45%" stop-color="#D4AF7A" />
-      <stop offset="100%" stop-color="#F7F4EF" />
-    </linearGradient>
-    <radialGradient id="pearlGlow" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#F7F4EF" stop-opacity="0.95" />
-      <stop offset="45%" stop-color="#F3E5AB" stop-opacity="0.45" />
-      <stop offset="100%" stop-color="#D4AF7A" stop-opacity="0" />
-    </radialGradient>
-  </defs>
+  <!-- Positive Light Card -->
+  <rect width="840" height="280" rx="28" fill="#FAF8F5" />
+  <rect x="1" y="1" width="838" height="278" rx="27" stroke="#14213D" stroke-opacity="0.10" stroke-width="2" />
 
-  <!-- Background Card -->
-  <rect width="840" height="280" rx="28" fill="url(#lockupBg)" />
-  <rect x="1" y="1" width="838" height="278" rx="27" stroke="url(#champagneGold)" stroke-opacity="0.28" stroke-width="2" />
-
-  <!-- Left Isotype Mark -->
-  <g transform="translate(64, 50) scale(1.5)">
-    <rect x="6" y="6" width="108" height="108" rx="24" fill="#0B0E14" stroke="url(#champagneGold)" stroke-width="1.4" stroke-opacity="0.45" />
-    <path d="M30 85V41L60 20L90 41V85" stroke="url(#champagneGold)" stroke-width="3.0" stroke-linecap="round" stroke-linejoin="round" opacity="0.45" />
-    <path d="M38 84V46L82 84V37" stroke="url(#champagneGold)" stroke-width="5.0" stroke-linecap="round" stroke-linejoin="round" />
-    <line x1="24" y1="84.5" x2="96" y2="84.5" stroke="url(#champagneGold)" stroke-width="1.9" stroke-linecap="round" stroke-opacity="0.6" />
-    <circle cx="60" cy="39" r="11.5" fill="url(#pearlGlow)" />
-    <circle cx="60" cy="39" r="3.8" fill="#F7F4EF" />
+  <!-- Bicolor Rounded 'nh' Ligature Isotype -->
+  <g transform="translate(68, 50) scale(1.5)">
+    <rect x="6" y="6" width="108" height="108" rx="26" fill="#FFFFFF" stroke="#14213D" stroke-width="1.2" stroke-opacity="0.08" />
+    <path
+      d="M 60 24 L 60 84 M 60 58 C 60 44, 72 40, 82 40 C 92 40, 98 48, 98 62 L 98 84"
+      stroke="#C89B5E"
+      stroke-width="13.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M 22 84 L 22 58 C 22 44, 32 40, 41 40 C 50 40, 60 46, 60 62 L 60 84"
+      stroke="#FFFFFF"
+      stroke-width="19.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M 22 84 L 22 58 C 22 44, 32 40, 41 40 C 50 40, 60 46, 60 62 L 60 84"
+      stroke="#14213D"
+      stroke-width="13.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
   </g>
 
-  <!-- Vertical Architectural Divider -->
-  <line x1="284" y1="72" x2="284" y2="208" stroke="url(#champagneGold)" stroke-opacity="0.22" stroke-width="1.5" />
-
-  <!-- Wordmark & Subtitle -->
-  <text x="326" y="148" fill="#F7F4EF" font-family="Cormorant Garamond, Didot, Bodoni MT, Georgia, serif" font-size="68" font-weight="300" letter-spacing="22">NHIKO</text>
-  <text x="330" y="188" fill="#D4AF7A" font-family="system-ui, -apple-system, BlinkMacSystemFont, Inter, sans-serif" font-size="14" font-weight="500" letter-spacing="7.5">HOME DELUXE · PRIVATE PROPERTY AI</text>
+  <!-- Positive Bicolor Wordmark -->
+  <text x="316" y="152" fill="#14213D" font-family="'Outfit', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif" font-size="62" font-weight="600" letter-spacing="18">nhiko</text>
+  <text x="320" y="190" fill="#C89B5E" font-family="'Plus Jakarta Sans', 'Outfit', system-ui, -apple-system, sans-serif" font-size="13" font-weight="600" letter-spacing="8">HOME DELUXE</text>
 </svg>

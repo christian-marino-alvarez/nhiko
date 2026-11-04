@@ -17,9 +17,11 @@ export const DEFAULT_AIM_BODY = {
 } as const;
 
 export const ENGINE_CAPABILITY_ID = 'engine';
-export const PAGE_CAPABILITY_ID = 'page';
-export const DOCUMENT_PIP_CAPABILITY_ID = 'document-pip';
 export const SHARD_CAPABILITY_ID = 'shard';
+export const TELEMETRY_CAPABILITY_ID = 'telemetry';
+export const DOCUMENT_PIP_CAPABILITY_ID = 'document-pip';
+export const SETUP_UCA_ID = 'setup';
+export const ONBOARDING_UCA_ID = 'onboarding';
 export const ASSISTANT_UCA_ID = 'assistant';
-export const NAVIGATION_UCA_ID = 'navigation';
-export const GUARDIAN_UCA_ID = 'guardian';
+export const SETUP_PAGE_PATH = 'surface/pages/setup/index.html';
+export const ONBOARDING_PAGE_PATH = 'surface/pages/onboarding/index.html';

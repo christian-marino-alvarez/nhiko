@@ -3,6 +3,7 @@ export type {
   ClosePayload,
   OpenPayload,
   OscillatorMode,
+  PipAction,
   StatePayload,
   UpdatePayload,
 } from './schema.mts';
@@ -12,6 +13,7 @@ export enum SignalType {
   UPDATE = 'document-pip.update',
   CLOSE = 'document-pip.close',
   OPENED = 'document-pip.opened',
+  UPDATED = 'document-pip.updated',
   CLOSED = 'document-pip.closed',
 }
 

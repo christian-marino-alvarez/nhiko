@@ -1,163 +1,104 @@
 import { z } from 'zod';
 
-export const commandActionSchema = z.enum([
-  'chat',
-  'save',
-  'sort',
-  'compare',
-  'filter',
-  'evaluate',
+export const assistantActionTypeSchema = z.enum([
+  'present',
+  'listen',
+  'analyze_listing',
+  'compare_listings',
+  'filter_search',
   'navigate',
 ]);
 
-export const assistantModeSchema = z.enum([
-  'idle',
-  'listening',
-  'thinking',
-  'speaking',
-]);
-
-export const readableStreamSchema = z.custom<ReadableStream<unknown>>(
-  (val) => typeof ReadableStream !== 'undefined' && val instanceof ReadableStream,
-);
-
-export const domOperationSchema = z.enum([
-  'apply_filters',
-  'sort_listings',
-  'open_listing',
-  'click_element',
-  'scroll',
-]);
-
-export const sortCriteriaSchema = z.enum([
-  'price_asc',
-  'price_desc',
-  'recent',
-  'size_desc',
-]);
-
-export const extraFeatureSchema = z.enum([
-  'terrace',
-  'elevator',
-  'garage',
-  'pool',
-  'exterior',
-  'air_conditioning',
-]);
-
-export const domFilterCriteriaSchema = z.object({
-  maxPrice: z.number().positive().optional(),
-  minPrice: z.number().nonnegative().optional(),
-  minRooms: z.number().int().min(1).max(10).optional(),
-  minSqm: z.number().positive().optional(),
-  extras: z.array(extraFeatureSchema).optional(),
+export const assistantActionSchema = z.object({
+  type: assistantActionTypeSchema.describe(
+    'Identificador semántico de la acción que el asistente Nhiko debe realizar',
+  ),
+  target: z
+    .string()
+    .optional()
+    .describe('Elemento, recurso o destino sobre el que recae la acción'),
 });
 
-export const domActionSchema = z.object({
-  operation: domOperationSchema,
-  listingIndex: z.number().int().min(1).max(50).optional(),
-  targetLabel: z.string().optional(),
-  sortBy: sortCriteriaSchema.optional(),
-  scrollDirection: z.enum(['down', 'up', 'top', 'bottom']).optional(),
-  filters: domFilterCriteriaSchema.optional(),
+export const assistantResponseSchema = z.object({
+  speakText: z
+    .string()
+    .min(1)
+    .describe(
+      'Texto que Nhiko pronunciará a través de speechSynth y mostrará en la ventana Picture-in-Picture, redactado en primera persona en el idioma del usuario con tono sereno, cauto, minucioso y empático',
+    ),
+  actions: z
+    .array(assistantActionSchema)
+    .describe(
+      'Lista ordenada de acciones que el asistente Nhiko debe ejecutar junto con su respuesta hablada',
+    ),
 });
 
-export const pageSnapshotPayloadSchema = z.record(z.string(), z.unknown());
+export const preparePayloadSchema = z
+  .object({
+    language: z.string().optional(),
+  })
+  .optional();
 
-export const commandPayloadSchema = z.object({
-  transcript: z.string().min(1),
-  propertyData: z.record(z.string(), z.unknown()).optional(),
-  requirements: z.record(z.string(), z.unknown()).optional(),
+export const readyPayloadSchema = z.object({
+  ready: z.boolean(),
+  language: z.string().optional(),
 });
 
-export const streamPayloadSchema = z.object({
-  stream: readableStreamSchema,
-  propertyData: z.record(z.string(), z.unknown()).optional(),
-  requirements: z.record(z.string(), z.unknown()).optional(),
+export const introducePayloadSchema = z
+  .object({
+    language: z.string().optional(),
+    userText: z.string().optional(),
+    context: z.string().optional(),
+  })
+  .optional();
+
+export const interactPayloadSchema = z.object({
+  userText: z.string().min(1),
+  language: z.string().optional(),
+  context: z.string().optional(),
 });
 
-export const startListeningPayloadSchema = z.object({
-  lang: z.string().optional(),
+export const presentedPayloadSchema = z.object({
+  speakText: z.string().min(1),
+  actions: z.array(assistantActionSchema),
+  userText: z.string().optional(),
+  heading: z.string().min(1),
+  presentation: z.string().min(1),
+  language: z.string().optional(),
 });
 
-export const requestDownloadPayloadSchema = z.object({
-  requestedAt: z.number().optional(),
-});
-
-export const downloadProgressPayloadSchema = z.object({
-  loaded: z.number().min(0).max(1),
-  percent: z.number().min(0).max(100),
-});
-
-export const assistantStatePayloadSchema = z.object({
-  mode: assistantModeSchema,
-  caption: z.string().optional(),
-});
-
-export const navigationTypeSchema = z.enum([
-  'open_url',
-  'search_google',
-  'go_back',
-  'go_forward',
-  'reload',
-  'close_tab',
-  'none',
-]);
-
-export const assistantInferenceSchema = z.object({
-  spokenResponse: z.string().min(1),
-  action: commandActionSchema,
-  score: z.number().min(0).max(100).optional(),
-  navigationType: navigationTypeSchema.optional(),
-  targetUrl: z.string().optional(),
-  searchQuery: z.string().optional(),
-  domAction: domActionSchema.optional(),
-  memorySummary: z.string().optional(),
-  updatedRequirements: z.record(z.string(), z.unknown()).optional(),
-});
-
-export const resolvedPayloadSchema = z.object({
-  spokenResponse: z.string().min(1),
-  transcript: z.string().min(1),
-  action: commandActionSchema,
-  score: z.number().min(0).max(100).optional(),
-  navigationType: navigationTypeSchema.optional(),
-  targetUrl: z.string().optional(),
-  searchQuery: z.string().optional(),
-  domAction: domActionSchema.optional(),
-  memorySummary: z.string().optional(),
-  updatedRequirements: z.record(z.string(), z.unknown()).optional(),
+export const respondedPayloadSchema = z.object({
+  speakText: z.string().min(1),
+  actions: z.array(assistantActionSchema),
+  userText: z.string().optional(),
+  language: z.string().optional(),
 });
 
 export const errorPayloadSchema = z.object({
-  source: z.string().min(1),
   error: z.string().min(1),
-  context: z.record(z.string(), z.unknown()).optional(),
+  context: z.unknown().optional(),
 });
 
 export const bodySchema = z.object({
   id: z.string().optional(),
+  source: z.string().optional(),
   context: z.string().optional(),
+  language: z.string().optional(),
   imagination: z.number().optional(),
-  lastAction: commandActionSchema.optional(),
-  lastSpokenResponse: z.string().optional(),
+  userText: z.string().optional(),
+  speakText: z.string().optional(),
+  actions: z.array(assistantActionSchema).optional(),
+  heading: z.string().optional(),
+  presentation: z.string().optional(),
 });
 
-export type CommandAction = z.infer<typeof commandActionSchema>;
-export type AssistantMode = z.infer<typeof assistantModeSchema>;
-export type DomOperation = z.infer<typeof domOperationSchema>;
-export type SortCriteria = z.infer<typeof sortCriteriaSchema>;
-export type ExtraFeature = z.infer<typeof extraFeatureSchema>;
-export type DomFilterCriteria = z.infer<typeof domFilterCriteriaSchema>;
-export type DomAction = z.infer<typeof domActionSchema>;
-export type PageSnapshotPayload = z.infer<typeof pageSnapshotPayloadSchema>;
-export type CommandPayload = z.infer<typeof commandPayloadSchema>;
-export type StreamPayload = z.infer<typeof streamPayloadSchema>;
-export type StartListeningPayload = z.infer<typeof startListeningPayloadSchema>;
-export type RequestDownloadPayload = z.infer<typeof requestDownloadPayloadSchema>;
-export type DownloadProgressPayload = z.infer<typeof downloadProgressPayloadSchema>;
-export type AssistantStatePayload = z.infer<typeof assistantStatePayloadSchema>;
-export type AssistantInference = z.infer<typeof assistantInferenceSchema>;
-export type ResolvedPayload = z.infer<typeof resolvedPayloadSchema>;
+export type AssistantAction = z.infer<typeof assistantActionSchema>;
+export type AssistantResponse = z.infer<typeof assistantResponseSchema>;
+export type PreparePayload = z.infer<typeof preparePayloadSchema>;
+export type ReadyPayload = z.infer<typeof readyPayloadSchema>;
+export type IntroducePayload = z.infer<typeof introducePayloadSchema>;
+export type InteractPayload = z.infer<typeof interactPayloadSchema>;
+export type PresentedPayload = z.infer<typeof presentedPayloadSchema>;
+export type RespondedPayload = z.infer<typeof respondedPayloadSchema>;
 export type ErrorPayload = z.infer<typeof errorPayloadSchema>;
 export type Body = z.infer<typeof bodySchema>;

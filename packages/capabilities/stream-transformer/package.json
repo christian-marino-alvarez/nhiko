@@ -1,0 +1,11 @@
+{
+  "name": "@nhiko/capability-stream-transformer",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.mts",
+    "./constants": "./src/constants.mts",
+    "./types": "./src/types.mts"
+  }
+}
+

@@ -1,113 +1,90 @@
 import { z } from 'zod';
 
-export const jsonSchema = z.record(z.string(), z.unknown());
+export const jsonSchema = z
+  .record(z.string(), z.unknown())
+  .describe('Especificación estándar de JSON Schema');
 
-export const contractSchema = z.union([
-  z.instanceof(z.ZodType),
-  jsonSchema,
-]);
-
-export const readableStreamSchema = z.custom<ReadableStream<unknown>>(
-  (val) => typeof ReadableStream !== 'undefined' && val instanceof ReadableStream,
-);
-
-export const metricsSchema = z.object({
-  inputUsage: z.number(),
-  inputQuota: z.number(),
-  latencyMs: z.number(),
+export const contractSchema = z.object({
+  id: z.string().optional().describe('Identificador de la UCA emisora'),
+  purpose: z.string().min(1).describe('Propósito ontológico fundamental de la UCA'),
+  intention: z.string().optional().describe('Intención operativa que guía la inferencia'),
+  goal: z.string().optional().describe('Objetivo operativo auxiliar o derivado de la intención'),
+  limits: z.array(z.string()).readonly().optional().describe('Limitaciones y fronteras estrictas de la inferencia'),
+  imagination: z.number().optional().describe('Temperatura o grado de libertad estocástica'),
+  outputSchema: z.union([
+    z.instanceof(z.ZodType),
+    jsonSchema,
+  ]).optional().describe('Esquema formal esperado de respuesta (ZodType o JSON Schema)'),
+  context: z.record(z.string(), z.unknown()).optional().describe('Contexto de hechos, propiedades y límites de la disposición'),
+  systemInstruction: z.string().optional().describe('Instrucción de sistema para la sesión de LanguageModel'),
 });
 
-export const inferPayloadSchema = z.object({
-  id: z.string().optional(),
-  purpose: z.string().min(1),
-  intention: z.string().optional(),
-  goal: z.string().optional(),
-  limits: z.array(z.string()).optional(),
-  imagination: z.number().optional(),
-  topK: z.number().optional(),
-  context: z.record(z.string(), z.unknown()).optional(),
-  outputSchema: contractSchema.optional(),
-});
-
-export const inferStreamPayloadSchema = z.object({
-  id: z.string().optional(),
-  stream: readableStreamSchema,
-  purpose: z.string().min(1),
-  intention: z.string().optional(),
-  goal: z.string().optional(),
-  limits: z.array(z.string()).optional(),
-  imagination: z.number().optional(),
-  topK: z.number().optional(),
-  context: z.record(z.string(), z.unknown()).optional(),
-  outputSchema: contractSchema.optional(),
-});
-
-export const streamChunkPayloadSchema = z.object({
-  id: z.string().optional(),
-  text: z.string().min(1),
-  accumulatedText: z.string().min(1),
-  isFinalChunk: z.boolean(),
-  chunkIndex: z.number().int().min(0),
-  context: z.record(z.string(), z.unknown()).optional(),
+export const inferPayloadSchema = contractSchema.extend({
+  sessionId: z.string().optional(),
+  streamId: z.string().optional(),
 });
 
 export const inferResultSchema = z.object({
-  id: z.string().optional(),
-  response: z.string(),
+  request: inferPayloadSchema.optional(),
+  response: z.string().optional(),
   data: z.unknown().optional(),
-  alreadySpoken: z.boolean().optional(),
-  context: z.record(z.string(), z.unknown()).optional(),
-  metrics: metricsSchema.optional(),
+  context: z.unknown().optional(),
 });
 
-export const downloadPayloadSchema = z.object({
-  imagination: z.number().optional(),
-  topK: z.number().optional(),
-});
-
-export const downloadProgressPayloadSchema = z.object({
-  loaded: z.number().min(0).max(1),
-  percent: z.number().min(0).max(100),
-});
-
-export const availabilityPayloadSchema = z.object({
-  availability: z.enum(['available', 'downloadable', 'downloading', 'unavailable']),
+export const streamResultSchema = z.object({
+  request: inferPayloadSchema.optional(),
+  streamId: z.string().optional(),
+  stream: z.instanceof(ReadableStream),
+  context: z.unknown().optional(),
 });
 
 export const abortPayloadSchema = z.object({
-  id: z.string().optional(),
+  sessionId: z.string().optional(),
+  streamId: z.string().optional(),
+});
+
+export const preparePayloadSchema = z.object({
+  sessionId: z.string().optional(),
+  systemInstruction: z.string().optional(),
+}).optional();
+
+export const progressResultSchema = z.object({
+  loaded: z.number().nonnegative(),
+  total: z.number().positive(),
+  percent: z.number().min(0).max(100),
+  stage: z.enum(['checking', 'downloading', 'configuring', 'ready']).optional(),
+});
+
+export const availabilityResultSchema = z.object({
+  availability: z.string(),
+  supported: z.boolean(),
+  percent: z.number().min(0).max(100).optional(),
 });
 
 export const errorPayloadSchema = z.object({
-  id: z.string().optional(),
   error: z.string(),
-  context: z.record(z.string(), z.unknown()).optional(),
+  context: z.unknown().optional(),
 });
 
 export const bodySchema = z.object({
   id: z.string().optional(),
-  context: z.string().optional(),
-  imagination: z.number().optional(),
-  topK: z.number().optional(),
   language: z.string().optional(),
+  imagination: z.number().optional(),
   systemInstruction: z.string().optional(),
-  storageKey: z.string().optional(),
-  summarizerContext: z.string().optional(),
-  streamFieldName: z.string().optional(),
-  memoryFieldName: z.string().optional(),
-  warmupSchema: contractSchema.optional(),
-  warmupPrompt: z.string().optional(),
-  availability: z.string().optional(),
 });
 
-export type Metrics = z.infer<typeof metricsSchema>;
+export type Contract = z.infer<typeof contractSchema>;
 export type InferPayload = z.infer<typeof inferPayloadSchema>;
-export type InferStreamPayload = z.infer<typeof inferStreamPayloadSchema>;
-export type StreamChunkPayload = z.infer<typeof streamChunkPayloadSchema>;
 export type InferResult = z.infer<typeof inferResultSchema>;
-export type DownloadPayload = z.infer<typeof downloadPayloadSchema>;
-export type DownloadProgressPayload = z.infer<typeof downloadProgressPayloadSchema>;
-export type AvailabilityPayload = z.infer<typeof availabilityPayloadSchema>;
+export type StreamResult = {
+  readonly request?: InferPayload;
+  readonly streamId?: string;
+  readonly stream: ReadableStream<string>;
+  readonly context?: unknown;
+};
 export type AbortPayload = z.infer<typeof abortPayloadSchema>;
+export type PreparePayload = z.infer<typeof preparePayloadSchema>;
+export type ProgressResult = z.infer<typeof progressResultSchema>;
+export type AvailabilityResult = z.infer<typeof availabilityResultSchema>;
 export type ErrorPayload = z.infer<typeof errorPayloadSchema>;
 export type Body = z.infer<typeof bodySchema>;

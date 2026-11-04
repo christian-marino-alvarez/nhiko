@@ -5,8 +5,8 @@
   "exports": {
     ".": "./src/index.mts",
     "./constants": "./src/constants.mts",
-    "./schema": "./src/schema.mts",
-    "./types": "./src/types.mts"
+    "./types": "./src/types.mts",
+    "./schema": "./src/schema.mts"
   }
 }
 

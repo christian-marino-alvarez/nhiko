@@ -7,6 +7,8 @@ import {
   __ID__,
   AIM,
   DEFAULT_HEIGHT,
+  DEFAULT_SPEAK_TEXT,
+  DEFAULT_USER_TEXT,
   DEFAULT_WIDTH,
 } from './constants.mts';
 import {
@@ -21,6 +23,7 @@ import {
   type Body,
   type OpenPayload,
   type OscillatorMode,
+  type PipAction,
   type UpdatePayload,
 } from './types.mts';
 
@@ -40,9 +43,9 @@ interface CalmTheme {
 const CALM_THEMES: Record<OscillatorMode, CalmTheme> = {
   listening: {
     label: 'Escuchando',
-    rgbPrimary: '94, 234, 212',   // Soft Seafoam (#5eead4)
-    rgbSecondary: '56, 189, 248', // Soft Sky (#38bdf8)
-    rgbAccent: '153, 246, 228',   // Mint Mist (#99f6e4)
+    rgbPrimary: '94, 234, 212',
+    rgbSecondary: '56, 189, 248',
+    rgbAccent: '153, 246, 228',
     textAccent: '#99f6e4',
     badgeBg: 'rgba(94, 234, 212, 0.10)',
     badgeBorder: 'rgba(153, 246, 228, 0.28)',
@@ -52,9 +55,9 @@ const CALM_THEMES: Record<OscillatorMode, CalmTheme> = {
   },
   thinking: {
     label: 'Reflexionando',
-    rgbPrimary: '165, 180, 252',  // Soft Periwinkle (#a5b4fc)
-    rgbSecondary: '196, 181, 253',// Calm Lavender (#c4b5fd)
-    rgbAccent: '224, 231, 255',   // Soft Mist (#e0e7ff)
+    rgbPrimary: '165, 180, 252',
+    rgbSecondary: '196, 181, 253',
+    rgbAccent: '224, 231, 255',
     textAccent: '#c4b5fd',
     badgeBg: 'rgba(165, 180, 252, 0.12)',
     badgeBorder: 'rgba(196, 181, 253, 0.30)',
@@ -64,9 +67,9 @@ const CALM_THEMES: Record<OscillatorMode, CalmTheme> = {
   },
   speaking: {
     label: 'Hablando',
-    rgbPrimary: '125, 211, 252',  // Serene Sky (#7dd3fc)
-    rgbSecondary: '94, 234, 212', // Seafoam Aqua (#5eead4)
-    rgbAccent: '186, 230, 253',   // Pearl Blue (#bae6fd)
+    rgbPrimary: '125, 211, 252',
+    rgbSecondary: '94, 234, 212',
+    rgbAccent: '186, 230, 253',
     textAccent: '#bae6fd',
     badgeBg: 'rgba(125, 211, 252, 0.12)',
     badgeBorder: 'rgba(186, 230, 253, 0.32)',
@@ -76,9 +79,9 @@ const CALM_THEMES: Record<OscillatorMode, CalmTheme> = {
   },
   idle: {
     label: 'En calma',
-    rgbPrimary: '148, 163, 184',  // Moonlight Slate (#94a3b8)
-    rgbSecondary: '100, 116, 139',// Calm Slate (#64748b)
-    rgbAccent: '203, 213, 225',   // Soft Silver (#cbd5e1)
+    rgbPrimary: '148, 163, 184',
+    rgbSecondary: '100, 116, 139',
+    rgbAccent: '203, 213, 225',
     textAccent: '#cbd5e1',
     badgeBg: 'rgba(148, 163, 184, 0.10)',
     badgeBorder: 'rgba(203, 213, 225, 0.22)',
@@ -98,6 +101,8 @@ export class DocumentPip extends Capability<Body> {
       body: {
         active: false,
         mode: 'idle',
+        userText: DEFAULT_USER_TEXT,
+        speakText: DEFAULT_SPEAK_TEXT,
       },
     },
     reactTo: DocumentPip.resolveReactTo(),
@@ -106,14 +111,16 @@ export class DocumentPip extends Capability<Body> {
         signal: SignalType.OPEN,
         type: DataType.OPEN_PAYLOAD,
         schema: openPayloadSchema,
-        description: 'Abrir la ventana flotante Document PiP con el oscilador sereno de Nhiko',
+        description:
+          'Abrir la ventana flotante Document PiP donde se muestra el texto del usuario y las respuestas de Nhiko (speakText)',
         handler: DocumentPip.prototype.handleOpen,
       },
       {
         signal: SignalType.UPDATE,
         type: DataType.UPDATE_PAYLOAD,
         schema: updatePayloadSchema,
-        description: 'Actualizar el modo del oscilador sereno de Nhiko (idle, listening, thinking, speaking) y subtítulo',
+        description:
+          'Actualizar en la ventana Document PiP el modo, el texto del usuario (userText), la respuesta de Nhiko (speakText) y sus acciones',
         handler: DocumentPip.prototype.handleUpdate,
       },
       {
@@ -129,13 +136,22 @@ export class DocumentPip extends Capability<Body> {
         signal: SignalType.OPENED,
         type: DataType.STATE_PAYLOAD,
         schema: statePayloadSchema,
-        description: 'Confirmación de que la ventana Document PiP con el oscilador sereno de Nhiko está abierta',
+        description:
+          'Confirmación de que la ventana Document PiP de Nhiko está abierta',
+      },
+      {
+        signal: SignalType.UPDATED,
+        type: DataType.STATE_PAYLOAD,
+        schema: statePayloadSchema,
+        description:
+          'Confirmación de que el texto del usuario y la respuesta de Nhiko se han actualizado en Document PiP',
       },
       {
         signal: SignalType.CLOSED,
         type: DataType.STATE_PAYLOAD,
         schema: statePayloadSchema,
-        description: 'Notificación de que la ventana Document PiP se ha cerrado',
+        description:
+          'Notificación de que la ventana Document PiP se ha cerrado',
       },
     ],
   };
@@ -143,10 +159,14 @@ export class DocumentPip extends Capability<Body> {
   private pipWindow: Window | null = null;
   private animationFrameId?: number;
   private currentMode: OscillatorMode = 'idle';
-  private currentCaption = 'Te escucho con calma...';
+  private currentUserText = DEFAULT_USER_TEXT;
+  private currentSpeakText = DEFAULT_SPEAK_TEXT;
+  private currentActions: PipAction[] = [];
   private smoothedAmplitude = 10;
   private canvasEl?: HTMLCanvasElement;
-  private captionElement?: HTMLElement;
+  private userTextElement?: HTMLElement;
+  private speakTextElement?: HTMLElement;
+  private actionsBadgeElement?: HTMLElement;
   private modeBadgeElement?: HTMLElement;
   private statusDotElement?: HTMLElement;
 
@@ -190,23 +210,27 @@ export class DocumentPip extends Capability<Body> {
     const parsed = openPayloadSchema.safeParse(rawPayload ?? {});
     const payload = parsed.success ? parsed.data : {};
 
-    this.currentMode = payload.mode ?? 'listening';
-    if (payload.caption) {
-      this.currentCaption = payload.caption;
+    this.currentMode = payload.mode ?? 'thinking';
+    if (payload.userText !== undefined) {
+      this.currentUserText = payload.userText;
+    }
+    const resolvedSpeakText = payload.speakText ?? payload.caption;
+    if (resolvedSpeakText !== undefined) {
+      this.currentSpeakText = resolvedSpeakText;
+    }
+    if (payload.actions !== undefined) {
+      this.currentActions = payload.actions;
     }
 
-    console.info('[Nhiko:DocumentPip] Abriendo ventana Document PiP (Nhiko Calm Silk Oscillator)...');
     const pipWindow = await DocumentPipDriver.open({
       width: payload.width ?? DEFAULT_WIDTH,
       height: payload.height ?? DEFAULT_HEIGHT,
     });
 
     if (!pipWindow) {
-      console.warn('[Nhiko:DocumentPip] No se pudo abrir Document PiP (API no disponible o sin gesto de usuario).');
       return;
     }
 
-    console.info('[Nhiko:DocumentPip] Ventana Document PiP abierta con éxito.');
     this.pipWindow = pipWindow;
     this.mountCalmOscillator(pipWindow);
     this.startOscillatorAnimation();
@@ -225,9 +249,12 @@ export class DocumentPip extends Capability<Body> {
     );
 
     this.pulse(SignalType.OPENED, {
+      actions: this.currentActions,
       active: true,
+      caption: this.currentSpeakText,
       mode: this.currentMode,
-      caption: this.currentCaption,
+      speakText: this.currentSpeakText,
+      userText: this.currentUserText,
     });
   }
 
@@ -241,16 +268,36 @@ export class DocumentPip extends Capability<Body> {
       return;
     }
     this.currentMode = parsed.data.mode;
-    if (parsed.data.caption !== undefined) {
-      this.currentCaption = parsed.data.caption;
+    if (parsed.data.userText !== undefined) {
+      this.currentUserText = parsed.data.userText;
     }
-    console.info(
-      `[Nhiko:DocumentPip] Oscilador Nhiko actualizado: mode="${this.currentMode}", caption="${this.currentCaption}"`,
-    );
+    const resolvedSpeakText = parsed.data.speakText ?? parsed.data.caption;
+    if (resolvedSpeakText !== undefined) {
+      this.currentSpeakText = resolvedSpeakText;
+    }
+    if (parsed.data.actions !== undefined) {
+      this.currentActions = parsed.data.actions;
+    }
+
     this.applyCalmTheme();
-    if (this.captionElement) {
-      this.captionElement.textContent = this.currentCaption;
+    if (this.userTextElement) {
+      this.userTextElement.textContent = this.currentUserText;
     }
+    if (this.speakTextElement) {
+      this.speakTextElement.textContent = this.currentSpeakText;
+    }
+    if (this.actionsBadgeElement) {
+      this.actionsBadgeElement.textContent = this.formatActionsLabel();
+    }
+
+    this.pulse(SignalType.UPDATED, {
+      actions: this.currentActions,
+      active: Boolean(this.pipWindow && !this.pipWindow.closed),
+      caption: this.currentSpeakText,
+      mode: this.currentMode,
+      speakText: this.currentSpeakText,
+      userText: this.currentUserText,
+    });
   }
 
   private handleClose(): void {
@@ -261,6 +308,13 @@ export class DocumentPip extends Capability<Body> {
       active: false,
       mode: 'idle',
     });
+  }
+
+  private formatActionsLabel(): string {
+    if (this.currentActions.length === 0) {
+      return '100% Local';
+    }
+    return this.currentActions.map((action) => action.type).join(' · ');
   }
 
   private applyCalmTheme(): void {
@@ -279,11 +333,11 @@ export class DocumentPip extends Capability<Body> {
 
   private mountCalmOscillator(targetWindow: Window): void {
     const doc = targetWindow.document;
-    doc.title = 'Nhiko — Presencia Serena';
+    doc.title = 'Nhiko — Asesor Inmobiliario Personal';
     doc.body.innerHTML = '';
     doc.body.style.cssText = [
       'margin: 0',
-      'padding: 14px 18px',
+      'padding: 12px 16px',
       'height: 100vh',
       'box-sizing: border-box',
       'background: radial-gradient(circle at 50% 42%, #131d31 0%, #090e18 100%)',
@@ -293,6 +347,7 @@ export class DocumentPip extends Capability<Body> {
       'flex-direction: column',
       'align-items: center',
       'justify-content: space-between',
+      'gap: 8px',
       'user-select: none',
       'overflow: hidden',
     ].join(';');
@@ -326,13 +381,26 @@ export class DocumentPip extends Capability<Body> {
     title.textContent = 'Nhiko';
     title.style.cssText = [
       'font-size: 13px',
-      'font-weight: 500',
+      'font-weight: 600',
       'letter-spacing: 0.4px',
       'color: #f1f5f9',
     ].join(';');
 
+    const actionsBadge = doc.createElement('span');
+    actionsBadge.textContent = this.formatActionsLabel();
+    actionsBadge.style.cssText = [
+      'font-size: 10px',
+      'color: #94a3b8',
+      'padding: 2px 7px',
+      'border-radius: 999px',
+      'background: rgba(255, 255, 255, 0.04)',
+      'border: 1px solid rgba(255, 255, 255, 0.08)',
+    ].join(';');
+    this.actionsBadgeElement = actionsBadge;
+
     brandGroup.appendChild(statusDot);
     brandGroup.appendChild(title);
+    brandGroup.appendChild(actionsBadge);
 
     const modeBadge = doc.createElement('span');
     modeBadge.style.cssText = [
@@ -353,19 +421,20 @@ export class DocumentPip extends Capability<Body> {
     stage.style.cssText = [
       'position: relative',
       'width: 100%',
-      'height: 110px',
+      'height: 74px',
       'display: flex',
       'align-items: center',
       'justify-content: center',
-      'border-radius: 16px',
+      'border-radius: 14px',
       'background: rgba(15, 23, 42, 0.35)',
       'border: 1px solid rgba(255, 255, 255, 0.05)',
       'overflow: hidden',
+      'flex-shrink: 0',
     ].join(';');
 
     const canvas = doc.createElement('canvas');
     canvas.width = 680;
-    canvas.height = 220;
+    canvas.height = 160;
     canvas.style.cssText = [
       'width: 100%',
       'height: 100%',
@@ -374,42 +443,109 @@ export class DocumentPip extends Capability<Body> {
     this.canvasEl = canvas;
     stage.appendChild(canvas);
 
-    const captionWrap = doc.createElement('div');
-    captionWrap.style.cssText = [
+    const dialogueBox = doc.createElement('div');
+    dialogueBox.style.cssText = [
       'width: 100%',
-      'padding: 8px 14px',
-      'box-sizing: border-box',
-      'border-radius: 12px',
-      'background: rgba(255, 255, 255, 0.03)',
-      'border: 1px solid rgba(255, 255, 255, 0.06)',
-      'min-height: 36px',
       'display: flex',
-      'align-items: center',
-      'justify-content: center',
+      'flex-direction: column',
+      'gap: 6px',
+      'flex: 1',
+      'min-height: 0',
     ].join(';');
 
-    const caption = doc.createElement('div');
-    caption.textContent = this.currentCaption;
-    caption.style.cssText = [
+    const userRow = doc.createElement('div');
+    userRow.style.cssText = [
       'width: 100%',
-      'text-align: center',
+      'padding: 6px 10px',
+      'box-sizing: border-box',
+      'border-radius: 10px',
+      'background: rgba(15, 23, 42, 0.55)',
+      'border: 1px solid rgba(255, 255, 255, 0.06)',
+      'display: flex',
+      'align-items: center',
+      'gap: 6px',
+    ].join(';');
+
+    const userLabel = doc.createElement('span');
+    userLabel.textContent = 'Tú:';
+    userLabel.style.cssText = [
+      'font-size: 10px',
+      'font-weight: 600',
+      'text-transform: uppercase',
+      'letter-spacing: 0.4px',
+      'color: #94a3b8',
+      'flex-shrink: 0',
+    ].join(';');
+
+    const userTextEl = doc.createElement('div');
+    userTextEl.id = 'nhiko-pip-user-text';
+    userTextEl.textContent = this.currentUserText;
+    userTextEl.style.cssText = [
+      'font-size: 11px',
+      'color: #94a3b8',
+      'white-space: nowrap',
+      'overflow: hidden',
+      'text-overflow: ellipsis',
+      'width: 100%',
+    ].join(';');
+    this.userTextElement = userTextEl;
+
+    userRow.appendChild(userLabel);
+    userRow.appendChild(userTextEl);
+
+    const assistantWrap = doc.createElement('div');
+    assistantWrap.style.cssText = [
+      'width: 100%',
+      'padding: 8px 12px',
+      'box-sizing: border-box',
+      'border-radius: 12px',
+      'background: rgba(255, 255, 255, 0.04)',
+      'border: 1px solid rgba(255, 255, 255, 0.08)',
+      'flex: 1',
+      'display: flex',
+      'flex-direction: column',
+      'justify-content: center',
+      'gap: 3px',
+      'overflow: hidden',
+    ].join(';');
+
+    const assistantLabel = doc.createElement('span');
+    assistantLabel.textContent = 'Nhiko:';
+    assistantLabel.style.cssText = [
+      'font-size: 10px',
+      'font-weight: 600',
+      'text-transform: uppercase',
+      'letter-spacing: 0.4px',
+      'color: #7dd3fc',
+    ].join(';');
+
+    const speakTextEl = doc.createElement('div');
+    speakTextEl.id = 'nhiko-pip-speak-text';
+    speakTextEl.textContent = this.currentSpeakText;
+    speakTextEl.style.cssText = [
+      'width: 100%',
       'font-size: 12px',
       'font-weight: 400',
       'line-height: 1.4',
-      'color: #cbd5e1',
+      'color: #f1f5f9',
       'display: -webkit-box',
-      '-webkit-line-clamp: 2',
+      '-webkit-line-clamp: 3',
       '-webkit-box-orient: vertical',
       'overflow: hidden',
       'text-overflow: ellipsis',
       'transition: color 500ms ease',
     ].join(';');
-    this.captionElement = caption;
-    captionWrap.appendChild(caption);
+    this.speakTextElement = speakTextEl;
+
+    assistantWrap.appendChild(assistantLabel);
+    assistantWrap.appendChild(speakTextEl);
+
+    dialogueBox.appendChild(userRow);
+    dialogueBox.appendChild(assistantWrap);
 
     doc.body.appendChild(header);
     doc.body.appendChild(stage);
-    doc.body.appendChild(captionWrap);
+    doc.body.appendChild(dialogueBox);
 
     this.applyCalmTheme();
   }
@@ -458,15 +594,14 @@ export class DocumentPip extends Capability<Body> {
     const centerY = h / 2;
     const theme = CALM_THEMES[this.currentMode] ?? CALM_THEMES.idle;
 
-    // Smoothly interpolate wave amplitude so state transitions feel weightless and serene
-    this.smoothedAmplitude += (theme.waveAmplitude - this.smoothedAmplitude) * 0.035;
+    this.smoothedAmplitude +=
+      (theme.waveAmplitude - this.smoothedAmplitude) * 0.035;
 
     ctx.clearRect(0, 0, w, h);
 
-    // 1. Slow diaphragmatic breathing orb in the center
-    const breathCycle = (Math.sin(elapsedSeconds * theme.breathSpeed) + 1) / 2; // 0..1
-    const outerHaloRadius = 72 + breathCycle * 28;
-    const innerOrbRadius = 24 + breathCycle * 9;
+    const breathCycle = (Math.sin(elapsedSeconds * theme.breathSpeed) + 1) / 2;
+    const outerHaloRadius = 56 + breathCycle * 22;
+    const innerOrbRadius = 18 + breathCycle * 7;
 
     const haloGrad = ctx.createRadialGradient(
       centerX,
@@ -476,21 +611,31 @@ export class DocumentPip extends Capability<Body> {
       centerY,
       outerHaloRadius * 1.6,
     );
-    haloGrad.addColorStop(0, `rgba(${theme.rgbAccent}, ${0.22 + breathCycle * 0.10})`);
-    haloGrad.addColorStop(0.45, `rgba(${theme.rgbPrimary}, ${0.10 + breathCycle * 0.06})`);
+    haloGrad.addColorStop(
+      0,
+      `rgba(${theme.rgbAccent}, ${0.22 + breathCycle * 0.1})`,
+    );
+    haloGrad.addColorStop(
+      0.45,
+      `rgba(${theme.rgbPrimary}, ${0.1 + breathCycle * 0.06})`,
+    );
     haloGrad.addColorStop(1, 'rgba(9, 14, 24, 0)');
     ctx.fillStyle = haloGrad;
     ctx.fillRect(0, 0, w, h);
 
-    // Subtle concentric breathing ring
     ctx.save();
     ctx.beginPath();
-    ctx.arc(centerX, centerY, innerOrbRadius + 16 + breathCycle * 10, 0, Math.PI * 2);
+    ctx.arc(
+      centerX,
+      centerY,
+      innerOrbRadius + 12 + breathCycle * 8,
+      0,
+      Math.PI * 2,
+    );
     ctx.strokeStyle = `rgba(${theme.rgbAccent}, ${0.12 - breathCycle * 0.05})`;
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
-    // Soft glowing core pearl
     const orbGrad = ctx.createRadialGradient(
       centerX,
       centerY,
@@ -508,7 +653,6 @@ export class DocumentPip extends Capability<Body> {
     ctx.fill();
     ctx.restore();
 
-    // 2. Three slow, flowing silk aurora ribbons (no vertical bars, no fast spikes)
     const ribbons = [
       {
         rgb: theme.rgbSecondary,
@@ -516,7 +660,7 @@ export class DocumentPip extends Capability<Body> {
         speed: theme.waveSpeed * 0.7,
         phaseOffset: 0,
         ampScale: 0.75,
-        fillAlpha: 0.10,
+        fillAlpha: 0.1,
         strokeAlpha: 0.28,
       },
       {
@@ -546,7 +690,6 @@ export class DocumentPip extends Capability<Body> {
       const phase = elapsedSeconds * ribbon.speed + ribbon.phaseOffset;
       for (let x = 0; x <= w; x += 8) {
         const normX = (x - centerX) / (w / 2);
-        // Smooth bell envelope so edges rest gently at the horizon
         const envelope = Math.exp(-normX * normX * 2.2);
         const yOffset =
           (Math.sin(x * ribbon.freq + phase) * 0.7 +
@@ -566,11 +709,15 @@ export class DocumentPip extends Capability<Body> {
       ctx.lineWidth = 2.2;
       ctx.stroke();
 
-      // Soft silk veil fill toward the center line
-      ctx.lineTo(w, centerY + 50);
-      ctx.lineTo(0, centerY + 50);
+      ctx.lineTo(w, centerY + 42);
+      ctx.lineTo(0, centerY + 42);
       ctx.closePath();
-      const veilGrad = ctx.createLinearGradient(0, centerY - 35, 0, centerY + 50);
+      const veilGrad = ctx.createLinearGradient(
+        0,
+        centerY - 30,
+        0,
+        centerY + 42,
+      );
       veilGrad.addColorStop(0, `rgba(${ribbon.rgb}, ${ribbon.fillAlpha})`);
       veilGrad.addColorStop(1, `rgba(${ribbon.rgb}, 0)`);
       ctx.fillStyle = veilGrad;
@@ -579,3 +726,4 @@ export class DocumentPip extends Capability<Body> {
     }
   }
 }
+
