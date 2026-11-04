@@ -36,6 +36,7 @@ import {
   DataType as ViewDataType,
   SignalType as ViewSignalType,
   type RenderPayload as ViewRenderPayload,
+  type UpdateComponentPayload as ViewUpdateComponentPayload,
 } from '@nhiko/uca-view/types';
 import {
   DispositionSignal,
@@ -83,6 +84,7 @@ import {
   DataType,
   SignalType,
   type Body,
+  type CompletedPayload,
   type NavigatePayload,
   type RenderPayload,
 } from './types.mts';
@@ -147,14 +149,16 @@ export class SetupUca extends Uca<Body> {
         signal: PageSignalType.SYNCED,
         type: PageDataType.RENDER_PAYLOAD,
         schema: pageRenderPayloadSchema,
-        description: 'Propagar el estado sincronizado desde Page',
+        description:
+          'Propagar el estado sincronizado desde Page y emitir setup.completed si la instalación ha concluido',
         handler: SetupUca.prototype.handlePageSynced,
       },
       {
         signal: BrowserSignalType.DETECTED,
         type: DataType.BODY,
         schema: bodySchema,
-        description: 'Detectar el idioma del navegador para localizar SetupUca',
+        description:
+          'Recibir el idioma del navegador y solicitar a Page el renderizado inicial de #setup-root',
         handler: SetupUca.prototype.handleBrowserDetected,
       },
       {
@@ -187,6 +191,14 @@ export class SetupUca extends Uca<Body> {
         description:
           'Iniciar la verificación y preparación real del modelo local (prompt.prepare) al mostrarse la vista de Setup',
         handler: SetupUca.prototype.handleViewRendered,
+      },
+      {
+        signal: ViewSignalType.COMPONENT_UPDATED,
+        type: ViewDataType.UPDATE_COMPONENT_PAYLOAD,
+        schema: viewUpdateComponentPayloadSchema,
+        description:
+          'Continuar la cola secuencial de actualizaciones de componentes de la vista de Setup',
+        handler: SetupUca.prototype.handleComponentUpdated,
       },
     ],
     outputs: [
@@ -251,6 +263,10 @@ export class SetupUca extends Uca<Body> {
   };
 
   private pendingDemand?: ViewRenderPayload;
+  private pendingComponentUpdates: ViewUpdateComponentPayload[] = [];
+  private activeComponentUpdate = false;
+  private pendingCompletedPayload?: CompletedPayload;
+  private awaitingBrowserForPageRender = false;
   private pageReady = false;
   private availabilityChecked = false;
   private needsModelDownload = false;
@@ -261,63 +277,62 @@ export class SetupUca extends Uca<Body> {
   private browserLanguage?: string;
 
   private static isSetupPage(): boolean {
-    if (typeof document === 'undefined') {
-      return false;
+    let isSetup = false;
+    if (typeof document !== 'undefined') {
+      const pathname = globalThis.location?.pathname ?? '';
+      isSetup =
+        pathname.includes('/surface/pages/setup/') ||
+        Boolean(document.getElementById(ROOT_ELEMENT_ID));
     }
-    const pathname = globalThis.location?.pathname ?? '';
-    return (
-      pathname.includes('/surface/pages/setup/') ||
-      Boolean(document.getElementById(ROOT_ELEMENT_ID))
-    );
+    return isSetup;
   }
 
   private static resolveReactTo(): string[] {
-    if (!SetupUca.isSetupPage()) {
-      return [];
-    }
+    let signals: string[] = [];
     const {
       reactTo: pageReactTo = [],
     } = Page.disposition;
-    if (pageReactTo.length === 0) {
-      return [];
+    if (SetupUca.isSetupPage() && pageReactTo.length > 0) {
+      const {
+        reactTo: telemetryReactTo = [],
+      } = Telemetry.disposition;
+      const {
+        reactTo: browserReactTo = [],
+      } = Browser.disposition;
+      const {
+        reactTo: promptReactTo = [],
+      } = Prompt.disposition;
+      const {
+        reactTo: viewReactTo = [],
+      } = ViewUca.disposition;
+      signals = [
+        ...new Set([
+          DispositionSignal.UPDATED,
+          SignalType.RENDER,
+          SignalType.NAVIGATE,
+          SignalType.SYNC,
+          ...telemetryReactTo.filter((signal) => signal !== '*'),
+          ...browserReactTo,
+          BrowserSignalType.DETECTED,
+          BrowserSignalType.CHANGED,
+          ...pageReactTo,
+          PageSignalType.RENDERED,
+          PageSignalType.SYNCED,
+          PageSignalType.NAVIGATED,
+          ...promptReactTo,
+          PromptSignalType.PROGRESS,
+          PromptSignalType.AVAILABILITY,
+          ...viewReactTo.filter(
+            (signal) =>
+              signal !== DispositionSignal.INNERVATED &&
+              signal !== DispositionSignal.UPDATED,
+          ),
+          ViewSignalType.RENDERED,
+          ViewSignalType.COMPONENT_UPDATED,
+        ]),
+      ];
     }
-    const {
-      reactTo: telemetryReactTo = [],
-    } = Telemetry.disposition;
-    const {
-      reactTo: browserReactTo = [],
-    } = Browser.disposition;
-    const {
-      reactTo: promptReactTo = [],
-    } = Prompt.disposition;
-    const {
-      reactTo: viewReactTo = [],
-    } = ViewUca.disposition;
-    const signals = [
-      DispositionSignal.UPDATED,
-      SignalType.RENDER,
-      SignalType.NAVIGATE,
-      SignalType.SYNC,
-      ...telemetryReactTo.filter((signal) => signal !== '*'),
-      ...browserReactTo,
-      BrowserSignalType.DETECTED,
-      BrowserSignalType.CHANGED,
-      ...pageReactTo,
-      PageSignalType.RENDERED,
-      PageSignalType.SYNCED,
-      PageSignalType.NAVIGATED,
-      ...promptReactTo,
-      PromptSignalType.PROGRESS,
-      PromptSignalType.AVAILABILITY,
-      ...viewReactTo.filter(
-        (signal) =>
-          signal !== DispositionSignal.INNERVATED &&
-          signal !== DispositionSignal.UPDATED,
-      ),
-      ViewSignalType.RENDERED,
-      ViewSignalType.COMPONENT_UPDATED,
-    ];
-    return [...new Set(signals)];
+    return signals;
   }
 
   public constructor(id: string = __ID__) {
@@ -432,38 +447,24 @@ export class SetupUca extends Uca<Body> {
   }
 
   private handleInnervated(): void {
-    if (!SetupUca.isSetupPage()) {
-      return;
+    if (SetupUca.isSetupPage()) {
+      this.pageReady = false;
+      this.availabilityChecked = false;
+      this.needsModelDownload = false;
+      this.prepareStarted = false;
+      this.prepareCompleted = false;
+      this.setupRendered = false;
+      this.setupCompleted = false;
+      this.pendingComponentUpdates = [];
+      this.activeComponentUpdate = false;
+      this.pendingCompletedPayload = undefined;
+      this.awaitingBrowserForPageRender = true;
+      this.pulse(
+        BrowserSignalType.DETECT,
+        {},
+        `${this.id}:${BROWSER_CAPABILITY_ID}`,
+      );
     }
-    this.pageReady = false;
-    this.availabilityChecked = false;
-    this.needsModelDownload = false;
-    this.prepareStarted = false;
-    this.prepareCompleted = false;
-    this.setupRendered = false;
-    this.setupCompleted = false;
-    this.pulse(
-      BrowserSignalType.DETECT,
-      {},
-      `${this.id}:${BROWSER_CAPABILITY_ID}`,
-    );
-    const language = this.browserLanguage ?? this.body?.language;
-    const copy = resolveSetupCopy(language);
-    this.pendingDemand = this.createViewDemand({
-      language,
-      progress: DEFAULT_PROGRESS,
-      status: DEFAULT_STATUS,
-      title: copy.title,
-    });
-    this.pulse(
-      PageSignalType.RENDER,
-      {
-        rootElementId: this.body?.rootElementId ?? ROOT_ELEMENT_ID,
-        status: DEFAULT_STATUS,
-        title: this.body?.title ?? copy.title,
-      },
-      `${this.id}:${PAGE_CAPABILITY_ID}`,
-    );
   }
 
   private handleBrowserDetected(signal: Signal): void {
@@ -474,6 +475,26 @@ export class SetupUca extends Uca<Body> {
     const detectedLanguage = context?.browser?.language;
     if (detectedLanguage) {
       this.browserLanguage = detectedLanguage;
+    }
+    if (this.awaitingBrowserForPageRender && SetupUca.isSetupPage()) {
+      this.awaitingBrowserForPageRender = false;
+      const language = this.browserLanguage ?? this.body?.language;
+      const copy = resolveSetupCopy(language);
+      this.pendingDemand = this.createViewDemand({
+        language,
+        progress: DEFAULT_PROGRESS,
+        status: DEFAULT_STATUS,
+        title: copy.title,
+      });
+      this.pulse(
+        PageSignalType.RENDER,
+        {
+          rootElementId: this.body?.rootElementId ?? ROOT_ELEMENT_ID,
+          status: DEFAULT_STATUS,
+          title: this.body?.title ?? copy.title,
+        },
+        `${this.id}:${PAGE_CAPABILITY_ID}`,
+      );
     }
   }
 
@@ -515,30 +536,28 @@ export class SetupUca extends Uca<Body> {
   }
 
   private handlePageRendered(): void {
-    if (!SetupUca.isSetupPage() || this.setupCompleted) {
-      return;
+    if (SetupUca.isSetupPage() && !this.setupCompleted) {
+      this.pageReady = true;
+      this.maybeRenderSetupDownloadView();
     }
-    this.pageReady = true;
-    this.maybeRenderSetupDownloadView();
   }
 
   private maybeRenderSetupDownloadView(): void {
     if (
-      !this.pageReady ||
-      !this.availabilityChecked ||
-      !this.needsModelDownload ||
-      this.setupRendered ||
-      this.setupCompleted
+      this.pageReady &&
+      this.availabilityChecked &&
+      this.needsModelDownload &&
+      !this.setupRendered &&
+      !this.setupCompleted
     ) {
-      return;
+      const demand = this.pendingDemand ?? this.createViewDemand();
+      this.pendingDemand = undefined;
+      this.pulse(
+        ViewSignalType.RENDER,
+        demand,
+        `${this.id}:${VIEW_UCA_ID}`,
+      );
     }
-    const demand = this.pendingDemand ?? this.createViewDemand();
-    this.pendingDemand = undefined;
-    this.pulse(
-      ViewSignalType.RENDER,
-      demand,
-      `${this.id}:${VIEW_UCA_ID}`,
-    );
   }
 
   private createViewDemand(overrides?: RenderPayload): ViewRenderPayload {
@@ -574,230 +593,198 @@ export class SetupUca extends Uca<Body> {
   }
 
   private handleViewRendered(): void {
-    if (!SetupUca.isSetupPage() || this.setupCompleted) {
-      return;
+    if (SetupUca.isSetupPage() && !this.setupCompleted) {
+      this.setupRendered = true;
+      if (!this.prepareStarted && !this.prepareCompleted) {
+        this.prepareStarted = true;
+        this.pulse(
+          PromptSignalType.PREPARE,
+          {},
+          `${this.id}:${PROMPT_CAPABILITY_ID}`,
+        );
+      } else {
+        this.pulse(SignalType.RENDERED, {
+          ...this.body,
+          ...(this.browserLanguage && { language: this.browserLanguage }),
+          progress: DEFAULT_PROGRESS,
+          status: DEFAULT_STATUS,
+        });
+      }
     }
-    this.setupRendered = true;
-    this.pulse(SignalType.RENDERED, {
-      ...this.body,
-      ...(this.browserLanguage && { language: this.browserLanguage }),
-      progress: DEFAULT_PROGRESS,
-      status: DEFAULT_STATUS,
-    });
-    if (!this.prepareStarted && !this.prepareCompleted) {
-      this.prepareStarted = true;
+  }
+
+  private enqueueComponentUpdates(
+    updates: readonly ViewUpdateComponentPayload[],
+  ): void {
+    this.pendingComponentUpdates = [...updates];
+    if (!this.activeComponentUpdate) {
+      this.flushNextComponentUpdate();
+    }
+  }
+
+  private flushNextComponentUpdate(): void {
+    const next = this.pendingComponentUpdates.shift();
+    if (next) {
+      this.activeComponentUpdate = true;
       this.pulse(
-        PromptSignalType.PREPARE,
-        {},
-        `${this.id}:${PROMPT_CAPABILITY_ID}`,
+        ViewSignalType.UPDATE_COMPONENT,
+        next,
+        `${this.id}:${VIEW_UCA_ID}`,
       );
+    } else {
+      this.activeComponentUpdate = false;
+    }
+  }
+
+  private handleComponentUpdated(): void {
+    this.activeComponentUpdate = false;
+    if (this.pendingComponentUpdates.length > 0) {
+      this.flushNextComponentUpdate();
     }
   }
 
   private handlePromptProgress(signal: Signal): void {
-    if (!SetupUca.isSetupPage() || this.setupCompleted) {
-      return;
-    }
-    const {
-      value,
-    } = signal;
-    const progress = this.extractPayload<PromptProgressResult>(value);
-    if (!progress) {
-      return;
-    }
-    const copy = resolveSetupCopy(
-      this.browserLanguage ?? this.body?.language,
-    );
-    const stage = progress.stage ?? 'downloading';
-    if (stage === 'ready') {
-      this.prepareCompleted = true;
-      this.pulse(
-        ViewSignalType.UPDATE_COMPONENT,
-        {
-          component: 'symbol',
-          content: 'check_circle',
-          id: STATUS_ICON_ELEMENT_ID,
-          label: copy.readyLabel,
-        },
-        `${this.id}:${VIEW_UCA_ID}`,
-      );
-      this.pulse(
-        ViewSignalType.UPDATE_COMPONENT,
-        {
-          component: 'progress',
-          id: PROGRESS_ELEMENT_ID,
-          indeterminate: false,
-          total: 100,
-          value: READY_PROGRESS,
-        },
-        `${this.id}:${VIEW_UCA_ID}`,
-      );
-      this.pulse(
-        ViewSignalType.UPDATE_COMPONENT,
-        {
-          component: 'paragraph',
-          content: copy.readyLabel,
-          id: STATUS_TEXT_ELEMENT_ID,
-        },
-        `${this.id}:${VIEW_UCA_ID}`,
-      );
-      return;
-    }
-    if (stage === 'configuring' || stage === 'checking') {
-      const statusText =
-        stage === 'checking' ? copy.checkingLabel : copy.configuringLabel;
-      const statusIcon =
-        stage === 'checking' ? 'manage_search' : 'settings_suggest';
-      this.pulse(
-        ViewSignalType.UPDATE_COMPONENT,
-        {
-          component: 'symbol',
-          content: statusIcon,
-          id: STATUS_ICON_ELEMENT_ID,
-          label: statusText,
-        },
-        `${this.id}:${VIEW_UCA_ID}`,
-      );
-      this.pulse(
-        ViewSignalType.UPDATE_COMPONENT,
-        {
-          component: 'progress',
-          id: PROGRESS_ELEMENT_ID,
-          indeterminate: true,
-          total: 100,
-        },
-        `${this.id}:${VIEW_UCA_ID}`,
-      );
-      this.pulse(
-        ViewSignalType.UPDATE_COMPONENT,
-        {
-          component: 'paragraph',
-          content: statusText,
-          id: STATUS_TEXT_ELEMENT_ID,
-        },
-        `${this.id}:${VIEW_UCA_ID}`,
-      );
-      return;
-    }
+    if (SetupUca.isSetupPage() && !this.setupCompleted) {
+      const {
+        value,
+      } = signal;
+      const progress = this.extractPayload<PromptProgressResult>(value);
+      if (progress) {
+        const copy = resolveSetupCopy(
+          this.browserLanguage ?? this.body?.language,
+        );
+        const stage = progress.stage ?? 'downloading';
 
-    const bytesDetail = formatBytesProgress(progress.loaded, progress.total);
-    this.pulse(
-      ViewSignalType.UPDATE_COMPONENT,
-      {
-        component: 'symbol',
-        content: 'downloading',
-        id: STATUS_ICON_ELEMENT_ID,
-        label: copy.progressLabel,
-      },
-      `${this.id}:${VIEW_UCA_ID}`,
-    );
-    this.pulse(
-      ViewSignalType.UPDATE_COMPONENT,
-      {
-        component: 'progress',
-        id: PROGRESS_ELEMENT_ID,
-        indeterminate: false,
-        total: progress.total > 0 ? progress.total : 100,
-        value: progress.loaded,
-      },
-      `${this.id}:${VIEW_UCA_ID}`,
-    );
-    this.pulse(
-      ViewSignalType.UPDATE_COMPONENT,
-      {
-        component: 'paragraph',
-        content: `${copy.progressLabel} · ${bytesDetail}`,
-        id: STATUS_TEXT_ELEMENT_ID,
-      },
-      `${this.id}:${VIEW_UCA_ID}`,
-    );
+        switch (stage) {
+          case 'ready':
+            this.prepareCompleted = true;
+            this.enqueueComponentUpdates([
+              {
+                component: 'symbol',
+                content: 'check_circle',
+                id: STATUS_ICON_ELEMENT_ID,
+                label: copy.readyLabel,
+              },
+              {
+                component: 'progress',
+                id: PROGRESS_ELEMENT_ID,
+                indeterminate: false,
+                total: 100,
+                value: READY_PROGRESS,
+              },
+              {
+                component: 'paragraph',
+                content: copy.readyLabel,
+                id: STATUS_TEXT_ELEMENT_ID,
+              },
+            ]);
+            break;
+
+          case 'checking':
+          case 'configuring': {
+            const statusText =
+              stage === 'checking' ? copy.checkingLabel : copy.configuringLabel;
+            const statusIcon =
+              stage === 'checking' ? 'manage_search' : 'settings_suggest';
+            this.enqueueComponentUpdates([
+              {
+                component: 'symbol',
+                content: statusIcon,
+                id: STATUS_ICON_ELEMENT_ID,
+                label: statusText,
+              },
+              {
+                component: 'progress',
+                id: PROGRESS_ELEMENT_ID,
+                indeterminate: true,
+                total: 100,
+              },
+              {
+                component: 'paragraph',
+                content: statusText,
+                id: STATUS_TEXT_ELEMENT_ID,
+              },
+            ]);
+            break;
+          }
+
+          default: {
+            const bytesDetail = formatBytesProgress(
+              progress.loaded,
+              progress.total,
+            );
+            this.enqueueComponentUpdates([
+              {
+                component: 'symbol',
+                content: 'downloading',
+                id: STATUS_ICON_ELEMENT_ID,
+                label: copy.progressLabel,
+              },
+              {
+                component: 'progress',
+                id: PROGRESS_ELEMENT_ID,
+                indeterminate: false,
+                total: progress.total > 0 ? progress.total : 100,
+                value: progress.loaded,
+              },
+              {
+                component: 'paragraph',
+                content: `${copy.progressLabel} · ${bytesDetail}`,
+                id: STATUS_TEXT_ELEMENT_ID,
+              },
+            ]);
+            break;
+          }
+        }
+      }
+    }
   }
 
   private handlePromptAvailability(signal: Signal): void {
-    if (!SetupUca.isSetupPage() || this.setupCompleted) {
-      return;
-    }
-    const {
-      value,
-    } = signal;
-    const result = this.extractPayload<PromptAvailabilityResult>(value);
-    if (!result) {
-      return;
-    }
-    if (!this.availabilityChecked) {
-      this.availabilityChecked = true;
-      const alreadyDownloaded =
-        result.availability === 'available' || !result.supported;
-      if (alreadyDownloaded) {
-        this.prepareCompleted = true;
-        this.completeSetup(result);
-        return;
+    if (SetupUca.isSetupPage() && !this.setupCompleted) {
+      const {
+        value,
+      } = signal;
+      const result = this.extractPayload<PromptAvailabilityResult>(value);
+      if (result) {
+        if (!this.availabilityChecked) {
+          this.availabilityChecked = true;
+          const alreadyDownloaded =
+            result.availability === 'available' || !result.supported;
+          if (alreadyDownloaded) {
+            this.prepareCompleted = true;
+            this.completeSetup(result);
+          } else {
+            this.needsModelDownload = true;
+            this.maybeRenderSetupDownloadView();
+          }
+        } else if (
+          this.prepareCompleted &&
+          (result.availability === 'available' ||
+            result.percent === READY_PROGRESS ||
+            !result.supported)
+        ) {
+          this.completeSetup(result);
+        }
       }
-      this.needsModelDownload = true;
-      this.maybeRenderSetupDownloadView();
-      return;
-    }
-    if (!this.prepareCompleted) {
-      return;
-    }
-    if (
-      result.availability === 'available' ||
-      result.percent === READY_PROGRESS ||
-      !result.supported
-    ) {
-      this.completeSetup(result);
     }
   }
 
   private completeSetup(result: PromptAvailabilityResult): void {
-    if (this.setupCompleted) {
-      return;
-    }
-    this.setupCompleted = true;
-    const language = this.browserLanguage ?? this.body?.language;
-    const copy = resolveSetupCopy(language);
-    if (this.setupRendered) {
-      this.pulse(
-        ViewSignalType.UPDATE_COMPONENT,
-        {
-          component: 'progress',
-          id: PROGRESS_ELEMENT_ID,
-          indeterminate: false,
-          total: 100,
-          value: READY_PROGRESS,
-        },
-        `${this.id}:${VIEW_UCA_ID}`,
-      );
-      this.pulse(
-        ViewSignalType.UPDATE_COMPONENT,
-        {
-          component: 'paragraph',
-          content: copy.readyLabel,
-          id: STATUS_TEXT_ELEMENT_ID,
-        },
-        `${this.id}:${VIEW_UCA_ID}`,
-      );
-    }
-    this.pulse(
-      PageSignalType.SYNC,
-      {
+    if (!this.setupCompleted) {
+      this.setupCompleted = true;
+      const language = this.browserLanguage ?? this.body?.language;
+      this.pendingCompletedPayload = {
+        availability: result.availability,
+        ...(language && { language }),
+        nextPagePath: ONBOARDING_PAGE_PATH,
+        progress: READY_PROGRESS,
         status: READY_STATUS,
-      },
-      `${this.id}:${PAGE_CAPABILITY_ID}`,
-    );
-    this.pulse(SignalType.COMPLETED, {
-      availability: result.availability,
-      ...(language && { language }),
-      nextPagePath: ONBOARDING_PAGE_PATH,
-      progress: READY_PROGRESS,
-      status: READY_STATUS,
-      supported: result.supported,
-    });
-    if (this.id === __ID__) {
+        supported: result.supported,
+      };
       this.pulse(
-        PageSignalType.NAVIGATE,
+        PageSignalType.SYNC,
         {
-          path: ONBOARDING_PAGE_PATH,
           status: READY_STATUS,
         },
         `${this.id}:${PAGE_CAPABILITY_ID}`,
@@ -843,6 +830,12 @@ export class SetupUca extends Uca<Body> {
       value,
     } = signal;
     const payload = this.extractPayload<PageRenderPayload>(value) ?? {};
-    this.pulse(SignalType.SYNCED, payload);
+    if (this.pendingCompletedPayload && payload.status === READY_STATUS) {
+      const completed = this.pendingCompletedPayload;
+      this.pendingCompletedPayload = undefined;
+      this.pulse(SignalType.COMPLETED, completed);
+    } else {
+      this.pulse(SignalType.SYNCED, payload);
+    }
   }
 }

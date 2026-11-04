@@ -8,11 +8,11 @@ import {
 import {
   DataType as PromptDataType,
   SignalType as PromptSignalType,
-  type ErrorPayload as PromptErrorPayload,
   type InferResult as PromptInferResult,
 } from '@nhiko/capability-prompt/types';
 import { Telemetry } from '@nhiko/capability-telemetry';
 import {
+  DispositionSignal,
   Uca,
   type CapabilityConstructor,
   type Cooky,
@@ -73,6 +73,14 @@ export class AssistantUca extends Uca<Body> {
     reactTo: AssistantUca.resolveReactTo(),
     inputs: [
       {
+        signal: DispositionSignal.UPDATED,
+        type: DataType.BODY,
+        schema: bodySchema,
+        description:
+          'Despachar la señal de salida correspondiente (assistant.ready, assistant.presented o assistant.responded) una vez sincronizada la disposición',
+        handler: AssistantUca.prototype.handleUpdated,
+      },
+      {
         signal: SignalType.PREPARE,
         type: DataType.PREPARE_PAYLOAD,
         schema: preparePayloadSchema,
@@ -101,7 +109,7 @@ export class AssistantUca extends Uca<Body> {
         type: PromptDataType.INFER_RESULT,
         schema: promptInferResultSchema,
         description:
-          'Recibir la respuesta estructurada { speakText, actions } generada por el modelo local desde la capacidad Prompt y emitir assistant.presented / assistant.responded',
+          'Recibir la respuesta estructurada { speakText, actions } generada por el modelo local desde la capacidad Prompt y actualizar la disposición',
         handler: AssistantUca.prototype.handlePromptInferred,
       },
       {
@@ -169,25 +177,30 @@ export class AssistantUca extends Uca<Body> {
   }
 
   private static resolveReactTo(): string[] {
-    if (!AssistantUca.isDomScope()) {
-      return [];
+    let signals: string[] = [];
+    if (AssistantUca.isDomScope()) {
+      const {
+        reactTo: telemetryReactTo = [],
+      } = Telemetry.disposition;
+      const {
+        reactTo: promptReactTo = [],
+      } = Prompt.disposition;
+      signals = [
+        ...new Set([
+          DispositionSignal.UPDATED,
+          SignalType.PREPARE,
+          SignalType.INTRODUCE,
+          SignalType.INTERACT,
+          ...telemetryReactTo.filter((signal) => signal !== '*'),
+          ...promptReactTo,
+          PromptSignalType.STREAMED,
+          PromptSignalType.FIRST_CHUNK,
+          PromptSignalType.INFERRED,
+          PromptSignalType.ERROR,
+        ]),
+      ];
     }
-    const {
-      reactTo: telemetryReactTo = [],
-    } = Telemetry.disposition;
-    const {
-      reactTo: promptReactTo = [],
-    } = Prompt.disposition;
-    const signals = [
-      SignalType.PREPARE,
-      SignalType.INTRODUCE,
-      SignalType.INTERACT,
-      ...telemetryReactTo.filter((signal) => signal !== '*'),
-      ...promptReactTo,
-      PromptSignalType.INFERRED,
-      PromptSignalType.ERROR,
-    ];
-    return [...new Set(signals)];
+    return signals;
   }
 
   public constructor(id: string = __ID__) {
@@ -237,6 +250,54 @@ export class AssistantUca extends Uca<Body> {
     ];
   }
 
+  private handleUpdated(): void {
+    const {
+      actions = [],
+      heading,
+      language = this.activeLanguage,
+      presentation,
+      source,
+      speakText,
+      status,
+      userText,
+    } = this.body ?? {};
+
+    if (source === `${this.id}:self` && speakText) {
+      const fallback = resolveFallbackPresentation(language);
+      switch (status) {
+        case 'prepare':
+          this.pulse(SignalType.READY, {
+            language,
+            ready: true,
+          });
+          break;
+
+        case 'interact':
+          this.pulse(SignalType.RESPONDED, {
+            actions,
+            language,
+            speakText,
+            userText: userText ?? fallback.defaultUserText,
+          });
+          break;
+
+        case 'introduce':
+          this.pulse(SignalType.PRESENTED, {
+            actions,
+            heading: heading ?? fallback.heading,
+            language,
+            presentation: presentation ?? speakText,
+            speakText,
+            ...(userText !== undefined ? { userText } : {}),
+          });
+          break;
+
+        default:
+          break;
+      }
+    }
+  }
+
   private handlePrepare(signal: Signal): void {
     const {
       value,
@@ -245,42 +306,40 @@ export class AssistantUca extends Uca<Body> {
     const language =
       payload?.language ?? this.body?.language ?? DEFAULT_LANGUAGE;
     this.activeLanguage = language;
+
     if (this.cachedPresentation) {
       this.pulse(SignalType.READY, {
         language: this.activeLanguage,
         ready: true,
       });
-      return;
-    }
-    if (this.preparingPresentation) {
-      return;
-    }
-    this.preparingPresentation = true;
-    this.pendingMode = 'prepare';
-    const fallback = resolveFallbackPresentation(language);
-    this.activeUserText = fallback.defaultUserText;
-    const limits = buildPresentationLimits(language);
+    } else if (!this.preparingPresentation) {
+      this.preparingPresentation = true;
+      this.pendingMode = 'prepare';
+      const fallback = resolveFallbackPresentation(language);
+      this.activeUserText = undefined;
+      const limits = buildPresentationLimits(language);
 
-    this.pulse(
-      PromptSignalType.INFER,
-      {
-        context: {
-          assistantName: ASSISTANT_NAME,
-          environment: '100% local on-device browser extension',
-          language,
-          role: 'Personal real estate advisor (asesor inmobiliario personal)',
-          situation: DEFAULT_CONTEXT,
-          userText: this.activeUserText,
+      this.pulse(
+        PromptSignalType.INFER,
+        {
+          context: {
+            assistantName: ASSISTANT_NAME,
+            environment: '100% local on-device browser extension',
+            language,
+            role: 'Personal real estate advisor (asesor inmobiliario personal)',
+            situation: DEFAULT_CONTEXT,
+            userText: fallback.defaultUserText,
+          },
+          imagination: this.body?.imagination ?? DEFAULT_IMAGINATION,
+          intention: this.disposition.aim.description,
+          limits,
+          outputSchema: assistantResponseSchema,
+          purpose: this.purpose,
+          systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
         },
-        imagination: this.body?.imagination ?? DEFAULT_IMAGINATION,
-        intention: this.disposition.aim.description,
-        limits,
-        outputSchema: assistantResponseSchema,
-        purpose: this.purpose,
-        systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
-      },
-      `${this.id}:${PROMPT_CAPABILITY_ID}`,
-    );
+        `${this.id}:${PROMPT_CAPABILITY_ID}`,
+      );
+    }
   }
 
   private handleIntroduce(signal: Signal): void {
@@ -294,45 +353,43 @@ export class AssistantUca extends Uca<Body> {
       payload?.context ?? this.body?.context ?? DEFAULT_CONTEXT;
     const fallback = resolveFallbackPresentation(language);
     this.activeLanguage = language;
-    this.activeUserText = payload?.userText ?? fallback.defaultUserText;
+    this.activeUserText = payload?.userText;
 
     if (this.cachedPresentation) {
       const readyPayload: PresentedPayload = {
         ...this.cachedPresentation,
-        userText: this.activeUserText,
+        ...(this.activeUserText !== undefined
+          ? { userText: this.activeUserText }
+          : {}),
       };
       this.pulse(SignalType.PRESENTED, readyPayload);
-      return;
-    }
-
-    if (this.preparingPresentation) {
+    } else if (this.preparingPresentation) {
       this.pendingMode = 'introduce';
-      return;
-    }
+    } else {
+      this.pendingMode = 'introduce';
+      const limits = buildPresentationLimits(language);
 
-    this.pendingMode = 'introduce';
-    const limits = buildPresentationLimits(language);
-
-    this.pulse(
-      PromptSignalType.INFER,
-      {
-        context: {
-          assistantName: ASSISTANT_NAME,
-          environment: '100% local on-device browser extension',
-          language,
-          role: 'Personal real estate advisor (asesor inmobiliario personal)',
-          situation: contextText,
-          userText: this.activeUserText,
+      this.pulse(
+        PromptSignalType.INFER,
+        {
+          context: {
+            assistantName: ASSISTANT_NAME,
+            environment: '100% local on-device browser extension',
+            language,
+            role: 'Personal real estate advisor (asesor inmobiliario personal)',
+            situation: contextText,
+            userText: this.activeUserText ?? fallback.defaultUserText,
+          },
+          imagination: this.body?.imagination ?? DEFAULT_IMAGINATION,
+          intention: this.disposition.aim.description,
+          limits,
+          outputSchema: assistantResponseSchema,
+          purpose: this.purpose,
+          systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
         },
-        imagination: this.body?.imagination ?? DEFAULT_IMAGINATION,
-        intention: this.disposition.aim.description,
-        limits,
-        outputSchema: assistantResponseSchema,
-        purpose: this.purpose,
-        systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
-      },
-      `${this.id}:${PROMPT_CAPABILITY_ID}`,
-    );
+        `${this.id}:${PROMPT_CAPABILITY_ID}`,
+      );
+    }
   }
 
   private handleInteract(signal: Signal): void {
@@ -340,37 +397,38 @@ export class AssistantUca extends Uca<Body> {
       value,
     } = signal;
     const payload = this.extractPayload<InteractPayload>(value);
-    if (!payload?.userText) {
-      return;
-    }
-    const language =
-      payload.language ?? this.body?.language ?? this.activeLanguage;
-    this.activeLanguage = language;
-    this.activeUserText = payload.userText;
-    this.pendingMode = 'interact';
-    const limits = buildPresentationLimits(language);
+    if (payload?.userText) {
+      const language =
+        payload.language ?? this.body?.language ?? this.activeLanguage;
+      this.activeLanguage = language;
+      this.activeUserText = payload.userText;
+      this.pendingMode = 'interact';
+      const limits = buildPresentationLimits(language);
 
-    this.pulse(
-      PromptSignalType.INFER,
-      {
-        context: {
-          assistantName: ASSISTANT_NAME,
-          environment: '100% local on-device browser extension',
-          language,
-          role: 'Personal real estate advisor (asesor inmobiliario personal)',
-          situation: payload.context ?? 'Consulta directa del usuario en la ventana Picture-in-Picture',
-          userText: payload.userText,
+      this.pulse(
+        PromptSignalType.INFER,
+        {
+          context: {
+            assistantName: ASSISTANT_NAME,
+            environment: '100% local on-device browser extension',
+            language,
+            role: 'Personal real estate advisor (asesor inmobiliario personal)',
+            situation:
+              payload.context ??
+              'Consulta directa del usuario en la ventana Picture-in-Picture',
+            userText: payload.userText,
+          },
+          imagination: this.body?.imagination ?? DEFAULT_IMAGINATION,
+          intention:
+            'Responder con calma, rigor y empatía a la consulta del usuario en speakText e indicar en actions las acciones que Nhiko debe realizar',
+          limits,
+          outputSchema: assistantResponseSchema,
+          purpose: this.purpose,
+          systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
         },
-        imagination: this.body?.imagination ?? DEFAULT_IMAGINATION,
-        intention:
-          'Responder con calma, rigor y empatía a la consulta del usuario en speakText e indicar en actions las acciones que Nhiko debe realizar',
-        limits,
-        outputSchema: assistantResponseSchema,
-        purpose: this.purpose,
-        systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
-      },
-      `${this.id}:${PROMPT_CAPABILITY_ID}`,
-    );
+        `${this.id}:${PROMPT_CAPABILITY_ID}`,
+      );
+    }
   }
 
   private handlePromptInferred(signal: Signal): void {
@@ -380,126 +438,62 @@ export class AssistantUca extends Uca<Body> {
     const result = this.extractPayload<PromptInferResult>(value);
     const parsed = assistantResponseSchema.safeParse(result?.data);
     this.preparingPresentation = false;
-    if (!parsed.success) {
-      if (this.pendingMode === 'prepare') {
-        const fallback = resolveFallbackPresentation(this.activeLanguage);
-        this.cachedPresentation = {
-          actions: [...fallback.actions],
-          heading: fallback.heading,
-          language: this.activeLanguage,
-          presentation: fallback.speakText,
-          speakText: fallback.speakText,
-          userText: this.activeUserText ?? fallback.defaultUserText,
-        };
-        this.pulse(SignalType.READY, {
-          language: this.activeLanguage,
-          ready: true,
-        });
-        return;
-      }
-      this.emitFallbackPresentation(this.activeLanguage);
-      return;
-    }
     const fallback = resolveFallbackPresentation(this.activeLanguage);
-    const {
-      speakText,
-      actions,
-    } = parsed.data;
-    const normalizedActions =
-      actions.length > 0 ? actions : [...fallback.actions];
-    const userText = this.activeUserText ?? fallback.defaultUserText;
+    const speakText = parsed.success
+      ? parsed.data.speakText
+      : fallback.speakText;
+    const actions =
+      parsed.success && parsed.data.actions.length > 0
+        ? parsed.data.actions
+        : [...fallback.actions];
+    const userText = this.activeUserText;
 
     const presentedPayload: PresentedPayload = {
-      actions: normalizedActions,
+      actions,
       heading: fallback.heading,
       language: this.activeLanguage,
       presentation: speakText,
       speakText,
-      userText,
+      ...(userText !== undefined ? { userText } : {}),
     };
     this.cachedPresentation = presentedPayload;
 
     this.updateDispositionBody({
-      actions: normalizedActions,
+      actions,
       heading: fallback.heading,
       language: this.activeLanguage,
       presentation: speakText,
+      source: `${this.id}:self`,
       speakText,
-      userText,
+      status: this.pendingMode,
+      ...(userText !== undefined ? { userText } : {}),
     });
-
-    if (this.pendingMode === 'prepare') {
-      this.pulse(SignalType.READY, {
-        language: this.activeLanguage,
-        ready: true,
-      });
-      return;
-    }
-
-    if (this.pendingMode === 'interact') {
-      this.pulse(SignalType.RESPONDED, {
-        actions: normalizedActions,
-        language: this.activeLanguage,
-        speakText,
-        userText,
-      });
-      return;
-    }
-
-    this.pulse(SignalType.PRESENTED, presentedPayload);
   }
 
-  private handlePromptError(signal: Signal): void {
+  private handlePromptError(_signal: Signal): void {
     this.preparingPresentation = false;
-    const {
-      value,
-    } = signal;
-    const errorPayload = this.extractPayload<PromptErrorPayload>(value);
-    if (errorPayload?.error) {
-      this.pulse(SignalType.ERROR, {
-        context: errorPayload.context,
-        error: errorPayload.error,
-      });
-    }
-    if (this.pendingMode === 'prepare') {
-      const fallback = resolveFallbackPresentation(this.activeLanguage);
-      this.cachedPresentation = {
-        actions: [...fallback.actions],
-        heading: fallback.heading,
-        language: this.activeLanguage,
-        presentation: fallback.speakText,
-        speakText: fallback.speakText,
-        userText: this.activeUserText ?? fallback.defaultUserText,
-      };
-      this.pulse(SignalType.READY, {
-        language: this.activeLanguage,
-        ready: true,
-      });
-      return;
-    }
-    this.emitFallbackPresentation(this.activeLanguage);
-  }
-
-  private emitFallbackPresentation(language?: string): void {
-    const resolvedLanguage = language ?? this.activeLanguage ?? DEFAULT_LANGUAGE;
-    const fallback = resolveFallbackPresentation(resolvedLanguage);
+    const fallback = resolveFallbackPresentation(this.activeLanguage);
     const actions = [...fallback.actions];
-    const userText = this.activeUserText ?? fallback.defaultUserText;
+    const userText = this.activeUserText;
+
+    this.cachedPresentation = {
+      actions,
+      heading: fallback.heading,
+      language: this.activeLanguage,
+      presentation: fallback.speakText,
+      speakText: fallback.speakText,
+      ...(userText !== undefined ? { userText } : {}),
+    };
+
     this.updateDispositionBody({
       actions,
       heading: fallback.heading,
-      language: resolvedLanguage,
+      language: this.activeLanguage,
       presentation: fallback.speakText,
+      source: `${this.id}:self`,
       speakText: fallback.speakText,
-      userText,
-    });
-    this.pulse(SignalType.PRESENTED, {
-      actions,
-      heading: fallback.heading,
-      language: resolvedLanguage,
-      presentation: fallback.speakText,
-      speakText: fallback.speakText,
-      userText,
+      status: this.pendingMode,
+      ...(userText !== undefined ? { userText } : {}),
     });
   }
 

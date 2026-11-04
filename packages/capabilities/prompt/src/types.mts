@@ -4,10 +4,12 @@ export type {
   Body,
   Contract,
   ErrorPayload,
+  FirstChunkResult,
   InferPayload,
   InferResult,
   PreparePayload,
   ProgressResult,
+  StreamMetrics,
   StreamResult,
 } from './schema.mts';
 
@@ -18,6 +20,7 @@ export enum SignalType {
   INFERRED = 'prompt.inferred',
   STREAM = 'prompt.stream',
   STREAMED = 'prompt.streamed',
+  FIRST_CHUNK = 'prompt.first-chunk',
   ABORT = 'prompt.abort',
   AVAILABILITY = 'prompt.availability',
   ERROR = 'prompt.error',
@@ -30,6 +33,7 @@ export enum DataType {
   INFER_PAYLOAD = 'InferPayload',
   INFER_RESULT = 'InferResult',
   STREAM_RESULT = 'StreamResult',
+  FIRST_CHUNK_RESULT = 'FirstChunkResult',
   ABORT_PAYLOAD = 'AbortPayload',
   AVAILABILITY_RESULT = 'AvailabilityResult',
   ERROR = 'Error',

@@ -58,7 +58,7 @@ export const READY_STATUS = 'ready';
 
 export const PRESENTING_STATUS = 'presenting';
 
-export const DEFAULT_TONE = 'dark';
+export const DEFAULT_TONE = 'brand';
 
 export interface OnboardingCopy {
   readonly title: string;

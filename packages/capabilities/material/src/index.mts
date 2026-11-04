@@ -88,13 +88,14 @@ export class Material extends Capability<Body> {
   };
 
   private static resolveReactTo(): string[] {
-    if (typeof document === 'undefined') {
-      return [];
+    let signals: string[] = [];
+    if (typeof document !== 'undefined') {
+      signals = [
+        SignalType.QUERY,
+        SignalType.RESOLVE,
+      ];
     }
-    return [
-      SignalType.QUERY,
-      SignalType.RESOLVE,
-    ];
+    return signals;
   }
 
   public constructor(id: string = __ID__) {

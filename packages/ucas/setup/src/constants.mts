@@ -62,7 +62,7 @@ export const DEFAULT_PROGRESS = 0;
 
 export const READY_PROGRESS = 100;
 
-export const DEFAULT_TONE = 'dark';
+export const DEFAULT_TONE = 'brand';
 
 export interface SetupCopy {
   readonly title: string;

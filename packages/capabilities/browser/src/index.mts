@@ -143,28 +143,26 @@ export class Browser extends Capability<Body> {
   }
 
   private bindWindowListeners(initialContext: BrowserContext): void {
-    if (typeof window === 'undefined' || this.mediaListener) {
-      return;
+    if (typeof window !== 'undefined' && !this.mediaListener) {
+      this.mediaListener = this.createMediaListener(initialContext);
+      this.subscribeMediaQueries();
+      window.addEventListener('languagechange', this.mediaListener);
     }
-    this.mediaListener = this.createMediaListener(initialContext);
-    this.subscribeMediaQueries();
-    window.addEventListener('languagechange', this.mediaListener);
   }
 
   private unbindWindowListeners(): void {
     clearTimeout(this.changeTimer);
     this.changeTimer = undefined;
-    if (!this.mediaListener) {
-      return;
+    if (this.mediaListener) {
+      this.mediaQueries.forEach((mediaQuery) => {
+        mediaQuery.removeEventListener('change', this.mediaListener!);
+      });
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('languagechange', this.mediaListener);
+      }
+      this.mediaQueries = [];
+      this.mediaListener = undefined;
     }
-    this.mediaQueries.forEach((mediaQuery) => {
-      mediaQuery.removeEventListener('change', this.mediaListener!);
-    });
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('languagechange', this.mediaListener);
-    }
-    this.mediaQueries = [];
-    this.mediaListener = undefined;
   }
 
   private captureContext(): BrowserContext {
@@ -179,107 +177,113 @@ export class Browser extends Capability<Body> {
   }
 
   private captureViewport(): ViewportContext {
-    if (typeof window === 'undefined') {
-      return DEFAULT_VIEWPORT;
+    let viewport: ViewportContext = DEFAULT_VIEWPORT;
+    if (typeof window !== 'undefined') {
+      const {
+        innerHeight: height,
+        innerWidth: width,
+      } = window;
+      viewport = {
+        height,
+        width,
+      };
     }
-    const {
-      innerHeight: height,
-      innerWidth: width,
-    } = window;
-    return {
-      height,
-      width,
-    };
+    return viewport;
   }
 
   private captureScreen(): ScreenContext {
-    if (typeof window === 'undefined' || typeof screen === 'undefined') {
-      return DEFAULT_SCREEN;
+    let screenContext: ScreenContext = DEFAULT_SCREEN;
+    if (typeof window !== 'undefined' && typeof screen !== 'undefined') {
+      const {
+        availHeight,
+        availWidth,
+        colorDepth,
+        height,
+        orientation,
+        width,
+      } = screen;
+      const {
+        devicePixelRatio: pixelRatio = 1,
+      } = window;
+      const orientationType =
+        orientation?.type ??
+        (width > height ? 'landscape-primary' : 'portrait-primary');
+      screenContext = {
+        availHeight,
+        availWidth,
+        colorDepth,
+        height,
+        orientation: orientationType,
+        pixelRatio,
+        width,
+      };
     }
-    const {
-      availHeight,
-      availWidth,
-      colorDepth,
-      height,
-      orientation,
-      width,
-    } = screen;
-    const {
-      devicePixelRatio: pixelRatio = 1,
-    } = window;
-    const orientationType =
-      orientation?.type ??
-      (width > height ? 'landscape-primary' : 'portrait-primary');
-    return {
-      availHeight,
-      availWidth,
-      colorDepth,
-      height,
-      orientation: orientationType,
-      pixelRatio,
-      width,
-    };
+    return screenContext;
   }
 
   private captureNavigator(): NavigatorContext {
-    if (typeof navigator === 'undefined') {
-      return DEFAULT_NAVIGATOR;
+    let navContext: NavigatorContext = DEFAULT_NAVIGATOR;
+    if (typeof navigator !== 'undefined') {
+      const {
+        language = DEFAULT_LANGUAGE,
+        languages = [DEFAULT_LANGUAGE],
+        maxTouchPoints = 0,
+        onLine = true,
+        userAgent = '',
+      } = navigator;
+      const [locale = DEFAULT_LOCALE] = language.toLowerCase().split(/[-_]/);
+      navContext = {
+        colorScheme: this.resolveThemePreference(),
+        language,
+        languages: languages.length ? [...languages] : [language],
+        locale,
+        maxTouchPoints,
+        online: onLine,
+        platform: this.resolvePlatform(),
+        reducedMotion: this.resolveReducedMotion(),
+        touch: maxTouchPoints > 0,
+        type: this.detectBrowserType(userAgent),
+        userAgent,
+        writingDirection: this.resolveWritingDirection(),
+      };
     }
-    const {
-      language = DEFAULT_LANGUAGE,
-      languages = [DEFAULT_LANGUAGE],
-      maxTouchPoints = 0,
-      onLine = true,
-      userAgent = '',
-    } = navigator;
-    const [locale = DEFAULT_LOCALE] = language.toLowerCase().split(/[-_]/);
-    return {
-      colorScheme: this.resolveThemePreference(),
-      language,
-      languages: languages.length ? [...languages] : [language],
-      locale,
-      maxTouchPoints,
-      online: onLine,
-      platform: this.resolvePlatform(),
-      reducedMotion: this.resolveReducedMotion(),
-      touch: maxTouchPoints > 0,
-      type: this.detectBrowserType(userAgent),
-      userAgent,
-      writingDirection: this.resolveWritingDirection(),
-    };
+    return navContext;
   }
 
   private resolveThemePreference(): 'dark' | 'light' {
-    if (typeof window === 'undefined' || !window.matchMedia) {
-      return 'dark';
+    let theme: 'dark' | 'light' = 'dark';
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      const {
+        matches,
+      } = window.matchMedia('(prefers-color-scheme: dark)');
+      theme = matches ? 'dark' : 'light';
     }
-    const {
-      matches,
-    } = window.matchMedia('(prefers-color-scheme: dark)');
-    return matches ? 'dark' : 'light';
+    return theme;
   }
 
   private resolveReducedMotion(): boolean {
-    if (typeof window === 'undefined' || !window.matchMedia) {
-      return false;
+    let reduced = false;
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      const {
+        matches,
+      } = window.matchMedia('(prefers-reduced-motion: reduce)');
+      reduced = matches;
     }
-    const {
-      matches,
-    } = window.matchMedia('(prefers-reduced-motion: reduce)');
-    return matches;
+    return reduced;
   }
 
   private resolveWritingDirection(): 'ltr' | 'rtl' {
-    if (typeof document === 'undefined') {
-      return 'ltr';
+    let direction: 'ltr' | 'rtl' = 'ltr';
+    if (typeof document !== 'undefined') {
+      const {
+        documentElement,
+      } = document;
+      const {
+        dir,
+      } = documentElement;
+      direction = dir === 'rtl' ? 'rtl' : 'ltr';
     }
-    const {
-      documentElement,
-    } = document;
-    const {
-      dir,
-    } = documentElement;
-    return dir === 'rtl' ? 'rtl' : 'ltr';
+    return direction;
   }
 
   private resolvePlatform(): string {

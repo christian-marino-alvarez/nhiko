@@ -176,44 +176,44 @@ export class Memory extends Capability<Body> {
         },
         replyTo,
       );
-      return;
-    }
-    const payload = parsed.data;
-    const key = this.resolveTemplateKey(payload);
-    const record: TemplateRecord = {
-      components: payload.components,
-      ...(payload.intention && { intention: payload.intention }),
-      key,
-      ...(payload.language && { language: payload.language }),
-      ...(payload.limits && { limits: payload.limits }),
-      ...(payload.purpose && { purpose: payload.purpose }),
-      ...(payload.rootElementId && { rootElementId: payload.rootElementId }),
-      ...(payload.title && { title: payload.title }),
-      updatedAt: Date.now(),
-    };
-    try {
-      await this.ensureHydrated();
-      Memory.cache.set(key, record);
-      this.enforceMaxEntries();
-      await this.persistCache();
-      this.pulse(
-        SignalType.SAVED,
-        {
-          key,
-          saved: true,
-          template: record,
-        },
-        replyTo,
-      );
-    } catch (error) {
-      this.pulse(
-        SignalType.ERROR,
-        {
-          error: String(error),
-          key,
-        },
-        replyTo,
-      );
+    } else {
+      const payload = parsed.data;
+      const key = this.resolveTemplateKey(payload);
+      const record: TemplateRecord = {
+        components: payload.components,
+        ...(payload.intention && { intention: payload.intention }),
+        key,
+        ...(payload.language && { language: payload.language }),
+        ...(payload.limits && { limits: payload.limits }),
+        ...(payload.purpose && { purpose: payload.purpose }),
+        ...(payload.rootElementId && { rootElementId: payload.rootElementId }),
+        ...(payload.title && { title: payload.title }),
+        updatedAt: Date.now(),
+      };
+      try {
+        await this.ensureHydrated();
+        Memory.cache.set(key, record);
+        this.enforceMaxEntries();
+        await this.persistCache();
+        this.pulse(
+          SignalType.SAVED,
+          {
+            key,
+            saved: true,
+            template: record,
+          },
+          replyTo,
+        );
+      } catch (error) {
+        this.pulse(
+          SignalType.ERROR,
+          {
+            error: String(error),
+            key,
+          },
+          replyTo,
+        );
+      }
     }
   }
 
@@ -223,20 +223,19 @@ export class Memory extends Capability<Body> {
       value,
     } = signal;
     const payload = this.extractPayload<RemovePayload>(value);
-    if (!payload?.key) {
-      return;
+    if (payload?.key) {
+      await this.ensureHydrated();
+      const removed = Memory.cache.delete(payload.key);
+      await this.persistCache();
+      this.pulse(
+        SignalType.REMOVED,
+        {
+          key: payload.key,
+          removed,
+        },
+        replyTo,
+      );
     }
-    await this.ensureHydrated();
-    const removed = Memory.cache.delete(payload.key);
-    await this.persistCache();
-    this.pulse(
-      SignalType.REMOVED,
-      {
-        key: payload.key,
-        removed,
-      },
-      replyTo,
-    );
   }
 
   private async handleClear(signal: Signal): Promise<void> {
@@ -256,25 +255,25 @@ export class Memory extends Capability<Body> {
   }
 
   private async ensureHydrated(): Promise<void> {
-    if (this.hydrated) {
-      return;
-    }
-    this.hydrated = true;
-    const namespace = this.resolveNamespace();
-    try {
-      const stored = await Storage.local.get(namespace);
-      const rawMap = stored?.[namespace];
-      if (!rawMap || typeof rawMap !== 'object') {
-        return;
-      }
-      for (const [key, entry] of Object.entries(rawMap as Record<string, unknown>)) {
-        const parsed = templateRecordSchema.safeParse(entry);
-        if (parsed.success && !Memory.cache.has(key)) {
-          Memory.cache.set(key, parsed.data);
+    if (!this.hydrated) {
+      this.hydrated = true;
+      const namespace = this.resolveNamespace();
+      try {
+        const stored = await Storage.local.get(namespace);
+        const rawMap = stored?.[namespace];
+        if (rawMap && typeof rawMap === 'object') {
+          for (const [key, entry] of Object.entries(
+            rawMap as Record<string, unknown>,
+          )) {
+            const parsed = templateRecordSchema.safeParse(entry);
+            if (parsed.success && !Memory.cache.has(key)) {
+              Memory.cache.set(key, parsed.data);
+            }
+          }
         }
+      } catch {
+        /* Fallback to in-memory cache if storage is unavailable */
       }
-    } catch {
-      /* Fallback to in-memory cache if storage is unavailable */
     }
   }
 
@@ -288,12 +287,15 @@ export class Memory extends Capability<Body> {
 
   private enforceMaxEntries(): void {
     const maxEntries = this.body?.maxEntries ?? DEFAULT_MAX_ENTRIES;
-    while (Memory.cache.size > maxEntries) {
+    let canTrim = Memory.cache.size > maxEntries;
+    while (canTrim) {
       const oldestKey = Memory.cache.keys().next().value;
       if (!oldestKey) {
-        break;
+        canTrim = false;
+      } else {
+        Memory.cache.delete(oldestKey);
+        canTrim = Memory.cache.size > maxEntries;
       }
-      Memory.cache.delete(oldestKey);
     }
   }
 
@@ -307,19 +309,23 @@ export class Memory extends Capability<Body> {
       'key' | 'rootElementId' | 'language' | 'purpose' | 'intention' | 'limits'
     >,
   ): string {
+    let resolvedKey: string;
     if (payload.key) {
-      return payload.key;
+      resolvedKey = payload.key;
+    } else {
+      const locale =
+        (payload.language ?? 'es').toLowerCase().split(/[-_]/)[0] || 'es';
+      const rootId = payload.rootElementId ?? 'root';
+      const signature = JSON.stringify({
+        intention: payload.intention ?? '',
+        limits: payload.limits ?? [],
+        locale,
+        purpose: payload.purpose ?? '',
+        rootId,
+      });
+      resolvedKey = `${rootId}:${locale}:${this.hashString(signature)}`;
     }
-    const locale = (payload.language ?? 'es').toLowerCase().split(/[-_]/)[0] || 'es';
-    const rootId = payload.rootElementId ?? 'root';
-    const signature = JSON.stringify({
-      intention: payload.intention ?? '',
-      limits: payload.limits ?? [],
-      locale,
-      purpose: payload.purpose ?? '',
-      rootId,
-    });
-    return `${rootId}:${locale}:${this.hashString(signature)}`;
+    return resolvedKey;
   }
 
   private hashString(value: string): string {

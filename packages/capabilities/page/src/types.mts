@@ -1,4 +1,8 @@
-export type { Body, RenderPayload } from './schema.mts';
+export type {
+  ActionClickedPayload,
+  Body,
+  RenderPayload,
+} from './schema.mts';
 
 export enum SignalType {
   RENDER = 'page.render',
@@ -7,9 +11,12 @@ export enum SignalType {
   SYNCED = 'page.synced',
   NAVIGATE = 'page.navigate',
   NAVIGATED = 'page.navigated',
+  ACTION_CLICKED = 'page.action-clicked',
 }
 
 export enum DataType {
   BODY = 'Body',
   RENDER_PAYLOAD = 'RenderPayload',
+  ACTION_CLICKED_PAYLOAD = 'ActionClickedPayload',
 }
+

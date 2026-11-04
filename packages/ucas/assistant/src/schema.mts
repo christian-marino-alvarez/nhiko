@@ -82,6 +82,7 @@ export const errorPayloadSchema = z.object({
 export const bodySchema = z.object({
   id: z.string().optional(),
   source: z.string().optional(),
+  status: z.string().optional(),
   context: z.string().optional(),
   language: z.string().optional(),
   imagination: z.number().optional(),

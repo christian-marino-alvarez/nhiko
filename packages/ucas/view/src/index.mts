@@ -200,6 +200,14 @@ export class ViewUca extends Uca<Body> {
         handler: ViewUca.prototype.handleMemoryFound,
       },
       {
+        signal: MemorySignalType.SAVED,
+        type: DataType.BODY,
+        schema: bodySchema,
+        description:
+          'Emitir view.rendered una vez persistida la plantilla de componentes en Memory',
+        handler: ViewUca.prototype.handleMemorySaved,
+      },
+      {
         signal: MaterialSignalType.PROVIDED,
         type: DataType.BODY,
         schema: bodySchema,
@@ -285,6 +293,9 @@ export class ViewUca extends Uca<Body> {
   private pendingComponents: ViewComponent[] = [];
   private activeComponent?: ViewComponent;
   private requestedComponents?: readonly ViewComponent[];
+  private pendingRenderPayload?: RenderPayload;
+  private awaitingRootSkeletonCreated = false;
+  private awaitingRootSkeletonCleared = false;
   private streamCompleted = true;
   private skeletonActive = false;
   private fallbackApplied = false;
@@ -324,35 +335,37 @@ export class ViewUca extends Uca<Body> {
   }
 
   private static isExtensionPage(): boolean {
-    if (typeof document === 'undefined') {
-      return false;
-    }
-    if (!globalThis.location?.protocol?.endsWith('-extension:')) {
-      return false;
-    }
-    return !globalThis.location?.pathname?.endsWith('/engine/offscreen.html');
+    const hasDocument = typeof document !== 'undefined';
+    const isExtensionProtocol = Boolean(
+      globalThis.location?.protocol?.endsWith('-extension:'),
+    );
+    const isOffscreenPage = Boolean(
+      globalThis.location?.pathname?.endsWith('/engine/offscreen.html'),
+    );
+    return hasDocument && isExtensionProtocol && !isOffscreenPage;
   }
 
   private static resolveReactTo(): string[] {
-    if (!ViewUca.isExtensionPage()) {
-      return [];
+    let result: string[] = [];
+    if (ViewUca.isExtensionPage()) {
+      const signals = [
+        DispositionSignal.UPDATED,
+        SignalType.RENDER,
+        SignalType.UPDATE_COMPONENT,
+        ...ViewUca.reactToTelemetry(),
+        ...ViewUca.reactToBrowser(),
+        ...ViewUca.reactToMemory(),
+        ...ViewUca.reactToMaterial(),
+        ...ViewUca.reactToPrompt(),
+        ...ViewUca.reactToStreamTransformer(),
+        ...ViewUca.reactToPrimitives(),
+        ...CREATED_SIGNALS,
+        ...UPDATED_SIGNALS,
+        ...EVENT_SIGNALS,
+      ];
+      result = [...new Set(signals)];
     }
-    const signals = [
-      DispositionSignal.UPDATED,
-      SignalType.RENDER,
-      SignalType.UPDATE_COMPONENT,
-      ...ViewUca.reactToTelemetry(),
-      ...ViewUca.reactToBrowser(),
-      ...ViewUca.reactToMemory(),
-      ...ViewUca.reactToMaterial(),
-      ...ViewUca.reactToPrompt(),
-      ...ViewUca.reactToStreamTransformer(),
-      ...ViewUca.reactToPrimitives(),
-      ...CREATED_SIGNALS,
-      ...UPDATED_SIGNALS,
-      ...EVENT_SIGNALS,
-    ];
-    return [...new Set(signals)];
+    return result;
   }
 
   private static reactToTelemetry(): string[] {
@@ -402,6 +415,7 @@ export class ViewUca extends Uca<Body> {
       ...reactTo,
       PromptSignalType.INFERRED,
       PromptSignalType.STREAMED,
+      PromptSignalType.FIRST_CHUNK,
       PromptSignalType.ERROR,
     ];
   }
@@ -573,23 +587,22 @@ export class ViewUca extends Uca<Body> {
       value,
     } = signal;
     const payload = this.extractPayload<UpdateComponentPayload>(value);
-    if (!payload) {
-      return;
+    if (payload) {
+      const {
+        component,
+        id,
+        ...rest
+      } = payload;
+      const targetId = `${this.id}:${component}${COMPONENT_SEPARATOR}${id}`;
+      this.pulse(
+        UPDATE_SIGNALS[component],
+        {
+          ...rest,
+          elementId: id,
+        },
+        targetId,
+      );
     }
-    const {
-      component,
-      id,
-      ...rest
-    } = payload;
-    const targetId = `${this.id}:${component}${COMPONENT_SEPARATOR}${id}`;
-    this.pulse(
-      UPDATE_SIGNALS[component],
-      {
-        ...rest,
-        elementId: id,
-      },
-      targetId,
-    );
   }
 
   private requestMaterialDesign(payload: RenderPayload): void {
@@ -622,6 +635,11 @@ export class ViewUca extends Uca<Body> {
     this.requestedComponents = hasDeterministicComponents
       ? payload.components
       : undefined;
+    this.pendingRenderPayload = hasDeterministicComponents
+      ? payload
+      : undefined;
+    this.awaitingRootSkeletonCreated = true;
+    this.awaitingRootSkeletonCleared = false;
     this.streamCompleted = false;
     this.skeletonActive = !hasDeterministicComponents;
     this.fallbackApplied = false;
@@ -643,44 +661,34 @@ export class ViewUca extends Uca<Body> {
         rootNode.style.visibility = 'hidden';
       }
       this.pulseComponentRender(rootSkeleton);
-      const deterministicComponents = payload.components;
-      queueMicrotask(() => {
-        this.hydrateComponents(deterministicComponents, payload);
+    } else {
+      this.updateDispositionBody({
+        components: [
+          rootSkeleton,
+        ],
+        intention:
+          payload.intention ??
+          payload.specification?.intention ??
+          this.body?.intention,
+        ...(language && { language }),
+        limits:
+          payload.limits ??
+          payload.specification?.limits ??
+          this.body?.limits,
+        purpose:
+          payload.purpose ??
+          payload.specification?.purpose ??
+          this.body?.purpose,
+        rootElementId,
+        ...(skeletonText && { skeletonText }),
+        source: `${this.id}:render`,
+        specification: payload.specification ?? this.body?.specification,
+        title:
+          payload.title ??
+          payload.specification?.title ??
+          this.body?.title,
       });
-      return;
     }
-    this.updateDispositionBody({
-      components: [
-        rootSkeleton,
-      ],
-      intention:
-        payload.intention ??
-        payload.specification?.intention ??
-        this.body?.intention,
-      ...(language && { language }),
-      limits:
-        payload.limits ??
-        payload.specification?.limits ??
-        this.body?.limits,
-      purpose:
-        payload.purpose ??
-        payload.specification?.purpose ??
-        this.body?.purpose,
-      rootElementId,
-      ...(skeletonText && { skeletonText }),
-      source: `${this.id}:render`,
-      specification: payload.specification ?? this.body?.specification,
-      title:
-        payload.title ??
-        payload.specification?.title ??
-        this.body?.title,
-    });
-    this.pulseComponentRender(rootSkeleton);
-    this.pulse(
-      BrowserSignalType.DETECT,
-      {},
-      `${this.id}:${BROWSER_CAPABILITY_ID}`,
-    );
   }
 
   private handleBrowserDetected(signal: Signal): void {
@@ -693,33 +701,26 @@ export class ViewUca extends Uca<Body> {
     }
     const detectedLanguage = context?.browser?.language;
     const currentLanguage = this.body?.language;
-    if (detectedLanguage && detectedLanguage !== currentLanguage) {
-      if (this.skeletonActive && !this.body?.skeletonText) {
-        const rootElementId = this.body?.rootElementId ?? ROOT_ELEMENT_ID;
-        this.pulse(
-          UPDATE_SIGNALS.box,
-          {
-            elementId: rootElementId,
-            language: detectedLanguage,
-            skeleton: true,
-          },
-          `${this.id}:box${COMPONENT_SEPARATOR}${rootElementId}`,
-        );
-      }
+    const languageChanged = Boolean(
+      detectedLanguage && detectedLanguage !== currentLanguage,
+    );
+    if (languageChanged && detectedLanguage) {
       this.updateDispositionBody({
         language: detectedLanguage,
         source: `${this.id}:browser-detected`,
       });
+    } else if (this.awaitingBrowserForMaterial) {
+      this.awaitingBrowserForMaterial = false;
+      this.requestMemoryTemplate(detectedLanguage ?? currentLanguage);
     }
-    if (!this.awaitingBrowserForMaterial) {
-      return;
-    }
-    this.awaitingBrowserForMaterial = false;
+  }
+
+  private requestMemoryTemplate(language?: string): void {
     this.pulse(
       MemorySignalType.GET,
       {
         intention: this.body?.intention,
-        language: detectedLanguage ?? this.body?.language,
+        language: language ?? this.body?.language,
         limits: this.body?.limits,
         purpose: this.body?.purpose,
         rootElementId: this.body?.rootElementId ?? ROOT_ELEMENT_ID,
@@ -739,22 +740,25 @@ export class ViewUca extends Uca<Body> {
     if (result?.hit && cachedComponents?.length) {
       this.hydratedFromMemory = true;
       this.hydrateComponents(cachedComponents);
-      return;
-    }
-    if (this.requestedComponents?.length) {
+    } else if (this.requestedComponents?.length) {
       const directComponents = this.requestedComponents;
       this.requestedComponents = undefined;
       this.hydrateComponents(directComponents);
-      return;
+    } else {
+      const dimensions = this.resolveViewportDimensions(this.browserContext);
+      this.pulse(
+        MaterialSignalType.QUERY,
+        {
+          dimensions,
+        },
+        `${this.id}:${MATERIAL_CAPABILITY_ID}`,
+      );
     }
-    const dimensions = this.resolveViewportDimensions(this.browserContext);
-    this.pulse(
-      MaterialSignalType.QUERY,
-      {
-        dimensions,
-      },
-      `${this.id}:${MATERIAL_CAPABILITY_ID}`,
-    );
+  }
+
+  private handleMemorySaved(): void {
+    const rootElementId = this.body?.rootElementId ?? ROOT_ELEMENT_ID;
+    this.revealRootAndEmitRendered(rootElementId);
   }
 
   private handleBrowserChanged(signal: Signal): void {
@@ -762,27 +766,14 @@ export class ViewUca extends Uca<Body> {
       value,
     } = signal;
     const context = this.extractPayload<BrowserContext>(value);
-    if (!context) {
-      return;
-    }
-    this.browserContext = context;
-    const detectedLanguage = context.browser.language;
-    if (detectedLanguage && detectedLanguage !== this.body?.language) {
-      this.updateDispositionBody({
-        language: detectedLanguage,
-        source: `${this.id}:browser-changed`,
-      });
-      if (this.skeletonActive && !this.body?.skeletonText) {
-        const rootElementId = this.body?.rootElementId ?? ROOT_ELEMENT_ID;
-        this.pulse(
-          UPDATE_SIGNALS.box,
-          {
-            elementId: rootElementId,
-            language: detectedLanguage,
-            skeleton: true,
-          },
-          `${this.id}:box${COMPONENT_SEPARATOR}${rootElementId}`,
-        );
+    if (context) {
+      this.browserContext = context;
+      const detectedLanguage = context.browser.language;
+      if (detectedLanguage && detectedLanguage !== this.body?.language) {
+        this.updateDispositionBody({
+          language: detectedLanguage,
+          source: `${this.id}:browser-changed`,
+        });
       }
     }
   }
@@ -819,24 +810,28 @@ export class ViewUca extends Uca<Body> {
     const languageRule = language
       ? `Asignar los textos visibles de los componentes (heading, paragraph, action, status, chip, label) en el idioma configurado del navegador (${language})`
       : undefined;
-    this.pulse(PromptSignalType.STREAM, {
-      context: {
-        browser: this.browserContext?.browser,
-        design,
-        language,
-        rootElementId,
-        specification: promptSpecification,
-        webUcas,
+    this.pulse(
+      PromptSignalType.STREAM,
+      {
+        context: {
+          browser: this.browserContext?.browser,
+          design,
+          language,
+          rootElementId,
+          specification: promptSpecification,
+          webUcas,
+        },
+        intention,
+        limits: [
+          ...DEFAULT_LIMITS,
+          ...(languageRule ? [languageRule] : []),
+          ...limits,
+        ],
+        outputSchema: compositionSchema,
+        purpose,
       },
-      intention,
-      limits: [
-        ...DEFAULT_LIMITS,
-        ...(languageRule ? [languageRule] : []),
-        ...limits,
-      ],
-      outputSchema: compositionSchema,
-      purpose,
-    }, `${this.id}:${PROMPT_CAPABILITY_ID}`);
+      `${this.id}:${PROMPT_CAPABILITY_ID}`,
+    );
   }
 
   private handlePromptStreamed(signal: Signal): void {
@@ -850,20 +845,20 @@ export class ViewUca extends Uca<Body> {
     } = this.extractPayload<PromptStreamResult>(value) ?? {};
     if (!stream) {
       this.handlePromptError();
-      return;
+    } else {
+      this.pulse(
+        StreamTransformerSignalType.TRANSFORM,
+        {
+          context: request?.context,
+          maxAttempts: 0,
+          mode: StreamTransformerMode.ITEMS,
+          schema: streamComponentSchema,
+          stream,
+          streamId,
+        },
+        `${this.id}:${STREAM_TRANSFORMER_CAPABILITY_ID}`,
+      );
     }
-    this.pulse(
-      StreamTransformerSignalType.TRANSFORM,
-      {
-        context: request?.context,
-        maxAttempts: 0,
-        mode: StreamTransformerMode.ITEMS,
-        schema: streamComponentSchema,
-        stream,
-        streamId,
-      },
-      `${this.id}:${STREAM_TRANSFORMER_CAPABILITY_ID}`,
-    );
   }
 
   private async handleStreamTransformed(signal: Signal): Promise<void> {
@@ -872,17 +867,18 @@ export class ViewUca extends Uca<Body> {
     } = signal;
     const {
       stream,
-    } = this.extractPayload<StreamTransformerResult<ViewComponent>>(value) ?? {};
+    } =
+      this.extractPayload<StreamTransformerResult<ViewComponent>>(value) ?? {};
     if (!stream) {
       this.handlePromptError();
-      return;
-    }
-    try {
-      const writable = this.createComponentWritable();
-      await stream.pipeTo(writable);
-      this.finalizeStream();
-    } catch {
-      this.handleStreamError();
+    } else {
+      try {
+        const writable = this.createComponentWritable();
+        await stream.pipeTo(writable);
+        this.finalizeStream();
+      } catch {
+        this.handleStreamError();
+      }
     }
   }
 
@@ -908,17 +904,17 @@ export class ViewUca extends Uca<Body> {
       rootElementId = ROOT_ELEMENT_ID,
       specification,
     } = this.body ?? {};
+    let normalized: ViewComponent = component;
     if (component.id === rootElementId && component.component === 'box') {
-      return {
+      normalized = {
         ...component,
         skeleton: this.skeletonActive,
       };
-    }
-    if (component.component === 'picture') {
+    } else if (component.component === 'picture') {
       const validDataOrUrl =
         component.src?.startsWith('data:image/') ||
         component.src?.startsWith('http');
-      return {
+      normalized = {
         ...component,
         alt: component.alt ?? 'Logotipo de Nhiko',
         src: validDataOrUrl
@@ -926,7 +922,7 @@ export class ViewUca extends Uca<Body> {
           : (specification?.logoSrc ?? NHIKO_LOGO_DATA_URI),
       };
     }
-    return component;
+    return normalized;
   }
 
   private enqueueStreamedComponent(rawComponent: ViewComponent): void {
@@ -959,9 +955,7 @@ export class ViewUca extends Uca<Body> {
     );
     if (nonRootComponents.length === 0) {
       this.applyFallbackComponents();
-      return;
-    }
-    if (!this.activeComponent && this.pendingComponents.length === 0) {
+    } else if (!this.activeComponent && this.pendingComponents.length === 0) {
       this.completeViewRender();
     }
   }
@@ -994,19 +988,16 @@ export class ViewUca extends Uca<Body> {
     );
     if (nonRootComponents.length === 0) {
       this.applyFallbackComponents();
-      return;
-    }
-    if (!this.activeComponent && this.pendingComponents.length === 0) {
+    } else if (!this.activeComponent && this.pendingComponents.length === 0) {
       this.completeViewRender();
     }
   }
 
   private applyFallbackComponents(): void {
-    if (this.fallbackApplied) {
-      return;
+    if (!this.fallbackApplied) {
+      this.fallbackApplied = true;
+      this.hydrateComponents(this.resolveFallbackComponents());
     }
-    this.fallbackApplied = true;
-    this.hydrateComponents(this.resolveFallbackComponents());
   }
 
   private resolveFallbackComponents(): readonly ViewComponent[] {
@@ -1072,14 +1063,61 @@ export class ViewUca extends Uca<Body> {
 
   private handleUpdated(): void {
     const {
+      components = [],
+      language,
+      rootElementId = ROOT_ELEMENT_ID,
       source = this.id,
     } = this.body ?? {};
-    if (
-      source === `${this.id}:components` ||
-      source === `${this.id}:stream-component`
-    ) {
-      if (!this.activeComponent && this.pendingComponents.length > 0) {
-        this.renderNextComponent();
+    switch (source) {
+      case `${this.id}:render`: {
+        const rootSkeleton = components.find(
+          (item) => item.id === rootElementId && item.component === 'box',
+        );
+        if (rootSkeleton) {
+          this.pulseComponentRender(rootSkeleton);
+        }
+        break;
+      }
+      case `${this.id}:browser-detected`: {
+        if (this.awaitingBrowserForMaterial) {
+          this.awaitingBrowserForMaterial = false;
+          this.requestMemoryTemplate(language);
+        } else if (this.skeletonActive && !this.body?.skeletonText && language) {
+          this.pulse(
+            UPDATE_SIGNALS.box,
+            {
+              elementId: rootElementId,
+              language,
+              skeleton: true,
+            },
+            `${this.id}:box${COMPONENT_SEPARATOR}${rootElementId}`,
+          );
+        }
+        break;
+      }
+      case `${this.id}:browser-changed`: {
+        if (this.skeletonActive && !this.body?.skeletonText && language) {
+          this.pulse(
+            UPDATE_SIGNALS.box,
+            {
+              elementId: rootElementId,
+              language,
+              skeleton: true,
+            },
+            `${this.id}:box${COMPONENT_SEPARATOR}${rootElementId}`,
+          );
+        }
+        break;
+      }
+      case `${this.id}:components`:
+      case `${this.id}:stream-component`: {
+        if (!this.activeComponent && this.pendingComponents.length > 0) {
+          this.renderNextComponent();
+        }
+        break;
+      }
+      default: {
+        break;
       }
     }
   }
@@ -1091,38 +1129,43 @@ export class ViewUca extends Uca<Body> {
       if (this.streamCompleted) {
         this.completeViewRender();
       }
-      return;
+    } else {
+      queueMicrotask(() => {
+        this.pulseComponentRender(next);
+      });
     }
-    queueMicrotask(() => {
-      this.pulseComponentRender(next);
-    });
   }
 
   private completeViewRender(): void {
-    if (this.viewRenderCompleted) {
-      return;
+    if (!this.viewRenderCompleted) {
+      this.viewRenderCompleted = true;
+      const rootElementId = this.body?.rootElementId ?? ROOT_ELEMENT_ID;
+      if (this.skeletonActive) {
+        this.skeletonActive = false;
+        this.awaitingRootSkeletonCleared = true;
+        this.pulse(
+          UPDATE_SIGNALS.box,
+          {
+            elementId: rootElementId,
+            skeleton: false,
+          },
+          `${this.id}:box${COMPONENT_SEPARATOR}${rootElementId}`,
+        );
+      } else {
+        this.finalizeRenderedState(rootElementId);
+      }
     }
-    this.viewRenderCompleted = true;
+  }
+
+  private finalizeRenderedState(rootElementId: string): void {
     const {
       components = [],
       intention,
       language = this.browserContext?.browser.language,
       limits,
       purpose,
-      rootElementId = ROOT_ELEMENT_ID,
       title,
     } = this.body ?? {};
-    if (this.skeletonActive) {
-      this.skeletonActive = false;
-      this.pulse(
-        UPDATE_SIGNALS.box,
-        {
-          elementId: rootElementId,
-          skeleton: false,
-        },
-        `${this.id}:box${COMPONENT_SEPARATOR}${rootElementId}`,
-      );
-    }
     if (!this.hydratedFromMemory && components.length > 1) {
       this.pulse(
         MemorySignalType.SAVE,
@@ -1141,7 +1184,15 @@ export class ViewUca extends Uca<Body> {
         },
         `${this.id}:${MEMORY_CAPABILITY_ID}`,
       );
+    } else {
+      this.revealRootAndEmitRendered(rootElementId);
     }
+  }
+
+  private revealRootAndEmitRendered(rootElementId: string): void {
+    const {
+      components = [],
+    } = this.body ?? {};
     if (typeof document !== 'undefined') {
       const rootNode = document.getElementById(rootElementId);
       if (rootNode && rootNode.style.visibility === 'hidden') {
@@ -1196,12 +1247,31 @@ export class ViewUca extends Uca<Body> {
       value,
     } = signal;
     const created = this.extractPayload<{ elementId?: string }>(value);
-    const active = this.activeComponent;
-    if (!active || created?.elementId !== active.id) {
-      return;
+    const rootElementId = this.body?.rootElementId ?? ROOT_ELEMENT_ID;
+    if (
+      this.awaitingRootSkeletonCreated &&
+      created?.elementId === rootElementId
+    ) {
+      this.awaitingRootSkeletonCreated = false;
+      if (this.pendingRenderPayload?.components?.length) {
+        const deterministicPayload = this.pendingRenderPayload;
+        const deterministicComponents = deterministicPayload.components ?? [];
+        this.pendingRenderPayload = undefined;
+        this.hydrateComponents(deterministicComponents, deterministicPayload);
+      } else {
+        this.pulse(
+          BrowserSignalType.DETECT,
+          {},
+          `${this.id}:${BROWSER_CAPABILITY_ID}`,
+        );
+      }
+    } else if (
+      this.activeComponent &&
+      created?.elementId === this.activeComponent.id
+    ) {
+      this.activeComponent = undefined;
+      this.renderNextComponent();
     }
-    this.activeComponent = undefined;
-    this.renderNextComponent();
   }
 
   private handlePrimitiveUpdated(signal: Signal): void {
@@ -1209,19 +1279,24 @@ export class ViewUca extends Uca<Body> {
       value,
     } = signal;
     const updated = this.extractPayload<{ elementId?: string }>(value);
-    if (!updated?.elementId) {
-      return;
+    const rootElementId = this.body?.rootElementId ?? ROOT_ELEMENT_ID;
+    if (
+      this.awaitingRootSkeletonCleared &&
+      updated?.elementId === rootElementId
+    ) {
+      this.awaitingRootSkeletonCleared = false;
+      this.finalizeRenderedState(rootElementId);
+    } else if (updated?.elementId) {
+      const matched = this.body?.components?.find(
+        (item) => item.id === updated.elementId,
+      );
+      if (matched) {
+        this.pulse(SignalType.COMPONENT_UPDATED, {
+          component: matched.component,
+          id: matched.id,
+        });
+      }
     }
-    const matched = this.body?.components?.find(
-      (item) => item.id === updated.elementId,
-    );
-    if (!matched) {
-      return;
-    }
-    this.pulse(SignalType.COMPONENT_UPDATED, {
-      component: matched.component,
-      id: matched.id,
-    });
   }
 
   private handlePrimitiveEvent(signal: Signal): void {
@@ -1229,10 +1304,9 @@ export class ViewUca extends Uca<Body> {
       value,
     } = signal;
     const eventContext = this.extractPayload<EventContext>(value);
-    if (!eventContext) {
-      return;
+    if (eventContext) {
+      this.pulse(SignalType.EVENT, eventContext);
     }
-    this.pulse(SignalType.EVENT, eventContext);
   }
 
   private resolveViewportDimensions(context?: BrowserContext): Dimensions {

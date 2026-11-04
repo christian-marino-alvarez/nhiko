@@ -10,6 +10,7 @@ import {
   DEFAULT_SPEAK_TEXT,
   DEFAULT_USER_TEXT,
   DEFAULT_WIDTH,
+  NHIKO_LOGO_SVG,
 } from './constants.mts';
 import {
   closePayloadSchema,
@@ -43,48 +44,48 @@ interface CalmTheme {
 const CALM_THEMES: Record<OscillatorMode, CalmTheme> = {
   listening: {
     label: 'Escuchando',
-    rgbPrimary: '94, 234, 212',
-    rgbSecondary: '56, 189, 248',
-    rgbAccent: '153, 246, 228',
-    textAccent: '#99f6e4',
-    badgeBg: 'rgba(94, 234, 212, 0.10)',
-    badgeBorder: 'rgba(153, 246, 228, 0.28)',
+    rgbPrimary: '16, 185, 129',
+    rgbSecondary: '200, 155, 94',
+    rgbAccent: '5, 150, 105',
+    textAccent: '#0F766E',
+    badgeBg: 'rgba(16, 185, 129, 0.14)',
+    badgeBorder: 'rgba(16, 185, 129, 0.34)',
     breathSpeed: 1.1,
     waveSpeed: 0.75,
     waveAmplitude: 14,
   },
   thinking: {
     label: 'Reflexionando',
-    rgbPrimary: '165, 180, 252',
-    rgbSecondary: '196, 181, 253',
-    rgbAccent: '224, 231, 255',
-    textAccent: '#c4b5fd',
-    badgeBg: 'rgba(165, 180, 252, 0.12)',
-    badgeBorder: 'rgba(196, 181, 253, 0.30)',
+    rgbPrimary: '200, 155, 94',
+    rgbSecondary: '20, 33, 61',
+    rgbAccent: '180, 126, 56',
+    textAccent: '#9A6B26',
+    badgeBg: 'rgba(200, 155, 94, 0.18)',
+    badgeBorder: 'rgba(200, 155, 94, 0.42)',
     breathSpeed: 1.4,
     waveSpeed: 1.05,
     waveAmplitude: 18,
   },
   speaking: {
     label: 'Hablando',
-    rgbPrimary: '125, 211, 252',
-    rgbSecondary: '94, 234, 212',
-    rgbAccent: '186, 230, 253',
-    textAccent: '#bae6fd',
-    badgeBg: 'rgba(125, 211, 252, 0.12)',
-    badgeBorder: 'rgba(186, 230, 253, 0.32)',
+    rgbPrimary: '200, 155, 94',
+    rgbSecondary: '245, 158, 11',
+    rgbAccent: '180, 126, 56',
+    textAccent: '#14213D',
+    badgeBg: 'rgba(200, 155, 94, 0.22)',
+    badgeBorder: 'rgba(200, 155, 94, 0.48)',
     breathSpeed: 1.65,
     waveSpeed: 1.35,
     waveAmplitude: 24,
   },
   idle: {
     label: 'En calma',
-    rgbPrimary: '148, 163, 184',
-    rgbSecondary: '100, 116, 139',
-    rgbAccent: '203, 213, 225',
-    textAccent: '#cbd5e1',
-    badgeBg: 'rgba(148, 163, 184, 0.10)',
-    badgeBorder: 'rgba(203, 213, 225, 0.22)',
+    rgbPrimary: '20, 33, 61',
+    rgbSecondary: '200, 155, 94',
+    rgbAccent: '71, 85, 105',
+    textAccent: '#14213D',
+    badgeBg: 'rgba(20, 33, 61, 0.08)',
+    badgeBorder: 'rgba(20, 33, 61, 0.20)',
     breathSpeed: 0.7,
     waveSpeed: 0.45,
     waveAmplitude: 7,
@@ -157,38 +158,38 @@ export class DocumentPip extends Capability<Body> {
   };
 
   private pipWindow: Window | null = null;
-  private animationFrameId?: number;
   private currentMode: OscillatorMode = 'idle';
   private currentUserText = DEFAULT_USER_TEXT;
   private currentSpeakText = DEFAULT_SPEAK_TEXT;
   private currentActions: PipAction[] = [];
-  private smoothedAmplitude = 10;
-  private canvasEl?: HTMLCanvasElement;
+  private userRowElement?: HTMLElement;
   private userTextElement?: HTMLElement;
   private speakTextElement?: HTMLElement;
-  private actionsBadgeElement?: HTMLElement;
+  private statusGroupElement?: HTMLElement;
   private modeBadgeElement?: HTMLElement;
   private statusDotElement?: HTMLElement;
 
   private static isExtensionPage(): boolean {
-    if (typeof document === 'undefined') {
-      return false;
-    }
-    if (!globalThis.location?.protocol?.endsWith('-extension:')) {
-      return false;
-    }
-    return !globalThis.location?.pathname?.endsWith('/engine/offscreen.html');
+    const hasDocument = typeof document !== 'undefined';
+    const isExtensionProtocol = Boolean(
+      globalThis.location?.protocol?.endsWith('-extension:'),
+    );
+    const isOffscreenPage = Boolean(
+      globalThis.location?.pathname?.endsWith('/engine/offscreen.html'),
+    );
+    return hasDocument && isExtensionProtocol && !isOffscreenPage;
   }
 
   private static resolveReactTo(): string[] {
-    if (!DocumentPip.isExtensionPage()) {
-      return [];
+    let signals: string[] = [];
+    if (DocumentPip.isExtensionPage()) {
+      signals = [
+        SignalType.OPEN,
+        SignalType.UPDATE,
+        SignalType.CLOSE,
+      ];
     }
-    return [
-      SignalType.OPEN,
-      SignalType.UPDATE,
-      SignalType.CLOSE,
-    ];
+    return signals;
   }
 
   public constructor(id: string = __ID__) {
@@ -196,7 +197,6 @@ export class DocumentPip extends Capability<Body> {
   }
 
   public override denervate(): void {
-    this.stopOscillatorAnimation();
     DocumentPipDriver.close();
     this.pipWindow = null;
     super.denervate();
@@ -227,35 +227,31 @@ export class DocumentPip extends Capability<Body> {
       height: payload.height ?? DEFAULT_HEIGHT,
     });
 
-    if (!pipWindow) {
-      return;
+    if (pipWindow) {
+      this.pipWindow = pipWindow;
+      this.mountConversationView(pipWindow);
+
+      pipWindow.addEventListener(
+        PipEvent.PageHide,
+        () => {
+          this.pipWindow = null;
+          this.pulse(SignalType.CLOSED, {
+            active: false,
+            mode: 'idle',
+          });
+        },
+        { once: true },
+      );
+
+      this.pulse(SignalType.OPENED, {
+        actions: this.currentActions,
+        active: true,
+        caption: this.currentSpeakText,
+        mode: this.currentMode,
+        speakText: this.currentSpeakText,
+        userText: this.currentUserText,
+      });
     }
-
-    this.pipWindow = pipWindow;
-    this.mountCalmOscillator(pipWindow);
-    this.startOscillatorAnimation();
-
-    pipWindow.addEventListener(
-      PipEvent.PageHide,
-      () => {
-        this.stopOscillatorAnimation();
-        this.pipWindow = null;
-        this.pulse(SignalType.CLOSED, {
-          active: false,
-          mode: 'idle',
-        });
-      },
-      { once: true },
-    );
-
-    this.pulse(SignalType.OPENED, {
-      actions: this.currentActions,
-      active: true,
-      caption: this.currentSpeakText,
-      mode: this.currentMode,
-      speakText: this.currentSpeakText,
-      userText: this.currentUserText,
-    });
   }
 
   private handleUpdate(signal: Signal): void {
@@ -264,44 +260,34 @@ export class DocumentPip extends Capability<Body> {
     } = signal;
     const rawPayload = this.extractPayload<UpdatePayload>(value);
     const parsed = updatePayloadSchema.safeParse(rawPayload);
-    if (!parsed.success) {
-      return;
-    }
-    this.currentMode = parsed.data.mode;
-    if (parsed.data.userText !== undefined) {
-      this.currentUserText = parsed.data.userText;
-    }
-    const resolvedSpeakText = parsed.data.speakText ?? parsed.data.caption;
-    if (resolvedSpeakText !== undefined) {
-      this.currentSpeakText = resolvedSpeakText;
-    }
-    if (parsed.data.actions !== undefined) {
-      this.currentActions = parsed.data.actions;
-    }
+    if (parsed.success) {
+      this.currentMode = parsed.data.mode;
+      if (parsed.data.userText !== undefined) {
+        this.currentUserText = parsed.data.userText;
+      }
+      const resolvedSpeakText = parsed.data.speakText ?? parsed.data.caption;
+      if (resolvedSpeakText !== undefined) {
+        this.currentSpeakText = resolvedSpeakText;
+      }
+      if (parsed.data.actions !== undefined) {
+        this.currentActions = parsed.data.actions;
+      }
 
-    this.applyCalmTheme();
-    if (this.userTextElement) {
-      this.userTextElement.textContent = this.currentUserText;
-    }
-    if (this.speakTextElement) {
-      this.speakTextElement.textContent = this.currentSpeakText;
-    }
-    if (this.actionsBadgeElement) {
-      this.actionsBadgeElement.textContent = this.formatActionsLabel();
-    }
+      this.applyCalmTheme();
+      this.syncConversationText();
 
-    this.pulse(SignalType.UPDATED, {
-      actions: this.currentActions,
-      active: Boolean(this.pipWindow && !this.pipWindow.closed),
-      caption: this.currentSpeakText,
-      mode: this.currentMode,
-      speakText: this.currentSpeakText,
-      userText: this.currentUserText,
-    });
+      this.pulse(SignalType.UPDATED, {
+        actions: this.currentActions,
+        active: Boolean(this.pipWindow && !this.pipWindow.closed),
+        caption: this.currentSpeakText,
+        mode: this.currentMode,
+        speakText: this.currentSpeakText,
+        userText: this.currentUserText,
+      });
+    }
   }
 
   private handleClose(): void {
-    this.stopOscillatorAnimation();
     DocumentPipDriver.close();
     this.pipWindow = null;
     this.pulse(SignalType.CLOSED, {
@@ -310,44 +296,54 @@ export class DocumentPip extends Capability<Body> {
     });
   }
 
-  private formatActionsLabel(): string {
-    if (this.currentActions.length === 0) {
-      return '100% Local';
+  private syncConversationText(): void {
+    if (this.userTextElement) {
+      this.userTextElement.textContent = this.currentUserText;
     }
-    return this.currentActions.map((action) => action.type).join(' · ');
+    if (this.userRowElement) {
+      const hasUserMessage =
+        Boolean(this.currentUserText.trim()) &&
+        !this.currentUserText.startsWith('Start ·');
+      this.userRowElement.style.display = hasUserMessage ? 'flex' : 'none';
+    }
+    if (this.speakTextElement) {
+      this.speakTextElement.textContent = this.currentSpeakText;
+    }
   }
 
   private applyCalmTheme(): void {
     const theme = CALM_THEMES[this.currentMode] ?? CALM_THEMES.idle;
     if (this.modeBadgeElement) {
       this.modeBadgeElement.textContent = theme.label;
-      this.modeBadgeElement.style.background = theme.badgeBg;
-      this.modeBadgeElement.style.borderColor = theme.badgeBorder;
-      this.modeBadgeElement.style.color = theme.textAccent;
+    }
+    if (this.statusGroupElement) {
+      this.statusGroupElement.style.background = theme.badgeBg;
+      this.statusGroupElement.style.borderColor = theme.badgeBorder;
+      this.statusGroupElement.style.color = theme.textAccent;
     }
     if (this.statusDotElement) {
       this.statusDotElement.style.background = theme.textAccent;
-      this.statusDotElement.style.boxShadow = `0 0 12px rgba(${theme.rgbPrimary}, 0.7)`;
+      this.statusDotElement.style.boxShadow = `0 0 10px rgba(${theme.rgbPrimary}, 0.75)`;
     }
   }
 
-  private mountCalmOscillator(targetWindow: Window): void {
+  private mountConversationView(targetWindow: Window): void {
     const doc = targetWindow.document;
     doc.title = 'Nhiko — Asesor Inmobiliario Personal';
     doc.body.innerHTML = '';
     doc.body.style.cssText = [
       'margin: 0',
-      'padding: 12px 16px',
+      'padding: 14px 16px',
       'height: 100vh',
       'box-sizing: border-box',
-      'background: radial-gradient(circle at 50% 42%, #131d31 0%, #090e18 100%)',
-      'color: #e2e8f0',
-      'font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+      'background: radial-gradient(circle at 18% 12%, rgba(200, 155, 94, 0.22) 0%, transparent 50%), linear-gradient(160deg, #FDFBF7 0%, #FAF5EC 55%, #F3E9D8 100%)',
+      'color: #14213D',
+      'font-family: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
       'display: flex',
       'flex-direction: column',
-      'align-items: center',
-      'justify-content: space-between',
-      'gap: 8px',
+      'align-items: stretch',
+      'justify-content: flex-start',
+      'gap: 12px',
       'user-select: none',
       'overflow: hidden',
     ].join(';');
@@ -358,122 +354,109 @@ export class DocumentPip extends Capability<Body> {
       'display: flex',
       'justify-content: space-between',
       'align-items: center',
+      'flex-shrink: 0',
     ].join(';');
 
     const brandGroup = doc.createElement('div');
     brandGroup.style.cssText = [
       'display: flex',
       'align-items: center',
-      'gap: 8px',
+      'gap: 9px',
     ].join(';');
 
-    const statusDot = doc.createElement('span');
-    statusDot.style.cssText = [
-      'width: 7px',
-      'height: 7px',
-      'border-radius: 50%',
-      'display: inline-block',
-      'transition: background 700ms ease, box-shadow 700ms ease',
+    const logoWrap = doc.createElement('span');
+    logoWrap.innerHTML = NHIKO_LOGO_SVG;
+    logoWrap.style.cssText = [
+      'width: 26px',
+      'height: 26px',
+      'display: inline-flex',
+      'align-items: center',
+      'justify-content: center',
+      'flex-shrink: 0',
+      'filter: drop-shadow(0 3px 8px rgba(200, 155, 94, 0.28))',
     ].join(';');
-    this.statusDotElement = statusDot;
 
     const title = doc.createElement('span');
     title.textContent = 'Nhiko';
     title.style.cssText = [
-      'font-size: 13px',
-      'font-weight: 600',
-      'letter-spacing: 0.4px',
-      'color: #f1f5f9',
+      'font-size: 15px',
+      'font-weight: 700',
+      'letter-spacing: 0.2px',
+      'color: #14213D',
     ].join(';');
 
-    const actionsBadge = doc.createElement('span');
-    actionsBadge.textContent = this.formatActionsLabel();
-    actionsBadge.style.cssText = [
-      'font-size: 10px',
-      'color: #94a3b8',
-      'padding: 2px 7px',
-      'border-radius: 999px',
-      'background: rgba(255, 255, 255, 0.04)',
-      'border: 1px solid rgba(255, 255, 255, 0.08)',
-    ].join(';');
-    this.actionsBadgeElement = actionsBadge;
-
-    brandGroup.appendChild(statusDot);
+    brandGroup.appendChild(logoWrap);
     brandGroup.appendChild(title);
-    brandGroup.appendChild(actionsBadge);
 
-    const modeBadge = doc.createElement('span');
-    modeBadge.style.cssText = [
-      'padding: 3px 11px',
+    const statusGroup = doc.createElement('div');
+    statusGroup.style.cssText = [
+      'display: inline-flex',
+      'align-items: center',
+      'gap: 7px',
+      'padding: 4px 12px',
       'border-radius: 999px',
-      'border: 1px solid rgba(255, 255, 255, 0.14)',
+      'border: 1px solid rgba(200, 155, 94, 0.35)',
       'font-size: 11px',
-      'font-weight: 500',
+      'font-weight: 600',
       'letter-spacing: 0.3px',
-      'transition: all 700ms ease',
+      'transition: all 500ms ease',
     ].join(';');
-    this.modeBadgeElement = modeBadge;
+
+    const statusDot = doc.createElement('span');
+    statusDot.style.cssText = [
+      'width: 6px',
+      'height: 6px',
+      'border-radius: 50%',
+      'display: inline-block',
+      'flex-shrink: 0',
+      'transition: background 500ms ease, box-shadow 500ms ease',
+    ].join(';');
+    this.statusDotElement = statusDot;
+
+    const modeLabel = doc.createElement('span');
+    this.modeBadgeElement = modeLabel;
+
+    statusGroup.appendChild(statusDot);
+    statusGroup.appendChild(modeLabel);
+    this.statusGroupElement = statusGroup;
 
     header.appendChild(brandGroup);
-    header.appendChild(modeBadge);
-
-    const stage = doc.createElement('div');
-    stage.style.cssText = [
-      'position: relative',
-      'width: 100%',
-      'height: 74px',
-      'display: flex',
-      'align-items: center',
-      'justify-content: center',
-      'border-radius: 14px',
-      'background: rgba(15, 23, 42, 0.35)',
-      'border: 1px solid rgba(255, 255, 255, 0.05)',
-      'overflow: hidden',
-      'flex-shrink: 0',
-    ].join(';');
-
-    const canvas = doc.createElement('canvas');
-    canvas.width = 680;
-    canvas.height = 160;
-    canvas.style.cssText = [
-      'width: 100%',
-      'height: 100%',
-      'display: block',
-    ].join(';');
-    this.canvasEl = canvas;
-    stage.appendChild(canvas);
+    header.appendChild(statusGroup);
 
     const dialogueBox = doc.createElement('div');
     dialogueBox.style.cssText = [
       'width: 100%',
       'display: flex',
       'flex-direction: column',
-      'gap: 6px',
+      'gap: 8px',
       'flex: 1',
       'min-height: 0',
+      'overflow-y: auto',
     ].join(';');
 
     const userRow = doc.createElement('div');
     userRow.style.cssText = [
       'width: 100%',
-      'padding: 6px 10px',
+      'padding: 8px 12px',
       'box-sizing: border-box',
       'border-radius: 10px',
-      'background: rgba(15, 23, 42, 0.55)',
-      'border: 1px solid rgba(255, 255, 255, 0.06)',
+      'background: rgba(255, 255, 255, 0.72)',
+      'border: 1px solid rgba(20, 33, 61, 0.10)',
       'display: flex',
-      'align-items: center',
+      'align-items: baseline',
       'gap: 6px',
+      'flex-shrink: 0',
     ].join(';');
+    this.userRowElement = userRow;
 
     const userLabel = doc.createElement('span');
     userLabel.textContent = 'Tú:';
     userLabel.style.cssText = [
-      'font-size: 10px',
-      'font-weight: 600',
+      'font-size: 11px',
+      'font-weight: 700',
       'text-transform: uppercase',
       'letter-spacing: 0.4px',
-      'color: #94a3b8',
+      'color: #64748B',
       'flex-shrink: 0',
     ].join(';');
 
@@ -481,11 +464,9 @@ export class DocumentPip extends Capability<Body> {
     userTextEl.id = 'nhiko-pip-user-text';
     userTextEl.textContent = this.currentUserText;
     userTextEl.style.cssText = [
-      'font-size: 11px',
-      'color: #94a3b8',
-      'white-space: nowrap',
-      'overflow: hidden',
-      'text-overflow: ellipsis',
+      'font-size: 12px',
+      'line-height: 1.4',
+      'color: #334155',
       'width: 100%',
     ].join(';');
     this.userTextElement = userTextEl;
@@ -496,27 +477,29 @@ export class DocumentPip extends Capability<Body> {
     const assistantWrap = doc.createElement('div');
     assistantWrap.style.cssText = [
       'width: 100%',
-      'padding: 8px 12px',
+      'padding: 12px 14px',
       'box-sizing: border-box',
-      'border-radius: 12px',
-      'background: rgba(255, 255, 255, 0.04)',
-      'border: 1px solid rgba(255, 255, 255, 0.08)',
+      'border-radius: 14px',
+      'background: linear-gradient(180deg, #FFFFFF 0%, #FDF9F1 100%)',
+      'border: 1px solid rgba(200, 155, 94, 0.32)',
+      'box-shadow: 0 10px 26px -6px rgba(20, 33, 61, 0.08), 0 2px 8px rgba(200, 155, 94, 0.10)',
       'flex: 1',
       'display: flex',
       'flex-direction: column',
-      'justify-content: center',
-      'gap: 3px',
-      'overflow: hidden',
+      'justify-content: flex-start',
+      'gap: 6px',
+      'overflow-y: auto',
     ].join(';');
 
     const assistantLabel = doc.createElement('span');
     assistantLabel.textContent = 'Nhiko:';
     assistantLabel.style.cssText = [
-      'font-size: 10px',
-      'font-weight: 600',
+      'font-size: 11px',
+      'font-weight: 700',
       'text-transform: uppercase',
       'letter-spacing: 0.4px',
-      'color: #7dd3fc',
+      'color: #B5823B',
+      'flex-shrink: 0',
     ].join(';');
 
     const speakTextEl = doc.createElement('div');
@@ -524,15 +507,10 @@ export class DocumentPip extends Capability<Body> {
     speakTextEl.textContent = this.currentSpeakText;
     speakTextEl.style.cssText = [
       'width: 100%',
-      'font-size: 12px',
-      'font-weight: 400',
-      'line-height: 1.4',
-      'color: #f1f5f9',
-      'display: -webkit-box',
-      '-webkit-line-clamp: 3',
-      '-webkit-box-orient: vertical',
-      'overflow: hidden',
-      'text-overflow: ellipsis',
+      'font-size: 13.5px',
+      'font-weight: 500',
+      'line-height: 1.55',
+      'color: #14213D',
       'transition: color 500ms ease',
     ].join(';');
     this.speakTextElement = speakTextEl;
@@ -544,186 +522,10 @@ export class DocumentPip extends Capability<Body> {
     dialogueBox.appendChild(assistantWrap);
 
     doc.body.appendChild(header);
-    doc.body.appendChild(stage);
     doc.body.appendChild(dialogueBox);
 
     this.applyCalmTheme();
-  }
-
-  private startOscillatorAnimation(): void {
-    this.stopOscillatorAnimation();
-    const startTime = performance.now();
-
-    const tick = (now: number) => {
-      const elapsed = (now - startTime) / 1000;
-      this.renderCalmSilkFrame(elapsed);
-      if (this.pipWindow && !this.pipWindow.closed) {
-        this.animationFrameId = this.pipWindow.requestAnimationFrame(tick);
-      }
-    };
-
-    if (this.pipWindow) {
-      this.animationFrameId = this.pipWindow.requestAnimationFrame(tick);
-    }
-  }
-
-  private stopOscillatorAnimation(): void {
-    if (this.animationFrameId !== undefined && this.pipWindow) {
-      try {
-        this.pipWindow.cancelAnimationFrame(this.animationFrameId);
-      } catch {
-        // Ignore if window already closed
-      }
-    }
-    this.animationFrameId = undefined;
-  }
-
-  private renderCalmSilkFrame(elapsedSeconds: number): void {
-    const canvas = this.canvasEl;
-    if (!canvas) {
-      return;
-    }
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      return;
-    }
-
-    const w = canvas.width;
-    const h = canvas.height;
-    const centerX = w / 2;
-    const centerY = h / 2;
-    const theme = CALM_THEMES[this.currentMode] ?? CALM_THEMES.idle;
-
-    this.smoothedAmplitude +=
-      (theme.waveAmplitude - this.smoothedAmplitude) * 0.035;
-
-    ctx.clearRect(0, 0, w, h);
-
-    const breathCycle = (Math.sin(elapsedSeconds * theme.breathSpeed) + 1) / 2;
-    const outerHaloRadius = 56 + breathCycle * 22;
-    const innerOrbRadius = 18 + breathCycle * 7;
-
-    const haloGrad = ctx.createRadialGradient(
-      centerX,
-      centerY,
-      4,
-      centerX,
-      centerY,
-      outerHaloRadius * 1.6,
-    );
-    haloGrad.addColorStop(
-      0,
-      `rgba(${theme.rgbAccent}, ${0.22 + breathCycle * 0.1})`,
-    );
-    haloGrad.addColorStop(
-      0.45,
-      `rgba(${theme.rgbPrimary}, ${0.1 + breathCycle * 0.06})`,
-    );
-    haloGrad.addColorStop(1, 'rgba(9, 14, 24, 0)');
-    ctx.fillStyle = haloGrad;
-    ctx.fillRect(0, 0, w, h);
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(
-      centerX,
-      centerY,
-      innerOrbRadius + 12 + breathCycle * 8,
-      0,
-      Math.PI * 2,
-    );
-    ctx.strokeStyle = `rgba(${theme.rgbAccent}, ${0.12 - breathCycle * 0.05})`;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-
-    const orbGrad = ctx.createRadialGradient(
-      centerX,
-      centerY,
-      2,
-      centerX,
-      centerY,
-      innerOrbRadius,
-    );
-    orbGrad.addColorStop(0, `rgba(${theme.rgbAccent}, 0.55)`);
-    orbGrad.addColorStop(0.6, `rgba(${theme.rgbPrimary}, 0.22)`);
-    orbGrad.addColorStop(1, `rgba(${theme.rgbPrimary}, 0)`);
-    ctx.beginPath();
-    ctx.arc(centerX, centerY, innerOrbRadius, 0, Math.PI * 2);
-    ctx.fillStyle = orbGrad;
-    ctx.fill();
-    ctx.restore();
-
-    const ribbons = [
-      {
-        rgb: theme.rgbSecondary,
-        freq: 0.0055,
-        speed: theme.waveSpeed * 0.7,
-        phaseOffset: 0,
-        ampScale: 0.75,
-        fillAlpha: 0.1,
-        strokeAlpha: 0.28,
-      },
-      {
-        rgb: theme.rgbPrimary,
-        freq: 0.0072,
-        speed: -theme.waveSpeed * 0.9,
-        phaseOffset: 2.1,
-        ampScale: 1.0,
-        fillAlpha: 0.13,
-        strokeAlpha: 0.42,
-      },
-      {
-        rgb: theme.rgbAccent,
-        freq: 0.0088,
-        speed: theme.waveSpeed * 1.1,
-        phaseOffset: 4.2,
-        ampScale: 0.6,
-        fillAlpha: 0.08,
-        strokeAlpha: 0.55,
-      },
-    ];
-
-    for (const ribbon of ribbons) {
-      ctx.save();
-      ctx.beginPath();
-
-      const phase = elapsedSeconds * ribbon.speed + ribbon.phaseOffset;
-      for (let x = 0; x <= w; x += 8) {
-        const normX = (x - centerX) / (w / 2);
-        const envelope = Math.exp(-normX * normX * 2.2);
-        const yOffset =
-          (Math.sin(x * ribbon.freq + phase) * 0.7 +
-            Math.cos(x * ribbon.freq * 0.6 - phase * 0.8) * 0.3) *
-          this.smoothedAmplitude *
-          ribbon.ampScale *
-          envelope;
-        const y = centerY + yOffset;
-        if (x === 0) {
-          ctx.moveTo(x, y);
-        } else {
-          ctx.lineTo(x, y);
-        }
-      }
-
-      ctx.strokeStyle = `rgba(${ribbon.rgb}, ${ribbon.strokeAlpha})`;
-      ctx.lineWidth = 2.2;
-      ctx.stroke();
-
-      ctx.lineTo(w, centerY + 42);
-      ctx.lineTo(0, centerY + 42);
-      ctx.closePath();
-      const veilGrad = ctx.createLinearGradient(
-        0,
-        centerY - 30,
-        0,
-        centerY + 42,
-      );
-      veilGrad.addColorStop(0, `rgba(${ribbon.rgb}, ${ribbon.fillAlpha})`);
-      veilGrad.addColorStop(1, `rgba(${ribbon.rgb}, 0)`);
-      ctx.fillStyle = veilGrad;
-      ctx.fill();
-      ctx.restore();
-    }
+    this.syncConversationText();
   }
 }
 

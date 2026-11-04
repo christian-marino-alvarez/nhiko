@@ -80,15 +80,12 @@ export class Telemetry extends Capability<Body> {
       property,
       source,
     } = signal;
-    if (
+    const shouldIgnore =
       !enabled ||
       source === this.id ||
       property.startsWith('telemetry.') ||
-      property.startsWith('Disposition-')
-    ) {
-      return;
-    }
-    if (this.isAllowedSignal(property)) {
+      property.startsWith('Disposition-');
+    if (!shouldIgnore && this.isAllowedSignal(property)) {
       this.recordSignal(signal);
     }
   }
@@ -105,25 +102,22 @@ export class Telemetry extends Capability<Body> {
   }
 
   private matchesPattern(property: string, pattern: string): boolean {
-    if (pattern === '*' || pattern === property) {
-      return true;
-    }
-    return (
-      pattern.endsWith('*') && property.startsWith(pattern.slice(0, -1))
-    );
+    const isExactOrWildcard = pattern === '*' || pattern === property;
+    const isPrefixMatch =
+      pattern.endsWith('*') && property.startsWith(pattern.slice(0, -1));
+    return isExactOrWildcard || isPrefixMatch;
   }
 
   private recordSignal(signal: Signal): void {
-    if (Telemetry.loggedSignals.has(signal)) {
-      return;
-    }
-    Telemetry.loggedSignals.add(signal);
-    const event = this.createTelemetryEvent(signal);
-    const {
-      logToConsole = true,
-    } = this.body ?? {};
-    if (logToConsole) {
-      this.logEventToConsole(event);
+    if (!Telemetry.loggedSignals.has(signal)) {
+      Telemetry.loggedSignals.add(signal);
+      const event = this.createTelemetryEvent(signal);
+      const {
+        logToConsole = true,
+      } = this.body ?? {};
+      if (logToConsole) {
+        this.logEventToConsole(event);
+      }
     }
   }
 
@@ -183,39 +177,42 @@ export class Telemetry extends Capability<Body> {
     const {
       scope,
     } = this.body ?? {};
+    let resolvedScope: string;
     if (scope) {
-      return scope;
+      resolvedScope = scope;
+    } else if (typeof document === 'undefined') {
+      resolvedScope = 'engine';
+    } else {
+      const pathname = globalThis.location?.pathname ?? '';
+      if (pathname.endsWith('/engine/offscreen.html')) {
+        resolvedScope = 'offscreen';
+      } else {
+        resolvedScope = globalThis.location?.protocol?.endsWith('-extension:')
+          ? 'page'
+          : 'shard';
+      }
     }
-    if (typeof document === 'undefined') {
-      return 'engine';
-    }
-    const pathname = globalThis.location?.pathname ?? '';
-    if (pathname.endsWith('/engine/offscreen.html')) {
-      return 'offscreen';
-    }
-    return globalThis.location?.protocol?.endsWith('-extension:')
-      ? 'page'
-      : 'shard';
+    return resolvedScope;
   }
 
   private resolveSignalIcon(
     property: string,
     type: TelemetryEvent['type'],
   ): string {
+    let icon: string;
     if (type === 'error') {
-      return '❌';
+      icon = '❌';
+    } else if (property === DispositionSignal.INNERVATED) {
+      icon = '⚡';
+    } else if (property === DispositionSignal.UPDATED) {
+      icon = '🔄';
+    } else if (property === DispositionSignal.DENERVATED) {
+      icon = '🔌';
+    } else {
+      const [domain = ''] = property.split('.');
+      icon = DOMAIN_ICONS[domain] ?? '📡';
     }
-    if (property === DispositionSignal.INNERVATED) {
-      return '⚡';
-    }
-    if (property === DispositionSignal.UPDATED) {
-      return '🔄';
-    }
-    if (property === DispositionSignal.DENERVATED) {
-      return '🔌';
-    }
-    const [domain = ''] = property.split('.');
-    return DOMAIN_ICONS[domain] ?? '📡';
+    return icon;
   }
 
   private resolveSourceBadgeStyle(
@@ -241,10 +238,9 @@ export class Telemetry extends Capability<Body> {
   }
 
   private resolveSourceColor(source: string): string {
-    if (source in SOURCE_COLORS) {
-      return SOURCE_COLORS[source];
-    }
-    return this.hashSourceColor(source);
+    return source in SOURCE_COLORS
+      ? (SOURCE_COLORS[source] ?? '#0284C7')
+      : this.hashSourceColor(source);
   }
 
   private hashSourceColor(source: string): string {

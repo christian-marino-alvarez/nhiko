@@ -24,6 +24,7 @@ import {
   availabilityResultSchema,
   bodySchema,
   errorPayloadSchema,
+  firstChunkResultSchema,
   inferPayloadSchema,
   inferResultSchema,
   preparePayloadSchema,
@@ -35,6 +36,7 @@ import {
   SignalType,
   type Body,
   type InferPayload,
+  type StreamMetrics,
 } from './types.mts';
 
 export class Prompt extends Capability<Body> {
@@ -122,6 +124,13 @@ export class Prompt extends Capability<Body> {
           'ReadableStream<string> de deltas JSON emitidos por la Prompt API en tiempo real',
       },
       {
+        signal: SignalType.FIRST_CHUNK,
+        type: DataType.FIRST_CHUNK_RESULT,
+        schema: firstChunkResultSchema,
+        description:
+          'Métrica de tiempo hasta el primer chunk (TTFT) y primer delta recibido en streaming desde LanguageModel',
+      },
+      {
         signal: SignalType.AVAILABILITY,
         type: DataType.AVAILABILITY_RESULT,
         schema: availabilityResultSchema,
@@ -173,7 +182,6 @@ export class Prompt extends Capability<Body> {
     const temperature = this.body?.imagination ?? DEFAULT_IMAGINATION;
     const supported = PromptDriver.isSupported();
     if (!supported) {
-      this.emitProgress(100, 100, 'ready', replyTo);
       this.pulse(
         SignalType.AVAILABILITY,
         {
@@ -183,51 +191,49 @@ export class Prompt extends Capability<Body> {
         },
         replyTo,
       );
-      return;
-    }
-    this.emitProgress(0, 100, 'checking', replyTo);
-    try {
-      const availability = await PromptDriver.availability();
-      const needsDownload =
-        availability === 'downloadable' || availability === 'downloading';
-      let receivedDownloadProgress = false;
-      if (!needsDownload) {
-        this.emitProgress(100, 100, 'configuring', replyTo);
+    } else {
+      this.emitProgress(0, 100, 'checking', replyTo);
+      try {
+        const availability = await PromptDriver.availability();
+        const needsDownload =
+          availability === 'downloadable' || availability === 'downloading';
+        let receivedDownloadProgress = false;
+        if (!needsDownload) {
+          this.emitProgress(100, 100, 'configuring', replyTo);
+        }
+        const session = await Prompt.acquireWarmSession(
+          systemPrompt,
+          temperature,
+          (loaded, total) => {
+            receivedDownloadProgress = true;
+            this.emitProgress(loaded, total, 'downloading', replyTo);
+          },
+        );
+        if (receivedDownloadProgress) {
+          this.emitProgress(100, 100, 'configuring', replyTo);
+        }
+        const probeClone = await session.clone();
+        probeClone.destroy();
+        this.pulse(
+          SignalType.AVAILABILITY,
+          {
+            availability: 'available',
+            percent: 100,
+            supported: true,
+          },
+          replyTo,
+        );
+      } catch {
+        this.pulse(
+          SignalType.AVAILABILITY,
+          {
+            availability: 'unavailable',
+            percent: 100,
+            supported: true,
+          },
+          replyTo,
+        );
       }
-      const session = await Prompt.acquireWarmSession(
-        systemPrompt,
-        temperature,
-        (loaded, total) => {
-          receivedDownloadProgress = true;
-          this.emitProgress(loaded, total, 'downloading', replyTo);
-        },
-      );
-      if (receivedDownloadProgress) {
-        this.emitProgress(100, 100, 'configuring', replyTo);
-      }
-      const probeClone = await session.clone();
-      probeClone.destroy();
-      this.emitProgress(100, 100, 'ready', replyTo);
-      this.pulse(
-        SignalType.AVAILABILITY,
-        {
-          availability: 'available',
-          percent: 100,
-          supported: true,
-        },
-        replyTo,
-      );
-    } catch {
-      this.emitProgress(100, 100, 'ready', replyTo);
-      this.pulse(
-        SignalType.AVAILABILITY,
-        {
-          availability: 'unavailable',
-          percent: 100,
-          supported: true,
-        },
-        replyTo,
-      );
     }
   }
 
@@ -272,9 +278,9 @@ export class Prompt extends Capability<Body> {
     const parsed = inferPayloadSchema.safeParse(rawPayload);
     if (!parsed.success) {
       this.emitError('Invalid infer payload', parsed.error.issues, replyTo);
-      return;
+    } else {
+      await this.executeInference(parsed.data, replyTo);
     }
-    await this.executeInference(parsed.data, replyTo);
   }
 
   private handleStream(signal: Signal): void {
@@ -286,9 +292,9 @@ export class Prompt extends Capability<Body> {
     const parsed = inferPayloadSchema.safeParse(rawPayload);
     if (!parsed.success) {
       this.emitError('Invalid stream payload', parsed.error.issues, replyTo);
-      return;
+    } else {
+      this.executeStream(parsed.data, replyTo);
     }
-    this.executeStream(parsed.data, replyTo);
   }
 
   private executeStream(payload: InferPayload, replyTo?: string): void {
@@ -301,7 +307,11 @@ export class Prompt extends Capability<Body> {
       this.abortController = controller;
     }
     try {
-      const stream = this.createPromptStream(payload, controller.signal);
+      const stream = this.createPromptStream(
+        payload,
+        controller.signal,
+        replyTo,
+      );
       this.pulse(
         SignalType.STREAMED,
         {
@@ -320,40 +330,159 @@ export class Prompt extends Capability<Body> {
   private createPromptStream(
     payload: InferPayload,
     signal: AbortSignal,
+    replyTo?: string,
+    onMetrics?: (metrics: StreamMetrics) => void,
   ): ReadableStream<string> {
-    const {
-      imagination = this.body?.imagination ?? DEFAULT_IMAGINATION,
-      outputSchema,
-      systemInstruction = this.body?.systemInstruction ?? SYSTEM_INSTRUCTION,
-    } = payload;
+    const requestStartTime = Prompt.nowMs();
     const input = serializeRequest(payload);
-    const responseConstraint = Prompt.resolveResponseConstraint(outputSchema);
-    return PromptDriver.promptStreaming(input, {
-      monitor: (monitor) => {
-        monitor.addEventListener(
-          PromptEvent.DownloadProgress,
-          (event: Event) => {
-            const progressEvent = event as Event & {
-              loaded?: number;
-              total?: number;
-            };
-            const loaded = Number(progressEvent.loaded ?? 0);
-            const total = Number(progressEvent.total ?? 1) || 1;
-            const ratio = loaded <= 1 && total === 1 ? loaded : loaded / total;
-            const percent = Math.min(
-              98,
-              Math.max(10, Math.round(ratio * 100)),
-            );
-            this.emitProgress(percent, 100, 'downloading');
-          },
-        );
+    const responseConstraint = Prompt.resolveResponseConstraint(
+      payload.outputSchema,
+    );
+    let session: PromptSession | undefined;
+    let reader: ReadableStreamDefaultReader<string> | undefined;
+    let accumulated = '';
+    let chunkCount = 0;
+    let sessionAcquireMs = 0;
+    let firstChunkMs = 0;
+    let firstChunkEmitted = false;
+    let destroyed = false;
+
+    const cleanup = () => {
+      if (!destroyed) {
+        destroyed = true;
+        try {
+          session?.destroy();
+        } catch {
+          // Ignore session destroy errors
+        }
+      }
+    };
+
+    return new ReadableStream<string>({
+      start: async (controller) => {
+        try {
+          const acquireStart = Prompt.nowMs();
+          session = await this.createSession(payload, signal);
+          sessionAcquireMs = Prompt.roundMs(Prompt.nowMs() - acquireStart);
+          const rawStream = this.openSessionStream(
+            session,
+            input,
+            responseConstraint,
+            signal,
+          );
+          reader = rawStream.getReader();
+        } catch (error) {
+          cleanup();
+          controller.error(error);
+        }
       },
-      responseConstraint,
-      signal,
-      systemPrompt: systemInstruction,
-      temperature: imagination,
-      topK: DEFAULT_TOP_K,
+      pull: async (controller) => {
+        if (!reader) {
+          controller.close();
+          cleanup();
+        } else {
+          try {
+            let chunkEnqueued = false;
+            while (!chunkEnqueued) {
+              const { done, value } = await reader.read();
+              if (done) {
+                reader.releaseLock();
+                cleanup();
+                const totalDurationMs = Prompt.roundMs(
+                  Prompt.nowMs() - requestStartTime,
+                );
+                onMetrics?.({
+                  chunkCount,
+                  firstChunkMs,
+                  sessionAcquireMs,
+                  totalChars: accumulated.length,
+                  totalDurationMs,
+                });
+                controller.close();
+                chunkEnqueued = true;
+              } else {
+                const rawChunk = String(value ?? '');
+                if (rawChunk) {
+                  const isCumulative =
+                    accumulated.length > 0 &&
+                    rawChunk.length >= accumulated.length &&
+                    rawChunk.startsWith(accumulated);
+                  const delta = isCumulative
+                    ? rawChunk.slice(accumulated.length)
+                    : rawChunk;
+                  accumulated = isCumulative ? rawChunk : accumulated + rawChunk;
+                  if (delta) {
+                    chunkCount += 1;
+                    if (!firstChunkEmitted) {
+                      firstChunkEmitted = true;
+                      firstChunkMs = Prompt.roundMs(
+                        Prompt.nowMs() - requestStartTime,
+                      );
+                      this.pulse(
+                        SignalType.FIRST_CHUNK,
+                        {
+                          firstChunk: delta,
+                          firstChunkLength: delta.length,
+                          firstChunkMs,
+                          intention: payload.intention,
+                          purpose: payload.purpose,
+                          sessionAcquireMs,
+                          streamId: payload.streamId,
+                        },
+                        replyTo,
+                      );
+                    }
+                    controller.enqueue(delta);
+                    chunkEnqueued = true;
+                  }
+                }
+              }
+            }
+          } catch (error) {
+            reader.releaseLock();
+            cleanup();
+            controller.error(error);
+          }
+        }
+      },
+      cancel: async (reason) => {
+        try {
+          await reader?.cancel(reason);
+        } catch {
+          // Ignore cancel errors
+        } finally {
+          reader?.releaseLock();
+          cleanup();
+        }
+      },
     });
+  }
+
+  private openSessionStream(
+    session: PromptSession,
+    input: string,
+    constraint: Record<string, unknown> | undefined,
+    signal: AbortSignal,
+  ): ReadableStream<string> {
+    let streamResult: ReadableStream<string>;
+    if (!constraint) {
+      streamResult = session.promptStreaming(input, {
+        signal,
+      });
+    } else {
+      try {
+        streamResult = session.promptStreaming(input, {
+          responseConstraint: constraint,
+          signal,
+        });
+      } catch {
+        const fallbackPrompt = `${input}\n\nJSON_SCHEMA:\n${JSON.stringify(constraint)}`;
+        streamResult = session.promptStreaming(fallbackPrompt, {
+          signal,
+        });
+      }
+    }
+    return streamResult;
   }
 
   private async executeInference(
@@ -364,8 +493,12 @@ export class Prompt extends Capability<Body> {
     const controller = new AbortController();
     this.abortController = controller;
     try {
-      const response = await this.runPromptSession(payload, controller.signal);
-      this.processRawResponse(payload, response, replyTo);
+      const { response, metrics } = await this.runPromptSession(
+        payload,
+        controller.signal,
+        replyTo,
+      );
+      this.processRawResponse(payload, response, replyTo, metrics);
     } catch (error) {
       this.emitError(String(error), payload.context, replyTo);
     }
@@ -374,15 +507,45 @@ export class Prompt extends Capability<Body> {
   private async runPromptSession(
     payload: InferPayload,
     signal: AbortSignal,
-  ): Promise<string> {
-    const session = await this.createSession(payload, signal);
-    const input = serializeRequest(payload);
-    const constraint = Prompt.resolveResponseConstraint(payload.outputSchema);
+    replyTo?: string,
+  ): Promise<{ response: string; metrics: StreamMetrics }> {
+    const requestStartTime = Prompt.nowMs();
+    let capturedMetrics: StreamMetrics | undefined;
+    const stream = this.createPromptStream(
+      payload,
+      signal,
+      replyTo,
+      (metrics) => {
+        capturedMetrics = metrics;
+      },
+    );
+    const reader = stream.getReader();
+    let fullResponse = '';
     try {
-      return await this.promptWithFallback(session, input, constraint, signal);
+      let reading = true;
+      while (reading) {
+        const { done, value } = await reader.read();
+        if (done) {
+          reading = false;
+        } else if (value) {
+          fullResponse += value;
+        }
+      }
     } finally {
-      session.destroy();
+      reader.releaseLock();
     }
+    const totalDurationMs = Prompt.roundMs(Prompt.nowMs() - requestStartTime);
+    const metrics: StreamMetrics = capturedMetrics ?? {
+      chunkCount: fullResponse ? 1 : 0,
+      firstChunkMs: totalDurationMs,
+      sessionAcquireMs: 0,
+      totalChars: fullResponse.length,
+      totalDurationMs,
+    };
+    return {
+      metrics,
+      response: fullResponse,
+    };
   }
 
   private async createSession(
@@ -393,22 +556,24 @@ export class Prompt extends Capability<Body> {
       imagination = this.body?.imagination ?? DEFAULT_IMAGINATION,
       systemInstruction = this.body?.systemInstruction ?? SYSTEM_INSTRUCTION,
     } = payload;
+    let sessionResult: PromptSession;
     try {
       const warm = await Prompt.acquireWarmSession(
         systemInstruction,
         imagination,
       );
-      return await warm.clone({
+      sessionResult = await warm.clone({
         signal,
       });
     } catch {
-      return PromptDriver.create({
+      sessionResult = await PromptDriver.create({
         signal,
         systemPrompt: systemInstruction,
         temperature: imagination,
         topK: DEFAULT_TOP_K,
       });
     }
+    return sessionResult;
   }
 
   private static async acquireWarmSession(
@@ -416,104 +581,96 @@ export class Prompt extends Capability<Body> {
     temperature: number,
     onDownloadProgress?: (loaded: number, total: number) => void,
   ): Promise<PromptSession> {
+    let warmResult: Promise<PromptSession>;
     if (
       Prompt.warmSession &&
       Prompt.warmSystemPrompt === systemPrompt &&
       Prompt.warmTemperature === temperature
     ) {
-      return Prompt.warmSession;
-    }
-    if (
+      warmResult = Promise.resolve(Prompt.warmSession);
+    } else if (
       Prompt.warmSessionPromise &&
       Prompt.warmSystemPrompt === systemPrompt &&
       Prompt.warmTemperature === temperature
     ) {
-      return Prompt.warmSessionPromise;
-    }
-    if (Prompt.warmSession) {
-      try {
-        Prompt.warmSession.destroy();
-      } catch {
-        // Ignore destroy errors on stale sessions
+      warmResult = Prompt.warmSessionPromise;
+    } else {
+      if (Prompt.warmSession) {
+        try {
+          Prompt.warmSession.destroy();
+        } catch {
+          // Ignore destroy errors on stale sessions
+        }
+        Prompt.warmSession = undefined;
       }
-      Prompt.warmSession = undefined;
-    }
-    Prompt.warmSystemPrompt = systemPrompt;
-    Prompt.warmTemperature = temperature;
-    const creationPromise = PromptDriver.create({
-      monitor: (monitor) => {
-        monitor.addEventListener(
-          PromptEvent.DownloadProgress,
-          (event: Event) => {
-            const progressEvent = event as Event & {
-              loaded?: number;
-              total?: number;
-            };
-            const loaded = Number(progressEvent.loaded ?? 0);
-            const total = Number(progressEvent.total ?? 1) || 1;
-            onDownloadProgress?.(loaded, total);
-          },
-        );
-      },
-      systemPrompt,
-      temperature,
-      topK: DEFAULT_TOP_K,
-    });
-    Prompt.warmSessionPromise = creationPromise;
-    try {
-      const session = await creationPromise;
-      Prompt.warmSession = session;
-      return session;
-    } finally {
-      Prompt.warmSessionPromise = undefined;
-    }
-  }
-
-  private async promptWithFallback(
-    session: PromptSession,
-    input: string,
-    constraint: Record<string, unknown> | undefined,
-    signal: AbortSignal,
-  ): Promise<string> {
-    if (!constraint) {
-      return session.prompt(input, {
-        signal,
+      Prompt.warmSystemPrompt = systemPrompt;
+      Prompt.warmTemperature = temperature;
+      const creationPromise = PromptDriver.create({
+        monitor: (monitor) => {
+          monitor.addEventListener(
+            PromptEvent.DownloadProgress,
+            (event: Event) => {
+              const progressEvent = event as Event & {
+                loaded?: number;
+                total?: number;
+              };
+              const loaded = Number(progressEvent.loaded ?? 0);
+              const total = Number(progressEvent.total ?? 1) || 1;
+              onDownloadProgress?.(loaded, total);
+            },
+          );
+        },
+        systemPrompt,
+        temperature,
+        topK: DEFAULT_TOP_K,
       });
+      Prompt.warmSessionPromise = creationPromise;
+      warmResult = creationPromise
+        .then((session) => {
+          Prompt.warmSession = session;
+          return session;
+        })
+        .finally(() => {
+          Prompt.warmSessionPromise = undefined;
+        });
     }
-    try {
-      return await session.prompt(input, {
-        responseConstraint: constraint,
-        signal,
-      });
-    } catch {
-      const fallbackPrompt = `${input}\n\nJSON_SCHEMA:\n${JSON.stringify(constraint)}`;
-      return session.prompt(fallbackPrompt, {
-        signal,
-      });
-    }
+    return warmResult;
   }
 
   private processRawResponse(
     payload: InferPayload,
     response: string,
     replyTo?: string,
+    metrics?: StreamMetrics,
   ): void {
     const parsedJson = Prompt.parseJsonOutput(response);
     const validated = Prompt.validateOutput(payload.outputSchema, parsedJson);
     if (!validated.ok) {
       this.emitError('Output validation failed', validated.issues, replyTo);
-      return;
+    } else {
+      this.pulse(
+        SignalType.INFERRED,
+        {
+          context: payload.context,
+          data: validated.data,
+          ...(metrics && { metrics }),
+          request: payload,
+          response,
+        },
+        replyTo,
+      );
     }
-    this.pulse(
-      SignalType.INFERRED,
-      {
-        context: payload.context,
-        data: validated.data,
-        request: payload,
-        response,
-      },
-      replyTo,
-    );
+  }
+
+  private static nowMs(): number {
+    return typeof performance !== 'undefined' &&
+      typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
+  }
+
+  private static roundMs(ms: number): number {
+    return Math.max(0, Math.round(ms * 100) / 100);
   }
 
   private emitError(
@@ -544,45 +701,57 @@ export class Prompt extends Capability<Body> {
     outputSchema: InferPayload['outputSchema'],
     data: unknown,
   ): { ok: true; data: unknown } | { ok: false; issues: unknown } {
+    let validationResult:
+      | { ok: true; data: unknown }
+      | { ok: false; issues: unknown };
     if (!(outputSchema instanceof z.ZodType)) {
-      return {
+      validationResult = {
         data,
         ok: true,
       };
+    } else {
+      const result = outputSchema.safeParse(data);
+      validationResult = result.success
+        ? { data: result.data, ok: true }
+        : { issues: result.error.issues, ok: false };
     }
-    const result = outputSchema.safeParse(data);
-    return result.success
-      ? { data: result.data, ok: true }
-      : { issues: result.error.issues, ok: false };
+    return validationResult;
   }
 
   private static resolveResponseConstraint(
     outputSchema?: InferPayload['outputSchema'],
   ): Record<string, unknown> | undefined {
-    if (!outputSchema) {
-      return undefined;
-    }
+    let constraint: Record<string, unknown> | undefined;
     if (outputSchema instanceof z.ZodType) {
       const cached = Prompt.schemaCache.get(outputSchema);
       if (cached) {
-        return cached;
+        constraint = cached;
+      } else {
+        const rawJson = z.toJSONSchema(outputSchema) as Record<string, unknown>;
+        const sanitized = Prompt.sanitizeJsonSchema(rawJson) as Record<
+          string,
+          unknown
+        >;
+        Prompt.schemaCache.set(outputSchema, sanitized);
+        constraint = sanitized;
       }
-      const rawJson = z.toJSONSchema(outputSchema) as Record<string, unknown>;
-      const sanitized = Prompt.sanitizeJsonSchema(rawJson) as Record<string, unknown>;
-      Prompt.schemaCache.set(outputSchema, sanitized);
-      return sanitized;
+    } else if (outputSchema) {
+      constraint = Prompt.sanitizeJsonSchema(outputSchema) as Record<
+        string,
+        unknown
+      >;
     }
-    return Prompt.sanitizeJsonSchema(outputSchema) as Record<string, unknown>;
+    return constraint;
   }
 
   private static sanitizeJsonSchema(node: unknown): unknown {
+    let sanitized: unknown = node;
     if (Array.isArray(node)) {
-      return node.map((item) => Prompt.sanitizeJsonSchema(item));
+      sanitized = node.map((item) => Prompt.sanitizeJsonSchema(item));
+    } else if (node && typeof node === 'object') {
+      sanitized = Prompt.sanitizeSchemaObject(node as Record<string, unknown>);
     }
-    if (!node || typeof node !== 'object') {
-      return node;
-    }
-    return Prompt.sanitizeSchemaObject(node as Record<string, unknown>);
+    return sanitized;
   }
 
   private static sanitizeSchemaObject(

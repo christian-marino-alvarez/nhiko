@@ -24,11 +24,30 @@ export const inferPayloadSchema = contractSchema.extend({
   streamId: z.string().optional(),
 });
 
+export const streamMetricsSchema = z.object({
+  sessionAcquireMs: z.number().nonnegative().describe('Tiempo empleado en adquirir o clonar la sesión de LanguageModel (ms)'),
+  firstChunkMs: z.number().nonnegative().describe('Tiempo hasta el primer chunk (TTFT) desde el inicio del stream (ms)'),
+  totalDurationMs: z.number().nonnegative().describe('Tiempo total de recepción y procesamiento del stream (ms)'),
+  chunkCount: z.number().int().nonnegative().describe('Número total de chunks delta recibidos en el stream'),
+  totalChars: z.number().int().nonnegative().describe('Longitud total en caracteres de la respuesta acumulada'),
+});
+
+export const firstChunkResultSchema = z.object({
+  firstChunkMs: z.number().nonnegative(),
+  sessionAcquireMs: z.number().nonnegative(),
+  firstChunk: z.string(),
+  firstChunkLength: z.number().int().nonnegative(),
+  streamId: z.string().optional(),
+  purpose: z.string().optional(),
+  intention: z.string().optional(),
+});
+
 export const inferResultSchema = z.object({
   request: inferPayloadSchema.optional(),
   response: z.string().optional(),
   data: z.unknown().optional(),
   context: z.unknown().optional(),
+  metrics: streamMetricsSchema.optional(),
 });
 
 export const streamResultSchema = z.object({
@@ -75,6 +94,8 @@ export const bodySchema = z.object({
 
 export type Contract = z.infer<typeof contractSchema>;
 export type InferPayload = z.infer<typeof inferPayloadSchema>;
+export type StreamMetrics = z.infer<typeof streamMetricsSchema>;
+export type FirstChunkResult = z.infer<typeof firstChunkResultSchema>;
 export type InferResult = z.infer<typeof inferResultSchema>;
 export type StreamResult = {
   readonly request?: InferPayload;

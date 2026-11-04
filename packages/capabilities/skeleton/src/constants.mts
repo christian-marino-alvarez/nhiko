@@ -82,7 +82,8 @@ export const DEFAULT_STYLES = `
     justify-content: center;
     width: 100%;
     height: 100dvh;
-    background-color: var(--uca-surface-default, #070a12);
+    background-color: var(--uca-surface-default, #FAF8F5);
+    background-image: radial-gradient(circle at 18% 16%, rgba(200, 155, 94, 0.20) 0%, transparent 48%), radial-gradient(circle at 84% 82%, rgba(245, 158, 11, 0.14) 0%, transparent 52%), linear-gradient(160deg, #FDFBF7 0%, #FAF5EC 52%, #F3E9D8 100%);
     pointer-events: none;
     box-sizing: border-box;
     animation: uca-skeleton-enter 220ms cubic-bezier(0.2, 0, 0, 1) both;
@@ -113,9 +114,9 @@ export const DEFAULT_STYLES = `
     margin: 0;
     font-family: "Outfit", "Plus Jakarta Sans", var(--uca-typeface-sans, Inter, system-ui, -apple-system, sans-serif);
     font-size: 0.9375rem;
-    font-weight: 500;
+    font-weight: 600;
     letter-spacing: 0.015em;
-    color: var(--uca-textColor-muted, #a8b3c5);
+    color: var(--uca-textColor-light, #14213D);
     text-align: center;
 }
 .uca-skeleton-bar {
@@ -124,9 +125,9 @@ export const DEFAULT_STYLES = `
     border-radius: 9999px;
     background: linear-gradient(
         110deg,
-        rgba(30, 41, 59, 0.55) 25%,
-        rgba(200, 155, 94, 0.65) 50%,
-        rgba(30, 41, 59, 0.55) 75%
+        rgba(200, 155, 94, 0.24) 25%,
+        rgba(200, 155, 94, 0.85) 50%,
+        rgba(20, 33, 61, 0.55) 75%
     );
     background-size: 250% 100%;
     animation: uca-skeleton-shimmer 1.8s ease-in-out infinite;

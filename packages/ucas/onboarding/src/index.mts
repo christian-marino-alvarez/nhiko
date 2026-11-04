@@ -26,6 +26,7 @@ import {
   SignalType as ViewSignalType,
   type EventContext as ViewEventContext,
   type RenderPayload as ViewRenderPayload,
+  type UpdateComponentPayload as ViewUpdateComponentPayload,
 } from '@nhiko/uca-view/types';
 import {
   DispositionSignal,
@@ -174,6 +175,14 @@ export class OnboardingUca extends Uca<Body> {
         handler: OnboardingUca.prototype.handleViewRendered,
       },
       {
+        signal: ViewSignalType.COMPONENT_UPDATED,
+        type: ViewDataType.UPDATE_COMPONENT_PAYLOAD,
+        schema: viewUpdateComponentPayloadSchema,
+        description:
+          'Continuar la cola secuencial de actualizaciones de componentes de la vista de bienvenida',
+        handler: OnboardingUca.prototype.handleComponentUpdated,
+      },
+      {
         signal: ViewSignalType.EVENT,
         type: ViewDataType.EVENT_CONTEXT,
         schema: viewEventContextSchema,
@@ -250,65 +259,68 @@ export class OnboardingUca extends Uca<Body> {
   };
 
   private pendingDemand?: ViewRenderPayload;
+  private pendingComponentUpdates: ViewUpdateComponentPayload[] = [];
+  private activeComponentUpdate = false;
+  private pendingPresentedPayload?: PresentPayload;
+  private awaitingBrowserForPageRender = false;
   private browserLanguage?: string;
   private redirectingToSetup = false;
   private warmupReady = false;
   private viewRendered = false;
 
   private static isOnboardingPage(): boolean {
-    if (typeof document === 'undefined') {
-      return false;
+    let isOnboarding = false;
+    if (typeof document !== 'undefined') {
+      const pathname = globalThis.location?.pathname ?? '';
+      isOnboarding =
+        pathname.includes('/surface/pages/onboarding/') ||
+        Boolean(document.getElementById(ROOT_ELEMENT_ID));
     }
-    const pathname = globalThis.location?.pathname ?? '';
-    return (
-      pathname.includes('/surface/pages/onboarding/') ||
-      Boolean(document.getElementById(ROOT_ELEMENT_ID))
-    );
+    return isOnboarding;
   }
 
   private static resolveReactTo(): string[] {
-    if (!OnboardingUca.isOnboardingPage()) {
-      return [];
-    }
+    let signals: string[] = [];
     const {
       reactTo: pageReactTo = [],
     } = Page.disposition;
-    if (pageReactTo.length === 0) {
-      return [];
+    if (OnboardingUca.isOnboardingPage() && pageReactTo.length > 0) {
+      const {
+        reactTo: telemetryReactTo = [],
+      } = Telemetry.disposition;
+      const {
+        reactTo: browserReactTo = [],
+      } = Browser.disposition;
+      const {
+        reactTo: viewReactTo = [],
+      } = ViewUca.disposition;
+      signals = [
+        ...new Set([
+          DispositionSignal.UPDATED,
+          SignalType.RENDER,
+          SignalType.READY,
+          SignalType.PRESENT,
+          SignalType.SYNC,
+          ...telemetryReactTo.filter((signal) => signal !== '*'),
+          ...browserReactTo,
+          BrowserSignalType.DETECTED,
+          BrowserSignalType.CHANGED,
+          ...pageReactTo,
+          PageSignalType.RENDERED,
+          PageSignalType.SYNCED,
+          PageSignalType.NAVIGATED,
+          ...viewReactTo.filter(
+            (signal) =>
+              signal !== DispositionSignal.INNERVATED &&
+              signal !== DispositionSignal.UPDATED,
+          ),
+          ViewSignalType.RENDERED,
+          ViewSignalType.COMPONENT_UPDATED,
+          ViewSignalType.EVENT,
+        ]),
+      ];
     }
-    const {
-      reactTo: telemetryReactTo = [],
-    } = Telemetry.disposition;
-    const {
-      reactTo: browserReactTo = [],
-    } = Browser.disposition;
-    const {
-      reactTo: viewReactTo = [],
-    } = ViewUca.disposition;
-    const signals = [
-      DispositionSignal.UPDATED,
-      SignalType.RENDER,
-      SignalType.READY,
-      SignalType.PRESENT,
-      SignalType.SYNC,
-      ...telemetryReactTo.filter((signal) => signal !== '*'),
-      ...browserReactTo,
-      BrowserSignalType.DETECTED,
-      BrowserSignalType.CHANGED,
-      ...pageReactTo,
-      PageSignalType.RENDERED,
-      PageSignalType.SYNCED,
-      PageSignalType.NAVIGATED,
-      ...viewReactTo.filter(
-        (signal) =>
-          signal !== DispositionSignal.INNERVATED &&
-          signal !== DispositionSignal.UPDATED,
-      ),
-      ViewSignalType.RENDERED,
-      ViewSignalType.COMPONENT_UPDATED,
-      ViewSignalType.EVENT,
-    ];
-    return [...new Set(signals)];
+    return signals;
   }
 
   public constructor(id: string = __ID__) {
@@ -410,32 +422,19 @@ export class OnboardingUca extends Uca<Body> {
   }
 
   private handleInnervated(): void {
-    if (!OnboardingUca.isOnboardingPage()) {
-      return;
+    if (OnboardingUca.isOnboardingPage()) {
+      this.warmupReady = false;
+      this.viewRendered = false;
+      this.pendingComponentUpdates = [];
+      this.activeComponentUpdate = false;
+      this.pendingPresentedPayload = undefined;
+      this.awaitingBrowserForPageRender = true;
+      this.pulse(
+        BrowserSignalType.DETECT,
+        {},
+        `${this.id}:${BROWSER_CAPABILITY_ID}`,
+      );
     }
-    this.warmupReady = false;
-    this.viewRendered = false;
-    this.pulse(
-      BrowserSignalType.DETECT,
-      {},
-      `${this.id}:${BROWSER_CAPABILITY_ID}`,
-    );
-    const language = this.browserLanguage ?? this.body?.language;
-    const copy = resolveOnboardingCopy(language);
-    this.pendingDemand = this.createViewDemand({
-      language,
-      status: READY_STATUS,
-      title: copy.title,
-    });
-    this.pulse(
-      PageSignalType.RENDER,
-      {
-        rootElementId: this.body?.rootElementId ?? ROOT_ELEMENT_ID,
-        status: READY_STATUS,
-        title: this.body?.title ?? copy.title,
-      },
-      `${this.id}:${PAGE_CAPABILITY_ID}`,
-    );
   }
 
   private handleBrowserDetected(signal: Signal): void {
@@ -446,6 +445,25 @@ export class OnboardingUca extends Uca<Body> {
     const detectedLanguage = context?.browser?.language;
     if (detectedLanguage) {
       this.browserLanguage = detectedLanguage;
+    }
+    if (this.awaitingBrowserForPageRender && OnboardingUca.isOnboardingPage()) {
+      this.awaitingBrowserForPageRender = false;
+      const language = this.browserLanguage ?? this.body?.language;
+      const copy = resolveOnboardingCopy(language);
+      this.pendingDemand = this.createViewDemand({
+        language,
+        status: READY_STATUS,
+        title: copy.title,
+      });
+      this.pulse(
+        PageSignalType.RENDER,
+        {
+          rootElementId: this.body?.rootElementId ?? ROOT_ELEMENT_ID,
+          status: READY_STATUS,
+          title: this.body?.title ?? copy.title,
+        },
+        `${this.id}:${PAGE_CAPABILITY_ID}`,
+      );
     }
   }
 
@@ -487,16 +505,15 @@ export class OnboardingUca extends Uca<Body> {
   }
 
   private handlePageRendered(): void {
-    if (!OnboardingUca.isOnboardingPage() || this.redirectingToSetup) {
-      return;
+    if (OnboardingUca.isOnboardingPage() && !this.redirectingToSetup) {
+      const demand = this.pendingDemand ?? this.createViewDemand();
+      this.pendingDemand = undefined;
+      this.pulse(
+        ViewSignalType.RENDER,
+        demand,
+        `${this.id}:${VIEW_UCA_ID}`,
+      );
     }
-    const demand = this.pendingDemand ?? this.createViewDemand();
-    this.pendingDemand = undefined;
-    this.pulse(
-      ViewSignalType.RENDER,
-      demand,
-      `${this.id}:${VIEW_UCA_ID}`,
-    );
   }
 
   private createViewDemand(overrides?: RenderPayload): ViewRenderPayload {
@@ -532,35 +549,62 @@ export class OnboardingUca extends Uca<Body> {
   }
 
   private handleViewRendered(): void {
-    if (!OnboardingUca.isOnboardingPage()) {
-      return;
+    if (OnboardingUca.isOnboardingPage()) {
+      this.viewRendered = true;
+      this.pulse(SignalType.RENDERED, {
+        ...this.body,
+        ...(this.browserLanguage && { language: this.browserLanguage }),
+        status: READY_STATUS,
+      });
     }
-    this.viewRendered = true;
-    if (this.warmupReady) {
-      const language = this.browserLanguage ?? this.body?.language;
-      this.syncActionButtonState(language);
-    }
-    this.pulse(SignalType.RENDERED, {
-      ...this.body,
-      ...(this.browserLanguage && { language: this.browserLanguage }),
-      status: READY_STATUS,
-    });
   }
 
   private handleReady(signal: Signal): void {
-    if (!OnboardingUca.isOnboardingPage()) {
-      return;
+    if (OnboardingUca.isOnboardingPage()) {
+      const {
+        value,
+      } = signal;
+      const payload = this.extractPayload<ReadyPayload>(value);
+      const language =
+        payload?.language ?? this.browserLanguage ?? this.body?.language;
+      this.warmupReady = true;
+      if (this.viewRendered) {
+        this.syncActionButtonState(language);
+      }
     }
-    const {
-      value,
-    } = signal;
-    const payload = this.extractPayload<ReadyPayload>(value);
-    const language =
-      payload?.language ?? this.browserLanguage ?? this.body?.language;
-    this.warmupReady = true;
-    if (this.viewRendered) {
-      this.syncActionButtonState(language);
+  }
+
+  private enqueueComponentUpdates(
+    updates: readonly ViewUpdateComponentPayload[],
+  ): void {
+    this.pendingComponentUpdates = [...updates];
+    if (!this.activeComponentUpdate) {
+      this.flushNextComponentUpdate();
     }
+  }
+
+  private flushNextComponentUpdate(): void {
+    const next = this.pendingComponentUpdates.shift();
+    if (next) {
+      this.activeComponentUpdate = true;
+      this.pulse(
+        ViewSignalType.UPDATE_COMPONENT,
+        next,
+        `${this.id}:${VIEW_UCA_ID}`,
+      );
+    } else {
+      this.activeComponentUpdate = false;
+      if (this.pendingPresentedPayload) {
+        const presented = this.pendingPresentedPayload;
+        this.pendingPresentedPayload = undefined;
+        this.pulse(SignalType.PRESENTED, presented);
+      }
+    }
+  }
+
+  private handleComponentUpdated(): void {
+    this.activeComponentUpdate = false;
+    this.flushNextComponentUpdate();
   }
 
   private syncActionButtonState(language?: string): void {
@@ -573,27 +617,19 @@ export class OnboardingUca extends Uca<Body> {
     const actionLabel = this.warmupReady
       ? copy.actionLabel
       : copy.loadingActionLabel;
-    this.pulse(
-      ViewSignalType.UPDATE_COMPONENT,
+
+    this.enqueueComponentUpdates([
       {
         component: 'symbol',
         content: statusIcon,
         id: STATUS_ICON_ELEMENT_ID,
         label: statusText,
       },
-      `${this.id}:${VIEW_UCA_ID}`,
-    );
-    this.pulse(
-      ViewSignalType.UPDATE_COMPONENT,
       {
         component: 'paragraph',
         content: statusText,
         id: STATUS_TEXT_ELEMENT_ID,
       },
-      `${this.id}:${VIEW_UCA_ID}`,
-    );
-    this.pulse(
-      ViewSignalType.UPDATE_COMPONENT,
       {
         action: 'start',
         component: 'action',
@@ -602,8 +638,7 @@ export class OnboardingUca extends Uca<Body> {
         icon: actionIcon,
         id: ACTION_ELEMENT_ID,
       },
-      `${this.id}:${VIEW_UCA_ID}`,
-    );
+    ]);
   }
 
   private handleSync(signal: Signal): void {
@@ -631,119 +666,89 @@ export class OnboardingUca extends Uca<Body> {
   }
 
   private redirectToSetupPage(): void {
-    if (this.redirectingToSetup) {
-      return;
+    if (!this.redirectingToSetup) {
+      this.redirectingToSetup = true;
+      this.pulse(
+        PageSignalType.NAVIGATE,
+        {
+          path: SETUP_PAGE_PATH,
+          status: 'loading',
+        },
+        `${this.id}:${PAGE_CAPABILITY_ID}`,
+      );
     }
-    this.redirectingToSetup = true;
-    this.pulse(
-      PageSignalType.NAVIGATE,
-      {
-        path: SETUP_PAGE_PATH,
-        status: 'loading',
-      },
-      `${this.id}:${PAGE_CAPABILITY_ID}`,
-    );
   }
 
   private handleViewEvent(signal: Signal): void {
-    if (!OnboardingUca.isOnboardingPage() || !this.warmupReady) {
-      return;
+    if (OnboardingUca.isOnboardingPage() && this.warmupReady) {
+      const {
+        value,
+      } = signal;
+      const eventContext = this.extractPayload<ViewEventContext>(value);
+      if (eventContext) {
+        this.pulse(SignalType.EVENT, {
+          ...eventContext,
+          context: {
+            ...(typeof eventContext.context === 'object' &&
+            eventContext.context !== null
+              ? (eventContext.context as Record<string, unknown>)
+              : {}),
+            language: this.browserLanguage ?? this.body?.language,
+          },
+        });
+      }
     }
-    const {
-      value,
-    } = signal;
-    const eventContext = this.extractPayload<ViewEventContext>(value);
-    if (!eventContext) {
-      return;
-    }
-    this.pulse(SignalType.EVENT, {
-      ...eventContext,
-      context: {
-        ...(typeof eventContext.context === 'object' &&
-        eventContext.context !== null
-          ? (eventContext.context as Record<string, unknown>)
-          : {}),
-        language: this.browserLanguage ?? this.body?.language,
-      },
-    });
   }
 
   private handlePresent(signal: Signal): void {
-    if (!OnboardingUca.isOnboardingPage()) {
-      return;
+    if (OnboardingUca.isOnboardingPage()) {
+      const {
+        value,
+      } = signal;
+      const payload = this.extractPayload<PresentPayload>(value);
+      if (payload) {
+        const language =
+          payload.language ?? this.browserLanguage ?? this.body?.language;
+        const copy = resolveOnboardingCopy(language);
+        this.pendingPresentedPayload = {
+          heading: payload.heading,
+          language,
+          presentation: payload.presentation,
+          speakText: payload.speakText,
+          userText: payload.userText,
+        };
+        this.enqueueComponentUpdates([
+          {
+            component: 'heading',
+            content: payload.heading,
+            id: TITLE_ELEMENT_ID,
+          },
+          {
+            component: 'paragraph',
+            content: payload.presentation,
+            id: MESSAGE_ELEMENT_ID,
+          },
+          {
+            component: 'symbol',
+            content: 'auto_awesome',
+            id: STATUS_ICON_ELEMENT_ID,
+            label: copy.presentingStatusLabel,
+          },
+          {
+            component: 'paragraph',
+            content: copy.presentingStatusLabel,
+            id: STATUS_TEXT_ELEMENT_ID,
+          },
+          {
+            action: 'presented',
+            component: 'action',
+            content: copy.presentingActionLabel,
+            disabled: true,
+            icon: 'auto_awesome',
+            id: ACTION_ELEMENT_ID,
+          },
+        ]);
+      }
     }
-    const {
-      value,
-    } = signal;
-    const payload = this.extractPayload<PresentPayload>(value);
-    if (!payload) {
-      return;
-    }
-    const language =
-      payload.language ?? this.browserLanguage ?? this.body?.language;
-    const copy = resolveOnboardingCopy(language);
-    this.pulse(
-      PageSignalType.SYNC,
-      {
-        status: PRESENTING_STATUS,
-      },
-      `${this.id}:${PAGE_CAPABILITY_ID}`,
-    );
-    this.pulse(
-      ViewSignalType.UPDATE_COMPONENT,
-      {
-        component: 'heading',
-        content: payload.heading,
-        id: TITLE_ELEMENT_ID,
-      },
-      `${this.id}:${VIEW_UCA_ID}`,
-    );
-    this.pulse(
-      ViewSignalType.UPDATE_COMPONENT,
-      {
-        component: 'paragraph',
-        content: payload.presentation,
-        id: MESSAGE_ELEMENT_ID,
-      },
-      `${this.id}:${VIEW_UCA_ID}`,
-    );
-    this.pulse(
-      ViewSignalType.UPDATE_COMPONENT,
-      {
-        component: 'symbol',
-        content: 'auto_awesome',
-        id: STATUS_ICON_ELEMENT_ID,
-        label: copy.presentingStatusLabel,
-      },
-      `${this.id}:${VIEW_UCA_ID}`,
-    );
-    this.pulse(
-      ViewSignalType.UPDATE_COMPONENT,
-      {
-        component: 'paragraph',
-        content: copy.presentingStatusLabel,
-        id: STATUS_TEXT_ELEMENT_ID,
-      },
-      `${this.id}:${VIEW_UCA_ID}`,
-    );
-    this.pulse(
-      ViewSignalType.UPDATE_COMPONENT,
-      {
-        action: 'presented',
-        component: 'action',
-        content: copy.presentingActionLabel,
-        disabled: true,
-        icon: 'auto_awesome',
-        id: ACTION_ELEMENT_ID,
-      },
-      `${this.id}:${VIEW_UCA_ID}`,
-    );
-    this.pulse(SignalType.PRESENTED, {
-      heading: payload.heading,
-      language,
-      presentation: payload.presentation,
-      speakText: payload.speakText,
-      userText: payload.userText,
-    });
   }
 }
