@@ -12,6 +12,8 @@ export const bodySchema = z.object({
   context: z.string().optional(),
   source: z.string().optional(),
   language: z.string().optional(),
+  deviceId: z.string().optional(),
+  listening: z.boolean().optional(),
   status: z.string().optional(),
   userText: z.string().optional(),
   speakText: z.string().optional(),

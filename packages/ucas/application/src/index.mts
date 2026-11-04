@@ -18,6 +18,7 @@ import {
 import {
   DataType as DocumentPipDataType,
   SignalType as DocumentPipSignalType,
+  type StatePayload as DocumentPipStatePayload,
 } from '@nhiko/capability-document-pip/types';
 import { Engine } from '@nhiko/capability-engine';
 import {
@@ -49,6 +50,7 @@ import {
   type InteractPayload as AssistantInteractPayload,
   type IntroducePayload as AssistantIntroducePayload,
   type ListeningPayload as AssistantListeningPayload,
+  type ListenPayload as AssistantListenPayload,
   type PreparePayload as AssistantPreparePayload,
   type PresentedPayload as AssistantPresentedPayload,
   type ReadyPayload as AssistantReadyPayload,
@@ -110,6 +112,9 @@ const SUBSCRIBED_COMMUNICATION_EVENTS = [
   AssistantSignalType.READY,
   AssistantSignalType.INTRODUCE,
   AssistantSignalType.INTERACT,
+  AssistantSignalType.LISTEN,
+  AssistantSignalType.STOP_LISTENING,
+  AssistantSignalType.LISTENING,
   AssistantSignalType.PRESENTED,
   AssistantSignalType.RESPONDED,
 ] as const;
@@ -124,6 +129,7 @@ export class NhikoUca extends Uca<Body> {
   private cachedReadyPresentation?: AssistantPresentedPayload;
   private onboardingRenderedInContext = false;
   private syncedAssistantReadyLanguage?: string;
+  private authorizedMicDeviceId?: string;
   private pendingListenAfterPresent = false;
   private pendingStopListeningAfterClose = false;
 
@@ -659,8 +665,10 @@ export class NhikoUca extends Uca<Body> {
     } = Engine.disposition;
     const {
       actions,
+      deviceId,
       heading,
       language,
+      listening,
       presentation,
       speakText,
       status,
@@ -755,6 +763,48 @@ export class NhikoUca extends Uca<Body> {
         );
         break;
 
+      case 'listening':
+        this.pulse(
+          CommunicationSignalType.SET,
+          {
+            event: AssistantSignalType.LISTEN,
+            value: {
+              ...(deviceId && { deviceId }),
+              ...(language && { language }),
+            },
+          },
+          communicationTargetId,
+        );
+        break;
+
+      case 'stopping-listening':
+        this.pulse(
+          CommunicationSignalType.SET,
+          {
+            event: AssistantSignalType.STOP_LISTENING,
+            value: {},
+          },
+          communicationTargetId,
+        );
+        break;
+
+      case 'assistant-listening':
+        if (listening !== undefined) {
+          this.pulse(
+            CommunicationSignalType.SET,
+            {
+              event: AssistantSignalType.LISTENING,
+              value: {
+                ...(deviceId && { deviceId }),
+                ...(language && { language }),
+                listening,
+              },
+            },
+            communicationTargetId,
+          );
+        }
+        break;
+
       case 'interacting':
         if (userText) {
           this.pulse(
@@ -823,11 +873,9 @@ export class NhikoUca extends Uca<Body> {
       (OnboardingUca.disposition.reactTo ?? []).length > 0;
     if (this.pendingStopListeningAfterClose) {
       this.pendingStopListeningAfterClose = false;
-      this.pulse(
-        AssistantSignalType.STOP_LISTENING,
-        {},
-        `${this.id}:${ASSISTANT_UCA_ID}`,
-      );
+      this.updateDispositionBody({
+        status: 'stopping-listening',
+      });
     } else if (
       changed?.event === AssistantSignalType.READY &&
       isOnboardingContext &&
@@ -947,6 +995,56 @@ export class NhikoUca extends Uca<Body> {
                 userText: payload.userText,
               },
               `${this.id}:${ASSISTANT_UCA_ID}`,
+            );
+          }
+        }
+        break;
+      }
+
+      case AssistantSignalType.LISTEN: {
+        if (isAssistantContext) {
+          const payload =
+            typeof rawValue === 'object' && rawValue !== null
+              ? (rawValue as AssistantListenPayload)
+              : undefined;
+          const language = payload?.language ?? this.body?.language;
+          const deviceId = payload?.deviceId ?? this.body?.deviceId;
+          this.pulse(
+            AssistantSignalType.LISTEN,
+            {
+              ...(deviceId && { deviceId }),
+              ...(language && { language }),
+            },
+            `${this.id}:${ASSISTANT_UCA_ID}`,
+          );
+        }
+        break;
+      }
+
+      case AssistantSignalType.STOP_LISTENING: {
+        if (isAssistantContext) {
+          this.pulse(
+            AssistantSignalType.STOP_LISTENING,
+            {},
+            `${this.id}:${ASSISTANT_UCA_ID}`,
+          );
+        }
+        break;
+      }
+
+      case AssistantSignalType.LISTENING: {
+        if (isDocumentPipContext && DocumentPip.isOpen()) {
+          const payload =
+            typeof rawValue === 'object' && rawValue !== null
+              ? (rawValue as AssistantListeningPayload)
+              : undefined;
+          if (payload?.listening) {
+            this.pulse(
+              DocumentPipSignalType.UPDATE,
+              {
+                mode: 'listening',
+              },
+              `${this.id}:${DOCUMENT_PIP_CAPABILITY_ID}`,
             );
           }
         }
@@ -1128,7 +1226,14 @@ export class NhikoUca extends Uca<Body> {
     }
   }
 
-  private handleDocumentPipOpened(): void {
+  private handleDocumentPipOpened(signal: Signal): void {
+    const {
+      value,
+    } = signal;
+    const pipState = this.extractPayload<DocumentPipStatePayload>(value);
+    if (pipState?.deviceId) {
+      this.authorizedMicDeviceId = pipState.deviceId;
+    }
     const language = this.pendingIntroduceLanguage ?? this.body?.language;
     this.pendingIntroduceLanguage = undefined;
     const activePresentation = this.cachedReadyPresentation;
@@ -1154,6 +1259,9 @@ export class NhikoUca extends Uca<Body> {
       );
     } else {
       this.updateDispositionBody({
+        ...(this.authorizedMicDeviceId && {
+          deviceId: this.authorizedMicDeviceId,
+        }),
         ...(language && { language }),
         status: 'introducing',
       });
@@ -1178,13 +1286,13 @@ export class NhikoUca extends Uca<Body> {
       this.pendingListenAfterPresent = false;
       const language =
         this.body?.language ?? this.syncedAssistantReadyLanguage;
-      this.pulse(
-        AssistantSignalType.LISTEN,
-        {
-          ...(language && { language }),
-        },
-        `${this.id}:${ASSISTANT_UCA_ID}`,
-      );
+      this.updateDispositionBody({
+        ...(this.authorizedMicDeviceId && {
+          deviceId: this.authorizedMicDeviceId,
+        }),
+        ...(language && { language }),
+        status: 'listening',
+      });
     }
   }
 
@@ -1193,6 +1301,7 @@ export class NhikoUca extends Uca<Body> {
     this.pendingListenAfterPresent = false;
     this.pendingStopListeningAfterClose = true;
     this.updateDispositionBody({
+      listening: false,
       status: 'assistant-ready',
     });
   }
@@ -1216,14 +1325,13 @@ export class NhikoUca extends Uca<Body> {
       value,
     } = signal;
     const payload = this.extractPayload<AssistantListeningPayload>(value);
-    if (payload?.listening && DocumentPip.isOpen()) {
-      this.pulse(
-        DocumentPipSignalType.UPDATE,
-        {
-          mode: 'listening',
-        },
-        `${this.id}:${DOCUMENT_PIP_CAPABILITY_ID}`,
-      );
+    if (payload !== undefined) {
+      this.updateDispositionBody({
+        ...(payload.deviceId && { deviceId: payload.deviceId }),
+        ...(payload.language && { language: payload.language }),
+        listening: payload.listening,
+        status: 'assistant-listening',
+      });
     }
   }
 

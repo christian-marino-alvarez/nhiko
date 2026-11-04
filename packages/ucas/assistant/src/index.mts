@@ -312,7 +312,7 @@ export class AssistantUca extends Uca<Body> {
 
   private static resolveReactTo(): string[] {
     let signals: string[] = [];
-    if (AssistantUca.isActiveScope()) {
+    if (AssistantUca.isActiveScope() && AssistantUca.isOffscreenScope()) {
       const {
         reactTo: telemetryReactTo = [],
       } = Telemetry.disposition;
@@ -322,44 +322,29 @@ export class AssistantUca extends Uca<Body> {
       const {
         reactTo: speechRecognitionReactTo = [],
       } = SpeechRecognition.disposition;
-      if (AssistantUca.isOffscreenScope()) {
-        signals = [
-          ...new Set([
-            DispositionSignal.INNERVATED,
-            DispositionSignal.UPDATED,
-            SignalType.PREPARE,
-            SignalType.INTRODUCE,
-            SignalType.INTERACT,
-            SignalType.LISTEN,
-            SignalType.STOP_LISTENING,
-            ...telemetryReactTo.filter((signal) => signal !== '*'),
-            ...promptReactTo,
-            PromptSignalType.AVAILABILITY,
-            PromptSignalType.STREAMED,
-            PromptSignalType.FIRST_CHUNK,
-            PromptSignalType.INFERRED,
-            PromptSignalType.ERROR,
-            ...speechRecognitionReactTo,
-            SpeechRecognitionSignalType.STARTED,
-            SpeechRecognitionSignalType.TRANSCRIPT,
-            SpeechRecognitionSignalType.STOPPED,
-            SpeechRecognitionSignalType.ERROR,
-          ]),
-        ];
-      } else {
-        signals = [
-          ...new Set([
-            SignalType.LISTEN,
-            SignalType.STOP_LISTENING,
-            ...telemetryReactTo.filter((signal) => signal !== '*'),
-            ...speechRecognitionReactTo,
-            SpeechRecognitionSignalType.STARTED,
-            SpeechRecognitionSignalType.TRANSCRIPT,
-            SpeechRecognitionSignalType.STOPPED,
-            SpeechRecognitionSignalType.ERROR,
-          ]),
-        ];
-      }
+      signals = [
+        ...new Set([
+          DispositionSignal.INNERVATED,
+          DispositionSignal.UPDATED,
+          SignalType.PREPARE,
+          SignalType.INTRODUCE,
+          SignalType.INTERACT,
+          SignalType.LISTEN,
+          SignalType.STOP_LISTENING,
+          ...telemetryReactTo.filter((signal) => signal !== '*'),
+          ...promptReactTo,
+          PromptSignalType.AVAILABILITY,
+          PromptSignalType.STREAMED,
+          PromptSignalType.FIRST_CHUNK,
+          PromptSignalType.INFERRED,
+          PromptSignalType.ERROR,
+          ...speechRecognitionReactTo,
+          SpeechRecognitionSignalType.STARTED,
+          SpeechRecognitionSignalType.TRANSCRIPT,
+          SpeechRecognitionSignalType.STOPPED,
+          SpeechRecognitionSignalType.ERROR,
+        ]),
+      ];
     }
     return signals;
   }
@@ -691,6 +676,7 @@ export class AssistantUca extends Uca<Body> {
     const payload = this.extractPayload<ListenPayload>(value);
     const language =
       payload?.language ?? this.body?.language ?? this.activeLanguage;
+    const deviceId = payload?.deviceId ?? this.body?.deviceId;
     this.activeLanguage = language;
 
     this.pulse(
@@ -699,6 +685,7 @@ export class AssistantUca extends Uca<Body> {
         ...(payload?.continuous !== undefined && {
           continuous: payload.continuous,
         }),
+        ...(deviceId && { deviceId }),
         ...(payload?.interimResults !== undefined && {
           interimResults: payload.interimResults,
         }),
@@ -730,6 +717,7 @@ export class AssistantUca extends Uca<Body> {
     const payload = this.extractPayload<SpeechRecognitionStatusPayload>(value);
 
     this.pulse(SignalType.LISTENING, {
+      ...(payload?.deviceId && { deviceId: payload.deviceId }),
       language: payload?.lang ?? this.activeLanguage,
       listening: true,
     });
@@ -742,6 +730,7 @@ export class AssistantUca extends Uca<Body> {
     const payload = this.extractPayload<SpeechRecognitionStatusPayload>(value);
 
     this.pulse(SignalType.LISTENING, {
+      ...(payload?.deviceId && { deviceId: payload.deviceId }),
       language: payload?.lang ?? this.activeLanguage,
       listening: false,
     });
@@ -757,41 +746,32 @@ export class AssistantUca extends Uca<Body> {
     if (payload?.isFinal && transcript) {
       const language = this.activeLanguage;
       this.activeUserText = transcript;
-      if (AssistantUca.isOffscreenScope()) {
-        this.preparingPresentation = false;
-        this.pendingMode = 'interact';
-        const limits = buildPresentationLimits(language);
+      this.preparingPresentation = false;
+      this.pendingMode = 'interact';
+      const limits = buildPresentationLimits(language);
 
-        this.pulse(
-          PromptSignalType.STREAM,
-          {
-            context: {
-              assistantName: ASSISTANT_NAME,
-              environment: '100% local on-device browser extension',
-              language,
-              role: 'Personal real estate advisor (asesor inmobiliario personal)',
-              situation:
-                'El participante acaba de hablar por voz y solicita asistencia inmobiliaria a Nhiko',
-              userText: transcript,
-            },
-            imagination: this.body?.imagination ?? DEFAULT_IMAGINATION,
-            intention:
-              'Responder con calma, rigor y empatía a lo que el participante acaba de decir por voz en speakText e indicar en actions las acciones que Nhiko debe realizar',
-            limits,
-            outputSchema: assistantResponseSchema,
-            purpose: this.purpose,
-            systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
+      this.pulse(
+        PromptSignalType.STREAM,
+        {
+          context: {
+            assistantName: ASSISTANT_NAME,
+            environment: '100% local on-device browser extension',
+            language,
+            role: 'Personal real estate advisor (asesor inmobiliario personal)',
+            situation:
+              'El participante acaba de hablar por voz y solicita asistencia inmobiliaria a Nhiko',
+            userText: transcript,
           },
-          `${this.id}:${PROMPT_CAPABILITY_ID}`,
-        );
-      } else {
-        this.pulse(SignalType.INTERACT, {
-          context:
-            'El participante acaba de hablar por voz y solicita asistencia inmobiliaria a Nhiko',
-          language,
-          userText: transcript,
-        });
-      }
+          imagination: this.body?.imagination ?? DEFAULT_IMAGINATION,
+          intention:
+            'Responder con calma, rigor y empatía a lo que el participante acaba de decir por voz en speakText e indicar en actions las acciones que Nhiko debe realizar',
+          limits,
+          outputSchema: assistantResponseSchema,
+          purpose: this.purpose,
+          systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
+        },
+        `${this.id}:${PROMPT_CAPABILITY_ID}`,
+      );
     }
   }
 

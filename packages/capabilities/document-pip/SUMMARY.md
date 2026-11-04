@@ -23,7 +23,7 @@
 ## Disposition Outputs (`outputs`)
 | Signal | DataType | Schema | Description |
 | :--- | :--- | :--- | :--- |
-| `SignalType.OPENED` | `DataType.STATE_PAYLOAD` | `statePayloadSchema` | Confirmación de que la ventana Document PiP de Nhiko está abierta |
+| `SignalType.OPENED` | `DataType.STATE_PAYLOAD` | `statePayloadSchema` | Confirmación de que la ventana Document PiP de Nhiko está abierta junto con el `deviceId` del micrófono autorizado en la página |
 | `SignalType.UPDATED` | `DataType.STATE_PAYLOAD` | `statePayloadSchema` | Confirmación de que el texto del usuario y la respuesta de Nhiko se han actualizado en Document PiP |
 | `SignalType.CLOSED` | `DataType.STATE_PAYLOAD` | `statePayloadSchema` | Notificación de que la ventana Document PiP se ha cerrado |
 

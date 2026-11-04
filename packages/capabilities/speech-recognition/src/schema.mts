@@ -3,6 +3,7 @@ import { z } from 'zod';
 export const startPayloadSchema = z
   .object({
     lang: z.string().optional(),
+    deviceId: z.string().optional(),
     continuous: z.boolean().optional(),
     interimResults: z.boolean().optional(),
   })
@@ -23,6 +24,7 @@ export const transcriptPayloadSchema = z.object({
 export const statusPayloadSchema = z.object({
   listening: z.boolean(),
   lang: z.string().optional(),
+  deviceId: z.string().optional(),
 });
 
 export const errorPayloadSchema = z.object({
@@ -33,6 +35,7 @@ export const bodySchema = z.object({
   id: z.string().optional(),
   context: z.string().optional(),
   lang: z.string().optional(),
+  deviceId: z.string().optional(),
   continuous: z.boolean().optional(),
   interimResults: z.boolean().optional(),
 });

@@ -16,13 +16,13 @@
 ## Disposition Inputs (`inputs`)
 | Signal | Handler | DataType | Schema | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `SignalType.START` | `handleStart` | `DataType.START_PAYLOAD` | `startPayloadSchema` | Iniciar la escucha y transcripción de la voz del participante en tiempo real |
+| `SignalType.START` | `handleStart` | `DataType.START_PAYLOAD` | `startPayloadSchema` | Iniciar la escucha y transcripción de la voz del participante en tiempo real en el ámbito Offscreen usando el deviceId autorizado |
 | `SignalType.STOP` | `handleStop` | `DataType.STOP_PAYLOAD` | `stopPayloadSchema` | Detener o abortar la escucha de voz del participante |
 
 ## Disposition Outputs (`outputs`)
 | Signal | DataType | Schema | Description |
 | :--- | :--- | :--- | :--- |
-| `SignalType.STARTED` | `DataType.STATUS_PAYLOAD` | `statusPayloadSchema` | Confirmación de que el micrófono y la escucha de voz están activos |
+| `SignalType.STARTED` | `DataType.STATUS_PAYLOAD` | `statusPayloadSchema` | Confirmación de que el micrófono y la escucha de voz están activos en Offscreen |
 | `SignalType.TRANSCRIPT` | `DataType.TRANSCRIPT_PAYLOAD` | `transcriptPayloadSchema` | Transcripción parcial o final de la voz del participante |
 | `SignalType.STOPPED` | `DataType.STATUS_PAYLOAD` | `statusPayloadSchema` | Confirmación de que la escucha de voz se ha detenido |
 | `SignalType.ERROR` | `DataType.ERROR_PAYLOAD` | `errorPayloadSchema` | Error emitido por SpeechRecognition durante la escucha |
@@ -31,6 +31,7 @@
 - `id`: `z.string().optional()`
 - `context`: `z.string().optional()`
 - `lang`: `z.string().optional()`
+- `deviceId`: `z.string().optional()`
 - `continuous`: `z.boolean().optional()`
 - `interimResults`: `z.boolean().optional()`
 - **Additional Schemas**: `startPayloadSchema`, `stopPayloadSchema`, `transcriptPayloadSchema`, `statusPayloadSchema`, `errorPayloadSchema`

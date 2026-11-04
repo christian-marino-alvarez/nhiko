@@ -38,6 +38,7 @@ export const closePayloadSchema = z.object({
 export const statePayloadSchema = z.object({
   active: z.boolean(),
   mode: oscillatorModeSchema,
+  deviceId: z.string().optional(),
   userText: z.string().optional(),
   speakText: z.string().optional(),
   caption: z.string().optional(),

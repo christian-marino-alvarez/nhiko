@@ -58,13 +58,14 @@
 - `status`: `z.string().optional()`
 - `context`: `z.string().optional()`
 - `language`: `z.string().optional()`
+- `deviceId`: `z.string().optional()`
 - `imagination`: `z.number().optional()`
 - `userText`: `z.string().optional()`
 - `speakText`: `z.string().optional()`
 - `actions`: `z.array(assistantActionSchema).optional()`
 - `heading`: `z.string().optional()`
 - `presentation`: `z.string().optional()`
-- **Additional Schemas**: `assistantActionTypeSchema`, `assistantActionSchema`, `assistantResponseSchema`, `preparePayloadSchema`, `readyPayloadSchema`, `introducePayloadSchema`, `interactPayloadSchema`, `presentedPayloadSchema`, `respondedPayloadSchema`, `errorPayloadSchema`
+- **Additional Schemas**: `assistantActionTypeSchema`, `assistantActionSchema`, `assistantResponseSchema`, `preparePayloadSchema`, `readyPayloadSchema`, `introducePayloadSchema`, `interactPayloadSchema`, `listenPayloadSchema`, `stopListeningPayloadSchema`, `listeningPayloadSchema`, `presentedPayloadSchema`, `respondedPayloadSchema`, `errorPayloadSchema`
 
 ## Mandatory Invariants
 - **1 Handler = 1 Pulse**: Every `handle*` method must emit at most one `this.pulse(...)` (or `this.updateDispositionBody(...)`, chaining the next pulse in `handleUpdated`).
