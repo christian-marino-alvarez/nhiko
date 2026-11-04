@@ -94,13 +94,13 @@ export const COMPONENT_QUALITIES: Readonly<Record<ComponentKind, Readonly<Record
   action: {
     alignment: 'center',
     distribution: 'center',
-    fontWeight: 'medium',
-    outline: 'subtle',
+    fontWeight: 'semibold',
+    outline: 'none',
     shape: 'full',
     spacingBlock: 'small',
     spacingInline: 'medium',
-    surface: 'surfaceContainerHigh',
-    textColor: 'light',
+    surface: 'primary',
+    textColor: 'dark',
     textSize: 'small',
   },
   box: {
