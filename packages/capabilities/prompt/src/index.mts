@@ -1,9 +1,4 @@
 import {
-  Prompt as PromptDriver,
-  PromptEvent,
-  type PromptSession,
-} from '@extensio/driver-prompt';
-import {
   Capability,
   type Disposition,
   type Signal,
@@ -39,6 +34,131 @@ import {
   type StreamMetrics,
 } from './types.mts';
 
+type PromptAvailabilityType =
+  | 'available'
+  | 'downloadable'
+  | 'downloading'
+  | 'unavailable';
+
+interface PromptRunOptions {
+  responseConstraint?: Record<string, unknown>;
+  omitResponseConstraintInput?: boolean;
+  signal?: AbortSignal;
+}
+
+interface PromptSession {
+  prompt: (input: string, options?: PromptRunOptions) => Promise<string>;
+  promptStreaming: (
+    input: string,
+    options?: PromptRunOptions,
+  ) => ReadableStream<string>;
+  clone: (options?: { signal?: AbortSignal }) => Promise<PromptSession>;
+  destroy: () => void;
+}
+
+interface PromptMonitor {
+  addEventListener: (type: string, listener: (event: Event) => void) => void;
+}
+
+interface PromptCreateOptions {
+  systemPrompt?: string;
+  temperature?: number;
+  topK?: number;
+  signal?: AbortSignal;
+  monitor?: (monitor: PromptMonitor) => void;
+}
+
+interface LanguageModelFactory {
+  availability?: (options?: Record<string, unknown>) => Promise<string>;
+  capabilities?: () => Promise<{ available?: string }>;
+  create: (options?: Record<string, unknown>) => Promise<PromptSession>;
+}
+
+const DOWNLOAD_PROGRESS_EVENT = 'downloadprogress';
+
+class PromptRuntime {
+  private static readonly DEFAULT_MODALITIES = [
+    {
+      languages: ['es'],
+      type: 'text',
+    },
+  ];
+
+  private static resolveFactory(): LanguageModelFactory | undefined {
+    const scope = globalThis as typeof globalThis & {
+      LanguageModel?: LanguageModelFactory;
+      ai?: {
+        languageModel?: LanguageModelFactory;
+      };
+    };
+    return scope.LanguageModel ?? scope.ai?.languageModel;
+  }
+
+  private static buildCreateOptions(
+    options?: PromptCreateOptions,
+  ): Record<string, unknown> {
+    const {
+      systemPrompt,
+      ...rest
+    } = options ?? {};
+    return {
+      expectedInputs: PromptRuntime.DEFAULT_MODALITIES,
+      expectedOutputs: PromptRuntime.DEFAULT_MODALITIES,
+      ...rest,
+      ...(systemPrompt && {
+        initialPrompts: [{ content: systemPrompt, role: 'system' }],
+      }),
+    };
+  }
+
+  public static isSupported(): boolean {
+    return Boolean(PromptRuntime.resolveFactory());
+  }
+
+  public static async availability(): Promise<PromptAvailabilityType> {
+    const factory = PromptRuntime.resolveFactory();
+    let status: PromptAvailabilityType = 'unavailable';
+    if (factory) {
+      try {
+        if (typeof factory.availability === 'function') {
+          const raw = await factory.availability(
+            PromptRuntime.buildCreateOptions(),
+          );
+          if (
+            raw === 'available' ||
+            raw === 'downloadable' ||
+            raw === 'downloading'
+          ) {
+            status = raw;
+          }
+        } else if (typeof factory.capabilities === 'function') {
+          const caps = await factory.capabilities();
+          if (caps?.available === 'readily') {
+            status = 'available';
+          } else if (caps?.available === 'after-download') {
+            status = 'downloadable';
+          }
+        }
+      } catch {
+        status = 'unavailable';
+      }
+    }
+    return status;
+  }
+
+  public static async create(
+    options?: PromptCreateOptions,
+  ): Promise<PromptSession> {
+    const factory = PromptRuntime.resolveFactory();
+    if (!factory) {
+      throw new Error(
+        'Prompt API (LanguageModel) is not supported in this browser context.',
+      );
+    }
+    return factory.create(PromptRuntime.buildCreateOptions(options));
+  }
+}
+
 export class Prompt extends Capability<Body> {
   public static readonly __ID__: string = __ID__;
   public static readonly AIM: string = AIM;
@@ -52,6 +172,12 @@ export class Prompt extends Capability<Body> {
   private static warmSystemPrompt?: string;
   private static warmTemperature?: number;
   private static warmSessionPromise?: Promise<PromptSession>;
+  private static availabilityPromise?: Promise<PromptAvailabilityType>;
+  private static readonly downloadProgressListeners = new Set<
+    (loaded: number, total: number) => void
+  >();
+  private static prewarmedConstraints = new WeakSet<Record<string, unknown>>();
+  private static grammarPrewarmController?: AbortController;
 
   public static override disposition: Disposition<Body> = {
     aim: {
@@ -153,14 +279,41 @@ export class Prompt extends Capability<Body> {
     super(id);
   }
 
+  private static isOffscreenScope(): boolean {
+    return (
+      typeof document !== 'undefined' &&
+      Boolean(globalThis.location?.pathname?.endsWith('/engine/offscreen.html'))
+    );
+  }
+
   protected override onInnervated(): void {
-    void this.emitAvailability();
+    if (Prompt.isOffscreenScope()) {
+      void this.prewarmOffscreenSession();
+    } else {
+      void this.emitAvailability();
+    }
+  }
+
+  private async prewarmOffscreenSession(): Promise<void> {
+    if (PromptRuntime.isSupported()) {
+      try {
+        const availability = await Prompt.checkAvailability();
+        if (availability === 'available') {
+          const systemPrompt =
+            this.body?.systemInstruction ?? SYSTEM_INSTRUCTION;
+          const temperature = this.body?.imagination ?? DEFAULT_IMAGINATION;
+          await Prompt.acquireWarmSession(systemPrompt, temperature);
+        }
+      } catch {
+        // Ignore background warmup errors
+      }
+    }
   }
 
   private async emitAvailability(): Promise<void> {
-    const supported = PromptDriver.isSupported();
+    const supported = PromptRuntime.isSupported();
     const availability = supported
-      ? await PromptDriver.availability()
+      ? await Prompt.checkAvailability()
       : 'unavailable';
     this.pulse(SignalType.AVAILABILITY, {
       availability,
@@ -169,18 +322,38 @@ export class Prompt extends Capability<Body> {
     });
   }
 
+  private static checkAvailability(): Promise<PromptAvailabilityType> {
+    let resultPromise: Promise<PromptAvailabilityType>;
+    if (Prompt.warmSession) {
+      resultPromise = Promise.resolve('available');
+    } else if (Prompt.availabilityPromise) {
+      resultPromise = Prompt.availabilityPromise;
+    } else {
+      const pending = PromptRuntime.availability().finally(() => {
+        Prompt.availabilityPromise = undefined;
+      });
+      Prompt.availabilityPromise = pending;
+      resultPromise = pending;
+    }
+    return resultPromise;
+  }
+
   private async handlePrepare(signal: Signal): Promise<void> {
     const {
       source: replyTo,
       value,
     } = signal;
-    const payload = this.extractPayload<{ systemInstruction?: string }>(value);
+    const payload = this.extractPayload<{
+      outputSchema?: InferPayload['outputSchema'];
+      systemInstruction?: string;
+    }>(value);
     const systemPrompt =
       payload?.systemInstruction ??
       this.body?.systemInstruction ??
       SYSTEM_INSTRUCTION;
     const temperature = this.body?.imagination ?? DEFAULT_IMAGINATION;
-    const supported = PromptDriver.isSupported();
+    const supported = PromptRuntime.isSupported();
+    const reportProgress = !Prompt.isOffscreenScope();
     if (!supported) {
       this.pulse(
         SignalType.AVAILABILITY,
@@ -192,28 +365,42 @@ export class Prompt extends Capability<Body> {
         replyTo,
       );
     } else {
-      this.emitProgress(0, 100, 'checking', replyTo);
+      if (reportProgress) {
+        this.emitProgress(0, 100, 'checking', replyTo);
+      }
       try {
-        const availability = await PromptDriver.availability();
+        const availability = await Prompt.checkAvailability();
         const needsDownload =
           availability === 'downloadable' || availability === 'downloading';
         let receivedDownloadProgress = false;
-        if (!needsDownload) {
+        if (reportProgress && !needsDownload) {
           this.emitProgress(100, 100, 'configuring', replyTo);
         }
         const session = await Prompt.acquireWarmSession(
           systemPrompt,
           temperature,
-          (loaded, total) => {
-            receivedDownloadProgress = true;
-            this.emitProgress(loaded, total, 'downloading', replyTo);
-          },
+          reportProgress
+            ? (loaded, total) => {
+                receivedDownloadProgress = true;
+                this.emitProgress(loaded, total, 'downloading', replyTo);
+              }
+            : undefined,
         );
-        if (receivedDownloadProgress) {
+        if (reportProgress && receivedDownloadProgress) {
           this.emitProgress(100, 100, 'configuring', replyTo);
         }
         const probeClone = await session.clone();
-        probeClone.destroy();
+        const constraint = payload?.outputSchema
+          ? Prompt.resolveResponseConstraint(payload.outputSchema)
+          : undefined;
+        if (constraint && !Prompt.prewarmedConstraints.has(constraint)) {
+          void Prompt.prewarmGrammarOnClone(probeClone, constraint);
+        } else {
+          probeClone.destroy();
+        }
+        if (reportProgress) {
+          this.emitProgress(100, 100, 'ready', replyTo);
+        }
         this.pulse(
           SignalType.AVAILABILITY,
           {
@@ -300,6 +487,7 @@ export class Prompt extends Capability<Body> {
   private executeStream(payload: InferPayload, replyTo?: string): void {
     const isRepair = Boolean(payload.streamId);
     if (!isRepair) {
+      Prompt.abortGrammarPrewarm();
       this.abortController?.abort();
     }
     const controller = new AbortController();
@@ -489,6 +677,7 @@ export class Prompt extends Capability<Body> {
     payload: InferPayload,
     replyTo?: string,
   ): Promise<void> {
+    Prompt.abortGrammarPrewarm();
     this.abortController?.abort();
     const controller = new AbortController();
     this.abortController = controller;
@@ -566,7 +755,7 @@ export class Prompt extends Capability<Body> {
         signal,
       });
     } catch {
-      sessionResult = await PromptDriver.create({
+      sessionResult = await PromptRuntime.create({
         signal,
         systemPrompt: systemInstruction,
         temperature: imagination,
@@ -581,6 +770,9 @@ export class Prompt extends Capability<Body> {
     temperature: number,
     onDownloadProgress?: (loaded: number, total: number) => void,
   ): Promise<PromptSession> {
+    if (onDownloadProgress) {
+      Prompt.downloadProgressListeners.add(onDownloadProgress);
+    }
     let warmResult: Promise<PromptSession>;
     if (
       Prompt.warmSession &&
@@ -605,10 +797,10 @@ export class Prompt extends Capability<Body> {
       }
       Prompt.warmSystemPrompt = systemPrompt;
       Prompt.warmTemperature = temperature;
-      const creationPromise = PromptDriver.create({
+      const creationPromise = PromptRuntime.create({
         monitor: (monitor) => {
           monitor.addEventListener(
-            PromptEvent.DownloadProgress,
+            DOWNLOAD_PROGRESS_EVENT,
             (event: Event) => {
               const progressEvent = event as Event & {
                 loaded?: number;
@@ -616,7 +808,9 @@ export class Prompt extends Capability<Body> {
               };
               const loaded = Number(progressEvent.loaded ?? 0);
               const total = Number(progressEvent.total ?? 1) || 1;
-              onDownloadProgress?.(loaded, total);
+              for (const listener of Prompt.downloadProgressListeners) {
+                listener(loaded, total);
+              }
             },
           );
         },
@@ -632,9 +826,56 @@ export class Prompt extends Capability<Body> {
         })
         .finally(() => {
           Prompt.warmSessionPromise = undefined;
+          Prompt.downloadProgressListeners.clear();
         });
     }
+    if (onDownloadProgress) {
+      warmResult = warmResult.finally(() => {
+        Prompt.downloadProgressListeners.delete(onDownloadProgress);
+      });
+    }
     return warmResult;
+  }
+
+  private static abortGrammarPrewarm(): void {
+    Prompt.grammarPrewarmController?.abort();
+    Prompt.grammarPrewarmController = undefined;
+  }
+
+  private static async prewarmGrammarOnClone(
+    warmClone: PromptSession,
+    constraint: Record<string, unknown>,
+  ): Promise<void> {
+    Prompt.prewarmedConstraints.add(constraint);
+    Prompt.abortGrammarPrewarm();
+    const controller = new AbortController();
+    Prompt.grammarPrewarmController = controller;
+    let reader: ReadableStreamDefaultReader<string> | undefined;
+    try {
+      const stream = warmClone.promptStreaming('{}', {
+        responseConstraint: constraint,
+        signal: controller.signal,
+      });
+      reader = stream.getReader();
+      await reader.read();
+      controller.abort();
+    } catch {
+      // Ignore background grammar prewarm abort or constraint errors
+    } finally {
+      try {
+        reader?.releaseLock();
+      } catch {
+        // Ignore lock release errors
+      }
+      try {
+        warmClone.destroy();
+      } catch {
+        // Ignore destroy errors
+      }
+      if (Prompt.grammarPrewarmController === controller) {
+        Prompt.grammarPrewarmController = undefined;
+      }
+    }
   }
 
   private processRawResponse(

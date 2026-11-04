@@ -1,3 +1,14 @@
+import { Communication } from '@nhiko/capability-communication';
+import {
+  changedPayloadSchema as communicationChangedPayloadSchema,
+  getPayloadSchema as communicationGetPayloadSchema,
+  setPayloadSchema as communicationSetPayloadSchema,
+} from '@nhiko/capability-communication/schema';
+import {
+  DataType as CommunicationDataType,
+  SignalType as CommunicationSignalType,
+  type ChangedPayload as CommunicationChangedPayload,
+} from '@nhiko/capability-communication/types';
 import { DocumentPip } from '@nhiko/capability-document-pip';
 import {
   openPayloadSchema as documentPipOpenPayloadSchema,
@@ -10,8 +21,9 @@ import {
 } from '@nhiko/capability-document-pip/types';
 import { Engine } from '@nhiko/capability-engine';
 import {
+  actionClickedPayloadSchema as engineActionClickedPayloadSchema,
   installedPayloadSchema,
-  updatePayloadSchema,
+  openPayloadSchema as engineOpenPayloadSchema,
 } from '@nhiko/capability-engine/schema';
 import {
   DataType as EngineDataType,
@@ -36,6 +48,8 @@ import {
 import {
   DataType as AssistantDataType,
   SignalType as AssistantSignalType,
+  type IntroducePayload as AssistantIntroducePayload,
+  type PreparePayload as AssistantPreparePayload,
   type PresentedPayload as AssistantPresentedPayload,
   type ReadyPayload as AssistantReadyPayload,
   type RespondedPayload as AssistantRespondedPayload,
@@ -76,6 +90,7 @@ import {
 import {
   __ID__,
   ASSISTANT_UCA_ID,
+  COMMUNICATION_CAPABILITY_ID,
   DEFAULT_AIM_BODY,
   DEFAULT_AIM_DESCRIPTION,
   DEFAULT_PURPOSE,
@@ -91,6 +106,14 @@ import {
 import { bodySchema } from './schema.mts';
 import { DataType, type Body } from './types.mts';
 
+const SUBSCRIBED_COMMUNICATION_EVENTS = [
+  AssistantSignalType.PREPARE,
+  AssistantSignalType.READY,
+  AssistantSignalType.INTRODUCE,
+  AssistantSignalType.PRESENTED,
+  AssistantSignalType.RESPONDED,
+] as const;
+
 export class NhikoUca extends Uca<Body> {
   public static readonly __ID__: string = __ID__;
   public static override purpose: string = DEFAULT_PURPOSE;
@@ -98,6 +121,8 @@ export class NhikoUca extends Uca<Body> {
   private pendingSetupPath?: string;
   private pendingIntroduceLanguage?: string;
   private pendingPresentation?: AssistantPresentedPayload;
+  private onboardingRenderedInContext = false;
+  private syncedAssistantReadyLanguage?: string;
 
   public static override disposition: Disposition<Body> = {
     aim: {
@@ -108,8 +133,10 @@ export class NhikoUca extends Uca<Body> {
     },
     reactTo: [
       ...new Set([
+        DispositionSignal.INNERVATED,
         DispositionSignal.UPDATED,
         ...NhikoUca.reactToTelemetry(),
+        ...NhikoUca.reactToCommunication(),
         ...NhikoUca.reactToEngine(),
         ...NhikoUca.reactToShard(),
         ...NhikoUca.reactToDocumentPip(),
@@ -120,12 +147,36 @@ export class NhikoUca extends Uca<Body> {
     ],
     inputs: [
       {
+        signal: DispositionSignal.INNERVATED,
+        type: DataType.BODY,
+        schema: bodySchema,
+        description:
+          'Consultar en Communication el estado actual de señales publicadas por otros ámbitos al iniciar este contexto',
+        handler: NhikoUca.prototype.handleInnervated,
+      },
+      {
         signal: DispositionSignal.UPDATED,
         type: DataType.BODY,
         schema: bodySchema,
         description:
           'Actualizar la disposición de la aplicación y despachar el pulso correspondiente según el estado activo',
         handler: NhikoUca.prototype.handleUpdated,
+      },
+      {
+        signal: CommunicationSignalType.CHANGED,
+        type: CommunicationDataType.CHANGED_PAYLOAD,
+        schema: communicationChangedPayloadSchema,
+        description:
+          'Reaccionar a las señales inter-ámbito publicadas en Session Storage (signal::<EVENT_NAME>) por otros contextos',
+        handler: NhikoUca.prototype.handleCommunicationChanged,
+      },
+      {
+        signal: CommunicationSignalType.SET_COMPLETED,
+        type: CommunicationDataType.CHANGED_PAYLOAD,
+        schema: communicationChangedPayloadSchema,
+        description:
+          'Confirmar la persistencia de una señal en Session Storage y continuar las transiciones locales cuando corresponda',
+        handler: NhikoUca.prototype.handleCommunicationSetCompleted,
       },
       {
         signal: EngineSignalType.INSTALLED,
@@ -136,12 +187,12 @@ export class NhikoUca extends Uca<Body> {
         handler: NhikoUca.prototype.handleEngineInstalled,
       },
       {
-        signal: EngineSignalType.UPDATED,
-        type: EngineDataType.UPDATE_PAYLOAD,
-        schema: updatePayloadSchema,
+        signal: EngineSignalType.ACTION_CLICKED,
+        type: EngineDataType.ACTION_CLICKED_PAYLOAD,
+        schema: engineActionClickedPayloadSchema,
         description:
-          'Confirmar la persistencia de la disposición en Engine y continuar las transiciones pendientes (Setup -> Onboarding o presentación en Document PiP)',
-        handler: NhikoUca.prototype.handleEngineUpdated,
+          'Reactivar el estado de bienvenida con el botón Start disponible cuando el usuario hace clic en el icono de la extensión en la barra de herramientas',
+        handler: NhikoUca.prototype.handleEngineActionClicked,
       },
       {
         signal: SetupSignalType.COMPLETED,
@@ -184,6 +235,14 @@ export class NhikoUca extends Uca<Body> {
         handler: NhikoUca.prototype.handleDocumentPipUpdated,
       },
       {
+        signal: DocumentPipSignalType.CLOSED,
+        type: DocumentPipDataType.STATE_PAYLOAD,
+        schema: documentPipStatePayloadSchema,
+        description:
+          'Restablecer el estado a assistant-ready y reactivar la opción Start en OnboardingUca cuando se cierra la ventana Document PiP',
+        handler: NhikoUca.prototype.handleDocumentPipClosed,
+      },
+      {
         signal: AssistantSignalType.READY,
         type: AssistantDataType.READY_PAYLOAD,
         schema: assistantReadyPayloadSchema,
@@ -210,25 +269,32 @@ export class NhikoUca extends Uca<Body> {
     ],
     outputs: [
       {
-        signal: EngineSignalType.INSTALL,
-        type: EngineDataType.UPDATE_PAYLOAD,
-        schema: updatePayloadSchema,
+        signal: CommunicationSignalType.SET,
+        type: CommunicationDataType.SET_PAYLOAD,
+        schema: communicationSetPayloadSchema,
         description:
-          'Persistir la disposición inicial tras la instalación (reason === "install") y abrir la página de Setup en Engine',
+          'Publicar una señal inter-ámbito en Session Storage con formato signal::<EVENT_NAME>',
+      },
+      {
+        signal: CommunicationSignalType.GET,
+        type: CommunicationDataType.GET_PAYLOAD,
+        schema: communicationGetPayloadSchema,
+        description:
+          'Consultar en Session Storage las señales inter-ámbito publicadas previamente por otros contextos',
+      },
+      {
+        signal: EngineSignalType.INSTALL,
+        type: EngineDataType.OPEN_PAYLOAD,
+        schema: engineOpenPayloadSchema,
+        description:
+          'Abrir la página inicial de Setup o de Onboarding tras la instalación (reason === "install") en Engine',
       },
       {
         signal: EngineSignalType.UPGRADE,
-        type: EngineDataType.UPDATE_PAYLOAD,
-        schema: updatePayloadSchema,
+        type: EngineDataType.OPEN_PAYLOAD,
+        schema: engineOpenPayloadSchema,
         description:
-          'Persistir la disposición tras la actualización de la extensión (reason === "update") y abrir la página de Setup en Engine',
-      },
-      {
-        signal: EngineSignalType.UPDATE,
-        type: EngineDataType.UPDATE_PAYLOAD,
-        schema: updatePayloadSchema,
-        description:
-          'Persistir la disposición activa y el estado en Session Storage del Engine',
+          'Abrir la página inicial de Setup o de Onboarding tras la actualización de la extensión (reason === "update") en Engine',
       },
       {
         signal: SetupSignalType.RENDER,
@@ -309,6 +375,19 @@ export class NhikoUca extends Uca<Body> {
     return reactTo.filter((signal) => signal !== '*');
   }
 
+  private static reactToCommunication(): string[] {
+    const {
+      reactTo = [],
+    } = Communication.disposition;
+    return reactTo.length === 0
+      ? []
+      : [
+          ...reactTo,
+          CommunicationSignalType.SET_COMPLETED,
+          CommunicationSignalType.CHANGED,
+        ];
+  }
+
   private static reactToEngine(): string[] {
     const {
       reactTo = [],
@@ -318,7 +397,8 @@ export class NhikoUca extends Uca<Body> {
       : [
           ...reactTo,
           EngineSignalType.INSTALLED,
-          EngineSignalType.UPDATED,
+          EngineSignalType.OPENED,
+          EngineSignalType.ACTION_CLICKED,
         ];
   }
 
@@ -331,7 +411,6 @@ export class NhikoUca extends Uca<Body> {
       : [
           ...reactTo,
           ShardSignalType.MOUNTED,
-          ShardSignalType.SYNCED,
         ];
   }
 
@@ -363,7 +442,6 @@ export class NhikoUca extends Uca<Body> {
           ),
           SetupSignalType.RENDERED,
           SetupSignalType.COMPLETED,
-          SetupSignalType.SYNCED,
         ];
   }
 
@@ -381,7 +459,6 @@ export class NhikoUca extends Uca<Body> {
           ),
           OnboardingSignalType.RENDERED,
           OnboardingSignalType.PRESENTED,
-          OnboardingSignalType.SYNCED,
           OnboardingSignalType.EVENT,
         ];
   }
@@ -412,6 +489,7 @@ export class NhikoUca extends Uca<Body> {
   protected override catalog(): Cooky {
     return [
       this.catalogTelemetry(),
+      this.catalogCommunication(),
       this.catalogEngine(),
       this.catalogShard(),
       this.catalogDocumentPip(),
@@ -432,6 +510,22 @@ export class NhikoUca extends Uca<Body> {
     );
     return [
       Telemetry as unknown as CapabilityConstructor,
+      disposition,
+    ];
+  }
+
+  private catalogCommunication(): Cooky[number] {
+    const disposition = this.createDisposition(
+      Communication.disposition,
+      Communication.AIM,
+      COMMUNICATION_CAPABILITY_ID,
+      {
+        events: SUBSCRIBED_COMMUNICATION_EVENTS,
+        namespace: __ID__,
+      },
+    );
+    return [
+      Communication as unknown as CapabilityConstructor,
       disposition,
     ];
   }
@@ -523,102 +617,70 @@ export class NhikoUca extends Uca<Body> {
     ];
   }
 
+  private handleInnervated(): void {
+    const isOnboardingContext =
+      (OnboardingUca.disposition.reactTo ?? []).length > 0;
+    const isAssistantContext =
+      (AssistantUca.disposition.reactTo ?? []).length > 0;
+    const eventsToRead = isOnboardingContext
+      ? [AssistantSignalType.READY]
+      : isAssistantContext
+        ? [AssistantSignalType.PREPARE]
+        : [];
+    if (eventsToRead.length > 0) {
+      this.pulse(
+        CommunicationSignalType.GET,
+        {
+          events: eventsToRead,
+        },
+        `${this.id}:${COMMUNICATION_CAPABILITY_ID}`,
+      );
+    }
+  }
+
   private handleUpdated(): void {
     const {
       reactTo: engineReactTo = [],
     } = Engine.disposition;
     const {
+      actions,
+      heading,
+      language,
+      presentation,
+      speakText,
       status,
+      userText,
     } = this.body ?? {};
+    const communicationTargetId = `${this.id}:${COMMUNICATION_CAPABILITY_ID}`;
+    const engineTargetId = `${this.id}:${ENGINE_CAPABILITY_ID}`;
 
-    if (engineReactTo.length > 0) {
-      const disposition = {
-        aim: this.disposition.aim,
-        reactTo: this.disposition.reactTo,
-      };
-      const targetId = `${this.id}:${ENGINE_CAPABILITY_ID}`;
-
-      switch (status) {
-        case 'install':
+    switch (status) {
+      case 'install':
+        if (engineReactTo.length > 0) {
           this.pulse(
             EngineSignalType.INSTALL,
             {
-              disposition,
               path: SETUP_PAGE_PATH,
               status,
             },
-            targetId,
+            engineTargetId,
           );
-          break;
+        }
+        break;
 
-        case 'update':
+      case 'update':
+        if (engineReactTo.length > 0) {
           this.pulse(
             EngineSignalType.UPGRADE,
             {
-              disposition,
               path: SETUP_PAGE_PATH,
               status,
             },
-            targetId,
+            engineTargetId,
           );
-          break;
+        }
+        break;
 
-        default:
-          this.pulse(
-            EngineSignalType.UPDATE,
-            {
-              disposition,
-              status,
-            },
-            targetId,
-          );
-          break;
-      }
-    } else {
-      switch (status) {
-        case 'ready':
-          if (this.pendingSetupPath) {
-            const path = this.pendingSetupPath;
-            this.pendingSetupPath = undefined;
-            this.pulse(
-              SetupSignalType.NAVIGATE,
-              {
-                path,
-                status: 'ready',
-              },
-              `${this.id}:${SETUP_UCA_ID}`,
-            );
-          }
-          break;
-
-        case 'presented':
-          if (this.pendingPresentation) {
-            const payload = this.pendingPresentation;
-            this.pulse(
-              DocumentPipSignalType.UPDATE,
-              {
-                actions: payload.actions,
-                caption: payload.speakText,
-                mode: 'speaking',
-                speakText: payload.speakText,
-                ...(payload.userText && { userText: payload.userText }),
-              },
-              `${this.id}:${DOCUMENT_PIP_CAPABILITY_ID}`,
-            );
-          }
-          break;
-
-        default:
-          break;
-      }
-    }
-  }
-
-  private handleEngineUpdated(): void {
-    const {
-      status,
-    } = this.body ?? {};
-    switch (status) {
       case 'ready':
         if (this.pendingSetupPath) {
           const path = this.pendingSetupPath;
@@ -634,22 +696,247 @@ export class NhikoUca extends Uca<Body> {
         }
         break;
 
-      case 'presented':
-        if (this.pendingPresentation) {
-          const payload = this.pendingPresentation;
-          this.pulse(
-            DocumentPipSignalType.UPDATE,
-            {
-              actions: payload.actions,
-              caption: payload.speakText,
-              mode: 'speaking',
-              speakText: payload.speakText,
-              ...(payload.userText && { userText: payload.userText }),
+      case 'preparing':
+        this.pulse(
+          CommunicationSignalType.SET,
+          {
+            event: AssistantSignalType.PREPARE,
+            value: {
+              ...(language && { language }),
             },
-            `${this.id}:${DOCUMENT_PIP_CAPABILITY_ID}`,
+          },
+          communicationTargetId,
+        );
+        break;
+
+      case 'assistant-ready':
+        this.pulse(
+          CommunicationSignalType.SET,
+          {
+            event: AssistantSignalType.READY,
+            value: {
+              ...(language && { language }),
+              ready: true,
+            },
+          },
+          communicationTargetId,
+        );
+        break;
+
+      case 'introducing':
+        this.pulse(
+          CommunicationSignalType.SET,
+          {
+            event: AssistantSignalType.INTRODUCE,
+            value: {
+              ...(language && { language }),
+            },
+          },
+          communicationTargetId,
+        );
+        break;
+
+      case 'presented':
+        if (speakText) {
+          this.pulse(
+            CommunicationSignalType.SET,
+            {
+              event: AssistantSignalType.PRESENTED,
+              value: {
+                actions: actions ?? [],
+                heading: heading ?? 'Nhiko',
+                ...(language && { language }),
+                presentation: presentation ?? speakText,
+                speakText,
+                ...(userText && { userText }),
+              },
+            },
+            communicationTargetId,
           );
         }
         break;
+
+      case 'responded':
+        if (speakText) {
+          this.pulse(
+            CommunicationSignalType.SET,
+            {
+              event: AssistantSignalType.RESPONDED,
+              value: {
+                actions: actions ?? [],
+                ...(language && { language }),
+                speakText,
+                ...(userText && { userText }),
+              },
+            },
+            communicationTargetId,
+          );
+        }
+        break;
+
+      default:
+        break;
+    }
+  }
+
+  private handleCommunicationSetCompleted(signal: Signal): void {
+    const {
+      value,
+    } = signal;
+    const changed = this.extractPayload<CommunicationChangedPayload>(value);
+    const isOnboardingContext =
+      (OnboardingUca.disposition.reactTo ?? []).length > 0;
+    if (
+      changed?.event === AssistantSignalType.READY &&
+      isOnboardingContext &&
+      !DocumentPip.isOpen()
+    ) {
+      const readyPayload =
+        typeof changed.value === 'object' && changed.value !== null
+          ? (changed.value as AssistantReadyPayload)
+          : undefined;
+      const language = readyPayload?.language ?? this.body?.language;
+      this.pulse(
+        OnboardingSignalType.READY,
+        {
+          ...(language && { language }),
+          ready: true,
+        },
+        `${this.id}:${ONBOARDING_UCA_ID}`,
+      );
+    }
+  }
+
+  private handleCommunicationChanged(signal: Signal): void {
+    const {
+      value,
+    } = signal;
+    const changed = this.extractPayload<CommunicationChangedPayload>(value);
+    const event = changed?.event;
+    const rawValue = changed?.value;
+    const isAssistantContext =
+      (AssistantUca.disposition.reactTo ?? []).length > 0;
+    const isOnboardingContext =
+      (OnboardingUca.disposition.reactTo ?? []).length > 0;
+    const isDocumentPipContext =
+      (DocumentPip.disposition.reactTo ?? []).length > 0;
+
+    switch (event) {
+      case AssistantSignalType.PREPARE: {
+        if (isAssistantContext) {
+          const payload =
+            typeof rawValue === 'object' && rawValue !== null
+              ? (rawValue as AssistantPreparePayload)
+              : undefined;
+          const language = payload?.language ?? this.body?.language;
+          this.pulse(
+            AssistantSignalType.PREPARE,
+            {
+              ...(language && { language }),
+            },
+            `${this.id}:${ASSISTANT_UCA_ID}`,
+          );
+        }
+        break;
+      }
+
+      case AssistantSignalType.READY: {
+        if (isOnboardingContext) {
+          const payload =
+            typeof rawValue === 'object' && rawValue !== null
+              ? (rawValue as AssistantReadyPayload)
+              : undefined;
+          const language = payload?.language ?? this.body?.language;
+          this.syncedAssistantReadyLanguage = language ?? 'es-ES';
+          if (this.onboardingRenderedInContext && !DocumentPip.isOpen()) {
+            this.pulse(
+              OnboardingSignalType.READY,
+              {
+                ...(language && { language }),
+                ready: true,
+              },
+              `${this.id}:${ONBOARDING_UCA_ID}`,
+            );
+          }
+        }
+        break;
+      }
+
+      case AssistantSignalType.INTRODUCE: {
+        if (isAssistantContext) {
+          const payload =
+            typeof rawValue === 'object' && rawValue !== null
+              ? (rawValue as AssistantIntroducePayload)
+              : undefined;
+          const language = payload?.language ?? this.body?.language;
+          this.pulse(
+            AssistantSignalType.INTRODUCE,
+            {
+              ...(language && { language }),
+            },
+            `${this.id}:${ASSISTANT_UCA_ID}`,
+          );
+        }
+        break;
+      }
+
+      case AssistantSignalType.PRESENTED: {
+        if (isDocumentPipContext) {
+          const payload =
+            typeof rawValue === 'object' && rawValue !== null
+              ? (rawValue as AssistantPresentedPayload)
+              : undefined;
+          if (payload?.speakText) {
+            const actions = payload.actions ?? [];
+            const heading = payload.heading ?? 'Nhiko';
+            const presentation = payload.presentation ?? payload.speakText;
+            const language = payload.language ?? this.body?.language;
+            this.pendingPresentation = {
+              actions,
+              heading,
+              ...(language && { language }),
+              presentation,
+              speakText: payload.speakText,
+              ...(payload.userText && { userText: payload.userText }),
+            };
+            this.pulse(
+              DocumentPipSignalType.UPDATE,
+              {
+                actions,
+                caption: payload.speakText,
+                mode: 'speaking',
+                speakText: payload.speakText,
+                ...(payload.userText && { userText: payload.userText }),
+              },
+              `${this.id}:${DOCUMENT_PIP_CAPABILITY_ID}`,
+            );
+          }
+        }
+        break;
+      }
+
+      case AssistantSignalType.RESPONDED: {
+        if (isDocumentPipContext) {
+          const payload =
+            typeof rawValue === 'object' && rawValue !== null
+              ? (rawValue as AssistantRespondedPayload)
+              : undefined;
+          if (payload?.speakText) {
+            this.pulse(
+              DocumentPipSignalType.UPDATE,
+              {
+                actions: payload.actions ?? [],
+                caption: payload.speakText,
+                mode: 'speaking',
+                speakText: payload.speakText,
+                ...(payload.userText && { userText: payload.userText }),
+              },
+              `${this.id}:${DOCUMENT_PIP_CAPABILITY_ID}`,
+            );
+          }
+        }
+        break;
+      }
 
       default:
         break;
@@ -666,6 +953,17 @@ export class NhikoUca extends Uca<Body> {
     if (reason) {
       this.updateDispositionBody({
         status: reason,
+      });
+    }
+  }
+
+  private handleEngineActionClicked(): void {
+    const status = this.body?.status;
+    const isSetupRequired =
+      status === 'loading' || status === 'install' || status === 'update';
+    if (!isSetupRequired) {
+      this.updateDispositionBody({
+        status: 'assistant-ready',
       });
     }
   }
@@ -688,13 +986,26 @@ export class NhikoUca extends Uca<Body> {
     } = signal;
     const payload = this.extractPayload<OnboardingBody>(value);
     const language = payload?.language ?? this.body?.language;
-    this.pulse(
-      AssistantSignalType.PREPARE,
-      {
+    this.onboardingRenderedInContext = true;
+    const isAlreadyAssistantReady =
+      this.body?.status === 'assistant-ready' ||
+      Boolean(this.syncedAssistantReadyLanguage);
+    if (isAlreadyAssistantReady && !DocumentPip.isOpen()) {
+      const readyLanguage = language ?? this.syncedAssistantReadyLanguage;
+      this.pulse(
+        OnboardingSignalType.READY,
+        {
+          ...(readyLanguage && { language: readyLanguage }),
+          ready: true,
+        },
+        `${this.id}:${ONBOARDING_UCA_ID}`,
+      );
+    } else {
+      this.updateDispositionBody({
         ...(language && { language }),
-      },
-      `${this.id}:${ASSISTANT_UCA_ID}`,
-    );
+        status: 'preparing',
+      });
+    }
   }
 
   private handleOnboardingEvent(signal: Signal): void {
@@ -730,13 +1041,10 @@ export class NhikoUca extends Uca<Body> {
   private handleDocumentPipOpened(): void {
     const language = this.pendingIntroduceLanguage ?? this.body?.language;
     this.pendingIntroduceLanguage = undefined;
-    this.pulse(
-      AssistantSignalType.INTRODUCE,
-      {
-        ...(language && { language }),
-      },
-      `${this.id}:${ASSISTANT_UCA_ID}`,
-    );
+    this.updateDispositionBody({
+      ...(language && { language }),
+      status: 'introducing',
+    });
   }
 
   private handleDocumentPipUpdated(): void {
@@ -751,19 +1059,22 @@ export class NhikoUca extends Uca<Body> {
     }
   }
 
+  private handleDocumentPipClosed(): void {
+    this.pendingPresentation = undefined;
+    this.updateDispositionBody({
+      status: 'assistant-ready',
+    });
+  }
+
   private handleAssistantReady(signal: Signal): void {
     const {
       value,
     } = signal;
     const payload = this.extractPayload<AssistantReadyPayload>(value);
-    this.pulse(
-      OnboardingSignalType.READY,
-      {
-        ...(payload?.language && { language: payload.language }),
-        ready: payload?.ready ?? true,
-      },
-      `${this.id}:${ONBOARDING_UCA_ID}`,
-    );
+    this.updateDispositionBody({
+      ...(payload?.language && { language: payload.language }),
+      status: 'assistant-ready',
+    });
   }
 
   private handleAssistantPresented(signal: Signal): void {
@@ -774,8 +1085,13 @@ export class NhikoUca extends Uca<Body> {
     if (payload) {
       this.pendingPresentation = payload;
       this.updateDispositionBody({
+        actions: payload.actions,
+        heading: payload.heading,
         ...(payload.language && { language: payload.language }),
+        presentation: payload.presentation,
+        speakText: payload.speakText,
         status: 'presented',
+        ...(payload.userText && { userText: payload.userText }),
       });
     }
   }
@@ -786,17 +1102,13 @@ export class NhikoUca extends Uca<Body> {
     } = signal;
     const payload = this.extractPayload<AssistantRespondedPayload>(value);
     if (payload) {
-      this.pulse(
-        DocumentPipSignalType.UPDATE,
-        {
-          actions: payload.actions,
-          caption: payload.speakText,
-          mode: 'speaking',
-          speakText: payload.speakText,
-          ...(payload.userText && { userText: payload.userText }),
-        },
-        `${this.id}:${DOCUMENT_PIP_CAPABILITY_ID}`,
-      );
+      this.updateDispositionBody({
+        actions: payload.actions,
+        ...(payload.language && { language: payload.language }),
+        speakText: payload.speakText,
+        status: 'responded',
+        ...(payload.userText && { userText: payload.userText }),
+      });
     }
   }
 
@@ -810,6 +1122,7 @@ export class NhikoUca extends Uca<Body> {
         ...aim,
         body: {
           ...aim.body,
+          ...this.body,
           ...partial,
         },
       },

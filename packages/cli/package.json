@@ -1,0 +1,12 @@
+{
+  "name": "@nhiko/cli",
+  "version": "1.0.0",
+  "type": "module",
+  "bin": {
+    "nhiko": "./bin/nhiko.mjs"
+  },
+  "exports": {
+    ".": "./bin/nhiko.mjs"
+  }
+}
+

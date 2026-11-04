@@ -1,7 +1,3 @@
-import {
-  DocumentPip as DocumentPipDriver,
-  PipEvent,
-} from '@extensio/driver-document-pip';
 import { Capability, type Disposition, type Signal } from '@extensio/uca/core';
 import {
   __ID__,
@@ -27,6 +23,101 @@ import {
   type PipAction,
   type UpdatePayload,
 } from './types.mts';
+
+const PIP_PAGE_HIDE_EVENT = 'pagehide';
+
+class DocumentPipRuntime {
+  private static pipWindow: Window | null = null;
+
+  public static isActive(): boolean {
+    return Boolean(
+      DocumentPipRuntime.pipWindow && !DocumentPipRuntime.pipWindow.closed,
+    );
+  }
+
+  public static async open(options?: {
+    width?: number;
+    height?: number;
+  }): Promise<Window | null> {
+    let resolvedWindow: Window | null = null;
+    if (typeof window !== 'undefined') {
+      const pipApi = (
+        window as Window & {
+          documentPictureInPicture?: {
+            window?: Window | null;
+            requestWindow?: (opts?: {
+              width?: number;
+              height?: number;
+            }) => Promise<Window>;
+          };
+        }
+      ).documentPictureInPicture;
+
+      if (DocumentPipRuntime.isActive() && DocumentPipRuntime.pipWindow) {
+        resolvedWindow = DocumentPipRuntime.pipWindow;
+      } else if (pipApi?.window && !pipApi.window.closed) {
+        DocumentPipRuntime.pipWindow = pipApi.window;
+        resolvedWindow = pipApi.window;
+      } else if (typeof pipApi?.requestWindow === 'function') {
+        try {
+          const requested = await pipApi.requestWindow({
+            height: options?.height,
+            width: options?.width,
+          });
+          DocumentPipRuntime.pipWindow = requested;
+          requested.addEventListener(
+            PIP_PAGE_HIDE_EVENT,
+            () => {
+              if (DocumentPipRuntime.pipWindow === requested) {
+                DocumentPipRuntime.pipWindow = null;
+              }
+            },
+            { once: true },
+          );
+          resolvedWindow = requested;
+        } catch {
+          resolvedWindow = DocumentPipRuntime.openPopupFallback(options);
+        }
+      } else {
+        resolvedWindow = DocumentPipRuntime.openPopupFallback(options);
+      }
+    }
+    return resolvedWindow;
+  }
+
+  private static openPopupFallback(options?: {
+    width?: number;
+    height?: number;
+  }): Window | null {
+    let popupWindow: Window | null = null;
+    if (typeof window !== 'undefined' && typeof window.open === 'function') {
+      const width = options?.width ?? DEFAULT_WIDTH;
+      const height = options?.height ?? DEFAULT_HEIGHT;
+      const features = `popup=yes,width=${width},height=${height}`;
+      popupWindow = window.open('', '_blank', features);
+      if (popupWindow) {
+        DocumentPipRuntime.pipWindow = popupWindow;
+        popupWindow.addEventListener(
+          PIP_PAGE_HIDE_EVENT,
+          () => {
+            if (DocumentPipRuntime.pipWindow === popupWindow) {
+              DocumentPipRuntime.pipWindow = null;
+            }
+          },
+          { once: true },
+        );
+      }
+    }
+    return popupWindow;
+  }
+
+  public static close(): void {
+    if (DocumentPipRuntime.pipWindow && !DocumentPipRuntime.pipWindow.closed) {
+      DocumentPipRuntime.pipWindow.close();
+    }
+    DocumentPipRuntime.pipWindow = null;
+  }
+}
 
 interface CalmTheme {
   label: string;
@@ -95,6 +186,18 @@ const CALM_THEMES: Record<OscillatorMode, CalmTheme> = {
 export class DocumentPip extends Capability<Body> {
   public static readonly __ID__: string = __ID__;
   public static readonly AIM: string = AIM;
+
+  private static activePipWindow: Window | null = null;
+
+  public static isOpen(): boolean {
+    const nativeWindow = (
+      globalThis as unknown as {
+        documentPictureInPicture?: { window?: Window | null };
+      }
+    ).documentPictureInPicture?.window;
+    const candidate = DocumentPip.activePipWindow ?? nativeWindow ?? null;
+    return Boolean(candidate && !candidate.closed);
+  }
 
   public static override disposition: Disposition<Body> = {
     aim: {
@@ -197,8 +300,9 @@ export class DocumentPip extends Capability<Body> {
   }
 
   public override denervate(): void {
-    DocumentPipDriver.close();
+    DocumentPipRuntime.close();
     this.pipWindow = null;
+    DocumentPip.activePipWindow = null;
     super.denervate();
   }
 
@@ -222,19 +326,21 @@ export class DocumentPip extends Capability<Body> {
       this.currentActions = payload.actions;
     }
 
-    const pipWindow = await DocumentPipDriver.open({
+    const pipWindow = await DocumentPipRuntime.open({
       width: payload.width ?? DEFAULT_WIDTH,
       height: payload.height ?? DEFAULT_HEIGHT,
     });
 
     if (pipWindow) {
       this.pipWindow = pipWindow;
+      DocumentPip.activePipWindow = pipWindow;
       this.mountConversationView(pipWindow);
 
       pipWindow.addEventListener(
-        PipEvent.PageHide,
+        PIP_PAGE_HIDE_EVENT,
         () => {
           this.pipWindow = null;
+          DocumentPip.activePipWindow = null;
           this.pulse(SignalType.CLOSED, {
             active: false,
             mode: 'idle',
@@ -288,8 +394,9 @@ export class DocumentPip extends Capability<Body> {
   }
 
   private handleClose(): void {
-    DocumentPipDriver.close();
+    DocumentPipRuntime.close();
     this.pipWindow = null;
+    DocumentPip.activePipWindow = null;
     this.pulse(SignalType.CLOSED, {
       active: false,
       mode: 'idle',

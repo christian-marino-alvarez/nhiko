@@ -1,10 +1,3 @@
-import {
-  Shard as ExtensioShard,
-  property,
-  onChanged,
-  AreaName,
-  type Change,
-} from '@extensio/core';
 import { Capability, type Disposition, type Signal } from '@extensio/uca/core';
 import { __ID__, AIM, DEFAULT_NAMESPACE, DEFAULT_STATUS } from './constants.mts';
 import { bodySchema, mountPayloadSchema } from './schema.mts';
@@ -14,45 +7,6 @@ import {
   type Body,
   type MountPayload,
 } from './types.mts';
-
-class ShardRunner extends ExtensioShard {
-  @property({ storage: AreaName.Session })
-  accessor status: string = DEFAULT_STATUS;
-
-  public onStatusChanged?: (status: string) => void;
-
-  private hostElement?: HTMLElement;
-
-  public constructor(namespace: string) {
-    super(namespace);
-  }
-
-  public override getTagName(): string {
-    const cleanId = this.id.replace(/[^a-z0-9-]/gi, '-').toLowerCase();
-    return `nhiko-shard-${cleanId}`;
-  }
-
-  protected override async _mount(container: HTMLElement): Promise<void> {
-    if (this.hostElement) {
-      return;
-    }
-    const host = document.createElement(this.getTagName());
-    host.attachShadow({ mode: 'open' });
-    container.appendChild(host);
-    this.hostElement = host;
-  }
-
-  protected override _unmount(): void {
-    this.hostElement?.remove();
-    this.hostElement = undefined;
-  }
-
-  @onChanged({ property: 'status', storage: AreaName.Session })
-  public handleStatusChanged(change: Change): void {
-    const statusText = String(change.newValue?.value ?? DEFAULT_STATUS);
-    this.onStatusChanged?.(statusText);
-  }
-}
 
 export class Shard extends Capability<Body> {
   public static readonly __ID__: string = __ID__;
@@ -75,13 +29,6 @@ export class Shard extends Capability<Body> {
         description: Shard.AIM,
         handler: Shard.prototype.handleMount,
       },
-      {
-        signal: SignalType.SYNC,
-        type: DataType.MOUNT_PAYLOAD,
-        schema: mountPayloadSchema,
-        description: Shard.AIM,
-        handler: Shard.prototype.handleSync,
-      },
     ],
     outputs: [
       {
@@ -90,28 +37,21 @@ export class Shard extends Capability<Body> {
         schema: bodySchema,
         description: Shard.AIM,
       },
-      {
-        signal: SignalType.SYNCED,
-        type: DataType.MOUNT_PAYLOAD,
-        schema: mountPayloadSchema,
-        description: Shard.AIM,
-      },
     ],
   };
 
-  private runner?: ShardRunner;
+  private hostElement?: HTMLElement;
+  private domReadyListener?: () => void;
+
+  private static isContentScriptScope(): boolean {
+    return (
+      typeof document !== 'undefined' &&
+      !globalThis.location?.protocol?.endsWith('-extension:')
+    );
+  }
 
   private static resolveReactTo(): string[] {
-    if (
-      typeof document === 'undefined' ||
-      globalThis.location?.protocol?.endsWith('-extension:')
-    ) {
-      return [];
-    }
-    return [
-      SignalType.MOUNT,
-      SignalType.SYNC,
-    ];
+    return Shard.isContentScriptScope() ? [SignalType.MOUNT] : [];
   }
 
   public constructor(id: string = __ID__) {
@@ -119,35 +59,46 @@ export class Shard extends Capability<Body> {
   }
 
   protected override onInnervated(): void {
-    if (
-      typeof document === 'undefined' ||
-      globalThis.location?.protocol?.endsWith('-extension:')
-    ) {
-      return;
+    if (Shard.isContentScriptScope()) {
+      const {
+        namespace = DEFAULT_NAMESPACE,
+      } = this.body ?? {};
+      this.mountHostElement(namespace);
     }
-    const {
-      namespace = DEFAULT_NAMESPACE,
-    } = this.body ?? {};
-    this.startShardRunner(namespace);
   }
 
   public override denervate(): void {
-    if (this.runner) {
-      this.runner.onStatusChanged = undefined;
-      this.runner.unmount();
-      this.runner.stop();
+    if (this.domReadyListener && typeof document !== 'undefined') {
+      document.removeEventListener('DOMContentLoaded', this.domReadyListener);
+      this.domReadyListener = undefined;
     }
+    this.hostElement?.remove();
+    this.hostElement = undefined;
     super.denervate();
   }
 
-  private startShardRunner(namespace: string): void {
-    this.runner ??= new ShardRunner(namespace);
-    this.runner.onStatusChanged = (status: string) => this.emitSynced(status);
-    if (document.body) {
-      void this.runner.mount(document.body);
-      return;
+  private resolveTagName(namespace: string): string {
+    const cleanId = namespace.replace(/[^a-z0-9-]/gi, '-').toLowerCase();
+    return `nhiko-shard-${cleanId}`;
+  }
+
+  private mountHostElement(namespace: string): void {
+    if (!this.hostElement && typeof document !== 'undefined') {
+      if (document.body) {
+        const host = document.createElement(this.resolveTagName(namespace));
+        host.attachShadow({ mode: 'open' });
+        document.body.appendChild(host);
+        this.hostElement = host;
+      } else if (!this.domReadyListener) {
+        this.domReadyListener = () => {
+          this.domReadyListener = undefined;
+          this.mountHostElement(namespace);
+        };
+        document.addEventListener('DOMContentLoaded', this.domReadyListener, {
+          once: true,
+        });
+      }
     }
-    void this.runner.run();
   }
 
   private handleMount(signal: Signal): void {
@@ -155,28 +106,13 @@ export class Shard extends Capability<Body> {
       value,
     } = signal;
     const payload = this.extractPayload<MountPayload>(value);
+    const {
+      namespace = DEFAULT_NAMESPACE,
+    } = this.body ?? {};
+    this.mountHostElement(namespace);
     this.pulse(SignalType.MOUNTED, {
       ...this.body,
       ...payload,
-    });
-  }
-
-  private handleSync(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    const {
-      status = DEFAULT_STATUS,
-    } = this.extractPayload<MountPayload>(value) ?? {};
-    if (!this.runner) {
-      return;
-    }
-    this.runner.status = status;
-  }
-
-  private emitSynced(status: string): void {
-    this.pulse(SignalType.SYNCED, {
-      status,
     });
   }
 }

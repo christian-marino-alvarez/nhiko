@@ -13,8 +13,6 @@ export enum SignalType {
   READY = 'onboarding.ready',
   PRESENT = 'onboarding.present',
   PRESENTED = 'onboarding.presented',
-  SYNC = 'onboarding.sync',
-  SYNCED = 'onboarding.synced',
   EVENT = 'onboarding.event',
 }
 

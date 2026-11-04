@@ -296,6 +296,7 @@ export class ViewUca extends Uca<Body> {
   private pendingRenderPayload?: RenderPayload;
   private awaitingRootSkeletonCreated = false;
   private awaitingRootSkeletonCleared = false;
+  private updatingComponentIds = new Set<string>();
   private streamCompleted = true;
   private skeletonActive = false;
   private fallbackApplied = false;
@@ -593,6 +594,7 @@ export class ViewUca extends Uca<Body> {
         id,
         ...rest
       } = payload;
+      this.updatingComponentIds.add(id);
       const targetId = `${this.id}:${component}${COMPONENT_SEPARATOR}${id}`;
       this.pulse(
         UPDATE_SIGNALS[component],
@@ -1271,6 +1273,12 @@ export class ViewUca extends Uca<Body> {
     ) {
       this.activeComponent = undefined;
       this.renderNextComponent();
+    } else if (
+      (this.awaitingRootSkeletonCleared &&
+        created?.elementId === rootElementId) ||
+      (created?.elementId && this.updatingComponentIds.has(created.elementId))
+    ) {
+      this.handlePrimitiveUpdated(signal);
     }
   }
 
@@ -1280,6 +1288,9 @@ export class ViewUca extends Uca<Body> {
     } = signal;
     const updated = this.extractPayload<{ elementId?: string }>(value);
     const rootElementId = this.body?.rootElementId ?? ROOT_ELEMENT_ID;
+    if (updated?.elementId) {
+      this.updatingComponentIds.delete(updated.elementId);
+    }
     if (
       this.awaitingRootSkeletonCleared &&
       updated?.elementId === rootElementId

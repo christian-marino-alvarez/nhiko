@@ -1,3 +1,4 @@
+import { assistantActionSchema } from '@nhiko/uca-assistant/schema';
 import { z } from 'zod';
 
 export const statusPayloadSchema = z.object({
@@ -12,6 +13,11 @@ export const bodySchema = z.object({
   source: z.string().optional(),
   language: z.string().optional(),
   status: z.string().optional(),
+  userText: z.string().optional(),
+  speakText: z.string().optional(),
+  actions: z.array(assistantActionSchema).optional(),
+  heading: z.string().optional(),
+  presentation: z.string().optional(),
 });
 
 export type StatusPayload = z.infer<typeof statusPayloadSchema>;

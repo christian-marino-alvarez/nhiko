@@ -1,14 +1,3 @@
-import {
-  Action,
-  AreaName,
-  onChanged,
-  Page as ExtensioPage,
-  property,
-  Runtime,
-  Tabs,
-  type ActionTab,
-  type Change,
-} from '@extensio/core';
 import { Capability, type Disposition, type Signal } from '@extensio/uca/core';
 import {
   __ID__,
@@ -31,21 +20,40 @@ import {
   type RenderPayload,
 } from './types.mts';
 
-class PageRunner extends ExtensioPage {
-  @property({ storage: AreaName.Session })
-  accessor status: string = DEFAULT_STATUS;
+interface ExtensionTab {
+  id?: number;
+  url?: string;
+  pendingUrl?: string;
+}
 
-  public onStatusChanged?: (status: string) => void;
-
-  public constructor(namespace: string) {
-    super(namespace);
-  }
-
-  @onChanged({ property: 'status', storage: AreaName.Session })
-  public handleStatusChanged(change: Change): void {
-    const statusText = String(change.newValue?.value ?? DEFAULT_STATUS);
-    this.onStatusChanged?.(statusText);
-  }
+function resolveExtensionApi(): {
+  runtime?: {
+    getURL?: (path: string) => string;
+  };
+  action?: {
+    onClicked?: {
+      addListener: (listener: (tab: ExtensionTab) => void) => void;
+    };
+  };
+  tabs?: {
+    query?: (queryInfo: { url?: string }) => Promise<ExtensionTab[]>;
+    update?: (
+      tabId: number,
+      updateProperties: { active?: boolean; url?: string },
+    ) => Promise<ExtensionTab | null>;
+    create?: (createProperties: {
+      url: string;
+      active?: boolean;
+    }) => Promise<ExtensionTab | null>;
+  };
+} {
+  const scope = globalThis as unknown as {
+    chrome?: unknown;
+    browser?: unknown;
+  };
+  return (scope.chrome ?? scope.browser ?? {}) as ReturnType<
+    typeof resolveExtensionApi
+  >;
 }
 
 export class Page extends Capability<Body> {
@@ -71,15 +79,8 @@ export class Page extends Capability<Body> {
         type: DataType.RENDER_PAYLOAD,
         schema: renderPayloadSchema,
         description:
-          'Asegurar el contenedor raíz del documento y aplicar el título de la página en el ámbito Page de Extensio',
+          'Asegurar el contenedor raíz del documento y aplicar el título de la página en el ámbito Page',
         handler: Page.prototype.handleRender,
-      },
-      {
-        signal: SignalType.SYNC,
-        type: DataType.RENDER_PAYLOAD,
-        schema: renderPayloadSchema,
-        description: 'Sincronizar el estado de la página en Session Storage',
-        handler: Page.prototype.handleSync,
       },
       {
         signal: SignalType.NAVIGATE,
@@ -95,14 +96,7 @@ export class Page extends Capability<Body> {
         type: DataType.BODY,
         schema: bodySchema,
         description:
-          'Confirmación de que el contenedor raíz del documento y el ámbito Page de Extensio están listos',
-      },
-      {
-        signal: SignalType.SYNCED,
-        type: DataType.RENDER_PAYLOAD,
-        schema: renderPayloadSchema,
-        description:
-          'Notificación de cambio de estado sincronizado desde Session Storage',
+          'Confirmación de que el contenedor raíz del documento y el ámbito Page están listos',
       },
       {
         signal: SignalType.NAVIGATED,
@@ -120,8 +114,6 @@ export class Page extends Capability<Body> {
       },
     ],
   };
-
-  private runner?: PageRunner;
 
   private static isServiceWorker(): boolean {
     return typeof document === 'undefined';
@@ -144,7 +136,6 @@ export class Page extends Capability<Body> {
     return isActive
       ? [
           SignalType.RENDER,
-          SignalType.SYNC,
           SignalType.NAVIGATE,
         ]
       : [];
@@ -156,31 +147,17 @@ export class Page extends Capability<Body> {
 
   protected override onInnervated(): void {
     const {
-      namespace = DEFAULT_NAMESPACE,
       rootElementId = ROOT_ELEMENT_ID,
     } = this.body ?? {};
     if (Page.isServiceWorker()) {
-      this.runner ??= new PageRunner(namespace);
-      void this.runner.run();
       Page.activeServiceWorkerPage = this;
       Page.registerServiceWorkerActionListener();
     } else if (Page.isExtensionPage()) {
-      this.runner ??= new PageRunner(namespace);
-      this.runner.onStatusChanged = (status: string) => this.emitSynced(status);
-      void this.runner.run().then(() => {
-        if (this.runner?.status) {
-          this.emitSynced(this.runner.status);
-        }
-      });
       this.ensureRootElement(rootElementId);
     }
   }
 
   public override denervate(): void {
-    if (this.runner) {
-      this.runner.onStatusChanged = undefined;
-      this.runner.stop();
-    }
     if (Page.activeServiceWorkerPage === this) {
       Page.activeServiceWorkerPage = undefined;
     }
@@ -190,8 +167,9 @@ export class Page extends Capability<Body> {
   private static registerServiceWorkerActionListener(): void {
     if (!Page.actionListenerRegistered) {
       Page.actionListenerRegistered = true;
+      const api = resolveExtensionApi();
       try {
-        Action.onClicked.addListener((tab: ActionTab) => {
+        api.action?.onClicked?.addListener((tab: ExtensionTab) => {
           Page.activeServiceWorkerPage?.handleToolbarActionClicked(tab);
         });
       } catch {
@@ -200,12 +178,11 @@ export class Page extends Capability<Body> {
     }
   }
 
-  private handleToolbarActionClicked(tab: ActionTab): void {
-    const status = this.runner?.status ?? this.body?.status ?? DEFAULT_STATUS;
-    const targetPath =
-      status === 'ready' || status === 'presented'
-        ? ONBOARDING_PAGE_PATH
-        : SETUP_PAGE_PATH;
+  private handleToolbarActionClicked(tab: ExtensionTab): void {
+    const status = this.body?.status ?? DEFAULT_STATUS;
+    const isSetupRequired =
+      status === 'loading' || status === 'install' || status === 'update';
+    const targetPath = isSetupRequired ? SETUP_PAGE_PATH : ONBOARDING_PAGE_PATH;
     this.pulse(SignalType.ACTION_CLICKED, {
       path: targetPath,
       status,
@@ -225,28 +202,13 @@ export class Page extends Capability<Body> {
         payload.rootElementId ?? this.body?.rootElementId ?? ROOT_ELEMENT_ID;
       this.ensureRootElement(rootElementId);
       this.applyDocumentTitle(payload.title ?? this.body?.title);
-      const activeStatus =
-        this.runner?.propsLoaded && this.runner.status
-          ? this.runner.status
-          : payload.status ?? this.body?.status;
+      const activeStatus = payload.status ?? this.body?.status;
       this.pulse(SignalType.RENDERED, {
         ...this.body,
         ...payload,
         rootElementId,
         ...(activeStatus && { status: activeStatus }),
       });
-    }
-  }
-
-  private handleSync(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    const {
-      status = DEFAULT_STATUS,
-    } = this.extractPayload<RenderPayload>(value) ?? {};
-    if (this.runner) {
-      this.runner.status = status;
     }
   }
 
@@ -258,9 +220,6 @@ export class Page extends Capability<Body> {
       path,
       status,
     } = this.extractPayload<RenderPayload>(value) ?? {};
-    if (status && this.runner) {
-      this.runner.status = status;
-    }
     if (path) {
       if (Page.isServiceWorker()) {
         this.pulse(SignalType.NAVIGATED, {
@@ -280,38 +239,47 @@ export class Page extends Capability<Body> {
   }
 
   private async openOrRedirectExtensionPage(path: string): Promise<void> {
+    const api = resolveExtensionApi();
     const cleanPath = path.startsWith('/') ? path.slice(1) : path;
     let targetUrl = cleanPath;
     let baseExtensionUrl = '';
     try {
-      targetUrl = Runtime.getURL(cleanPath);
-      baseExtensionUrl = Runtime.getURL('surface/pages/');
+      if (api.runtime?.getURL) {
+        targetUrl = api.runtime.getURL(cleanPath);
+        baseExtensionUrl = api.runtime.getURL('surface/pages/');
+      }
     } catch {
       targetUrl = cleanPath;
     }
 
-    const existingTarget = await Tabs.query({ url: targetUrl });
-    const exactMatch = existingTarget.find((tab) => typeof tab.id === 'number');
-    if (exactMatch && typeof exactMatch.id === 'number') {
-      await Tabs.update(exactMatch.id, { active: true });
-    } else {
-      const allTabs = baseExtensionUrl ? await Tabs.query({}) : [];
-      const openSurfaceTab = baseExtensionUrl
-        ? allTabs.find((tab) => {
-            const candidate = tab.url ?? tab.pendingUrl ?? '';
-            return (
-              typeof tab.id === 'number' &&
-              candidate.startsWith(baseExtensionUrl)
-            );
-          })
-        : undefined;
-      if (openSurfaceTab && typeof openSurfaceTab.id === 'number') {
-        await Tabs.update(openSurfaceTab.id, {
-          active: true,
-          url: targetUrl,
-        });
+    if (api.tabs?.query) {
+      const existingTarget = await api.tabs.query({ url: targetUrl });
+      const exactMatch = existingTarget.find((tab) => typeof tab.id === 'number');
+      if (exactMatch && typeof exactMatch.id === 'number' && api.tabs.update) {
+        await api.tabs.update(exactMatch.id, { active: true });
       } else {
-        await Tabs.openOrFocus(targetUrl);
+        const allTabs = baseExtensionUrl ? await api.tabs.query({}) : [];
+        const openSurfaceTab = baseExtensionUrl
+          ? allTabs.find((tab) => {
+              const candidate = tab.url ?? tab.pendingUrl ?? '';
+              return (
+                typeof tab.id === 'number' &&
+                candidate.startsWith(baseExtensionUrl)
+              );
+            })
+          : undefined;
+        if (
+          openSurfaceTab &&
+          typeof openSurfaceTab.id === 'number' &&
+          api.tabs.update
+        ) {
+          await api.tabs.update(openSurfaceTab.id, {
+            active: true,
+            url: targetUrl,
+          });
+        } else if (api.tabs.create) {
+          await api.tabs.create({ active: true, url: targetUrl });
+        }
       }
     }
   }
@@ -337,11 +305,4 @@ export class Page extends Capability<Body> {
     }
     return element;
   }
-
-  private emitSynced(status: string): void {
-    this.pulse(SignalType.SYNCED, {
-      status,
-    });
-  }
 }
-

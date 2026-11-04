@@ -2,13 +2,9 @@
   "name": "@nhiko/uca-application",
   "version": "1.0.0",
   "type": "module",
-  "extensio": {
-    "type": "module",
-    "rootPath": "../../.."
-  },
   "scripts": {
-    "build": "ext build --browsers chrome --no-launch --non-interactive",
-    "dev": "ext dev --browsers chrome"
+    "build": "node ../../cli/bin/nhiko.mjs build --browsers chrome --no-launch --non-interactive",
+    "dev": "node ../../cli/bin/nhiko.mjs dev --browsers chrome"
   },
   "exports": {
     ".": "./src/index.mts",

@@ -7,8 +7,6 @@ export type {
 export enum SignalType {
   RENDER = 'page.render',
   RENDERED = 'page.rendered',
-  SYNC = 'page.sync',
-  SYNCED = 'page.synced',
   NAVIGATE = 'page.navigate',
   NAVIGATED = 'page.navigated',
   ACTION_CLICKED = 'page.action-clicked',
@@ -19,4 +17,3 @@ export enum DataType {
   RENDER_PAYLOAD = 'RenderPayload',
   ACTION_CLICKED_PAYLOAD = 'ActionClickedPayload',
 }
-

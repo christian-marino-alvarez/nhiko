@@ -11,8 +11,6 @@ export enum SignalType {
   RENDERED = 'setup.rendered',
   COMPLETED = 'setup.completed',
   NAVIGATE = 'setup.navigate',
-  SYNC = 'setup.sync',
-  SYNCED = 'setup.synced',
 }
 
 export enum DataType {
@@ -21,4 +19,3 @@ export enum DataType {
   COMPLETED_PAYLOAD = 'CompletedPayload',
   NAVIGATE_PAYLOAD = 'NavigatePayload',
 }
-

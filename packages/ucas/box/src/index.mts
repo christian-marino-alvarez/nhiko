@@ -39,6 +39,7 @@ import {
 
 export class Box extends Uca<Body> {
   public static override purpose: string = DEFAULT_PURPOSE;
+  private isUpdating = false;
 
   public static override disposition: Disposition<Body> = {
     aim: {
@@ -363,6 +364,7 @@ export class Box extends Uca<Body> {
       value,
     } = signal;
     const payload = this.extractPayload<Body>(value);
+    this.isUpdating = false;
     this.replaceDispositionBody({
       ...payload,
       source,
@@ -375,6 +377,7 @@ export class Box extends Uca<Body> {
       value,
     } = signal;
     const payload = this.extractPayload<Body>(value);
+    this.isUpdating = true;
     this.replaceDispositionBody({
       ...this.body,
       ...payload,
@@ -473,9 +476,12 @@ export class Box extends Uca<Body> {
           elementId,
         });
         break;
-      default:
-        this.pulse(SignalType.CREATED, this.body);
+      default: {
+        const signalType = this.isUpdating ? SignalType.UPDATED : SignalType.CREATED;
+        this.isUpdating = false;
+        this.pulse(signalType, this.body);
         break;
+      }
     }
   }
 
@@ -503,7 +509,9 @@ export class Box extends Uca<Body> {
     const {
       dimensions,
     } = this.extractPayload<Body>(value) ?? {};
-    this.pulse(SignalType.CREATED, {
+    const signalType = this.isUpdating ? SignalType.UPDATED : SignalType.CREATED;
+    this.isUpdating = false;
+    this.pulse(signalType, {
       ...this.body,
       ...(dimensions && {
         dimensions,
@@ -512,7 +520,9 @@ export class Box extends Uca<Body> {
   }
 
   private handleSkeletonRemoved(): void {
-    this.pulse(SignalType.CREATED, this.body);
+    const signalType = this.isUpdating ? SignalType.UPDATED : SignalType.CREATED;
+    this.isUpdating = false;
+    this.pulse(signalType, this.body);
   }
 
   private handleCssRemoved(signal: Signal): void {

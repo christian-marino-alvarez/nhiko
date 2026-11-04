@@ -16,6 +16,7 @@ export const DEFAULT_AIM_BODY = {
   language: DEFAULT_LANGUAGE,
 } as const;
 
+export const COMMUNICATION_CAPABILITY_ID = 'communication';
 export const ENGINE_CAPABILITY_ID = 'engine';
 export const SHARD_CAPABILITY_ID = 'shard';
 export const TELEMETRY_CAPABILITY_ID = 'telemetry';

@@ -65,6 +65,10 @@ export const abortPayloadSchema = z.object({
 export const preparePayloadSchema = z.object({
   sessionId: z.string().optional(),
   systemInstruction: z.string().optional(),
+  outputSchema: z.union([
+    z.instanceof(z.ZodType),
+    jsonSchema,
+  ]).optional(),
 }).optional();
 
 export const progressResultSchema = z.object({

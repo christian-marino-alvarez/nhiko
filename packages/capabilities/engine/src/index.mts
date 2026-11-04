@@ -1,13 +1,3 @@
-import {
-  Engine as ExtensioEngine,
-  Context as ExtensioContext,
-  Reason,
-  Runtime,
-  Tabs,
-  property,
-  AreaName,
-  type OnInstalledReasonType,
-} from '@extensio/core';
 import { Capability, type Disposition, type Signal } from '@extensio/uca/core';
 import {
   __ID__,
@@ -18,66 +8,106 @@ import {
   SETUP_PAGE_PATH,
 } from './constants.mts';
 import {
+  actionClickedPayloadSchema,
   installedPayloadSchema,
-  updatePayloadSchema,
+  openPayloadSchema,
 } from './schema.mts';
 import {
   DataType,
   SignalType,
   type Body,
-  type UpdatePayload,
+  type OpenPayload,
 } from './types.mts';
 
-class EngineRunner extends ExtensioEngine {
-  @property({ storage: AreaName.Session })
-  accessor disposition: Record<string, unknown> | null = null;
-
-  @property({ storage: AreaName.Session })
-  accessor status: string = DEFAULT_STATUS;
-
-  @property({ storage: AreaName.Session })
-  accessor installedReason: string = '';
-
-  public onRuntimeInstalled?: (reason: OnInstalledReasonType) => void;
-
-  public constructor(namespace: string) {
-    super(namespace);
-  }
-
-  public override async start(): Promise<void> {
-    await this.createContext('./context.mts', {
-      reasons: [
-        Reason.Workers,
-        Reason.AudioPlayback,
-        Reason.UserMedia,
-        Reason.WebRTC,
-      ],
-      justification:
-        'Ejecutar el contexto Offscreen del ámbito Engine para la aplicación NhikoUca',
-    });
-  }
-
-  public override onInstalled(details: { reason: OnInstalledReasonType }): void {
-    this.installedReason = details.reason;
-    this.onRuntimeInstalled?.(details.reason);
-  }
+interface ExtensionTab {
+  id?: number;
+  url?: string;
+  pendingUrl?: string;
 }
 
-class EngineContextRunner extends ExtensioContext {
-  @property({ storage: AreaName.Session })
-  accessor disposition: Record<string, unknown> | null = null;
+interface InstalledDetails {
+  reason: string;
+}
 
-  @property({ storage: AreaName.Session })
-  accessor status: string = DEFAULT_STATUS;
+const CHANNEL_LOAD_CONTEXT = 'channel::load-context';
+const OFFSCREEN_REASONS = [
+  'WORKERS',
+  'AUDIO_PLAYBACK',
+  'USER_MEDIA',
+  'WEB_RTC',
+] as const;
+const OFFSCREEN_JUSTIFICATION =
+  'Ejecutar el contexto Offscreen del ámbito Engine para la aplicación NhikoUca';
 
-  public constructor(namespace: string) {
-    super(namespace);
-  }
+function resolveExtensionApi(): {
+  runtime?: {
+    getURL?: (path: string) => string;
+    getContexts?: (filter: { contextTypes: string[] }) => Promise<unknown[]>;
+    ContextType?: { OFFSCREEN_DOCUMENT?: string };
+    sendMessage?: (message: unknown) => Promise<unknown>;
+    onMessage?: {
+      addListener: (
+        listener: (
+          message: unknown,
+          sender: unknown,
+          sendResponse: (response: unknown) => void,
+        ) => boolean | void,
+      ) => void;
+    };
+    onInstalled?: {
+      addListener: (listener: (details: InstalledDetails) => void) => void;
+      removeListener: (listener: (details: InstalledDetails) => void) => void;
+    };
+  };
+  action?: {
+    onClicked?: {
+      addListener: (listener: (tab: ExtensionTab) => void) => void;
+      removeListener: (listener: (tab: ExtensionTab) => void) => void;
+    };
+  };
+  offscreen?: {
+    createDocument?: (options: {
+      url: string;
+      reasons: readonly string[];
+      justification: string;
+    }) => Promise<void>;
+    closeDocument?: () => Promise<void>;
+    hasDocument?: () => Promise<boolean>;
+  };
+  tabs?: {
+    query?: (queryInfo: {
+      url?: string;
+      active?: boolean;
+      lastFocusedWindow?: boolean;
+    }) => Promise<ExtensionTab[]>;
+    update?: (
+      tabId: number,
+      updateProperties: { active?: boolean; url?: string },
+    ) => Promise<ExtensionTab | null>;
+    create?: (createProperties: {
+      url: string;
+      active?: boolean;
+    }) => Promise<ExtensionTab | null>;
+  };
+} {
+  const scope = globalThis as unknown as {
+    chrome?: unknown;
+    browser?: unknown;
+  };
+  return (scope.chrome ?? scope.browser ?? {}) as ReturnType<
+    typeof resolveExtensionApi
+  >;
 }
 
 export class Engine extends Capability<Body> {
   public static readonly __ID__: string = __ID__;
   public static readonly AIM: string = AIM;
+
+  private static readonly sharedContexts = new Set<string>();
+  private static contextListenerRegistered = false;
+  private static actionListenerRegistered = false;
+  private static creatingOffscreen = false;
+  private static activeServiceWorkerEngine?: Engine;
 
   public static override disposition: Disposition<Body> = {
     aim: {
@@ -91,27 +121,19 @@ export class Engine extends Capability<Body> {
     inputs: [
       {
         signal: SignalType.INSTALL,
-        type: DataType.UPDATE_PAYLOAD,
-        schema: updatePayloadSchema,
+        type: DataType.OPEN_PAYLOAD,
+        schema: openPayloadSchema,
         description:
-          'Persistir la disposición tras la instalación inicial de la extensión y abrir la página de Setup',
+          'Abrir la página inicial (Setup o Onboarding si el modelo local ya está disponible) tras la instalación de la extensión',
         handler: Engine.prototype.handleInstall,
       },
       {
         signal: SignalType.UPGRADE,
-        type: DataType.UPDATE_PAYLOAD,
-        schema: updatePayloadSchema,
+        type: DataType.OPEN_PAYLOAD,
+        schema: openPayloadSchema,
         description:
-          'Persistir la disposición tras la actualización de la extensión y abrir la página de Setup',
+          'Abrir la página inicial (Setup o Onboarding si el modelo local ya está disponible) tras la actualización de la extensión',
         handler: Engine.prototype.handleUpgrade,
-      },
-      {
-        signal: SignalType.UPDATE,
-        type: DataType.UPDATE_PAYLOAD,
-        schema: updatePayloadSchema,
-        description:
-          'Persistir la disposición y el estado en Session Storage del Engine',
-        handler: Engine.prototype.handleUpdate,
       },
     ],
     outputs: [
@@ -123,36 +145,33 @@ export class Engine extends Capability<Body> {
           'Señal emitida cuando la extensión se instala o actualiza en el navegador (Runtime.onInstalled)',
       },
       {
-        signal: SignalType.UPDATED,
-        type: DataType.UPDATE_PAYLOAD,
-        schema: updatePayloadSchema,
+        signal: SignalType.OPENED,
+        type: DataType.OPEN_PAYLOAD,
+        schema: openPayloadSchema,
         description:
-          'Confirmación de que la disposición y el estado se han guardado en Session Storage',
+          'Confirmación de la apertura o enfoque de la página de Setup o de Onboarding en el ámbito Engine',
+      },
+      {
+        signal: SignalType.ACTION_CLICKED,
+        type: DataType.ACTION_CLICKED_PAYLOAD,
+        schema: actionClickedPayloadSchema,
+        description:
+          'Señal emitida cuando el usuario hace clic en el icono de la extensión en la barra de herramientas',
       },
     ],
   };
 
-  private runner?: EngineRunner | EngineContextRunner;
+  private onInstalledListener?: (details: InstalledDetails) => void;
 
   private static isServiceWorker(): boolean {
     return typeof document === 'undefined';
   }
 
-  private static isOffscreenContext(): boolean {
-    return (
-      typeof document !== 'undefined' &&
-      Boolean(globalThis.location?.pathname?.endsWith('/engine/offscreen.html'))
-    );
-  }
-
   private static resolveReactTo(): string[] {
-    const isActiveContext =
-      Engine.isServiceWorker() || Engine.isOffscreenContext();
-    return isActiveContext
+    return Engine.isServiceWorker()
       ? [
           SignalType.INSTALL,
           SignalType.UPGRADE,
-          SignalType.UPDATE,
         ]
       : [];
   }
@@ -162,38 +181,226 @@ export class Engine extends Capability<Body> {
   }
 
   protected override onInnervated(): void {
-    const {
-      namespace = DEFAULT_NAMESPACE,
-    } = this.body ?? {};
     if (Engine.isServiceWorker()) {
-      this.startServiceWorkerRunner(namespace);
-    } else if (Engine.isOffscreenContext()) {
-      this.startOffscreenRunner(namespace);
+      this.startServiceWorkerLifecycle();
     }
   }
 
   public override denervate(): void {
-    if (this.runner) {
-      if (this.runner instanceof EngineRunner) {
-        this.runner.onRuntimeInstalled = undefined;
+    const api = resolveExtensionApi();
+    if (this.onInstalledListener) {
+      try {
+        api.runtime?.onInstalled?.removeListener(this.onInstalledListener);
+      } catch {
+        // Ignore in non-extension environments
       }
-      this.runner.stop();
+      this.onInstalledListener = undefined;
+    }
+    if (Engine.activeServiceWorkerEngine === this) {
+      Engine.activeServiceWorkerEngine = undefined;
     }
     super.denervate();
   }
 
-  private startServiceWorkerRunner(namespace: string): void {
-    const swRunner = new EngineRunner(namespace);
-    swRunner.onRuntimeInstalled = (reason: OnInstalledReasonType) =>
-      this.emitInstalled(reason);
-    this.runner = swRunner;
-    void swRunner.run();
+  private startServiceWorkerLifecycle(): void {
+    Engine.activeServiceWorkerEngine = this;
+    Engine.registerContextLoaderListener();
+    Engine.registerServiceWorkerActionListener();
+    this.registerInstalledListener();
+    void this.createContext('./context.mts', {
+      justification: OFFSCREEN_JUSTIFICATION,
+      reasons: OFFSCREEN_REASONS,
+    });
   }
 
-  private startOffscreenRunner(namespace: string): void {
-    const ctxRunner = new EngineContextRunner(namespace);
-    this.runner = ctxRunner;
-    void ctxRunner.run();
+  private registerInstalledListener(): void {
+    if (!this.onInstalledListener) {
+      const api = resolveExtensionApi();
+      this.onInstalledListener = (details: InstalledDetails) => {
+        if (details?.reason) {
+          this.emitInstalled(details.reason);
+        }
+      };
+      try {
+        api.runtime?.onInstalled?.addListener(this.onInstalledListener);
+      } catch {
+        // Ignore in non-extension environments
+      }
+    }
+  }
+
+  private static registerContextLoaderListener(): void {
+    if (!Engine.contextListenerRegistered) {
+      Engine.contextListenerRegistered = true;
+      const api = resolveExtensionApi();
+      try {
+        api.runtime?.onMessage?.addListener((rawMessage, _sender, sendResponse) => {
+          const message = rawMessage as
+            | {
+                channel?: string;
+                data?: { command?: string };
+              }
+            | undefined;
+          const command = message?.data?.command;
+          const isLoadRequest =
+            Boolean(message && message.channel === CHANNEL_LOAD_CONTEXT) &&
+            (command === 'ready' || command === 'load-context');
+          if (isLoadRequest) {
+            sendResponse({
+              channel: CHANNEL_LOAD_CONTEXT,
+              data: {
+                command: 'load-context',
+                payload: {
+                  paths: Array.from(Engine.sharedContexts),
+                },
+              },
+            });
+          }
+          return false;
+        });
+      } catch {
+        // Ignore in non-extension environments
+      }
+    }
+  }
+
+  private static registerServiceWorkerActionListener(): void {
+    if (!Engine.actionListenerRegistered) {
+      Engine.actionListenerRegistered = true;
+      const api = resolveExtensionApi();
+      try {
+        api.action?.onClicked?.addListener((tab: ExtensionTab) => {
+          Engine.activeServiceWorkerEngine?.handleToolbarActionClicked(tab);
+        });
+      } catch {
+        // Ignore in non-extension environments
+      }
+    }
+  }
+
+  private resolveContextUrl(path: string): string {
+    const api = resolveExtensionApi();
+    let resolvedUrl = path;
+    const isAbsoluteProtocol =
+      path.startsWith('chrome-extension://') ||
+      path.startsWith('moz-extension://') ||
+      path.startsWith('safari-web-extension://') ||
+      path.startsWith('http://') ||
+      path.startsWith('https://');
+    if (!isAbsoluteProtocol) {
+      let clean = path.trim().replace(/\.m?ts$/, '.mjs');
+      if (clean.startsWith('src/')) {
+        clean = clean.slice('src/'.length);
+      } else if (clean.startsWith('./')) {
+        clean = `engine/${clean.slice(2)}`;
+      } else if (clean.startsWith('/')) {
+        clean = clean.slice(1);
+      }
+      try {
+        resolvedUrl = api.runtime?.getURL ? api.runtime.getURL(clean) : clean;
+      } catch {
+        resolvedUrl = clean;
+      }
+    }
+    return resolvedUrl;
+  }
+
+  public async createContext(
+    path: string,
+    options: {
+      reasons?: readonly string[];
+      justification?: string;
+    } = {},
+  ): Promise<void> {
+    Engine.registerContextLoaderListener();
+    const resolvedPath = this.resolveContextUrl(path);
+    Engine.sharedContexts.add(resolvedPath);
+
+    const api = resolveExtensionApi();
+    let offscreenUrl = 'engine/offscreen.html';
+    try {
+      if (api.runtime?.getURL) {
+        offscreenUrl = api.runtime.getURL('engine/offscreen.html');
+      }
+    } catch {
+      offscreenUrl = 'engine/offscreen.html';
+    }
+
+    await Engine.ensureOffscreenDocument({
+      justification: options.justification ?? OFFSCREEN_JUSTIFICATION,
+      reasons: options.reasons ?? OFFSCREEN_REASONS,
+      url: offscreenUrl,
+    });
+
+    try {
+      await api.runtime?.sendMessage?.({
+        channel: CHANNEL_LOAD_CONTEXT,
+        data: {
+          command: 'load-context',
+          payload: {
+            path: resolvedPath,
+            paths: Array.from(Engine.sharedContexts),
+          },
+        },
+      });
+    } catch {
+      // Offscreen context-loader pulls Engine.sharedContexts on 'ready'
+    }
+  }
+
+  private static async ensureOffscreenDocument(options: {
+    url: string;
+    reasons: readonly string[];
+    justification: string;
+  }): Promise<void> {
+    const api = resolveExtensionApi();
+    if (api.offscreen?.createDocument) {
+      const offscreenContextType =
+        api.runtime?.ContextType?.OFFSCREEN_DOCUMENT ?? 'OFFSCREEN_DOCUMENT';
+      const existing = api.runtime?.getContexts
+        ? await api.runtime.getContexts({
+            contextTypes: [offscreenContextType],
+          })
+        : [];
+      if (existing.length === 0 && !Engine.creatingOffscreen) {
+        Engine.creatingOffscreen = true;
+        try {
+          const recheck = api.runtime?.getContexts
+            ? await api.runtime.getContexts({
+                contextTypes: [offscreenContextType],
+              })
+            : [];
+          if (recheck.length === 0) {
+            await api.offscreen.createDocument({
+              justification: options.justification,
+              reasons: options.reasons,
+              url: options.url,
+            });
+          }
+        } catch {
+          // Ignore duplicate offscreen creation races
+        } finally {
+          Engine.creatingOffscreen = false;
+        }
+      }
+    }
+  }
+
+  private handleToolbarActionClicked(tab: ExtensionTab): void {
+    void this.openFromToolbarAction(tab);
+  }
+
+  private async openFromToolbarAction(tab: ExtensionTab): Promise<void> {
+    const modelReady = await Engine.isLocalModelAlreadyDownloaded();
+    const targetPath = modelReady ? ONBOARDING_PAGE_PATH : SETUP_PAGE_PATH;
+    const status = modelReady ? 'ready' : 'loading';
+    await this.openOrRedirectExtensionPage(targetPath);
+    this.pulse(SignalType.ACTION_CLICKED, {
+      path: targetPath,
+      status,
+      tabId: tab.id,
+      url: tab.url,
+    });
   }
 
   private handleInstall(signal: Signal): void {
@@ -201,20 +408,11 @@ export class Engine extends Capability<Body> {
       value,
     } = signal;
     const {
-      disposition,
       path = SETUP_PAGE_PATH,
       status,
-    } = this.extractPayload<UpdatePayload>(value) ?? {};
-    if (this.runner) {
-      this.applyRunnerState(disposition, status);
-    }
-    this.pulse(SignalType.UPDATED, {
-      disposition,
-      path,
-      status,
-    });
+    } = this.extractPayload<OpenPayload>(value) ?? {};
     if (Engine.isServiceWorker()) {
-      void this.resolveAndOpenExtensionPage(path);
+      void this.resolveAndOpenExtensionPage(path, status);
     }
   }
 
@@ -223,78 +421,32 @@ export class Engine extends Capability<Body> {
       value,
     } = signal;
     const {
-      disposition,
       path = SETUP_PAGE_PATH,
       status,
-    } = this.extractPayload<UpdatePayload>(value) ?? {};
-    if (this.runner) {
-      this.applyRunnerState(disposition, status);
-    }
-    this.pulse(SignalType.UPDATED, {
-      disposition,
-      path,
-      status,
-    });
+    } = this.extractPayload<OpenPayload>(value) ?? {};
     if (Engine.isServiceWorker()) {
-      void this.resolveAndOpenExtensionPage(path);
+      void this.resolveAndOpenExtensionPage(path, status);
     }
   }
 
-  private handleUpdate(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    const {
-      disposition,
-      status,
-    } = this.extractPayload<UpdatePayload>(value) ?? {};
-    if (this.runner) {
-      this.applyRunnerState(disposition, status);
-      this.pulse(SignalType.UPDATED, {
-        disposition,
-        status,
-      });
-    }
-  }
-
-  private applyRunnerState(
-    disposition?: Record<string, unknown>,
-    status?: string,
-  ): void {
-    if (this.runner) {
-      if (disposition) {
-        this.runner.disposition = disposition;
-      }
-      if (status) {
-        this.runner.status = status;
-      }
-    }
-  }
-
-  private async resolveAndOpenExtensionPage(requestedPath: string): Promise<void> {
+  private async resolveAndOpenExtensionPage(
+    requestedPath: string,
+    requestedStatus?: string,
+  ): Promise<void> {
     let targetPath = requestedPath;
+    let resolvedStatus = requestedStatus ?? DEFAULT_STATUS;
     if (requestedPath === SETUP_PAGE_PATH) {
       const modelReady = await Engine.isLocalModelAlreadyDownloaded();
+      resolvedStatus = modelReady ? 'ready' : 'loading';
       if (modelReady) {
-        if (this.runner) {
-          this.runner.status = 'ready';
-          void this.runner.waitingLoadProps().then(() => {
-            if (this.runner) {
-              this.runner.status = 'ready';
-            }
-          });
-        }
         targetPath = ONBOARDING_PAGE_PATH;
-      } else if (this.runner) {
-        this.runner.status = 'loading';
-        void this.runner.waitingLoadProps().then(() => {
-          if (this.runner) {
-            this.runner.status = 'loading';
-          }
-        });
       }
     }
     await this.openOrRedirectExtensionPage(targetPath);
+    this.pulse(SignalType.OPENED, {
+      path: targetPath,
+      status: resolvedStatus,
+    });
   }
 
   private static async isLocalModelAlreadyDownloaded(): Promise<boolean> {
@@ -318,29 +470,26 @@ export class Engine extends Capability<Body> {
   }
 
   private async openOrRedirectExtensionPage(path: string): Promise<void> {
+    const api = resolveExtensionApi();
     const cleanPath = path.startsWith('/') ? path.slice(1) : path;
     let targetUrl = cleanPath;
     let baseExtensionUrl = '';
-    let resolvedRuntimeUrl = false;
     try {
-      targetUrl = Runtime.getURL(cleanPath);
-      baseExtensionUrl = Runtime.getURL('surface/pages/');
-      resolvedRuntimeUrl = true;
+      if (api.runtime?.getURL) {
+        targetUrl = api.runtime.getURL(cleanPath);
+        baseExtensionUrl = api.runtime.getURL('surface/pages/');
+      }
     } catch {
-      resolvedRuntimeUrl = false;
+      targetUrl = cleanPath;
     }
 
-    if (!resolvedRuntimeUrl) {
-      if (this.runner instanceof EngineRunner) {
-        await this.runner.openPage(cleanPath);
-      }
-    } else {
-      const existingTarget = await Tabs.query({ url: targetUrl });
+    if (api.tabs?.query) {
+      const existingTarget = await api.tabs.query({ url: targetUrl });
       const exactMatch = existingTarget.find((tab) => typeof tab.id === 'number');
-      if (exactMatch && typeof exactMatch.id === 'number') {
-        await Tabs.update(exactMatch.id, { active: true });
+      if (exactMatch && typeof exactMatch.id === 'number' && api.tabs.update) {
+        await api.tabs.update(exactMatch.id, { active: true });
       } else {
-        const allTabs = baseExtensionUrl ? await Tabs.query({}) : [];
+        const allTabs = baseExtensionUrl ? await api.tabs.query({}) : [];
         const openSurfaceTab = baseExtensionUrl
           ? allTabs.find((tab) => {
               const candidate = tab.url ?? tab.pendingUrl ?? '';
@@ -350,22 +499,25 @@ export class Engine extends Capability<Body> {
               );
             })
           : undefined;
-        if (openSurfaceTab && typeof openSurfaceTab.id === 'number') {
-          await Tabs.update(openSurfaceTab.id, {
+        if (
+          openSurfaceTab &&
+          typeof openSurfaceTab.id === 'number' &&
+          api.tabs.update
+        ) {
+          await api.tabs.update(openSurfaceTab.id, {
             active: true,
             url: targetUrl,
           });
-        } else {
-          await Tabs.openOrFocus(targetUrl);
+        } else if (api.tabs.create) {
+          await api.tabs.create({ active: true, url: targetUrl });
         }
       }
     }
   }
 
-  private emitInstalled(reason: OnInstalledReasonType): void {
+  private emitInstalled(reason: string): void {
     this.pulse(SignalType.INSTALLED, {
       reason,
     });
   }
 }
-

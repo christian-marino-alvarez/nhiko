@@ -11,7 +11,6 @@ import {
 import {
   DataType as PageDataType,
   SignalType as PageSignalType,
-  type RenderPayload as PageRenderPayload,
 } from '@nhiko/capability-page/types';
 import { Prompt } from '@nhiko/capability-prompt';
 import {
@@ -130,28 +129,12 @@ export class SetupUca extends Uca<Body> {
         handler: SetupUca.prototype.handleNavigate,
       },
       {
-        signal: SignalType.SYNC,
-        type: DataType.RENDER_PAYLOAD,
-        schema: renderPayloadSchema,
-        description:
-          'Sincronizar el estado de la instalación en Session Storage a través de Page',
-        handler: SetupUca.prototype.handleSync,
-      },
-      {
         signal: PageSignalType.RENDERED,
         type: PageDataType.BODY,
         schema: pageBodySchema,
         description:
           'Delegar a ViewUca el renderizado de la tarjeta de instalación una vez asegurado #setup-root',
         handler: SetupUca.prototype.handlePageRendered,
-      },
-      {
-        signal: PageSignalType.SYNCED,
-        type: PageDataType.RENDER_PAYLOAD,
-        schema: pageRenderPayloadSchema,
-        description:
-          'Propagar el estado sincronizado desde Page y emitir setup.completed si la instalación ha concluido',
-        handler: SetupUca.prototype.handlePageSynced,
       },
       {
         signal: BrowserSignalType.DETECTED,
@@ -209,12 +192,6 @@ export class SetupUca extends Uca<Body> {
         description: 'Montar el contenedor raíz #setup-root en el documento',
       },
       {
-        signal: PageSignalType.SYNC,
-        type: PageDataType.RENDER_PAYLOAD,
-        schema: pageRenderPayloadSchema,
-        description: 'Sincronizar el estado de Setup en Session Storage',
-      },
-      {
         signal: PageSignalType.NAVIGATE,
         type: PageDataType.RENDER_PAYLOAD,
         schema: pageRenderPayloadSchema,
@@ -253,19 +230,12 @@ export class SetupUca extends Uca<Body> {
         description:
           'Notificar a NhikoUca que la validación y carga del modelo operativo local ha finalizado al 100%',
       },
-      {
-        signal: SignalType.SYNCED,
-        type: DataType.RENDER_PAYLOAD,
-        schema: renderPayloadSchema,
-        description: 'Confirmación de estado sincronizado en SetupUca',
-      },
     ],
   };
 
   private pendingDemand?: ViewRenderPayload;
   private pendingComponentUpdates: ViewUpdateComponentPayload[] = [];
   private activeComponentUpdate = false;
-  private pendingCompletedPayload?: CompletedPayload;
   private awaitingBrowserForPageRender = false;
   private pageReady = false;
   private availabilityChecked = false;
@@ -310,14 +280,12 @@ export class SetupUca extends Uca<Body> {
           DispositionSignal.UPDATED,
           SignalType.RENDER,
           SignalType.NAVIGATE,
-          SignalType.SYNC,
           ...telemetryReactTo.filter((signal) => signal !== '*'),
           ...browserReactTo,
           BrowserSignalType.DETECTED,
           BrowserSignalType.CHANGED,
           ...pageReactTo,
           PageSignalType.RENDERED,
-          PageSignalType.SYNCED,
           PageSignalType.NAVIGATED,
           ...promptReactTo,
           PromptSignalType.PROGRESS,
@@ -626,11 +594,13 @@ export class SetupUca extends Uca<Body> {
     const next = this.pendingComponentUpdates.shift();
     if (next) {
       this.activeComponentUpdate = true;
-      this.pulse(
-        ViewSignalType.UPDATE_COMPONENT,
-        next,
-        `${this.id}:${VIEW_UCA_ID}`,
-      );
+      queueMicrotask(() => {
+        this.pulse(
+          ViewSignalType.UPDATE_COMPONENT,
+          next,
+          `${this.id}:${VIEW_UCA_ID}`,
+        );
+      });
     } else {
       this.activeComponentUpdate = false;
     }
@@ -747,7 +717,12 @@ export class SetupUca extends Uca<Body> {
       } = signal;
       const result = this.extractPayload<PromptAvailabilityResult>(value);
       if (result) {
-        if (!this.availabilityChecked) {
+        const isDirectReply = Boolean(
+          signal.targetId &&
+            (signal.targetId === this.id ||
+              signal.targetId.endsWith(`:${this.id}`)),
+        );
+        if (!isDirectReply && !this.availabilityChecked) {
           this.availabilityChecked = true;
           const alreadyDownloaded =
             result.availability === 'available' || !result.supported;
@@ -759,6 +734,7 @@ export class SetupUca extends Uca<Body> {
             this.maybeRenderSetupDownloadView();
           }
         } else if (
+          isDirectReply &&
           this.prepareCompleted &&
           (result.availability === 'available' ||
             result.percent === READY_PROGRESS ||
@@ -774,7 +750,7 @@ export class SetupUca extends Uca<Body> {
     if (!this.setupCompleted) {
       this.setupCompleted = true;
       const language = this.browserLanguage ?? this.body?.language;
-      this.pendingCompletedPayload = {
+      const completed: CompletedPayload = {
         availability: result.availability,
         ...(language && { language }),
         nextPagePath: ONBOARDING_PAGE_PATH,
@@ -782,13 +758,7 @@ export class SetupUca extends Uca<Body> {
         status: READY_STATUS,
         supported: result.supported,
       };
-      this.pulse(
-        PageSignalType.SYNC,
-        {
-          status: READY_STATUS,
-        },
-        `${this.id}:${PAGE_CAPABILITY_ID}`,
-      );
+      this.pulse(SignalType.COMPLETED, completed);
     }
   }
 
@@ -807,35 +777,5 @@ export class SetupUca extends Uca<Body> {
       },
       `${this.id}:${PAGE_CAPABILITY_ID}`,
     );
-  }
-
-  private handleSync(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    const {
-      status,
-    } = this.extractPayload<RenderPayload>(value) ?? {};
-    this.pulse(
-      PageSignalType.SYNC,
-      {
-        status,
-      },
-      `${this.id}:${PAGE_CAPABILITY_ID}`,
-    );
-  }
-
-  private handlePageSynced(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    const payload = this.extractPayload<PageRenderPayload>(value) ?? {};
-    if (this.pendingCompletedPayload && payload.status === READY_STATUS) {
-      const completed = this.pendingCompletedPayload;
-      this.pendingCompletedPayload = undefined;
-      this.pulse(SignalType.COMPLETED, completed);
-    } else {
-      this.pulse(SignalType.SYNCED, payload);
-    }
   }
 }

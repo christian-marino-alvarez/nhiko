@@ -41,6 +41,7 @@ import {
 
 export class Range extends Uca<Body> {
   public static override purpose: string = DEFAULT_PURPOSE;
+  private isUpdating = false;
 
   public static override disposition: Disposition<Body> = {
     aim: {
@@ -309,6 +310,7 @@ export class Range extends Uca<Body> {
       value,
     } = signal;
     const payload = this.extractPayload<Body>(value);
+    this.isUpdating = false;
     this.replaceDispositionBody({
       ...payload,
       source,
@@ -321,6 +323,7 @@ export class Range extends Uca<Body> {
       value,
     } = signal;
     const payload = this.extractPayload<Body>(value);
+    this.isUpdating = true;
     this.replaceDispositionBody({
       ...this.body,
       ...payload,
@@ -388,7 +391,9 @@ export class Range extends Uca<Body> {
   }
 
   private handleCssApplied(): void {
-    this.pulse(SignalType.CREATED, this.body);
+    const signalType = this.isUpdating ? SignalType.UPDATED : SignalType.CREATED;
+    this.isUpdating = false;
+    this.pulse(signalType, this.body);
   }
 
   private handleCssRemoved(signal: Signal): void {

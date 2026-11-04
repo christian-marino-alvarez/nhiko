@@ -11,7 +11,6 @@ import {
 import {
   DataType as PageDataType,
   SignalType as PageSignalType,
-  type RenderPayload as PageRenderPayload,
 } from '@nhiko/capability-page/types';
 import { Telemetry } from '@nhiko/capability-telemetry';
 import { ViewUca } from '@nhiko/uca-view';
@@ -128,27 +127,12 @@ export class OnboardingUca extends Uca<Body> {
         handler: OnboardingUca.prototype.handlePresent,
       },
       {
-        signal: SignalType.SYNC,
-        type: DataType.RENDER_PAYLOAD,
-        schema: renderPayloadSchema,
-        description:
-          'Sincronizar el estado de la página de bienvenida en Session Storage a través de Page',
-        handler: OnboardingUca.prototype.handleSync,
-      },
-      {
         signal: PageSignalType.RENDERED,
         type: PageDataType.BODY,
         schema: pageBodySchema,
         description:
           'Delegar a ViewUca la construcción de la vista una vez que Page ha asegurado el contenedor #onboarding-root',
         handler: OnboardingUca.prototype.handlePageRendered,
-      },
-      {
-        signal: PageSignalType.SYNCED,
-        type: PageDataType.RENDER_PAYLOAD,
-        schema: pageRenderPayloadSchema,
-        description: 'Propagar el cambio de estado sincronizado desde Page',
-        handler: OnboardingUca.prototype.handlePageSynced,
       },
       {
         signal: BrowserSignalType.DETECTED,
@@ -200,13 +184,6 @@ export class OnboardingUca extends Uca<Body> {
           'Solicitar a Page el montaje del contenedor raíz #onboarding-root y su título',
       },
       {
-        signal: PageSignalType.SYNC,
-        type: PageDataType.RENDER_PAYLOAD,
-        schema: pageRenderPayloadSchema,
-        description:
-          'Ordenar a Page sincronizar su estado en Session Storage',
-      },
-      {
         signal: PageSignalType.NAVIGATE,
         type: PageDataType.RENDER_PAYLOAD,
         schema: pageRenderPayloadSchema,
@@ -242,13 +219,6 @@ export class OnboardingUca extends Uca<Body> {
           'Confirmación de que la presentación de Nhiko se ha reflejado en la página de bienvenida',
       },
       {
-        signal: SignalType.SYNCED,
-        type: DataType.RENDER_PAYLOAD,
-        schema: renderPayloadSchema,
-        description:
-          'Notificación de cambio de estado sincronizado en la página de bienvenida',
-      },
-      {
         signal: SignalType.EVENT,
         type: DataType.EVENT_CONTEXT,
         schema: eventContextSchema,
@@ -267,6 +237,8 @@ export class OnboardingUca extends Uca<Body> {
   private redirectingToSetup = false;
   private warmupReady = false;
   private viewRendered = false;
+
+  private isPresentedView = false;
 
   private static isOnboardingPage(): boolean {
     let isOnboarding = false;
@@ -300,14 +272,12 @@ export class OnboardingUca extends Uca<Body> {
           SignalType.RENDER,
           SignalType.READY,
           SignalType.PRESENT,
-          SignalType.SYNC,
           ...telemetryReactTo.filter((signal) => signal !== '*'),
           ...browserReactTo,
           BrowserSignalType.DETECTED,
           BrowserSignalType.CHANGED,
           ...pageReactTo,
           PageSignalType.RENDERED,
-          PageSignalType.SYNCED,
           PageSignalType.NAVIGATED,
           ...viewReactTo.filter(
             (signal) =>
@@ -425,6 +395,7 @@ export class OnboardingUca extends Uca<Body> {
     if (OnboardingUca.isOnboardingPage()) {
       this.warmupReady = false;
       this.viewRendered = false;
+      this.isPresentedView = false;
       this.pendingComponentUpdates = [];
       this.activeComponentUpdate = false;
       this.pendingPresentedPayload = undefined;
@@ -551,6 +522,10 @@ export class OnboardingUca extends Uca<Body> {
   private handleViewRendered(): void {
     if (OnboardingUca.isOnboardingPage()) {
       this.viewRendered = true;
+      if (this.warmupReady) {
+        const language = this.browserLanguage ?? this.body?.language;
+        this.syncActionButtonState(language);
+      }
       this.pulse(SignalType.RENDERED, {
         ...this.body,
         ...(this.browserLanguage && { language: this.browserLanguage }),
@@ -587,11 +562,13 @@ export class OnboardingUca extends Uca<Body> {
     const next = this.pendingComponentUpdates.shift();
     if (next) {
       this.activeComponentUpdate = true;
-      this.pulse(
-        ViewSignalType.UPDATE_COMPONENT,
-        next,
-        `${this.id}:${VIEW_UCA_ID}`,
-      );
+      queueMicrotask(() => {
+        this.pulse(
+          ViewSignalType.UPDATE_COMPONENT,
+          next,
+          `${this.id}:${VIEW_UCA_ID}`,
+        );
+      });
     } else {
       this.activeComponentUpdate = false;
       if (this.pendingPresentedPayload) {
@@ -617,8 +594,24 @@ export class OnboardingUca extends Uca<Body> {
     const actionLabel = this.warmupReady
       ? copy.actionLabel
       : copy.loadingActionLabel;
+    const resetCopyUpdates: ViewUpdateComponentPayload[] = this.isPresentedView
+      ? [
+          {
+            component: 'heading',
+            content: copy.readyHeading,
+            id: TITLE_ELEMENT_ID,
+          },
+          {
+            component: 'paragraph',
+            content: copy.readyMessage,
+            id: MESSAGE_ELEMENT_ID,
+          },
+        ]
+      : [];
+    this.isPresentedView = false;
 
     this.enqueueComponentUpdates([
+      ...resetCopyUpdates,
       {
         component: 'symbol',
         content: statusIcon,
@@ -639,30 +632,6 @@ export class OnboardingUca extends Uca<Body> {
         id: ACTION_ELEMENT_ID,
       },
     ]);
-  }
-
-  private handleSync(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    const {
-      status,
-    } = this.extractPayload<RenderPayload>(value) ?? {};
-    this.pulse(
-      PageSignalType.SYNC,
-      {
-        status,
-      },
-      `${this.id}:${PAGE_CAPABILITY_ID}`,
-    );
-  }
-
-  private handlePageSynced(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    const payload = this.extractPayload<PageRenderPayload>(value) ?? {};
-    this.pulse(SignalType.SYNCED, payload);
   }
 
   private redirectToSetupPage(): void {
@@ -710,6 +679,7 @@ export class OnboardingUca extends Uca<Body> {
         const language =
           payload.language ?? this.browserLanguage ?? this.body?.language;
         const copy = resolveOnboardingCopy(language);
+        this.isPresentedView = true;
         this.pendingPresentedPayload = {
           heading: payload.heading,
           language,

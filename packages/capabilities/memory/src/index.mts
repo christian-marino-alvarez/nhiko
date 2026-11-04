@@ -1,4 +1,3 @@
-import { Storage } from '@extensio/driver-storage';
 import {
   Capability,
   type Disposition,
@@ -31,6 +30,76 @@ import {
   DataType,
   SignalType,
 } from './types.mts';
+
+const memoryLocalStore: Record<string, unknown> = {};
+
+function resolveLocalStorageArea(): {
+  get: (key: string) => Promise<Record<string, unknown>>;
+  set: (items: Record<string, unknown>) => Promise<void>;
+  remove: (key: string) => Promise<void>;
+} {
+  const scope = globalThis as unknown as {
+    chrome?: {
+      storage?: {
+        local?: {
+          get: (key: string) => Promise<Record<string, unknown>>;
+          set: (items: Record<string, unknown>) => Promise<void>;
+          remove: (key: string) => Promise<void>;
+        };
+      };
+    };
+    browser?: {
+      storage?: {
+        local?: {
+          get: (key: string) => Promise<Record<string, unknown>>;
+          set: (items: Record<string, unknown>) => Promise<void>;
+          remove: (key: string) => Promise<void>;
+        };
+      };
+    };
+  };
+  const nativeLocal =
+    scope.chrome?.storage?.local ?? scope.browser?.storage?.local;
+  return {
+    get: async (key: string) => {
+      let data: Record<string, unknown> = {};
+      if (nativeLocal) {
+        try {
+          data = (await nativeLocal.get(key)) ?? {};
+        } catch {
+          data = {};
+        }
+      } else if (key in memoryLocalStore) {
+        data = { [key]: memoryLocalStore[key] };
+      }
+      return data;
+    },
+    remove: async (key: string) => {
+      if (nativeLocal) {
+        try {
+          await nativeLocal.remove(key);
+        } catch {
+          // Ignore storage remove errors
+        }
+      } else {
+        delete memoryLocalStore[key];
+      }
+    },
+    set: async (items: Record<string, unknown>) => {
+      if (nativeLocal) {
+        try {
+          await nativeLocal.set(items);
+        } catch {
+          // Ignore storage set errors
+        }
+      } else {
+        for (const [k, v] of Object.entries(items)) {
+          memoryLocalStore[k] = v;
+        }
+      }
+    },
+  };
+}
 
 export class Memory extends Capability<Body> {
   public static readonly __ID__: string = __ID__;
@@ -244,7 +313,7 @@ export class Memory extends Capability<Body> {
     } = signal;
     Memory.cache.clear();
     const namespace = this.resolveNamespace();
-    await Storage.local.remove(namespace);
+    await resolveLocalStorageArea().remove(namespace);
     this.pulse(
       SignalType.CLEARED,
       {
@@ -259,7 +328,7 @@ export class Memory extends Capability<Body> {
       this.hydrated = true;
       const namespace = this.resolveNamespace();
       try {
-        const stored = await Storage.local.get(namespace);
+        const stored = await resolveLocalStorageArea().get(namespace);
         const rawMap = stored?.[namespace];
         if (rawMap && typeof rawMap === 'object') {
           for (const [key, entry] of Object.entries(
@@ -280,7 +349,7 @@ export class Memory extends Capability<Body> {
   private async persistCache(): Promise<void> {
     const namespace = this.resolveNamespace();
     const serialized = Object.fromEntries(Memory.cache.entries());
-    await Storage.local.set({
+    await resolveLocalStorageArea().set({
       [namespace]: serialized,
     });
   }

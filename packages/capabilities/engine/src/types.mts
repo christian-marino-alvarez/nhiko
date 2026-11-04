@@ -1,20 +1,21 @@
 export type {
+  ActionClickedPayload,
   Body,
   InstalledPayload,
-  UpdatePayload,
+  OpenPayload,
 } from './schema.mts';
 
 export enum SignalType {
   INSTALL = 'engine.install',
   UPGRADE = 'engine.upgrade',
-  UPDATE = 'engine.update',
-  UPDATED = 'engine.updated',
   INSTALLED = 'engine.installed',
+  OPENED = 'engine.opened',
+  ACTION_CLICKED = 'engine.action-clicked',
 }
 
 export enum DataType {
   BODY = 'Body',
+  ACTION_CLICKED_PAYLOAD = 'ActionClickedPayload',
   INSTALLED_PAYLOAD = 'InstalledPayload',
-  UPDATE_PAYLOAD = 'UpdatePayload',
+  OPEN_PAYLOAD = 'OpenPayload',
 }
-

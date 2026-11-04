@@ -1,5 +1,6 @@
 import { Prompt } from '@nhiko/capability-prompt';
 import {
+  availabilityResultSchema as promptAvailabilityResultSchema,
   errorPayloadSchema as promptErrorPayloadSchema,
   inferPayloadSchema as promptInferPayloadSchema,
   inferResultSchema as promptInferResultSchema,
@@ -73,6 +74,14 @@ export class AssistantUca extends Uca<Body> {
     reactTo: AssistantUca.resolveReactTo(),
     inputs: [
       {
+        signal: DispositionSignal.INNERVATED,
+        type: DataType.BODY,
+        schema: bodySchema,
+        description:
+          'Iniciar el precalentamiento de la sesión de LanguageModel en segundo plano al activarse AssistantUca en el ámbito Offscreen',
+        handler: AssistantUca.prototype.handleInnervated,
+      },
+      {
         signal: DispositionSignal.UPDATED,
         type: DataType.BODY,
         schema: bodySchema,
@@ -103,6 +112,14 @@ export class AssistantUca extends Uca<Body> {
         description:
           'Procesar el texto del usuario y generar la respuesta de Nhiko con { speakText, actions }',
         handler: AssistantUca.prototype.handleInteract,
+      },
+      {
+        signal: PromptSignalType.AVAILABILITY,
+        type: PromptDataType.AVAILABILITY_RESULT,
+        schema: promptAvailabilityResultSchema,
+        description:
+          'Confirmar la disponibilidad y precalentamiento de la sesión de LanguageModel durante assistant.prepare y dejar lista la presentación inicial de Nhiko',
+        handler: AssistantUca.prototype.handlePromptAvailability,
       },
       {
         signal: PromptSignalType.INFERRED,
@@ -172,13 +189,16 @@ export class AssistantUca extends Uca<Body> {
   private cachedPresentation?: PresentedPayload;
   private preparingPresentation = false;
 
-  private static isDomScope(): boolean {
-    return typeof document !== 'undefined';
+  private static isOffscreenScope(): boolean {
+    return (
+      typeof document !== 'undefined' &&
+      Boolean(globalThis.location?.pathname?.endsWith('/engine/offscreen.html'))
+    );
   }
 
   private static resolveReactTo(): string[] {
     let signals: string[] = [];
-    if (AssistantUca.isDomScope()) {
+    if (AssistantUca.isOffscreenScope()) {
       const {
         reactTo: telemetryReactTo = [],
       } = Telemetry.disposition;
@@ -187,12 +207,14 @@ export class AssistantUca extends Uca<Body> {
       } = Prompt.disposition;
       signals = [
         ...new Set([
+          DispositionSignal.INNERVATED,
           DispositionSignal.UPDATED,
           SignalType.PREPARE,
           SignalType.INTRODUCE,
           SignalType.INTERACT,
           ...telemetryReactTo.filter((signal) => signal !== '*'),
           ...promptReactTo,
+          PromptSignalType.AVAILABILITY,
           PromptSignalType.STREAMED,
           PromptSignalType.FIRST_CHUNK,
           PromptSignalType.INFERRED,
@@ -248,6 +270,26 @@ export class AssistantUca extends Uca<Body> {
       Prompt as unknown as CapabilityConstructor,
       disposition,
     ];
+  }
+
+  private handleInnervated(): void {
+    if (AssistantUca.isOffscreenScope()) {
+      const language = this.body?.language ?? DEFAULT_LANGUAGE;
+      this.activeLanguage = language;
+      if (!this.cachedPresentation && !this.preparingPresentation) {
+        this.preparingPresentation = true;
+        this.pendingMode = 'prepare';
+        this.activeUserText = undefined;
+        this.pulse(
+          PromptSignalType.PREPARE,
+          {
+            outputSchema: assistantResponseSchema,
+            systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
+          },
+          `${this.id}:${PROMPT_CAPABILITY_ID}`,
+        );
+      }
+    }
   }
 
   private handleUpdated(): void {
@@ -308,6 +350,16 @@ export class AssistantUca extends Uca<Body> {
     this.activeLanguage = language;
 
     if (this.cachedPresentation) {
+      if (this.cachedPresentation.language !== this.activeLanguage) {
+        const fallback = resolveFallbackPresentation(this.activeLanguage);
+        this.cachedPresentation = {
+          actions: [...fallback.actions],
+          heading: fallback.heading,
+          language: this.activeLanguage,
+          presentation: fallback.speakText,
+          speakText: fallback.speakText,
+        };
+      }
       this.pulse(SignalType.READY, {
         language: this.activeLanguage,
         ready: true,
@@ -315,30 +367,54 @@ export class AssistantUca extends Uca<Body> {
     } else if (!this.preparingPresentation) {
       this.preparingPresentation = true;
       this.pendingMode = 'prepare';
-      const fallback = resolveFallbackPresentation(language);
       this.activeUserText = undefined;
-      const limits = buildPresentationLimits(language);
 
       this.pulse(
-        PromptSignalType.INFER,
+        PromptSignalType.PREPARE,
         {
-          context: {
-            assistantName: ASSISTANT_NAME,
-            environment: '100% local on-device browser extension',
-            language,
-            role: 'Personal real estate advisor (asesor inmobiliario personal)',
-            situation: DEFAULT_CONTEXT,
-            userText: fallback.defaultUserText,
-          },
-          imagination: this.body?.imagination ?? DEFAULT_IMAGINATION,
-          intention: this.disposition.aim.description,
-          limits,
           outputSchema: assistantResponseSchema,
-          purpose: this.purpose,
           systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
         },
         `${this.id}:${PROMPT_CAPABILITY_ID}`,
       );
+    }
+  }
+
+  private handlePromptAvailability(signal: Signal): void {
+    const isDirectReply = Boolean(
+      signal.targetId &&
+        (signal.targetId === this.id ||
+          signal.targetId.endsWith(`:${this.id}`)),
+    );
+    if (
+      isDirectReply &&
+      this.preparingPresentation &&
+      (this.pendingMode === 'prepare' || this.pendingMode === 'introduce')
+    ) {
+      this.preparingPresentation = false;
+      const fallback = resolveFallbackPresentation(this.activeLanguage);
+      const actions = [...fallback.actions];
+      const userText = this.activeUserText;
+
+      this.cachedPresentation = {
+        actions,
+        heading: fallback.heading,
+        language: this.activeLanguage,
+        presentation: fallback.speakText,
+        speakText: fallback.speakText,
+        ...(userText !== undefined ? { userText } : {}),
+      };
+
+      this.updateDispositionBody({
+        actions,
+        heading: fallback.heading,
+        language: this.activeLanguage,
+        presentation: fallback.speakText,
+        source: `${this.id}:self`,
+        speakText: fallback.speakText,
+        status: this.pendingMode,
+        ...(userText !== undefined ? { userText } : {}),
+      });
     }
   }
 
@@ -356,6 +432,15 @@ export class AssistantUca extends Uca<Body> {
     this.activeUserText = payload?.userText;
 
     if (this.cachedPresentation) {
+      if (this.cachedPresentation.language !== language) {
+        this.cachedPresentation = {
+          actions: [...fallback.actions],
+          heading: fallback.heading,
+          language,
+          presentation: fallback.speakText,
+          speakText: fallback.speakText,
+        };
+      }
       const readyPayload: PresentedPayload = {
         ...this.cachedPresentation,
         ...(this.activeUserText !== undefined
@@ -400,6 +485,7 @@ export class AssistantUca extends Uca<Body> {
     if (payload?.userText) {
       const language =
         payload.language ?? this.body?.language ?? this.activeLanguage;
+      this.preparingPresentation = false;
       this.activeLanguage = language;
       this.activeUserText = payload.userText;
       this.pendingMode = 'interact';
