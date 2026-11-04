@@ -309,8 +309,12 @@ export class AssistantUca extends Uca<Body> {
       switch (status) {
         case 'prepare':
           this.pulse(SignalType.READY, {
+            actions,
+            heading: heading ?? fallback.heading,
             language,
+            presentation: presentation ?? speakText,
             ready: true,
+            speakText,
           });
           break;
 
@@ -361,8 +365,12 @@ export class AssistantUca extends Uca<Body> {
         };
       }
       this.pulse(SignalType.READY, {
+        actions: this.cachedPresentation.actions,
+        heading: this.cachedPresentation.heading,
         language: this.activeLanguage,
+        presentation: this.cachedPresentation.presentation,
         ready: true,
+        speakText: this.cachedPresentation.speakText,
       });
     } else if (!this.preparingPresentation) {
       this.preparingPresentation = true;

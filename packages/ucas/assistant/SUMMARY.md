@@ -33,7 +33,7 @@
 | :--- | :--- | :--- | :--- |
 | `PromptSignalType.PREPARE` | `PromptDataType.PREPARE_PAYLOAD` | `promptPreparePayloadSchema` | Solicitar a la capacidad Prompt la creación y precalentamiento de la sesión de LanguageModel |
 | `PromptSignalType.INFER` | `PromptDataType.INFER_PAYLOAD` | `promptInferPayloadSchema` | Enviar la configuración ontológica de Nhiko y el esquema { speakText, actions } a la capacidad Prompt |
-| `SignalType.READY` | `DataType.READY_PAYLOAD` | `readyPayloadSchema` | Confirmar que el precalentamiento de la sesión y la presentación inicial de Nhiko están listos para habilitar el botón Start en OnboardingUca |
+| `SignalType.READY` | `DataType.READY_PAYLOAD` | `readyPayloadSchema` | Confirmar que el precalentamiento de la sesión y la presentación inicial de Nhiko (`speakText`, `presentation`, `heading`, `actions`) están listos para habilitar el botón Start en OnboardingUca y abrir Document PiP directamente sin estado de preparación |
 | `SignalType.PRESENTED` | `DataType.PRESENTED_PAYLOAD` | `presentedPayloadSchema` | Emitir la presentación inicial de Nhiko con speakText (para speechSynth y PiP) y el array actions |
 | `SignalType.RESPONDED` | `DataType.RESPONDED_PAYLOAD` | `respondedPayloadSchema` | Emitir la respuesta de Nhiko ante una consulta del usuario con speakText y actions |
 | `SignalType.ERROR` | `DataType.ERROR_PAYLOAD` | `errorPayloadSchema` | Notificar un error ocurrido en AssistantUca |

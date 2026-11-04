@@ -42,6 +42,10 @@ export const preparePayloadSchema = z
 export const readyPayloadSchema = z.object({
   ready: z.boolean(),
   language: z.string().optional(),
+  speakText: z.string().optional(),
+  presentation: z.string().optional(),
+  heading: z.string().optional(),
+  actions: z.array(assistantActionSchema).optional(),
 });
 
 export const introducePayloadSchema = z
