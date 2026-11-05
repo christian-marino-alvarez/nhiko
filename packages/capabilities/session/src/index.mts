@@ -12,6 +12,8 @@ import {
   INACTIVITY_GREETING_RESET_MS,
   resolveBrowserLanguage,
   resolveSummarizerOutputLanguage,
+  SESSION_HISTORY_MAX_TURNS,
+  SESSION_HISTORY_STORAGE_KEY,
   SESSION_SNAPSHOT_STORAGE_KEY,
   SUMMARIZER_IDLE_DEBOUNCE_MS,
   SUMMARIZER_SHARED_CONTEXT,
@@ -169,6 +171,23 @@ export class Session extends Capability<Body> {
     return scope.Summarizer ?? scope.ai?.summarizer;
   }
 
+  private static isMeaningfulRequirement(item: HousingRequirement): boolean {
+    return Boolean(
+      item.operacion ||
+        item.zona?.trim() ||
+        item.provincia?.trim() ||
+        item.barrio?.trim() ||
+        (item.tiposVivienda && item.tiposVivienda.length > 0) ||
+        typeof item.metros === 'number' ||
+        typeof item.numeroHabitaciones === 'number' ||
+        typeof item.numeroBanos === 'number' ||
+        typeof item.presupuestoMax === 'number' ||
+        typeof item.presupuestoMin === 'number' ||
+        item.estado ||
+        (item.extras && item.extras.length > 0),
+    );
+  }
+
   private static mergeRequirements(
     current: readonly HousingRequirement[],
     incoming?: readonly HousingRequirement[],
@@ -176,47 +195,62 @@ export class Session extends Capability<Body> {
     const merged: HousingRequirement[] = [...current];
     if (incoming && incoming.length > 0) {
       for (const item of incoming) {
-        const matchIndex = merged.findIndex(
-          (existing) =>
-            (item.zona &&
-              existing.zona &&
-              existing.zona.toLowerCase() === item.zona.toLowerCase()) ||
-            (item.provincia &&
-              existing.provincia &&
-              existing.provincia.toLowerCase() ===
-                item.provincia.toLowerCase() &&
-              (!item.zona || !existing.zona)),
-        );
-        if (matchIndex >= 0) {
-          const existing = merged[matchIndex];
-          if (existing) {
-            merged[matchIndex] = {
-              ...existing,
-              ...item,
-              ...(item.tiposVivienda
-                ? {
-                    tiposVivienda: [
-                      ...new Set([
-                        ...(existing.tiposVivienda ?? []),
-                        ...item.tiposVivienda,
-                      ]),
-                    ],
-                  }
-                : {}),
-              ...(item.extras
-                ? {
-                    extras: [
-                      ...new Set([
-                        ...(existing.extras ?? []),
-                        ...item.extras,
-                      ]),
-                    ],
-                  }
-                : {}),
-            };
+        if (Session.isMeaningfulRequirement(item)) {
+          let matchIndex = merged.findIndex(
+            (existing) =>
+              (item.zona &&
+                existing.zona &&
+                existing.zona.toLowerCase() === item.zona.toLowerCase()) ||
+              (item.provincia &&
+                existing.provincia &&
+                existing.provincia.toLowerCase() ===
+                  item.provincia.toLowerCase() &&
+                (!item.zona || !existing.zona)) ||
+              (item.zona && !existing.zona),
+          );
+          if (
+            matchIndex < 0 &&
+            !item.zona &&
+            !item.provincia &&
+            merged.length >= 1
+          ) {
+            matchIndex = merged.length - 1;
           }
-        } else {
-          merged.push(item);
+          if (matchIndex >= 0) {
+            const existing = merged[matchIndex];
+            if (existing) {
+              merged[matchIndex] = {
+                ...existing,
+                ...item,
+                ...(item.tiposVivienda && item.tiposVivienda.length > 0
+                  ? {
+                      tiposVivienda: [
+                        ...new Set([
+                          ...(existing.tiposVivienda ?? []),
+                          ...item.tiposVivienda,
+                        ]),
+                      ],
+                    }
+                  : existing.tiposVivienda
+                    ? { tiposVivienda: existing.tiposVivienda }
+                    : {}),
+                ...(item.extras && item.extras.length > 0
+                  ? {
+                      extras: [
+                        ...new Set([
+                          ...(existing.extras ?? []),
+                          ...item.extras,
+                        ]),
+                      ],
+                    }
+                  : existing.extras
+                    ? { extras: existing.extras }
+                    : {}),
+              };
+            }
+          } else {
+            merged.push(item);
+          }
         }
       }
     }
@@ -319,8 +353,9 @@ export class Session extends Capability<Body> {
           const saludoExpired =
             stored.saludo.value &&
             (!stored.saludo.time || now - stored.saludo.time >= timeoutMs);
-          const resolvedLanguage =
-            preferredLanguage?.trim() || stored.language || detectedLanguage;
+          const resolvedLanguage = resolveBrowserLanguage(
+            preferredLanguage?.trim() || detectedLanguage || stored.language,
+          );
           resolved = saludoExpired
             ? {
                 ...stored,
@@ -348,6 +383,27 @@ export class Session extends Capability<Body> {
       };
     }
     return resolved;
+  }
+
+  private appendTurnToHistory(turn: {
+    readonly speakText: string;
+    readonly timestamp: number;
+    readonly userText?: string;
+  }): void {
+    try {
+      const raw = globalThis.localStorage?.getItem(
+        SESSION_HISTORY_STORAGE_KEY,
+      );
+      const parsed: unknown = raw ? JSON.parse(raw) : [];
+      const previous = Array.isArray(parsed) ? parsed : [];
+      const next = [...previous, turn].slice(-SESSION_HISTORY_MAX_TURNS);
+      globalThis.localStorage?.setItem(
+        SESSION_HISTORY_STORAGE_KEY,
+        JSON.stringify(next),
+      );
+    } catch {
+      // Non-fatal if localStorage is unavailable
+    }
   }
 
   private persistSnapshotToStorage(snapshot: SessionSnapshot): void {
@@ -440,10 +496,40 @@ export class Session extends Capability<Body> {
     return instance;
   }
 
+  private static sanitizeUserNameCandidate(
+    candidate?: string,
+  ): string | undefined {
+    const cleaned = (candidate ?? '')
+      .replace(/^(?:hola|soy|me\s+llamo|mi\s+nombre\s+es)\s+/i, '')
+      .replace(/[.,!?;:¡¿"']/g, '')
+      .trim();
+    const lowered = cleaned.toLowerCase();
+    const isForbidden =
+      !cleaned ||
+      lowered === FORBIDDEN_USER_NAME ||
+      lowered === 'participante' ||
+      lowered === 'usuario' ||
+      lowered === 'desconocido' ||
+      lowered === 'null' ||
+      lowered === 'undefined';
+    const normalized = isForbidden
+      ? undefined
+      : cleaned
+          .split(/\s+/)
+          .filter(Boolean)
+          .map(
+            (token) =>
+              `${token.charAt(0).toUpperCase()}${token.slice(1).toLowerCase()}`,
+          )
+          .join(' ');
+    return normalized;
+  }
+
   private async updateSnapshotSummaryWithSummarizer(
     replyTo?: string,
   ): Promise<void> {
     const snapshotAtCall = this.snapshot;
+    const timestampAtCall = snapshotAtCall.lastIteration?.timestamp;
     const outputLanguage = resolveSummarizerOutputLanguage(
       snapshotAtCall.language,
     );
@@ -467,7 +553,9 @@ export class Session extends Capability<Body> {
         ? `${snapshotAtCall.userName ?? 'Participante'}: ${snapshotAtCall.lastIteration.userText} -> Nhiko: ${snapshotAtCall.lastIteration.speakText}`
         : `Nhiko: ${snapshotAtCall.lastIteration.speakText}`;
     }
-    if (summaryText && summaryText !== this.snapshot.resumen) {
+    const isSameTurn =
+      this.snapshot.lastIteration?.timestamp === timestampAtCall;
+    if (isSameTurn && summaryText && summaryText !== this.snapshot.resumen) {
       this.snapshot = {
         ...this.snapshot,
         resumen: summaryText,
@@ -525,29 +613,27 @@ export class Session extends Capability<Body> {
         userText,
       } = parsed.data;
       const now = Date.now();
-      const rawUserName = snapshotUpdated?.userName?.trim();
-      const validUserName =
-        rawUserName &&
-        rawUserName.toLowerCase() !== FORBIDDEN_USER_NAME
-          ? rawUserName
-          : this.snapshot.userName;
+      const sanitizedUserName = Session.sanitizeUserNameCandidate(
+        snapshotUpdated?.userName,
+      );
+      const validUserName = sanitizedUserName ?? this.snapshot.userName;
       const resolvedLanguage =
         snapshotUpdated?.language?.trim() ||
         language?.trim() ||
         this.snapshot.language ||
         resolveBrowserLanguage(this.body?.language);
-      const nextPresentacion =
-        typeof snapshotUpdated?.presentacion === 'boolean'
-          ? snapshotUpdated.presentacion
-          : isPresentation
-            ? true
-            : this.snapshot.presentacion || true;
-      const nextSaludoValue =
-        typeof snapshotUpdated?.saludo === 'boolean'
-          ? snapshotUpdated.saludo
-          : isPresentation
-            ? true
-            : this.snapshot.saludo.value || true;
+      const nextPresentacion = Boolean(
+        this.snapshot.presentacion ||
+          isPresentation ||
+          snapshotUpdated?.presentacion === true ||
+          speakText,
+      );
+      const nextSaludoValue = Boolean(
+        this.snapshot.saludo.value ||
+          isPresentation ||
+          snapshotUpdated?.saludo === true ||
+          speakText,
+      );
       const nextSaludoTime = nextSaludoValue
         ? now
         : this.snapshot.saludo.time;
@@ -582,6 +668,13 @@ export class Session extends Capability<Body> {
 
       this.snapshot = nextSnapshot;
       this.persistSnapshotToStorage(nextSnapshot);
+      if (!isPresentation && speakText) {
+        this.appendTurnToHistory({
+          speakText,
+          timestamp: now,
+          ...(userText !== undefined ? { userText } : {}),
+        });
+      }
       this.scheduleGreetingInactivityTimer();
       if (!isPresentation && speakText) {
         this.scheduleSnapshotSummaryUpdate(replyTo);

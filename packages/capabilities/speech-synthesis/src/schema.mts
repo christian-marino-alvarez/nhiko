@@ -1,5 +1,18 @@
 import { z } from 'zod';
 
+export const preparePayloadSchema = z
+  .object({
+    lang: z.string().optional(),
+  })
+  .optional();
+
+export const readyPayloadSchema = z.object({
+  engine: z.enum(['piper', 'webspeech', 'none']),
+  lang: z.string().optional(),
+  ready: z.boolean(),
+  voiceId: z.string().optional(),
+});
+
 export const speakPayloadSchema = z.object({
   text: z.string().min(1),
   lang: z.string().optional(),
@@ -42,6 +55,8 @@ export const bodySchema = z.object({
   volume: z.number().min(0).max(1).optional(),
 });
 
+export type PreparePayload = z.infer<typeof preparePayloadSchema>;
+export type ReadyPayload = z.infer<typeof readyPayloadSchema>;
 export type SpeakPayload = z.infer<typeof speakPayloadSchema>;
 export type StreamPayload = {
   readonly stream: ReadableStream<string>;

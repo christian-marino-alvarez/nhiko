@@ -10,9 +10,14 @@ export const FORBIDDEN_USER_NAME = 'nhiko';
 export const SESSION_SNAPSHOT_STORAGE_KEY =
   'nhiko:assistant:session-snapshot';
 
+export const SESSION_HISTORY_STORAGE_KEY =
+  'nhiko:assistant:session-history';
+
+export const SESSION_HISTORY_MAX_TURNS = 200;
+
 export const INACTIVITY_GREETING_RESET_MS = 15 * 60 * 1000;
 
-export const SUMMARIZER_IDLE_DEBOUNCE_MS = 8000;
+export const SUMMARIZER_IDLE_DEBOUNCE_MS = 30 * 1000;
 
 export const SUPPORTED_SUMMARIZER_LANGUAGES = [
   'de',
@@ -32,14 +37,45 @@ export const DEFAULT_LANGUAGE = 'es-ES';
 
 export const DEFAULT_LOCALE = 'es';
 
+export const DEFAULT_REGION_BY_SUBTAG: Readonly<Record<string, string>> = {
+  de: 'de-DE',
+  en: 'en-US',
+  es: 'es-ES',
+  fr: 'fr-FR',
+  it: 'it-IT',
+  pt: 'pt-PT',
+} as const;
+
 export const resolveBrowserLanguage = (preferred?: string): string => {
   const trimmed = preferred?.trim() ?? '';
   const nav = globalThis.navigator as Navigator | undefined;
-  const detected =
+  const browserLanguages = Array.isArray(nav?.languages)
+    ? nav.languages.map((item) => item?.trim() ?? '').filter(Boolean)
+    : [];
+  const rawCandidate =
+    trimmed ||
     nav?.language?.trim() ||
-    nav?.languages?.find((item) => Boolean(item?.trim()))?.trim() ||
+    browserLanguages[0] ||
     DEFAULT_LANGUAGE;
-  return trimmed || detected;
+  const normalized = rawCandidate.replace(/_/g, '-');
+  const parts = normalized.split('-');
+  const primary = (parts[0] || 'es').toLowerCase();
+  let resolved = normalized;
+
+  if (parts.length === 1) {
+    const regionalMatch = browserLanguages
+      .map((item) => item.replace(/_/g, '-'))
+      .find(
+        (item) =>
+          item.toLowerCase().startsWith(`${primary}-`) && item.length >= 4,
+      );
+    resolved =
+      regionalMatch ?? DEFAULT_REGION_BY_SUBTAG[primary] ?? DEFAULT_LANGUAGE;
+  } else if (parts[1]) {
+    resolved = `${primary}-${parts[1].toUpperCase()}`;
+  }
+
+  return resolved;
 };
 
 export const resolveSummarizerOutputLanguage = (

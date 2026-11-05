@@ -17,7 +17,7 @@
 | Signal | Handler | DataType | Schema | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `SignalType.GET` | `handleGet` | `DataType.GET_PAYLOAD` | `getPayloadSchema` | Recuperar y validar el `SessionSnapshot` persistido en `localStorage` evaluando la expiración temporal de `saludo` |
-| `SignalType.UPDATE` | `handleUpdate` | `DataType.UPDATE_PAYLOAD` | `updatePayloadSchema` | Fusionar incrementalmente `snapshotUpdated` y `lastIteration` en el `SessionSnapshot`, persistir en `localStorage`, reiniciar el timer de 15 minutos y programar la síntesis de `resumen` con `Summarizer` API |
+| `SignalType.UPDATE` | `handleUpdate` | `DataType.UPDATE_PAYLOAD` | `updatePayloadSchema` | Fusionar incrementalmente `snapshotUpdated` y `lastIteration` en el `SessionSnapshot`, persistir en `localStorage`, añadir el turno al historial (`nhiko:assistant:session-history`, máx. `SESSION_HISTORY_MAX_TURNS`), reiniciar el timer de 15 minutos y programar la síntesis de `resumen` con `Summarizer` API |
 
 ## Disposition Outputs (`outputs`)
 | Signal | DataType | Schema | Description |

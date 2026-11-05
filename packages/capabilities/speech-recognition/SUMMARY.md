@@ -23,7 +23,7 @@
 | Signal | DataType | Schema | Description |
 | :--- | :--- | :--- | :--- |
 | `SignalType.STARTED` | `DataType.STATUS_PAYLOAD` | `statusPayloadSchema` | Confirmación de que el micrófono está activo junto con el ReadableStream<TranscriptDelta> de deltas de voz |
-| `SignalType.TRANSCRIPT` | `DataType.TRANSCRIPT_PAYLOAD` | `transcriptPayloadSchema` | Delta de transcripción parcial (isLast: false) o cierre de intervención (isLast: true) de la voz del participante |
+| `SignalType.TRANSCRIPT` | `DataType.TRANSCRIPT_PAYLOAD` | `transcriptPayloadSchema` | Delta compacta por frase/cláusula estabilizada (`isLast: false`, mínimo 4 palabras o pausa/cláusula de 450ms reteniendo la última palabra en curso) o cierre de intervención (`isLast: true`) de la voz del participante |
 | `SignalType.STOPPED` | `DataType.STATUS_PAYLOAD` | `statusPayloadSchema` | Confirmación de que la escucha de voz se ha detenido |
 | `SignalType.ERROR` | `DataType.ERROR_PAYLOAD` | `errorPayloadSchema` | Error emitido por SpeechRecognition durante la escucha |
 
@@ -34,6 +34,7 @@
 - `continuous`: `z.boolean().optional()`
 - `interimResults`: `z.boolean().optional()`
 - **Additional Schemas**: `startPayloadSchema`, `stopPayloadSchema`, `transcriptDeltaSchema`, `transcriptPayloadSchema`, `statusPayloadSchema`, `errorPayloadSchema`
+- **Additional Types (`src/types.mts`)**: `SpeechRecognitionAlternativeLike`, `SpeechRecognitionResultLike`, `SpeechRecognitionEventLike`, `SpeechRecognitionErrorEventLike`, `NativeSpeechRecognitionInstance`, `NativeSpeechRecognitionConstructor`, `SpeechRecognitionStartOptions`, `ActiveRecognitionOptions`, `TurnItemResult`, `RecognitionStreamChunk`
 
 ## Mandatory Invariants
 - **1 Handler = 1 Pulse**: Every `handle*` method must emit at most one `this.pulse(...)` (or `this.updateDispositionBody(...)`, chaining the next pulse in `handleUpdated`).

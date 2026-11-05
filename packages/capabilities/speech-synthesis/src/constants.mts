@@ -5,6 +5,15 @@ export const AIM =
 
 export const DEFAULT_LANGUAGE = 'es-ES';
 
+export const DEFAULT_REGION_BY_SUBTAG: Readonly<Record<string, string>> = {
+  de: 'de-DE',
+  en: 'en-US',
+  es: 'es-ES',
+  fr: 'fr-FR',
+  it: 'it-IT',
+  pt: 'pt-PT',
+} as const;
+
 export const DEFAULT_RATE = 1.0;
 
 export const DEFAULT_PITCH = 1.0;
@@ -13,9 +22,9 @@ export const DEFAULT_VOLUME = 1.0;
 
 export const DEFAULT_VITS_NOISE_SCALE = 0.667;
 
-export const DEFAULT_VITS_LENGTH_SCALE = 0.88;
+export const DEFAULT_VITS_LENGTH_SCALE = 0.96;
 
-export const DEFAULT_VITS_NOISE_W = 0.68;
+export const DEFAULT_VITS_NOISE_W = 0.78;
 
 export const CACHE_STORAGE_NAME = 'extensio-neural-tts-v1';
 
@@ -349,3 +358,5 @@ export const FEMALE_VOICE_KEYWORDS: readonly string[] = [
   'francisca',
   'raquel',
 ] as const;
+
+export const FIRST_PHRASE_MIN_CHARS = 3;

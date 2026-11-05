@@ -43,6 +43,8 @@ import {
 import { SpeechSynthesis } from '@nhiko/capability-speech-synthesis';
 import {
   errorPayloadSchema as speechSynthesisErrorPayloadSchema,
+  preparePayloadSchema as speechSynthesisPreparePayloadSchema,
+  readyPayloadSchema as speechSynthesisReadyPayloadSchema,
   speakPayloadSchema as speechSynthesisSpeakPayloadSchema,
   statusPayloadSchema as speechSynthesisStatusPayloadSchema,
   stopPayloadSchema as speechSynthesisStopPayloadSchema,
@@ -51,6 +53,7 @@ import {
 import {
   DataType as SpeechSynthesisDataType,
   SignalType as SpeechSynthesisSignalType,
+  type ReadyPayload as SpeechSynthesisReadyPayload,
 } from '@nhiko/capability-speech-synthesis/types';
 import { Telemetry } from '@nhiko/capability-telemetry';
 import {
@@ -257,6 +260,14 @@ export class AssistantUca extends Uca<Body> {
         handler: AssistantUca.prototype.handleSpeechRecognitionError,
       },
       {
+        signal: SpeechSynthesisSignalType.READY,
+        type: SpeechSynthesisDataType.READY_PAYLOAD,
+        schema: speechSynthesisReadyPayloadSchema,
+        description:
+          'Confirmar que el motor de síntesis de voz (Piper VITS ONNX o fallback avanzado de Google Chrome) está cargado y listo antes de despachar assistant.ready',
+        handler: AssistantUca.prototype.handleSpeechSynthesisReady,
+      },
+      {
         signal: SpeechSynthesisSignalType.STARTED,
         type: SpeechSynthesisDataType.STATUS_PAYLOAD,
         schema: speechSynthesisStatusPayloadSchema,
@@ -372,6 +383,13 @@ export class AssistantUca extends Uca<Body> {
           'Solicitar a SpeechRecognition detener la escucha de la voz del participante',
       },
       {
+        signal: SpeechSynthesisSignalType.PREPARE,
+        type: SpeechSynthesisDataType.PREPARE_PAYLOAD,
+        schema: speechSynthesisPreparePayloadSchema,
+        description:
+          'Solicitar a SpeechSynthesis precalentar y verificar el modelo de voz (Piper VITS ONNX o fallback avanzado de Google Chrome)',
+      },
+      {
         signal: SpeechSynthesisSignalType.SPEAK,
         type: SpeechSynthesisDataType.SPEAK_PAYLOAD,
         schema: speechSynthesisSpeakPayloadSchema,
@@ -442,11 +460,14 @@ export class AssistantUca extends Uca<Body> {
   private pendingMode: 'prepare' | 'introduce' | 'interact' = 'introduce';
   private cachedPresentation?: PresentedPayload;
   private isPromptPrepared = false;
+  private isSpeechSynthesisReady = false;
   private preparingPresentation = false;
   private activePromptGenerationId = 0;
   private consumingTranscriptStream = false;
+  private transcriptStreamAbortController?: AbortController;
   private isRecognitionActive = false;
   private shouldResumeListeningAfterSpeech = false;
+  private hasSpokenOpeningInPipSession = false;
   private isSpeaking = false;
   private isProcessingTurn = false;
 
@@ -510,6 +531,7 @@ export class AssistantUca extends Uca<Body> {
           SpeechRecognitionSignalType.STOPPED,
           SpeechRecognitionSignalType.ERROR,
           ...speechSynthesisReactTo,
+          SpeechSynthesisSignalType.READY,
           SpeechSynthesisSignalType.STARTED,
           SpeechSynthesisSignalType.SPOKEN,
           SpeechSynthesisSignalType.STOPPED,
@@ -575,23 +597,194 @@ export class AssistantUca extends Uca<Body> {
       : '';
   }
 
+  private static parseSpokenNumberToken(raw: string): number | undefined {
+    const tokenMap: Readonly<Record<string, number>> = {
+      cinco: 5,
+      cinq: 5,
+      cuatro: 4,
+      deux: 2,
+      diez: 10,
+      dois: 2,
+      dos: 2,
+      drei: 3,
+      due: 2,
+      duas: 2,
+      four: 4,
+      funf: 5,
+      nueve: 9,
+      ocho: 8,
+      one: 1,
+      quatre: 4,
+      quattro: 4,
+      quatro: 4,
+      seis: 6,
+      siete: 7,
+      three: 3,
+      tre: 3,
+      tres: 3,
+      trois: 3,
+      two: 2,
+      um: 1,
+      uma: 1,
+      un: 1,
+      una: 1,
+      uno: 1,
+      vier: 4,
+      zwei: 2,
+    };
+    const normalized = AssistantUca.normalizeEnumToken(raw);
+    return tokenMap[normalized];
+  }
+
   private static coerceOptionalNumber(raw: unknown): number | undefined {
     let parsed: number | undefined;
     if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
       parsed = raw;
     } else if (typeof raw === 'string' && raw.trim()) {
-      const numeric = Number(
-        raw
-          .trim()
-          .replace(/\./g, '')
-          .replace(',', '.')
-          .replace(/[^\d.]/g, ''),
-      );
-      if (Number.isFinite(numeric) && numeric > 0) {
-        parsed = numeric;
+      const trimmed = raw.trim();
+      const spokenDirect = AssistantUca.parseSpokenNumberToken(trimmed);
+      if (spokenDirect !== undefined) {
+        parsed = spokenDirect;
+      } else {
+        const numeric = Number(
+          trimmed
+            .replace(/\./g, '')
+            .replace(',', '.')
+            .replace(/[^\d.]/g, ''),
+        );
+        if (Number.isFinite(numeric) && numeric > 0) {
+          parsed = numeric;
+        } else {
+          const words = trimmed.split(/\s+/);
+          for (const word of words) {
+            if (parsed === undefined) {
+              const candidate = AssistantUca.parseSpokenNumberToken(
+                word.replace(/[.,!?;:¡¿"']/g, ''),
+              );
+              if (candidate !== undefined) {
+                parsed = candidate;
+              }
+            }
+          }
+        }
       }
     }
     return parsed;
+  }
+
+  private static extractFallbackRequirement(
+    userText: string | undefined,
+    snapshot: SessionSnapshot,
+  ): NonNullable<SnapshotUpdated['requisitos']>[number] | undefined {
+    let extracted:
+      | NonNullable<SnapshotUpdated['requisitos']>[number]
+      | undefined;
+    const raw = (userText ?? '').trim();
+    if (raw) {
+      const explicitBedroomMatch =
+        /\b(\d+|un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five)\s*(?:o\s*(?:\d+|dos|tres|cuatro|cinco|seis)\s*)?(?:habitaci[oó]n(?:es)?|dormitorios?|cuartos?|alcoba(?:s)?|bedrooms?|chambres?|zimmer|camere|quartos?)\b/i.exec(
+          raw,
+        ) ??
+        /\b(?:habitaci[oó]n(?:es)?|dormitorios?|cuartos?)\s*(?:de\s+|:\s*)?(\d+|un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)\b/i.exec(
+          raw,
+        );
+      let numeroHabitaciones = explicitBedroomMatch?.[1]
+        ? AssistantUca.coerceOptionalNumber(explicitBedroomMatch[1])
+        : undefined;
+
+      const lastSpeakText = snapshot.lastIteration?.speakText ?? '';
+      const askedForBathrooms = /(?:ba[ñn]os?|aseos?|bathrooms?|salles?\s+de\s+bain)/i.test(
+        lastSpeakText,
+      );
+      const askedForBedrooms =
+        !askedForBathrooms &&
+        /(?:cu[aá]ntas\s+habitaciones|cu[aá]ntos\s+dormitorios|n[uú]mero\s+de\s+habitaciones|habitaciones|dormitorios|cuartos|alcoba|bedrooms?|chambres?|zimmer|camere|quartos?)/i.test(
+          lastSpeakText,
+        );
+      const isStandaloneRoomCountReply =
+        !askedForBathrooms &&
+        /^[¡!¿?\s]*(?:(?:quiero|busco|prefiero|me\s+gustar[ií]a|necesito)(?:\s+que\s+tenga|\s+un\s+piso\s+de|\s+una\s+casa\s+de|\s+algo\s+de)?\s+)?(?:de\s+|con\s+|unas?\s+|al\s+menos\s+|m[ií]nimo\s+|pues\s+|entre\s+|que\s+tenga\s+|ser[ií]an?\s+|como\s+m[ií]nimo\s+)?(\d+|un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)(?:\s*(?:o|y|a)\s*(?:\d+|dos|tres|cuatro|cinco|seis))?(?:\s+como\s+m[ií]nimo|\s+por\s+lo\s+menos|\s+me\s+vale|\s+estar[ií]a\s+bien)?[.,!?;:¡¿\s]*$/i.test(
+          raw,
+        );
+      const hasIncompleteRequirementMissingBedrooms = Boolean(
+        !askedForBathrooms &&
+          snapshot.requisitos.length > 0 &&
+          snapshot.requisitos.some(
+            (req) => req.numeroHabitaciones === undefined,
+          ) &&
+          /\b(?:quiero\s+que\s+tenga|que\s+tenga|con\s+al\s+menos|al\s+menos|m[ií]nimo|de\s+unas?|con\s+unas?)\s+(\d+|un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)\b/i.test(
+            raw,
+          ),
+      );
+      if (
+        numeroHabitaciones === undefined &&
+        (askedForBedrooms ||
+          isStandaloneRoomCountReply ||
+          hasIncompleteRequirementMissingBedrooms)
+      ) {
+        const contextualBedroomMatch =
+          /\b(\d+|un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five)\b/i.exec(
+            raw,
+          );
+        const candidateNum = contextualBedroomMatch?.[1]
+          ? AssistantUca.coerceOptionalNumber(contextualBedroomMatch[1])
+          : undefined;
+        if (
+          candidateNum !== undefined &&
+          candidateNum >= 1 &&
+          candidateNum <= 12
+        ) {
+          numeroHabitaciones = candidateNum;
+        }
+      }
+
+      const explicitBathroomMatch =
+        /\b(\d+|un|uno|una|dos|tres|cuatro|cinco)\s*(?:ba[ñn]os?|aseos?)\b/i.exec(
+          raw,
+        );
+      let numeroBanos = explicitBathroomMatch?.[1]
+        ? AssistantUca.coerceOptionalNumber(explicitBathroomMatch[1])
+        : undefined;
+      if (numeroBanos === undefined && askedForBathrooms) {
+        const contextualBathroomMatch =
+          /\b(\d+|un|uno|una|dos|tres|cuatro|cinco)\b/i.exec(raw);
+        const candidateBanos = contextualBathroomMatch?.[1]
+          ? AssistantUca.coerceOptionalNumber(contextualBathroomMatch[1])
+          : undefined;
+        if (
+          candidateBanos !== undefined &&
+          candidateBanos >= 1 &&
+          candidateBanos <= 10
+        ) {
+          numeroBanos = candidateBanos;
+        }
+      }
+
+      const explicitMetrosMatch =
+        /\b(\d{2,4})\s*(?:metros?(?:\s+cuadrados?)?|m2|m²)\b/i.exec(raw);
+      const metros = explicitMetrosMatch?.[1]
+        ? AssistantUca.coerceOptionalNumber(explicitMetrosMatch[1])
+        : undefined;
+
+      const hasCompra = /\b(?:comprar|compra)\b/i.test(raw);
+      const hasAlquiler = /\b(?:alquilar|alquiler)\b/i.test(raw);
+      const operacion = hasCompra
+        ? ('compra' as const)
+        : hasAlquiler
+          ? ('alquiler' as const)
+          : undefined;
+
+      const candidate = {
+        ...(operacion ? { operacion } : {}),
+        ...(metros !== undefined ? { metros } : {}),
+        ...(numeroHabitaciones !== undefined ? { numeroHabitaciones } : {}),
+        ...(numeroBanos !== undefined ? { numeroBanos } : {}),
+      };
+      if (Object.keys(candidate).length > 0) {
+        extracted = candidate;
+      }
+    }
+    return extracted;
   }
 
   private static extractFallbackUserName(
@@ -705,24 +898,38 @@ export class AssistantUca extends Uca<Body> {
         .filter((item): item is NonNullable<
           NonNullable<SnapshotUpdated['requisitos']>[number]['tiposVivienda']
         >[number] => validTypes.has(item));
-      const metros = AssistantUca.coerceOptionalNumber(record.metros);
-      const numeroHabitaciones = AssistantUca.coerceOptionalNumber(
-        record.numeroHabitaciones,
+      const metros = AssistantUca.coerceOptionalNumber(
+        record.metros ?? record.superficie ?? record.m2,
       );
-      const numeroBanos = AssistantUca.coerceOptionalNumber(record.numeroBanos);
+      const numeroHabitaciones = AssistantUca.coerceOptionalNumber(
+        record.numeroHabitaciones ??
+          record.habitaciones ??
+          record.dormitorios ??
+          record.bedrooms ??
+          record.rooms,
+      );
+      const numeroBanos = AssistantUca.coerceOptionalNumber(
+        record.numeroBanos ?? record.banos ?? record.baños ?? record.bathrooms,
+      );
       const presupuestoMax = AssistantUca.coerceOptionalNumber(
-        record.presupuestoMax,
+        record.presupuestoMax ?? record.presupuesto ?? record.precioMax,
       );
       const presupuestoMin = AssistantUca.coerceOptionalNumber(
-        record.presupuestoMin,
+        record.presupuestoMin ?? record.precioMin,
       );
       const estadoToken = AssistantUca.normalizeEnumToken(record.estado);
-      const estado =
-        estadoToken === 'obra_nueva' ||
-        estadoToken === 'buen_estado' ||
-        estadoToken === 'a_reformar'
-          ? estadoToken
-          : undefined;
+      const estado:
+        | 'obra_nueva'
+        | 'buen_estado'
+        | 'a_reformar'
+        | undefined =
+        estadoToken === 'obra_nueva'
+          ? ('obra_nueva' as const)
+          : estadoToken === 'buen_estado'
+            ? ('buen_estado' as const)
+            : estadoToken === 'a_reformar'
+              ? ('a_reformar' as const)
+              : undefined;
       const validExtras = new Set([
         'garaje',
         'terraza',
@@ -790,10 +997,20 @@ export class AssistantUca extends Uca<Body> {
       userText,
       currentSnapshot,
     );
-    const resolvedUserName =
+    const rawResolvedUserName =
       llmUserName && llmUserName.toLowerCase() !== 'nhiko'
         ? llmUserName
         : fallbackUserName;
+    const resolvedUserName = rawResolvedUserName
+      ? rawResolvedUserName
+          .split(/\s+/)
+          .filter(Boolean)
+          .map(
+            (token) =>
+              `${token.charAt(0).toUpperCase()}${token.slice(1).toLowerCase()}`,
+          )
+          .join(' ')
+      : undefined;
 
     const rawRequisitos = Array.isArray(rawUpdate.requisitos)
       ? rawUpdate.requisitos
@@ -806,6 +1023,24 @@ export class AssistantUca extends Uca<Body> {
         ): item is NonNullable<SnapshotUpdated['requisitos']>[number] =>
           Boolean(item),
       );
+    const fallbackRequirement = AssistantUca.extractFallbackRequirement(
+      userText,
+      currentSnapshot,
+    );
+    if (fallbackRequirement) {
+      if (sanitizedRequisitos.length === 0) {
+        sanitizedRequisitos.push(fallbackRequirement);
+      } else {
+        const lastIdx = sanitizedRequisitos.length - 1;
+        const lastReq = sanitizedRequisitos[lastIdx];
+        if (lastReq) {
+          sanitizedRequisitos[lastIdx] = {
+            ...lastReq,
+            ...fallbackRequirement,
+          };
+        }
+      }
+    }
 
     const language =
       typeof rawUpdate.language === 'string' && rawUpdate.language.trim()
@@ -1032,7 +1267,7 @@ export class AssistantUca extends Uca<Body> {
   private applyHydratedSnapshot(snapshot: SessionSnapshot): void {
     this.sessionSnapshot = snapshot;
     if (snapshot.language) {
-      this.activeLanguage = snapshot.language;
+      this.activeLanguage = resolveBrowserLanguage(snapshot.language);
     }
     this.userName = snapshot.userName;
     this.refreshCachedPresentation(this.activeLanguage);
@@ -1182,54 +1417,12 @@ export class AssistantUca extends Uca<Body> {
     }
   }
 
-  private handlePrepare(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    const payload = this.extractPayload<PreparePayload>(value);
-    const language = resolveBrowserLanguage(
-      payload?.language ?? this.body?.language ?? this.sessionSnapshot.language,
-    );
-    this.activeLanguage = language;
-
-    if (this.isPromptPrepared && this.cachedPresentation) {
-      const presented = this.refreshCachedPresentation(this.activeLanguage);
-      this.pulse(SignalType.READY, {
-        actions: presented.actions,
-        heading: presented.heading,
-        language: this.activeLanguage,
-        presentation: presented.presentation,
-        ready: true,
-        speakText: presented.speakText,
-      });
-    } else if (!this.preparingPresentation) {
-      this.preparingPresentation = true;
-      this.pendingMode = 'prepare';
-      this.activeUserText = undefined;
-
-      this.pulse(
-        PromptSignalType.PREPARE,
-        {
-          outputSchema: assistantResponseSchema,
-          systemInstruction: buildAssistantSystemInstruction(language),
-        },
-        `${this.id}:${PROMPT_CAPABILITY_ID}`,
-      );
-    }
-  }
-
-  private handlePromptAvailability(signal: Signal): void {
-    const isDirectReply = Boolean(
-      signal.targetId &&
-        (signal.targetId === this.id ||
-          signal.targetId.endsWith(`:${this.id}`)),
-    );
+  private completeWarmupIfModelsReady(): void {
     if (
-      isDirectReply &&
-      this.preparingPresentation &&
+      this.isPromptPrepared &&
+      this.isSpeechSynthesisReady &&
       (this.pendingMode === 'prepare' || this.pendingMode === 'introduce')
     ) {
-      this.isPromptPrepared = true;
       this.preparingPresentation = false;
       const language = this.activeLanguage;
       const presentedPayload = this.refreshCachedPresentation(language);
@@ -1251,6 +1444,83 @@ export class AssistantUca extends Uca<Body> {
     }
   }
 
+  private handlePrepare(signal: Signal): void {
+    const {
+      value,
+    } = signal;
+    const payload = this.extractPayload<PreparePayload>(value);
+    const language = resolveBrowserLanguage(
+      payload?.language ?? this.body?.language ?? this.sessionSnapshot.language,
+    );
+    this.activeLanguage = language;
+
+    if (
+      this.isPromptPrepared &&
+      this.isSpeechSynthesisReady &&
+      this.cachedPresentation
+    ) {
+      const presented = this.refreshCachedPresentation(this.activeLanguage);
+      this.pulse(SignalType.READY, {
+        actions: presented.actions,
+        heading: presented.heading,
+        language: this.activeLanguage,
+        presentation: presented.presentation,
+        ready: true,
+        speakText: presented.speakText,
+      });
+    } else if (!this.isPromptPrepared && !this.preparingPresentation) {
+      this.preparingPresentation = true;
+      this.pendingMode = 'prepare';
+      this.activeUserText = undefined;
+
+      this.pulse(
+        PromptSignalType.PREPARE,
+        {
+          outputSchema: assistantResponseSchema,
+          systemInstruction: buildAssistantSystemInstruction(language),
+        },
+        `${this.id}:${PROMPT_CAPABILITY_ID}`,
+      );
+    } else if (this.isPromptPrepared && !this.isSpeechSynthesisReady) {
+      this.pendingMode = 'prepare';
+      this.pulse(
+        SpeechSynthesisSignalType.PREPARE,
+        {
+          lang: language,
+        },
+        `${this.id}:${SPEECH_SYNTHESIS_CAPABILITY_ID}`,
+      );
+    }
+  }
+
+  private handlePromptAvailability(signal: Signal): void {
+    const isDirectReply = Boolean(
+      signal.targetId &&
+        (signal.targetId === this.id ||
+          signal.targetId.endsWith(`:${this.id}`)),
+    );
+    if (
+      isDirectReply &&
+      this.preparingPresentation &&
+      (this.pendingMode === 'prepare' || this.pendingMode === 'introduce')
+    ) {
+      this.isPromptPrepared = true;
+      this.preparingPresentation = false;
+      this.completeWarmupIfModelsReady();
+    }
+  }
+
+  private handleSpeechSynthesisReady(signal: Signal): void {
+    const {
+      value,
+    } = signal;
+    const payload = this.extractPayload<SpeechSynthesisReadyPayload>(value);
+    if (payload?.ready) {
+      this.isSpeechSynthesisReady = true;
+      this.completeWarmupIfModelsReady();
+    }
+  }
+
   private handleIntroduce(signal: Signal): void {
     const {
       value,
@@ -1265,11 +1535,27 @@ export class AssistantUca extends Uca<Body> {
     this.activeLanguage = language;
     this.activeUserText = payload?.userText;
 
-    if (this.cachedPresentation) {
+    if (
+      this.isPromptPrepared &&
+      this.isSpeechSynthesisReady &&
+      this.cachedPresentation
+    ) {
       const readyPayload = this.refreshCachedPresentation(language);
       this.pulse(SignalType.PRESENTED, readyPayload);
-    } else if (this.preparingPresentation) {
+    } else if (
+      this.preparingPresentation ||
+      (this.isPromptPrepared && !this.isSpeechSynthesisReady)
+    ) {
       this.pendingMode = 'introduce';
+      if (this.isPromptPrepared && !this.isSpeechSynthesisReady) {
+        this.pulse(
+          SpeechSynthesisSignalType.PREPARE,
+          {
+            lang: language,
+          },
+          `${this.id}:${SPEECH_SYNTHESIS_CAPABILITY_ID}`,
+        );
+      }
     } else {
       this.pendingMode = 'introduce';
 
@@ -1298,8 +1584,9 @@ export class AssistantUca extends Uca<Body> {
     } = signal;
     const payload = this.extractPayload<InteractPayload>(value);
     if (payload?.userText && AssistantUca.isOffscreenScope()) {
-      const language =
-        payload.language ?? this.body?.language ?? this.activeLanguage;
+      const language = resolveBrowserLanguage(
+        payload.language ?? this.body?.language ?? this.activeLanguage,
+      );
       this.preparingPresentation = false;
       this.activeLanguage = language;
       this.activeUserText = payload.userText;
@@ -1331,26 +1618,36 @@ export class AssistantUca extends Uca<Body> {
       value,
     } = signal;
     const payload = this.extractPayload<ListenPayload>(value);
-    const language =
-      payload?.language ?? this.body?.language ?? this.activeLanguage;
+    const language = resolveBrowserLanguage(
+      payload?.language ?? this.body?.language ?? this.activeLanguage,
+    );
     this.activeLanguage = language;
     this.shouldResumeListeningAfterSpeech = true;
     this.isProcessingTurn = false;
 
     const shouldSpeakInitialGreeting =
       !this.isSpeaking &&
-      this.pendingMode !== 'interact' &&
-      (!this.sessionSnapshot.presentacion || !this.sessionSnapshot.saludo.value);
+      (!this.hasSpokenOpeningInPipSession ||
+        (this.pendingMode !== 'interact' &&
+          (!this.sessionSnapshot.presentacion ||
+            !this.sessionSnapshot.saludo.value)));
 
     if (shouldSpeakInitialGreeting) {
+      this.hasSpokenOpeningInPipSession = true;
       const presented = this.refreshCachedPresentation(language);
       this.pendingGreetingSync = true;
       this.activeGreetingText = presented.speakText;
+      const greetingStream = new ReadableStream<string>({
+        start: (controller) => {
+          controller.enqueue(presented.speakText);
+          controller.close();
+        },
+      });
       this.pulse(
-        SpeechSynthesisSignalType.SPEAK,
+        SpeechSynthesisSignalType.STREAM,
         {
           lang: language,
-          text: presented.speakText,
+          stream: greetingStream,
         },
         `${this.id}:${SPEECH_SYNTHESIS_CAPABILITY_ID}`,
       );
@@ -1377,7 +1674,11 @@ export class AssistantUca extends Uca<Body> {
     } = signal;
     const payload = this.extractPayload<StopListeningPayload>(value);
     this.shouldResumeListeningAfterSpeech = false;
+    this.hasSpokenOpeningInPipSession = false;
+    this.transcriptStreamAbortController?.abort();
+    this.transcriptStreamAbortController = undefined;
     this.consumingTranscriptStream = false;
+    this.isRecognitionActive = false;
     this.isProcessingTurn = false;
     this.activeUserText = undefined;
 
@@ -1394,7 +1695,7 @@ export class AssistantUca extends Uca<Body> {
       this.pulse(
         SpeechRecognitionSignalType.STOP,
         {
-          ...(payload?.abort !== undefined && { abort: payload.abort }),
+          abort: payload?.abort ?? true,
         },
         `${this.id}:${SPEECH_RECOGNITION_CAPABILITY_ID}`,
       );
@@ -1409,7 +1710,7 @@ export class AssistantUca extends Uca<Body> {
       deltaPayload.accumulated?.trim() || deltaPayload.transcript?.trim() || '';
     const isLast = Boolean(deltaPayload.isLast ?? deltaPayload.isFinal);
 
-    if (accumulated && (delta || isLast)) {
+    if (this.isRecognitionActive && accumulated && (delta || isLast)) {
       const language = this.activeLanguage;
       if (isLast) {
         this.activeUserText = accumulated;
@@ -1441,23 +1742,37 @@ export class AssistantUca extends Uca<Body> {
   private bindSpeechRecognitionStream(
     stream: ReadableStream<SpeechRecognitionTranscriptDelta>,
   ): void {
+    this.transcriptStreamAbortController?.abort();
+    const controller = new AbortController();
+    this.transcriptStreamAbortController = controller;
     this.consumingTranscriptStream = true;
     const writable = new WritableStream<SpeechRecognitionTranscriptDelta>({
       write: (deltaPayload) => {
-        if (!this.isSpeaking && !this.isProcessingTurn) {
+        if (
+          this.isRecognitionActive &&
+          !this.isSpeaking &&
+          !this.isProcessingTurn &&
+          !controller.signal.aborted
+        ) {
           this.dispatchTranscriptDeltaToPrompt(deltaPayload);
         }
       },
       close: () => {
-        this.consumingTranscriptStream = false;
+        if (this.transcriptStreamAbortController === controller) {
+          this.consumingTranscriptStream = false;
+        }
       },
       abort: () => {
-        this.consumingTranscriptStream = false;
+        if (this.transcriptStreamAbortController === controller) {
+          this.consumingTranscriptStream = false;
+        }
       },
     });
 
-    void stream.pipeTo(writable).catch(() => {
-      this.consumingTranscriptStream = false;
+    void stream.pipeTo(writable, { signal: controller.signal }).catch(() => {
+      if (this.transcriptStreamAbortController === controller) {
+        this.consumingTranscriptStream = false;
+      }
     });
   }
 
@@ -1482,6 +1797,8 @@ export class AssistantUca extends Uca<Body> {
       value,
     } = signal;
     const payload = this.extractPayload<SpeechRecognitionStatusPayload>(value);
+    this.transcriptStreamAbortController?.abort();
+    this.transcriptStreamAbortController = undefined;
     this.isRecognitionActive = false;
     this.consumingTranscriptStream = false;
 
@@ -1500,7 +1817,7 @@ export class AssistantUca extends Uca<Body> {
     } = signal;
     const payload =
       this.extractPayload<SpeechRecognitionTranscriptPayload>(value);
-    if (!this.isSpeaking && payload) {
+    if (this.isRecognitionActive && !this.isSpeaking && payload) {
       const accumulated =
         payload.accumulated?.trim() || payload.transcript?.trim() || '';
       const isLast = Boolean(payload.isLast ?? payload.isFinal);
@@ -1509,7 +1826,7 @@ export class AssistantUca extends Uca<Body> {
       }
       if (!this.consumingTranscriptStream && !this.isProcessingTurn) {
         this.dispatchTranscriptDeltaToPrompt(payload);
-      } else if (isLast && accumulated && this.isRecognitionActive) {
+      } else if (isLast && accumulated) {
         this.pulse(
           SpeechRecognitionSignalType.STOP,
           {
@@ -1522,6 +1839,8 @@ export class AssistantUca extends Uca<Body> {
   }
 
   private handleSpeechRecognitionError(_signal: Signal): void {
+    this.transcriptStreamAbortController?.abort();
+    this.transcriptStreamAbortController = undefined;
     this.isRecognitionActive = false;
     this.consumingTranscriptStream = false;
     this.pulse(SignalType.LISTENING, {
@@ -1638,7 +1957,10 @@ export class AssistantUca extends Uca<Body> {
             !completed &&
             rawSpeakText.length < 48 &&
             AssistantUca.startsWithPotentialGreeting(rawSpeakText) &&
-            !/[,.!:;¡!]/.test(rawSpeakText.replace(/^[¡!¿?\s]+/, ''));
+            AssistantUca.stripRedundantGreetingPrefix(
+              rawSpeakText,
+              shouldStripGreeting,
+            ) === rawSpeakText;
 
           if (!waitingForGreetingClause) {
             const currentSpeakText = AssistantUca.stripRedundantGreetingPrefix(

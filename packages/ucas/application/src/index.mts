@@ -641,11 +641,14 @@ export class NhikoUca extends Uca<Body> {
       (OnboardingUca.disposition.reactTo ?? []).length > 0;
     const isAssistantContext =
       (AssistantUca.disposition.reactTo ?? []).length > 0;
+    const isEngineContext = (Engine.disposition.reactTo ?? []).length > 0;
     const eventsToRead = isOnboardingContext
       ? [AssistantSignalType.READY, AssistantSignalType.PRESENTED]
       : isAssistantContext
         ? [AssistantSignalType.PREPARE]
-        : [];
+        : isEngineContext
+          ? [AssistantSignalType.READY]
+          : [];
     if (eventsToRead.length > 0) {
       this.pulse(
         CommunicationSignalType.GET,
@@ -927,32 +930,34 @@ export class NhikoUca extends Uca<Body> {
       }
 
       case AssistantSignalType.READY: {
-        if (isOnboardingContext) {
-          const payload =
-            typeof rawValue === 'object' && rawValue !== null
-              ? (rawValue as AssistantReadyPayload)
-              : undefined;
-          const language = payload?.language ?? this.body?.language;
-          this.syncedAssistantReadyLanguage = language ?? 'es-ES';
-          if (payload?.speakText) {
-            this.cachedReadyPresentation = {
-              actions: payload.actions ?? [],
-              heading: payload.heading ?? 'Nhiko',
+        const payload =
+          typeof rawValue === 'object' && rawValue !== null
+            ? (rawValue as AssistantReadyPayload)
+            : undefined;
+        const language = payload?.language ?? this.body?.language;
+        this.syncedAssistantReadyLanguage = language ?? 'es-ES';
+        if (payload?.speakText) {
+          this.cachedReadyPresentation = {
+            actions: payload.actions ?? [],
+            heading: payload.heading ?? 'Nhiko',
+            ...(language && { language }),
+            presentation: payload.presentation ?? payload.speakText,
+            speakText: payload.speakText,
+          };
+        }
+        if (
+          isOnboardingContext &&
+          this.onboardingRenderedInContext &&
+          !DocumentPip.isOpen()
+        ) {
+          this.pulse(
+            OnboardingSignalType.READY,
+            {
               ...(language && { language }),
-              presentation: payload.presentation ?? payload.speakText,
-              speakText: payload.speakText,
-            };
-          }
-          if (this.onboardingRenderedInContext && !DocumentPip.isOpen()) {
-            this.pulse(
-              OnboardingSignalType.READY,
-              {
-                ...(language && { language }),
-                ready: true,
-              },
-              `${this.id}:${ONBOARDING_UCA_ID}`,
-            );
-          }
+              ready: true,
+            },
+            `${this.id}:${ONBOARDING_UCA_ID}`,
+          );
         }
         break;
       }
@@ -1139,9 +1144,11 @@ export class NhikoUca extends Uca<Body> {
     const status = this.body?.status;
     const isSetupRequired =
       status === 'loading' || status === 'install' || status === 'update';
+    const isModelsReady =
+      status === 'assistant-ready' || Boolean(this.syncedAssistantReadyLanguage);
     if (!isSetupRequired) {
       this.updateDispositionBody({
-        status: 'assistant-ready',
+        status: isModelsReady ? 'assistant-ready' : 'preparing',
       });
     }
   }
@@ -1194,7 +1201,10 @@ export class NhikoUca extends Uca<Body> {
     const isStartAction =
       eventContext?.action === 'start' ||
       eventContext?.elementId === 'onboarding-action';
-    if (eventContext && isStartAction) {
+    const isModelsReady =
+      this.body?.status === 'assistant-ready' ||
+      Boolean(this.syncedAssistantReadyLanguage);
+    if (eventContext && isStartAction && isModelsReady) {
       const contextObj =
         typeof eventContext.context === 'object' &&
         eventContext.context !== null

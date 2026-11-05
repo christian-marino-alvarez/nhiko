@@ -6,12 +6,14 @@ import {
   DEFAULT_LANGUAGE,
   DEFAULT_PITCH,
   DEFAULT_RATE,
+  DEFAULT_REGION_BY_SUBTAG,
   DEFAULT_VITS_LENGTH_SCALE,
   DEFAULT_VITS_NOISE_SCALE,
   DEFAULT_VITS_NOISE_W,
   DEFAULT_VOLUME,
   ENHANCED_VOICE_TOKENS,
   FEMALE_VOICE_KEYWORDS,
+  FIRST_PHRASE_MIN_CHARS,
   GOOGLE_VOICE_TOKENS,
   MALE_VOICE_KEYWORDS_BY_LOCALE,
   NEURAL_VOICE_BY_SUBTAG,
@@ -25,6 +27,8 @@ import {
 } from './constants.mts';
 import {
   errorPayloadSchema,
+  preparePayloadSchema,
+  readyPayloadSchema,
   speakPayloadSchema,
   statusPayloadSchema,
   stopPayloadSchema,
@@ -34,6 +38,8 @@ import {
   DataType,
   SignalType,
   type Body,
+  type PreparePayload,
+  type ReadyPayload,
   type SpeakPayload,
   type StreamPayload,
 } from './types.mts';
@@ -87,6 +93,7 @@ class SpeechSynthesisRuntime {
   private static playbackGeneration = 0;
 
   private static piperWasmBuffer: ArrayBuffer | null = null;
+  private static piperDataBuffer: ArrayBuffer | null = null;
   private static piperDataBlobUrl: string | null = null;
   private static ortWasmBlobUrl: string | null = null;
   private static readonly voiceSessions = new Map<string, LoadedPiperVoice>();
@@ -94,6 +101,10 @@ class SpeechSynthesisRuntime {
   private static readonly synthesizedPcmCache = new Map<
     string,
     { pcm: Float32Array; sampleRate: number }
+  >();
+  private static readonly inFlightSynthesis = new Map<
+    string,
+    Promise<{ pcm: Float32Array; sampleRate: number } | null>
   >();
   private static synthesisChain: Promise<unknown> = Promise.resolve();
 
@@ -121,11 +132,33 @@ class SpeechSynthesisRuntime {
   public static resolveBrowserLanguage(preferredLang?: string): string {
     const trimmedPreferred = preferredLang?.trim() ?? '';
     const nav = globalThis.navigator as Navigator | undefined;
-    const browserPrimary =
+    const browserLanguages = Array.isArray(nav?.languages)
+      ? nav.languages.map((item) => item?.trim() ?? '').filter(Boolean)
+      : [];
+    const rawCandidate =
+      trimmedPreferred ||
       nav?.language?.trim() ||
-      nav?.languages?.find((item) => Boolean(item?.trim()))?.trim() ||
+      browserLanguages[0] ||
       DEFAULT_LANGUAGE;
-    return trimmedPreferred || browserPrimary;
+    const normalized = rawCandidate.replace(/_/g, '-');
+    const parts = normalized.split('-');
+    const primary = (parts[0] || 'es').toLowerCase();
+    let resolved = normalized;
+
+    if (parts.length === 1) {
+      const regionalMatch = browserLanguages
+        .map((item) => item.replace(/_/g, '-'))
+        .find(
+          (item) =>
+            item.toLowerCase().startsWith(`${primary}-`) && item.length >= 4,
+        );
+      resolved =
+        regionalMatch ?? DEFAULT_REGION_BY_SUBTAG[primary] ?? DEFAULT_LANGUAGE;
+    } else if (parts[1]) {
+      resolved = `${primary}-${parts[1].toUpperCase()}`;
+    }
+
+    return resolved;
   }
 
   public static isSupported(): boolean {
@@ -251,35 +284,47 @@ class SpeechSynthesisRuntime {
   }
 
   private static async ensureRuntimeAssets(): Promise<void> {
-    if (!SpeechSynthesisRuntime.piperWasmBuffer) {
-      SpeechSynthesisRuntime.piperWasmBuffer =
-        await SpeechSynthesisRuntime.fetchCachedBuffer(
+    const wasmTask = !SpeechSynthesisRuntime.piperWasmBuffer
+      ? SpeechSynthesisRuntime.fetchCachedBuffer(
           PIPER_WASM_URL,
           'application/wasm',
-        );
-    }
-    if (!SpeechSynthesisRuntime.piperDataBlobUrl) {
-      const dataBuf = await SpeechSynthesisRuntime.fetchCachedBuffer(
-        PIPER_DATA_URL,
-        'application/octet-stream',
-      );
-      SpeechSynthesisRuntime.piperDataBlobUrl = URL.createObjectURL(
-        new Blob([dataBuf], { type: 'application/octet-stream' }),
-      );
-    }
-    if (!SpeechSynthesisRuntime.ortWasmBlobUrl) {
-      try {
-        const ortBuf = await SpeechSynthesisRuntime.fetchCachedBuffer(
+        ).then((buf) => {
+          SpeechSynthesisRuntime.piperWasmBuffer = buf;
+        })
+      : Promise.resolve();
+
+    const dataTask =
+      !SpeechSynthesisRuntime.piperDataBuffer ||
+      !SpeechSynthesisRuntime.piperDataBlobUrl
+        ? SpeechSynthesisRuntime.fetchCachedBuffer(
+            PIPER_DATA_URL,
+            'application/octet-stream',
+          ).then((dataBuf) => {
+            SpeechSynthesisRuntime.piperDataBuffer = dataBuf;
+            if (!SpeechSynthesisRuntime.piperDataBlobUrl) {
+              SpeechSynthesisRuntime.piperDataBlobUrl = URL.createObjectURL(
+                new Blob([dataBuf], { type: 'application/octet-stream' }),
+              );
+            }
+          })
+        : Promise.resolve();
+
+    const ortTask = !SpeechSynthesisRuntime.ortWasmBlobUrl
+      ? SpeechSynthesisRuntime.fetchCachedBuffer(
           ORT_WASM_SIMD_URL,
           'application/wasm',
-        );
-        SpeechSynthesisRuntime.ortWasmBlobUrl = URL.createObjectURL(
-          new Blob([ortBuf], { type: 'application/wasm' }),
-        );
-      } catch {
-        // Fallback to ORT CDN path if SIMD blob fails
-      }
-    }
+        )
+          .then((ortBuf) => {
+            SpeechSynthesisRuntime.ortWasmBlobUrl = URL.createObjectURL(
+              new Blob([ortBuf], { type: 'application/wasm' }),
+            );
+          })
+          .catch(() => {
+            // Fallback to ORT CDN path if SIMD blob fails
+          })
+      : Promise.resolve();
+
+    await Promise.all([wasmTask, dataTask, ortTask]);
 
     ortEnv.allowLocalModels = false;
     ortEnv.wasm.numThreads = 1;
@@ -310,6 +355,10 @@ class SpeechSynthesisRuntime {
     return new Promise<number[]>((resolve, reject) => {
       let resolved = false;
       createPiperPhonemize({
+        getPreloadedPackage: () =>
+          SpeechSynthesisRuntime.piperDataBuffer
+            ? SpeechSynthesisRuntime.piperDataBuffer.slice(0)
+            : null,
         locateFile: (file: string) => {
           let resolvedPath = file;
           if (file.endsWith('.data') && SpeechSynthesisRuntime.piperDataBlobUrl) {
@@ -386,18 +435,20 @@ class SpeechSynthesisRuntime {
         const pending = (async (): Promise<boolean> => {
           let loadedOk = false;
           try {
-            await SpeechSynthesisRuntime.ensureRuntimeAssets();
-            const configBuf = await SpeechSynthesisRuntime.fetchCachedBuffer(
-              descriptor.configUrl,
-              'application/json',
-            );
+            const [, configBuf, onnxBuf] = await Promise.all([
+              SpeechSynthesisRuntime.ensureRuntimeAssets(),
+              SpeechSynthesisRuntime.fetchCachedBuffer(
+                descriptor.configUrl,
+                'application/json',
+              ),
+              SpeechSynthesisRuntime.fetchCachedBuffer(
+                descriptor.onnxUrl,
+                'application/octet-stream',
+              ),
+            ]);
             const config = JSON.parse(
               new TextDecoder().decode(configBuf),
             ) as PiperModelConfig;
-            const onnxBuf = await SpeechSynthesisRuntime.fetchCachedBuffer(
-              descriptor.onnxUrl,
-              'application/octet-stream',
-            );
             const session = await InferenceSession.create(onnxBuf);
             SpeechSynthesisRuntime.voiceSessions.set(descriptor.id, {
               config,
@@ -462,6 +513,66 @@ class SpeechSynthesisRuntime {
     return resultPromise;
   }
 
+  public static async prepareVoiceEngine(
+    lang?: string,
+    rate = DEFAULT_RATE,
+  ): Promise<ReadyPayload> {
+    const effectiveLang = SpeechSynthesisRuntime.resolveBrowserLanguage(lang);
+    const [voices, piperLoaded] = await Promise.all([
+      SpeechSynthesisRuntime.ensureVoicesLoaded(),
+      SpeechSynthesisRuntime.preloadNeuralModel(effectiveLang),
+    ]);
+    let payload: ReadyPayload;
+
+    if (piperLoaded) {
+      const descriptor =
+        SpeechSynthesisRuntime.resolveNeuralDescriptor(effectiveLang);
+      if (effectiveLang.toLowerCase().startsWith('es')) {
+        await Promise.all([
+          SpeechSynthesisRuntime.synthesizeWithPiper(
+            'Hola, soy Nhiko.',
+            effectiveLang,
+            rate,
+          ),
+          SpeechSynthesisRuntime.synthesizeWithPiper(
+            'Voy a ayudarte a encontrar piso, pero antes de empezar, ¿cómo te llamas?',
+            effectiveLang,
+            rate,
+          ),
+        ]).catch(() => {
+          // Ignore greeting pre-synthesis errors
+        });
+      }
+      payload = {
+        engine: 'piper',
+        lang: effectiveLang,
+        ready: true,
+        ...(descriptor?.id ? { voiceId: descriptor.id } : {}),
+      };
+    } else {
+      const fallbackVoice = SpeechSynthesisRuntime.resolveBestVoice(
+        effectiveLang,
+        voices,
+      );
+      if (fallbackVoice || SpeechSynthesisRuntime.isSupported()) {
+        payload = {
+          engine: 'webspeech',
+          lang: effectiveLang,
+          ready: true,
+          ...(fallbackVoice?.name ? { voiceId: fallbackVoice.name } : {}),
+        };
+      } else {
+        payload = {
+          engine: 'none',
+          lang: effectiveLang,
+          ready: false,
+        };
+      }
+    }
+
+    return payload;
+  }
+
   private static trimRawPcmSilence(
     pcm: Float32Array,
     sampleRate: number,
@@ -523,11 +634,16 @@ class SpeechSynthesisRuntime {
     } else {
       const cacheKey = `${descriptor.id}::${effectiveRate.toFixed(2)}::${normalized}`;
       const cached = SpeechSynthesisRuntime.synthesizedPcmCache.get(cacheKey);
+      const inFlight = SpeechSynthesisRuntime.inFlightSynthesis.get(cacheKey);
       if (cached) {
         resultPromise = Promise.resolve({
           pcm: cached.pcm.slice(0),
           sampleRate: cached.sampleRate,
         });
+      } else if (inFlight) {
+        resultPromise = inFlight.then((res) =>
+          res ? { pcm: res.pcm.slice(0), sampleRate: res.sampleRate } : null,
+        );
       } else {
         const runSynthesis = async (): Promise<{
           pcm: Float32Array;
@@ -543,12 +659,12 @@ class SpeechSynthesisRuntime {
               sampleRate: cachedAfterWait.sampleRate,
             };
           } else {
-            // Wait up to 2.5s if model is loading from Cache Storage or fast network;
-            // if still downloading on first run, fall back to Option 1 (Chrome Neural Voice) without blocking
+            // Wait up to 30s if model is downloading on first install or loading from Cache Storage;
+            // once cached in Cache Storage, preloadNeuralModel resolves in ~300ms.
             const ready = await Promise.race<boolean>([
               SpeechSynthesisRuntime.preloadNeuralModel(lang),
               new Promise<boolean>((resolve) => {
-                setTimeout(() => resolve(false), 2500);
+                setTimeout(() => resolve(false), 30000);
               }),
             ]);
             const loaded = ready
@@ -670,10 +786,12 @@ class SpeechSynthesisRuntime {
           return synthesized;
         };
 
-        const nextSynthesis = SpeechSynthesisRuntime.synthesisChain.then(
-          runSynthesis,
-          runSynthesis,
-        );
+        const nextSynthesis = SpeechSynthesisRuntime.synthesisChain
+          .then(runSynthesis, runSynthesis)
+          .finally(() => {
+            SpeechSynthesisRuntime.inFlightSynthesis.delete(cacheKey);
+          });
+        SpeechSynthesisRuntime.inFlightSynthesis.set(cacheKey, nextSynthesis);
         SpeechSynthesisRuntime.synthesisChain = nextSynthesis.catch(() => null);
         resultPromise = nextSynthesis;
       }
@@ -701,7 +819,10 @@ class SpeechSynthesisRuntime {
         });
       }
 
-      if (generation === SpeechSynthesisRuntime.playbackGeneration) {
+      if (
+        ctx.state === 'running' &&
+        generation === SpeechSynthesisRuntime.playbackGeneration
+      ) {
         if (SpeechSynthesisRuntime.activeAudioSource) {
           try {
             SpeechSynthesisRuntime.activeAudioSource.onended = null;
@@ -717,6 +838,7 @@ class SpeechSynthesisRuntime {
 
         callbacks?.onStart?.();
         await new Promise<void>((resolve) => {
+          let settled = false;
           const source = ctx.createBufferSource();
           source.buffer = audioBuffer;
           source.playbackRate.value = 1.0;
@@ -735,12 +857,23 @@ class SpeechSynthesisRuntime {
             .connect(gainNode)
             .connect(ctx.destination);
 
-          source.onended = () => {
-            if (SpeechSynthesisRuntime.activeAudioSource === source) {
-              SpeechSynthesisRuntime.activeAudioSource = null;
+          const maxPlaybackMs =
+            Math.ceil((pcm.length / sampleRate) * 1000) + 800;
+          const finishPlayback = () => {
+            if (!settled) {
+              settled = true;
+              clearTimeout(safetyTimer);
+              if (SpeechSynthesisRuntime.activeAudioSource === source) {
+                SpeechSynthesisRuntime.activeAudioSource = null;
+              }
+              callbacks?.onEnd?.();
+              resolve();
             }
-            callbacks?.onEnd?.();
-            resolve();
+          };
+          const safetyTimer = setTimeout(finishPlayback, maxPlaybackMs);
+
+          source.onended = () => {
+            finishPlayback();
           };
 
           source.start(0);
@@ -860,9 +993,13 @@ class SpeechSynthesisRuntime {
       } else if (!isOnline && isCloudNeuralVoice) {
         score -= 400;
       } else if (isGoogleVoice && isOnline) {
+        score += 620;
+      } else if (!isCloudNeuralVoice && isEnhancedQuality) {
         score += 600;
+      } else if (!isCloudNeuralVoice) {
+        score += 500;
       } else if (isEnhancedQuality) {
-        score += 400;
+        score += 420;
       } else if (isCloudNeuralVoice && isOnline) {
         score += 340;
       } else {
@@ -963,16 +1100,27 @@ class SpeechSynthesisRuntime {
         effectiveLang,
         voices,
       );
+      const localVoices = voices.filter((v) => v.localService !== false);
+      const localFallbackVoice = SpeechSynthesisRuntime.resolveBestVoice(
+        effectiveLang,
+        localVoices,
+      );
 
       resultPromise = new Promise<void>((resolve) => {
         let settled = false;
         let hasStarted = false;
+        let retriedWithLocalVoice = false;
         let idleTicksAfterStart = 0;
         let utteranceRef: SpeechSynthesisUtterance | undefined;
+        let startWatchdogTimer: ReturnType<typeof setTimeout> | undefined;
         let watchdogTimer: ReturnType<typeof setInterval> | undefined;
         let maxDurationTimer: ReturnType<typeof setTimeout> | undefined;
 
         const clearTimers = () => {
+          if (startWatchdogTimer !== undefined) {
+            clearTimeout(startWatchdogTimer);
+            startWatchdogTimer = undefined;
+          }
           if (watchdogTimer !== undefined) {
             clearInterval(watchdogTimer);
             watchdogTimer = undefined;
@@ -994,47 +1142,104 @@ class SpeechSynthesisRuntime {
               utteranceRef.onerror = null;
               utteranceRef = undefined;
             }
+            if (!hasStarted) {
+              hasStarted = true;
+              callbacks?.onStart?.();
+            }
             callbacks?.onEnd?.();
             resolve();
           }
         };
 
-        try {
-          const utterance = new SpeechSynthesisUtterance(trimmed);
-          utteranceRef = utterance;
-          SpeechSynthesisRuntime.activeUtterances.add(utterance);
-          utterance.lang = selectedVoice?.lang || effectiveLang;
-          utterance.rate = options.rate;
-          utterance.pitch = options.pitch;
-          utterance.volume = options.volume;
-          if (selectedVoice) {
-            utterance.voice = selectedVoice;
-          }
-          utterance.onstart = () => {
-            hasStarted = true;
-            idleTicksAfterStart = 0;
-            callbacks?.onStart?.();
-          };
-          utterance.onend = () => {
-            finish();
-          };
-          utterance.onerror = (event: SpeechSynthesisErrorEvent) => {
-            const errCode = String(event?.error ?? 'unknown');
-            if (errCode !== 'interrupted' && errCode !== 'canceled') {
-              callbacks?.onError?.(errCode);
+        const launchUtterance = (voiceToUse?: SpeechSynthesisVoice) => {
+          if (!settled) {
+            if (utteranceRef) {
+              SpeechSynthesisRuntime.activeUtterances.delete(utteranceRef);
+              utteranceRef.onstart = null;
+              utteranceRef.onend = null;
+              utteranceRef.onerror = null;
+              utteranceRef = undefined;
             }
-            finish();
-          };
-
-          if (synth.paused) {
             try {
-              synth.resume();
+              if (synth.speaking || synth.pending) {
+                synth.cancel();
+              }
             } catch {
-              // Ignore resume errors
+              // Ignore cancel errors
             }
-          }
 
-          const estimatedDurationMs = Math.max(12000, trimmed.length * 140);
+            const utterance = new SpeechSynthesisUtterance(trimmed);
+            utteranceRef = utterance;
+            SpeechSynthesisRuntime.activeUtterances.add(utterance);
+            utterance.lang = voiceToUse?.lang || effectiveLang;
+            utterance.rate = options.rate;
+            utterance.pitch = options.pitch;
+            utterance.volume = options.volume;
+            if (voiceToUse) {
+              utterance.voice = voiceToUse;
+            }
+            utterance.onstart = () => {
+              hasStarted = true;
+              idleTicksAfterStart = 0;
+              if (startWatchdogTimer !== undefined) {
+                clearTimeout(startWatchdogTimer);
+                startWatchdogTimer = undefined;
+              }
+              callbacks?.onStart?.();
+            };
+            utterance.onend = () => {
+              finish();
+            };
+            utterance.onerror = (event: SpeechSynthesisErrorEvent) => {
+              const errCode = String(event?.error ?? 'unknown');
+              if (
+                !hasStarted &&
+                !retriedWithLocalVoice &&
+                errCode !== 'interrupted' &&
+                errCode !== 'canceled'
+              ) {
+                retriedWithLocalVoice = true;
+                launchUtterance(localFallbackVoice);
+              } else {
+                if (errCode !== 'interrupted' && errCode !== 'canceled') {
+                  callbacks?.onError?.(errCode);
+                }
+                finish();
+              }
+            };
+
+            if (synth.paused) {
+              try {
+                synth.resume();
+              } catch {
+                // Ignore resume errors
+              }
+            }
+
+            if (startWatchdogTimer !== undefined) {
+              clearTimeout(startWatchdogTimer);
+            }
+            startWatchdogTimer = setTimeout(() => {
+              if (!settled && !hasStarted) {
+                if (!retriedWithLocalVoice) {
+                  retriedWithLocalVoice = true;
+                  launchUtterance(
+                    voiceToUse !== localFallbackVoice
+                      ? localFallbackVoice
+                      : undefined,
+                  );
+                } else {
+                  finish();
+                }
+              }
+            }, 900);
+
+            synth.speak(utterance);
+          }
+        };
+
+        try {
+          const estimatedDurationMs = Math.max(8000, trimmed.length * 120);
           maxDurationTimer = setTimeout(() => {
             finish();
           }, estimatedDurationMs);
@@ -1057,7 +1262,7 @@ class SpeechSynthesisRuntime {
             }
           }, 250);
 
-          synth.speak(utterance);
+          launchUtterance(selectedVoice ?? localFallbackVoice);
         } catch (error) {
           callbacks?.onError?.(
             error instanceof Error ? error.message : String(error),
@@ -1174,7 +1379,7 @@ export class SpeechSynthesis extends Capability<Body> {
     aim: {
       description: SpeechSynthesis.AIM,
       body: {
-        lang: SpeechSynthesisRuntime.resolveBrowserLanguage(DEFAULT_LANGUAGE),
+        lang: SpeechSynthesisRuntime.resolveBrowserLanguage(),
         pitch: DEFAULT_PITCH,
         rate: DEFAULT_RATE,
         volume: DEFAULT_VOLUME,
@@ -1182,6 +1387,14 @@ export class SpeechSynthesis extends Capability<Body> {
     },
     reactTo: SpeechSynthesis.resolveReactTo(),
     inputs: [
+      {
+        signal: SignalType.PREPARE,
+        type: DataType.PREPARE_PAYLOAD,
+        schema: preparePayloadSchema,
+        description:
+          'Precalentar y verificar el modelo neural Piper VITS ONNX en RAM o habilitar el fallback avanzado de Google Chrome antes de permitir la entrada en sesión',
+        handler: SpeechSynthesis.prototype.handlePrepare,
+      },
       {
         signal: SignalType.SPEAK,
         type: DataType.SPEAK_PAYLOAD,
@@ -1207,6 +1420,13 @@ export class SpeechSynthesis extends Capability<Body> {
       },
     ],
     outputs: [
+      {
+        signal: SignalType.READY,
+        type: DataType.READY_PAYLOAD,
+        schema: readyPayloadSchema,
+        description:
+          'Confirmación de que el motor de síntesis de voz (Piper VITS ONNX o fallback avanzado de Google Chrome) está cargado y listo para entrar en sesión',
+      },
       {
         signal: SignalType.STARTED,
         type: DataType.STATUS_PAYLOAD,
@@ -1250,6 +1470,7 @@ export class SpeechSynthesis extends Capability<Body> {
     let signals: string[] = [];
     if (SpeechSynthesis.isOffscreenScope()) {
       signals = [
+        SignalType.PREPARE,
         SignalType.SPEAK,
         SignalType.STREAM,
         SignalType.STOP,
@@ -1264,9 +1485,33 @@ export class SpeechSynthesis extends Capability<Body> {
 
   protected override onInnervated(): void {
     if (SpeechSynthesis.isOffscreenScope()) {
-      void SpeechSynthesisRuntime.ensureVoicesLoaded();
-      void SpeechSynthesisRuntime.preloadNeuralModel(this.body?.lang);
+      const lang = SpeechSynthesisRuntime.resolveBrowserLanguage(
+        this.body?.lang,
+      );
+      void SpeechSynthesisRuntime.prepareVoiceEngine(
+        lang,
+        this.body?.rate ?? DEFAULT_RATE,
+      ).then((readyPayload) => {
+        this.pulse(SignalType.READY, readyPayload);
+      });
     }
+  }
+
+  private handlePrepare(signal: Signal): void {
+    const {
+      source: replyTo,
+      value,
+    } = signal;
+    const payload = this.extractPayload<PreparePayload>(value);
+    const lang = SpeechSynthesisRuntime.resolveBrowserLanguage(
+      payload?.lang ?? this.body?.lang,
+    );
+    void SpeechSynthesisRuntime.prepareVoiceEngine(
+      lang,
+      this.body?.rate ?? DEFAULT_RATE,
+    ).then((readyPayload) => {
+      this.pulse(SignalType.READY, readyPayload, replyTo);
+    });
   }
 
   public override denervate(): void {
@@ -1297,13 +1542,15 @@ export class SpeechSynthesis extends Capability<Body> {
     isFirstPhrase: boolean,
   ): number {
     let boundaryIndex = -1;
-    const minSentenceChars = isFirstPhrase ? 12 : 36;
     const newlineIndex = buffer.indexOf('\n');
     if (newlineIndex >= 0) {
       boundaryIndex = newlineIndex + 1;
     } else {
-      const sentenceMatch = /^[\s\S]*?[.!?;](\s+|$)/.exec(buffer);
-      if (sentenceMatch && sentenceMatch[0].trim().length >= minSentenceChars) {
+      const sentencePattern = isFirstPhrase
+        ? new RegExp(`^[\\s\\S]{${FIRST_PHRASE_MIN_CHARS},}?[.!?;](\\s+|$)`)
+        : /^[\s\S]{36,}?[.!?;](\s+|$)/;
+      const sentenceMatch = sentencePattern.exec(buffer);
+      if (sentenceMatch) {
         boundaryIndex = sentenceMatch[0].length;
       } else if (buffer.length >= 75) {
         const clauseMatch = /^[\s\S]{38,}?[,;:](\s+|$)/.exec(buffer);
@@ -1459,7 +1706,18 @@ export class SpeechSynthesis extends Capability<Body> {
           this.playbackSequenceId === currentSeq
         ) {
           fullText = fullText ? `${fullText} ${item.phrase}` : item.phrase;
-          const prefetchedAudio = await item.audioPromise;
+          let prefetchedAudio = await item.audioPromise;
+          if (
+            !prefetchedAudio &&
+            !abortController.signal.aborted &&
+            this.playbackSequenceId === currentSeq
+          ) {
+            prefetchedAudio = await SpeechSynthesisRuntime.synthesizeWithPiper(
+              item.phrase,
+              options.lang,
+              options.rate,
+            ).catch(() => null);
+          }
           if (
             !abortController.signal.aborted &&
             this.playbackSequenceId === currentSeq
@@ -1504,6 +1762,9 @@ export class SpeechSynthesis extends Capability<Body> {
       ) {
         if (this.activeStreamAbortController === abortController) {
           this.activeStreamAbortController = undefined;
+        }
+        if (fullText && !startedEmitted) {
+          emitStartedOnce(fullText);
         }
         this.pulse(
           SignalType.SPOKEN,

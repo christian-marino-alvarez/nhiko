@@ -1,6 +1,8 @@
 export type {
   Body,
   ErrorPayload,
+  PreparePayload,
+  ReadyPayload,
   SpeakPayload,
   StatusPayload,
   StopPayload,
@@ -8,6 +10,8 @@ export type {
 } from './schema.mts';
 
 export enum SignalType {
+  PREPARE = 'speech-synthesis.prepare',
+  READY = 'speech-synthesis.ready',
   SPEAK = 'speech-synthesis.speak',
   STREAM = 'speech-synthesis.stream',
   STOP = 'speech-synthesis.stop',
@@ -19,6 +23,8 @@ export enum SignalType {
 
 export enum DataType {
   BODY = 'Body',
+  PREPARE_PAYLOAD = 'PreparePayload',
+  READY_PAYLOAD = 'ReadyPayload',
   SPEAK_PAYLOAD = 'SpeakPayload',
   STREAM_PAYLOAD = 'StreamPayload',
   STOP_PAYLOAD = 'StopPayload',

@@ -301,6 +301,8 @@ export class Prompt extends Capability<Body> {
   private abortController?: AbortController;
   private stagedTurnSessionPromise?: Promise<PromptSession>;
   private stagedTurnAbortController?: AbortController;
+  private stagedAppendChain: Promise<void> = Promise.resolve();
+  private stagedAppendedCount = 0;
 
   public constructor(id: string = __ID__) {
     super(id);
@@ -489,6 +491,8 @@ export class Prompt extends Capability<Body> {
     this.stagedTurnAbortController = undefined;
     const pendingSession = this.stagedTurnSessionPromise;
     this.stagedTurnSessionPromise = undefined;
+    this.stagedAppendChain = Promise.resolve();
+    this.stagedAppendedCount = 0;
     if (pendingSession) {
       void pendingSession
         .then((session) => {
@@ -573,7 +577,54 @@ export class Prompt extends Capability<Body> {
           payload,
           controller.signal,
         );
+        this.stagedAppendChain = Promise.resolve();
+        this.stagedAppendedCount = 0;
       }
+      const activeSessionPromise = this.stagedTurnSessionPromise;
+      const activeSignal = this.stagedTurnAbortController?.signal;
+      this.stagedAppendChain = this.stagedAppendChain
+        .then(async () => {
+          const session = await activeSessionPromise;
+          if (activeSignal && !activeSignal.aborted) {
+            await this.seedConversationSessionIfNeeded(
+              session,
+              payload,
+              activeSignal,
+            );
+            if (typeof session.append === 'function') {
+              let appendContent = JSON.stringify({
+                userTextDelta: deltaText,
+              });
+              if (this.stagedAppendedCount === 0) {
+                const rawContext =
+                  payload.context && typeof payload.context === 'object'
+                    ? { ...(payload.context as Record<string, unknown>) }
+                    : {};
+                delete rawContext.userText;
+                appendContent = serializeRequest({
+                  ...payload,
+                  context: {
+                    ...rawContext,
+                    userTextDelta: deltaText,
+                  },
+                });
+              }
+              await session.append(
+                [
+                  {
+                    content: appendContent,
+                    role: 'user',
+                  },
+                ],
+                { signal: activeSignal },
+              );
+              this.stagedAppendedCount += 1;
+            }
+          }
+        })
+        .catch(() => {
+          this.stagedAppendedCount = 0;
+        });
     }
   }
 
@@ -591,9 +642,15 @@ export class Prompt extends Capability<Body> {
     const prewarmedSessionPromise = !isRepair
       ? this.stagedTurnSessionPromise
       : undefined;
+    const prewarmedAppendChain = !isRepair
+      ? this.stagedAppendChain
+      : Promise.resolve();
+    const stagedFragments = !isRepair ? this.stagedAppendedCount : 0;
     if (!isRepair) {
       this.stagedTurnSessionPromise = undefined;
       this.stagedTurnAbortController = undefined;
+      this.stagedAppendChain = Promise.resolve();
+      this.stagedAppendedCount = 0;
     }
 
     try {
@@ -603,6 +660,8 @@ export class Prompt extends Capability<Body> {
         replyTo,
         undefined,
         prewarmedSessionPromise,
+        prewarmedAppendChain,
+        stagedFragments,
       );
       this.pulse(
         SignalType.STREAMED,
@@ -625,9 +684,16 @@ export class Prompt extends Capability<Body> {
     replyTo?: string,
     onMetrics?: (metrics: StreamMetrics) => void,
     prewarmedSessionPromise?: Promise<PromptSession>,
+    prewarmedAppendChain?: Promise<void>,
+    stagedFragments = 0,
   ): ReadableStream<string> {
     const requestStartTime = Prompt.nowMs();
-    const fullInput = serializeRequest(payload);
+    const closingContext =
+      payload.context && typeof payload.context === 'object'
+        ? (payload.context as Record<string, unknown>)
+        : undefined;
+    const closingDelta = payload.delta?.trim() ?? '';
+    let fullInput = serializeRequest(payload);
     const responseConstraint = Prompt.resolveResponseConstraint(
       payload.outputSchema,
     );
@@ -650,10 +716,7 @@ export class Prompt extends Capability<Body> {
     const completeTurnOnSession = () => {
       if (!settled) {
         settled = true;
-        Prompt.conversationTurnCount += 1;
-        if (Prompt.conversationTurnCount >= 12) {
-          Prompt.discardConversationSession(session);
-        }
+        Prompt.discardConversationSession(session);
       }
     };
 
@@ -662,7 +725,20 @@ export class Prompt extends Capability<Body> {
         try {
           const acquireStart = Prompt.nowMs();
           if (prewarmedSessionPromise) {
+            await (prewarmedAppendChain ?? Promise.resolve());
             session = await prewarmedSessionPromise;
+            if (stagedFragments > 0 && closingContext) {
+              const finalUserText =
+                (typeof closingContext.userText === 'string'
+                  ? closingContext.userText.trim()
+                  : '') ||
+                (payload.accumulated?.trim() ?? '') ||
+                closingDelta;
+              fullInput = JSON.stringify({
+                ...(closingDelta ? { userTextDelta: closingDelta } : {}),
+                userText: finalUserText,
+              });
+            }
           } else {
             session = await this.acquireConversationSession(payload, signal);
           }
@@ -899,7 +975,7 @@ export class Prompt extends Capability<Body> {
   private async seedConversationSessionIfNeeded(
     session: PromptSession,
     payload: InferPayload,
-    signal: AbortSignal,
+    signal?: AbortSignal,
   ): Promise<void> {
     if (
       Prompt.conversationTurnCount === 0 &&
@@ -925,8 +1001,7 @@ export class Prompt extends Capability<Body> {
       ) {
         Prompt.conversationSeededSignature = seedSpeakText;
         const seedUserText =
-          rawSnapshot?.lastIteration?.userText?.trim() ||
-          'Inicio de conversación';
+          rawSnapshot?.lastIteration?.userText?.trim() ?? '';
         const assistantJson = JSON.stringify({
           snapshotUpdated: {
             requisitos: Array.isArray(rawSnapshot?.requisitos)
@@ -936,19 +1011,24 @@ export class Prompt extends Capability<Body> {
           },
           speakText: seedSpeakText,
         });
+        const seedMessages: PromptAppendMessage[] = [
+          ...(seedUserText
+            ? [
+                {
+                  content: seedUserText,
+                  role: 'user' as const,
+                },
+              ]
+            : []),
+          {
+            content: assistantJson,
+            role: 'assistant',
+          },
+        ];
         try {
           await session.append(
-            [
-              {
-                content: seedUserText,
-                role: 'user',
-              },
-              {
-                content: assistantJson,
-                role: 'assistant',
-              },
-            ],
-            { signal },
+            seedMessages,
+            signal ? { signal } : undefined,
           );
           Prompt.conversationTurnCount = 1;
         } catch {

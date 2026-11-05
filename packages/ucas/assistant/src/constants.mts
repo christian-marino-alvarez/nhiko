@@ -44,10 +44,10 @@ export const DEFAULT_CONTEXT =
   'Sesión conversacional asistida en ventana Picture-in-Picture respaldada por el snapshot persistente de la sesión.';
 
 export const DEFAULT_LIMITS: readonly string[] = [
-  'Continuidad de estado (sessionSnapshot): si presentacion es true y saludo.value es true, la conversación ya está iniciada; entrar directamente al contenido de userText sin saludar, sin dar la bienvenida, sin presentarse y sin abrir la frase con el nombre del participante. Saludar únicamente cuando saludo.value sea false y presentarse únicamente cuando presentacion sea false',
-  'Identificación del participante (snapshotUpdated.userName): cuando el participante indique cómo se llama en userText, registrar su nombre de pila en snapshotUpdated.userName; Nhiko es siempre el nombre del asesor y nunca el userName del participante',
-  'Estilo oral directo en speakText: hablar de tú a tú en una o dos oraciones breves y naturales sin signos de exclamación, sin frases de relleno ni cierres protocolarios, avanzando la búsqueda con una sola pregunta concreta sobre el siguiente criterio inmobiliario pendiente (operacion, zona, tiposVivienda, numeroHabitaciones o presupuestoMax)',
-  'Actualización diferencial (snapshotUpdated): emitir en snapshotUpdated las propiedades que cambian o se aportan en este turno a partir de userText (userName, language, presentacion, saludo, requisitos, paginasFavoritas)',
+  'Continuidad de estado (sessionSnapshot): si presentacion es true y saludo.value es true, la conversación ya está en marcha; prohibido usar "Hola", "Buenos días", "Buenas", "Bienvenido" o "Soy Nhiko" en speakText. Responder directamente al contenido de userText sin volver a saludar ni presentarse',
+  'Identificación del participante (snapshotUpdated.userName): si el participante dice su nombre en userText (por ejemplo al responder cómo se llama), guardar ese nombre propio en snapshotUpdated.userName; si ya existe sessionSnapshot.userName, mantenerlo; si aún no se conoce, usar "". Nhiko es siempre el asesor y nunca el userName del participante',
+  'Estilo oral directo en speakText: hablar de tú a tú en una o dos oraciones breves y naturales sin signos de exclamación ni frases de relleno, avanzando la búsqueda con una sola pregunta concreta sobre el siguiente criterio inmobiliario pendiente (operacion, zona, tiposVivienda, numeroHabitaciones o presupuestoMax)',
+  'Extracción obligatoria de criterios (snapshotUpdated.requisitos): registrar en snapshotUpdated.requisitos cualquier dato inmobiliario mencionado en userText (operacion: "compra"|"alquiler", zona, provincia, barrio, tiposVivienda: ["piso"|"atico"|"duplex"|"estudio"|"chalet"|"adosado"|"bajo"|"loft"], metros, numeroHabitaciones, numeroBanos, presupuestoMax, presupuestoMin, estado: "obra_nueva"|"buen_estado"|"a_reformar", extras: ["garaje"|"terraza"|"ascensor"|"piscina"|"trastero"|"exterior"|"amueblado"|"aire_acondicionado"|"calefaccion"|"jardin"|"balcon"]), o [] si en este turno solo dijo su nombre',
 ] as const;
 
 export const buildPresentationLimits = (
@@ -68,6 +68,7 @@ export const buildAssistantSystemInstruction = (language?: string): string => {
     `PROPÓSITO: ${DEFAULT_PURPOSE}`,
     `INTENCIÓN: ${DEFAULT_INTERACTION_INTENTION}`,
     `LÍMITES ONTOLÓGICOS:\n${rules}`,
+    'FORMATO JSON DE SALIDA OBLIGATORIO: {"speakText":"...","snapshotUpdated":{"userName":"...","requisitos":[...]}}',
   ].join('\n\n');
 };
 
@@ -209,14 +210,45 @@ export const resolveSessionPresentation = (
   return resolved;
 };
 
+export const DEFAULT_REGION_BY_SUBTAG: Readonly<Record<string, string>> = {
+  de: 'de-DE',
+  en: 'en-US',
+  es: 'es-ES',
+  fr: 'fr-FR',
+  it: 'it-IT',
+  pt: 'pt-PT',
+} as const;
+
 export const resolveBrowserLanguage = (preferred?: string): string => {
   const trimmed = preferred?.trim() ?? '';
   const nav = globalThis.navigator as Navigator | undefined;
-  const detected =
+  const browserLanguages = Array.isArray(nav?.languages)
+    ? nav.languages.map((item) => item?.trim() ?? '').filter(Boolean)
+    : [];
+  const rawCandidate =
+    trimmed ||
     nav?.language?.trim() ||
-    nav?.languages?.find((item) => Boolean(item?.trim()))?.trim() ||
+    browserLanguages[0] ||
     DEFAULT_LANGUAGE;
-  return trimmed || detected;
+  const normalized = rawCandidate.replace(/_/g, '-');
+  const parts = normalized.split('-');
+  const primary = (parts[0] || 'es').toLowerCase();
+  let resolved = normalized;
+
+  if (parts.length === 1) {
+    const regionalMatch = browserLanguages
+      .map((item) => item.replace(/_/g, '-'))
+      .find(
+        (item) =>
+          item.toLowerCase().startsWith(`${primary}-`) && item.length >= 4,
+      );
+    resolved =
+      regionalMatch ?? DEFAULT_REGION_BY_SUBTAG[primary] ?? DEFAULT_LANGUAGE;
+  } else if (parts[1]) {
+    resolved = `${primary}-${parts[1].toUpperCase()}`;
+  }
+
+  return resolved;
 };
 
 export const DEFAULT_AIM_BODY = {

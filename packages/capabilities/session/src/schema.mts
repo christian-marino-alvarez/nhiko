@@ -34,18 +34,40 @@ export const housingExtraFeatureSchema = z.enum([
 ]);
 
 export const housingRequirementSchema = z.object({
-  operacion: housingOperationTypeSchema.optional(),
-  zona: z.string().optional(),
-  provincia: z.string().optional(),
-  barrio: z.string().optional(),
-  tiposVivienda: z.array(housingTypeSchema).optional(),
-  metros: z.number().optional(),
-  numeroHabitaciones: z.number().optional(),
-  numeroBanos: z.number().optional(),
-  presupuestoMax: z.number().optional(),
-  presupuestoMin: z.number().optional(),
-  estado: housingConditionSchema.optional(),
-  extras: z.array(housingExtraFeatureSchema).optional(),
+  operacion: housingOperationTypeSchema
+    .optional()
+    .describe('Tipo de operación: "compra" o "alquiler"'),
+  zona: z
+    .string()
+    .optional()
+    .describe('Ciudad, municipio o zona buscada (ej. Madrid, Bilbao, Portugalete)'),
+  provincia: z.string().optional().describe('Provincia si se menciona'),
+  barrio: z.string().optional().describe('Barrio o distrito específico'),
+  tiposVivienda: z
+    .array(housingTypeSchema)
+    .optional()
+    .describe('Tipos de inmueble: piso, atico, duplex, estudio, chalet, adosado, bajo, loft'),
+  metros: z.number().optional().describe('Superficie mínima aproximada en m2'),
+  numeroHabitaciones: z
+    .number()
+    .optional()
+    .describe('Número de habitaciones o dormitorios'),
+  numeroBanos: z.number().optional().describe('Número de baños'),
+  presupuestoMax: z
+    .number()
+    .optional()
+    .describe('Presupuesto o precio máximo en euros'),
+  presupuestoMin: z
+    .number()
+    .optional()
+    .describe('Presupuesto o precio mínimo en euros'),
+  estado: housingConditionSchema
+    .optional()
+    .describe('Estado: obra_nueva, buen_estado o a_reformar'),
+  extras: z
+    .array(housingExtraFeatureSchema)
+    .optional()
+    .describe('Extras solicitados: garaje, terraza, ascensor, piscina, trastero, exterior, amueblado, aire_acondicionado, calefaccion, jardin, balcon'),
 });
 
 export const favoritePageSchema = z.object({

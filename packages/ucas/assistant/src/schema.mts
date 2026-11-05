@@ -45,14 +45,39 @@ export const assistantActionSchema = z.object({
   target: z.string().optional(),
 });
 
+export const assistantSnapshotDeltaSchema = z
+  .object({
+    userName: z
+      .string()
+      .describe(
+        'Nombre propio del participante dicho en userText o conservado de sessionSnapshot.userName ("" si aún no se conoce; nunca Nhiko)',
+      ),
+    requisitos: z
+      .array(housingRequirementSchema)
+      .describe(
+        'Requisitos de vivienda indicados por el participante en userText ([] si no menciona ninguno en este turno)',
+      ),
+    language: z
+      .string()
+      .optional()
+      .describe('Código de idioma si el participante cambia de idioma'),
+    paginasFavoritas: z
+      .array(favoritePageSchema)
+      .optional()
+      .describe('Páginas guardadas en userText'),
+  })
+  .describe(
+    'Datos del participante y criterios inmobiliarios actualizados a partir de userText',
+  );
+
 export const assistantResponseSchema = z.object({
   speakText: z
     .string()
     .min(1)
     .describe(
-      'Respuesta oral breve y cercana de Nhiko en primera persona sin signos de exclamación',
+      'Respuesta oral breve y cercana de Nhiko en primera persona sin volver a saludar ni presentarse',
     ),
-  snapshotUpdated: snapshotUpdatedSchema,
+  snapshotUpdated: assistantSnapshotDeltaSchema,
 });
 
 export const preparePayloadSchema = z
