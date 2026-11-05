@@ -191,6 +191,12 @@ export class Prompt extends Capability<Body> {
   private static standbyClonePromise?: Promise<PromptSession>;
   private static standbyCloneSystemPrompt?: string;
   private static standbyCloneTemperature?: number;
+  private static conversationSession?: PromptSession;
+  private static conversationSessionPromise?: Promise<PromptSession>;
+  private static conversationSystemPrompt?: string;
+  private static conversationTemperature?: number;
+  private static conversationTurnCount = 0;
+  private static conversationSeededSignature?: string;
   private static availabilityPromise?: Promise<PromptAvailabilityType>;
   private static readonly downloadProgressListeners = new Set<
     (loaded: number, total: number) => void
@@ -486,15 +492,34 @@ export class Prompt extends Capability<Body> {
     if (pendingSession) {
       void pendingSession
         .then((session) => {
-          try {
-            session.destroy();
-          } catch {
-            // Ignore destroy errors
+          if (session !== Prompt.conversationSession) {
+            try {
+              session.destroy();
+            } catch {
+              // Ignore destroy errors
+            }
           }
         })
         .catch(() => {
           // Ignore creation errors
         });
+    }
+  }
+
+  private static discardConversationSession(target?: PromptSession): void {
+    const active = target ?? Prompt.conversationSession;
+    if (!target || Prompt.conversationSession === target) {
+      Prompt.conversationSession = undefined;
+      Prompt.conversationSessionPromise = undefined;
+      Prompt.conversationTurnCount = 0;
+      Prompt.conversationSeededSignature = undefined;
+    }
+    if (active) {
+      try {
+        active.destroy();
+      } catch {
+        // Ignore session destroy errors
+      }
     }
   }
 
@@ -544,7 +569,7 @@ export class Prompt extends Capability<Body> {
       if (!this.stagedTurnSessionPromise) {
         const controller = new AbortController();
         this.stagedTurnAbortController = controller;
-        this.stagedTurnSessionPromise = this.createSession(
+        this.stagedTurnSessionPromise = this.acquireConversationSession(
           payload,
           controller.signal,
         );
@@ -602,7 +627,7 @@ export class Prompt extends Capability<Body> {
     prewarmedSessionPromise?: Promise<PromptSession>,
   ): ReadableStream<string> {
     const requestStartTime = Prompt.nowMs();
-    const input = serializeRequest(payload);
+    const fullInput = serializeRequest(payload);
     const responseConstraint = Prompt.resolveResponseConstraint(
       payload.outputSchema,
     );
@@ -613,15 +638,21 @@ export class Prompt extends Capability<Body> {
     let sessionAcquireMs = 0;
     let firstChunkMs = 0;
     let firstChunkEmitted = false;
-    let destroyed = false;
+    let settled = false;
 
-    const cleanup = () => {
-      if (!destroyed) {
-        destroyed = true;
-        try {
-          session?.destroy();
-        } catch {
-          // Ignore session destroy errors
+    const releaseBrokenSession = () => {
+      if (!settled) {
+        settled = true;
+        Prompt.discardConversationSession(session);
+      }
+    };
+
+    const completeTurnOnSession = () => {
+      if (!settled) {
+        settled = true;
+        Prompt.conversationTurnCount += 1;
+        if (Prompt.conversationTurnCount >= 12) {
+          Prompt.discardConversationSession(session);
         }
       }
     };
@@ -633,25 +664,26 @@ export class Prompt extends Capability<Body> {
           if (prewarmedSessionPromise) {
             session = await prewarmedSessionPromise;
           } else {
-            session = await this.createSession(payload, signal);
+            session = await this.acquireConversationSession(payload, signal);
           }
+          await this.seedConversationSessionIfNeeded(session, payload, signal);
           sessionAcquireMs = Prompt.roundMs(Prompt.nowMs() - acquireStart);
           const rawStream = this.openSessionStream(
             session,
-            input,
+            fullInput,
             responseConstraint,
             signal,
           );
           reader = rawStream.getReader();
         } catch (error) {
-          cleanup();
+          releaseBrokenSession();
           controller.error(error);
         }
       },
       pull: async (controller) => {
         if (!reader) {
+          completeTurnOnSession();
           controller.close();
-          cleanup();
         } else {
           try {
             let chunkEnqueued = false;
@@ -659,7 +691,7 @@ export class Prompt extends Capability<Body> {
               const { done, value } = await reader.read();
               if (done) {
                 reader.releaseLock();
-                cleanup();
+                completeTurnOnSession();
                 const totalDurationMs = Prompt.roundMs(
                   Prompt.nowMs() - requestStartTime,
                 );
@@ -712,7 +744,7 @@ export class Prompt extends Capability<Body> {
             }
           } catch (error) {
             reader.releaseLock();
-            cleanup();
+            releaseBrokenSession();
             controller.error(error);
           }
         }
@@ -724,7 +756,7 @@ export class Prompt extends Capability<Body> {
           // Ignore cancel errors
         } finally {
           reader?.releaseLock();
-          cleanup();
+          releaseBrokenSession();
         }
       },
     });
@@ -744,6 +776,7 @@ export class Prompt extends Capability<Body> {
     } else {
       try {
         streamResult = session.promptStreaming(input, {
+          omitResponseConstraintInput: true,
           responseConstraint: constraint,
           signal,
         });
@@ -819,6 +852,110 @@ export class Prompt extends Capability<Body> {
       metrics,
       response: fullResponse,
     };
+  }
+
+  private async acquireConversationSession(
+    payload: InferPayload,
+    signal: AbortSignal,
+  ): Promise<PromptSession> {
+    const {
+      imagination = this.body?.imagination ?? DEFAULT_IMAGINATION,
+      systemInstruction = this.body?.systemInstruction ?? SYSTEM_INSTRUCTION,
+    } = payload;
+    let sessionPromise: Promise<PromptSession>;
+    if (
+      Prompt.conversationSession &&
+      Prompt.conversationSystemPrompt === systemInstruction &&
+      Prompt.conversationTemperature === imagination
+    ) {
+      sessionPromise = Promise.resolve(Prompt.conversationSession);
+    } else if (
+      Prompt.conversationSessionPromise &&
+      Prompt.conversationSystemPrompt === systemInstruction &&
+      Prompt.conversationTemperature === imagination
+    ) {
+      sessionPromise = Prompt.conversationSessionPromise;
+    } else {
+      Prompt.discardConversationSession();
+      Prompt.conversationSystemPrompt = systemInstruction;
+      Prompt.conversationTemperature = imagination;
+      const pending = this.createSession(payload, signal)
+        .then((created) => {
+          Prompt.conversationSession = created;
+          return created;
+        })
+        .catch((error) => {
+          if (Prompt.conversationSessionPromise === pending) {
+            Prompt.conversationSessionPromise = undefined;
+          }
+          throw error;
+        });
+      Prompt.conversationSessionPromise = pending;
+      sessionPromise = pending;
+    }
+    return sessionPromise;
+  }
+
+  private async seedConversationSessionIfNeeded(
+    session: PromptSession,
+    payload: InferPayload,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (
+      Prompt.conversationTurnCount === 0 &&
+      typeof session.append === 'function' &&
+      payload.context &&
+      typeof payload.context === 'object'
+    ) {
+      const rawSnapshot = (payload.context as Record<string, unknown>)
+        .sessionSnapshot as
+        | {
+            readonly userName?: string;
+            readonly requisitos?: readonly unknown[];
+            readonly lastIteration?: {
+              readonly userText?: string;
+              readonly speakText?: string;
+            };
+          }
+        | undefined;
+      const seedSpeakText = rawSnapshot?.lastIteration?.speakText?.trim() ?? '';
+      if (
+        seedSpeakText &&
+        Prompt.conversationSeededSignature !== seedSpeakText
+      ) {
+        Prompt.conversationSeededSignature = seedSpeakText;
+        const seedUserText =
+          rawSnapshot?.lastIteration?.userText?.trim() ||
+          'Inicio de conversación';
+        const assistantJson = JSON.stringify({
+          snapshotUpdated: {
+            requisitos: Array.isArray(rawSnapshot?.requisitos)
+              ? rawSnapshot.requisitos
+              : [],
+            userName: rawSnapshot?.userName?.trim() ?? '',
+          },
+          speakText: seedSpeakText,
+        });
+        try {
+          await session.append(
+            [
+              {
+                content: seedUserText,
+                role: 'user',
+              },
+              {
+                content: assistantJson,
+                role: 'assistant',
+              },
+            ],
+            { signal },
+          );
+          Prompt.conversationTurnCount = 1;
+        } catch {
+          // Non-fatal if session.append is unsupported in current runtime
+        }
+      }
+    }
   }
 
   private async createSession(

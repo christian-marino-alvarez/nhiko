@@ -22,7 +22,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `SignalType.PREPARE` | `handlePrepare` | `DataType.PREPARE_PAYLOAD` | `preparePayloadSchema` | Verificar la disponibilidad del modelo local LanguageModel, iniciar su descarga/preparación y emitir el progreso (0..100%) |
 | `SignalType.INFER` | `handleInfer` | `DataType.INFER_PAYLOAD` | `inferPayloadSchema` | Ejecutar inferencia estructurada local con Chrome Built-in AI (Prompt API) |
-| `SignalType.STREAM` | `handleStream` | `DataType.INFER_PAYLOAD` | `inferPayloadSchema` | Precalentar la sesión clonada y la restricción JSON durante deltas intermedios (`isLast: false`) y ejecutar `promptStreaming` con la petición ontológica completa al finalizar el turno (`isLast: true`) |
+| `SignalType.STREAM` | `handleStream` | `DataType.INFER_PAYLOAD` | `inferPayloadSchema` | Hacer `session.append` progresivo en el KV-Cache de la sesión clonada con cada delta estable (`isLast: false`) y ejecutar `promptStreaming` con el delta de cierre al finalizar el turno (`isLast: true`) |
 | `SignalType.ABORT` | `handleAbort` | `DataType.ABORT_PAYLOAD` | `abortPayloadSchema` | Abortar la petición de inferencia activa |
 
 ## Disposition Outputs (`outputs`)

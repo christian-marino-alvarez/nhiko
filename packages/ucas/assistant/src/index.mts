@@ -520,6 +520,328 @@ export class AssistantUca extends Uca<Body> {
     return signals;
   }
 
+  private static stripRedundantGreetingPrefix(
+    text: string,
+    shouldStrip: boolean,
+  ): string {
+    let result = text;
+    if (shouldStrip && result) {
+      let cleaned = result.trimStart();
+      let changed = true;
+      while (changed && cleaned) {
+        changed = false;
+        const greetingMatch =
+          /^[¡!¿?\s]*(?:hola(?:\s+de\s+nuevo)?|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches|buenas|bienvenid[oa])(?:\s+[a-záéíóúñü]+)?\s*[,.!:;¡!]\s*/i.exec(
+            cleaned,
+          );
+        if (greetingMatch && greetingMatch[0].length < cleaned.length) {
+          cleaned = cleaned.slice(greetingMatch[0].length).trimStart();
+          changed = true;
+        }
+        const selfIntroMatch =
+          /^[¡!¿?\s]*(?:soy\s+nhiko|me\s+llamo\s+nhiko)\s*[,.!:;¡!]\s*/i.exec(
+            cleaned,
+          );
+        if (selfIntroMatch && selfIntroMatch[0].length < cleaned.length) {
+          cleaned = cleaned.slice(selfIntroMatch[0].length).trimStart();
+          changed = true;
+        }
+      }
+      if (cleaned && cleaned !== result.trimStart()) {
+        const firstChar = cleaned.charAt(0);
+        result =
+          firstChar === '¿' && cleaned.length > 1
+            ? `¿${cleaned.charAt(1).toUpperCase()}${cleaned.slice(2)}`
+            : `${firstChar.toUpperCase()}${cleaned.slice(1)}`;
+      }
+    }
+    return result;
+  }
+
+  private static startsWithPotentialGreeting(text: string): boolean {
+    return /^[¡!¿?\s]*(?:h(?:o(?:l(?:a)?)?)?|buen(?:o|a)?|soy\s+nhiko)/i.test(
+      text.trimStart(),
+    );
+  }
+
+  private static normalizeEnumToken(raw: unknown): string {
+    return typeof raw === 'string'
+      ? raw
+          .trim()
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[\s-]+/g, '_')
+      : '';
+  }
+
+  private static coerceOptionalNumber(raw: unknown): number | undefined {
+    let parsed: number | undefined;
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      parsed = raw;
+    } else if (typeof raw === 'string' && raw.trim()) {
+      const numeric = Number(
+        raw
+          .trim()
+          .replace(/\./g, '')
+          .replace(',', '.')
+          .replace(/[^\d.]/g, ''),
+      );
+      if (Number.isFinite(numeric) && numeric > 0) {
+        parsed = numeric;
+      }
+    }
+    return parsed;
+  }
+
+  private static extractFallbackUserName(
+    userText: string | undefined,
+    snapshot: SessionSnapshot,
+  ): string | undefined {
+    let extracted: string | undefined;
+    const raw = (userText ?? '').trim();
+    if (raw) {
+      const explicitMatch =
+        /(?:me\s+llamo|mi\s+nombre\s+es|soy)\s+([a-záéíóúñü]{2,20})/i.exec(
+          raw,
+        );
+      const askedForName = Boolean(
+        !snapshot.userName &&
+          snapshot.lastIteration?.speakText &&
+          /(?:c[oó]mo\s+te\s+llamas|what\s+is\s+your\s+name|comment\s+tu\s+t|wie\s+hei|come\s+ti\s+chiami|como\s+voc[eê]\s+se\s+chama)/i.test(
+            snapshot.lastIteration.speakText,
+          ),
+      );
+      let candidate = explicitMatch?.[1]?.trim();
+      if (!candidate && askedForName) {
+        const stripped = raw
+          .replace(
+            /^[¡!¿?\s]*(?:hola|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches|buenas|pues|eh|nada)\s*[,.!]?\s*/i,
+            '',
+          )
+          .replace(/[.,!?;:¡¿"']/g, '')
+          .trim();
+        const tokens = stripped.split(/\s+/).filter(Boolean);
+        if (tokens.length >= 1 && tokens.length <= 2) {
+          const firstWord = tokens[0] ?? '';
+          const nonNameStopWords = new Set([
+            'hola',
+            'nhiko',
+            'piso',
+            'casa',
+            'comprar',
+            'compra',
+            'alquilar',
+            'alquiler',
+            'busco',
+            'quiero',
+            'si',
+            'sí',
+            'no',
+            'vale',
+            'ok',
+          ]);
+          if (
+            /^[a-záéíóúñü]{2,20}$/i.test(firstWord) &&
+            !nonNameStopWords.has(firstWord.toLowerCase())
+          ) {
+            candidate = firstWord;
+          }
+        }
+      }
+      if (candidate && candidate.toLowerCase() !== 'nhiko') {
+        extracted = `${candidate.charAt(0).toUpperCase()}${candidate.slice(1).toLowerCase()}`;
+      }
+    }
+    return extracted;
+  }
+
+  private static sanitizeHousingRequirement(
+    rawItem: unknown,
+  ): SnapshotUpdated['requisitos'] extends (infer T)[] | undefined
+    ? T | undefined
+    : never {
+    let result:
+      | NonNullable<SnapshotUpdated['requisitos']>[number]
+      | undefined;
+    if (rawItem && typeof rawItem === 'object') {
+      const record = rawItem as Record<string, unknown>;
+      const opToken = AssistantUca.normalizeEnumToken(record.operacion);
+      const operacion =
+        opToken === 'compra' || opToken === 'comprar'
+          ? ('compra' as const)
+          : opToken === 'alquiler' || opToken === 'alquilar'
+            ? ('alquiler' as const)
+            : undefined;
+      const zona =
+        typeof record.zona === 'string' && record.zona.trim()
+          ? record.zona.trim()
+          : undefined;
+      const provincia =
+        typeof record.provincia === 'string' && record.provincia.trim()
+          ? record.provincia.trim()
+          : undefined;
+      const barrio =
+        typeof record.barrio === 'string' && record.barrio.trim()
+          ? record.barrio.trim()
+          : undefined;
+      const validTypes = new Set([
+        'piso',
+        'atico',
+        'duplex',
+        'estudio',
+        'chalet',
+        'adosado',
+        'bajo',
+        'loft',
+      ]);
+      const rawTypes = Array.isArray(record.tiposVivienda)
+        ? record.tiposVivienda
+        : typeof record.tiposVivienda === 'string'
+          ? [record.tiposVivienda]
+          : [];
+      const tiposVivienda = rawTypes
+        .map((item) => AssistantUca.normalizeEnumToken(item))
+        .filter((item): item is NonNullable<
+          NonNullable<SnapshotUpdated['requisitos']>[number]['tiposVivienda']
+        >[number] => validTypes.has(item));
+      const metros = AssistantUca.coerceOptionalNumber(record.metros);
+      const numeroHabitaciones = AssistantUca.coerceOptionalNumber(
+        record.numeroHabitaciones,
+      );
+      const numeroBanos = AssistantUca.coerceOptionalNumber(record.numeroBanos);
+      const presupuestoMax = AssistantUca.coerceOptionalNumber(
+        record.presupuestoMax,
+      );
+      const presupuestoMin = AssistantUca.coerceOptionalNumber(
+        record.presupuestoMin,
+      );
+      const estadoToken = AssistantUca.normalizeEnumToken(record.estado);
+      const estado =
+        estadoToken === 'obra_nueva' ||
+        estadoToken === 'buen_estado' ||
+        estadoToken === 'a_reformar'
+          ? estadoToken
+          : undefined;
+      const validExtras = new Set([
+        'garaje',
+        'terraza',
+        'ascensor',
+        'piscina',
+        'trastero',
+        'exterior',
+        'amueblado',
+        'aire_acondicionado',
+        'calefaccion',
+        'jardin',
+        'balcon',
+      ]);
+      const rawExtras = Array.isArray(record.extras)
+        ? record.extras
+        : typeof record.extras === 'string'
+          ? [record.extras]
+          : [];
+      const extras = rawExtras
+        .map((item) => AssistantUca.normalizeEnumToken(item))
+        .filter((item): item is NonNullable<
+          NonNullable<SnapshotUpdated['requisitos']>[number]['extras']
+        >[number] => validExtras.has(item));
+
+      const candidate = {
+        ...(operacion ? { operacion } : {}),
+        ...(zona ? { zona } : {}),
+        ...(provincia ? { provincia } : {}),
+        ...(barrio ? { barrio } : {}),
+        ...(tiposVivienda.length > 0 ? { tiposVivienda } : {}),
+        ...(metros !== undefined ? { metros } : {}),
+        ...(numeroHabitaciones !== undefined ? { numeroHabitaciones } : {}),
+        ...(numeroBanos !== undefined ? { numeroBanos } : {}),
+        ...(presupuestoMax !== undefined ? { presupuestoMax } : {}),
+        ...(presupuestoMin !== undefined ? { presupuestoMin } : {}),
+        ...(estado ? { estado } : {}),
+        ...(extras.length > 0 ? { extras } : {}),
+      };
+      if (Object.keys(candidate).length > 0) {
+        result = candidate;
+      }
+    }
+    return result;
+  }
+
+  private static extractResilientSnapshotUpdated(
+    parsedJson: unknown,
+    userText: string | undefined,
+    currentSnapshot: SessionSnapshot,
+  ): SnapshotUpdated {
+    const rawRoot =
+      parsedJson && typeof parsedJson === 'object'
+        ? (parsedJson as Record<string, unknown>)
+        : {};
+    const rawUpdate =
+      rawRoot.snapshotUpdated && typeof rawRoot.snapshotUpdated === 'object'
+        ? (rawRoot.snapshotUpdated as Record<string, unknown>)
+        : {};
+
+    const llmUserName =
+      typeof rawUpdate.userName === 'string' && rawUpdate.userName.trim()
+        ? rawUpdate.userName.trim()
+        : undefined;
+    const fallbackUserName = AssistantUca.extractFallbackUserName(
+      userText,
+      currentSnapshot,
+    );
+    const resolvedUserName =
+      llmUserName && llmUserName.toLowerCase() !== 'nhiko'
+        ? llmUserName
+        : fallbackUserName;
+
+    const rawRequisitos = Array.isArray(rawUpdate.requisitos)
+      ? rawUpdate.requisitos
+      : [];
+    const sanitizedRequisitos = rawRequisitos
+      .map((item) => AssistantUca.sanitizeHousingRequirement(item))
+      .filter(
+        (
+          item,
+        ): item is NonNullable<SnapshotUpdated['requisitos']>[number] =>
+          Boolean(item),
+      );
+
+    const language =
+      typeof rawUpdate.language === 'string' && rawUpdate.language.trim()
+        ? rawUpdate.language.trim()
+        : undefined;
+
+    return {
+      ...(language ? { language } : {}),
+      ...(resolvedUserName ? { userName: resolvedUserName } : {}),
+      ...(sanitizedRequisitos.length > 0
+        ? { requisitos: sanitizedRequisitos }
+        : {}),
+    };
+  }
+
+  private buildPromptSessionSnapshot(): SessionSnapshot {
+    const shouldStripGreeting = Boolean(
+      this.sessionSnapshot.presentacion && this.sessionSnapshot.saludo.value,
+    );
+    const lastIteration = this.sessionSnapshot.lastIteration;
+    return {
+      ...this.sessionSnapshot,
+      ...(lastIteration
+        ? {
+            lastIteration: {
+              ...lastIteration,
+              speakText: AssistantUca.stripRedundantGreetingPrefix(
+                lastIteration.speakText,
+                shouldStripGreeting,
+              ),
+            },
+          }
+        : {}),
+    };
+  }
+
   private static extractPartialSpeakText(rawJsonBuffer: string): {
     text: string;
     completed: boolean;
@@ -955,7 +1277,7 @@ export class AssistantUca extends Uca<Body> {
         PromptSignalType.STREAM,
         {
           context: {
-            sessionSnapshot: this.sessionSnapshot,
+            sessionSnapshot: this.buildPromptSessionSnapshot(),
             situation: contextText,
             userText: this.activeUserText ?? fallback.defaultUserText,
           },
@@ -988,7 +1310,7 @@ export class AssistantUca extends Uca<Body> {
         {
           accumulated: payload.userText,
           context: {
-            sessionSnapshot: this.sessionSnapshot,
+            sessionSnapshot: this.buildPromptSessionSnapshot(),
             ...(payload.context ? { situation: payload.context } : {}),
             userText: payload.userText,
           },
@@ -1101,7 +1423,7 @@ export class AssistantUca extends Uca<Body> {
         {
           accumulated,
           context: {
-            sessionSnapshot: this.sessionSnapshot,
+            sessionSnapshot: this.buildPromptSessionSnapshot(),
             userText: accumulated,
           },
           delta,
@@ -1188,7 +1510,6 @@ export class AssistantUca extends Uca<Body> {
       if (!this.consumingTranscriptStream && !this.isProcessingTurn) {
         this.dispatchTranscriptDeltaToPrompt(payload);
       } else if (isLast && accumulated && this.isRecognitionActive) {
-        this.isProcessingTurn = true;
         this.pulse(
           SpeechRecognitionSignalType.STOP,
           {
@@ -1295,6 +1616,11 @@ export class AssistantUca extends Uca<Body> {
     let rawAccumulated = '';
     let emittedSpeakTextLength = 0;
     let completedFlushed = false;
+    const shouldStripGreeting = Boolean(
+      this.pendingMode === 'interact' &&
+        this.sessionSnapshot.presentacion &&
+        this.sessionSnapshot.saludo.value,
+    );
 
     return new TransformStream<string, string>({
       transform: (chunk, controller) => {
@@ -1304,24 +1630,38 @@ export class AssistantUca extends Uca<Body> {
           onRawDelta(textChunk);
           const {
             completed,
-            text: currentSpeakText,
+            text: rawSpeakText,
           } = AssistantUca.extractPartialSpeakText(rawAccumulated);
-          if (currentSpeakText.length > emittedSpeakTextLength) {
-            const speakDelta = currentSpeakText.slice(emittedSpeakTextLength);
-            emittedSpeakTextLength = currentSpeakText.length;
-            if (speakDelta) {
-              controller.enqueue(completed ? `${speakDelta}\n` : speakDelta);
-              if (completed) {
-                completedFlushed = true;
+          const waitingForGreetingClause =
+            shouldStripGreeting &&
+            emittedSpeakTextLength === 0 &&
+            !completed &&
+            rawSpeakText.length < 48 &&
+            AssistantUca.startsWithPotentialGreeting(rawSpeakText) &&
+            !/[,.!:;¡!]/.test(rawSpeakText.replace(/^[¡!¿?\s]+/, ''));
+
+          if (!waitingForGreetingClause) {
+            const currentSpeakText = AssistantUca.stripRedundantGreetingPrefix(
+              rawSpeakText,
+              shouldStripGreeting,
+            );
+            if (currentSpeakText.length > emittedSpeakTextLength) {
+              const speakDelta = currentSpeakText.slice(emittedSpeakTextLength);
+              emittedSpeakTextLength = currentSpeakText.length;
+              if (speakDelta) {
+                controller.enqueue(completed ? `${speakDelta}\n` : speakDelta);
+                if (completed) {
+                  completedFlushed = true;
+                }
               }
+            } else if (
+              completed &&
+              !completedFlushed &&
+              emittedSpeakTextLength > 0
+            ) {
+              completedFlushed = true;
+              controller.enqueue('\n');
             }
-          } else if (
-            completed &&
-            !completedFlushed &&
-            emittedSpeakTextLength > 0
-          ) {
-            completedFlushed = true;
-            controller.enqueue('\n');
           }
         }
       },
@@ -1455,14 +1795,28 @@ export class AssistantUca extends Uca<Body> {
       this.activeLanguage,
       this.sessionSnapshot,
     );
-    const speakText = parsed.success
-      ? parsed.data.speakText.trim() || fallback.speakText
-      : fallback.speakText;
-
-    this.dispatchSessionTurnUpdate(
-      speakText,
-      parsed.success ? parsed.data.snapshotUpdated : undefined,
+    const shouldStripGreeting = Boolean(
+      this.pendingMode === 'interact' &&
+        this.sessionSnapshot.presentacion &&
+        this.sessionSnapshot.saludo.value,
     );
+    const partialExtracted =
+      AssistantUca.extractPartialSpeakText(rawOutput).text.trim();
+    const rawSpeakText = parsed.success
+      ? parsed.data.speakText.trim() || partialExtracted || fallback.speakText
+      : partialExtracted || fallback.speakText;
+    const speakText =
+      AssistantUca.stripRedundantGreetingPrefix(
+        rawSpeakText,
+        shouldStripGreeting,
+      ).trim() || rawSpeakText;
+    const snapshotUpdated = AssistantUca.extractResilientSnapshotUpdated(
+      parsed.success ? parsed.data : parsedJson,
+      this.activeUserText,
+      this.sessionSnapshot,
+    );
+
+    this.dispatchSessionTurnUpdate(speakText, snapshotUpdated);
   }
 
   private applyFallbackResponse(): void {
@@ -1509,14 +1863,26 @@ export class AssistantUca extends Uca<Body> {
       this.activeLanguage,
       this.sessionSnapshot,
     );
-    const speakText = parsed.success
+    const shouldStripGreeting = Boolean(
+      this.pendingMode === 'interact' &&
+        this.sessionSnapshot.presentacion &&
+        this.sessionSnapshot.saludo.value,
+    );
+    const rawSpeakText = parsed.success
       ? parsed.data.speakText.trim() || fallback.speakText
       : fallback.speakText;
-
-    this.dispatchSessionTurnUpdate(
-      speakText,
-      parsed.success ? parsed.data.snapshotUpdated : undefined,
+    const speakText =
+      AssistantUca.stripRedundantGreetingPrefix(
+        rawSpeakText,
+        shouldStripGreeting,
+      ).trim() || rawSpeakText;
+    const snapshotUpdated = AssistantUca.extractResilientSnapshotUpdated(
+      parsed.success ? parsed.data : result?.data,
+      this.activeUserText,
+      this.sessionSnapshot,
     );
+
+    this.dispatchSessionTurnUpdate(speakText, snapshotUpdated);
   }
 
   private handlePromptError(_signal: Signal): void {

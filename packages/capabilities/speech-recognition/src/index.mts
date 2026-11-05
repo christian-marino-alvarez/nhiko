@@ -60,13 +60,20 @@ interface NativeSpeechRecognitionInstance {
   abort: () => void;
 }
 
-interface RawRecognitionSnapshot {
-  readonly finalSegmentDelta: string;
-  readonly interimTranscript: string;
-  readonly hasNewFinalSegment: boolean;
+interface TurnItemResult {
+  readonly text: string;
+  readonly isFinal: boolean;
   readonly confidence: number;
-  readonly flushOnly?: boolean;
 }
+
+type RecognitionStreamChunk =
+  | {
+      readonly kind: 'result';
+      readonly event: SpeechRecognitionEventLike;
+    }
+  | {
+      readonly kind: 'flush';
+    };
 
 type NativeSpeechRecognitionConstructor = new () => NativeSpeechRecognitionInstance;
 
@@ -98,7 +105,7 @@ class SpeechRecognitionRuntime {
     interimResults: boolean;
     onStart?: () => void;
     onEnd?: () => void;
-    onSnapshot?: (snapshot: RawRecognitionSnapshot) => void;
+    onResult?: (event: SpeechRecognitionEventLike) => void;
     onError?: (error: string) => void;
   }): void {
     const Ctor = SpeechRecognitionRuntime.resolveConstructor();
@@ -126,55 +133,7 @@ class SpeechRecognitionRuntime {
       };
 
       recognizer.onresult = (event: SpeechRecognitionEventLike) => {
-        // Canonical Google Web Speech API accumulation algorithm:
-        // Loop from event.resultIndex to event.results.length, accumulating
-        // newly finalized blocks into finalSegmentDelta and rebuilding
-        // interimTranscript from scratch on every tick.
-        const startIdx = Number(event.resultIndex ?? 0);
-        const total = Number(event.results?.length ?? 0);
-        let finalSegmentDelta = '';
-        let interimTranscript = '';
-        let hasNewFinalSegment = false;
-        let confidenceSum = 0;
-        let confidenceCount = 0;
-
-        for (let i = startIdx; i < total; i += 1) {
-          const item = event.results[i];
-          const alt = item?.[0];
-          if (item && alt && typeof alt.transcript === 'string') {
-            const rawConf =
-              typeof alt.confidence === 'number' && alt.confidence > 0
-                ? alt.confidence
-                : 0.9;
-            const wordCount = alt.transcript
-              .trim()
-              .split(/\s+/)
-              .filter(Boolean).length;
-            const isLowConfidenceNoise =
-              item.isFinal && rawConf < 0.25 && wordCount <= 2;
-
-            if (!isLowConfidenceNoise) {
-              confidenceSum += rawConf;
-              confidenceCount += 1;
-              if (item.isFinal) {
-                finalSegmentDelta += alt.transcript;
-                hasNewFinalSegment = true;
-              } else {
-                interimTranscript += alt.transcript;
-              }
-            }
-          }
-        }
-
-        if (finalSegmentDelta || interimTranscript) {
-          options.onSnapshot?.({
-            confidence:
-              confidenceCount > 0 ? confidenceSum / confidenceCount : 0.9,
-            finalSegmentDelta,
-            hasNewFinalSegment,
-            interimTranscript,
-          });
-        }
+        options.onResult?.(event);
       };
 
       recognizer.onerror = (event: SpeechRecognitionErrorEventLike) => {
@@ -285,7 +244,7 @@ export class SpeechRecognition extends Capability<Body> {
   private shouldKeepListening = false;
   private hasEmittedStartedForCycle = false;
   private restartTimer?: ReturnType<typeof setTimeout>;
-  private rawStreamController?: ReadableStreamDefaultController<RawRecognitionSnapshot>;
+  private rawStreamController?: ReadableStreamDefaultController<RecognitionStreamChunk>;
   private activeOptions?: {
     lang: string;
     continuous: boolean;
@@ -319,20 +278,17 @@ export class SpeechRecognition extends Capability<Body> {
       .trim();
   }
 
-  private static computeStableWordPrefix(
+  private static resolveStableInterimPrefix(
     previousInterim: string,
     currentInterim: string,
   ): string {
     const prevWords = previousInterim.trim().split(/\s+/).filter(Boolean);
     const currWords = currentInterim.trim().split(/\s+/).filter(Boolean);
     let agreedCount = 0;
-    const maxSafeCompare = Math.min(
-      prevWords.length,
-      Math.max(0, currWords.length - 1),
-    );
+    const maxCompare = Math.min(prevWords.length, currWords.length);
     let matching = true;
 
-    for (let i = 0; i < maxSafeCompare; i += 1) {
+    for (let i = 0; i < maxCompare; i += 1) {
       if (matching) {
         const w1 = SpeechRecognition.normalizeForComparison(prevWords[i] ?? '');
         const w2 = SpeechRecognition.normalizeForComparison(currWords[i] ?? '');
@@ -344,7 +300,11 @@ export class SpeechRecognition extends Capability<Body> {
       }
     }
 
-    return agreedCount >= 1 ? currWords.slice(0, agreedCount).join(' ') : '';
+    const completedWordCount = Math.max(0, currWords.length - 1);
+    const stableWordCount = Math.max(agreedCount, completedWordCount);
+    return stableWordCount >= 1
+      ? currWords.slice(0, stableWordCount).join(' ')
+      : '';
   }
 
   public constructor(id: string = __ID__) {
@@ -375,14 +335,17 @@ export class SpeechRecognition extends Capability<Body> {
   }
 
   private createDeltaTransformStream(): TransformStream<
-    RawRecognitionSnapshot,
+    RecognitionStreamChunk,
     TranscriptDelta
   > {
-    // Google Canonical Accumulator + Local-Agreement Stable Prefix Delta state
+    const turnItems = new Map<number, TurnItemResult>();
+    let turnResultStartIndex = 0;
+    let lastSeenTotalResults = 0;
+    let carriedFinalTranscript = '';
     let turnFinalTranscript = '';
     let latestInterimTranscript = '';
     let previousInterimTranscript = '';
-    let committedLength = 0;
+    let committedWordCount = 0;
     let lastDispatchedNormalizedTurn = '';
     let lastConfidence = 0.9;
     let silenceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -395,10 +358,13 @@ export class SpeechRecognition extends Capability<Body> {
     };
 
     const resetTurnState = () => {
+      turnItems.clear();
+      turnResultStartIndex = lastSeenTotalResults;
+      carriedFinalTranscript = '';
       turnFinalTranscript = '';
       latestInterimTranscript = '';
       previousInterimTranscript = '';
-      committedLength = 0;
+      committedWordCount = 0;
     };
 
     const flushTurnAsLast = (
@@ -412,9 +378,10 @@ export class SpeechRecognition extends Capability<Body> {
         SpeechRecognition.normalizeForComparison(fullTurn);
 
       if (fullTurn && normalizedTurn !== lastDispatchedNormalizedTurn) {
+        const fullWords = fullTurn.split(/\s+/).filter(Boolean);
         const rawDelta =
-          committedLength < fullTurn.length
-            ? fullTurn.slice(committedLength).trim()
+          committedWordCount < fullWords.length
+            ? fullWords.slice(committedWordCount).join(' ').trim()
             : '';
         lastDispatchedNormalizedTurn = normalizedTurn;
         resetTurnState();
@@ -431,96 +398,151 @@ export class SpeechRecognition extends Capability<Body> {
       }
     };
 
-    return new TransformStream<RawRecognitionSnapshot, TranscriptDelta>({
-      transform: (snapshot, controller) => {
-        if (snapshot.flushOnly) {
+    return new TransformStream<RecognitionStreamChunk, TranscriptDelta>({
+      transform: (chunk, controller) => {
+        if (chunk.kind === 'flush') {
           flushTurnAsLast(controller);
         } else {
           clearSilenceTimer();
-          lastConfidence = snapshot.confidence;
+          const {
+            event,
+          } = chunk;
+          const rawStartIdx = Number(event.resultIndex ?? 0);
+          const total = Number(event.results?.length ?? 0);
 
-          // Ignore late trailing final echo of an already dispatched turn
-          const candidatePiece =
-            `${snapshot.finalSegmentDelta} ${snapshot.interimTranscript}`
+          if (total < turnResultStartIndex) {
+            carriedFinalTranscript = turnFinalTranscript;
+            turnItems.clear();
+            turnResultStartIndex = 0;
+          }
+          lastSeenTotalResults = total;
+
+          let hasNewFinalSegment = false;
+          for (let i = turnResultStartIndex; i < total; i += 1) {
+            const itemResult = event.results[i];
+            const alt = itemResult?.[0];
+            if (itemResult && alt && typeof alt.transcript === 'string') {
+              const rawConf =
+                typeof alt.confidence === 'number' && alt.confidence > 0
+                  ? alt.confidence
+                  : 0.9;
+              const cleanedText = alt.transcript.replace(/\s+/g, ' ').trim();
+              const wordCount = cleanedText
+                .split(/\s+/)
+                .filter(Boolean).length;
+              const isLowConfidenceNoise =
+                itemResult.isFinal && rawConf < 0.25 && wordCount <= 2;
+
+              if (!isLowConfidenceNoise && cleanedText) {
+                const previousItem = turnItems.get(i);
+                if (
+                  itemResult.isFinal &&
+                  (i >= rawStartIdx || !previousItem?.isFinal)
+                ) {
+                  hasNewFinalSegment = true;
+                }
+                turnItems.set(i, {
+                  confidence: rawConf,
+                  isFinal: Boolean(itemResult.isFinal),
+                  text: cleanedText,
+                });
+              } else {
+                turnItems.delete(i);
+              }
+            }
+          }
+
+          for (const existingIdx of turnItems.keys()) {
+            if (existingIdx >= total || existingIdx < turnResultStartIndex) {
+              turnItems.delete(existingIdx);
+            }
+          }
+
+          const finalSegments: string[] = carriedFinalTranscript
+            ? [carriedFinalTranscript]
+            : [];
+          const interimSegments: string[] = [];
+          let confidenceSum = 0;
+          let confidenceCount = 0;
+
+          for (let i = turnResultStartIndex; i < total; i += 1) {
+            const entry = turnItems.get(i);
+            if (entry) {
+              confidenceSum += entry.confidence;
+              confidenceCount += 1;
+              if (entry.isFinal) {
+                finalSegments.push(entry.text);
+              } else {
+                interimSegments.push(entry.text);
+              }
+            }
+          }
+
+          if (confidenceCount > 0) {
+            lastConfidence = confidenceSum / confidenceCount;
+          }
+
+          const nextFinalTranscript = finalSegments
+            .join(' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const nextInterimTranscript = interimSegments
+            .join(' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const candidateTurn =
+            `${nextFinalTranscript} ${nextInterimTranscript}`
               .replace(/\s+/g, ' ')
               .trim();
           const candidateNorm =
-            SpeechRecognition.normalizeForComparison(candidatePiece);
+            SpeechRecognition.normalizeForComparison(candidateTurn);
           const isEchoOfDispatchedTurn =
-            !turnFinalTranscript &&
-            !latestInterimTranscript &&
+            committedWordCount === 0 &&
             Boolean(lastDispatchedNormalizedTurn) &&
             candidateNorm === lastDispatchedNormalizedTurn;
 
-          if (!isEchoOfDispatchedTurn) {
-            if (snapshot.finalSegmentDelta) {
-              turnFinalTranscript =
-                `${turnFinalTranscript} ${snapshot.finalSegmentDelta}`
-                  .replace(/\s+/g, ' ')
-                  .trim();
-              latestInterimTranscript = '';
-              previousInterimTranscript = '';
-            }
+          if (isEchoOfDispatchedTurn) {
+            turnItems.clear();
+            turnResultStartIndex = total;
+          } else if (candidateTurn) {
+            lastDispatchedNormalizedTurn = '';
+            const finalChanged = nextFinalTranscript !== turnFinalTranscript;
+            turnFinalTranscript = nextFinalTranscript;
 
-            if (snapshot.interimTranscript) {
-              lastDispatchedNormalizedTurn = '';
-              const nextInterim = snapshot.interimTranscript
+            const stableInterimPrefix = nextInterimTranscript
+              ? SpeechRecognition.resolveStableInterimPrefix(
+                  finalChanged ? '' : previousInterimTranscript,
+                  nextInterimTranscript,
+                )
+              : '';
+            previousInterimTranscript = nextInterimTranscript;
+            latestInterimTranscript = nextInterimTranscript;
+
+            const stableFull =
+              `${turnFinalTranscript} ${stableInterimPrefix}`
                 .replace(/\s+/g, ' ')
                 .trim();
-              const stableInterimPrefix =
-                SpeechRecognition.computeStableWordPrefix(
-                  previousInterimTranscript,
-                  nextInterim,
-                );
-              previousInterimTranscript = nextInterim;
-              latestInterimTranscript = nextInterim;
+            const stableWords = stableFull.split(/\s+/).filter(Boolean);
 
-              const stableFull =
-                `${turnFinalTranscript} ${stableInterimPrefix}`
-                  .replace(/\s+/g, ' ')
-                  .trim();
-              const liveAccumulated =
-                `${turnFinalTranscript} ${latestInterimTranscript}`
-                  .replace(/\s+/g, ' ')
-                  .trim();
-
-              if (stableFull.length > committedLength) {
-                const delta = stableFull.slice(committedLength).trim();
-                committedLength = stableFull.length;
-                if (delta) {
-                  controller.enqueue({
-                    accumulated: liveAccumulated,
-                    confidence: lastConfidence,
-                    delta,
-                    isFinal: false,
-                    isLast: false,
-                    transcript: liveAccumulated,
-                  });
-                }
-              }
-            } else if (
-              snapshot.hasNewFinalSegment &&
-              turnFinalTranscript.length > committedLength
-            ) {
-              const delta = turnFinalTranscript.slice(committedLength).trim();
-              committedLength = turnFinalTranscript.length;
+            if (stableWords.length > committedWordCount) {
+              const delta = stableWords
+                .slice(committedWordCount)
+                .join(' ')
+                .trim();
+              committedWordCount = stableWords.length;
               if (delta) {
                 controller.enqueue({
-                  accumulated: turnFinalTranscript,
+                  accumulated: candidateTurn,
                   confidence: lastConfidence,
                   delta,
-                  isFinal: true,
+                  isFinal: !nextInterimTranscript && hasNewFinalSegment,
                   isLast: false,
-                  transcript: turnFinalTranscript,
+                  transcript: candidateTurn,
                 });
               }
             }
 
-            const activeTurnText =
-              `${turnFinalTranscript} ${latestInterimTranscript}`
-                .replace(/\s+/g, ' ')
-                .trim();
-            if (activeTurnText.length >= 2) {
+            if (candidateTurn.length >= 2) {
               silenceTimer = setTimeout(() => {
                 silenceTimer = undefined;
                 flushTurnAsLast(controller);
@@ -537,7 +559,7 @@ export class SpeechRecognition extends Capability<Body> {
 
   private createTranscriptStreamPipeline(): ReadableStream<TranscriptDelta> {
     this.closeRawStream();
-    const rawReadable = new ReadableStream<RawRecognitionSnapshot>({
+    const rawReadable = new ReadableStream<RecognitionStreamChunk>({
       start: (controller) => {
         this.rawStreamController = controller;
       },
@@ -607,11 +629,7 @@ export class SpeechRecognition extends Capability<Body> {
           if (this.rawStreamController) {
             try {
               this.rawStreamController.enqueue({
-                confidence: 0.9,
-                finalSegmentDelta: '',
-                flushOnly: true,
-                hasNewFinalSegment: false,
-                interimTranscript: '',
+                kind: 'flush',
               });
             } catch {
               // Ignore enqueue on closed stream
@@ -644,10 +662,13 @@ export class SpeechRecognition extends Capability<Body> {
             });
           }
         },
-        onSnapshot: (snapshot) => {
+        onResult: (event) => {
           if (this.rawStreamController) {
             try {
-              this.rawStreamController.enqueue(snapshot);
+              this.rawStreamController.enqueue({
+                event,
+                kind: 'result',
+              });
             } catch {
               // Ignore enqueue on closed stream
             }
@@ -678,11 +699,13 @@ export class SpeechRecognition extends Capability<Body> {
       clearTimeout(this.restartTimer);
       this.restartTimer = undefined;
     }
-    this.closeRawStream();
     if (payload?.abort) {
+      this.closeRawStream();
       SpeechRecognitionRuntime.abort();
-    } else {
+    } else if (SpeechRecognitionRuntime.isListening()) {
       SpeechRecognitionRuntime.stop();
+    } else {
+      this.closeRawStream();
     }
   }
 }
