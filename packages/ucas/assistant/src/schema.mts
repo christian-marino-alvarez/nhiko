@@ -70,12 +70,33 @@ export const assistantSnapshotDeltaSchema = z
     'Datos del participante y criterios inmobiliarios actualizados a partir de userText',
   );
 
+export const assistantPersonalitySchema = z
+  .object({
+    tono: z
+      .string()
+      .describe('Tono y cadencia vocal del asesor Nhiko'),
+    actitud: z
+      .string()
+      .describe('Actitud y postura relacional de tú a tú con el participante'),
+    contencionExpresiva: z
+      .string()
+      .describe(
+        'Criterio de sobriedad expresiva sin signos de exclamación ni reacciones de júbilo o satisfacción sin sentido',
+      ),
+    coherenciaConversacional: z
+      .string()
+      .describe(
+        'Continuidad orgánica entre turnos apoyada en sessionSnapshot',
+      ),
+  })
+  .describe('Nodo ontológico de personalidad, tono y coherencia conversacional de Nhiko');
+
 export const assistantResponseSchema = z.object({
   speakText: z
     .string()
     .min(1)
     .describe(
-      'Respuesta oral breve y cercana de Nhiko en primera persona sin volver a saludar ni presentarse',
+      'Respuesta oral breve, serena y coherente de Nhiko en primera persona, sin signos de exclamación ni expresiones de júbilo o satisfacción gratuita',
     ),
   snapshotUpdated: assistantSnapshotDeltaSchema,
 });
@@ -159,6 +180,7 @@ export const bodySchema = z.object({
   context: z.string().optional(),
   language: z.string().optional(),
   imagination: z.number().optional(),
+  personality: assistantPersonalitySchema.optional(),
   userName: z.string().optional(),
   snapshot: sessionSnapshotSchema.optional(),
   userText: z.string().optional(),
@@ -169,6 +191,7 @@ export const bodySchema = z.object({
 });
 
 export type AssistantAction = z.infer<typeof assistantActionSchema>;
+export type AssistantPersonality = z.infer<typeof assistantPersonalitySchema>;
 export type {
   FavoritePage,
   HousingRequirement,

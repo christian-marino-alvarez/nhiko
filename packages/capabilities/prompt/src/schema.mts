@@ -7,6 +7,10 @@ export const jsonSchema = z
 export const contractSchema = z.object({
   id: z.string().optional().describe('Identificador de la UCA emisora'),
   purpose: z.string().min(1).describe('Propósito ontológico fundamental de la UCA'),
+  personality: z.union([
+    z.string(),
+    z.record(z.string(), z.unknown()),
+  ]).optional().describe('Rasgos de personalidad, tono, actitud y coherencia expresiva de la UCA'),
   intention: z.string().optional().describe('Intención operativa que guía la inferencia'),
   goal: z.string().optional().describe('Objetivo operativo auxiliar o derivado de la intención'),
   limits: z.array(z.string()).readonly().optional().describe('Limitaciones y fronteras estrictas de la inferencia'),

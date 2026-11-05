@@ -565,7 +565,9 @@ export class Prompt extends Capability<Body> {
 
   private stageIntermediateDelta(payload: InferPayload): void {
     const deltaText = payload.delta?.trim() ?? '';
-    if (deltaText) {
+    const isInitialEnvelopePrefill =
+      !this.stagedTurnSessionPromise && !deltaText;
+    if (deltaText || isInitialEnvelopePrefill) {
       Prompt.abortGrammarPrewarm();
       if (payload.outputSchema) {
         Prompt.resolveResponseConstraint(payload.outputSchema);
@@ -592,9 +594,11 @@ export class Prompt extends Capability<Body> {
               activeSignal,
             );
             if (typeof session.append === 'function') {
-              let appendContent = JSON.stringify({
-                userTextDelta: deltaText,
-              });
+              let appendContent = deltaText
+                ? JSON.stringify({
+                    userTextDelta: deltaText,
+                  })
+                : '';
               if (this.stagedAppendedCount === 0) {
                 const rawContext =
                   payload.context && typeof payload.context === 'object'
@@ -605,20 +609,22 @@ export class Prompt extends Capability<Body> {
                   ...payload,
                   context: {
                     ...rawContext,
-                    userTextDelta: deltaText,
+                    ...(deltaText ? { userTextDelta: deltaText } : {}),
                   },
                 });
               }
-              await session.append(
-                [
-                  {
-                    content: appendContent,
-                    role: 'user',
-                  },
-                ],
-                { signal: activeSignal },
-              );
-              this.stagedAppendedCount += 1;
+              if (appendContent) {
+                await session.append(
+                  [
+                    {
+                      content: appendContent,
+                      role: 'user',
+                    },
+                  ],
+                  { signal: activeSignal },
+                );
+                this.stagedAppendedCount += 1;
+              }
             }
           }
         })
@@ -764,8 +770,19 @@ export class Prompt extends Capability<Body> {
           try {
             let chunkEnqueued = false;
             while (!chunkEnqueued) {
-              const { done, value } = await reader.read();
-              if (done) {
+              let chunkTimer: ReturnType<typeof setTimeout> | undefined;
+              const { done, value } = await Promise.race([
+                reader.read(),
+                new Promise<{ done: true; value: undefined }>((resolve) => {
+                  chunkTimer = setTimeout(() => {
+                    resolve({ done: true, value: undefined });
+                  }, 4500);
+                }),
+              ]);
+              if (chunkTimer !== undefined) {
+                clearTimeout(chunkTimer);
+              }
+              if (done || accumulated.length >= 1200) {
                 reader.releaseLock();
                 completeTurnOnSession();
                 const totalDurationMs = Prompt.roundMs(
@@ -1003,13 +1020,13 @@ export class Prompt extends Capability<Body> {
         const seedUserText =
           rawSnapshot?.lastIteration?.userText?.trim() ?? '';
         const assistantJson = JSON.stringify({
+          speakText: seedSpeakText,
           snapshotUpdated: {
+            userName: rawSnapshot?.userName?.trim() ?? '',
             requisitos: Array.isArray(rawSnapshot?.requisitos)
               ? rawSnapshot.requisitos
               : [],
-            userName: rawSnapshot?.userName?.trim() ?? '',
           },
-          speakText: seedSpeakText,
         });
         const seedMessages: PromptAppendMessage[] = [
           ...(seedUserText

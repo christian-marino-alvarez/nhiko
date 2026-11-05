@@ -40,7 +40,7 @@
 - `language`: `z.string().optional()`
 - `imagination`: `z.number().optional()`
 - `systemInstruction`: `z.string().optional()`
-- **Additional Schemas**: `jsonSchema`, `contractSchema`, `inferPayloadSchema` (supports `delta`, `accumulated`, `isLast`), `streamMetricsSchema`, `firstChunkResultSchema`, `inferResultSchema`, `streamResultSchema`, `abortPayloadSchema`, `preparePayloadSchema`, `progressResultSchema`, `availabilityResultSchema`, `errorPayloadSchema`
+- **Additional Schemas**: `jsonSchema`, `contractSchema` (includes `purpose`, `personality`, `intention`, `goal`, `limits`, `imagination`, `outputSchema`, `context`, `systemInstruction`), `inferPayloadSchema` (supports `delta`, `accumulated`, `isLast`), `streamMetricsSchema`, `firstChunkResultSchema`, `inferResultSchema`, `streamResultSchema`, `abortPayloadSchema`, `preparePayloadSchema`, `progressResultSchema`, `availabilityResultSchema`, `errorPayloadSchema`
 
 ## Mandatory Invariants
 - **1 Handler = 1 Pulse**: Every `handle*` method must emit at most one `this.pulse(...)` (or `this.updateDispositionBody(...)`, chaining the next pulse in `handleUpdated`).

@@ -35,10 +35,14 @@ export const serializeRequest = (payload: Contract): string => {
     goal,
     intention,
     limits,
+    personality,
     purpose,
   } = payload;
   return JSON.stringify({
-    ...(intention || limits || goal ? { purpose } : {}),
+    ...(intention || limits || goal || personality ? { purpose } : {}),
+    ...(personality && {
+      personality,
+    }),
     ...(intention && {
       intention,
     }),

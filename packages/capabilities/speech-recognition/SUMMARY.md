@@ -34,7 +34,7 @@
 - `continuous`: `z.boolean().optional()`
 - `interimResults`: `z.boolean().optional()`
 - **Additional Schemas**: `startPayloadSchema`, `stopPayloadSchema`, `transcriptDeltaSchema`, `transcriptPayloadSchema`, `statusPayloadSchema`, `errorPayloadSchema`
-- **Additional Types (`src/types.mts`)**: `SpeechRecognitionAlternativeLike`, `SpeechRecognitionResultLike`, `SpeechRecognitionEventLike`, `SpeechRecognitionErrorEventLike`, `NativeSpeechRecognitionInstance`, `NativeSpeechRecognitionConstructor`, `SpeechRecognitionStartOptions`, `ActiveRecognitionOptions`, `TurnItemResult`, `RecognitionStreamChunk`
+- **Additional Types (`src/types.mts`)**: `SpeechRecognitionAlternativeLike`, `SpeechRecognitionResultLike`, `SpeechRecognitionEventLike`, `SpeechRecognitionErrorEventLike`, `NativeSpeechRecognitionInstance`, `NativeSpeechRecognitionConstructor`, `SpeechRecognitionStartOptions`, `ActiveRecognitionOptions`, `TurnItemResult`, `RecognitionStreamChunk`, `DeltaTransformState`, `TurnCandidateSnapshot`, `UncommittedPhraseEvaluation`
 
 ## Mandatory Invariants
 - **1 Handler = 1 Pulse**: Every `handle*` method must emit at most one `this.pulse(...)` (or `this.updateDispositionBody(...)`, chaining the next pulse in `handleUpdated`).

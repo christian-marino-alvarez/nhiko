@@ -3,8 +3,8 @@
 - **Kind**: UCA (`Uca<Body>`)
 - **ID**: `assistant`
 - **Source Files**: `src/constants.mts`, `src/index.mts`, `src/schema.mts`, `src/types.mts`
-- **Purpose**: Actuar como Nhiko, un asesor inmobiliario personal cercano, directo, honesto y natural que acompaña al participante de tú a tú en el navegador para buscar, comparar y elegir piso.
-- **AIM**: Dialogar con el participante de forma breve, cercana y natural en primera persona (`speakText` para síntesis de voz y Picture-in-Picture) y mantener actualizado el estado de la sesión conversacional mediante deltas en `snapshotUpdated` sincronizados reactivamente con la capacidad `Session` (`@nhiko/capability-session`).
+- **Purpose**: Actuar como Nhiko, un asesor inmobiliario personal sereno, directo, analítico y honesto que acompaña al participante de tú a tú en el navegador para buscar, comparar y elegir vivienda.
+- **AIM**: Dialogar con el participante de forma breve, serena y coherente en primera persona (`speakText` para síntesis de voz y Picture-in-Picture) y mantener actualizado el estado de la sesión conversacional mediante deltas en `snapshotUpdated` sincronizados reactivamente con la capacidad `Session` (`@nhiko/capability-session`).
 - **Cataloged Children (`catalog()`)**: Telemetry (`@nhiko/capability-telemetry`), Session (`@nhiko/capability-session`), Prompt (`@nhiko/capability-prompt`), SpeechRecognition (`@nhiko/capability-speech-recognition`), SpeechSynthesis (`@nhiko/capability-speech-synthesis`, Piper VITS WASM)
 
 ## Signal Contract (`SignalType`)
@@ -45,7 +45,7 @@
 | `PromptSignalType.AVAILABILITY` | `handlePromptAvailability` | `PromptDataType.AVAILABILITY_RESULT` | `promptAvailabilityResultSchema` | Confirmar la disponibilidad y precalentamiento de la sesión de LanguageModel durante `assistant.prepare` y despachar `assistant.ready` |
 | `PromptSignalType.STREAMED` | `handlePromptStreamed` | `PromptDataType.STREAM_RESULT` | `promptStreamResultSchema` | Consumir en streaming el `ReadableStream<string>` de la capacidad Prompt transformando `speakText` en un `ReadableStream` de deltas hacia SpeechSynthesis |
 | `PromptSignalType.INFERRED` | `handlePromptInferred` | `PromptDataType.INFER_RESULT` | `promptInferResultSchema` | Recibir la respuesta estructurada `{ speakText, snapshotUpdated }` generada por el modelo local desde la capacidad Prompt y enviarla a `Session` |
-| `PromptSignalType.ERROR` | `handlePromptError` | `PromptDataType.ERROR` | `promptErrorPayloadSchema` | Aplicar la presentación de respaldo de Nhiko si la capacidad Prompt falla o no está disponible |
+| `PromptSignalType.ERROR` | `handlePromptError` | `PromptDataType.ERROR` | `promptErrorPayloadSchema` | Notificar un error en `AssistantUca` (`assistant.error`) cuando la capacidad `Prompt` falla o no está disponible |
 
 ## Disposition Outputs (`outputs`)
 | Signal | DataType | Schema | Description |
@@ -74,6 +74,7 @@
 - `context`: `z.string().optional()`
 - `language`: `z.string().optional()`
 - `imagination`: `z.number().optional()`
+- `personality`: `assistantPersonalitySchema.optional()`
 - `userName`: `z.string().optional()`
 - `userText`: `z.string().optional()`
 - `speakText`: `z.string().optional()`
@@ -81,7 +82,7 @@
 - `heading`: `z.string().optional()`
 - `presentation`: `z.string().optional()`
 - `snapshot`: `sessionSnapshotSchema.optional()`
-- **Additional Schemas**: `assistantActionTypeSchema`, `assistantActionSchema`, `housingOperationTypeSchema`, `housingTypeSchema`, `housingConditionSchema`, `housingExtraFeatureSchema`, `housingRequirementSchema`, `favoritePageSchema`, `saludoStateSchema`, `lastIterationSchema`, `sessionSnapshotSchema`, `snapshotUpdatedSchema`, `assistantSnapshotDeltaSchema`, `assistantResponseSchema` (`{ speakText, snapshotUpdated }` required), `preparePayloadSchema`, `readyPayloadSchema`, `introducePayloadSchema`, `interactPayloadSchema`, `listenPayloadSchema`, `stopListeningPayloadSchema`, `listeningPayloadSchema`, `presentedPayloadSchema`, `respondedPayloadSchema`, `errorPayloadSchema`
+- **Additional Schemas**: `assistantActionTypeSchema`, `assistantActionSchema`, `assistantPersonalitySchema` (`{ tono, actitud, contencionExpresiva, coherenciaConversacional }`), `housingOperationTypeSchema`, `housingTypeSchema`, `housingConditionSchema`, `housingExtraFeatureSchema`, `housingRequirementSchema`, `favoritePageSchema`, `saludoStateSchema`, `lastIterationSchema`, `sessionSnapshotSchema`, `snapshotUpdatedSchema`, `assistantSnapshotDeltaSchema`, `assistantResponseSchema` (`{ speakText, snapshotUpdated }` required), `preparePayloadSchema`, `readyPayloadSchema`, `introducePayloadSchema`, `interactPayloadSchema`, `listenPayloadSchema`, `stopListeningPayloadSchema`, `listeningPayloadSchema`, `presentedPayloadSchema`, `respondedPayloadSchema`, `errorPayloadSchema`
 
 ## Mandatory Invariants
 - **1 Handler = 1 Pulse**: Every `handle*` method must emit at most one `this.pulse(...)` (or `this.updateDispositionBody(...)`, chaining the next pulse in `handleUpdated`).

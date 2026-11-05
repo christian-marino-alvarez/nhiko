@@ -515,7 +515,7 @@ class SpeechSynthesisRuntime {
 
   public static async prepareVoiceEngine(
     lang?: string,
-    rate = DEFAULT_RATE,
+    _rate = DEFAULT_RATE,
   ): Promise<ReadyPayload> {
     const effectiveLang = SpeechSynthesisRuntime.resolveBrowserLanguage(lang);
     const [voices, piperLoaded] = await Promise.all([
@@ -527,22 +527,6 @@ class SpeechSynthesisRuntime {
     if (piperLoaded) {
       const descriptor =
         SpeechSynthesisRuntime.resolveNeuralDescriptor(effectiveLang);
-      if (effectiveLang.toLowerCase().startsWith('es')) {
-        await Promise.all([
-          SpeechSynthesisRuntime.synthesizeWithPiper(
-            'Hola, soy Nhiko.',
-            effectiveLang,
-            rate,
-          ),
-          SpeechSynthesisRuntime.synthesizeWithPiper(
-            'Voy a ayudarte a encontrar piso, pero antes de empezar, ¿cómo te llamas?',
-            effectiveLang,
-            rate,
-          ),
-        ]).catch(() => {
-          // Ignore greeting pre-synthesis errors
-        });
-      }
       payload = {
         engine: 'piper',
         lang: effectiveLang,

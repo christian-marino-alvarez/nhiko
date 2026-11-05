@@ -24,6 +24,7 @@ import {
   SignalType,
   type ActiveRecognitionOptions,
   type Body,
+  type DeltaTransformState,
   type NativeSpeechRecognitionConstructor,
   type NativeSpeechRecognitionInstance,
   type RecognitionStreamChunk,
@@ -33,7 +34,8 @@ import {
   type StartPayload,
   type StopPayload,
   type TranscriptDelta,
-  type TurnItemResult,
+  type TurnCandidateSnapshot,
+  type UncommittedPhraseEvaluation,
 } from './types.mts';
 
 class SpeechRecognitionRuntime {
@@ -283,275 +285,379 @@ export class SpeechRecognition extends Capability<Body> {
     }
   }
 
+  private createInitialTransformState(): DeltaTransformState {
+    return {
+      carriedFinalTranscript: '',
+      committedWordCount: 0,
+      hasEmittedTurnPrefill: false,
+      lastConfidence: 0.9,
+      lastDispatchedNormalizedTurn: '',
+      lastSeenTotalResults: 0,
+      latestInterimTranscript: '',
+      previousInterimTranscript: '',
+      turnFinalTranscript: '',
+      turnItems: new Map(),
+      turnResultStartIndex: 0,
+    };
+  }
+
+  private clearTransformTimers(state: DeltaTransformState): void {
+    if (state.silenceTimer !== undefined) {
+      clearTimeout(state.silenceTimer);
+      state.silenceTimer = undefined;
+    }
+    if (state.clausePauseTimer !== undefined) {
+      clearTimeout(state.clausePauseTimer);
+      state.clausePauseTimer = undefined;
+    }
+  }
+
+  private resetTurnTransformState(state: DeltaTransformState): void {
+    state.turnItems.clear();
+    state.turnResultStartIndex = state.lastSeenTotalResults;
+    state.carriedFinalTranscript = '';
+    state.turnFinalTranscript = '';
+    state.latestInterimTranscript = '';
+    state.previousInterimTranscript = '';
+    state.committedWordCount = 0;
+    state.hasEmittedTurnPrefill = false;
+  }
+
+  private flushTurnAsLast(
+    state: DeltaTransformState,
+    controller: TransformStreamDefaultController<TranscriptDelta>,
+  ): void {
+    this.clearTransformTimers(state);
+    const fullTurn =
+      `${state.turnFinalTranscript} ${state.latestInterimTranscript}`
+        .replace(/\s+/g, ' ')
+        .trim();
+    const normalizedTurn = SpeechRecognition.normalizeForComparison(fullTurn);
+
+    if (fullTurn && normalizedTurn !== state.lastDispatchedNormalizedTurn) {
+      const fullWords = fullTurn.split(/\s+/).filter(Boolean);
+      const rawDelta =
+        state.committedWordCount < fullWords.length
+          ? fullWords.slice(state.committedWordCount).join(' ').trim()
+          : '';
+      const confidence = state.lastConfidence;
+      state.lastDispatchedNormalizedTurn = normalizedTurn;
+      this.resetTurnTransformState(state);
+      controller.enqueue({
+        accumulated: fullTurn,
+        confidence,
+        delta: rawDelta,
+        isFinal: true,
+        isLast: true,
+        transcript: fullTurn,
+      });
+    } else {
+      this.resetTurnTransformState(state);
+    }
+  }
+
+  private ingestRecognitionEventResults(
+    state: DeltaTransformState,
+    event: SpeechRecognitionEventLike,
+  ): boolean {
+    const rawStartIdx = Number(event.resultIndex ?? 0);
+    const total = Number(event.results?.length ?? 0);
+
+    if (total < state.turnResultStartIndex) {
+      state.carriedFinalTranscript = state.turnFinalTranscript;
+      state.turnItems.clear();
+      state.turnResultStartIndex = 0;
+    }
+    state.lastSeenTotalResults = total;
+
+    let hasNewFinalSegment = false;
+    for (let i = state.turnResultStartIndex; i < total; i += 1) {
+      const itemResult = event.results[i];
+      const alt = itemResult?.[0];
+      if (itemResult && alt && typeof alt.transcript === 'string') {
+        const rawConf =
+          typeof alt.confidence === 'number' && alt.confidence > 0
+            ? alt.confidence
+            : 0.9;
+        const cleanedText = alt.transcript.replace(/\s+/g, ' ').trim();
+        const wordCount = cleanedText.split(/\s+/).filter(Boolean).length;
+        const isLowConfidenceNoise =
+          itemResult.isFinal && rawConf < 0.25 && wordCount <= 2;
+
+        if (!isLowConfidenceNoise && cleanedText) {
+          const previousItem = state.turnItems.get(i);
+          if (
+            itemResult.isFinal &&
+            (i >= rawStartIdx || !previousItem?.isFinal)
+          ) {
+            hasNewFinalSegment = true;
+          }
+          state.turnItems.set(i, {
+            confidence: rawConf,
+            isFinal: Boolean(itemResult.isFinal),
+            text: cleanedText,
+          });
+        } else {
+          state.turnItems.delete(i);
+        }
+      }
+    }
+
+    for (const existingIdx of state.turnItems.keys()) {
+      if (existingIdx >= total || existingIdx < state.turnResultStartIndex) {
+        state.turnItems.delete(existingIdx);
+      }
+    }
+
+    return hasNewFinalSegment;
+  }
+
+  private assembleTurnCandidate(
+    state: DeltaTransformState,
+    total: number,
+  ): TurnCandidateSnapshot {
+    const finalSegments: string[] = state.carriedFinalTranscript
+      ? [state.carriedFinalTranscript]
+      : [];
+    const interimSegments: string[] = [];
+    let confidenceSum = 0;
+    let confidenceCount = 0;
+
+    for (let i = state.turnResultStartIndex; i < total; i += 1) {
+      const entry = state.turnItems.get(i);
+      if (entry) {
+        confidenceSum += entry.confidence;
+        confidenceCount += 1;
+        if (entry.isFinal) {
+          finalSegments.push(entry.text);
+        } else {
+          interimSegments.push(entry.text);
+        }
+      }
+    }
+
+    if (confidenceCount > 0) {
+      state.lastConfidence = confidenceSum / confidenceCount;
+    }
+
+    const nextFinalTranscript = finalSegments
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const nextInterimTranscript = interimSegments
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const candidateTurn = `${nextFinalTranscript} ${nextInterimTranscript}`
+      .replace(/\s+/g, ' ')
+      .trim();
+    const candidateNorm =
+      SpeechRecognition.normalizeForComparison(candidateTurn);
+    const isEchoOfDispatchedTurn =
+      state.committedWordCount === 0 &&
+      Boolean(state.lastDispatchedNormalizedTurn) &&
+      candidateNorm === state.lastDispatchedNormalizedTurn;
+
+    return {
+      candidateTurn,
+      isEchoOfDispatchedTurn,
+      nextFinalTranscript,
+      nextInterimTranscript,
+    };
+  }
+
+  private computeUncommittedPhraseState(
+    state: DeltaTransformState,
+    candidate: TurnCandidateSnapshot,
+    hasNewFinalSegment: boolean,
+  ): UncommittedPhraseEvaluation {
+    const {
+      nextFinalTranscript,
+      nextInterimTranscript,
+    } = candidate;
+    state.lastDispatchedNormalizedTurn = '';
+    const finalChanged = nextFinalTranscript !== state.turnFinalTranscript;
+    state.turnFinalTranscript = nextFinalTranscript;
+
+    const stableInterimPrefix = nextInterimTranscript
+      ? SpeechRecognition.resolveStableInterimPrefix(
+          finalChanged ? '' : state.previousInterimTranscript,
+          nextInterimTranscript,
+        )
+      : '';
+    state.previousInterimTranscript = nextInterimTranscript;
+    state.latestInterimTranscript = nextInterimTranscript;
+
+    const stableFull = `${state.turnFinalTranscript} ${stableInterimPrefix}`
+      .replace(/\s+/g, ' ')
+      .trim();
+    const stableWords = stableFull
+      ? stableFull.split(/\s+/).filter(Boolean)
+      : [];
+    const uncommittedWords =
+      stableWords.length > state.committedWordCount
+        ? stableWords.slice(state.committedWordCount)
+        : [];
+    const uncommittedText = uncommittedWords.join(' ').trim();
+
+    const hasCompactPhrase =
+      uncommittedWords.length >= MIN_PHRASE_DELTA_WORDS ||
+      (uncommittedWords.length >= 3 &&
+        uncommittedText.length >= MIN_PHRASE_DELTA_CHARS);
+    const hasPunctuationClause =
+      uncommittedWords.length >= MIN_CLAUSE_DELTA_WORDS &&
+      /[.,;?!]$/.test(uncommittedText);
+    const hasContinuedFinalClause =
+      hasNewFinalSegment &&
+      Boolean(nextInterimTranscript) &&
+      uncommittedWords.length >= MIN_CLAUSE_DELTA_WORDS;
+    const shouldEmitImmediately = Boolean(
+      uncommittedText &&
+        (hasCompactPhrase || hasPunctuationClause || hasContinuedFinalClause),
+    );
+
+    return {
+      hasNewFinalSegment,
+      shouldEmitImmediately,
+      stableWords,
+      uncommittedText,
+      uncommittedWords,
+    };
+  }
+
+  private emitOrSchedulePhraseDelta(
+    state: DeltaTransformState,
+    candidate: TurnCandidateSnapshot,
+    evaluation: UncommittedPhraseEvaluation,
+    controller: TransformStreamDefaultController<TranscriptDelta>,
+  ): void {
+    const {
+      candidateTurn,
+      nextInterimTranscript,
+    } = candidate;
+    const {
+      hasNewFinalSegment,
+      shouldEmitImmediately,
+      stableWords,
+      uncommittedText,
+      uncommittedWords,
+    } = evaluation;
+
+    if (shouldEmitImmediately) {
+      state.hasEmittedTurnPrefill = true;
+      state.committedWordCount = stableWords.length;
+      controller.enqueue({
+        accumulated: candidateTurn,
+        confidence: state.lastConfidence,
+        delta: uncommittedText,
+        isFinal: !nextInterimTranscript && hasNewFinalSegment,
+        isLast: false,
+        transcript: candidateTurn,
+      });
+    } else {
+      if (!state.hasEmittedTurnPrefill && Boolean(nextInterimTranscript)) {
+        state.hasEmittedTurnPrefill = true;
+        controller.enqueue({
+          accumulated: candidateTurn,
+          confidence: state.lastConfidence,
+          delta: '',
+          isFinal: false,
+          isLast: false,
+          transcript: candidateTurn,
+        });
+      }
+      if (
+        uncommittedWords.length >= MIN_CLAUSE_DELTA_WORDS &&
+        Boolean(nextInterimTranscript)
+      ) {
+        state.clausePauseTimer = setTimeout(() => {
+          state.clausePauseTimer = undefined;
+          if (stableWords.length > state.committedWordCount) {
+            const pausedDelta = stableWords
+              .slice(state.committedWordCount)
+              .join(' ')
+              .trim();
+            state.committedWordCount = stableWords.length;
+            if (pausedDelta) {
+              state.hasEmittedTurnPrefill = true;
+              controller.enqueue({
+                accumulated: candidateTurn,
+                confidence: state.lastConfidence,
+                delta: pausedDelta,
+                isFinal: false,
+                isLast: false,
+                transcript: candidateTurn,
+              });
+            }
+          }
+        }, CLAUSE_PAUSE_MS);
+      }
+    }
+  }
+
+  private scheduleTurnSilenceFlush(
+    state: DeltaTransformState,
+    candidate: TurnCandidateSnapshot,
+    controller: TransformStreamDefaultController<TranscriptDelta>,
+  ): void {
+    if (candidate.candidateTurn.length >= 1) {
+      const silenceTimeoutMs = candidate.nextInterimTranscript
+        ? DEFAULT_INTERIM_SILENCE_MS
+        : DEFAULT_SILENCE_MS;
+      state.silenceTimer = setTimeout(() => {
+        state.silenceTimer = undefined;
+        this.flushTurnAsLast(state, controller);
+      }, silenceTimeoutMs);
+    }
+  }
+
+  private handleTransformChunk(
+    state: DeltaTransformState,
+    chunk: RecognitionStreamChunk,
+    controller: TransformStreamDefaultController<TranscriptDelta>,
+  ): void {
+    if (chunk.kind === 'flush') {
+      this.flushTurnAsLast(state, controller);
+    } else {
+      this.clearTransformTimers(state);
+      const total = Number(chunk.event.results?.length ?? 0);
+      const hasNewFinalSegment = this.ingestRecognitionEventResults(
+        state,
+        chunk.event,
+      );
+      const candidate = this.assembleTurnCandidate(state, total);
+
+      if (candidate.isEchoOfDispatchedTurn) {
+        state.turnItems.clear();
+        state.turnResultStartIndex = total;
+      } else if (candidate.candidateTurn) {
+        const evaluation = this.computeUncommittedPhraseState(
+          state,
+          candidate,
+          hasNewFinalSegment,
+        );
+        this.emitOrSchedulePhraseDelta(
+          state,
+          candidate,
+          evaluation,
+          controller,
+        );
+        this.scheduleTurnSilenceFlush(state, candidate, controller);
+      }
+    }
+  }
+
   private createDeltaTransformStream(): TransformStream<
     RecognitionStreamChunk,
     TranscriptDelta
   > {
-    const turnItems = new Map<number, TurnItemResult>();
-    let turnResultStartIndex = 0;
-    let lastSeenTotalResults = 0;
-    let carriedFinalTranscript = '';
-    let turnFinalTranscript = '';
-    let latestInterimTranscript = '';
-    let previousInterimTranscript = '';
-    let committedWordCount = 0;
-    let lastDispatchedNormalizedTurn = '';
-    let lastConfidence = 0.9;
-    let silenceTimer: ReturnType<typeof setTimeout> | undefined;
-    let clausePauseTimer: ReturnType<typeof setTimeout> | undefined;
-
-    const clearTimers = () => {
-      if (silenceTimer !== undefined) {
-        clearTimeout(silenceTimer);
-        silenceTimer = undefined;
-      }
-      if (clausePauseTimer !== undefined) {
-        clearTimeout(clausePauseTimer);
-        clausePauseTimer = undefined;
-      }
-    };
-
-    const resetTurnState = () => {
-      turnItems.clear();
-      turnResultStartIndex = lastSeenTotalResults;
-      carriedFinalTranscript = '';
-      turnFinalTranscript = '';
-      latestInterimTranscript = '';
-      previousInterimTranscript = '';
-      committedWordCount = 0;
-    };
-
-    const flushTurnAsLast = (
-      controller: TransformStreamDefaultController<TranscriptDelta>,
-    ) => {
-      clearTimers();
-      const fullTurn = `${turnFinalTranscript} ${latestInterimTranscript}`
-        .replace(/\s+/g, ' ')
-        .trim();
-      const normalizedTurn =
-        SpeechRecognition.normalizeForComparison(fullTurn);
-
-      if (fullTurn && normalizedTurn !== lastDispatchedNormalizedTurn) {
-        const fullWords = fullTurn.split(/\s+/).filter(Boolean);
-        const rawDelta =
-          committedWordCount < fullWords.length
-            ? fullWords.slice(committedWordCount).join(' ').trim()
-            : '';
-        lastDispatchedNormalizedTurn = normalizedTurn;
-        resetTurnState();
-        controller.enqueue({
-          accumulated: fullTurn,
-          confidence: lastConfidence,
-          delta: rawDelta,
-          isFinal: true,
-          isLast: true,
-          transcript: fullTurn,
-        });
-      } else {
-        resetTurnState();
-      }
-    };
-
+    const state = this.createInitialTransformState();
     return new TransformStream<RecognitionStreamChunk, TranscriptDelta>({
       transform: (chunk, controller) => {
-        if (chunk.kind === 'flush') {
-          flushTurnAsLast(controller);
-        } else {
-          clearTimers();
-          const {
-            event,
-          } = chunk;
-          const rawStartIdx = Number(event.resultIndex ?? 0);
-          const total = Number(event.results?.length ?? 0);
-
-          if (total < turnResultStartIndex) {
-            carriedFinalTranscript = turnFinalTranscript;
-            turnItems.clear();
-            turnResultStartIndex = 0;
-          }
-          lastSeenTotalResults = total;
-
-          let hasNewFinalSegment = false;
-          for (let i = turnResultStartIndex; i < total; i += 1) {
-            const itemResult = event.results[i];
-            const alt = itemResult?.[0];
-            if (itemResult && alt && typeof alt.transcript === 'string') {
-              const rawConf =
-                typeof alt.confidence === 'number' && alt.confidence > 0
-                  ? alt.confidence
-                  : 0.9;
-              const cleanedText = alt.transcript.replace(/\s+/g, ' ').trim();
-              const wordCount = cleanedText
-                .split(/\s+/)
-                .filter(Boolean).length;
-              const isLowConfidenceNoise =
-                itemResult.isFinal && rawConf < 0.25 && wordCount <= 2;
-
-              if (!isLowConfidenceNoise && cleanedText) {
-                const previousItem = turnItems.get(i);
-                if (
-                  itemResult.isFinal &&
-                  (i >= rawStartIdx || !previousItem?.isFinal)
-                ) {
-                  hasNewFinalSegment = true;
-                }
-                turnItems.set(i, {
-                  confidence: rawConf,
-                  isFinal: Boolean(itemResult.isFinal),
-                  text: cleanedText,
-                });
-              } else {
-                turnItems.delete(i);
-              }
-            }
-          }
-
-          for (const existingIdx of turnItems.keys()) {
-            if (existingIdx >= total || existingIdx < turnResultStartIndex) {
-              turnItems.delete(existingIdx);
-            }
-          }
-
-          const finalSegments: string[] = carriedFinalTranscript
-            ? [carriedFinalTranscript]
-            : [];
-          const interimSegments: string[] = [];
-          let confidenceSum = 0;
-          let confidenceCount = 0;
-
-          for (let i = turnResultStartIndex; i < total; i += 1) {
-            const entry = turnItems.get(i);
-            if (entry) {
-              confidenceSum += entry.confidence;
-              confidenceCount += 1;
-              if (entry.isFinal) {
-                finalSegments.push(entry.text);
-              } else {
-                interimSegments.push(entry.text);
-              }
-            }
-          }
-
-          if (confidenceCount > 0) {
-            lastConfidence = confidenceSum / confidenceCount;
-          }
-
-          const nextFinalTranscript = finalSegments
-            .join(' ')
-            .replace(/\s+/g, ' ')
-            .trim();
-          const nextInterimTranscript = interimSegments
-            .join(' ')
-            .replace(/\s+/g, ' ')
-            .trim();
-          const candidateTurn =
-            `${nextFinalTranscript} ${nextInterimTranscript}`
-              .replace(/\s+/g, ' ')
-              .trim();
-          const candidateNorm =
-            SpeechRecognition.normalizeForComparison(candidateTurn);
-          const isEchoOfDispatchedTurn =
-            committedWordCount === 0 &&
-            Boolean(lastDispatchedNormalizedTurn) &&
-            candidateNorm === lastDispatchedNormalizedTurn;
-
-          if (isEchoOfDispatchedTurn) {
-            turnItems.clear();
-            turnResultStartIndex = total;
-          } else if (candidateTurn) {
-            lastDispatchedNormalizedTurn = '';
-            const finalChanged = nextFinalTranscript !== turnFinalTranscript;
-            turnFinalTranscript = nextFinalTranscript;
-
-            const stableInterimPrefix = nextInterimTranscript
-              ? SpeechRecognition.resolveStableInterimPrefix(
-                  finalChanged ? '' : previousInterimTranscript,
-                  nextInterimTranscript,
-                )
-              : '';
-            previousInterimTranscript = nextInterimTranscript;
-            latestInterimTranscript = nextInterimTranscript;
-
-            const stableFull =
-              `${turnFinalTranscript} ${stableInterimPrefix}`
-                .replace(/\s+/g, ' ')
-                .trim();
-            const stableWords = stableFull
-              ? stableFull.split(/\s+/).filter(Boolean)
-              : [];
-            const uncommittedWords =
-              stableWords.length > committedWordCount
-                ? stableWords.slice(committedWordCount)
-                : [];
-            const uncommittedText = uncommittedWords.join(' ').trim();
-
-            const hasCompactPhrase =
-              uncommittedWords.length >= MIN_PHRASE_DELTA_WORDS ||
-              (uncommittedWords.length >= 3 &&
-                uncommittedText.length >= MIN_PHRASE_DELTA_CHARS);
-            const hasPunctuationClause =
-              uncommittedWords.length >= MIN_CLAUSE_DELTA_WORDS &&
-              /[.,;?!]$/.test(uncommittedText);
-            const hasContinuedFinalClause =
-              hasNewFinalSegment &&
-              Boolean(nextInterimTranscript) &&
-              uncommittedWords.length >= MIN_CLAUSE_DELTA_WORDS;
-
-            if (
-              uncommittedText &&
-              (hasCompactPhrase ||
-                hasPunctuationClause ||
-                hasContinuedFinalClause)
-            ) {
-              committedWordCount = stableWords.length;
-              controller.enqueue({
-                accumulated: candidateTurn,
-                confidence: lastConfidence,
-                delta: uncommittedText,
-                isFinal: !nextInterimTranscript && hasNewFinalSegment,
-                isLast: false,
-                transcript: candidateTurn,
-              });
-            } else if (
-              uncommittedWords.length >= MIN_CLAUSE_DELTA_WORDS &&
-              Boolean(nextInterimTranscript)
-            ) {
-              clausePauseTimer = setTimeout(() => {
-                clausePauseTimer = undefined;
-                if (stableWords.length > committedWordCount) {
-                  const pausedDelta = stableWords
-                    .slice(committedWordCount)
-                    .join(' ')
-                    .trim();
-                  committedWordCount = stableWords.length;
-                  if (pausedDelta) {
-                    controller.enqueue({
-                      accumulated: candidateTurn,
-                      confidence: lastConfidence,
-                      delta: pausedDelta,
-                      isFinal: false,
-                      isLast: false,
-                      transcript: candidateTurn,
-                    });
-                  }
-                }
-              }, CLAUSE_PAUSE_MS);
-            }
-
-            if (candidateTurn.length >= 1) {
-              const silenceTimeoutMs = nextInterimTranscript
-                ? DEFAULT_INTERIM_SILENCE_MS
-                : DEFAULT_SILENCE_MS;
-              silenceTimer = setTimeout(() => {
-                silenceTimer = undefined;
-                flushTurnAsLast(controller);
-              }, silenceTimeoutMs);
-            }
-          }
-        }
+        this.handleTransformChunk(state, chunk, controller);
       },
       flush: (controller) => {
-        flushTurnAsLast(controller);
+        this.flushTurnAsLast(state, controller);
       },
     });
   }

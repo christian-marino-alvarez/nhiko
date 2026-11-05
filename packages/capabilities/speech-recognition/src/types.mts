@@ -97,3 +97,35 @@ export type RecognitionStreamChunk =
       readonly kind: 'flush';
     };
 
+export interface DeltaTransformState {
+  readonly turnItems: Map<number, TurnItemResult>;
+  turnResultStartIndex: number;
+  lastSeenTotalResults: number;
+  carriedFinalTranscript: string;
+  turnFinalTranscript: string;
+  latestInterimTranscript: string;
+  previousInterimTranscript: string;
+  committedWordCount: number;
+  hasEmittedTurnPrefill: boolean;
+  lastDispatchedNormalizedTurn: string;
+  lastConfidence: number;
+  silenceTimer?: ReturnType<typeof setTimeout>;
+  clausePauseTimer?: ReturnType<typeof setTimeout>;
+}
+
+export interface TurnCandidateSnapshot {
+  readonly candidateTurn: string;
+  readonly isEchoOfDispatchedTurn: boolean;
+  readonly nextFinalTranscript: string;
+  readonly nextInterimTranscript: string;
+}
+
+export interface UncommittedPhraseEvaluation {
+  readonly hasNewFinalSegment: boolean;
+  readonly shouldEmitImmediately: boolean;
+  readonly stableWords: readonly string[];
+  readonly uncommittedText: string;
+  readonly uncommittedWords: readonly string[];
+}
+
+

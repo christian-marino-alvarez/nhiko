@@ -546,12 +546,7 @@ export class Session extends Capability<Body> {
         }
       }
     } catch {
-      // Summarizer API fallback: retain existing summary or concise turn synthesis
-    }
-    if (!summaryText && snapshotAtCall.lastIteration) {
-      summaryText = snapshotAtCall.lastIteration.userText
-        ? `${snapshotAtCall.userName ?? 'Participante'}: ${snapshotAtCall.lastIteration.userText} -> Nhiko: ${snapshotAtCall.lastIteration.speakText}`
-        : `Nhiko: ${snapshotAtCall.lastIteration.speakText}`;
+      // Summarizer API unavailable: retain existing summary
     }
     const isSameTurn =
       this.snapshot.lastIteration?.timestamp === timestampAtCall;
