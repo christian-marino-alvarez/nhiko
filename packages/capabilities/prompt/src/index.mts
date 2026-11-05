@@ -46,7 +46,16 @@ interface PromptRunOptions {
   signal?: AbortSignal;
 }
 
+interface PromptAppendMessage {
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+}
+
 interface PromptSession {
+  append?: (
+    messages: PromptAppendMessage[],
+    options?: { signal?: AbortSignal },
+  ) => Promise<void>;
   prompt: (input: string, options?: PromptRunOptions) => Promise<string>;
   promptStreaming: (
     input: string,
@@ -72,6 +81,13 @@ interface LanguageModelFactory {
   availability?: (options?: Record<string, unknown>) => Promise<string>;
   capabilities?: () => Promise<{ available?: string }>;
   create: (options?: Record<string, unknown>) => Promise<PromptSession>;
+}
+
+interface PrepareContext {
+  readonly replyTo?: string;
+  readonly systemPrompt: string;
+  readonly temperature: number;
+  readonly constraint?: Record<string, unknown>;
 }
 
 const DOWNLOAD_PROGRESS_EVENT = 'downloadprogress';
@@ -172,6 +188,9 @@ export class Prompt extends Capability<Body> {
   private static warmSystemPrompt?: string;
   private static warmTemperature?: number;
   private static warmSessionPromise?: Promise<PromptSession>;
+  private static standbyClonePromise?: Promise<PromptSession>;
+  private static standbyCloneSystemPrompt?: string;
+  private static standbyCloneTemperature?: number;
   private static availabilityPromise?: Promise<PromptAvailabilityType>;
   private static readonly downloadProgressListeners = new Set<
     (loaded: number, total: number) => void
@@ -216,7 +235,7 @@ export class Prompt extends Capability<Body> {
         type: DataType.INFER_PAYLOAD,
         schema: inferPayloadSchema,
         description:
-          'Ejecutar inferencia estructurada en streaming progresivo con Chrome Built-in AI (Prompt API)',
+          'Prefiltrar deltas intermedios (isLast: false) en la sesión de LanguageModel o ejecutar inferencia estructurada en streaming progresivo al finalizar el turno (isLast: true)',
         handler: Prompt.prototype.handleStream,
       },
       {
@@ -274,6 +293,9 @@ export class Prompt extends Capability<Body> {
   };
 
   private abortController?: AbortController;
+  private stagedTurnSessionPromise?: Promise<PromptSession>;
+  private stagedTurnAbortController?: AbortController;
+  private stagedAppendChain: Promise<void> = Promise.resolve();
 
   public constructor(id: string = __ID__) {
     super(id);
@@ -287,26 +309,8 @@ export class Prompt extends Capability<Body> {
   }
 
   protected override onInnervated(): void {
-    if (Prompt.isOffscreenScope()) {
-      void this.prewarmOffscreenSession();
-    } else {
+    if (!Prompt.isOffscreenScope()) {
       void this.emitAvailability();
-    }
-  }
-
-  private async prewarmOffscreenSession(): Promise<void> {
-    if (PromptRuntime.isSupported()) {
-      try {
-        const availability = await Prompt.checkAvailability();
-        if (availability === 'available') {
-          const systemPrompt =
-            this.body?.systemInstruction ?? SYSTEM_INSTRUCTION;
-          const temperature = this.body?.imagination ?? DEFAULT_IMAGINATION;
-          await Prompt.acquireWarmSession(systemPrompt, temperature);
-        }
-      } catch {
-        // Ignore background warmup errors
-      }
     }
   }
 
@@ -339,6 +343,17 @@ export class Prompt extends Capability<Body> {
   }
 
   private async handlePrepare(signal: Signal): Promise<void> {
+    const context = this.buildPrepareContext(signal);
+    if (!PromptRuntime.isSupported()) {
+      this.pulseAvailabilityStatus('unavailable', false, context.replyTo);
+    } else if (Prompt.isOffscreenScope()) {
+      await this.prepareOffscreenSession(context);
+    } else {
+      await this.prepareSurfaceVerification(context);
+    }
+  }
+
+  private buildPrepareContext(signal: Signal): PrepareContext {
     const {
       source: replyTo,
       value,
@@ -352,76 +367,89 @@ export class Prompt extends Capability<Body> {
       this.body?.systemInstruction ??
       SYSTEM_INSTRUCTION;
     const temperature = this.body?.imagination ?? DEFAULT_IMAGINATION;
-    const supported = PromptRuntime.isSupported();
-    const reportProgress = !Prompt.isOffscreenScope();
-    if (!supported) {
-      this.pulse(
-        SignalType.AVAILABILITY,
-        {
-          availability: 'unavailable',
-          percent: 100,
-          supported: false,
-        },
-        replyTo,
+    const constraint = payload?.outputSchema
+      ? Prompt.resolveResponseConstraint(payload.outputSchema)
+      : undefined;
+    return {
+      constraint,
+      replyTo,
+      systemPrompt,
+      temperature,
+    };
+  }
+
+  private async prepareOffscreenSession(
+    context: PrepareContext,
+  ): Promise<void> {
+    try {
+      const session = await Prompt.acquireWarmSession(
+        context.systemPrompt,
+        context.temperature,
       );
-    } else {
-      if (reportProgress) {
-        this.emitProgress(0, 100, 'checking', replyTo);
-      }
-      try {
-        const availability = await Prompt.checkAvailability();
-        const needsDownload =
-          availability === 'downloadable' || availability === 'downloading';
-        let receivedDownloadProgress = false;
-        if (reportProgress && !needsDownload) {
-          this.emitProgress(100, 100, 'configuring', replyTo);
-        }
-        const session = await Prompt.acquireWarmSession(
-          systemPrompt,
-          temperature,
-          reportProgress
-            ? (loaded, total) => {
-                receivedDownloadProgress = true;
-                this.emitProgress(loaded, total, 'downloading', replyTo);
-              }
-            : undefined,
-        );
-        if (reportProgress && receivedDownloadProgress) {
-          this.emitProgress(100, 100, 'configuring', replyTo);
-        }
-        const probeClone = await session.clone();
-        const constraint = payload?.outputSchema
-          ? Prompt.resolveResponseConstraint(payload.outputSchema)
-          : undefined;
-        if (constraint && !Prompt.prewarmedConstraints.has(constraint)) {
-          void Prompt.prewarmGrammarOnClone(probeClone, constraint);
-        } else {
-          probeClone.destroy();
-        }
-        if (reportProgress) {
-          this.emitProgress(100, 100, 'ready', replyTo);
-        }
-        this.pulse(
-          SignalType.AVAILABILITY,
-          {
-            availability: 'available',
-            percent: 100,
-            supported: true,
-          },
-          replyTo,
-        );
-      } catch {
-        this.pulse(
-          SignalType.AVAILABILITY,
-          {
-            availability: 'unavailable',
-            percent: 100,
-            supported: true,
-          },
-          replyTo,
-        );
-      }
+      this.pulseAvailabilityStatus('available', true, context.replyTo);
+      void Prompt.scheduleBackgroundWarmup(
+        session,
+        context.systemPrompt,
+        context.temperature,
+        context.constraint,
+      );
+    } catch {
+      this.pulseAvailabilityStatus('unavailable', true, context.replyTo);
     }
+  }
+
+  private async prepareSurfaceVerification(
+    context: PrepareContext,
+  ): Promise<void> {
+    this.emitProgress(0, 100, 'checking', context.replyTo);
+    try {
+      const availability = await Prompt.checkAvailability();
+      const needsDownload =
+        availability === 'downloadable' || availability === 'downloading';
+      if (needsDownload) {
+        await this.downloadModelForSurface(context);
+      }
+      this.emitProgress(100, 100, 'ready', context.replyTo);
+      this.pulseAvailabilityStatus('available', true, context.replyTo);
+    } catch {
+      this.pulseAvailabilityStatus('unavailable', true, context.replyTo);
+    }
+  }
+
+  private async downloadModelForSurface(
+    context: PrepareContext,
+  ): Promise<void> {
+    this.emitProgress(0, 100, 'configuring', context.replyTo);
+    const session = await Prompt.acquireWarmSession(
+      context.systemPrompt,
+      context.temperature,
+      (loaded, total) => {
+        this.emitProgress(loaded, total, 'downloading', context.replyTo);
+      },
+    );
+    this.emitProgress(100, 100, 'configuring', context.replyTo);
+    void Prompt.scheduleBackgroundWarmup(
+      session,
+      context.systemPrompt,
+      context.temperature,
+      context.constraint,
+    );
+  }
+
+  private pulseAvailabilityStatus(
+    availability: PromptAvailabilityType,
+    supported: boolean,
+    replyTo?: string,
+  ): void {
+    this.pulse(
+      SignalType.AVAILABILITY,
+      {
+        availability,
+        percent: 100,
+        supported,
+      },
+      replyTo,
+    );
   }
 
   private emitProgress(
@@ -451,9 +479,31 @@ export class Prompt extends Capability<Body> {
     );
   }
 
+  private resetStagedTurnSession(): void {
+    this.stagedTurnAbortController?.abort();
+    this.stagedTurnAbortController = undefined;
+    const pendingSession = this.stagedTurnSessionPromise;
+    this.stagedTurnSessionPromise = undefined;
+    this.stagedAppendChain = Promise.resolve();
+    if (pendingSession) {
+      void pendingSession
+        .then((session) => {
+          try {
+            session.destroy();
+          } catch {
+            // Ignore destroy errors
+          }
+        })
+        .catch(() => {
+          // Ignore creation errors
+        });
+    }
+  }
+
   private handleAbort(): void {
     this.abortController?.abort();
     this.abortController = undefined;
+    this.resetStagedTurnSession();
   }
 
   private async handleInfer(signal: Signal): Promise<void> {
@@ -479,8 +529,29 @@ export class Prompt extends Capability<Body> {
     const parsed = inferPayloadSchema.safeParse(rawPayload);
     if (!parsed.success) {
       this.emitError('Invalid stream payload', parsed.error.issues, replyTo);
+    } else if (parsed.data.isLast === false) {
+      this.stageIntermediateDelta(parsed.data);
     } else {
       this.executeStream(parsed.data, replyTo);
+    }
+  }
+
+  private stageIntermediateDelta(payload: InferPayload): void {
+    const deltaText = payload.delta?.trim() ?? '';
+    if (deltaText) {
+      Prompt.abortGrammarPrewarm();
+      if (payload.outputSchema) {
+        Prompt.resolveResponseConstraint(payload.outputSchema);
+      }
+      if (!this.stagedTurnSessionPromise) {
+        const controller = new AbortController();
+        this.stagedTurnAbortController = controller;
+        this.stagedTurnSessionPromise = this.createSession(
+          payload,
+          controller.signal,
+        );
+        this.stagedAppendChain = Promise.resolve();
+      }
     }
   }
 
@@ -494,11 +565,27 @@ export class Prompt extends Capability<Body> {
     if (!isRepair) {
       this.abortController = controller;
     }
+
+    const prewarmedSessionPromise = !isRepair
+      ? this.stagedTurnSessionPromise
+      : undefined;
+    const prewarmedAppendChain = !isRepair
+      ? this.stagedAppendChain
+      : Promise.resolve();
+    if (!isRepair) {
+      this.stagedTurnSessionPromise = undefined;
+      this.stagedTurnAbortController = undefined;
+      this.stagedAppendChain = Promise.resolve();
+    }
+
     try {
       const stream = this.createPromptStream(
         payload,
         controller.signal,
         replyTo,
+        undefined,
+        prewarmedSessionPromise,
+        prewarmedAppendChain,
       );
       this.pulse(
         SignalType.STREAMED,
@@ -520,6 +607,8 @@ export class Prompt extends Capability<Body> {
     signal: AbortSignal,
     replyTo?: string,
     onMetrics?: (metrics: StreamMetrics) => void,
+    prewarmedSessionPromise?: Promise<PromptSession>,
+    prewarmedAppendChain?: Promise<void>,
   ): ReadableStream<string> {
     const requestStartTime = Prompt.nowMs();
     const input = serializeRequest(payload);
@@ -550,7 +639,12 @@ export class Prompt extends Capability<Body> {
       start: async (controller) => {
         try {
           const acquireStart = Prompt.nowMs();
-          session = await this.createSession(payload, signal);
+          if (prewarmedSessionPromise) {
+            await (prewarmedAppendChain ?? Promise.resolve());
+            session = await prewarmedSessionPromise;
+          } else {
+            session = await this.createSession(payload, signal);
+          }
           sessionAcquireMs = Prompt.roundMs(Prompt.nowMs() - acquireStart);
           const rawStream = this.openSessionStream(
             session,
@@ -747,13 +841,22 @@ export class Prompt extends Capability<Body> {
     } = payload;
     let sessionResult: PromptSession;
     try {
-      const warm = await Prompt.acquireWarmSession(
+      const standby = Prompt.consumeStandbyClone(
         systemInstruction,
         imagination,
       );
-      sessionResult = await warm.clone({
-        signal,
-      });
+      if (standby) {
+        sessionResult = await standby;
+      } else {
+        const warm = await Prompt.acquireWarmSession(
+          systemInstruction,
+          imagination,
+        );
+        sessionResult = await warm.clone({
+          signal,
+        });
+        Prompt.replenishStandbyClone(warm, systemInstruction, imagination);
+      }
     } catch {
       sessionResult = await PromptRuntime.create({
         signal,
@@ -763,6 +866,69 @@ export class Prompt extends Capability<Body> {
       });
     }
     return sessionResult;
+  }
+
+  private static consumeStandbyClone(
+    systemPrompt: string,
+    temperature: number,
+  ): Promise<PromptSession> | undefined {
+    let matchedClone: Promise<PromptSession> | undefined;
+    if (
+      Prompt.standbyClonePromise &&
+      Prompt.standbyCloneSystemPrompt === systemPrompt &&
+      Prompt.standbyCloneTemperature === temperature
+    ) {
+      matchedClone = Prompt.standbyClonePromise;
+      Prompt.standbyClonePromise = undefined;
+      if (Prompt.warmSession) {
+        Prompt.replenishStandbyClone(
+          Prompt.warmSession,
+          systemPrompt,
+          temperature,
+        );
+      }
+    }
+    return matchedClone;
+  }
+
+  private static replenishStandbyClone(
+    warmSession: PromptSession,
+    systemPrompt: string,
+    temperature: number,
+  ): void {
+    if (
+      !Prompt.standbyClonePromise &&
+      Prompt.warmSession === warmSession &&
+      Prompt.warmSystemPrompt === systemPrompt &&
+      Prompt.warmTemperature === temperature
+    ) {
+      Prompt.standbyCloneSystemPrompt = systemPrompt;
+      Prompt.standbyCloneTemperature = temperature;
+      const clonePromise = warmSession.clone().catch((error) => {
+        if (Prompt.standbyClonePromise === clonePromise) {
+          Prompt.standbyClonePromise = undefined;
+        }
+        throw error;
+      });
+      Prompt.standbyClonePromise = clonePromise;
+    }
+  }
+
+  private static async scheduleBackgroundWarmup(
+    session: PromptSession,
+    systemPrompt: string,
+    temperature: number,
+    constraint?: Record<string, unknown>,
+  ): Promise<void> {
+    Prompt.replenishStandbyClone(session, systemPrompt, temperature);
+    if (constraint && !Prompt.prewarmedConstraints.has(constraint)) {
+      try {
+        const grammarClone = await session.clone();
+        await Prompt.prewarmGrammarOnClone(grammarClone, constraint);
+      } catch {
+        // Ignore background grammar prewarm errors
+      }
+    }
   }
 
   private static async acquireWarmSession(
@@ -794,6 +960,21 @@ export class Prompt extends Capability<Body> {
           // Ignore destroy errors on stale sessions
         }
         Prompt.warmSession = undefined;
+      }
+      if (Prompt.standbyClonePromise) {
+        const staleStandby = Prompt.standbyClonePromise;
+        Prompt.standbyClonePromise = undefined;
+        void staleStandby
+          .then((cloned) => {
+            try {
+              cloned.destroy();
+            } catch {
+              // Ignore destroy errors
+            }
+          })
+          .catch(() => {
+            // Ignore clone errors
+          });
       }
       Prompt.warmSystemPrompt = systemPrompt;
       Prompt.warmTemperature = temperature;

@@ -22,7 +22,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `SignalType.PREPARE` | `handlePrepare` | `DataType.PREPARE_PAYLOAD` | `preparePayloadSchema` | Verificar la disponibilidad del modelo local LanguageModel, iniciar su descarga/preparación y emitir el progreso (0..100%) |
 | `SignalType.INFER` | `handleInfer` | `DataType.INFER_PAYLOAD` | `inferPayloadSchema` | Ejecutar inferencia estructurada local con Chrome Built-in AI (Prompt API) |
-| `SignalType.STREAM` | `handleStream` | `DataType.INFER_PAYLOAD` | `inferPayloadSchema` | Ejecutar inferencia estructurada en streaming progresivo con Chrome Built-in AI (Prompt API) |
+| `SignalType.STREAM` | `handleStream` | `DataType.INFER_PAYLOAD` | `inferPayloadSchema` | Pre-adquirir la sesión clonada de LanguageModel y la gramática en deltas intermedios (`isLast: false`) o ejecutar inferencia estructurada en streaming progresivo al finalizar el turno (`isLast: true`) |
 | `SignalType.ABORT` | `handleAbort` | `DataType.ABORT_PAYLOAD` | `abortPayloadSchema` | Abortar la petición de inferencia activa |
 
 ## Disposition Outputs (`outputs`)
@@ -40,7 +40,7 @@
 - `language`: `z.string().optional()`
 - `imagination`: `z.number().optional()`
 - `systemInstruction`: `z.string().optional()`
-- **Additional Schemas**: `jsonSchema`, `contractSchema`, `inferPayloadSchema`, `streamMetricsSchema`, `firstChunkResultSchema`, `inferResultSchema`, `streamResultSchema`, `abortPayloadSchema`, `preparePayloadSchema`, `progressResultSchema`, `availabilityResultSchema`, `errorPayloadSchema`
+- **Additional Schemas**: `jsonSchema`, `contractSchema`, `inferPayloadSchema` (supports `delta`, `accumulated`, `isLast`), `streamMetricsSchema`, `firstChunkResultSchema`, `inferResultSchema`, `streamResultSchema`, `abortPayloadSchema`, `preparePayloadSchema`, `progressResultSchema`, `availabilityResultSchema`, `errorPayloadSchema`
 
 ## Mandatory Invariants
 - **1 Handler = 1 Pulse**: Every `handle*` method must emit at most one `this.pulse(...)` (or `this.updateDispositionBody(...)`, chaining the next pulse in `handleUpdated`).

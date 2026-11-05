@@ -65,7 +65,6 @@ export const interactPayloadSchema = z.object({
 export const listenPayloadSchema = z
   .object({
     language: z.string().optional(),
-    deviceId: z.string().optional(),
     continuous: z.boolean().optional(),
     interimResults: z.boolean().optional(),
   })
@@ -80,7 +79,7 @@ export const stopListeningPayloadSchema = z
 export const listeningPayloadSchema = z.object({
   listening: z.boolean(),
   language: z.string().optional(),
-  deviceId: z.string().optional(),
+  userText: z.string().optional(),
 });
 
 export const presentedPayloadSchema = z.object({
@@ -110,7 +109,6 @@ export const bodySchema = z.object({
   status: z.string().optional(),
   context: z.string().optional(),
   language: z.string().optional(),
-  deviceId: z.string().optional(),
   imagination: z.number().optional(),
   userText: z.string().optional(),
   speakText: z.string().optional(),

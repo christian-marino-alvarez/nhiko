@@ -5,6 +5,7 @@ import {
   DEFAULT_CONTINUOUS,
   DEFAULT_INTERIM_RESULTS,
   DEFAULT_LANGUAGE,
+  DEFAULT_SILENCE_MS,
 } from './constants.mts';
 import {
   errorPayloadSchema,
@@ -19,6 +20,7 @@ import {
   type Body,
   type StartPayload,
   type StopPayload,
+  type TranscriptDelta,
 } from './types.mts';
 
 interface SpeechRecognitionAlternativeLike {
@@ -53,19 +55,24 @@ interface NativeSpeechRecognitionInstance {
   onend: (() => void) | null;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
   onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
-  start: (audioTrack?: MediaStreamTrack) => void;
+  start: () => void;
   stop: () => void;
   abort: () => void;
+}
+
+interface RawRecognitionSnapshot {
+  readonly finalSegmentDelta: string;
+  readonly interimTranscript: string;
+  readonly hasNewFinalSegment: boolean;
+  readonly confidence: number;
+  readonly flushOnly?: boolean;
 }
 
 type NativeSpeechRecognitionConstructor = new () => NativeSpeechRecognitionInstance;
 
 class SpeechRecognitionRuntime {
   private static instance: NativeSpeechRecognitionInstance | null = null;
-  private static activeStream: MediaStream | null = null;
-  private static activeTrack: MediaStreamTrack | null = null;
   private static listening = false;
-  private static currentDeviceId?: string;
 
   private static resolveConstructor():
     | NativeSpeechRecognitionConstructor
@@ -85,127 +92,20 @@ class SpeechRecognitionRuntime {
     return SpeechRecognitionRuntime.listening;
   }
 
-  private static async ensureAudioTrack(
-    deviceId?: string,
-  ): Promise<MediaStreamTrack | undefined> {
-    let resolvedTrack: MediaStreamTrack | undefined;
-    const existingTrack = SpeechRecognitionRuntime.activeTrack;
-    const sameDevice =
-      !deviceId || SpeechRecognitionRuntime.currentDeviceId === deviceId;
-
-    if (
-      existingTrack &&
-      existingTrack.readyState === 'live' &&
-      sameDevice
-    ) {
-      resolvedTrack = existingTrack;
-    } else {
-      SpeechRecognitionRuntime.releaseMediaStream();
-      const mediaDevices = globalThis.navigator?.mediaDevices;
-      if (mediaDevices && typeof mediaDevices.getUserMedia === 'function') {
-        let targetDeviceId = deviceId;
-        if (
-          (!targetDeviceId || targetDeviceId === 'default') &&
-          typeof mediaDevices.enumerateDevices === 'function'
-        ) {
-          try {
-            const devices = await mediaDevices.enumerateDevices();
-            const audioInput = devices.find(
-              (item) =>
-                item.kind === 'audioinput' &&
-                Boolean(item.deviceId) &&
-                item.deviceId !== 'default' &&
-                item.deviceId !== 'communications',
-            );
-            if (audioInput?.deviceId) {
-              targetDeviceId = audioInput.deviceId;
-            }
-          } catch {
-            // Ignore enumeration errors
-          }
-        }
-
-        try {
-          const stream = await mediaDevices.getUserMedia({
-            audio: {
-              ...(targetDeviceId
-                ? { deviceId: { exact: targetDeviceId } }
-                : {}),
-              echoCancellation: true,
-              noiseSuppression: true,
-            },
-          });
-          const track = stream.getAudioTracks()[0];
-          if (track && track.readyState === 'live') {
-            SpeechRecognitionRuntime.activeStream = stream;
-            SpeechRecognitionRuntime.activeTrack = track;
-            SpeechRecognitionRuntime.currentDeviceId =
-              targetDeviceId ?? track.getSettings?.().deviceId;
-            resolvedTrack = track;
-          }
-        } catch {
-          try {
-            const fallbackStream = await mediaDevices.getUserMedia({
-              audio: {
-                echoCancellation: true,
-                noiseSuppression: true,
-              },
-            });
-            const track = fallbackStream.getAudioTracks()[0];
-            if (track && track.readyState === 'live') {
-              SpeechRecognitionRuntime.activeStream = fallbackStream;
-              SpeechRecognitionRuntime.activeTrack = track;
-              SpeechRecognitionRuntime.currentDeviceId =
-                track.getSettings?.().deviceId;
-              resolvedTrack = track;
-            }
-          } catch {
-            resolvedTrack = undefined;
-          }
-        }
-      }
-    }
-    return resolvedTrack;
-  }
-
-  public static releaseMediaStream(): void {
-    const stream = SpeechRecognitionRuntime.activeStream;
-    SpeechRecognitionRuntime.activeStream = null;
-    SpeechRecognitionRuntime.activeTrack = null;
-    SpeechRecognitionRuntime.currentDeviceId = undefined;
-    if (stream) {
-      for (const track of stream.getTracks()) {
-        try {
-          track.stop();
-        } catch {
-          // Ignore track stop errors
-        }
-      }
-    }
-  }
-
-  public static async start(options: {
+  public static start(options: {
     lang: string;
-    deviceId?: string;
     continuous: boolean;
     interimResults: boolean;
     onStart?: () => void;
     onEnd?: () => void;
-    onResult?: (result: {
-      transcript: string;
-      isFinal: boolean;
-      confidence: number;
-    }) => void;
+    onSnapshot?: (snapshot: RawRecognitionSnapshot) => void;
     onError?: (error: string) => void;
-  }): Promise<void> {
+  }): void {
     const Ctor = SpeechRecognitionRuntime.resolveConstructor();
     if (!Ctor) {
       options.onError?.('speech-recognition-not-supported');
     } else {
-      SpeechRecognitionRuntime.abortRecognizerOnly();
-      const audioTrack = await SpeechRecognitionRuntime.ensureAudioTrack(
-        options.deviceId,
-      );
+      SpeechRecognitionRuntime.abort();
       const recognizer = new Ctor();
       recognizer.lang = options.lang;
       recognizer.continuous = options.continuous;
@@ -226,21 +126,45 @@ class SpeechRecognitionRuntime {
       };
 
       recognizer.onresult = (event: SpeechRecognitionEventLike) => {
+        // Canonical Google Web Speech API accumulation algorithm:
+        // Loop from event.resultIndex to event.results.length, accumulating
+        // newly finalized blocks into finalSegmentDelta and rebuilding
+        // interimTranscript from scratch on every tick.
         const startIdx = Number(event.resultIndex ?? 0);
         const total = Number(event.results?.length ?? 0);
+        let finalSegmentDelta = '';
+        let interimTranscript = '';
+        let hasNewFinalSegment = false;
+        let confidenceSum = 0;
+        let confidenceCount = 0;
+
         for (let i = startIdx; i < total; i += 1) {
           const item = event.results[i];
           const alt = item?.[0];
           if (item && alt && typeof alt.transcript === 'string') {
-            options.onResult?.({
-              confidence:
-                typeof alt.confidence === 'number' && alt.confidence > 0
-                  ? alt.confidence
-                  : 0.9,
-              isFinal: Boolean(item.isFinal),
-              transcript: alt.transcript,
-            });
+            const conf =
+              typeof alt.confidence === 'number' && alt.confidence > 0
+                ? alt.confidence
+                : 0.9;
+            confidenceSum += conf;
+            confidenceCount += 1;
+            if (item.isFinal) {
+              finalSegmentDelta += alt.transcript;
+              hasNewFinalSegment = true;
+            } else {
+              interimTranscript += alt.transcript;
+            }
           }
+        }
+
+        if (finalSegmentDelta || interimTranscript) {
+          options.onSnapshot?.({
+            confidence:
+              confidenceCount > 0 ? confidenceSum / confidenceCount : 0.9,
+            finalSegmentDelta,
+            hasNewFinalSegment,
+            interimTranscript,
+          });
         }
       };
 
@@ -249,28 +173,14 @@ class SpeechRecognitionRuntime {
         options.onError?.(errCode);
       };
 
-      SpeechRecognitionRuntime.instance = recognizer;
-      if (audioTrack && audioTrack.readyState === 'live') {
-        try {
-          recognizer.start(audioTrack);
-        } catch {
-          recognizer.start();
-        }
-      } else {
-        recognizer.start();
-      }
-    }
-  }
-
-  private static abortRecognizerOnly(): void {
-    const active = SpeechRecognitionRuntime.instance;
-    SpeechRecognitionRuntime.instance = null;
-    SpeechRecognitionRuntime.listening = false;
-    if (active) {
       try {
-        active.abort();
-      } catch {
-        // Ignore abort errors
+        SpeechRecognitionRuntime.instance = recognizer;
+        recognizer.start();
+      } catch (error) {
+        SpeechRecognitionRuntime.instance = null;
+        SpeechRecognitionRuntime.listening = false;
+        const message = error instanceof Error ? error.message : String(error);
+        options.onError?.(message);
       }
     }
   }
@@ -286,12 +196,19 @@ class SpeechRecognitionRuntime {
         // Ignore stop errors
       }
     }
-    SpeechRecognitionRuntime.releaseMediaStream();
   }
 
   public static abort(): void {
-    SpeechRecognitionRuntime.abortRecognizerOnly();
-    SpeechRecognitionRuntime.releaseMediaStream();
+    const active = SpeechRecognitionRuntime.instance;
+    SpeechRecognitionRuntime.instance = null;
+    SpeechRecognitionRuntime.listening = false;
+    if (active) {
+      try {
+        active.abort();
+      } catch {
+        // Ignore abort errors
+      }
+    }
   }
 }
 
@@ -315,7 +232,7 @@ export class SpeechRecognition extends Capability<Body> {
         type: DataType.START_PAYLOAD,
         schema: startPayloadSchema,
         description:
-          'Iniciar la escucha y transcripción de la voz del participante en tiempo real en el ámbito Offscreen usando el deviceId autorizado',
+          'Iniciar la escucha y el ReadableStream de transcripciones y deltas en tiempo real en el ámbito Offscreen',
         handler: SpeechRecognition.prototype.handleStart,
       },
       {
@@ -332,14 +249,14 @@ export class SpeechRecognition extends Capability<Body> {
         type: DataType.STATUS_PAYLOAD,
         schema: statusPayloadSchema,
         description:
-          'Confirmación de que el micrófono y la escucha de voz están activos en Offscreen',
+          'Confirmación de que el micrófono está activo junto con el ReadableStream<TranscriptDelta> de deltas de voz',
       },
       {
         signal: SignalType.TRANSCRIPT,
         type: DataType.TRANSCRIPT_PAYLOAD,
         schema: transcriptPayloadSchema,
         description:
-          'Transcripción parcial o final de la voz del participante',
+          'Delta de transcripción parcial (isLast: false) o cierre de intervención (isLast: true) de la voz del participante',
       },
       {
         signal: SignalType.STOPPED,
@@ -357,13 +274,11 @@ export class SpeechRecognition extends Capability<Body> {
   };
 
   private shouldKeepListening = false;
-  private lastInterimTranscript = '';
-  private lastEmittedFinalTranscript = '';
-  private silenceDebounceTimer?: ReturnType<typeof setTimeout>;
+  private hasEmittedStartedForCycle = false;
   private restartTimer?: ReturnType<typeof setTimeout>;
+  private rawStreamController?: ReadableStreamDefaultController<RawRecognitionSnapshot>;
   private activeOptions?: {
     lang: string;
-    deviceId?: string;
     continuous: boolean;
     interimResults: boolean;
   };
@@ -387,26 +302,238 @@ export class SpeechRecognition extends Capability<Body> {
     return signals;
   }
 
+  private static normalizeForComparison(text: string): string {
+    return text
+      .toLowerCase()
+      .replace(/[.,!?;:¿¡"'«»()[\]]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  private static computeStableWordPrefix(
+    previousInterim: string,
+    currentInterim: string,
+  ): string {
+    const prevWords = previousInterim.trim().split(/\s+/).filter(Boolean);
+    const currWords = currentInterim.trim().split(/\s+/).filter(Boolean);
+    let agreedCount = 0;
+    const maxSafeCompare = Math.min(
+      prevWords.length,
+      Math.max(0, currWords.length - 1),
+    );
+    let matching = true;
+
+    for (let i = 0; i < maxSafeCompare; i += 1) {
+      if (matching) {
+        const w1 = SpeechRecognition.normalizeForComparison(prevWords[i] ?? '');
+        const w2 = SpeechRecognition.normalizeForComparison(currWords[i] ?? '');
+        if (w1 && w1 === w2) {
+          agreedCount += 1;
+        } else {
+          matching = false;
+        }
+      }
+    }
+
+    return agreedCount >= 1 ? currWords.slice(0, agreedCount).join(' ') : '';
+  }
+
   public constructor(id: string = __ID__) {
     super(id);
   }
 
   public override denervate(): void {
     this.shouldKeepListening = false;
-    this.clearSilenceDebounce();
+    this.hasEmittedStartedForCycle = false;
     if (this.restartTimer !== undefined) {
       clearTimeout(this.restartTimer);
       this.restartTimer = undefined;
     }
+    this.closeRawStream();
     SpeechRecognitionRuntime.stop();
     super.denervate();
   }
 
-  private clearSilenceDebounce(): void {
-    if (this.silenceDebounceTimer !== undefined) {
-      clearTimeout(this.silenceDebounceTimer);
-      this.silenceDebounceTimer = undefined;
+  private closeRawStream(): void {
+    if (this.rawStreamController) {
+      try {
+        this.rawStreamController.close();
+      } catch {
+        // Ignore already closed controller errors
+      }
+      this.rawStreamController = undefined;
     }
+  }
+
+  private createDeltaTransformStream(): TransformStream<
+    RawRecognitionSnapshot,
+    TranscriptDelta
+  > {
+    // Google Canonical Accumulator + Local-Agreement Stable Prefix Delta state
+    let turnFinalTranscript = '';
+    let latestInterimTranscript = '';
+    let previousInterimTranscript = '';
+    let committedLength = 0;
+    let lastDispatchedNormalizedTurn = '';
+    let lastConfidence = 0.9;
+    let silenceTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const clearSilenceTimer = () => {
+      if (silenceTimer !== undefined) {
+        clearTimeout(silenceTimer);
+        silenceTimer = undefined;
+      }
+    };
+
+    const resetTurnState = () => {
+      turnFinalTranscript = '';
+      latestInterimTranscript = '';
+      previousInterimTranscript = '';
+      committedLength = 0;
+    };
+
+    const flushTurnAsLast = (
+      controller: TransformStreamDefaultController<TranscriptDelta>,
+    ) => {
+      clearSilenceTimer();
+      const fullTurn = `${turnFinalTranscript} ${latestInterimTranscript}`
+        .replace(/\s+/g, ' ')
+        .trim();
+      const normalizedTurn =
+        SpeechRecognition.normalizeForComparison(fullTurn);
+
+      if (fullTurn && normalizedTurn !== lastDispatchedNormalizedTurn) {
+        const rawDelta =
+          committedLength < fullTurn.length
+            ? fullTurn.slice(committedLength).trim()
+            : '';
+        lastDispatchedNormalizedTurn = normalizedTurn;
+        resetTurnState();
+        controller.enqueue({
+          accumulated: fullTurn,
+          confidence: lastConfidence,
+          delta: rawDelta || fullTurn,
+          isFinal: true,
+          isLast: true,
+          transcript: fullTurn,
+        });
+      } else {
+        resetTurnState();
+      }
+    };
+
+    return new TransformStream<RawRecognitionSnapshot, TranscriptDelta>({
+      transform: (snapshot, controller) => {
+        if (snapshot.flushOnly) {
+          flushTurnAsLast(controller);
+        } else {
+          clearSilenceTimer();
+          lastConfidence = snapshot.confidence;
+
+          // Ignore late trailing final echo of an already dispatched turn
+          const candidatePiece =
+            `${snapshot.finalSegmentDelta} ${snapshot.interimTranscript}`
+              .replace(/\s+/g, ' ')
+              .trim();
+          const candidateNorm =
+            SpeechRecognition.normalizeForComparison(candidatePiece);
+          const isEchoOfDispatchedTurn =
+            !turnFinalTranscript &&
+            !latestInterimTranscript &&
+            Boolean(lastDispatchedNormalizedTurn) &&
+            candidateNorm === lastDispatchedNormalizedTurn;
+
+          if (!isEchoOfDispatchedTurn) {
+            if (snapshot.finalSegmentDelta) {
+              turnFinalTranscript =
+                `${turnFinalTranscript} ${snapshot.finalSegmentDelta}`
+                  .replace(/\s+/g, ' ')
+                  .trim();
+              latestInterimTranscript = '';
+              previousInterimTranscript = '';
+            }
+
+            if (snapshot.interimTranscript) {
+              lastDispatchedNormalizedTurn = '';
+              const nextInterim = snapshot.interimTranscript
+                .replace(/\s+/g, ' ')
+                .trim();
+              const stableInterimPrefix =
+                SpeechRecognition.computeStableWordPrefix(
+                  previousInterimTranscript,
+                  nextInterim,
+                );
+              previousInterimTranscript = nextInterim;
+              latestInterimTranscript = nextInterim;
+
+              const stableFull =
+                `${turnFinalTranscript} ${stableInterimPrefix}`
+                  .replace(/\s+/g, ' ')
+                  .trim();
+              const liveAccumulated =
+                `${turnFinalTranscript} ${latestInterimTranscript}`
+                  .replace(/\s+/g, ' ')
+                  .trim();
+
+              if (stableFull.length > committedLength) {
+                const delta = stableFull.slice(committedLength).trim();
+                committedLength = stableFull.length;
+                if (delta) {
+                  controller.enqueue({
+                    accumulated: liveAccumulated,
+                    confidence: lastConfidence,
+                    delta,
+                    isFinal: false,
+                    isLast: false,
+                    transcript: liveAccumulated,
+                  });
+                }
+              }
+
+              if (liveAccumulated.length >= 2) {
+                silenceTimer = setTimeout(() => {
+                  silenceTimer = undefined;
+                  flushTurnAsLast(controller);
+                }, DEFAULT_SILENCE_MS);
+              }
+            } else if (snapshot.hasNewFinalSegment) {
+              flushTurnAsLast(controller);
+            }
+          }
+        }
+      },
+      flush: (controller) => {
+        flushTurnAsLast(controller);
+      },
+    });
+  }
+
+  private createTranscriptStreamPipeline(): ReadableStream<TranscriptDelta> {
+    this.closeRawStream();
+    const rawReadable = new ReadableStream<RawRecognitionSnapshot>({
+      start: (controller) => {
+        this.rawStreamController = controller;
+      },
+      cancel: () => {
+        this.rawStreamController = undefined;
+      },
+    });
+
+    const deltaTransform = this.createDeltaTransformStream();
+    const transformedStream = rawReadable.pipeThrough(deltaTransform);
+    const [consumerBranch, pulseBranch] = transformedStream.tee();
+
+    const pulseWritable = new WritableStream<TranscriptDelta>({
+      write: (deltaPayload) => {
+        this.pulse(SignalType.TRANSCRIPT, deltaPayload);
+      },
+    });
+
+    void pulseBranch.pipeTo(pulseWritable).catch(() => {
+      // Ignore stream close
+    });
+
+    return consumerBranch;
   }
 
   private handleStart(signal: Signal): void {
@@ -415,7 +542,6 @@ export class SpeechRecognition extends Capability<Body> {
     } = signal;
     const payload = this.extractPayload<StartPayload>(value);
     const lang = payload?.lang ?? this.body?.lang ?? DEFAULT_LANGUAGE;
-    const deviceId = payload?.deviceId ?? this.body?.deviceId;
     const continuous =
       payload?.continuous ?? this.body?.continuous ?? DEFAULT_CONTINUOUS;
     const interimResults =
@@ -426,48 +552,43 @@ export class SpeechRecognition extends Capability<Body> {
     this.shouldKeepListening = true;
     this.activeOptions = {
       continuous,
-      ...(deviceId && { deviceId }),
       interimResults,
       lang,
     };
     if (!SpeechRecognitionRuntime.isListening()) {
-      this.startRecognitionSession();
+      this.hasEmittedStartedForCycle = false;
+      const stream = this.createTranscriptStreamPipeline();
+      this.startRecognitionSession(stream);
     }
   }
 
-  private startRecognitionSession(): void {
+  private startRecognitionSession(
+    initialStream?: ReadableStream<TranscriptDelta>,
+  ): void {
     if (this.activeOptions) {
       const {
         continuous,
-        deviceId,
         interimResults,
         lang,
       } = this.activeOptions;
-      this.lastInterimTranscript = '';
-      this.clearSilenceDebounce();
 
-      void SpeechRecognitionRuntime.start({
+      SpeechRecognitionRuntime.start({
         continuous,
-        ...(deviceId && { deviceId }),
         interimResults,
         lang,
         onEnd: () => {
-          this.clearSilenceDebounce();
-          const flushed = this.lastInterimTranscript.trim();
-          this.lastInterimTranscript = '';
-          if (flushed && flushed !== this.lastEmittedFinalTranscript) {
-            this.lastEmittedFinalTranscript = flushed;
-            this.pulse(SignalType.TRANSCRIPT, {
-              confidence: 0.85,
-              isFinal: true,
-              transcript: flushed,
-            });
-          } else {
-            this.pulse(SignalType.STOPPED, {
-              ...(deviceId && { deviceId }),
-              lang,
-              listening: false,
-            });
+          if (this.rawStreamController) {
+            try {
+              this.rawStreamController.enqueue({
+                confidence: 0.9,
+                finalSegmentDelta: '',
+                flushOnly: true,
+                hasNewFinalSegment: false,
+                interimTranscript: '',
+              });
+            } catch {
+              // Ignore enqueue on closed stream
+            }
           }
 
           if (this.shouldKeepListening && this.target) {
@@ -479,7 +600,14 @@ export class SpeechRecognition extends Capability<Body> {
               if (this.shouldKeepListening && this.target) {
                 this.startRecognitionSession();
               }
-            }, 250);
+            }, 180);
+          } else {
+            this.hasEmittedStartedForCycle = false;
+            this.closeRawStream();
+            this.pulse(SignalType.STOPPED, {
+              lang,
+              listening: false,
+            });
           }
         },
         onError: (error) => {
@@ -489,52 +617,25 @@ export class SpeechRecognition extends Capability<Body> {
             });
           }
         },
-        onResult: (result) => {
-          this.clearSilenceDebounce();
-          const trimmed = result.transcript.trim();
-          if (result.isFinal) {
-            this.lastInterimTranscript = '';
-            if (trimmed && trimmed !== this.lastEmittedFinalTranscript) {
-              this.lastEmittedFinalTranscript = trimmed;
-              this.pulse(SignalType.TRANSCRIPT, {
-                ...result,
-                transcript: trimmed,
-              });
-            }
-          } else {
-            this.lastInterimTranscript = trimmed;
-            this.lastEmittedFinalTranscript = '';
-            this.pulse(SignalType.TRANSCRIPT, result);
-
-            if (trimmed.length >= 2) {
-              this.silenceDebounceTimer = setTimeout(() => {
-                this.silenceDebounceTimer = undefined;
-                const pending = this.lastInterimTranscript.trim();
-                if (pending && pending !== this.lastEmittedFinalTranscript) {
-                  this.lastInterimTranscript = '';
-                  this.lastEmittedFinalTranscript = pending;
-                  this.pulse(SignalType.TRANSCRIPT, {
-                    confidence: 0.9,
-                    isFinal: true,
-                    transcript: pending,
-                  });
-                }
-              }, 950);
+        onSnapshot: (snapshot) => {
+          if (this.rawStreamController) {
+            try {
+              this.rawStreamController.enqueue(snapshot);
+            } catch {
+              // Ignore enqueue on closed stream
             }
           }
         },
         onStart: () => {
-          this.pulse(SignalType.STARTED, {
-            ...(deviceId && { deviceId }),
-            lang,
-            listening: true,
-          });
+          if (!this.hasEmittedStartedForCycle) {
+            this.hasEmittedStartedForCycle = true;
+            this.pulse(SignalType.STARTED, {
+              lang,
+              listening: true,
+              ...(initialStream ? { stream: initialStream } : {}),
+            });
+          }
         },
-      }).catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        this.pulse(SignalType.ERROR, {
-          error: message,
-        });
       });
     }
   }
@@ -545,12 +646,12 @@ export class SpeechRecognition extends Capability<Body> {
     } = signal;
     const payload = this.extractPayload<StopPayload>(value);
     this.shouldKeepListening = false;
-    this.lastInterimTranscript = '';
-    this.clearSilenceDebounce();
+    this.hasEmittedStartedForCycle = false;
     if (this.restartTimer !== undefined) {
       clearTimeout(this.restartTimer);
       this.restartTimer = undefined;
     }
+    this.closeRawStream();
     if (payload?.abort) {
       SpeechRecognitionRuntime.abort();
     } else {

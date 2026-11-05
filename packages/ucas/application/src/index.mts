@@ -18,7 +18,6 @@ import {
 import {
   DataType as DocumentPipDataType,
   SignalType as DocumentPipSignalType,
-  type StatePayload as DocumentPipStatePayload,
 } from '@nhiko/capability-document-pip/types';
 import { Engine } from '@nhiko/capability-engine';
 import {
@@ -129,7 +128,6 @@ export class NhikoUca extends Uca<Body> {
   private cachedReadyPresentation?: AssistantPresentedPayload;
   private onboardingRenderedInContext = false;
   private syncedAssistantReadyLanguage?: string;
-  private authorizedMicDeviceId?: string;
   private pendingListenAfterPresent = false;
   private pendingStopListeningAfterClose = false;
 
@@ -665,7 +663,6 @@ export class NhikoUca extends Uca<Body> {
     } = Engine.disposition;
     const {
       actions,
-      deviceId,
       heading,
       language,
       listening,
@@ -769,7 +766,6 @@ export class NhikoUca extends Uca<Body> {
           {
             event: AssistantSignalType.LISTEN,
             value: {
-              ...(deviceId && { deviceId }),
               ...(language && { language }),
             },
           },
@@ -795,9 +791,9 @@ export class NhikoUca extends Uca<Body> {
             {
               event: AssistantSignalType.LISTENING,
               value: {
-                ...(deviceId && { deviceId }),
                 ...(language && { language }),
                 listening,
+                ...(userText && { userText }),
               },
             },
             communicationTargetId,
@@ -1008,11 +1004,9 @@ export class NhikoUca extends Uca<Body> {
               ? (rawValue as AssistantListenPayload)
               : undefined;
           const language = payload?.language ?? this.body?.language;
-          const deviceId = payload?.deviceId ?? this.body?.deviceId;
           this.pulse(
             AssistantSignalType.LISTEN,
             {
-              ...(deviceId && { deviceId }),
               ...(language && { language }),
             },
             `${this.id}:${ASSISTANT_UCA_ID}`,
@@ -1043,6 +1037,15 @@ export class NhikoUca extends Uca<Body> {
               DocumentPipSignalType.UPDATE,
               {
                 mode: 'listening',
+              },
+              `${this.id}:${DOCUMENT_PIP_CAPABILITY_ID}`,
+            );
+          } else if (payload?.listening === false) {
+            this.pulse(
+              DocumentPipSignalType.UPDATE,
+              {
+                mode: 'thinking',
+                ...(payload.userText && { userText: payload.userText }),
               },
               `${this.id}:${DOCUMENT_PIP_CAPABILITY_ID}`,
             );
@@ -1226,14 +1229,7 @@ export class NhikoUca extends Uca<Body> {
     }
   }
 
-  private handleDocumentPipOpened(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    const pipState = this.extractPayload<DocumentPipStatePayload>(value);
-    if (pipState?.deviceId) {
-      this.authorizedMicDeviceId = pipState.deviceId;
-    }
+  private handleDocumentPipOpened(): void {
     const language = this.pendingIntroduceLanguage ?? this.body?.language;
     this.pendingIntroduceLanguage = undefined;
     const activePresentation = this.cachedReadyPresentation;
@@ -1259,9 +1255,6 @@ export class NhikoUca extends Uca<Body> {
       );
     } else {
       this.updateDispositionBody({
-        ...(this.authorizedMicDeviceId && {
-          deviceId: this.authorizedMicDeviceId,
-        }),
         ...(language && { language }),
         status: 'introducing',
       });
@@ -1287,9 +1280,6 @@ export class NhikoUca extends Uca<Body> {
       const language =
         this.body?.language ?? this.syncedAssistantReadyLanguage;
       this.updateDispositionBody({
-        ...(this.authorizedMicDeviceId && {
-          deviceId: this.authorizedMicDeviceId,
-        }),
         ...(language && { language }),
         status: 'listening',
       });
@@ -1327,10 +1317,10 @@ export class NhikoUca extends Uca<Body> {
     const payload = this.extractPayload<AssistantListeningPayload>(value);
     if (payload !== undefined) {
       this.updateDispositionBody({
-        ...(payload.deviceId && { deviceId: payload.deviceId }),
         ...(payload.language && { language: payload.language }),
         listening: payload.listening,
         status: 'assistant-listening',
+        ...(payload.userText && { userText: payload.userText }),
       });
     }
   }

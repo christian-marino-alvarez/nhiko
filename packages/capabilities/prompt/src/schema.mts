@@ -22,6 +22,9 @@ export const contractSchema = z.object({
 export const inferPayloadSchema = contractSchema.extend({
   sessionId: z.string().optional(),
   streamId: z.string().optional(),
+  delta: z.string().optional(),
+  accumulated: z.string().optional(),
+  isLast: z.boolean().optional(),
 });
 
 export const streamMetricsSchema = z.object({

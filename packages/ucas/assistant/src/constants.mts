@@ -8,6 +8,8 @@ export const PROMPT_CAPABILITY_ID = 'prompt';
 
 export const SPEECH_RECOGNITION_CAPABILITY_ID = 'speech-recognition';
 
+export const SPEECH_SYNTHESIS_CAPABILITY_ID = 'speech-synthesis';
+
 export const TELEMETRY_CAPABILITY_ID = 'telemetry';
 
 export const DEFAULT_LANGUAGE = 'es-ES';
@@ -128,8 +130,18 @@ export const buildPresentationLimits = (
   ];
 };
 
+export const resolveBrowserLanguage = (preferred?: string): string => {
+  const trimmed = preferred?.trim() ?? '';
+  const nav = globalThis.navigator as Navigator | undefined;
+  const detected =
+    nav?.language?.trim() ||
+    nav?.languages?.find((item) => Boolean(item?.trim()))?.trim() ||
+    DEFAULT_LANGUAGE;
+  return trimmed || detected;
+};
+
 export const DEFAULT_AIM_BODY = {
   context: DEFAULT_CONTEXT,
   imagination: DEFAULT_IMAGINATION,
-  language: DEFAULT_LANGUAGE,
+  language: resolveBrowserLanguage(),
 } as const;

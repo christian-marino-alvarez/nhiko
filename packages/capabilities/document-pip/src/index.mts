@@ -85,59 +85,6 @@ class DocumentPipRuntime {
     return resolvedWindow;
   }
 
-  public static async requestMicrophoneDeviceId(): Promise<string | undefined> {
-    let resolvedDeviceId: string | undefined;
-    try {
-      const mediaDevices = globalThis.navigator?.mediaDevices;
-      if (mediaDevices && typeof mediaDevices.getUserMedia === 'function') {
-        const stream = await mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-          },
-        });
-        const tracks = stream.getAudioTracks();
-        const primaryTrack = tracks[0];
-        const settings =
-          typeof primaryTrack?.getSettings === 'function'
-            ? primaryTrack.getSettings()
-            : undefined;
-        if (
-          typeof settings?.deviceId === 'string' &&
-          settings.deviceId.trim().length > 0
-        ) {
-          resolvedDeviceId = settings.deviceId.trim();
-        }
-        for (const track of tracks) {
-          try {
-            track.stop();
-          } catch {
-            // Ignore track stop errors
-          }
-        }
-        if (
-          (!resolvedDeviceId || resolvedDeviceId === 'default') &&
-          typeof mediaDevices.enumerateDevices === 'function'
-        ) {
-          const devices = await mediaDevices.enumerateDevices();
-          const audioInput = devices.find(
-            (device) =>
-              device.kind === 'audioinput' &&
-              Boolean(device.deviceId) &&
-              device.deviceId !== 'default' &&
-              device.deviceId !== 'communications',
-          );
-          if (audioInput?.deviceId) {
-            resolvedDeviceId = audioInput.deviceId;
-          }
-        }
-      }
-    } catch {
-      resolvedDeviceId = undefined;
-    }
-    return resolvedDeviceId;
-  }
-
   private static openPopupFallback(options?: {
     width?: number;
     height?: number;
@@ -388,7 +335,6 @@ export class DocumentPip extends Capability<Body> {
       this.pipWindow = pipWindow;
       DocumentPip.activePipWindow = pipWindow;
       this.mountConversationView(pipWindow);
-      const deviceId = await DocumentPipRuntime.requestMicrophoneDeviceId();
 
       pipWindow.addEventListener(
         PIP_PAGE_HIDE_EVENT,
@@ -407,7 +353,6 @@ export class DocumentPip extends Capability<Body> {
         actions: this.currentActions,
         active: true,
         caption: this.currentSpeakText,
-        ...(deviceId && { deviceId }),
         mode: this.currentMode,
         speakText: this.currentSpeakText,
         userText: this.currentUserText,

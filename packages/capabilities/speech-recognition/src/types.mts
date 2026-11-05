@@ -4,6 +4,7 @@ export type {
   StartPayload,
   StatusPayload,
   StopPayload,
+  TranscriptDelta,
   TranscriptPayload,
 } from './schema.mts';
 
@@ -24,4 +25,3 @@ export enum DataType {
   TRANSCRIPT_PAYLOAD = 'TranscriptPayload',
   ERROR_PAYLOAD = 'ErrorPayload',
 }
-

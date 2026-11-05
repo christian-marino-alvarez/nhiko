@@ -25,8 +25,21 @@ import {
   DataType as SpeechRecognitionDataType,
   SignalType as SpeechRecognitionSignalType,
   type StatusPayload as SpeechRecognitionStatusPayload,
+  type TranscriptDelta as SpeechRecognitionTranscriptDelta,
   type TranscriptPayload as SpeechRecognitionTranscriptPayload,
 } from '@nhiko/capability-speech-recognition/types';
+import { SpeechSynthesis } from '@nhiko/capability-speech-synthesis';
+import {
+  errorPayloadSchema as speechSynthesisErrorPayloadSchema,
+  speakPayloadSchema as speechSynthesisSpeakPayloadSchema,
+  statusPayloadSchema as speechSynthesisStatusPayloadSchema,
+  stopPayloadSchema as speechSynthesisStopPayloadSchema,
+  streamPayloadSchema as speechSynthesisStreamPayloadSchema,
+} from '@nhiko/capability-speech-synthesis/schema';
+import {
+  DataType as SpeechSynthesisDataType,
+  SignalType as SpeechSynthesisSignalType,
+} from '@nhiko/capability-speech-synthesis/types';
 import { Telemetry } from '@nhiko/capability-telemetry';
 import {
   DispositionSignal,
@@ -49,8 +62,10 @@ import {
   DEFAULT_PURPOSE,
   DEFAULT_SYSTEM_INSTRUCTION,
   PROMPT_CAPABILITY_ID,
+  resolveBrowserLanguage,
   resolveFallbackPresentation,
   SPEECH_RECOGNITION_CAPABILITY_ID,
+  SPEECH_SYNTHESIS_CAPABILITY_ID,
   TELEMETRY_CAPABILITY_ID,
 } from './constants.mts';
 import {
@@ -140,7 +155,7 @@ export class AssistantUca extends Uca<Body> {
         type: DataType.LISTEN_PAYLOAD,
         schema: listenPayloadSchema,
         description:
-          'Iniciar la escucha de la voz del participante mediante SpeechRecognition',
+          'Iniciar la escucha de la voz del participante mediante SpeechRecognition y conectar su ReadableStream de deltas con Prompt',
         handler: AssistantUca.prototype.handleListen,
       },
       {
@@ -148,7 +163,7 @@ export class AssistantUca extends Uca<Body> {
         type: DataType.STOP_LISTENING_PAYLOAD,
         schema: stopListeningPayloadSchema,
         description:
-          'Detener la escucha de la voz del participante en SpeechRecognition',
+          'Detener la escucha de la voz del participante en SpeechRecognition y cancelar la síntesis de voz activa',
         handler: AssistantUca.prototype.handleStopListening,
       },
       {
@@ -156,7 +171,7 @@ export class AssistantUca extends Uca<Body> {
         type: SpeechRecognitionDataType.STATUS_PAYLOAD,
         schema: speechRecognitionStatusPayloadSchema,
         description:
-          'Confirmar que SpeechRecognition está escuchando activamente al participante',
+          'Confirmar que SpeechRecognition está escuchando y conectar su ReadableStream<TranscriptDelta> al WritableStream hacia Prompt',
         handler: AssistantUca.prototype.handleSpeechRecognitionStarted,
       },
       {
@@ -164,7 +179,7 @@ export class AssistantUca extends Uca<Body> {
         type: SpeechRecognitionDataType.TRANSCRIPT_PAYLOAD,
         schema: speechRecognitionTranscriptPayloadSchema,
         description:
-          'Recibir la transcripción de voz del participante desde SpeechRecognition y lanzar la respuesta de Nhiko en streaming cuando es final',
+          'Recibir deltas de transcripción de voz del participante desde SpeechRecognition cuando no existe consumo directo por ReadableStream',
         handler: AssistantUca.prototype.handleSpeechRecognitionTranscript,
       },
       {
@@ -184,6 +199,38 @@ export class AssistantUca extends Uca<Body> {
         handler: AssistantUca.prototype.handleSpeechRecognitionError,
       },
       {
+        signal: SpeechSynthesisSignalType.STARTED,
+        type: SpeechSynthesisDataType.STATUS_PAYLOAD,
+        schema: speechSynthesisStatusPayloadSchema,
+        description:
+          'Confirmar que SpeechSynthesis ha iniciado la locución en streaming de speakText',
+        handler: AssistantUca.prototype.handleSpeechSynthesisStarted,
+      },
+      {
+        signal: SpeechSynthesisSignalType.SPOKEN,
+        type: SpeechSynthesisDataType.STATUS_PAYLOAD,
+        schema: speechSynthesisStatusPayloadSchema,
+        description:
+          'Confirmar que SpeechSynthesis ha completado la locución de speakText y reanudar la escucha si procede',
+        handler: AssistantUca.prototype.handleSpeechSynthesisSpoken,
+      },
+      {
+        signal: SpeechSynthesisSignalType.STOPPED,
+        type: SpeechSynthesisDataType.STATUS_PAYLOAD,
+        schema: speechSynthesisStatusPayloadSchema,
+        description:
+          'Confirmar que SpeechSynthesis ha detenido la locución activa',
+        handler: AssistantUca.prototype.handleSpeechSynthesisStopped,
+      },
+      {
+        signal: SpeechSynthesisSignalType.ERROR,
+        type: SpeechSynthesisDataType.ERROR_PAYLOAD,
+        schema: speechSynthesisErrorPayloadSchema,
+        description:
+          'Gestionar errores emitidos por SpeechSynthesis durante la locución',
+        handler: AssistantUca.prototype.handleSpeechSynthesisError,
+      },
+      {
         signal: PromptSignalType.AVAILABILITY,
         type: PromptDataType.AVAILABILITY_RESULT,
         schema: promptAvailabilityResultSchema,
@@ -196,7 +243,7 @@ export class AssistantUca extends Uca<Body> {
         type: PromptDataType.STREAM_RESULT,
         schema: promptStreamResultSchema,
         description:
-          'Consumir en streaming el ReadableStream<string> de la capacidad Prompt para leer progresivamente la respuesta de Nhiko ({ speakText, actions })',
+          'Consumir en streaming el ReadableStream<string> de la capacidad Prompt transformando speakText en un ReadableStream de deltas hacia SpeechSynthesis',
         handler: AssistantUca.prototype.handlePromptStreamed,
       },
       {
@@ -229,7 +276,7 @@ export class AssistantUca extends Uca<Body> {
         type: PromptDataType.INFER_PAYLOAD,
         schema: promptInferPayloadSchema,
         description:
-          'Solicitar a la capacidad Prompt la generación en streaming de la respuesta de Nhiko con el esquema { speakText, actions }',
+          'Enviar deltas de voz (isLast: false) o solicitar la generación en streaming de la respuesta de Nhiko (isLast: true) con el esquema { speakText, actions }',
       },
       {
         signal: PromptSignalType.INFER,
@@ -243,7 +290,7 @@ export class AssistantUca extends Uca<Body> {
         type: SpeechRecognitionDataType.START_PAYLOAD,
         schema: speechRecognitionStartPayloadSchema,
         description:
-          'Solicitar a SpeechRecognition iniciar la escucha de la voz del participante',
+          'Solicitar a SpeechRecognition iniciar la escucha y el ReadableStream de transcripciones',
       },
       {
         signal: SpeechRecognitionSignalType.STOP,
@@ -251,6 +298,27 @@ export class AssistantUca extends Uca<Body> {
         schema: speechRecognitionStopPayloadSchema,
         description:
           'Solicitar a SpeechRecognition detener la escucha de la voz del participante',
+      },
+      {
+        signal: SpeechSynthesisSignalType.SPEAK,
+        type: SpeechSynthesisDataType.SPEAK_PAYLOAD,
+        schema: speechSynthesisSpeakPayloadSchema,
+        description:
+          'Solicitar a SpeechSynthesis pronunciar un texto completo de Nhiko',
+      },
+      {
+        signal: SpeechSynthesisSignalType.STREAM,
+        type: SpeechSynthesisDataType.STREAM_PAYLOAD,
+        schema: speechSynthesisStreamPayloadSchema,
+        description:
+          'Entregar a SpeechSynthesis un ReadableStream<string> con los deltas de speakText extraídos en vivo desde Prompt',
+      },
+      {
+        signal: SpeechSynthesisSignalType.STOP,
+        type: SpeechSynthesisDataType.STOP_PAYLOAD,
+        schema: speechSynthesisStopPayloadSchema,
+        description:
+          'Solicitar a SpeechSynthesis detener inmediatamente cualquier locución activa',
       },
       {
         signal: SignalType.LISTENING,
@@ -289,11 +357,16 @@ export class AssistantUca extends Uca<Body> {
     ],
   };
 
-  private activeLanguage: string = DEFAULT_LANGUAGE;
+  private activeLanguage: string = resolveBrowserLanguage();
   private activeUserText?: string;
   private pendingMode: 'prepare' | 'introduce' | 'interact' = 'introduce';
   private cachedPresentation?: PresentedPayload;
   private preparingPresentation = false;
+  private activePromptGenerationId = 0;
+  private consumingTranscriptStream = false;
+  private shouldResumeListeningAfterSpeech = false;
+  private isSpeaking = false;
+  private isProcessingTurn = false;
 
   private static isOffscreenScope(): boolean {
     return (
@@ -322,6 +395,9 @@ export class AssistantUca extends Uca<Body> {
       const {
         reactTo: speechRecognitionReactTo = [],
       } = SpeechRecognition.disposition;
+      const {
+        reactTo: speechSynthesisReactTo = [],
+      } = SpeechSynthesis.disposition;
       signals = [
         ...new Set([
           DispositionSignal.INNERVATED,
@@ -343,10 +419,75 @@ export class AssistantUca extends Uca<Body> {
           SpeechRecognitionSignalType.TRANSCRIPT,
           SpeechRecognitionSignalType.STOPPED,
           SpeechRecognitionSignalType.ERROR,
+          ...speechSynthesisReactTo,
+          SpeechSynthesisSignalType.STARTED,
+          SpeechSynthesisSignalType.SPOKEN,
+          SpeechSynthesisSignalType.STOPPED,
+          SpeechSynthesisSignalType.ERROR,
         ]),
       ];
     }
     return signals;
+  }
+
+  private static extractPartialSpeakText(rawJsonBuffer: string): {
+    text: string;
+    completed: boolean;
+  } {
+    const keyMatch = /"speakText"\s*:\s*"/.exec(rawJsonBuffer);
+    let extracted = '';
+    let completed = false;
+    if (keyMatch) {
+      const startIdx = keyMatch.index + keyMatch[0].length;
+      let decoded = '';
+      let index = startIdx;
+      let closed = false;
+      while (index < rawJsonBuffer.length && !closed) {
+        const ch = rawJsonBuffer[index];
+        if (ch === '\\') {
+          if (index + 1 >= rawJsonBuffer.length) {
+            closed = true;
+          } else {
+            const next = rawJsonBuffer[index + 1];
+            if (next === '"' || next === '\\' || next === '/') {
+              decoded += next;
+              index += 2;
+            } else if (next === 'n') {
+              decoded += ' ';
+              index += 2;
+            } else if (next === 'r' || next === 't') {
+              decoded += ' ';
+              index += 2;
+            } else if (next === 'u') {
+              if (index + 6 <= rawJsonBuffer.length) {
+                const hex = rawJsonBuffer.slice(index + 2, index + 6);
+                const code = Number.parseInt(hex, 16);
+                decoded += Number.isNaN(code)
+                  ? ''
+                  : String.fromCharCode(code);
+                index += 6;
+              } else {
+                closed = true;
+              }
+            } else {
+              decoded += next ?? '';
+              index += 2;
+            }
+          }
+        } else if (ch === '"') {
+          closed = true;
+          completed = true;
+        } else {
+          decoded += ch;
+          index += 1;
+        }
+      }
+      extracted = decoded;
+    }
+    return {
+      completed,
+      text: extracted,
+    };
   }
 
   public constructor(id: string = __ID__) {
@@ -358,6 +499,7 @@ export class AssistantUca extends Uca<Body> {
       this.catalogTelemetry(),
       this.catalogPrompt(),
       this.catalogSpeechRecognition(),
+      this.catalogSpeechSynthesis(),
     ];
   }
 
@@ -379,7 +521,7 @@ export class AssistantUca extends Uca<Body> {
   private catalogPrompt(): Cooky[number] {
     const {
       imagination = DEFAULT_IMAGINATION,
-      language = DEFAULT_LANGUAGE,
+      language = resolveBrowserLanguage(),
     } = this.body ?? {};
     const disposition = this.createDisposition(
       Prompt.disposition,
@@ -399,7 +541,7 @@ export class AssistantUca extends Uca<Body> {
 
   private catalogSpeechRecognition(): Cooky[number] {
     const {
-      language = DEFAULT_LANGUAGE,
+      language = resolveBrowserLanguage(),
     } = this.body ?? {};
     const disposition = this.createDisposition(
       SpeechRecognition.disposition,
@@ -415,9 +557,27 @@ export class AssistantUca extends Uca<Body> {
     ];
   }
 
+  private catalogSpeechSynthesis(): Cooky[number] {
+    const {
+      language = resolveBrowserLanguage(),
+    } = this.body ?? {};
+    const disposition = this.createDisposition(
+      SpeechSynthesis.disposition,
+      SpeechSynthesis.AIM,
+      SPEECH_SYNTHESIS_CAPABILITY_ID,
+      {
+        lang: language,
+      },
+    );
+    return [
+      SpeechSynthesis as unknown as CapabilityConstructor,
+      disposition,
+    ];
+  }
+
   private handleInnervated(): void {
     if (AssistantUca.isOffscreenScope()) {
-      const language = this.body?.language ?? DEFAULT_LANGUAGE;
+      const language = resolveBrowserLanguage(this.body?.language);
       this.activeLanguage = language;
       if (!this.cachedPresentation && !this.preparingPresentation) {
         this.preparingPresentation = true;
@@ -492,8 +652,9 @@ export class AssistantUca extends Uca<Body> {
       value,
     } = signal;
     const payload = this.extractPayload<PreparePayload>(value);
-    const language =
-      payload?.language ?? this.body?.language ?? DEFAULT_LANGUAGE;
+    const language = resolveBrowserLanguage(
+      payload?.language ?? this.body?.language,
+    );
     this.activeLanguage = language;
 
     if (this.cachedPresentation) {
@@ -542,31 +703,32 @@ export class AssistantUca extends Uca<Body> {
       this.preparingPresentation &&
       (this.pendingMode === 'prepare' || this.pendingMode === 'introduce')
     ) {
+      this.preparingPresentation = false;
       const language = this.activeLanguage;
-      const contextText = this.body?.context ?? DEFAULT_CONTEXT;
       const fallback = resolveFallbackPresentation(language);
-      const limits = buildPresentationLimits(language);
+      const actions = [...fallback.actions];
+      const userText = this.activeUserText;
 
-      this.pulse(
-        PromptSignalType.STREAM,
-        {
-          context: {
-            assistantName: ASSISTANT_NAME,
-            environment: '100% local on-device browser extension',
-            language,
-            role: 'Personal real estate advisor (asesor inmobiliario personal)',
-            situation: contextText,
-            userText: this.activeUserText ?? fallback.defaultUserText,
-          },
-          imagination: this.body?.imagination ?? DEFAULT_IMAGINATION,
-          intention: this.disposition.aim.description,
-          limits,
-          outputSchema: assistantResponseSchema,
-          purpose: this.purpose,
-          systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
-        },
-        `${this.id}:${PROMPT_CAPABILITY_ID}`,
-      );
+      const presentedPayload: PresentedPayload = {
+        actions,
+        heading: fallback.heading,
+        language,
+        presentation: fallback.speakText,
+        speakText: fallback.speakText,
+        ...(userText !== undefined ? { userText } : {}),
+      };
+      this.cachedPresentation = presentedPayload;
+
+      this.updateDispositionBody({
+        actions,
+        heading: fallback.heading,
+        language,
+        presentation: fallback.speakText,
+        source: `${this.id}:self`,
+        speakText: fallback.speakText,
+        status: this.pendingMode,
+        ...(userText !== undefined ? { userText } : {}),
+      });
     }
   }
 
@@ -575,8 +737,9 @@ export class AssistantUca extends Uca<Body> {
       value,
     } = signal;
     const payload = this.extractPayload<IntroducePayload>(value);
-    const language =
-      payload?.language ?? this.body?.language ?? DEFAULT_LANGUAGE;
+    const language = resolveBrowserLanguage(
+      payload?.language ?? this.body?.language,
+    );
     const contextText =
       payload?.context ?? this.body?.context ?? DEFAULT_CONTEXT;
     const fallback = resolveFallbackPresentation(language);
@@ -619,6 +782,7 @@ export class AssistantUca extends Uca<Body> {
           },
           imagination: this.body?.imagination ?? DEFAULT_IMAGINATION,
           intention: this.disposition.aim.description,
+          isLast: true,
           limits,
           outputSchema: assistantResponseSchema,
           purpose: this.purpose,
@@ -646,6 +810,7 @@ export class AssistantUca extends Uca<Body> {
       this.pulse(
         PromptSignalType.STREAM,
         {
+          accumulated: payload.userText,
           context: {
             assistantName: ASSISTANT_NAME,
             environment: '100% local on-device browser extension',
@@ -656,9 +821,11 @@ export class AssistantUca extends Uca<Body> {
               'Consulta directa del usuario en la ventana Picture-in-Picture',
             userText: payload.userText,
           },
+          delta: payload.userText,
           imagination: this.body?.imagination ?? DEFAULT_IMAGINATION,
           intention:
             'Responder con calma, rigor y empatía a la consulta del usuario en speakText e indicar en actions las acciones que Nhiko debe realizar',
+          isLast: true,
           limits,
           outputSchema: assistantResponseSchema,
           purpose: this.purpose,
@@ -676,23 +843,34 @@ export class AssistantUca extends Uca<Body> {
     const payload = this.extractPayload<ListenPayload>(value);
     const language =
       payload?.language ?? this.body?.language ?? this.activeLanguage;
-    const deviceId = payload?.deviceId ?? this.body?.deviceId;
     this.activeLanguage = language;
+    this.shouldResumeListeningAfterSpeech = true;
+    this.isProcessingTurn = false;
 
-    this.pulse(
-      SpeechRecognitionSignalType.START,
-      {
-        ...(payload?.continuous !== undefined && {
-          continuous: payload.continuous,
-        }),
-        ...(deviceId && { deviceId }),
-        ...(payload?.interimResults !== undefined && {
-          interimResults: payload.interimResults,
-        }),
-        lang: language,
-      },
-      `${this.id}:${SPEECH_RECOGNITION_CAPABILITY_ID}`,
-    );
+    if (this.cachedPresentation && !this.isSpeaking && this.pendingMode !== 'interact') {
+      this.pulse(
+        SpeechSynthesisSignalType.SPEAK,
+        {
+          lang: language,
+          text: this.cachedPresentation.speakText,
+        },
+        `${this.id}:${SPEECH_SYNTHESIS_CAPABILITY_ID}`,
+      );
+    } else {
+      this.pulse(
+        SpeechRecognitionSignalType.START,
+        {
+          ...(payload?.continuous !== undefined && {
+            continuous: payload.continuous,
+          }),
+          ...(payload?.interimResults !== undefined && {
+            interimResults: payload.interimResults,
+          }),
+          lang: language,
+        },
+        `${this.id}:${SPEECH_RECOGNITION_CAPABILITY_ID}`,
+      );
+    }
   }
 
   private handleStopListening(signal: Signal): void {
@@ -700,71 +878,69 @@ export class AssistantUca extends Uca<Body> {
       value,
     } = signal;
     const payload = this.extractPayload<StopListeningPayload>(value);
+    this.shouldResumeListeningAfterSpeech = false;
+    this.consumingTranscriptStream = false;
+    this.isProcessingTurn = false;
+    this.activeUserText = undefined;
 
-    this.pulse(
-      SpeechRecognitionSignalType.STOP,
-      {
-        ...(payload?.abort !== undefined && { abort: payload.abort }),
-      },
-      `${this.id}:${SPEECH_RECOGNITION_CAPABILITY_ID}`,
-    );
+    if (this.isSpeaking) {
+      this.isSpeaking = false;
+      this.pulse(
+        SpeechSynthesisSignalType.STOP,
+        {
+          reason: 'stop-listening',
+        },
+        `${this.id}:${SPEECH_SYNTHESIS_CAPABILITY_ID}`,
+      );
+    } else {
+      this.pulse(
+        SpeechRecognitionSignalType.STOP,
+        {
+          ...(payload?.abort !== undefined && { abort: payload.abort }),
+        },
+        `${this.id}:${SPEECH_RECOGNITION_CAPABILITY_ID}`,
+      );
+    }
   }
 
-  private handleSpeechRecognitionStarted(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    const payload = this.extractPayload<SpeechRecognitionStatusPayload>(value);
+  private dispatchTranscriptDeltaToPrompt(
+    deltaPayload: SpeechRecognitionTranscriptDelta,
+  ): void {
+    const delta = deltaPayload.delta?.trim() ?? '';
+    const accumulated =
+      deltaPayload.accumulated?.trim() || deltaPayload.transcript?.trim() || '';
+    const isLast = Boolean(deltaPayload.isLast ?? deltaPayload.isFinal);
 
-    this.pulse(SignalType.LISTENING, {
-      ...(payload?.deviceId && { deviceId: payload.deviceId }),
-      language: payload?.lang ?? this.activeLanguage,
-      listening: true,
-    });
-  }
-
-  private handleSpeechRecognitionStopped(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    const payload = this.extractPayload<SpeechRecognitionStatusPayload>(value);
-
-    this.pulse(SignalType.LISTENING, {
-      ...(payload?.deviceId && { deviceId: payload.deviceId }),
-      language: payload?.lang ?? this.activeLanguage,
-      listening: false,
-    });
-  }
-
-  private handleSpeechRecognitionTranscript(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    const payload =
-      this.extractPayload<SpeechRecognitionTranscriptPayload>(value);
-    const transcript = payload?.transcript?.trim() ?? '';
-    if (payload?.isFinal && transcript) {
+    if (accumulated && (delta || isLast)) {
       const language = this.activeLanguage;
-      this.activeUserText = transcript;
-      this.preparingPresentation = false;
-      this.pendingMode = 'interact';
       const limits = buildPresentationLimits(language);
+      if (isLast) {
+        this.activeUserText = accumulated;
+        this.preparingPresentation = false;
+        this.pendingMode = 'interact';
+        this.isProcessingTurn = true;
+      }
 
       this.pulse(
         PromptSignalType.STREAM,
         {
+          accumulated,
           context: {
             assistantName: ASSISTANT_NAME,
             environment: '100% local on-device browser extension',
+            isLastDelta: isLast,
             language,
             role: 'Personal real estate advisor (asesor inmobiliario personal)',
-            situation:
-              'El participante acaba de hablar por voz y solicita asistencia inmobiliaria a Nhiko',
-            userText: transcript,
+            situation: isLast
+              ? 'El participante ha terminado su frase por voz y solicita respuesta hablada en speakText'
+              : 'Delta parcial de transcripción de voz en curso; el participante aún sigue hablando',
+            userText: accumulated,
           },
+          delta: delta || accumulated,
           imagination: this.body?.imagination ?? DEFAULT_IMAGINATION,
           intention:
             'Responder con calma, rigor y empatía a lo que el participante acaba de decir por voz en speakText e indicar en actions las acciones que Nhiko debe realizar',
+          isLast,
           limits,
           outputSchema: assistantResponseSchema,
           purpose: this.purpose,
@@ -775,50 +951,261 @@ export class AssistantUca extends Uca<Body> {
     }
   }
 
+  private bindSpeechRecognitionStream(
+    stream: ReadableStream<SpeechRecognitionTranscriptDelta>,
+  ): void {
+    this.consumingTranscriptStream = true;
+    const writable = new WritableStream<SpeechRecognitionTranscriptDelta>({
+      write: (deltaPayload) => {
+        if (!this.isSpeaking && !this.isProcessingTurn) {
+          this.dispatchTranscriptDeltaToPrompt(deltaPayload);
+        }
+      },
+      close: () => {
+        this.consumingTranscriptStream = false;
+      },
+      abort: () => {
+        this.consumingTranscriptStream = false;
+      },
+    });
+
+    void stream.pipeTo(writable).catch(() => {
+      this.consumingTranscriptStream = false;
+    });
+  }
+
+  private handleSpeechRecognitionStarted(signal: Signal): void {
+    const {
+      value,
+    } = signal;
+    const payload = this.extractPayload<SpeechRecognitionStatusPayload>(value);
+    if (payload?.stream instanceof ReadableStream) {
+      this.bindSpeechRecognitionStream(payload.stream);
+    }
+
+    this.pulse(SignalType.LISTENING, {
+      language: payload?.lang ?? this.activeLanguage,
+      listening: true,
+    });
+  }
+
+  private handleSpeechRecognitionStopped(signal: Signal): void {
+    const {
+      value,
+    } = signal;
+    const payload = this.extractPayload<SpeechRecognitionStatusPayload>(value);
+    this.consumingTranscriptStream = false;
+
+    this.pulse(SignalType.LISTENING, {
+      language: payload?.lang ?? this.activeLanguage,
+      listening: false,
+      ...(this.shouldResumeListeningAfterSpeech && this.activeUserText
+        ? { userText: this.activeUserText }
+        : {}),
+    });
+  }
+
+  private handleSpeechRecognitionTranscript(signal: Signal): void {
+    const {
+      value,
+    } = signal;
+    const payload =
+      this.extractPayload<SpeechRecognitionTranscriptPayload>(value);
+    if (!this.isSpeaking && payload) {
+      const accumulated =
+        payload.accumulated?.trim() || payload.transcript?.trim() || '';
+      const isLast = Boolean(payload.isLast ?? payload.isFinal);
+      if (accumulated && !this.isProcessingTurn) {
+        this.activeUserText = accumulated;
+      }
+      if (!this.consumingTranscriptStream && !this.isProcessingTurn) {
+        this.dispatchTranscriptDeltaToPrompt(payload);
+      } else if (isLast && accumulated) {
+        this.isProcessingTurn = true;
+        this.pulse(
+          SpeechRecognitionSignalType.STOP,
+          {
+            abort: false,
+          },
+          `${this.id}:${SPEECH_RECOGNITION_CAPABILITY_ID}`,
+        );
+      }
+    }
+  }
+
   private handleSpeechRecognitionError(_signal: Signal): void {
+    this.consumingTranscriptStream = false;
     this.pulse(SignalType.LISTENING, {
       language: this.activeLanguage,
       listening: false,
     });
   }
 
-  private async handlePromptStreamed(signal: Signal): Promise<void> {
+  private handleSpeechSynthesisStarted(_signal: Signal): void {
+    this.isSpeaking = true;
+    if (this.shouldResumeListeningAfterSpeech) {
+      this.pulse(
+        SpeechRecognitionSignalType.STOP,
+        {
+          abort: true,
+        },
+        `${this.id}:${SPEECH_RECOGNITION_CAPABILITY_ID}`,
+      );
+    }
+  }
+
+  private handleSpeechSynthesisSpoken(_signal: Signal): void {
+    this.isSpeaking = false;
+    this.isProcessingTurn = false;
+    if (this.shouldResumeListeningAfterSpeech) {
+      this.pulse(
+        SpeechRecognitionSignalType.START,
+        {
+          lang: this.activeLanguage,
+        },
+        `${this.id}:${SPEECH_RECOGNITION_CAPABILITY_ID}`,
+      );
+    }
+  }
+
+  private handleSpeechSynthesisStopped(_signal: Signal): void {
+    this.isSpeaking = false;
+    this.isProcessingTurn = false;
+    if (this.shouldResumeListeningAfterSpeech) {
+      this.pulse(
+        SpeechRecognitionSignalType.STOP,
+        {
+          abort: true,
+        },
+        `${this.id}:${SPEECH_RECOGNITION_CAPABILITY_ID}`,
+      );
+    }
+  }
+
+  private handleSpeechSynthesisError(_signal: Signal): void {
+    this.isSpeaking = false;
+    this.isProcessingTurn = false;
+    if (this.shouldResumeListeningAfterSpeech) {
+      this.pulse(
+        SpeechRecognitionSignalType.START,
+        {
+          lang: this.activeLanguage,
+        },
+        `${this.id}:${SPEECH_RECOGNITION_CAPABILITY_ID}`,
+      );
+    }
+  }
+
+  private createSpeakTextDeltaTransformStream(
+    onRawDelta: (chunk: string) => void,
+  ): TransformStream<string, string> {
+    let rawAccumulated = '';
+    let emittedSpeakTextLength = 0;
+    let completedFlushed = false;
+
+    return new TransformStream<string, string>({
+      transform: (chunk, controller) => {
+        const textChunk = String(chunk ?? '');
+        if (textChunk) {
+          rawAccumulated += textChunk;
+          onRawDelta(textChunk);
+          const {
+            completed,
+            text: currentSpeakText,
+          } = AssistantUca.extractPartialSpeakText(rawAccumulated);
+          if (currentSpeakText.length > emittedSpeakTextLength) {
+            const speakDelta = currentSpeakText.slice(emittedSpeakTextLength);
+            emittedSpeakTextLength = currentSpeakText.length;
+            if (speakDelta) {
+              controller.enqueue(completed ? `${speakDelta}\n` : speakDelta);
+              if (completed) {
+                completedFlushed = true;
+              }
+            }
+          } else if (
+            completed &&
+            !completedFlushed &&
+            emittedSpeakTextLength > 0
+          ) {
+            completedFlushed = true;
+            controller.enqueue('\n');
+          }
+        }
+      },
+    });
+  }
+
+  private handlePromptStreamed(signal: Signal): void {
     const {
       value,
     } = signal;
     const result = this.extractPayload<PromptStreamResult>(value);
     const stream = result?.stream;
-    if (stream instanceof ReadableStream) {
-      const reader = stream.getReader();
-      let accumulated = '';
-      let streamFailed = false;
-      try {
-        let reading = true;
-        while (reading) {
-          const { done, value: chunk } = await reader.read();
-          if (done) {
-            reading = false;
-          } else if (chunk) {
-            accumulated += String(chunk);
-          }
-        }
-      } catch {
-        streamFailed = true;
-      } finally {
-        try {
-          reader.releaseLock();
-        } catch {
-          // Ignore lock release errors
-        }
-      }
+    this.activePromptGenerationId += 1;
+    const generationId = this.activePromptGenerationId;
+    const modeAtStart = this.pendingMode;
 
+    if (stream instanceof ReadableStream) {
+      let accumulatedJson = '';
+      const speakDeltaTransform = this.createSpeakTextDeltaTransformStream(
+        (rawDelta) => {
+          accumulatedJson += rawDelta;
+        },
+      );
+      const speakDeltaStream = stream.pipeThrough(speakDeltaTransform);
+
+      if (modeAtStart === 'interact' || modeAtStart === 'introduce') {
+        const [speechBranch, completionBranch] = speakDeltaStream.tee();
+        this.pulse(
+          SpeechSynthesisSignalType.STREAM,
+          {
+            lang: this.activeLanguage,
+            stream: speechBranch,
+          },
+          `${this.id}:${SPEECH_SYNTHESIS_CAPABILITY_ID}`,
+        );
+        void this.consumeCompletionStream(
+          completionBranch,
+          generationId,
+          () => accumulatedJson,
+        );
+      } else {
+        void this.consumeCompletionStream(
+          speakDeltaStream,
+          generationId,
+          () => accumulatedJson,
+        );
+      }
+    } else {
+      this.applyFallbackResponse();
+    }
+  }
+
+  private async consumeCompletionStream(
+    stream: ReadableStream<string>,
+    generationId: number,
+    getAccumulatedJson: () => string,
+  ): Promise<void> {
+    let streamFailed = false;
+    const noopWritable = new WritableStream<string>({
+      write: () => {
+        // Speak deltas are consumed in parallel by SpeechSynthesis
+      },
+    });
+
+    try {
+      await stream.pipeTo(noopWritable);
+    } catch {
+      streamFailed = true;
+    }
+
+    if (this.activePromptGenerationId === generationId) {
+      const accumulated = getAccumulatedJson();
       if (streamFailed || !accumulated.trim()) {
         this.applyFallbackResponse();
       } else {
         this.finalizeStreamedResponse(accumulated);
       }
-    } else {
-      this.applyFallbackResponse();
     }
   }
 
@@ -935,6 +1322,7 @@ export class AssistantUca extends Uca<Body> {
   }
 
   private handlePromptError(_signal: Signal): void {
+    this.isProcessingTurn = false;
     this.applyFallbackResponse();
   }
 
