@@ -20,7 +20,6 @@ export const UNSUPPORTED_SCHEMA_KEYS: ReadonlySet<string> = new Set([
   '$defs',
   'definitions',
   'title',
-  'description',
   'propertyNames',
   'minLength',
   'maxLength',
@@ -34,13 +33,12 @@ export const serializeRequest = (payload: Contract): string => {
   const {
     context,
     goal,
-    imagination,
     intention,
     limits,
     purpose,
   } = payload;
   return JSON.stringify({
-    purpose,
+    ...(intention || limits || goal ? { purpose } : {}),
     ...(intention && {
       intention,
     }),
@@ -50,12 +48,7 @@ export const serializeRequest = (payload: Contract): string => {
     ...(limits && {
       limits,
     }),
-    ...(imagination !== undefined && {
-      imagination,
-    }),
-    ...(context !== undefined && {
-      context,
-    }),
+    ...(context !== undefined ? { context } : { purpose }),
   });
 };
 

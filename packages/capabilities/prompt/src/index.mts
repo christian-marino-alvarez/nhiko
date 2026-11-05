@@ -295,7 +295,6 @@ export class Prompt extends Capability<Body> {
   private abortController?: AbortController;
   private stagedTurnSessionPromise?: Promise<PromptSession>;
   private stagedTurnAbortController?: AbortController;
-  private stagedAppendChain: Promise<void> = Promise.resolve();
 
   public constructor(id: string = __ID__) {
     super(id);
@@ -484,7 +483,6 @@ export class Prompt extends Capability<Body> {
     this.stagedTurnAbortController = undefined;
     const pendingSession = this.stagedTurnSessionPromise;
     this.stagedTurnSessionPromise = undefined;
-    this.stagedAppendChain = Promise.resolve();
     if (pendingSession) {
       void pendingSession
         .then((session) => {
@@ -550,7 +548,6 @@ export class Prompt extends Capability<Body> {
           payload,
           controller.signal,
         );
-        this.stagedAppendChain = Promise.resolve();
       }
     }
   }
@@ -569,13 +566,9 @@ export class Prompt extends Capability<Body> {
     const prewarmedSessionPromise = !isRepair
       ? this.stagedTurnSessionPromise
       : undefined;
-    const prewarmedAppendChain = !isRepair
-      ? this.stagedAppendChain
-      : Promise.resolve();
     if (!isRepair) {
       this.stagedTurnSessionPromise = undefined;
       this.stagedTurnAbortController = undefined;
-      this.stagedAppendChain = Promise.resolve();
     }
 
     try {
@@ -585,7 +578,6 @@ export class Prompt extends Capability<Body> {
         replyTo,
         undefined,
         prewarmedSessionPromise,
-        prewarmedAppendChain,
       );
       this.pulse(
         SignalType.STREAMED,
@@ -608,7 +600,6 @@ export class Prompt extends Capability<Body> {
     replyTo?: string,
     onMetrics?: (metrics: StreamMetrics) => void,
     prewarmedSessionPromise?: Promise<PromptSession>,
-    prewarmedAppendChain?: Promise<void>,
   ): ReadableStream<string> {
     const requestStartTime = Prompt.nowMs();
     const input = serializeRequest(payload);
@@ -640,7 +631,6 @@ export class Prompt extends Capability<Body> {
         try {
           const acquireStart = Prompt.nowMs();
           if (prewarmedSessionPromise) {
-            await (prewarmedAppendChain ?? Promise.resolve());
             session = await prewarmedSessionPromise;
           } else {
             session = await this.createSession(payload, signal);

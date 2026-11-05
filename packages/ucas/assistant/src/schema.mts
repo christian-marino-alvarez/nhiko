@@ -1,4 +1,35 @@
+import {
+  favoritePageSchema,
+  housingConditionSchema,
+  housingExtraFeatureSchema,
+  housingOperationTypeSchema,
+  housingRequirementSchema,
+  housingTypeSchema,
+  lastIterationSchema,
+  saludoStateSchema,
+  sessionSnapshotSchema,
+  snapshotUpdatedSchema,
+  type FavoritePage,
+  type HousingRequirement,
+  type LastIteration,
+  type SaludoState,
+  type SessionSnapshot,
+  type SnapshotUpdated,
+} from '@nhiko/capability-session/schema';
 import { z } from 'zod';
+
+export {
+  favoritePageSchema,
+  housingConditionSchema,
+  housingExtraFeatureSchema,
+  housingOperationTypeSchema,
+  housingRequirementSchema,
+  housingTypeSchema,
+  lastIterationSchema,
+  saludoStateSchema,
+  sessionSnapshotSchema,
+  snapshotUpdatedSchema,
+};
 
 export const assistantActionTypeSchema = z.enum([
   'present',
@@ -10,13 +41,8 @@ export const assistantActionTypeSchema = z.enum([
 ]);
 
 export const assistantActionSchema = z.object({
-  type: assistantActionTypeSchema.describe(
-    'Identificador semántico de la acción que el asistente Nhiko debe realizar',
-  ),
-  target: z
-    .string()
-    .optional()
-    .describe('Elemento, recurso o destino sobre el que recae la acción'),
+  type: assistantActionTypeSchema,
+  target: z.string().optional(),
 });
 
 export const assistantResponseSchema = z.object({
@@ -24,13 +50,9 @@ export const assistantResponseSchema = z.object({
     .string()
     .min(1)
     .describe(
-      'Texto que Nhiko pronunciará a través de speechSynth y mostrará en la ventana Picture-in-Picture, redactado en primera persona en el idioma del usuario con tono sereno, cauto, minucioso y empático',
+      'Respuesta oral breve y cercana de Nhiko en primera persona sin signos de exclamación',
     ),
-  actions: z
-    .array(assistantActionSchema)
-    .describe(
-      'Lista ordenada de acciones que el asistente Nhiko debe ejecutar junto con su respuesta hablada',
-    ),
+  snapshotUpdated: snapshotUpdatedSchema,
 });
 
 export const preparePayloadSchema = z
@@ -86,6 +108,7 @@ export const presentedPayloadSchema = z.object({
   speakText: z.string().min(1),
   actions: z.array(assistantActionSchema),
   userText: z.string().optional(),
+  userName: z.string().optional(),
   heading: z.string().min(1),
   presentation: z.string().min(1),
   language: z.string().optional(),
@@ -95,6 +118,7 @@ export const respondedPayloadSchema = z.object({
   speakText: z.string().min(1),
   actions: z.array(assistantActionSchema),
   userText: z.string().optional(),
+  userName: z.string().optional(),
   language: z.string().optional(),
 });
 
@@ -110,6 +134,8 @@ export const bodySchema = z.object({
   context: z.string().optional(),
   language: z.string().optional(),
   imagination: z.number().optional(),
+  userName: z.string().optional(),
+  snapshot: sessionSnapshotSchema.optional(),
   userText: z.string().optional(),
   speakText: z.string().optional(),
   actions: z.array(assistantActionSchema).optional(),
@@ -118,6 +144,14 @@ export const bodySchema = z.object({
 });
 
 export type AssistantAction = z.infer<typeof assistantActionSchema>;
+export type {
+  FavoritePage,
+  HousingRequirement,
+  LastIteration,
+  SaludoState,
+  SessionSnapshot,
+  SnapshotUpdated,
+};
 export type AssistantResponse = z.infer<typeof assistantResponseSchema>;
 export type PreparePayload = z.infer<typeof preparePayloadSchema>;
 export type ReadyPayload = z.infer<typeof readyPayloadSchema>;

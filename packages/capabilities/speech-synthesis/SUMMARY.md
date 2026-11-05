@@ -2,8 +2,8 @@
 
 - **Kind**: Capability (`Capability<Body>`)
 - **ID**: `speech-synthesis`
-- **Source Files**: `src/constants.mts`, `src/index.mts`, `src/schema.mts`, `src/types.mts`
-- **AIM**: Sintetizar la voz de Nhiko en tiempo real consumiendo un ReadableStream de texto o locuciones directas mediante SpeechSynthesis
+- **Source Files**: `src/constants.mts`, `src/index.mts`, `src/schema.mts`, `src/types.mts`, `src/vendor/ort-wasm.mjs`, `src/vendor/piper-phonemize.mjs`
+- **AIM**: Sintetizar la voz de Nhiko en tiempo real consumiendo un ReadableStream de texto o locuciones directas mediante Piper VITS Neural ONNX (Opción 2) con respaldo automático en las voces neurales de Google Chrome (Opción 1)
 
 ## Signal Contract (`SignalType`)
 - `SignalType.SPEAK` = `"speech-synthesis.speak"`
@@ -17,8 +17,8 @@
 ## Disposition Inputs (`inputs`)
 | Signal | Handler | DataType | Schema | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `SignalType.SPEAK` | `handleSpeak` | `DataType.SPEAK_PAYLOAD` | `speakPayloadSchema` | Sintetizar y pronunciar una locución de texto mediante SpeechSynthesis priorizando voces neurales/mejoradas sobre voces compactas robóticas del sistema |
-| `SignalType.STREAM` | `handleStream` | `DataType.STREAM_PAYLOAD` | `streamPayloadSchema` | Consumir un ReadableStream<string> de deltas de texto, transformarlo en oraciones completas mediante TransformStream y pronunciarlas sin cortes con retención anti-GC |
+| `SignalType.SPEAK` | `handleSpeak` | `DataType.SPEAK_PAYLOAD` | `speakPayloadSchema` | Sintetizar y pronunciar una locución de texto mediante Piper VITS Neural ONNX (`length_scale = 0.88`, `noise_w = 0.68`, entonación expresiva `!` preservada) con respaldo automático en las voces neurales de Google Chrome |
+| `SignalType.STREAM` | `handleStream` | `DataType.STREAM_PAYLOAD` | `streamPayloadSchema` | Consumir un ReadableStream<string> de deltas de texto, pre-sintetizar las frases en paralelo (pipelining lookahead) mediante TransformStream y pronunciarlas sin pausas de inferencia |
 | `SignalType.STOP` | `handleStop` | `DataType.STOP_PAYLOAD` | `stopPayloadSchema` | Detener y cancelar inmediatamente cualquier locución activa |
 
 ## Disposition Outputs (`outputs`)

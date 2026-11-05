@@ -25,6 +25,8 @@ export const MATERIAL_ICONS_SVG: Readonly<Record<string, string>> = {
     '<svg viewBox="0 0 24 24" width="1.25em" height="1.25em" fill="currentColor" aria-hidden="true"><path d="M17 16c-1.08 0-2.02.58-2.55 1.44l-2.75-1.14c.19-.59.3-1.22.3-1.88 0-.65-.11-1.28-.3-1.87l2.75-1.14C14.98 12.27 15.92 12.85 17 12.85c1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .27.04.53.11.78l-2.75 1.14C10.42 10.67 9.04 10 7.5 10 5.01 10 3 12.01 3 14.5S5.01 19 7.5 19c1.54 0 2.92-.67 3.86-1.77l2.75 1.14c-.07.25-.11.51-.11.78 0 1.66 1.34 3 3 3s3-1.34 3-3-1.34-3-3-3z"/></svg>',
   home:
     '<svg viewBox="0 0 24 24" width="1.25em" height="1.25em" fill="currentColor" aria-hidden="true"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>',
+  hourglass_top:
+    '<svg viewBox="0 0 24 24" width="1.25em" height="1.25em" fill="currentColor" aria-hidden="true"><path d="M6 2v6h.01L6 8.01 10 12l-4 4 .01.01H6V22h12v-5.99h-.01L18 16l-4-4 4-3.99-.01-.01H18V2H6zm10 14.5V20H8v-3.5l4-4 4 4z"/></svg>',
   real_estate_agent:
     '<svg viewBox="0 0 24 24" width="1.25em" height="1.25em" fill="currentColor" aria-hidden="true"><path d="M21 6.5V14h-2V7.5L14 4 9 7.5V9H7V6.5l7-5 7 5zM15.5 7h-3v2.5h3V7zM19 16c0-.55-.45-1-1-1H8.97L7 14v-4H2v11h5v-1.43l6.5 1.93L22 19v-1c0-1.1-.9-2-2-2h-4.35l-2.97-.63.33-1.46L15.7 14.5H18c.55 0 1 .45 1 1v.5z"/></svg>',
   lock:

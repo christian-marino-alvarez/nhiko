@@ -13,6 +13,18 @@ import {
   type InferResult as PromptInferResult,
   type StreamResult as PromptStreamResult,
 } from '@nhiko/capability-prompt/types';
+import { Session } from '@nhiko/capability-session';
+import {
+  errorPayloadSchema as sessionErrorPayloadSchema,
+  getPayloadSchema as sessionGetPayloadSchema,
+  statePayloadSchema as sessionStatePayloadSchema,
+  updatePayloadSchema as sessionUpdatePayloadSchema,
+} from '@nhiko/capability-session/schema';
+import {
+  DataType as SessionDataType,
+  SignalType as SessionSignalType,
+  type StatePayload as SessionStatePayload,
+} from '@nhiko/capability-session/types';
 import { SpeechRecognition } from '@nhiko/capability-speech-recognition';
 import {
   errorPayloadSchema as speechRecognitionErrorPayloadSchema,
@@ -51,19 +63,20 @@ import {
 } from '@extensio/uca/core';
 import {
   __ID__,
-  ASSISTANT_NAME,
-  buildPresentationLimits,
+  buildAssistantSystemInstruction,
   DEFAULT_AIM_BODY,
   DEFAULT_AIM_DESCRIPTION,
   DEFAULT_CONTEXT,
   DEFAULT_IMAGINATION,
-  DEFAULT_LANGUAGE,
   DEFAULT_LIMITS,
   DEFAULT_PURPOSE,
-  DEFAULT_SYSTEM_INSTRUCTION,
+  DEFAULT_SESSION_SNAPSHOT,
+  INACTIVITY_GREETING_RESET_MS,
   PROMPT_CAPABILITY_ID,
   resolveBrowserLanguage,
-  resolveFallbackPresentation,
+  resolveSessionPresentation,
+  SESSION_CAPABILITY_ID,
+  SESSION_SNAPSHOT_STORAGE_KEY,
   SPEECH_RECOGNITION_CAPABILITY_ID,
   SPEECH_SYNTHESIS_CAPABILITY_ID,
   TELEMETRY_CAPABILITY_ID,
@@ -85,14 +98,27 @@ import {
 import {
   DataType,
   SignalType,
+  type AssistantAction,
   type Body,
   type InteractPayload,
   type IntroducePayload,
   type ListenPayload,
   type PreparePayload,
   type PresentedPayload,
+  type SessionSnapshot,
+  type SnapshotUpdated,
   type StopListeningPayload,
 } from './types.mts';
+
+interface PendingTurnDisposition {
+  readonly actions: AssistantAction[];
+  readonly heading: string;
+  readonly isPresentation: boolean;
+  readonly language: string;
+  readonly mode: 'prepare' | 'introduce' | 'interact';
+  readonly speakText: string;
+  readonly userText?: string;
+}
 
 export class AssistantUca extends Uca<Body> {
   public static readonly __ID__: string = __ID__;
@@ -131,7 +157,7 @@ export class AssistantUca extends Uca<Body> {
         type: DataType.PREPARE_PAYLOAD,
         schema: preparePayloadSchema,
         description:
-          'Precalentar la sesión de LanguageModel y pre-generar en segundo plano la presentación inicial de Nhiko para que esté lista instantáneamente al pulsar Start',
+          'Precalentar la sesión de LanguageModel y preparar la presentación contextualizada de Nhiko según el SessionSnapshot activo',
         handler: AssistantUca.prototype.handlePrepare,
       },
       {
@@ -139,7 +165,7 @@ export class AssistantUca extends Uca<Body> {
         type: DataType.INTRODUCE_PAYLOAD,
         schema: introducePayloadSchema,
         description:
-          'Solicitar a la capacidad Prompt la inferencia inicial para que el asistente se presente como Nhiko devolviendo { speakText, actions }',
+          'Solicitar a la capacidad Prompt la inferencia inicial para que el asistente se presente como Nhiko devolviendo { speakText, snapshotUpdated }',
         handler: AssistantUca.prototype.handleIntroduce,
       },
       {
@@ -147,7 +173,7 @@ export class AssistantUca extends Uca<Body> {
         type: DataType.INTERACT_PAYLOAD,
         schema: interactPayloadSchema,
         description:
-          'Procesar el texto del usuario y generar la respuesta de Nhiko con { speakText, actions }',
+          'Procesar el texto del usuario apoyándose en el SessionSnapshot activo y generar la respuesta de Nhiko con { speakText, snapshotUpdated }',
         handler: AssistantUca.prototype.handleInteract,
       },
       {
@@ -155,7 +181,7 @@ export class AssistantUca extends Uca<Body> {
         type: DataType.LISTEN_PAYLOAD,
         schema: listenPayloadSchema,
         description:
-          'Iniciar la escucha de la voz del participante mediante SpeechRecognition y conectar su ReadableStream de deltas con Prompt',
+          'Iniciar la escucha de la voz del participante mediante SpeechRecognition o pronunciar el saludo inicial/de reencuentro si saludo.value es false',
         handler: AssistantUca.prototype.handleListen,
       },
       {
@@ -165,6 +191,38 @@ export class AssistantUca extends Uca<Body> {
         description:
           'Detener la escucha de la voz del participante en SpeechRecognition y cancelar la síntesis de voz activa',
         handler: AssistantUca.prototype.handleStopListening,
+      },
+      {
+        signal: SessionSignalType.STATE,
+        type: SessionDataType.STATE_PAYLOAD,
+        schema: sessionStatePayloadSchema,
+        description:
+          'Hidratar el SessionSnapshot en AssistantUca cuando la capacidad Session carga el estado desde localStorage',
+        handler: AssistantUca.prototype.handleSessionState,
+      },
+      {
+        signal: SessionSignalType.UPDATED,
+        type: SessionDataType.STATE_PAYLOAD,
+        schema: sessionStatePayloadSchema,
+        description:
+          'Recibir el SessionSnapshot persistido por la capacidad Session tras aplicar snapshotUpdated o generar el resumen y actualizar la disposición',
+        handler: AssistantUca.prototype.handleSessionUpdated,
+      },
+      {
+        signal: SessionSignalType.EXPIRED,
+        type: SessionDataType.STATE_PAYLOAD,
+        schema: sessionStatePayloadSchema,
+        description:
+          'Actualizar el SessionSnapshot cuando vence el timer de 15 minutos de inactividad y saludo.value pasa a false',
+        handler: AssistantUca.prototype.handleSessionExpired,
+      },
+      {
+        signal: SessionSignalType.ERROR,
+        type: SessionDataType.ERROR_PAYLOAD,
+        schema: sessionErrorPayloadSchema,
+        description:
+          'Gestionar errores reportados por la capacidad Session',
+        handler: AssistantUca.prototype.handleSessionError,
       },
       {
         signal: SpeechRecognitionSignalType.STARTED,
@@ -203,7 +261,7 @@ export class AssistantUca extends Uca<Body> {
         type: SpeechSynthesisDataType.STATUS_PAYLOAD,
         schema: speechSynthesisStatusPayloadSchema,
         description:
-          'Confirmar que SpeechSynthesis ha iniciado la locución en streaming de speakText',
+          'Confirmar que SpeechSynthesis ha iniciado la locución de speakText, pausar SpeechRecognition o registrar el saludo en Session',
         handler: AssistantUca.prototype.handleSpeechSynthesisStarted,
       },
       {
@@ -235,7 +293,7 @@ export class AssistantUca extends Uca<Body> {
         type: PromptDataType.AVAILABILITY_RESULT,
         schema: promptAvailabilityResultSchema,
         description:
-          'Confirmar la disponibilidad y precalentamiento de la sesión de LanguageModel durante assistant.prepare y disparar la generación en streaming de la presentación inicial de Nhiko',
+          'Confirmar la disponibilidad y precalentamiento de la sesión de LanguageModel durante assistant.prepare y despachar assistant.ready',
         handler: AssistantUca.prototype.handlePromptAvailability,
       },
       {
@@ -251,7 +309,7 @@ export class AssistantUca extends Uca<Body> {
         type: PromptDataType.INFER_RESULT,
         schema: promptInferResultSchema,
         description:
-          'Recibir la respuesta estructurada { speakText, actions } generada por el modelo local desde la capacidad Prompt y actualizar la disposición',
+          'Recibir la respuesta estructurada { speakText, snapshotUpdated } generada por el modelo local desde la capacidad Prompt y enviarla a Session',
         handler: AssistantUca.prototype.handlePromptInferred,
       },
       {
@@ -259,7 +317,7 @@ export class AssistantUca extends Uca<Body> {
         type: PromptDataType.ERROR,
         schema: promptErrorPayloadSchema,
         description:
-          'Aplicar la presentación de respaldo de Nhiko con { speakText, actions } si la capacidad Prompt falla o no está disponible',
+          'Aplicar la presentación de respaldo de Nhiko si la capacidad Prompt falla o no está disponible',
         handler: AssistantUca.prototype.handlePromptError,
       },
     ],
@@ -276,14 +334,28 @@ export class AssistantUca extends Uca<Body> {
         type: PromptDataType.INFER_PAYLOAD,
         schema: promptInferPayloadSchema,
         description:
-          'Enviar deltas de voz (isLast: false) o solicitar la generación en streaming de la respuesta de Nhiko (isLast: true) con el esquema { speakText, actions }',
+          'Enviar deltas de voz (isLast: false) o solicitar la generación en streaming de la respuesta de Nhiko (isLast: true) con el esquema { speakText, snapshotUpdated }',
       },
       {
         signal: PromptSignalType.INFER,
         type: PromptDataType.INFER_PAYLOAD,
         schema: promptInferPayloadSchema,
         description:
-          'Enviar la configuración ontológica de Nhiko y el esquema { speakText, actions } a la capacidad Prompt',
+          'Enviar la configuración ontológica de Nhiko y el esquema { speakText, snapshotUpdated } a la capacidad Prompt',
+      },
+      {
+        signal: SessionSignalType.GET,
+        type: SessionDataType.GET_PAYLOAD,
+        schema: sessionGetPayloadSchema,
+        description:
+          'Consultar a la capacidad Session el SessionSnapshot actual persistido en localStorage',
+      },
+      {
+        signal: SessionSignalType.UPDATE,
+        type: SessionDataType.UPDATE_PAYLOAD,
+        schema: sessionUpdatePayloadSchema,
+        description:
+          'Solicitar a la capacidad Session fusionar snapshotUpdated y lastIteration en el SessionSnapshot y persistirlo en localStorage',
       },
       {
         signal: SpeechRecognitionSignalType.START,
@@ -359,11 +431,21 @@ export class AssistantUca extends Uca<Body> {
 
   private activeLanguage: string = resolveBrowserLanguage();
   private activeUserText?: string;
+  private sessionSnapshot: SessionSnapshot = {
+    ...DEFAULT_SESSION_SNAPSHOT,
+    language: resolveBrowserLanguage(),
+  };
+  private userName?: string;
+  private pendingTurnDisposition?: PendingTurnDisposition;
+  private pendingGreetingSync = false;
+  private activeGreetingText?: string;
   private pendingMode: 'prepare' | 'introduce' | 'interact' = 'introduce';
   private cachedPresentation?: PresentedPayload;
+  private isPromptPrepared = false;
   private preparingPresentation = false;
   private activePromptGenerationId = 0;
   private consumingTranscriptStream = false;
+  private isRecognitionActive = false;
   private shouldResumeListeningAfterSpeech = false;
   private isSpeaking = false;
   private isProcessingTurn = false;
@@ -390,6 +472,9 @@ export class AssistantUca extends Uca<Body> {
         reactTo: telemetryReactTo = [],
       } = Telemetry.disposition;
       const {
+        reactTo: sessionReactTo = [],
+      } = Session.disposition;
+      const {
         reactTo: promptReactTo = [],
       } = Prompt.disposition;
       const {
@@ -408,6 +493,11 @@ export class AssistantUca extends Uca<Body> {
           SignalType.LISTEN,
           SignalType.STOP_LISTENING,
           ...telemetryReactTo.filter((signal) => signal !== '*'),
+          ...sessionReactTo,
+          SessionSignalType.STATE,
+          SessionSignalType.UPDATED,
+          SessionSignalType.EXPIRED,
+          SessionSignalType.ERROR,
           ...promptReactTo,
           PromptSignalType.AVAILABILITY,
           PromptSignalType.STREAMED,
@@ -497,6 +587,7 @@ export class AssistantUca extends Uca<Body> {
   protected override catalog(): Cooky {
     return [
       this.catalogTelemetry(),
+      this.catalogSession(),
       this.catalogPrompt(),
       this.catalogSpeechRecognition(),
       this.catalogSpeechSynthesis(),
@@ -518,6 +609,26 @@ export class AssistantUca extends Uca<Body> {
     ];
   }
 
+  private catalogSession(): Cooky[number] {
+    const {
+      language = resolveBrowserLanguage(),
+    } = this.body ?? {};
+    const disposition = this.createDisposition(
+      Session.disposition,
+      Session.AIM,
+      SESSION_CAPABILITY_ID,
+      {
+        inactivityTimeoutMs: INACTIVITY_GREETING_RESET_MS,
+        language,
+        storageKey: SESSION_SNAPSHOT_STORAGE_KEY,
+      },
+    );
+    return [
+      Session as unknown as CapabilityConstructor,
+      disposition,
+    ];
+  }
+
   private catalogPrompt(): Cooky[number] {
     const {
       imagination = DEFAULT_IMAGINATION,
@@ -530,7 +641,7 @@ export class AssistantUca extends Uca<Body> {
       {
         imagination,
         language,
-        systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
+        systemInstruction: buildAssistantSystemInstruction(language),
       },
     );
     return [
@@ -575,11 +686,107 @@ export class AssistantUca extends Uca<Body> {
     ];
   }
 
+  private refreshCachedPresentation(language: string): PresentedPayload {
+    const sessionCopy = resolveSessionPresentation(
+      language,
+      this.sessionSnapshot,
+    );
+    const actions = [...sessionCopy.actions];
+    const presented: PresentedPayload = {
+      actions,
+      heading: sessionCopy.heading,
+      language,
+      presentation: sessionCopy.speakText,
+      speakText: sessionCopy.speakText,
+      ...(this.userName !== undefined ? { userName: this.userName } : {}),
+      ...(this.activeUserText !== undefined
+        ? { userText: this.activeUserText }
+        : {}),
+    };
+    this.cachedPresentation = presented;
+    return presented;
+  }
+
+  private applyHydratedSnapshot(snapshot: SessionSnapshot): void {
+    this.sessionSnapshot = snapshot;
+    if (snapshot.language) {
+      this.activeLanguage = snapshot.language;
+    }
+    this.userName = snapshot.userName;
+    this.refreshCachedPresentation(this.activeLanguage);
+  }
+
+  private handleSessionState(signal: Signal): void {
+    const {
+      value,
+    } = signal;
+    const payload = this.extractPayload<SessionStatePayload>(value);
+    if (payload?.snapshot) {
+      this.applyHydratedSnapshot(payload.snapshot);
+    }
+  }
+
+  private handleSessionExpired(signal: Signal): void {
+    const {
+      value,
+    } = signal;
+    const payload = this.extractPayload<SessionStatePayload>(value);
+    if (payload?.snapshot) {
+      this.applyHydratedSnapshot(payload.snapshot);
+    }
+  }
+
+  private handleSessionError(_signal: Signal): void {
+    // Non-fatal session storage error
+  }
+
+  private handleSessionUpdated(signal: Signal): void {
+    const {
+      value,
+    } = signal;
+    const payload = this.extractPayload<SessionStatePayload>(value);
+    if (payload?.snapshot) {
+      this.applyHydratedSnapshot(payload.snapshot);
+    }
+
+    const pending = this.pendingTurnDisposition;
+    this.pendingTurnDisposition = undefined;
+    if (pending) {
+      if (pending.isPresentation) {
+        this.cachedPresentation = {
+          actions: pending.actions,
+          heading: pending.heading,
+          language: pending.language,
+          presentation: pending.speakText,
+          speakText: pending.speakText,
+          ...(this.userName !== undefined ? { userName: this.userName } : {}),
+          ...(pending.userText !== undefined
+            ? { userText: pending.userText }
+            : {}),
+        };
+      }
+      this.updateDispositionBody({
+        actions: pending.actions,
+        heading: pending.heading,
+        language: pending.language,
+        presentation: pending.speakText,
+        snapshot: this.sessionSnapshot,
+        source: `${this.id}:self`,
+        speakText: pending.speakText,
+        status: pending.mode,
+        ...(this.userName !== undefined ? { userName: this.userName } : {}),
+        ...(pending.userText !== undefined
+          ? { userText: pending.userText }
+          : {}),
+      });
+    }
+  }
+
   private handleInnervated(): void {
     if (AssistantUca.isOffscreenScope()) {
       const language = resolveBrowserLanguage(this.body?.language);
       this.activeLanguage = language;
-      if (!this.cachedPresentation && !this.preparingPresentation) {
+      if (!this.isPromptPrepared && !this.preparingPresentation) {
         this.preparingPresentation = true;
         this.pendingMode = 'prepare';
         this.activeUserText = undefined;
@@ -587,7 +794,7 @@ export class AssistantUca extends Uca<Body> {
           PromptSignalType.PREPARE,
           {
             outputSchema: assistantResponseSchema,
-            systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
+            systemInstruction: buildAssistantSystemInstruction(language),
           },
           `${this.id}:${PROMPT_CAPABILITY_ID}`,
         );
@@ -604,11 +811,15 @@ export class AssistantUca extends Uca<Body> {
       source,
       speakText,
       status,
+      userName = this.userName,
       userText,
     } = this.body ?? {};
 
     if (source === `${this.id}:self` && speakText) {
-      const fallback = resolveFallbackPresentation(language);
+      const fallback = resolveSessionPresentation(
+        language,
+        this.sessionSnapshot,
+      );
       switch (status) {
         case 'prepare':
           this.pulse(SignalType.READY, {
@@ -626,6 +837,7 @@ export class AssistantUca extends Uca<Body> {
             actions,
             language,
             speakText,
+            ...(userName !== undefined ? { userName } : {}),
             userText: userText ?? fallback.defaultUserText,
           });
           break;
@@ -637,6 +849,7 @@ export class AssistantUca extends Uca<Body> {
             language,
             presentation: presentation ?? speakText,
             speakText,
+            ...(userName !== undefined ? { userName } : {}),
             ...(userText !== undefined ? { userText } : {}),
           });
           break;
@@ -653,28 +866,19 @@ export class AssistantUca extends Uca<Body> {
     } = signal;
     const payload = this.extractPayload<PreparePayload>(value);
     const language = resolveBrowserLanguage(
-      payload?.language ?? this.body?.language,
+      payload?.language ?? this.body?.language ?? this.sessionSnapshot.language,
     );
     this.activeLanguage = language;
 
-    if (this.cachedPresentation) {
-      if (this.cachedPresentation.language !== this.activeLanguage) {
-        const fallback = resolveFallbackPresentation(this.activeLanguage);
-        this.cachedPresentation = {
-          actions: [...fallback.actions],
-          heading: fallback.heading,
-          language: this.activeLanguage,
-          presentation: fallback.speakText,
-          speakText: fallback.speakText,
-        };
-      }
+    if (this.isPromptPrepared && this.cachedPresentation) {
+      const presented = this.refreshCachedPresentation(this.activeLanguage);
       this.pulse(SignalType.READY, {
-        actions: this.cachedPresentation.actions,
-        heading: this.cachedPresentation.heading,
+        actions: presented.actions,
+        heading: presented.heading,
         language: this.activeLanguage,
-        presentation: this.cachedPresentation.presentation,
+        presentation: presented.presentation,
         ready: true,
-        speakText: this.cachedPresentation.speakText,
+        speakText: presented.speakText,
       });
     } else if (!this.preparingPresentation) {
       this.preparingPresentation = true;
@@ -685,7 +889,7 @@ export class AssistantUca extends Uca<Body> {
         PromptSignalType.PREPARE,
         {
           outputSchema: assistantResponseSchema,
-          systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
+          systemInstruction: buildAssistantSystemInstruction(language),
         },
         `${this.id}:${PROMPT_CAPABILITY_ID}`,
       );
@@ -703,31 +907,24 @@ export class AssistantUca extends Uca<Body> {
       this.preparingPresentation &&
       (this.pendingMode === 'prepare' || this.pendingMode === 'introduce')
     ) {
+      this.isPromptPrepared = true;
       this.preparingPresentation = false;
       const language = this.activeLanguage;
-      const fallback = resolveFallbackPresentation(language);
-      const actions = [...fallback.actions];
-      const userText = this.activeUserText;
-
-      const presentedPayload: PresentedPayload = {
-        actions,
-        heading: fallback.heading,
-        language,
-        presentation: fallback.speakText,
-        speakText: fallback.speakText,
-        ...(userText !== undefined ? { userText } : {}),
-      };
-      this.cachedPresentation = presentedPayload;
+      const presentedPayload = this.refreshCachedPresentation(language);
 
       this.updateDispositionBody({
-        actions,
-        heading: fallback.heading,
+        actions: presentedPayload.actions,
+        heading: presentedPayload.heading,
         language,
-        presentation: fallback.speakText,
+        presentation: presentedPayload.presentation,
+        snapshot: this.sessionSnapshot,
         source: `${this.id}:self`,
-        speakText: fallback.speakText,
+        speakText: presentedPayload.speakText,
         status: this.pendingMode,
-        ...(userText !== undefined ? { userText } : {}),
+        ...(this.userName !== undefined ? { userName: this.userName } : {}),
+        ...(this.activeUserText !== undefined
+          ? { userText: this.activeUserText }
+          : {}),
       });
     }
   }
@@ -738,55 +935,35 @@ export class AssistantUca extends Uca<Body> {
     } = signal;
     const payload = this.extractPayload<IntroducePayload>(value);
     const language = resolveBrowserLanguage(
-      payload?.language ?? this.body?.language,
+      payload?.language ?? this.body?.language ?? this.sessionSnapshot.language,
     );
     const contextText =
       payload?.context ?? this.body?.context ?? DEFAULT_CONTEXT;
-    const fallback = resolveFallbackPresentation(language);
+    const fallback = resolveSessionPresentation(language, this.sessionSnapshot);
     this.activeLanguage = language;
     this.activeUserText = payload?.userText;
 
     if (this.cachedPresentation) {
-      if (this.cachedPresentation.language !== language) {
-        this.cachedPresentation = {
-          actions: [...fallback.actions],
-          heading: fallback.heading,
-          language,
-          presentation: fallback.speakText,
-          speakText: fallback.speakText,
-        };
-      }
-      const readyPayload: PresentedPayload = {
-        ...this.cachedPresentation,
-        ...(this.activeUserText !== undefined
-          ? { userText: this.activeUserText }
-          : {}),
-      };
+      const readyPayload = this.refreshCachedPresentation(language);
       this.pulse(SignalType.PRESENTED, readyPayload);
     } else if (this.preparingPresentation) {
       this.pendingMode = 'introduce';
     } else {
       this.pendingMode = 'introduce';
-      const limits = buildPresentationLimits(language);
 
       this.pulse(
         PromptSignalType.STREAM,
         {
           context: {
-            assistantName: ASSISTANT_NAME,
-            environment: '100% local on-device browser extension',
-            language,
-            role: 'Personal real estate advisor (asesor inmobiliario personal)',
+            sessionSnapshot: this.sessionSnapshot,
             situation: contextText,
             userText: this.activeUserText ?? fallback.defaultUserText,
           },
           imagination: this.body?.imagination ?? DEFAULT_IMAGINATION,
-          intention: this.disposition.aim.description,
           isLast: true,
-          limits,
           outputSchema: assistantResponseSchema,
           purpose: this.purpose,
-          systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
+          systemInstruction: buildAssistantSystemInstruction(language),
         },
         `${this.id}:${PROMPT_CAPABILITY_ID}`,
       );
@@ -805,31 +982,22 @@ export class AssistantUca extends Uca<Body> {
       this.activeLanguage = language;
       this.activeUserText = payload.userText;
       this.pendingMode = 'interact';
-      const limits = buildPresentationLimits(language);
 
       this.pulse(
         PromptSignalType.STREAM,
         {
           accumulated: payload.userText,
           context: {
-            assistantName: ASSISTANT_NAME,
-            environment: '100% local on-device browser extension',
-            language,
-            role: 'Personal real estate advisor (asesor inmobiliario personal)',
-            situation:
-              payload.context ??
-              'Consulta directa del usuario en la ventana Picture-in-Picture',
+            sessionSnapshot: this.sessionSnapshot,
+            ...(payload.context ? { situation: payload.context } : {}),
             userText: payload.userText,
           },
           delta: payload.userText,
           imagination: this.body?.imagination ?? DEFAULT_IMAGINATION,
-          intention:
-            'Responder con calma, rigor y empatía a la consulta del usuario en speakText e indicar en actions las acciones que Nhiko debe realizar',
           isLast: true,
-          limits,
           outputSchema: assistantResponseSchema,
           purpose: this.purpose,
-          systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
+          systemInstruction: buildAssistantSystemInstruction(language),
         },
         `${this.id}:${PROMPT_CAPABILITY_ID}`,
       );
@@ -847,12 +1015,20 @@ export class AssistantUca extends Uca<Body> {
     this.shouldResumeListeningAfterSpeech = true;
     this.isProcessingTurn = false;
 
-    if (this.cachedPresentation && !this.isSpeaking && this.pendingMode !== 'interact') {
+    const shouldSpeakInitialGreeting =
+      !this.isSpeaking &&
+      this.pendingMode !== 'interact' &&
+      (!this.sessionSnapshot.presentacion || !this.sessionSnapshot.saludo.value);
+
+    if (shouldSpeakInitialGreeting) {
+      const presented = this.refreshCachedPresentation(language);
+      this.pendingGreetingSync = true;
+      this.activeGreetingText = presented.speakText;
       this.pulse(
         SpeechSynthesisSignalType.SPEAK,
         {
           lang: language,
-          text: this.cachedPresentation.speakText,
+          text: presented.speakText,
         },
         `${this.id}:${SPEECH_SYNTHESIS_CAPABILITY_ID}`,
       );
@@ -913,7 +1089,6 @@ export class AssistantUca extends Uca<Body> {
 
     if (accumulated && (delta || isLast)) {
       const language = this.activeLanguage;
-      const limits = buildPresentationLimits(language);
       if (isLast) {
         this.activeUserText = accumulated;
         this.preparingPresentation = false;
@@ -926,25 +1101,15 @@ export class AssistantUca extends Uca<Body> {
         {
           accumulated,
           context: {
-            assistantName: ASSISTANT_NAME,
-            environment: '100% local on-device browser extension',
-            isLastDelta: isLast,
-            language,
-            role: 'Personal real estate advisor (asesor inmobiliario personal)',
-            situation: isLast
-              ? 'El participante ha terminado su frase por voz y solicita respuesta hablada en speakText'
-              : 'Delta parcial de transcripción de voz en curso; el participante aún sigue hablando',
+            sessionSnapshot: this.sessionSnapshot,
             userText: accumulated,
           },
-          delta: delta || accumulated,
+          delta,
           imagination: this.body?.imagination ?? DEFAULT_IMAGINATION,
-          intention:
-            'Responder con calma, rigor y empatía a lo que el participante acaba de decir por voz en speakText e indicar en actions las acciones que Nhiko debe realizar',
           isLast,
-          limits,
           outputSchema: assistantResponseSchema,
           purpose: this.purpose,
-          systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
+          systemInstruction: buildAssistantSystemInstruction(language),
         },
         `${this.id}:${PROMPT_CAPABILITY_ID}`,
       );
@@ -979,6 +1144,7 @@ export class AssistantUca extends Uca<Body> {
       value,
     } = signal;
     const payload = this.extractPayload<SpeechRecognitionStatusPayload>(value);
+    this.isRecognitionActive = true;
     if (payload?.stream instanceof ReadableStream) {
       this.bindSpeechRecognitionStream(payload.stream);
     }
@@ -994,6 +1160,7 @@ export class AssistantUca extends Uca<Body> {
       value,
     } = signal;
     const payload = this.extractPayload<SpeechRecognitionStatusPayload>(value);
+    this.isRecognitionActive = false;
     this.consumingTranscriptStream = false;
 
     this.pulse(SignalType.LISTENING, {
@@ -1020,7 +1187,7 @@ export class AssistantUca extends Uca<Body> {
       }
       if (!this.consumingTranscriptStream && !this.isProcessingTurn) {
         this.dispatchTranscriptDeltaToPrompt(payload);
-      } else if (isLast && accumulated) {
+      } else if (isLast && accumulated && this.isRecognitionActive) {
         this.isProcessingTurn = true;
         this.pulse(
           SpeechRecognitionSignalType.STOP,
@@ -1034,6 +1201,7 @@ export class AssistantUca extends Uca<Body> {
   }
 
   private handleSpeechRecognitionError(_signal: Signal): void {
+    this.isRecognitionActive = false;
     this.consumingTranscriptStream = false;
     this.pulse(SignalType.LISTENING, {
       language: this.activeLanguage,
@@ -1043,7 +1211,8 @@ export class AssistantUca extends Uca<Body> {
 
   private handleSpeechSynthesisStarted(_signal: Signal): void {
     this.isSpeaking = true;
-    if (this.shouldResumeListeningAfterSpeech) {
+
+    if (this.shouldResumeListeningAfterSpeech && this.isRecognitionActive) {
       this.pulse(
         SpeechRecognitionSignalType.STOP,
         {
@@ -1051,12 +1220,32 @@ export class AssistantUca extends Uca<Body> {
         },
         `${this.id}:${SPEECH_RECOGNITION_CAPABILITY_ID}`,
       );
+    } else if (this.pendingGreetingSync) {
+      this.pendingGreetingSync = false;
+      const greetingText =
+        this.activeGreetingText ?? this.cachedPresentation?.speakText ?? '';
+      this.activeGreetingText = undefined;
+      this.pulse(
+        SessionSignalType.UPDATE,
+        {
+          isPresentation: true,
+          language: this.activeLanguage,
+          snapshotUpdated: {
+            presentacion: true,
+            saludo: true,
+          },
+          speakText: greetingText,
+        },
+        `${this.id}:${SESSION_CAPABILITY_ID}`,
+      );
     }
   }
 
   private handleSpeechSynthesisSpoken(_signal: Signal): void {
     this.isSpeaking = false;
     this.isProcessingTurn = false;
+    this.pendingGreetingSync = false;
+    this.activeGreetingText = undefined;
     if (this.shouldResumeListeningAfterSpeech) {
       this.pulse(
         SpeechRecognitionSignalType.START,
@@ -1071,6 +1260,8 @@ export class AssistantUca extends Uca<Body> {
   private handleSpeechSynthesisStopped(_signal: Signal): void {
     this.isSpeaking = false;
     this.isProcessingTurn = false;
+    this.pendingGreetingSync = false;
+    this.activeGreetingText = undefined;
     if (this.shouldResumeListeningAfterSpeech) {
       this.pulse(
         SpeechRecognitionSignalType.STOP,
@@ -1085,6 +1276,8 @@ export class AssistantUca extends Uca<Body> {
   private handleSpeechSynthesisError(_signal: Signal): void {
     this.isSpeaking = false;
     this.isProcessingTurn = false;
+    this.pendingGreetingSync = false;
+    this.activeGreetingText = undefined;
     if (this.shouldResumeListeningAfterSpeech) {
       this.pulse(
         SpeechRecognitionSignalType.START,
@@ -1209,6 +1402,41 @@ export class AssistantUca extends Uca<Body> {
     }
   }
 
+  private dispatchSessionTurnUpdate(
+    speakText: string,
+    snapshotUpdated: SnapshotUpdated | undefined,
+  ): void {
+    const fallback = resolveSessionPresentation(
+      this.activeLanguage,
+      this.sessionSnapshot,
+    );
+    const isPresentation = this.pendingMode !== 'interact';
+    const actions = [...fallback.actions];
+    const userText = this.activeUserText;
+
+    this.pendingTurnDisposition = {
+      actions,
+      heading: fallback.heading,
+      isPresentation,
+      language: this.activeLanguage,
+      mode: this.pendingMode,
+      speakText,
+      ...(userText !== undefined ? { userText } : {}),
+    };
+
+    this.pulse(
+      SessionSignalType.UPDATE,
+      {
+        isPresentation,
+        language: this.activeLanguage,
+        ...(snapshotUpdated !== undefined ? { snapshotUpdated } : {}),
+        speakText,
+        ...(userText !== undefined ? { userText } : {}),
+      },
+      `${this.id}:${SESSION_CAPABILITY_ID}`,
+    );
+  }
+
   private finalizeStreamedResponse(rawOutput: string): void {
     const cleaned = rawOutput
       .trim()
@@ -1223,41 +1451,26 @@ export class AssistantUca extends Uca<Body> {
     }
     const parsed = assistantResponseSchema.safeParse(parsedJson);
     this.preparingPresentation = false;
-    const fallback = resolveFallbackPresentation(this.activeLanguage);
+    const fallback = resolveSessionPresentation(
+      this.activeLanguage,
+      this.sessionSnapshot,
+    );
     const speakText = parsed.success
-      ? parsed.data.speakText
+      ? parsed.data.speakText.trim() || fallback.speakText
       : fallback.speakText;
-    const actions =
-      parsed.success && parsed.data.actions.length > 0
-        ? parsed.data.actions
-        : [...fallback.actions];
-    const userText = this.activeUserText;
 
-    const presentedPayload: PresentedPayload = {
-      actions,
-      heading: fallback.heading,
-      language: this.activeLanguage,
-      presentation: speakText,
+    this.dispatchSessionTurnUpdate(
       speakText,
-      ...(userText !== undefined ? { userText } : {}),
-    };
-    this.cachedPresentation = presentedPayload;
-
-    this.updateDispositionBody({
-      actions,
-      heading: fallback.heading,
-      language: this.activeLanguage,
-      presentation: speakText,
-      source: `${this.id}:self`,
-      speakText,
-      status: this.pendingMode,
-      ...(userText !== undefined ? { userText } : {}),
-    });
+      parsed.success ? parsed.data.snapshotUpdated : undefined,
+    );
   }
 
   private applyFallbackResponse(): void {
     this.preparingPresentation = false;
-    const fallback = resolveFallbackPresentation(this.activeLanguage);
+    const fallback = resolveSessionPresentation(
+      this.activeLanguage,
+      this.sessionSnapshot,
+    );
     const actions = [...fallback.actions];
     const userText = this.activeUserText;
 
@@ -1267,6 +1480,7 @@ export class AssistantUca extends Uca<Body> {
       language: this.activeLanguage,
       presentation: fallback.speakText,
       speakText: fallback.speakText,
+      ...(this.userName !== undefined ? { userName: this.userName } : {}),
       ...(userText !== undefined ? { userText } : {}),
     };
 
@@ -1275,9 +1489,11 @@ export class AssistantUca extends Uca<Body> {
       heading: fallback.heading,
       language: this.activeLanguage,
       presentation: fallback.speakText,
+      snapshot: this.sessionSnapshot,
       source: `${this.id}:self`,
       speakText: fallback.speakText,
       status: this.pendingMode,
+      ...(this.userName !== undefined ? { userName: this.userName } : {}),
       ...(userText !== undefined ? { userText } : {}),
     });
   }
@@ -1289,36 +1505,18 @@ export class AssistantUca extends Uca<Body> {
     const result = this.extractPayload<PromptInferResult>(value);
     const parsed = assistantResponseSchema.safeParse(result?.data);
     this.preparingPresentation = false;
-    const fallback = resolveFallbackPresentation(this.activeLanguage);
+    const fallback = resolveSessionPresentation(
+      this.activeLanguage,
+      this.sessionSnapshot,
+    );
     const speakText = parsed.success
-      ? parsed.data.speakText
+      ? parsed.data.speakText.trim() || fallback.speakText
       : fallback.speakText;
-    const actions =
-      parsed.success && parsed.data.actions.length > 0
-        ? parsed.data.actions
-        : [...fallback.actions];
-    const userText = this.activeUserText;
 
-    const presentedPayload: PresentedPayload = {
-      actions,
-      heading: fallback.heading,
-      language: this.activeLanguage,
-      presentation: speakText,
+    this.dispatchSessionTurnUpdate(
       speakText,
-      ...(userText !== undefined ? { userText } : {}),
-    };
-    this.cachedPresentation = presentedPayload;
-
-    this.updateDispositionBody({
-      actions,
-      heading: fallback.heading,
-      language: this.activeLanguage,
-      presentation: speakText,
-      source: `${this.id}:self`,
-      speakText,
-      status: this.pendingMode,
-      ...(userText !== undefined ? { userText } : {}),
-    });
+      parsed.success ? parsed.data.snapshotUpdated : undefined,
+    );
   }
 
   private handlePromptError(_signal: Signal): void {

@@ -9,4 +9,4 @@ export const DEFAULT_CONTINUOUS = true;
 
 export const DEFAULT_INTERIM_RESULTS = true;
 
-export const DEFAULT_SILENCE_MS = 550;
+export const DEFAULT_SILENCE_MS = 1200;

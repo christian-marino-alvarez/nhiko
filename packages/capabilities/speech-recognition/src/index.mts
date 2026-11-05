@@ -142,17 +142,26 @@ class SpeechRecognitionRuntime {
           const item = event.results[i];
           const alt = item?.[0];
           if (item && alt && typeof alt.transcript === 'string') {
-            const conf =
+            const rawConf =
               typeof alt.confidence === 'number' && alt.confidence > 0
                 ? alt.confidence
                 : 0.9;
-            confidenceSum += conf;
-            confidenceCount += 1;
-            if (item.isFinal) {
-              finalSegmentDelta += alt.transcript;
-              hasNewFinalSegment = true;
-            } else {
-              interimTranscript += alt.transcript;
+            const wordCount = alt.transcript
+              .trim()
+              .split(/\s+/)
+              .filter(Boolean).length;
+            const isLowConfidenceNoise =
+              item.isFinal && rawConf < 0.25 && wordCount <= 2;
+
+            if (!isLowConfidenceNoise) {
+              confidenceSum += rawConf;
+              confidenceCount += 1;
+              if (item.isFinal) {
+                finalSegmentDelta += alt.transcript;
+                hasNewFinalSegment = true;
+              } else {
+                interimTranscript += alt.transcript;
+              }
             }
           }
         }
@@ -412,7 +421,7 @@ export class SpeechRecognition extends Capability<Body> {
         controller.enqueue({
           accumulated: fullTurn,
           confidence: lastConfidence,
-          delta: rawDelta || fullTurn,
+          delta: rawDelta,
           isFinal: true,
           isLast: true,
           transcript: fullTurn,
@@ -489,15 +498,33 @@ export class SpeechRecognition extends Capability<Body> {
                   });
                 }
               }
-
-              if (liveAccumulated.length >= 2) {
-                silenceTimer = setTimeout(() => {
-                  silenceTimer = undefined;
-                  flushTurnAsLast(controller);
-                }, DEFAULT_SILENCE_MS);
+            } else if (
+              snapshot.hasNewFinalSegment &&
+              turnFinalTranscript.length > committedLength
+            ) {
+              const delta = turnFinalTranscript.slice(committedLength).trim();
+              committedLength = turnFinalTranscript.length;
+              if (delta) {
+                controller.enqueue({
+                  accumulated: turnFinalTranscript,
+                  confidence: lastConfidence,
+                  delta,
+                  isFinal: true,
+                  isLast: false,
+                  transcript: turnFinalTranscript,
+                });
               }
-            } else if (snapshot.hasNewFinalSegment) {
-              flushTurnAsLast(controller);
+            }
+
+            const activeTurnText =
+              `${turnFinalTranscript} ${latestInterimTranscript}`
+                .replace(/\s+/g, ' ')
+                .trim();
+            if (activeTurnText.length >= 2) {
+              silenceTimer = setTimeout(() => {
+                silenceTimer = undefined;
+                flushTurnAsLast(controller);
+              }, DEFAULT_SILENCE_MS);
             }
           }
         }
