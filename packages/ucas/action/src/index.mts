@@ -19,10 +19,10 @@ import {
   type Signal,
 } from '@extensio/uca/core';
 import {
+  ACTION_ICONS_SVG,
   DEFAULT_INTENTION,
   DEFAULT_PURPOSE,
   DEFAULT_TYPE,
-  resolveActionIconSvg,
   __ID__,
 } from './constants.mts';
 import {
@@ -463,7 +463,7 @@ export class Action extends Uca<Body> {
     } = this.body ?? {};
     const containerElement = parentTo?.startsWith('#') ? parentTo : parentTo && `#${parentTo}`;
     const rawText = content || label || text || title || '';
-    const iconSvg = resolveActionIconSvg(icon);
+    const iconSvg = this.resolveActionIconSvg(icon);
     const renderedContent = iconSvg
       ? iconPosition === 'trailing'
         ? `<span>${rawText}</span>${iconSvg}`
@@ -484,6 +484,11 @@ export class Action extends Uca<Body> {
       elementId,
       events,
     };
+  }
+
+  private resolveActionIconSvg(name?: string): string | undefined {
+    const key = name?.trim().toLowerCase();
+    return key ? ACTION_ICONS_SVG[key] : undefined;
   }
 
   private replaceDispositionBody(body: Body): void {

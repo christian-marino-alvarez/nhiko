@@ -18,7 +18,6 @@
 ## Disposition Inputs (`inputs`)
 | Signal | Handler | DataType | Schema | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `DispositionSignal.INNERVATED` | `handleInnervated` | `DataType.BODY` | `bodySchema` | Inicializar la página de bienvenida (Onboarding) cuando se ejecuta en surface/pages/onboarding/index.html |
 | `SignalType.RENDER` | `handleRender` | `DataType.RENDER_PAYLOAD` | `renderPayloadSchema` | Solicitar a Page el montaje de #onboarding-root y delegar a ViewUca la tarjeta de bienvenida con las condiciones de uso y el botón Start |
 | `SignalType.READY` | `handleReady` | `DataType.READY_PAYLOAD` | `readyPayloadSchema` | Habilitar el botón Start y mostrar el estado listo cuando AssistantUca termina el warmup de la sesión |
 | `SignalType.PRESENT` | `handlePresent` | `DataType.PRESENT_PAYLOAD` | `presentPayloadSchema` | Reflejar en la tarjeta de bienvenida que Nhiko se ha presentado en la ventana Picture-in-Picture tras pulsar Start |

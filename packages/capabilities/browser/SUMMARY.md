@@ -31,5 +31,7 @@
 - **Additional Schemas**: `viewportContextSchema`, `screenContextSchema`, `navigatorContextSchema`, `browserContextSchema`, `detectPayloadSchema`, `destroyPayloadSchema`, `destroyedResultSchema`
 
 ## Mandatory Invariants
+- **Auto-Detection on Innervation (`onInnervated`)**: `Browser.onInnervated()` schedules `queueMicrotask(...)` to capture browser context, bind window listeners, and emit `SignalType.DETECTED` (`browser.detected`) once all sibling capabilities in the parent UCA's `catalog()` are registered.
+- **Canonical Language Resolution (`resolveBrowserLanguage`)**: Normalizes raw navigator tags into canonical BCP-47 tags (`es-ES`, `en-US`, etc.) using `DEFAULT_REGION_BY_SUBTAG`.
 - **1 Handler = 1 Pulse**: Every `handle*` method must emit at most one `this.pulse(...)` (or `this.updateDispositionBody(...)`, chaining the next pulse in `handleUpdated`).
 - **Single Return**: Every method/function must have at most one `return` statement at the end.

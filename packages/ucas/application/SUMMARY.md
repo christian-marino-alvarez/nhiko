@@ -5,7 +5,7 @@
 - **Source Files**: `src/constants.mts`, `src/index.mts`, `src/schema.mts`, `src/types.mts`
 - **Purpose**: Clasificar, ordenar y priorizar pisos siguiendo los requerimientos del usuario para poder conseguir comprar el mejor piso
 - **AIM**: Ayudar mediante la navegación por voz atendiendo a los comandos de voz de guardar, ordenar, comparar, etc. que el usuario requiera tras la búsqueda de su piso
-- **Cataloged Children (`catalog()`)**: Communication (`@nhiko/capability-communication`), DocumentPip (`@nhiko/capability-document-pip`), Engine (`@nhiko/capability-engine`), Telemetry (`@nhiko/capability-telemetry`), AssistantUca (`@nhiko/uca-assistant`), OnboardingUca (`@nhiko/uca-onboarding`), SetupUca (`@nhiko/uca-setup`)
+- **Cataloged Children (`catalog()`)**: Browser (`@nhiko/capability-browser`), Communication (`@nhiko/capability-communication`), DocumentPip (`@nhiko/capability-document-pip`), Engine (`@nhiko/capability-engine`), Telemetry (`@nhiko/capability-telemetry`), AssistantUca (`@nhiko/uca-assistant`), OnboardingUca (`@nhiko/uca-onboarding`), SetupUca (`@nhiko/uca-setup`)
 
 ## Signal Contract (`SignalType`)
 - `SignalType.SYNC` = `"nhiko.sync"`
@@ -14,8 +14,9 @@
 ## Disposition Inputs (`inputs`)
 | Signal | Handler | DataType | Schema | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `DispositionSignal.INNERVATED` | `handleInnervated` | `DataType.BODY` | `bodySchema` | Consultar en Communication el estado actual de señales publicadas por otros ámbitos al iniciar este contexto |
 | `DispositionSignal.UPDATED` | `handleUpdated` | `DataType.BODY` | `bodySchema` | Actualizar la disposición de la aplicación y despachar el pulso correspondiente según el estado activo |
+| `BrowserSignalType.DETECTED` | `handleBrowserDetected` | `BrowserDataType.CONTEXT` | `browserContextSchema` | Recibir el contexto e idioma del navegador detectado por Browser y consultar en Communication el estado de señales publicadas |
+| `BrowserSignalType.CHANGED` | `handleBrowserChanged` | `BrowserDataType.CONTEXT` | `browserContextSchema` | Actualizar el idioma activo en NhikoUca cuando cambie la configuración de idioma del navegador |
 | `CommunicationSignalType.CHANGED` | `handleCommunicationChanged` | `CommunicationDataType.CHANGED_PAYLOAD` | `communicationChangedPayloadSchema` | Reaccionar a las señales inter-ámbito publicadas en Session Storage (`signal::<EVENT_NAME>`) por otros contextos |
 | `CommunicationSignalType.SET_COMPLETED` | `handleCommunicationSetCompleted` | `CommunicationDataType.CHANGED_PAYLOAD` | `communicationChangedPayloadSchema` | Confirmar la persistencia de una señal en Session Storage y continuar las transiciones locales cuando corresponda |
 | `EngineSignalType.INSTALLED` | `handleEngineInstalled` | `EngineDataType.INSTALLED_PAYLOAD` | `installedPayloadSchema` | Reaccionar al evento de instalación o actualización de la extensión actualizando la disposición con reason |
@@ -36,6 +37,7 @@
 ## Disposition Outputs (`outputs`)
 | Signal | DataType | Schema | Description |
 | :--- | :--- | :--- | :--- |
+| `BrowserSignalType.DETECT` | `BrowserDataType.DETECT_PAYLOAD` | `browserDetectPayloadSchema` | Solicitar a Browser la detección del contexto e idioma preferido del navegador |
 | `CommunicationSignalType.SET` | `CommunicationDataType.SET_PAYLOAD` | `communicationSetPayloadSchema` | Publicar una señal inter-ámbito en Session Storage con formato `signal::<EVENT_NAME>` |
 | `CommunicationSignalType.GET` | `CommunicationDataType.GET_PAYLOAD` | `communicationGetPayloadSchema` | Consultar en Session Storage las señales inter-ámbito publicadas previamente por otros contextos |
 | `EngineSignalType.INSTALL` | `EngineDataType.OPEN_PAYLOAD` | `engineOpenPayloadSchema` | Abrir la página inicial de Setup o de Onboarding tras la instalación (reason === "install") en Engine |

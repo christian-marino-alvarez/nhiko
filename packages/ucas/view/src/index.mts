@@ -329,16 +329,23 @@ export class ViewUca extends Uca<Body> {
   }
 
   private startViewRender(payload: RenderPayload): void {
-    const rootElementId =
-      payload.rootElementId ??
-      this.body?.rootElementId ??
-      ROOT_ELEMENT_ID;
-    const language =
-      payload.language ??
-      payload.specification?.language ??
-      this.body?.language;
-    const resolvedComponents = payload.components?.length
-      ? payload.components
+    const {
+      components: previousComponents = [],
+      language: bodyLanguage,
+      rootElementId: bodyRootElementId = ROOT_ELEMENT_ID,
+    } = this.body ?? {};
+    const {
+      components: payloadComponents,
+      language: payloadLanguage,
+      rootElementId = bodyRootElementId,
+      specification: payloadSpecification,
+    } = payload;
+    const {
+      language: specificationLanguage,
+    } = payloadSpecification ?? {};
+    const language = payloadLanguage ?? specificationLanguage ?? bodyLanguage;
+    const resolvedComponents = payloadComponents?.length
+      ? payloadComponents
       : this.resolveFallbackComponents();
     const customRootBox = resolvedComponents.find(
       (item) => item.id === rootElementId && item.component === 'box',
@@ -359,7 +366,6 @@ export class ViewUca extends Uca<Body> {
     };
     this.awaitingRootCreated = true;
     this.viewRenderCompleted = false;
-    const previousComponents = this.body?.components ?? [];
     for (const previous of previousComponents) {
       if (previous.id !== rootElementId && typeof document !== 'undefined') {
         document.getElementById(previous.id)?.remove();
@@ -553,27 +559,29 @@ export class ViewUca extends Uca<Body> {
     const {
       value,
     } = signal;
-    const created = this.extractPayload<{ elementId?: string }>(value);
-    const rootElementId = this.body?.rootElementId ?? ROOT_ELEMENT_ID;
-    if (
-      this.awaitingRootCreated &&
-      created?.elementId === rootElementId
-    ) {
+    const {
+      elementId,
+    } = this.extractPayload<{ elementId?: string }>(value) ?? {};
+    const {
+      rootElementId = ROOT_ELEMENT_ID,
+    } = this.body ?? {};
+    if (this.awaitingRootCreated && elementId === rootElementId) {
       this.awaitingRootCreated = false;
       const deterministicPayload = this.pendingRenderPayload;
-      const deterministicComponents =
-        deterministicPayload?.components ?? this.resolveFallbackComponents();
+      const {
+        components: deterministicComponents = this.resolveFallbackComponents(),
+      } = deterministicPayload ?? {};
       this.pendingRenderPayload = undefined;
       this.hydrateComponents(deterministicComponents, deterministicPayload);
     } else if (
       this.activeComponent &&
-      created?.elementId === this.activeComponent.id
+      elementId === this.activeComponent.id
     ) {
       this.activeComponent = undefined;
       this.renderNextComponent();
     } else if (
-      created?.elementId &&
-      this.updatingComponentIds.has(created.elementId)
+      elementId &&
+      this.updatingComponentIds.has(elementId)
     ) {
       this.handlePrimitiveUpdated(signal);
     }
@@ -583,12 +591,15 @@ export class ViewUca extends Uca<Body> {
     const {
       value,
     } = signal;
-    const updated = this.extractPayload<{ elementId?: string }>(value);
-    if (updated?.elementId) {
-      this.updatingComponentIds.delete(updated.elementId);
-      const matched = this.body?.components?.find(
-        (item) => item.id === updated.elementId,
-      );
+    const {
+      elementId,
+    } = this.extractPayload<{ elementId?: string }>(value) ?? {};
+    const {
+      components = [],
+    } = this.body ?? {};
+    if (elementId) {
+      this.updatingComponentIds.delete(elementId);
+      const matched = components.find((item) => item.id === elementId);
       if (matched) {
         this.pulse(SignalType.COMPONENT_UPDATED, {
           component: matched.component,

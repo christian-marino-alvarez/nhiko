@@ -82,50 +82,9 @@ export interface ActiveRecognitionOptions {
   interimResults: boolean;
 }
 
-export interface TurnItemResult {
-  readonly text: string;
-  readonly isFinal: boolean;
-  readonly confidence: number;
+export interface DeltaAccumulatorState {
+  processedFinalIndex: number;
+  previousInterimWords: readonly string[];
+  latestInterimWords: readonly string[];
+  emittedInterimWordCount: number;
 }
-
-export type RecognitionStreamChunk =
-  | {
-      readonly kind: 'result';
-      readonly event: SpeechRecognitionEventLike;
-    }
-  | {
-      readonly kind: 'flush';
-    };
-
-export interface DeltaTransformState {
-  readonly turnItems: Map<number, TurnItemResult>;
-  turnResultStartIndex: number;
-  lastSeenTotalResults: number;
-  carriedFinalTranscript: string;
-  turnFinalTranscript: string;
-  latestInterimTranscript: string;
-  previousInterimTranscript: string;
-  committedWordCount: number;
-  hasEmittedTurnPrefill: boolean;
-  lastDispatchedNormalizedTurn: string;
-  lastConfidence: number;
-  silenceTimer?: ReturnType<typeof setTimeout>;
-  clausePauseTimer?: ReturnType<typeof setTimeout>;
-}
-
-export interface TurnCandidateSnapshot {
-  readonly candidateTurn: string;
-  readonly isEchoOfDispatchedTurn: boolean;
-  readonly nextFinalTranscript: string;
-  readonly nextInterimTranscript: string;
-}
-
-export interface UncommittedPhraseEvaluation {
-  readonly hasNewFinalSegment: boolean;
-  readonly shouldEmitImmediately: boolean;
-  readonly stableWords: readonly string[];
-  readonly uncommittedText: string;
-  readonly uncommittedWords: readonly string[];
-}
-
-

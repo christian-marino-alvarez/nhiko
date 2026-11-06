@@ -15,12 +15,10 @@ export const stopPayloadSchema = z
   .optional();
 
 export const transcriptDeltaSchema = z.object({
-  delta: z.string(),
-  accumulated: z.string(),
-  transcript: z.string(),
-  isFinal: z.boolean(),
-  isLast: z.boolean(),
-  confidence: z.number(),
+  kind: z.literal('delta'),
+  text: z.string(),
+  timestamp: z.number(),
+  owner: z.literal('user'),
 });
 
 export const transcriptPayloadSchema = transcriptDeltaSchema;

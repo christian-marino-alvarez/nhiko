@@ -12,6 +12,7 @@ import {
   DEFAULT_LANGUAGE,
   DEFAULT_LOCALE,
   DEFAULT_NAVIGATOR,
+  DEFAULT_REGION_BY_SUBTAG,
   DEFAULT_SCREEN,
   DEFAULT_VIEWPORT,
 } from './constants.mts';
@@ -93,6 +94,16 @@ export class Browser extends Capability<Body> {
 
   public constructor(id: string = __ID__) {
     super(id);
+  }
+
+  protected override onInnervated(): void {
+    queueMicrotask(() => {
+      if (this.target) {
+        const context = this.captureContext();
+        this.bindWindowListeners(context);
+        this.pulse(SignalType.DETECTED, context);
+      }
+    });
   }
 
   public override denervate(): void {
@@ -231,11 +242,14 @@ export class Browser extends Capability<Body> {
         onLine = true,
         userAgent = '',
       } = navigator;
-      const [locale = DEFAULT_LOCALE] = language.toLowerCase().split(/[-_]/);
+      const canonicalLanguage = this.resolveBrowserLanguage(language);
+      const [locale = DEFAULT_LOCALE] = canonicalLanguage
+        .toLowerCase()
+        .split(/[-_]/);
       navContext = {
         colorScheme: this.resolveThemePreference(),
-        language,
-        languages: languages.length ? [...languages] : [language],
+        language: canonicalLanguage,
+        languages: languages.length ? [...languages] : [canonicalLanguage],
         locale,
         maxTouchPoints,
         online: onLine,
@@ -248,6 +262,38 @@ export class Browser extends Capability<Body> {
       };
     }
     return navContext;
+  }
+
+  private resolveBrowserLanguage(preferred?: string): string {
+    const trimmed = preferred?.trim() ?? '';
+    const nav = globalThis.navigator as Navigator | undefined;
+    const browserLanguages = Array.isArray(nav?.languages)
+      ? nav.languages.map((item) => item?.trim() ?? '').filter(Boolean)
+      : [];
+    const rawCandidate =
+      trimmed ||
+      nav?.language?.trim() ||
+      browserLanguages[0] ||
+      DEFAULT_LANGUAGE;
+    const normalized = rawCandidate.replace(/_/g, '-');
+    const parts = normalized.split('-');
+    const primary = (parts[0] || DEFAULT_LOCALE).toLowerCase();
+    let resolved = normalized;
+
+    if (parts.length === 1) {
+      const regionalMatch = browserLanguages
+        .map((item) => item.replace(/_/g, '-'))
+        .find(
+          (item) =>
+            item.toLowerCase().startsWith(`${primary}-`) && item.length >= 4,
+        );
+      resolved =
+        regionalMatch ?? DEFAULT_REGION_BY_SUBTAG[primary] ?? DEFAULT_LANGUAGE;
+    } else if (parts[1]) {
+      resolved = `${primary}-${parts[1].toUpperCase()}`;
+    }
+
+    return resolved;
   }
 
   private resolveThemePreference(): 'dark' | 'light' {

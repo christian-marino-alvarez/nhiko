@@ -318,6 +318,10 @@ export const componentSchema = z.object({
     .string()
     .optional()
     .describe('Identificador snake_case de icono Material Design para symbol o action'),
+  disabled: z
+    .boolean()
+    .optional()
+    .describe('Estado deshabilitado inicial cuando el componente es action o card'),
   importance: z
     .number()
     .int()

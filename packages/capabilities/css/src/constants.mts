@@ -1,5 +1,4 @@
 import type {
-  DesignToken,
   PropertyMapping,
 } from './types.mts';
 
@@ -852,33 +851,4 @@ export const BASE_STYLES = [
   'input:focus-visible, button:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible { outline: auto; }',
   'input:disabled, button:disabled, select:disabled, textarea:disabled { cursor: not-allowed; }',
 ].join(' ');
-
-export const TOKEN_VARIABLES: Readonly<Record<string, string>> = Object.fromEntries(
-  Object.entries(DESIGN_TOKENS).flatMap(([
-    category,
-    group,
-  ]) => Object.entries(group)
-    .filter(([
-      name,
-    ]) => !name.startsWith('$'))
-    .map(([
-      name,
-      token,
-    ]) => [
-      `${category}:${name}`,
-      `var(--uca-${category}-${name}, ${String((token as DesignToken<string | number>).$value)})`,
-    ])),
-);
-
-export const TOKENS_STYLESHEET = `:root { ${DESIGN_READY_PROPERTY}: 1; ${Object.entries(DESIGN_TOKENS).flatMap(([
-  category,
-  group,
-]) => Object.entries(group)
-  .filter(([
-    name,
-  ]) => !name.startsWith('$'))
-  .map(([
-    name,
-    token,
-  ]) => `--uca-${category}-${name}: ${String((token as DesignToken<string | number>).$value)};`)).join(' ')} } ${BASE_STYLES}`;
 

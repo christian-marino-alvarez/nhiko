@@ -16,7 +16,6 @@
 ## Disposition Inputs (`inputs`)
 | Signal | Handler | DataType | Schema | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `DispositionSignal.INNERVATED` | `handleInnervated` | `DataType.BODY` | `bodySchema` | Inicializar la página de instalación (Setup) cuando se ejecuta en surface/pages/setup/index.html |
 | `SignalType.RENDER` | `handleRender` | `DataType.RENDER_PAYLOAD` | `renderPayloadSchema` | Renderizar la tarjeta de instalación y barra de progreso del modelo local |
 | `SignalType.NAVIGATE` | `handleNavigate` | `DataType.NAVIGATE_PAYLOAD` | `navigatePayloadSchema` | Navegar hacia la página de bienvenida (Onboarding) una vez verificado el modelo local |
 | `PageSignalType.RENDERED` | `handlePageRendered` | `PageDataType.BODY` | `pageBodySchema` | Delegar a ViewUca el renderizado de la tarjeta de instalación una vez asegurado #setup-root |

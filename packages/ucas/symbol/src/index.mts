@@ -21,7 +21,7 @@ import {
 import {
   DEFAULT_INTENTION,
   DEFAULT_PURPOSE,
-  resolveMaterialIconSvg,
+  MATERIAL_ICONS_SVG,
   __ID__,
 } from './constants.mts';
 import {
@@ -459,7 +459,7 @@ export class Symbol extends Uca<Body> {
     const containerElement = parentTo?.startsWith('#') ? parentTo : parentTo && `#${parentTo}`;
     const ariaLabel = description || label;
     const rawGlyph = icon || content || text || label || 'auto_awesome';
-    const resolvedSvg = resolveMaterialIconSvg(rawGlyph);
+    const resolvedSvg = this.resolveMaterialIconSvg(rawGlyph);
     return {
       attributes: {
         role: 'img',
@@ -472,6 +472,11 @@ export class Symbol extends Uca<Body> {
       elementId,
       events,
     };
+  }
+
+  private resolveMaterialIconSvg(name?: string): string | undefined {
+    const key = name?.trim().toLowerCase();
+    return key ? MATERIAL_ICONS_SVG[key] : undefined;
   }
 
   private replaceDispositionBody(body: Body): void {

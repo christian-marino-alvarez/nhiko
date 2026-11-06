@@ -16,6 +16,7 @@ export const DEFAULT_AIM_BODY = {
   language: DEFAULT_LANGUAGE,
 } as const;
 
+export const BROWSER_CAPABILITY_ID = 'browser';
 export const COMMUNICATION_CAPABILITY_ID = 'communication';
 export const ENGINE_CAPABILITY_ID = 'engine';
 export const TELEMETRY_CAPABILITY_ID = 'telemetry';

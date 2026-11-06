@@ -7,16 +7,16 @@ import {
   __ID__,
   AIM,
   DEFAULT_LANGUAGE,
+  DEFAULT_LOCALE,
   DEFAULT_SESSION_SNAPSHOT,
   FORBIDDEN_USER_NAME,
   INACTIVITY_GREETING_RESET_MS,
-  resolveBrowserLanguage,
-  resolveSummarizerOutputLanguage,
   SESSION_HISTORY_MAX_TURNS,
   SESSION_HISTORY_STORAGE_KEY,
   SESSION_SNAPSHOT_STORAGE_KEY,
   SUMMARIZER_IDLE_DEBOUNCE_MS,
   SUMMARIZER_SHARED_CONTEXT,
+  SUPPORTED_SUMMARIZER_LANGUAGES,
   type SupportedSummarizerLanguage,
 } from './constants.mts';
 import {
@@ -128,7 +128,7 @@ export class Session extends Capability<Body> {
 
   private snapshot: SessionSnapshot = {
     ...DEFAULT_SESSION_SNAPSHOT,
-    language: resolveBrowserLanguage(),
+    language: DEFAULT_LANGUAGE,
   };
   private greetingInactivityTimer?: ReturnType<typeof setTimeout>;
   private summarizerIdleTimer?: ReturnType<typeof setTimeout>;
@@ -315,8 +315,12 @@ export class Session extends Capability<Body> {
     if (Session.isOffscreenScope()) {
       this.snapshot = this.readSnapshotFromStorage(this.body?.language);
       this.scheduleGreetingInactivityTimer();
-      this.pulse(SignalType.STATE, {
-        snapshot: this.snapshot,
+      queueMicrotask(() => {
+        if (this.target) {
+          this.pulse(SignalType.STATE, {
+            snapshot: this.snapshot,
+          });
+        }
       });
     }
   }
@@ -335,9 +339,10 @@ export class Session extends Capability<Body> {
   private readSnapshotFromStorage(preferredLanguage?: string): SessionSnapshot {
     const storageKey = this.resolveStorageKey();
     const timeoutMs = this.resolveInactivityTimeoutMs();
-    const detectedLanguage = resolveBrowserLanguage(
-      preferredLanguage ?? this.body?.language,
-    );
+    const detectedLanguage =
+      preferredLanguage?.trim() ||
+      this.body?.language?.trim() ||
+      DEFAULT_LANGUAGE;
     let resolved: SessionSnapshot = {
       ...DEFAULT_SESSION_SNAPSHOT,
       language: detectedLanguage,
@@ -353,9 +358,10 @@ export class Session extends Capability<Body> {
           const saludoExpired =
             stored.saludo.value &&
             (!stored.saludo.time || now - stored.saludo.time >= timeoutMs);
-          const resolvedLanguage = resolveBrowserLanguage(
-            preferredLanguage?.trim() || detectedLanguage || stored.language,
-          );
+          const resolvedLanguage =
+            preferredLanguage?.trim() ||
+            stored.language?.trim() ||
+            detectedLanguage;
           resolved = saludoExpired
             ? {
                 ...stored,
@@ -525,12 +531,21 @@ export class Session extends Capability<Body> {
     return normalized;
   }
 
+  private static resolveSummarizerOutputLanguage(
+    language?: string,
+  ): SupportedSummarizerLanguage {
+    const normalized = language?.trim().toLowerCase() ?? DEFAULT_LOCALE;
+    const locale = (normalized.split(/[-_]/)[0] ||
+      DEFAULT_LOCALE) as SupportedSummarizerLanguage;
+    return SUPPORTED_SUMMARIZER_LANGUAGES.includes(locale) ? locale : 'es';
+  }
+
   private async updateSnapshotSummaryWithSummarizer(
     replyTo?: string,
   ): Promise<void> {
     const snapshotAtCall = this.snapshot;
     const timestampAtCall = snapshotAtCall.lastIteration?.timestamp;
-    const outputLanguage = resolveSummarizerOutputLanguage(
+    const outputLanguage = Session.resolveSummarizerOutputLanguage(
       snapshotAtCall.language,
     );
     const digestInput = Session.buildSnapshotDigestInput(snapshotAtCall);
@@ -616,7 +631,8 @@ export class Session extends Capability<Body> {
         snapshotUpdated?.language?.trim() ||
         language?.trim() ||
         this.snapshot.language ||
-        resolveBrowserLanguage(this.body?.language);
+        this.body?.language?.trim() ||
+        DEFAULT_LANGUAGE;
       const nextPresentacion = Boolean(
         this.snapshot.presentacion ||
           isPresentation ||

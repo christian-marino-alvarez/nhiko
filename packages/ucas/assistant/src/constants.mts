@@ -3,7 +3,8 @@ import {
   INACTIVITY_GREETING_RESET_MS,
   SESSION_SNAPSHOT_STORAGE_KEY,
 } from '@nhiko/capability-session/constants';
-import type { AssistantAction } from './schema.mts';
+import type { AssistantAction, Body } from './schema.mts';
+import { Status } from './types.mts';
 
 export {
   DEFAULT_SESSION_SNAPSHOT,
@@ -23,6 +24,8 @@ export const SPEECH_RECOGNITION_CAPABILITY_ID = 'speech-recognition';
 
 export const SPEECH_SYNTHESIS_CAPABILITY_ID = 'speech-synthesis';
 
+export const STREAM_TRANSFORMER_CAPABILITY_ID = 'stream-transformer';
+
 export const TELEMETRY_CAPABILITY_ID = 'telemetry';
 
 export const DEFAULT_LANGUAGE = 'es-ES';
@@ -30,6 +33,10 @@ export const DEFAULT_LANGUAGE = 'es-ES';
 export const DEFAULT_LOCALE = 'es';
 
 export const DEFAULT_IMAGINATION = 0.2;
+
+export const VOICE_TURN_SILENCE_MS = 1100;
+
+export const VOICE_TURN_BUFFER_HIGH_WATER_MARK = 64;
 
 export const DEFAULT_PURPOSE =
   'Actuar como Nhiko, un asesor inmobiliario personal sereno, directo, analítico y honesto que acompaña al participante de tú a tú en el navegador para buscar, comparar y elegir vivienda.';
@@ -69,76 +76,29 @@ export const DEFAULT_LIMITS: readonly string[] = [
   'Extracción de criterios (snapshotUpdated.requisitos): reflejar en snapshotUpdated.requisitos los criterios inmobiliarios mencionados en userText (operacion: "compra"|"alquiler", zona, provincia, barrio, tiposVivienda: ["piso"|"atico"|"duplex"|"estudio"|"chalet"|"adosado"|"bajo"|"loft"], metros, numeroHabitaciones, numeroBanos, presupuestoMax, presupuestoMin, estado: "obra_nueva"|"buen_estado"|"a_reformar", extras: ["garaje"|"terraza"|"ascensor"|"piscina"|"trastero"|"exterior"|"amueblado"|"aire_acondicionado"|"calefaccion"|"jardin"|"balcon"]), o [] si en este turno no se mencionan requisitos de vivienda',
 ] as const;
 
-export const buildPresentationLimits = (
-  language?: string,
-): readonly string[] => {
-  const activeLanguage = language?.trim() || DEFAULT_LANGUAGE;
-  return [
-    ...DEFAULT_LIMITS,
-    `Expresar íntegramente speakText en el idioma correspondiente al identificador regional "${activeLanguage}"`,
-  ];
-};
+export const DEFAULT_OUTPUT_FORMAT_INSTRUCTION =
+  'FORMATO JSON DE SALIDA OBLIGATORIO (emitir SIEMPRE "speakText" como primera propiedad antes de "snapshotUpdated"): {"speakText":"...","snapshotUpdated":{"userName":"...","requisitos":[...]}}';
 
-export const buildAssistantSystemInstruction = (language?: string): string => {
-  const rules = buildPresentationLimits(language)
-    .map((rule, index) => `${index + 1}. ${rule}.`)
-    .join('\n');
-  return [
-    `PROPÓSITO: ${DEFAULT_PURPOSE}`,
-    `PERSONALIDAD: ${JSON.stringify(DEFAULT_PERSONALITY)}`,
-    `INTENCIÓN: ${DEFAULT_INTERACTION_INTENTION}`,
-    `LÍMITES ONTOLÓGICOS:\n${rules}`,
-    'FORMATO JSON DE SALIDA OBLIGATORIO (emitir SIEMPRE "speakText" como primera propiedad antes de "snapshotUpdated"): {"speakText":"...","snapshotUpdated":{"userName":"...","requisitos":[...]}}',
-  ].join('\n\n');
-};
-
-export const DEFAULT_SYSTEM_INSTRUCTION =
-  buildAssistantSystemInstruction(DEFAULT_LANGUAGE);
-
-export const DEFAULT_REGION_BY_SUBTAG: Readonly<Record<string, string>> = {
-  de: 'de-DE',
-  en: 'en-US',
-  es: 'es-ES',
-  fr: 'fr-FR',
-  it: 'it-IT',
-  pt: 'pt-PT',
-} as const;
-
-export const resolveBrowserLanguage = (preferred?: string): string => {
-  const trimmed = preferred?.trim() ?? '';
-  const nav = globalThis.navigator as Navigator | undefined;
-  const browserLanguages = Array.isArray(nav?.languages)
-    ? nav.languages.map((item) => item?.trim() ?? '').filter(Boolean)
-    : [];
-  const rawCandidate =
-    trimmed ||
-    nav?.language?.trim() ||
-    browserLanguages[0] ||
-    DEFAULT_LANGUAGE;
-  const normalized = rawCandidate.replace(/_/g, '-');
-  const parts = normalized.split('-');
-  const primary = (parts[0] || 'es').toLowerCase();
-  let resolved = normalized;
-
-  if (parts.length === 1) {
-    const regionalMatch = browserLanguages
-      .map((item) => item.replace(/_/g, '-'))
-      .find(
-        (item) =>
-          item.toLowerCase().startsWith(`${primary}-`) && item.length >= 4,
-      );
-    resolved =
-      regionalMatch ?? DEFAULT_REGION_BY_SUBTAG[primary] ?? DEFAULT_LANGUAGE;
-  } else if (parts[1]) {
-    resolved = `${primary}-${parts[1].toUpperCase()}`;
-  }
-
-  return resolved;
-};
-
-export const DEFAULT_AIM_BODY = {
+export const DEFAULT_AIM_BODY: Body = {
+  actions: [...DEFAULT_ACTIONS],
+  autoListen: false,
   context: DEFAULT_CONTEXT,
+  greetingSyncPending: false,
+  heading: ASSISTANT_NAME,
   imagination: DEFAULT_IMAGINATION,
-  language: resolveBrowserLanguage(),
+  language: DEFAULT_LANGUAGE,
+  listening: false,
+  openingSpoken: false,
   personality: DEFAULT_PERSONALITY,
-} as const;
+  preparing: false,
+  processingTurn: false,
+  promptReady: false,
+  snapshot: {
+    ...DEFAULT_SESSION_SNAPSHOT,
+    language: DEFAULT_LANGUAGE,
+  },
+  speaking: false,
+  speechReady: false,
+  status: Status.IDLE,
+  turnPrefilled: false,
+};

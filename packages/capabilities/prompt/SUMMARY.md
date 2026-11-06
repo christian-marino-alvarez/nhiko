@@ -22,7 +22,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `SignalType.PREPARE` | `handlePrepare` | `DataType.PREPARE_PAYLOAD` | `preparePayloadSchema` | Verificar la disponibilidad del modelo local LanguageModel, iniciar su descarga/preparación y emitir el progreso (0..100%) |
 | `SignalType.INFER` | `handleInfer` | `DataType.INFER_PAYLOAD` | `inferPayloadSchema` | Ejecutar inferencia estructurada local con Chrome Built-in AI (Prompt API) |
-| `SignalType.STREAM` | `handleStream` | `DataType.INFER_PAYLOAD` | `inferPayloadSchema` | Prefiltrar en la KV-cache (`session.append`) el contrato ontológico completo + `sessionSnapshot` + primera delta de frase (`isLast: false`), añadir deltas de frase subsiguientes y ejecutar `promptStreaming` al cerrar (`isLast: true`) enviando solo `userTextDelta` de cierre y `userText` completo |
+| `SignalType.STREAM` | `handleStream` | `DataType.INFER_PAYLOAD` | `inferPayloadSchema` | Si recibe `stream: ReadableStream<PromptDeltaChunk>` (`{ delta, accumulated, isLast }`), lo consume chunk a chunk: `isLast: false` → `session.append` (prefill KV-cache), `isLast: true` → `promptStreaming` con `userText` completo. Sin `stream`, mantiene el modo por señal (`isLast: false` append / `isLast: true` request) |
 | `SignalType.ABORT` | `handleAbort` | `DataType.ABORT_PAYLOAD` | `abortPayloadSchema` | Abortar la petición de inferencia activa |
 
 ## Disposition Outputs (`outputs`)
@@ -40,7 +40,7 @@
 - `language`: `z.string().optional()`
 - `imagination`: `z.number().optional()`
 - `systemInstruction`: `z.string().optional()`
-- **Additional Schemas**: `jsonSchema`, `contractSchema` (includes `purpose`, `personality`, `intention`, `goal`, `limits`, `imagination`, `outputSchema`, `context`, `systemInstruction`), `inferPayloadSchema` (supports `delta`, `accumulated`, `isLast`), `streamMetricsSchema`, `firstChunkResultSchema`, `inferResultSchema`, `streamResultSchema`, `abortPayloadSchema`, `preparePayloadSchema`, `progressResultSchema`, `availabilityResultSchema`, `errorPayloadSchema`
+- **Additional Schemas**: `jsonSchema`, `contractSchema` (includes `purpose`, `personality`, `intention`, `goal`, `limits`, `imagination`, `outputSchema`, `context`, `systemInstruction`), `promptDeltaChunkSchema` (`{ delta, accumulated, isLast }`), `inferPayloadSchema` (supports `delta`, `accumulated`, `isLast`, `stream`), `streamMetricsSchema`, `firstChunkResultSchema`, `inferResultSchema`, `streamResultSchema`, `abortPayloadSchema`, `preparePayloadSchema`, `progressResultSchema`, `availabilityResultSchema`, `errorPayloadSchema`
 
 ## Mandatory Invariants
 - **1 Handler = 1 Pulse**: Every `handle*` method must emit at most one `this.pulse(...)` (or `this.updateDispositionBody(...)`, chaining the next pulse in `handleUpdated`).

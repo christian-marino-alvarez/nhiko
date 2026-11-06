@@ -10,7 +10,6 @@ import {
   DEFAULT_IMAGINATION,
   DEFAULT_LANGUAGE,
   DEFAULT_TOP_K,
-  serializeRequest,
   SYSTEM_INSTRUCTION,
   UNSUPPORTED_SCHEMA_KEYS,
 } from './constants.mts';
@@ -30,7 +29,9 @@ import {
   DataType,
   SignalType,
   type Body,
+  type Contract,
   type InferPayload,
+  type PromptDeltaChunk,
   type StreamMetrics,
 } from './types.mts';
 
@@ -315,6 +316,33 @@ export class Prompt extends Capability<Body> {
     );
   }
 
+  private static serializeRequest(payload: Contract): string {
+    const {
+      context,
+      goal,
+      intention,
+      limits,
+      personality,
+      purpose,
+    } = payload;
+    return JSON.stringify({
+      ...(intention || limits || goal || personality ? { purpose } : {}),
+      ...(personality && {
+        personality,
+      }),
+      ...(intention && {
+        intention,
+      }),
+      ...(goal && {
+        goal,
+      }),
+      ...(limits && {
+        limits,
+      }),
+      ...(context !== undefined ? { context } : { purpose }),
+    });
+  }
+
   protected override onInnervated(): void {
     if (!Prompt.isOffscreenScope()) {
       void this.emitAvailability();
@@ -547,6 +575,52 @@ export class Prompt extends Capability<Body> {
     }
   }
 
+  private onPromptDeltaChunk(
+    payload: InferPayload,
+    replyTo: string | undefined,
+    chunk: PromptDeltaChunk,
+  ): void {
+    const {
+      accumulated = '',
+      delta = '',
+      isLast = false,
+    } = chunk ?? {};
+    const rawContext =
+      payload.context && typeof payload.context === 'object'
+        ? { ...(payload.context as Record<string, unknown>) }
+        : {};
+    const stepPayload: InferPayload = {
+      ...payload,
+      accumulated,
+      context: {
+        ...rawContext,
+        ...(accumulated ? { userText: accumulated } : {}),
+      },
+      delta,
+      isLast,
+      stream: undefined,
+    };
+
+    if (isLast) {
+      this.executeStream(stepPayload, replyTo);
+    } else {
+      this.stageIntermediateDelta(stepPayload);
+    }
+  }
+
+  private consumeDeltaInputStream(
+    payload: InferPayload,
+    stream: ReadableStream<PromptDeltaChunk>,
+    replyTo?: string,
+  ): void {
+    const writable = new WritableStream<PromptDeltaChunk>({
+      write: (chunk) => this.onPromptDeltaChunk(payload, replyTo, chunk),
+    });
+    void stream.pipeTo(writable).catch(() => {
+      // Ignore stream close or abort
+    });
+  }
+
   private handleStream(signal: Signal): void {
     const {
       source: replyTo,
@@ -556,6 +630,12 @@ export class Prompt extends Capability<Body> {
     const parsed = inferPayloadSchema.safeParse(rawPayload);
     if (!parsed.success) {
       this.emitError('Invalid stream payload', parsed.error.issues, replyTo);
+    } else if (parsed.data.stream instanceof ReadableStream) {
+      this.consumeDeltaInputStream(
+        parsed.data,
+        parsed.data.stream as ReadableStream<PromptDeltaChunk>,
+        replyTo,
+      );
     } else if (parsed.data.isLast === false) {
       this.stageIntermediateDelta(parsed.data);
     } else {
@@ -605,7 +685,7 @@ export class Prompt extends Capability<Body> {
                     ? { ...(payload.context as Record<string, unknown>) }
                     : {};
                 delete rawContext.userText;
-                appendContent = serializeRequest({
+                appendContent = Prompt.serializeRequest({
                   ...payload,
                   context: {
                     ...rawContext,
@@ -699,7 +779,7 @@ export class Prompt extends Capability<Body> {
         ? (payload.context as Record<string, unknown>)
         : undefined;
     const closingDelta = payload.delta?.trim() ?? '';
-    let fullInput = serializeRequest(payload);
+    let fullInput = Prompt.serializeRequest(payload);
     const responseConstraint = Prompt.resolveResponseConstraint(
       payload.outputSchema,
     );
@@ -782,19 +862,20 @@ export class Prompt extends Capability<Body> {
               if (chunkTimer !== undefined) {
                 clearTimeout(chunkTimer);
               }
-              if (done || accumulated.length >= 1200) {
+              if (done) {
                 reader.releaseLock();
                 completeTurnOnSession();
                 const totalDurationMs = Prompt.roundMs(
                   Prompt.nowMs() - requestStartTime,
                 );
-                onMetrics?.({
+                const metrics: StreamMetrics = {
                   chunkCount,
                   firstChunkMs,
                   sessionAcquireMs,
                   totalChars: accumulated.length,
                   totalDurationMs,
-                });
+                };
+                onMetrics?.(metrics);
                 controller.close();
                 chunkEnqueued = true;
               } else {
@@ -1289,7 +1370,12 @@ export class Prompt extends Capability<Body> {
     replyTo?: string,
     metrics?: StreamMetrics,
   ): void {
-    const parsedJson = Prompt.parseJsonOutput(response);
+    let parsedJson: unknown;
+    try {
+      parsedJson = Prompt.parseJsonOutput(response);
+    } catch {
+      parsedJson = undefined;
+    }
     const validated = Prompt.validateOutput(payload.outputSchema, parsedJson);
     if (!validated.ok) {
       this.emitError('Output validation failed', validated.issues, replyTo);

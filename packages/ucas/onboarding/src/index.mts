@@ -26,6 +26,7 @@ import {
   type EventContext as ViewEventContext,
   type RenderPayload as ViewRenderPayload,
   type UpdateComponentPayload as ViewUpdateComponentPayload,
+  type ViewComponent,
 } from '@nhiko/uca-view/types';
 import {
   DispositionSignal,
@@ -39,21 +40,25 @@ import {
   __ID__,
   ACTION_ELEMENT_ID,
   BROWSER_CAPABILITY_ID,
-  buildOnboardingComponents,
-  buildOnboardingLimits,
   DEFAULT_AIM_BODY,
   DEFAULT_AIM_DESCRIPTION,
+  DEFAULT_COMPONENTS,
   DEFAULT_LIMITS,
+  DEFAULT_LOCALE,
   DEFAULT_NAMESPACE,
   DEFAULT_PURPOSE,
   DEFAULT_SPECIFICATION,
   DEFAULT_STATUS,
   DEFAULT_TITLE,
+  ENGINE_ICON_ELEMENT_ID,
+  ENGINE_LABEL_ELEMENT_ID,
   MESSAGE_ELEMENT_ID,
+  ONBOARDING_COPY_BY_LOCALE,
   PAGE_CAPABILITY_ID,
   PRESENTING_STATUS,
+  PRIVACY_ICON_ELEMENT_ID,
+  PRIVACY_LABEL_ELEMENT_ID,
   READY_STATUS,
-  resolveOnboardingCopy,
   ROOT_ELEMENT_ID,
   SETUP_PAGE_PATH,
   STATUS_ICON_ELEMENT_ID,
@@ -61,6 +66,7 @@ import {
   TELEMETRY_CAPABILITY_ID,
   TITLE_ELEMENT_ID,
   VIEW_UCA_ID,
+  type OnboardingCopy,
 } from './constants.mts';
 import {
   bodySchema,
@@ -94,14 +100,6 @@ export class OnboardingUca extends Uca<Body> {
     },
     reactTo: OnboardingUca.resolveReactTo(),
     inputs: [
-      {
-        signal: DispositionSignal.INNERVATED,
-        type: DataType.BODY,
-        schema: bodySchema,
-        description:
-          'Inicializar la página de bienvenida (Onboarding) cuando se ejecuta en surface/pages/onboarding/index.html',
-        handler: OnboardingUca.prototype.handleInnervated,
-      },
       {
         signal: SignalType.RENDER,
         type: DataType.RENDER_PAYLOAD,
@@ -232,7 +230,7 @@ export class OnboardingUca extends Uca<Body> {
   private pendingComponentUpdates: ViewUpdateComponentPayload[] = [];
   private activeComponentUpdate = false;
   private pendingPresentedPayload?: PresentPayload;
-  private awaitingBrowserForPageRender = false;
+  private awaitingBrowserForPageRender = true;
   private browserLanguage?: string;
   private redirectingToSetup = false;
   private warmupReady = false;
@@ -280,9 +278,7 @@ export class OnboardingUca extends Uca<Body> {
           PageSignalType.RENDERED,
           PageSignalType.NAVIGATED,
           ...viewReactTo.filter(
-            (signal) =>
-              signal !== DispositionSignal.INNERVATED &&
-              signal !== DispositionSignal.UPDATED,
+            (signal) => signal !== DispositionSignal.UPDATED,
           ),
           ViewSignalType.RENDERED,
           ViewSignalType.COMPONENT_UPDATED,
@@ -388,39 +384,68 @@ export class OnboardingUca extends Uca<Body> {
     overrides?: readonly string[],
     language?: string,
   ): readonly string[] {
-    return overrides ?? buildOnboardingLimits(language);
+    return overrides ?? this.buildOnboardingLimits(language);
   }
 
-  private handleInnervated(): void {
-    if (OnboardingUca.isOnboardingPage()) {
-      this.warmupReady = false;
-      this.viewRendered = false;
-      this.isPresentedView = false;
-      this.pendingComponentUpdates = [];
-      this.activeComponentUpdate = false;
-      this.pendingPresentedPayload = undefined;
-      this.awaitingBrowserForPageRender = true;
-      this.pulse(
-        BrowserSignalType.DETECT,
-        {},
-        `${this.id}:${BROWSER_CAPABILITY_ID}`,
-      );
-    }
+  private resolveOnboardingCopy(language?: string): OnboardingCopy {
+    const normalized = language?.trim().toLowerCase() ?? DEFAULT_LOCALE;
+    const locale = normalized.split('-')[0] || DEFAULT_LOCALE;
+    return (
+      ONBOARDING_COPY_BY_LOCALE[locale] ??
+      ONBOARDING_COPY_BY_LOCALE[DEFAULT_LOCALE]
+    );
+  }
+
+  private buildOnboardingLimits(language?: string): readonly string[] {
+    const copy = this.resolveOnboardingCopy(language);
+    return [
+      DEFAULT_LIMITS[0],
+      DEFAULT_LIMITS[1],
+      `Dentro de la tarjeta incluir en orden: picture#onboarding-logo centrado, insignias (${copy.privacyBadge} y ${copy.engineBadge}), heading#onboarding-title ("${copy.readyHeading}"), paragraph#onboarding-message ("${copy.readyMessage}") y action#onboarding-action (inicialmente "${copy.loadingActionLabel}" durante warmup y "${copy.actionLabel}" cuando esté listo)`,
+    ];
+  }
+
+  private buildOnboardingComponents(language?: string): readonly ViewComponent[] {
+    const copy = this.resolveOnboardingCopy(language);
+    const localizedById: Readonly<Record<string, Partial<ViewComponent>>> = {
+      [ACTION_ELEMENT_ID]: { content: copy.loadingActionLabel },
+      [ENGINE_ICON_ELEMENT_ID]: { label: copy.engineBadge },
+      [ENGINE_LABEL_ELEMENT_ID]: { content: copy.engineBadge },
+      [MESSAGE_ELEMENT_ID]: { content: copy.readyMessage },
+      [PRIVACY_ICON_ELEMENT_ID]: { label: copy.privacyBadge },
+      [PRIVACY_LABEL_ELEMENT_ID]: { content: copy.privacyBadge },
+      [STATUS_ICON_ELEMENT_ID]: { label: copy.loadingStatusLabel },
+      [STATUS_TEXT_ELEMENT_ID]: { content: copy.loadingStatusLabel },
+      [TITLE_ELEMENT_ID]: { content: copy.readyHeading },
+    };
+    return DEFAULT_COMPONENTS.map((component) => ({
+      ...component,
+      ...localizedById[component.id],
+    }));
   }
 
   private handleBrowserDetected(signal: Signal): void {
     const {
       value,
     } = signal;
-    const context = this.extractPayload<BrowserContext>(value);
-    const detectedLanguage = context?.browser?.language;
+    const {
+      browser,
+    } = this.extractPayload<BrowserContext>(value) ?? {};
+    const {
+      language: detectedLanguage,
+    } = browser ?? {};
+    const {
+      language: bodyLanguage,
+      rootElementId = ROOT_ELEMENT_ID,
+      title: bodyTitle,
+    } = this.body ?? {};
     if (detectedLanguage) {
       this.browserLanguage = detectedLanguage;
     }
     if (this.awaitingBrowserForPageRender && OnboardingUca.isOnboardingPage()) {
       this.awaitingBrowserForPageRender = false;
-      const language = this.browserLanguage ?? this.body?.language;
-      const copy = resolveOnboardingCopy(language);
+      const language = this.browserLanguage ?? bodyLanguage;
+      const copy = this.resolveOnboardingCopy(language);
       this.pendingDemand = this.createViewDemand({
         language,
         status: READY_STATUS,
@@ -429,9 +454,9 @@ export class OnboardingUca extends Uca<Body> {
       this.pulse(
         PageSignalType.RENDER,
         {
-          rootElementId: this.body?.rootElementId ?? ROOT_ELEMENT_ID,
+          rootElementId,
           status: READY_STATUS,
-          title: this.body?.title ?? copy.title,
+          title: bodyTitle ?? copy.title,
         },
         `${this.id}:${PAGE_CAPABILITY_ID}`,
       );
@@ -442,8 +467,12 @@ export class OnboardingUca extends Uca<Body> {
     const {
       value,
     } = signal;
-    const context = this.extractPayload<BrowserContext>(value);
-    const detectedLanguage = context?.browser?.language;
+    const {
+      browser,
+    } = this.extractPayload<BrowserContext>(value) ?? {};
+    const {
+      language: detectedLanguage,
+    } = browser ?? {};
     if (detectedLanguage) {
       this.browserLanguage = detectedLanguage;
     }
@@ -453,10 +482,20 @@ export class OnboardingUca extends Uca<Body> {
     const {
       value,
     } = signal;
+    const {
+      language: bodyLanguage,
+      rootElementId: bodyRootElementId = ROOT_ELEMENT_ID,
+      status: bodyStatus = READY_STATUS,
+      title: bodyTitle,
+    } = this.body ?? {};
     const incoming = this.extractPayload<RenderPayload>(value) ?? {};
-    const language =
-      incoming.language ?? this.browserLanguage ?? this.body?.language;
-    const copy = resolveOnboardingCopy(language);
+    const {
+      language = this.browserLanguage ?? bodyLanguage,
+      rootElementId = bodyRootElementId,
+      status = bodyStatus,
+      title: incomingTitle,
+    } = incoming;
+    const copy = this.resolveOnboardingCopy(language);
     this.pendingDemand = this.createViewDemand({
       ...incoming,
       language,
@@ -464,12 +503,9 @@ export class OnboardingUca extends Uca<Body> {
     this.pulse(
       PageSignalType.RENDER,
       {
-        rootElementId:
-          incoming.rootElementId ??
-          this.body?.rootElementId ??
-          ROOT_ELEMENT_ID,
-        status: incoming.status ?? this.body?.status ?? READY_STATUS,
-        title: incoming.title ?? this.body?.title ?? copy.title,
+        rootElementId,
+        status,
+        title: incomingTitle ?? bodyTitle ?? copy.title,
       },
       `${this.id}:${PAGE_CAPABILITY_ID}`,
     );
@@ -490,16 +526,24 @@ export class OnboardingUca extends Uca<Body> {
   private createViewDemand(overrides?: RenderPayload): ViewRenderPayload {
     const {
       language: bodyLanguage,
-      rootElementId = ROOT_ELEMENT_ID,
+      rootElementId: bodyRootElementId = ROOT_ELEMENT_ID,
       skeletonText: bodySkeletonText,
     } = this.body ?? {};
-    const language =
-      overrides?.language ?? this.browserLanguage ?? bodyLanguage;
-    const skeletonText = overrides?.skeletonText ?? bodySkeletonText;
-    const copy = resolveOnboardingCopy(language);
-    const limits = this.resolveLimits(overrides?.limits, language);
+    const {
+      components: overrideComponents,
+      intention = DEFAULT_AIM_DESCRIPTION,
+      language = this.browserLanguage ?? bodyLanguage,
+      limits: overrideLimits,
+      purpose = this.purpose,
+      rootElementId = bodyRootElementId,
+      skeletonText = bodySkeletonText,
+      specification: overrideSpecification,
+      title: overrideTitle,
+    } = overrides ?? {};
+    const copy = this.resolveOnboardingCopy(language);
+    const limits = this.resolveLimits(overrideLimits, language);
     const components =
-      overrides?.components ?? buildOnboardingComponents(language);
+      overrideComponents ?? this.buildOnboardingComponents(language);
     const defaultSpecification = {
       ...DEFAULT_SPECIFICATION,
       ...(language && { language }),
@@ -508,22 +552,25 @@ export class OnboardingUca extends Uca<Body> {
     };
     return {
       components,
-      intention: overrides?.intention ?? DEFAULT_AIM_DESCRIPTION,
+      intention,
       ...(language && { language }),
       limits,
-      purpose: overrides?.purpose ?? this.purpose,
-      rootElementId: overrides?.rootElementId ?? rootElementId,
+      purpose,
+      rootElementId,
       ...(skeletonText && { skeletonText }),
-      specification: overrides?.specification ?? defaultSpecification,
-      title: overrides?.title ?? copy.title,
+      specification: overrideSpecification ?? defaultSpecification,
+      title: overrideTitle ?? copy.title,
     };
   }
 
   private handleViewRendered(): void {
     if (OnboardingUca.isOnboardingPage()) {
+      const {
+        language: bodyLanguage,
+      } = this.body ?? {};
       this.viewRendered = true;
       if (this.warmupReady) {
-        const language = this.browserLanguage ?? this.body?.language;
+        const language = this.browserLanguage ?? bodyLanguage;
         this.syncActionButtonState(language);
       }
       this.pulse(SignalType.RENDERED, {
@@ -539,9 +586,12 @@ export class OnboardingUca extends Uca<Body> {
       const {
         value,
       } = signal;
-      const payload = this.extractPayload<ReadyPayload>(value);
-      const language =
-        payload?.language ?? this.browserLanguage ?? this.body?.language;
+      const {
+        language: bodyLanguage,
+      } = this.body ?? {};
+      const {
+        language = this.browserLanguage ?? bodyLanguage,
+      } = this.extractPayload<ReadyPayload>(value) ?? {};
       this.warmupReady = true;
       if (this.viewRendered) {
         this.syncActionButtonState(language);
@@ -585,7 +635,7 @@ export class OnboardingUca extends Uca<Body> {
   }
 
   private syncActionButtonState(language?: string): void {
-    const copy = resolveOnboardingCopy(language);
+    const copy = this.resolveOnboardingCopy(language);
     const statusIcon = this.warmupReady ? 'verified_user' : 'hourglass_top';
     const statusText = this.warmupReady
       ? copy.readyStatusLabel
@@ -653,16 +703,21 @@ export class OnboardingUca extends Uca<Body> {
       const {
         value,
       } = signal;
+      const {
+        language: bodyLanguage,
+      } = this.body ?? {};
       const eventContext = this.extractPayload<ViewEventContext>(value);
       if (eventContext) {
+        const {
+          context,
+        } = eventContext;
         this.pulse(SignalType.EVENT, {
           ...eventContext,
           context: {
-            ...(typeof eventContext.context === 'object' &&
-            eventContext.context !== null
-              ? (eventContext.context as Record<string, unknown>)
+            ...(typeof context === 'object' && context !== null
+              ? (context as Record<string, unknown>)
               : {}),
-            language: this.browserLanguage ?? this.body?.language,
+            language: this.browserLanguage ?? bodyLanguage,
           },
         });
       }
@@ -674,28 +729,36 @@ export class OnboardingUca extends Uca<Body> {
       const {
         value,
       } = signal;
+      const {
+        language: bodyLanguage,
+      } = this.body ?? {};
       const payload = this.extractPayload<PresentPayload>(value);
       if (payload) {
-        const language =
-          payload.language ?? this.browserLanguage ?? this.body?.language;
-        const copy = resolveOnboardingCopy(language);
+        const {
+          heading,
+          language = this.browserLanguage ?? bodyLanguage,
+          presentation,
+          speakText,
+          userText,
+        } = payload;
+        const copy = this.resolveOnboardingCopy(language);
         this.isPresentedView = true;
         this.pendingPresentedPayload = {
-          heading: payload.heading,
+          heading,
           language,
-          presentation: payload.presentation,
-          speakText: payload.speakText,
-          userText: payload.userText,
+          presentation,
+          speakText,
+          userText,
         };
         this.enqueueComponentUpdates([
           {
             component: 'heading',
-            content: payload.heading,
+            content: heading,
             id: TITLE_ELEMENT_ID,
           },
           {
             component: 'paragraph',
-            content: payload.presentation,
+            content: presentation,
             id: MESSAGE_ELEMENT_ID,
           },
           {

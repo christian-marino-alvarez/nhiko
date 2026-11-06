@@ -1,5 +1,3 @@
-import type { Contract } from './types.mts';
-
 export const __ID__ = 'prompt';
 
 export const AIM =
@@ -28,31 +26,4 @@ export const UNSUPPORTED_SCHEMA_KEYS: ReadonlySet<string> = new Set([
   'default',
   'examples',
 ]);
-
-export const serializeRequest = (payload: Contract): string => {
-  const {
-    context,
-    goal,
-    intention,
-    limits,
-    personality,
-    purpose,
-  } = payload;
-  return JSON.stringify({
-    ...(intention || limits || goal || personality ? { purpose } : {}),
-    ...(personality && {
-      personality,
-    }),
-    ...(intention && {
-      intention,
-    }),
-    ...(goal && {
-      goal,
-    }),
-    ...(limits && {
-      limits,
-    }),
-    ...(context !== undefined ? { context } : { purpose }),
-  });
-};
 

@@ -9,6 +9,7 @@ export type {
   InferResult,
   PreparePayload,
   ProgressResult,
+  PromptDeltaChunk,
   StreamMetrics,
   StreamResult,
 } from './schema.mts';

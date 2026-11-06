@@ -13,6 +13,7 @@ export type {
   ListenPayload,
   PreparePayload,
   PresentedPayload,
+  PromptDeltaChunk,
   ReadyPayload,
   RespondedPayload,
   SaludoState,
@@ -46,4 +47,47 @@ export enum DataType {
   PRESENTED_PAYLOAD = 'PresentedPayload',
   RESPONDED_PAYLOAD = 'RespondedPayload',
   ERROR_PAYLOAD = 'ErrorPayload',
+}
+
+export enum Status {
+  IDLE = 'idle',
+  WARMING_PROMPT = 'warming-prompt',
+  WARMING_INFER = 'warming-infer',
+  WARMING_CHUNK = 'warming-chunk',
+  WARMING_SPEECH = 'warming-speech',
+  SPEECH_READY = 'speech-ready',
+  READY = 'ready',
+  SESSION_HYDRATED = 'session-hydrated',
+  SESSION_EXPIRED = 'session-expired',
+  SESSION_SYNCED = 'session-synced',
+  STREAMING_INTRODUCE = 'streaming-introduce',
+  STREAMING_INTERACT = 'streaming-interact',
+  SHARING_TRANSCRIPT_STREAM = 'sharing-transcript-stream',
+  CHUNK_INTRODUCE = 'chunk-introduce',
+  CHUNK_INTERACT = 'chunk-interact',
+  SPEAKING_GREETING = 'speaking-greeting',
+  SPEAKING_INTRODUCE = 'speaking-introduce',
+  SPEAKING_INTERACT = 'speaking-interact',
+  SPEECH_STARTED = 'speech-started',
+  SPEECH_FINISHED = 'speech-finished',
+  SPEECH_STOPPED = 'speech-stopped',
+  SPEECH_ERROR = 'speech-error',
+  SYNCING_GREETING = 'syncing-greeting',
+  SYNCING_INTRODUCE = 'syncing-introduce',
+  SYNCING_INTERACT = 'syncing-interact',
+  PRESENTED = 'presented',
+  RESPONDED = 'responded',
+  STARTING_LISTEN = 'starting-listen',
+  STOPPING_LISTEN = 'stopping-listen',
+  PAUSING_LISTEN_FOR_SPEECH = 'pausing-listen-for-speech',
+  STOPPING_SPEECH = 'stopping-speech',
+  LISTENING_STARTED = 'listening-started',
+  LISTENING_STOPPED = 'listening-stopped',
+  ERROR = 'error',
+}
+
+export interface VoiceTurnStreamState {
+  accumulated: string;
+  isSharedWithPrompt: boolean;
+  silenceTimer?: ReturnType<typeof setTimeout>;
 }

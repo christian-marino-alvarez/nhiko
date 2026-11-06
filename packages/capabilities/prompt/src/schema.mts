@@ -23,12 +23,19 @@ export const contractSchema = z.object({
   systemInstruction: z.string().optional().describe('Instrucción de sistema para la sesión de LanguageModel'),
 });
 
+export const promptDeltaChunkSchema = z.object({
+  delta: z.string(),
+  accumulated: z.string(),
+  isLast: z.boolean(),
+});
+
 export const inferPayloadSchema = contractSchema.extend({
   sessionId: z.string().optional(),
   streamId: z.string().optional(),
   delta: z.string().optional(),
   accumulated: z.string().optional(),
   isLast: z.boolean().optional(),
+  stream: z.instanceof(ReadableStream).optional(),
 });
 
 export const streamMetricsSchema = z.object({
@@ -104,6 +111,7 @@ export const bodySchema = z.object({
 });
 
 export type Contract = z.infer<typeof contractSchema>;
+export type PromptDeltaChunk = z.infer<typeof promptDeltaChunkSchema>;
 export type InferPayload = z.infer<typeof inferPayloadSchema>;
 export type StreamMetrics = z.infer<typeof streamMetricsSchema>;
 export type FirstChunkResult = z.infer<typeof firstChunkResultSchema>;

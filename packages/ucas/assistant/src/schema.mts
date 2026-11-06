@@ -173,6 +173,12 @@ export const errorPayloadSchema = z.object({
   context: z.unknown().optional(),
 });
 
+export const promptDeltaChunkSchema = z.object({
+  accumulated: z.string(),
+  delta: z.string(),
+  isLast: z.boolean(),
+});
+
 export const bodySchema = z.object({
   id: z.string().optional(),
   source: z.string().optional(),
@@ -183,15 +189,28 @@ export const bodySchema = z.object({
   personality: assistantPersonalitySchema.optional(),
   userName: z.string().optional(),
   snapshot: sessionSnapshotSchema.optional(),
+  snapshotUpdated: snapshotUpdatedSchema.optional(),
+  transcriptStream: z.instanceof(ReadableStream).optional(),
   userText: z.string().optional(),
   speakText: z.string().optional(),
   actions: z.array(assistantActionSchema).optional(),
   heading: z.string().optional(),
   presentation: z.string().optional(),
+  promptReady: z.boolean().optional(),
+  speechReady: z.boolean().optional(),
+  preparing: z.boolean().optional(),
+  listening: z.boolean().optional(),
+  speaking: z.boolean().optional(),
+  autoListen: z.boolean().optional(),
+  openingSpoken: z.boolean().optional(),
+  greetingSyncPending: z.boolean().optional(),
+  turnPrefilled: z.boolean().optional(),
+  processingTurn: z.boolean().optional(),
 });
 
 export type AssistantAction = z.infer<typeof assistantActionSchema>;
 export type AssistantPersonality = z.infer<typeof assistantPersonalitySchema>;
+export type PromptDeltaChunk = z.infer<typeof promptDeltaChunkSchema>;
 export type {
   FavoritePage,
   HousingRequirement,

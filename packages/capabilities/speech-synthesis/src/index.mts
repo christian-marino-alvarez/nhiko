@@ -129,31 +129,15 @@ class SpeechSynthesisRuntime {
     return ctx;
   }
 
-  public static resolveBrowserLanguage(preferredLang?: string): string {
-    const trimmedPreferred = preferredLang?.trim() ?? '';
-    const nav = globalThis.navigator as Navigator | undefined;
-    const browserLanguages = Array.isArray(nav?.languages)
-      ? nav.languages.map((item) => item?.trim() ?? '').filter(Boolean)
-      : [];
-    const rawCandidate =
-      trimmedPreferred ||
-      nav?.language?.trim() ||
-      browserLanguages[0] ||
-      DEFAULT_LANGUAGE;
+  public static resolveLanguageTag(preferredLang?: string): string {
+    const rawCandidate = preferredLang?.trim() || DEFAULT_LANGUAGE;
     const normalized = rawCandidate.replace(/_/g, '-');
     const parts = normalized.split('-');
     const primary = (parts[0] || 'es').toLowerCase();
     let resolved = normalized;
 
     if (parts.length === 1) {
-      const regionalMatch = browserLanguages
-        .map((item) => item.replace(/_/g, '-'))
-        .find(
-          (item) =>
-            item.toLowerCase().startsWith(`${primary}-`) && item.length >= 4,
-        );
-      resolved =
-        regionalMatch ?? DEFAULT_REGION_BY_SUBTAG[primary] ?? DEFAULT_LANGUAGE;
+      resolved = DEFAULT_REGION_BY_SUBTAG[primary] ?? DEFAULT_LANGUAGE;
     } else if (parts[1]) {
       resolved = `${primary}-${parts[1].toUpperCase()}`;
     }
@@ -172,7 +156,7 @@ class SpeechSynthesisRuntime {
   private static resolveNeuralDescriptor(
     lang?: string,
   ): NeuralVoiceDescriptor | undefined {
-    const effectiveLang = SpeechSynthesisRuntime.resolveBrowserLanguage(lang);
+    const effectiveLang = SpeechSynthesisRuntime.resolveLanguageTag(lang);
     const subtag =
       effectiveLang.toLowerCase().replace(/_/g, '-').split('-')[0] || 'es';
     return NEURAL_VOICE_BY_SUBTAG[subtag] ?? NEURAL_VOICE_BY_SUBTAG.es;
@@ -517,7 +501,7 @@ class SpeechSynthesisRuntime {
     lang?: string,
     _rate = DEFAULT_RATE,
   ): Promise<ReadyPayload> {
-    const effectiveLang = SpeechSynthesisRuntime.resolveBrowserLanguage(lang);
+    const effectiveLang = SpeechSynthesisRuntime.resolveLanguageTag(lang);
     const [voices, piperLoaded] = await Promise.all([
       SpeechSynthesisRuntime.ensureVoicesLoaded(),
       SpeechSynthesisRuntime.preloadNeuralModel(effectiveLang),
@@ -1033,12 +1017,10 @@ class SpeechSynthesisRuntime {
         : synth
           ? synth.getVoices()
           : [];
-    const effectiveLang = SpeechSynthesisRuntime.resolveBrowserLanguage(lang);
+    const effectiveLang = SpeechSynthesisRuntime.resolveLanguageTag(lang);
     const normalizedLang = effectiveLang.toLowerCase().replace(/_/g, '-');
     const primarySubtag = normalizedLang.split('-')[0] || 'es';
-    const browserNormalizedLang = SpeechSynthesisRuntime.resolveBrowserLanguage()
-      .toLowerCase()
-      .replace(/_/g, '-');
+    const browserNormalizedLang = normalizedLang;
 
     let bestVoice: SpeechSynthesisVoice | undefined;
     let bestScore = -999;
@@ -1077,7 +1059,7 @@ class SpeechSynthesisRuntime {
       resultPromise = Promise.resolve();
     } else {
       const voices = await SpeechSynthesisRuntime.ensureVoicesLoaded();
-      const effectiveLang = SpeechSynthesisRuntime.resolveBrowserLanguage(
+      const effectiveLang = SpeechSynthesisRuntime.resolveLanguageTag(
         options.lang,
       );
       const selectedVoice = SpeechSynthesisRuntime.resolveBestVoice(
@@ -1363,7 +1345,7 @@ export class SpeechSynthesis extends Capability<Body> {
     aim: {
       description: SpeechSynthesis.AIM,
       body: {
-        lang: SpeechSynthesisRuntime.resolveBrowserLanguage(),
+        lang: DEFAULT_LANGUAGE,
         pitch: DEFAULT_PITCH,
         rate: DEFAULT_RATE,
         volume: DEFAULT_VOLUME,
@@ -1469,7 +1451,7 @@ export class SpeechSynthesis extends Capability<Body> {
 
   protected override onInnervated(): void {
     if (SpeechSynthesis.isOffscreenScope()) {
-      const lang = SpeechSynthesisRuntime.resolveBrowserLanguage(
+      const lang = SpeechSynthesisRuntime.resolveLanguageTag(
         this.body?.lang,
       );
       void SpeechSynthesisRuntime.prepareVoiceEngine(
@@ -1487,7 +1469,7 @@ export class SpeechSynthesis extends Capability<Body> {
       value,
     } = signal;
     const payload = this.extractPayload<PreparePayload>(value);
-    const lang = SpeechSynthesisRuntime.resolveBrowserLanguage(
+    const lang = SpeechSynthesisRuntime.resolveLanguageTag(
       payload?.lang ?? this.body?.lang,
     );
     void SpeechSynthesisRuntime.prepareVoiceEngine(
@@ -1514,7 +1496,7 @@ export class SpeechSynthesis extends Capability<Body> {
   }): SpeechSynthesisRuntimeOptions {
     const preferredLang = payload?.lang ?? this.body?.lang;
     return {
-      lang: SpeechSynthesisRuntime.resolveBrowserLanguage(preferredLang),
+      lang: SpeechSynthesisRuntime.resolveLanguageTag(preferredLang),
       pitch: payload?.pitch ?? this.body?.pitch ?? DEFAULT_PITCH,
       rate: payload?.rate ?? this.body?.rate ?? DEFAULT_RATE,
       volume: payload?.volume ?? this.body?.volume ?? DEFAULT_VOLUME,
@@ -1774,7 +1756,7 @@ export class SpeechSynthesis extends Capability<Body> {
     this.pulse(
       SignalType.STOPPED,
       {
-        lang: SpeechSynthesisRuntime.resolveBrowserLanguage(this.body?.lang),
+        lang: SpeechSynthesisRuntime.resolveLanguageTag(this.body?.lang),
         speaking: false,
       },
       replyTo,

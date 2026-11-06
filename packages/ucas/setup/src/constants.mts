@@ -151,33 +151,6 @@ export const SETUP_COPY_BY_LOCALE: Readonly<Record<string, SetupCopy>> = {
   },
 } as const;
 
-export const formatBytesProgress = (loaded: number, total: number): string => {
-  if (total <= 100) {
-    const pct = Math.min(100, Math.max(0, Math.round((loaded / (total || 1)) * 100)));
-    return `${pct}%`;
-  }
-  const formatUnit = (bytes: number): string => {
-    if (bytes >= 1_073_741_824) {
-      return `${(bytes / 1_073_741_824).toFixed(2)} GB`;
-    }
-    if (bytes >= 1_048_576) {
-      return `${(bytes / 1_048_576).toFixed(1)} MB`;
-    }
-    if (bytes >= 1_024) {
-      return `${(bytes / 1_024).toFixed(0)} KB`;
-    }
-    return `${Math.round(bytes)} B`;
-  };
-  const pct = Math.min(100, Math.max(0, Math.round((loaded / total) * 100)));
-  return `${formatUnit(loaded)} / ${formatUnit(total)} (${pct}%)`;
-};
-
-export const resolveSetupCopy = (language?: string): SetupCopy => {
-  const normalized = language?.trim().toLowerCase() ?? DEFAULT_LOCALE;
-  const locale = normalized.split('-')[0] || DEFAULT_LOCALE;
-  return SETUP_COPY_BY_LOCALE[locale] ?? SETUP_COPY_BY_LOCALE[DEFAULT_LOCALE];
-};
-
 export const NHIKO_LOGO_SVG = `<svg width="96" height="96" viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="4" y="4" width="112" height="112" rx="26" fill="#FAF8F5"/><rect x="4.75" y="4.75" width="110.5" height="110.5" rx="25.25" stroke="#14213D" stroke-width="1.5" stroke-opacity="0.10"/><path d="M 60 24 L 60 84 M 60 58 C 60 44, 72 40, 82 40 C 92 40, 98 48, 98 62 L 98 84" stroke="#C89B5E" stroke-width="13.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M 22 84 L 22 58 C 22 44, 32 40, 41 40 C 50 40, 60 46, 60 62 L 60 84" stroke="#FAF8F5" stroke-width="19.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M 22 84 L 22 58 C 22 44, 32 40, 41 40 C 50 40, 60 46, 60 62 L 60 84" stroke="#14213D" stroke-width="13.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 export const NHIKO_LOGO_DATA_URI = `data:image/svg+xml;utf8,${encodeURIComponent(NHIKO_LOGO_SVG)}`;
@@ -194,250 +167,6 @@ export const DEFAULT_LIMITS: readonly string[] = [
   'Dentro de la tarjeta incluir en orden: el emblema de Nhiko en el centro (picture#setup-logo), insignias en fila adaptable (box#setup-badges con direction: "row", wrap: "wrap"), título de instalación (heading#setup-title), explicación de validación del modelo operativo local (paragraph#setup-message), fila de estado (box#setup-status-row) y barra de progreso (progress#setup-progress)',
 ] as const;
 
-export const buildSetupLimits = (language?: string): readonly string[] => {
-  const copy = resolveSetupCopy(language);
-  return [
-    DEFAULT_LIMITS[0],
-    DEFAULT_LIMITS[1],
-    `Dentro de la tarjeta incluir en orden: picture#setup-logo centrado, insignias (${copy.privacyBadge} y ${copy.engineBadge}), heading#setup-title ("${copy.heading}"), paragraph#setup-message ("${copy.message}") y progress#setup-progress ("${copy.progressLabel}")`,
-  ];
-};
-
-export const buildSetupComponents = (
-  language?: string,
-): readonly ViewComponent[] => {
-  const copy = resolveSetupCopy(language);
-  return [
-    {
-      id: ROOT_ELEMENT_ID,
-      parentId: 'body',
-      component: 'box',
-      purpose: 'Contenedor espacial raíz a pantalla completa de la página de instalación',
-      skeleton: false,
-      qualities: {
-        width: 'full',
-        height: 'screen',
-        direction: 'column',
-        alignment: 'center',
-        distribution: 'center',
-        spacing: 'large',
-        surface: 'default',
-        textColor: 'light',
-      },
-    },
-    {
-      id: CARD_ELEMENT_ID,
-      parentId: ROOT_ELEMENT_ID,
-      component: 'card',
-      purpose: 'Tarjeta tonal central de instalación y verificación del modelo de Nhiko adaptada a la resolución del viewport',
-      qualities: {
-        width: 'half',
-        maxWidth: 'wide',
-        minWidth: 'regular',
-        height: 'content',
-        flex: 'none',
-        direction: 'column',
-        alignment: 'center',
-        gap: 'medium',
-        spacing: 'xlarge',
-        shape: 'extraLarge',
-        outline: 'subtle',
-        elevation: 'level2',
-        surface: 'surfaceContainerHigh',
-        textAlign: 'center',
-      },
-    },
-    {
-      id: LOGO_ELEMENT_ID,
-      parentId: CARD_ELEMENT_ID,
-      component: 'picture',
-      purpose: 'Emblema agéntico central de Nhiko',
-      src: NHIKO_LOGO_DATA_URI,
-      alt: 'Emblema de Nhiko',
-      qualities: {
-        width: 'narrow',
-        flex: 'none',
-        shape: 'medium',
-      },
-    },
-    {
-      id: BADGES_ELEMENT_ID,
-      parentId: CARD_ELEMENT_ID,
-      component: 'box',
-      purpose: 'Contenedor de insignias de privacidad local y modelo exclusivo adaptables en horizontal',
-      qualities: {
-        direction: 'row',
-        wrap: 'wrap',
-        alignment: 'center',
-        distribution: 'center',
-        gap: 'small',
-        width: 'full',
-        height: 'content',
-        flex: 'none',
-      },
-    },
-    {
-      id: PRIVACY_BADGE_ELEMENT_ID,
-      parentId: BADGES_ELEMENT_ID,
-      component: 'box',
-      purpose: 'Insignia de ejecución 100% local en dispositivo',
-      qualities: {
-        direction: 'row',
-        alignment: 'center',
-        distribution: 'center',
-        gap: 'small',
-        spacingBlock: 'small',
-        spacingInline: 'medium',
-        shape: 'full',
-        outline: 'subtle',
-        surface: 'surfaceContainerLowest',
-        width: 'content',
-        height: 'content',
-        flex: 'none',
-      },
-    },
-    {
-      id: PRIVACY_ICON_ELEMENT_ID,
-      parentId: PRIVACY_BADGE_ELEMENT_ID,
-      component: 'symbol',
-      content: 'shield_lock',
-      label: copy.privacyBadge,
-      qualities: {
-        textColor: 'brand',
-        textSize: 'small',
-      },
-    },
-    {
-      id: PRIVACY_LABEL_ELEMENT_ID,
-      parentId: PRIVACY_BADGE_ELEMENT_ID,
-      component: 'paragraph',
-      content: copy.privacyBadge,
-      qualities: {
-        textColor: 'light',
-        textSize: 'small',
-        fontWeight: 'medium',
-      },
-    },
-    {
-      id: ENGINE_BADGE_ELEMENT_ID,
-      parentId: BADGES_ELEMENT_ID,
-      component: 'box',
-      purpose: 'Insignia de modelo local exclusivo',
-      qualities: {
-        direction: 'row',
-        alignment: 'center',
-        distribution: 'center',
-        gap: 'small',
-        spacingBlock: 'small',
-        spacingInline: 'medium',
-        shape: 'full',
-        outline: 'subtle',
-        surface: 'surfaceContainerLowest',
-        width: 'content',
-        height: 'content',
-        flex: 'none',
-      },
-    },
-    {
-      id: ENGINE_ICON_ELEMENT_ID,
-      parentId: ENGINE_BADGE_ELEMENT_ID,
-      component: 'symbol',
-      content: 'memory',
-      label: copy.engineBadge,
-      qualities: {
-        textColor: 'brand',
-        textSize: 'small',
-      },
-    },
-    {
-      id: ENGINE_LABEL_ELEMENT_ID,
-      parentId: ENGINE_BADGE_ELEMENT_ID,
-      component: 'paragraph',
-      content: copy.engineBadge,
-      qualities: {
-        textColor: 'light',
-        textSize: 'small',
-        fontWeight: 'medium',
-      },
-    },
-    {
-      id: TITLE_ELEMENT_ID,
-      parentId: CARD_ELEMENT_ID,
-      component: 'heading',
-      importance: 1,
-      content: copy.heading,
-      qualities: {
-        textAlign: 'center',
-        flex: 'none',
-      },
-    },
-    {
-      id: MESSAGE_ELEMENT_ID,
-      parentId: CARD_ELEMENT_ID,
-      component: 'paragraph',
-      content: copy.message,
-      qualities: {
-        textColor: 'muted',
-        textSize: 'medium',
-        lineHeight: 'relaxed',
-        textAlign: 'center',
-        flex: 'none',
-      },
-    },
-    {
-      id: STATUS_ROW_ELEMENT_ID,
-      parentId: CARD_ELEMENT_ID,
-      component: 'box',
-      purpose: 'Indicador con icono Material Design del estado de verificación del modelo',
-      qualities: {
-        direction: 'row',
-        alignment: 'center',
-        distribution: 'center',
-        gap: 'small',
-        width: 'full',
-        height: 'content',
-        flex: 'none',
-      },
-    },
-    {
-      id: STATUS_ICON_ELEMENT_ID,
-      parentId: STATUS_ROW_ELEMENT_ID,
-      component: 'symbol',
-      content: 'auto_awesome',
-      label: copy.progressLabel,
-      qualities: {
-        textColor: 'brand',
-        textSize: 'small',
-      },
-    },
-    {
-      id: STATUS_TEXT_ELEMENT_ID,
-      parentId: STATUS_ROW_ELEMENT_ID,
-      component: 'paragraph',
-      content: `${copy.progressLabel} (0%)`,
-      qualities: {
-        textColor: 'brand',
-        textSize: 'small',
-        fontWeight: 'medium',
-        textAlign: 'center',
-      },
-    },
-    {
-      id: PROGRESS_ELEMENT_ID,
-      parentId: CARD_ELEMENT_ID,
-      component: 'progress',
-      label: copy.progressLabel,
-      value: DEFAULT_PROGRESS,
-      total: READY_PROGRESS,
-      qualities: {
-        width: 'full',
-        shape: 'full',
-        flex: 'none',
-      },
-    },
-  ];
-};
-
 export const DEFAULT_SPECIFICATION = {
   id: __ID__,
   title: DEFAULT_TITLE,
@@ -450,12 +179,243 @@ export const DEFAULT_SPECIFICATION = {
   ],
 } as const;
 
+export const DEFAULT_COMPONENTS: readonly ViewComponent[] = [
+  {
+    id: ROOT_ELEMENT_ID,
+    parentId: 'body',
+    component: 'box',
+    purpose: 'Contenedor espacial raíz a pantalla completa de la página de instalación',
+    skeleton: false,
+    qualities: {
+      width: 'full',
+      height: 'screen',
+      direction: 'column',
+      alignment: 'center',
+      distribution: 'center',
+      spacing: 'large',
+      surface: 'default',
+      textColor: 'light',
+    },
+  },
+  {
+    id: CARD_ELEMENT_ID,
+    parentId: ROOT_ELEMENT_ID,
+    component: 'card',
+    purpose: 'Tarjeta tonal central de instalación y verificación del modelo de Nhiko adaptada a la resolución del viewport',
+    qualities: {
+      width: 'half',
+      maxWidth: 'wide',
+      minWidth: 'regular',
+      height: 'content',
+      flex: 'none',
+      direction: 'column',
+      alignment: 'center',
+      gap: 'medium',
+      spacing: 'xlarge',
+      shape: 'extraLarge',
+      outline: 'subtle',
+      elevation: 'level2',
+      surface: 'surfaceContainerHigh',
+      textAlign: 'center',
+    },
+  },
+  {
+    id: LOGO_ELEMENT_ID,
+    parentId: CARD_ELEMENT_ID,
+    component: 'picture',
+    purpose: 'Emblema agéntico central de Nhiko',
+    src: NHIKO_LOGO_DATA_URI,
+    alt: 'Emblema de Nhiko',
+    qualities: {
+      width: 'narrow',
+      flex: 'none',
+      shape: 'medium',
+    },
+  },
+  {
+    id: BADGES_ELEMENT_ID,
+    parentId: CARD_ELEMENT_ID,
+    component: 'box',
+    purpose: 'Contenedor de insignias de privacidad local y modelo exclusivo adaptables en horizontal',
+    qualities: {
+      direction: 'row',
+      wrap: 'wrap',
+      alignment: 'center',
+      distribution: 'center',
+      gap: 'small',
+      width: 'full',
+      height: 'content',
+      flex: 'none',
+    },
+  },
+  {
+    id: PRIVACY_BADGE_ELEMENT_ID,
+    parentId: BADGES_ELEMENT_ID,
+    component: 'box',
+    purpose: 'Insignia de ejecución 100% local en dispositivo',
+    qualities: {
+      direction: 'row',
+      alignment: 'center',
+      distribution: 'center',
+      gap: 'small',
+      spacingBlock: 'small',
+      spacingInline: 'medium',
+      shape: 'full',
+      outline: 'subtle',
+      surface: 'surfaceContainerLowest',
+      width: 'content',
+      height: 'content',
+      flex: 'none',
+    },
+  },
+  {
+    id: PRIVACY_ICON_ELEMENT_ID,
+    parentId: PRIVACY_BADGE_ELEMENT_ID,
+    component: 'symbol',
+    content: 'shield_lock',
+    label: SETUP_COPY_BY_LOCALE[DEFAULT_LOCALE].privacyBadge,
+    qualities: {
+      textColor: 'brand',
+      textSize: 'small',
+    },
+  },
+  {
+    id: PRIVACY_LABEL_ELEMENT_ID,
+    parentId: PRIVACY_BADGE_ELEMENT_ID,
+    component: 'paragraph',
+    content: SETUP_COPY_BY_LOCALE[DEFAULT_LOCALE].privacyBadge,
+    qualities: {
+      textColor: 'light',
+      textSize: 'small',
+      fontWeight: 'medium',
+    },
+  },
+  {
+    id: ENGINE_BADGE_ELEMENT_ID,
+    parentId: BADGES_ELEMENT_ID,
+    component: 'box',
+    purpose: 'Insignia de modelo local exclusivo',
+    qualities: {
+      direction: 'row',
+      alignment: 'center',
+      distribution: 'center',
+      gap: 'small',
+      spacingBlock: 'small',
+      spacingInline: 'medium',
+      shape: 'full',
+      outline: 'subtle',
+      surface: 'surfaceContainerLowest',
+      width: 'content',
+      height: 'content',
+      flex: 'none',
+    },
+  },
+  {
+    id: ENGINE_ICON_ELEMENT_ID,
+    parentId: ENGINE_BADGE_ELEMENT_ID,
+    component: 'symbol',
+    content: 'memory',
+    label: SETUP_COPY_BY_LOCALE[DEFAULT_LOCALE].engineBadge,
+    qualities: {
+      textColor: 'brand',
+      textSize: 'small',
+    },
+  },
+  {
+    id: ENGINE_LABEL_ELEMENT_ID,
+    parentId: ENGINE_BADGE_ELEMENT_ID,
+    component: 'paragraph',
+    content: SETUP_COPY_BY_LOCALE[DEFAULT_LOCALE].engineBadge,
+    qualities: {
+      textColor: 'light',
+      textSize: 'small',
+      fontWeight: 'medium',
+    },
+  },
+  {
+    id: TITLE_ELEMENT_ID,
+    parentId: CARD_ELEMENT_ID,
+    component: 'heading',
+    importance: 1,
+    content: SETUP_COPY_BY_LOCALE[DEFAULT_LOCALE].heading,
+    qualities: {
+      textAlign: 'center',
+      flex: 'none',
+    },
+  },
+  {
+    id: MESSAGE_ELEMENT_ID,
+    parentId: CARD_ELEMENT_ID,
+    component: 'paragraph',
+    content: SETUP_COPY_BY_LOCALE[DEFAULT_LOCALE].message,
+    qualities: {
+      textColor: 'muted',
+      textSize: 'medium',
+      lineHeight: 'relaxed',
+      textAlign: 'center',
+      flex: 'none',
+    },
+  },
+  {
+    id: STATUS_ROW_ELEMENT_ID,
+    parentId: CARD_ELEMENT_ID,
+    component: 'box',
+    purpose: 'Indicador con icono Material Design del estado de verificación del modelo',
+    qualities: {
+      direction: 'row',
+      alignment: 'center',
+      distribution: 'center',
+      gap: 'small',
+      width: 'full',
+      height: 'content',
+      flex: 'none',
+    },
+  },
+  {
+    id: STATUS_ICON_ELEMENT_ID,
+    parentId: STATUS_ROW_ELEMENT_ID,
+    component: 'symbol',
+    content: 'auto_awesome',
+    label: SETUP_COPY_BY_LOCALE[DEFAULT_LOCALE].progressLabel,
+    qualities: {
+      textColor: 'brand',
+      textSize: 'small',
+    },
+  },
+  {
+    id: STATUS_TEXT_ELEMENT_ID,
+    parentId: STATUS_ROW_ELEMENT_ID,
+    component: 'paragraph',
+    content: `${SETUP_COPY_BY_LOCALE[DEFAULT_LOCALE].progressLabel} (0%)`,
+    qualities: {
+      textColor: 'brand',
+      textSize: 'small',
+      fontWeight: 'medium',
+      textAlign: 'center',
+    },
+  },
+  {
+    id: PROGRESS_ELEMENT_ID,
+    parentId: CARD_ELEMENT_ID,
+    component: 'progress',
+    label: SETUP_COPY_BY_LOCALE[DEFAULT_LOCALE].progressLabel,
+    value: DEFAULT_PROGRESS,
+    total: READY_PROGRESS,
+    qualities: {
+      width: 'full',
+      shape: 'full',
+      flex: 'none',
+    },
+  },
+];
+
 export const DEFAULT_AIM_BODY = {
+  components: DEFAULT_COMPONENTS,
   namespace: DEFAULT_NAMESPACE,
-  rootElementId: ROOT_ELEMENT_ID,
-  title: DEFAULT_TITLE,
-  status: DEFAULT_STATUS,
   progress: DEFAULT_PROGRESS,
+  rootElementId: ROOT_ELEMENT_ID,
   specification: DEFAULT_SPECIFICATION,
+  status: DEFAULT_STATUS,
+  title: DEFAULT_TITLE,
 } as const;
 

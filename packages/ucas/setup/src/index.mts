@@ -36,6 +36,7 @@ import {
   SignalType as ViewSignalType,
   type RenderPayload as ViewRenderPayload,
   type UpdateComponentPayload as ViewUpdateComponentPayload,
+  type ViewComponent,
 } from '@nhiko/uca-view/types';
 import {
   DispositionSignal,
@@ -48,30 +49,36 @@ import {
 import {
   __ID__,
   BROWSER_CAPABILITY_ID,
-  buildSetupComponents,
-  buildSetupLimits,
   DEFAULT_AIM_BODY,
   DEFAULT_AIM_DESCRIPTION,
+  DEFAULT_COMPONENTS,
   DEFAULT_LIMITS,
+  DEFAULT_LOCALE,
   DEFAULT_NAMESPACE,
   DEFAULT_PROGRESS,
   DEFAULT_PURPOSE,
   DEFAULT_SPECIFICATION,
   DEFAULT_STATUS,
   DEFAULT_TITLE,
-  formatBytesProgress,
+  ENGINE_ICON_ELEMENT_ID,
+  ENGINE_LABEL_ELEMENT_ID,
+  MESSAGE_ELEMENT_ID,
   ONBOARDING_PAGE_PATH,
   PAGE_CAPABILITY_ID,
+  PRIVACY_ICON_ELEMENT_ID,
+  PRIVACY_LABEL_ELEMENT_ID,
   PROGRESS_ELEMENT_ID,
   PROMPT_CAPABILITY_ID,
   READY_PROGRESS,
   READY_STATUS,
-  resolveSetupCopy,
   ROOT_ELEMENT_ID,
+  SETUP_COPY_BY_LOCALE,
   STATUS_ICON_ELEMENT_ID,
   STATUS_TEXT_ELEMENT_ID,
   TELEMETRY_CAPABILITY_ID,
+  TITLE_ELEMENT_ID,
   VIEW_UCA_ID,
+  type SetupCopy,
 } from './constants.mts';
 import {
   bodySchema,
@@ -104,14 +111,6 @@ export class SetupUca extends Uca<Body> {
     },
     reactTo: SetupUca.resolveReactTo(),
     inputs: [
-      {
-        signal: DispositionSignal.INNERVATED,
-        type: DataType.BODY,
-        schema: bodySchema,
-        description:
-          'Inicializar la página de instalación (Setup) cuando se ejecuta en surface/pages/setup/index.html',
-        handler: SetupUca.prototype.handleInnervated,
-      },
       {
         signal: SignalType.RENDER,
         type: DataType.RENDER_PAYLOAD,
@@ -236,7 +235,7 @@ export class SetupUca extends Uca<Body> {
   private pendingDemand?: ViewRenderPayload;
   private pendingComponentUpdates: ViewUpdateComponentPayload[] = [];
   private activeComponentUpdate = false;
-  private awaitingBrowserForPageRender = false;
+  private awaitingBrowserForPageRender = true;
   private pageReady = false;
   private availabilityChecked = false;
   private needsModelDownload = false;
@@ -291,9 +290,7 @@ export class SetupUca extends Uca<Body> {
           PromptSignalType.PROGRESS,
           PromptSignalType.AVAILABILITY,
           ...viewReactTo.filter(
-            (signal) =>
-              signal !== DispositionSignal.INNERVATED &&
-              signal !== DispositionSignal.UPDATED,
+            (signal) => signal !== DispositionSignal.UPDATED,
           ),
           ViewSignalType.RENDERED,
           ViewSignalType.COMPONENT_UPDATED,
@@ -411,43 +408,85 @@ export class SetupUca extends Uca<Body> {
     overrides?: readonly string[],
     language?: string,
   ): readonly string[] {
-    return overrides ?? buildSetupLimits(language);
+    return overrides ?? this.buildSetupLimits(language);
   }
 
-  private handleInnervated(): void {
-    if (SetupUca.isSetupPage()) {
-      this.pageReady = false;
-      this.availabilityChecked = false;
-      this.needsModelDownload = false;
-      this.prepareStarted = false;
-      this.prepareCompleted = false;
-      this.setupRendered = false;
-      this.setupCompleted = false;
-      this.pendingComponentUpdates = [];
-      this.activeComponentUpdate = false;
-      this.pendingCompletedPayload = undefined;
-      this.awaitingBrowserForPageRender = true;
-      this.pulse(
-        BrowserSignalType.DETECT,
-        {},
-        `${this.id}:${BROWSER_CAPABILITY_ID}`,
-      );
+  private resolveSetupCopy(language?: string): SetupCopy {
+    const normalized = language?.trim().toLowerCase() ?? DEFAULT_LOCALE;
+    const locale = normalized.split('-')[0] || DEFAULT_LOCALE;
+    return SETUP_COPY_BY_LOCALE[locale] ?? SETUP_COPY_BY_LOCALE[DEFAULT_LOCALE];
+  }
+
+  private formatUnit(bytes: number): string {
+    let formatted = `${Math.round(bytes)} B`;
+    if (bytes >= 1_073_741_824) {
+      formatted = `${(bytes / 1_073_741_824).toFixed(2)} GB`;
+    } else if (bytes >= 1_048_576) {
+      formatted = `${(bytes / 1_048_576).toFixed(1)} MB`;
+    } else if (bytes >= 1_024) {
+      formatted = `${(bytes / 1_024).toFixed(0)} KB`;
     }
+    return formatted;
+  }
+
+  private formatBytesProgress(loaded: number, total: number): string {
+    const safeTotal = total || 1;
+    const pct = Math.min(100, Math.max(0, Math.round((loaded / safeTotal) * 100)));
+    return total <= 100
+      ? `${pct}%`
+      : `${this.formatUnit(loaded)} / ${this.formatUnit(total)} (${pct}%)`;
+  }
+
+  private buildSetupLimits(language?: string): readonly string[] {
+    const copy = this.resolveSetupCopy(language);
+    return [
+      DEFAULT_LIMITS[0],
+      DEFAULT_LIMITS[1],
+      `Dentro de la tarjeta incluir en orden: picture#setup-logo centrado, insignias (${copy.privacyBadge} y ${copy.engineBadge}), heading#setup-title ("${copy.heading}"), paragraph#setup-message ("${copy.message}") y progress#setup-progress ("${copy.progressLabel}")`,
+    ];
+  }
+
+  private buildSetupComponents(language?: string): readonly ViewComponent[] {
+    const copy = this.resolveSetupCopy(language);
+    const localizedById: Readonly<Record<string, Partial<ViewComponent>>> = {
+      [ENGINE_ICON_ELEMENT_ID]: { label: copy.engineBadge },
+      [ENGINE_LABEL_ELEMENT_ID]: { content: copy.engineBadge },
+      [MESSAGE_ELEMENT_ID]: { content: copy.message },
+      [PRIVACY_ICON_ELEMENT_ID]: { label: copy.privacyBadge },
+      [PRIVACY_LABEL_ELEMENT_ID]: { content: copy.privacyBadge },
+      [PROGRESS_ELEMENT_ID]: { label: copy.progressLabel },
+      [STATUS_ICON_ELEMENT_ID]: { label: copy.progressLabel },
+      [STATUS_TEXT_ELEMENT_ID]: { content: `${copy.progressLabel} (0%)` },
+      [TITLE_ELEMENT_ID]: { content: copy.heading },
+    };
+    return DEFAULT_COMPONENTS.map((component) => ({
+      ...component,
+      ...localizedById[component.id],
+    }));
   }
 
   private handleBrowserDetected(signal: Signal): void {
     const {
       value,
     } = signal;
-    const context = this.extractPayload<BrowserContext>(value);
-    const detectedLanguage = context?.browser?.language;
+    const {
+      browser,
+    } = this.extractPayload<BrowserContext>(value) ?? {};
+    const {
+      language: detectedLanguage,
+    } = browser ?? {};
+    const {
+      language: bodyLanguage,
+      rootElementId = ROOT_ELEMENT_ID,
+      title: bodyTitle,
+    } = this.body ?? {};
     if (detectedLanguage) {
       this.browserLanguage = detectedLanguage;
     }
     if (this.awaitingBrowserForPageRender && SetupUca.isSetupPage()) {
       this.awaitingBrowserForPageRender = false;
-      const language = this.browserLanguage ?? this.body?.language;
-      const copy = resolveSetupCopy(language);
+      const language = this.browserLanguage ?? bodyLanguage;
+      const copy = this.resolveSetupCopy(language);
       this.pendingDemand = this.createViewDemand({
         language,
         progress: DEFAULT_PROGRESS,
@@ -457,9 +496,9 @@ export class SetupUca extends Uca<Body> {
       this.pulse(
         PageSignalType.RENDER,
         {
-          rootElementId: this.body?.rootElementId ?? ROOT_ELEMENT_ID,
+          rootElementId,
           status: DEFAULT_STATUS,
-          title: this.body?.title ?? copy.title,
+          title: bodyTitle ?? copy.title,
         },
         `${this.id}:${PAGE_CAPABILITY_ID}`,
       );
@@ -470,8 +509,12 @@ export class SetupUca extends Uca<Body> {
     const {
       value,
     } = signal;
-    const context = this.extractPayload<BrowserContext>(value);
-    const detectedLanguage = context?.browser?.language;
+    const {
+      browser,
+    } = this.extractPayload<BrowserContext>(value) ?? {};
+    const {
+      language: detectedLanguage,
+    } = browser ?? {};
     if (detectedLanguage) {
       this.browserLanguage = detectedLanguage;
     }
@@ -481,10 +524,20 @@ export class SetupUca extends Uca<Body> {
     const {
       value,
     } = signal;
+    const {
+      language: bodyLanguage,
+      rootElementId: bodyRootElementId = ROOT_ELEMENT_ID,
+      status: bodyStatus = DEFAULT_STATUS,
+      title: bodyTitle,
+    } = this.body ?? {};
     const incoming = this.extractPayload<RenderPayload>(value) ?? {};
-    const language =
-      incoming.language ?? this.browserLanguage ?? this.body?.language;
-    const copy = resolveSetupCopy(language);
+    const {
+      language = this.browserLanguage ?? bodyLanguage,
+      rootElementId = bodyRootElementId,
+      status = bodyStatus,
+      title: incomingTitle,
+    } = incoming;
+    const copy = this.resolveSetupCopy(language);
     this.pendingDemand = this.createViewDemand({
       ...incoming,
       language,
@@ -492,12 +545,9 @@ export class SetupUca extends Uca<Body> {
     this.pulse(
       PageSignalType.RENDER,
       {
-        rootElementId:
-          incoming.rootElementId ??
-          this.body?.rootElementId ??
-          ROOT_ELEMENT_ID,
-        status: incoming.status ?? this.body?.status ?? DEFAULT_STATUS,
-        title: incoming.title ?? this.body?.title ?? copy.title,
+        rootElementId,
+        status,
+        title: incomingTitle ?? bodyTitle ?? copy.title,
       },
       `${this.id}:${PAGE_CAPABILITY_ID}`,
     );
@@ -531,16 +581,24 @@ export class SetupUca extends Uca<Body> {
   private createViewDemand(overrides?: RenderPayload): ViewRenderPayload {
     const {
       language: bodyLanguage,
-      rootElementId = ROOT_ELEMENT_ID,
+      rootElementId: bodyRootElementId = ROOT_ELEMENT_ID,
       skeletonText: bodySkeletonText,
     } = this.body ?? {};
-    const language =
-      overrides?.language ?? this.browserLanguage ?? bodyLanguage;
-    const skeletonText = overrides?.skeletonText ?? bodySkeletonText;
-    const copy = resolveSetupCopy(language);
-    const limits = this.resolveLimits(overrides?.limits, language);
+    const {
+      components: overrideComponents,
+      intention = DEFAULT_AIM_DESCRIPTION,
+      language = this.browserLanguage ?? bodyLanguage,
+      limits: overrideLimits,
+      purpose = this.purpose,
+      rootElementId = bodyRootElementId,
+      skeletonText = bodySkeletonText,
+      specification: overrideSpecification,
+      title: overrideTitle,
+    } = overrides ?? {};
+    const copy = this.resolveSetupCopy(language);
+    const limits = this.resolveLimits(overrideLimits, language);
     const components =
-      overrides?.components ?? buildSetupComponents(language);
+      overrideComponents ?? this.buildSetupComponents(language);
     const defaultSpecification = {
       ...DEFAULT_SPECIFICATION,
       ...(language && { language }),
@@ -549,14 +607,14 @@ export class SetupUca extends Uca<Body> {
     };
     return {
       components,
-      intention: overrides?.intention ?? DEFAULT_AIM_DESCRIPTION,
+      intention,
       ...(language && { language }),
       limits,
-      purpose: overrides?.purpose ?? this.purpose,
-      rootElementId: overrides?.rootElementId ?? rootElementId,
+      purpose,
+      rootElementId,
       ...(skeletonText && { skeletonText }),
-      specification: overrides?.specification ?? defaultSpecification,
-      title: overrides?.title ?? copy.title,
+      specification: overrideSpecification ?? defaultSpecification,
+      title: overrideTitle ?? copy.title,
     };
   }
 
@@ -618,12 +676,17 @@ export class SetupUca extends Uca<Body> {
       const {
         value,
       } = signal;
+      const {
+        language: bodyLanguage,
+      } = this.body ?? {};
       const progress = this.extractPayload<PromptProgressResult>(value);
       if (progress) {
-        const copy = resolveSetupCopy(
-          this.browserLanguage ?? this.body?.language,
-        );
-        const stage = progress.stage ?? 'downloading';
+        const {
+          loaded,
+          stage = 'downloading',
+          total,
+        } = progress;
+        const copy = this.resolveSetupCopy(this.browserLanguage ?? bodyLanguage);
 
         switch (stage) {
           case 'ready':
@@ -679,10 +742,7 @@ export class SetupUca extends Uca<Body> {
           }
 
           default: {
-            const bytesDetail = formatBytesProgress(
-              progress.loaded,
-              progress.total,
-            );
+            const bytesDetail = this.formatBytesProgress(loaded, total);
             this.enqueueComponentUpdates([
               {
                 component: 'symbol',
@@ -694,8 +754,8 @@ export class SetupUca extends Uca<Body> {
                 component: 'progress',
                 id: PROGRESS_ELEMENT_ID,
                 indeterminate: false,
-                total: progress.total > 0 ? progress.total : 100,
-                value: progress.loaded,
+                total: total > 0 ? total : 100,
+                value: loaded,
               },
               {
                 component: 'paragraph',
@@ -713,19 +773,23 @@ export class SetupUca extends Uca<Body> {
   private handlePromptAvailability(signal: Signal): void {
     if (SetupUca.isSetupPage() && !this.setupCompleted) {
       const {
+        targetId = '',
         value,
       } = signal;
       const result = this.extractPayload<PromptAvailabilityResult>(value);
       if (result) {
+        const {
+          availability,
+          percent = 0,
+          supported,
+        } = result;
         const isDirectReply = Boolean(
-          signal.targetId &&
-            (signal.targetId === this.id ||
-              signal.targetId.endsWith(`:${this.id}`)),
+          targetId && (targetId === this.id || targetId.endsWith(`:${this.id}`)),
         );
         if (!isDirectReply && !this.availabilityChecked) {
           this.availabilityChecked = true;
           const alreadyDownloaded =
-            result.availability === 'available' || !result.supported;
+            availability === 'available' || !supported;
           if (alreadyDownloaded) {
             this.prepareCompleted = true;
             this.completeSetup(result);
@@ -736,9 +800,9 @@ export class SetupUca extends Uca<Body> {
         } else if (
           isDirectReply &&
           this.prepareCompleted &&
-          (result.availability === 'available' ||
-            result.percent === READY_PROGRESS ||
-            !result.supported)
+          (availability === 'available' ||
+            percent === READY_PROGRESS ||
+            !supported)
         ) {
           this.completeSetup(result);
         }
@@ -749,14 +813,21 @@ export class SetupUca extends Uca<Body> {
   private completeSetup(result: PromptAvailabilityResult): void {
     if (!this.setupCompleted) {
       this.setupCompleted = true;
-      const language = this.browserLanguage ?? this.body?.language;
+      const {
+        language: bodyLanguage,
+      } = this.body ?? {};
+      const {
+        availability,
+        supported,
+      } = result;
+      const language = this.browserLanguage ?? bodyLanguage;
       const completed: CompletedPayload = {
-        availability: result.availability,
+        availability,
         ...(language && { language }),
         nextPagePath: ONBOARDING_PAGE_PATH,
         progress: READY_PROGRESS,
         status: READY_STATUS,
-        supported: result.supported,
+        supported,
       };
       this.pulse(SignalType.COMPLETED, completed);
     }
@@ -766,9 +837,10 @@ export class SetupUca extends Uca<Body> {
     const {
       value,
     } = signal;
-    const payload = this.extractPayload<NavigatePayload>(value);
-    const path = payload?.path ?? ONBOARDING_PAGE_PATH;
-    const status = payload?.status ?? READY_STATUS;
+    const {
+      path = ONBOARDING_PAGE_PATH,
+      status = READY_STATUS,
+    } = this.extractPayload<NavigatePayload>(value) ?? {};
     this.pulse(
       PageSignalType.NAVIGATE,
       {

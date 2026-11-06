@@ -5,15 +5,16 @@ import {
 } from '@extensio/uca/core';
 import {
   AIM,
+  BASE_STYLES,
+  DESIGN_READY_PROPERTY,
+  DESIGN_TOKENS,
   ELASTIC_DECLARATIONS,
   GOOGLE_FONTS_LINK_ID,
   GOOGLE_FONTS_STYLESHEET_URL,
   IDENTIFIED_DESCENDANT_SELECTOR,
   PROPERTY_MAPPINGS,
   STYLE_PREFIX,
-  TOKENS_STYLESHEET,
   TOKENS_STYLE_ID,
-  TOKEN_VARIABLES,
   __ID__,
 } from './constants.mts';
 import {
@@ -32,6 +33,7 @@ import {
   SignalType,
   type ApplyPayload,
   type Body,
+  type DesignToken,
   type Qualities,
   type RemovePayload,
   type ResolvePayload,
@@ -40,6 +42,31 @@ import {
 export class Css extends Capability<Body> {
   public static readonly __ID__: string = __ID__;
   public static readonly AIM: string = AIM;
+
+  private static readonly TOKEN_VARIABLES: Readonly<Record<string, string>> =
+    Object.fromEntries(
+      Object.entries(DESIGN_TOKENS).flatMap(([category, group]) =>
+        Object.entries(group)
+          .filter(([name]) => !name.startsWith('$'))
+          .map(([name, token]) => [
+            `${category}:${name}`,
+            `var(--uca-${category}-${name}, ${String((token as DesignToken<string | number>).$value)})`,
+          ]),
+      ),
+    );
+
+  private static readonly TOKENS_STYLESHEET: string = `:root { ${DESIGN_READY_PROPERTY}: 1; ${Object.entries(
+    DESIGN_TOKENS,
+  )
+    .flatMap(([category, group]) =>
+      Object.entries(group)
+        .filter(([name]) => !name.startsWith('$'))
+        .map(
+          ([name, token]) =>
+            `--uca-${category}-${name}: ${String((token as DesignToken<string | number>).$value)};`,
+        ),
+    )
+    .join(' ')} } ${BASE_STYLES}`;
 
   public static override disposition: Disposition<Body> = {
     aim: {
@@ -120,15 +147,14 @@ export class Css extends Capability<Body> {
   };
 
   private static resolveReactTo(): string[] {
-    if (typeof document === 'undefined') {
-      return [];
-    }
-    return [
-      SignalType.MOUNT,
-      SignalType.RESOLVE,
-      SignalType.APPLY,
-      SignalType.REMOVE,
-    ];
+    return typeof document === 'undefined'
+      ? []
+      : [
+          SignalType.MOUNT,
+          SignalType.RESOLVE,
+          SignalType.APPLY,
+          SignalType.REMOVE,
+        ];
   }
 
   public constructor(id: string = __ID__) {
@@ -156,16 +182,15 @@ export class Css extends Capability<Body> {
       elementId,
       qualities,
     } = this.extractPayload<ResolvePayload>(value) ?? {};
-    if (!elementId || !qualities) {
-      return;
+    if (elementId && qualities) {
+      const declarations = this.resolveDeclarations(qualities);
+      const cssText = this.formatCssRule(elementId, declarations);
+      this.pulse(SignalType.RESOLVED, {
+        cssText,
+        declarations,
+        elementId,
+      });
     }
-    const declarations = this.resolveDeclarations(qualities);
-    const cssText = this.formatCssRule(elementId, declarations);
-    this.pulse(SignalType.RESOLVED, {
-      cssText,
-      declarations,
-      elementId,
-    });
   }
 
   private handleApply(signal: Signal): void {
@@ -177,10 +202,9 @@ export class Css extends Capability<Body> {
       declarations = {},
       elementId,
     } = this.extractPayload<ApplyPayload>(value) ?? {};
-    if (!elementId || !cssText) {
-      return;
+    if (elementId && cssText) {
+      this.mountElementStyle(elementId, cssText, declarations);
     }
-    this.mountElementStyle(elementId, cssText, declarations);
   }
 
   private handleRemove(signal: Signal): void {
@@ -190,14 +214,13 @@ export class Css extends Capability<Body> {
     const {
       elementId,
     } = this.extractPayload<RemovePayload>(value) ?? {};
-    if (!elementId) {
-      return;
+    if (elementId) {
+      this.unmountElementStyles(elementId);
+      this.pulse(SignalType.REMOVED, {
+        elementId,
+        removed: true,
+      });
     }
-    this.unmountElementStyles(elementId);
-    this.pulse(SignalType.REMOVED, {
-      elementId,
-      removed: true,
-    });
   }
 
   private resolveDeclarations(qualities: Qualities): Record<string, string> {
@@ -239,7 +262,7 @@ export class Css extends Capability<Body> {
         !(division && (quality === 'direction' || quality === 'wrap')),
     ).map(([quality, group, property]) => [
       property,
-      TOKEN_VARIABLES[`${group}:${String(qualities[quality])}`] ??
+      Css.TOKEN_VARIABLES[`${group}:${String(qualities[quality])}`] ??
         String(qualities[quality]),
     ]);
     return Object.fromEntries(entries);
@@ -267,7 +290,7 @@ export class Css extends Capability<Body> {
     }
     const style = existing ?? document.createElement('style');
     style.id = TOKENS_STYLE_ID;
-    style.textContent = TOKENS_STYLESHEET;
+    style.textContent = Css.TOKENS_STYLESHEET;
     if (!existing) {
       document.head.prepend(style);
     }

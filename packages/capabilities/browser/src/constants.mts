@@ -9,6 +9,15 @@ export const DEFAULT_LANGUAGE = 'es-ES';
 
 export const DEFAULT_LOCALE = 'es';
 
+export const DEFAULT_REGION_BY_SUBTAG: Readonly<Record<string, string>> = {
+  de: 'de-DE',
+  en: 'en-US',
+  es: 'es-ES',
+  fr: 'fr-FR',
+  it: 'it-IT',
+  pt: 'pt-PT',
+} as const;
+
 export const DEFAULT_VIEWPORT = {
   width: 1440,
   height: 900,
