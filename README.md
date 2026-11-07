@@ -1,9 +1,14 @@
 # Nhiko
 
-**Nhiko** es una extensión de navegador con asistente de voz IA y ventana flotante **Document Picture-in-Picture (PiP)** para analizar, guardar, comparar y ordenar viviendas en venta sobre cualquier portal inmobiliario, construida mediante **UCAs Verticales (`@extensio/uca`)** que inervan **Capabilities** respaldadas por las primitivas multi-contexto de **Extensio Framework (`@extensio/core` + `@extensio/driver-*`)**.
+**Nhiko** es una extensión de navegador construida mediante arquitectura **UCA (Unitary Cognitive Architecture)** bajo `@christian-marino-alvarez/uca-core@0.1.4` y TypeScript en Google Chrome Manifest V3.
 
-## Estructura de Verticales (`packages/ucas/*`)
-Cada vertical es una `Uca` autónoma que inerva sus `Capabilities` y expone sus propios puntos de entrada MV3 (`engine`, `surface/pages`, `surface/shards`), compilados y fusionados por `@extensio/cli`:
-- **`packages/application` (`@nhiko/application`)**: Orquestador raíz (`NhikoUca` + `NhikoEngine`, `MainPage`, `MainShard`).
-- **`packages/ucas/voice` (`@nhiko/uca-voice`)**: Vertical de voz (`VoiceUca` + `VoiceEngineCapability` + `VoiceEngine`, `VoicePage`, `VoiceShard`).
-- **`packages/ucas/inspector` (`@nhiko/uca-inspector`)**: Vertical de inspección DOM (`InspectorUca` + `InspectorEngineCapability` + `InspectorEngine`, `InspectorPage`, `InspectorShard`).
+## Arquitectura
+
+- **Engine** (`app/engine`): Service Worker de ciclo de vida, almacenamiento y conectividad.
+- **Pages** (`app/pages`): Interfaz web reactiva (Onboarding, Setup) con diseño espacial Material Design 3.
+- **Shards** (`app/shards`): Content scripts aislados inyectados en páginas web.
+
+## Comandos
+
+- `npm run build`: Compila los bundles de Engine, Pages y Shards hacia `dist/`.
+- `npm run watch`: Modo observador para desarrollo continuo.

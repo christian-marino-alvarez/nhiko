@@ -189,7 +189,7 @@ export const COMPONENT_QUALITIES: Readonly<Record<ComponentKind, Readonly<Record
   picture: {
     overflow: 'hidden',
     shape: 'medium',
-    width: 'full',
+    width: 'auto',
   },
   progress: {
     shape: 'full',

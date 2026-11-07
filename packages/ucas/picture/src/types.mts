@@ -20,3 +20,4 @@ export enum DataType {
   EVENT_CONTEXT = 'EventContext',
   ERROR = 'Error',
 }
+

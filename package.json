@@ -1,20 +1,40 @@
 {
-  "name": "nhiko",
+  "name": "@nhiko/workspace",
   "version": "1.0.0",
   "private": true,
-  "description": "Nhiko — AI Voice Assistant & Picture-in-Picture Real Estate Extension powered by Pure UCA Verticals",
-  "type": "module",
-  "scripts": {
-    "build": "npm --prefix packages/ucas/application run build",
-    "start": "npm --prefix packages/ucas/application run dev"
+  "description": "Extensión de navegador con asistente de voz para buscar y comparar viviendas",
+  "homepage": "https://github.com/christian-marino-alvarez/nhiko#readme",
+  "bugs": {
+    "url": "https://github.com/christian-marino-alvarez/nhiko/issues"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/christian-marino-alvarez/nhiko.git"
+  },
+  "license": "MIT",
+  "author": "christianmaf80 <christianmaf80@gmail.com>",
+  "type": "module",
   "workspaces": [
-    "packages/cli",
     "packages/capabilities/*",
     "packages/ucas/*"
   ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "node scripts/build.mjs --watch",
+    "clean": "rm -rf dist"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.3.7",
+    "esbuild": "^0.25.12",
+    "typescript": "^5.9.3"
+  },
   "dependencies": {
-    "@extensio/uca": "file:../uca-specification",
-    "zod": "file:../uca-specification/node_modules/zod"
+    "@christian-marino-alvarez/uca-core": "file:../../../../../tmp/direct-0.1.5.tgz",
+    "@nhiko/capability-browser": "1.0.0",
+    "@nhiko/capability-communication": "^0.1.0",
+    "@nhiko/capability-runtime": "^1.0.0"
+  },
+  "allowScripts": {
+    "esbuild": true
   }
 }

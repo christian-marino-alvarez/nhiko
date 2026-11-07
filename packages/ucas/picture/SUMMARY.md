@@ -2,9 +2,9 @@
 
 - **Kind**: UCA (`Uca<Body>`)
 - **ID**: `picture`
-- **Source Files**: `src/constants.mts`, `src/index.mts`, `src/schema.mts`, `src/types.mts`
-- **Purpose**: Unidad visual autónoma que presenta recursos gráficos, ilustraciones o diagramas accesibles dentro de un contenedor redondeado
-- **AIM**: Renderizar contenido gráfico en Material Design 3 con bordes redondeados (shape: medium, overflow: hidden), origen en src y descripción alternativa en label o content, enriqueciendo visualmente la comprensión de la interfaz
+- **Source Files**: `src/constants.mts`, `src/index.mts`, `src/schema.mts`, `src/types.mts`, `src/pages/index.mts`
+- **Purpose**: Renderizar imágenes e ilustraciones gráficas optimizadas y vectoriales con atributos visuales y tokens de diseño Material Design 3
+- **AIM**: Presentar una imagen o recurso visual (SVG, PNG, data URI) estructurado e integrado armónicamente en el layout
 - **Cataloged Children (`catalog()`)**: Css (`@nhiko/capability-css`), Material (`@nhiko/capability-material`), WebComponent (`@nhiko/capability-web-component`)
 
 ## Signal Contract (`SignalType`)
@@ -21,8 +21,8 @@
 | Signal | Handler | DataType | Schema | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `DispositionSignal.UPDATED` | `handleUpdated` | `DataType.BODY` | `bodySchema` | Continuar el flujo reactivo de la imagen tras actualizar su disposición |
-| `SignalType.RENDER` | `handleRender` | `DataType.BODY` | `bodySchema` | Materializar la imagen en el DOM aplicando su origen, texto alternativo y cualidades visuales |
-| `SignalType.UPDATE` | `handleUpdate` | `DataType.BODY` | `bodySchema` | Actualizar el origen, texto alternativo o cualidades visuales de la imagen |
+| `SignalType.RENDER` | `handleRender` | `DataType.BODY` | `bodySchema` | Materializar la imagen en el DOM aplicando sus cualidades visuales |
+| `SignalType.UPDATE` | `handleUpdate` | `DataType.BODY` | `bodySchema` | Actualizar la fuente o las cualidades visuales de la imagen |
 | `SignalType.REMOVE` | `handleRemove` | `DataType.BODY` | `bodySchema` | Eliminar la imagen y sus estilos asociados del DOM |
 | `WebComponentSignalType.RENDERED` | `handleWebComponentRendered` | `DataType.BODY` | `bodySchema` | Confirmación de elemento de imagen renderizado en el DOM |
 | `WebComponentSignalType.UPDATED` | `handleWebComponentModified` | `DataType.BODY` | `bodySchema` | Confirmación de elemento de imagen actualizado en el DOM |
@@ -55,15 +55,14 @@
 - `parentTo`: `z.string().optional()`
 - `src`: `z.string().optional()`
 - `alt`: `z.string().optional()`
-- `label`: `z.string().optional()`
 - `content`: `z.string().optional()`
-- `loading`: `loadingSchema.optional()`
-- `aspectRatio`: `z.string().optional()`
+- `width`: `z.union([z.number(), z.string()]).optional()`
+- `height`: `z.union([z.number(), z.string()]).optional()`
 - `qualities`: `qualitiesSchema`
 - `events`: `z.array(z.string()).optional()`
 - `source`: `z.string().optional()`
-- **Additional Schemas**: `qualitiesSchema`, `loadingSchema`, `eventContextSchema`, `errorSchema`
 
 ## Mandatory Invariants
-- **1 Handler = 1 Pulse**: Every `handle*` method must emit at most one `this.pulse(...)` (or `this.updateDispositionBody(...)`, chaining the next pulse in `handleUpdated`).
+- **1 Handler = 1 Pulse**: Every `handle*` method must emit at most one `this.pulse(...)`.
 - **Single Return**: Every method/function must have at most one `return` statement at the end.
+

@@ -1,0 +1,12 @@
+{
+  "name": "@nhiko/uca-app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./engine": "./src/engine/index.mts",
+    "./pages": "./src/pages/index.mts",
+    "./types": "./src/types.mts",
+    "./schema": "./src/schema.mts"
+  }
+}

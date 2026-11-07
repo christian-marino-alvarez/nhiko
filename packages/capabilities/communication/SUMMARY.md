@@ -2,8 +2,10 @@
 
 - **Kind**: Capability (`Capability<Body>`)
 - **ID**: `communication`
-- **Source Files**: `src/constants.mts`, `src/index.mts`, `src/schema.mts`, `src/types.mts`
-- **AIM**: Gestionar la comunicación reactiva entre ámbitos (Engine, Offscreen, Page y Shard) mediante Session Storage con claves por evento (signal::<EVENT_NAME>) sin decoradores
+- **Package**: `@nhiko/capability-communication`
+- **Source Files**: `src/index.mts`, `src/schema.mts`, `src/types.mts`, `src/decorators.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`, `src/shard/index.mts`
+- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.1`
+- **AIM**: Reactively coordinate and synchronize state across extension execution contexts (ServiceWorker, Offscreen, Pages, Shards) via Chrome Session Storage bridge
 
 ## Signal Contract (`SignalType`)
 - `SignalType.SET` = `"communication.set"`
@@ -11,25 +13,38 @@
 - `SignalType.GET` = `"communication.get"`
 - `SignalType.CHANGED` = `"communication.changed"`
 
+## Data Types (`DataType`)
+- `DataType.BODY` = `"Body"`
+- `DataType.SET_PAYLOAD` = `"SetPayload"`
+- `DataType.GET_PAYLOAD` = `"GetPayload"`
+- `DataType.CHANGED_PAYLOAD` = `"ChangedPayload"`
+
 ## Disposition Inputs (`inputs`)
 | Signal | Handler | DataType | Schema | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `SignalType.SET` | `handleSet` | `DataType.SET_PAYLOAD` | `setPayloadSchema` | Persistir una señal por clave signal::<EVENT_NAME> en Session Storage para notificar a otros ámbitos |
-| `SignalType.GET` | `handleGet` | `DataType.GET_PAYLOAD` | `getPayloadSchema` | Consultar en Session Storage el valor actual de uno o varios eventos signal::<EVENT_NAME> y emitir communication.changed si existen |
+| `SignalType.SET` | `handleSet` | `DataType.SET_PAYLOAD` | `setPayloadSchema` | Persist or update an event envelope in session storage |
+| `SignalType.GET` | `handleGet` | `DataType.GET_PAYLOAD` | `getPayloadSchema` | Read signal envelope state for one or more events |
 
 ## Disposition Outputs (`outputs`)
 | Signal | DataType | Schema | Description |
 | :--- | :--- | :--- | :--- |
-| `SignalType.SET_COMPLETED` | `DataType.CHANGED_PAYLOAD` | `changedPayloadSchema` | Confirmación de que la señal signal::<EVENT_NAME> se ha persistido en Session Storage desde este ámbito |
-| `SignalType.CHANGED` | `DataType.CHANGED_PAYLOAD` | `changedPayloadSchema` | Notificación reactiva emitida cuando otro ámbito actualiza o ya ha publicado una clave signal::<EVENT_NAME> en Session Storage |
+| `SignalType.SET_COMPLETED` | `DataType.CHANGED_PAYLOAD` | `changedPayloadSchema` | Confirmation of persisted signal envelope |
+| `SignalType.CHANGED` | `DataType.CHANGED_PAYLOAD` | `changedPayloadSchema` | Notification of a modified signal envelope across contexts |
 
-## Body Schema (`bodySchema`) & Payload Schemas
+## Body Schema (`bodySchema`)
 - `id`: `z.string().optional()`
 - `namespace`: `z.string().optional()`
 - `events`: `z.array(z.string().min(1)).readonly().optional()`
-- **Additional Schemas**: `setPayloadSchema`, `getPayloadSchema`, `changedPayloadSchema`
 
-## Mandatory Invariants
-- **1 Handler = 1 Pulse**: Every `handle*` method must emit at most one `this.pulse(...)` (or `this.updateDispositionBody(...)`, chaining the next pulse in `handleUpdated`).
-- **Single Return**: Every method/function must have at most one `return` statement at the end.
+## Schemas
+- `setPayloadSchema`: `{ event: string, value?: unknown }`
+- `getPayloadSchema`: `{ events?: readonly string[], event?: string }`
+- `changedPayloadSchema`: `{ event: string, key: string, value?: unknown, writerId?: string, timestamp?: number }`
+
+## Decorators (`src/decorators.mts`)
+- `@onStorageChanged<T = unknown>(targetEvent: string)`:
+  - Filtra señales de `communication.changed` comparando `payload.event === targetEvent`.
+  - Desempaqueta automáticamente `payload.value` en `signal.value` con tipado estricto `T`.
+  - Si la señal recibida no corresponde a `targetEvent`, omite la ejecución del handler.
+  - Compatible con TypeScript Stage 3 y experimentalDecorators, preservando la firma `SignalHandler` para `disposition.inputs`.
 

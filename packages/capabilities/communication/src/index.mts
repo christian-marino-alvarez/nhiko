@@ -1,4 +1,4 @@
-import { Capability, type Disposition, type Signal } from '@extensio/uca/core';
+import { Capability, type Disposition, type Signal } from '@christian-marino-alvarez/uca-core';
 import {
   __ID__,
   AIM,

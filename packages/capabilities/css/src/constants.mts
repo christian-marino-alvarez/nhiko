@@ -10,7 +10,7 @@ export const AIM =
 export const TOKENS_STYLE_ID = 'uca-tokens';
 
 export const GOOGLE_FONTS_STYLESHEET_URL =
-  'https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap';
+  'https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap';
 
 export const GOOGLE_FONTS_LINK_ID = 'uca-google-fonts';
 
@@ -301,12 +301,12 @@ export const DESIGN_TOKENS = {
   typeface: {
     $type: 'fontFamily',
     sans: {
-      $value: '"Plus Jakarta Sans", "Outfit", Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-      $description: 'Tipografía geométrica humanista alineada con los arcos orgánicos del isotipo nh de Nhiko',
+      $value: '"Sora", "Plus Jakarta Sans", Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+      $description: 'Tipografía geométrica Sora diseñada para interfaces modernas y legibilidad óptima',
     },
     serif: {
-      $value: '"Outfit", "Plus Jakarta Sans", Georgia, serif',
-      $description: 'Tipografía geométrica de marca para titulares y cabeceras de Nhiko',
+      $value: '"Sora", "Plus Jakarta Sans", Georgia, serif',
+      $description: 'Tipografía geométrica Sora de marca para titulares y cabeceras de Nhiko',
     },
     mono: {
       $value: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
@@ -824,9 +824,9 @@ export const BASE_STYLES = [
   'body { display: flex; flex-direction: column; height: 100dvh; max-block-size: 100dvh; overflow: hidden; background-color: var(--uca-surface-default, #FAF8F5); background-image: radial-gradient(circle at 18% 16%, rgba(200, 155, 94, 0.20) 0%, transparent 48%), radial-gradient(circle at 84% 82%, rgba(245, 158, 11, 0.14) 0%, transparent 52%), linear-gradient(160deg, #FDFBF7 0%, #FAF5EC 52%, #F3E9D8 100%); color: var(--uca-textColor-light, #14213D); font-family: var(--uca-typeface-sans, system-ui, sans-serif); }',
   '#onboarding-root, #setup-root { background-image: radial-gradient(circle at 18% 16%, rgba(200, 155, 94, 0.22) 0%, transparent 48%), radial-gradient(circle at 84% 82%, rgba(245, 158, 11, 0.15) 0%, transparent 52%), linear-gradient(160deg, #FDFBF7 0%, #FAF5EC 52%, #F3E9D8 100%); }',
   '#onboarding-card, #setup-card { background-image: linear-gradient(180deg, #FFFFFF 0%, #FDFBF7 100%); box-shadow: 0 20px 50px -12px rgba(20, 33, 61, 0.12), 0 6px 20px -4px rgba(200, 155, 94, 0.16), 0 0 0 1px rgba(200, 155, 94, 0.24); }',
-  '#onboarding-logo, #setup-logo { filter: drop-shadow(0 8px 20px rgba(200, 155, 94, 0.26)); }',
+  '#onboarding-logo, #setup-logo { width: 56px; height: 56px; max-width: 56px; max-height: 56px; object-fit: contain; align-self: center; margin-inline: auto; filter: drop-shadow(0 8px 20px rgba(200, 155, 94, 0.26)); }',
   '#onboarding-privacy-badge, #onboarding-engine-badge, #setup-privacy-badge, #setup-engine-badge { background: linear-gradient(135deg, #FFFDF9 0%, #FBF3E4 100%); border: 1px solid rgba(200, 155, 94, 0.34); box-shadow: 0 2px 8px rgba(200, 155, 94, 0.10); }',
-  'h1, h2, h3, h4, h5, h6 { margin: 0; font-family: "Outfit", var(--uca-typeface-sans, system-ui, sans-serif); letter-spacing: -0.02em; color: var(--uca-textColor-light, #14213D); }',
+  'h1, h2, h3, h4, h5, h6 { margin: 0; font-family: "Sora", var(--uca-typeface-sans, system-ui, sans-serif); letter-spacing: -0.02em; color: var(--uca-textColor-light, #14213D); }',
   'p, ul, ol, menu, figure, blockquote { margin: 0; }',
   'ul, ol, menu { padding: 0; list-style: none; }',
   'img, svg, video, canvas { max-width: 100%; height: auto; display: block; }',

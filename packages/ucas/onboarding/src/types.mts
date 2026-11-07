@@ -1,25 +1,34 @@
-export type {
-  Body,
-  EventContext,
-  PresentPayload,
-  ReadyPayload,
-  RenderPayload,
-  Specification,
-} from './schema.mts';
+import { z } from 'zod';
+
+export enum DataType {
+  BODY = 'uca::body',
+  RENDER_PAYLOAD = 'onboarding::render.payload',
+  EVENT_CONTEXT = 'onboarding::event.context',
+}
 
 export enum SignalType {
   RENDER = 'onboarding.render',
   RENDERED = 'onboarding.rendered',
-  READY = 'onboarding.ready',
-  PRESENT = 'onboarding.present',
-  PRESENTED = 'onboarding.presented',
+  START = 'onboarding.start',
   EVENT = 'onboarding.event',
 }
 
-export enum DataType {
-  BODY = 'Body',
-  RENDER_PAYLOAD = 'RenderPayload',
-  READY_PAYLOAD = 'ReadyPayload',
-  PRESENT_PAYLOAD = 'PresentPayload',
-  EVENT_CONTEXT = 'EventContext',
+export interface OnboardingRenderPayload {
+  parentTo?: string;
+  title?: string;
+  message?: string;
+  actionLabel?: string;
+}
+
+export interface OnboardingBody {
+  parentTo?: string;
+  title?: string;
+  message?: string;
+  actionLabel?: string;
+  status?: string;
+}
+
+export interface OnboardingEventPayload {
+  action: string;
+  elementId?: string;
 }

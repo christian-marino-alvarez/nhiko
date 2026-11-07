@@ -1,11 +1,10 @@
 export const __ID__ = 'picture';
 
 export const DEFAULT_PURPOSE =
-  'Unidad visual autónoma que presenta recursos gráficos, ilustraciones o diagramas accesibles dentro de un contenedor redondeado';
+  'Renderizar imágenes e ilustraciones gráficas optimizadas y vectoriales con atributos visuales y tokens de diseño Material Design 3';
 
 export const DEFAULT_INTENTION =
-  'Renderizar contenido gráfico en Material Design 3 con bordes redondeados (shape: medium, overflow: hidden), origen en src y descripción alternativa en label o content, enriqueciendo visualmente la comprensión de la interfaz';
+  'Presentar una imagen o recurso visual (SVG, PNG, data URI) estructurado e integrado armónicamente en el layout';
 
-export const DEFAULT_ALT = '';
+export const DEFAULT_TAG = 'img';
 
-export const DEFAULT_LOADING = 'lazy';

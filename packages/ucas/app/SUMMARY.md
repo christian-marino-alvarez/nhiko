@@ -1,0 +1,63 @@
+# App UCA (`@nhiko/uca-app`)
+
+- **Kind**: UCA (`Uca<Body>`)
+- **ID**: `nhiko` (Engine) / `NhikoPage` (Pages)
+- **Package**: `@nhiko/uca-app`
+- **Source Files**: `src/index.mts`, `src/schema.mts`, `src/types.mts`, `src/engine/index.mts`, `src/pages/index.mts`
+- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.3`
+- **AIM**: Root orchestrator coordinating lifecycle, communications, and extension entry points
+
+## Catalogs
+### In Engine context (`AppUca` in `src/engine/index.mts`):
+- `Browser` (`@nhiko/capability-browser/engine`)
+- `Communication` (`@nhiko/capability-communication/engine`)
+- `EngineRuntime` (`@nhiko/capability-runtime/engine`)
+
+### In Pages context (`PageAppUca` in `src/pages/index.mts`):
+- `Browser` (`@nhiko/capability-browser/page`)
+- `Communication` (`@nhiko/capability-communication/pages`)
+- `OnboardingUca` (`@nhiko/uca-onboarding`)
+- `SetupUca` (`@nhiko/uca-setup`)
+
+## Signal Reactions (`reactTo`)
+### Engine context:
+- `BrowserSignalType.DETECTED` (`"browser.detected"`): Snapshot inicial en el Service Worker
+- `BrowserSignalType.ONLINE` (`"browser.online"`): Conexión activa detectada en el Service Worker
+- `BrowserSignalType.OFFLINE` (`"browser.offline"`): Conexión perdida detectada en el Service Worker
+- `RuntimeSignalType.INSTALLED` (`"runtime.installed"`): Handles extension installation and opens `app/pages/index.html` on first install
+- `RuntimeSignalType.ICON_CLICKED` (`"runtime.icon.clicked"`): Emits `RuntimeSignalType.OPEN_PAGE`
+- `CommunicationSignalType.CHANGED` (`"communication.changed"`): Receives cross-context changes (including `browser.online` from Page)
+
+### Pages context:
+- `BrowserSignalType.DETECTED` (`"browser.detected"`): Receives full browser snapshot with User Agent and network status, updating disposition body and syncing `browser.online` to Communication
+- `BrowserSignalType.ONLINE` (`"browser.online"`): Updates disposition `online: true` and syncs to Communication
+- `BrowserSignalType.OFFLINE` (`"browser.offline"`): Updates disposition `online: false` and syncs to Communication
+- `CommunicationSignalType.CHANGED` (`"communication.changed"`): Receives cross-context changes
+- `onboarding.rendered`: Notifica que la vista de bienvenida se ha renderizado
+- `onboarding.event`: Evento del usuario en Onboarding (ej. clic en Comenzar) transicionando a Setup
+- `setup.rendered`: Notifica que la vista de configuración se ha renderizado
+- `setup.event`: Evento del usuario en Setup
+
+## Emitted Signals
+- `RuntimeSignalType.OPEN_PAGE` (`"runtime.open-page"`): Opens `app/pages/index.html` on first install / icon click
+- `CommunicationSignalType.GET` (`"communication.get"`): Emitted in `onReady()` by Engine to request current persisted `browser.online` state
+- `CommunicationSignalType.SET` (`"communication.set"`): Emitted by Engine/Page to persist `browser.online` state across execution scopes via Session Storage bridge
+- `BrowserSignalType.DETECT` (`"browser.detect"`): Requests immediate browser snapshot in `onReady()`
+- `onboarding.render`: Pulso para renderizar la bienvenida
+- `setup.render`: Pulso para renderizar la configuración
+
+## Body Schema (`bodySchema`)
+- **Engine**: `{ online?: boolean, browser?: BrowserContext }`
+- **Pages**: `{ online?: boolean, browser?: BrowserContext, step?: 'onboarding' | 'setup' }`
+
+## Core Architecture & Disposition (`@christian-marino-alvarez/uca-core@0.1.4`)
+- `Capability.updateDisposition(partial)`:
+  - Método nativo heredado por todas las Capabilities y UCAs.
+  - Actualiza de forma reactiva `disposition.aim.body` emitiendo `this.updateEvent`.
+  - Reemplaza y elimina todas las implementaciones privadas redundantes de `updateBody`.
+- `@onDispositionChanged<T = unknown>(key: string)`:
+  - Exportado nativamente desde `@christian-marino-alvarez/uca-core`.
+  - Observa una clave individual en `disposition.aim.body`.
+  - Dispara el método decorado **únicamente si el valor de esa clave ha cambiado de verdad** (`!isValueEqual(currentVal, prevVal)`).
+  - Si la disposición se actualiza con valores idénticos o mutan otras claves, **no se dispara**.
+  - Permite cumplir de forma estricta la regla `1 handler = 1 pulse`: los handlers de señales solo ejecutan `this.updateDisposition(...)`, y el método decorado con `@onDispositionChanged` emite el pulso saliente de sincronización.

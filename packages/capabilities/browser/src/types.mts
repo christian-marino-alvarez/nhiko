@@ -1,27 +1,12 @@
-export type {
-  Body,
-  BrowserContext,
-  DestroyedResult,
-  DestroyPayload,
-  DetectPayload,
-  NavigatorContext,
-  ScreenContext,
-  ViewportContext,
-} from './schema.mts';
-
 export enum SignalType {
   DETECT = 'browser.detect',
   DETECTED = 'browser.detected',
-  CHANGED = 'browser.changed',
-  DESTROY = 'browser.destroy',
-  DESTROYED = 'browser.destroyed',
+  ONLINE = 'browser.online',
+  OFFLINE = 'browser.offline',
 }
 
 export enum DataType {
-  BODY = 'Body',
-  DETECT_PAYLOAD = 'DetectPayload',
-  DESTROY_PAYLOAD = 'DestroyPayload',
-  DESTROYED_RESULT = 'DestroyedResult',
-  CONTEXT = 'BrowserContext',
+  DETECT_PAYLOAD = 'browser.detect.payload',
+  CONTEXT = 'browser.context',
+  CONNECTIVITY = 'browser.connectivity',
 }
-

@@ -66,5 +66,5 @@
 - **Additional Schemas**: `qualitiesSchema`, `cardVariantSchema`, `eventContextSchema`, `errorSchema`
 
 ## Mandatory Invariants
-- **1 Handler = 1 Pulse**: Every `handle*` method must emit at most one `this.pulse(...)` (or `this.updateDispositionBody(...)`, chaining the next pulse in `handleUpdated`).
+- **1 Handler = 1 Pulse**: Every `handle*` method must emit at most one `this.pulse(...)` (or `this.updateDisposition(...)`, chaining the next pulse in `handleUpdated`).
 - **Single Return**: Every method/function must have at most one `return` statement at the end.

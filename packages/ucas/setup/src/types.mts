@@ -1,21 +1,34 @@
-export type {
-  Body,
-  CompletedPayload,
-  NavigatePayload,
-  RenderPayload,
-  Specification,
-} from './schema.mts';
+import { z } from 'zod';
+
+export enum DataType {
+  BODY = 'uca::body',
+  RENDER_PAYLOAD = 'setup::render.payload',
+  EVENT_CONTEXT = 'setup::event.context',
+}
 
 export enum SignalType {
   RENDER = 'setup.render',
   RENDERED = 'setup.rendered',
-  COMPLETED = 'setup.completed',
-  NAVIGATE = 'setup.navigate',
+  SAVE = 'setup.save',
+  EVENT = 'setup.event',
 }
 
-export enum DataType {
-  BODY = 'Body',
-  RENDER_PAYLOAD = 'RenderPayload',
-  COMPLETED_PAYLOAD = 'CompletedPayload',
-  NAVIGATE_PAYLOAD = 'NavigatePayload',
+export interface SetupRenderPayload {
+  parentTo?: string;
+  title?: string;
+  message?: string;
+  actionLabel?: string;
+}
+
+export interface SetupBody {
+  parentTo?: string;
+  title?: string;
+  message?: string;
+  actionLabel?: string;
+  status?: string;
+}
+
+export interface SetupEventPayload {
+  action: string;
+  elementId?: string;
 }

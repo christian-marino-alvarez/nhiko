@@ -3,11 +3,6 @@ import { qualitiesSchema as visualQualitiesSchema } from '@nhiko/capability-css/
 
 export const qualitiesSchema = visualQualitiesSchema.optional();
 
-export const loadingSchema = z.enum([
-  'lazy',
-  'eager',
-]);
-
 export const bodySchema = z.object({
   purpose: z.string().optional(),
   intention: z.string().optional(),
@@ -17,15 +12,13 @@ export const bodySchema = z.object({
   parentTo: z.string().optional(),
   src: z.string().optional(),
   alt: z.string().optional(),
-  label: z.string().optional(),
   content: z.string().optional(),
-  loading: loadingSchema.optional(),
-  aspectRatio: z.string().optional(),
+  width: z.union([z.number(), z.string()]).optional(),
+  height: z.union([z.number(), z.string()]).optional(),
   qualities: qualitiesSchema,
   events: z.array(z.string()).optional(),
   source: z.string().optional(),
 });
-
 
 export const eventContextSchema = z.object({
   elementId: z.string(),
@@ -42,3 +35,4 @@ export const errorSchema = z.unknown();
 export type Qualities = z.infer<typeof qualitiesSchema>;
 export type Body = z.infer<typeof bodySchema>;
 export type EventContext = z.infer<typeof eventContextSchema>;
+

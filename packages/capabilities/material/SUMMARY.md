@@ -22,7 +22,7 @@
 | Signal | DataType | Schema | Description |
 | :--- | :--- | :--- | :--- |
 | `SignalType.PROVIDED` | `DataType.MATERIAL_MODEL` | `materialModelSchema` | Modelo espacial de Material Design 3 resuelto según las dimensiones del contenedor |
-| `SignalType.RESOLVED` | `DataType.RESOLVED_QUALITIES` | `resolvedQualitiesSchema` | Cualidades visuales de Material Design 3 resueltas para el componente |
+| `SignalType.RESOLVED` | `DataType.RESOLVED_QUALITIES` | `resolvedQualitiesSchema` | Cualidades visuales de Material Design 3 resueltas para el componente con metadatos de destinatario (component, elementId) |
 | `SignalType.ERROR` | `DataType.ERROR` | `errorSchema` | Error emitido durante la consulta o resolución de Material Design 3 |
 
 ## Body Schema (`bodySchema`) & Payload Schemas

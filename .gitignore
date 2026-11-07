@@ -1,9 +1,11 @@
 node_modules/
 dist/
+dist.zip
 .DS_Store
 *.log
 *.tsbuildinfo
 .vscode-test/
 .ariadne-wing
-
-
+test-*.ts
+test-*.mjs
+test_*.ts

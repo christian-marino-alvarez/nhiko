@@ -1,0 +1,478 @@
+import { build, context } from 'esbuild';
+import { existsSync, readdirSync } from 'node:fs';
+import { mkdir, rm, writeFile, readFile, cp } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const outdir = join(root, 'dist');
+
+const watch = process.argv.includes('--watch');
+const entry = (path) => join(root, path);
+
+const SCOPES = ['engine', 'page', 'shard', 'offscreen'];
+
+const app = {
+  engine: entry('app/engine/index.mts'),
+  pages: entry('app/pages/index.mts'),
+  shards: entry('app/shards/index.mts'),
+  offscreen: entry('app/offscreen/index.mts'),
+};
+
+// --------------------------------------------------
+// Validation
+// --------------------------------------------------
+
+for (const scope of ['engine', 'pages', 'shards']) {
+  if (!existsSync(app[scope])) {
+    throw new Error(`Missing ${scope} entry: ${app[scope]}`);
+  }
+}
+
+// --------------------------------------------------
+// Package entries
+// --------------------------------------------------
+
+function packageEntries(group) {
+  const base = entry(`packages/${group}`);
+
+  if (!existsSync(base)) {
+    return {};
+  }
+
+  const result = {};
+
+  for (const item of readdirSync(base, { withFileTypes: true })) {
+    if (!item.isDirectory()) continue;
+
+    const packageRoot = join(base, item.name);
+    const sourceRoot = join(packageRoot, 'src');
+
+    const prefix = `packages/${group}/${item.name}`;
+
+    // Main package entry
+    const index = join(sourceRoot, 'index.mts');
+
+    if (existsSync(index)) {
+      result[`${prefix}/index`] = index;
+    }
+
+    // Package scope domain entries
+    const domainEntries = [
+      ['engine/index', 'engine/index.mts'],
+      ['engine/offscreen', 'engine/offscreen.mts'],
+      ['pages/index', 'pages/index.mts'],
+      ['shard/index', 'shard/index.mts'],
+    ];
+
+    for (const [subpath, relativePath] of domainEntries) {
+      const source = join(sourceRoot, relativePath);
+      if (existsSync(source)) {
+        result[`${prefix}/${subpath}`] = source;
+      }
+    }
+  }
+
+  return result;
+}
+
+// --------------------------------------------------
+// Offscreen Reasons Collection
+// --------------------------------------------------
+
+async function collectOffscreenReasons() {
+  const capabilitiesDir = entry('packages/capabilities');
+  if (!existsSync(capabilitiesDir)) {
+    return [];
+  }
+
+  const reasons = new Set();
+  const pattern = /__OFFSCREEN_REASONS__[\s\S]*?=\s*\[([\s\S]*?)\]/;
+  const reasonItemPattern = /['"`]([A-Z_]+)['"`]|(?:OffscreenReason\.)([A-Z_]+)/g;
+
+  for (const item of readdirSync(capabilitiesDir, { withFileTypes: true })) {
+    if (!item.isDirectory()) continue;
+    const pkgSrc = join(capabilitiesDir, item.name, 'src');
+    if (!existsSync(pkgSrc)) continue;
+
+    // Scan constants.mts, types.mts, and index.mts for __OFFSCREEN_REASONS__
+    for (const filename of ['constants.mts', 'types.mts', 'index.mts']) {
+      const filePath = join(pkgSrc, filename);
+      if (existsSync(filePath)) {
+        const content = await readFile(filePath, 'utf8');
+        const match = content.match(pattern);
+        if (match && match[1]) {
+          let itemMatch;
+          while ((itemMatch = reasonItemPattern.exec(match[1])) !== null) {
+            const found = itemMatch[1] || itemMatch[2];
+            if (found) {
+              reasons.add(found);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return Array.from(reasons);
+}
+
+const offscreenReasons = await collectOffscreenReasons();
+const hasOffscreenReasons = offscreenReasons.length > 0;
+
+// --------------------------------------------------
+// Manifest
+// --------------------------------------------------
+
+const pkg = JSON.parse(
+  await readFile(entry('package.json'), 'utf8')
+);
+
+const hasAppOffscreen = existsSync(app.offscreen);
+const hasOffscreen = hasAppOffscreen || hasOffscreenReasons;
+
+const manifest = {
+  manifest_version: 3,
+
+  name: 'Nhiko',
+  version: pkg.version ?? '1.0.0',
+
+  description:
+    pkg.description ??
+    'Extensión de navegador con asistente de voz para buscar y comparar viviendas',
+
+  permissions: [
+    'storage',
+    ...(hasOffscreen ? ['offscreen'] : []),
+  ],
+
+  host_permissions: [],
+
+  background: {
+    service_worker: 'app/engine/index.js',
+    type: 'module',
+  },
+
+  icons: {
+    '16': 'icons/icon-16.png',
+    '32': 'icons/icon-32.png',
+    '48': 'icons/icon-48.png',
+    '128': 'icons/icon-128.png',
+  },
+
+  action: {
+    default_title: 'Nhiko',
+    default_icon: {
+      '16': 'icons/icon-16.png',
+      '32': 'icons/icon-32.png',
+      '48': 'icons/icon-48.png',
+      '128': 'icons/icon-128.png',
+    },
+  },
+
+  content_scripts: [
+    {
+      matches: ['https://*/*'],
+      js: ['app/shards/index.js'],
+      run_at: 'document_idle',
+    },
+  ],
+};
+
+// --------------------------------------------------
+// esbuild common
+// --------------------------------------------------
+
+const common = {
+  absWorkingDir: root,
+
+  bundle: true,
+  platform: 'browser',
+
+  target: ['chrome120'],
+
+  define: {
+    __ALL_OFFSCREEN_REASONS__: JSON.stringify(offscreenReasons),
+  },
+
+  sourcemap: true,
+  minify: false,
+
+  logLevel: 'info',
+  legalComments: 'none',
+};
+
+// --------------------------------------------------
+// Modular build
+// --------------------------------------------------
+
+const modular = {
+  ...common,
+
+  entryPoints: {
+    'app/pages/index': app.pages,
+
+    ...(hasAppOffscreen
+      ? { 'app/offscreen/index': app.offscreen }
+      : {}),
+
+    ...packageEntries('ucas'),
+    ...packageEntries('capabilities'),
+
+    'vendor/zod': 'zod',
+    'vendor/uca/core': '@christian-marino-alvarez/uca-core',
+  },
+
+  outdir,
+
+  format: 'esm',
+  splitting: true,
+
+  entryNames: '[dir]/[name]',
+  chunkNames: 'vendor/chunks/[name]-[hash]',
+
+  outExtension: {
+    '.js': '.js',
+  },
+};
+
+// --------------------------------------------------
+// Engine build
+// --------------------------------------------------
+
+const engine = {
+  ...common,
+
+  entryPoints: {
+    'app/engine/index': app.engine,
+  },
+
+  outdir,
+
+  format: 'esm',
+  splitting: false,
+
+  entryNames: '[dir]/[name]',
+};
+
+// --------------------------------------------------
+// Shard build
+// --------------------------------------------------
+
+const shards = {
+  ...common,
+
+  entryPoints: {
+    'app/shards/index': app.shards,
+  },
+
+  outdir,
+
+  format: 'iife',
+  splitting: false,
+
+  entryNames: '[dir]/[name]',
+};
+
+// --------------------------------------------------
+// Assets
+// --------------------------------------------------
+
+async function assets() {
+  await mkdir(join(outdir, 'app/pages'), {
+    recursive: true,
+  });
+
+  await writeFile(
+    join(outdir, 'manifest.json'),
+    JSON.stringify(manifest, null, 2) + '\n'
+  );
+
+  const iconsSrc = entry('app/icons');
+  if (existsSync(iconsSrc)) {
+    await cp(iconsSrc, join(outdir, 'icons'), { recursive: true });
+  }
+
+  await writeFile(
+    join(outdir, 'app/pages/index.html'),
+    `<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nhiko</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    body {
+      background-color: #f7f9fc;
+      font-family: Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #app {
+      width: 100%;
+      max-width: 560px;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      justify-content: center;
+    }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module" src="./index.js"></script>
+</body>
+</html>
+`
+  );
+
+  if (hasOffscreen) {
+    await mkdir(join(outdir, 'app/offscreen'), {
+      recursive: true,
+    });
+
+    await writeFile(
+      join(outdir, 'app/offscreen/index.html'),
+      `<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <title>Nhiko Offscreen</title>
+</head>
+<body>
+  <script type="module" src="./index.js"></script>
+</body>
+</html>
+`
+    );
+
+    if (!hasAppOffscreen) {
+      await writeFile(
+        join(outdir, 'app/offscreen/index.js'),
+        `import { OffscreenBrowser } from '../../packages/capabilities/browser/engine/offscreen.js';
+
+console.log('[Nhiko:Offscreen] Offscreen runtime document initialized');
+const offscreenBrowser = new OffscreenBrowser();
+offscreenBrowser.innervate();
+`
+      );
+    }
+  }
+}
+
+// --------------------------------------------------
+// Output validation
+// --------------------------------------------------
+
+function validateBuild() {
+  const required = [
+    'manifest.json',
+    'icons/icon-16.png',
+    'icons/icon-32.png',
+    'icons/icon-48.png',
+    'icons/icon-128.png',
+    'app/engine/index.js',
+    'app/pages/index.js',
+    'app/pages/index.html',
+    'app/shards/index.js',
+  ];
+
+  if (hasOffscreen) {
+    required.push(
+      'app/offscreen/index.js',
+      'app/offscreen/index.html'
+    );
+  }
+
+  const missing = required.filter(
+    (file) => !existsSync(join(outdir, file))
+  );
+
+  if (missing.length > 0) {
+    throw new Error(
+      `Incomplete Nhiko build. Missing:\n${missing.join('\n')}`
+    );
+  }
+
+  console.log('Nhiko: build validated successfully.');
+}
+
+// --------------------------------------------------
+// Build
+// --------------------------------------------------
+
+const configs = [
+  modular,
+  engine,
+  shards,
+];
+
+await rm(outdir, {
+  recursive: true,
+  force: true,
+});
+
+await assets();
+
+if (watch) {
+  const contexts = [];
+
+  try {
+    // Initialize sequentially.
+    for (const config of configs) {
+      const ctx = await context(config);
+      contexts.push(ctx);
+    }
+
+    // Ensure all initial outputs exist before reporting readiness.
+    for (const ctx of contexts) {
+      await ctx.rebuild();
+    }
+
+    validateBuild();
+
+    for (const ctx of contexts) {
+      await ctx.watch();
+    }
+
+    console.log(
+      'Nhiko: watching. Load the extension from dist/.'
+    );
+  } catch (error) {
+    await Promise.all(
+      contexts.map((ctx) => ctx.dispose())
+    );
+
+    throw error;
+  }
+
+  const stop = async () => {
+    await Promise.all(
+      contexts.map((ctx) => ctx.dispose())
+    );
+
+    process.exit(0);
+  };
+
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+} else {
+  // Sequential builds avoid concurrent writes to dist.
+  for (const config of configs) {
+    await build(config);
+  }
+
+  validateBuild();
+
+  console.log(
+    `Nhiko: extension built at ${outdir}`
+  );
+}

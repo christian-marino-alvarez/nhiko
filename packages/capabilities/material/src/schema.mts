@@ -73,6 +73,7 @@ export const componentKindSchema = z.enum([
 
 export const resolveRequestSchema = z.object({
   component: componentKindSchema,
+  elementId: z.string().optional(),
   importance: z.number().int().min(1).max(6).optional(),
   qualities: z.record(
     z.string(),
@@ -83,6 +84,8 @@ export const resolveRequestSchema = z.object({
 });
 
 export const resolvedQualitiesSchema = z.object({
+  component: componentKindSchema.optional(),
+  elementId: z.string().optional(),
   qualities: z.record(
     z.string(),
     z.unknown(),

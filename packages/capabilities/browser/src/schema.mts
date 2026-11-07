@@ -1,60 +1,81 @@
 import { z } from 'zod';
 
-export const viewportContextSchema = z.object({
-  width: z.number(),
-  height: z.number(),
+export const userAgentInfoSchema = z.object({
+  raw: z.string(),
+  browser: z.object({
+    name: z.string(),
+    version: z.string(),
+    major: z.string(),
+  }),
+  os: z.object({
+    name: z.string(),
+    version: z.string().optional(),
+  }),
+  device: z.object({
+    type: z.enum(['desktop', 'mobile', 'tablet']),
+    mobile: z.boolean(),
+  }),
+  engine: z.object({
+    name: z.string(),
+    version: z.string().optional(),
+  }),
+  brands: z
+    .array(
+      z.object({
+        brand: z.string(),
+        version: z.string(),
+      }),
+    )
+    .optional(),
 });
 
-export const screenContextSchema = z.object({
-  width: z.number(),
-  height: z.number(),
-  availWidth: z.number(),
-  availHeight: z.number(),
-  colorDepth: z.number(),
-  pixelRatio: z.number(),
-  orientation: z.string(),
-});
-
-export const navigatorContextSchema = z.object({
-  type: z.string(),
-  userAgent: z.string(),
-  language: z.string(),
-  locale: z.string(),
-  languages: z.array(z.string()).readonly(),
-  writingDirection: z.enum(['ltr', 'rtl']),
-  platform: z.string(),
-  touch: z.boolean(),
-  maxTouchPoints: z.number(),
-  colorScheme: z.enum(['dark', 'light']),
-  reducedMotion: z.boolean(),
-  online: z.boolean(),
-});
+export const detectPayloadSchema = z.object({}).passthrough();
 
 export const browserContextSchema = z.object({
-  viewport: viewportContextSchema,
-  screen: screenContextSchema,
-  browser: navigatorContextSchema,
+  online: z.boolean(),
+  userAgent: userAgentInfoSchema,
+  navigator: z.object({
+    language: z.string(),
+    languages: z.array(z.string()),
+    online: z.boolean(),
+    userAgent: z.string(),
+    platform: z.string(),
+    cookieEnabled: z.boolean(),
+    hardwareConcurrency: z.number().optional(),
+    maxTouchPoints: z.number(),
+  }),
+  window: z.object({
+    innerWidth: z.number(),
+    innerHeight: z.number(),
+    outerWidth: z.number(),
+    outerHeight: z.number(),
+    devicePixelRatio: z.number(),
+    scrollX: z.number(),
+    scrollY: z.number(),
+  }),
+  viewport: z.object({
+    width: z.number(),
+    height: z.number(),
+    scale: z.number(),
+  }),
+  location: z.object({
+    href: z.string(),
+    origin: z.string(),
+    pathname: z.string(),
+    hostname: z.string(),
+  }),
 });
 
-export const detectPayloadSchema = z.object({}).passthrough().optional();
-
-export const destroyPayloadSchema = z.object({}).passthrough().optional();
-
-export const destroyedResultSchema = z.object({
-  destroyed: z.boolean(),
+export const connectivityPayloadSchema = z.object({
+  online: z.boolean(),
+  timestamp: z.number(),
 });
 
 export const bodySchema = z.object({
-  id: z.string().optional(),
   context: browserContextSchema.optional(),
 });
 
-export type ViewportContext = z.infer<typeof viewportContextSchema>;
-export type ScreenContext = z.infer<typeof screenContextSchema>;
-export type NavigatorContext = z.infer<typeof navigatorContextSchema>;
-export type BrowserContext = z.infer<typeof browserContextSchema>;
-export type DetectPayload = z.infer<typeof detectPayloadSchema>;
-export type DestroyPayload = z.infer<typeof destroyPayloadSchema>;
-export type DestroyedResult = z.infer<typeof destroyedResultSchema>;
 export type Body = z.infer<typeof bodySchema>;
-
+export type UserAgentInfo = z.infer<typeof userAgentInfoSchema>;
+export type BrowserContext = z.infer<typeof browserContextSchema>;
+export type ConnectivityPayload = z.infer<typeof connectivityPayloadSchema>;

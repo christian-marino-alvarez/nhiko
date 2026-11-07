@@ -1,0 +1,56 @@
+# Runtime (`@nhiko/capability-runtime`)
+
+- **Kind**: Capability (`Capability<Body>`)
+- **ID**: `runtime`
+- **Package**: `@nhiko/capability-runtime`
+- **Source Files**: `src/index.mts`, `src/schema.mts`, `src/types.mts`, `src/constants.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`, `src/shard/index.mts`
+- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.1`
+- **AIM**: Monitor and dispatch extension lifecycle events, action clicks, and page navigation
+
+## Signal Contract (`SignalType`)
+- `SignalType.ICON_CLICKED` = `"runtime.icon.clicked"`
+- `SignalType.INSTALLED` = `"runtime.installed"`
+- `SignalType.UPDATED` = `"runtime.updated"`
+- `SignalType.OPEN_PAGE` = `"runtime.open-page"`
+- `SignalType.PAGE_OPENED` = `"runtime.page-opened"`
+- `SignalType.ENSURE_OFFSCREEN` = `"runtime.ensure-offscreen"`
+- `SignalType.OFFSCREEN_READY` = `"runtime.offscreen-ready"`
+- `SignalType.ERROR` = `"runtime.error"`
+
+## Data Types (`DataType`)
+- `DataType.CLICK` = `"runtime.click"`
+- `DataType.INSTALL` = `"runtime.install"`
+- `DataType.OPEN_PAGE` = `"runtime.open-page.request"`
+- `DataType.PAGE_OPENED` = `"runtime.page-opened.result"`
+- `DataType.ENSURE_OFFSCREEN` = `"runtime.ensure-offscreen.request"`
+- `DataType.OFFSCREEN_READY` = `"runtime.offscreen-ready.result"`
+- `DataType.ERROR` = `"runtime.error.result"`
+
+## Disposition Inputs (`inputs`)
+| Signal | Handler | DataType | Schema | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `SignalType.OPEN_PAGE` | `handleOpenPage` | `DataType.OPEN_PAGE` | `openPageSchema` | Request opening or focusing an extension page tab |
+| `SignalType.ENSURE_OFFSCREEN` | `handleEnsureOffscreen` | `DataType.ENSURE_OFFSCREEN` | `ensureOffscreenSchema` | Asegurar la existencia del documento offscreen con las reasons requeridas |
+
+## Disposition Outputs (`outputs`)
+| Signal | DataType | Schema | Description |
+| :--- | :--- | :--- | :--- |
+| `SignalType.ICON_CLICKED` | `DataType.CLICK` | `clickSchema` | Emitted when the user clicks the extension action icon |
+| `SignalType.INSTALLED` | `DataType.INSTALL` | `installSchema` | Emitted upon extension initial installation |
+| `SignalType.UPDATED` | `DataType.INSTALL` | `installSchema` | Emitted upon extension version update |
+| `SignalType.PAGE_OPENED` | `DataType.PAGE_OPENED` | `pageOpenedSchema` | Confirmation that requested extension page opened |
+| `SignalType.OFFSCREEN_READY` | `DataType.OFFSCREEN_READY` | `offscreenReadySchema` | Emitted when offscreen document is ready/verified |
+| `SignalType.ERROR` | `DataType.ERROR` | `errorSchema` | Emitted when a runtime operation fails |
+
+## Body Schema (`bodySchema`)
+- `Body`: `Record<string, never>` (`{}`)
+
+## Schemas
+- `clickSchema`: `{ tabId?: number, windowId?: number }`
+- `installSchema`: `{ reason: string, previousVersion?: string }`
+- `openPageSchema`: `{ path: string }`
+- `pageOpenedSchema`: `{ path: string, tabId?: number }`
+- `ensureOffscreenSchema`: `{ path?: string, reasons?: string[], justification?: string }`
+- `offscreenReadySchema`: `{ path: string, reasons: string[], created: boolean }`
+- `errorSchema`: `{ operation: string, message: string }`
+

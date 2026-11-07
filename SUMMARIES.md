@@ -1,99 +1,144 @@
-# Nhiko — Master UCA & Capability Summary Index
+# Nhiko — Architecture & Contracts Master Summary (`SUMMARIES.md`)
 
-> **MANDATORY PRE-TICKET PROTOCOL**:
-> 1. **ALWAYS read this index (`SUMMARIES.md`) and the relevant package `SUMMARY.md` files BEFORE reading any `.mts` source files.**
-> 2. **NEVER read `.mts` source files of UCAs or Capabilities just to inspect their signals, schemas, or contracts** — use this summary and `packages/{ucas,capabilities}/<name>/SUMMARY.md` instead.
-> 3. **ONLY read `.mts` source files for the specific package(s) you are actively modifying in the ticket.**
-> 4. **ALWAYS update the corresponding `SUMMARY.md` (and `SUMMARIES.md` if signals/schemas/children change) whenever you modify a UCA or Capability contract.**
+This master catalog documents all Capabilities and UCAs present in the `@nhiko` workspace under `@christian-marino-alvarez/uca-core@0.1.4`.
 
-## Global Architectural Invariants
-- **1 Handler = 1 Pulse**: No `handle*` method may call `this.pulse(...)` more than once (note: `this.updateDispositionBody(...)` emits `DispositionSignal.UPDATED`, so the next signal must be pulsed from `handleUpdated`).
-- **Single Return per Function/Method**: Never use early `return` statements; use positive guards and at most one `return` at the end.
-- **Destructuring with Default Values**: Always use object destructuring with default values (`const { prop = defaultValue } = this.extractPayload<...>(value) ?? {};`, `const { prop = defaultValue } = this.body ?? {};`) instead of chained property access (`const prop = payload?.prop;` or `this.body?.prop`).
-- **Zero Instance Variables in UCAs (100% Disposition State)**: UCAs must NEVER store mutable state in private class properties (`private ...`). All state must live in `disposition.aim.body` (`this.body`, validated by `bodySchema`) and be updated via `this.updateDispositionBody({ ..., source: this.id, status: '...' })`, with `handleUpdated()` dispatching the corresponding pulse.
-- **No `handleInnervated` in UCAs (`DispositionSignal.INNERVATED` is internal)**: In UCA architecture, `innervate` is a private runtime wiring step (`Uca.executeReaction` internally runs `this.syncCatalog()` on `DispositionSignal.INNERVATED`). UCAs must NEVER declare `DispositionSignal.INNERVATED` in `disposition.inputs`/`reactTo` nor implement `handleInnervated`. Instead, Capabilities (`Browser`, `Session`, `SpeechSynthesis`, `Prompt`, `Engine`) emit their initial state signals in `protected override onInnervated(): void` (using `queueMicrotask` when sibling capabilities in `catalog()` must be registered first).
-- **`handleUpdated` Self vs External Origin (`source === this.id`)**: In UCAs, `this.updateDispositionBody(...)` sets `source: this.id` for self-originated disposition updates, whereas parent UCAs pass `source: parent.id` when cataloging/updating a child UCA. `handleUpdated` must distinguish `const isSelfUpdate = !source || source === this.id` before emitting outgoing signals.
-- **Sequential DOM Component Updates**: In UCAs that flush component updates in a queue (`OnboardingUca`, `SetupUca`), `this.pulse(ViewSignalType.UPDATE_COMPONENT, ...)` is wrapped in `queueMicrotask(...)` to prevent deep synchronous `EventTarget.dispatchEvent` stack overflow.
-- **Zero Logic in `constants.mts` (Only Constants)**: Files named `constants.mts` across UCAs and Capabilities must NEVER contain functions, builders, or runtime logic; they must export exclusively constant values (`export const ...`). Any dynamic construction or resolution logic (such as `buildSystemInstruction`, `buildPresentationLimits`, `resolveOnboardingCopy`, `resolveSetupCopy`, `resolveBrowserLanguage`, `serializeRequest`, `resolveSummarizerOutputLanguage`, etc.) must live as private methods inside the corresponding UCA or Capability class (`index.mts`).
-- **Cross-Context Execution & Zero Decorators**: `AssistantUca` runs in the persistent **Offscreen** context (`Context`) for cross-tab availability; `Engine` and `Page` are pure UCA Capabilities with zero `@extensio/core` decorators, and `NhikoUca` synchronizes signals across `Engine`, `Offscreen`, and `Page` via `Communication` (`@nhiko/capability-communication`) using per-event `Session Storage` keys (`signal::<EVENT_NAME>`).
+---
 
-## 1. Capabilities (`packages/capabilities/*`)
+## 1. Capabilities Catalog (`packages/capabilities/*`)
 
-| ID | Package | Class | Signals (`SignalType`) | Inputs (`signal -> handler`) | Outputs | Summary File |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `browser` | `@nhiko/capability-browser` | `Browser` | `browser.detect`, `browser.detected`, `browser.changed`, `browser.destroy`, `browser.destroyed` | `SignalType.DETECT` → `handleDetect`<br>`SignalType.DESTROY` → `handleDestroy` | `SignalType.DETECTED`, `SignalType.CHANGED`, `SignalType.DESTROYED` | [SUMMARY.md](packages/capabilities/browser/SUMMARY.md) |
-| `communication` | `@nhiko/capability-communication` | `Communication` | `communication.set`, `communication.set-completed`, `communication.get`, `communication.changed` | `SignalType.SET` → `handleSet`<br>`SignalType.GET` → `handleGet` | `SignalType.SET_COMPLETED`, `SignalType.CHANGED` | [SUMMARY.md](packages/capabilities/communication/SUMMARY.md) |
-| `css` | `@nhiko/capability-css` | `Css` | `style.mount`, `style.resolve`, `style.apply`, `style.remove`, `style.mounted`, `style.resolved`, `style.applied`, `style.removed`, `style.error` | `SignalType.MOUNT` → `handleMount`<br>`SignalType.RESOLVE` → `handleResolve`<br>`SignalType.APPLY` → `handleApply`<br>`SignalType.REMOVE` → `handleRemove` | `SignalType.MOUNTED`, `SignalType.RESOLVED`, `SignalType.APPLIED`, `SignalType.REMOVED`, `SignalType.ERROR` | [SUMMARY.md](packages/capabilities/css/SUMMARY.md) |
-| `document-pip` | `@nhiko/capability-document-pip` | `DocumentPip` | `document-pip.open`, `document-pip.update`, `document-pip.close`, `document-pip.opened`, `document-pip.updated`, `document-pip.closed` | `SignalType.OPEN` → `handleOpen`<br>`SignalType.UPDATE` → `handleUpdate`<br>`SignalType.CLOSE` → `handleClose` | `SignalType.OPENED`, `SignalType.UPDATED`, `SignalType.CLOSED` | [SUMMARY.md](packages/capabilities/document-pip/SUMMARY.md) |
-| `engine` | `@nhiko/capability-engine` | `Engine` | `engine.install`, `engine.upgrade`, `engine.installed`, `engine.opened`, `engine.action-clicked` | `SignalType.INSTALL` → `handleInstall`<br>`SignalType.UPGRADE` → `handleUpgrade` | `SignalType.INSTALLED`, `SignalType.OPENED`, `SignalType.ACTION_CLICKED` | [SUMMARY.md](packages/capabilities/engine/SUMMARY.md) |
-| `material` | `@nhiko/capability-material` | `Material` | `material.query`, `material.provided`, `material.resolve`, `material.resolved`, `material.error` | `SignalType.QUERY` → `handleQuery`<br>`SignalType.RESOLVE` → `handleResolve` | `SignalType.PROVIDED`, `SignalType.RESOLVED`, `SignalType.ERROR` | [SUMMARY.md](packages/capabilities/material/SUMMARY.md) |
-| `page` | `@nhiko/capability-page` | `Page` | `page.render`, `page.rendered`, `page.navigate`, `page.navigated`, `page.action-clicked` | `SignalType.RENDER` → `handleRender`<br>`SignalType.NAVIGATE` → `handleNavigate` | `SignalType.RENDERED`, `SignalType.NAVIGATED`, `SignalType.ACTION_CLICKED` | [SUMMARY.md](packages/capabilities/page/SUMMARY.md) |
-| `prompt` | `@nhiko/capability-prompt` | `Prompt` | `prompt.prepare`, `prompt.progress`, `prompt.infer`, `prompt.inferred`, `prompt.stream`, `prompt.streamed`, `prompt.first-chunk`, `prompt.abort`, `prompt.availability`, `prompt.error` | `SignalType.PREPARE` → `handlePrepare`<br>`SignalType.INFER` → `handleInfer`<br>`SignalType.STREAM` → `handleStream`<br>`SignalType.ABORT` → `handleAbort` | `SignalType.PROGRESS`, `SignalType.INFERRED`, `SignalType.STREAMED`, `SignalType.FIRST_CHUNK`, `SignalType.AVAILABILITY`, `SignalType.ERROR` | [SUMMARY.md](packages/capabilities/prompt/SUMMARY.md) |
-| `session` | `@nhiko/capability-session` | `Session` | `session.get`, `session.update`, `session.state`, `session.updated`, `session.expired`, `session.error` | `SignalType.GET` → `handleGet`<br>`SignalType.UPDATE` → `handleUpdate` | `SignalType.STATE`, `SignalType.UPDATED`, `SignalType.EXPIRED`, `SignalType.ERROR` | [SUMMARY.md](packages/capabilities/session/SUMMARY.md) |
-| `speech-recognition` | `@nhiko/capability-speech-recognition` | `SpeechRecognition` | `speech-recognition.start`, `speech-recognition.stop`, `speech-recognition.started`, `speech-recognition.stopped`, `speech-recognition.transcript`, `speech-recognition.error` | `SignalType.START` → `handleStart`<br>`SignalType.STOP` → `handleStop` | `SignalType.STARTED`, `SignalType.STOPPED`, `SignalType.TRANSCRIPT`, `SignalType.ERROR` | [SUMMARY.md](packages/capabilities/speech-recognition/SUMMARY.md) |
-| `speech-synthesis` | `@nhiko/capability-speech-synthesis` | `SpeechSynthesis` | `speech-synthesis.prepare`, `speech-synthesis.ready`, `speech-synthesis.speak`, `speech-synthesis.stream`, `speech-synthesis.stop`, `speech-synthesis.started`, `speech-synthesis.spoken`, `speech-synthesis.stopped`, `speech-synthesis.error` | `SignalType.PREPARE` → `handlePrepare`<br>`SignalType.SPEAK` → `handleSpeak`<br>`SignalType.STREAM` → `handleStream`<br>`SignalType.STOP` → `handleStop` | `SignalType.READY`, `SignalType.STARTED`, `SignalType.SPOKEN`, `SignalType.STOPPED`, `SignalType.ERROR` | [SUMMARY.md](packages/capabilities/speech-synthesis/SUMMARY.md) |
-| `stream-transformer` | `@nhiko/capability-stream-transformer` | `StreamTransformer` | `stream-transformer.transform`, `stream-transformer.repair`, `stream-transformer.cancel`, `stream-transformer.transformed`, `stream-transformer.chunk`, `stream-transformer.complete`, `stream-transformer.recover`, `stream-transformer.error` | `SignalType.TRANSFORM` → `handleTransformSignal`<br>`SignalType.REPAIR` → `handleRepairSignal`<br>`SignalType.CANCEL` → `handleCancelSignal` | `SignalType.TRANSFORMED`, `SignalType.CHUNK`, `SignalType.COMPLETE`, `SignalType.RECOVER`, `SignalType.ERROR` | [SUMMARY.md](packages/capabilities/stream-transformer/SUMMARY.md) |
-| `telemetry` | `@nhiko/capability-telemetry` | `Telemetry` | `telemetry.observe`, `telemetry.activity`, `telemetry.lifecycle` | `SignalType.OBSERVE` → `handleObserve` | `SignalType.LIFECYCLE`, `SignalType.ACTIVITY` | [SUMMARY.md](packages/capabilities/telemetry/SUMMARY.md) |
-| `web-component` | `@nhiko/capability-web-component` | `WebComponent` | `component.render`, `component.update`, `component.remove`, `component.rendered`, `component.updated`, `component.removed`, `component.event`, `component.error` | `SignalType.RENDER` → `handleRender`<br>`SignalType.UPDATE` → `handleUpdate`<br>`SignalType.REMOVE` → `handleRemove` | `SignalType.RENDERED`, `SignalType.UPDATED`, `SignalType.REMOVED`, `SignalType.EVENT`, `SignalType.ERROR` | [SUMMARY.md](packages/capabilities/web-component/SUMMARY.md) |
+### [Browser](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/browser/SUMMARY.md) (`@nhiko/capability-browser`)
+- **ID**: `browser`
+- **Scopes**: Engine / Offscreen / Pages / Shard (`./engine`, `./pages`, `./shard`, `./constants`, `./schema`, `./types`)
+- **AIM**: Detectar el entorno de la página, conectividad y user agent con soporte autónomo de Offscreen para Engine (Service Worker)
+- **Inputs**: `browser.detect` (`handleDetect`)
+- **Outputs**:
+  - `browser.detected`: Snapshot del navegador con `online`, `userAgent` estructurado, `navigator`, `window`, `viewport`, `location`.
+  - `browser.online`: Notificación de conexión a Internet restablecida (en Engine, autogestionada vía Offscreen bridge).
+  - `browser.offline`: Notificación de pérdida de conexión a Internet (en Engine, autogestionada vía Offscreen bridge).
 
-## 2. Core & Domain UCAs (`packages/ucas/{application,assistant,onboarding,setup,view}`)
+### [Communication](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/communication/SUMMARY.md) (`@nhiko/capability-communication`)
+- **ID**: `communication`
+- **Scopes**: Engine / Offscreen / Pages / Shard (`./engine`, `./pages`, `./shard`, `./types`, `./schema`, `./decorators`)
+- **AIM**: Reactively coordinate and synchronize state across extension execution contexts via Chrome Session Storage bridge
+- **Inputs**: `communication.set` (`handleSet`), `communication.get` (`handleGet`)
+- **Outputs**: `communication.set-completed`, `communication.changed`
+- **Decorators**: `@onStorageChanged(targetEvent)` filtrando y desenvolviendo el valor directo en `signal.value`
 
-### `NhikoUca` (`@nhiko/uca-application`, ID: `nhiko`) — [SUMMARY.md](packages/ucas/application/SUMMARY.md)
-- **Purpose**: Clasificar, ordenar y priorizar pisos siguiendo los requerimientos del usuario para poder conseguir comprar el mejor piso
-- **AIM**: Ayudar mediante la navegación por voz atendiendo a los comandos de voz de guardar, ordenar, comparar, etc. que el usuario requiera tras la búsqueda de su piso
-- **Cataloged Children**: Browser (`@nhiko/capability-browser`), Communication (`@nhiko/capability-communication`), DocumentPip (`@nhiko/capability-document-pip`), Engine (`@nhiko/capability-engine`), Telemetry (`@nhiko/capability-telemetry`), AssistantUca (`@nhiko/uca-assistant`), OnboardingUca (`@nhiko/uca-onboarding`), SetupUca (`@nhiko/uca-setup`)
-- **Signals**: `nhiko.sync`, `nhiko.synced`
-- **Inputs**: `DispositionSignal.UPDATED` → `handleUpdated`; `BrowserSignalType.DETECTED` → `handleBrowserDetected`; `BrowserSignalType.CHANGED` → `handleBrowserChanged`; `CommunicationSignalType.CHANGED` → `handleCommunicationChanged`; `CommunicationSignalType.SET_COMPLETED` → `handleCommunicationSetCompleted`; `EngineSignalType.INSTALLED` → `handleEngineInstalled`; `EngineSignalType.ACTION_CLICKED` → `handleEngineActionClicked`; `SetupSignalType.COMPLETED` → `handleSetupCompleted`; `OnboardingSignalType.RENDERED` → `handleOnboardingRendered`; `OnboardingSignalType.EVENT` → `handleOnboardingEvent`; `OnboardingSignalType.PRESENTED` → `handleOnboardingPresented`; `DocumentPipSignalType.OPENED` → `handleDocumentPipOpened`; `DocumentPipSignalType.UPDATED` → `handleDocumentPipUpdated`; `DocumentPipSignalType.CLOSED` → `handleDocumentPipClosed`; `AssistantSignalType.READY` → `handleAssistantReady`; `AssistantSignalType.PRESENTED` → `handleAssistantPresented`; `AssistantSignalType.RESPONDED` → `handleAssistantResponded`; `AssistantSignalType.INTERACT` → `handleAssistantInteract`; `AssistantSignalType.LISTENING` → `handleAssistantListening`
-- **Outputs**: `BrowserSignalType.DETECT`, `CommunicationSignalType.SET`, `CommunicationSignalType.GET`, `EngineSignalType.INSTALL`, `EngineSignalType.UPGRADE`, `SetupSignalType.RENDER`, `SetupSignalType.NAVIGATE`, `DocumentPipSignalType.OPEN`, `DocumentPipSignalType.UPDATE`, `OnboardingSignalType.RENDER`, `OnboardingSignalType.READY`, `OnboardingSignalType.PRESENT`, `AssistantSignalType.PREPARE`, `AssistantSignalType.INTRODUCE`, `AssistantSignalType.INTERACT`, `AssistantSignalType.LISTEN`, `AssistantSignalType.STOP_LISTENING`
-- **Body Schema**: `id`, `context`, `source`, `language`, `listening`, `status`, `userText`, `speakText`, `actions`, `heading`, `presentation`
+### [Runtime](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/runtime/SUMMARY.md) (`@nhiko/capability-runtime`)
+- **ID**: `runtime`
+- **Scopes**: Engine / Offscreen / Pages / Shard (`./engine`, `./pages`, `./shard`, `./constants`, `./types`, `./schema`)
+- **AIM**: Monitor and dispatch extension lifecycle events, action clicks, page navigation, and manage offscreen document
+- **Inputs**: `runtime.open-page` (`handleOpenPage`), `runtime.ensure-offscreen` (`handleEnsureOffscreen`)
+- **Outputs**: `runtime.icon.clicked`, `runtime.installed`, `runtime.updated`, `runtime.page-opened`, `runtime.offscreen-ready`, `runtime.error`
 
-### `AssistantUca` (`@nhiko/uca-assistant`, ID: `assistant`) — [SUMMARY.md](packages/ucas/assistant/SUMMARY.md)
-- **Purpose**: Actuar como Nhiko, un asesor inmobiliario personal sereno, directo, analítico y honesto que acompaña al participante de tú a tú en el navegador para buscar, comparar y elegir vivienda.
-- **AIM**: Dialogar con el participante de forma breve, serena y coherente en primera persona (`speakText` para síntesis de voz y Picture-in-Picture) y mantener actualizado el estado de la sesión conversacional mediante deltas en `snapshotUpdated` sincronizados reactivamente con la capacidad `Session` (`@nhiko/capability-session`).
-- **Cataloged Children**: Telemetry (`@nhiko/capability-telemetry`), Session (`@nhiko/capability-session`), Prompt (`@nhiko/capability-prompt`), StreamTransformer (`@nhiko/capability-stream-transformer`), SpeechRecognition (`@nhiko/capability-speech-recognition`), SpeechSynthesis (`@nhiko/capability-speech-synthesis`, Piper VITS WASM)
-- **Signals**: `assistant.prepare`, `assistant.ready`, `assistant.introduce`, `assistant.interact`, `assistant.listen`, `assistant.stop-listening`, `assistant.listening`, `assistant.presented`, `assistant.responded`, `assistant.error`
-- **Inputs**: `DispositionSignal.UPDATED` → `handleUpdated`; `SignalType.PREPARE` → `handlePrepare`; `SignalType.INTRODUCE` → `handleIntroduce`; `SignalType.INTERACT` → `handleInteract`; `SignalType.LISTEN` → `handleListen`; `SignalType.STOP_LISTENING` → `handleStopListening`; `SessionSignalType.STATE` → `handleSessionState`; `SessionSignalType.UPDATED` → `handleSessionUpdated`; `SessionSignalType.EXPIRED` → `handleSessionExpired`; `SessionSignalType.ERROR` → `handleSessionError`; `SpeechRecognitionSignalType.STARTED` → `handleSpeechRecognitionStarted`; `SpeechRecognitionSignalType.TRANSCRIPT` → `handleSpeechRecognitionTranscript`; `SpeechRecognitionSignalType.STOPPED` → `handleSpeechRecognitionStopped`; `SpeechRecognitionSignalType.ERROR` → `handleSpeechRecognitionError`; `SpeechSynthesisSignalType.READY` → `handleSpeechSynthesisReady`; `SpeechSynthesisSignalType.STARTED` → `handleSpeechSynthesisStarted`; `SpeechSynthesisSignalType.SPOKEN` → `handleSpeechSynthesisSpoken`; `SpeechSynthesisSignalType.STOPPED` → `handleSpeechSynthesisStopped`; `SpeechSynthesisSignalType.ERROR` → `handleSpeechSynthesisError`; `PromptSignalType.AVAILABILITY` → `handlePromptAvailability`; `PromptSignalType.STREAMED` → `handlePromptStreamed`; `StreamTransformerSignalType.TRANSFORMED` → `handleStreamTransformed`; `StreamTransformerSignalType.ERROR` → `handleStreamTransformerError`; `PromptSignalType.INFERRED` → `handlePromptInferred`; `PromptSignalType.ERROR` → `handlePromptError`
-- **Outputs**: `PromptSignalType.PREPARE`, `PromptSignalType.STREAM`, `PromptSignalType.INFER`, `StreamTransformerSignalType.TRANSFORM`, `SessionSignalType.GET`, `SessionSignalType.UPDATE`, `SpeechRecognitionSignalType.START`, `SpeechRecognitionSignalType.STOP`, `SpeechSynthesisSignalType.PREPARE`, `SpeechSynthesisSignalType.SPEAK`, `SpeechSynthesisSignalType.STREAM`, `SpeechSynthesisSignalType.STOP`, `SignalType.LISTENING`, `SignalType.READY`, `SignalType.PRESENTED`, `SignalType.RESPONDED`, `SignalType.ERROR`
-- **Body Schema**: `id`, `source`, `status`, `context`, `language`, `imagination`, `personality`, `userName`, `snapshot`, `snapshotUpdated`, `pendingTranscriptDelta`, `userText`, `speakText`, `actions`, `heading`, `presentation`, `promptReady`, `speechReady`, `preparing`, `listening`, `speaking`, `autoListen`, `openingSpoken`, `greetingSyncPending`, `turnPrefilled`, `processingTurn`
+### [Css](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/css/SUMMARY.md) (`@nhiko/capability-css`)
+- **ID**: `css`
+- **Scopes**: Pages (`./pages`, `./constants`, `./types`, `./schema`)
+- **AIM**: Compilar y aplicar reglas y tokens CSS Material Design 3 reactivos al DOM
+- **Inputs**: `style.mount`, `style.resolve`, `style.apply`, `style.remove`
+- **Outputs**: `style.mounted`, `style.resolved`, `style.applied`, `style.removed`, `style.error`
 
-### `OnboardingUca` (`@nhiko/uca-onboarding`, ID: `onboarding`) — [SUMMARY.md](packages/ucas/onboarding/SUMMARY.md)
-- **Purpose**: Dar la bienvenida al usuario a Nhiko una vez verificado el modelo local en SetupUca, explicando las condiciones de uso de privacidad 100% local y ofreciendo el botón Start para abrir la ventana Picture-in-Picture
-- **AIM**: Presentar la vista de bienvenida y condiciones de uso de Nhiko con el emblema agéntico centrado, insignias apiladas sin solapamiento y el botón Start para abrir la ventana Picture-in-Picture donde Nhiko se presenta
-- **Cataloged Children**: Browser (`@nhiko/capability-browser`), Page (`@nhiko/capability-page`), Telemetry (`@nhiko/capability-telemetry`), ViewUca (`@nhiko/uca-view`)
-- **Signals**: `onboarding.render`, `onboarding.rendered`, `onboarding.ready`, `onboarding.present`, `onboarding.presented`, `onboarding.event`
-- **Inputs**: `SignalType.RENDER` → `handleRender`; `SignalType.READY` → `handleReady`; `SignalType.PRESENT` → `handlePresent`; `PageSignalType.RENDERED` → `handlePageRendered`; `BrowserSignalType.DETECTED` → `handleBrowserDetected`; `BrowserSignalType.CHANGED` → `handleBrowserChanged`; `ViewSignalType.RENDERED` → `handleViewRendered`; `ViewSignalType.COMPONENT_UPDATED` → `handleComponentUpdated`; `ViewSignalType.EVENT` → `handleViewEvent`
-- **Outputs**: `PageSignalType.RENDER`, `PageSignalType.NAVIGATE`, `ViewSignalType.RENDER`, `ViewSignalType.UPDATE_COMPONENT`, `SignalType.RENDERED`, `SignalType.PRESENTED`, `SignalType.EVENT`
-- **Body Schema**: `id`, `namespace`, `rootElementId`, `title`, `language`, `skeletonText`, `status`, `specification`, `components`
+### [Material](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/material/SUMMARY.md) (`@nhiko/capability-material`)
+- **ID**: `material`
+- **Scopes**: Pages (`./pages`, `./constants`, `./types`, `./schema`)
+- **AIM**: Resolver el sistema de diseño espacial y tokens Material Design 3 para componentes visuales
+- **Inputs**: `material.query`, `material.resolve`
+- **Outputs**: `material.provided`, `material.resolved` (con metadatos `component` y `elementId`), `material.error`
 
-### `SetupUca` (`@nhiko/uca-setup`, ID: `setup`) — [SUMMARY.md](packages/ucas/setup/SUMMARY.md)
-- **Purpose**: Validar y chequear en la página de instalación que disponemos del modelo operativo local para que AssistantUca funcione como Nhiko, mostrando la barra de progreso de carga o descarga del modelo
-- **AIM**: Presentar la página de instalación y verificación de Nhiko centrada a pantalla completa con el emblema agéntico, insignias de privacidad local, estado de validación y barra de progreso (0..100%) de carga o descarga del modelo
-- **Cataloged Children**: Browser (`@nhiko/capability-browser`), Page (`@nhiko/capability-page`), Prompt (`@nhiko/capability-prompt`), Telemetry (`@nhiko/capability-telemetry`), ViewUca (`@nhiko/uca-view`)
-- **Signals**: `setup.render`, `setup.rendered`, `setup.completed`, `setup.navigate`
-- **Inputs**: `SignalType.RENDER` → `handleRender`; `SignalType.NAVIGATE` → `handleNavigate`; `PageSignalType.RENDERED` → `handlePageRendered`; `BrowserSignalType.DETECTED` → `handleBrowserDetected`; `BrowserSignalType.CHANGED` → `handleBrowserChanged`; `PromptSignalType.PROGRESS` → `handlePromptProgress`; `PromptSignalType.AVAILABILITY` → `handlePromptAvailability`; `ViewSignalType.RENDERED` → `handleViewRendered`; `ViewSignalType.COMPONENT_UPDATED` → `handleComponentUpdated`
-- **Outputs**: `PageSignalType.RENDER`, `PageSignalType.NAVIGATE`, `PromptSignalType.PREPARE`, `ViewSignalType.RENDER`, `ViewSignalType.UPDATE_COMPONENT`, `SignalType.RENDERED`, `SignalType.COMPLETED`
-- **Body Schema**: `id`, `namespace`, `rootElementId`, `title`, `language`, `skeletonText`, `status`, `progress`, `specification`, `components`
+### [WebComponent](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/web-component/SUMMARY.md) (`@nhiko/capability-web-component`)
+- **ID**: `web-component`
+- **Scopes**: Pages (`./pages`, `./constants`, `./types`, `./schema`)
+- **AIM**: Renderizar o actualizar idempotentemente elementos en el Light DOM y capturar eventos de usuario
+- **Inputs**: `component.render`, `component.update`, `component.remove`
+- **Outputs**: `component.rendered`, `component.updated`, `component.removed`, `component.event`, `component.error`
 
-### `ViewUca` (`@nhiko/uca-view`, ID: `view`) — [SUMMARY.md](packages/ucas/view/SUMMARY.md)
-- **Purpose**: Construir y renderizar progresivamente la interfaz demandada por cualquier UCA de dominio empleando Material Design 3 y las 8 UCAs Web activas del catálogo
-- **AIM**: Interpretar la disposición y composición recibida desde la UCA demandante e hidratar en preorden padre-hijo cada elemento usando las 8 UCAs Web activas del catálogo
-- **Cataloged Children**: Telemetry (`@nhiko/capability-telemetry`), Action (`@nhiko/uca-action`), Box (`@nhiko/uca-box`), Card (`@nhiko/uca-card`), Heading (`@nhiko/uca-heading`), Paragraph (`@nhiko/uca-paragraph`), Picture (`@nhiko/uca-picture`), Progress (`@nhiko/uca-progress`), Symbol (`@nhiko/uca-symbol`)
-- **Signals**: `view.render`, `view.rendered`, `view.update-component`, `view.component-updated`, `view.event`, `view.error`
-- **Inputs**: `DispositionSignal.UPDATED` → `handleUpdated`; `SignalType.RENDER` → `handleRender`; `SignalType.UPDATE_COMPONENT` → `handleUpdateComponent`
-- **Outputs**: `SignalType.RENDERED`, `SignalType.COMPONENT_UPDATED`, `SignalType.EVENT`, `SignalType.ERROR`
-- **Body Schema**: `id`, `source`, `rootElementId`, `title`, `language`, `skeletonText`, `purpose`, `intention`, `limits`, `specification`, `design`, `webUcas`, `components`
+---
 
-## 3. Web Primitive UCAs (`packages/ucas/*`)
+## 2. UCAs Catalog (`packages/ucas/*`)
 
-All 8 active Web Primitive UCAs catalog `WebComponent`, `Material`, and `Css` and follow the standard render/update/remove lifecycle (`*.render` -> `*.created`, `*.update` -> `*.updated`, `*.remove` -> `*.removed`, `*.event`, `*.error`).
+### [App UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/app/SUMMARY.md) (`@nhiko/uca-app`)
+- **ID**: `nhiko` (Engine) / `NhikoPage` (Pages)
+- **Scopes**: Engine / Pages (`./engine`, `./pages`, `./types`, `./schema`)
+- **AIM**: Root orchestrator coordinating lifecycle, communications, and extension entry points
+- **Catalogs**:
+  - In Engine: `Browser`, `Communication`, `EngineRuntime`
+  - In Pages: `Browser`, `Communication`, `OnboardingUca`, `SetupUca`
+- **Reactions**:
+  - In Engine: `browser.detected`, `browser.online`, `browser.offline`, `runtime.installed`, `runtime.icon.clicked`, `communication.changed`
+  - In Pages: `browser.detected`, `browser.online`, `browser.offline`, `communication.changed`, `onboarding.rendered`, `onboarding.event`, `setup.rendered`, `setup.event`
+- **Emissions**:
+  - In Engine: `browser.detect`, `runtime.open-page`, `communication.get`, `communication.set`
+  - In Pages: `browser.detect`, `communication.set`, `onboarding.render`, `setup.render`
 
-| ID | Package | Class | Signals | Key Body Schema Fields | Summary File |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `action` | `@nhiko/uca-action` | `Action` | `action.render`, `action.update`, `action.remove`, `action.created`, `action.updated`, `action.removed`, `action.event`, `action.error` | `purpose`, `intention`, `id`, `context`, `elementId`, `parentTo`, `label`, `content`, `text`, `title`, `action`, `type`, `variant`, `icon`, `iconPosition`, `disabled`, `qualities`, `events`, `source` | [SUMMARY.md](packages/ucas/action/SUMMARY.md) |
-| `box` | `@nhiko/uca-box` | `Box` | `box.render`, `box.update`, `box.remove`, `box.created`, `box.updated`, `box.removed`, `box.event`, `box.error` | `purpose`, `intention`, `id`, `context`, `elementId`, `parentTo`, `content`, `qualities`, `dimensions`, `events`, `skeleton`, `language`, `skeletonText`, `source` | [SUMMARY.md](packages/ucas/box/SUMMARY.md) |
-| `card` | `@nhiko/uca-card` | `Card` | `card.render`, `card.update`, `card.remove`, `card.created`, `card.updated`, `card.removed`, `card.event`, `card.error` | `purpose`, `intention`, `id`, `context`, `elementId`, `parentTo`, `title`, `subtitle`, `content`, `media`, `variant`, `interactive`, `disabled`, `qualities`, `events`, `source` | [SUMMARY.md](packages/ucas/card/SUMMARY.md) |
-| `heading` | `@nhiko/uca-heading` | `Heading` | `heading.render`, `heading.update`, `heading.remove`, `heading.created`, `heading.updated`, `heading.removed`, `heading.event`, `heading.error` | `purpose`, `intention`, `id`, `context`, `elementId`, `parentTo`, `content`, `text`, `title`, `label`, `importance`, `qualities`, `events`, `source` | [SUMMARY.md](packages/ucas/heading/SUMMARY.md) |
-| `paragraph` | `@nhiko/uca-paragraph` | `Paragraph` | `paragraph.render`, `paragraph.update`, `paragraph.remove`, `paragraph.created`, `paragraph.updated`, `paragraph.removed`, `paragraph.event`, `paragraph.error` | `purpose`, `intention`, `id`, `context`, `elementId`, `parentTo`, `content`, `text`, `description`, `subtitle`, `label`, `qualities`, `events`, `source` | [SUMMARY.md](packages/ucas/paragraph/SUMMARY.md) |
-| `picture` | `@nhiko/uca-picture` | `Picture` | `picture.render`, `picture.update`, `picture.remove`, `picture.created`, `picture.updated`, `picture.removed`, `picture.event`, `picture.error` | `purpose`, `intention`, `id`, `context`, `elementId`, `parentTo`, `src`, `alt`, `label`, `content`, `loading`, `aspectRatio`, `qualities`, `events`, `source` | [SUMMARY.md](packages/ucas/picture/SUMMARY.md) |
-| `progress` | `@nhiko/uca-progress` | `Progress` | `progress.render`, `progress.update`, `progress.remove`, `progress.created`, `progress.updated`, `progress.removed`, `progress.event`, `progress.error` | `purpose`, `intention`, `id`, `context`, `elementId`, `parentTo`, `label`, `value`, `total`, `variant`, `indeterminate`, `qualities`, `events`, `source` | [SUMMARY.md](packages/ucas/progress/SUMMARY.md) |
-| `symbol` | `@nhiko/uca-symbol` | `Symbol` | `symbol.render`, `symbol.update`, `symbol.remove`, `symbol.created`, `symbol.updated`, `symbol.removed`, `symbol.event`, `symbol.error` | `purpose`, `intention`, `id`, `context`, `elementId`, `parentTo`, `content`, `text`, `icon`, `label`, `description`, `qualities`, `events`, `source` | [SUMMARY.md](packages/ucas/symbol/SUMMARY.md) |
+### [Onboarding UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/onboarding/SUMMARY.md) (`@nhiko/uca-onboarding`)
+- **ID**: `onboarding`
+- **Scopes**: Pages (`./pages`, `./constants`, `./schema`, `./types`)
+- **AIM**: Dar la bienvenida al usuario en Page con el logotipo centrado (56x56px) y nombre "Nhiko App" sobre tarjeta con mensaje y botón de inicio
+- **Catalogs**: `Card`, `Picture`, `Heading`, `Paragraph`, `Action`
+- **Inputs**: `onboarding.render`, `card.created`, `picture.created`, `heading.created`, `paragraph.created`, `action.created`, `action.event`
+- **Outputs**: `card.render`, `picture.render`, `heading.render`, `paragraph.render`, `action.render`, `onboarding.rendered`, `onboarding.event`
+- **Decorators**: `@onDispositionEqual('status', value)` para cada fase del montaje (`rendering-card`, `rendering-logo`, `rendering-heading`, `rendering-paragraph`, `rendering-action`, `ready`)
+
+### [Setup UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/setup/SUMMARY.md) (`@nhiko/uca-setup`)
+- **ID**: `setup`
+- **Scopes**: Pages (`./pages`, `./constants`, `./schema`, `./types`)
+- **AIM**: Mostrar y gestionar en Page las configuraciones necesarias para poder comenzar nhiko
+- **Catalogs**: `Card`, `Picture`, `Heading`, `Paragraph`, `Action`
+- **Inputs**: `setup.render`, `card.created`, `picture.created`, `heading.created`, `paragraph.created`, `action.created`, `action.event`
+- **Outputs**: `card.render`, `picture.render`, `heading.render`, `paragraph.render`, `action.render`, `setup.rendered`, `setup.event`
+- **Decorators**: `@onDispositionEqual('status', value)` para cada fase del montaje (`rendering-card`, `rendering-logo`, `rendering-heading`, `rendering-paragraph`, `rendering-action`, `ready`)
+
+### [Card](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/card/SUMMARY.md) (`@nhiko/uca-card`)
+- **ID**: `card`
+- **Scopes**: Pages (`./pages`, `./constants`, `./types`, `./schema`)
+- **AIM**: Proporcionar una tarjeta Material Design 3 como contenedor estructural sin content directo
+- **Catalogs**: `Css`, `Material`, `WebComponent`
+- **Inputs**: `card.render`, `card.update`, `card.remove`
+- **Outputs**: `card.created`, `card.updated`, `card.removed`, `card.event`, `card.error`
+
+### [Picture](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/picture/SUMMARY.md) (`@nhiko/uca-picture`)
+- **ID**: `picture`
+- **Scopes**: Pages (`./pages`, `./constants`, `./types`, `./schema`)
+- **AIM**: Renderizar imágenes e ilustraciones gráficas optimizadas y vectoriales con atributos visuales y tokens de diseño Material Design 3
+- **Catalogs**: `Css`, `Material`, `WebComponent`
+- **Inputs**: `picture.render`, `picture.update`, `picture.remove`
+- **Outputs**: `picture.created`, `picture.updated`, `picture.removed`, `picture.event`, `picture.error`
+
+### [Heading](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/heading/SUMMARY.md) (`@nhiko/uca-heading`)
+- **ID**: `heading`
+- **Scopes**: Pages (`./pages`, `./constants`, `./types`, `./schema`)
+- **AIM**: Aplicar la escala tipográfica Material Design 3 según importance para encabezados
+- **Catalogs**: `Css`, `Material`, `WebComponent`
+- **Inputs**: `heading.render`, `heading.update`, `heading.remove`
+- **Outputs**: `heading.created`, `heading.updated`, `heading.removed`, `heading.event`, `heading.error`
+
+### [Paragraph](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/paragraph/SUMMARY.md) (`@nhiko/uca-paragraph`)
+- **ID**: `paragraph`
+- **Scopes**: Pages (`./pages`, `./constants`, `./types`, `./schema`)
+- **AIM**: Presentar un bloque de lectura fluida en Material Design 3 con texto visible
+- **Catalogs**: `Css`, `Material`, `WebComponent`
+- **Inputs**: `paragraph.render`, `paragraph.update`, `paragraph.remove`
+- **Outputs**: `paragraph.created`, `paragraph.updated`, `paragraph.removed`, `paragraph.event`, `paragraph.error`
+
+### [Action](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/action/SUMMARY.md) (`@nhiko/uca-action`)
+- **ID**: `action`
+- **Scopes**: Pages (`./pages`, `./constants`, `./types`, `./schema`)
+- **AIM**: Materializar un botón de acción en forma de píldora interactiva con Material Design 3
+- **Catalogs**: `Css`, `Material`, `WebComponent`
+- **Inputs**: `action.render`, `action.update`, `action.remove`
+- **Outputs**: `action.created`, `action.updated`, `action.removed`, `action.event`, `action.error`
+
+---
+
+## 3. Catálogo de Decoradores Reactivos Oficiales de UCA Core
+
+Exportados directamente desde `@christian-marino-alvarez/uca-core`:
+- `@onDispositionChanged<T>(key)`: Cualquier mutación efectiva de valor (`current !== previous`).
+- `@onDispositionEqual<T>(key, expectedValue)`: Igualdad estricta tras un cambio (`current === expectedValue`).
+- `@onDispositionPresent<T>(key)`: Transición de nulo/indefinido/vacío a un valor presente.
+- `@onDispositionAbsent<T>(key)`: Transición de valor presente a nulo/indefinido/vacío.
+- `@onDispositionGreater(key, threshold)`: El valor numérico supera estrictamente el umbral (`current > threshold`).
+- `@onDispositionLess(key, threshold)`: El valor numérico cae estrictamente por debajo del umbral (`current < threshold`).
+- `@onDispositionBetween(key, min, max)`: El valor numérico entra en el intervalo `[min, max]`.
+- `@onDispositionDown(key, targetFloor?)`: El valor numérico decrece respecto al anterior (`current < previous`), opcionalmente `<= targetFloor`.
+- `@onDispositionUp(key, targetCeiling?)`: El valor numérico crece respecto al anterior (`current > previous`), opcionalmente `>= targetCeiling`.
