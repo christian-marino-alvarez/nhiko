@@ -1,4 +1,6 @@
-export const __ID__ = 'llm';
+export const __ID__: string = 'llm';
+export const AIM: string =
+  'Orquestar modelos de lenguaje locales y remotos con streaming, tooling desacoplado y mutación atómica';
 
 export enum LlmStatus {
   NOT_AVAILABLE = 'not-available',

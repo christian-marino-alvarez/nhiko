@@ -52,6 +52,13 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Inputs**: `component.render`, `component.update`, `component.remove`
 - **Outputs**: `component.rendered`, `component.updated`, `component.removed`, `component.event`, `component.error`
 
+### [Telemetry](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/telemetry/SUMMARY.md) (`@nhiko/capability-telemetry`)
+- **ID**: `telemetry`
+- **Scopes**: Engine / Pages / Shard (`./engine`, `./pages`, `./shard`, `./constants`, `./types`, `./schema`)
+- **AIM**: Interceptar, trazar y registrar en consola con badges y estilos CSS todas las señales y actividad de cada UCA y Capability en el bus reactivo
+- **Inputs**: `telemetry.observe` (`handleObserve`)
+- **Outputs**: `telemetry.lifecycle`, `telemetry.activity`
+
 ---
 
 ## 2. UCAs Catalog (`packages/ucas/*`)
@@ -62,7 +69,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **AIM**: Root orchestrator coordinating lifecycle, communications, and extension entry points
 - **Catalogs**:
   - In Engine: `Browser`, `Communication`, `EngineRuntime`
-  - In Pages: `Browser`, `Communication`, `OnboardingUca`, `SetupUca`
+  - In Pages: `Browser`, `Communication`, `PagesTelemetry`, `OnboardingUca`, `SetupUca`
 - **Reactions**:
   - In Engine: `browser.detected`, `browser.online`, `browser.offline`, `runtime.installed`, `runtime.icon.clicked`, `communication.changed`
   - In Pages: `browser.detected`, `browser.online`, `browser.offline`, `communication.changed`, `onboarding.rendered`, `onboarding.event`, `setup.rendered`, `setup.event` (avanzando a `step: 'ready'` y persistiendo `nhiko.setup.completed` en `Communication`)
@@ -72,27 +79,34 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Decorators**: `@onDispositionChanged('online')` para sincronización en Engine/Page, `@onDispositionEqual('reason', 'install')` en Engine para apertura de página en instalación aislada de `handleInstalled`, `@onDispositionEqual('step', 'ready')` en Page para persistir setup completado y mostrar la vista principal.
 
 ### [Assistant UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/assistant/SUMMARY.md) (`@nhiko/uca-assistant`)
-- **ID**: `assistant`
-- **Scopes**: Engine (`./engine`, `./constants`, `./types`, `./schema`)
-- **AIM**: Gestionar las acciones, habla, navegación y pensamiento del asistente cognitivo con máquina de estados finita
+- **ID**: `assistant` (Engine / Pages) / `offscreen-assistant` (Offscreen)
+- **Scopes**: Engine / Offscreen / Pages (`./engine`, `./engine/offscreen`, `./pages`, `./constants`, `./types`, `./schema`)
+- **AIM**: Gestionar las acciones, habla, navegación y pensamiento del asistente cognitivo con resolución dinámica del modelo LLM tanto en Engine como en Offscreen (ejecución autónoma sin depender de pestañas abiertas) y Pages (proxy reactivo)
 - **Statuses**: `downloaded`, `ready`, `speaking`, `thinking`, `waiting`, `typing`, `navigating`, `listening`
-- **Catalogs**: `Communication` (`@nhiko/capability-communication/engine`)
-- **Inputs**: `assistant.download`, `assistant.prepare`, `assistant.speak`, `assistant.think`, `assistant.wait`, `assistant.type`, `assistant.navigate`, `assistant.listen`, y reacciones al LLM (`llm.availability`, `llm.progress`, `llm.infer`, `llm.inferred`, `llm.error`)
-- **Outputs**: `assistant.downloaded`, `assistant.ready`, `assistant.speaking`, `assistant.spoken`, `assistant.thinking`, `assistant.thought`, `assistant.waiting`, `assistant.typing`, `assistant.typed`, `assistant.navigating`, `assistant.navigated`, `assistant.listening`, `assistant.listened`, `assistant.error`, `communication.set`
-- **Decorators**: `@onDispositionEqual('status', value)` para emitir la salida correspondiente de cada estado (1 Handler = 1 Pulso), `@onDispositionPresent('thoughtResult')` y `@onDispositionAbsent('thoughtResult')` para desacoplar transiciones a speaking/waiting al inferir, y `@onDispositionChanged('status')` para sincronizar en Session Storage
+- **Catalogs**: `Communication` (`@nhiko/capability-communication/engine` / `engine/offscreen` / `pages`), `LlmUca` (`@nhiko/uca-llm/engine` / `engine/offscreen`)
+- **Inputs**: `assistant.configure`, `assistant.check-suitability`, `assistant.download`, `assistant.prepare`, `assistant.speak`, `assistant.think`, `assistant.wait`, `assistant.type`, `assistant.navigate`, `assistant.listen`, `assistant.append`, y reacciones al LLM o Session Storage
+- **Outputs**: `assistant.suitability`, `assistant.progress`, `assistant.available`, `assistant.ready`, `assistant.stream`, `assistant.response` (con `speakText`, `status`, `call`), `assistant.call`, `assistant.downloaded`, `assistant.speaking`, `assistant.spoken`, `assistant.thinking`, `assistant.thought`, `assistant.waiting`, `assistant.typing`, `assistant.typed`, `assistant.navigating`, `assistant.navigated`, `assistant.listening`, `assistant.listened`, `assistant.error`, `communication.set`
+- **Decorators**: `@onDispositionEqual('status', value)` para emitir la salida correspondiente de cada estado (1 Handler = 1 Pulso), `@onStorageChanged(targetEvent)` para enlazar Pages con Offscreen, y `@onDispositionChanged('status')` para sincronizar en Session Storage
 
 ### [LLM UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/llm/SUMMARY.md) (`@nhiko/uca-llm`)
 - **ID**: `llm`
 - **Scopes**: Engine (`./engine`, `./constants`, `./types`, `./schema`)
-- **AIM**: Orquestar modelos de lenguaje locales (Prompt API, WASM/WebLLM) y remotos (Gemini, GPT, Claude) con streaming, tooling desacoplado y mutación atómica
+- **AIM**: Orquestar modelos de lenguaje locales (Prompt API, WASM/WebLLM) y remotos (Gemini, GPT, Claude) con streaming, tooling desacoplado, fallback calling asistido por StreamTransformer y mutación atómica
 - **Statuses**: `LlmStatus` enum (`not-available`, `available`, `downloading`, `ready`, `inferring`, `streaming`, `error`)
 - **Drivers & Providers**: `LlmDriver` enum (`prompt-api`, `wasm`, `gemini`, `gpt`, `claude`), `LlmProvider` enum (`local`, `remote`)
 - **Policies & Intents**: `LlmRoutingPolicy` enum (`auto`, `local-only`, `local-first`, `remote-only`), `LlmIntent` enum (`auto`, `fast`, `conversational`, `reasoning`, `tooling`, `private`)
 - **Suitability**: Diagnóstico y verificación de hardware local (`score`, `isLocalFeasible`, `promptApiStatus`, `hasWebGpu`, `ramGb`, `freeStorageMb`, `recommendation`)
-- **Catalogs**: `Communication` (`@nhiko/capability-communication/engine`), `PromptApiUca` (`@nhiko/uca-prompt-api/engine`)
-- **Inputs**: `llm.configure`, `llm.available`, `llm.download`, `llm.infer`, `llm.stream`, `llm.append`, `llm.tool-result`, `llm.cancel`, `llm.clear`, `llm.destroy`, y reacciones a `PromptApi` (`prompt-api.availability`, `prompt-api.progress`, `prompt-api.inferred`, `prompt-api.stream-chunk`, `prompt-api.error`)
-- **Outputs**: `llm.status`, `llm.progress`, `llm.response` (texto final), `llm.stream` (chunks en tiempo real), `llm.call` (llamada a herramientas estructurada), `llm.tokens`, `llm.error`, `communication.set`
-- **Decorators**: `@onDispositionEqual('status', value)`, `@onDispositionPresent` para `downloadProgress`, `lastResponse`, `activeToolCall`, `tokenUsage`, `lastError`, y `@onDispositionChanged('status')` para persistencia en Session Storage
+- **Catalogs**: `Communication` (`@nhiko/capability-communication/engine`), `StreamTransformer` (`@nhiko/capability-stream-transformer/engine`), `PromptApiUca` (`@nhiko/uca-prompt-api/engine`)
+- **Inputs**: `llm.configure`, `llm.available`, `llm.download`, `llm.infer`, `llm.stream`, `llm.append`, `llm.tool-result`, `llm.cancel`, `llm.clear`, `llm.destroy`, y reacciones a `PromptApi` y `StreamTransformer`
+- **Outputs**: `llm.status`, `llm.progress`, `llm.response` (texto final), `llm.stream` (chunks en tiempo real), `llm.call` (llamada a herramientas estructurada con fallback para modelos sin native calling), `llm.tokens`, `llm.error`, `communication.set`
+- **Decorators**: `@onDispositionEqual('status', value)`, `@onDispositionPresent` para `downloadProgress`, `lastResponse`, `activeStreamAccumulated`, `activeToolCall`, `tokenUsage`, `lastError`, y `@onDispositionChanged('status')` para persistencia en Session Storage
+
+### [StreamTransformer Capability](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/stream-transformer/SUMMARY.md) (`@nhiko/capability-stream-transformer`)
+- **ID**: `stream-transformer`
+- **Scopes**: Engine (`./engine`, `./constants`, `./types`, `./schema`)
+- **AIM**: Transformar streams de texto o JSON en objetos validados chunk por chunk mediante Zod, aislando llamadas a herramientas cuando el driver no posee calling nativo
+- **Inputs**: `stream-transformer.transform`
+- **Outputs**: `stream-transformer.chunk`, `stream-transformer.complete`, `stream-transformer.error`
 
 ### [Prompt API UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/prompt-api/SUMMARY.md) (`@nhiko/uca-prompt-api`)
 - **ID**: `prompt-api`
@@ -115,13 +129,10 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **ID**: `setup`
 - **Scopes**: Pages (`./pages`, `./constants`, `./schema`, `./types`)
 - **AIM**: Mostrar y gestionar en Page las configuraciones necesarias para poder comenzar nhiko
-- **Catalogs**: `Card`, `Picture`, `Heading`, `Paragraph`, `Action`
-- **Inputs**: `setup.render`, `card.created`, `picture.created`, `heading.created`, `paragraph.created`, `action.created`, `action.event`
-- **Outputs**: `card.render`, `picture.render`, `heading.render`, `paragraph.render`, `action.render`, `setup.rendered`, `setup.event`
-- **Decorators**: `@onDispositionEqual('status', value)` para orquestar la cadena de montaje de componentes hijos secuencialmente de forma directa (1 Handler = 1 Pulso)
-- **Catalogs**: `Css`, `Material`, `WebComponent`
-- **Inputs**: `progress.render`, `progress.update`, `progress.remove`
-- **Outputs**: `progress.created`, `progress.updated`, `progress.removed`, `progress.event`, `progress.error`
+- **Catalogs**: `Card`, `Picture`, `Heading`, `Paragraph`, `Action`, `PagesAssistantUca`
+- **Inputs**: `setup.render`, `card.created`, `picture.created`, `heading.created`, `paragraph.created`, `paragraph.updated`, `action.created`, `action.updated`, `action.event`, `assistant.suitability`, `assistant.progress`, `assistant.available`, `assistant.ready`, `assistant.stream`
+- **Outputs**: `card.render`, `picture.render`, `heading.render`, `paragraph.render`, `paragraph.update`, `action.render`, `action.update`, `setup.rendered`, `setup.event`, `assistant.check-suitability`, `assistant.configure`, `assistant.download`, `assistant.prepare`
+- **Decorators**: `@onDispositionEqual('status', value)` para orquestar el flujo secuencial en dos fases sin `if/else` (1 Handler = 1 Pulso): comprobación de viabilidad -> botón activo "Comenzar carga de modelo" -> descarga con progreso en tiempo real (0..100%) con botón deshabilitado "Descargando modelo..." -> activación del botón final "Comenzar" al alcanzar estado `ready`.
 
 ### [Card](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/card/SUMMARY.md) (`@nhiko/uca-card`)
 - **ID**: `card`

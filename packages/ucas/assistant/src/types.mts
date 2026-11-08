@@ -14,6 +14,7 @@ export interface AssistantBody {
   listenLanguage?: string;
   listenContinuous?: boolean;
   listenedTranscript?: string;
+  suitability?: AssistantSuitabilityResult;
   lastError?: { operation: string; message: string };
 }
 
@@ -90,5 +91,60 @@ export interface AssistantListenResult {
 export interface AssistantErrorResult {
   operation: string;
   message: string;
+}
+
+export interface AssistantConfigurePayload {
+  intent?: 'auto' | 'fast' | 'conversational' | 'reasoning' | 'tooling' | 'private';
+  policy?: 'auto' | 'local-only' | 'local-first' | 'remote-only';
+  systemInstruction?: string;
+}
+
+export interface AssistantAppendPayload {
+  content: string;
+  role?: 'system' | 'user' | 'assistant';
+}
+
+export interface AssistantProgressResult {
+  percentage: number;
+  loaded?: number;
+  total?: number;
+}
+
+export interface AssistantAvailableResult {
+  available: boolean;
+  status: string;
+  isLocalFeasible?: boolean;
+}
+
+export interface AssistantStreamResult {
+  chunk: string;
+  accumulated: string;
+  done: boolean;
+}
+
+export interface AssistantCallResult {
+  callId: string;
+  tool: string;
+  arguments: Record<string, unknown>;
+  supported: boolean;
+  rawCallText?: string;
+}
+
+export interface AssistantCheckSuitabilityPayload {}
+
+export interface AssistantSuitabilityResult {
+  score: string;
+  isLocalFeasible: boolean;
+  promptApiStatus: string;
+  hasWebGpu: boolean;
+  ramGb: number;
+  freeStorageMb: number;
+  recommendation: string;
+}
+
+export interface AssistantResponseResult {
+  speakText: string;
+  status: AssistantStatus;
+  call?: AssistantCallResult;
 }
 

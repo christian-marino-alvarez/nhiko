@@ -1,11 +1,6 @@
 import { Browser } from '../index.mts';
 import { SignalType } from '../types.mts';
 import { __OFFSCREEN_REASONS__ } from '../constants.mts';
-import {
-  DEFAULT_OFFSCREEN_DOCUMENT_PATH,
-  getCompiledOffscreenReasons,
-  ensureSharedOffscreenDocument,
-} from '@nhiko/capability-runtime/constants';
 
 const STORAGE_SESSION_ONLINE_KEY = 'signal::browser.online';
 
@@ -74,11 +69,16 @@ export class EngineBrowser extends Browser {
     }
 
     try {
-      await ensureSharedOffscreenDocument(
-        DEFAULT_OFFSCREEN_DOCUMENT_PATH,
-        getCompiledOffscreenReasons(),
-        'Listen to DOM online/offline events for Browser capability',
-      );
+      if (await chrome.offscreen.hasDocument()) {
+        this.offscreenReady = true;
+        return;
+      }
+      const url = chrome.runtime.getURL('app/offscreen/index.html');
+      await chrome.offscreen.createDocument({
+        url,
+        reasons: [chrome.offscreen.Reason.DOM_SCRAPING],
+        justification: 'Listen to DOM online/offline events for Browser capability',
+      });
       this.offscreenReady = true;
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);

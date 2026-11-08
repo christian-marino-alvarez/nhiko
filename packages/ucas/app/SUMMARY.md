@@ -16,6 +16,7 @@
 ### In Pages context (`PageAppUca` in `src/pages/index.mts`):
 - `Browser` (`@nhiko/capability-browser/page`)
 - `Communication` (`@nhiko/capability-communication/pages`)
+- `PagesTelemetry` (`@nhiko/capability-telemetry/pages`)
 - `OnboardingUca` (`@nhiko/uca-onboarding`)
 - `SetupUca` (`@nhiko/uca-setup`)
 

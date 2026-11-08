@@ -4,6 +4,9 @@ export const CARD_ELEMENT_ID = 'setup-card';
 export const LOGO_ELEMENT_ID = 'setup-logo';
 export const HEADING_ELEMENT_ID = 'setup-heading';
 export const PARAGRAPH_ELEMENT_ID = 'setup-paragraph';
+export const PROGRESS_CONTAINER_ELEMENT_ID = 'setup-progress-container';
+export const PROGRESS_BAR_ELEMENT_ID = 'setup-progress-bar';
+export const PROGRESS_LABEL_ELEMENT_ID = 'setup-progress-label';
 export const ACTION_ELEMENT_ID = 'setup-action';
 
 export const NHIKO_LOGO_SVG = `<svg viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -19,6 +22,6 @@ export const NHIKO_LOGO_DATA_URI = `data:image/svg+xml;utf8,${encodeURIComponent
 export const DEFAULT_PARENT_TO = '#app';
 export const DEFAULT_TITLE = 'Configuración de Nhiko';
 export const DEFAULT_MESSAGE =
-  'Ajusta las configuraciones necesarias para personalizar tu experiencia local con Nhiko.';
-export const DEFAULT_ACTION_LABEL = 'Guardar y Continuar';
+  'Comprobando la compatibilidad de tu equipo con IA local...';
+export const DEFAULT_ACTION_LABEL = 'Comenzar';
 

@@ -1,4 +1,6 @@
-export const __ID__ = 'assistant';
+export const __ID__: string = 'assistant';
+export const AIM: string =
+  'Gestionar las acciones, habla, navegación y pensamiento del asistente cognitivo';
 
 export const AssistantStatus = {
   DOWNLOADED: 'downloaded',
@@ -27,6 +29,8 @@ export const ALL_ASSISTANT_STATUSES: readonly AssistantStatusValue[] = [
 
 export const SignalType = {
   // Verbos de acción de entrada (un verbo para cada status)
+  CONFIGURE: 'assistant.configure',
+  CHECK_SUITABILITY: 'assistant.check-suitability',
   DOWNLOAD: 'assistant.download',
   PREPARE: 'assistant.prepare',
   SPEAK: 'assistant.speak',
@@ -35,8 +39,14 @@ export const SignalType = {
   TYPE: 'assistant.type',
   NAVIGATE: 'assistant.navigate',
   LISTEN: 'assistant.listen',
+  APPEND: 'assistant.append',
 
   // Señales de salida de estado y ciclo de vida
+  SUITABILITY: 'assistant.suitability',
+  PROGRESS: 'assistant.progress',
+  AVAILABLE: 'assistant.available',
+  STREAM: 'assistant.stream',
+  RESPONSE: 'assistant.response',
   DOWNLOADED: 'assistant.downloaded',
   READY: 'assistant.ready',
   SPEAKING: 'assistant.speaking',
@@ -50,18 +60,25 @@ export const SignalType = {
   NAVIGATED: 'assistant.navigated',
   LISTENING: 'assistant.listening',
   LISTENED: 'assistant.listened',
+  CALL: 'assistant.call',
   ERROR: 'assistant.error',
 
   // Reacciones a eventos externos de LLM
+  LLM_STATUS: 'llm.status',
   LLM_INFER: 'llm.infer',
-  LLM_INFERRED: 'llm.inferred',
-  LLM_AVAILABILITY: 'llm.availability',
+  LLM_INFERRED: 'llm.response',
+  LLM_STREAM: 'llm.stream',
+  LLM_CALL: 'llm.call',
+  LLM_AVAILABILITY: 'llm.available',
   LLM_PROGRESS: 'llm.progress',
   LLM_ERROR: 'llm.error',
 } as const;
 
 export const DataType = {
   STATUS: 'assistant.status',
+  CONFIGURE_PAYLOAD: 'assistant.configure.payload',
+  CHECK_SUITABILITY_PAYLOAD: 'assistant.check-suitability.payload',
+  SUITABILITY_RESULT: 'assistant.suitability.result',
   DOWNLOAD_PAYLOAD: 'assistant.download.payload',
   DOWNLOADED_RESULT: 'assistant.downloaded.result',
   PREPARE_PAYLOAD: 'assistant.prepare.payload',
@@ -83,6 +100,12 @@ export const DataType = {
   LISTEN_PAYLOAD: 'assistant.listen.payload',
   LISTENING_RESULT: 'assistant.listening.result',
   LISTENED_RESULT: 'assistant.listened.result',
+  APPEND_PAYLOAD: 'assistant.append.payload',
+  PROGRESS_RESULT: 'assistant.progress.result',
+  AVAILABLE_RESULT: 'assistant.available.result',
+  STREAM_RESULT: 'assistant.stream.result',
+  RESPONSE_RESULT: 'assistant.response.result',
+  CALL_RESULT: 'assistant.call.result',
   ERROR_RESULT: 'assistant.error.result',
 } as const;
 

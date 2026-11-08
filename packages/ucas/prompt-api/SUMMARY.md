@@ -73,7 +73,6 @@
 - **`./engine` (`PromptApiUca`)**:
   - Se ejecuta en el Service Worker (`Engine`).
   - Cataloga `Communication`.
-  - Asegura el documento offscreen compartido con `ensureSharedOffscreenDocument()`.
   - Despacha las peticiones a través de Communication Session Storage y escucha las respuestas reactivas.
 - **`./engine/offscreen` (`OffscreenPromptApiUca`)**:
   - Se ejecuta en el contexto DOM del documento offscreen con acceso nativo a `window.ai.languageModel`.

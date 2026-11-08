@@ -26,6 +26,11 @@ export interface SetupBody {
   message?: string;
   actionLabel?: string;
   status?: string;
+  modelProgress?: number;
+  modelAvailable?: boolean;
+  modelReady?: boolean;
+  streamText?: string;
+  suitability?: unknown;
 }
 
 export interface SetupEventPayload {

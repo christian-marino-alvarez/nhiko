@@ -11,9 +11,6 @@ import {
   writeSignal,
 } from '@nhiko/capability-communication/engine';
 import {
-  ensureSharedOffscreenDocument,
-} from '@nhiko/capability-runtime/constants';
-import {
   __ID__,
   SignalType,
   DataType,
@@ -161,7 +158,6 @@ export class PromptApiUca extends Uca<PromptApiBody> {
 
   protected override onInnervated(): void {
     super.onInnervated();
-    void ensureSharedOffscreenDocument();
     this.setupResponseListeners();
   }
 
@@ -213,29 +209,21 @@ export class PromptApiUca extends Uca<PromptApiBody> {
   // --- Handlers de entrada (1 Handler = 1 Acción / Pulso) ---
 
   private handleCheckAvailability(signal: Signal): void {
-    void ensureSharedOffscreenDocument().then(() =>
-      writeSignal('prompt-api.request.check-availability', { timestamp: Date.now() }),
-    );
+    void writeSignal('prompt-api.request.check-availability', { timestamp: Date.now() });
   }
 
   private handleDownload(signal: Signal): void {
-    void ensureSharedOffscreenDocument().then(() =>
-      writeSignal('prompt-api.request.download', { timestamp: Date.now() }),
-    );
+    void writeSignal('prompt-api.request.download', { timestamp: Date.now() });
   }
 
   private handleInfer(signal: Signal): void {
     const payload = this.extractPayload<PromptApiInferPayload>(signal.value);
-    void ensureSharedOffscreenDocument().then(() =>
-      writeSignal('prompt-api.request.infer', payload ?? {}),
-    );
+    void writeSignal('prompt-api.request.infer', payload ?? {});
   }
 
   private handleStream(signal: Signal): void {
     const payload = this.extractPayload<PromptApiStreamPayload>(signal.value);
-    void ensureSharedOffscreenDocument().then(() =>
-      writeSignal('prompt-api.request.stream', payload ?? {}),
-    );
+    void writeSignal('prompt-api.request.stream', payload ?? {});
   }
 
   private handleAbort(signal: Signal): void {

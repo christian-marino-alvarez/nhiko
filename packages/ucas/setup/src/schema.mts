@@ -13,6 +13,11 @@ export const setupBodySchema = z.object({
   message: z.string().optional(),
   actionLabel: z.string().optional(),
   status: z.string().optional(),
+  modelProgress: z.number().optional(),
+  modelAvailable: z.boolean().optional(),
+  modelReady: z.boolean().optional(),
+  streamText: z.string().optional(),
+  suitability: z.any().optional(),
 });
 
 export const setupEventPayloadSchema = z.object({

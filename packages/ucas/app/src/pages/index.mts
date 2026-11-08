@@ -23,6 +23,7 @@ import { OnboardingUca } from '@nhiko/uca-onboarding/pages';
 import { SignalType as OnboardingSignalType } from '@nhiko/uca-onboarding/types';
 import { SetupUca } from '@nhiko/uca-setup/pages';
 import { SignalType as SetupSignalType } from '@nhiko/uca-setup/types';
+import { PagesTelemetry } from '@nhiko/capability-telemetry/pages';
 import { NHIKO_LOGO_DATA_URI } from '@nhiko/uca-setup/constants';
 
 export interface PageBody {
@@ -136,6 +137,7 @@ export class PageAppUca extends Uca<PageBody> {
     return [
       this.addToCatalog(Browser),
       this.addToCatalog(Communication),
+      this.addToCatalog(PagesTelemetry, { source: `${this.id}:${PagesTelemetry.__ID__}` }),
       this.addToCatalog(OnboardingUca),
       this.addToCatalog(SetupUca),
     ];

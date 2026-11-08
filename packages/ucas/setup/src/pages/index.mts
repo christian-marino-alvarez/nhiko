@@ -14,12 +14,26 @@ import { Paragraph } from '@nhiko/uca-paragraph/pages';
 import { SignalType as ParagraphSignalType } from '@nhiko/uca-paragraph/types';
 import { Action } from '@nhiko/uca-action/pages';
 import { SignalType as ActionSignalType } from '@nhiko/uca-action/types';
+import { PagesAssistantUca } from '@nhiko/uca-assistant/pages';
+import {
+  SignalType as AssistantSignalType,
+  DataType as AssistantDataType,
+} from '@nhiko/uca-assistant/constants';
+import type {
+  AssistantSuitabilityResult,
+  AssistantProgressResult,
+  AssistantAvailableResult,
+  AssistantStreamResult,
+} from '@nhiko/uca-assistant/types';
 import {
   __ID__,
   CARD_ELEMENT_ID,
   LOGO_ELEMENT_ID,
   HEADING_ELEMENT_ID,
   PARAGRAPH_ELEMENT_ID,
+  PROGRESS_CONTAINER_ELEMENT_ID,
+  PROGRESS_BAR_ELEMENT_ID,
+  PROGRESS_LABEL_ELEMENT_ID,
   ACTION_ELEMENT_ID,
   DEFAULT_PARENT_TO,
   DEFAULT_TITLE,
@@ -55,8 +69,15 @@ export class SetupUca extends Uca<SetupBody> {
       PictureSignalType.CREATED,
       HeadingSignalType.CREATED,
       ParagraphSignalType.CREATED,
+      ParagraphSignalType.UPDATED,
       ActionSignalType.CREATED,
+      ActionSignalType.UPDATED,
       ActionSignalType.EVENT,
+      AssistantSignalType.SUITABILITY,
+      AssistantSignalType.PROGRESS,
+      AssistantSignalType.AVAILABLE,
+      AssistantSignalType.READY,
+      AssistantSignalType.STREAM,
     ],
     inputs: [
       {
@@ -65,6 +86,36 @@ export class SetupUca extends Uca<SetupBody> {
         schema: setupRenderPayloadSchema,
         description: 'Solicitar renderizado del panel de configuración',
         handler: SetupUca.prototype.handleRender,
+      },
+      {
+        signal: AssistantSignalType.SUITABILITY,
+        type: AssistantDataType.SUITABILITY_RESULT,
+        description: 'Reaccionar al informe de idoneidad y viabilidad de hardware emitido por el asistente',
+        handler: SetupUca.prototype.handleAssistantSuitability,
+      },
+      {
+        signal: AssistantSignalType.PROGRESS,
+        type: AssistantDataType.PROGRESS_RESULT,
+        description: 'Reaccionar al progreso de descarga o preparación del asistente',
+        handler: SetupUca.prototype.handleAssistantProgress,
+      },
+      {
+        signal: AssistantSignalType.AVAILABLE,
+        type: AssistantDataType.AVAILABLE_RESULT,
+        description: 'Reaccionar a la disponibilidad del asistente',
+        handler: SetupUca.prototype.handleAssistantAvailable,
+      },
+      {
+        signal: AssistantSignalType.READY,
+        type: AssistantDataType.READY_RESULT,
+        description: 'Reaccionar a la confirmación de modelo listo para uso',
+        handler: SetupUca.prototype.handleAssistantReady,
+      },
+      {
+        signal: AssistantSignalType.STREAM,
+        type: AssistantDataType.STREAM_RESULT,
+        description: 'Reaccionar al stream emitido por el asistente',
+        handler: SetupUca.prototype.handleAssistantStream,
       },
       {
         signal: CardSignalType.CREATED,
@@ -87,14 +138,26 @@ export class SetupUca extends Uca<SetupBody> {
       {
         signal: ParagraphSignalType.CREATED,
         type: DataType.BODY,
-        description: 'Párrafo creado en el DOM, continuar con botón de acción',
+        description: 'Párrafo creado en el DOM, montar contenedor de progreso y continuar con botón de acción',
         handler: SetupUca.prototype.handleParagraphCreated,
+      },
+      {
+        signal: ParagraphSignalType.UPDATED,
+        type: DataType.BODY,
+        description: 'Párrafo actualizado en el DOM, avanzar al siguiente paso atómico',
+        handler: SetupUca.prototype.handleParagraphUpdated,
       },
       {
         signal: ActionSignalType.CREATED,
         type: DataType.BODY,
-        description: 'Botón de acción creado en el DOM, setup completamente renderizado',
+        description: 'Botón de acción creado en el DOM, iniciar comprobación de compatibilidad con asistente',
         handler: SetupUca.prototype.handleActionCreated,
+      },
+      {
+        signal: ActionSignalType.UPDATED,
+        type: DataType.BODY,
+        description: 'Botón de acción actualizado en el DOM, avanzar al siguiente estado reactivo',
+        handler: SetupUca.prototype.handleActionUpdated,
       },
       {
         signal: ActionSignalType.EVENT,
@@ -125,9 +188,19 @@ export class SetupUca extends Uca<SetupBody> {
         description: 'Renderizar el párrafo de configuración',
       },
       {
+        signal: ParagraphSignalType.UPDATE,
+        type: DataType.BODY,
+        description: 'Actualizar texto del párrafo de configuración según el avance',
+      },
+      {
         signal: ActionSignalType.RENDER,
         type: DataType.BODY,
-        description: 'Renderizar el botón de acción de guardado',
+        description: 'Renderizar el botón de acción en estado inicial deshabilitado',
+      },
+      {
+        signal: ActionSignalType.UPDATE,
+        type: DataType.BODY,
+        description: 'Actualizar el botón de acción según la fase (carga de modelo / comenzar)',
       },
       {
         signal: SignalType.RENDERED,
@@ -140,6 +213,26 @@ export class SetupUca extends Uca<SetupBody> {
         type: DataType.EVENT_CONTEXT,
         schema: setupEventPayloadSchema,
         description: 'Notificar eventos de interacción en el panel de configuración',
+      },
+      {
+        signal: AssistantSignalType.CHECK_SUITABILITY,
+        type: AssistantDataType.CHECK_SUITABILITY_PAYLOAD,
+        description: 'Consultar al asistente por la viabilidad de hardware del navegador/PC',
+      },
+      {
+        signal: AssistantSignalType.CONFIGURE,
+        type: AssistantDataType.CONFIGURE_PAYLOAD,
+        description: 'Configurar intención y política del asistente',
+      },
+      {
+        signal: AssistantSignalType.DOWNLOAD,
+        type: AssistantDataType.DOWNLOAD_PAYLOAD,
+        description: 'Iniciar la descarga del modelo de IA',
+      },
+      {
+        signal: AssistantSignalType.PREPARE,
+        type: AssistantDataType.PREPARE_PAYLOAD,
+        description: 'Iniciar preparación del asistente',
       },
     ],
   };
@@ -155,6 +248,7 @@ export class SetupUca extends Uca<SetupBody> {
       this.addToCatalog(Heading, { source: `${this.id}:${Heading.__ID__}` }),
       this.addToCatalog(Paragraph, { source: `${this.id}:${Paragraph.__ID__}` }),
       this.addToCatalog(Action, { source: `${this.id}:${Action.__ID__}` }),
+      this.addToCatalog(PagesAssistantUca, { source: `${this.id}:${PagesAssistantUca.__ID__}` }),
     ];
   }
 
@@ -242,19 +336,84 @@ export class SetupUca extends Uca<SetupBody> {
     this.pulse(ActionSignalType.RENDER, {
       elementId: ACTION_ELEMENT_ID,
       parentTo: `#${CARD_ELEMENT_ID}`,
-      content: this.body?.actionLabel ?? DEFAULT_ACTION_LABEL,
+      content: 'Comprobando compatibilidad...',
       qualities: {
-        surface: 'brand',
+        surface: 'muted',
         textColor: 'dark',
         shape: 'full',
+      },
+      attributes: {
+        disabled: 'true',
       },
       events: ['click'],
     });
   }
 
-  @onDispositionEqual('status', 'ready')
-  private onReadyStatus(): void {
-    this.pulse(SignalType.RENDERED, { ...this.body });
+  @onDispositionEqual('status', 'checking-suitability')
+  private onCheckingSuitability(): void {
+    console.log('[SetupUca] Solicitando verificación de compatibilidad a Assistant...');
+    this.pulse(AssistantSignalType.CHECK_SUITABILITY, {});
+  }
+
+  @onDispositionEqual('status', 'compatible-paragraph')
+  private onCompatibleParagraph(): void {
+    console.log('[SetupUca] Actualizando párrafo con compatibilidad confirmada...');
+    this.pulse(ParagraphSignalType.UPDATE, this.resolveCompatibleParagraphPayload());
+  }
+
+  @onDispositionEqual('status', 'compatible-action')
+  private onCompatibleAction(): void {
+    console.log('[SetupUca] Actualizando botón a Comenzar carga de modelo...');
+    this.activateActionButtonDom();
+    this.pulse(ActionSignalType.UPDATE, this.resolveCompatibleActionPayload());
+  }
+
+  @onDispositionEqual('status', 'start-download-action')
+  private onStartDownloadAction(): void {
+    console.log('[SetupUca] Cambiando botón a estado de descarga...');
+    this.disableActionButtonDom();
+    this.pulse(ActionSignalType.UPDATE, this.resolveDownloadingActionPayload());
+  }
+
+  @onDispositionEqual('status', 'start-download-paragraph')
+  private onStartDownloadParagraph(): void {
+    console.log('[SetupUca] Actualizando párrafo con inicio de descarga de modelo...');
+    this.pulse(ParagraphSignalType.UPDATE, this.resolveDownloadParagraphPayload());
+  }
+
+  @onDispositionEqual('status', 'configuring-assistant')
+  private onConfiguringAssistant(): void {
+    console.log('[SetupUca] Configurando política e intención del asistente...');
+    this.pulse(AssistantSignalType.CONFIGURE, this.resolveAssistantConfigurationPayload());
+  }
+
+  @onDispositionEqual('status', 'downloading-model')
+  private onDownloadingModel(): void {
+    console.log('[SetupUca] Iniciando comando de descarga del modelo...');
+    this.pulse(AssistantSignalType.DOWNLOAD, {});
+  }
+
+  @onDispositionEqual('status', 'model-ready-paragraph')
+  private onModelReadyParagraph(): void {
+    console.log('[SetupUca] Actualizando párrafo con modelo preparado...');
+    this.completeProgressBar();
+    this.pulse(ParagraphSignalType.UPDATE, this.resolveReadyParagraphPayload());
+  }
+
+  @onDispositionEqual('status', 'model-ready-action')
+  private onModelReadyAction(): void {
+    console.log('[SetupUca] Activando botón Comenzar...');
+    this.activateActionButtonDom();
+    this.pulse(ActionSignalType.UPDATE, this.resolveReadyActionPayload());
+  }
+
+  @onDispositionEqual('status', 'completed')
+  private onCompleted(): void {
+    console.log('[SetupUca] Botón Comenzar pulsado por el usuario, emitiendo setup.event');
+    this.pulse(SignalType.EVENT, {
+      action: 'click',
+      elementId: ACTION_ELEMENT_ID,
+    });
   }
 
   private handleCardCreated(): void {
@@ -276,23 +435,235 @@ export class SetupUca extends Uca<SetupBody> {
   }
 
   private handleParagraphCreated(): void {
+    this.mountProgressBar();
     this.updateDisposition({
       status: 'rendering-action',
     });
   }
 
-  private handleActionCreated(): void {
+  private handleParagraphUpdated(): void {
+    const PARAGRAPH_TRANSITIONS: Record<string, string> = {
+      'compatible-paragraph': 'compatible-action',
+      'start-download-paragraph': 'configuring-assistant',
+      'model-ready-paragraph': 'model-ready-action',
+    };
+    const nextStatus = PARAGRAPH_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
     this.updateDisposition({
-      status: 'ready',
+      status: nextStatus,
     });
   }
 
-  private handleActionEvent(signal: Signal): void {
-    const payload = signal.value as { action?: string; elementId?: string } | undefined;
-    this.pulse(SignalType.EVENT, {
-      action: payload?.action ?? 'click',
-      elementId: payload?.elementId ?? ACTION_ELEMENT_ID,
+  private handleActionCreated(): void {
+    this.updateDisposition({
+      status: 'checking-suitability',
     });
+  }
+
+  private handleActionUpdated(): void {
+    const ACTION_TRANSITIONS: Record<string, string> = {
+      'compatible-action': 'ready-to-download',
+      'start-download-action': 'start-download-paragraph',
+      'model-ready-action': 'ready',
+    };
+    const nextStatus = ACTION_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
+    this.updateDisposition({
+      status: nextStatus,
+    });
+  }
+
+  private handleAssistantSuitability(signal: Signal): void {
+    const payload = this.extractPayload<AssistantSuitabilityResult>(signal.value);
+    console.log('[SetupUca] Idoneidad de hardware recibida de Assistant:', payload);
+    this.updateDisposition({
+      suitability: payload,
+      status: 'compatible-paragraph',
+    });
+  }
+
+  private handleAssistantProgress(signal: Signal): void {
+    const payload = this.extractPayload<AssistantProgressResult>(signal.value);
+    const percentage = payload?.percentage ?? 0;
+    this.updateProgressBar(percentage);
+    this.updateDisposition({
+      modelProgress: percentage,
+    });
+  }
+
+  private handleAssistantAvailable(signal: Signal): void {
+    const payload = this.extractPayload<AssistantAvailableResult>(signal.value);
+    this.updateDisposition({
+      modelAvailable: payload?.available,
+      status: 'downloading-model',
+    });
+  }
+
+  private handleAssistantReady(_signal: Signal): void {
+    this.updateDisposition({
+      status: 'model-ready-paragraph',
+      modelReady: true,
+    });
+  }
+
+  private handleAssistantStream(signal: Signal): void {
+    const payload = this.extractPayload<AssistantStreamResult>(signal.value);
+    this.updateDisposition({
+      streamText: payload?.accumulated ?? payload?.chunk ?? '',
+    });
+  }
+
+  private handleActionEvent(_signal: Signal): void {
+    const CLICK_TRANSITIONS: Record<string, string> = {
+      'ready-to-download': 'start-download-action',
+      'ready': 'completed',
+    };
+    const nextStatus = CLICK_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
+    this.updateDisposition({
+      status: nextStatus,
+    });
+  }
+
+  private mountProgressBar(): void {
+    if (typeof document === 'undefined') return;
+    const cardEl = document.getElementById(CARD_ELEMENT_ID);
+    if (!cardEl || document.getElementById(PROGRESS_CONTAINER_ELEMENT_ID)) return;
+
+    const container = document.createElement('div');
+    container.id = PROGRESS_CONTAINER_ELEMENT_ID;
+    container.style.width = '100%';
+    container.style.display = 'flex';
+    container.style.flexDirection = 'column';
+    container.style.gap = '8px';
+    container.style.margin = '16px 0';
+
+    const progressBar = document.createElement('progress');
+    progressBar.id = PROGRESS_BAR_ELEMENT_ID;
+    progressBar.value = 0;
+    progressBar.max = 100;
+    progressBar.style.width = '100%';
+    progressBar.style.height = '8px';
+    progressBar.style.borderRadius = '4px';
+    progressBar.style.accentColor = '#C89B5E';
+
+    const progressLabel = document.createElement('div');
+    progressLabel.id = PROGRESS_LABEL_ELEMENT_ID;
+    progressLabel.style.fontSize = '12px';
+    progressLabel.style.color = '#8E8E93';
+    progressLabel.style.textAlign = 'right';
+    progressLabel.textContent = '0%';
+
+    container.appendChild(progressBar);
+    container.appendChild(progressLabel);
+    cardEl.appendChild(container);
+  }
+
+  private updateProgressBar(percentage: number): void {
+    if (typeof document === 'undefined') return;
+    const progressBar = document.getElementById(PROGRESS_BAR_ELEMENT_ID) as HTMLProgressElement | null;
+    const progressLabel = document.getElementById(PROGRESS_LABEL_ELEMENT_ID);
+    const cleanPercentage = Math.min(100, Math.max(0, Math.round(percentage)));
+
+    if (progressBar) {
+      progressBar.value = cleanPercentage;
+    }
+    if (progressLabel) {
+      progressLabel.textContent = `${cleanPercentage}%`;
+    }
+  }
+
+  private completeProgressBar(): void {
+    this.updateProgressBar(100);
+  }
+
+  private activateActionButtonDom(): void {
+    if (typeof document === 'undefined') return;
+    const actionEl = document.getElementById(ACTION_ELEMENT_ID);
+    if (!actionEl) return;
+    actionEl.removeAttribute('disabled');
+    (actionEl as HTMLButtonElement).disabled = false;
+    actionEl.style.cursor = 'pointer';
+  }
+
+  private disableActionButtonDom(): void {
+    if (typeof document === 'undefined') return;
+    const actionEl = document.getElementById(ACTION_ELEMENT_ID);
+    if (!actionEl) return;
+    actionEl.setAttribute('disabled', 'true');
+    (actionEl as HTMLButtonElement).disabled = true;
+    actionEl.style.cursor = 'not-allowed';
+  }
+
+  private resolveCompatibleParagraphPayload() {
+    return {
+      elementId: PARAGRAPH_ELEMENT_ID,
+      content: 'Tu equipo es compatible con la IA local de Nhiko.',
+    };
+  }
+
+  private resolveCompatibleActionPayload() {
+    return {
+      elementId: ACTION_ELEMENT_ID,
+      content: 'Comenzar carga de modelo',
+      qualities: {
+        surface: 'brand' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: undefined,
+      },
+    };
+  }
+
+  private resolveDownloadingActionPayload() {
+    return {
+      elementId: ACTION_ELEMENT_ID,
+      content: 'Descargando modelo...',
+      qualities: {
+        surface: 'muted' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: 'true',
+      },
+    };
+  }
+
+  private resolveDownloadParagraphPayload() {
+    return {
+      elementId: PARAGRAPH_ELEMENT_ID,
+      content: 'Descargando e inicializando modelo de IA local...',
+    };
+  }
+
+  private resolveAssistantConfigurationPayload() {
+    return {
+      policy: 'local-only' as const,
+      intent: 'fast' as const,
+      systemInstruction: 'Eres Nhiko, el asistente local de búsqueda y comparación de viviendas.',
+    };
+  }
+
+  private resolveReadyParagraphPayload() {
+    return {
+      elementId: PARAGRAPH_ELEMENT_ID,
+      content: '¡Modelo preparado! Nhiko está listo para funcionar de manera 100% local y privada.',
+    };
+  }
+
+  private resolveReadyActionPayload() {
+    return {
+      elementId: ACTION_ELEMENT_ID,
+      content: this.body?.actionLabel ?? DEFAULT_ACTION_LABEL,
+      qualities: {
+        surface: 'brand' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: undefined,
+      },
+    };
   }
 }
 

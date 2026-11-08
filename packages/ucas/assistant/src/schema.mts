@@ -75,6 +75,61 @@ export const assistantListenResultSchema = z.object({
   transcript: z.string().optional(),
 });
 
+export const assistantConfigurePayloadSchema = z.object({
+  intent: z.enum(['auto', 'fast', 'conversational', 'reasoning', 'tooling', 'private']).optional(),
+  policy: z.enum(['auto', 'local-only', 'local-first', 'remote-only']).optional(),
+  systemInstruction: z.string().optional(),
+});
+
+export const assistantCheckSuitabilityPayloadSchema = z.object({}).optional();
+
+export const assistantSuitabilityResultSchema = z.object({
+  score: z.string(),
+  isLocalFeasible: z.boolean(),
+  promptApiStatus: z.string(),
+  hasWebGpu: z.boolean(),
+  ramGb: z.number(),
+  freeStorageMb: z.number(),
+  recommendation: z.string(),
+});
+
+export const assistantAppendPayloadSchema = z.object({
+  content: z.string().min(1),
+  role: z.enum(['system', 'user', 'assistant']).optional(),
+});
+
+export const assistantProgressResultSchema = z.object({
+  percentage: z.number().min(0).max(100),
+  loaded: z.number().optional(),
+  total: z.number().optional(),
+});
+
+export const assistantAvailableResultSchema = z.object({
+  available: z.boolean(),
+  status: z.string(),
+  isLocalFeasible: z.boolean().optional(),
+});
+
+export const assistantStreamResultSchema = z.object({
+  chunk: z.string(),
+  accumulated: z.string(),
+  done: z.boolean(),
+});
+
+export const assistantCallResultSchema = z.object({
+  callId: z.string(),
+  tool: z.string(),
+  arguments: z.record(z.string(), z.unknown()),
+  supported: z.boolean().default(true),
+  rawCallText: z.string().optional(),
+});
+
+export const assistantResponseResultSchema = z.object({
+  speakText: z.string(),
+  status: assistantStatusSchema,
+  call: assistantCallResultSchema.optional(),
+});
+
 export const assistantErrorSchema = z.object({
   operation: z.string(),
   message: z.string(),

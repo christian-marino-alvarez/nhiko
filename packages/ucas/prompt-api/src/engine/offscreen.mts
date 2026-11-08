@@ -238,21 +238,53 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
   // --- Operaciones Nativas Chrome Built-in AI ---
 
+  private getLanguageModelApi(): any {
+    if (typeof globalThis !== 'undefined') {
+      if ((globalThis as any).LanguageModel) return (globalThis as any).LanguageModel;
+      if ((globalThis as any).ai?.languageModel) return (globalThis as any).ai.languageModel;
+    }
+    if (typeof window !== 'undefined') {
+      if ((window as any).LanguageModel) return (window as any).LanguageModel;
+      if ((window as any).ai?.languageModel) return (window as any).ai.languageModel;
+    }
+    return undefined;
+  }
+
   private async checkAndPublishAvailability(): Promise<void> {
     try {
-      const ai = (globalThis as any).ai ?? (typeof window !== 'undefined' ? (window as any).ai : undefined);
+      const lmApi = this.getLanguageModelApi();
       let availability: PromptApiAvailability = PromptApiAvailability.NO;
 
-      if (ai?.languageModel?.availability) {
-        const result = await ai.languageModel.availability();
-        if (result === 'readily') availability = PromptApiAvailability.READILY;
-        else if (result === 'after-download') availability = PromptApiAvailability.AFTER_DOWNLOAD;
-        else availability = PromptApiAvailability.NO;
-      } else if (ai?.languageModel?.capabilities) {
-        const caps = await ai.languageModel.capabilities();
-        if (caps?.available === 'readily') availability = PromptApiAvailability.READILY;
-        else if (caps?.available === 'after-download') availability = PromptApiAvailability.AFTER_DOWNLOAD;
-        else availability = PromptApiAvailability.NO;
+      const expectedOptions = {
+        expectedInputs: [{ type: 'text', languages: ['es', 'en'] }],
+        expectedOutputs: [{ type: 'text', languages: ['es', 'en'] }],
+      };
+
+      if (lmApi?.availability) {
+        let result: string;
+        try {
+          result = await lmApi.availability(expectedOptions);
+        } catch {
+          result = await lmApi.availability();
+        }
+
+        if (result === 'readily' || result === 'available') {
+          availability = PromptApiAvailability.READILY;
+        } else if (result === 'after-download' || result === 'downloadable' || result === 'downloading') {
+          availability = PromptApiAvailability.AFTER_DOWNLOAD;
+        } else {
+          availability = PromptApiAvailability.NO;
+        }
+      } else if (lmApi?.capabilities) {
+        const caps = await lmApi.capabilities();
+        const avail = caps?.available;
+        if (avail === 'readily' || avail === 'available') {
+          availability = PromptApiAvailability.READILY;
+        } else if (avail === 'after-download' || avail === 'downloadable' || avail === 'downloading') {
+          availability = PromptApiAvailability.AFTER_DOWNLOAD;
+        } else {
+          availability = PromptApiAvailability.NO;
+        }
       }
 
       const res = {
@@ -276,12 +308,14 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
   private async startDownloadAndMonitor(): Promise<void> {
     try {
-      const ai = (globalThis as any).ai ?? (typeof window !== 'undefined' ? (window as any).ai : undefined);
-      if (!ai?.languageModel?.create) {
+      const lmApi = this.getLanguageModelApi();
+      if (!lmApi?.create) {
         throw new Error('Chrome Built-in AI LanguageModel no está disponible en este entorno');
       }
 
-      this.activeSession = await ai.languageModel.create({
+      this.activeSession = await lmApi.create({
+        expectedInputs: [{ type: 'text', languages: ['es', 'en'] }],
+        expectedOutputs: [{ type: 'text', languages: ['es', 'en'] }],
         monitor: (m: any) => {
           m.addEventListener('downloadprogress', async (e: any) => {
             const loaded = Number(e.loaded ?? 0);
@@ -311,9 +345,11 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   private async executePromptInfer(payload: PromptApiInferPayload): Promise<void> {
     try {
       if (!this.activeSession) {
-        const ai = (globalThis as any).ai ?? (typeof window !== 'undefined' ? (window as any).ai : undefined);
-        if (ai?.languageModel?.create) {
-          this.activeSession = await ai.languageModel.create({
+        const lmApi = this.getLanguageModelApi();
+        if (lmApi?.create) {
+          this.activeSession = await lmApi.create({
+            expectedInputs: [{ type: 'text', languages: ['es', 'en'] }],
+            expectedOutputs: [{ type: 'text', languages: ['es', 'en'] }],
             systemPrompt: payload.systemInstruction,
             temperature: payload.temperature,
             topK: payload.topK,
@@ -348,9 +384,11 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   private async executePromptStream(payload: PromptApiStreamPayload): Promise<void> {
     try {
       if (!this.activeSession) {
-        const ai = (globalThis as any).ai ?? (typeof window !== 'undefined' ? (window as any).ai : undefined);
-        if (ai?.languageModel?.create) {
-          this.activeSession = await ai.languageModel.create({
+        const lmApi = this.getLanguageModelApi();
+        if (lmApi?.create) {
+          this.activeSession = await lmApi.create({
+            expectedInputs: [{ type: 'text', languages: ['es', 'en'] }],
+            expectedOutputs: [{ type: 'text', languages: ['es', 'en'] }],
             systemPrompt: payload.systemInstruction,
             temperature: payload.temperature,
             topK: payload.topK,

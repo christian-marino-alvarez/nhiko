@@ -3,7 +3,7 @@
 - **Kind**: UCA (`Uca<SetupBody>`)
 - **ID**: `setup`
 - **Package**: `@nhiko/uca-setup`
-- **Source Files**: `src/index.mts`, `src/pages/index.mts`, `src/schema.mts`, `src/types.mts`, `src/constants.mts`
+- **Source Files**: `src/pages/index.mts`, `src/schema.mts`, `src/types.mts`, `src/constants.mts`
 - **Scopes**: `src/pages/`
 - **AIM**: Mostrar y gestionar en Page las configuraciones necesarias para poder comenzar nhiko
 - **Catalogs**:
@@ -12,6 +12,7 @@
   - `Heading` (`@nhiko/uca-heading`)
   - `Paragraph` (`@nhiko/uca-paragraph`)
   - `Action` (`@nhiko/uca-action`)
+  - `PagesAssistantUca` (`@nhiko/uca-assistant/pages`)
 
 ## Signal Contract (`SignalType`)
 - `SignalType.RENDER` = `"setup.render"`
@@ -23,20 +24,38 @@
 - `card.created`: Tarjeta creada en el DOM, renderizar logo dentro de ella
 - `picture.created`: Logotipo creado en el DOM, renderizar encabezado
 - `heading.created`: Encabezado creado en el DOM, continuar con párrafo
-- `paragraph.created`: Párrafo creado en el DOM, continuar con botón de acción
-- `action.created`: Botón de acción creado en el DOM, setup completamente renderizado
+- `paragraph.created`: Párrafo creado en el DOM, montar contenedor de progreso y continuar con botón de acción
+- `paragraph.updated`: Párrafo actualizado en el DOM, avanzar al siguiente paso atómico
+- `action.created`: Botón de acción creado en el DOM en estado inicial deshabilitado; iniciar comprobación de compatibilidad con asistente
+- `action.updated`: Botón de acción actualizado en el DOM, marcar setup como listo
 - `action.event`: Capturar interacción con el botón de acción y emitir `setup.event`
+- `assistant.suitability`: Informe de viabilidad y hardware emitido por Assistant
+- `assistant.progress`: Progreso real de descarga o preparación del modelo emitido por Assistant
+- `assistant.available`: Estado de disponibilidad del asistente/modelo
+- `assistant.ready`: Confirmación de modelo 100% descargado y preparado
+- `assistant.stream`: Tokens de stream en tiempo real del asistente
 
 ## Disposition Outputs (`outputs`)
 - `card.render`: Renderizar la tarjeta principal de configuración
 - `picture.render`: Renderizar el logotipo de Nhiko en el panel de configuración
 - `heading.render`: Renderizar el encabezado de configuración
 - `paragraph.render`: Renderizar el párrafo de configuración
-- `action.render`: Renderizar el botón de acción de guardado
+- `paragraph.update`: Actualizar texto del párrafo según el avance de la comprobación/descarga
+- `action.render`: Renderizar el botón de acción en estado inicial deshabilitado
+- `action.update`: Activar y estilizar a marca el botón de acción ('Comenzar') al completar la preparación del modelo
 - `SignalType.RENDERED`: Notificar que el panel de configuración se ha renderizado completamente
 - `SignalType.EVENT`: Notificar eventos de interacción en el panel de configuración
+- `assistant.check-suitability`: Consultar viabilidad del navegador/PC para ejecutar Nhiko
+- `assistant.configure`: Configurar política (local-only) e intención (fast) en el asistente
+- `assistant.download`: Iniciar descarga del modelo IA
+- `assistant.prepare`: Poner a punto al asistente
 
 ## Invariants
-- Estructura de dominios de ejecución: implementación ubicada en `src/pages/index.mts` exportada vía `src/index.mts`.
-- 100% libre de modelos o asistentes de voz en esta capa.
-- Disposición reactiva con `@onDispositionEqual('status', value)` para orquestar la cadena de montaje de componentes hijos secuencialmente de forma directa (trampoline síncrono $O(1)$ en `Capability.pulse`), aislando `source` en `addToCatalog`.
+- Estructura de dominios de ejecución: implementación ubicada en `src/pages/index.mts`.
+- Inerva a `PagesAssistantUca` (`@nhiko/uca-assistant/pages`), delegando la ejecución en segundo plano a `OffscreenAssistantUca` a través de `Communication`.
+- Flujo secuencial atómico de interacción en 2 fases con regla estricta (1 Handler = 1 Pulso/updateDisposition, sin if/else ni múltiples pulsos):
+  1. **Comprobación de compatibilidad**: Botón deshabilitado con etiqueta "Comprobando compatibilidad...".
+  2. **Confirmación de compatibilidad**: Si el hardware/navegador es viable, el botón se habilita y pasa a etiqueta **"Comenzar carga de modelo"** con estilo corporativo de marca, y el párrafo confirma la compatibilidad.
+  3. **Descarga de modelo**: Al hacer clic en "Comenzar carga de modelo", se inicia la configuración y descarga (`assistant.configure` -> `assistant.download`), el botón se deshabilita con etiqueta "Descargando modelo..." y la barra de progreso refleja el avance en tiempo real (0..100%).
+  4. **Modelo listo**: Al completarse (100% / estado `ready`), el botón pasa a **"Comenzar"** habilitado con estilo de marca y el párrafo anuncia "¡Modelo preparado!".
+  5. **Comienzo**: Al hacer clic en "Comenzar", se emite `setup.event` para avanzar al siguiente flujo (Document PiP / conversación).

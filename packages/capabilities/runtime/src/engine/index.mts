@@ -2,7 +2,59 @@ import { type Disposition, type Signal } from '@christian-marino-alvarez/uca-cor
 import { Runtime } from '../index.mjs';
 import { SignalType, DataType, type Body } from '../types.mjs';
 import { clickSchema, installSchema, openPageSchema, pageOpenedSchema, ensureOffscreenSchema, offscreenReadySchema, errorSchema } from '../schema.mjs';
-import { DEFAULT_OFFSCREEN_DOCUMENT_PATH, OffscreenReason, getCompiledOffscreenReasons, ensureSharedOffscreenDocument } from '../constants.mjs';
+import { DEFAULT_OFFSCREEN_DOCUMENT_PATH, OffscreenReason } from '../constants.mjs';
+
+declare const __ALL_OFFSCREEN_REASONS__: string[] | undefined;
+
+function getCompiledOffscreenReasons(): chrome.offscreen.Reason[] {
+  if (typeof __ALL_OFFSCREEN_REASONS__ !== 'undefined' && Array.isArray(__ALL_OFFSCREEN_REASONS__) && __ALL_OFFSCREEN_REASONS__.length > 0) {
+    return __ALL_OFFSCREEN_REASONS__ as chrome.offscreen.Reason[];
+  }
+  return [OffscreenReason.DOM_SCRAPING as chrome.offscreen.Reason];
+}
+
+async function ensureSharedOffscreenDocument(
+  path: string = DEFAULT_OFFSCREEN_DOCUMENT_PATH,
+  reasons?: chrome.offscreen.Reason[],
+  justification: string = 'Offscreen execution context for Nhiko extension',
+): Promise<void> {
+  if (typeof chrome === 'undefined' || !chrome.offscreen) {
+    return;
+  }
+
+  const globalScope = globalThis as unknown as {
+    __nhiko_offscreen_promise__?: Promise<void>;
+  };
+
+  if (globalScope.__nhiko_offscreen_promise__) {
+    return globalScope.__nhiko_offscreen_promise__;
+  }
+
+  globalScope.__nhiko_offscreen_promise__ = (async () => {
+    try {
+      const hasDocument = await chrome.offscreen.hasDocument();
+      if (!hasDocument) {
+        const activeReasons =
+          reasons && reasons.length > 0 ? reasons : getCompiledOffscreenReasons();
+        const url = chrome.runtime.getURL(path.replace(/^\/+/, ''));
+        await chrome.offscreen.createDocument({
+          url,
+          reasons: activeReasons,
+          justification,
+        });
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes('Only a single offscreen document')) {
+        console.warn('[Nhiko:Runtime] Error ensuring offscreen document:', err);
+      }
+    } finally {
+      globalScope.__nhiko_offscreen_promise__ = undefined;
+    }
+  })();
+
+  return globalScope.__nhiko_offscreen_promise__;
+}
 function extensionApi(): typeof chrome {
   if (typeof chrome === 'undefined' || !chrome.runtime?.id) {
     throw new Error('Chrome extension runtime is not available in this context');

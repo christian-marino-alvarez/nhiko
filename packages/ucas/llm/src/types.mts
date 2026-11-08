@@ -58,6 +58,8 @@ export interface LlmToolCall {
   callId: string;
   tool: string;
   arguments: Record<string, unknown>;
+  supported?: boolean;
+  rawCallText?: string;
 }
 
 export interface LlmTokenUsage {

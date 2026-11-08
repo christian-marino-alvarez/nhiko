@@ -7,5 +7,16 @@
     "./constants": "./src/constants.mts",
     "./schema": "./src/schema.mts",
     "./types": "./src/types.mts"
+  },
+  "peerDependencies": {
+    "@christian-marino-alvarez/uca-core": "*",
+    "@nhiko/capability-communication": "*",
+    "@nhiko/uca-action": "*",
+    "@nhiko/uca-assistant": "*",
+    "@nhiko/uca-card": "*",
+    "@nhiko/uca-heading": "*",
+    "@nhiko/uca-paragraph": "*",
+    "@nhiko/uca-picture": "*",
+    "zod": "*"
   }
 }

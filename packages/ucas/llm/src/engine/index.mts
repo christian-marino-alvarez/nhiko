@@ -13,6 +13,15 @@ import {
   DataType as CommunicationDataType,
 } from '@nhiko/capability-communication/engine';
 import {
+  StreamTransformer,
+  SignalType as StreamTransformerSignalType,
+  DataType as StreamTransformerDataType,
+} from '@nhiko/capability-stream-transformer/engine';
+import type {
+  StreamTransformerChunkResult,
+  StreamTransformerCompleteResult,
+} from '@nhiko/capability-stream-transformer/types';
+import {
   PromptApiUca,
 } from '@nhiko/uca-prompt-api/engine';
 import {
@@ -85,13 +94,14 @@ import type {
  * Separa salidas para texto final (response), streaming (stream) y function calling (call).
  */
 export class LlmUca extends Uca<LlmBody> {
-  static readonly __ID__ = __ID__;
-  static readonly AIM =
+  static readonly __ID__: string = __ID__;
+  static readonly AIM: string =
     'Orquestar modelos de lenguaje locales y remotos con streaming, tooling desacoplado y mutación atómica';
 
   protected override catalog(): Cooky {
     return [
       this.addToCatalog(Communication, { source: `${this.id}:${Communication.__ID__}` }),
+      this.addToCatalog(StreamTransformer, { source: `${this.id}:${StreamTransformer.__ID__}` }),
       this.addToCatalog(PromptApiUca, { source: `${this.id}:${PromptApiUca.__ID__}` }),
     ];
   }
@@ -122,6 +132,8 @@ export class LlmUca extends Uca<LlmBody> {
       PromptApiSignalType.INFERRED,
       PromptApiSignalType.STREAM_CHUNK,
       PromptApiSignalType.ERROR,
+      StreamTransformerSignalType.CHUNK,
+      StreamTransformerSignalType.COMPLETE,
     ],
     inputs: [
       {
@@ -225,6 +237,19 @@ export class LlmUca extends Uca<LlmBody> {
         description: 'Reacción a errores de Prompt API',
         handler: LlmUca.prototype.handlePromptApiError,
       },
+      // Reacciones reactivas a StreamTransformer
+      {
+        signal: StreamTransformerSignalType.CHUNK,
+        type: StreamTransformerDataType.CHUNK_RESULT,
+        description: 'Reacción a chunks procesados por StreamTransformer',
+        handler: LlmUca.prototype.handleStreamTransformerChunk,
+      },
+      {
+        signal: StreamTransformerSignalType.COMPLETE,
+        type: StreamTransformerDataType.COMPLETE_RESULT,
+        description: 'Reacción al stream completado por StreamTransformer',
+        handler: LlmUca.prototype.handleStreamTransformerComplete,
+      },
     ],
     outputs: [
       {
@@ -290,6 +315,7 @@ export class LlmUca extends Uca<LlmBody> {
         ? Number((navigator as any).deviceMemory)
         : 8;
     const promptApiStatus =
+      typeof (globalThis as any).LanguageModel?.availability === 'function' ||
       typeof (globalThis as any).ai?.languageModel?.availability === 'function'
         ? 'readily'
         : 'after-download';
@@ -508,10 +534,64 @@ export class LlmUca extends Uca<LlmBody> {
 
   private handlePromptApiStreamChunk(signal: Signal): void {
     const payload = this.extractPayload<PromptApiStreamChunkResult>(signal.value);
-    this.updateDisposition({
-      activeStreamAccumulated: payload?.accumulated ?? '',
-      status: LlmStatus.STREAMING,
+    // Delegar chunk al StreamTransformer inervado
+    this.pulse(StreamTransformerSignalType.TRANSFORM, {
+      chunk: payload?.chunk ?? '',
+      accumulated: payload?.accumulated ?? '',
+      done: Boolean(payload?.done),
+      streamId: payload?.requestId,
+      expectToolCall: true,
     });
+  }
+
+  // --- Reacciones a StreamTransformer Capability ---
+
+  private handleStreamTransformerChunk(signal: Signal): void {
+    const payload = this.extractPayload<StreamTransformerChunkResult>(signal.value);
+    if (!payload) return;
+
+    if (payload.detectedToolCall) {
+      this.updateDisposition({
+        activeToolCall: {
+          callId: payload.streamId ?? 'call-fallback',
+          tool: payload.detectedToolCall.tool,
+          arguments: payload.detectedToolCall.arguments,
+          supported: payload.detectedToolCall.supported,
+          rawCallText: payload.detectedToolCall.rawCallText,
+        },
+        activeStreamAccumulated: payload.accumulatedText,
+        status: payload.isDone ? LlmStatus.READY : LlmStatus.STREAMING,
+      });
+    } else {
+      this.updateDisposition({
+        activeStreamAccumulated: payload.accumulatedText,
+        status: payload.isDone ? LlmStatus.READY : LlmStatus.STREAMING,
+      });
+    }
+  }
+
+  private handleStreamTransformerComplete(signal: Signal): void {
+    const payload = this.extractPayload<StreamTransformerCompleteResult>(signal.value);
+    if (!payload) return;
+
+    if (payload.detectedToolCall) {
+      this.updateDisposition({
+        lastResponse: payload.accumulatedText,
+        activeToolCall: {
+          callId: payload.streamId ?? 'call-fallback',
+          tool: payload.detectedToolCall.tool,
+          arguments: payload.detectedToolCall.arguments,
+          supported: payload.detectedToolCall.supported,
+          rawCallText: payload.detectedToolCall.rawCallText,
+        },
+        status: LlmStatus.READY,
+      });
+    } else {
+      this.updateDisposition({
+        lastResponse: payload.accumulatedText,
+        status: LlmStatus.READY,
+      });
+    }
   }
 
   private handlePromptApiError(signal: Signal): void {
@@ -570,6 +650,11 @@ export class LlmUca extends Uca<LlmBody> {
     });
   }
 
+  @onDispositionEqual('status', 'downloading')
+  private onStatusDownloading(): void {
+    this.pulse(PromptApiSignalType.DOWNLOAD, {});
+  }
+
   @onDispositionPresent<number>('downloadProgress')
   private onDownloadProgress(percentage: number): void {
     this.pulse(SignalType.PROGRESS, {
@@ -588,12 +673,23 @@ export class LlmUca extends Uca<LlmBody> {
     });
   }
 
+  @onDispositionPresent<string>('activeStreamAccumulated')
+  private onActiveStreamAccumulated(accumulated: string): void {
+    this.pulse(SignalType.STREAM_CHUNK, {
+      chunk: accumulated,
+      accumulated,
+      done: this.body?.status === LlmStatus.READY,
+    });
+  }
+
   @onDispositionPresent<LlmToolCall>('activeToolCall')
   private onActiveToolCall(call: LlmToolCall): void {
     this.pulse(SignalType.CALL, {
       callId: call.callId,
       tool: call.tool,
       arguments: call.arguments,
+      supported: call.supported ?? true,
+      rawCallText: call.rawCallText,
     });
   }
 

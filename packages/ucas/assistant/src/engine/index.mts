@@ -3,7 +3,6 @@ import {
   onDispositionChanged,
   onDispositionEqual,
   onDispositionPresent,
-  onDispositionAbsent,
   type Cooky,
   type Disposition,
   type Signal,
@@ -14,12 +13,30 @@ import {
   DataType as CommunicationDataType,
 } from '@nhiko/capability-communication/engine';
 import {
+  LlmUca,
+} from '@nhiko/uca-llm/engine';
+import {
+  SignalType as LlmSignalType,
+  DataType as LlmDataType,
+  LlmRoutingPolicy,
+  LlmIntent,
+} from '@nhiko/uca-llm/constants';
+import type {
+  LlmProgressResult,
+  LlmStreamResult,
+  LlmResponseResult,
+  LlmToolCall,
+} from '@nhiko/uca-llm/types';
+import {
   __ID__,
   SignalType,
   DataType,
   type AssistantStatusValue,
 } from '../constants.mjs';
 import {
+  assistantConfigurePayloadSchema,
+  assistantCheckSuitabilityPayloadSchema,
+  assistantSuitabilityResultSchema,
   assistantDownloadPayloadSchema,
   assistantPreparePayloadSchema,
   assistantSpeakPayloadSchema,
@@ -28,6 +45,12 @@ import {
   assistantTypePayloadSchema,
   assistantNavigatePayloadSchema,
   assistantListenPayloadSchema,
+  assistantAppendPayloadSchema,
+  assistantProgressResultSchema,
+  assistantAvailableResultSchema,
+  assistantStreamResultSchema,
+  assistantResponseResultSchema,
+  assistantCallResultSchema,
   assistantStatusResultSchema,
   assistantSpeakResultSchema,
   assistantThinkResultSchema,
@@ -38,6 +61,9 @@ import {
 } from '../schema.mjs';
 import type {
   AssistantBody,
+  AssistantConfigurePayload,
+  AssistantCheckSuitabilityPayload,
+  AssistantSuitabilityResult,
   AssistantDownloadPayload,
   AssistantPreparePayload,
   AssistantSpeakPayload,
@@ -46,22 +72,25 @@ import type {
   AssistantTypePayload,
   AssistantNavigatePayload,
   AssistantListenPayload,
+  AssistantAppendPayload,
+  AssistantCallResult,
 } from '../types.mjs';
 
 /**
  * Assistant UCA (`@nhiko/uca-assistant`).
  * Administra el estado y las operaciones del asistente conversacional
  * con estados explícitos (downloaded, ready, speaking, thinking, waiting, typing, navigating)
- * gobernados por verbos de entrada y reacciones reactivas al LLM.
+ * gobernados por verbos de entrada y reacciones reactivas al LLM inervado.
  */
 export class AssistantUca extends Uca<AssistantBody> {
-  static readonly __ID__ = __ID__;
-  static readonly AIM =
+  static readonly __ID__: string = __ID__;
+  static readonly AIM: string =
     'Gestionar las acciones, habla, navegación y pensamiento del asistente cognitivo';
 
   protected override catalog(): Cooky {
     return [
       this.addToCatalog(Communication, { source: `${this.id}:${Communication.__ID__}` }),
+      this.addToCatalog(LlmUca, { source: `${this.id}:${LlmUca.__ID__}` }),
     ];
   }
 
@@ -73,6 +102,8 @@ export class AssistantUca extends Uca<AssistantBody> {
       },
     },
     reactTo: [
+      SignalType.CONFIGURE,
+      SignalType.CHECK_SUITABILITY,
       SignalType.DOWNLOAD,
       SignalType.PREPARE,
       SignalType.SPEAK,
@@ -81,13 +112,29 @@ export class AssistantUca extends Uca<AssistantBody> {
       SignalType.TYPE,
       SignalType.NAVIGATE,
       SignalType.LISTEN,
-      SignalType.LLM_INFER,
-      SignalType.LLM_INFERRED,
-      SignalType.LLM_AVAILABILITY,
-      SignalType.LLM_PROGRESS,
-      SignalType.LLM_ERROR,
+      SignalType.APPEND,
+      LlmSignalType.STATUS,
+      LlmSignalType.PROGRESS,
+      LlmSignalType.RESPONSE,
+      LlmSignalType.STREAM_CHUNK,
+      LlmSignalType.CALL,
+      LlmSignalType.ERROR,
     ],
     inputs: [
+      {
+        signal: SignalType.CONFIGURE,
+        type: DataType.CONFIGURE_PAYLOAD,
+        schema: assistantConfigurePayloadSchema,
+        description: 'Configurar política e intención del asistente para el LLM',
+        handler: AssistantUca.prototype.handleConfigure,
+      },
+      {
+        signal: SignalType.CHECK_SUITABILITY,
+        type: DataType.CHECK_SUITABILITY_PAYLOAD,
+        schema: assistantCheckSuitabilityPayloadSchema,
+        description: 'Verificar la viabilidad y compatibilidad de hardware del sistema',
+        handler: AssistantUca.prototype.handleCheckSuitability,
+      },
       {
         signal: SignalType.DOWNLOAD,
         type: DataType.DOWNLOAD_PAYLOAD,
@@ -144,39 +191,82 @@ export class AssistantUca extends Uca<AssistantBody> {
         description: 'Verbo de entrada para activar la escucha del asistente',
         handler: AssistantUca.prototype.handleListen,
       },
-      // Reacciones al LLM (cambio de estado por reaccionar a señales del LLM)
       {
-        signal: SignalType.LLM_AVAILABILITY,
-        type: DataType.STATUS,
+        signal: SignalType.APPEND,
+        type: DataType.APPEND_PAYLOAD,
+        schema: assistantAppendPayloadSchema,
+        description: 'Añadir contexto previo a la sesión de LLM antes de inferir',
+        handler: AssistantUca.prototype.handleAppend,
+      },
+      // Reacciones al LLM inervado
+      {
+        signal: LlmSignalType.STATUS,
+        type: LlmDataType.STATUS_RESULT,
         description: 'Reaccionar al estado de disponibilidad reportado por el LLM',
-        handler: AssistantUca.prototype.handleLlmAvailability,
+        handler: AssistantUca.prototype.handleLlmStatus,
       },
       {
-        signal: SignalType.LLM_PROGRESS,
-        type: DataType.STATUS,
+        signal: LlmSignalType.PROGRESS,
+        type: LlmDataType.PROGRESS_RESULT,
         description: 'Reaccionar al progreso de descarga reportado por el LLM',
         handler: AssistantUca.prototype.handleLlmProgress,
       },
       {
-        signal: SignalType.LLM_INFER,
-        type: DataType.THINK_PAYLOAD,
-        description: 'Reaccionar al inicio de una inferencia pasando a estado thinking',
-        handler: AssistantUca.prototype.handleLlmInfer,
+        signal: LlmSignalType.RESPONSE,
+        type: LlmDataType.RESPONSE_RESULT,
+        description: 'Reaccionar a la respuesta final completa generada por el LLM',
+        handler: AssistantUca.prototype.handleLlmResponse,
       },
       {
-        signal: SignalType.LLM_INFERRED,
-        type: DataType.SPEAK_PAYLOAD,
-        description: 'Reaccionar a la respuesta inferida del LLM transitando a speaking o waiting',
-        handler: AssistantUca.prototype.handleLlmInferred,
+        signal: LlmSignalType.STREAM_CHUNK,
+        type: LlmDataType.STREAM_RESULT,
+        description: 'Reaccionar a los chunks de stream en tiempo real del LLM',
+        handler: AssistantUca.prototype.handleLlmStreamChunk,
       },
       {
-        signal: SignalType.LLM_ERROR,
-        type: DataType.ERROR_RESULT,
+        signal: LlmSignalType.CALL,
+        type: LlmDataType.CALL_RESULT,
+        description: 'Reaccionar a una llamada de herramienta emitida o simulada por LLM',
+        handler: AssistantUca.prototype.handleLlmCall,
+      },
+      {
+        signal: LlmSignalType.ERROR,
+        type: LlmDataType.ERROR_RESULT,
         description: 'Reaccionar a un fallo del LLM regresando a estado waiting',
         handler: AssistantUca.prototype.handleLlmError,
       },
     ],
     outputs: [
+      {
+        signal: SignalType.SUITABILITY,
+        type: DataType.SUITABILITY_RESULT,
+        schema: assistantSuitabilityResultSchema,
+        description: 'Reporte de viabilidad y compatibilidad de hardware del sistema',
+      },
+      {
+        signal: SignalType.PROGRESS,
+        type: DataType.PROGRESS_RESULT,
+        schema: assistantProgressResultSchema,
+        description: 'Notificación de avance de preparación o descarga',
+      },
+      {
+        signal: SignalType.AVAILABLE,
+        type: DataType.AVAILABLE_RESULT,
+        schema: assistantAvailableResultSchema,
+        description: 'Notificación de disponibilidad del asistente y modelo',
+      },
+      {
+        signal: SignalType.STREAM,
+        type: DataType.STREAM_RESULT,
+        schema: assistantStreamResultSchema,
+        description: 'Emisión continua del stream de texto para interfaces consumidoras',
+      },
+      {
+        signal: SignalType.RESPONSE,
+        type: DataType.RESPONSE_RESULT,
+        schema: assistantResponseResultSchema,
+        description: 'Respuesta estructurada final del asistente (speakText, status, call)',
+      },
       {
         signal: SignalType.DOWNLOADED,
         type: DataType.DOWNLOADED_RESULT,
@@ -256,6 +346,12 @@ export class AssistantUca extends Uca<AssistantBody> {
         description: 'Notificación de que la escucha ha concluido',
       },
       {
+        signal: SignalType.CALL,
+        type: DataType.CALL_RESULT,
+        schema: assistantCallResultSchema,
+        description: 'Llamada estructurada a herramienta detectada',
+      },
+      {
         signal: SignalType.ERROR,
         type: DataType.ERROR_RESULT,
         schema: assistantErrorSchema,
@@ -275,17 +371,57 @@ export class AssistantUca extends Uca<AssistantBody> {
 
   // --- Handlers de entrada (1 Handler = 1 Pulso vía updateDisposition) ---
 
+  private handleCheckSuitability(_signal: Signal): void {
+    const hasWebGpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
+    const ramGb =
+      typeof navigator !== 'undefined' && 'deviceMemory' in navigator
+        ? Number((navigator as any).deviceMemory)
+        : 8;
+    const promptApiStatus: string =
+      typeof (globalThis as any).LanguageModel?.availability === 'function' ||
+      typeof (globalThis as any).ai?.languageModel?.availability === 'function'
+        ? 'readily'
+        : 'after-download';
+    const isLocalFeasible = promptApiStatus !== 'no' && (ramGb >= 4 || hasWebGpu);
+    const score = isLocalFeasible ? 'ideal' : 'adequate';
+
+    const suitabilityResult: AssistantSuitabilityResult = {
+      score,
+      isLocalFeasible,
+      promptApiStatus,
+      hasWebGpu,
+      ramGb,
+      freeStorageMb: 4096,
+      recommendation: isLocalFeasible ? 'prompt-api' : 'remote-fallback',
+    };
+
+    this.updateDisposition({
+      suitability: suitabilityResult,
+    });
+  }
+
+  private handleConfigure(signal: Signal): void {
+    const payload = this.extractPayload<AssistantConfigurePayload>(signal.value);
+    // Pulso a LLM UCA resolviendo por intención y política (sin hardcodear driver ni provider)
+    this.pulse(LlmSignalType.CONFIGURE, {
+      policy: payload?.policy ?? LlmRoutingPolicy.LOCAL_ONLY,
+      intent: payload?.intent ?? LlmIntent.FAST,
+      systemInstruction: payload?.systemInstruction,
+    });
+  }
+
   private handleDownload(signal: Signal): void {
     const payload = this.extractPayload<AssistantDownloadPayload>(signal.value);
-    this.updateDisposition({
-      status: 'downloaded',
+    this.pulse(LlmSignalType.DOWNLOAD, {
+      model: payload?.model,
     });
   }
 
   private handlePrepare(signal: Signal): void {
     const payload = this.extractPayload<AssistantPreparePayload>(signal.value);
-    this.updateDisposition({
-      status: 'ready',
+    // Al preparar, consultamos disponibilidad y configuramos LLM con política local
+    this.pulse(LlmSignalType.AVAILABLE, {
+      force: true,
     });
   }
 
@@ -302,6 +438,21 @@ export class AssistantUca extends Uca<AssistantBody> {
     this.updateDisposition({
       status: 'thinking',
       thoughtPrompt: payload?.prompt,
+    });
+    // Disparar stream en LLM
+    this.pulse(LlmSignalType.STREAM, {
+      prompt: payload?.prompt ?? '',
+      intent: LlmIntent.CONVERSATIONAL,
+    });
+  }
+
+  private handleAppend(signal: Signal): void {
+    const payload = this.extractPayload<AssistantAppendPayload>(signal.value);
+    if (!payload?.content) return;
+    // Mandar append a LLM UCA para enriquecer el contexto previo
+    this.pulse(LlmSignalType.APPEND, {
+      content: payload.content,
+      role: payload.role ?? 'user',
     });
   }
 
@@ -339,38 +490,103 @@ export class AssistantUca extends Uca<AssistantBody> {
     });
   }
 
-  // --- Reacciones reactivas al LLM ---
+  // --- Reacciones al LLM inervado ---
 
-  private handleLlmAvailability(signal: Signal): void {
-    const payload = signal.value as { status?: string; supported?: boolean } | undefined;
-    if (payload?.status === 'available') {
-      this.updateDisposition({
-        status: 'ready',
-      });
+  private handleLlmStatus(signal: Signal): void {
+    const payload = signal.value as { status?: string; suitability?: { isLocalFeasible?: boolean } } | undefined;
+    const isReady = payload?.status === 'ready';
+    const isAvailable = payload?.status === 'available' || isReady;
+
+    this.pulse(SignalType.AVAILABLE, {
+      available: isAvailable,
+      status: payload?.status ?? 'unknown',
+      isLocalFeasible: payload?.suitability?.isLocalFeasible,
+    });
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'assistant.available',
+      value: {
+        available: isAvailable,
+        status: payload?.status ?? 'unknown',
+        isLocalFeasible: payload?.suitability?.isLocalFeasible,
+      },
+    });
+
+    if (isReady) {
+      this.updateDisposition({ status: 'ready' });
     }
   }
 
   private handleLlmProgress(signal: Signal): void {
-    const payload = signal.value as { percentage?: number } | undefined;
-    if (typeof payload?.percentage === 'number' && payload.percentage >= 100) {
-      this.updateDisposition({
-        status: 'downloaded',
-      });
+    const payload = this.extractPayload<LlmProgressResult>(signal.value);
+    const percentage = payload?.percentage ?? 0;
+    this.pulse(SignalType.PROGRESS, {
+      percentage,
+      loaded: payload?.loaded,
+      total: payload?.total,
+    });
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'assistant.progress',
+      value: {
+        percentage,
+        loaded: payload?.loaded,
+        total: payload?.total,
+      },
+    });
+    if (percentage >= 100) {
+      this.updateDisposition({ status: 'downloaded' });
     }
   }
 
-  private handleLlmInfer(signal: Signal): void {
-    const payload = signal.value as { prompt?: string } | undefined;
+  private handleLlmStreamChunk(signal: Signal): void {
+    const payload = this.extractPayload<LlmStreamResult>(signal.value);
+    if (!payload) return;
+
+    this.pulse(SignalType.STREAM, {
+      chunk: payload.chunk,
+      accumulated: payload.accumulated,
+      done: payload.done,
+    });
+
     this.updateDisposition({
-      status: 'thinking',
-      thoughtPrompt: payload?.prompt,
+      status: payload.done ? 'ready' : 'typing',
+      speechText: payload.accumulated,
     });
   }
 
-  private handleLlmInferred(signal: Signal): void {
-    const payload = signal.value as { text?: string } | undefined;
+  private handleLlmResponse(signal: Signal): void {
+    const payload = this.extractPayload<LlmResponseResult>(signal.value);
+    const text = payload?.text ?? '';
+
     this.updateDisposition({
-      thoughtResult: payload?.text,
+      status: 'speaking',
+      speechText: text,
+      thoughtResult: text,
+    });
+
+    this.pulse(SignalType.RESPONSE, {
+      speakText: text,
+      status: 'speaking',
+    });
+  }
+
+  private handleLlmCall(signal: Signal): void {
+    const payload = this.extractPayload<LlmToolCall>(signal.value);
+    if (!payload) return;
+
+    const callResult: AssistantCallResult = {
+      callId: payload.callId,
+      tool: payload.tool,
+      arguments: payload.arguments,
+      supported: payload.supported ?? true,
+      rawCallText: payload.rawCallText,
+    };
+
+    this.pulse(SignalType.CALL, callResult);
+
+    this.pulse(SignalType.RESPONSE, {
+      speakText: this.body?.speechText ?? '',
+      status: this.body?.status ?? 'ready',
+      call: callResult,
     });
   }
 
@@ -382,6 +598,10 @@ export class AssistantUca extends Uca<AssistantBody> {
         operation: payload?.operation ?? 'llm',
         message: payload?.message ?? 'Error reportado por el LLM',
       },
+    });
+    this.pulse(SignalType.ERROR, {
+      operation: payload?.operation ?? 'llm',
+      message: payload?.message ?? 'Error reportado por el LLM',
     });
   }
 
@@ -400,6 +620,26 @@ export class AssistantUca extends Uca<AssistantBody> {
     this.pulse(SignalType.READY, {
       status: 'ready',
       timestamp: Date.now(),
+    });
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'assistant.ready',
+      value: {
+        status: 'ready',
+        timestamp: Date.now(),
+      },
+    });
+  }
+
+  @onDispositionPresent<AssistantSuitabilityResult>('suitability')
+  private onSuitabilityPresent(suitability: AssistantSuitabilityResult): void {
+    this.pulse(SignalType.SUITABILITY, suitability);
+  }
+
+  @onDispositionChanged<AssistantSuitabilityResult>('suitability')
+  private onSuitabilityChanged(suitability: AssistantSuitabilityResult): void {
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'assistant.suitability',
+      value: suitability,
     });
   }
 
@@ -430,7 +670,7 @@ export class AssistantUca extends Uca<AssistantBody> {
   @onDispositionEqual('status', 'typing')
   private onStatusTyping(): void {
     this.pulse(SignalType.TYPING, {
-      text: this.body?.typedText ?? '',
+      text: this.body?.typedText ?? this.body?.speechText ?? '',
       status: 'typing',
     });
   }
@@ -452,21 +692,6 @@ export class AssistantUca extends Uca<AssistantBody> {
     });
   }
 
-  @onDispositionPresent<string>('thoughtResult')
-  private onThoughtResultPresent(text: string): void {
-    this.updateDisposition({
-      status: 'speaking',
-      speechText: text,
-    });
-  }
-
-  @onDispositionAbsent('thoughtResult')
-  private onThoughtResultAbsent(): void {
-    this.updateDisposition({
-      status: 'waiting',
-    });
-  }
-
   @onDispositionChanged<AssistantStatusValue>('status')
   private onStatusChanged(status: AssistantStatusValue): void {
     this.pulse(CommunicationSignalType.SET, {
@@ -480,4 +705,3 @@ export class AssistantUca extends Uca<AssistantBody> {
 }
 
 export default AssistantUca;
-

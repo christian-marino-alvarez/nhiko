@@ -39,6 +39,8 @@ export const llmToolCallSchema = z.object({
   callId: z.string(),
   tool: z.string(),
   arguments: z.record(z.string(), z.unknown()),
+  supported: z.boolean().default(true),
+  rawCallText: z.string().optional(),
 });
 
 export const llmTokenUsageSchema = z.object({
@@ -149,6 +151,8 @@ export const llmToolCallResultSchema = z.object({
   callId: z.string(),
   tool: z.string(),
   arguments: z.record(z.string(), z.unknown()),
+  supported: z.boolean().default(true),
+  rawCallText: z.string().optional(),
 });
 
 export const llmTokensResultSchema = z.object({
