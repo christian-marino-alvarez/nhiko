@@ -1,8 +1,8 @@
 import {
   Uca,
   onDispositionChanged,
+  onDispositionEqual,
   type Cooky,
-  type CapabilityConstructor,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
 
@@ -40,6 +40,8 @@ const COMMUNICATION_CAPABILITY_ID = 'communication';
 export interface EngineBody {
   online?: boolean;
   browser?: BrowserContext;
+  reason?: string;
+  setupCompleted?: boolean;
 }
 
 export class AppUca extends Uca<EngineBody> {
@@ -172,16 +174,20 @@ export class AppUca extends Uca<EngineBody> {
     });
   }
 
-  private async handleInstalled(signal: Signal): Promise<void> {
+  private handleInstalled(signal: Signal): void {
     const payload = installSchema.parse(
       this.extractPayload(signal.value),
     );
+    this.updateDisposition({
+      reason: payload.reason,
+    });
+  }
 
-    if (payload.reason === 'install') {
-      this.pulse(RuntimeSignalType.OPEN_PAGE, {
-        path: 'app/pages/index.html',
-      });
-    }
+  @onDispositionEqual('reason', 'install')
+  private onInstallReason(): void {
+    this.pulse(RuntimeSignalType.OPEN_PAGE, {
+      path: 'app/pages/index.html',
+    });
   }
 
   private handleIconClicked(_signal: Signal): void {
@@ -197,6 +203,17 @@ export class AppUca extends Uca<EngineBody> {
     if (typeof value?.online === 'boolean') {
       this.updateDisposition({
         online: value.online,
+      });
+    }
+  }
+
+  @onStorageChanged<{ setupCompleted?: boolean }>('nhiko.setup.completed')
+  private handleSetupCompletedChanged(signal: Signal<any>): void {
+    const value = signal?.value as { setupCompleted?: boolean } | undefined;
+    console.log('[AppUca:Engine] Setup completed confirmed via Communication:', value);
+    if (value?.setupCompleted) {
+      this.updateDisposition({
+        setupCompleted: true,
       });
     }
   }

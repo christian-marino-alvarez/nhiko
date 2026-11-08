@@ -47,17 +47,16 @@
 - `setup.render`: Pulso para renderizar la configuración
 
 ## Body Schema (`bodySchema`)
-- **Engine**: `{ online?: boolean, browser?: BrowserContext }`
-- **Pages**: `{ online?: boolean, browser?: BrowserContext, step?: 'onboarding' | 'setup' }`
+- **Engine**: `{ online?: boolean, browser?: BrowserContext, reason?: string, setupCompleted?: boolean }`
+- **Pages**: `{ online?: boolean, browser?: BrowserContext, step?: 'onboarding' | 'setup' | 'ready' }`
 
 ## Core Architecture & Disposition (`@christian-marino-alvarez/uca-core@0.1.4`)
 - `Capability.updateDisposition(partial)`:
   - Método nativo heredado por todas las Capabilities y UCAs.
   - Actualiza de forma reactiva `disposition.aim.body` emitiendo `this.updateEvent`.
   - Reemplaza y elimina todas las implementaciones privadas redundantes de `updateBody`.
-- `@onDispositionChanged<T = unknown>(key: string)`:
-  - Exportado nativamente desde `@christian-marino-alvarez/uca-core`.
-  - Observa una clave individual en `disposition.aim.body`.
-  - Dispara el método decorado **únicamente si el valor de esa clave ha cambiado de verdad** (`!isValueEqual(currentVal, prevVal)`).
-  - Si la disposición se actualiza con valores idénticos o mutan otras claves, **no se dispara**.
-  - Permite cumplir de forma estricta la regla `1 handler = 1 pulse`: los handlers de señales solo ejecutan `this.updateDisposition(...)`, y el método decorado con `@onDispositionChanged` emite el pulso saliente de sincronización.
+- `@onDispositionChanged<T = unknown>(key: string)` y `@onDispositionEqual<T = unknown>(key: string, value: T)`:
+  - Exportados nativamente desde `@christian-marino-alvarez/uca-core`.
+  - `@onDispositionChanged('online')` sincroniza `browser.online` hacia Session Storage vía Communication.
+  - `@onDispositionEqual('reason', 'install')` reacciona a la instalación abriendo la página principal (`RuntimeSignalType.OPEN_PAGE`).
+  - Permite cumplir de forma estricta la regla `1 handler = 1 pulse`: `handleInstalled` únicamente muta `reason` en `this.updateDisposition({ reason })`, delegando la emisión al método decorado.

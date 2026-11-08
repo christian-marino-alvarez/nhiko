@@ -209,11 +209,11 @@ export class WebComponent extends Capability<Body> {
     const existing =
       elementId === 'body' ? document.body : document.getElementById(elementId);
     const container =
-      !containerElement ||
-      containerElement === 'body' ||
-      containerElement === '#body'
+      containerElement === 'body' || containerElement === '#body'
         ? document.body
-        : document.querySelector(containerElement);
+        : containerElement
+          ? document.querySelector(containerElement)
+          : null;
     const element =
       existing ?? (container ? document.createElement(tagName) : null);
     if (element && !existing && container) {
@@ -246,6 +246,12 @@ export class WebComponent extends Capability<Body> {
     });
     if (value === undefined && element.tagName === 'PROGRESS') {
       element.removeAttribute('value');
+    }
+    if (value !== undefined && element.tagName === 'PROGRESS') {
+      (element as HTMLProgressElement).value = Number(value);
+    }
+    if (attributes?.max !== undefined && element.tagName === 'PROGRESS') {
+      (element as HTMLProgressElement).max = Number(attributes.max);
     }
     if (value !== undefined && element.tagName === INPUT_TAG) {
       (element as HTMLInputElement).value = value;

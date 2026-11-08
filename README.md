@@ -12,3 +12,4 @@
 
 - `npm run build`: Compila los bundles de Engine, Pages y Shards hacia `dist/`.
 - `npm run watch`: Modo observador para desarrollo continuo.
+

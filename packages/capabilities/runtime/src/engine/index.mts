@@ -2,7 +2,7 @@ import { type Disposition, type Signal } from '@christian-marino-alvarez/uca-cor
 import { Runtime } from '../index.mjs';
 import { SignalType, DataType, type Body } from '../types.mjs';
 import { clickSchema, installSchema, openPageSchema, pageOpenedSchema, ensureOffscreenSchema, offscreenReadySchema, errorSchema } from '../schema.mjs';
-import { DEFAULT_OFFSCREEN_DOCUMENT_PATH, OffscreenReason, getCompiledOffscreenReasons } from '../constants.mjs';
+import { DEFAULT_OFFSCREEN_DOCUMENT_PATH, OffscreenReason, getCompiledOffscreenReasons, ensureSharedOffscreenDocument } from '../constants.mjs';
 function extensionApi(): typeof chrome {
   if (typeof chrome === 'undefined' || !chrome.runtime?.id) {
     throw new Error('Chrome extension runtime is not available in this context');
@@ -131,29 +131,12 @@ export class EngineRuntime extends Runtime {
     justification: string = 'Offscreen execution context'
   ): Promise<boolean> {
     try {
-      const api = extensionApi();
-      if (!api.offscreen || typeof api.offscreen.hasDocument !== 'function') {
-        throw new Error('chrome.offscreen API is not available in this context');
-      }
-
       const activeReasons = reasons && reasons.length > 0
         ? reasons
         : getCompiledOffscreenReasons();
-
-      const hasDocument = await api.offscreen.hasDocument();
-      if (!hasDocument) {
-        const url = api.runtime.getURL(path.replace(/^\/+/, ''));
-        await api.offscreen.createDocument({
-          url,
-          reasons: activeReasons,
-          justification,
-        });
-        this.pulse(SignalType.OFFSCREEN_READY, { path, reasons: activeReasons, created: true });
-        return true;
-      } else {
-        this.pulse(SignalType.OFFSCREEN_READY, { path, reasons: activeReasons, created: false });
-        return false;
-      }
+      await ensureSharedOffscreenDocument(path, activeReasons, justification);
+      this.pulse(SignalType.OFFSCREEN_READY, { path, reasons: activeReasons, created: true });
+      return true;
     } catch (error) {
       this.fail('ensure-offscreen', error);
       return false;

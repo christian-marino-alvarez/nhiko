@@ -48,3 +48,9 @@
   - Si la señal recibida no corresponde a `targetEvent`, omite la ejecución del handler.
   - Compatible con TypeScript Stage 3 y experimentalDecorators, preservando la firma `SignalHandler` para `disposition.inputs`.
 
+## Helper Functions & Methods
+- `writeSignal(event: string, value: unknown, writerId?: string): Promise<void>`: Persiste directamente una señal con clave `signal::<event>` y envelope `{ event, key, value, writerId, timestamp }` en Session Storage utilizando el bridge multiplataforma.
+- `readSignal<T = unknown>(event: string): Promise<T | undefined>`: Lee de forma reactiva o en frío el valor persistido de una señal `signal::<event>`.
+- `Communication.addSignalListener<T = unknown>(event: string, callback: (value: T, envelope: StoredSignalEnvelope<T>) => void): () => void`: Suscripción directa y desacoplada a cambios en Session Storage por clave de evento, retornando función de desuscripción.
+- `Communication.prototype.set(event, value)` y `Communication.prototype.get(event)`: Métodos de instancia para interacción directa con storage.
+

@@ -65,10 +65,21 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
   - In Pages: `Browser`, `Communication`, `OnboardingUca`, `SetupUca`
 - **Reactions**:
   - In Engine: `browser.detected`, `browser.online`, `browser.offline`, `runtime.installed`, `runtime.icon.clicked`, `communication.changed`
-  - In Pages: `browser.detected`, `browser.online`, `browser.offline`, `communication.changed`, `onboarding.rendered`, `onboarding.event`, `setup.rendered`, `setup.event`
+  - In Pages: `browser.detected`, `browser.online`, `browser.offline`, `communication.changed`, `onboarding.rendered`, `onboarding.event`, `setup.rendered`, `setup.event` (avanzando a `step: 'ready'` y persistiendo `nhiko.setup.completed` en `Communication`)
 - **Emissions**:
   - In Engine: `browser.detect`, `runtime.open-page`, `communication.get`, `communication.set`
   - In Pages: `browser.detect`, `communication.set`, `onboarding.render`, `setup.render`
+- **Decorators**: `@onDispositionChanged('online')` para sincronización en Engine/Page, `@onDispositionEqual('reason', 'install')` en Engine para apertura de página en instalación aislada de `handleInstalled`, `@onDispositionEqual('step', 'ready')` en Page para persistir setup completado y mostrar la vista principal.
+
+### [Assistant UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/assistant/SUMMARY.md) (`@nhiko/uca-assistant`)
+- **ID**: `assistant`
+- **Scopes**: Engine (`./engine`, `./constants`, `./types`, `./schema`)
+- **AIM**: Gestionar las acciones, habla, navegación y pensamiento del asistente cognitivo con máquina de estados finita
+- **Statuses**: `downloaded`, `ready`, `speaking`, `thinking`, `waiting`, `typing`, `navigating`, `listening`
+- **Catalogs**: `Communication` (`@nhiko/capability-communication/engine`)
+- **Inputs**: `assistant.download`, `assistant.prepare`, `assistant.speak`, `assistant.think`, `assistant.wait`, `assistant.type`, `assistant.navigate`, `assistant.listen`, y reacciones al LLM (`llm.availability`, `llm.progress`, `llm.infer`, `llm.inferred`, `llm.error`)
+- **Outputs**: `assistant.downloaded`, `assistant.ready`, `assistant.speaking`, `assistant.spoken`, `assistant.thinking`, `assistant.thought`, `assistant.waiting`, `assistant.typing`, `assistant.typed`, `assistant.navigating`, `assistant.navigated`, `assistant.listening`, `assistant.listened`, `assistant.error`, `communication.set`
+- **Decorators**: `@onDispositionEqual('status', value)` para emitir la salida correspondiente de cada estado (1 Handler = 1 Pulso), `@onDispositionPresent('thoughtResult')` y `@onDispositionAbsent('thoughtResult')` para desacoplar transiciones a speaking/waiting al inferir, y `@onDispositionChanged('status')` para sincronizar en Session Storage
 
 ### [Onboarding UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/onboarding/SUMMARY.md) (`@nhiko/uca-onboarding`)
 - **ID**: `onboarding`
@@ -86,7 +97,10 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Catalogs**: `Card`, `Picture`, `Heading`, `Paragraph`, `Action`
 - **Inputs**: `setup.render`, `card.created`, `picture.created`, `heading.created`, `paragraph.created`, `action.created`, `action.event`
 - **Outputs**: `card.render`, `picture.render`, `heading.render`, `paragraph.render`, `action.render`, `setup.rendered`, `setup.event`
-- **Decorators**: `@onDispositionEqual('status', value)` para cada fase del montaje (`rendering-card`, `rendering-logo`, `rendering-heading`, `rendering-paragraph`, `rendering-action`, `ready`)
+- **Decorators**: `@onDispositionEqual('status', value)` para orquestar la cadena de montaje de componentes hijos secuencialmente de forma directa (1 Handler = 1 Pulso)
+- **Catalogs**: `Css`, `Material`, `WebComponent`
+- **Inputs**: `progress.render`, `progress.update`, `progress.remove`
+- **Outputs**: `progress.created`, `progress.updated`, `progress.removed`, `progress.event`, `progress.error`
 
 ### [Card](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/card/SUMMARY.md) (`@nhiko/uca-card`)
 - **ID**: `card`

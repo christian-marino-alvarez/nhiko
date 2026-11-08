@@ -20,10 +20,10 @@ import {
   type SetPayload,
 } from './types.mts';
 
-interface StoredSignalEnvelope {
+interface StoredSignalEnvelope<T = unknown> {
   event: string;
   key: string;
-  value?: unknown;
+  value?: T;
   writerId: string;
   timestamp: number;
 }
@@ -321,6 +321,33 @@ export class Communication extends Capability<Body> {
     return parsed;
   }
 
+  private static readonly signalListeners = new Map<
+    string,
+    Set<(value: unknown, envelope: StoredSignalEnvelope) => void>
+  >();
+
+  public static addSignalListener<T = unknown>(
+    event: string,
+    callback: (value: T, envelope: StoredSignalEnvelope<T>) => void,
+  ): () => void {
+    Communication.ensureStorageListener();
+    if (!Communication.signalListeners.has(event)) {
+      Communication.signalListeners.set(event, new Set());
+    }
+    const set = Communication.signalListeners.get(event)!;
+    const typedCb = callback as unknown as (
+      value: unknown,
+      envelope: StoredSignalEnvelope,
+    ) => void;
+    set.add(typedCb);
+    return () => {
+      set.delete(typedCb);
+      if (set.size === 0) {
+        Communication.signalListeners.delete(event);
+      }
+    };
+  }
+
   private static ensureStorageListener(): void {
     if (!Communication.storageListenerRegistered) {
       Communication.storageListenerRegistered = true;
@@ -330,6 +357,22 @@ export class Communication extends Capability<Body> {
         if (areaName === SESSION_AREA) {
           for (const instance of Communication.activeInstances) {
             instance.onSessionStorageChanged(changes);
+          }
+          for (const [key, change] of Object.entries(changes)) {
+            const event = Communication.parseSignalEvent(key);
+            if (event && change?.newValue) {
+              const envelope = change.newValue as StoredSignalEnvelope;
+              const listeners = Communication.signalListeners.get(event);
+              if (listeners) {
+                for (const listener of listeners) {
+                  try {
+                    listener(envelope.value, envelope);
+                  } catch (e) {
+                    console.error('[Communication] Error in signal listener for event:', event, e);
+                  }
+                }
+              }
+            }
           }
         }
       };
@@ -475,6 +518,18 @@ export class Communication extends Capability<Body> {
     }
   }
 
+  public async set(event: string, value?: unknown): Promise<void> {
+    await this.persistSignal({ event, value });
+  }
+
+  public async get<T = unknown>(event: string): Promise<T | undefined> {
+    await this.ensureStorageInitialized();
+    const key = Communication.formatSignalKey(event);
+    const stored = await readSessionStorage([key]);
+    const rawEnvelope = stored[key] as StoredSignalEnvelope | undefined;
+    return rawEnvelope?.value as T | undefined;
+  }
+
   private async readSignals(events: readonly string[]): Promise<void> {
     await this.ensureStorageInitialized();
     const keys = events.map((event) => Communication.formatSignalKey(event));
@@ -494,3 +549,34 @@ export class Communication extends Capability<Body> {
     }
   }
 }
+
+export async function writeSignal(
+  event: string,
+  value: unknown,
+  writerId = 'communication',
+): Promise<void> {
+  initSessionStorageBridge();
+  const key = Communication.formatSignalKey(event);
+  const envelope: StoredSignalEnvelope = {
+    event,
+    key,
+    timestamp: Date.now(),
+    value,
+    writerId,
+  };
+  await writeSessionStorage({
+    [key]: envelope,
+  });
+}
+
+export async function readSignal<T = unknown>(
+  event: string,
+): Promise<T | undefined> {
+  initSessionStorageBridge();
+  const key = Communication.formatSignalKey(event);
+  const stored = await readSessionStorage([key]);
+  const rawEnvelope = stored[key] as StoredSignalEnvelope | undefined;
+  return rawEnvelope?.value as T | undefined;
+}
+
+export type { StoredSignalEnvelope };

@@ -5,6 +5,14 @@ export type {
   SetPayload,
 } from './schema.mts';
 
+export interface StoredSignalEnvelope<T = unknown> {
+  event: string;
+  key: string;
+  value?: T;
+  writerId: string;
+  timestamp: number;
+}
+
 export enum SignalType {
   SET = 'communication.set',
   SET_COMPLETED = 'communication.set-completed',
