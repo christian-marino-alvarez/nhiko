@@ -24,6 +24,7 @@
 - `card.created`: Tarjeta creada en el DOM, renderizar logo dentro de ella
 - `picture.created`: Logotipo creado en el DOM, renderizar encabezado
 - `heading.created`: Encabezado creado en el DOM, continuar con párrafo
+- `heading.updated`: Encabezado actualizado en el DOM, avanzar al siguiente paso atómico
 - `paragraph.created`: Párrafo creado en el DOM, montar contenedor de progreso y continuar con botón de acción
 - `paragraph.updated`: Párrafo actualizado en el DOM, avanzar al siguiente paso atómico
 - `action.created`: Botón de acción creado en el DOM en estado inicial deshabilitado; iniciar comprobación de compatibilidad con asistente
@@ -39,10 +40,11 @@
 - `card.render`: Renderizar la tarjeta principal de configuración
 - `picture.render`: Renderizar el logotipo de Nhiko en el panel de configuración
 - `heading.render`: Renderizar el encabezado de configuración
+- `heading.update`: Actualizar el encabezado de configuración (ej. transición al paso de micrófono)
 - `paragraph.render`: Renderizar el párrafo de configuración
-- `paragraph.update`: Actualizar texto del párrafo según el avance de la comprobación/descarga
+- `paragraph.update`: Actualizar texto del párrafo según el avance de la comprobación/descarga o permisos
 - `action.render`: Renderizar el botón de acción en estado inicial deshabilitado
-- `action.update`: Activar y estilizar a marca el botón de acción ('Continuar') al completar la preparación del modelo
+- `action.update`: Actualizar el botón de acción según la fase (carga de modelo / continuar / permitir micrófono / comenzar a explorar)
 - `SignalType.RENDERED`: Notificar que el panel de configuración se ha renderizado completamente
 - `SignalType.EVENT`: Notificar eventos de interacción en el panel de configuración
 - `assistant.check-suitability`: Consultar viabilidad del navegador/PC para ejecutar Nhiko
@@ -53,9 +55,11 @@
 ## Invariants
 - Estructura de dominios de ejecución: implementación ubicada en `src/pages/index.mts`.
 - Inerva a `PagesAssistantUca` (`@nhiko/uca-assistant/pages`), delegando la ejecución en segundo plano a `OffscreenAssistantUca` a través de `Communication`.
-- Flujo secuencial atómico de interacción en 2 fases con regla estricta (1 Handler = 1 Pulso/updateDisposition, sin if/else ni múltiples pulsos):
+- Flujo secuencial atómico de interacción en fases con regla estricta (1 Handler = 1 Pulso/updateDisposition, sin if/else ni múltiples pulsos):
   1. **Comprobación de compatibilidad**: Botón deshabilitado con etiqueta "Comprobando compatibilidad...".
   2. **Confirmación de compatibilidad**: Si el hardware/navegador es viable, el botón se habilita y pasa a etiqueta **"Comenzar carga de modelo"** con estilo corporativo de marca, y el párrafo confirma la compatibilidad.
   3. **Descarga o configuración de modelo**: Al hacer clic en "Comenzar carga de modelo", se inicia la configuración y descarga (`assistant.configure` -> `assistant.download`), el botón se deshabilita con etiqueta "Configurando modelo..." (o "Descargando modelo...") y la barra de progreso refleja el avance o se sitúa al 100% si ya está en disco (`readily`).
   4. **Modelo listo**: Al completarse (100% / estado `ready`), el botón pasa a **"Continuar"** habilitado con estilo de marca y el párrafo anuncia "¡Modelo preparado para su uso óptimo!".
-  5. **Comienzo**: Al hacer clic en "Continuar", se emite `setup.event` para avanzar al siguiente flujo (apertura de PiP / conversación con el asistente).
+  5. **Paso de permiso de micrófono**: Al hacer clic en "Continuar", se oculta la barra de progreso, el encabezado cambia a "Permiso de micrófono", el párrafo explica la necesidad del micrófono y el botón pasa a **"Permitir micrófono"**.
+  6. **Resolución de permiso**: Al hacer clic en "Permitir micrófono", se solicita acceso con `navigator.mediaDevices.getUserMedia({ audio: true })`. Al ser concedido, se liberan las pistas temporales (`track.stop()`), el párrafo confirma la configuración y el botón pasa a **"Comenzar a explorar"**.
+  7. **Comienzo**: Al hacer clic en "Comenzar a explorar", se emite `setup.event` para avanzar a la experiencia principal de la aplicación.

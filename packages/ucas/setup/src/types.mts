@@ -30,6 +30,7 @@ export interface SetupBody {
   modelProgress?: number;
   modelAvailable?: boolean;
   modelReady?: boolean;
+  micGranted?: boolean;
   streamText?: string;
   suitability?: AssistantSuitabilityResult;
 }

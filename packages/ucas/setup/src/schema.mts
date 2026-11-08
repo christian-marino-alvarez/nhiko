@@ -16,6 +16,7 @@ export const setupBodySchema = z.object({
   modelProgress: z.number().optional(),
   modelAvailable: z.boolean().optional(),
   modelReady: z.boolean().optional(),
+  micGranted: z.boolean().optional(),
   streamText: z.string().optional(),
   suitability: z.any().optional(),
 });

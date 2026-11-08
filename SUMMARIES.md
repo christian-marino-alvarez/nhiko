@@ -108,6 +108,19 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Inputs**: `stream-transformer.transform`
 - **Outputs**: `stream-transformer.chunk`, `stream-transformer.complete`, `stream-transformer.error`
 
+### [SpeechRecognition](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/speech-recognition/SUMMARY.md) (`@nhiko/capability-speech-recognition`)
+- **ID**: `speech-recognition` (Pages) / `offscreen-speech-recognition` (Offscreen)
+- **Scopes**: Pages / Engine Offscreen (`./pages`, `./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
+- **AIM**: Capturar voz mediante Web Speech API, emitiendo chunks de texto crudo y un ReadableStream con chunks de deltas de texto estable mediante el algoritmo de Google
+- **Inputs**: `speech-recognition.start` (`handleStart`), `speech-recognition.stop` (`handleStop`), `speech-recognition.abort` (`handleAbort`)
+- **Outputs**:
+  - `speech-recognition.chunk`: Chunk de texto crudo de cada evento de reconocimiento
+  - `speech-recognition.stream`: ReadableStream de deltas de texto estable generado mediante el algoritmo Local-Agreement de Google
+  - `speech-recognition.started`: Sesión de reconocimiento iniciada
+  - `speech-recognition.stopped`: Sesión de reconocimiento finalizada
+  - `speech-recognition.error`: Error del motor de reconocimiento
+
+
 ### [Prompt API UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/prompt-api/SUMMARY.md) (`@nhiko/uca-prompt-api`)
 - **ID**: `prompt-api`
 - **Scopes**: Engine / Offscreen / Pages (`./engine`, `./engine/offscreen`, `./pages`, `./constants`, `./types`, `./schema`)
@@ -130,9 +143,9 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Scopes**: Pages (`./pages`, `./constants`, `./schema`, `./types`)
 - **AIM**: Mostrar y gestionar en Page las configuraciones necesarias para poder comenzar nhiko
 - **Catalogs**: `Card`, `Picture`, `Heading`, `Paragraph`, `Action`, `PagesAssistantUca`
-- **Inputs**: `setup.render`, `card.created`, `picture.created`, `heading.created`, `paragraph.created`, `paragraph.updated`, `action.created`, `action.updated`, `action.event`, `assistant.suitability`, `assistant.progress`, `assistant.available`, `assistant.ready`, `assistant.stream`
-- **Outputs**: `card.render`, `picture.render`, `heading.render`, `paragraph.render`, `paragraph.update`, `action.render`, `action.update`, `setup.rendered`, `setup.event`, `assistant.check-suitability`, `assistant.configure`, `assistant.download`, `assistant.prepare`
-- **Decorators**: `@onDispositionEqual('status', value)` para orquestar el flujo secuencial en dos fases sin `if/else` (1 Handler = 1 Pulso): comprobación de viabilidad -> botón activo "Comenzar carga de modelo" -> inicialización/descarga (barra 100% si es `readily`) con botón "Configurando modelo..." -> activación del botón final "Continuar" al alcanzar estado `ready`.
+- **Inputs**: `setup.render`, `card.created`, `picture.created`, `heading.created`, `heading.updated`, `paragraph.created`, `paragraph.updated`, `action.created`, `action.updated`, `action.event`, `assistant.suitability`, `assistant.progress`, `assistant.available`, `assistant.ready`, `assistant.stream`
+- **Outputs**: `card.render`, `picture.render`, `heading.render`, `heading.update`, `paragraph.render`, `paragraph.update`, `action.render`, `action.update`, `setup.rendered`, `setup.event`, `assistant.check-suitability`, `assistant.configure`, `assistant.download`, `assistant.prepare`
+- **Decorators**: `@onDispositionEqual('status', value)` para orquestar el flujo secuencial en fases sin `if/else` (1 Handler = 1 Pulso): comprobación de viabilidad -> botón activo "Comenzar carga de modelo" -> inicialización/descarga (barra 100% si es `readily`) con botón "Configurando modelo..." -> activación del botón "Continuar" al alcanzar estado `ready` -> paso de permiso de micrófono ("Permitir micrófono" vía `getUserMedia`) -> confirmación y activación del botón final "Comenzar a explorar".
 
 ### [Card](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/card/SUMMARY.md) (`@nhiko/uca-card`)
 - **ID**: `card`

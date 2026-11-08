@@ -1,0 +1,20 @@
+{
+  "name": "@nhiko/capability-speech-recognition",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    "./pages": "./src/pages/index.mts",
+    "./engine/offscreen": "./src/engine/offscreen.mts",
+    "./offscreen": "./src/engine/offscreen.mts",
+    "./constants": "./src/constants.mts",
+    "./schema": "./src/schema.mts",
+    "./types": "./src/types.mts"
+  },
+  "peerDependencies": {
+    "@christian-marino-alvarez/uca-core": "*",
+    "zod": "*"
+  }
+}
+

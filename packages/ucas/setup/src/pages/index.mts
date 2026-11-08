@@ -68,6 +68,7 @@ export class SetupUca extends Uca<SetupBody> {
       CardSignalType.CREATED,
       PictureSignalType.CREATED,
       HeadingSignalType.CREATED,
+      HeadingSignalType.UPDATED,
       ParagraphSignalType.CREATED,
       ParagraphSignalType.UPDATED,
       ActionSignalType.CREATED,
@@ -136,6 +137,12 @@ export class SetupUca extends Uca<SetupBody> {
         handler: SetupUca.prototype.handleHeadingCreated,
       },
       {
+        signal: HeadingSignalType.UPDATED,
+        type: DataType.BODY,
+        description: 'Encabezado actualizado en el DOM, avanzar al siguiente paso atómico',
+        handler: SetupUca.prototype.handleHeadingUpdated,
+      },
+      {
         signal: ParagraphSignalType.CREATED,
         type: DataType.BODY,
         description: 'Párrafo creado en el DOM, montar contenedor de progreso y continuar con botón de acción',
@@ -183,6 +190,11 @@ export class SetupUca extends Uca<SetupBody> {
         description: 'Renderizar el encabezado de configuración',
       },
       {
+        signal: HeadingSignalType.UPDATE,
+        type: DataType.BODY,
+        description: 'Actualizar el encabezado de configuración según la fase',
+      },
+      {
         signal: ParagraphSignalType.RENDER,
         type: DataType.BODY,
         description: 'Renderizar el párrafo de configuración',
@@ -200,7 +212,7 @@ export class SetupUca extends Uca<SetupBody> {
       {
         signal: ActionSignalType.UPDATE,
         type: DataType.BODY,
-        description: 'Actualizar el botón de acción según la fase (carga de modelo / comenzar)',
+        description: 'Actualizar el botón de acción según la fase (carga de modelo / continuar / micrófono / explorar)',
       },
       {
         signal: SignalType.RENDERED,
@@ -403,14 +415,124 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', 'model-ready-action')
   private onModelReadyAction(): void {
-    console.log('[SetupUca] Activando botón Comenzar...');
+    console.log('[SetupUca] Activando botón Continuar...');
     this.activateActionButtonDom();
     this.pulse(ActionSignalType.UPDATE, this.resolveReadyActionPayload());
   }
 
+  @onDispositionEqual('status', 'mic-heading')
+  private onMicHeading(): void {
+    console.log('[SetupUca] Actualizando encabezado para paso de micrófono...');
+    this.pulse(HeadingSignalType.UPDATE, {
+      elementId: HEADING_ELEMENT_ID,
+      content: 'Acceso al micrófono',
+    });
+  }
+
+  @onDispositionEqual('status', 'mic-paragraph')
+  private onMicParagraph(): void {
+    console.log('[SetupUca] Actualizando párrafo para paso de micrófono...');
+    this.unmountProgressBar();
+    this.pulse(ParagraphSignalType.UPDATE, {
+      elementId: PARAGRAPH_ELEMENT_ID,
+      content: 'Nhiko necesita acceso al micrófono para interactuar por voz. Haz clic en el botón para conceder el permiso.',
+    });
+  }
+
+  @onDispositionEqual('status', 'mic-action')
+  private onMicAction(): void {
+    console.log('[SetupUca] Configurando botón para solicitar permiso de micrófono...');
+    this.activateActionButtonDom();
+    this.pulse(ActionSignalType.UPDATE, {
+      elementId: ACTION_ELEMENT_ID,
+      content: 'Permitir micrófono',
+      qualities: {
+        surface: 'brand' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: undefined,
+      },
+    });
+  }
+
+  @onDispositionEqual('status', 'requesting-mic')
+  private onRequestingMic(): void {
+    console.log('[SetupUca] Solicitando permiso de micrófono al navegador...');
+    this.disableActionButtonDom();
+    this.pulse(ActionSignalType.UPDATE, {
+      elementId: ACTION_ELEMENT_ID,
+      content: 'Solicitando permiso...',
+      qualities: {
+        surface: 'muted' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: 'true',
+      },
+    });
+    this.requestMicrophonePermission();
+  }
+
+  @onDispositionEqual('status', 'mic-granted-paragraph')
+  private onMicGrantedParagraph(): void {
+    console.log('[SetupUca] Micrófono concedido, actualizando párrafo...');
+    this.pulse(ParagraphSignalType.UPDATE, {
+      elementId: PARAGRAPH_ELEMENT_ID,
+      content: '¡Micrófono configurado correctamente! Todo está listo para comenzar a usar Nhiko.',
+    });
+  }
+
+  @onDispositionEqual('status', 'mic-granted-action')
+  private onMicGrantedAction(): void {
+    console.log('[SetupUca] Activando botón Comenzar a explorar...');
+    this.activateActionButtonDom();
+    this.pulse(ActionSignalType.UPDATE, {
+      elementId: ACTION_ELEMENT_ID,
+      content: 'Comenzar a explorar',
+      qualities: {
+        surface: 'brand' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: undefined,
+      },
+    });
+  }
+
+  @onDispositionEqual('status', 'mic-denied-paragraph')
+  private onMicDeniedParagraph(): void {
+    console.log('[SetupUca] Permiso de micrófono denegado, actualizando párrafo...');
+    this.pulse(ParagraphSignalType.UPDATE, {
+      elementId: PARAGRAPH_ELEMENT_ID,
+      content: 'No se concedió acceso al micrófono. Puedes reintentar para interactuar por voz.',
+    });
+  }
+
+  @onDispositionEqual('status', 'mic-denied-action')
+  private onMicDeniedAction(): void {
+    console.log('[SetupUca] Configurando botón para reintentar permiso de micrófono...');
+    this.activateActionButtonDom();
+    this.pulse(ActionSignalType.UPDATE, {
+      elementId: ACTION_ELEMENT_ID,
+      content: 'Reintentar permiso',
+      qualities: {
+        surface: 'brand' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: undefined,
+      },
+    });
+  }
+
   @onDispositionEqual('status', 'completed')
   private onCompleted(): void {
-    console.log('[SetupUca] Botón Comenzar pulsado por el usuario, emitiendo setup.event');
+    console.log('[SetupUca] Botón Comenzar a explorar pulsado por el usuario, emitiendo setup.event');
     this.pulse(SignalType.EVENT, {
       action: 'click',
       elementId: ACTION_ELEMENT_ID,
@@ -435,6 +557,16 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
+  private handleHeadingUpdated(): void {
+    const HEADING_TRANSITIONS: Record<string, string> = {
+      'mic-heading': 'mic-paragraph',
+    };
+    const nextStatus = HEADING_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
+    this.updateDisposition({
+      status: nextStatus,
+    });
+  }
+
   private handleParagraphCreated(): void {
     this.mountProgressBar();
     this.updateDisposition({
@@ -447,6 +579,9 @@ export class SetupUca extends Uca<SetupBody> {
       'compatible-paragraph': 'compatible-action',
       'start-download-paragraph': 'configuring-assistant',
       'model-ready-paragraph': 'model-ready-action',
+      'mic-paragraph': 'mic-action',
+      'mic-granted-paragraph': 'mic-granted-action',
+      'mic-denied-paragraph': 'mic-denied-action',
     };
     const nextStatus = PARAGRAPH_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
     this.updateDisposition({
@@ -464,7 +599,10 @@ export class SetupUca extends Uca<SetupBody> {
     const ACTION_TRANSITIONS: Record<string, string> = {
       'compatible-action': 'ready-to-download',
       'start-download-action': 'start-download-paragraph',
-      'model-ready-action': 'ready',
+      'model-ready-action': 'ready-model',
+      'mic-action': 'ready-to-request-mic',
+      'mic-granted-action': 'ready-to-explore',
+      'mic-denied-action': 'ready-to-request-mic',
     };
     const nextStatus = ACTION_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
     this.updateDisposition({
@@ -533,7 +671,9 @@ export class SetupUca extends Uca<SetupBody> {
   private handleActionEvent(_signal: Signal): void {
     const CLICK_TRANSITIONS: Record<string, string> = {
       'ready-to-download': 'start-download-action',
-      'ready': 'completed',
+      'ready-model': 'mic-heading',
+      'ready-to-request-mic': 'requesting-mic',
+      'ready-to-explore': 'completed',
     };
     const nextStatus = CLICK_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
     this.updateDisposition({
@@ -575,6 +715,14 @@ export class SetupUca extends Uca<SetupBody> {
     cardEl.appendChild(container);
   }
 
+  private unmountProgressBar(): void {
+    if (typeof document === 'undefined') return;
+    const progressEl = document.getElementById(PROGRESS_CONTAINER_ELEMENT_ID);
+    if (progressEl) {
+      progressEl.remove();
+    }
+  }
+
   private updateProgressBar(percentage: number): void {
     if (typeof document === 'undefined') return;
     const progressBar = document.getElementById(PROGRESS_BAR_ELEMENT_ID) as HTMLProgressElement | null;
@@ -609,6 +757,35 @@ export class SetupUca extends Uca<SetupBody> {
     actionEl.setAttribute('disabled', 'true');
     (actionEl as HTMLButtonElement).disabled = true;
     actionEl.style.cursor = 'not-allowed';
+  }
+
+  private requestMicrophonePermission(): void {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      console.warn('[SetupUca] navigator.mediaDevices.getUserMedia no está disponible');
+      this.updateDisposition({
+        micGranted: false,
+        status: 'mic-denied-paragraph',
+      });
+      return;
+    }
+
+    navigator.mediaDevices
+      .getUserMedia({ audio: true })
+      .then((stream) => {
+        console.log('[SetupUca] Permiso de micrófono concedido con éxito');
+        stream.getTracks().forEach((track) => track.stop());
+        this.updateDisposition({
+          micGranted: true,
+          status: 'mic-granted-paragraph',
+        });
+      })
+      .catch((err) => {
+        console.warn('[SetupUca] Permiso de micrófono no concedido o error:', err);
+        this.updateDisposition({
+          micGranted: false,
+          status: 'mic-denied-paragraph',
+        });
+      });
   }
 
   private resolveCompatibleParagraphPayload() {
