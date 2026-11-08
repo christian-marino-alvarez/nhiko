@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { AssistantSuitabilityResult } from '@nhiko/uca-assistant/types';
 
 export enum DataType {
   BODY = 'uca::body',
@@ -30,7 +31,7 @@ export interface SetupBody {
   modelAvailable?: boolean;
   modelReady?: boolean;
   streamText?: string;
-  suitability?: unknown;
+  suitability?: AssistantSuitabilityResult;
 }
 
 export interface SetupEventPayload {

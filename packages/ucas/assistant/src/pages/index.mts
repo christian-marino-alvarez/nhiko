@@ -9,7 +9,7 @@ import {
   SignalType as CommunicationSignalType,
   DataType as CommunicationDataType,
 } from '@nhiko/capability-communication/pages';
-import { onStorageChanged } from '@nhiko/capability-communication/decorators';
+import type { ChangedPayload } from '@nhiko/capability-communication/types';
 import {
   __ID__,
   SignalType,
@@ -172,38 +172,8 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
       {
         signal: CommunicationSignalType.CHANGED,
         type: CommunicationDataType.CHANGED_PAYLOAD,
-        description: 'Recibir informe de idoneidad desde Offscreen vía Session Storage',
-        handler: PagesAssistantUca.prototype.handleStorageSuitability,
-      },
-      {
-        signal: CommunicationSignalType.CHANGED,
-        type: CommunicationDataType.CHANGED_PAYLOAD,
-        description: 'Recibir avance de progreso desde Offscreen vía Session Storage',
-        handler: PagesAssistantUca.prototype.handleStorageProgress,
-      },
-      {
-        signal: CommunicationSignalType.CHANGED,
-        type: CommunicationDataType.CHANGED_PAYLOAD,
-        description: 'Recibir disponibilidad desde Offscreen vía Session Storage',
-        handler: PagesAssistantUca.prototype.handleStorageAvailable,
-      },
-      {
-        signal: CommunicationSignalType.CHANGED,
-        type: CommunicationDataType.CHANGED_PAYLOAD,
-        description: 'Recibir confirmación de listo desde Offscreen vía Session Storage',
-        handler: PagesAssistantUca.prototype.handleStorageReady,
-      },
-      {
-        signal: CommunicationSignalType.CHANGED,
-        type: CommunicationDataType.CHANGED_PAYLOAD,
-        description: 'Recibir chunk de stream desde Offscreen vía Session Storage',
-        handler: PagesAssistantUca.prototype.handleStorageStream,
-      },
-      {
-        signal: CommunicationSignalType.CHANGED,
-        type: CommunicationDataType.CHANGED_PAYLOAD,
-        description: 'Recibir respuesta estructurada desde Offscreen vía Session Storage',
-        handler: PagesAssistantUca.prototype.handleStorageResponse,
+        description: 'Reaccionar a eventos de Session Storage sincronizados desde Offscreen',
+        handler: PagesAssistantUca.prototype.handleCommunicationChanged,
       },
     ],
     outputs: [
@@ -350,43 +320,62 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
 
   // --- Reacciones desde Storage emitidas por Offscreen ---
 
-  @onStorageChanged('assistant.suitability')
+  private readonly storageHandlers: Record<string, (signal: Signal) => void> = {
+    'assistant.suitability': (s) => this.handleStorageSuitability(s),
+    'assistant.progress': (s) => this.handleStorageProgress(s),
+    'assistant.available': (s) => this.handleStorageAvailable(s),
+    'assistant.ready': (s) => this.handleStorageReady(s),
+    'assistant.stream': (s) => this.handleStorageStream(s),
+    'assistant.response': (s) => this.handleStorageResponse(s),
+  };
+
+  private handleCommunicationChanged(signal: Signal): void {
+    const payload = signal?.value as ChangedPayload | undefined;
+    const event = payload?.event;
+    if (!event) return;
+    const handler = this.storageHandlers[event];
+    if (handler) {
+      handler(signal);
+    }
+  }
+
   private handleStorageSuitability(signal: Signal): void {
-    const value = signal.value as AssistantSuitabilityResult;
+    const payload = signal?.value as ChangedPayload | undefined;
+    const value = payload?.value as AssistantSuitabilityResult;
     console.log('[PagesAssistant] Idoneidad recibida desde Offscreen:', value);
     this.pulse(SignalType.SUITABILITY, value);
   }
 
-  @onStorageChanged('assistant.progress')
   private handleStorageProgress(signal: Signal): void {
-    const value = signal.value as AssistantProgressResult;
+    const payload = signal?.value as ChangedPayload | undefined;
+    const value = payload?.value as AssistantProgressResult;
     console.log('[PagesAssistant] Progreso recibido desde Offscreen:', value?.percentage + '%');
     this.pulse(SignalType.PROGRESS, value);
   }
 
-  @onStorageChanged('assistant.available')
   private handleStorageAvailable(signal: Signal): void {
-    const value = signal.value as AssistantAvailableResult;
+    const payload = signal?.value as ChangedPayload | undefined;
+    const value = payload?.value as AssistantAvailableResult;
     console.log('[PagesAssistant] Disponibilidad recibida desde Offscreen:', value);
     this.pulse(SignalType.AVAILABLE, value);
   }
 
-  @onStorageChanged('assistant.ready')
   private handleStorageReady(signal: Signal): void {
-    const value = signal.value as AssistantStatusResult;
+    const payload = signal?.value as ChangedPayload | undefined;
+    const value = payload?.value as AssistantStatusResult;
     console.log('[PagesAssistant] Estado READY recibido desde Offscreen:', value);
     this.pulse(SignalType.READY, value);
   }
 
-  @onStorageChanged('assistant.stream')
   private handleStorageStream(signal: Signal): void {
-    const value = signal.value as AssistantStreamResult;
+    const payload = signal?.value as ChangedPayload | undefined;
+    const value = payload?.value as AssistantStreamResult;
     this.pulse(SignalType.STREAM, value);
   }
 
-  @onStorageChanged('assistant.response')
   private handleStorageResponse(signal: Signal): void {
-    const value = signal.value as AssistantResponseResult;
+    const payload = signal?.value as ChangedPayload | undefined;
+    const value = payload?.value as AssistantResponseResult;
     this.pulse(SignalType.RESPONSE, value);
   }
 }

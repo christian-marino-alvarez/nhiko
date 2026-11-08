@@ -5,15 +5,17 @@ import { OffscreenAssistantUca } from '@nhiko/uca-assistant/engine/offscreen';
 
 console.log('[Nhiko:Offscreen] Offscreen runtime document initialized');
 
+const bus = new EventTarget();
+
 const telemetry = new EngineTelemetry();
-telemetry.innervate();
+telemetry.innervate(bus);
 
 const communication = new Communication();
-communication.innervate();
+communication.innervate(bus);
 
 const offscreenBrowser = new OffscreenBrowser();
-offscreenBrowser.innervate();
+offscreenBrowser.innervate(bus);
 
 // OffscreenAssistantUca innerva OffscreenLlmUca, que a su vez innerva OffscreenStreamTransformer y OffscreenPromptApiUca
 const offscreenAssistant = new OffscreenAssistantUca();
-offscreenAssistant.innervate();
+offscreenAssistant.innervate(bus);

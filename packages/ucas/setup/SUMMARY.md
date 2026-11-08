@@ -42,7 +42,7 @@
 - `paragraph.render`: Renderizar el párrafo de configuración
 - `paragraph.update`: Actualizar texto del párrafo según el avance de la comprobación/descarga
 - `action.render`: Renderizar el botón de acción en estado inicial deshabilitado
-- `action.update`: Activar y estilizar a marca el botón de acción ('Comenzar') al completar la preparación del modelo
+- `action.update`: Activar y estilizar a marca el botón de acción ('Continuar') al completar la preparación del modelo
 - `SignalType.RENDERED`: Notificar que el panel de configuración se ha renderizado completamente
 - `SignalType.EVENT`: Notificar eventos de interacción en el panel de configuración
 - `assistant.check-suitability`: Consultar viabilidad del navegador/PC para ejecutar Nhiko
@@ -56,6 +56,6 @@
 - Flujo secuencial atómico de interacción en 2 fases con regla estricta (1 Handler = 1 Pulso/updateDisposition, sin if/else ni múltiples pulsos):
   1. **Comprobación de compatibilidad**: Botón deshabilitado con etiqueta "Comprobando compatibilidad...".
   2. **Confirmación de compatibilidad**: Si el hardware/navegador es viable, el botón se habilita y pasa a etiqueta **"Comenzar carga de modelo"** con estilo corporativo de marca, y el párrafo confirma la compatibilidad.
-  3. **Descarga de modelo**: Al hacer clic en "Comenzar carga de modelo", se inicia la configuración y descarga (`assistant.configure` -> `assistant.download`), el botón se deshabilita con etiqueta "Descargando modelo..." y la barra de progreso refleja el avance en tiempo real (0..100%).
-  4. **Modelo listo**: Al completarse (100% / estado `ready`), el botón pasa a **"Comenzar"** habilitado con estilo de marca y el párrafo anuncia "¡Modelo preparado!".
-  5. **Comienzo**: Al hacer clic en "Comenzar", se emite `setup.event` para avanzar al siguiente flujo (Document PiP / conversación).
+  3. **Descarga o configuración de modelo**: Al hacer clic en "Comenzar carga de modelo", se inicia la configuración y descarga (`assistant.configure` -> `assistant.download`), el botón se deshabilita con etiqueta "Configurando modelo..." (o "Descargando modelo...") y la barra de progreso refleja el avance o se sitúa al 100% si ya está en disco (`readily`).
+  4. **Modelo listo**: Al completarse (100% / estado `ready`), el botón pasa a **"Continuar"** habilitado con estilo de marca y el párrafo anuncia "¡Modelo preparado para su uso óptimo!".
+  5. **Comienzo**: Al hacer clic en "Continuar", se emite `setup.event` para avanzar al siguiente flujo (apertura de PiP / conversación con el asistente).

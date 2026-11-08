@@ -84,9 +84,9 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **AIM**: Gestionar las acciones, habla, navegación y pensamiento del asistente cognitivo con resolución dinámica del modelo LLM tanto en Engine como en Offscreen (ejecución autónoma sin depender de pestañas abiertas) y Pages (proxy reactivo)
 - **Statuses**: `downloaded`, `ready`, `speaking`, `thinking`, `waiting`, `typing`, `navigating`, `listening`
 - **Catalogs**: `Communication` (`@nhiko/capability-communication/engine` / `engine/offscreen` / `pages`), `LlmUca` (`@nhiko/uca-llm/engine` / `engine/offscreen`)
-- **Inputs**: `assistant.configure`, `assistant.check-suitability`, `assistant.download`, `assistant.prepare`, `assistant.speak`, `assistant.think`, `assistant.wait`, `assistant.type`, `assistant.navigate`, `assistant.listen`, `assistant.append`, y reacciones al LLM o Session Storage
+- **Inputs**: `assistant.configure`, `assistant.check-suitability`, `assistant.download`, `assistant.prepare`, `assistant.speak`, `assistant.think`, `assistant.wait`, `assistant.type`, `assistant.navigate`, `assistant.listen`, `assistant.append`, y reacciones al LLM o multiplexadas desde Session Storage (`communication.changed`)
 - **Outputs**: `assistant.suitability`, `assistant.progress`, `assistant.available`, `assistant.ready`, `assistant.stream`, `assistant.response` (con `speakText`, `status`, `call`), `assistant.call`, `assistant.downloaded`, `assistant.speaking`, `assistant.spoken`, `assistant.thinking`, `assistant.thought`, `assistant.waiting`, `assistant.typing`, `assistant.typed`, `assistant.navigating`, `assistant.navigated`, `assistant.listening`, `assistant.listened`, `assistant.error`, `communication.set`
-- **Decorators**: `@onDispositionEqual('status', value)` para emitir la salida correspondiente de cada estado (1 Handler = 1 Pulso), `@onStorageChanged(targetEvent)` para enlazar Pages con Offscreen, y `@onDispositionChanged('status')` para sincronizar en Session Storage
+- **Decorators**: `@onDispositionEqual('status', value)` para emitir la salida correspondiente de cada estado (1 Handler = 1 Pulso), y multiplexación de eventos de Session Storage mediante diccionario reactivo unificado para compatibilidad estricta con uca-core (puerto único por señal)
 
 ### [LLM UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/llm/SUMMARY.md) (`@nhiko/uca-llm`)
 - **ID**: `llm`
@@ -132,7 +132,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Catalogs**: `Card`, `Picture`, `Heading`, `Paragraph`, `Action`, `PagesAssistantUca`
 - **Inputs**: `setup.render`, `card.created`, `picture.created`, `heading.created`, `paragraph.created`, `paragraph.updated`, `action.created`, `action.updated`, `action.event`, `assistant.suitability`, `assistant.progress`, `assistant.available`, `assistant.ready`, `assistant.stream`
 - **Outputs**: `card.render`, `picture.render`, `heading.render`, `paragraph.render`, `paragraph.update`, `action.render`, `action.update`, `setup.rendered`, `setup.event`, `assistant.check-suitability`, `assistant.configure`, `assistant.download`, `assistant.prepare`
-- **Decorators**: `@onDispositionEqual('status', value)` para orquestar el flujo secuencial en dos fases sin `if/else` (1 Handler = 1 Pulso): comprobación de viabilidad -> botón activo "Comenzar carga de modelo" -> descarga con progreso en tiempo real (0..100%) con botón deshabilitado "Descargando modelo..." -> activación del botón final "Comenzar" al alcanzar estado `ready`.
+- **Decorators**: `@onDispositionEqual('status', value)` para orquestar el flujo secuencial en dos fases sin `if/else` (1 Handler = 1 Pulso): comprobación de viabilidad -> botón activo "Comenzar carga de modelo" -> inicialización/descarga (barra 100% si es `readily`) con botón "Configurando modelo..." -> activación del botón final "Continuar" al alcanzar estado `ready`.
 
 ### [Card](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/card/SUMMARY.md) (`@nhiko/uca-card`)
 - **ID**: `card`

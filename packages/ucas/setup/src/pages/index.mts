@@ -378,6 +378,7 @@ export class SetupUca extends Uca<SetupBody> {
   @onDispositionEqual('status', 'start-download-paragraph')
   private onStartDownloadParagraph(): void {
     console.log('[SetupUca] Actualizando párrafo con inicio de descarga de modelo...');
+    this.syncInitialDownloadProgressBar();
     this.pulse(ParagraphSignalType.UPDATE, this.resolveDownloadParagraphPayload());
   }
 
@@ -474,26 +475,44 @@ export class SetupUca extends Uca<SetupBody> {
   private handleAssistantSuitability(signal: Signal): void {
     const payload = this.extractPayload<AssistantSuitabilityResult>(signal.value);
     console.log('[SetupUca] Idoneidad de hardware recibida de Assistant:', payload);
+    this.syncSuitabilityProgressBar(payload);
     this.updateDisposition({
       suitability: payload,
       status: 'compatible-paragraph',
     });
   }
 
+  private syncSuitabilityProgressBar(payload?: AssistantSuitabilityResult): void {
+    if (payload?.promptApiStatus === 'readily') {
+      this.completeProgressBar();
+    }
+  }
+
   private handleAssistantProgress(signal: Signal): void {
     const payload = this.extractPayload<AssistantProgressResult>(signal.value);
-    const percentage = payload?.percentage ?? 0;
+    const percentage = this.resolveEffectiveProgress(payload?.percentage);
     this.updateProgressBar(percentage);
     this.updateDisposition({
       modelProgress: percentage,
     });
   }
 
+  private resolveEffectiveProgress(incomingPercentage?: number): number {
+    if (this.body?.suitability?.promptApiStatus === 'readily') {
+      return 100;
+    }
+    return incomingPercentage ?? 0;
+  }
+
   private handleAssistantAvailable(signal: Signal): void {
     const payload = this.extractPayload<AssistantAvailableResult>(signal.value);
+    const AVAILABLE_TRANSITIONS: Record<string, string> = {
+      'configuring-assistant': 'downloading-model',
+    };
+    const nextStatus = AVAILABLE_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
     this.updateDisposition({
       modelAvailable: payload?.available,
-      status: 'downloading-model',
+      status: nextStatus,
     });
   }
 
@@ -615,9 +634,10 @@ export class SetupUca extends Uca<SetupBody> {
   }
 
   private resolveDownloadingActionPayload() {
+    const isReadily = this.body?.suitability?.promptApiStatus === 'readily';
     return {
       elementId: ACTION_ELEMENT_ID,
-      content: 'Descargando modelo...',
+      content: isReadily ? 'Configurando modelo...' : 'Descargando modelo...',
       qualities: {
         surface: 'muted' as const,
         textColor: 'dark' as const,
@@ -629,10 +649,20 @@ export class SetupUca extends Uca<SetupBody> {
     };
   }
 
+  private syncInitialDownloadProgressBar(): void {
+    const isReadily = this.body?.suitability?.promptApiStatus === 'readily';
+    if (isReadily) {
+      this.completeProgressBar();
+    }
+  }
+
   private resolveDownloadParagraphPayload() {
+    const isReadily = this.body?.suitability?.promptApiStatus === 'readily';
     return {
       elementId: PARAGRAPH_ELEMENT_ID,
-      content: 'Descargando e inicializando modelo de IA local...',
+      content: isReadily
+        ? 'Configurando modelo para su uso óptimo...'
+        : 'Descargando e inicializando modelo de IA local...',
     };
   }
 
@@ -647,7 +677,7 @@ export class SetupUca extends Uca<SetupBody> {
   private resolveReadyParagraphPayload() {
     return {
       elementId: PARAGRAPH_ELEMENT_ID,
-      content: '¡Modelo preparado! Nhiko está listo para funcionar de manera 100% local y privada.',
+      content: '¡Modelo preparado para su uso óptimo! Nhiko está listo para ayudarte.',
     };
   }
 

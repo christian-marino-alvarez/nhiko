@@ -88,6 +88,8 @@ export interface LlmBody {
   endpoint?: string;
   systemInstruction?: string;
   downloadProgress?: number;
+  downloadLoaded?: number;
+  downloadTotal?: number;
   lastPrompt?: string;
   lastResponse?: string;
   activeStreamAccumulated?: string;

@@ -23,5 +23,5 @@ export const DEFAULT_PARENT_TO = '#app';
 export const DEFAULT_TITLE = 'Configuración de Nhiko';
 export const DEFAULT_MESSAGE =
   'Comprobando la compatibilidad de tu equipo con IA local...';
-export const DEFAULT_ACTION_LABEL = 'Comenzar';
+export const DEFAULT_ACTION_LABEL = 'Continuar';
 

@@ -68,6 +68,8 @@
 - **`./engine/offscreen` (`OffscreenAssistantUca`)**:
   - Corre en el documento Offscreen con acceso completo al DOM Window (Prompt API nativo o WASM).
   - Inerva `OffscreenLlmUca` y `Communication`.
+  - Mapea de forma unificada `communication.changed` multiplexando eventos de Session Storage (`assistant.check-suitability`, `assistant.configure`, `assistant.download`, `assistant.prepare`) para garantizar que `uca-core` no descarte puertos subsiguientes.
 - **`./pages` (`PagesAssistantUca`)**:
   - Corre en páginas de la extensión (ej. Setup o futuro PiP).
   - Inerva `Communication` y actúa como puente desacoplado hacia `OffscreenAssistantUca`.
+  - Mapea de forma unificada `communication.changed` multiplexando eventos de Session Storage (`assistant.suitability`, `assistant.progress`, `assistant.available`, `assistant.ready`, `assistant.stream`, `assistant.response`).

@@ -317,12 +317,11 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         expectedInputs: [{ type: 'text', languages: ['es', 'en'] }],
         expectedOutputs: [{ type: 'text', languages: ['es', 'en'] }],
         monitor: (m: any) => {
-          m.addEventListener('downloadprogress', async (e: any) => {
+          m.addEventListener('downloadprogress', (e: any) => {
             const loaded = Number(e.loaded ?? 0);
             const total = Number(e.total ?? 1);
             const percentage = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
             const progressRes = { loaded, total, percentage };
-            await writeSignal('prompt-api.progress', progressRes);
             this.pulse(SignalType.PROGRESS, progressRes);
           });
         },

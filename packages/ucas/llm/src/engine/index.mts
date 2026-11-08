@@ -110,7 +110,7 @@ export class LlmUca extends Uca<LlmBody> {
     aim: {
       description: LlmUca.AIM,
       body: {
-        status: LlmStatus.AVAILABLE,
+        status: LlmStatus.NOT_AVAILABLE,
         provider: LlmProvider.LOCAL,
         driver: LlmDriver.PROMPT_API,
         policy: LlmRoutingPolicy.AUTO,
@@ -429,8 +429,12 @@ export class LlmUca extends Uca<LlmBody> {
 
   private handleDownload(signal: Signal): void {
     const isRemote = this.body?.provider === LlmProvider.REMOTE;
+    const isReadily = this.body?.suitability?.promptApiStatus === 'readily';
+    const isAlreadyDownloaded = isRemote || isReadily;
     this.updateDisposition({
-      downloadProgress: isRemote ? 100 : 0,
+      downloadProgress: isAlreadyDownloaded ? 100 : 0,
+      downloadLoaded: isAlreadyDownloaded ? 100 : 0,
+      downloadTotal: 100,
       status: isRemote ? LlmStatus.READY : LlmStatus.DOWNLOADING,
     });
   }
@@ -520,6 +524,8 @@ export class LlmUca extends Uca<LlmBody> {
     const payload = this.extractPayload<PromptApiProgressResult>(signal.value);
     this.updateDisposition({
       downloadProgress: payload?.percentage ?? 0,
+      downloadLoaded: payload?.loaded,
+      downloadTotal: payload?.total,
       status: (payload?.percentage ?? 0) >= 100 ? LlmStatus.READY : LlmStatus.DOWNLOADING,
     });
   }
@@ -659,8 +665,8 @@ export class LlmUca extends Uca<LlmBody> {
   private onDownloadProgress(percentage: number): void {
     this.pulse(SignalType.PROGRESS, {
       percentage,
-      loaded: percentage,
-      total: 100,
+      loaded: this.body?.downloadLoaded ?? percentage,
+      total: this.body?.downloadTotal ?? 100,
     });
   }
 

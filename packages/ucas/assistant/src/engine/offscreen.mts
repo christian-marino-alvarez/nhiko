@@ -4,9 +4,10 @@ import {
   SignalType as CommunicationSignalType,
   DataType as CommunicationDataType,
 } from '@nhiko/capability-communication/engine/offscreen';
-import { onStorageChanged } from '@nhiko/capability-communication/decorators';
+import type { ChangedPayload } from '@nhiko/capability-communication/types';
 import { OffscreenLlmUca } from '@nhiko/uca-llm/engine/offscreen';
 import { AssistantUca as BaseAssistantUca } from './index.mjs';
+import { SignalType } from '../constants.mjs';
 import type {
   AssistantConfigurePayload,
   AssistantDownloadPayload,
@@ -34,26 +35,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       {
         signal: CommunicationSignalType.CHANGED,
         type: CommunicationDataType.CHANGED_PAYLOAD,
-        description: 'Reaccionar a verificación de compatibilidad solicitada desde Pages',
-        handler: OffscreenAssistantUca.prototype.handleStorageCheckSuitability,
-      },
-      {
-        signal: CommunicationSignalType.CHANGED,
-        type: CommunicationDataType.CHANGED_PAYLOAD,
-        description: 'Reaccionar a configuración solicitada desde Pages',
-        handler: OffscreenAssistantUca.prototype.handleStorageConfigure,
-      },
-      {
-        signal: CommunicationSignalType.CHANGED,
-        type: CommunicationDataType.CHANGED_PAYLOAD,
-        description: 'Reaccionar a descarga solicitada desde Pages',
-        handler: OffscreenAssistantUca.prototype.handleStorageDownload,
-      },
-      {
-        signal: CommunicationSignalType.CHANGED,
-        type: CommunicationDataType.CHANGED_PAYLOAD,
-        description: 'Reaccionar a preparación solicitada desde Pages',
-        handler: OffscreenAssistantUca.prototype.handleStoragePrepare,
+        description: 'Reaccionar a eventos de Session Storage sincronizados desde Pages',
+        handler: OffscreenAssistantUca.prototype.handleCommunicationChanged,
       },
     ],
   };
@@ -65,34 +48,69 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     ];
   }
 
+  private readonly storageHandlers: Record<string, (signal: Signal) => void> = {
+    'assistant.check-suitability': (signal) => this.handleStorageCheckSuitability(signal),
+    'assistant.configure': (signal) => this.handleStorageConfigure(signal),
+    'assistant.download': (signal) => this.handleStorageDownload(signal),
+    'assistant.prepare': (signal) => this.handleStoragePrepare(signal),
+  };
+
   constructor(id: string = OffscreenAssistantUca.__ID__) {
     super(id);
   }
 
-  @onStorageChanged('assistant.check-suitability')
+  private handleCommunicationChanged(signal: Signal): void {
+    const payload = signal?.value as ChangedPayload | undefined;
+    const event = payload?.event;
+    if (!event) return;
+    const handler = this.storageHandlers[event];
+    if (handler) {
+      handler(signal);
+    }
+  }
+
   private handleStorageCheckSuitability(signal: Signal): void {
     console.log('[OffscreenAssistant] Solicitud de verificación de viabilidad recibida desde Pages');
     (this as any).handleCheckSuitability(signal);
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'assistant.suitability',
+      value: this.body?.suitability,
+    });
   }
 
-  @onStorageChanged<AssistantConfigurePayload>('assistant.configure')
-  private handleStorageConfigure(signal: Signal<AssistantConfigurePayload>): void {
-    console.log('[OffscreenAssistant] Configuración recibida desde Pages:', signal.value);
-    (this as any).handleConfigure(signal);
+  private handleStorageConfigure(signal: Signal): void {
+    const payload = signal?.value as ChangedPayload | undefined;
+    const value = payload?.value as AssistantConfigurePayload;
+    console.log('[OffscreenAssistant] Configuración recibida desde Pages:', value);
+    (this as any).handleConfigure({ ...signal, value });
+    this.pulse(SignalType.AVAILABLE, {
+      available: true,
+      status: 'available',
+      isLocalFeasible: true,
+    });
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'assistant.available',
+      value: {
+        available: true,
+        status: 'available',
+        isLocalFeasible: true,
+      },
+    });
   }
 
-  @onStorageChanged<AssistantDownloadPayload>('assistant.download')
-  private handleStorageDownload(signal: Signal<AssistantDownloadPayload>): void {
-    console.log('[OffscreenAssistant] Comando de descarga recibido desde Pages:', signal.value);
-    (this as any).handleDownload(signal);
+  private handleStorageDownload(signal: Signal): void {
+    const payload = signal?.value as ChangedPayload | undefined;
+    const value = payload?.value as AssistantDownloadPayload;
+    console.log('[OffscreenAssistant] Comando de descarga recibido desde Pages:', value);
+    (this as any).handleDownload({ ...signal, value });
   }
 
-  @onStorageChanged<AssistantPreparePayload>('assistant.prepare')
-  private handleStoragePrepare(signal: Signal<AssistantPreparePayload>): void {
-    console.log('[OffscreenAssistant] Comando de preparación recibido desde Pages:', signal.value);
-    (this as any).handlePrepare(signal);
+  private handleStoragePrepare(signal: Signal): void {
+    const payload = signal?.value as ChangedPayload | undefined;
+    const value = payload?.value as AssistantPreparePayload;
+    console.log('[OffscreenAssistant] Comando de preparación recibido desde Pages:', value);
+    (this as any).handlePrepare({ ...signal, value });
   }
 }
 
 export default OffscreenAssistantUca;
-
