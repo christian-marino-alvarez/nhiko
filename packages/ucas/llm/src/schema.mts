@@ -1,0 +1,163 @@
+import { z } from 'zod';
+import {
+  LlmStatus,
+  LlmProvider,
+  LlmDriver,
+  LlmRoutingPolicy,
+  LlmIntent,
+  LlmSuitabilityScore,
+  LlmPromptApiAvailability,
+  LlmRecommendation,
+} from './constants.mjs';
+
+export const llmStatusSchema = z.nativeEnum(LlmStatus);
+export const llmProviderSchema = z.nativeEnum(LlmProvider);
+export const llmDriverSchema = z.nativeEnum(LlmDriver);
+export const llmRoutingPolicySchema = z.nativeEnum(LlmRoutingPolicy);
+export const llmIntentSchema = z.nativeEnum(LlmIntent);
+export const llmSuitabilityScoreSchema = z.nativeEnum(LlmSuitabilityScore);
+export const llmPromptApiAvailabilitySchema = z.nativeEnum(LlmPromptApiAvailability);
+export const llmRecommendationSchema = z.nativeEnum(LlmRecommendation);
+
+export const llmSuitabilitySchema = z.object({
+  score: llmSuitabilityScoreSchema,
+  isLocalFeasible: z.boolean(),
+  promptApiStatus: llmPromptApiAvailabilitySchema,
+  hasWebGpu: z.boolean(),
+  ramGb: z.number(),
+  freeStorageMb: z.number(),
+  recommendation: llmRecommendationSchema,
+});
+
+export const llmToolDefinitionSchema = z.object({
+  name: z.string().min(1),
+  description: z.string(),
+  parameters: z.record(z.string(), z.unknown()).optional(),
+});
+
+export const llmToolCallSchema = z.object({
+  callId: z.string(),
+  tool: z.string(),
+  arguments: z.record(z.string(), z.unknown()),
+});
+
+export const llmTokenUsageSchema = z.object({
+  promptTokens: z.number().optional(),
+  completionTokens: z.number().optional(),
+  totalTokens: z.number().optional(),
+  tokensLeft: z.number().optional(),
+});
+
+export const llmErrorDetailSchema = z.object({
+  operation: z.string(),
+  message: z.string(),
+  code: z.string().optional(),
+});
+
+// Payloads de Entrada
+export const llmConfigurePayloadSchema = z.object({
+  provider: llmProviderSchema.optional(),
+  driver: llmDriverSchema.optional(),
+  policy: llmRoutingPolicySchema.optional(),
+  model: z.string().optional(),
+  apiKey: z.string().optional(),
+  endpoint: z.string().url().optional(),
+  systemInstruction: z.string().optional(),
+});
+
+export const llmAvailablePayloadSchema = z.object({
+  driver: llmDriverSchema.optional(),
+  checkHardware: z.boolean().optional(),
+});
+
+export const llmDownloadPayloadSchema = z.object({
+  model: z.string().optional(),
+});
+
+export const llmInferPayloadSchema = z.object({
+  prompt: z.string().min(1),
+  intent: llmIntentSchema.optional(),
+  systemInstruction: z.string().optional(),
+  tools: z.array(llmToolDefinitionSchema).optional(),
+  temperature: z.number().min(0).max(2).optional(),
+  maxTokens: z.number().positive().optional(),
+});
+
+export const llmStreamPayloadSchema = z.object({
+  prompt: z.string().min(1),
+  intent: llmIntentSchema.optional(),
+  systemInstruction: z.string().optional(),
+  tools: z.array(llmToolDefinitionSchema).optional(),
+  temperature: z.number().min(0).max(2).optional(),
+  maxTokens: z.number().positive().optional(),
+});
+
+export const llmAppendPayloadSchema = z.object({
+  role: z.enum(['user', 'assistant', 'system']),
+  content: z.string(),
+});
+
+export const llmToolResultPayloadSchema = z.object({
+  callId: z.string(),
+  result: z.unknown(),
+  error: z.string().optional(),
+});
+
+export const llmCancelPayloadSchema = z.object({
+  reason: z.string().optional(),
+});
+
+export const llmClearPayloadSchema = z.object({
+  preserveSystem: z.boolean().optional(),
+});
+
+export const llmDestroyPayloadSchema = z.object({
+  reason: z.string().optional(),
+});
+
+// Resultados de Salida
+export const llmStatusResultSchema = z.object({
+  status: llmStatusSchema,
+  driver: llmDriverSchema,
+  provider: llmProviderSchema,
+  policy: llmRoutingPolicySchema,
+  suitability: llmSuitabilitySchema.optional(),
+  resolvedDriver: llmDriverSchema.optional(),
+  resolvedProvider: llmProviderSchema.optional(),
+  timestamp: z.number(),
+});
+
+export const llmProgressResultSchema = z.object({
+  percentage: z.number().min(0).max(100),
+  loaded: z.number().optional(),
+  total: z.number().optional(),
+});
+
+export const llmResponseResultSchema = z.object({
+  text: z.string(),
+  status: z.literal('complete'),
+  usage: llmTokenUsageSchema.optional(),
+});
+
+export const llmStreamResultSchema = z.object({
+  chunk: z.string(),
+  accumulated: z.string(),
+  done: z.boolean(),
+});
+
+export const llmToolCallResultSchema = z.object({
+  callId: z.string(),
+  tool: z.string(),
+  arguments: z.record(z.string(), z.unknown()),
+});
+
+export const llmTokensResultSchema = z.object({
+  usage: llmTokenUsageSchema,
+});
+
+export const llmErrorResultSchema = z.object({
+  operation: z.string(),
+  message: z.string(),
+  code: z.string().optional(),
+});
+

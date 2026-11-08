@@ -1,0 +1,203 @@
+import {
+  LlmStatus,
+  LlmProvider,
+  LlmDriver,
+  LlmRoutingPolicy,
+  LlmIntent,
+  LlmSuitabilityScore,
+  LlmPromptApiAvailability,
+  LlmRecommendation,
+  type LlmStatusValue,
+  type LlmProviderValue,
+  type LlmDriverValue,
+  type LlmRoutingPolicyValue,
+  type LlmIntentValue,
+  type LlmSuitabilityScoreValue,
+  type LlmPromptApiAvailabilityValue,
+  type LlmRecommendationValue,
+} from './constants.mjs';
+
+export {
+  LlmStatus,
+  LlmProvider,
+  LlmDriver,
+  LlmRoutingPolicy,
+  LlmIntent,
+  LlmSuitabilityScore,
+  LlmPromptApiAvailability,
+  LlmRecommendation,
+};
+export type {
+  LlmStatusValue,
+  LlmProviderValue,
+  LlmDriverValue,
+  LlmRoutingPolicyValue,
+  LlmIntentValue,
+  LlmSuitabilityScoreValue,
+  LlmPromptApiAvailabilityValue,
+  LlmRecommendationValue,
+};
+
+export interface LlmSuitability {
+  score: LlmSuitabilityScoreValue;
+  isLocalFeasible: boolean;
+  promptApiStatus: LlmPromptApiAvailabilityValue;
+  hasWebGpu: boolean;
+  ramGb: number;
+  freeStorageMb: number;
+  recommendation: LlmRecommendationValue;
+}
+
+export interface LlmToolDefinition {
+  name: string;
+  description: string;
+  parameters?: Record<string, unknown>;
+}
+
+export interface LlmToolCall {
+  callId: string;
+  tool: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface LlmTokenUsage {
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+  tokensLeft?: number;
+}
+
+export interface LlmErrorDetail {
+  operation: string;
+  message: string;
+  code?: string;
+}
+
+export interface LlmBody {
+  status: LlmStatusValue;
+  provider: LlmProviderValue;
+  driver: LlmDriverValue;
+  policy: LlmRoutingPolicyValue;
+  suitability?: LlmSuitability;
+  resolvedDriver?: LlmDriverValue;
+  resolvedProvider?: LlmProviderValue;
+  model?: string;
+  apiKey?: string;
+  endpoint?: string;
+  systemInstruction?: string;
+  downloadProgress?: number;
+  lastPrompt?: string;
+  lastResponse?: string;
+  activeStreamAccumulated?: string;
+  activeToolCall?: LlmToolCall;
+  tokenUsage?: LlmTokenUsage;
+  lastError?: LlmErrorDetail;
+}
+
+// Payloads de Entrada
+export interface LlmConfigurePayload {
+  provider?: LlmProviderValue;
+  driver?: LlmDriverValue;
+  policy?: LlmRoutingPolicyValue;
+  model?: string;
+  apiKey?: string;
+  endpoint?: string;
+  systemInstruction?: string;
+}
+
+export interface LlmAvailablePayload {
+  driver?: LlmDriverValue;
+  checkHardware?: boolean;
+}
+
+export interface LlmDownloadPayload {
+  model?: string;
+}
+
+export interface LlmInferPayload {
+  prompt: string;
+  intent?: LlmIntentValue;
+  systemInstruction?: string;
+  tools?: LlmToolDefinition[];
+  temperature?: number;
+  maxTokens?: number;
+}
+
+export interface LlmStreamPayload {
+  prompt: string;
+  intent?: LlmIntentValue;
+  systemInstruction?: string;
+  tools?: LlmToolDefinition[];
+  temperature?: number;
+  maxTokens?: number;
+}
+
+export interface LlmAppendPayload {
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+}
+
+export interface LlmToolResultPayload {
+  callId: string;
+  result: unknown;
+  error?: string;
+}
+
+export interface LlmCancelPayload {
+  reason?: string;
+}
+
+export interface LlmClearPayload {
+  preserveSystem?: boolean;
+}
+
+export interface LlmDestroyPayload {
+  reason?: string;
+}
+
+// Resultados de Salida
+export interface LlmStatusResult {
+  status: LlmStatusValue;
+  driver: LlmDriverValue;
+  provider: LlmProviderValue;
+  policy: LlmRoutingPolicyValue;
+  suitability?: LlmSuitability;
+  resolvedDriver?: LlmDriverValue;
+  resolvedProvider?: LlmProviderValue;
+  timestamp: number;
+}
+
+export interface LlmProgressResult {
+  percentage: number;
+  loaded?: number;
+  total?: number;
+}
+
+export interface LlmResponseResult {
+  text: string;
+  status: 'complete';
+  usage?: LlmTokenUsage;
+}
+
+export interface LlmStreamResult {
+  chunk: string;
+  accumulated: string;
+  done: boolean;
+}
+
+export interface LlmToolCallResult {
+  callId: string;
+  tool: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface LlmTokensResult {
+  usage: LlmTokenUsage;
+}
+
+export interface LlmErrorResult {
+  operation: string;
+  message: string;
+  code?: string;
+}
+

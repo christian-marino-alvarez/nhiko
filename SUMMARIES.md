@@ -81,6 +81,27 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Outputs**: `assistant.downloaded`, `assistant.ready`, `assistant.speaking`, `assistant.spoken`, `assistant.thinking`, `assistant.thought`, `assistant.waiting`, `assistant.typing`, `assistant.typed`, `assistant.navigating`, `assistant.navigated`, `assistant.listening`, `assistant.listened`, `assistant.error`, `communication.set`
 - **Decorators**: `@onDispositionEqual('status', value)` para emitir la salida correspondiente de cada estado (1 Handler = 1 Pulso), `@onDispositionPresent('thoughtResult')` y `@onDispositionAbsent('thoughtResult')` para desacoplar transiciones a speaking/waiting al inferir, y `@onDispositionChanged('status')` para sincronizar en Session Storage
 
+### [LLM UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/llm/SUMMARY.md) (`@nhiko/uca-llm`)
+- **ID**: `llm`
+- **Scopes**: Engine (`./engine`, `./constants`, `./types`, `./schema`)
+- **AIM**: Orquestar modelos de lenguaje locales (Prompt API, WASM/WebLLM) y remotos (Gemini, GPT, Claude) con streaming, tooling desacoplado y mutación atómica
+- **Statuses**: `LlmStatus` enum (`not-available`, `available`, `downloading`, `ready`, `inferring`, `streaming`, `error`)
+- **Drivers & Providers**: `LlmDriver` enum (`prompt-api`, `wasm`, `gemini`, `gpt`, `claude`), `LlmProvider` enum (`local`, `remote`)
+- **Policies & Intents**: `LlmRoutingPolicy` enum (`auto`, `local-only`, `local-first`, `remote-only`), `LlmIntent` enum (`auto`, `fast`, `conversational`, `reasoning`, `tooling`, `private`)
+- **Suitability**: Diagnóstico y verificación de hardware local (`score`, `isLocalFeasible`, `promptApiStatus`, `hasWebGpu`, `ramGb`, `freeStorageMb`, `recommendation`)
+- **Catalogs**: `Communication` (`@nhiko/capability-communication/engine`), `PromptApiUca` (`@nhiko/uca-prompt-api/engine`)
+- **Inputs**: `llm.configure`, `llm.available`, `llm.download`, `llm.infer`, `llm.stream`, `llm.append`, `llm.tool-result`, `llm.cancel`, `llm.clear`, `llm.destroy`, y reacciones a `PromptApi` (`prompt-api.availability`, `prompt-api.progress`, `prompt-api.inferred`, `prompt-api.stream-chunk`, `prompt-api.error`)
+- **Outputs**: `llm.status`, `llm.progress`, `llm.response` (texto final), `llm.stream` (chunks en tiempo real), `llm.call` (llamada a herramientas estructurada), `llm.tokens`, `llm.error`, `communication.set`
+- **Decorators**: `@onDispositionEqual('status', value)`, `@onDispositionPresent` para `downloadProgress`, `lastResponse`, `activeToolCall`, `tokenUsage`, `lastError`, y `@onDispositionChanged('status')` para persistencia en Session Storage
+
+### [Prompt API UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/prompt-api/SUMMARY.md) (`@nhiko/uca-prompt-api`)
+- **ID**: `prompt-api`
+- **Scopes**: Engine / Offscreen / Pages (`./engine`, `./engine/offscreen`, `./pages`, `./constants`, `./types`, `./schema`)
+- **AIM**: Orquestar el acceso a Chrome Built-in AI (Gemini Nano / LanguageModel) como UCA coordinando Service Worker y Offscreen a través de Communication
+- **Catalogs**: `Communication` (`@nhiko/capability-communication/engine`)
+- **Inputs**: `prompt-api.check-availability`, `prompt-api.download`, `prompt-api.infer`, `prompt-api.stream`, `prompt-api.abort`, `prompt-api.destroy`
+- **Outputs**: `prompt-api.availability`, `prompt-api.progress`, `prompt-api.inferred`, `prompt-api.stream-chunk`, `prompt-api.error`, `communication.set`
+
 ### [Onboarding UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/onboarding/SUMMARY.md) (`@nhiko/uca-onboarding`)
 - **ID**: `onboarding`
 - **Scopes**: Pages (`./pages`, `./constants`, `./schema`, `./types`)

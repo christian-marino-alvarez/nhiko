@@ -1,0 +1,250 @@
+import {
+  Uca,
+  type Cooky,
+  type Disposition,
+  type Signal,
+} from '@christian-marino-alvarez/uca-core';
+import {
+  Communication,
+  SignalType as CommunicationSignalType,
+  DataType as CommunicationDataType,
+  writeSignal,
+} from '@nhiko/capability-communication/engine';
+import {
+  ensureSharedOffscreenDocument,
+} from '@nhiko/capability-runtime/constants';
+import {
+  __ID__,
+  SignalType,
+  DataType,
+} from '../constants.mjs';
+import {
+  promptApiCheckAvailabilityPayloadSchema,
+  promptApiDownloadPayloadSchema,
+  promptApiInferPayloadSchema,
+  promptApiStreamPayloadSchema,
+  promptApiAbortPayloadSchema,
+  promptApiDestroyPayloadSchema,
+  promptApiAvailabilityResultSchema,
+  promptApiProgressResultSchema,
+  promptApiInferredResultSchema,
+  promptApiStreamChunkResultSchema,
+  promptApiErrorResultSchema,
+} from '../schema.mjs';
+import type {
+  PromptApiBody,
+  PromptApiInferPayload,
+  PromptApiStreamPayload,
+  PromptApiAvailabilityResult,
+  PromptApiProgressResult,
+  PromptApiInferredResult,
+  PromptApiStreamChunkResult,
+  PromptApiErrorResult,
+} from '../types.mjs';
+
+/**
+ * Prompt API UCA para Engine (Service Worker).
+ * Como UCA, cataloga Communication y orquesta peticiones hacia el documento Offscreen
+ * de forma reactiva y desacoplada respetando la invariante 1 Handler = 1 Pulso.
+ */
+export class PromptApiUca extends Uca<PromptApiBody> {
+  static readonly __ID__: string = __ID__;
+  static readonly AIM: string =
+    'Orquestar peticiones a Chrome Built-in AI LanguageModel desde Service Worker hacia Offscreen';
+
+  private unsubscribeListeners: Array<() => void> = [];
+
+  protected override catalog(): Cooky {
+    return [
+      this.addToCatalog(Communication, { source: `${this.id}:${Communication.__ID__}` }),
+    ];
+  }
+
+  static override disposition: Disposition<PromptApiBody> = {
+    aim: {
+      description: PromptApiUca.AIM,
+    },
+    reactTo: [
+      SignalType.CHECK_AVAILABILITY,
+      SignalType.DOWNLOAD,
+      SignalType.INFER,
+      SignalType.STREAM,
+      SignalType.ABORT,
+      SignalType.DESTROY,
+    ],
+    inputs: [
+      {
+        signal: SignalType.CHECK_AVAILABILITY,
+        type: DataType.CHECK_AVAILABILITY_PAYLOAD,
+        schema: promptApiCheckAvailabilityPayloadSchema,
+        description: 'Verificar disponibilidad de Prompt API vía Offscreen',
+        handler: PromptApiUca.prototype.handleCheckAvailability,
+      },
+      {
+        signal: SignalType.DOWNLOAD,
+        type: DataType.DOWNLOAD_PAYLOAD,
+        schema: promptApiDownloadPayloadSchema,
+        description: 'Solicitar descarga/warmup del modelo a Offscreen',
+        handler: PromptApiUca.prototype.handleDownload,
+      },
+      {
+        signal: SignalType.INFER,
+        type: DataType.INFER_PAYLOAD,
+        schema: promptApiInferPayloadSchema,
+        description: 'Despachar inferencia puntual a Offscreen',
+        handler: PromptApiUca.prototype.handleInfer,
+      },
+      {
+        signal: SignalType.STREAM,
+        type: DataType.STREAM_PAYLOAD,
+        schema: promptApiStreamPayloadSchema,
+        description: 'Despachar inferencia con streaming a Offscreen',
+        handler: PromptApiUca.prototype.handleStream,
+      },
+      {
+        signal: SignalType.ABORT,
+        type: DataType.ABORT_PAYLOAD,
+        schema: promptApiAbortPayloadSchema,
+        description: 'Abortar inferencia en curso',
+        handler: PromptApiUca.prototype.handleAbort,
+      },
+      {
+        signal: SignalType.DESTROY,
+        type: DataType.DESTROY_PAYLOAD,
+        schema: promptApiDestroyPayloadSchema,
+        description: 'Destruir sesión en Offscreen',
+        handler: PromptApiUca.prototype.handleDestroy,
+      },
+    ],
+    outputs: [
+      {
+        signal: SignalType.AVAILABILITY,
+        type: DataType.AVAILABILITY_RESULT,
+        schema: promptApiAvailabilityResultSchema,
+        description: 'Resultado de disponibilidad reportado por Offscreen',
+      },
+      {
+        signal: SignalType.PROGRESS,
+        type: DataType.PROGRESS_RESULT,
+        schema: promptApiProgressResultSchema,
+        description: 'Progreso de descarga reportado por Offscreen',
+      },
+      {
+        signal: SignalType.INFERRED,
+        type: DataType.INFERRED_RESULT,
+        schema: promptApiInferredResultSchema,
+        description: 'Texto inferido completado desde Offscreen',
+      },
+      {
+        signal: SignalType.STREAM_CHUNK,
+        type: DataType.STREAM_CHUNK_RESULT,
+        schema: promptApiStreamChunkResultSchema,
+        description: 'Chunk de streaming emitido desde Offscreen',
+      },
+      {
+        signal: SignalType.ERROR,
+        type: DataType.ERROR_RESULT,
+        schema: promptApiErrorResultSchema,
+        description: 'Error reportado por Prompt API',
+      },
+      {
+        signal: CommunicationSignalType.SET,
+        type: CommunicationDataType.SET_PAYLOAD,
+        description: 'Persistir en Session Storage',
+      },
+    ],
+  };
+
+  constructor(id: string = PromptApiUca.__ID__) {
+    super(id);
+  }
+
+  protected override onInnervated(): void {
+    super.onInnervated();
+    void ensureSharedOffscreenDocument();
+    this.setupResponseListeners();
+  }
+
+  private setupResponseListeners(): void {
+    const unsubAvail = Communication.addSignalListener<PromptApiAvailabilityResult>(
+      'prompt-api.availability',
+      (res) => {
+        this.pulse(SignalType.AVAILABILITY, res);
+      },
+    );
+
+    const unsubProg = Communication.addSignalListener<PromptApiProgressResult>(
+      'prompt-api.progress',
+      (res) => {
+        this.pulse(SignalType.PROGRESS, res);
+      },
+    );
+
+    const unsubInf = Communication.addSignalListener<PromptApiInferredResult>(
+      'prompt-api.inferred',
+      (res) => {
+        this.pulse(SignalType.INFERRED, res);
+      },
+    );
+
+    const unsubChunk = Communication.addSignalListener<PromptApiStreamChunkResult>(
+      'prompt-api.stream-chunk',
+      (res) => {
+        this.pulse(SignalType.STREAM_CHUNK, res);
+      },
+    );
+
+    const unsubErr = Communication.addSignalListener<PromptApiErrorResult>(
+      'prompt-api.error',
+      (res) => {
+        this.pulse(SignalType.ERROR, res);
+      },
+    );
+
+    this.unsubscribeListeners.push(
+      unsubAvail,
+      unsubProg,
+      unsubInf,
+      unsubChunk,
+      unsubErr,
+    );
+  }
+
+  // --- Handlers de entrada (1 Handler = 1 Acción / Pulso) ---
+
+  private handleCheckAvailability(signal: Signal): void {
+    void ensureSharedOffscreenDocument().then(() =>
+      writeSignal('prompt-api.request.check-availability', { timestamp: Date.now() }),
+    );
+  }
+
+  private handleDownload(signal: Signal): void {
+    void ensureSharedOffscreenDocument().then(() =>
+      writeSignal('prompt-api.request.download', { timestamp: Date.now() }),
+    );
+  }
+
+  private handleInfer(signal: Signal): void {
+    const payload = this.extractPayload<PromptApiInferPayload>(signal.value);
+    void ensureSharedOffscreenDocument().then(() =>
+      writeSignal('prompt-api.request.infer', payload ?? {}),
+    );
+  }
+
+  private handleStream(signal: Signal): void {
+    const payload = this.extractPayload<PromptApiStreamPayload>(signal.value);
+    void ensureSharedOffscreenDocument().then(() =>
+      writeSignal('prompt-api.request.stream', payload ?? {}),
+    );
+  }
+
+  private handleAbort(signal: Signal): void {
+    void writeSignal('prompt-api.request.abort', { timestamp: Date.now() });
+  }
+
+  private handleDestroy(signal: Signal): void {
+    void writeSignal('prompt-api.request.destroy', { timestamp: Date.now() });
+  }
+}
+
+export default PromptApiUca;
