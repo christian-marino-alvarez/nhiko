@@ -8,7 +8,8 @@
 - **Catalogs**:
   - `Communication` (`@nhiko/capability-communication/engine` / `engine/offscreen` / `pages`)
   - `LlmUca` (`@nhiko/uca-llm/engine` / `engine/offscreen`)
-- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.3`, `@nhiko/capability-communication@*`, `@nhiko/uca-llm@*`
+  - `OffscreenSpeechRecognition` (`@nhiko/capability-speech-recognition/engine/offscreen`, en Offscreen)
+- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.3`, `@nhiko/capability-communication@*`, `@nhiko/uca-llm@*`, `@nhiko/capability-speech-recognition@*`
 - **AIM**: Gestionar las acciones, habla, navegación y pensamiento del asistente cognitivo tanto en Engine como en Offscreen (ejecución autónoma y persistente) y Pages (proxy reactivo vía Session Storage)
 
 ## Catalogs
@@ -67,8 +68,10 @@
   - Inerva `LlmUca` y `Communication`.
 - **`./engine/offscreen` (`OffscreenAssistantUca`)**:
   - Corre en el documento Offscreen con acceso completo al DOM Window (Prompt API nativo o WASM).
-  - Inerva `OffscreenLlmUca` y `Communication`.
-  - Mapea de forma unificada `communication.changed` multiplexando eventos de Session Storage (`assistant.check-suitability`, `assistant.configure`, `assistant.download`, `assistant.prepare`) para garantizar que `uca-core` no descarte puertos subsiguientes.
+  - Inerva `OffscreenLlmUca`, `Communication` y `OffscreenSpeechRecognition`.
+  - Mapea de forma unificada `communication.changed` multiplexando eventos de Session Storage (`assistant.check-suitability`, `assistant.configure`, `assistant.download`, `assistant.prepare`, `assistant.listen`) para garantizar que `uca-core` no descarte puertos subsiguientes.
+  - Al recibir `assistant.listen`, emite `speech-recognition.start` hacia `OffscreenSpeechRecognition`.
+  - Recibe `speech-recognition.stream` y lo transforma con un `TransformStream`, registrando cada chunk de delta estable en `console.log`.
 - **`./pages` (`PagesAssistantUca`)**:
   - Corre en páginas de la extensión (ej. Setup o futuro PiP).
   - Inerva `Communication` y actúa como puente desacoplado hacia `OffscreenAssistantUca`.

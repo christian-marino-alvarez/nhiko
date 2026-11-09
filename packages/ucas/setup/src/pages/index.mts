@@ -246,6 +246,11 @@ export class SetupUca extends Uca<SetupBody> {
         type: AssistantDataType.PREPARE_PAYLOAD,
         description: 'Iniciar preparación del asistente',
       },
+      {
+        signal: AssistantSignalType.LISTEN,
+        type: AssistantDataType.LISTEN_PAYLOAD,
+        description: 'Solicitar al asistente que comience la escucha activa de voz',
+      },
     ],
   };
 
@@ -474,6 +479,18 @@ export class SetupUca extends Uca<SetupBody> {
       },
     });
     this.requestMicrophonePermission();
+  }
+
+  @onDispositionEqual('status', 'requesting-assistant-listen')
+  private onRequestingAssistantListen(): void {
+    console.log('[SetupUca] Permiso concedido. Solicitando a Assistant que inicie la escucha activa...');
+    this.pulse(AssistantSignalType.LISTEN, {
+      language: 'es-ES',
+      continuous: true,
+    });
+    this.updateDisposition({
+      status: 'mic-granted-paragraph',
+    });
   }
 
   @onDispositionEqual('status', 'mic-granted-paragraph')
@@ -776,7 +793,7 @@ export class SetupUca extends Uca<SetupBody> {
         stream.getTracks().forEach((track) => track.stop());
         this.updateDisposition({
           micGranted: true,
-          status: 'mic-granted-paragraph',
+          status: 'requesting-assistant-listen',
         });
       })
       .catch((err) => {

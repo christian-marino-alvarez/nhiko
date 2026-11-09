@@ -13,14 +13,15 @@ export const speechRecognitionStopPayloadSchema = z.object({}).optional();
 
 export const speechRecognitionAbortPayloadSchema = z.object({}).optional();
 
-export const speechRecognitionRawChunkResultSchema = z.object({
-  text: z.string(),
-  raw: z.string(),
+export const speechRecognitionChunkResultSchema = z.object({
+  delta: z.string(),
+  text: z.string().optional(),
+  accumulated: z.string().optional(),
   isFinal: z.boolean(),
-  resultIndex: z.number(),
-  confidence: z.number().optional(),
   timestamp: z.number(),
 });
+
+export const speechRecognitionRawChunkResultSchema = speechRecognitionChunkResultSchema;
 
 export const transcriptDeltaSchema = z.object({
   delta: z.string(),

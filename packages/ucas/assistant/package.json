@@ -14,6 +14,7 @@
   "peerDependencies": {
     "@christian-marino-alvarez/uca-core": "*",
     "@nhiko/capability-communication": "*",
+    "@nhiko/capability-speech-recognition": "*",
     "@nhiko/uca-llm": "*",
     "zod": "*"
   }
