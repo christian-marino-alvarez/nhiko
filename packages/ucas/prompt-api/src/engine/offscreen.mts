@@ -528,11 +528,12 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     return this.queueSessionOp(async () => {
       try {
         if (!this.activeSession) {
-          throw new Error('No hay sesión activa de Prompt API para append. Debe crearse previamente con CREATE_SESSION.');
+          console.warn('[OffscreenPromptApi] 🔄 Sesión no activa detectada en append. Recreando sesión automáticamente (retry)...');
+          await this.executeCreateSession({});
         }
 
         console.log('[OffscreenPromptApi] ➕ session.append con contenido:', payload.content);
-        if (typeof this.activeSession.append === 'function') {
+        if (typeof this.activeSession?.append === 'function') {
           try {
             await this.activeSession.append([{ role: payload.role ?? 'user', content: payload.content }]);
           } catch {
@@ -541,6 +542,12 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         }
       } catch (err: any) {
         console.warn('[OffscreenPromptApi] Error ejecutando append en session:', err);
+        this.activeSession = null;
+        this.pulse(SignalType.ERROR, {
+          operation: 'append',
+          message: err?.message ?? 'Fallo en append de session',
+          code: 'SESSION_APPEND_FAILED',
+        });
       }
     });
   }
@@ -552,7 +559,8 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
       try {
         if (!this.activeSession) {
-          throw new Error('No hay sesión activa de Prompt API para streaming. Debe crearse previamente con CREATE_SESSION.');
+          console.warn('[OffscreenPromptApi] 🔄 Sesión no activa detectada en stream. Recreando sesión automáticamente (retry)...');
+          await this.executeCreateSession({});
         }
 
         if (this.activeAbortController) {

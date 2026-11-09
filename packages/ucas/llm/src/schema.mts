@@ -77,6 +77,14 @@ export const llmDownloadPayloadSchema = z.object({
   model: z.string().optional(),
 });
 
+export const llmCreateSessionPayloadSchema = z.object({
+  systemInstruction: z.string().optional(),
+  language: z.string().optional(),
+  temperature: z.number().min(0).max(2).optional(),
+  topK: z.number().positive().optional(),
+  force: z.boolean().optional(),
+});
+
 export const llmInferPayloadSchema = z.object({
   prompt: z.string().min(1),
   intent: llmIntentSchema.optional(),
@@ -144,6 +152,12 @@ export const llmProgressResultSchema = z.object({
   percentage: z.number().min(0).max(100),
   loaded: z.number().optional(),
   total: z.number().optional(),
+});
+
+export const llmSessionCreatedResultSchema = z.object({
+  created: z.boolean(),
+  driver: llmDriverSchema,
+  timestamp: z.number(),
 });
 
 export const llmResponseResultSchema = z.object({

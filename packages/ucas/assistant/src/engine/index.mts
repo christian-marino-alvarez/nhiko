@@ -235,6 +235,12 @@ export class AssistantUca extends Uca<AssistantBody> {
         description: 'Reaccionar a un fallo del LLM regresando a estado waiting',
         handler: AssistantUca.prototype.handleLlmError,
       },
+      {
+        signal: LlmSignalType.SESSION_CREATED,
+        type: LlmDataType.SESSION_CREATED_RESULT,
+        description: 'Reacción a la confirmación de sesión creada en LLM',
+        handler: AssistantUca.prototype.handleLlmSessionCreated,
+      },
     ],
     outputs: [
       {
@@ -367,6 +373,11 @@ export class AssistantUca extends Uca<AssistantBody> {
         type: 'llm.stream.payload',
         description: 'Compartir ReadableStream de voz o disparar inferencia streaming en LLM',
       },
+      {
+        signal: LlmSignalType.CREATE_SESSION,
+        type: LlmDataType.CREATE_SESSION_PAYLOAD,
+        description: 'Solicitar creación explícita de sesión de LLM',
+      },
     ],
   };
 
@@ -425,10 +436,16 @@ export class AssistantUca extends Uca<AssistantBody> {
 
   private handlePrepare(signal: Signal): void {
     const payload = this.extractPayload<AssistantPreparePayload>(signal.value);
-    // Al preparar, consultamos disponibilidad y configuramos LLM con política local
-    this.pulse(LlmSignalType.AVAILABLE, {
-      force: true,
+    console.log('[AssistantUca] 🏗️ Preparando asistente: solicitando CREATE_SESSION a LLM...');
+    this.pulse(LlmSignalType.CREATE_SESSION, {
+      systemInstruction: payload?.systemInstruction,
+      language: payload?.language ?? this.body?.listenLanguage,
     });
+  }
+
+  private handleLlmSessionCreated(_signal: Signal): void {
+    console.log('[AssistantUca] ✅ Sesión de LLM confirmada. Marcando asistente como READY.');
+    this.updateDisposition({ status: 'ready' });
   }
 
   private handleSpeak(signal: Signal): void {

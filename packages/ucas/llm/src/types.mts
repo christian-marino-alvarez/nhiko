@@ -88,6 +88,8 @@ export interface LlmBody {
   endpoint?: string;
   systemInstruction?: string;
   language?: string;
+  sessionRequested?: boolean;
+  sessionCreated?: boolean;
   downloadProgress?: number;
   downloadLoaded?: number;
   downloadTotal?: number;
@@ -118,6 +120,14 @@ export interface LlmAvailablePayload {
 
 export interface LlmDownloadPayload {
   model?: string;
+}
+
+export interface LlmCreateSessionPayload {
+  systemInstruction?: string;
+  language?: string;
+  temperature?: number;
+  topK?: number;
+  force?: boolean;
 }
 
 export interface LlmInferPayload {
@@ -178,6 +188,12 @@ export interface LlmProgressResult {
   percentage: number;
   loaded?: number;
   total?: number;
+}
+
+export interface LlmSessionCreatedResult {
+  created: boolean;
+  driver: LlmDriverValue;
+  timestamp: number;
 }
 
 export interface LlmResponseResult {

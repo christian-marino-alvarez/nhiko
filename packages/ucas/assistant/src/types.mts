@@ -24,6 +24,7 @@ export interface AssistantDownloadPayload {
 
 export interface AssistantPreparePayload {
   language?: string;
+  systemInstruction?: string;
 }
 
 export interface AssistantSpeakPayload {

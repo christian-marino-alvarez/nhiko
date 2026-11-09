@@ -11,6 +11,7 @@ export const assistantDownloadPayloadSchema = z.object({
 
 export const assistantPreparePayloadSchema = z.object({
   language: z.string().optional(),
+  systemInstruction: z.string().optional(),
 });
 
 export const assistantSpeakPayloadSchema = z.object({

@@ -17,8 +17,9 @@
 - `SignalType.CONFIGURE` = `"llm.configure"`
 - `SignalType.AVAILABLE` = `"llm.available"`
 - `SignalType.DOWNLOAD` = `"llm.download"`
+- `SignalType.CREATE_SESSION` = `"llm.create-session"` (crear explícitamente la sesión del modelo de lenguaje)
 - `SignalType.INFER` = `"llm.infer"`
-- `SignalType.STREAM` = `"llm.stream"` (recibe `prompt` o `ReadableStream` de entrada con chunks parciales/finales)
+- `SignalType.STREAM` = `"llm.stream"` (recibe exclusivamente `ReadableStream` de entrada con chunks parciales/finales; inferencias con prompt corresponden a `llm.infer`)
 - `SignalType.TOOL_RESULT` = `"llm.tool-result"`
 - `SignalType.CANCEL` = `"llm.cancel"`
 - `SignalType.CLEAR` = `"llm.clear"`
@@ -27,8 +28,9 @@
 ### Outputs:
 - `SignalType.STATUS` = `"llm.status"`
 - `SignalType.PROGRESS` = `"llm.progress"`
+- `SignalType.SESSION_CREATED` = `"llm.session-created"` (notificación de sesión creada y lista)
 - `SignalType.RESPONSE` = `"llm.response"`
-- `SignalType.STREAM_CHUNK` = `"llm.stream"`
+- `SignalType.STREAM_CHUNK` = `"llm.stream-chunk"`
 - `SignalType.CALL` = `"llm.call"`
 - `SignalType.TOKENS` = `"llm.tokens"`
 - `SignalType.ERROR` = `"llm.error"`
@@ -38,7 +40,7 @@
   - Corre en el Service Worker.
   - Inerva `Communication`, `StreamTransformer` y `PromptApiUca`.
   - Reacciona a `prompt-api.session-created` marcando la sesión activa como lista y orquesta `prompt-api.create-session` antes de emitir appends o streams.
-  - Reacciona a `llm.stream`: si recibe un `ReadableStream`, lo consume iterativamente. Por cada chunk parcial (`!chunk.isFinal`), efectúa un append al contexto (`prompt-api.append`); al recibir el chunk final (`chunk.isFinal === true`), ejecuta la inferencia en streaming (`prompt-api.stream`). Si ya existe un stream en ejecución (`status === STREAMING`), aborta reactivamente la inferencia previa mediante `prompt-api.abort` y cancelación de reader antes de iniciar la nueva. Si recibe un prompt directo, ejecuta directamente la inferencia.
+  - Reacciona a `llm.stream`: consume exclusivamente el `ReadableStream` de entrada iterativamente. Por cada chunk parcial (`!chunk.isFinal`), efectúa un append al contexto (`prompt-api.append`); al recibir el chunk final (`chunk.isFinal === true`), ejecuta la inferencia en streaming (`prompt-api.stream`). Si ya existe un stream en ejecución (`status === STREAMING`), aborta reactivamente la inferencia previa mediante `prompt-api.abort` y cancelación de reader antes de iniciar la nueva. Invocaciones con prompt directo corresponden al input `llm.infer`.
   - Reacciona a `prompt-api.streamed` consumiendo el `ReadableStream` de Prompt API y trazando cada chunk en consola.
 - **`./engine/offscreen` (`OffscreenLlmUca`)**:
   - Corre directamente en el documento Offscreen.

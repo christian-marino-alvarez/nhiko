@@ -39,6 +39,7 @@
 - `SignalType.NAVIGATE` = `"assistant.navigate"`
 - `SignalType.LISTEN` = `"assistant.listen"`
 - `SignalType.APPEND` = `"assistant.append"`
+- `LlmSignalType.SESSION_CREATED` = `"llm.session-created"`
 
 ### Salidas de estado y ciclo de vida (Outputs):
 - `SignalType.SUITABILITY` = `"assistant.suitability"`
@@ -62,6 +63,7 @@
 - `SignalType.CALL` = `"assistant.call"`
 - `SignalType.ERROR` = `"assistant.error"`
 - `LlmSignalType.STREAM` = `"llm.stream"`
+- `LlmSignalType.CREATE_SESSION` = `"llm.create-session"`
 
 ## Scopes
 - **`./engine` (`AssistantUca`)**:

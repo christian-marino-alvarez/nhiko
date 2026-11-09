@@ -253,11 +253,6 @@ export class SetupUca extends Uca<SetupBody> {
         type: AssistantDataType.PREPARE_PAYLOAD,
         description: 'Iniciar preparación del asistente',
       },
-      {
-        signal: AssistantSignalType.LISTEN,
-        type: AssistantDataType.LISTEN_PAYLOAD,
-        description: 'Solicitar al asistente que comience la escucha activa de voz',
-      },
     ],
   };
 
@@ -470,9 +465,9 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
-  @onDispositionEqual('status', 'requesting-mic')
-  private onRequestingMic(): void {
-    console.log('[SetupUca] Solicitando permiso de micrófono al navegador...');
+  @onDispositionEqual('status', 'requesting-mic-action')
+  private onRequestingMicAction(): void {
+    console.log('[SetupUca] Cambiando botón a estado de solicitud de permiso...');
     this.disableActionButtonDom();
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
@@ -486,19 +481,12 @@ export class SetupUca extends Uca<SetupBody> {
         disabled: 'true',
       },
     });
-    this.requestMicrophonePermission();
   }
 
-  @onDispositionEqual('status', 'requesting-assistant-listen')
-  private onRequestingAssistantListen(): void {
-    console.log('[SetupUca] Permiso concedido. Solicitando a Assistant que inicie la escucha activa...');
-    this.pulse(AssistantSignalType.LISTEN, {
-      language: 'es-ES',
-      continuous: true,
-    });
-    this.updateDisposition({
-      status: 'mic-granted-paragraph',
-    });
+  @onDispositionEqual('status', 'requesting-mic')
+  private onRequestingMic(): void {
+    console.log('[SetupUca] Solicitando permiso de micrófono al navegador...');
+    this.requestMicrophonePermission();
   }
 
   @onDispositionEqual('status', 'mic-granted-paragraph')
@@ -653,6 +641,7 @@ export class SetupUca extends Uca<SetupBody> {
       'start-download-action': 'start-download-paragraph',
       'model-ready-action': 'ready-model',
       'mic-action': 'ready-to-request-mic',
+      'requesting-mic-action': 'requesting-mic',
       'mic-granted-action': 'ready-to-explore',
       'mic-denied-action': 'ready-to-request-mic',
       're-explore-action': 'ready-to-explore',
@@ -725,7 +714,7 @@ export class SetupUca extends Uca<SetupBody> {
     const CLICK_TRANSITIONS: Record<string, string> = {
       'ready-to-download': 'start-download-action',
       'ready-model': 'mic-heading',
-      'ready-to-request-mic': 'requesting-mic',
+      'ready-to-request-mic': 'requesting-mic-action',
       'ready-to-explore': 'completed',
     };
     const nextStatus = CLICK_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
@@ -829,7 +818,7 @@ export class SetupUca extends Uca<SetupBody> {
         stream.getTracks().forEach((track) => track.stop());
         this.updateDisposition({
           micGranted: true,
-          status: 'requesting-assistant-listen',
+          status: 'mic-granted-paragraph',
         });
       })
       .catch((err) => {
@@ -896,11 +885,15 @@ export class SetupUca extends Uca<SetupBody> {
     };
   }
 
-  private resolveAssistantConfigurationPayload() {
+  private resolveSystemLanguage(): string {
     const rawLanguage = typeof navigator !== 'undefined' ? navigator.language : 'es';
     const primary = rawLanguage.split('-')[0].toLowerCase() || 'es';
     const supported = ['de', 'en', 'es', 'fr', 'ja'];
-    const language = supported.includes(primary) ? primary : 'es';
+    return supported.includes(primary) ? primary : 'es';
+  }
+
+  private resolveAssistantConfigurationPayload() {
+    const language = this.resolveSystemLanguage();
 
     const systemInstructions: Record<string, string> = {
       es: 'Eres Nhiko, el asistente local de búsqueda y comparación de viviendas. Responde siempre única y exclusivamente en español. Nunca traduzcas tus respuestas ni incluyas texto en otros idiomas.',
