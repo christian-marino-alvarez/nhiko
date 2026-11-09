@@ -12,6 +12,7 @@ export enum SignalType {
   RENDERED = 'setup.rendered',
   SAVE = 'setup.save',
   EVENT = 'setup.event',
+  PIP_CLOSED = 'setup.pip-closed',
 }
 
 export interface SetupRenderPayload {

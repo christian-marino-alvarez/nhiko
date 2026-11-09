@@ -152,6 +152,16 @@ export class EngineRuntime extends Runtime {
       const api = extensionApi();
       // Prevent external URLs: only packaged extension pages are allowed.
       const url = api.runtime.getURL(path.replace(/^\/+/, ''));
+      const existingTabs = await api.tabs.query({ url });
+      if (existingTabs && existingTabs.length > 0 && existingTabs[0].id !== undefined) {
+        const tab = existingTabs[0];
+        await api.tabs.update(tab.id, { active: true });
+        if (tab.windowId !== undefined && api.windows?.update) {
+          await api.windows.update(tab.windowId, { focused: true });
+        }
+        this.pulse(SignalType.PAGE_OPENED, { path, tabId: tab.id });
+        return;
+      }
       const tab = await api.tabs.create({ url });
       this.pulse(SignalType.PAGE_OPENED, { path, tabId: tab.id });
     } catch (error) {

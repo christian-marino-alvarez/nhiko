@@ -18,9 +18,11 @@
 - `SignalType.RENDER` = `"setup.render"`
 - `SignalType.RENDERED` = `"setup.rendered"`
 - `SignalType.EVENT` = `"setup.event"`
+- `SignalType.PIP_CLOSED` = `"setup.pip-closed"`
 
 ## Disposition Inputs (`inputs`)
 - `SignalType.RENDER`: Solicitar renderizado del panel de configuración
+- `SignalType.PIP_CLOSED`: Ventana Document PiP cerrada, reactivar botón con "Volver a explorar"
 - `card.created`: Tarjeta creada en el DOM, renderizar logo dentro de ella
 - `picture.created`: Logotipo creado en el DOM, renderizar encabezado
 - `heading.created`: Encabezado creado en el DOM, continuar con párrafo
@@ -62,4 +64,4 @@
   4. **Modelo listo**: Al completarse (100% / estado `ready`), el botón pasa a **"Continuar"** habilitado con estilo de marca y el párrafo anuncia "¡Modelo preparado para su uso óptimo!".
   5. **Paso de permiso de micrófono**: Al hacer clic en "Continuar", se oculta la barra de progreso, el encabezado cambia a "Permiso de micrófono", el párrafo explica la necesidad del micrófono y el botón pasa a **"Permitir micrófono"**.
   6. **Resolución de permiso**: Al hacer clic en "Permitir micrófono", se solicita acceso con `navigator.mediaDevices.getUserMedia({ audio: true })`. Al ser concedido, se liberan las pistas temporales (`track.stop()`), el párrafo confirma la configuración y el botón pasa a **"Comenzar a explorar"**.
-  7. **Comienzo**: Al hacer clic en "Comenzar a explorar", se emite `setup.event` para avanzar a la experiencia principal de la aplicación.
+  7. **Comienzo y reapertura**: Al hacer clic en "Comenzar a explorar", se emite `setup.event` para abrir la ventana Document PiP. Si la ventana PiP se cierra, se recibe `setup.pip-closed`, transitando a `re-explore-action`, actualizando el botón a **"Volver a explorar"** habilitado en color de marca, listo para reabrir PiP sin reiniciar el ciclo. Si se renderiza con `actionLabel: 'Volver a explorar'`, se monta directamente en estado listo sin barra de progreso ni comprobación redundante.

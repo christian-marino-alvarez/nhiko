@@ -159,6 +159,11 @@ export class PageAppUca extends Uca<PageBody> {
         description: 'Iniciar renderizado de la configuración en la página',
       },
       {
+        signal: SetupSignalType.PIP_CLOSED,
+        type: PAGE_DATA_TYPE.NOTIFICATION,
+        description: 'Notificar a Setup que la ventana PiP se ha cerrado',
+      },
+      {
         signal: DocumentPipSignalType.OPEN,
         type: DocumentPipDataType.OPEN_PAYLOAD,
         schema: documentPipOpenPayloadSchema,
@@ -196,10 +201,18 @@ export class PageAppUca extends Uca<PageBody> {
     const context = this.extractPayload<BrowserContext>(signal.value);
     console.log('[PageAppUca] Browser DETECTED:', context);
     if (context) {
+      let isCompleted = false;
+      try {
+        isCompleted =
+          typeof window !== 'undefined' &&
+          window.localStorage?.getItem('nhiko.setup.completed') === 'true';
+      } catch {
+        isCompleted = false;
+      }
       this.updateDisposition({
         online: context.online,
         browser: context,
-        step: 'onboarding',
+        step: isCompleted ? 'ready' : 'onboarding',
       });
     }
   }
@@ -260,6 +273,7 @@ export class PageAppUca extends Uca<PageBody> {
 
   private handleDocumentPipClosed(): void {
     console.log('[PageAppUca] Ventana Document PiP cerrada');
+    this.pulse(SetupSignalType.PIP_CLOSED, {});
   }
 
   @onDispositionEqual('step', 'onboarding')
@@ -283,10 +297,44 @@ export class PageAppUca extends Uca<PageBody> {
 
   @onDispositionEqual('step', 'ready')
   private onStartReady(): void {
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage?.setItem('nhiko.setup.completed', 'true');
+      }
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
     this.pulse(CommunicationSignalType.SET, {
       event: 'nhiko.setup.completed',
       value: { setupCompleted: true, timestamp: Date.now() },
     });
+
+    const hasCard =
+      typeof document !== 'undefined' &&
+      Boolean(document.getElementById('setup-card'));
+    if (!hasCard) {
+      const appEl =
+        typeof document !== 'undefined' ? document.getElementById('app') : null;
+      if (appEl) {
+        appEl.innerHTML = '';
+      }
+      this.pulse(SetupSignalType.RENDER, {
+        parentTo: '#app',
+        actionLabel: 'Volver a explorar',
+        message: '¡Todo listo para explorar viviendas con Nhiko!',
+      });
+    }
+
+    if (
+      typeof window !== 'undefined' &&
+      (window as any).documentPictureInPicture?.window
+    ) {
+      try {
+        (window as any).documentPictureInPicture.window.focus();
+      } catch {
+        // focus can fail if window is closing
+      }
+    }
   }
 
   @onDispositionChanged<boolean>('online')

@@ -39,9 +39,14 @@
 - `onboarding.event`: Evento del usuario en Onboarding (ej. clic en Comenzar) transicionando a Setup
 - `setup.rendered`: Notifica que la vista de configuración se ha renderizado
 - `setup.event`: Evento del usuario en Setup (clic en Comenzar a explorar), abriendo la ventana flotante Document Picture-in-Picture con la página de diálogo del asistente
+- `document-pip.opened`: Notifica que la ventana flotante Document PiP se ha abierto con éxito
+- `document-pip.closed`: Notifica que la ventana flotante Document PiP se ha cerrado, emitiendo `setup.pip-closed` para actualizar el botón a "Volver a explorar"
 
 ## Document Picture-in-Picture & Diálogo del Asistente
-- Al pulsar **"Comenzar a explorar"** en Setup, `PageAppUca` emite directamente `DocumentPipSignalType.OPEN` (`document-pip.open`), abriendo la ventana flotante `documentPictureInPicture.requestWindow({ width: 380, height: 480 })` en el gesto de usuario sin requerir un paso o pantalla intermedia en la página principal.
+- Al pulsar **"Comenzar a explorar"** o **"Volver a explorar"** en Setup, `PageAppUca` emite directamente `DocumentPipSignalType.OPEN` (`document-pip.open`), abriendo la ventana flotante `documentPictureInPicture.requestWindow({ width: 380, height: 480 })` en el gesto de usuario sin requerir un paso o pantalla intermedia en la página principal.
+- Si la ventana PiP ya se encontraba abierta en Chromium, `DocumentPip` enfoca y actualiza la ventana existente sin arrojar excepciones `DOMException`.
+- Al cerrarse la ventana PiP, `PageAppUca` emite `setup.pip-closed` a `SetupUca`, lo que reactiva el botón como **"Volver a explorar"** en estado listo.
+- **Persistencia de sesión**: `PageAppUca` almacena `nhiko.setup.completed` en `localStorage` al alcanzar el estado listo. Al pulsar el icono de la extensión en la barra de herramientas o recargar la página, se monta directamente en el paso listo (`step: 'ready'`) mostrando el botón "Volver a explorar" sin forzar al usuario a pasar nuevamente por onboarding o descargas.
 - La Capability `@nhiko/capability-document-pip` gestiona la interfaz estilizada con la marca Nhiko:
   - Encabezado con logotipo, título y píldora de estado `🎙️ Escuchando...` (con animación de pulso).
   - Contenedor de diálogo con mensaje de bienvenida del Asistente.
@@ -55,6 +60,9 @@
 - `BrowserSignalType.DETECT` (`"browser.detect"`): Requests immediate browser snapshot in `onReady()`
 - `onboarding.render`: Pulso para renderizar la bienvenida
 - `setup.render`: Pulso para renderizar la configuración
+- `setup.pip-closed`: Pulso emitido a Setup cuando se cierra la ventana flotante Document PiP
+- `document-pip.open`: Pulso para solicitar la apertura de la ventana Document PiP
+- `document-pip.update`: Pulso para actualizar el contenido o la transcripción en Document PiP
 
 ## Body Schema (`bodySchema`)
 - **Engine**: `{ online?: boolean, browser?: BrowserContext, reason?: string, setupCompleted?: boolean }`

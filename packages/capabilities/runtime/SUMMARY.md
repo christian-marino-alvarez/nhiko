@@ -29,7 +29,7 @@
 ## Disposition Inputs (`inputs`)
 | Signal | Handler | DataType | Schema | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `SignalType.OPEN_PAGE` | `handleOpenPage` | `DataType.OPEN_PAGE` | `openPageSchema` | Request opening or focusing an extension page tab |
+| `SignalType.OPEN_PAGE` | `handleOpenPage` | `DataType.OPEN_PAGE` | `openPageSchema` | Abre o enfoca una pestaña existente con la página interna de la extensión, activando su ventana sin duplicar pestañas |
 | `SignalType.ENSURE_OFFSCREEN` | `handleEnsureOffscreen` | `DataType.ENSURE_OFFSCREEN` | `ensureOffscreenSchema` | Asegurar la existencia del documento offscreen con las reasons requeridas |
 
 ## Disposition Outputs (`outputs`)

@@ -27,7 +27,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 ### [Runtime](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/runtime/SUMMARY.md) (`@nhiko/capability-runtime`)
 - **ID**: `runtime`
 - **Scopes**: Engine / Offscreen / Pages / Shard (`./engine`, `./pages`, `./shard`, `./constants`, `./types`, `./schema`)
-- **AIM**: Monitor and dispatch extension lifecycle events, action clicks, page navigation, and manage offscreen document
+- **AIM**: Monitor and dispatch extension lifecycle events, action clicks, page navigation with tab reuse/focus, and manage offscreen document
 - **Inputs**: `runtime.open-page` (`handleOpenPage`), `runtime.ensure-offscreen` (`handleEnsureOffscreen`)
 - **Outputs**: `runtime.icon.clicked`, `runtime.installed`, `runtime.updated`, `runtime.page-opened`, `runtime.offscreen-ready`, `runtime.error`
 
@@ -86,11 +86,11 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
   - In Pages: `Browser`, `Communication`, `DocumentPip`, `PagesTelemetry`, `OnboardingUca`, `SetupUca`
 - **Reactions**:
   - In Engine: `browser.detected`, `browser.online`, `browser.offline`, `runtime.installed`, `runtime.icon.clicked`, `communication.changed`
-  - In Pages: `browser.detected`, `browser.online`, `browser.offline`, `communication.changed`, `onboarding.rendered`, `onboarding.event`, `setup.rendered`, `setup.event` (abriendo la ventana flotante Document Picture-in-Picture con la página de diálogo de Asistente y transcripción de voz en streaming con ventana deslizante de 2 líneas)
+  - In Pages: `browser.detected`, `browser.online`, `browser.offline`, `communication.changed`, `onboarding.rendered`, `onboarding.event`, `setup.rendered`, `setup.event` (abriendo la ventana flotante Document Picture-in-Picture con la página de diálogo de Asistente y transcripción de voz en streaming con ventana deslizante de 2 líneas), `document-pip.opened`, `document-pip.closed` (emitiendo `setup.pip-closed` para actualizar el botón a "Volver a explorar")
 - **Emissions**:
   - In Engine: `browser.detect`, `runtime.open-page`, `communication.get`, `communication.set`
-  - In Pages: `browser.detect`, `communication.set`, `onboarding.render`, `setup.render`
-- **Decorators**: `@onDispositionChanged('online')` para sincronización en Engine/Page, `@onDispositionEqual('reason', 'install')` en Engine para apertura de página en instalación aislada de `handleInstalled`, `@onDispositionEqual('step', 'ready')` en Page para persistir setup completado y mostrar la vista principal.
+  - In Pages: `browser.detect`, `communication.set`, `onboarding.render`, `setup.render`, `setup.pip-closed`, `document-pip.open`, `document-pip.update`
+- **Decorators**: `@onDispositionChanged('online')` para sincronización en Engine/Page, `@onDispositionEqual('reason', 'install')` en Engine para apertura de página en instalación aislada de `handleInstalled`, `@onDispositionEqual('step', 'ready')` en Page para persistir setup completado en `localStorage` y montar directamente la tarjeta en estado listo ("Volver a explorar").
 
 ### [Assistant UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/assistant/SUMMARY.md) (`@nhiko/uca-assistant`)
 - **ID**: `assistant` (Engine / Pages) / `offscreen-assistant` (Offscreen)
@@ -157,9 +157,9 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Scopes**: Pages (`./pages`, `./constants`, `./schema`, `./types`)
 - **AIM**: Mostrar y gestionar en Page las configuraciones necesarias para poder comenzar nhiko
 - **Catalogs**: `Card`, `Picture`, `Heading`, `Paragraph`, `Action`, `PagesAssistantUca`
-- **Inputs**: `setup.render`, `card.created`, `picture.created`, `heading.created`, `heading.updated`, `paragraph.created`, `paragraph.updated`, `action.created`, `action.updated`, `action.event`, `assistant.suitability`, `assistant.progress`, `assistant.available`, `assistant.ready`, `assistant.stream`
+- **Inputs**: `setup.render`, `setup.pip-closed`, `card.created`, `picture.created`, `heading.created`, `heading.updated`, `paragraph.created`, `paragraph.updated`, `action.created`, `action.updated`, `action.event`, `assistant.suitability`, `assistant.progress`, `assistant.available`, `assistant.ready`, `assistant.stream`
 - **Outputs**: `card.render`, `picture.render`, `heading.render`, `heading.update`, `paragraph.render`, `paragraph.update`, `action.render`, `action.update`, `setup.rendered`, `setup.event`, `assistant.check-suitability`, `assistant.configure`, `assistant.download`, `assistant.prepare`
-- **Decorators**: `@onDispositionEqual('status', value)` para orquestar el flujo secuencial en fases sin `if/else` (1 Handler = 1 Pulso): comprobación de viabilidad -> botón activo "Comenzar carga de modelo" -> inicialización/descarga (barra 100% si es `readily`) con botón "Configurando modelo..." -> activación del botón "Continuar" al alcanzar estado `ready` -> paso de permiso de micrófono ("Permitir micrófono" vía `getUserMedia`) -> confirmación y activación del botón final "Comenzar a explorar".
+- **Decorators**: `@onDispositionEqual('status', value)` para orquestar el flujo secuencial en fases sin `if/else` (1 Handler = 1 Pulso): comprobación de viabilidad -> botón activo "Comenzar carga de modelo" -> inicialización/descarga (barra 100% si es `readily`) con botón "Configurando modelo..." -> activación del botón "Continuar" al alcanzar estado `ready` -> paso de permiso de micrófono ("Permitir micrófono" vía `getUserMedia`) -> confirmación y activación del botón final "Comenzar a explorar" -> reapertura inmediata vía `setup.pip-closed` a "Volver a explorar" o renderizado directo en estado listo.
 
 ### [Card](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/card/SUMMARY.md) (`@nhiko/uca-card`)
 - **ID**: `card`

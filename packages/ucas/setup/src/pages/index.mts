@@ -65,6 +65,7 @@ export class SetupUca extends Uca<SetupBody> {
     },
     reactTo: [
       SignalType.RENDER,
+      SignalType.PIP_CLOSED,
       CardSignalType.CREATED,
       PictureSignalType.CREATED,
       HeadingSignalType.CREATED,
@@ -87,6 +88,12 @@ export class SetupUca extends Uca<SetupBody> {
         schema: setupRenderPayloadSchema,
         description: 'Solicitar renderizado del panel de configuración',
         handler: SetupUca.prototype.handleRender,
+      },
+      {
+        signal: SignalType.PIP_CLOSED,
+        type: DataType.BODY,
+        description: 'Ventana PiP cerrada, reactivar botón con Volver a explorar',
+        handler: SetupUca.prototype.handlePipClosed,
       },
       {
         signal: AssistantSignalType.SUITABILITY,
@@ -350,17 +357,18 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', 'rendering-action')
   private onRenderAction(): void {
+    const isReExplore = this.body?.actionLabel === 'Volver a explorar';
     this.pulse(ActionSignalType.RENDER, {
       elementId: ACTION_ELEMENT_ID,
       parentTo: `#${CARD_ELEMENT_ID}`,
-      content: 'Comprobando compatibilidad...',
+      content: isReExplore ? 'Volver a explorar' : 'Comprobando compatibilidad...',
       qualities: {
-        surface: 'muted',
+        surface: isReExplore ? 'brand' : 'muted',
         textColor: 'dark',
         shape: 'full',
       },
       attributes: {
-        disabled: 'true',
+        disabled: isReExplore ? undefined : 'true',
       },
       events: ['click'],
     });
@@ -547,12 +555,36 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
+  @onDispositionEqual('status', 're-explore-action')
+  private onReExploreAction(): void {
+    console.log('[SetupUca] Reactivando botón para volver a explorar...');
+    this.activateActionButtonDom();
+    this.pulse(ActionSignalType.UPDATE, {
+      elementId: ACTION_ELEMENT_ID,
+      content: 'Volver a explorar',
+      qualities: {
+        surface: 'brand' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: undefined,
+      },
+    });
+  }
+
   @onDispositionEqual('status', 'completed')
   private onCompleted(): void {
     console.log('[SetupUca] Botón Comenzar a explorar pulsado por el usuario, emitiendo setup.event');
     this.pulse(SignalType.EVENT, {
       action: 'click',
       elementId: ACTION_ELEMENT_ID,
+    });
+  }
+
+  private handlePipClosed(): void {
+    this.updateDisposition({
+      status: 're-explore-action',
     });
   }
 
@@ -585,7 +617,9 @@ export class SetupUca extends Uca<SetupBody> {
   }
 
   private handleParagraphCreated(): void {
-    this.mountProgressBar();
+    if (this.body?.actionLabel !== 'Volver a explorar') {
+      this.mountProgressBar();
+    }
     this.updateDisposition({
       status: 'rendering-action',
     });
@@ -607,8 +641,9 @@ export class SetupUca extends Uca<SetupBody> {
   }
 
   private handleActionCreated(): void {
+    const isReExplore = this.body?.actionLabel === 'Volver a explorar';
     this.updateDisposition({
-      status: 'checking-suitability',
+      status: isReExplore ? 'ready-to-explore' : 'checking-suitability',
     });
   }
 
@@ -620,6 +655,7 @@ export class SetupUca extends Uca<SetupBody> {
       'mic-action': 'ready-to-request-mic',
       'mic-granted-action': 'ready-to-explore',
       'mic-denied-action': 'ready-to-request-mic',
+      're-explore-action': 'ready-to-explore',
     };
     const nextStatus = ACTION_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
     this.updateDisposition({
