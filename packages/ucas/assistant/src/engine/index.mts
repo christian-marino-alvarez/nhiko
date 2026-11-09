@@ -364,10 +364,12 @@ export class AssistantUca extends Uca<AssistantBody> {
       },
       {
         signal: LlmSignalType.APPEND,
+        type: 'llm.append.payload',
         description: 'Anexar fragmento de texto delta a la sesión activa de LLM',
       },
       {
         signal: LlmSignalType.STREAM,
+        type: 'llm.stream.payload',
         description: 'Disparar inferencia streaming en LLM al confirmarse el último chunk',
       },
     ],

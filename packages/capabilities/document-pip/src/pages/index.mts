@@ -311,6 +311,15 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     const doc = pip.document;
     doc.title = title;
 
+    let favicon = doc.querySelector('link[rel="icon"]') as HTMLLinkElement | null;
+    if (!favicon) {
+      favicon = doc.createElement('link');
+      favicon.rel = 'icon';
+      doc.head.appendChild(favicon);
+    }
+    favicon.type = 'image/svg+xml';
+    favicon.href = NHIKO_LOGO_DATA_URI;
+
     const styleEl = doc.createElement('style');
     styleEl.textContent = `
       * { box-sizing: border-box; margin: 0; padding: 0; }

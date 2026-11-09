@@ -69,7 +69,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 ### [DocumentPip](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/document-pip/SUMMARY.md) (`@nhiko/capability-document-pip`)
 - **ID**: `document-pip`
 - **Scopes**: Pages (`./pages`, `./constants`, `./types`, `./schema`)
-- **AIM**: Encapsular la API de Document Picture-in-Picture (`documentPictureInPicture.requestWindow`) para abrir, actualizar y cerrar ventanas flotantes en el contexto de páginas de extensión, gestionando el ciclo de vida, estilos y renderizado de la ventana PiP con diálogo del asistente y streaming de transcripción con ventana deslizante de 2 líneas
+- **AIM**: Encapsular la API de Document Picture-in-Picture (`documentPictureInPicture.requestWindow`) para abrir, actualizar y cerrar ventanas flotantes en el contexto de páginas de extensión, gestionando el ciclo de vida, estilos, favicon y renderizado de la ventana PiP con el isotipo oficial de Nhiko (bicolor navy/gold sobre squircle alabastro), diálogo del asistente y streaming de transcripción con ventana deslizante de 2 líneas
 - **Inputs**: `document-pip.open` (`handleOpen`), `document-pip.update` (`handleUpdate`), `document-pip.close` (`handleClose`)
 - **Outputs**: `document-pip.opened`, `document-pip.updated`, `document-pip.closed`, `document-pip.error`
 

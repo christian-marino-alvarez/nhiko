@@ -49,5 +49,6 @@
   - Acumula deltas de voz en `currentInterim` y proyecta el `preview` provisional de forma inmediata en la línea activa.
   - Al recibir `isFinal: true`, añade la frase final a `lines` y descarta frases antiguas si `lines.length > 2` (`shift()`), limpiando el `preview`.
   - Renderiza en el DOM de la ventana PiP como máximo 2 líneas (línea anterior y línea activa en tiempo real sin latencia).
+- **Brand Identity & Iconography**: Utiliza el logotipo isotipo vectorial oficial de Nhiko (`NHIKO_LOGO_SVG` / `NHIKO_LOGO_DATA_URI`) con esquinas squircle alabastro (#FAF8F5), ligaduras 'nh' en Deep Architectural Navy (#14213D) y Warm Champagne Gold (#C89B5E), inyectado tanto en el encabezado de diálogo (`.brand img`) como en el favicon dinámico de la ventana PiP (`link[rel="icon"]`).
 - **1 Handler = 1 Pulse**: Cada manejador emite un único pulso hacia el bus.
 
