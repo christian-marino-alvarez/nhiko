@@ -97,6 +97,7 @@ export interface AssistantConfigurePayload {
   intent?: 'auto' | 'fast' | 'conversational' | 'reasoning' | 'tooling' | 'private';
   policy?: 'auto' | 'local-only' | 'local-first' | 'remote-only';
   systemInstruction?: string;
+  language?: string;
 }
 
 export interface AssistantAppendPayload {

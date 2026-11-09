@@ -124,7 +124,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
   private streamController: ReadableStreamDefaultController<TranscriptDelta> | null =
     null;
   private silenceTimer: any = null;
-  private readonly SILENCE_DEBOUNCE_MS = 1400;
+  private readonly SILENCE_DEBOUNCE_MS = 1000;
   private recognizerInstance: any = null;
   private shouldKeepListening: boolean = false;
   private accumulatedStableText: string = '';

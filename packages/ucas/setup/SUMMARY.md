@@ -50,7 +50,7 @@
 - `SignalType.RENDERED`: Notificar que el panel de configuración se ha renderizado completamente
 - `SignalType.EVENT`: Notificar eventos de interacción en el panel de configuración
 - `assistant.check-suitability`: Consultar viabilidad del navegador/PC para ejecutar Nhiko
-- `assistant.configure`: Configurar política (local-only) e intención (fast) en el asistente
+- `assistant.configure`: Configurar política (local-only), intención (fast), idioma exclusivo del navegador (navigator.language normalizado a BCP-47 soportado: es, en, de, fr, ja) y systemInstruction unilingüe en el asistente
 - `assistant.download`: Iniciar descarga del modelo IA
 - `assistant.prepare`: Poner a punto al asistente
 

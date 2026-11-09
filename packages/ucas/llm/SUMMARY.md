@@ -12,14 +12,36 @@
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.3`, `@nhiko/capability-communication@*`, `@nhiko/capability-stream-transformer@*`, `@nhiko/uca-prompt-api@*`
 - **AIM**: Orquestar modelos de lenguaje locales y remotos tanto en Engine como directamente en Offscreen
 
+## Signal Contract (`SignalType`)
+### Inputs:
+- `SignalType.CONFIGURE` = `"llm.configure"`
+- `SignalType.AVAILABLE` = `"llm.available"`
+- `SignalType.DOWNLOAD` = `"llm.download"`
+- `SignalType.INFER` = `"llm.infer"`
+- `SignalType.STREAM` = `"llm.stream"` (recibe `prompt` o `ReadableStream` de entrada con chunks parciales/finales)
+- `SignalType.TOOL_RESULT` = `"llm.tool-result"`
+- `SignalType.CANCEL` = `"llm.cancel"`
+- `SignalType.CLEAR` = `"llm.clear"`
+- `SignalType.DESTROY` = `"llm.destroy"`
+
+### Outputs:
+- `SignalType.STATUS` = `"llm.status"`
+- `SignalType.PROGRESS` = `"llm.progress"`
+- `SignalType.RESPONSE` = `"llm.response"`
+- `SignalType.STREAM_CHUNK` = `"llm.stream"`
+- `SignalType.CALL` = `"llm.call"`
+- `SignalType.TOKENS` = `"llm.tokens"`
+- `SignalType.ERROR` = `"llm.error"`
+
 ## Scopes
 - **`./engine` (`LlmUca`)**:
   - Corre en el Service Worker.
   - Inerva `Communication`, `StreamTransformer` y `PromptApiUca`.
   - Reacciona a `prompt-api.session-created` marcando la sesión activa como lista y orquesta `prompt-api.create-session` antes de emitir appends o streams.
+  - Reacciona a `llm.stream`: si recibe un `ReadableStream`, lo consume iterativamente. Por cada chunk parcial (`!chunk.isFinal`), efectúa un append al contexto (`prompt-api.append`); al recibir el chunk final (`chunk.isFinal === true`), ejecuta la inferencia en streaming (`prompt-api.stream`). Si recibe un prompt directo, ejecuta directamente la inferencia.
   - Reacciona a `prompt-api.streamed` consumiendo el `ReadableStream` de Prompt API y trazando cada chunk en consola.
 - **`./engine/offscreen` (`OffscreenLlmUca`)**:
   - Corre directamente en el documento Offscreen.
   - Inerva `Communication`, `OffscreenStreamTransformer` y `OffscreenPromptApiUca` sin necesidad de saltos IPC entre Service Worker y Offscreen para el ciclo LLM.
-  - Reacciona a `prompt-api.session-created` marcando la sesión activa como lista y orquesta `prompt-api.create-session` antes de emitir appends o streams.
-  - Reacciona a `prompt-api.streamed` consumiendo directamente el `ReadableStream` de `OffscreenPromptApiUca` y trazando cada chunk en consola.
+  - Hereda el consumo reactivo de stream de `LlmUca`, procesando chunks parciales como appends y chunks finales como inferencia streaming.
+  - Reacciona a `prompt-api.streamed` consumiendo directamente el `ReadableStream` de `OffscreenPromptApiUca` y emitiendo deltas estables hacia AssistantUca.

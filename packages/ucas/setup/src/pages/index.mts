@@ -897,10 +897,24 @@ export class SetupUca extends Uca<SetupBody> {
   }
 
   private resolveAssistantConfigurationPayload() {
+    const rawLanguage = typeof navigator !== 'undefined' ? navigator.language : 'es';
+    const primary = rawLanguage.split('-')[0].toLowerCase() || 'es';
+    const supported = ['de', 'en', 'es', 'fr', 'ja'];
+    const language = supported.includes(primary) ? primary : 'es';
+
+    const systemInstructions: Record<string, string> = {
+      es: 'Eres Nhiko, el asistente local de búsqueda y comparación de viviendas. Responde siempre única y exclusivamente en español. Nunca traduzcas tus respuestas ni incluyas texto en otros idiomas.',
+      en: 'You are Nhiko, the local housing search and comparison assistant. Always respond exclusively in English. Never translate your responses or include text in other languages.',
+      de: 'Du bist Nhiko, der lokale Wohnungsassistent. Antworte immer ausschließlich auf Deutsch. Keine Übersetzungen oder andere Sprachen einfügen.',
+      fr: 'Tu es Nhiko, l’assistant local de logement. Réponds toujours exclusivement en français. N’inclus jamais de traductions ni de texte dans d’autres langues.',
+      ja: 'あなたは住宅検索アシスタントのNhikoです。常に日本語のみで回答してください。他の言語の翻訳を含めないでください。',
+    };
+
     return {
       policy: 'local-only' as const,
       intent: 'fast' as const,
-      systemInstruction: 'Eres Nhiko, el asistente local de búsqueda y comparación de viviendas.',
+      language,
+      systemInstruction: systemInstructions[language] ?? systemInstructions.es,
     };
   }
 

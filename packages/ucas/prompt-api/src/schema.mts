@@ -13,6 +13,7 @@ export const promptApiDownloadPayloadSchema = z.object({
 
 export const promptApiCreateSessionPayloadSchema = z.object({
   systemInstruction: z.string().optional(),
+  language: z.string().optional(),
   temperature: z.number().min(0).max(2).optional(),
   topK: z.number().positive().optional(),
   requestId: z.string().optional(),

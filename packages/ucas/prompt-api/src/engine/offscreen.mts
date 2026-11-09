@@ -314,14 +314,22 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     return undefined;
   }
 
+  private resolveLanguage(lang?: string): string {
+    const raw = lang || (typeof navigator !== 'undefined' ? navigator.language : 'es');
+    const primary = raw.split('-')[0].toLowerCase();
+    const supported = ['de', 'en', 'es', 'fr', 'ja'];
+    return supported.includes(primary) ? primary : 'es';
+  }
+
   private async checkAndPublishAvailability(): Promise<void> {
     try {
       const lmApi = this.getLanguageModelApi();
       let availability: PromptApiAvailability = PromptApiAvailability.NO;
 
+      const targetLang = this.resolveLanguage();
       const expectedOptions = {
-        expectedInputs: [{ type: 'text', languages: ['es', 'en'] }],
-        expectedOutputs: [{ type: 'text', languages: ['es', 'en'] }],
+        expectedInputs: [{ type: 'text', languages: [targetLang] }],
+        expectedOutputs: [{ type: 'text', languages: [targetLang] }],
       };
 
       if (lmApi?.availability) {
@@ -377,9 +385,10 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         throw new Error('Chrome Built-in AI LanguageModel no está disponible en este entorno');
       }
 
+      const targetLang = this.resolveLanguage();
       this.activeSession = await lmApi.create({
-        expectedInputs: [{ type: 'text', languages: ['es', 'en'] }],
-        expectedOutputs: [{ type: 'text', languages: ['es', 'en'] }],
+        expectedInputs: [{ type: 'text', languages: [targetLang] }],
+        expectedOutputs: [{ type: 'text', languages: [targetLang] }],
         monitor: (m: any) => {
           m.addEventListener('downloadprogress', (e: any) => {
             const loaded = Number(e.loaded ?? 0);
@@ -433,14 +442,26 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
           throw new Error('Chrome Built-in AI LanguageModel no está disponible en este entorno');
         }
 
-        console.log('[OffscreenPromptApi] 🏗️ Creando sesión de LanguageModel coordinada por LLM:', payload);
+        const targetLang = this.resolveLanguage(payload.language);
+        console.log('[OffscreenPromptApi] 🏗️ Creando sesión de LanguageModel coordinada por LLM:', { ...payload, language: targetLang });
         this.activeSession = await lmApi.create({
-          expectedInputs: [{ type: 'text', languages: ['es', 'en'] }],
-          expectedOutputs: [{ type: 'text', languages: ['es', 'en'] }],
+          expectedInputs: [{ type: 'text', languages: [targetLang] }],
+          expectedOutputs: [{ type: 'text', languages: [targetLang] }],
           systemPrompt: payload.systemInstruction,
           temperature: payload.temperature ?? 0.3,
           topK: payload.topK ?? 3,
         });
+
+        // Warmup: ejecutar primer append para precalentar GPU/Metal y compilar contexto
+        try {
+          console.log('[OffscreenPromptApi] 🔥 Calentando sesión de LanguageModel (warmup)...');
+          if (typeof this.activeSession.append === 'function') {
+            await this.activeSession.append([{ role: 'user', content: ' ' }]);
+          }
+          console.log('[OffscreenPromptApi] ⚡ Sesión calentada con éxito');
+        } catch (warmupErr) {
+          console.warn('[OffscreenPromptApi] Advertencia en warmup de sesión:', warmupErr);
+        }
 
         this.updateDisposition({ activeSession: true });
         const res: PromptApiSessionCreatedResult = {

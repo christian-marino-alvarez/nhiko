@@ -87,6 +87,7 @@ export interface LlmBody {
   apiKey?: string;
   endpoint?: string;
   systemInstruction?: string;
+  language?: string;
   downloadProgress?: number;
   downloadLoaded?: number;
   downloadTotal?: number;
@@ -107,6 +108,7 @@ export interface LlmConfigurePayload {
   apiKey?: string;
   endpoint?: string;
   systemInstruction?: string;
+  language?: string;
 }
 
 export interface LlmAvailablePayload {
@@ -128,7 +130,8 @@ export interface LlmInferPayload {
 }
 
 export interface LlmStreamPayload {
-  prompt: string;
+  prompt?: string;
+  stream?: ReadableStream<any>;
   intent?: LlmIntentValue;
   systemInstruction?: string;
   tools?: LlmToolDefinition[];

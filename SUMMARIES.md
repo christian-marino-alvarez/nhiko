@@ -99,7 +99,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Statuses**: `downloaded`, `ready`, `speaking`, `thinking`, `waiting`, `typing`, `navigating`, `listening`
 - **Catalogs**: `Communication` (`@nhiko/capability-communication/engine` / `engine/offscreen` / `pages`), `LlmUca` (`@nhiko/uca-llm/engine` / `engine/offscreen`), `OffscreenSpeechRecognition` (`@nhiko/capability-speech-recognition/engine/offscreen` en Offscreen)
 - **Inputs**: `assistant.configure`, `assistant.check-suitability`, `assistant.download`, `assistant.prepare`, `assistant.speak`, `assistant.think`, `assistant.wait`, `assistant.type`, `assistant.navigate`, `assistant.listen`, `assistant.append`, `speech-recognition.stream` y reacciones al LLM o multiplexadas desde Session Storage (`communication.changed`)
-- **Outputs**: `assistant.suitability`, `assistant.progress`, `assistant.available`, `assistant.ready`, `assistant.stream`, `assistant.response` (con `speakText`, `status`, `call`), `assistant.call`, `assistant.downloaded`, `assistant.speaking`, `assistant.spoken`, `assistant.thinking`, `assistant.thought`, `assistant.waiting`, `assistant.typing`, `assistant.typed`, `assistant.navigating`, `assistant.navigated`, `assistant.listening`, `assistant.listened`, `assistant.error`, `speech-recognition.start`, `speech-recognition.stop`, `llm.append`, `llm.stream`, `communication.set`
+- **Outputs**: `assistant.suitability`, `assistant.progress`, `assistant.available`, `assistant.ready`, `assistant.stream`, `assistant.response` (con `speakText`, `status`, `call`), `assistant.call`, `assistant.downloaded`, `assistant.speaking`, `assistant.spoken`, `assistant.thinking`, `assistant.thought`, `assistant.waiting`, `assistant.typing`, `assistant.typed`, `assistant.navigating`, `assistant.navigated`, `assistant.listening`, `assistant.listened`, `assistant.error`, `speech-recognition.start`, `speech-recognition.stop`, `llm.stream`, `communication.set`
 - **Decorators**: `@onDispositionEqual('status', value)` para emitir la salida correspondiente de cada estado (1 Handler = 1 Pulso), y multiplexación de eventos de Session Storage mediante diccionario reactivo unificado para compatibilidad estricta con uca-core (puerto único por señal)
 
 ### [LLM UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/llm/SUMMARY.md) (`@nhiko/uca-llm`)
@@ -111,7 +111,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Policies & Intents**: `LlmRoutingPolicy` enum (`auto`, `local-only`, `local-first`, `remote-only`), `LlmIntent` enum (`auto`, `fast`, `conversational`, `reasoning`, `tooling`, `private`)
 - **Suitability**: Diagnóstico y verificación de hardware local (`score`, `isLocalFeasible`, `promptApiStatus`, `hasWebGpu`, `ramGb`, `freeStorageMb`, `recommendation`)
 - **Catalogs**: `Communication` (`@nhiko/capability-communication/engine`), `StreamTransformer` (`@nhiko/capability-stream-transformer/engine`), `PromptApiUca` (`@nhiko/uca-prompt-api/engine`)
-- **Inputs**: `llm.configure`, `llm.available`, `llm.download`, `llm.infer`, `llm.stream`, `llm.append`, `llm.tool-result`, `llm.cancel`, `llm.clear`, `llm.destroy`, y reacciones a `PromptApi` y `StreamTransformer`
+- **Inputs**: `llm.configure`, `llm.available`, `llm.download`, `llm.infer`, `llm.stream` (acepta prompt o ReadableStream de chunks parciales/finales), `llm.tool-result`, `llm.cancel`, `llm.clear`, `llm.destroy`, y reacciones a `PromptApi` y `StreamTransformer`
 - **Outputs**: `llm.status`, `llm.progress`, `llm.response` (texto final), `llm.stream` (chunks en tiempo real), `llm.call` (llamada a herramientas estructurada con fallback para modelos sin native calling), `llm.tokens`, `llm.error`, `communication.set`
 - **Decorators**: `@onDispositionEqual('status', value)`, `@onDispositionPresent` para `downloadProgress`, `lastResponse`, `activeStreamAccumulated`, `activeToolCall`, `tokenUsage`, `lastError`, y `@onDispositionChanged('status')` para persistencia en Session Storage
 
@@ -140,7 +140,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Scopes**: Engine / Offscreen / Pages (`./engine`, `./engine/offscreen`, `./pages`, `./constants`, `./types`, `./schema`)
 - **AIM**: Orquestar el acceso a Chrome Built-in AI (Gemini Nano / LanguageModel) como UCA coordinando Service Worker y Offscreen a través de Communication
 - **Catalogs**: `Communication` (`@nhiko/capability-communication/engine`)
-- **Inputs**: `prompt-api.check-availability`, `prompt-api.download`, `prompt-api.infer`, `prompt-api.stream`, `prompt-api.abort`, `prompt-api.destroy`
+- **Inputs**: `prompt-api.check-availability`, `prompt-api.download`, `prompt-api.create-session`, `prompt-api.infer`, `prompt-api.stream`, `prompt-api.append`, `prompt-api.abort`, `prompt-api.destroy`
 - **Outputs**: `prompt-api.availability`, `prompt-api.progress`, `prompt-api.inferred`, `prompt-api.streamed`, `prompt-api.error`, `communication.set`
 
 ### [Onboarding UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/onboarding/SUMMARY.md) (`@nhiko/uca-onboarding`)

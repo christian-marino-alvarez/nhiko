@@ -24,6 +24,7 @@ export interface PromptApiDownloadPayload {
 
 export interface PromptApiCreateSessionPayload {
   systemInstruction?: string;
+  language?: string;
   temperature?: number;
   topK?: number;
   requestId?: string;

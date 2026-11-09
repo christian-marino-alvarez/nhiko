@@ -65,6 +65,7 @@ export const llmConfigurePayloadSchema = z.object({
   apiKey: z.string().optional(),
   endpoint: z.string().url().optional(),
   systemInstruction: z.string().optional(),
+  language: z.string().optional(),
 });
 
 export const llmAvailablePayloadSchema = z.object({
@@ -85,14 +86,24 @@ export const llmInferPayloadSchema = z.object({
   maxTokens: z.number().positive().optional(),
 });
 
-export const llmStreamPayloadSchema = z.object({
-  prompt: z.string().min(1),
-  intent: llmIntentSchema.optional(),
-  systemInstruction: z.string().optional(),
-  tools: z.array(llmToolDefinitionSchema).optional(),
-  temperature: z.number().min(0).max(2).optional(),
-  maxTokens: z.number().positive().optional(),
-});
+export const llmStreamPayloadSchema = z
+  .object({
+    prompt: z.string().optional(),
+    stream: z
+      .custom<ReadableStream>(
+        (val) => typeof val === 'object' && val !== null && 'getReader' in val,
+        { message: 'Debe ser una instancia de ReadableStream' }
+      )
+      .optional(),
+    intent: llmIntentSchema.optional(),
+    systemInstruction: z.string().optional(),
+    tools: z.array(llmToolDefinitionSchema).optional(),
+    temperature: z.number().min(0).max(2).optional(),
+    maxTokens: z.number().positive().optional(),
+  })
+  .refine((data) => Boolean(data.prompt?.trim() || data.stream), {
+    message: 'Debe proporcionar prompt o stream',
+  });
 
 export const llmAppendPayloadSchema = z.object({
   role: z.enum(['user', 'assistant', 'system']),

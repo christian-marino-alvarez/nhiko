@@ -61,7 +61,6 @@
 - `SignalType.LISTENED` = `"assistant.listened"`
 - `SignalType.CALL` = `"assistant.call"`
 - `SignalType.ERROR` = `"assistant.error"`
-- `LlmSignalType.APPEND` = `"llm.append"`
 - `LlmSignalType.STREAM` = `"llm.stream"`
 
 ## Scopes
@@ -73,7 +72,7 @@
   - Inerva `OffscreenLlmUca`, `Communication` y `OffscreenSpeechRecognition`.
   - Mapea de forma unificada `communication.changed` multiplexando eventos de Session Storage (`assistant.check-suitability`, `assistant.configure`, `assistant.download`, `assistant.prepare`, `assistant.listen`) para garantizar que `uca-core` no descarte puertos subsiguientes.
   - Al recibir `assistant.listen`, emite `speech-recognition.start` hacia `OffscreenSpeechRecognition`.
-  - Recibe `speech-recognition.stream` y lo transforma con un `TransformStream`. Para cada fragmento de delta intermedio (`!chunk.isFinal`) pulsa `llm.append` hacia `OffscreenLlmUca` para anexarlo a la sesión activa en `PromptApi`. Cuando se confirma el final (`chunk.isFinal === true`), pulsa `llm.stream` hacia `OffscreenLlmUca` para disparar la inferencia en streaming.
+  - Recibe `speech-recognition.stream` y lo transforma con un `TransformStream`. Emite `assistant.transcript` hacia Communication para el Document PiP y discrimina los chunks entre parciales y finales (`isFinal`), compartiendo el `ReadableStream` resultante hacia `OffscreenLlmUca` mediante `llm.stream`. OffscreenAssistant ya no consume el stream ni emite señales discretas `llm.append`.
 - **`./pages` (`PagesAssistantUca`)**:
   - Corre en páginas de la extensión (ej. Setup o futuro PiP).
   - Inerva `Communication` y actúa como puente desacoplado hacia `OffscreenAssistantUca`.

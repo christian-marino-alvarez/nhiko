@@ -79,6 +79,7 @@ export const assistantConfigurePayloadSchema = z.object({
   intent: z.enum(['auto', 'fast', 'conversational', 'reasoning', 'tooling', 'private']).optional(),
   policy: z.enum(['auto', 'local-only', 'local-first', 'remote-only']).optional(),
   systemInstruction: z.string().optional(),
+  language: z.string().optional(),
 });
 
 export const assistantCheckSuitabilityPayloadSchema = z.object({}).optional();

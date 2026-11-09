@@ -363,14 +363,9 @@ export class AssistantUca extends Uca<AssistantBody> {
         description: 'Persistir estado del asistente en Session Storage',
       },
       {
-        signal: LlmSignalType.APPEND,
-        type: 'llm.append.payload',
-        description: 'Anexar fragmento de texto delta a la sesión activa de LLM',
-      },
-      {
         signal: LlmSignalType.STREAM,
         type: 'llm.stream.payload',
-        description: 'Disparar inferencia streaming en LLM al confirmarse el último chunk',
+        description: 'Compartir ReadableStream de voz o disparar inferencia streaming en LLM',
       },
     ],
   };
@@ -417,6 +412,7 @@ export class AssistantUca extends Uca<AssistantBody> {
       policy: payload?.policy ?? LlmRoutingPolicy.LOCAL_ONLY,
       intent: payload?.intent ?? LlmIntent.FAST,
       systemInstruction: payload?.systemInstruction,
+      language: payload?.language,
     });
   }
 
@@ -459,11 +455,13 @@ export class AssistantUca extends Uca<AssistantBody> {
   private handleAppend(signal: Signal): void {
     const payload = this.extractPayload<AssistantAppendPayload>(signal.value);
     if (!payload?.content) return;
-    // Mandar append a LLM UCA para enriquecer el contexto previo
-    this.pulse(LlmSignalType.APPEND, {
-      content: payload.content,
-      role: payload.role ?? 'user',
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue({ isFinal: false, delta: payload.content });
+        controller.close();
+      },
     });
+    this.pulse(LlmSignalType.STREAM, { stream });
   }
 
   private handleWait(signal: Signal): void {

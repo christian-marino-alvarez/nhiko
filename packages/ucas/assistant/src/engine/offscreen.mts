@@ -71,12 +71,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         description: 'Detener captura de voz en SpeechRecognition',
       },
       {
-        signal: LlmSignalType.APPEND,
-        description: 'Anexar fragmento de texto delta a la sesión activa de LLM',
-      },
-      {
         signal: LlmSignalType.STREAM,
-        description: 'Disparar inferencia streaming en LLM al confirmarse el último chunk',
+        description: 'Compartir ReadableStream de voz hacia LLM',
       },
     ],
   };
@@ -170,66 +166,78 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const stream = payload?.stream as ReadableStream<TranscriptDelta> | undefined;
     if (!stream) return;
 
-    console.log('[OffscreenAssistant] 🎙️ ReadableStream recibido de SpeechRecognition. Inicializando TransformStream...');
+    console.log('[OffscreenAssistant] 🎙️ ReadableStream recibido de SpeechRecognition. Canalizando hacia LLM...');
 
-    const transformStream = new TransformStream<TranscriptDelta, TranscriptDelta>({
-      transform: (chunk, controller) => {
-        this.handleStableTranscriptChunk(chunk);
-        controller.enqueue(chunk);
-      },
-    });
-
+    const transformStream = this.createTranscriptTransformStream();
     const transformedStream = stream.pipeThrough(transformStream);
-    const reader = transformedStream.getReader();
 
-    (async () => {
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-        }
-        console.log('[OffscreenAssistant] 🎙️ Stream de voz finalizado');
-      } catch (err) {
-        console.warn('[OffscreenAssistant] Error consumiendo stream de voz:', err);
-      }
-    })();
+    this.pulse(LlmSignalType.STREAM, {
+      stream: transformedStream,
+      intent: LlmIntent.CONVERSATIONAL,
+    });
   }
 
-  private handleStableTranscriptChunk(chunk: TranscriptDelta): void {
-    console.log('[OffscreenAssistant] 🎙️ Chunk estable recibido en Assistant:', {
-      delta: chunk.delta,
-      accumulated: chunk.accumulated,
-      isFinal: chunk.isFinal,
-      timestamp: chunk.timestamp,
+  private createTranscriptTransformStream(): TransformStream<TranscriptDelta, { isFinal: boolean; delta: string; accumulated?: string }> {
+    return new TransformStream<TranscriptDelta, { isFinal: boolean; delta: string; accumulated?: string }>({
+      transform: (chunk, controller) => this.transformTranscriptChunk(chunk, controller),
     });
+  }
+
+  private transformTranscriptChunk(
+    chunk: TranscriptDelta,
+    controller: TransformStreamDefaultController<{ isFinal: boolean; delta: string; accumulated?: string }>,
+  ): void {
+    this.broadcastTranscript(chunk);
+
+    if (chunk.isFinal) {
+      this.processFinalChunk(chunk, controller);
+    } else {
+      this.processPartialChunk(chunk, controller);
+    }
+  }
+
+  private broadcastTranscript(chunk: TranscriptDelta): void {
     this.pulse(CommunicationSignalType.SET, {
       event: 'assistant.transcript',
       value: chunk,
     });
+  }
 
-    if (!chunk.isFinal) {
-      if (this.body?.status === 'speaking' || this.body?.status === 'typing') {
-        return;
-      }
-      if (chunk.delta && chunk.delta.trim()) {
-        console.log('[OffscreenAssistant] ➡️ Enviando delta a llm.append:', chunk.delta);
-        this.pulse(LlmSignalType.APPEND, {
-          role: 'user',
-          content: chunk.delta,
-        });
-      }
-    } else {
-      const finalPrompt = chunk.delta && chunk.delta.trim() ? chunk.delta : (chunk.accumulated || '');
-      console.log('[OffscreenAssistant] 🚀 isFinal detectado. Disparando llm.stream:', {
-        finalPrompt,
-        accumulated: chunk.accumulated,
+  private shouldIgnorePartialChunk(): boolean {
+    return this.body?.status === 'speaking' || this.body?.status === 'typing';
+  }
+
+  private processPartialChunk(
+    chunk: TranscriptDelta,
+    controller: TransformStreamDefaultController<{ isFinal: boolean; delta: string; accumulated?: string }>,
+  ): void {
+    if (this.shouldIgnorePartialChunk()) {
+      return;
+    }
+
+    if (chunk.delta && chunk.delta.trim()) {
+      console.log('[OffscreenAssistant] 🎙️ Determinando chunk parcial:', chunk.delta);
+      controller.enqueue({
+        isFinal: false,
         delta: chunk.delta,
-      });
-      this.pulse(LlmSignalType.STREAM, {
-        prompt: finalPrompt,
-        intent: LlmIntent.CONVERSATIONAL,
+        accumulated: chunk.accumulated,
       });
     }
+  }
+
+  private processFinalChunk(
+    chunk: TranscriptDelta,
+    controller: TransformStreamDefaultController<{ isFinal: boolean; delta: string; accumulated?: string }>,
+  ): void {
+    console.log('[OffscreenAssistant] 🎯 Determinando chunk final:', {
+      delta: chunk.delta,
+      accumulated: chunk.accumulated,
+    });
+    controller.enqueue({
+      isFinal: true,
+      delta: chunk.delta,
+      accumulated: chunk.accumulated,
+    });
   }
 }
 

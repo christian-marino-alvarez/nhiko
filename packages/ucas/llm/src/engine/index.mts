@@ -61,7 +61,6 @@ import {
   llmDownloadPayloadSchema,
   llmInferPayloadSchema,
   llmStreamPayloadSchema,
-  llmAppendPayloadSchema,
   llmToolResultPayloadSchema,
   llmCancelPayloadSchema,
   llmClearPayloadSchema,
@@ -81,7 +80,6 @@ import type {
   LlmDownloadPayload,
   LlmInferPayload,
   LlmStreamPayload,
-  LlmAppendPayload,
   LlmToolResultPayload,
   LlmToolCall,
   LlmTokenUsage,
@@ -123,7 +121,6 @@ export class LlmUca extends Uca<LlmBody> {
       SignalType.DOWNLOAD,
       SignalType.INFER,
       SignalType.STREAM,
-      SignalType.APPEND,
       SignalType.TOOL_RESULT,
       SignalType.CANCEL,
       SignalType.CLEAR,
@@ -172,13 +169,6 @@ export class LlmUca extends Uca<LlmBody> {
         schema: llmStreamPayloadSchema,
         description: 'Inferencia reactiva continua con emisión de stream por chunks',
         handler: LlmUca.prototype.handleStream,
-      },
-      {
-        signal: SignalType.APPEND,
-        type: DataType.APPEND_PAYLOAD,
-        schema: llmAppendPayloadSchema,
-        description: 'Inyectar contexto o mensajes a la sesión activa sin esperar inferencia inmediata',
-        handler: LlmUca.prototype.handleAppend,
       },
       {
         signal: SignalType.TOOL_RESULT,
@@ -326,6 +316,7 @@ export class LlmUca extends Uca<LlmBody> {
   };
 
   private hasActiveSession: boolean = false;
+  private isCreatingSession: boolean = false;
 
   constructor(id: string = LlmUca.__ID__) {
     super(id);
@@ -438,6 +429,7 @@ export class LlmUca extends Uca<LlmBody> {
       apiKey: payload?.apiKey ?? this.body?.apiKey,
       endpoint: payload?.endpoint ?? this.body?.endpoint,
       systemInstruction: payload?.systemInstruction ?? this.body?.systemInstruction,
+      language: payload?.language ?? this.body?.language,
       status: LlmStatus.AVAILABLE,
     });
   }
@@ -480,13 +472,103 @@ export class LlmUca extends Uca<LlmBody> {
 
   private handleStream(signal: Signal): void {
     const payload = this.extractPayload<LlmStreamPayload>(signal.value);
+    if (payload?.stream) {
+      console.log('[LlmUca] 🌊 Stream de entrada recibido. Leyendo chunks de stream...');
+      this.consumeIncomingStream(payload.stream, payload);
+      return;
+    }
+
     const prompt = payload?.prompt?.trim();
     if (!prompt) return;
 
+    this.executeStreamInference(prompt, payload);
+  }
+
+  private async consumeIncomingStream(
+    stream: ReadableStream<any>,
+    streamPayload?: LlmStreamPayload,
+  ): Promise<void> {
+    const reader = stream.getReader();
+    let appendedInCurrentTurn = false;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+
+        const chunk = value as {
+          isFinal?: boolean;
+          delta?: string;
+          text?: string;
+          prompt?: string;
+          accumulated?: string;
+        };
+
+        if (!chunk.isFinal) {
+          // Chunk parcial: LLM hace un append al contexto del modelo
+          const content = chunk.delta ?? chunk.text;
+          if (!content || !content.trim()) continue;
+
+          if (this.body?.status === LlmStatus.STREAMING) {
+            console.warn('[LlmUca] ⏳ Ignorando append durante streaming para evitar colisión en LanguageModel');
+            continue;
+          }
+
+          if (!this.hasActiveSession && (this.body?.driver ?? LlmDriver.PROMPT_API) === LlmDriver.PROMPT_API) {
+            console.log('[LlmUca] 🏗️ Asegurando creación de sesión previa a append...');
+            this.pulse(PromptApiSignalType.CREATE_SESSION, {
+              systemInstruction: streamPayload?.systemInstruction ?? this.body?.systemInstruction,
+              language: this.body?.language,
+            });
+            this.hasActiveSession = true;
+          }
+
+          console.log('[LlmUca] ➡️ Inyectando chunk parcial al contexto del modelo (append):', content);
+          this.pulse(PromptApiSignalType.APPEND, {
+            content,
+            role: 'user',
+          });
+          appendedInCurrentTurn = true;
+        } else {
+          // Chunk final: LLM hace una inferencia
+          let prompt = chunk.prompt;
+          if (!prompt) {
+            if (chunk.delta && chunk.delta.trim()) {
+              prompt = chunk.delta.trim();
+            } else if (appendedInCurrentTurn) {
+              // Todos los deltas ya fueron inyectados progresivamente en la sesión;
+              // cerramos el turno con '?' para disparar inferencia sin duplicar
+              prompt = '?';
+            } else {
+              // No hubo appends previos en este turno; pasamos el texto acumulado completo
+              prompt = chunk.accumulated?.trim() || '';
+            }
+          }
+          appendedInCurrentTurn = false;
+
+          if (!prompt || !prompt.trim()) continue;
+
+          console.log('[LlmUca] 🚀 Chunk final detectado en stream. Disparando inferencia con prompt:', prompt);
+          this.executeStreamInference(prompt, streamPayload);
+        }
+      }
+    } catch (err) {
+      console.warn('[LlmUca] Error consumiendo stream de entrada:', err);
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignorar
+      }
+    }
+  }
+
+  private executeStreamInference(prompt: string, payload?: LlmStreamPayload): void {
     if (!this.hasActiveSession && (this.body?.driver ?? LlmDriver.PROMPT_API) === LlmDriver.PROMPT_API) {
       console.log('[LlmUca] 🏗️ Asegurando creación de sesión previa a stream...');
       this.pulse(PromptApiSignalType.CREATE_SESSION, {
         systemInstruction: payload?.systemInstruction ?? this.body?.systemInstruction,
+        language: this.body?.language,
       });
       this.hasActiveSession = true;
     }
@@ -505,32 +587,6 @@ export class LlmUca extends Uca<LlmBody> {
     this.pulse(PromptApiSignalType.STREAM, {
       prompt,
       systemInstruction: payload?.systemInstruction ?? this.body?.systemInstruction,
-    });
-  }
-
-  private handleAppend(signal: Signal): void {
-    if (this.body?.status === LlmStatus.STREAMING) {
-      console.warn('[LlmUca] ⏳ Ignorando append durante streaming para evitar colisión en LanguageModel');
-      return;
-    }
-
-    const payload = this.extractPayload<LlmAppendPayload>(signal.value);
-    if (!payload?.content) return;
-    this.updateDisposition({
-      lastPrompt: payload.content,
-    });
-
-    if (!this.hasActiveSession && (this.body?.driver ?? LlmDriver.PROMPT_API) === LlmDriver.PROMPT_API) {
-      console.log('[LlmUca] 🏗️ Asegurando creación de sesión previa a append...');
-      this.pulse(PromptApiSignalType.CREATE_SESSION, {
-        systemInstruction: this.body?.systemInstruction,
-      });
-      this.hasActiveSession = true;
-    }
-
-    this.pulse(PromptApiSignalType.APPEND, {
-      content: payload.content,
-      role: payload.role ?? 'user',
     });
   }
 
@@ -581,12 +637,27 @@ export class LlmUca extends Uca<LlmBody> {
 
   private handlePromptApiProgress(signal: Signal): void {
     const payload = this.extractPayload<PromptApiProgressResult>(signal.value);
+    const percentage = payload?.percentage ?? 0;
+    const isDownloaded = percentage >= 100;
+
+    // Permanecer en DOWNLOADING mientras la sesión de Prompt API no esté completamente creada y calentada
     this.updateDisposition({
-      downloadProgress: payload?.percentage ?? 0,
+      downloadProgress: percentage,
       downloadLoaded: payload?.loaded,
       downloadTotal: payload?.total,
-      status: (payload?.percentage ?? 0) >= 100 ? LlmStatus.READY : LlmStatus.DOWNLOADING,
+      status: this.hasActiveSession ? LlmStatus.READY : LlmStatus.DOWNLOADING,
     });
+
+    if (isDownloaded && !this.hasActiveSession && !this.isCreatingSession) {
+      if ((this.body?.driver ?? LlmDriver.PROMPT_API) === LlmDriver.PROMPT_API) {
+        console.log('[LlmUca] 🏗️ Descarga completada. Creando y calentando sesión en Prompt API previo a READY...');
+        this.isCreatingSession = true;
+        this.pulse(PromptApiSignalType.CREATE_SESSION, {
+          systemInstruction: this.body?.systemInstruction,
+          language: this.body?.language,
+        });
+      }
+    }
   }
 
   private handlePromptApiInferred(signal: Signal): void {
@@ -598,8 +669,12 @@ export class LlmUca extends Uca<LlmBody> {
   }
 
   private handlePromptApiSessionCreated(signal: Signal): void {
-    console.log('[LlmUca] ✅ Sesión de Prompt API creada con éxito');
+    console.log('[LlmUca] ✅ Sesión de Prompt API creada y calentada con éxito. Transicionando LLM a READY.');
     this.hasActiveSession = true;
+    this.isCreatingSession = false;
+    this.updateDisposition({
+      status: LlmStatus.READY,
+    });
   }
 
   private async handlePromptApiStreamed(signal: Signal): Promise<void> {
@@ -793,6 +868,7 @@ export class LlmUca extends Uca<LlmBody> {
     if (!this.hasActiveSession && (this.body?.driver ?? LlmDriver.PROMPT_API) === LlmDriver.PROMPT_API) {
       this.pulse(PromptApiSignalType.CREATE_SESSION, {
         systemInstruction: this.body?.systemInstruction,
+        language: this.body?.language,
       });
       this.hasActiveSession = true;
     }
