@@ -132,11 +132,23 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
     if (!payload) return;
 
     const streamId = payload.streamId ?? this.body?.activeStreamId ?? 'default';
-    const delta = payload.chunk ?? '';
-    const accumulated = payload.accumulated ?? ((this.body?.accumulatedText ?? '') + delta);
+    const isNewStream = streamId !== this.body?.activeStreamId;
+    const prevAccumulated = isNewStream ? '' : (this.body?.accumulatedText ?? '');
+
+    let delta = payload.chunk ?? '';
+    let accumulated = payload.accumulated ?? (prevAccumulated + delta);
+
+    if (payload.accumulated !== undefined && !payload.chunk) {
+      delta = payload.accumulated.startsWith(prevAccumulated)
+        ? payload.accumulated.slice(prevAccumulated.length)
+        : payload.accumulated;
+    }
+
     const isDone = Boolean(payload.done);
 
-    let detectedCall: StreamTransformerParsedToolCall | undefined = this.body?.parsedToolCall;
+    let detectedCall: StreamTransformerParsedToolCall | undefined = isNewStream
+      ? undefined
+      : this.body?.parsedToolCall;
     if (payload.expectToolCall || !detectedCall) {
       detectedCall = extractFallbackToolCall(accumulated);
     }

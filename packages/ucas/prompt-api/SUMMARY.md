@@ -17,30 +17,36 @@
 ### Inputs:
 - `SignalType.CHECK_AVAILABILITY` = `"prompt-api.check-availability"`
 - `SignalType.DOWNLOAD` = `"prompt-api.download"`
+- `SignalType.CREATE_SESSION` = `"prompt-api.create-session"`
 - `SignalType.INFER` = `"prompt-api.infer"`
 - `SignalType.STREAM` = `"prompt-api.stream"`
+- `SignalType.APPEND` = `"prompt-api.append"`
 - `SignalType.ABORT` = `"prompt-api.abort"`
 - `SignalType.DESTROY` = `"prompt-api.destroy"`
 
 ### Outputs:
 - `SignalType.AVAILABILITY` = `"prompt-api.availability"`
 - `SignalType.PROGRESS` = `"prompt-api.progress"`
+- `SignalType.SESSION_CREATED` = `"prompt-api.session-created"`
 - `SignalType.INFERRED` = `"prompt-api.inferred"`
-- `SignalType.STREAM_CHUNK` = `"prompt-api.stream-chunk"`
+- `SignalType.STREAMED` = `"prompt-api.streamed"`
 - `SignalType.ERROR` = `"prompt-api.error"`
 - `communication.set`: Sincronización en Session Storage
 
 ## Data Types (`DataType`)
 - `DataType.CHECK_AVAILABILITY_PAYLOAD` = `"prompt-api.check-availability.payload"`
 - `DataType.DOWNLOAD_PAYLOAD` = `"prompt-api.download.payload"`
+- `DataType.CREATE_SESSION_PAYLOAD` = `"prompt-api.create-session.payload"`
 - `DataType.INFER_PAYLOAD` = `"prompt-api.infer.payload"`
 - `DataType.STREAM_PAYLOAD` = `"prompt-api.stream.payload"`
+- `DataType.APPEND_PAYLOAD` = `"prompt-api.append.payload"`
 - `DataType.ABORT_PAYLOAD` = `"prompt-api.abort.payload"`
 - `DataType.DESTROY_PAYLOAD` = `"prompt-api.destroy.payload"`
 - `DataType.AVAILABILITY_RESULT` = `"prompt-api.availability.result"`
 - `DataType.PROGRESS_RESULT` = `"prompt-api.progress.result"`
+- `DataType.SESSION_CREATED_RESULT` = `"prompt-api.session-created.result"`
 - `DataType.INFERRED_RESULT` = `"prompt-api.inferred.result"`
-- `DataType.STREAM_CHUNK_RESULT` = `"prompt-api.stream-chunk.result"`
+- `DataType.STREAMED_RESULT` = `"prompt-api.streamed.result"`
 - `DataType.ERROR_RESULT` = `"prompt-api.error.result"`
 
 ## Disposition Inputs (`inputs`)
@@ -48,8 +54,10 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `SignalType.CHECK_AVAILABILITY` | `handleCheckAvailability` | `DataType.CHECK_AVAILABILITY_PAYLOAD` | `promptApiCheckAvailabilityPayloadSchema` | Consultar disponibilidad de LanguageModel |
 | `SignalType.DOWNLOAD` | `handleDownload` | `DataType.DOWNLOAD_PAYLOAD` | `promptApiDownloadPayloadSchema` | Iniciar descarga o inicialización de pesos |
-| `SignalType.INFER` | `handleInfer` | `DataType.INFER_PAYLOAD` | `promptApiInferPayloadSchema` | Inferencia puntual única |
-| `SignalType.STREAM` | `handleStream` | `DataType.STREAM_PAYLOAD` | `promptApiStreamPayloadSchema` | Inferencia con streaming por chunks |
+| `SignalType.CREATE_SESSION` | `handleCreateSession` | `DataType.CREATE_SESSION_PAYLOAD` | `promptApiCreateSessionPayloadSchema` | Crear explícitamente sesión de LanguageModel coordinada por LLM |
+| `SignalType.INFER` | `handleInfer` | `DataType.INFER_PAYLOAD` | `promptApiInferPayloadSchema` | Inferencia puntual única (requiere sesión previa) |
+| `SignalType.STREAM` | `handleStream` | `DataType.STREAM_PAYLOAD` | `promptApiStreamPayloadSchema` | Inferencia con streaming delegando ReadableStream (requiere sesión previa) |
+| `SignalType.APPEND` | `handleAppend` | `DataType.APPEND_PAYLOAD` | `promptApiAppendPayloadSchema` | Inyectar delta de contexto a la sesión activa |
 | `SignalType.ABORT` | `handleAbort` | `DataType.ABORT_PAYLOAD` | `promptApiAbortPayloadSchema` | Abortar inferencia o stream en curso |
 | `SignalType.DESTROY` | `handleDestroy` | `DataType.DESTROY_PAYLOAD` | `promptApiDestroyPayloadSchema` | Destruir la sesión activa de LanguageModel |
 
@@ -58,8 +66,9 @@
 | :--- | :--- | :--- | :--- |
 | `SignalType.AVAILABILITY` | `DataType.AVAILABILITY_RESULT` | `promptApiAvailabilityResultSchema` | Estado de disponibilidad ('readily', 'after-download', 'no') |
 | `SignalType.PROGRESS` | `DataType.PROGRESS_RESULT` | `promptApiProgressResultSchema` | Progreso de descarga de Gemini Nano |
+| `SignalType.SESSION_CREATED` | `DataType.SESSION_CREATED_RESULT` | `promptApiSessionCreatedResultSchema` | Confirmación de sesión de LanguageModel creada |
 | `SignalType.INFERRED` | `DataType.INFERRED_RESULT` | `promptApiInferredResultSchema` | Texto generado de respuesta completa |
-| `SignalType.STREAM_CHUNK` | `DataType.STREAM_CHUNK_RESULT` | `promptApiStreamChunkResultSchema` | Chunk o delta incremental emitido en streaming |
+| `SignalType.STREAMED` | `DataType.STREAMED_RESULT` | `promptApiStreamedResultSchema` | ReadableStream emitido directamente para que el LLM lo consuma |
 | `SignalType.ERROR` | `DataType.ERROR_RESULT` | `promptApiErrorResultSchema` | Notificación de error en la API |
 | `communication.set` | `CommunicationDataType.SET_PAYLOAD` | - | Sincronización en Session Storage |
 

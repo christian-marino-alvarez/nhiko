@@ -362,6 +362,14 @@ export class AssistantUca extends Uca<AssistantBody> {
         type: CommunicationDataType.SET_PAYLOAD,
         description: 'Persistir estado del asistente en Session Storage',
       },
+      {
+        signal: LlmSignalType.APPEND,
+        description: 'Anexar fragmento de texto delta a la sesión activa de LLM',
+      },
+      {
+        signal: LlmSignalType.STREAM,
+        description: 'Disparar inferencia streaming en LLM al confirmarse el último chunk',
+      },
     ],
   };
 
@@ -537,15 +545,49 @@ export class AssistantUca extends Uca<AssistantBody> {
     }
   }
 
+  private lastStreamSyncTime = 0;
+  private pendingStreamSyncTimer: any = null;
+
   private handleLlmStreamChunk(signal: Signal): void {
     const payload = this.extractPayload<LlmStreamResult>(signal.value);
     if (!payload) return;
 
+    // Emisión local inmediata en el bus
     this.pulse(SignalType.STREAM, {
       chunk: payload.chunk,
       accumulated: payload.accumulated,
       done: payload.done,
     });
+
+    // Throttling de sincronización a Session Storage para no saturar IPC
+    const now = Date.now();
+    const THROTTLE_MS = 80;
+
+    const emitToStorage = () => {
+      if (this.pendingStreamSyncTimer) {
+        clearTimeout(this.pendingStreamSyncTimer);
+        this.pendingStreamSyncTimer = null;
+      }
+      this.lastStreamSyncTime = Date.now();
+      this.pulse(CommunicationSignalType.SET, {
+        event: 'assistant.stream',
+        value: {
+          chunk: payload.chunk,
+          accumulated: payload.accumulated,
+          done: payload.done,
+        },
+      });
+    };
+
+    if (payload.done) {
+      emitToStorage();
+    } else if (now - this.lastStreamSyncTime >= THROTTLE_MS) {
+      emitToStorage();
+    } else if (!this.pendingStreamSyncTimer) {
+      this.pendingStreamSyncTimer = setTimeout(() => {
+        emitToStorage();
+      }, THROTTLE_MS - (now - this.lastStreamSyncTime));
+    }
 
     this.updateDisposition({
       status: payload.done ? 'ready' : 'typing',

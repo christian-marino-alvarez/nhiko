@@ -16,6 +16,10 @@
 - **`./engine` (`LlmUca`)**:
   - Corre en el Service Worker.
   - Inerva `Communication`, `StreamTransformer` y `PromptApiUca`.
+  - Reacciona a `prompt-api.session-created` marcando la sesión activa como lista y orquesta `prompt-api.create-session` antes de emitir appends o streams.
+  - Reacciona a `prompt-api.streamed` consumiendo el `ReadableStream` de Prompt API y trazando cada chunk en consola.
 - **`./engine/offscreen` (`OffscreenLlmUca`)**:
   - Corre directamente en el documento Offscreen.
   - Inerva `Communication`, `OffscreenStreamTransformer` y `OffscreenPromptApiUca` sin necesidad de saltos IPC entre Service Worker y Offscreen para el ciclo LLM.
+  - Reacciona a `prompt-api.session-created` marcando la sesión activa como lista y orquesta `prompt-api.create-session` antes de emitir appends o streams.
+  - Reacciona a `prompt-api.streamed` consumiendo directamente el `ReadableStream` de `OffscreenPromptApiUca` y trazando cada chunk en consola.

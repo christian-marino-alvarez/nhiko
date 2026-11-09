@@ -86,7 +86,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
   - In Pages: `Browser`, `Communication`, `DocumentPip`, `PagesTelemetry`, `OnboardingUca`, `SetupUca`
 - **Reactions**:
   - In Engine: `browser.detected`, `browser.online`, `browser.offline`, `runtime.installed`, `runtime.icon.clicked`, `communication.changed`
-  - In Pages: `browser.detected`, `browser.online`, `browser.offline`, `communication.changed`, `onboarding.rendered`, `onboarding.event`, `setup.rendered`, `setup.event` (abriendo la ventana flotante Document Picture-in-Picture con la página de diálogo de Asistente y transcripción de voz en streaming con ventana deslizante de 2 líneas), `document-pip.opened`, `document-pip.closed` (emitiendo `setup.pip-closed` para actualizar el botón a "Volver a explorar")
+  - In Pages: `browser.detected`, `browser.online`, `browser.offline`, `communication.changed` (sincronizando transcripción de voz del usuario y deltas de respuesta del asistente hacia Document PiP), `onboarding.rendered`, `onboarding.event`, `setup.rendered`, `setup.event` (abriendo la ventana flotante Document Picture-in-Picture con la página de diálogo de Asistente y transcripción de voz en streaming con ventana deslizante de 2 líneas), `document-pip.opened`, `document-pip.closed` (emitiendo `setup.pip-closed` para actualizar el botón a "Volver a explorar")
 - **Emissions**:
   - In Engine: `browser.detect`, `runtime.open-page`, `communication.get`, `communication.set`
   - In Pages: `browser.detect`, `communication.set`, `onboarding.render`, `setup.render`, `setup.pip-closed`, `document-pip.open`, `document-pip.update`
@@ -99,7 +99,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Statuses**: `downloaded`, `ready`, `speaking`, `thinking`, `waiting`, `typing`, `navigating`, `listening`
 - **Catalogs**: `Communication` (`@nhiko/capability-communication/engine` / `engine/offscreen` / `pages`), `LlmUca` (`@nhiko/uca-llm/engine` / `engine/offscreen`), `OffscreenSpeechRecognition` (`@nhiko/capability-speech-recognition/engine/offscreen` en Offscreen)
 - **Inputs**: `assistant.configure`, `assistant.check-suitability`, `assistant.download`, `assistant.prepare`, `assistant.speak`, `assistant.think`, `assistant.wait`, `assistant.type`, `assistant.navigate`, `assistant.listen`, `assistant.append`, `speech-recognition.stream` y reacciones al LLM o multiplexadas desde Session Storage (`communication.changed`)
-- **Outputs**: `assistant.suitability`, `assistant.progress`, `assistant.available`, `assistant.ready`, `assistant.stream`, `assistant.response` (con `speakText`, `status`, `call`), `assistant.call`, `assistant.downloaded`, `assistant.speaking`, `assistant.spoken`, `assistant.thinking`, `assistant.thought`, `assistant.waiting`, `assistant.typing`, `assistant.typed`, `assistant.navigating`, `assistant.navigated`, `assistant.listening`, `assistant.listened`, `assistant.error`, `speech-recognition.start`, `speech-recognition.stop`, `communication.set`
+- **Outputs**: `assistant.suitability`, `assistant.progress`, `assistant.available`, `assistant.ready`, `assistant.stream`, `assistant.response` (con `speakText`, `status`, `call`), `assistant.call`, `assistant.downloaded`, `assistant.speaking`, `assistant.spoken`, `assistant.thinking`, `assistant.thought`, `assistant.waiting`, `assistant.typing`, `assistant.typed`, `assistant.navigating`, `assistant.navigated`, `assistant.listening`, `assistant.listened`, `assistant.error`, `speech-recognition.start`, `speech-recognition.stop`, `llm.append`, `llm.stream`, `communication.set`
 - **Decorators**: `@onDispositionEqual('status', value)` para emitir la salida correspondiente de cada estado (1 Handler = 1 Pulso), y multiplexación de eventos de Session Storage mediante diccionario reactivo unificado para compatibilidad estricta con uca-core (puerto único por señal)
 
 ### [LLM UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/llm/SUMMARY.md) (`@nhiko/uca-llm`)
@@ -141,7 +141,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **AIM**: Orquestar el acceso a Chrome Built-in AI (Gemini Nano / LanguageModel) como UCA coordinando Service Worker y Offscreen a través de Communication
 - **Catalogs**: `Communication` (`@nhiko/capability-communication/engine`)
 - **Inputs**: `prompt-api.check-availability`, `prompt-api.download`, `prompt-api.infer`, `prompt-api.stream`, `prompt-api.abort`, `prompt-api.destroy`
-- **Outputs**: `prompt-api.availability`, `prompt-api.progress`, `prompt-api.inferred`, `prompt-api.stream-chunk`, `prompt-api.error`, `communication.set`
+- **Outputs**: `prompt-api.availability`, `prompt-api.progress`, `prompt-api.inferred`, `prompt-api.streamed`, `prompt-api.error`, `communication.set`
 
 ### [Onboarding UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/onboarding/SUMMARY.md) (`@nhiko/uca-onboarding`)
 - **ID**: `onboarding`

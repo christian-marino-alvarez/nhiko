@@ -34,7 +34,7 @@
 - `BrowserSignalType.DETECTED` (`"browser.detected"`): Receives full browser snapshot with User Agent and network status, updating disposition body and syncing `browser.online` to Communication
 - `BrowserSignalType.ONLINE` (`"browser.online"`): Updates disposition `online: true` and syncs to Communication
 - `BrowserSignalType.OFFLINE` (`"browser.offline"`): Updates disposition `online: false` and syncs to Communication
-- `CommunicationSignalType.CHANGED` (`"communication.changed"`): Receives cross-context changes (incluyendo `'assistant.transcript'` para el streaming en el Document PiP)
+- `CommunicationSignalType.CHANGED` (`"communication.changed"`): Receives cross-context changes (incluyendo `'assistant.transcript'` para el streaming de voz del usuario y `'assistant.stream'` para la respuesta progresiva del asistente en el Document PiP)
 - `onboarding.rendered`: Notifica que la vista de bienvenida se ha renderizado
 - `onboarding.event`: Evento del usuario en Onboarding (ej. clic en Comenzar) transicionando a Setup
 - `setup.rendered`: Notifica que la vista de configuración se ha renderizado

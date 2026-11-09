@@ -18,20 +18,27 @@ import {
 import {
   promptApiCheckAvailabilityPayloadSchema,
   promptApiDownloadPayloadSchema,
+  promptApiCreateSessionPayloadSchema,
   promptApiInferPayloadSchema,
   promptApiStreamPayloadSchema,
+  promptApiAppendPayloadSchema,
   promptApiAbortPayloadSchema,
   promptApiDestroyPayloadSchema,
   promptApiAvailabilityResultSchema,
   promptApiProgressResultSchema,
+  promptApiSessionCreatedResultSchema,
   promptApiInferredResultSchema,
-  promptApiStreamChunkResultSchema,
+  promptApiStreamedResultSchema,
   promptApiErrorResultSchema,
 } from '../schema.mjs';
 import type {
   PromptApiBody,
+  PromptApiCreateSessionPayload,
   PromptApiInferPayload,
   PromptApiStreamPayload,
+  PromptApiAppendPayload,
+  PromptApiSessionCreatedResult,
+  PromptApiStreamedResult,
 } from '../types.mjs';
 
 /**
@@ -58,8 +65,10 @@ export class PagePromptApiUca extends Uca<PromptApiBody> {
     reactTo: [
       SignalType.CHECK_AVAILABILITY,
       SignalType.DOWNLOAD,
+      SignalType.CREATE_SESSION,
       SignalType.INFER,
       SignalType.STREAM,
+      SignalType.APPEND,
       SignalType.ABORT,
       SignalType.DESTROY,
     ],
@@ -79,6 +88,13 @@ export class PagePromptApiUca extends Uca<PromptApiBody> {
         handler: PagePromptApiUca.prototype.handleDownload,
       },
       {
+        signal: SignalType.CREATE_SESSION,
+        type: DataType.CREATE_SESSION_PAYLOAD,
+        schema: promptApiCreateSessionPayloadSchema,
+        description: 'Crear sesión de LanguageModel coordinada por LLM en Page',
+        handler: PagePromptApiUca.prototype.handleCreateSession,
+      },
+      {
         signal: SignalType.INFER,
         type: DataType.INFER_PAYLOAD,
         schema: promptApiInferPayloadSchema,
@@ -91,6 +107,13 @@ export class PagePromptApiUca extends Uca<PromptApiBody> {
         schema: promptApiStreamPayloadSchema,
         description: 'Inferencia con streaming en Page',
         handler: PagePromptApiUca.prototype.handleStream,
+      },
+      {
+        signal: SignalType.APPEND,
+        type: DataType.APPEND_PAYLOAD,
+        schema: promptApiAppendPayloadSchema,
+        description: 'Añadir delta o contexto a la sesión en Page',
+        handler: PagePromptApiUca.prototype.handleAppend,
       },
       {
         signal: SignalType.ABORT,
@@ -121,16 +144,22 @@ export class PagePromptApiUca extends Uca<PromptApiBody> {
         description: 'Progreso de descarga',
       },
       {
+        signal: SignalType.SESSION_CREATED,
+        type: DataType.SESSION_CREATED_RESULT,
+        schema: promptApiSessionCreatedResultSchema,
+        description: 'Confirmación de sesión creada en Page',
+      },
+      {
         signal: SignalType.INFERRED,
         type: DataType.INFERRED_RESULT,
         schema: promptApiInferredResultSchema,
         description: 'Texto inferido completado',
       },
       {
-        signal: SignalType.STREAM_CHUNK,
-        type: DataType.STREAM_CHUNK_RESULT,
-        schema: promptApiStreamChunkResultSchema,
-        description: 'Chunk de streaming emitido',
+        signal: SignalType.STREAMED,
+        type: DataType.STREAMED_RESULT,
+        schema: promptApiStreamedResultSchema,
+        description: 'ReadableStream de inferencia emitido',
       },
       {
         signal: SignalType.ERROR,
@@ -201,24 +230,43 @@ export class PagePromptApiUca extends Uca<PromptApiBody> {
     }
   }
 
+  private async handleCreateSession(signal: Signal): Promise<void> {
+    const payload = this.extractPayload<PromptApiCreateSessionPayload>(signal.value);
+    try {
+      this.destroyActiveSession();
+      const ai = (globalThis as any).ai ?? (typeof window !== 'undefined' ? (window as any).ai : undefined);
+      if (!ai?.languageModel?.create) {
+        throw new Error('Chrome Built-in AI LanguageModel no está disponible en este entorno');
+      }
+
+      this.activeSession = await ai.languageModel.create({
+        systemPrompt: payload?.systemInstruction,
+        temperature: payload?.temperature,
+        topK: payload?.topK,
+      });
+
+      this.updateDisposition({ activeSession: true });
+      this.pulse(SignalType.SESSION_CREATED, {
+        created: true,
+        timestamp: Date.now(),
+        requestId: payload?.requestId,
+      });
+    } catch (err: any) {
+      this.pulse(SignalType.ERROR, {
+        operation: 'create-session',
+        message: err?.message ?? 'Fallo al crear sesión en Page',
+        requestId: payload?.requestId,
+      });
+    }
+  }
+
   private async handleInfer(signal: Signal): Promise<void> {
     const payload = this.extractPayload<PromptApiInferPayload>(signal.value);
     if (!payload?.prompt) return;
 
     try {
       if (!this.activeSession) {
-        const ai = (globalThis as any).ai ?? (typeof window !== 'undefined' ? (window as any).ai : undefined);
-        if (ai?.languageModel?.create) {
-          this.activeSession = await ai.languageModel.create({
-            systemPrompt: payload.systemInstruction,
-            temperature: payload.temperature,
-            topK: payload.topK,
-          });
-        }
-      }
-
-      if (!this.activeSession) {
-        throw new Error('No hay sesión activa para inferencia');
+        throw new Error('No hay sesión activa para inferencia. Debe crearse previamente con CREATE_SESSION.');
       }
 
       const text = await this.activeSession.prompt(payload.prompt);
@@ -238,46 +286,12 @@ export class PagePromptApiUca extends Uca<PromptApiBody> {
 
     try {
       if (!this.activeSession) {
-        const ai = (globalThis as any).ai ?? (typeof window !== 'undefined' ? (window as any).ai : undefined);
-        if (ai?.languageModel?.create) {
-          this.activeSession = await ai.languageModel.create({
-            systemPrompt: payload.systemInstruction,
-            temperature: payload.temperature,
-            topK: payload.topK,
-          });
-        }
-      }
-
-      if (!this.activeSession) {
-        throw new Error('No hay sesión activa para streaming');
+        throw new Error('No hay sesión activa para streaming. Debe crearse previamente con CREATE_SESSION.');
       }
 
       const stream = this.activeSession.promptStreaming(payload.prompt);
-      let previous = '';
-
-      for await (const chunk of stream) {
-        const currentText = String(chunk);
-        const delta = currentText.startsWith(previous)
-          ? currentText.slice(previous.length)
-          : currentText;
-        previous = currentText;
-
-        this.pulse(SignalType.STREAM_CHUNK, {
-          chunk: delta,
-          accumulated: currentText,
-          done: false,
-          requestId: payload.requestId,
-        });
-      }
-
-      this.pulse(SignalType.STREAM_CHUNK, {
-        chunk: '',
-        accumulated: previous,
-        done: true,
-        requestId: payload.requestId,
-      });
-      this.pulse(SignalType.INFERRED, {
-        text: previous,
+      this.pulse(SignalType.STREAMED, {
+        stream,
         requestId: payload.requestId,
       });
     } catch (err: any) {
@@ -289,11 +303,30 @@ export class PagePromptApiUca extends Uca<PromptApiBody> {
     }
   }
 
+  private async handleAppend(signal: Signal): Promise<void> {
+    const payload = this.extractPayload<PromptApiAppendPayload>(signal.value);
+    if (!payload?.content) return;
+    try {
+      if (!this.activeSession) {
+        throw new Error('No hay sesión activa para append. Debe crearse previamente con CREATE_SESSION.');
+      }
+      if (typeof this.activeSession.append === 'function') {
+        try {
+          await this.activeSession.append([{ role: payload.role ?? 'user', content: payload.content }]);
+        } catch {
+          await this.activeSession.append({ role: payload.role ?? 'user', content: payload.content });
+        }
+      }
+    } catch (err: any) {
+      console.warn('[PagePromptApi] Error en append:', err);
+    }
+  }
+
   private handleAbort(signal: Signal): void {
     // Abort logic
   }
 
-  private handleDestroy(signal: Signal): void {
+  private destroyActiveSession(): void {
     if (this.activeSession) {
       try {
         this.activeSession.destroy?.();
@@ -302,6 +335,10 @@ export class PagePromptApiUca extends Uca<PromptApiBody> {
       }
       this.activeSession = null;
     }
+  }
+
+  private handleDestroy(signal: Signal): void {
+    this.destroyActiveSession();
   }
 }
 

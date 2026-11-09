@@ -11,6 +11,13 @@ export const promptApiDownloadPayloadSchema = z.object({
   signalId: z.string().optional(),
 });
 
+export const promptApiCreateSessionPayloadSchema = z.object({
+  systemInstruction: z.string().optional(),
+  temperature: z.number().min(0).max(2).optional(),
+  topK: z.number().positive().optional(),
+  requestId: z.string().optional(),
+});
+
 export const promptApiInferPayloadSchema = z.object({
   prompt: z.string().min(1),
   systemInstruction: z.string().optional(),
@@ -25,6 +32,11 @@ export const promptApiStreamPayloadSchema = z.object({
   temperature: z.number().min(0).max(2).optional(),
   topK: z.number().positive().optional(),
   requestId: z.string().optional(),
+});
+
+export const promptApiAppendPayloadSchema = z.object({
+  content: z.string().min(1),
+  role: z.enum(['user', 'assistant', 'system']).optional(),
 });
 
 export const promptApiAbortPayloadSchema = z.object({
@@ -48,6 +60,12 @@ export const promptApiProgressResultSchema = z.object({
   percentage: z.number().min(0).max(100),
 });
 
+export const promptApiSessionCreatedResultSchema = z.object({
+  created: z.boolean(),
+  timestamp: z.number(),
+  requestId: z.string().optional(),
+});
+
 export const promptApiInferredResultSchema = z.object({
   text: z.string(),
   requestId: z.string().optional(),
@@ -55,10 +73,8 @@ export const promptApiInferredResultSchema = z.object({
   completionTokens: z.number().optional(),
 });
 
-export const promptApiStreamChunkResultSchema = z.object({
-  chunk: z.string(),
-  accumulated: z.string(),
-  done: z.boolean(),
+export const promptApiStreamedResultSchema = z.object({
+  stream: z.custom<any>((val) => val !== null && (typeof val === 'object' || typeof val === 'function')),
   requestId: z.string().optional(),
 });
 

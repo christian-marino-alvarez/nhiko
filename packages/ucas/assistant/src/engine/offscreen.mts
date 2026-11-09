@@ -6,6 +6,10 @@ import {
 } from '@nhiko/capability-communication/engine/offscreen';
 import type { ChangedPayload } from '@nhiko/capability-communication/types';
 import { OffscreenLlmUca } from '@nhiko/uca-llm/engine/offscreen';
+import {
+  SignalType as LlmSignalType,
+  LlmIntent,
+} from '@nhiko/uca-llm/constants';
 import { OffscreenSpeechRecognition } from '@nhiko/capability-speech-recognition/engine/offscreen';
 import { SignalType as SpeechRecognitionSignalType } from '@nhiko/capability-speech-recognition/constants';
 import type {
@@ -65,6 +69,14 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       {
         signal: SpeechRecognitionSignalType.STOP,
         description: 'Detener captura de voz en SpeechRecognition',
+      },
+      {
+        signal: LlmSignalType.APPEND,
+        description: 'Anexar fragmento de texto delta a la sesión activa de LLM',
+      },
+      {
+        signal: LlmSignalType.STREAM,
+        description: 'Disparar inferencia streaming en LLM al confirmarse el último chunk',
       },
     ],
   };
@@ -194,6 +206,30 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       event: 'assistant.transcript',
       value: chunk,
     });
+
+    if (!chunk.isFinal) {
+      if (this.body?.status === 'speaking' || this.body?.status === 'typing') {
+        return;
+      }
+      if (chunk.delta && chunk.delta.trim()) {
+        console.log('[OffscreenAssistant] ➡️ Enviando delta a llm.append:', chunk.delta);
+        this.pulse(LlmSignalType.APPEND, {
+          role: 'user',
+          content: chunk.delta,
+        });
+      }
+    } else {
+      const finalPrompt = chunk.delta && chunk.delta.trim() ? chunk.delta : (chunk.accumulated || '');
+      console.log('[OffscreenAssistant] 🚀 isFinal detectado. Disparando llm.stream:', {
+        finalPrompt,
+        accumulated: chunk.accumulated,
+        delta: chunk.delta,
+      });
+      this.pulse(LlmSignalType.STREAM, {
+        prompt: finalPrompt,
+        intent: LlmIntent.CONVERSATIONAL,
+      });
+    }
   }
 }
 

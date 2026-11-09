@@ -19,20 +19,27 @@ import {
 import {
   promptApiCheckAvailabilityPayloadSchema,
   promptApiDownloadPayloadSchema,
+  promptApiCreateSessionPayloadSchema,
   promptApiInferPayloadSchema,
   promptApiStreamPayloadSchema,
+  promptApiAppendPayloadSchema,
   promptApiAbortPayloadSchema,
   promptApiDestroyPayloadSchema,
   promptApiAvailabilityResultSchema,
   promptApiProgressResultSchema,
+  promptApiSessionCreatedResultSchema,
   promptApiInferredResultSchema,
-  promptApiStreamChunkResultSchema,
+  promptApiStreamedResultSchema,
   promptApiErrorResultSchema,
 } from '../schema.mjs';
 import type {
   PromptApiBody,
+  PromptApiCreateSessionPayload,
   PromptApiInferPayload,
   PromptApiStreamPayload,
+  PromptApiAppendPayload,
+  PromptApiSessionCreatedResult,
+  PromptApiStreamedResult,
 } from '../types.mjs';
 
 /**
@@ -47,7 +54,14 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     'Ejecutar Chrome Built-in AI LanguageModel en el contexto DOM del documento Offscreen';
 
   private activeSession: any = null;
+  private sessionOpChain: Promise<void> = Promise.resolve();
   private unsubscribeListeners: Array<() => void> = [];
+
+  private queueSessionOp<T>(op: () => Promise<T>): Promise<T> {
+    const res = this.sessionOpChain.then(op);
+    this.sessionOpChain = res.then(() => {}, () => {});
+    return res;
+  }
 
   protected override catalog(): Cooky {
     return [
@@ -62,8 +76,10 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     reactTo: [
       SignalType.CHECK_AVAILABILITY,
       SignalType.DOWNLOAD,
+      SignalType.CREATE_SESSION,
       SignalType.INFER,
       SignalType.STREAM,
+      SignalType.APPEND,
       SignalType.ABORT,
       SignalType.DESTROY,
     ],
@@ -83,6 +99,13 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         handler: OffscreenPromptApiUca.prototype.handleDownload,
       },
       {
+        signal: SignalType.CREATE_SESSION,
+        type: DataType.CREATE_SESSION_PAYLOAD,
+        schema: promptApiCreateSessionPayloadSchema,
+        description: 'Crear explícitamente una sesión de LanguageModel coordinada por LLM',
+        handler: OffscreenPromptApiUca.prototype.handleCreateSession,
+      },
+      {
         signal: SignalType.INFER,
         type: DataType.INFER_PAYLOAD,
         schema: promptApiInferPayloadSchema,
@@ -95,6 +118,13 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         schema: promptApiStreamPayloadSchema,
         description: 'Inferencia con streaming en Offscreen',
         handler: OffscreenPromptApiUca.prototype.handleStream,
+      },
+      {
+        signal: SignalType.APPEND,
+        type: DataType.APPEND_PAYLOAD,
+        schema: promptApiAppendPayloadSchema,
+        description: 'Añadir delta o contexto a la sesión de LanguageModel',
+        handler: OffscreenPromptApiUca.prototype.handleAppend,
       },
       {
         signal: SignalType.ABORT,
@@ -125,16 +155,22 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         description: 'Progreso de descarga',
       },
       {
+        signal: SignalType.SESSION_CREATED,
+        type: DataType.SESSION_CREATED_RESULT,
+        schema: promptApiSessionCreatedResultSchema,
+        description: 'Confirmación de sesión de LanguageModel creada',
+      },
+      {
         signal: SignalType.INFERRED,
         type: DataType.INFERRED_RESULT,
         schema: promptApiInferredResultSchema,
         description: 'Texto inferido completado',
       },
       {
-        signal: SignalType.STREAM_CHUNK,
-        type: DataType.STREAM_CHUNK_RESULT,
-        schema: promptApiStreamChunkResultSchema,
-        description: 'Delta de stream',
+        signal: SignalType.STREAMED,
+        type: DataType.STREAMED_RESULT,
+        schema: promptApiStreamedResultSchema,
+        description: 'ReadableStream de inferencia en Offscreen',
       },
       {
         signal: SignalType.ERROR,
@@ -174,6 +210,13 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       },
     );
 
+    const unsubCreateSession = Communication.addSignalListener<PromptApiCreateSessionPayload>(
+      'prompt-api.request.create-session',
+      (payload) => {
+        void this.executeCreateSession(payload);
+      },
+    );
+
     const unsubInfer = Communication.addSignalListener<PromptApiInferPayload>(
       'prompt-api.request.infer',
       (payload) => {
@@ -188,6 +231,13 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       },
     );
 
+    const unsubAppend = Communication.addSignalListener<PromptApiAppendPayload>(
+      'prompt-api.request.append',
+      (payload) => {
+        void this.executePromptAppend(payload);
+      },
+    );
+
     const unsubDestroy = Communication.addSignalListener(
       'prompt-api.request.destroy',
       () => {
@@ -198,8 +248,10 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     this.unsubscribeListeners.push(
       unsubAvailability,
       unsubDownload,
+      unsubCreateSession,
       unsubInfer,
       unsubStream,
+      unsubAppend,
       unsubDestroy,
     );
   }
@@ -214,6 +266,11 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     void this.startDownloadAndMonitor();
   }
 
+  private handleCreateSession(signal: Signal): void {
+    const payload = this.extractPayload<PromptApiCreateSessionPayload>(signal.value);
+    void this.executeCreateSession(payload ?? {});
+  }
+
   private handleInfer(signal: Signal): void {
     const payload = this.extractPayload<PromptApiInferPayload>(signal.value);
     if (payload) {
@@ -225,6 +282,13 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     const payload = this.extractPayload<PromptApiStreamPayload>(signal.value);
     if (payload) {
       void this.executePromptStream(payload);
+    }
+  }
+
+  private handleAppend(signal: Signal): void {
+    const payload = this.extractPayload<PromptApiAppendPayload>(signal.value);
+    if (payload) {
+      void this.executePromptAppend(payload);
     }
   }
 
@@ -341,23 +405,68 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     }
   }
 
+  private async executeCreateSession(payload: PromptApiCreateSessionPayload): Promise<void> {
+    return this.queueSessionOp(async () => {
+      try {
+        if (this.activeSession && !(payload as any)?.force) {
+          console.log('[OffscreenPromptApi] ℹ️ Sesión ya activa en LanguageModel. Reutilizando instancia existente sin destruirla.');
+          const res: PromptApiSessionCreatedResult = {
+            created: true,
+            timestamp: Date.now(),
+            requestId: payload.requestId,
+          };
+          await writeSignal('prompt-api.session-created', res);
+          this.pulse(SignalType.SESSION_CREATED, res);
+          return;
+        }
+
+        if (this.activeSession) {
+          try {
+            this.activeSession.destroy?.();
+          } catch {
+            // Ignorar error al destruir
+          }
+          this.activeSession = null;
+        }
+        const lmApi = this.getLanguageModelApi();
+        if (!lmApi?.create) {
+          throw new Error('Chrome Built-in AI LanguageModel no está disponible en este entorno');
+        }
+
+        console.log('[OffscreenPromptApi] 🏗️ Creando sesión de LanguageModel coordinada por LLM:', payload);
+        this.activeSession = await lmApi.create({
+          expectedInputs: [{ type: 'text', languages: ['es', 'en'] }],
+          expectedOutputs: [{ type: 'text', languages: ['es', 'en'] }],
+          systemPrompt: payload.systemInstruction,
+          temperature: payload.temperature ?? 0.3,
+          topK: payload.topK ?? 3,
+        });
+
+        this.updateDisposition({ activeSession: true });
+        const res: PromptApiSessionCreatedResult = {
+          created: true,
+          timestamp: Date.now(),
+          requestId: payload.requestId,
+        };
+        await writeSignal('prompt-api.session-created', res);
+        this.pulse(SignalType.SESSION_CREATED, res);
+      } catch (err: any) {
+        const errRes = {
+          operation: 'create-session',
+          message: err?.message ?? 'Fallo al crear sesión de LanguageModel',
+          code: 'CREATE_SESSION_FAILED',
+          requestId: payload.requestId,
+        };
+        await writeSignal('prompt-api.error', errRes);
+        this.pulse(SignalType.ERROR, errRes);
+      }
+    });
+  }
+
   private async executePromptInfer(payload: PromptApiInferPayload): Promise<void> {
     try {
       if (!this.activeSession) {
-        const lmApi = this.getLanguageModelApi();
-        if (lmApi?.create) {
-          this.activeSession = await lmApi.create({
-            expectedInputs: [{ type: 'text', languages: ['es', 'en'] }],
-            expectedOutputs: [{ type: 'text', languages: ['es', 'en'] }],
-            systemPrompt: payload.systemInstruction,
-            temperature: payload.temperature,
-            topK: payload.topK,
-          });
-        }
-      }
-
-      if (!this.activeSession) {
-        throw new Error('No hay sesión activa de Prompt API para inferencia');
+        throw new Error('No hay sesión activa de Prompt API para inferencia. Debe crearse previamente con CREATE_SESSION.');
       }
 
       const responseText = await this.activeSession.prompt(payload.prompt);
@@ -380,73 +489,77 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     }
   }
 
-  private async executePromptStream(payload: PromptApiStreamPayload): Promise<void> {
-    try {
-      if (!this.activeSession) {
-        const lmApi = this.getLanguageModelApi();
-        if (lmApi?.create) {
-          this.activeSession = await lmApi.create({
-            expectedInputs: [{ type: 'text', languages: ['es', 'en'] }],
-            expectedOutputs: [{ type: 'text', languages: ['es', 'en'] }],
-            systemPrompt: payload.systemInstruction,
-            temperature: payload.temperature,
-            topK: payload.topK,
-          });
+  private async executePromptAppend(payload: PromptApiAppendPayload): Promise<void> {
+    return this.queueSessionOp(async () => {
+      try {
+        if (!this.activeSession) {
+          throw new Error('No hay sesión activa de Prompt API para append. Debe crearse previamente con CREATE_SESSION.');
         }
+
+        console.log('[OffscreenPromptApi] ➕ session.append con contenido:', payload.content);
+        if (typeof this.activeSession.append === 'function') {
+          try {
+            await this.activeSession.append([{ role: payload.role ?? 'user', content: payload.content }]);
+          } catch {
+            await this.activeSession.append({ role: payload.role ?? 'user', content: payload.content });
+          }
+        }
+      } catch (err: any) {
+        console.warn('[OffscreenPromptApi] Error ejecutando append en session:', err);
       }
+    });
+  }
 
-      if (!this.activeSession) {
-        throw new Error('No hay sesión activa de Prompt API para streaming');
-      }
+  private async executePromptStream(payload: PromptApiStreamPayload): Promise<void> {
+    return this.queueSessionOp(async () => {
+      try {
+        if (!this.activeSession) {
+          throw new Error('No hay sesión activa de Prompt API para streaming. Debe crearse previamente con CREATE_SESSION.');
+        }
 
-      const stream = this.activeSession.promptStreaming(payload.prompt);
-      let previous = '';
+        console.log('[OffscreenPromptApi] 🚀 Obteniendo stream desde LanguageModel con prompt:', payload.prompt);
+        const rawStream = this.activeSession.promptStreaming(payload.prompt);
 
-      for await (const chunk of stream) {
-        const currentText = String(chunk);
-        const delta = currentText.startsWith(previous)
-          ? currentText.slice(previous.length)
-          : currentText;
-        previous = currentText;
+        let resolveStreamDone!: () => void;
+        const streamFinishedPromise = new Promise<void>((resolve) => {
+          resolveStreamDone = resolve;
+        });
 
-        const chunkRes = {
-          chunk: delta,
-          accumulated: currentText,
-          done: false,
+        const timeoutId = setTimeout(() => {
+          resolveStreamDone();
+        }, 30000);
+
+        const transformStream = new TransformStream<string, string>({
+          transform(chunk, controller) {
+            controller.enqueue(chunk);
+          },
+          flush() {
+            clearTimeout(timeoutId);
+            resolveStreamDone();
+          },
+        });
+
+        const stream = rawStream.pipeThrough(transformStream);
+
+        const streamedRes: PromptApiStreamedResult = {
+          stream,
           requestId: payload.requestId,
         };
+        this.pulse(SignalType.STREAMED, streamedRes);
 
-        await writeSignal('prompt-api.stream-chunk', chunkRes);
-        this.pulse(SignalType.STREAM_CHUNK, chunkRes);
+        // Mantener la cola de la sesión bloqueada hasta que el consumidor termine de leer el stream
+        await streamFinishedPromise;
+      } catch (err: any) {
+        const errRes = {
+          operation: 'stream',
+          message: err?.message ?? 'Error durante streaming en Prompt API',
+          code: 'STREAM_FAILED',
+          requestId: payload.requestId,
+        };
+        await writeSignal('prompt-api.error', errRes);
+        this.pulse(SignalType.ERROR, errRes);
       }
-
-      // Chunk final done: true
-      const doneRes = {
-        chunk: '',
-        accumulated: previous,
-        done: true,
-        requestId: payload.requestId,
-      };
-      await writeSignal('prompt-api.stream-chunk', doneRes);
-      this.pulse(SignalType.STREAM_CHUNK, doneRes);
-
-      // También emitir inferred completado
-      const inferredRes = {
-        text: previous,
-        requestId: payload.requestId,
-      };
-      await writeSignal('prompt-api.inferred', inferredRes);
-      this.pulse(SignalType.INFERRED, inferredRes);
-    } catch (err: any) {
-      const errRes = {
-        operation: 'stream',
-        message: err?.message ?? 'Error durante streaming en Prompt API',
-        code: 'STREAM_FAILED',
-        requestId: payload.requestId,
-      };
-      await writeSignal('prompt-api.error', errRes);
-      this.pulse(SignalType.ERROR, errRes);
-    }
+    });
   }
 
   private destroyActiveSession(): void {

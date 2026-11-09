@@ -22,6 +22,13 @@ export interface PromptApiDownloadPayload {
   signalId?: string;
 }
 
+export interface PromptApiCreateSessionPayload {
+  systemInstruction?: string;
+  temperature?: number;
+  topK?: number;
+  requestId?: string;
+}
+
 export interface PromptApiInferPayload {
   prompt: string;
   systemInstruction?: string;
@@ -36,6 +43,11 @@ export interface PromptApiStreamPayload {
   temperature?: number;
   topK?: number;
   requestId?: string;
+}
+
+export interface PromptApiAppendPayload {
+  content: string;
+  role?: 'user' | 'assistant' | 'system';
 }
 
 export interface PromptApiAbortPayload {
@@ -60,6 +72,12 @@ export interface PromptApiProgressResult {
   percentage: number;
 }
 
+export interface PromptApiSessionCreatedResult {
+  created: boolean;
+  timestamp: number;
+  requestId?: string;
+}
+
 export interface PromptApiInferredResult {
   text: string;
   requestId?: string;
@@ -67,10 +85,8 @@ export interface PromptApiInferredResult {
   completionTokens?: number;
 }
 
-export interface PromptApiStreamChunkResult {
-  chunk: string;
-  accumulated: string;
-  done: boolean;
+export interface PromptApiStreamedResult {
+  stream: ReadableStream<string> | AsyncIterable<string>;
   requestId?: string;
 }
 

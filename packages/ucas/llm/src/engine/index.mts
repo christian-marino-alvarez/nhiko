@@ -32,7 +32,8 @@ import type {
   PromptApiAvailabilityResult,
   PromptApiProgressResult,
   PromptApiInferredResult,
-  PromptApiStreamChunkResult,
+  PromptApiStreamedResult,
+  PromptApiSessionCreatedResult,
   PromptApiErrorResult,
 } from '@nhiko/uca-prompt-api/types';
 import {
@@ -130,7 +131,8 @@ export class LlmUca extends Uca<LlmBody> {
       PromptApiSignalType.AVAILABILITY,
       PromptApiSignalType.PROGRESS,
       PromptApiSignalType.INFERRED,
-      PromptApiSignalType.STREAM_CHUNK,
+      PromptApiSignalType.SESSION_CREATED,
+      PromptApiSignalType.STREAMED,
       PromptApiSignalType.ERROR,
       StreamTransformerSignalType.CHUNK,
       StreamTransformerSignalType.COMPLETE,
@@ -226,10 +228,16 @@ export class LlmUca extends Uca<LlmBody> {
         handler: LlmUca.prototype.handlePromptApiInferred,
       },
       {
-        signal: PromptApiSignalType.STREAM_CHUNK,
-        type: PromptApiDataType.STREAM_CHUNK_RESULT,
-        description: 'Reacción a los chunks de stream de Prompt API',
-        handler: LlmUca.prototype.handlePromptApiStreamChunk,
+        signal: PromptApiSignalType.SESSION_CREATED,
+        type: PromptApiDataType.SESSION_CREATED_RESULT,
+        description: 'Reacción a la confirmación de sesión creada en Prompt API',
+        handler: LlmUca.prototype.handlePromptApiSessionCreated,
+      },
+      {
+        signal: PromptApiSignalType.STREAMED,
+        type: PromptApiDataType.STREAMED_RESULT,
+        description: 'Reacción al ReadableStream entregado por Prompt API',
+        handler: LlmUca.prototype.handlePromptApiStreamed,
       },
       {
         signal: PromptApiSignalType.ERROR,
@@ -299,8 +307,25 @@ export class LlmUca extends Uca<LlmBody> {
         type: CommunicationDataType.SET_PAYLOAD,
         description: 'Persistir estado del LLM en Session Storage',
       },
+      {
+        signal: PromptApiSignalType.STREAM,
+        type: PromptApiDataType.STREAM_PAYLOAD,
+        description: 'Solicitar inicio de streaming a Prompt API',
+      },
+      {
+        signal: PromptApiSignalType.CREATE_SESSION,
+        type: PromptApiDataType.CREATE_SESSION_PAYLOAD,
+        description: 'Crear explícitamente sesión de Prompt API',
+      },
+      {
+        signal: PromptApiSignalType.APPEND,
+        type: PromptApiDataType.APPEND_PAYLOAD,
+        description: 'Añadir delta de contexto a Prompt API',
+      },
     ],
   };
+
+  private hasActiveSession: boolean = false;
 
   constructor(id: string = LlmUca.__ID__) {
     super(id);
@@ -316,7 +341,7 @@ export class LlmUca extends Uca<LlmBody> {
         : 8;
     const promptApiStatus =
       typeof (globalThis as any).LanguageModel?.availability === 'function' ||
-      typeof (globalThis as any).ai?.languageModel?.availability === 'function'
+        typeof (globalThis as any).ai?.languageModel?.availability === 'function'
         ? 'readily'
         : 'after-download';
     const freeStorageMb = 10240; // 10 GB estimados por defecto
@@ -455,23 +480,57 @@ export class LlmUca extends Uca<LlmBody> {
 
   private handleStream(signal: Signal): void {
     const payload = this.extractPayload<LlmStreamPayload>(signal.value);
+    const prompt = payload?.prompt?.trim();
+    if (!prompt) return;
+
+    if (!this.hasActiveSession && (this.body?.driver ?? LlmDriver.PROMPT_API) === LlmDriver.PROMPT_API) {
+      console.log('[LlmUca] 🏗️ Asegurando creación de sesión previa a stream...');
+      this.pulse(PromptApiSignalType.CREATE_SESSION, {
+        systemInstruction: payload?.systemInstruction ?? this.body?.systemInstruction,
+      });
+      this.hasActiveSession = true;
+    }
+
     const { driver, provider } = this.resolveRouting(
       payload?.intent,
       Boolean(payload?.tools?.length),
     );
     this.updateDisposition({
-      lastPrompt: payload?.prompt,
+      lastPrompt: prompt,
       resolvedDriver: driver,
       resolvedProvider: provider,
       activeStreamAccumulated: '',
       status: LlmStatus.STREAMING,
     });
+    this.pulse(PromptApiSignalType.STREAM, {
+      prompt,
+      systemInstruction: payload?.systemInstruction ?? this.body?.systemInstruction,
+    });
   }
 
   private handleAppend(signal: Signal): void {
+    if (this.body?.status === LlmStatus.STREAMING) {
+      console.warn('[LlmUca] ⏳ Ignorando append durante streaming para evitar colisión en LanguageModel');
+      return;
+    }
+
     const payload = this.extractPayload<LlmAppendPayload>(signal.value);
+    if (!payload?.content) return;
     this.updateDisposition({
-      lastPrompt: payload?.content,
+      lastPrompt: payload.content,
+    });
+
+    if (!this.hasActiveSession && (this.body?.driver ?? LlmDriver.PROMPT_API) === LlmDriver.PROMPT_API) {
+      console.log('[LlmUca] 🏗️ Asegurando creación de sesión previa a append...');
+      this.pulse(PromptApiSignalType.CREATE_SESSION, {
+        systemInstruction: this.body?.systemInstruction,
+      });
+      this.hasActiveSession = true;
+    }
+
+    this.pulse(PromptApiSignalType.APPEND, {
+      content: payload.content,
+      role: payload.role ?? 'user',
     });
   }
 
@@ -538,16 +597,106 @@ export class LlmUca extends Uca<LlmBody> {
     });
   }
 
-  private handlePromptApiStreamChunk(signal: Signal): void {
-    const payload = this.extractPayload<PromptApiStreamChunkResult>(signal.value);
-    // Delegar chunk al StreamTransformer inervado
-    this.pulse(StreamTransformerSignalType.TRANSFORM, {
-      chunk: payload?.chunk ?? '',
-      accumulated: payload?.accumulated ?? '',
-      done: Boolean(payload?.done),
-      streamId: payload?.requestId,
-      expectToolCall: true,
-    });
+  private handlePromptApiSessionCreated(signal: Signal): void {
+    console.log('[LlmUca] ✅ Sesión de Prompt API creada con éxito');
+    this.hasActiveSession = true;
+  }
+
+  private async handlePromptApiStreamed(signal: Signal): Promise<void> {
+    const payload = signal.value as PromptApiStreamedResult | undefined;
+    const stream = payload?.stream;
+    if (!stream) return;
+
+    console.log('[LlmUca] 🌊 Stream recibido desde Prompt API. Emitiendo chunks hacia Assistant...');
+    let accumulated = '';
+    const hasRepetitionLoop = (text: string): boolean => {
+      if (text.length < 30) return false;
+      // Comprobar si los últimos 3 bloques de 8-20 caracteres son idénticos
+      for (let len = 8; len <= 35; len++) {
+        if (text.length >= len * 3) {
+          const part1 = text.slice(-len);
+          const part2 = text.slice(-len * 2, -len);
+          const part3 = text.slice(-len * 3, -len * 2);
+          if (part1 === part2 && part2 === part3) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    try {
+      if (Symbol.asyncIterator in stream) {
+        for await (const rawChunk of stream as AsyncIterable<string>) {
+          const chunkStr = String(rawChunk ?? '');
+          let delta = chunkStr;
+          if (chunkStr.startsWith(accumulated)) {
+            delta = chunkStr.slice(accumulated.length);
+            accumulated = chunkStr;
+          } else {
+            accumulated += chunkStr;
+          }
+
+          if (hasRepetitionLoop(accumulated)) {
+            console.warn('[LlmUca] ⚠️ Bucle degenerativo de repetición detectado en Gemini Nano. Abortando stream...');
+            break;
+          }
+
+          this.pulse(SignalType.STREAM_CHUNK, {
+            chunk: delta,
+            accumulated,
+            done: false,
+          });
+        }
+      } else {
+        const reader = (stream as ReadableStream<string>).getReader();
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            const chunkStr = String(value ?? '');
+            let delta = chunkStr;
+            if (chunkStr.startsWith(accumulated)) {
+              delta = chunkStr.slice(accumulated.length);
+              accumulated = chunkStr;
+            } else {
+              accumulated += chunkStr;
+            }
+
+            if (hasRepetitionLoop(accumulated)) {
+              console.warn('[LlmUca] ⚠️ Bucle degenerativo de repetición detectado en Gemini Nano. Cancelando reader...');
+              await reader.cancel('Repetition loop detected');
+              break;
+            }
+
+            this.pulse(SignalType.STREAM_CHUNK, {
+              chunk: delta,
+              accumulated,
+              done: false,
+            });
+          }
+        } finally {
+          reader.releaseLock();
+        }
+      }
+      this.pulse(SignalType.STREAM_CHUNK, {
+        chunk: '',
+        accumulated,
+        done: true,
+      });
+      this.updateDisposition({
+        lastResponse: accumulated,
+        status: LlmStatus.READY,
+      });
+      console.log('[LlmUca] ✅ Lectura de stream finalizada. Total:', accumulated);
+    } catch (err: any) {
+      console.error(
+        '[LlmUca] ❌ Error leyendo stream de Prompt API:',
+        err?.name,
+        err?.message,
+        err
+      );
+    }
   }
 
   // --- Reacciones a StreamTransformer Capability ---
@@ -640,6 +789,13 @@ export class LlmUca extends Uca<LlmBody> {
       resolvedProvider: this.body?.resolvedProvider,
       timestamp: Date.now(),
     });
+
+    if (!this.hasActiveSession && (this.body?.driver ?? LlmDriver.PROMPT_API) === LlmDriver.PROMPT_API) {
+      this.pulse(PromptApiSignalType.CREATE_SESSION, {
+        systemInstruction: this.body?.systemInstruction,
+      });
+      this.hasActiveSession = true;
+    }
   }
 
   @onDispositionEqual('status', 'not-available')

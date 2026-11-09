@@ -500,15 +500,17 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
 
     this.resetInterimTracking();
 
-    if (delta.trim().length > 0) {
+    const finalAccumulated = this.accumulatedStableText;
+    if (finalAccumulated.trim().length > 0 || delta.trim().length > 0) {
       const deltaChunk: TranscriptDelta = {
         delta,
-        accumulated: this.accumulatedStableText,
+        accumulated: finalAccumulated,
         preview: '',
         isFinal: true,
         timestamp: Date.now(),
       };
       this.emitDelta(deltaChunk);
+      this.accumulatedStableText = '';
     }
   }
 

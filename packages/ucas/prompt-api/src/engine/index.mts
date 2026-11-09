@@ -18,24 +18,30 @@ import {
 import {
   promptApiCheckAvailabilityPayloadSchema,
   promptApiDownloadPayloadSchema,
+  promptApiCreateSessionPayloadSchema,
   promptApiInferPayloadSchema,
   promptApiStreamPayloadSchema,
+  promptApiAppendPayloadSchema,
   promptApiAbortPayloadSchema,
   promptApiDestroyPayloadSchema,
   promptApiAvailabilityResultSchema,
   promptApiProgressResultSchema,
+  promptApiSessionCreatedResultSchema,
   promptApiInferredResultSchema,
-  promptApiStreamChunkResultSchema,
+  promptApiStreamedResultSchema,
   promptApiErrorResultSchema,
 } from '../schema.mjs';
 import type {
   PromptApiBody,
+  PromptApiCreateSessionPayload,
   PromptApiInferPayload,
   PromptApiStreamPayload,
+  PromptApiAppendPayload,
   PromptApiAvailabilityResult,
   PromptApiProgressResult,
+  PromptApiSessionCreatedResult,
   PromptApiInferredResult,
-  PromptApiStreamChunkResult,
+  PromptApiStreamedResult,
   PromptApiErrorResult,
 } from '../types.mjs';
 
@@ -64,8 +70,10 @@ export class PromptApiUca extends Uca<PromptApiBody> {
     reactTo: [
       SignalType.CHECK_AVAILABILITY,
       SignalType.DOWNLOAD,
+      SignalType.CREATE_SESSION,
       SignalType.INFER,
       SignalType.STREAM,
+      SignalType.APPEND,
       SignalType.ABORT,
       SignalType.DESTROY,
     ],
@@ -85,6 +93,13 @@ export class PromptApiUca extends Uca<PromptApiBody> {
         handler: PromptApiUca.prototype.handleDownload,
       },
       {
+        signal: SignalType.CREATE_SESSION,
+        type: DataType.CREATE_SESSION_PAYLOAD,
+        schema: promptApiCreateSessionPayloadSchema,
+        description: 'Despachar creación explícita de sesión de LanguageModel a Offscreen',
+        handler: PromptApiUca.prototype.handleCreateSession,
+      },
+      {
         signal: SignalType.INFER,
         type: DataType.INFER_PAYLOAD,
         schema: promptApiInferPayloadSchema,
@@ -97,6 +112,13 @@ export class PromptApiUca extends Uca<PromptApiBody> {
         schema: promptApiStreamPayloadSchema,
         description: 'Despachar inferencia con streaming a Offscreen',
         handler: PromptApiUca.prototype.handleStream,
+      },
+      {
+        signal: SignalType.APPEND,
+        type: DataType.APPEND_PAYLOAD,
+        schema: promptApiAppendPayloadSchema,
+        description: 'Añadir delta o contexto a la sesión de LanguageModel vía Offscreen',
+        handler: PromptApiUca.prototype.handleAppend,
       },
       {
         signal: SignalType.ABORT,
@@ -127,16 +149,22 @@ export class PromptApiUca extends Uca<PromptApiBody> {
         description: 'Progreso de descarga reportado por Offscreen',
       },
       {
+        signal: SignalType.SESSION_CREATED,
+        type: DataType.SESSION_CREATED_RESULT,
+        schema: promptApiSessionCreatedResultSchema,
+        description: 'Confirmación de sesión creada en Offscreen',
+      },
+      {
         signal: SignalType.INFERRED,
         type: DataType.INFERRED_RESULT,
         schema: promptApiInferredResultSchema,
         description: 'Texto inferido completado desde Offscreen',
       },
       {
-        signal: SignalType.STREAM_CHUNK,
-        type: DataType.STREAM_CHUNK_RESULT,
-        schema: promptApiStreamChunkResultSchema,
-        description: 'Chunk de streaming emitido desde Offscreen',
+        signal: SignalType.STREAMED,
+        type: DataType.STREAMED_RESULT,
+        schema: promptApiStreamedResultSchema,
+        description: 'ReadableStream emitido desde Offscreen',
       },
       {
         signal: SignalType.ERROR,
@@ -176,6 +204,13 @@ export class PromptApiUca extends Uca<PromptApiBody> {
       },
     );
 
+    const unsubCreated = Communication.addSignalListener<PromptApiSessionCreatedResult>(
+      'prompt-api.session-created',
+      (res) => {
+        this.pulse(SignalType.SESSION_CREATED, res);
+      },
+    );
+
     const unsubInf = Communication.addSignalListener<PromptApiInferredResult>(
       'prompt-api.inferred',
       (res) => {
@@ -183,10 +218,10 @@ export class PromptApiUca extends Uca<PromptApiBody> {
       },
     );
 
-    const unsubChunk = Communication.addSignalListener<PromptApiStreamChunkResult>(
-      'prompt-api.stream-chunk',
+    const unsubStreamed = Communication.addSignalListener<PromptApiStreamedResult>(
+      'prompt-api.streamed',
       (res) => {
-        this.pulse(SignalType.STREAM_CHUNK, res);
+        this.pulse(SignalType.STREAMED, res);
       },
     );
 
@@ -200,8 +235,9 @@ export class PromptApiUca extends Uca<PromptApiBody> {
     this.unsubscribeListeners.push(
       unsubAvail,
       unsubProg,
+      unsubCreated,
       unsubInf,
-      unsubChunk,
+      unsubStreamed,
       unsubErr,
     );
   }
@@ -216,6 +252,11 @@ export class PromptApiUca extends Uca<PromptApiBody> {
     void writeSignal('prompt-api.request.download', { timestamp: Date.now() });
   }
 
+  private handleCreateSession(signal: Signal): void {
+    const payload = this.extractPayload<PromptApiCreateSessionPayload>(signal.value);
+    void writeSignal('prompt-api.request.create-session', payload ?? {});
+  }
+
   private handleInfer(signal: Signal): void {
     const payload = this.extractPayload<PromptApiInferPayload>(signal.value);
     void writeSignal('prompt-api.request.infer', payload ?? {});
@@ -224,6 +265,11 @@ export class PromptApiUca extends Uca<PromptApiBody> {
   private handleStream(signal: Signal): void {
     const payload = this.extractPayload<PromptApiStreamPayload>(signal.value);
     void writeSignal('prompt-api.request.stream', payload ?? {});
+  }
+
+  private handleAppend(signal: Signal): void {
+    const payload = this.extractPayload<PromptApiAppendPayload>(signal.value);
+    void writeSignal('prompt-api.request.append', payload ?? {});
   }
 
   private handleAbort(signal: Signal): void {

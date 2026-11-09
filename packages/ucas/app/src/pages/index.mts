@@ -251,6 +251,16 @@ export class PageAppUca extends Uca<PageBody> {
       this.pulse(DocumentPipSignalType.UPDATE, {
         transcriptChunk: chunk,
       });
+    } else if (payload?.event === 'assistant.stream') {
+      const streamVal = payload.value as
+        | { chunk?: string; accumulated?: string; done?: boolean }
+        | undefined;
+      if (streamVal?.accumulated) {
+        this.pulse(DocumentPipSignalType.UPDATE, {
+          assistantText: streamVal.accumulated,
+          statusText: streamVal.done ? '🎙️ Escuchando...' : '💬 Respondiendo...',
+        });
+      }
     }
   }
 
