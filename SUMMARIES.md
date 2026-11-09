@@ -66,6 +66,13 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Inputs**: `speech-recognition.start` (`handleStart`), `speech-recognition.stop` (`handleStop`), `speech-recognition.abort` (`handleAbort`)
 - **Outputs**: `speech-recognition.chunk`, `speech-recognition.stream`, `speech-recognition.started`, `speech-recognition.stopped`, `speech-recognition.error`
 
+### [DocumentPip](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/document-pip/SUMMARY.md) (`@nhiko/capability-document-pip`)
+- **ID**: `document-pip`
+- **Scopes**: Pages (`./pages`, `./constants`, `./types`, `./schema`)
+- **AIM**: Encapsular la API de Document Picture-in-Picture (`documentPictureInPicture.requestWindow`) para abrir, actualizar y cerrar ventanas flotantes en el contexto de páginas de extensión, gestionando el ciclo de vida, estilos y renderizado de la ventana PiP con diálogo del asistente y streaming de transcripción con ventana deslizante de 2 líneas
+- **Inputs**: `document-pip.open` (`handleOpen`), `document-pip.update` (`handleUpdate`), `document-pip.close` (`handleClose`)
+- **Outputs**: `document-pip.opened`, `document-pip.updated`, `document-pip.closed`, `document-pip.error`
+
 ---
 
 ## 2. UCAs Catalog (`packages/ucas/*`)
@@ -76,10 +83,10 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **AIM**: Root orchestrator coordinating lifecycle, communications, and extension entry points
 - **Catalogs**:
   - In Engine: `Browser`, `Communication`, `EngineRuntime`
-  - In Pages: `Browser`, `Communication`, `PagesTelemetry`, `OnboardingUca`, `SetupUca`
+  - In Pages: `Browser`, `Communication`, `DocumentPip`, `PagesTelemetry`, `OnboardingUca`, `SetupUca`
 - **Reactions**:
   - In Engine: `browser.detected`, `browser.online`, `browser.offline`, `runtime.installed`, `runtime.icon.clicked`, `communication.changed`
-  - In Pages: `browser.detected`, `browser.online`, `browser.offline`, `communication.changed`, `onboarding.rendered`, `onboarding.event`, `setup.rendered`, `setup.event` (avanzando a `step: 'ready'` y persistiendo `nhiko.setup.completed` en `Communication`)
+  - In Pages: `browser.detected`, `browser.online`, `browser.offline`, `communication.changed`, `onboarding.rendered`, `onboarding.event`, `setup.rendered`, `setup.event` (abriendo la ventana flotante Document Picture-in-Picture con la página de diálogo de Asistente y transcripción de voz en streaming con ventana deslizante de 2 líneas)
 - **Emissions**:
   - In Engine: `browser.detect`, `runtime.open-page`, `communication.get`, `communication.set`
   - In Pages: `browser.detect`, `communication.set`, `onboarding.render`, `setup.render`

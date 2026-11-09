@@ -17,6 +17,7 @@ export const speechRecognitionChunkResultSchema = z.object({
   delta: z.string(),
   text: z.string().optional(),
   accumulated: z.string().optional(),
+  preview: z.string().optional(),
   isFinal: z.boolean(),
   timestamp: z.number(),
 });
@@ -26,6 +27,7 @@ export const speechRecognitionRawChunkResultSchema = speechRecognitionChunkResul
 export const transcriptDeltaSchema = z.object({
   delta: z.string(),
   accumulated: z.string(),
+  preview: z.string().optional(),
   isFinal: z.boolean(),
   timestamp: z.number(),
 });

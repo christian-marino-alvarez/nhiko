@@ -190,6 +190,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       isFinal: chunk.isFinal,
       timestamp: chunk.timestamp,
     });
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'assistant.transcript',
+      value: chunk,
+    });
   }
 }
 

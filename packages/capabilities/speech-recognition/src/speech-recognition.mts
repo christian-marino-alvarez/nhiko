@@ -129,6 +129,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
   private previousInterimWords: string[] = [];
   private committedInterimWords: string[] = [];
   private processedFinalIndex: number = 0;
+  private lastEmittedPreview: string = '';
 
   constructor(id: string = SpeechRecognition.__ID__) {
     super(id);
@@ -400,6 +401,10 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
   }
 
   private commitFinalizedSegment(finalTranscript: string): void {
+    console.log(
+      '[SpeechRecognition] 🎯 Segmento final recibido de Chromium:',
+      finalTranscript
+    );
     const finalWords = this.tokenizeWords(finalTranscript);
     if (finalWords.length === 0) {
       this.resetInterimTracking();
@@ -431,23 +436,16 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
       return finalWords.slice(contiguousIndex + committedWords.length);
     }
 
-    // 2. Si Chromium insertó o saltó palabras intermedias no contiguas, anclarse en la última palabra ya emitida
+    // 2. Si Chromium insertó o saltó palabras intermedias no contiguas, anclarse en la palabra coincidente más reciente
     for (let c = committedWords.length - 1; c >= 0; c--) {
       const targetWord = committedWords[c];
       const matchIdx = this.findLastWordIndex(finalWords, targetWord);
-      if (matchIdx !== -1 && matchIdx < finalWords.length - 1) {
+      if (matchIdx !== -1) {
+        if (matchIdx >= finalWords.length - 1) {
+          return [];
+        }
         return finalWords.slice(matchIdx + 1);
       }
-    }
-
-    // 3. Si la última palabra emitida ya era la última palabra de finalWords, no queda nada por emitir
-    const lastCommitted = committedWords[committedWords.length - 1];
-    if (
-      lastCommitted &&
-      this.normalizeWord(finalWords[finalWords.length - 1]) ===
-        this.normalizeWord(lastCommitted)
-    ) {
-      return [];
     }
 
     return [];
@@ -506,6 +504,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
       const deltaChunk: TranscriptDelta = {
         delta,
         accumulated: this.accumulatedStableText,
+        preview: '',
         isFinal: true,
         timestamp: Date.now(),
       };
@@ -525,18 +524,31 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     }
   }
 
+  private extractUncommittedPreview(currentWords: string[]): string {
+    if (this.committedInterimWords.length === 0) {
+      return currentWords.join(' ');
+    }
+    const lastCommitted =
+      this.committedInterimWords[this.committedInterimWords.length - 1];
+    if (!lastCommitted) return currentWords.join(' ');
+    const anchorIdx = this.findLastWordIndex(currentWords, lastCommitted);
+    if (anchorIdx !== -1 && anchorIdx < currentWords.length - 1) {
+      return currentWords.slice(anchorIdx + 1).join(' ');
+    }
+    return '';
+  }
+
   private stabilizeInterimPrefix(interimTranscript: string): void {
     const currentWords = this.tokenizeWords(interimTranscript);
     if (currentWords.length === 0) return;
 
-    const stableWords = this.computeStableWordPrefix(
+    const newWords = this.computeNewlyStabilizedWords(
       this.previousInterimWords,
       currentWords
     );
     this.previousInterimWords = currentWords;
 
-    if (stableWords.length > this.committedInterimWords.length) {
-      const newWords = stableWords.slice(this.committedInterimWords.length);
+    if (newWords.length > 0) {
       const delta = this.formatDeltaChunk(
         this.accumulatedStableText,
         newWords,
@@ -545,14 +557,32 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
       this.accumulatedStableText += delta;
       this.committedInterimWords.push(...newWords);
 
-      if (delta.trim().length > 0) {
+      const preview = this.extractUncommittedPreview(currentWords);
+      this.lastEmittedPreview = preview;
+
+      if (delta.trim().length > 0 || preview.length > 0) {
         const deltaChunk: TranscriptDelta = {
           delta,
           accumulated: this.accumulatedStableText,
+          preview,
           isFinal: false,
           timestamp: Date.now(),
         };
         this.emitDelta(deltaChunk);
+      }
+    } else {
+      // Proyección en vivo de palabras provisionales (Zero-Latency Visual Preview)
+      const preview = this.extractUncommittedPreview(currentWords);
+      if (preview.length > 0 && preview !== this.lastEmittedPreview) {
+        this.lastEmittedPreview = preview;
+        const previewChunk: TranscriptDelta = {
+          delta: '',
+          accumulated: this.accumulatedStableText,
+          preview,
+          isFinal: false,
+          timestamp: Date.now(),
+        };
+        this.emitDelta(previewChunk);
       }
     }
   }
@@ -563,11 +593,12 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
       this.streamController.enqueue(deltaChunk);
     }
 
-    // 2. Emitir pulso CHUNK conteniendo exclusivamente el nuevo delta
+    // 2. Emitir pulso CHUNK conteniendo el delta y preview
     this.pulse(SignalType.CHUNK, {
       delta: deltaChunk.delta,
       text: deltaChunk.delta,
       accumulated: deltaChunk.accumulated,
+      preview: deltaChunk.preview,
       isFinal: deltaChunk.isFinal,
       timestamp: deltaChunk.timestamp,
     });
@@ -611,7 +642,13 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
 
   private normalizeWord(word: string | undefined): string {
     if (!word) return '';
-    return word.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+    return word
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/^chr/g, 'cr')
+      .replace(/^ch/g, 'c')
+      .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
   }
 
   private tokenizeWords(text: string): string[] {
@@ -619,10 +656,50 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     return text.trim().split(/\s+/).filter((w) => w.length > 0);
   }
 
-  private computeStableWordPrefix(
+  private computeNewlyStabilizedWords(
     prevWords: string[],
     currWords: string[]
   ): string[] {
+    if (currWords.length === 0) return [];
+
+    // 1. Si ya se han consolidado palabras, anclarse a partir de la última palabra consolidada en currWords
+    if (this.committedInterimWords.length > 0) {
+      let anchorIdx = -1;
+      let prevAnchorIdx = -1;
+
+      for (let c = this.committedInterimWords.length - 1; c >= 0; c--) {
+        const target = this.committedInterimWords[c];
+        const matchCurr = this.findLastWordIndex(currWords, target);
+        const matchPrev = this.findLastWordIndex(prevWords, target);
+        if (matchCurr !== -1 && matchPrev !== -1) {
+          anchorIdx = matchCurr;
+          prevAnchorIdx = matchPrev;
+          break;
+        }
+      }
+
+      if (anchorIdx !== -1 && prevAnchorIdx !== -1) {
+        const currCandidates = currWords.slice(anchorIdx + 1);
+        const prevCandidates = prevWords.slice(prevAnchorIdx + 1);
+        const maxSearch = Math.min(currCandidates.length, prevCandidates.length);
+        let agreed = 0;
+
+        while (
+          agreed < maxSearch &&
+          this.normalizeWord(currCandidates[agreed]) ===
+            this.normalizeWord(prevCandidates[agreed])
+        ) {
+          agreed++;
+        }
+
+        if (agreed > 0) {
+          return currCandidates.slice(0, agreed);
+        }
+        return [];
+      }
+    }
+
+    // 2. Fallback: acuerdo directo desde el inicio
     const maxSearch = Math.min(prevWords.length, currWords.length);
     let agreedCount = 0;
 
@@ -634,10 +711,11 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
       agreedCount++;
     }
 
-    const completedWordBoundary = Math.max(0, currWords.length - 1);
-    const stableCount = Math.min(agreedCount, completedWordBoundary);
+    if (agreedCount > this.committedInterimWords.length) {
+      return currWords.slice(this.committedInterimWords.length, agreedCount);
+    }
 
-    return currWords.slice(0, stableCount);
+    return [];
   }
 
   private formatDeltaChunk(

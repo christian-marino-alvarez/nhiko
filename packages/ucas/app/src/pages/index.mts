@@ -19,12 +19,23 @@ import {
   DataType as CommunicationDataType,
   setPayloadSchema,
 } from '@nhiko/capability-communication/pages';
+import type { ChangedPayload } from '@nhiko/capability-communication/types';
+import type { TranscriptDelta } from '@nhiko/capability-speech-recognition/types';
 import { OnboardingUca } from '@nhiko/uca-onboarding/pages';
 import { SignalType as OnboardingSignalType } from '@nhiko/uca-onboarding/types';
 import { SetupUca } from '@nhiko/uca-setup/pages';
 import { SignalType as SetupSignalType } from '@nhiko/uca-setup/types';
 import { PagesTelemetry } from '@nhiko/capability-telemetry/pages';
 import { NHIKO_LOGO_DATA_URI } from '@nhiko/uca-setup/constants';
+import { DocumentPip } from '@nhiko/capability-document-pip/pages';
+import {
+  SignalType as DocumentPipSignalType,
+  DataType as DocumentPipDataType,
+} from '@nhiko/capability-document-pip/constants';
+import {
+  openPayloadSchema as documentPipOpenPayloadSchema,
+  updatePayloadSchema as documentPipUpdatePayloadSchema,
+} from '@nhiko/capability-document-pip/schema';
 
 export interface PageBody {
   online?: boolean;
@@ -56,6 +67,9 @@ export class PageAppUca extends Uca<PageBody> {
       OnboardingSignalType.EVENT,
       SetupSignalType.RENDERED,
       SetupSignalType.EVENT,
+      DocumentPipSignalType.OPENED,
+      DocumentPipSignalType.CLOSED,
+      DocumentPip.__ID__,
     ],
     inputs: [
       {
@@ -77,6 +91,12 @@ export class PageAppUca extends Uca<PageBody> {
         type: BrowserDataType.CONNECTIVITY,
         description: 'Actualizar la disposición a online: false',
         handler: PageAppUca.prototype.handleOffline,
+      },
+      {
+        signal: CommunicationSignalType.CHANGED,
+        type: CommunicationDataType.CHANGED_PAYLOAD,
+        description: 'Recibir cambios de Session Storage',
+        handler: PageAppUca.prototype.handleCommunicationChanged,
       },
       {
         signal: OnboardingSignalType.RENDERED,
@@ -102,6 +122,18 @@ export class PageAppUca extends Uca<PageBody> {
         description: 'Capturar evento de interacción de setup',
         handler: PageAppUca.prototype.handleSetupEvent,
       },
+      {
+        signal: DocumentPipSignalType.OPENED,
+        type: DocumentPipDataType.OPENED_RESULT,
+        description: 'Ventana Document PiP abierta con éxito',
+        handler: PageAppUca.prototype.handleDocumentPipOpened,
+      },
+      {
+        signal: DocumentPipSignalType.CLOSED,
+        type: DocumentPipDataType.CLOSED_RESULT,
+        description: 'Ventana Document PiP cerrada',
+        handler: PageAppUca.prototype.handleDocumentPipClosed,
+      },
     ],
     outputs: [
       {
@@ -126,6 +158,18 @@ export class PageAppUca extends Uca<PageBody> {
         type: PAGE_DATA_TYPE.NOTIFICATION,
         description: 'Iniciar renderizado de la configuración en la página',
       },
+      {
+        signal: DocumentPipSignalType.OPEN,
+        type: DocumentPipDataType.OPEN_PAYLOAD,
+        schema: documentPipOpenPayloadSchema,
+        description: 'Solicitar apertura de la ventana Document PiP',
+      },
+      {
+        signal: DocumentPipSignalType.UPDATE,
+        type: DocumentPipDataType.UPDATE_PAYLOAD,
+        schema: documentPipUpdatePayloadSchema,
+        description: 'Actualizar diálogo o transcripción en Document PiP',
+      },
     ],
   };
 
@@ -137,6 +181,7 @@ export class PageAppUca extends Uca<PageBody> {
     return [
       this.addToCatalog(Browser),
       this.addToCatalog(Communication),
+      this.addToCatalog(DocumentPip),
       this.addToCatalog(PagesTelemetry, { source: `${this.id}:${PagesTelemetry.__ID__}` }),
       this.addToCatalog(OnboardingUca),
       this.addToCatalog(SetupUca),
@@ -186,11 +231,35 @@ export class PageAppUca extends Uca<PageBody> {
     console.log('[PageAppUca] Setup renderizado correctamente en Page');
   }
 
+  private handleCommunicationChanged(signal: Signal): void {
+    const payload = signal.value as ChangedPayload | undefined;
+    if (payload?.event === 'assistant.transcript') {
+      const chunk = payload.value as TranscriptDelta;
+      this.pulse(DocumentPipSignalType.UPDATE, {
+        transcriptChunk: chunk,
+      });
+    }
+  }
+
   private handleSetupEvent(): void {
-    console.log('[PageAppUca] Setup evento capturado (click en comenzar), guardando configuración y avanzando');
+    console.log(
+      '[PageAppUca] Setup evento capturado (click en comenzar a explorar), abriendo PiP directamente'
+    );
+    this.pulse(DocumentPipSignalType.OPEN, {
+      width: 380,
+      height: 480,
+    });
     this.updateDisposition({
       step: 'ready',
     });
+  }
+
+  private handleDocumentPipOpened(): void {
+    console.log('[PageAppUca] Ventana Document PiP abierta correctamente');
+  }
+
+  private handleDocumentPipClosed(): void {
+    console.log('[PageAppUca] Ventana Document PiP cerrada');
   }
 
   @onDispositionEqual('step', 'onboarding')
@@ -202,7 +271,8 @@ export class PageAppUca extends Uca<PageBody> {
 
   @onDispositionEqual('step', 'setup')
   private onStartSetup(): void {
-    const appEl = typeof document !== 'undefined' ? document.getElementById('app') : null;
+    const appEl =
+      typeof document !== 'undefined' ? document.getElementById('app') : null;
     if (appEl) {
       appEl.innerHTML = '';
     }
@@ -217,28 +287,6 @@ export class PageAppUca extends Uca<PageBody> {
       event: 'nhiko.setup.completed',
       value: { setupCompleted: true, timestamp: Date.now() },
     });
-
-    const appEl = typeof document !== 'undefined' ? document.getElementById('app') : null;
-    if (appEl) {
-      appEl.innerHTML = `
-        <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:100vh; padding:24px; box-sizing:border-box;">
-          <div style="display:flex; flex-direction:column; align-items:center; text-align:center; max-width:440px; padding:36px 32px; background:#ffffff; border-radius:28px; box-shadow:0 8px 32px rgba(20,33,61,0.08); border:1px solid rgba(20,33,61,0.06); gap:16px;">
-            <img src="${NHIKO_LOGO_DATA_URI}" alt="Nhiko App" width="56" height="56" style="border-radius:14px;" />
-            <h2 style="font-family:'Sora',sans-serif; font-size:24px; font-weight:700; color:#14213d; margin:0;">¡Todo listo!</h2>
-            <p style="font-family:'Sora',sans-serif; font-size:15px; color:#555a64; line-height:1.6; margin:0;">Nhiko ha configurado correctamente el modelo de IA local en tu navegador. Ya puedes comenzar a buscar y comparar viviendas con total privacidad.</p>
-            <button id="nhiko-ready-btn" style="margin-top:8px; width:100%; padding:14px 24px; border:none; border-radius:9999px; background:#14213d; color:#faf8f5; font-family:'Sora',sans-serif; font-weight:600; font-size:15px; cursor:pointer; transition:transform 0.15s ease, opacity 0.15s ease;">Comenzar a explorar</button>
-          </div>
-        </div>
-      `;
-      const btn = document.getElementById('nhiko-ready-btn');
-      if (btn) {
-        btn.addEventListener('click', () => {
-          if (typeof window !== 'undefined') {
-            window.close();
-          }
-        });
-      }
-    }
   }
 
   @onDispositionChanged<boolean>('online')

@@ -16,6 +16,7 @@
 ### In Pages context (`PageAppUca` in `src/pages/index.mts`):
 - `Browser` (`@nhiko/capability-browser/page`)
 - `Communication` (`@nhiko/capability-communication/pages`)
+- `DocumentPip` (`@nhiko/capability-document-pip/pages`)
 - `PagesTelemetry` (`@nhiko/capability-telemetry/pages`)
 - `OnboardingUca` (`@nhiko/uca-onboarding`)
 - `SetupUca` (`@nhiko/uca-setup`)
@@ -33,11 +34,19 @@
 - `BrowserSignalType.DETECTED` (`"browser.detected"`): Receives full browser snapshot with User Agent and network status, updating disposition body and syncing `browser.online` to Communication
 - `BrowserSignalType.ONLINE` (`"browser.online"`): Updates disposition `online: true` and syncs to Communication
 - `BrowserSignalType.OFFLINE` (`"browser.offline"`): Updates disposition `online: false` and syncs to Communication
-- `CommunicationSignalType.CHANGED` (`"communication.changed"`): Receives cross-context changes
+- `CommunicationSignalType.CHANGED` (`"communication.changed"`): Receives cross-context changes (incluyendo `'assistant.transcript'` para el streaming en el Document PiP)
 - `onboarding.rendered`: Notifica que la vista de bienvenida se ha renderizado
 - `onboarding.event`: Evento del usuario en Onboarding (ej. clic en Comenzar) transicionando a Setup
 - `setup.rendered`: Notifica que la vista de configuración se ha renderizado
-- `setup.event`: Evento del usuario en Setup
+- `setup.event`: Evento del usuario en Setup (clic en Comenzar a explorar), abriendo la ventana flotante Document Picture-in-Picture con la página de diálogo del asistente
+
+## Document Picture-in-Picture & Diálogo del Asistente
+- Al pulsar **"Comenzar a explorar"** en Setup, `PageAppUca` emite directamente `DocumentPipSignalType.OPEN` (`document-pip.open`), abriendo la ventana flotante `documentPictureInPicture.requestWindow({ width: 380, height: 480 })` en el gesto de usuario sin requerir un paso o pantalla intermedia en la página principal.
+- La Capability `@nhiko/capability-document-pip` gestiona la interfaz estilizada con la marca Nhiko:
+  - Encabezado con logotipo, título y píldora de estado `🎙️ Escuchando...` (con animación de pulso).
+  - Contenedor de diálogo con mensaje de bienvenida del Asistente.
+  - Burbuja del usuario con transcripción en tiempo real recibida a través del evento `'assistant.transcript'`.
+  - **Ventana deslizante de 2 líneas**: Para evitar la acumulación infinita de texto, la transcripción muestra un máximo de 2 líneas en pantalla (línea anterior y línea activa en curso). Al completarse nuevas frases, las transcripciones anteriores se descartan automáticamente (`shift()`).
 
 ## Emitted Signals
 - `RuntimeSignalType.OPEN_PAGE` (`"runtime.open-page"`): Opens `app/pages/index.html` on first install / icon click
