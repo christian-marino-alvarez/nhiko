@@ -124,7 +124,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
   private streamController: ReadableStreamDefaultController<TranscriptDelta> | null =
     null;
   private silenceTimer: any = null;
-  private readonly SILENCE_DEBOUNCE_MS = 1000;
+  private readonly SILENCE_DEBOUNCE_MS = 1700;
   private recognizerInstance: any = null;
   private shouldKeepListening: boolean = false;
   private accumulatedStableText: string = '';
@@ -603,20 +603,10 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
   }
 
   private emitDelta(deltaChunk: TranscriptDelta): void {
-    // 1. Enviar delta al ReadableStream
+    // Enviar delta exclusivamente al ReadableStream
     if (this.streamController) {
       this.streamController.enqueue(deltaChunk);
     }
-
-    // 2. Emitir pulso CHUNK conteniendo el delta y preview
-    this.pulse(SignalType.CHUNK, {
-      delta: deltaChunk.delta,
-      text: deltaChunk.delta,
-      accumulated: deltaChunk.accumulated,
-      preview: deltaChunk.preview,
-      isFinal: deltaChunk.isFinal,
-      timestamp: deltaChunk.timestamp,
-    });
   }
 
   // --- Algoritmo de Google para Cadenas de Texto Estable (Local-Agreement) ---
@@ -667,7 +657,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     const pendingWords = this.extractUncommittedInterimWords();
     const hasText = this.accumulatedStableText.trim().length > 0 || pendingWords.length > 0;
     if (hasText) {
-      console.log('[SpeechRecognition] ⚡ Silencio activo detectado (1400ms). Sellando turno anticipado sin esperar a Chromium...');
+      console.log(`[SpeechRecognition] ⚡ Silencio activo detectado (${this.SILENCE_DEBOUNCE_MS}ms). Sellando turno anticipado sin esperar a Chromium...`);
       const fullTurnText = (this.accumulatedStableText + ' ' + pendingWords.join(' ')).trim().toLowerCase();
       this.lastFinalizedTranscript = fullTurnText;
       this.commitFinalWords(pendingWords);

@@ -58,7 +58,7 @@
 | `SignalType.INFER` | `handleInfer` | `DataType.INFER_PAYLOAD` | `promptApiInferPayloadSchema` | Inferencia puntual única (requiere sesión previa) |
 | `SignalType.STREAM` | `handleStream` | `DataType.STREAM_PAYLOAD` | `promptApiStreamPayloadSchema` | Inferencia con streaming delegando ReadableStream (requiere sesión previa) |
 | `SignalType.APPEND` | `handleAppend` | `DataType.APPEND_PAYLOAD` | `promptApiAppendPayloadSchema` | Inyectar delta de contexto a la sesión activa |
-| `SignalType.ABORT` | `handleAbort` | `DataType.ABORT_PAYLOAD` | `promptApiAbortPayloadSchema` | Abortar inferencia o stream en curso |
+| `SignalType.ABORT` | `handleAbort` | `DataType.ABORT_PAYLOAD` | `promptApiAbortPayloadSchema` | Abortar inferencia o stream en curso cancelando el AbortController activo en LanguageModel y liberando la cola de la sesión |
 | `SignalType.DESTROY` | `handleDestroy` | `DataType.DESTROY_PAYLOAD` | `promptApiDestroyPayloadSchema` | Destruir la sesión activa de LanguageModel |
 
 ## Disposition Outputs (`outputs`)
@@ -86,7 +86,7 @@
 - **`./engine/offscreen` (`OffscreenPromptApiUca`)**:
   - Se ejecuta en el contexto DOM del documento offscreen con acceso nativo a `window.ai.languageModel`.
   - Cataloga `Communication`.
-  - Crea sesiones, monitorea el evento `downloadprogress` y ejecuta `prompt()` y `promptStreaming()`.
+  - Crea sesiones, monitorea el evento `downloadprogress` y ejecuta `prompt()` y `promptStreaming()`, soportando cancelación y aborto reactivo inmediato mediante `AbortController` nativo al recibir `prompt-api.abort`.
   - Persiste y publica las respuestas en Session Storage y en su bus de señales.
 - **`./pages` (`PagePromptApiUca`)**:
   - Se ejecuta en páginas de extensión (Settings, Onboarding, Setup) con acceso directo al DOM.

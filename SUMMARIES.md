@@ -62,9 +62,9 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 ### [SpeechRecognition](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/speech-recognition/SUMMARY.md) (`@nhiko/capability-speech-recognition`)
 - **ID**: `speech-recognition` (Pages) / `offscreen-speech-recognition` (Offscreen)
 - **Scopes**: Pages / Offscreen (`./pages`, `./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
-- **AIM**: Capturar voz mediante Web Speech API emitiendo chunks de texto crudo y un ReadableStream con deltas de texto estable mediante LocalAgreement-2 y alineación de subsecuencia
+- **AIM**: Capturar voz mediante Web Speech API canalizando exclusivamente deltas de texto estable mediante LocalAgreement-2 y alineación de subsecuencia a través de su ReadableStream
 - **Inputs**: `speech-recognition.start` (`handleStart`), `speech-recognition.stop` (`handleStop`), `speech-recognition.abort` (`handleAbort`)
-- **Outputs**: `speech-recognition.chunk`, `speech-recognition.stream`, `speech-recognition.started`, `speech-recognition.stopped`, `speech-recognition.error`
+- **Outputs**: `speech-recognition.stream`, `speech-recognition.started`, `speech-recognition.stopped`, `speech-recognition.error`
 
 ### [DocumentPip](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/document-pip/SUMMARY.md) (`@nhiko/capability-document-pip`)
 - **ID**: `document-pip`
@@ -111,7 +111,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Policies & Intents**: `LlmRoutingPolicy` enum (`auto`, `local-only`, `local-first`, `remote-only`), `LlmIntent` enum (`auto`, `fast`, `conversational`, `reasoning`, `tooling`, `private`)
 - **Suitability**: Diagnóstico y verificación de hardware local (`score`, `isLocalFeasible`, `promptApiStatus`, `hasWebGpu`, `ramGb`, `freeStorageMb`, `recommendation`)
 - **Catalogs**: `Communication` (`@nhiko/capability-communication/engine`), `StreamTransformer` (`@nhiko/capability-stream-transformer/engine`), `PromptApiUca` (`@nhiko/uca-prompt-api/engine`)
-- **Inputs**: `llm.configure`, `llm.available`, `llm.download`, `llm.infer`, `llm.stream` (acepta prompt o ReadableStream de chunks parciales/finales), `llm.tool-result`, `llm.cancel`, `llm.clear`, `llm.destroy`, y reacciones a `PromptApi` y `StreamTransformer`
+- **Inputs**: `llm.configure`, `llm.available`, `llm.download`, `llm.infer`, `llm.stream` (acepta prompt o ReadableStream de chunks parciales/finales con aborto reactivo de streams previos en curso ante nuevos chunks finales), `llm.tool-result`, `llm.cancel`, `llm.clear`, `llm.destroy`, y reacciones a `PromptApi` y `StreamTransformer`
 - **Outputs**: `llm.status`, `llm.progress`, `llm.response` (texto final), `llm.stream` (chunks en tiempo real), `llm.call` (llamada a herramientas estructurada con fallback para modelos sin native calling), `llm.tokens`, `llm.error`, `communication.set`
 - **Decorators**: `@onDispositionEqual('status', value)`, `@onDispositionPresent` para `downloadProgress`, `lastResponse`, `activeStreamAccumulated`, `activeToolCall`, `tokenUsage`, `lastError`, y `@onDispositionChanged('status')` para persistencia en Session Storage
 

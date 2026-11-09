@@ -41,7 +41,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       ...((BaseAssistantUca.disposition.reactTo as string[]) ?? []),
       CommunicationSignalType.CHANGED,
       SpeechRecognitionSignalType.STREAM,
-      SpeechRecognitionSignalType.CHUNK,
       SpeechRecognitionSignalType.STARTED,
       SpeechRecognitionSignalType.STOPPED,
       SpeechRecognitionSignalType.ERROR,

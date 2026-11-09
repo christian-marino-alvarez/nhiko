@@ -317,6 +317,8 @@ export class LlmUca extends Uca<LlmBody> {
 
   private hasActiveSession: boolean = false;
   private isCreatingSession: boolean = false;
+  private activeStreamExecutionId: number = 0;
+  private activePromptApiStreamReader: ReadableStreamDefaultReader<string> | null = null;
 
   constructor(id: string = LlmUca.__ID__) {
     super(id);
@@ -564,6 +566,11 @@ export class LlmUca extends Uca<LlmBody> {
   }
 
   private executeStreamInference(prompt: string, payload?: LlmStreamPayload): void {
+    if (this.body?.status === LlmStatus.STREAMING) {
+      console.log('[LlmUca] ⚡ Abortando inferencia en curso previa ante nuevo chunk final...');
+      this.abortActiveStream();
+    }
+
     if (!this.hasActiveSession && (this.body?.driver ?? LlmDriver.PROMPT_API) === LlmDriver.PROMPT_API) {
       console.log('[LlmUca] 🏗️ Asegurando creación de sesión previa a stream...');
       this.pulse(PromptApiSignalType.CREATE_SESSION, {
@@ -590,6 +597,22 @@ export class LlmUca extends Uca<LlmBody> {
     });
   }
 
+  private abortActiveStream(): void {
+    this.activeStreamExecutionId++;
+    if (this.activePromptApiStreamReader) {
+      try {
+        void this.activePromptApiStreamReader.cancel('Stream abortado por nueva petición');
+      } catch {
+        // Ignorar
+      }
+      this.activePromptApiStreamReader = null;
+    }
+    this.pulse(PromptApiSignalType.ABORT, {});
+    this.updateDisposition({
+      activeStreamAccumulated: '',
+    });
+  }
+
   private handleToolResult(signal: Signal): void {
     const payload = this.extractPayload<LlmToolResultPayload>(signal.value);
     this.updateDisposition({
@@ -599,6 +622,7 @@ export class LlmUca extends Uca<LlmBody> {
   }
 
   private handleCancel(signal: Signal): void {
+    this.abortActiveStream();
     this.updateDisposition({
       activeToolCall: undefined,
       status: LlmStatus.READY,
@@ -682,6 +706,7 @@ export class LlmUca extends Uca<LlmBody> {
     const stream = payload?.stream;
     if (!stream) return;
 
+    const streamExecutionId = ++this.activeStreamExecutionId;
     console.log('[LlmUca] 🌊 Stream recibido desde Prompt API. Emitiendo chunks hacia Assistant...');
     let accumulated = '';
     const hasRepetitionLoop = (text: string): boolean => {
@@ -703,6 +728,10 @@ export class LlmUca extends Uca<LlmBody> {
     try {
       if (Symbol.asyncIterator in stream) {
         for await (const rawChunk of stream as AsyncIterable<string>) {
+          if (this.activeStreamExecutionId !== streamExecutionId) {
+            console.log('[LlmUca] ⏹️ Stream anterior abortado/descartado por nueva ejecución.');
+            return;
+          }
           const chunkStr = String(rawChunk ?? '');
           let delta = chunkStr;
           if (chunkStr.startsWith(accumulated)) {
@@ -725,10 +754,19 @@ export class LlmUca extends Uca<LlmBody> {
         }
       } else {
         const reader = (stream as ReadableStream<string>).getReader();
+        this.activePromptApiStreamReader = reader;
         try {
           while (true) {
+            if (this.activeStreamExecutionId !== streamExecutionId) {
+              console.log('[LlmUca] ⏹️ Reader anterior detenido por nueva ejecución.');
+              break;
+            }
             const { done, value } = await reader.read();
             if (done) break;
+            if (this.activeStreamExecutionId !== streamExecutionId) {
+              console.log('[LlmUca] ⏹️ Chunks de reader anterior descartados.');
+              break;
+            }
             const chunkStr = String(value ?? '');
             let delta = chunkStr;
             if (chunkStr.startsWith(accumulated)) {
@@ -751,9 +789,22 @@ export class LlmUca extends Uca<LlmBody> {
             });
           }
         } finally {
-          reader.releaseLock();
+          if (this.activePromptApiStreamReader === reader) {
+            this.activePromptApiStreamReader = null;
+          }
+          try {
+            reader.releaseLock();
+          } catch {
+            // Ignorar
+          }
         }
       }
+
+      if (this.activeStreamExecutionId !== streamExecutionId) {
+        console.log('[LlmUca] ⏹️ Evitando emisión de done para stream antiguo abortado.');
+        return;
+      }
+
       this.pulse(SignalType.STREAM_CHUNK, {
         chunk: '',
         accumulated,
@@ -765,6 +816,10 @@ export class LlmUca extends Uca<LlmBody> {
       });
       console.log('[LlmUca] ✅ Lectura de stream finalizada. Total:', accumulated);
     } catch (err: any) {
+      if (err?.name === 'AbortError' || this.activeStreamExecutionId !== streamExecutionId) {
+        console.log('[LlmUca] ⏹️ Stream de Prompt API abortado intencionadamente.');
+        return;
+      }
       console.error(
         '[LlmUca] ❌ Error leyendo stream de Prompt API:',
         err?.name,

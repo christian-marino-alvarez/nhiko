@@ -270,7 +270,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       this.renderTranscriptView();
     }
 
-    if (payload?.assistantText && this.activePipWindow && !this.activePipWindow.closed) {
+    if (payload?.assistantText !== undefined && this.activePipWindow && !this.activePipWindow.closed) {
       const assistantEl = this.activePipWindow.document.getElementById(
         'assistant-message-bubble'
       );

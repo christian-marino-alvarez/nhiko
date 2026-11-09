@@ -38,7 +38,7 @@
   - Corre en el Service Worker.
   - Inerva `Communication`, `StreamTransformer` y `PromptApiUca`.
   - Reacciona a `prompt-api.session-created` marcando la sesión activa como lista y orquesta `prompt-api.create-session` antes de emitir appends o streams.
-  - Reacciona a `llm.stream`: si recibe un `ReadableStream`, lo consume iterativamente. Por cada chunk parcial (`!chunk.isFinal`), efectúa un append al contexto (`prompt-api.append`); al recibir el chunk final (`chunk.isFinal === true`), ejecuta la inferencia en streaming (`prompt-api.stream`). Si recibe un prompt directo, ejecuta directamente la inferencia.
+  - Reacciona a `llm.stream`: si recibe un `ReadableStream`, lo consume iterativamente. Por cada chunk parcial (`!chunk.isFinal`), efectúa un append al contexto (`prompt-api.append`); al recibir el chunk final (`chunk.isFinal === true`), ejecuta la inferencia en streaming (`prompt-api.stream`). Si ya existe un stream en ejecución (`status === STREAMING`), aborta reactivamente la inferencia previa mediante `prompt-api.abort` y cancelación de reader antes de iniciar la nueva. Si recibe un prompt directo, ejecuta directamente la inferencia.
   - Reacciona a `prompt-api.streamed` consumiendo el `ReadableStream` de Prompt API y trazando cada chunk en consola.
 - **`./engine/offscreen` (`OffscreenLlmUca`)**:
   - Corre directamente en el documento Offscreen.

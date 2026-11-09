@@ -56,6 +56,8 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   private activeSession: any = null;
   private sessionOpChain: Promise<void> = Promise.resolve();
   private unsubscribeListeners: Array<() => void> = [];
+  private activeAbortController: AbortController | null = null;
+  private activeStreamDoneResolver: (() => void) | null = null;
 
   private queueSessionOp<T>(op: () => Promise<T>): Promise<T> {
     const res = this.sessionOpChain.then(op);
@@ -293,7 +295,19 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   }
 
   private handleAbort(signal: Signal): void {
-    // Abort controller o cancelación
+    console.log('[OffscreenPromptApi] 🛑 Abortando inferencia/stream activo en Prompt API...');
+    if (this.activeAbortController) {
+      try {
+        this.activeAbortController.abort();
+      } catch {
+        // Ignorar
+      }
+      this.activeAbortController = null;
+    }
+    if (this.activeStreamDoneResolver) {
+      this.activeStreamDoneResolver();
+      this.activeStreamDoneResolver = null;
+    }
   }
 
   private handleDestroy(signal: Signal): void {
@@ -533,18 +547,39 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
   private async executePromptStream(payload: PromptApiStreamPayload): Promise<void> {
     return this.queueSessionOp(async () => {
+      let abortController: AbortController | null = null;
+      let resolveStreamDone!: () => void;
+
       try {
         if (!this.activeSession) {
           throw new Error('No hay sesión activa de Prompt API para streaming. Debe crearse previamente con CREATE_SESSION.');
         }
 
-        console.log('[OffscreenPromptApi] 🚀 Obteniendo stream desde LanguageModel con prompt:', payload.prompt);
-        const rawStream = this.activeSession.promptStreaming(payload.prompt);
+        if (this.activeAbortController) {
+          try {
+            this.activeAbortController.abort();
+          } catch {
+            // Ignorar
+          }
+          this.activeAbortController = null;
+        }
+        if (this.activeStreamDoneResolver) {
+          this.activeStreamDoneResolver();
+          this.activeStreamDoneResolver = null;
+        }
 
-        let resolveStreamDone!: () => void;
+        abortController = new AbortController();
+        this.activeAbortController = abortController;
+
+        console.log('[OffscreenPromptApi] 🚀 Obteniendo stream desde LanguageModel con prompt:', payload.prompt);
+        const rawStream = this.activeSession.promptStreaming(payload.prompt, {
+          signal: abortController.signal,
+        });
+
         const streamFinishedPromise = new Promise<void>((resolve) => {
           resolveStreamDone = resolve;
         });
+        this.activeStreamDoneResolver = resolveStreamDone;
 
         const timeoutId = setTimeout(() => {
           resolveStreamDone();
@@ -571,6 +606,10 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         // Mantener la cola de la sesión bloqueada hasta que el consumidor termine de leer el stream
         await streamFinishedPromise;
       } catch (err: any) {
+        if (err?.name === 'AbortError' || abortController?.signal?.aborted) {
+          console.log('[OffscreenPromptApi] ⏹️ Stream de Prompt API abortado intencionadamente.');
+          return;
+        }
         const errRes = {
           operation: 'stream',
           message: err?.message ?? 'Error durante streaming en Prompt API',
@@ -579,6 +618,13 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         };
         await writeSignal('prompt-api.error', errRes);
         this.pulse(SignalType.ERROR, errRes);
+      } finally {
+        if (this.activeAbortController === abortController) {
+          this.activeAbortController = null;
+        }
+        if (this.activeStreamDoneResolver === resolveStreamDone) {
+          this.activeStreamDoneResolver = null;
+        }
       }
     });
   }

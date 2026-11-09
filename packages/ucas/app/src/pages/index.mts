@@ -250,12 +250,13 @@ export class PageAppUca extends Uca<PageBody> {
       const chunk = payload.value as TranscriptDelta;
       this.pulse(DocumentPipSignalType.UPDATE, {
         transcriptChunk: chunk,
+        statusText: '🎙️ Escuchando...',
       });
     } else if (payload?.event === 'assistant.stream') {
       const streamVal = payload.value as
         | { chunk?: string; accumulated?: string; done?: boolean }
         | undefined;
-      if (streamVal?.accumulated) {
+      if (streamVal?.accumulated !== undefined) {
         this.pulse(DocumentPipSignalType.UPDATE, {
           assistantText: streamVal.accumulated,
           statusText: streamVal.done ? '🎙️ Escuchando...' : '💬 Respondiendo...',
