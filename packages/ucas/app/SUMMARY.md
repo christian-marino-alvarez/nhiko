@@ -43,7 +43,7 @@
 - `document-pip.closed`: Notifica que la ventana flotante Document PiP se ha cerrado, emitiendo `setup.pip-closed` para actualizar el botón a "Volver a explorar"
 
 ## Document Picture-in-Picture & Diálogo del Asistente
-- Al pulsar **"Comenzar a explorar"** o **"Volver a explorar"** en Setup, `PageAppUca` emite directamente `DocumentPipSignalType.OPEN` (`document-pip.open`), abriendo la ventana flotante `documentPictureInPicture.requestWindow({ width: 380, height: 480 })` en el gesto de usuario sin requerir un paso o pantalla intermedia en la página principal.
+- Al pulsar **"Comenzar a explorar"** o **"Volver a explorar"** en Setup, `PageAppUca` emite directamente `DocumentPipSignalType.OPEN` (`document-pip.open`), abriendo la ventana flotante `documentPictureInPicture.requestWindow({ width: 380, height: 480 })` en el gesto de usuario sin requerir un paso o pantalla intermedia en la página principal, e instruye a Offscreen Assistant (`assistant.listen`) para iniciar la escucha activa del micrófono de inmediato.
 - Si la ventana PiP ya se encontraba abierta en Chromium, `DocumentPip` enfoca y actualiza la ventana existente sin arrojar excepciones `DOMException`.
 - Al cerrarse la ventana PiP, `PageAppUca` emite `setup.pip-closed` a `SetupUca`, lo que reactiva el botón como **"Volver a explorar"** en estado listo.
 - **Persistencia de sesión**: `PageAppUca` almacena `nhiko.setup.completed` en `localStorage` al alcanzar el estado listo. Al pulsar el icono de la extensión en la barra de herramientas o recargar la página, se monta directamente en el paso listo (`step: 'ready'`) mostrando el botón "Volver a explorar" sin forzar al usuario a pasar nuevamente por onboarding o descargas.

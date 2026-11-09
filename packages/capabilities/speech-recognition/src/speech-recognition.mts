@@ -123,12 +123,15 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
 
   private streamController: ReadableStreamDefaultController<TranscriptDelta> | null =
     null;
+  private silenceTimer: any = null;
+  private readonly SILENCE_DEBOUNCE_MS = 1400;
   private recognizerInstance: any = null;
   private shouldKeepListening: boolean = false;
   private accumulatedStableText: string = '';
   private previousInterimWords: string[] = [];
   private committedInterimWords: string[] = [];
   private processedFinalIndex: number = 0;
+  private lastFinalizedTranscript: string = '';
   private lastEmittedPreview: string = '';
 
   constructor(id: string = SpeechRecognition.__ID__) {
@@ -405,6 +408,14 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
       '[SpeechRecognition] 🎯 Segmento final recibido de Chromium:',
       finalTranscript
     );
+    const normalized = finalTranscript.trim().toLowerCase();
+    if (this.lastFinalizedTranscript && this.lastFinalizedTranscript === normalized) {
+      console.log('[SpeechRecognition] ⏭️ Ignorando segmento final duplicado ya emitido por silencio:', finalTranscript);
+      this.resetInterimTracking();
+      return;
+    }
+    this.lastFinalizedTranscript = normalized;
+
     const finalWords = this.tokenizeWords(finalTranscript);
     if (finalWords.length === 0) {
       this.resetInterimTracking();
@@ -551,6 +562,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     this.previousInterimWords = currentWords;
 
     if (newWords.length > 0) {
+      this.scheduleSilenceTimer();
       const delta = this.formatDeltaChunk(
         this.accumulatedStableText,
         newWords,
@@ -576,6 +588,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
       // Proyección en vivo de palabras provisionales (Zero-Latency Visual Preview)
       const preview = this.extractUncommittedPreview(currentWords);
       if (preview.length > 0 && preview !== this.lastEmittedPreview) {
+        this.scheduleSilenceTimer();
         this.lastEmittedPreview = preview;
         const previewChunk: TranscriptDelta = {
           delta: '',
@@ -632,8 +645,34 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
   }
 
   private resetInterimTracking(): void {
+    if (this.silenceTimer) {
+      clearTimeout(this.silenceTimer);
+      this.silenceTimer = null;
+    }
     this.previousInterimWords = [];
     this.committedInterimWords = [];
+  }
+
+  private scheduleSilenceTimer(): void {
+    if (this.silenceTimer) {
+      clearTimeout(this.silenceTimer);
+    }
+    this.silenceTimer = setTimeout(() => {
+      this.flushSilenceTurn();
+    }, this.SILENCE_DEBOUNCE_MS);
+  }
+
+  private flushSilenceTurn(): void {
+    if (!this.shouldKeepListening) return;
+    const pendingWords = this.extractUncommittedInterimWords();
+    const hasText = this.accumulatedStableText.trim().length > 0 || pendingWords.length > 0;
+    if (hasText) {
+      console.log('[SpeechRecognition] ⚡ Silencio activo detectado (1400ms). Sellando turno anticipado sin esperar a Chromium...');
+      const fullTurnText = (this.accumulatedStableText + ' ' + pendingWords.join(' ')).trim().toLowerCase();
+      this.lastFinalizedTranscript = fullTurnText;
+      this.commitFinalWords(pendingWords);
+      this.resetInterimTracking();
+    }
   }
 
   private resetAccumulator(): void {

@@ -86,7 +86,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
   - In Pages: `Browser`, `Communication`, `DocumentPip`, `PagesTelemetry`, `OnboardingUca`, `SetupUca`
 - **Reactions**:
   - In Engine: `browser.detected`, `browser.online`, `browser.offline`, `runtime.installed`, `runtime.icon.clicked`, `communication.changed`
-  - In Pages: `browser.detected`, `browser.online`, `browser.offline`, `communication.changed` (sincronizando transcripción de voz del usuario y deltas de respuesta del asistente hacia Document PiP), `onboarding.rendered`, `onboarding.event`, `setup.rendered`, `setup.event` (abriendo la ventana flotante Document Picture-in-Picture con la página de diálogo de Asistente y transcripción de voz en streaming con ventana deslizante de 2 líneas), `document-pip.opened`, `document-pip.closed` (emitiendo `setup.pip-closed` para actualizar el botón a "Volver a explorar")
+  - In Pages: `browser.detected`, `browser.online`, `browser.offline`, `communication.changed` (sincronizando transcripción de voz del usuario y deltas de respuesta del asistente hacia Document PiP), `onboarding.rendered`, `onboarding.event`, `setup.rendered`, `setup.event` (abriendo la ventana flotante Document Picture-in-Picture con la página de diálogo de Asistente y activando `assistant.listen` para escucha activa), `document-pip.opened`, `document-pip.closed` (emitiendo `setup.pip-closed` para actualizar el botón a "Volver a explorar")
 - **Emissions**:
   - In Engine: `browser.detect`, `runtime.open-page`, `communication.get`, `communication.set`
   - In Pages: `browser.detect`, `communication.set`, `onboarding.render`, `setup.render`, `setup.pip-closed`, `document-pip.open`, `document-pip.update`

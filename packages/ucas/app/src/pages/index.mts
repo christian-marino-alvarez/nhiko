@@ -272,6 +272,10 @@ export class PageAppUca extends Uca<PageBody> {
       width: 380,
       height: 480,
     });
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'assistant.listen',
+      value: { language: 'es-ES', continuous: true },
+    });
     this.updateDisposition({
       step: 'ready',
     });
