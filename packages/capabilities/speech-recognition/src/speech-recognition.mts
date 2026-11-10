@@ -150,7 +150,7 @@ class SegmentTransformer implements Transformer<RecognitionEvent, SegmentEvent> 
  * Instancia persistente: su estado de TTS es alimentado por `feed-stream` / `feed-spoken`.
  */
 class EchoCancelTransformer implements Transformer<SegmentEvent, CleanSegmentEvent> {
-  private readonly SPEECH_COOLDOWN_MS = 2200;
+  private readonly SPEECH_COOLDOWN_MS = 600;
   private readonly MAX_SPOKEN_TEXTS = 6;
   private recentSpokenTexts: string[] = [];
   private isAssistantSpeaking = false;
@@ -221,15 +221,24 @@ class EchoCancelTransformer implements Transformer<SegmentEvent, CleanSegmentEve
   private cancelSegmentEcho(segment: Extract<SegmentEvent, { kind: 'segment' }>): CleanSegmentEvent {
     // El prefijo consumido pertenece a la hipótesis en vuelo: si acaba de finalizar, se aplica al final
     const final = segment.hasFinal ? this.stripConsumedPrefix(segment.final) : '';
-    const interim = segment.hasFinal ? segment.interim : this.stripConsumedPrefix(segment.interim);
+    let interim = segment.hasFinal ? segment.interim : this.stripConsumedPrefix(segment.interim);
     if (segment.hasFinal) {
       this.consumedPrefixWords = [];
     }
-    this.inFlightRawText = interim;
 
-    const cleanFinal = this.cancelEcho(final);
-    const cleanInterim = this.cancelEcho(interim);
-    const bargeIn = this.detectBargeIn(cleanFinal || cleanInterim, cleanFinal ? final : interim);
+    const cleanFinal = this.cancelEcho(final, false);
+    const cleanInterim = this.cancelEcho(interim, true);
+    if (this.isEchoActive() && interim.length > 0) {
+      // Consolidar por posición las palabras iniciales de eco detectadas en la hipótesis en vuelo
+      // para que no revivan cuando expire SPEECH_COOLDOWN_MS o llegue el isFinal tardío de Chromium
+      const leadingEcho = this.extractEchoPrefixWords(interim);
+      if (leadingEcho.length > 0) {
+        this.consumedPrefixWords = [...this.consumedPrefixWords, ...leadingEcho];
+        interim = splitWords(interim).slice(leadingEcho.length).join(' ');
+      }
+    }
+    this.inFlightRawText = interim;
+    const bargeIn = this.detectBargeIn(cleanFinal || cleanInterim);
 
     return {
       kind: 'clean',
@@ -262,19 +271,18 @@ class EchoCancelTransformer implements Transformer<SegmentEvent, CleanSegmentEve
     return words.slice(matched).join(' ');
   }
 
-  private cancelEcho(text: string): string {
-    const isEchoActive =
-      this.isAssistantSpeaking ||
-      (!this.hasBargedIn && Date.now() - this.lastSpeechEndTime <= this.SPEECH_COOLDOWN_MS);
-
+  /**
+   * @param isInterim La última palabra de una hipótesis provisional aún se está decodificando
+   *   (Chromium emite "por" → "portu" → "portugalete"): si es prefijo de una palabra del TTS, es eco.
+   */
+  private cancelEcho(text: string, isInterim: boolean): string {
     let result = text;
-    if (isEchoActive && text.length > 0) {
+    if (this.isEchoActive() && text.length > 0) {
       const ttsWords = this.getTtsWords();
       const words = splitWords(text);
-      const residual = words.filter((word) => {
-        const normalized = normalizeWord(word);
-        return normalized.length > 1 && !ttsWords.has(normalized);
-      });
+      const residual = words.filter(
+        (word, index) => !this.isEchoWord(word, ttsWords, isInterim && index === words.length - 1)
+      );
       if (residual.length < words.length) {
         console.log(`[SpeechRecognition] 🔇 Eco cancelado: "${text}" → "${residual.join(' ')}"`);
       }
@@ -283,15 +291,27 @@ class EchoCancelTransformer implements Transformer<SegmentEvent, CleanSegmentEve
     return result;
   }
 
-  private detectBargeIn(userText: string, rawText: string): boolean {
+  private isEchoActive(): boolean {
+    return (
+      this.isAssistantSpeaking ||
+      (!this.hasBargedIn && Date.now() - this.lastSpeechEndTime <= this.SPEECH_COOLDOWN_MS)
+    );
+  }
+
+  private isEchoWord(word: string, ttsWords: Set<string>, isDecodingWord: boolean): boolean {
+    const normalized = normalizeWord(word);
+    const isPartialTtsWord =
+      isDecodingWord && [...ttsWords].some((ttsWord) => ttsWord.startsWith(normalized));
+    return normalized.length <= 1 || ttsWords.has(normalized) || isPartialTtsWord;
+  }
+
+  private detectBargeIn(userText: string): boolean {
     const isBargeIn = this.isAssistantSpeaking && userText.length > 0;
     if (isBargeIn) {
       console.log('[SpeechRecognition] ⚡ Barge-in: voz del usuario tras cancelación de eco:', userText);
       this.isAssistantSpeaking = false;
       this.hasBargedIn = true;
       this.lastSpeechEndTime = Date.now();
-      // Las palabras previas a la primera palabra del usuario son eco: se consumen por posición
-      this.consumedPrefixWords = [...this.consumedPrefixWords, ...this.extractEchoPrefixWords(rawText)];
     }
     return isBargeIn;
   }
@@ -300,7 +320,7 @@ class EchoCancelTransformer implements Transformer<SegmentEvent, CleanSegmentEve
     const ttsWords = this.getTtsWords();
     const words = splitWords(rawText).map(normalizeWord);
     const firstUserIndex = words.findIndex((word) => word.length > 1 && !ttsWords.has(word));
-    return firstUserIndex > 0 ? words.slice(0, firstUserIndex) : [];
+    return firstUserIndex === -1 ? words : words.slice(0, firstUserIndex);
   }
 
   private getTtsWords(): Set<string> {
@@ -332,6 +352,9 @@ class TurnAccumulatorTransformer implements Transformer<CleanSegmentEvent, Trans
   private pendingDebounceMs: number | null = null;
   private pendingBargeIn = false;
   private isDiscarded = false;
+  // Palabras del preview promovidas al buffer cuando Chromium entregó un final vacío tras la limpieza;
+  // se eliminan del inicio de la siguiente hipótesis para no duplicarlas
+  private promotedWords: string[] = [];
 
   constructor(private readonly options: TurnAccumulatorOptions) {}
 
@@ -343,9 +366,11 @@ class TurnAccumulatorTransformer implements Transformer<CleanSegmentEvent, Trans
     if (event.kind === 'clean') {
       this.pendingBargeIn = event.bargeIn;
       if (event.hasFinal) {
-        this.commitFinal(event.final);
+        const finalText = this.stripPromotedWords(event.final);
+        this.promotedWords = [];
+        this.commitFinal(finalText);
       }
-      this.updatePreview(event.interim);
+      this.updatePreview(this.stripPromotedWords(event.interim));
       this.flushPendingBargeIn();
     } else if (event.kind === 'discard') {
       this.discard();
@@ -374,7 +399,11 @@ class TurnAccumulatorTransformer implements Transformer<CleanSegmentEvent, Trans
 
   private commitFinal(finalText: string): void {
     const normalized = finalText.toLowerCase();
-    if (finalText.length === 0) {
+    if (finalText.length === 0 && this.preview.length > 0) {
+      // Chromium re-decodificó el final y quedó cubierto por eco/prefijo consumido:
+      // el preview ya limpio contiene voz del usuario y no debe perderse
+      this.promotePreview();
+    } else if (finalText.length === 0) {
       // Segmento final compuesto íntegramente por eco o ya sellado
       this.preview = '';
     } else if (this.lastFinalized && this.lastFinalized === normalized) {
@@ -389,6 +418,33 @@ class TurnAccumulatorTransformer implements Transformer<CleanSegmentEvent, Trans
       this.emit({ delta, accumulated: this.accumulated, preview: '', isFinal: false, timestamp: Date.now() });
       this.scheduleSilenceTimer(true);
     }
+  }
+
+  private promotePreview(): void {
+    console.log('[SpeechRecognition] ⚠️ Final vacío tras limpieza: se conserva el preview del usuario:', this.preview);
+    const delta = (this.accumulated.length > 0 ? ' ' : '') + this.preview;
+    this.accumulated += delta;
+    this.promotedWords = splitWords(this.preview).map(normalizeWord);
+    this.preview = '';
+    this.emit({ delta, accumulated: this.accumulated, preview: '', isFinal: false, timestamp: Date.now() });
+    this.scheduleSilenceTimer(true);
+  }
+
+  /** Elimina del inicio del texto las palabras ya promovidas; si no comparten prefijo, se olvidan. */
+  private stripPromotedWords(text: string): string {
+    const words = splitWords(text);
+    let matched = 0;
+    while (
+      matched < this.promotedWords.length &&
+      matched < words.length &&
+      normalizeWord(words[matched]) === this.promotedWords[matched]
+    ) {
+      matched++;
+    }
+    if (this.promotedWords.length > 0 && matched === 0 && words.length > 0) {
+      this.promotedWords = [];
+    }
+    return words.slice(matched).join(' ');
   }
 
   private updatePreview(interimText: string): void {
@@ -456,6 +512,7 @@ class TurnAccumulatorTransformer implements Transformer<CleanSegmentEvent, Trans
         });
         this.accumulated = '';
         this.preview = '';
+        this.promotedWords = [];
         this.options.onTurnSealed();
       }
       this.silenceTimer = null;

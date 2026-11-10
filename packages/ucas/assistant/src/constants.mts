@@ -116,3 +116,40 @@ export const DEFAULT_SYSTEM_INSTRUCTION =
 
 export const DEFAULT_SYSTEM_PROMPT = DEFAULT_SYSTEM_INSTRUCTION;
 
+
+/**
+ * Frases (normalizadas: minúsculas, sin tildes ni puntuación) que, dichas en solitario tras un
+ * barge-in, constituyen una orden de parada/espera: no se envían al LLM y el asistente sigue escuchando.
+ * Incluye transcripciones erróneas habituales de Chromium ("espero" por "espera").
+ */
+export const BARGE_IN_STOP_PHRASES: readonly string[] = [
+  'no hagas nada',
+  'no sigas',
+  'no hace falta',
+  'dejalo estar',
+  'dejalo',
+  'un momento',
+  'un segundo',
+  'esperate',
+  'espera',
+  'espere',
+  'espero',
+  'parate',
+  'para',
+  'stop',
+  'alto',
+  'callate',
+  'calla',
+  'silencio',
+  'basta',
+  'vale',
+  'ya',
+  'ok',
+  'oye',
+  'por favor',
+  'nada',
+  'eh',
+  'nhiko',
+  'niko',
+  'nico',
+] as const;
