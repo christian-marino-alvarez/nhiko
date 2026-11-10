@@ -26,5 +26,6 @@ export const setupBodySchema = z.object({
 export const setupEventPayloadSchema = z.object({
   action: z.string(),
   elementId: z.string().optional(),
+  presentationText: z.string().optional(),
 });
 

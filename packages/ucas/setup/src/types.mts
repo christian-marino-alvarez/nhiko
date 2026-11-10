@@ -41,4 +41,5 @@ export interface SetupBody {
 export interface SetupEventPayload {
   action: string;
   elementId?: string;
+  presentationText?: string;
 }

@@ -265,13 +265,18 @@ export class PageAppUca extends Uca<PageBody> {
     }
   }
 
-  private handleSetupEvent(): void {
+  private handleSetupEvent(signal: Signal): void {
+    const payload = signal.value as { action: string; elementId?: string; presentationText?: string } | undefined;
+    const presentationText = payload?.presentationText;
+
     console.log(
-      '[PageAppUca] Setup evento capturado (click en comenzar a explorar), abriendo PiP directamente'
+      '[PageAppUca] Setup evento capturado (click en comenzar a explorar), abriendo PiP directamente con presentación:',
+      presentationText
     );
     this.pulse(DocumentPipSignalType.OPEN, {
       width: 380,
       height: 480,
+      ...(presentationText ? { assistantGreeting: presentationText } : {}),
     });
     this.pulse(CommunicationSignalType.SET, {
       event: 'assistant.listen',

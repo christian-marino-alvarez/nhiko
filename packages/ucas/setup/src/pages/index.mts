@@ -628,6 +628,7 @@ export class SetupUca extends Uca<SetupBody> {
     this.pulse(SignalType.EVENT, {
       action: 'click',
       elementId: ACTION_ELEMENT_ID,
+      presentationText: this.body?.streamText,
     });
   }
 
@@ -783,16 +784,9 @@ export class SetupUca extends Uca<SetupBody> {
   private handleAssistantStream(signal: Signal): void {
     const payload = this.extractPayload<AssistantStreamResult>(signal.value);
     const text = payload?.accumulated ?? payload?.chunk ?? '';
-    const shouldActivateAction =
-      Boolean(text) &&
-      (this.body?.status === 'configuring-voice' ||
-        this.body?.status === 'mic-granted-paragraph' ||
-        this.body?.status === 'requesting-mic' ||
-        this.body?.status === 'requesting-mic-action');
 
     this.updateDisposition({
       streamText: text,
-      ...(shouldActivateAction ? { status: 'mic-granted-action' } : {}),
     });
 
     if (text) {
@@ -805,16 +799,12 @@ export class SetupUca extends Uca<SetupBody> {
         if (headingEl && headingEl.textContent !== '¡Todo listo!') {
           headingEl.textContent = '¡Todo listo!';
         }
-        this.activateActionButtonDom('Comenzar a explorar');
-      }
-      if (shouldActivateAction) {
-        console.log('[SetupUca] 🚀 Mensaje de presentación en pantalla: activando botón Comenzar a explorar...');
       }
     }
   }
 
   private handleAssistantSpoken(_signal: Signal): void {
-    console.log('[SetupUca] 🔊 Presentación hablada finalizada por el Asistente.');
+    console.log('[SetupUca] 🔊 Presentación hablada finalizada por el Asistente. Activando botón...');
     if (this.voiceWarmupTimer) {
       clearTimeout(this.voiceWarmupTimer);
       this.voiceWarmupTimer = null;
