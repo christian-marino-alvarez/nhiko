@@ -21,7 +21,12 @@ import type {
 import { OffscreenVoiceUca } from '@nhiko/uca-voice/engine/offscreen';
 import { SignalType as VoiceSignalType } from '@nhiko/uca-voice/constants';
 import { AssistantUca as BaseAssistantUca } from './index.mjs';
-import { SignalType, BARGE_IN_STOP_PHRASES } from '../constants.mjs';
+import {
+  SignalType,
+  isStopIntent,
+  resolveStopAckMessage,
+  DEFAULT_LANGUAGE,
+} from '../constants.mjs';
 import type {
   AssistantConfigurePayload,
   AssistantDownloadPayload,
@@ -265,8 +270,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   // Turno del usuario posterior a un barge-in: se retiene hasta el final para decidir
   // si es una orden de parada (no va al LLM) o una petición (va con nota de atención)
   private isTurnAfterBargeIn = false;
-  private static readonly ATTENTION_NOTE =
-    '[Has sido interrumpido. Responde directamente empezando por "Sí, te escucho." o "Dime." y no retomes lo anterior.]';
 
   /**
    * Barge-in recibido dentro del stream de SpeechRecognition (`TranscriptDelta.bargeIn`):
@@ -289,29 +292,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     this.pulse(VoiceSignalType.STOP, {});
     this.isVoiceStreaming = false;
     this.updateDisposition({ status: 'listening' });
-  }
-
-  private prependAttentionNote(text: string): string {
-    return `${OffscreenAssistantUca.ATTENTION_NOTE}\n${text}`;
-  }
-
-  /**
-   * Reflejo de parada: el turno completo está formado solo por frases de parada/espera
-   * ("espera", "para", "no hagas nada", "cállate"...). No requiere inferencia.
-   */
-  private isStopCommand(text: string): boolean {
-    let remainder = ` ${text
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^a-z0-9\s]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()} `;
-    for (const phrase of BARGE_IN_STOP_PHRASES) {
-      remainder = remainder.split(` ${phrase} `).join(' ');
-      remainder = remainder.split(` ${phrase} `).join(' ');
-    }
-    return text.trim().length > 0 && remainder.trim().length === 0;
   }
 
   private createTranscriptTransformStream(): TransformStream<TranscriptDelta, { isFinal: boolean; delta: string; accumulated?: string }> {
@@ -374,38 +354,54 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     chunk: TranscriptDelta,
     controller: TransformStreamDefaultController<{ isFinal: boolean; delta: string; accumulated?: string }>,
   ): void {
-    const turnText = chunk.accumulated || chunk.delta;
+    const turnText = (chunk.accumulated || chunk.delta).trim();
     if (this.shouldIgnoreChunk()) {
       console.log('[OffscreenAssistant] 🛑 Descartando chunk final recibido durante estado ocupado:', this.body?.status);
-    } else if (this.isTurnAfterBargeIn && this.isStopCommand(turnText)) {
-      // Reflejo: orden de parada tras interrumpir; no hay nada que inferir, se sigue escuchando
-      console.log('[OffscreenAssistant] ✋ Orden de parada tras barge-in. No se envía al LLM; sigo escuchando:', turnText);
+      return;
+    }
+
+    if (isStopIntent(turnText)) {
+      console.log('[OffscreenAssistant] ✋ Intención de parada detectada:', turnText);
       this.isTurnAfterBargeIn = false;
-    } else {
-      console.log('[OffscreenAssistant] 🎯 Determinando chunk final:', {
-        delta: chunk.delta,
-        accumulated: chunk.accumulated,
+      this.updateDisposition({ status: 'waiting' });
+
+      const lang = this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
+      const ackMessage = resolveStopAckMessage(lang);
+
+      this.pulse(CommunicationSignalType.SET, {
+        event: 'assistant.stream',
+        value: {
+          chunk: ackMessage,
+          accumulated: ackMessage,
+          done: true,
+        },
       });
 
-      this.updateDisposition({ status: 'thinking' });
-
-      // Tras un barge-in los parciales no se anexaron a la sesión: el prompt final lleva el turno
-      // completo precedido de la nota de atención ("Perdona, dime")
-      controller.enqueue(
-        this.isTurnAfterBargeIn
-          ? {
-              isFinal: true,
-              delta: this.prependAttentionNote(turnText),
-              accumulated: this.prependAttentionNote(turnText),
-            }
-          : {
-              isFinal: true,
-              delta: chunk.delta,
-              accumulated: chunk.accumulated,
-            }
-      );
-      this.isTurnAfterBargeIn = false;
+      this.pulse(VoiceSignalType.STREAM, {
+        stream: new ReadableStream({
+          start(ctrl) {
+            ctrl.enqueue(ackMessage);
+            ctrl.close();
+          },
+        }),
+      });
+      return;
     }
+
+    console.log('[OffscreenAssistant] 🎯 Determinando chunk final:', {
+      delta: chunk.delta,
+      accumulated: chunk.accumulated,
+    });
+
+    this.updateDisposition({ status: 'thinking' });
+
+    // Enviamos el turno directamente al LLM de forma limpia, sin notas forzadas ni coletillas
+    controller.enqueue({
+      isFinal: true,
+      delta: turnText,
+      accumulated: turnText,
+    });
+    this.isTurnAfterBargeIn = false;
   }
 
   private handleOffscreenLlmStreamed(signal: Signal): void {
