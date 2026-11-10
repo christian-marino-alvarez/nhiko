@@ -152,7 +152,7 @@ const manifest = {
 
   web_accessible_resources: [
     {
-      resources: ['vendor/ort/*', 'app/offscreen/workers/*'],
+      resources: ['vendor/ort/*', 'vendor/vad/*', 'app/offscreen/workers/*'],
       matches: ['<all_urls>'],
     },
   ],
@@ -235,6 +235,7 @@ const modular = {
     'vendor/zod': 'zod',
     'vendor/uca/core': '@christian-marino-alvarez/uca-core',
     'app/offscreen/workers/semantic-turn.worker': entry('app/offscreen/workers/semantic-turn.worker.mts'),
+    'app/offscreen/workers/silero-vad.worker': entry('app/offscreen/workers/silero-vad.worker.mts'),
   },
 
   outdir,
@@ -289,6 +290,25 @@ const shards = {
 };
 
 // --------------------------------------------------
+// AudioWorklets build (self-contained ESM, no chunks)
+// --------------------------------------------------
+
+const worklets = {
+  ...common,
+
+  entryPoints: {
+    'app/offscreen/workers/vad-capture.worklet': entry('app/offscreen/workers/vad-capture.worklet.mts'),
+  },
+
+  outdir,
+
+  format: 'esm',
+  splitting: false,
+
+  entryNames: '[dir]/[name]',
+};
+
+// --------------------------------------------------
 // Assets
 // --------------------------------------------------
 
@@ -328,6 +348,17 @@ async function assets() {
       console.warn(`[build] ⚠️ Faltan recursos de Piper en ${piperAssetsSrc}: ${missing.join(', ')}`);
     }
     await cp(piperAssetsSrc, join(outdir, 'vendor/piper'), { recursive: true });
+  }
+
+  // Copiar modelo neuronal local Silero VAD v5 ONNX a dist/vendor/vad/
+  const vadAssetsSrc = entry('packages/capabilities/silero-vad/assets');
+  if (existsSync(vadAssetsSrc)) {
+    const vadRequired = ['silero_vad.onnx'];
+    const vadMissing = vadRequired.filter((file) => !existsSync(join(vadAssetsSrc, file)));
+    if (vadMissing.length > 0) {
+      console.warn(`[build] ⚠️ Faltan recursos de Silero VAD en ${vadAssetsSrc}: ${vadMissing.join(', ')}`);
+    }
+    await cp(vadAssetsSrc, join(outdir, 'vendor/vad'), { recursive: true });
   }
 
   await writeFile(
@@ -425,7 +456,10 @@ function validateBuild() {
   if (hasOffscreen) {
     required.push(
       'app/offscreen/index.js',
-      'app/offscreen/index.html'
+      'app/offscreen/index.html',
+      'app/offscreen/workers/silero-vad.worker.js',
+      'app/offscreen/workers/vad-capture.worklet.js',
+      'vendor/vad/silero_vad.onnx'
     );
   }
 
@@ -450,6 +484,7 @@ const configs = [
   modular,
   engine,
   shards,
+  worklets,
 ];
 
 await rm(outdir, {

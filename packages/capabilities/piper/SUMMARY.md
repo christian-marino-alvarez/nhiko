@@ -41,8 +41,8 @@
 - `piper.prepare`: Orquestador de alto nivel que asegura preload + sesión ONNX + calentamiento JIT. Emite 1 pulso: `piper.ready`.
 - `piper.voices`: Consultar catálogo de voces neuronales locales. Emite 1 pulso: `piper.voices.result`.
 - `piper.languages`: Consultar idiomas soportados por Piper (`es-ES`, `en-US`). Emite 1 pulso: `piper.languages.result`.
-- `piper.stream`: Canalizar `ReadableStream<string>` mediante `TransformStream` (`createPhraseTransformStream()`) hacia un `WritableStream<string>`, sintetizando y reproduciendo frase a frase en AudioContext con gestión nativa de contrapresión (*backpressure*). Emite estrictamente 1 pulso al completar la locución total: `piper.spoken`.
-- `piper.stop`: Detener reproducción activa y cancelar inferencia. Emite 1 pulso: `piper.stopped`.
+- `piper.stream`: Canalizar `ReadableStream<string>` mediante `TransformStream` (`createPhraseTransformStream()`) y `prefetchTransform` hacia un `WritableStream`, sintetizando y reproduciendo frase a frase con exclusión mutua absoluta (`stopActivePlayback`) sobre `MasterGainNode` → `audioCtx.destination` (DAC nativo de alta fidelidad sin degradación de `WebMediaPlayerMS` cuando `getUserMedia` está activo, aprovechando Loopback AEC de Chrome AudioService) y gestión nativa de contrapresión (*backpressure*). Emite estrictamente 1 pulso al completar la locución total: `piper.spoken`.
+- `piper.stop`: Detener reproducción activa, silenciar instantáneamente (`< 1 ms` vía `MasterGainNode`) y cancelar inferencia. Emite 1 pulso: `piper.stopped`.
 - `piper.pause`: Pausar reproducción activa de AudioContext. Emite 1 pulso: `piper.paused`.
 - `piper.resume`: Reanudar reproducción pausada. Emite 1 pulso: `piper.resumed`.
 
@@ -51,4 +51,4 @@
 - **Runtimes WASM Empaquetados**: `piper_phonemize.wasm` (620 KB) + `piper_phonemize.data` (17 MB) + ORT WASM SIMD en `dist/vendor/piper/` y `dist/vendor/ort/`.
 - **Cero Dependencias de Red**: Se resuelven mediante `chrome.runtime.getURL('vendor/piper/...')` o paths locales del bundle. Cero peticiones de red para la síntesis de voz.
 - **Hablante**: Single Speaker mono-hablante (`sid` omitido automáticamente).
-- **Escalas VITS**: `noise_scale: 0.50`, `length_scale: 1.22` (cadencia más pausada, articulada y relajada), `noise_w: 0.65`, con pausa inter-frase de 120 ms.
+- **Escalas VITS y Cadena Acústica**: `noise_scale: 0.55` (vocales limpias sin grano robótico), `length_scale: 1.02` (cadencia fresca y natural sin estiramiento artificial de frames), `noise_w: 0.72` (prosodia orgánica), remapeo exhaustivo de alófonos vocálicos no estándar de eSpeak (`applyAllophoneMap: true`), sinalefa homosilábica de vocales átonas contiguas (eliminando hiato artificial en "me encanta", "de entre", etc.), división oracional estricta en fonemas (`splitSentencePhonemeIds`) para impedir tokens EOS intermedios en tensores VITS, prefetch concurrente real de la frase `N+1` durante la reproducción de la `N` con pausas adaptativas (`40 ms` en cláusula / `90 ms` en oración) y cadena DSP vocal de 6 etapas (`highpass 100 Hz` → `peaking 185 Hz -1.5 dB` anti-ronquera torácica → `peaking 340 Hz -1.6 dB` anti-encajonamiento → `peaking 3150 Hz -2.2 dB` anti-metálico → `highshelf 5200 Hz +2.6 dB` aire/frescura juvenil → `lowpass 10500 Hz` borde Nyquist) con micro-fade cosenoidal de `5 ms`.

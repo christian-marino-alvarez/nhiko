@@ -82,8 +82,10 @@ export class Piper extends Capability<PiperBody> {
   private static readonly voiceSessionCache: Map<string, CachedVoiceSession> = new Map();
   private static activeAudioContext: AudioContext | null = null;
   private static activeSource: AudioBufferSourceNode | null = null;
+  private static masterGainNode: GainNode | null = null;
   private activeStreamAbortController: AbortController | null = null;
   private static phonemizeMutex: Promise<any> = Promise.resolve();
+  private static inferenceMutex: Promise<any> = Promise.resolve();
   private static phonemizeStdoutHandler: ((output: string) => void) | null = null;
   private static phonemizeStderrHandler: ((err: string) => void) | null = null;
 
@@ -472,7 +474,7 @@ export class Piper extends Capability<PiperBody> {
                   [1]
                 );
               }
-              await voiceSession.session.run(feeds);
+              await Piper.runSerializedInference(voiceSession.session, feeds);
             }
           } catch (warmErr) {
             console.warn(`[Piper] Precalentamiento JIT omitido para ${lang}:`, warmErr);
@@ -555,7 +557,7 @@ export class Piper extends Capability<PiperBody> {
             if (isMultiSpeaker && descriptor.speakerId !== undefined && descriptor.speakerId !== null) {
               feeds.sid = new ort.Tensor('int64', new BigInt64Array([BigInt(descriptor.speakerId)]), [1]);
             }
-            await voiceSession.session.run(feeds);
+            await Piper.runSerializedInference(voiceSession.session, feeds);
           }
         } catch (warmErr) {
           console.warn('[Piper] Precalentamiento JIT omitido:', warmErr);
@@ -603,6 +605,29 @@ export class Piper extends Capability<PiperBody> {
               ids = ids.map((id) => SPANISH_ALLOPHONE_ID_MAP.get(id) ?? id);
             }
 
+            // Sinalefa homosilábica en español: fusionar vocales idénticas átonas contiguas separadas por espacio
+            // [v, 0, 3, 0, v, 0] -> [v, 0]. Elimina el hiato artificial de eSpeak en clíticos como "me encanta",
+            // "de entre", "la amiga" o "no odio", que generaba un quiebro tonal percibido como acento extranjero/asiático.
+            const sinalefaCleaned: number[] = [];
+            for (let i = 0; i < ids.length; i += 1) {
+              const curr = ids[i];
+              if (
+                (curr === 14 || curr === 18 || curr === 27) &&
+                i + 5 < ids.length &&
+                ids[i + 1] === 0 &&
+                ids[i + 2] === 3 &&
+                ids[i + 3] === 0 &&
+                ids[i + 4] === curr &&
+                ids[i + 5] === 0
+              ) {
+                sinalefaCleaned.push(curr, 0);
+                i += 5;
+                continue;
+              }
+              sinalefaCleaned.push(curr);
+            }
+            ids = sinalefaCleaned;
+
             if (!resolved) {
               resolved = true;
               Piper.phonemizeStdoutHandler = null;
@@ -646,6 +671,63 @@ export class Piper extends Capability<PiperBody> {
     }));
   }
 
+  private static runSerializedInference(
+    session: ort.InferenceSession,
+    feeds: Record<string, any>,
+  ): Promise<ort.InferenceSession.ReturnType> {
+    const nextRun = Piper.inferenceMutex.then(() => session.run(feeds));
+    Piper.inferenceMutex = nextRun.then(
+      () => undefined,
+      () => undefined,
+    );
+    return nextRun;
+  }
+
+  /**
+   * Suavizado cosenoidal de 5 ms en extremos del PCM para eliminar micro-clics de cruce por cero
+   * entre frases sintetizadas consecutivas.
+   */
+  private static applyEdgeMicroFade(pcm: Float32Array, sampleRate: number): void {
+    const fadeSamples = Math.min(Math.floor(sampleRate * 0.005), Math.floor(pcm.length / 4));
+    for (let i = 0; i < fadeSamples; i += 1) {
+      const gain = 0.5 * (1 - Math.cos((Math.PI * i) / fadeSamples));
+      pcm[i] *= gain;
+      pcm[pcm.length - 1 - i] *= gain;
+    }
+  }
+
+  /**
+   * Divide un array de IDs de fonemas en bloques oracionales independientes [1, ..., 2].
+   * Evita que secuencias multi-oracionales introduzcan tokens EOS (2) y BOS (1) intermedios
+   * dentro de un mismo tensor de inferencia VITS, lo que colapsa el predictor de duración
+   * y distorsiona el tono de frases subsiguientes (generando el efecto de acento extranjero/asiático).
+   */
+  private static splitSentencePhonemeIds(ids: number[]): number[][] {
+    const sentences: number[][] = [];
+    let current: number[] = [];
+    for (let i = 0; i < ids.length; i += 1) {
+      current.push(ids[i]);
+      if (ids[i] === 2 && current.length > 2) {
+        sentences.push(current);
+        current = [];
+        if (i + 1 < ids.length && ids[i + 1] === 1) {
+          i += 1;
+          if (i + 1 < ids.length && ids[i + 1] === 0) {
+            i += 1;
+          }
+          current.push(1, 0);
+        }
+      }
+    }
+    if (current.length > 2) {
+      if (current[current.length - 1] !== 2) {
+        current.push(0, 2);
+      }
+      sentences.push(current);
+    }
+    return sentences.length > 0 ? sentences : [ids];
+  }
+
   /** Fonetiza y sintetiza una frase a PCM Float32; devuelve null si la frase no produce fonemas. */
   private async synthesize(
     voice: CachedVoiceSession,
@@ -653,46 +735,79 @@ export class Piper extends Capability<PiperBody> {
     text: string,
     speakerId?: number,
   ): Promise<Float32Array | null> {
+    let resultPcm: Float32Array | null = null;
     const ids = await Piper.phonemizeTextToIds(
       text,
       voice.config.espeak?.voice ?? 'es',
       descriptor.applyAllophoneMap ?? false,
     );
+
     if (ids.length === 0) {
       console.warn(`[Piper] ⚠️ 0 fonemas devueltos para frase: "${text}"`);
-      return null;
+    } else {
+      console.log(`[Piper] 🔤 Fonemas (${ids.length}): "${text.slice(0, 40)}"`);
+
+      const noiseScale = DEFAULT_VITS_NOISE_SCALE;
+      const lengthScale = DEFAULT_VITS_LENGTH_SCALE;
+      const noiseW = DEFAULT_VITS_NOISE_W;
+      const sampleRate = voice.config.audio?.sample_rate ?? descriptor.sampleRate;
+      const interSentencePauseSamples = Math.floor(sampleRate * 0.065);
+
+      const sentenceBlocks = Piper.splitSentencePhonemeIds(ids);
+      const pcmChunks: Float32Array[] = [];
+
+      for (const sentenceIds of sentenceBlocks) {
+        const feeds: Record<string, any> = {
+          input: new ort.Tensor('int64', new BigInt64Array(sentenceIds.map((id) => BigInt(id))), [1, sentenceIds.length]),
+          input_lengths: new ort.Tensor('int64', new BigInt64Array([BigInt(sentenceIds.length)]), [1]),
+          scales: new ort.Tensor('float32', new Float32Array([noiseScale, lengthScale, noiseW]), [3]),
+        };
+        const isMultiSpeaker = (voice.config.num_speakers ?? 1) > 1;
+        const effectiveSpeakerId = speakerId ?? descriptor.speakerId;
+        if (isMultiSpeaker && effectiveSpeakerId !== undefined && effectiveSpeakerId !== null) {
+          feeds.sid = new ort.Tensor('int64', new BigInt64Array([BigInt(effectiveSpeakerId)]), [1]);
+        }
+
+        const results = await Piper.runSerializedInference(voice.session, feeds);
+        const outputTensor = results.output ?? Object.values(results)[0];
+        if (outputTensor?.data) {
+          pcmChunks.push(new Float32Array(outputTensor.data as Float32Array));
+        }
+      }
+
+      if (pcmChunks.length === 0) {
+        throw new Error('Inferencia VITS no produjo datos de audio');
+      }
+
+      let totalSamples = 0;
+      for (let i = 0; i < pcmChunks.length; i += 1) {
+        totalSamples += pcmChunks[i].length;
+        if (i < pcmChunks.length - 1) totalSamples += interSentencePauseSamples;
+      }
+
+      const pcm = new Float32Array(totalSamples);
+      let offset = 0;
+      for (let i = 0; i < pcmChunks.length; i += 1) {
+        pcm.set(pcmChunks[i], offset);
+        offset += pcmChunks[i].length;
+        if (i < pcmChunks.length - 1) {
+          offset += interSentencePauseSamples;
+        }
+      }
+
+      Piper.applyEdgeMicroFade(pcm, sampleRate);
+      console.log(
+        `[Piper] ⚡ Inferencia VITS (${sentenceBlocks.length} oraciones): ${pcm.length} muestras (${(pcm.length / sampleRate).toFixed(2)}s)`
+      );
+      resultPcm = pcm;
     }
 
-    console.log(`[Piper] 🔤 Fonemas (${ids.length}): "${text.slice(0, 40)}"`);
-
-    const noiseScale = voice.config.inference?.noise_scale ?? DEFAULT_VITS_NOISE_SCALE;
-    const lengthScale = DEFAULT_VITS_LENGTH_SCALE;
-    const noiseW = voice.config.inference?.noise_w ?? DEFAULT_VITS_NOISE_W;
-
-    const feeds: Record<string, any> = {
-      input: new ort.Tensor('int64', new BigInt64Array(ids.map((id) => BigInt(id))), [1, ids.length]),
-      input_lengths: new ort.Tensor('int64', new BigInt64Array([BigInt(ids.length)]), [1]),
-      scales: new ort.Tensor('float32', new Float32Array([noiseScale, lengthScale, noiseW]), [3]),
-    };
-    const isMultiSpeaker = (voice.config.num_speakers ?? 1) > 1;
-    const effectiveSpeakerId = speakerId ?? descriptor.speakerId;
-    if (isMultiSpeaker && effectiveSpeakerId !== undefined && effectiveSpeakerId !== null) {
-      feeds.sid = new ort.Tensor('int64', new BigInt64Array([BigInt(effectiveSpeakerId)]), [1]);
-    }
-
-    const results = await voice.session.run(feeds);
-    const outputTensor = results.output ?? Object.values(results)[0];
-    if (!outputTensor || !outputTensor.data) {
-      throw new Error('Inferencia VITS no produjo datos de audio');
-    }
-    const pcm = new Float32Array(outputTensor.data as Float32Array);
-    console.log(`[Piper] ⚡ Inferencia VITS: ${pcm.length} muestras (${(pcm.length / (voice.config.audio?.sample_rate ?? descriptor.sampleRate)).toFixed(2)}s)`);
-    return pcm;
+    return resultPcm;
   }
 
   /**
-   * Consume un ReadableStream<string>, lo segmenta en frases y las reproduce en orden.
-   * Mientras suena una frase se lee y sintetiza la siguiente para no dejar silencios.
+   * Consume un ReadableStream<string>, lo segmenta en frases y las reproduce en orden
+   * con prefetch concurrente real (sintetiza la frase N+1 mientras WebAudio reproduce la N).
    * Emite exactamente 1 pulso: piper.spoken al terminar (o piper.error si el motor no arranca).
    */
   public handleStream(signal: Signal): void {
@@ -711,6 +826,7 @@ export class Piper extends Capability<PiperBody> {
         this.activeStreamAbortController.abort();
       } catch {}
     }
+    Piper.stopActivePlayback();
     const abortController = new AbortController();
     this.activeStreamAbortController = abortController;
 
@@ -721,28 +837,53 @@ export class Piper extends Capability<PiperBody> {
       try {
         await this.preloadRuntimes();
         const voice = await this.loadVoiceSession(descriptor);
+        const sampleRate = voice.config.audio?.sample_rate ?? descriptor.sampleRate;
+
+        interface PrefetchedPhrase {
+          readonly text: string;
+          readonly pcmPromise: Promise<Float32Array | null>;
+        }
 
         const phraseTransform = createPhraseTransformStream();
-        const speechWritable = new WritableStream<string>({
-          write: async (phrase) => {
-            if (abortController.signal.aborted) return;
-            const text = phrase.trim();
-            if (!text) return;
+        const prefetchTransform = new TransformStream<string, PrefetchedPhrase>(
+          {
+            transform: (phrase, controller) => {
+              if (abortController.signal.aborted) return;
+              const text = phrase.trim();
+              if (!text) return;
+              console.log(`[Piper] 🌊 Prefetch VITS en curso: "${text}"`);
+              const pcmPromise = this.synthesize(voice, descriptor, text).catch((err) => {
+                if (!abortController.signal.aborted) {
+                  console.warn('[Piper] ⚠️ Error sintetizando frase en prefetch:', err);
+                }
+                return null;
+              });
+              controller.enqueue({ text, pcmPromise });
+            },
+          },
+          new CountQueuingStrategy({ highWaterMark: 1 }),
+          new CountQueuingStrategy({ highWaterMark: 2 }),
+        );
 
-            console.log(`[Piper] 🌊 Procesando frase desde TransformStream: "${text}"`);
-            const pcm = await this.synthesize(voice, descriptor, text);
+        const speechWritable = new WritableStream<PrefetchedPhrase>({
+          write: async (item) => {
+            if (abortController.signal.aborted) return;
+            const pcm = await item.pcmPromise;
             if (abortController.signal.aborted) return;
 
             if (pcm && pcm.length > 0) {
-              await this.playPcm(pcm, voice.config.audio?.sample_rate ?? descriptor.sampleRate);
-              spokenPhrases.push(text);
-              await new Promise((resolve) => setTimeout(resolve, 120));
+              await this.playPcm(pcm, sampleRate);
+              if (abortController.signal.aborted) return;
+              spokenPhrases.push(item.text);
+              const breathPauseMs = /[,;:]$/.test(item.text) ? 40 : 90;
+              await new Promise((resolve) => setTimeout(resolve, breathPauseMs));
             }
           },
         });
 
         await stream
           .pipeThrough(phraseTransform, { signal: abortController.signal })
+          .pipeThrough(prefetchTransform, { signal: abortController.signal })
           .pipeTo(speechWritable, { signal: abortController.signal });
 
         if (abortController.signal.aborted) return;
@@ -784,8 +925,27 @@ export class Piper extends Capability<PiperBody> {
   public handleResume(_signal: Signal): void {
     (async () => {
       await Piper.activeAudioContext?.resume().catch(() => {});
+      if (Piper.masterGainNode && Piper.activeAudioContext) {
+        Piper.masterGainNode.gain.setValueAtTime(1, Piper.activeAudioContext.currentTime);
+      }
       this.pulse(SignalType.RESUMED, { status: 'resumed', timestamp: Date.now() });
     })();
+  }
+
+  private static stopActivePlayback(): void {
+    if (Piper.masterGainNode && Piper.activeAudioContext) {
+      const now = Piper.activeAudioContext.currentTime;
+      Piper.masterGainNode.gain.cancelScheduledValues(now);
+      Piper.masterGainNode.gain.setValueAtTime(0, now);
+    }
+    if (Piper.activeSource) {
+      try {
+        Piper.activeSource.onended = null;
+        Piper.activeSource.stop();
+        Piper.activeSource.disconnect();
+      } catch {}
+      Piper.activeSource = null;
+    }
   }
 
   public handleStop(_signal: Signal): void {
@@ -795,13 +955,7 @@ export class Piper extends Capability<PiperBody> {
       } catch {}
       this.activeStreamAbortController = null;
     }
-    if (Piper.activeSource) {
-      try {
-        Piper.activeSource.stop();
-        Piper.activeSource.disconnect();
-      } catch {}
-      Piper.activeSource = null;
-    }
+    Piper.stopActivePlayback();
     this.pulse(SignalType.STOPPED, {
       status: 'stopped',
       timestamp: Date.now(),
@@ -813,11 +967,29 @@ export class Piper extends Capability<PiperBody> {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (AudioCtx) {
         // Inicializar sin fijar sampleRate artificial para que el motor de audio nativo del SO
-        // (CoreAudio / WASAPI) no falle y haga el remuestreo de los buffers internamente.
+        // (CoreAudio / WASAPI) mantenga su reloj de alta fidelidad (48 kHz) sin degradación.
         Piper.activeAudioContext = new AudioCtx();
       }
     }
     return Piper.activeAudioContext;
+  }
+
+  /**
+   * Obtiene el nodo maestro conectado directamente a audioCtx.destination (DAC nativo de alta fidelidad),
+   * evitando el remuestreo/compresión del mezclador WebMediaPlayerMS cuando getUserMedia abre el micrófono
+   * en conversación, mientras conserva muteo instantáneo (< 1 ms) y Loopback AEC nativo de Chrome AudioService.
+   */
+  private static ensureOutputNode(audioCtx: AudioContext): GainNode {
+    if (!Piper.masterGainNode) {
+      const gain = audioCtx.createGain();
+      gain.gain.value = 1;
+      gain.connect(audioCtx.destination);
+      Piper.masterGainNode = gain;
+    }
+    const now = audioCtx.currentTime;
+    Piper.masterGainNode.gain.cancelScheduledValues(now);
+    Piper.masterGainNode.gain.setValueAtTime(1, now);
+    return Piper.masterGainNode;
   }
 
   private async playPcm(pcm: Float32Array, sampleRate: number): Promise<void> {
@@ -827,9 +999,13 @@ export class Piper extends Capability<PiperBody> {
       await audioCtx.resume();
     }
 
+    // Garantizar exclusión mutua absoluta: jamás pueden sonar dos buffers PCM a la vez
+    Piper.stopActivePlayback();
+    const outputNode = Piper.ensureOutputNode(audioCtx);
+
     const durationSec = pcm.length / sampleRate;
     console.log(
-      `[Piper] 🔊 Reproduciendo audio PCM: ${durationSec.toFixed(2)}s | sampleRate: ${sampleRate}Hz | AudioContext: ${audioCtx.sampleRate}Hz (estado: ${audioCtx.state})`
+      `[Piper] 🔊 Reproduciendo audio PCM: ${durationSec.toFixed(2)}s | sampleRate: ${sampleRate}Hz | AudioContext: ${audioCtx.sampleRate}Hz`
     );
 
     const audioBuffer = audioCtx.createBuffer(1, pcm.length, sampleRate);
@@ -838,18 +1014,53 @@ export class Piper extends Capability<PiperBody> {
     const source = audioCtx.createBufferSource();
     source.buffer = audioBuffer;
 
+    // Cadena de masterización vocal juvenil, fresca y limpia (22.05 kHz VITS):
+    // 1. Corte de subgraves y aspereza grave residual (100 Hz)
+    const highpass = audioCtx.createBiquadFilter();
+    highpass.type = 'highpass';
+    highpass.frequency.value = 100;
+    highpass.Q.value = 0.707;
+
+    // 2. Atenuación de ronquera torácica grave en ataques de frase (~185 Hz)
+    const deRasp = audioCtx.createBiquadFilter();
+    deRasp.type = 'peaking';
+    deRasp.frequency.value = 185;
+    deRasp.Q.value = 1.1;
+    deRasp.gain.value = -1.5;
+
+    // 3. Recorte anti-encajonamiento ("boxiness" en 340 Hz)
+    const deBox = audioCtx.createBiquadFilter();
+    deBox.type = 'peaking';
+    deBox.frequency.value = 340;
+    deBox.Q.value = 1.2;
+    deBox.gain.value = -1.6;
+
+    // 4. Atenuación quirúrgica de resonancia metálica/robótica de vocoder HiFi-GAN (~3.15 kHz)
+    const deHarsh = audioCtx.createBiquadFilter();
+    deHarsh.type = 'peaking';
+    deHarsh.frequency.value = 3150;
+    deHarsh.Q.value = 1.6;
+    deHarsh.gain.value = -2.2;
+
+    // 5. Apertura de aire, frescura juvenil y articulación de consonantes (5.2 kHz – 10.5 kHz)
+    const airShelf = audioCtx.createBiquadFilter();
+    airShelf.type = 'highshelf';
+    airShelf.frequency.value = 5200;
+    airShelf.gain.value = 2.6;
+
+    // 6. Anti-aliasing suave en el borde de Nyquist (10.5 kHz sobre 11.025 kHz)
     const lowpass = audioCtx.createBiquadFilter();
     lowpass.type = 'lowpass';
-    lowpass.frequency.value = 7800;
+    lowpass.frequency.value = 10500;
+    lowpass.Q.value = 0.707;
 
-    const warmthShelf = audioCtx.createBiquadFilter();
-    warmthShelf.type = 'lowshelf';
-    warmthShelf.frequency.value = 180;
-    warmthShelf.gain.value = 2.5;
-
-    source.connect(warmthShelf);
-    warmthShelf.connect(lowpass);
-    lowpass.connect(audioCtx.destination);
+    source.connect(highpass);
+    highpass.connect(deRasp);
+    deRasp.connect(deBox);
+    deBox.connect(deHarsh);
+    deHarsh.connect(airShelf);
+    airShelf.connect(lowpass);
+    lowpass.connect(outputNode);
 
     Piper.activeSource = source;
 

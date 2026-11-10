@@ -31,7 +31,7 @@ if (typeof self !== 'undefined') {
     ort.env.wasm.wasmPaths = chrome.runtime.getURL('vendor/ort/');
   }
   ort.env.wasm.numThreads = 1;
-  ort.env.wasm.simd = false;
+  ort.env.wasm.proxy = false;
 }
 
 let session: ort.InferenceSession | null = null;

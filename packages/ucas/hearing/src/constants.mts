@@ -1,0 +1,39 @@
+export const __ID__ = 'hearing';
+
+export const AIM =
+  'Orquestador cognitivo de escucha activa, puerta Half-Duplex, cancelación de eco y toma de turnos que coordina Silero VAD v5 ONNX WASM y la API nativa SpeechRecognition';
+
+export const SignalType = {
+  START: 'hearing.start',
+  STOP: 'hearing.stop',
+  ABORT: 'hearing.abort',
+  FEED_SPOKEN: 'hearing.feed-spoken',
+  FEED_STREAM: 'hearing.feed-stream',
+  STREAM: 'hearing.stream',
+  STARTED: 'hearing.started',
+  STOPPED: 'hearing.stopped',
+  ERROR: 'hearing.error',
+} as const;
+
+export type SignalTypeValue = (typeof SignalType)[keyof typeof SignalType];
+
+export const DataType = {
+  START_PAYLOAD: 'hearing.start.payload',
+  STOP_PAYLOAD: 'hearing.stop.payload',
+  ABORT_PAYLOAD: 'hearing.abort.payload',
+  FEED_SPOKEN_PAYLOAD: 'hearing.feed-spoken.payload',
+  FEED_STREAM_PAYLOAD: 'hearing.feed-stream.payload',
+  STREAM_RESULT: 'hearing.stream.result',
+  STARTED_RESULT: 'hearing.started.result',
+  STOPPED_RESULT: 'hearing.stopped.result',
+  ERROR_RESULT: 'hearing.error.result',
+} as const;
+
+export type DataTypeValue = (typeof DataType)[keyof typeof DataType];
+
+export const DEFAULT_LANGUAGE = 'es-ES';
+export const DEFAULT_CONTINUOUS = true;
+export const DEFAULT_INTERIM_RESULTS = true;
+export const DEFAULT_MAX_ALTERNATIVES = 1;
+export const REVERB_TAIL_SETTLE_MS = 140;
+

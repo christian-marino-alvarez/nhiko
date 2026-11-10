@@ -59,9 +59,9 @@ export const DEFAULT_RATE = 1.0;
 export const DEFAULT_PITCH = 1.0;
 export const DEFAULT_VOLUME = 1.0;
 
-export const DEFAULT_VITS_NOISE_SCALE = 0.50;
-export const DEFAULT_VITS_LENGTH_SCALE = 1.22;
-export const DEFAULT_VITS_NOISE_W = 0.65;
+export const DEFAULT_VITS_NOISE_SCALE = 0.55;
+export const DEFAULT_VITS_LENGTH_SCALE = 1.02;
+export const DEFAULT_VITS_NOISE_W = 0.72;
 
 /**
  * Todos los recursos se empaquetan dentro de la extensión (dist/vendor/piper y dist/vendor/ort).
@@ -96,7 +96,7 @@ export const NEURAL_VOICE_BY_SUBTAG: Readonly<
     name: 'Nhiko (Español Peninsular — VITS Medium, voz propia)',
     onnxFile: 'nhiko.onnx',
     sampleRate: 22050,
-    applyAllophoneMap: false,
+    applyAllophoneMap: true,
   },
 } as const;
 
@@ -110,5 +110,12 @@ export const SPANISH_ALLOPHONE_ID_MAP: ReadonlyMap<number, number> = new Map<
   [54, 27],  // ɔ -> o
   [59, 18],  // ə -> e
   [50, 14],  // ɑ -> a
+  [52, 27],  // ɒ -> o
+  [102, 14], // ʌ -> a
+  [73, 21],  // ɨ -> i
+  [99, 33],  // ʉ -> u
+  [45, 18],  // œ -> e
+  [42, 18],  // ø -> e
+  [39, 14],  // æ -> a
 ]);
 

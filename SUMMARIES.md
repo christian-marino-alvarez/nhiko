@@ -62,9 +62,16 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 ### [SpeechRecognition](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/speech-recognition/SUMMARY.md) (`@nhiko/capability-speech-recognition`)
 - **ID**: `speech-recognition` (Pages) / `offscreen-speech-recognition` (Offscreen)
 - **Scopes**: Pages / Engine Offscreen (`./pages`, `./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
-- **AIM**: Capturar voz mediante Web Speech API canalizando deltas de texto completos en confirmación acústica, live preview sin truncado, pipeline de streams (segmentos Google → cancelación de eco por palabra → acumulador de turno) y barge-in intencional robusto (comandos de parada o frases $\ge 3$ palabras) suprimiendo residuos acústicos de altavoces
-- **Inputs**: `speech-recognition.start` (`handleStart`), `speech-recognition.stop` (`handleStop`), `speech-recognition.abort` (`handleAbort`), `speech-recognition.feed-stream` (`handleFeedStream`), `speech-recognition.feed-spoken` (`handleFeedSpoken`)
-- **Outputs**: `speech-recognition.stream`, `speech-recognition.started`, `speech-recognition.stopped`, `speech-recognition.error`
+- **AIM**: Encapsular exclusivamente la API nativa del navegador `SpeechRecognition` / `webkitSpeechRecognition`, emitiendo un `ReadableStream<SpeechRecognitionSegmentEvent>` canónico (algoritmo de Google) con rearmado continuo automático y soporte de `suspend` / `resume` sin cerrar el stream
+- **Inputs**: `speech-recognition.start` (`handleStart`), `speech-recognition.stop` (`handleStop`), `speech-recognition.abort` (`handleAbort`), `speech-recognition.suspend` (`handleSuspend`), `speech-recognition.resume` (`handleResume`)
+- **Outputs**: `speech-recognition.stream`, `speech-recognition.chunk`, `speech-recognition.started`, `speech-recognition.stopped`, `speech-recognition.suspended`, `speech-recognition.resumed`, `speech-recognition.error`
+
+### [SileroVad](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/silero-vad/SUMMARY.md) (`@nhiko/capability-silero-vad`)
+- **ID**: `silero-vad` (Pages) / `offscreen-silero-vad` (Offscreen)
+- **Scopes**: Pages / Engine Offscreen (`.`, `./pages`, `./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
+- **AIM**: Detectar actividad de voz humana y barge-in acústico en tiempo real a 16 kHz mediante Silero VAD v5 ONNX WASM local (`silero_vad.onnx`, 2.2 MB, cero red) sobre `getUserMedia` con WebRTC AEC3 y remuestreo antialiasing en `AudioWorklet`
+- **Inputs**: `silero-vad.check-suitability`, `silero-vad.prepare`, `silero-vad.start`, `silero-vad.stop`, `silero-vad.set-mode`
+- **Outputs**: `silero-vad.suitability`, `silero-vad.ready`, `silero-vad.started`, `silero-vad.stopped`, `silero-vad.mode-changed`, `silero-vad.speech-start`, `silero-vad.speech-end`, `silero-vad.barge-in`, `silero-vad.error`
 
 ### [DocumentPip](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/document-pip/SUMMARY.md) (`@nhiko/capability-document-pip`)
 - **ID**: `document-pip`
@@ -76,7 +83,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 ### [Piper](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/piper/SUMMARY.md) (`@nhiko/capability-piper`)
 - **ID**: `piper`
 - **Scopes**: Engine Offscreen (`.`, `./engine/offscreen`, `./constants`, `./types`, `./schema`, `./phrase-stream`)
-- **AIM**: Sintetizar voz neural en tiempo real a 22.05 kHz mediante Piper VITS ONNX acelerado con WASM SIMD en Offscreen con modelo propio empaquetado de Nhiko (`nhiko.onnx`, fine-tuneado con Gemini TTS, `length_scale: 1.22` para cadencia calmada y articulada) y entrada de streaming mediante canalización Web Streams (`TransformStream` + `WritableStream`) con contrapresión nativa sin llamadas de red externas
+- **AIM**: Sintetizar voz neural en tiempo real a 22.05 kHz mediante Piper VITS ONNX acelerado con WASM SIMD en Offscreen con modelo propio empaquetado de Nhiko (`nhiko.onnx`, fine-tuneado con Gemini TTS, `length_scale: 1.02`, `noise_scale: 0.55`, `noise_w: 0.72`, remapeo de alófonos, sinalefa homosilábica de clíticos como "me encanta", división oracional estricta en fonemas, cadena DSP de frescura vocal y prefetch concurrente real) y entrada de streaming mediante canalización Web Streams (`TransformStream` + `WritableStream`) con contrapresión nativa sin llamadas de red externas
 - **Inputs**: `piper.check-suitability`, `piper.preload`, `piper.create-session`, `piper.warm`, `piper.prepare`, `piper.voices`, `piper.languages`, `piper.stream`, `piper.stop`, `piper.pause`, `piper.resume`
 - **Outputs**: `piper.suitability`, `piper.preloaded`, `piper.session-created`, `piper.warmed`, `piper.ready`, `piper.voices.result`, `piper.languages.result`, `piper.spoken`, `piper.stopped`, `piper.paused`, `piper.resumed`, `piper.error`
 
@@ -112,9 +119,9 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Scopes**: Engine / Offscreen / Pages (`./engine`, `./engine/offscreen`, `./pages`, `./constants`, `./types`, `./schema`)
 - **AIM**: Gestionar las acciones, habla, navegación y pensamiento del asistente cognitivo con resolución dinámica del modelo LLM tanto en Engine como en Offscreen (ejecución autónoma sin depender de pestañas abiertas) y Pages (proxy reactivo)
 - **Statuses**: `downloaded`, `ready`, `speaking`, `thinking`, `waiting`, `typing`, `navigating`, `listening`
-- **Catalogs**: `Communication` (`@nhiko/capability-communication/engine` / `engine/offscreen` / `pages`), `LlmUca` (`@nhiko/uca-llm/engine` / `engine/offscreen`), `OffscreenSpeechRecognition` (`@nhiko/capability-speech-recognition/engine/offscreen` en Offscreen), `OffscreenVoiceUca` (`@nhiko/uca-voice/engine/offscreen` en Offscreen)
-- **Inputs**: `assistant.configure`, `assistant.check-suitability`, `assistant.download`, `assistant.prepare`, `assistant.speak`, `assistant.think`, `assistant.wait`, `assistant.type`, `assistant.navigate`, `assistant.listen`, `assistant.append`, `llm.session-created`, `llm.streamed` (canalizado mediante `stream.tee()` hacia `voice.stream` y sincronización con PiP Session Storage sin contención de lectores, reemplazando a `llm.stream-chunk`), `speech-recognition.stream` (canalizado hacia LLM descartando chunks durante `speaking`, `typing` y `thinking` para evitar colisiones con LanguageModel y bucles de eco), `voice.spoken`, `voice.error` y reacciones al LLM o multiplexadas desde Session Storage (`communication.changed`)
-- **Outputs**: `assistant.suitability`, `assistant.progress`, `assistant.available`, `assistant.ready`, `assistant.stream`, `assistant.response` (con `speakText`, `status`, `call`), `assistant.call`, `assistant.downloaded`, `assistant.speaking`, `assistant.spoken`, `assistant.thinking`, `assistant.thought`, `assistant.waiting`, `assistant.typing`, `assistant.typed`, `assistant.navigating`, `assistant.navigated`, `assistant.listening`, `assistant.listened`, `assistant.error`, `speech-recognition.start`, `speech-recognition.stop`, `speech-recognition.feed-stream`, `speech-recognition.feed-spoken`, `llm.stream`, `llm.create-session`, `voice.setup`, `voice.stream`, `voice.speak`, `voice.stop`, `communication.set`
+- **Catalogs**: `Communication` (`@nhiko/capability-communication/engine` / `engine/offscreen` / `pages`), `LlmUca` (`@nhiko/uca-llm/engine` / `engine/offscreen`), `OffscreenHearingUca` (`@nhiko/uca-hearing/engine/offscreen` en Offscreen), `OffscreenVoiceUca` (`@nhiko/uca-voice/engine/offscreen` en Offscreen)
+- **Inputs**: `assistant.configure`, `assistant.check-suitability`, `assistant.download`, `assistant.prepare`, `assistant.speak`, `assistant.think`, `assistant.wait`, `assistant.type`, `assistant.navigate`, `assistant.listen`, `assistant.append`, `llm.session-created`, `llm.streamed` (canalizado mediante `stream.tee()` hacia `voice.stream`, `hearing.feed-stream` y sincronización con PiP Session Storage sin contención de lectores), `hearing.stream` (canalizado hacia LLM descartando chunks durante `speaking`, `typing` y `thinking`), `voice.spoken`, `voice.error` y reacciones al LLM o multiplexadas desde Session Storage (`communication.changed`)
+- **Outputs**: `assistant.suitability`, `assistant.progress`, `assistant.available`, `assistant.ready`, `assistant.stream`, `assistant.response` (con `speakText`, `status`, `call`), `assistant.call`, `assistant.downloaded`, `assistant.speaking`, `assistant.spoken`, `assistant.thinking`, `assistant.thought`, `assistant.waiting`, `assistant.typing`, `assistant.typed`, `assistant.navigating`, `assistant.navigated`, `assistant.listening`, `assistant.listened`, `assistant.error`, `hearing.start`, `hearing.stop`, `hearing.feed-stream`, `hearing.feed-spoken`, `llm.stream`, `llm.create-session`, `voice.setup`, `voice.stream`, `voice.speak`, `voice.stop`, `communication.set`
 - **Decorators**: `@onDispositionEqual('status', value)` para emitir la salida correspondiente de cada estado (1 Handler = 1 Pulso), multiplexación de eventos de Session Storage mediante diccionario reactivo unificado para compatibilidad estricta con uca-core (puerto único por señal), custodia innata de directivas de sistema empáticas y serenas especializadas para voz (`DEFAULT_SYSTEM_INSTRUCTIONS` por idioma en `constants.mts` con prohibición de coletillas repetitivas) y reconocedor semántico de intenciones de parada (`isStopIntent`) con confirmación refleja humana sin latencia de LLM.
 
 ### [Voice UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/voice/SUMMARY.md) (`@nhiko/uca-voice`)
@@ -146,16 +153,13 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Inputs**: `stream-transformer.transform`
 - **Outputs**: `stream-transformer.transformed` (emite ReadableStream normalizado y filtrado de loops sin saturar el bus UCA con eventos por token), `stream-transformer.error`
 
-### [SpeechRecognition](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/speech-recognition/SUMMARY.md) (`@nhiko/capability-speech-recognition`)
-- **ID**: `speech-recognition` (Pages) / `offscreen-speech-recognition` (Offscreen)
-- **Scopes**: Pages / Engine Offscreen (`./pages`, `./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
-- **AIM**: Capturar voz mediante Web Speech API canalizando deltas de texto completos en confirmación acústica, live preview sin truncado, pipeline de streams (segmentos Google → cancelación de eco por palabra → acumulador de turno) y barge-in señalizado dentro del ReadableStream (`TranscriptDelta.bargeIn`)
-- **Inputs**: `speech-recognition.start` (`handleStart`), `speech-recognition.stop` (`handleStop`), `speech-recognition.abort` (`handleAbort`), `speech-recognition.feed-stream` (`handleFeedStream`), `speech-recognition.feed-spoken` (`handleFeedSpoken`)
-- **Outputs**:
-  - `speech-recognition.stream`: ReadableStream<TranscriptDelta> resultante del pipeline (Google + cancelación de eco + acumulador), con `bargeIn: true` cuando el usuario interrumpe al TTS
-  - `speech-recognition.started`: Sesión de reconocimiento iniciada
-  - `speech-recognition.stopped`: Sesión de reconocimiento finalizada
-  - `speech-recognition.error`: Error del motor de reconocimiento
+### [Hearing UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/hearing/SUMMARY.md) (`@nhiko/uca-hearing`)
+- **ID**: `hearing` (Pages) / `offscreen-hearing` (Offscreen)
+- **Scopes**: Engine Offscreen / Pages (`.`, `./engine/offscreen`, `./offscreen`, `./pages`, `./constants`, `./types`, `./schema`)
+- **AIM**: Orquestador cognitivo de escucha activa (simétrico a `@nhiko/uca-voice`) que desacopla y coordina la detección acústica neuronal local (`@nhiko/capability-silero-vad` sobre WebRTC AEC3) con la API nativa `@nhiko/capability-speech-recognition`, gobernando la puerta Half-Duplex durante la locución TTS, el barge-in acústico determinista (~128–250 ms) y el acumulador semántico de turnos
+- **Catalogs**: `OffscreenSileroVad` + `OffscreenSpeechRecognition` (en Offscreen), `PagesSileroVad` + `PagesSpeechRecognition` (en Pages)
+- **Inputs**: `hearing.start` (`handleStart`), `hearing.stop` (`handleStop`), `hearing.abort` (`handleAbort`), `hearing.feed-stream` (`handleFeedStream`), `hearing.feed-spoken` (`handleFeedSpoken`), y reacciones a los hijos (`silero-vad.*`, `speech-recognition.*`)
+- **Outputs**: `hearing.stream` (`ReadableStream<TranscriptDelta>` con `bargeIn: true` ante interrupción vocal), `hearing.started`, `hearing.stopped`, `hearing.error`, y comandos hacia `silero-vad.*` y `speech-recognition.*`
 
 
 ### [Prompt API UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/prompt-api/SUMMARY.md) (`@nhiko/uca-prompt-api`)

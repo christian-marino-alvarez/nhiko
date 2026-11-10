@@ -20,7 +20,7 @@ import {
   setPayloadSchema,
 } from '@nhiko/capability-communication/pages';
 import type { ChangedPayload } from '@nhiko/capability-communication/types';
-import type { TranscriptDelta } from '@nhiko/capability-speech-recognition/types';
+import type { TranscriptDelta } from '@nhiko/uca-hearing/types';
 import { OnboardingUca } from '@nhiko/uca-onboarding/pages';
 import { SignalType as OnboardingSignalType } from '@nhiko/uca-onboarding/types';
 import { SetupUca } from '@nhiko/uca-setup/pages';

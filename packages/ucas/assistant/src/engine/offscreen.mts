@@ -12,12 +12,12 @@ import {
   LlmIntent,
 } from '@nhiko/uca-llm/constants';
 import type { LlmStreamedResult } from '@nhiko/uca-llm/types';
-import { OffscreenSpeechRecognition } from '@nhiko/capability-speech-recognition/engine/offscreen';
-import { SignalType as SpeechRecognitionSignalType } from '@nhiko/capability-speech-recognition/constants';
+import { OffscreenHearingUca } from '@nhiko/uca-hearing/engine/offscreen';
+import { SignalType as HearingSignalType } from '@nhiko/uca-hearing/constants';
 import type {
-  SpeechRecognitionStreamResult,
+  HearingStreamResult,
   TranscriptDelta,
-} from '@nhiko/capability-speech-recognition/types';
+} from '@nhiko/uca-hearing/types';
 import { OffscreenVoiceUca } from '@nhiko/uca-voice/engine/offscreen';
 import { SignalType as VoiceSignalType } from '@nhiko/uca-voice/constants';
 import { AssistantUca as BaseAssistantUca } from './index.mjs';
@@ -50,10 +50,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     reactTo: [
       ...((BaseAssistantUca.disposition.reactTo as string[]) ?? []),
       CommunicationSignalType.CHANGED,
-      SpeechRecognitionSignalType.STREAM,
-      SpeechRecognitionSignalType.STARTED,
-      SpeechRecognitionSignalType.STOPPED,
-      SpeechRecognitionSignalType.ERROR,
+      HearingSignalType.STREAM,
+      HearingSignalType.STARTED,
+      HearingSignalType.STOPPED,
+      HearingSignalType.ERROR,
       LlmSignalType.STREAMED,
       VoiceSignalType.SPOKEN,
       VoiceSignalType.ERROR,
@@ -72,9 +72,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         handler: OffscreenAssistantUca.prototype.handleCommunicationChanged,
       },
       {
-        signal: SpeechRecognitionSignalType.STREAM,
-        description: 'Recibir ReadableStream de deltas estables desde SpeechRecognition',
-        handler: OffscreenAssistantUca.prototype.handleSpeechRecognitionStream,
+        signal: HearingSignalType.STREAM,
+        description: 'Recibir ReadableStream de deltas estables desde Hearing UCA',
+        handler: OffscreenAssistantUca.prototype.handleHearingStream,
       },
       {
         signal: LlmSignalType.STREAMED,
@@ -98,20 +98,20 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     outputs: [
       ...((BaseAssistantUca.disposition.outputs as any[]) ?? []),
       {
-        signal: SpeechRecognitionSignalType.START,
-        description: 'Iniciar captura de voz en SpeechRecognition',
+        signal: HearingSignalType.START,
+        description: 'Iniciar escucha activa en Hearing UCA',
       },
       {
-        signal: SpeechRecognitionSignalType.STOP,
-        description: 'Detener captura de voz en SpeechRecognition',
+        signal: HearingSignalType.STOP,
+        description: 'Detener escucha activa en Hearing UCA',
       },
       {
-        signal: SpeechRecognitionSignalType.FEED_STREAM,
-        description: 'Canalizar ReadableStream de locución hacia SpeechRecognition para supresión autónoma de eco en origen',
+        signal: HearingSignalType.FEED_STREAM,
+        description: 'Canalizar ReadableStream de locución hacia Hearing UCA para puerta Half-Duplex y eco',
       },
       {
-        signal: SpeechRecognitionSignalType.FEED_SPOKEN,
-        description: 'Alimentar frases pronunciadas por el asistente a SpeechRecognition para supresión de eco',
+        signal: HearingSignalType.FEED_SPOKEN,
+        description: 'Alimentar estado y frases pronunciadas por el asistente a Hearing UCA',
       },
       {
         signal: LlmSignalType.STREAM,
@@ -144,7 +144,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     return [
       this.addToCatalog(Communication, { source: `${this.id}:${Communication.__ID__}` }),
       this.addToCatalog(OffscreenLlmUca, { source: `${this.id}:${OffscreenLlmUca.__ID__}` }),
-      this.addToCatalog(OffscreenSpeechRecognition, { source: `${this.id}:${OffscreenSpeechRecognition.__ID__}` }),
+      this.addToCatalog(OffscreenHearingUca, { source: `${this.id}:${OffscreenHearingUca.__ID__}` }),
       this.addToCatalog(OffscreenVoiceUca, { source: `${this.id}:${OffscreenVoiceUca.__ID__}` }),
     ];
   }
@@ -215,7 +215,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const value = payload?.value as AssistantListenPayload;
     console.log('[OffscreenAssistant] Comando listen recibido desde Pages:', value);
     (this as any).handleListen({ ...signal, value });
-    this.pulse(SpeechRecognitionSignalType.START, {
+    this.pulse(HearingSignalType.START, {
       lang: value?.language ?? 'es-ES',
       continuous: value?.continuous ?? true,
     });
@@ -228,12 +228,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     this.handleThink({ ...signal, value });
   }
 
-  private handleSpeechRecognitionStream(signal: Signal): void {
-    const payload = signal.value as SpeechRecognitionStreamResult | undefined;
+  private handleHearingStream(signal: Signal): void {
+    const payload = signal.value as HearingStreamResult | undefined;
     const stream = payload?.stream as ReadableStream<TranscriptDelta> | undefined;
     if (!stream) return;
 
-    console.log('[OffscreenAssistant] 🎙️ ReadableStream recibido de SpeechRecognition. Ramificando hacia LLM y PiP UI...');
+    console.log('[OffscreenAssistant] 🎙️ ReadableStream recibido de Hearing UCA. Ramificando hacia LLM y PiP UI...');
 
     // Ramificar el ReadableStream de transcripción limpia: una rama para el LLM y otra para la UI (Session Storage / PiP)
     const [llmStream, uiStream] = stream.tee();
@@ -368,8 +368,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       const lang = this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
       const ackMessage = resolveStopAckMessage(lang);
 
-      // Notificar inmediatamente a SpeechRecognition del texto y estado de habla para supresión de eco
-      this.pulse(SpeechRecognitionSignalType.FEED_SPOKEN, {
+      // Notificar inmediatamente a Hearing UCA del texto y estado de habla para puerta Half-Duplex y eco
+      this.pulse(HearingSignalType.FEED_SPOKEN, {
         text: ackMessage,
         isSpeaking: true,
       });
@@ -437,8 +437,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     // 1. Despachar voiceStream a VoiceUca directamente (1 Handler = 1 Pulso)
     this.pulse(VoiceSignalType.STREAM, { stream: voiceStream });
 
-    // 2. Despachar echoStream a SpeechRecognition directamente para supresión de eco en origen (1 Handler = 1 Pulso)
-    this.pulse(SpeechRecognitionSignalType.FEED_STREAM, { stream: echoStream });
+    // 2. Despachar echoStream a Hearing UCA directamente para puerta Half-Duplex y eco en origen (1 Handler = 1 Pulso)
+    this.pulse(HearingSignalType.FEED_STREAM, { stream: echoStream });
 
     // 3. Consumir uiStream para sincronizar tokens hacia Session Storage para PiP
     void (async () => {
@@ -502,7 +502,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     if (!text.trim()) return;
 
     console.log('[OffscreenAssistant] 🔊 Despachando síntesis de voz a Voice UCA:', text);
-    this.pulse(SpeechRecognitionSignalType.FEED_SPOKEN, {
+    this.pulse(HearingSignalType.FEED_SPOKEN, {
       text,
       isSpeaking: true,
     });
@@ -510,24 +510,29 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   }
 
   private handleVoiceSpoken(_signal: Signal): void {
-    console.log('[OffscreenAssistant] 🗣️ Locución completada por Voice UCA. Transicionando a listening...');
+    console.log('[OffscreenAssistant] 🗣️ Locución completada por Voice UCA. Sincronizando assistant.spoken...');
     this.isVoiceStreaming = false;
     this.updateDisposition({ status: 'listening' });
-    this.pulse(SignalType.SPOKEN, { status: 'spoken' });
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'assistant.spoken',
+      value: { status: 'spoken', timestamp: Date.now() },
+    });
   }
 
   private handleVoiceError(signal: Signal): void {
     const errorDetails = signal?.value ? JSON.stringify(signal.value) : 'desconocido';
     console.warn(`[OffscreenAssistant] ⚠️ Error en Voice UCA: ${errorDetails}`);
     this.isVoiceStreaming = false;
-    this.pulse(SpeechRecognitionSignalType.FEED_SPOKEN, { isSpeaking: false });
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'assistant.spoken',
+      value: { status: 'error', error: errorDetails, timestamp: Date.now() },
+    });
     this.updateDisposition({ status: 'ready' });
-    this.pulse(SignalType.SPOKEN, { status: 'error' });
   }
 
   @onDispositionEqual('status', 'listening')
   private onOffscreenStatusListening(): void {
-    this.pulse(SpeechRecognitionSignalType.FEED_SPOKEN, {
+    this.pulse(HearingSignalType.FEED_SPOKEN, {
       isSpeaking: false,
     });
   }
