@@ -345,8 +345,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   private shouldIgnoreChunk(): boolean {
     return (
+      this.body?.status === 'speaking' ||
       this.body?.status === 'typing' ||
-      this.body?.status === 'thinking'
+      this.body?.status === 'thinking' ||
+      this.isVoiceStreaming
     );
   }
 
