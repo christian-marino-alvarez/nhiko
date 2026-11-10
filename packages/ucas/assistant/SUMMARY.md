@@ -68,6 +68,10 @@
 - `LlmSignalType.STREAM` = `"llm.stream"`
 - `LlmSignalType.CREATE_SESSION` = `"llm.create-session"`
 
+## Innate System Directives (`DEFAULT_SYSTEM_INSTRUCTIONS`)
+- Custodiadas de forma innata y desacoplada en `constants.mts` por idioma (`es`, `en`, `de`, `fr`, `ja`), resueltas dinámicamente mediante `resolveSystemInstruction(lang)`.
+- Diseñadas y especializadas al 100% para síntesis neural de voz con Piper: redacción hablada concisa, números, precios y superficies verbalizados en palabras completas ("doscientos mil euros", "ochenta metros cuadrados"), nombre de marca escrito como "Niko" para dicción exacta, oraciones cortas con signos de puntuación estándar para pausas y entonación VITS, y prohibición estricta de Markdown, asteriscos, emojis, viñetas y paréntesis. SetupUca solo envía policy/intent/language, sin inyectar prompts.
+
 ## Scopes
 - **`./engine` (`AssistantUca`)**:
   - Corre en el Service Worker.

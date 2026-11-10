@@ -14,9 +14,9 @@
 
 ## Signals
 ### Inputs
-- **`speech-recognition.start`** (`handleStart`): Iniciar reconocimiento de voz con configuración opcional (`lang`, `continuous`, `interimResults`, `maxAlternatives`).
-- **`speech-recognition.stop`** (`handleStop`): Detener reconocimiento de forma limpia y cerrar el stream tras confirmar pendientes.
-- **`speech-recognition.abort`** (`handleAbort`): Cancelar reconocimiento inmediatamente y cerrar el stream.
+- **`speech-recognition.start`** (`handleStart`): Iniciar reconocimiento de voz con configuración opcional (`lang`, `continuous`, `interimResults`, `maxAlternatives`). Asegura y ceba el hardware de micrófono adquiriendo un `MediaStream` activo (`navigator.mediaDevices.getUserMedia`) en el contexto del documento (indispensable en Chromium Offscreen con razón `USER_MEDIA` para que el servicio de reconocimiento de audio reciba el flujo de hardware) antes de iniciar `recognizer.start()`.
+- **`speech-recognition.stop`** (`handleStop`): Detener reconocimiento de forma limpia, liberar las pistas de `MediaStream` del micrófono y cerrar el stream tras confirmar pendientes.
+- **`speech-recognition.abort`** (`handleAbort`): Cancelar reconocimiento inmediatamente, liberar las pistas de micrófono y cerrar el stream.
 - **`speech-recognition.feed-stream`** (`handleFeedStream`): Recibir `ReadableStream<string>` con el flujo de locución del asistente para acumulación progresiva y supresión continua de eco acústico en origen con 1 Handler = 1 Pulso. Marca el TTS como activo en `EchoCancelTransformer`; el EOF del stream de tokens NO lo desactiva (la locución física continúa después).
 - **`speech-recognition.feed-spoken`** (`handleFeedSpoken`): Alimentar frases pronunciadas por el asistente (`text`, `isSpeaking`, `durationMs`) para discriminación y supresión de autoescucha en el stream. `{ isSpeaking: false }` es la única vía (junto al barge-in) que da el TTS por terminado; el Assistant la emite tras `voice.spoken` / `voice.error`.
 

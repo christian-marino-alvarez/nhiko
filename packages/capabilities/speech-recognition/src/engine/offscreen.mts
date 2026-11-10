@@ -1,4 +1,5 @@
 import { SpeechRecognition as BaseSpeechRecognition } from '../speech-recognition.mjs';
+import { __OFFSCREEN_REASONS__ } from '../constants.mjs';
 
 /**
  * Offscreen SpeechRecognition Capability (`@nhiko/capability-speech-recognition/engine/offscreen`).
@@ -8,6 +9,7 @@ export class OffscreenSpeechRecognition extends BaseSpeechRecognition {
   static override readonly __ID__: string = 'offscreen-speech-recognition';
   static override readonly AIM: string =
     'Capturar voz mediante Web Speech API en documento Offscreen, emitiendo chunks de texto crudo y ReadableStream de deltas estables con el algoritmo de Google';
+  public static readonly __OFFSCREEN_REASONS__ = __OFFSCREEN_REASONS__;
 
   constructor(id: string = OffscreenSpeechRecognition.__ID__) {
     super(id);

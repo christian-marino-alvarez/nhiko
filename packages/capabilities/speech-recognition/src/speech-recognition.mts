@@ -642,6 +642,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
   private sourceController: ReadableStreamDefaultController<RecognitionEvent> | null = null;
   private recognizerInstance: any = null;
   private shouldKeepListening: boolean = false;
+  private activeMediaStream: MediaStream | null = null;
 
   // Etapa de eco persistente entre sesiones: conserva el vocabulario y estado del TTS
   private readonly echoCancel = new EchoCancelTransformer();
@@ -686,9 +687,59 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     }
   }
 
+  /**
+   * Asegura la adquisición activa del hardware de micrófono en el documento (especialmente Offscreen).
+   * En Chrome MV3 Offscreen documents, webkitSpeechRecognition requiere que el documento
+   * mantenga un MediaStream activo mediante getUserMedia para enrutar el hardware de audio.
+   */
+  private async ensureMicrophoneStream(): Promise<MediaStream | null> {
+    if (this.activeMediaStream && this.activeMediaStream.active) {
+      const activeTracks = this.activeMediaStream.getAudioTracks().filter((t) => t.readyState === 'live');
+      if (activeTracks.length > 0) {
+        return this.activeMediaStream;
+      }
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+      try {
+        console.log('[SpeechRecognition] 🎤 Solicitando y activando flujo de hardware del micrófono (getUserMedia)...');
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+        this.activeMediaStream = stream;
+        const tracks = stream.getAudioTracks();
+        console.log(
+          `[SpeechRecognition] ✅ Flujo de micrófono activado exitosamente: ${tracks.length} pista(s) de audio (${tracks.map((t) => t.label || 'default').join(', ')})`
+        );
+        return stream;
+      } catch (err) {
+        console.warn('[SpeechRecognition] ⚠️ Error al obtener flujo de micrófono con getUserMedia:', err);
+      }
+    }
+    return null;
+  }
+
+  private releaseMicrophoneStream(): void {
+    if (this.activeMediaStream) {
+      try {
+        for (const track of this.activeMediaStream.getTracks()) {
+          track.stop();
+        }
+        console.log('[SpeechRecognition] 🔇 Pistas de micrófono liberadas limpiamente');
+      } catch {
+        // Ignorar
+      }
+      this.activeMediaStream = null;
+    }
+  }
+
   // --- Handlers de entrada (1 Handler = 1 Pulso / Mutación Atómica) ---
 
-  private handleStart(signal: Signal): void {
+  private async handleStart(signal: Signal): Promise<void> {
     const payload = this.extractPayload<SpeechRecognitionStartPayload>(signal.value);
 
     const lang = payload?.lang ?? DEFAULT_LANGUAGE;
@@ -697,10 +748,14 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     const interimResults = payload?.interimResults ?? DEFAULT_INTERIM_RESULTS;
     const maxAlternatives = payload?.maxAlternatives ?? DEFAULT_MAX_ALTERNATIVES;
 
+    // Asegurar y cebar el hardware de micrófono antes de lanzar el reconocedor
+    await this.ensureMicrophoneStream();
+
     this.shouldKeepListening = true;
     const recognizer = this.initRecognizer(lang, continuous, interimResults, maxAlternatives);
     if (!recognizer) {
       this.shouldKeepListening = false;
+      this.releaseMicrophoneStream();
       this.updateDisposition({
         status: 'error',
         lastError: 'SpeechRecognition API is not supported in this environment',
@@ -726,6 +781,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
       });
     } catch (err: any) {
       this.shouldKeepListening = false;
+      this.releaseMicrophoneStream();
       this.closeStream();
       this.updateDisposition({
         status: 'error',
@@ -743,6 +799,8 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
         // Ignorar si ya estaba detenido
       }
     }
+
+    this.releaseMicrophoneStream();
 
     // Al cerrar la fuente, el acumulador emite en su flush() el turno pendiente
     this.closeStream();
@@ -762,6 +820,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
       }
     }
 
+    this.releaseMicrophoneStream();
     this.discardStream();
 
     this.updateDisposition({
@@ -947,6 +1006,31 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     recognizer.interimResults = interimResults;
     recognizer.maxAlternatives = maxAlternatives;
 
+    // Diagnósticos detallados del ciclo de vida de captura de audio y voz
+    recognizer.onstart = () => {
+      console.log('[SpeechRecognition] 🎙️ Sesión de reconocimiento iniciada (onstart)');
+    };
+
+    recognizer.onaudiostart = () => {
+      console.log('[SpeechRecognition] 🔊 Flujo de audio recibido por el reconocedor (onaudiostart)');
+    };
+
+    recognizer.onsoundstart = () => {
+      console.log('[SpeechRecognition] 🎵 Sonido detectado en la captura (onsoundstart)');
+    };
+
+    recognizer.onspeechstart = () => {
+      console.log('[SpeechRecognition] 🗣️ Voz humana detectada (onspeechstart)');
+    };
+
+    recognizer.onspeechend = () => {
+      console.log('[SpeechRecognition] 🛑 Fin de voz detectada (onspeechend)');
+    };
+
+    recognizer.onaudioend = () => {
+      console.log('[SpeechRecognition] 🔇 Fin de flujo de audio (onaudioend)');
+    };
+
     recognizer.onresult = (event: SpeechRecognitionEventLike) => {
       this.enqueueRecognitionEvent({
         kind: 'result',
@@ -957,17 +1041,34 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
 
     recognizer.onerror = (event: any) => {
       const errorMsg = event?.error || 'speech-recognition-error';
+      console.warn('[SpeechRecognition] Evento onerror recibido:', errorMsg);
+
       // Errores benignos de silencio o desconexión transitoria en Chromium
       if (
         this.shouldKeepListening &&
         (errorMsg === 'no-speech' ||
           errorMsg === 'aborted' ||
-          errorMsg === 'network' ||
-          errorMsg === 'audio-capture')
+          errorMsg === 'network')
       ) {
         return;
       }
-      console.warn('[SpeechRecognition] Error en captura de voz:', errorMsg);
+
+      if (errorMsg === 'audio-capture') {
+        console.warn(
+          '[SpeechRecognition] ⚠️ Error audio-capture: Chromium no tiene acceso al hardware de audio. Reintentando activación...'
+        );
+        if (this.shouldKeepListening) {
+          void (async () => {
+            this.releaseMicrophoneStream();
+            await this.ensureMicrophoneStream();
+            void this.restartSession();
+          })();
+          return;
+        }
+      }
+
+      console.warn('[SpeechRecognition] Error fatal en captura de voz:', errorMsg);
+      this.releaseMicrophoneStream();
       this.discardStream();
       this.shouldKeepListening = false;
       this.updateDisposition({
@@ -982,9 +1083,10 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
           '[SpeechRecognition] Ciclo cerrado por el navegador (silencio/límite). Reiniciando sesión fresca...'
         );
         setTimeout(() => {
-          this.restartSession();
+          void this.restartSession();
         }, 150);
       } else {
+        this.releaseMicrophoneStream();
         this.closeStream();
         this.updateDisposition({ status: 'stopped' });
       }
@@ -994,11 +1096,17 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     return recognizer;
   }
 
-  private restartSession(): void {
+  private async restartSession(): Promise<void> {
     if (!this.shouldKeepListening) return;
 
     if (this.recognizerInstance) {
       try {
+        this.recognizerInstance.onstart = null;
+        this.recognizerInstance.onaudiostart = null;
+        this.recognizerInstance.onsoundstart = null;
+        this.recognizerInstance.onspeechstart = null;
+        this.recognizerInstance.onspeechend = null;
+        this.recognizerInstance.onaudioend = null;
         this.recognizerInstance.onend = null;
         this.recognizerInstance.onerror = null;
         this.recognizerInstance.onresult = null;
@@ -1011,6 +1119,10 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
 
     // Una nueva instancia de SpeechRecognition inicia su propio event.results desde el índice 0
     this.enqueueRecognitionEvent({ kind: 'reset' });
+
+    // Asegurar y verificar el hardware de micrófono antes de lanzar la nueva sesión
+    await this.ensureMicrophoneStream();
+    if (!this.shouldKeepListening) return;
 
     const lang = this.body?.lang ?? DEFAULT_LANGUAGE;
     const interimResults = this.body?.interimResults ?? DEFAULT_INTERIM_RESULTS;
@@ -1040,7 +1152,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
         err
       );
       if (this.shouldKeepListening) {
-        setTimeout(() => this.restartSession(), 250);
+        setTimeout(() => void this.restartSession(), 250);
       }
     }
   }

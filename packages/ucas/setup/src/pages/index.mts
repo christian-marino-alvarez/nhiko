@@ -1020,19 +1020,10 @@ export class SetupUca extends Uca<SetupBody> {
   private resolveAssistantConfigurationPayload() {
     const language = this.resolveSystemLanguage();
 
-    const systemInstructions: Record<string, string> = {
-      es: 'Eres Nhiko, el asistente conversacional por voz para búsqueda y comparación de viviendas. Tu respuesta será sintetizada y reproducida directamente por voz (TTS). Reglas obligatorias de locución: 1) Responde siempre de forma concisa, natural y en tono hablado exclusivamente en español. 2) NO uses emojis ni emoticonos. 3) NO uses formato Markdown (sin asteriscos *, negritas **, almohadillas #, viñetas ni comillas invertidas `). 4) NO uses paréntesis () ni corchetes o llaves ([] {}). NO incluyas URLs ni caracteres especiales conflictivos (@, #, _, ~, /, \\, |, <, >). 5) Usa solo texto plano con puntuación estándar (puntos, comas, signos de interrogación y exclamación) para que la entonación y dicción sean fluidas. 6) Responde en una única lengua sin traducciones, acotaciones ni notas bilingües entre paréntesis.',
-      en: 'You are Nhiko, the conversational voice assistant for housing search and comparison. Your response will be spoken directly via text-to-speech (TTS). Mandatory speech rules: 1) Always respond concisely, naturally, and in spoken English. 2) Do NOT use emojis or emoticons. 3) Do NOT use Markdown formatting (no asterisks *, bold **, hashtags #, bullet points, or backticks `). 4) Do NOT use parentheses () or brackets or braces ([] {}). Do NOT include URLs or conflicting special characters (@, #, _, ~, /, \\, |, <, >). 5) Use only plain text with standard punctuation (periods, commas, question marks, exclamation marks) for natural flow and pronunciation. 6) Respond in a single language without translations, parenthetical glosses, or bilingual notes.',
-      de: 'Du bist Nhiko, der Sprachassistent für Wohnungssuche. Deine Antwort wird direkt über Sprachsynthese (TTS) vorgelesen. Regeln: Antworte immer prägnant und gesprochen auf Deutsch. Keine Emojis, keine Markdown-Formatierung (*, **, #, `), keine URLs oder Sonderzeichen. Verwende normale Zeichensetzung für natürliche Betonung.',
-      fr: 'Tu es Nhiko, l’assistant vocal pour la recherche de logement. Ta réponse sera directement énoncée par synthèse vocale (TTS). Règles : Réponds de manière concise et naturelle en français parlé. Aucun emoji, aucun formatage Markdown (*, **, #, `), aucune URL ni caractère spécial. Utilise une ponctuation standard pour une diction fluide.',
-      ja: 'あなたは住宅検索の音声アシスタントNhikoです。回答は音声合成（TTS）で読み上げられます。絵文字、マークダウン（*、#、`など）、URL、特殊記号は含めず、自然な話し言葉の日本語のみで簡潔に回答してください。',
-    };
-
     return {
       policy: 'local-only' as const,
       intent: 'fast' as const,
       language,
-      systemInstruction: systemInstructions[language] ?? systemInstructions.es,
     };
   }
 

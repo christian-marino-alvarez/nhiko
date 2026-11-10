@@ -34,6 +34,7 @@ import {
   __ID__,
   SignalType,
   DataType,
+  resolveSystemInstruction,
   type AssistantStatusValue,
 } from '../constants.mjs';
 import {
@@ -422,12 +423,15 @@ export class AssistantUca extends Uca<AssistantBody> {
 
   private handleConfigure(signal: Signal): void {
     const payload = this.extractPayload<AssistantConfigurePayload>(signal.value);
+    const effectiveLang = payload?.language ?? this.body?.listenLanguage;
+    const systemInstruction =
+      payload?.systemInstruction ?? resolveSystemInstruction(effectiveLang);
     // Pulso a LLM UCA resolviendo por intención y política (sin hardcodear driver ni provider)
     this.pulse(LlmSignalType.CONFIGURE, {
       policy: payload?.policy ?? LlmRoutingPolicy.LOCAL_ONLY,
       intent: payload?.intent ?? LlmIntent.FAST,
-      systemInstruction: payload?.systemInstruction,
-      language: payload?.language,
+      systemInstruction,
+      language: effectiveLang,
     });
   }
 
@@ -440,10 +444,13 @@ export class AssistantUca extends Uca<AssistantBody> {
 
   private handlePrepare(signal: Signal): void {
     const payload = this.extractPayload<AssistantPreparePayload>(signal.value);
+    const effectiveLang = payload?.language ?? this.body?.listenLanguage;
+    const systemInstruction =
+      payload?.systemInstruction ?? resolveSystemInstruction(effectiveLang);
     console.log('[AssistantUca] 🏗️ Preparando asistente: solicitando CREATE_SESSION a LLM...');
     this.pulse(LlmSignalType.CREATE_SESSION, {
-      systemInstruction: payload?.systemInstruction,
-      language: payload?.language ?? this.body?.listenLanguage,
+      systemInstruction,
+      language: effectiveLang,
     });
   }
 
