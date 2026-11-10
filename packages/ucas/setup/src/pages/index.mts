@@ -537,11 +537,11 @@ export class SetupUca extends Uca<SetupBody> {
     console.log('[SetupUca] 🎙️ Calentando Prompt API y Piper con presentación dinámica...');
     const language = this.resolveSystemLanguage();
     const presentationPrompts: Record<string, string> = {
-      es: 'Saluda al usuario de forma muy cercana, natural y relajada en una sola frase breve de máximo 12 palabras, diciéndole con calidez que ya estás listo para acompañarle a buscar su nuevo hogar.',
-      en: 'Greet the user in a very natural, warm, and relaxed tone in a single short sentence under 12 words, letting them know warmly that you are ready to help them find their new home.',
-      de: 'Grüße den Nutzer sehr herzlich, natürlich und entspannt in einem kurzen Satz mit maximal 12 Wörtern und sage ihm, dass du bereit bist, ihn bei der Wohnungssuche zu begleiten.',
-      fr: 'Salue l’utilisateur de manière très naturelle, chaleureuse et détendue en une seule phrase courte de moins de 12 mots, en lui disant que tu es prêt à l’accompagner pour trouver son nouveau foyer.',
-      ja: '12語以内の短く自然で温かい1文で、新しい住まい探しの準備ができたことをユーザーに優しく伝えてください。',
+      es: 'Saluda al usuario presentándote por tu nombre Niko de forma cercana, natural y relajada en una sola frase breve de máximo 14 palabras, transmitiendo con calidez que ya estás listo para acompañarle a encontrar su hogar.',
+      en: 'Greet the user introducing yourself by your name Niko in a natural, warm, and relaxed tone in a single short sentence under 14 words, conveying warmly that you are ready to help them find their home.',
+      de: 'Grüße den Nutzer, stelle dich mit deinem Namen Niko herzlich, natürlich und entspannt in einem kurzen Satz mit maximal 14 Wörtern vor und sage ihm, dass du bereit bist, ihn bei der Wohnungssuche zu begleiten.',
+      fr: 'Salue l’utilisateur en te présentant par ton prénom Niko de manière naturelle, chaleureuse et détendue en une seule phrase courte de moins de 14 mots, en lui disant que tu es prêt à l’accompagner pour trouver son foyer.',
+      ja: '14語以内の短く温かい自然な1文で、自分の名前Nikoを名乗って挨拶し、住まい探しの準備ができたことを伝えてください。',
     };
     const prompt = presentationPrompts[language] ?? presentationPrompts.es;
 
