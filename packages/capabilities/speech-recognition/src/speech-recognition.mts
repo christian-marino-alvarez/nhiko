@@ -159,6 +159,7 @@ class EchoCancelTransformer implements Transformer<SegmentEvent, CleanSegmentEve
   private hasBargedIn = false;
   private consumedPrefixWords: string[] = [];
   private inFlightRawText = '';
+  private lastFinalized = '';
 
   transform(event: SegmentEvent, controller: TransformStreamDefaultController<CleanSegmentEvent>): void {
     if (event.kind === 'segment') {
@@ -208,7 +209,10 @@ class EchoCancelTransformer implements Transformer<SegmentEvent, CleanSegmentEve
   }
 
   /** La hipótesis en vuelo fue sellada como turno: su final tardío de Chromium no es voz nueva. */
-  consumeInFlightHypothesis(): void {
+  consumeInFlightHypothesis(sealedText?: string): void {
+    if (sealedText) {
+      this.lastFinalized = sealedText.trim().toLowerCase();
+    }
     this.consumedPrefixWords = [
       ...this.consumedPrefixWords,
       ...splitWords(this.inFlightRawText).map(normalizeWord),
@@ -245,7 +249,7 @@ class EchoCancelTransformer implements Transformer<SegmentEvent, CleanSegmentEve
       }
     }
     this.inFlightRawText = interim;
-    const bargeIn = this.detectBargeIn(cleanFinal || cleanInterim);
+    const bargeIn = this.detectBargeIn(cleanFinal || cleanInterim, segment.hasFinal);
 
     // Si el asistente está hablando o en enfriamiento acústico y NO se ha detectado un barge-in legítimo
     // (comando explícito o frase >= 3 palabras distintas al TTS), cualquier texto acústico es residuo/fuga
@@ -343,8 +347,15 @@ class EchoCancelTransformer implements Transformer<SegmentEvent, CleanSegmentEve
     'corta',
   ]);
 
-  private detectBargeIn(userText: string): boolean {
+  private detectBargeIn(userText: string, isAcousticFinal: boolean): boolean {
     if (!this.isAssistantSpeaking || !userText || !userText.trim()) {
+      return false;
+    }
+
+    // Si este texto ya fue confirmado y sellado previamente como turno del usuario,
+    // el segmento final tardío que entrega Chromium NO es una interrupción nueva.
+    const normalized = userText.trim().toLowerCase();
+    if (this.lastFinalized && (this.lastFinalized === normalized || this.lastFinalized.includes(normalized))) {
       return false;
     }
 
@@ -405,7 +416,7 @@ interface TurnAccumulatorOptions {
   /** Solicita análisis semántico del texto candidato (Worker ONNX). */
   readonly onAnalyze: (text: string, isAcousticFinal: boolean) => void;
   /** Notifica que la hipótesis en vuelo quedó sellada en un turno. */
-  readonly onTurnSealed: () => void;
+  readonly onTurnSealed: (candidate: string) => void;
 }
 
 /**
@@ -591,7 +602,7 @@ class TurnAccumulatorTransformer implements Transformer<CleanSegmentEvent, Trans
         this.accumulated = '';
         this.preview = '';
         this.promotedWords = [];
-        this.options.onTurnSealed();
+        this.options.onTurnSealed(candidate);
       }
       this.silenceTimer = null;
       this.silenceTimerStartTime = 0;
@@ -1002,7 +1013,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     const accumulator = new TurnAccumulatorTransformer({
       canSeal: () => this.shouldKeepListening && !this.echoCancel.isSpeaking(),
       onAnalyze: (text, isAcousticFinal) => this.requestSemanticAnalysis(text, isAcousticFinal),
-      onTurnSealed: () => this.echoCancel.consumeInFlightHypothesis(),
+      onTurnSealed: (candidate) => this.echoCancel.consumeInFlightHypothesis(candidate),
     });
     this.turnAccumulator = accumulator;
 
