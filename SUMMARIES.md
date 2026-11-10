@@ -62,7 +62,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 ### [SpeechRecognition](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/speech-recognition/SUMMARY.md) (`@nhiko/capability-speech-recognition`)
 - **ID**: `speech-recognition` (Pages) / `offscreen-speech-recognition` (Offscreen)
 - **Scopes**: Pages / Engine Offscreen (`./pages`, `./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
-- **AIM**: Capturar voz mediante Web Speech API canalizando deltas de texto completos en confirmación acústica, live preview sin truncado, pipeline de streams (segmentos Google → cancelación de eco por palabra → acumulador de turno) y barge-in señalizado dentro del ReadableStream (`TranscriptDelta.bargeIn`)
+- **AIM**: Capturar voz mediante Web Speech API canalizando deltas de texto completos en confirmación acústica, live preview sin truncado, pipeline de streams (segmentos Google → cancelación de eco por palabra → acumulador de turno) y barge-in intencional robusto (comandos de parada o frases $\ge 3$ palabras) suprimiendo residuos acústicos de altavoces
 - **Inputs**: `speech-recognition.start` (`handleStart`), `speech-recognition.stop` (`handleStop`), `speech-recognition.abort` (`handleAbort`), `speech-recognition.feed-stream` (`handleFeedStream`), `speech-recognition.feed-spoken` (`handleFeedSpoken`)
 - **Outputs**: `speech-recognition.stream`, `speech-recognition.started`, `speech-recognition.stopped`, `speech-recognition.error`
 

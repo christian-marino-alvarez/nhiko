@@ -240,11 +240,17 @@ class EchoCancelTransformer implements Transformer<SegmentEvent, CleanSegmentEve
     this.inFlightRawText = interim;
     const bargeIn = this.detectBargeIn(cleanFinal || cleanInterim);
 
+    // Si el asistente está hablando y NO se ha detectado un barge-in legítimo (comando explícito o frase >= 3 palabras),
+    // cualquier texto acústico es residuo/fuga de los altavoces hacia el micrófono y DEBE suprimirse por completo
+    // para evitar acumulación errónea en TurnAccumulatorTransformer o interrupción espuria de la locución.
+    const effectiveFinal = this.isAssistantSpeaking && !bargeIn ? '' : cleanFinal;
+    const effectiveInterim = this.isAssistantSpeaking && !bargeIn ? '' : cleanInterim;
+
     return {
       kind: 'clean',
-      final: cleanFinal,
-      interim: cleanInterim,
-      hasFinal: segment.hasFinal,
+      final: effectiveFinal,
+      interim: effectiveInterim,
+      hasFinal: effectiveFinal.length > 0,
       bargeIn,
       timestamp: segment.timestamp,
     };
@@ -291,6 +297,10 @@ class EchoCancelTransformer implements Transformer<SegmentEvent, CleanSegmentEve
     return result;
   }
 
+  isSpeaking(): boolean {
+    return this.isAssistantSpeaking;
+  }
+
   private isEchoActive(): boolean {
     return (
       this.isAssistantSpeaking ||
@@ -305,14 +315,56 @@ class EchoCancelTransformer implements Transformer<SegmentEvent, CleanSegmentEve
     return normalized.length <= 1 || ttsWords.has(normalized) || isPartialTtsWord;
   }
 
+  private static readonly INTENTIONAL_STOP_COMMANDS = new Set([
+    'para',
+    'parate',
+    'espera',
+    'esperate',
+    'stop',
+    'alto',
+    'callate',
+    'calla',
+    'silencio',
+    'basta',
+    'corta',
+  ]);
+
   private detectBargeIn(userText: string): boolean {
-    const isBargeIn = this.isAssistantSpeaking && userText.length > 0;
+    if (!this.isAssistantSpeaking || !userText || !userText.trim()) {
+      return false;
+    }
+
+    const words = splitWords(userText)
+      .map(normalizeWord)
+      .filter((w) => w.length > 1);
+
+    if (words.length === 0) {
+      return false;
+    }
+
+    // 1. Comando explícito e intencional de interrupción ("para", "espera", "stop", etc.)
+    const hasExplicitStop = words.some((word) =>
+      EchoCancelTransformer.INTENTIONAL_STOP_COMMANDS.has(word)
+    );
+
+    // 2. Frase sustancial del usuario (al menos 3 palabras completas que no son eco)
+    const hasSubstantialPhrase = words.length >= 3;
+
+    const isBargeIn = hasExplicitStop || hasSubstantialPhrase;
+
     if (isBargeIn) {
-      console.log('[SpeechRecognition] ⚡ Barge-in: voz del usuario tras cancelación de eco:', userText);
+      console.log(
+        `[SpeechRecognition] ⚡ Barge-in legítimo detectado (${hasExplicitStop ? 'comando' : 'frase >= 3 palabras'}): "${userText}"`
+      );
       this.isAssistantSpeaking = false;
       this.hasBargedIn = true;
       this.lastSpeechEndTime = Date.now();
+    } else {
+      console.log(
+        `[SpeechRecognition] 🛡️ Ignorando residuo acústico durante locución (< 3 palabras sin comando de parada): "${userText}"`
+      );
     }
+
     return isBargeIn;
   }
 
@@ -918,7 +970,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
 
     this.echoCancel.resetHypothesis();
     const accumulator = new TurnAccumulatorTransformer({
-      canSeal: () => this.shouldKeepListening,
+      canSeal: () => this.shouldKeepListening && !this.echoCancel.isSpeaking(),
       onAnalyze: (text, isAcousticFinal) => this.requestSemanticAnalysis(text, isAcousticFinal),
       onTurnSealed: () => this.echoCancel.consumeInFlightHypothesis(),
     });
