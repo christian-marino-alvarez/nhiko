@@ -27,8 +27,12 @@ import {
   isStopIntent,
   resolveStopAckMessage,
   resolveSystemInstruction,
+  resolveInitialPrompts,
   DEFAULT_LANGUAGE,
+  DEFAULT_ASSISTANT_TEMPERATURE,
+  DEFAULT_ASSISTANT_TOP_K,
 } from '../constants.mjs';
+import { assistantResponseSchema } from '../schema.mjs';
 import type {
   AssistantConfigurePayload,
   AssistantDownloadPayload,
@@ -246,12 +250,19 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const effectiveLang = this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
     const systemInstruction =
       this.body?.systemInstruction ?? resolveSystemInstruction(effectiveLang);
+    const initialPrompts =
+      this.body?.initialPrompts ?? resolveInitialPrompts(effectiveLang);
 
     this.pulse(LlmSignalType.STREAM, {
       stream: transformedStream,
       intent: LlmIntent.CONVERSATIONAL,
       systemInstruction,
+      initialPrompts,
       language: effectiveLang,
+      temperature: DEFAULT_ASSISTANT_TEMPERATURE,
+      topK: DEFAULT_ASSISTANT_TOP_K,
+      responseConstraint: assistantResponseSchema.shape,
+      omitResponseConstraintInput: true,
     });
 
     // Consumir uiStream de forma asíncrona para actualizar en tiempo real el diálogo en Document PiP
@@ -330,6 +341,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   }
 
   private isVoiceStreaming = false;
+  private hasIntroduced = false;
 
   private shouldIgnoreChunk(): boolean {
     return (
@@ -453,9 +465,11 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     // 3. Despachar echoStream a Hearing UCA directamente para puerta Half-Duplex y eco en origen (1 Handler = 1 Pulso)
     this.pulse(HearingSignalType.FEED_STREAM, { stream: echoStream });
 
-    // 4. Consumir chatStream para sincronizar Markdown incremental hacia Session Storage para PiP
+    // 4. Consumir chatStream para sincronizar Markdown incremental hacia Session Storage para PiP (con throttling para no saturar el bus)
     void (async () => {
       let accumulated = '';
+      let lastFlushed = 0;
+      let pendingDelta = '';
       try {
         const reader = chatStream.getReader();
         while (true) {
@@ -467,32 +481,41 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           if (done || abortController.signal.aborted) break;
           const delta = String(value ?? '');
           accumulated += delta;
+          pendingDelta += delta;
 
-          this.pulse(SignalType.STREAM, {
-            chunk: delta,
-            accumulated,
-            done: false,
-          });
+          const now = Date.now();
+          // Throttling: emitir a session storage cada 120ms o si acumulamos más de 25 caracteres
+          if (now - lastFlushed >= 120 || pendingDelta.length >= 25) {
+            lastFlushed = now;
+            const chunkToEmit = pendingDelta;
+            pendingDelta = '';
 
-          this.pulse(CommunicationSignalType.SET, {
-            event: 'assistant.stream',
-            value: {
-              chunk: delta,
+            this.pulse(SignalType.STREAM, {
+              chunk: chunkToEmit,
               accumulated,
               done: false,
-            },
-          });
+            });
+
+            this.pulse(CommunicationSignalType.SET, {
+              event: 'assistant.stream',
+              value: {
+                chunk: chunkToEmit,
+                accumulated,
+                done: false,
+              },
+            });
+          }
         }
         if (!abortController.signal.aborted) {
           this.pulse(SignalType.STREAM, {
-            chunk: '',
+            chunk: pendingDelta,
             accumulated,
             done: true,
           });
           this.pulse(CommunicationSignalType.SET, {
             event: 'assistant.stream',
             value: {
-              chunk: '',
+              chunk: pendingDelta,
               accumulated,
               done: true,
             },
@@ -539,7 +562,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private handleVoiceSpoken(_signal: Signal): void {
     console.log('[OffscreenAssistant] 🗣️ Locución completada por Voice UCA. Sincronizando assistant.spoken...');
     this.isVoiceStreaming = false;
-    this.updateDisposition({ status: 'listening' });
+    this.hasIntroduced = true;
+    this.updateDisposition({ status: 'listening', hasIntroduced: true });
     this.pulse(CommunicationSignalType.SET, {
       event: 'assistant.spoken',
       value: { status: 'spoken', timestamp: Date.now() },

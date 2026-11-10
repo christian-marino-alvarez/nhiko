@@ -217,16 +217,16 @@ export const assistantResponseSchema = z.object({
   speech: z
     .string()
     .describe(
-      'Manifestación oral continua: habla espontánea, despojada de fórmulas artificiales, números verbalizados y sin sintaxis visual',
+      'Habla oral natural en una o dos oraciones con grupos fónicos separados por comas, cifras en letras y sin paréntesis ni sintaxis visual',
     ),
   chat: z
     .string()
     .describe(
-      'Manifestación visual complementaria: estructura legible y enriquecida para contemplación en pantalla',
+      'Resumen visual cercano de una o dos frases claras con cifras normales, sin viñetas ni informes técnicos',
     ),
   actions: z
     .array(assistantActionItemSchema)
     .default([])
-    .describe('Determinaciones pragmáticas que se proyectan sobre el entorno'),
+    .describe('Acciones operativas WebMCP a ejecutar cuando proceda'),
 });
 

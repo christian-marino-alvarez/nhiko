@@ -10,9 +10,15 @@ import type {
 
 export type AssistantStatus = AssistantStatusValue;
 
+export interface AssistantInitialPromptMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
 export interface AssistantBody {
   status: AssistantStatus;
   systemInstruction?: string;
+  initialPrompts?: AssistantInitialPromptMessage[];
   speechText?: string;
   thoughtPrompt?: string;
   thoughtResult?: string;
@@ -24,6 +30,7 @@ export interface AssistantBody {
   listenContinuous?: boolean;
   listenedTranscript?: string;
   suitability?: AssistantSuitabilityResult;
+  hasIntroduced?: boolean;
   lastError?: { operation: string; message: string };
 }
 

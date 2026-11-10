@@ -36,9 +36,13 @@ import {
   SignalType,
   DataType,
   DEFAULT_LANGUAGE,
+  DEFAULT_ASSISTANT_TEMPERATURE,
+  DEFAULT_ASSISTANT_TOP_K,
   resolveSystemInstruction,
+  resolveInitialPrompts,
   type AssistantStatusValue,
 } from '../constants.mjs';
+import { assistantResponseSchema } from '../schema.mjs';
 import {
   assistantConfigurePayloadSchema,
   assistantCheckSuitabilityPayloadSchema,
@@ -490,12 +494,19 @@ export class AssistantUca extends Uca<AssistantBody> {
     const effectiveLang = this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
     const systemInstruction =
       this.body?.systemInstruction ?? resolveSystemInstruction(effectiveLang);
+    const initialPrompts =
+      this.body?.initialPrompts ?? resolveInitialPrompts(effectiveLang);
 
     this.pulse(LlmSignalType.STREAM, {
       stream,
       intent: LlmIntent.CONVERSATIONAL,
       systemInstruction,
+      initialPrompts,
       language: effectiveLang,
+      temperature: DEFAULT_ASSISTANT_TEMPERATURE,
+      topK: DEFAULT_ASSISTANT_TOP_K,
+      responseConstraint: assistantResponseSchema.shape,
+      omitResponseConstraintInput: true,
     });
   }
 

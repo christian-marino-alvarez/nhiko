@@ -537,7 +537,7 @@ export class SetupUca extends Uca<SetupBody> {
     console.log('[SetupUca] 🎙️ Calentando Prompt API y Piper con presentación dinámica...');
     const language = this.resolveSystemLanguage();
     const presentationPrompts: Record<string, string> = {
-      es: 'Saluda al usuario presentándote por tu nombre Niko de forma cercana, natural y relajada en una sola frase breve de máximo 14 palabras, transmitiendo con calidez que ya estás listo para acompañarle a encontrar su hogar.',
+      es: 'Saluda al usuario de forma cálida, cercana y directa en una sola frase breve de máximo 12 palabras presentándote por tu nombre Niko y diciendo que ya estás listo para acompañarle a encontrar su hogar. Comienza directamente con tu saludo ("¡Hola! Soy Niko...") sin interjecciones como "ajá" o "ah" ni muletillas.',
       en: 'Greet the user introducing yourself by your name Niko in a natural, warm, and relaxed tone in a single short sentence under 14 words, conveying warmly that you are ready to help them find their home.',
       de: 'Grüße den Nutzer, stelle dich mit deinem Namen Niko herzlich, natürlich und entspannt in einem kurzen Satz mit maximal 14 Wörtern vor und sage ihm, dass du bereit bist, ihn bei der Wohnungssuche zu begleiten.',
       fr: 'Salue l’utilisateur en te présentant par ton prénom Niko de manière naturelle, chaleureuse et détendue en une seule phrase courte de moins de 14 mots, en lui disant que tu es prêt à l’accompagner pour trouver son foyer.',
@@ -783,17 +783,21 @@ export class SetupUca extends Uca<SetupBody> {
 
   private handleAssistantStream(signal: Signal): void {
     const payload = this.extractPayload<AssistantStreamResult>(signal.value);
-    const text = payload?.accumulated ?? payload?.chunk ?? '';
+    const rawText = payload?.accumulated ?? payload?.chunk ?? '';
+    const cleanText = rawText
+      .replace(/^(?:¡?\s*(?:ajá|aja|ah|eh)\s*[!,.:]?\s*)+/gi, '')
+      .replace(/[«»“”"']/g, '')
+      .trim();
 
     this.updateDisposition({
-      streamText: text,
+      streamText: cleanText,
     });
 
-    if (text) {
+    if (cleanText) {
       if (typeof document !== 'undefined') {
         const paragraphEl = document.getElementById(PARAGRAPH_ELEMENT_ID);
         if (paragraphEl) {
-          paragraphEl.textContent = `«${text}»`;
+          paragraphEl.textContent = `"${cleanText}"`;
         }
         const headingEl = document.getElementById(HEADING_ELEMENT_ID);
         if (headingEl && headingEl.textContent !== '¡Todo listo!') {

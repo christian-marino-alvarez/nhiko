@@ -140,12 +140,20 @@ export function createAssistantStreamDemux(
             continue;
           }
 
-          if (trimmed.startsWith('{')) {
+          const jsonStartIndex = accumulatedRaw.indexOf('{');
+          if (jsonStartIndex !== -1) {
             mode = 'JSON';
             // Procesamos todo el acumulado desde el inicio del JSON
-            const startIndex = accumulatedRaw.indexOf('{');
-            const toProcess = accumulatedRaw.slice(startIndex);
+            const toProcess = accumulatedRaw.slice(jsonStartIndex);
             processJsonTokens(toProcess);
+          } else if (trimmed.startsWith('`') || trimmed.startsWith('json')) {
+            // Podría ser el inicio de un bloque ```json antes del {
+            if (trimmed.length < 15) {
+              continue; // Esperar siguientes chunks antes de descartar JSON
+            }
+            mode = 'PASSTHROUGH';
+            enqueueSpeech(accumulatedRaw);
+            enqueueChat(accumulatedRaw);
           } else {
             // No es JSON, conmutar a passthrough
             mode = 'PASSTHROUGH';

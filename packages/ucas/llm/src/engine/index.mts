@@ -452,7 +452,10 @@ export class LlmUca extends Uca<LlmBody> {
       apiKey: payload?.apiKey ?? this.body?.apiKey,
       endpoint: payload?.endpoint ?? this.body?.endpoint,
       systemInstruction: payload?.systemInstruction ?? this.body?.systemInstruction,
+      initialPrompts: payload?.initialPrompts ?? this.body?.initialPrompts,
       language: payload?.language ?? this.body?.language,
+      temperature: payload?.temperature ?? this.body?.temperature,
+      topK: payload?.topK ?? this.body?.topK,
       status: LlmStatus.AVAILABLE,
     });
   }
@@ -484,7 +487,10 @@ export class LlmUca extends Uca<LlmBody> {
     const payload = this.extractPayload<LlmCreateSessionPayload>(signal.value);
     this.updateDisposition({
       systemInstruction: payload?.systemInstruction ?? this.body?.systemInstruction,
+      initialPrompts: payload?.initialPrompts ?? this.body?.initialPrompts,
       language: payload?.language ?? this.body?.language,
+      temperature: payload?.temperature ?? this.body?.temperature,
+      topK: payload?.topK ?? this.body?.topK,
       sessionRequested: true,
     });
   }
@@ -578,13 +584,11 @@ export class LlmUca extends Uca<LlmBody> {
     if (chunk.prompt) {
       return chunk.prompt;
     }
+    if (!appendedInCurrentTurn && chunk.accumulated) {
+      return chunk.accumulated;
+    }
     if (chunk.delta) {
       return chunk.delta;
-    }
-    if (appendedInCurrentTurn) {
-      // Todos los deltas ya fueron inyectados progresivamente en la sesión;
-      // cerramos el turno con '?' para disparar inferencia sin duplicar
-      return '?';
     }
     return chunk.accumulated;
   }
@@ -654,17 +658,31 @@ export class LlmUca extends Uca<LlmBody> {
       Boolean(payload?.tools?.length),
     );
     const effectiveSystemInstruction = payload?.systemInstruction ?? this.body?.systemInstruction;
+    const effectiveInitialPrompts = payload?.initialPrompts ?? this.body?.initialPrompts;
+    const effectiveLanguage = payload?.language ?? this.body?.language;
+    const effectiveTemperature = payload?.temperature ?? this.body?.temperature;
+    const effectiveTopK = payload?.topK ?? this.body?.topK;
     this.updateDisposition({
       lastPrompt: prompt,
       resolvedDriver: driver,
       resolvedProvider: provider,
       activeStreamAccumulated: '',
       systemInstruction: effectiveSystemInstruction,
+      initialPrompts: effectiveInitialPrompts,
+      language: effectiveLanguage,
+      temperature: effectiveTemperature,
+      topK: effectiveTopK,
       status: LlmStatus.STREAMING,
     });
     this.pulse(PromptApiSignalType.STREAM, {
       prompt,
       systemInstruction: effectiveSystemInstruction,
+      initialPrompts: effectiveInitialPrompts,
+      language: effectiveLanguage,
+      temperature: effectiveTemperature,
+      topK: effectiveTopK,
+      responseConstraint: payload?.responseConstraint,
+      omitResponseConstraintInput: payload?.omitResponseConstraintInput,
     });
   }
 
@@ -868,7 +886,10 @@ export class LlmUca extends Uca<LlmBody> {
       this.isCreatingSession = true;
       this.pulse(PromptApiSignalType.CREATE_SESSION, {
         systemInstruction: this.body?.systemInstruction,
+        initialPrompts: this.body?.initialPrompts,
         language: this.body?.language,
+        temperature: this.body?.temperature,
+        topK: this.body?.topK,
       });
     }
   }

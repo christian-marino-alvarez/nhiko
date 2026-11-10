@@ -19,7 +19,7 @@
 - `SignalType.DOWNLOAD` = `"llm.download"`
 - `SignalType.CREATE_SESSION` = `"llm.create-session"` (crear explícitamente la sesión del modelo de lenguaje)
 - `SignalType.INFER` = `"llm.infer"`
-- `SignalType.STREAM` = `"llm.stream"` (recibe exclusivamente `ReadableStream` de entrada con chunks parciales/finales; inferencias con prompt corresponden a `llm.infer`)
+- `SignalType.STREAM` = `"llm.stream"` (recibe exclusivamente `ReadableStream` de entrada propagando `initialPrompts`, `systemInstruction`, `temperature: 0.62`, `topK: 30` y `responseConstraint` hacia PromptApi con aborto reactivo de streams previos en curso ante nuevos chunks finales)
 - `SignalType.TOOL_RESULT` = `"llm.tool-result"`
 - `SignalType.CANCEL` = `"llm.cancel"`
 - `SignalType.CLEAR` = `"llm.clear"`

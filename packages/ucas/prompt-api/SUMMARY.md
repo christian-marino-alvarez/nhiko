@@ -54,9 +54,9 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `SignalType.CHECK_AVAILABILITY` | `handleCheckAvailability` | `DataType.CHECK_AVAILABILITY_PAYLOAD` | `promptApiCheckAvailabilityPayloadSchema` | Consultar disponibilidad de LanguageModel |
 | `SignalType.DOWNLOAD` | `handleDownload` | `DataType.DOWNLOAD_PAYLOAD` | `promptApiDownloadPayloadSchema` | Iniciar descarga o inicialización de pesos |
-| `SignalType.CREATE_SESSION` | `handleCreateSession` | `DataType.CREATE_SESSION_PAYLOAD` | `promptApiCreateSessionPayloadSchema` | Crear explícitamente sesión de LanguageModel coordinada por LLM configurando expectedInputs/expectedOutputs con el idioma exclusivo del navegador y ejecutando warmup previo |
-| `SignalType.INFER` | `handleInfer` | `DataType.INFER_PAYLOAD` | `promptApiInferPayloadSchema` | Inferencia puntual única (requiere sesión previa) |
-| `SignalType.STREAM` | `handleStream` | `DataType.STREAM_PAYLOAD` | `promptApiStreamPayloadSchema` | Inferencia con streaming delegando ReadableStream (requiere sesión previa) |
+| `SignalType.CREATE_SESSION` | `handleCreateSession` | `DataType.CREATE_SESSION_PAYLOAD` | `promptApiCreateSessionPayloadSchema` | Crear explícitamente sesión de LanguageModel coordinada por LLM configurando initialPrompts, systemPrompt y expectedInputs/expectedOutputs con el idioma del navegador y ejecutando warmup sobre un clon efímero |
+| `SignalType.INFER` | `handleInfer` | `DataType.INFER_PAYLOAD` | `promptApiInferPayloadSchema` | Inferencia puntual única con soporte de responseConstraint y omitResponseConstraintInput |
+| `SignalType.STREAM` | `handleStream` | `DataType.STREAM_PAYLOAD` | `promptApiStreamPayloadSchema` | Inferencia con streaming delegando ReadableStream con responseConstraint sanitizado y fallback automático a stream limpio si el compilador GBNF rechaza la restricción |
 | `SignalType.APPEND` | `handleAppend` | `DataType.APPEND_PAYLOAD` | `promptApiAppendPayloadSchema` | Inyectar delta de contexto a la sesión activa |
 | `SignalType.ABORT` | `handleAbort` | `DataType.ABORT_PAYLOAD` | `promptApiAbortPayloadSchema` | Abortar inferencia o stream en curso cancelando el AbortController activo en LanguageModel y liberando la cola de la sesión |
 | `SignalType.DESTROY` | `handleDestroy` | `DataType.DESTROY_PAYLOAD` | `promptApiDestroyPayloadSchema` | Destruir la sesión activa de LanguageModel |

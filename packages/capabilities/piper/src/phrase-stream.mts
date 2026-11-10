@@ -3,13 +3,40 @@
  * Convierte deltas de texto del LLM en frases pronunciables (TransformStream<string, string>).
  */
 
-export const FIRST_PHRASE_CLAUSE_MIN_CHARS = 68;
-export const MIN_PHRASE_LENGTH_CHARS = 120;
+import { resolveLocaleTextAdapter } from './constants.mts';
+
+export const FIRST_PHRASE_CLAUSE_MIN_CHARS = 24;
+export const MIN_PHRASE_LENGTH_CHARS = 100;
 export const MAX_PHRASE_LENGTH_CHARS = 240;
-export const MIN_SENTENCE_CHARS = 32;
+export const MIN_SENTENCE_CHARS = 18;
+export const MAX_MICRO_OPENER_WORDS = 3;
+export const MAX_MICRO_OPENER_CHARS = 28;
 
 const SENTENCE_END = /[.!?]+["»)]?\s+|\n+/g;
 const CLAUSE_END = /[,;:]\s+/g;
+const LEADING_MICRO_SENTENCE =
+  /^((?:[^.!?\n¿¡]+,\s+)*)¡?([\p{L}\p{N}][^.!?\n¿¡,;:]{0,27}?)[.!]+["»)]?\s+(?=[¡¿\p{L}\p{N}])/u;
+
+/**
+ * Enlaza micro-oraciones declarativas o exclamativas iniciales (1–3 palabras y <= 28 caracteres,
+ * sin interrogación) con la oración siguiente mediante coma prosódica, evitando tensores VITS
+ * huérfanos de 1 palabra sin recurrir a listas fijas de vocabulario.
+ */
+function bridgeLeadingMicroSentences(text: string): string {
+  let current = text;
+  for (let pass = 0; pass < 3; pass += 1) {
+    const match = LEADING_MICRO_SENTENCE.exec(current);
+    if (!match) break;
+    const prefix = match[1] ?? '';
+    const clause = match[2].trim();
+    const wordCount = clause.split(/\s+/).length;
+    if (wordCount > MAX_MICRO_OPENER_WORDS || clause.length > MAX_MICRO_OPENER_CHARS) {
+      break;
+    }
+    current = `${prefix}${clause}, ${current.slice(match[0].length)}`;
+  }
+  return current;
+}
 
 /** Comprueba si el fragmento tiene signos de interrogación o exclamación abiertos sin cerrar. */
 function hasUnclosedExpressivePunctuation(slice: string): boolean {
@@ -22,8 +49,9 @@ function hasUnclosedExpressivePunctuation(slice: string): boolean {
 }
 
 /** Limpia emojis, Markdown y notas entre paréntesis para que el TTS solo pronuncie texto natural. */
-export function sanitizeForSpeech(text: string): string {
-  return text
+export function sanitizeForSpeech(text: string, lang?: string): string {
+  const adapter = resolveLocaleTextAdapter(lang);
+  let cleaned = text
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`([^`]*)`/g, '$1')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
@@ -32,16 +60,21 @@ export function sanitizeForSpeech(text: string): string {
     .replace(/^\s*[-•]\s+/gm, '')
     .replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, '')
     // Convertir puntos suspensivos y rayas de inciso a comas prosódicas (eSpeak ignora '…' y pega las palabras)
-    .replace(/(?:…|\.{2,})\s*(?=[¡¿A-ZÁÉÍÓÚÑ])/g, '. ')
+    .replace(/(?:…|\.{2,})\s*(?=[¡¿A-ZÁÉÍÓÚÑÀ-ÖØ-öø-ÿ])/gu, '. ')
     .replace(/…|\.{2,}/g, ', ')
     .replace(/\s*[—–]\s*/g, ', ')
-    // Normalización de símbolos y abreviaturas comunes en español
-    .replace(/\bNhiko\b/gi, 'Niko')
-    .replace(/€\s*\/mes/gi, ' euros al mes')
-    .replace(/€/g, ' euros')
-    .replace(/m²|m2/gi, ' metros cuadrados')
-    .replace(/\bhab\./gi, 'habitaciones')
-    .replace(/%/g, ' por ciento')
+    // Eliminar comillas angulares, tipográficas o caracteres residuales que confundan al fonetizador
+    .replace(/[«»“”"']/g, '')
+    .replace(/\bNhiko\b/gi, 'Niko');
+
+  if (adapter.stripLanguageSpecificArtifacts) {
+    cleaned = adapter.stripLanguageSpecificArtifacts(cleaned);
+  }
+  if (adapter.normalizeUnits) {
+    cleaned = adapter.normalizeUnits(cleaned);
+  }
+
+  cleaned = cleaned
     // Normalizar espacios antes de signos de puntuación y colapsar signos duplicados (ej. ', ,')
     .replace(/\s+([,;:?.!])/g, '$1')
     .replace(/,\s*,+/g, ',')
@@ -50,15 +83,14 @@ export function sanitizeForSpeech(text: string): string {
     .replace(/([,;:!?])(?=[^\s\d])/g, '$1 ')
     // Asegurar espacio tras punto si va seguido de texto (no número ni URL)
     .replace(/\.([^\s\d.])/g, '. $1')
-    // Normalizar signos de apertura invertidos (¡, ¿)
-    .replace(/([^\s¡¿])([¡¿])/g, '$1 $2')
-    .replace(/([¡¿])\s+/g, '$1')
     // Normalizar grafías y diacríticos no estándar en lenguas romances a sus caracteres base legibles por fonetizador
     .normalize('NFD')
     .replace(/[\u0302\u030c\u030a\u030b\u0327\u0328]/g, '') // circunflejo, carón, anillo, etc.
     .normalize('NFC')
     .replace(/\s+/g, ' ')
     .trim();
+
+  return bridgeLeadingMicroSentences(cleaned);
 }
 
 function firstMatchEnd(text: string, pattern: RegExp, from: number): number {
@@ -83,23 +115,25 @@ function firstMatchEnd(text: string, pattern: RegExp, from: number): number {
 function findCut(buffer: string, isFirstPhrase: boolean): number {
   let cutIndex = -1;
   const firstSentenceCut = firstMatchEnd(buffer, SENTENCE_END, 1);
+  const minSentenceChars = isFirstPhrase ? MIN_SENTENCE_CHARS : 32;
   const minClauseChars = isFirstPhrase
     ? FIRST_PHRASE_CLAUSE_MIN_CHARS
     : MIN_PHRASE_LENGTH_CHARS;
 
   if (firstSentenceCut > 0) {
-    if (isFirstPhrase || firstSentenceCut >= MIN_SENTENCE_CHARS) {
+    if (firstSentenceCut >= minSentenceChars) {
       cutIndex = firstSentenceCut;
     } else {
-      // Es una microfrase (ej: "¡Perfecto!" con 11 caracteres) y no es la primera frase.
-      // Buscamos si hay una siguiente oración para no emitir una palabra huérfana aislada sin contexto.
-      const nextSentenceCut = firstMatchEnd(buffer, SENTENCE_END, MIN_SENTENCE_CHARS);
+      // Es una microfrase (ej: "¡Hola!", "Entendido.", "¡Perfecto!"):
+      // buscamos si hay una siguiente oración o cláusula para no emitir una palabra huérfana aislada sin contexto.
+      const nextSentenceCut = firstMatchEnd(buffer, SENTENCE_END, minSentenceChars);
       if (nextSentenceCut > 0) {
         cutIndex = nextSentenceCut;
       }
-      // Si aún no hay siguiente oración completa, esperamos más chunks del LLM a menos que exceda MAX_PHRASE_LENGTH_CHARS
     }
-  } else if (buffer.length >= minClauseChars) {
+  }
+
+  if (cutIndex < 0 && buffer.length >= minClauseChars) {
     const clauseCut = firstMatchEnd(buffer, CLAUSE_END, minClauseChars);
     // Preservar íntegra la curva de entonación interrogativa/exclamativa si hay '¿' o '¡' abierto
     if (clauseCut > 0 && !hasUnclosedExpressivePunctuation(buffer.slice(0, clauseCut))) {
@@ -115,11 +149,11 @@ function findCut(buffer: string, isFirstPhrase: boolean): number {
   return cutIndex;
 }
 
-export function createPhraseTransformStream(): TransformStream<string, string> {
+export function createPhraseTransformStream(lang?: string): TransformStream<string, string> {
   let buffer = '';
   let emittedCount = 0;
   const emit = (raw: string, controller: TransformStreamDefaultController<string>) => {
-    const phrase = sanitizeForSpeech(raw);
+    const phrase = sanitizeForSpeech(raw, lang);
     if (/[\p{L}\p{N}]/u.test(phrase)) {
       emittedCount += 1;
       controller.enqueue(phrase);

@@ -27,17 +27,17 @@ const MODEL_INPUT_SAMPLES = CONTEXT_SAMPLES + FRAME_SAMPLES; // 576
 const STATE_SIZE = 2 * 1 * 128;
 
 // Umbrales calibrados para Piper VITS (300 epochs) + WebRTC AEC3:
-// - Primeros 220 ms de reproducción TTS: margen de convergencia del filtro adaptativo FIR de AEC3
-const AEC3_CONVERGENCE_WINDOW_MS = 220;
-const BARGE_IN_CONVERGENCE_PROB = 0.85;
-const BARGE_IN_CONVERGENCE_RMS = 0.020;
+// - Primeros 450 ms de reproducción TTS: margen de convergencia del filtro adaptativo FIR de AEC3
+const AEC3_CONVERGENCE_WINDOW_MS = 450;
+const BARGE_IN_CONVERGENCE_PROB = 0.88;
+const BARGE_IN_CONVERGENCE_RMS = 0.038;
 
-// - Régimen estacionario durante TTS (> 220 ms): voz cercana sostenida (~4 frames = 128 ms)
-const BARGE_IN_STEADY_PROB = 0.72;
-const BARGE_IN_STEADY_RMS = 0.014;
-const BARGE_IN_BRIDGE_PROB = 0.48;
-const BARGE_IN_BRIDGE_RMS = 0.010;
-const BARGE_IN_REQUIRED_FRAMES = 4;
+// - Régimen estacionario durante TTS (> 450 ms): voz cercana sostenida (~6 frames = 192 ms)
+const BARGE_IN_STEADY_PROB = 0.76;
+const BARGE_IN_STEADY_RMS = 0.030;
+const BARGE_IN_BRIDGE_PROB = 0.55;
+const BARGE_IN_BRIDGE_RMS = 0.022;
+const BARGE_IN_REQUIRED_FRAMES = 6;
 
 // - Modo escucha normal (sin TTS activo): inicio rápido (64 ms) y cierre estable (256 ms)
 const USER_SPEECH_START_PROB = 0.50;

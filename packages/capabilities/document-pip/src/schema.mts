@@ -18,6 +18,9 @@ export const openPayloadSchema = z.object({
 
 export const updatePayloadSchema = z.object({
   transcriptChunk: transcriptDeltaSchema.optional(),
+  transcriptStream: z.custom<ReadableStream<any>>((val) => {
+    return Boolean(val && typeof val === 'object' && 'getReader' in (val as any));
+  }).optional(),
   assistantText: z.string().optional(),
   statusText: z.string().optional(),
 });

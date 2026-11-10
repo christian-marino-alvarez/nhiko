@@ -64,6 +64,20 @@ export const DEFAULT_VITS_LENGTH_SCALE = 1.03;
 export const DEFAULT_VITS_NOISE_W = 0.58;
 
 /**
+ * Umbral de IDs fonéticos por debajo del cual un tensor oracional cae fuera de la distribución
+ * media de entrenamiento de nhiko-medium.onnx (0 frases de 1 palabra en el corpus; mediana 80–140 IDs).
+ * Si existe otra oración detrás se enlaza con coma prosódica (ID 8); si es locución única de turno,
+ * se estabiliza con frontera léxica inicial y escalas pausadas anti-aceleración.
+ */
+export const SHORT_SENTENCE_PHONEME_THRESHOLD = 42;
+export const DEFAULT_SHORT_VITS_NOISE_SCALE = 0.44;
+export const DEFAULT_SHORT_VITS_LENGTH_SCALE = 1.3;
+export const DEFAULT_SHORT_VITS_NOISE_W = 0.36;
+
+/** Silencio preparatorio mínimo (45 ms) antes del primer ataque consonántico/vocálico. */
+export const MIN_PCM_LEADING_PREROLL_SEC = 0.045;
+
+/**
  * Límite preventivo de invocaciones a callMain() sobre una misma instancia WASM de piper_phonemize
  * antes de reciclarla en RAM (el binario C++ agota el heap lineal en ~79 llamadas provocando Aborted()).
  */
@@ -78,6 +92,114 @@ export const PIPER_WASM_FILE = 'piper_phonemize.wasm';
 export const PIPER_DATA_FILE = 'piper_phonemize.data';
 export const ORT_WASM_PATH = 'vendor/ort/';
 
+/** Tokens de puntuación y delimitadores de secuencia resueltos dinámicamente desde config.phoneme_id_map */
+export interface ModelPunctuationTokens {
+  readonly comma: number;
+  readonly period: number;
+  readonly question: number;
+  readonly space: number;
+  readonly bos: number;
+  readonly eos: number;
+}
+
+/**
+ * Resuelve dinámicamente los IDs fonéticos de puntuación a partir del config JSON del modelo ONNX.
+ * Elimina cualquier dependencia de IDs fijos ("8", "10", "13") permitiendo usar modelos de cualquier idioma.
+ */
+export function resolveModelPunctuation(config: any): ModelPunctuationTokens {
+  const map = config?.phoneme_id_map ?? {};
+  return {
+    comma: Array.isArray(map[',']) ? map[','][0] : 8,
+    period: Array.isArray(map['.']) ? map['.'][0] : 10,
+    question: Array.isArray(map['?']) ? map['?'][0] : 13,
+    space: Array.isArray(map[' ']) ? map[' '][0] : 3,
+    bos: Array.isArray(map['^']) ? map['^'][0] : 1,
+    eos: Array.isArray(map['$']) ? map['$'][0] : 2,
+  };
+}
+
+/** Adaptador de normalización léxica y limpieza de artefactos por idioma / locale */
+export interface LocaleTextAdapter {
+  readonly lang: string;
+  normalizeUnits?(text: string): string;
+  stripLanguageSpecificArtifacts?(text: string): string;
+}
+
+export const LOCALE_TEXT_ADAPTERS: Readonly<Record<string, LocaleTextAdapter>> = {
+  es: {
+    lang: 'es',
+    normalizeUnits: (t) =>
+      t
+        .replace(/€\s*\/mes/gi, ' euros al mes')
+        .replace(/€/g, ' euros')
+        .replace(/m²|m2/gi, ' metros cuadrados')
+        .replace(/\bhab\./gi, 'habitaciones')
+        .replace(/%/g, ' por ciento'),
+    stripLanguageSpecificArtifacts: (t) =>
+      t
+        .replace(/^(?:¡?\s*(?:ajá|aja|ah|eh)\s*[!,.:]?\s*)+/gi, '')
+        .replace(/([^\s¡¿])([¡¿])/g, '$1 $2')
+        .replace(/([¡¿])\s+/g, '$1'),
+  },
+  en: {
+    lang: 'en',
+    normalizeUnits: (t) =>
+      t
+        .replace(/\$\s*(\d+(?:[.,]\d+)?)\s*\/\s*mo(?:nth)?/gi, '$1 dollars a month')
+        .replace(/(\d+(?:[.,]\d+)?)\s*\$\s*\/\s*mo(?:nth)?/gi, '$1 dollars a month')
+        .replace(/\$\s*\/mo(?:nth)?/gi, ' dollars a month')
+        .replace(/\$\s*(\d+(?:[.,]\d+)?)/gi, '$1 dollars')
+        .replace(/(\d+(?:[.,]\d+)?)\s*\$/gi, '$1 dollars')
+        .replace(/\$/g, ' dollars ')
+        .replace(/€\s*(\d+(?:[.,]\d+)?)\s*\/\s*mo(?:nth)?/gi, '$1 euros a month')
+        .replace(/(\d+(?:[.,]\d+)?)\s*€\s*\/\s*mo(?:nth)?/gi, '$1 euros a month')
+        .replace(/€\s*\/mo(?:nth)?/gi, ' euros a month')
+        .replace(/€\s*(\d+(?:[.,]\d+)?)/gi, '$1 euros')
+        .replace(/(\d+(?:[.,]\d+)?)\s*€/gi, '$1 euros')
+        .replace(/€/g, ' euros ')
+        .replace(/sq\s*ft|sqft/gi, ' square feet')
+        .replace(/m²|m2/gi, ' square meters')
+        .replace(/\bbr\./gi, 'bedrooms')
+        .replace(/%/g, ' percent'),
+    stripLanguageSpecificArtifacts: (t) =>
+      t.replace(/^(?:(?:uh-huh|uh|ah|um)\s*[!,.:]?\s*)+/gi, ''),
+  },
+  fr: {
+    lang: 'fr',
+    normalizeUnits: (t) =>
+      t
+        .replace(/(\d+(?:[.,]\d+)?)\s*€\s*\/\s*mois/gi, '$1 euros par mois')
+        .replace(/€\s*\/mois/gi, ' euros par mois')
+        .replace(/(\d+(?:[.,]\d+)?)\s*€/gi, '$1 euros')
+        .replace(/€/g, ' euros ')
+        .replace(/m²|m2/gi, ' mètres carrés')
+        .replace(/\bch\./gi, 'chambres')
+        .replace(/%/g, ' pour cent'),
+    stripLanguageSpecificArtifacts: (t) =>
+      t.replace(/^(?:(?:ouais|ah|euh)\s*[!,.:]?\s*)+/gi, ''),
+  },
+  de: {
+    lang: 'de',
+    normalizeUnits: (t) =>
+      t
+        .replace(/(\d+(?:[.,]\d+)?)\s*€\s*\/\s*Monat/gi, '$1 Euro im Monat')
+        .replace(/€\s*\/Monat/gi, ' Euro im Monat')
+        .replace(/(\d+(?:[.,]\d+)?)\s*€/gi, '$1 Euro')
+        .replace(/€/g, ' Euro ')
+        .replace(/m²|m2/gi, ' Quadratmeter')
+        .replace(/\bZi\./gi, 'Zimmer')
+        .replace(/%/g, ' Prozent'),
+    stripLanguageSpecificArtifacts: (t) =>
+      t.replace(/^(?:(?:äh|hm|ach)\s*[!,.:]?\s*)+/gi, ''),
+  },
+};
+
+export function resolveLocaleTextAdapter(lang?: string): LocaleTextAdapter {
+  if (!lang) return LOCALE_TEXT_ADAPTERS['es'];
+  const subtag = lang.toLowerCase().split(/[-_]/)[0];
+  return LOCALE_TEXT_ADAPTERS[subtag] ?? LOCALE_TEXT_ADAPTERS['es'];
+}
+
 export interface NeuralVoiceDescriptor {
   readonly id: string;
   readonly name: string;
@@ -90,10 +212,17 @@ export interface NeuralVoiceDescriptor {
   readonly speakerId?: number;
   /** Activa el filtro estricto de fonemas castellanos convergidos + sinalefa homosilábica anti-acento extranjero */
   readonly applyAllophoneMap?: boolean;
+  /** Hook opcional para post-procesamiento fonético específico de lengua o modelo */
+  readonly postProcessPhonemeIds?: (rawIds: number[]) => number[];
   /** Escalas VITS específicas del modelo (si difieren de los valores por defecto) */
   readonly noiseScale?: number;
   readonly lengthScale?: number;
   readonly noiseW?: number;
+  /** Escalas VITS adaptativas para locuciones cortas aisladas (< shortPhonemeThreshold IDs) */
+  readonly shortPhonemeThreshold?: number;
+  readonly shortNoiseScale?: number;
+  readonly shortLengthScale?: number;
+  readonly shortNoiseW?: number;
 }
 
 export const NEURAL_VOICE_BY_SUBTAG: Readonly<
@@ -110,6 +239,10 @@ export const NEURAL_VOICE_BY_SUBTAG: Readonly<
     noiseScale: 0.46,
     lengthScale: 1.03,
     noiseW: 0.58,
+    shortPhonemeThreshold: 42,
+    shortNoiseScale: 0.44,
+    shortLengthScale: 1.3,
+    shortNoiseW: 0.36,
   },
 } as const;
 

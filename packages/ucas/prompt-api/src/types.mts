@@ -13,6 +13,11 @@ export interface PromptApiBody {
   lastError?: PromptApiErrorResult;
 }
 
+export interface PromptApiInitialMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
 // Payloads de Entrada
 export interface PromptApiCheckAvailabilityPayload {
   force?: boolean;
@@ -24,25 +29,35 @@ export interface PromptApiDownloadPayload {
 
 export interface PromptApiCreateSessionPayload {
   systemInstruction?: string;
+  initialPrompts?: PromptApiInitialMessage[];
   language?: string;
   temperature?: number;
   topK?: number;
+  force?: boolean;
   requestId?: string;
 }
 
 export interface PromptApiInferPayload {
   prompt: string;
   systemInstruction?: string;
+  initialPrompts?: PromptApiInitialMessage[];
+  language?: string;
   temperature?: number;
   topK?: number;
+  responseConstraint?: Record<string, unknown>;
+  omitResponseConstraintInput?: boolean;
   requestId?: string;
 }
 
 export interface PromptApiStreamPayload {
   prompt: string;
   systemInstruction?: string;
+  initialPrompts?: PromptApiInitialMessage[];
+  language?: string;
   temperature?: number;
   topK?: number;
+  responseConstraint?: Record<string, unknown>;
+  omitResponseConstraintInput?: boolean;
   requestId?: string;
 }
 

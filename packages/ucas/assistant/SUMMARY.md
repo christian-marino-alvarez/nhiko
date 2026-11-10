@@ -77,7 +77,9 @@
   2. `chat`: Texto visual enriquecido en Markdown para renderizar en la interfaz del chat.
   3. `actions`: Array estructurado de acciones WebMCP a ejecutar (`tool`, `params`).
 - **Compilador y formateador de contexto (`constants.mts`)**:
-  - `compileSystemPrompt(rules, lang)`: Compila el `systemPrompt` estático para `LanguageModel.create()` preservando la KV-Cache de Chrome e integrando el contrato estricto de salida JSON estructurada (`DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS` / `resolveOutputFormatInstruction`) para obligar a Gemini Nano a responder con el esquema `{ speech, chat, actions }`.
+  - `compileSystemPrompt(rules, lang)`: Compila el `systemPrompt` estático para `LanguageModel.create()` preservando la KV-Cache de Chrome con cabeceras idiomáticas localizadas e integrando el contrato estricto de salida JSON estructurada (`DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS` / `resolveOutputFormatInstruction`).
+  - `resolveInitialPrompts(lang)`: Provee ejemplares conversacionales Few-Shot nativos (`initialPrompts`) articulando el habla oral cercana en grupos fónicos de 7–12 palabras con comas prosódicas y oraciones conectadas sin micro-aperturas rígidas de acuse de recibo, alineando el campo `chat` a un reflejo conciso y cálido de 1–2 líneas con cifras estándar y acciones WebMCP (`filter_properties`).
+  - Parámetros de muestreo calibrados: `DEFAULT_ASSISTANT_TEMPERATURE = 0.62` y `DEFAULT_ASSISTANT_TOP_K = 30` propagados a través de `LlmUca` y `PromptApiUca` junto a `responseConstraint` nativo de Gemini Nano para maximizar riqueza expresiva, conectores orales y espontaneidad sin pérdida de validez estructural.
   - `formatSessionContext(session, nav, options)`: Formatea el contexto de turno con poda deslizante (sliding window, máx. 3 URLs y 3 acciones) para evitar degradación de latencia o agotamiento de cuota.
 
 ## Innate System Directives (`DEFAULT_SYSTEM_INSTRUCTIONS`)
@@ -85,9 +87,11 @@
 - Diseñadas bajo principios cognitivos ontológicos abstractos y sin determinismos procedurales ni listas negativas de palabras:
   1. **Inmediatez comunicativa**: Ir al núcleo del mensaje con naturalidad y concisión, prescindiendo de fórmulas fijas, preámbulos o muletillas de apertura.
   2. **Preservación léxica y toponímica**: Fidelidad absoluta a nombres propios, términos geográficos y barrios sin diacríticos ajenos.
-  3. **Adaptabilidad situacional**: Asimilación orgánica de interrupciones o pausas con serenidad y espontaneidad humana.
-  4. **Claridad numérica**: Verbalización íntegra de cantidades y superficies en palabras completas para síntesis fluida.
-  5. **Integridad acústica**: Lenguaje exclusivamente oral con puntuación estándar regulando las pausas de respiración VITS sin sintaxis visual, caracteres de marcado, símbolos ni paréntesis. SetupUca solo envía policy/intent/language, sin inyectar prompts.
+  3. **Riqueza léxica viva y sensorial**: Vocabulario preciso y evocador sobre luz (tamizada, sol de mañana, orientación mediodía), distribución arquitectónica (sin pasillos perdidos, techos altos, ventilación cruzada) y entorno barrial real, desterrando jerga publicitaria de portal.
+  4. **Pensamiento situado y escucha profunda**: Vinculación empática y continua con el momento vital de la persona (trabajo, descansos, economía real) más allá de un mero filtrador de inmuebles.
+  5. **Adaptabilidad situacional**: Asimilación orgánica de interrupciones o pausas con serenidad y espontaneidad humana.
+  6. **Claridad numérica**: Verbalización íntegra de cantidades y superficies en palabras completas para síntesis fluida.
+  7. **Integridad acústica**: Lenguaje exclusivamente oral con puntuación estándar regulando las pausas de respiración VITS sin sintaxis visual, caracteres de marcado, símbolos ni paréntesis. SetupUca solo envía policy/intent/language, sin inyectar prompts.
 
 ## Scopes
 - **`./engine` (`AssistantUca`)**:

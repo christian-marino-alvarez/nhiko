@@ -56,6 +56,11 @@ export const llmErrorDetailSchema = z.object({
   code: z.string().optional(),
 });
 
+export const llmInitialMessageSchema = z.object({
+  role: z.enum(['system', 'user', 'assistant']),
+  content: z.string().min(1),
+});
+
 // Payloads de Entrada
 export const llmConfigurePayloadSchema = z.object({
   provider: llmProviderSchema.optional(),
@@ -65,7 +70,10 @@ export const llmConfigurePayloadSchema = z.object({
   apiKey: z.string().optional(),
   endpoint: z.string().url().optional(),
   systemInstruction: z.string().optional(),
+  initialPrompts: z.array(llmInitialMessageSchema).optional(),
   language: z.string().optional(),
+  temperature: z.number().min(0).max(2).optional(),
+  topK: z.number().positive().optional(),
 });
 
 export const llmAvailablePayloadSchema = z.object({
@@ -79,6 +87,7 @@ export const llmDownloadPayloadSchema = z.object({
 
 export const llmCreateSessionPayloadSchema = z.object({
   systemInstruction: z.string().optional(),
+  initialPrompts: z.array(llmInitialMessageSchema).optional(),
   language: z.string().optional(),
   temperature: z.number().min(0).max(2).optional(),
   topK: z.number().positive().optional(),
@@ -89,9 +98,14 @@ export const llmInferPayloadSchema = z.object({
   prompt: z.string().min(1),
   intent: llmIntentSchema.optional(),
   systemInstruction: z.string().optional(),
+  initialPrompts: z.array(llmInitialMessageSchema).optional(),
+  language: z.string().optional(),
   tools: z.array(llmToolDefinitionSchema).optional(),
   temperature: z.number().min(0).max(2).optional(),
+  topK: z.number().positive().optional(),
   maxTokens: z.number().positive().optional(),
+  responseConstraint: z.record(z.string(), z.unknown()).optional(),
+  omitResponseConstraintInput: z.boolean().optional(),
 });
 
 export const llmStreamPayloadSchema = z
@@ -105,9 +119,14 @@ export const llmStreamPayloadSchema = z
       .optional(),
     intent: llmIntentSchema.optional(),
     systemInstruction: z.string().optional(),
+    initialPrompts: z.array(llmInitialMessageSchema).optional(),
+    language: z.string().optional(),
     tools: z.array(llmToolDefinitionSchema).optional(),
     temperature: z.number().min(0).max(2).optional(),
+    topK: z.number().positive().optional(),
     maxTokens: z.number().positive().optional(),
+    responseConstraint: z.record(z.string(), z.unknown()).optional(),
+    omitResponseConstraintInput: z.boolean().optional(),
   })
   .refine((data) => Boolean(data.prompt?.trim() || data.stream), {
     message: 'Debe proporcionar prompt o stream',

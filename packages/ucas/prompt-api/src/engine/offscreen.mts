@@ -55,6 +55,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
   private activeSession: any = null;
   private activeSystemInstruction: string | undefined = undefined;
+  private activeInitialPromptsSignature: string | undefined = undefined;
   private activeSessionLanguage: string | undefined = undefined;
   private sessionOpChain: Promise<void> = Promise.resolve();
   private unsubscribeListeners: Array<() => void> = [];
@@ -426,6 +427,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       }
       this.activeSession = null;
       this.activeSystemInstruction = undefined;
+      this.activeInitialPromptsSignature = undefined;
       this.activeSessionLanguage = undefined;
 
       const readyRes = { loaded: 100, total: 100, percentage: 100 };
@@ -442,65 +444,85 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     }
   }
 
-  private async executeCreateSession(payload: PromptApiCreateSessionPayload): Promise<void> {
-    return this.queueSessionOp(async () => {
-      try {
-        const targetLang = this.resolveLanguage(payload.language);
-        const hasMatchingInstruction =
-          this.activeSystemInstruction === payload.systemInstruction &&
-          this.activeSessionLanguage === targetLang;
+  private sanitizeResponseConstraint(
+    schema: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const STRIPPED_KEYS = new Set([
+      '$schema',
+      'title',
+      'description',
+      'default',
+      'examples',
+      'minLength',
+      'maxLength',
+      'propertyNames',
+    ]);
 
-        if (this.activeSession && hasMatchingInstruction && !(payload as any)?.force) {
-          console.log('[OffscreenPromptApi] ℹ️ Sesión ya activa en LanguageModel con el mismo systemPrompt e idioma. Reutilizando instancia existente sin destruirla.');
-          const res: PromptApiSessionCreatedResult = {
-            created: true,
-            timestamp: Date.now(),
-            requestId: payload.requestId,
-          };
-          await writeSignal('prompt-api.session-created', res);
-          this.pulse(SignalType.SESSION_CREATED, res);
-          return;
-        }
+    const sanitizeNode = (node: unknown): unknown => {
+      if (Array.isArray(node)) {
+        return node.map(sanitizeNode);
+      }
+      if (!node || typeof node !== 'object') {
+        return node;
+      }
+      const record = node as Record<string, unknown>;
+      const cleaned: Record<string, unknown> = {};
 
-        if (this.activeSession) {
-          try {
-            this.activeSession.destroy?.();
-          } catch {
-            // Ignorar error al destruir
+      for (const [key, value] of Object.entries(record)) {
+        if (STRIPPED_KEYS.has(key)) continue;
+        if (key === 'properties' && value && typeof value === 'object') {
+          const props: Record<string, unknown> = {};
+          for (const [propKey, propVal] of Object.entries(value as Record<string, unknown>)) {
+            props[propKey] = sanitizeNode(propVal);
           }
-          this.activeSession = null;
-          this.activeSystemInstruction = undefined;
-          this.activeSessionLanguage = undefined;
+          cleaned.properties = props;
+          continue;
         }
-        const lmApi = this.getLanguageModelApi();
-        if (!lmApi?.create) {
-          throw new Error('Chrome Built-in AI LanguageModel no está disponible en este entorno');
+        cleaned[key] = sanitizeNode(value);
+      }
+
+      if (cleaned.type === 'object') {
+        const hasProps =
+          cleaned.properties &&
+          typeof cleaned.properties === 'object' &&
+          Object.keys(cleaned.properties as Record<string, unknown>).length > 0;
+        if (!hasProps) {
+          cleaned.properties = { value: { type: 'string' } };
         }
-
-        console.log('[OffscreenPromptApi] 🏗️ Creando sesión de LanguageModel coordinada por LLM:', { ...payload, language: targetLang });
-        this.activeSession = await lmApi.create({
-          expectedInputs: [{ type: 'text', languages: [targetLang] }],
-          expectedOutputs: [{ type: 'text', languages: [targetLang] }],
-          systemPrompt: payload.systemInstruction,
-          temperature: payload.temperature ?? 0.3,
-          topK: payload.topK ?? 3,
-        });
-
-        this.activeSystemInstruction = payload.systemInstruction;
-        this.activeSessionLanguage = targetLang;
-
-        // Warmup: ejecutar primer append para precalentar GPU/Metal y compilar contexto
-        try {
-          console.log('[OffscreenPromptApi] 🔥 Calentando sesión de LanguageModel (warmup)...');
-          if (typeof this.activeSession.append === 'function') {
-            await this.activeSession.append([{ role: 'user', content: ' ' }]);
-          }
-          console.log('[OffscreenPromptApi] ⚡ Sesión calentada con éxito');
-        } catch (warmupErr) {
-          console.warn('[OffscreenPromptApi] Advertencia en warmup de sesión:', warmupErr);
+        if (cleaned.additionalProperties === undefined) {
+          cleaned.additionalProperties = false;
         }
+      }
 
-        this.updateDisposition({ activeSession: true });
+      return cleaned;
+    };
+
+    return sanitizeNode(schema) as Record<string, unknown>;
+  }
+
+  private computeInitialPromptsSignature(
+    initialPrompts?: Array<{ role: string; content: string }>,
+  ): string {
+    if (!initialPrompts || initialPrompts.length === 0) return '';
+    return JSON.stringify(initialPrompts);
+  }
+
+  private async createSessionInternal(
+    payload: PromptApiCreateSessionPayload,
+    emitSignals: boolean,
+  ): Promise<void> {
+    const targetLang = this.resolveLanguage(payload.language);
+    const incomingSignature = this.computeInitialPromptsSignature(payload.initialPrompts);
+    const hasMatchingInstruction =
+      this.activeSystemInstruction === payload.systemInstruction &&
+      this.activeInitialPromptsSignature === incomingSignature &&
+      this.activeSessionLanguage === targetLang;
+
+    if (this.activeSession && hasMatchingInstruction && !payload.force) {
+      console.log(
+        '[OffscreenPromptApi] ℹ️ Sesión ya activa en LanguageModel con el mismo systemPrompt, initialPrompts e idioma. Reutilizando instancia existente.',
+      );
+      if (emitSignals) {
         const res: PromptApiSessionCreatedResult = {
           created: true,
           timestamp: Date.now(),
@@ -508,6 +530,109 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         };
         await writeSignal('prompt-api.session-created', res);
         this.pulse(SignalType.SESSION_CREATED, res);
+      }
+      return;
+    }
+
+    this.destroyActiveSession();
+
+    const lmApi = this.getLanguageModelApi();
+    if (!lmApi?.create) {
+      throw new Error('Chrome Built-in AI LanguageModel no está disponible en este entorno');
+    }
+
+    const baseOptions = {
+      expectedInputs: [{ type: 'text', languages: [targetLang] }],
+      expectedOutputs: [{ type: 'text', languages: [targetLang] }],
+      temperature: payload.temperature ?? 0.62,
+      topK: payload.topK ?? 30,
+    };
+
+    const fewShotTurns = (payload.initialPrompts ?? []).filter((m) => m.role !== 'system');
+
+    console.log('[OffscreenPromptApi] 🏗️ Creando sesión de LanguageModel coordinada por LLM:', {
+      language: targetLang,
+      temperature: baseOptions.temperature,
+      topK: baseOptions.topK,
+      fewShotCount: fewShotTurns.length,
+    });
+
+    if (fewShotTurns.length > 0) {
+      try {
+        this.activeSession = await lmApi.create({
+          ...baseOptions,
+          systemPrompt: payload.systemInstruction,
+          initialPrompts: fewShotTurns,
+        });
+      } catch {
+        try {
+          const combinedInitialPrompts = [
+            ...(payload.systemInstruction
+              ? [{ role: 'system' as const, content: payload.systemInstruction }]
+              : []),
+            ...fewShotTurns,
+          ];
+          this.activeSession = await lmApi.create({
+            ...baseOptions,
+            initialPrompts: combinedInitialPrompts,
+          });
+        } catch {
+          this.activeSession = await lmApi.create({
+            ...baseOptions,
+            systemPrompt: payload.systemInstruction,
+          });
+        }
+      }
+    } else {
+      this.activeSession = await lmApi.create({
+        ...baseOptions,
+        systemPrompt: payload.systemInstruction,
+      });
+    }
+
+    this.activeSystemInstruction = payload.systemInstruction;
+    this.activeInitialPromptsSignature = incomingSignature;
+    this.activeSessionLanguage = targetLang;
+
+    // Warmup aislado sobre un clon desechable para precalentar GPU/Metal y KV-Cache
+    // sin dejar ningún turno fantasma (' ') en el historial de activeSession.
+    try {
+      console.log('[OffscreenPromptApi] 🔥 Calentando sesión de LanguageModel sobre clon efímero...');
+      if (typeof this.activeSession.clone === 'function') {
+        const warmClone = await this.activeSession.clone();
+        try {
+          if (typeof warmClone.append === 'function') {
+            await warmClone.append([{ role: 'user', content: 'Hola' }]);
+          }
+        } finally {
+          try {
+            warmClone.destroy?.();
+          } catch {
+            // Ignorar error al destruir clon de warmup
+          }
+        }
+      }
+      console.log('[OffscreenPromptApi] ⚡ Sesión calentada con historial inmaculado');
+    } catch (warmupErr) {
+      console.warn('[OffscreenPromptApi] Advertencia en warmup de sesión:', warmupErr);
+    }
+
+    this.updateDisposition({ activeSession: true });
+    if (emitSignals) {
+      const res: PromptApiSessionCreatedResult = {
+        created: true,
+        timestamp: Date.now(),
+        requestId: payload.requestId,
+      };
+      await writeSignal('prompt-api.session-created', res);
+      this.pulse(SignalType.SESSION_CREATED, res);
+    }
+  }
+
+  private async executeCreateSession(payload: PromptApiCreateSessionPayload): Promise<void> {
+    return this.queueSessionOp(async () => {
+      try {
+        await this.createSessionInternal(payload, true);
       } catch (err: any) {
         const errRes = {
           operation: 'create-session',
@@ -522,37 +647,62 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   }
 
   private async executePromptInfer(payload: PromptApiInferPayload): Promise<void> {
-    try {
-      if (!this.activeSession) {
-        throw new Error('No hay sesión activa de Prompt API para inferencia. Debe crearse previamente con CREATE_SESSION.');
+    return this.queueSessionOp(async () => {
+      try {
+        if (!this.activeSession) {
+          await this.createSessionInternal(
+            {
+              systemInstruction: payload.systemInstruction,
+              initialPrompts: payload.initialPrompts,
+              language: payload.language,
+              temperature: payload.temperature,
+              topK: payload.topK,
+            },
+            false,
+          );
+        }
+
+        let responseText: string;
+        if (payload.responseConstraint) {
+          const sanitizedConstraint = this.sanitizeResponseConstraint(payload.responseConstraint);
+          try {
+            responseText = await this.activeSession.prompt(payload.prompt, {
+              responseConstraint: sanitizedConstraint,
+              omitResponseConstraintInput: payload.omitResponseConstraintInput ?? true,
+            });
+          } catch {
+            responseText = await this.activeSession.prompt(payload.prompt);
+          }
+        } else {
+          responseText = await this.activeSession.prompt(payload.prompt);
+        }
+
+        const inferredRes = {
+          text: responseText,
+          requestId: payload.requestId,
+        };
+
+        await writeSignal('prompt-api.inferred', inferredRes);
+        this.pulse(SignalType.INFERRED, inferredRes);
+      } catch (err: any) {
+        const errRes = {
+          operation: 'infer',
+          message: err?.message ?? 'Error ejecutando inferencia en Prompt API',
+          code: 'INFER_FAILED',
+          requestId: payload.requestId,
+        };
+        await writeSignal('prompt-api.error', errRes);
+        this.pulse(SignalType.ERROR, errRes);
       }
-
-      const responseText = await this.activeSession.prompt(payload.prompt);
-      const inferredRes = {
-        text: responseText,
-        requestId: payload.requestId,
-      };
-
-      await writeSignal('prompt-api.inferred', inferredRes);
-      this.pulse(SignalType.INFERRED, inferredRes);
-    } catch (err: any) {
-      const errRes = {
-        operation: 'infer',
-        message: err?.message ?? 'Error ejecutando inferencia en Prompt API',
-        code: 'INFER_FAILED',
-        requestId: payload.requestId,
-      };
-      await writeSignal('prompt-api.error', errRes);
-      this.pulse(SignalType.ERROR, errRes);
-    }
+    });
   }
 
   private async executePromptAppend(payload: PromptApiAppendPayload): Promise<void> {
     return this.queueSessionOp(async () => {
       try {
         if (!this.activeSession) {
-          console.warn('[OffscreenPromptApi] 🔄 Sesión no activa detectada en append. Recreando sesión automáticamente (retry)...');
-          await this.executeCreateSession({});
+          console.warn('[OffscreenPromptApi] 🔄 Sesión no activa detectada en append. Recreando sesión automáticamente...');
+          await this.createSessionInternal({}, false);
         }
 
         console.log('[OffscreenPromptApi] ➕ session.append con contenido:', payload.content);
@@ -581,18 +731,25 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       let resolveStreamDone!: () => void;
 
       try {
-        const targetLang = this.resolveLanguage();
+        const targetLang = this.resolveLanguage(payload.language ?? this.activeSessionLanguage);
+        const incomingSignature = this.computeInitialPromptsSignature(payload.initialPrompts);
         const hasMatchingInstruction =
-          this.activeSystemInstruction === payload.systemInstruction &&
+          (!payload.systemInstruction || this.activeSystemInstruction === payload.systemInstruction) &&
+          (!payload.initialPrompts || this.activeInitialPromptsSignature === incomingSignature) &&
           this.activeSessionLanguage === targetLang;
 
-        if (!this.activeSession || (!hasMatchingInstruction && Boolean(payload.systemInstruction))) {
+        if (!this.activeSession || !hasMatchingInstruction) {
           console.log('[OffscreenPromptApi] 🔄 Inicializando/sincronizando sesión de LanguageModel con directivas cognitivas estructuradas...');
-          await this.executeCreateSession({
-            systemInstruction: payload.systemInstruction,
-            temperature: payload.temperature,
-            topK: payload.topK,
-          });
+          await this.createSessionInternal(
+            {
+              systemInstruction: payload.systemInstruction ?? this.activeSystemInstruction,
+              initialPrompts: payload.initialPrompts,
+              language: targetLang,
+              temperature: payload.temperature,
+              topK: payload.topK,
+            },
+            false,
+          );
         }
 
         if (this.activeAbortController) {
@@ -612,9 +769,33 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         this.activeAbortController = abortController;
 
         console.log('[OffscreenPromptApi] 🚀 Obteniendo stream desde LanguageModel con prompt:', payload.prompt);
-        const rawStream = this.activeSession.promptStreaming(payload.prompt, {
-          signal: abortController.signal,
-        });
+
+        const openStream = (useConstraint: boolean): ReadableStream<string> => {
+          if (useConstraint && payload.responseConstraint) {
+            const sanitizedConstraint = this.sanitizeResponseConstraint(payload.responseConstraint);
+            return this.activeSession.promptStreaming(payload.prompt, {
+              signal: abortController!.signal,
+              responseConstraint: sanitizedConstraint,
+              omitResponseConstraintInput: payload.omitResponseConstraintInput ?? true,
+            });
+          }
+          return this.activeSession.promptStreaming(payload.prompt, {
+            signal: abortController!.signal,
+          });
+        };
+
+        let usedConstraint = Boolean(payload.responseConstraint);
+        let rawStream: ReadableStream<string>;
+        try {
+          rawStream = openStream(usedConstraint);
+        } catch (constraintErr) {
+          console.warn(
+            '[OffscreenPromptApi] ⚠️ responseConstraint rechazado síncronamente; usando fallback limpio:',
+            constraintErr,
+          );
+          usedConstraint = false;
+          rawStream = openStream(false);
+        }
 
         const streamFinishedPromise = new Promise<void>((resolve) => {
           resolveStreamDone = resolve;
@@ -625,17 +806,71 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
           resolveStreamDone();
         }, 30000);
 
-        const transformStream = new TransformStream<string, string>({
-          transform(chunk, controller) {
-            controller.enqueue(chunk);
+        const stream = new ReadableStream<string>({
+          start: async (controller) => {
+            let emittedAnyChunk = false;
+            const pumpReader = async (source: ReadableStream<string>): Promise<void> => {
+              const reader = source.getReader();
+              try {
+                while (true) {
+                  const { done, value } = await reader.read();
+                  if (done) break;
+                  emittedAnyChunk = true;
+                  controller.enqueue(value);
+                }
+              } finally {
+                try {
+                  reader.releaseLock();
+                } catch {
+                  // Ignorar
+                }
+              }
+            };
+
+            try {
+              await pumpReader(rawStream);
+              controller.close();
+            } catch (readErr: any) {
+              if (
+                usedConstraint &&
+                !emittedAnyChunk &&
+                !abortController?.signal.aborted &&
+                readErr?.name !== 'AbortError'
+              ) {
+                console.warn(
+                  '[OffscreenPromptApi] ⚠️ responseConstraint falló en primer chunk; reintentando stream sin restricción GBNF:',
+                  readErr,
+                );
+                usedConstraint = false;
+                try {
+                  const fallbackStream = openStream(false);
+                  await pumpReader(fallbackStream);
+                  controller.close();
+                  return;
+                } catch (fallbackErr) {
+                  controller.error(fallbackErr);
+                  return;
+                }
+              }
+              if (abortController?.signal.aborted || readErr?.name === 'AbortError') {
+                try {
+                  controller.close();
+                } catch {
+                  // Ignorar
+                }
+                return;
+              }
+              controller.error(readErr);
+            } finally {
+              clearTimeout(timeoutId);
+              resolveStreamDone();
+            }
           },
-          flush() {
+          cancel: () => {
             clearTimeout(timeoutId);
             resolveStreamDone();
           },
         });
-
-        const stream = rawStream.pipeThrough(transformStream);
 
         const streamedRes: PromptApiStreamedResult = {
           stream,
@@ -678,6 +913,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       }
       this.activeSession = null;
       this.activeSystemInstruction = undefined;
+      this.activeInitialPromptsSignature = undefined;
       this.activeSessionLanguage = undefined;
     }
   }

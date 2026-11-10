@@ -11,27 +11,42 @@ export const promptApiDownloadPayloadSchema = z.object({
   signalId: z.string().optional(),
 });
 
+export const promptApiInitialMessageSchema = z.object({
+  role: z.enum(['system', 'user', 'assistant']),
+  content: z.string().min(1),
+});
+
 export const promptApiCreateSessionPayloadSchema = z.object({
   systemInstruction: z.string().optional(),
+  initialPrompts: z.array(promptApiInitialMessageSchema).optional(),
   language: z.string().optional(),
   temperature: z.number().min(0).max(2).optional(),
   topK: z.number().positive().optional(),
+  force: z.boolean().optional(),
   requestId: z.string().optional(),
 });
 
 export const promptApiInferPayloadSchema = z.object({
   prompt: z.string().min(1),
   systemInstruction: z.string().optional(),
+  initialPrompts: z.array(promptApiInitialMessageSchema).optional(),
+  language: z.string().optional(),
   temperature: z.number().min(0).max(2).optional(),
   topK: z.number().positive().optional(),
+  responseConstraint: z.record(z.string(), z.unknown()).optional(),
+  omitResponseConstraintInput: z.boolean().optional(),
   requestId: z.string().optional(),
 });
 
 export const promptApiStreamPayloadSchema = z.object({
   prompt: z.string().min(1),
   systemInstruction: z.string().optional(),
+  initialPrompts: z.array(promptApiInitialMessageSchema).optional(),
+  language: z.string().optional(),
   temperature: z.number().min(0).max(2).optional(),
   topK: z.number().positive().optional(),
+  responseConstraint: z.record(z.string(), z.unknown()).optional(),
+  omitResponseConstraintInput: z.boolean().optional(),
   requestId: z.string().optional(),
 });
 

@@ -234,16 +234,28 @@ export class PagePromptApiUca extends Uca<PromptApiBody> {
     const payload = this.extractPayload<PromptApiCreateSessionPayload>(signal.value);
     try {
       this.destroyActiveSession();
-      const ai = (globalThis as any).ai ?? (typeof window !== 'undefined' ? (window as any).ai : undefined);
-      if (!ai?.languageModel?.create) {
+      const lmApi =
+        (globalThis as any).LanguageModel ??
+        ((globalThis as any).ai ?? (typeof window !== 'undefined' ? (window as any).ai : undefined))?.languageModel;
+      if (!lmApi?.create) {
         throw new Error('Chrome Built-in AI LanguageModel no está disponible en este entorno');
       }
 
-      this.activeSession = await ai.languageModel.create({
-        systemPrompt: payload?.systemInstruction,
-        temperature: payload?.temperature,
-        topK: payload?.topK,
-      });
+      const fewShotTurns = (payload?.initialPrompts ?? []).filter((m) => m.role !== 'system');
+      try {
+        this.activeSession = await lmApi.create({
+          systemPrompt: payload?.systemInstruction,
+          ...(fewShotTurns.length > 0 ? { initialPrompts: fewShotTurns } : {}),
+          temperature: payload?.temperature,
+          topK: payload?.topK,
+        });
+      } catch {
+        this.activeSession = await lmApi.create({
+          systemPrompt: payload?.systemInstruction,
+          temperature: payload?.temperature,
+          topK: payload?.topK,
+        });
+      }
 
       this.updateDisposition({ activeSession: true });
       this.pulse(SignalType.SESSION_CREATED, {

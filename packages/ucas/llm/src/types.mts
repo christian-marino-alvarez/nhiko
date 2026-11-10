@@ -75,6 +75,11 @@ export interface LlmErrorDetail {
   code?: string;
 }
 
+export interface LlmInitialMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
 export interface LlmBody {
   status: LlmStatusValue;
   provider: LlmProviderValue;
@@ -87,7 +92,10 @@ export interface LlmBody {
   apiKey?: string;
   endpoint?: string;
   systemInstruction?: string;
+  initialPrompts?: LlmInitialMessage[];
   language?: string;
+  temperature?: number;
+  topK?: number;
   sessionRequested?: boolean;
   sessionCreated?: boolean;
   downloadProgress?: number;
@@ -110,7 +118,10 @@ export interface LlmConfigurePayload {
   apiKey?: string;
   endpoint?: string;
   systemInstruction?: string;
+  initialPrompts?: LlmInitialMessage[];
   language?: string;
+  temperature?: number;
+  topK?: number;
 }
 
 export interface LlmAvailablePayload {
@@ -124,6 +135,7 @@ export interface LlmDownloadPayload {
 
 export interface LlmCreateSessionPayload {
   systemInstruction?: string;
+  initialPrompts?: LlmInitialMessage[];
   language?: string;
   temperature?: number;
   topK?: number;
@@ -134,9 +146,14 @@ export interface LlmInferPayload {
   prompt: string;
   intent?: LlmIntentValue;
   systemInstruction?: string;
+  initialPrompts?: LlmInitialMessage[];
+  language?: string;
   tools?: LlmToolDefinition[];
   temperature?: number;
+  topK?: number;
   maxTokens?: number;
+  responseConstraint?: Record<string, unknown>;
+  omitResponseConstraintInput?: boolean;
 }
 
 export interface LlmStreamPayload {
@@ -144,9 +161,14 @@ export interface LlmStreamPayload {
   stream?: ReadableStream<any>;
   intent?: LlmIntentValue;
   systemInstruction?: string;
+  initialPrompts?: LlmInitialMessage[];
+  language?: string;
   tools?: LlmToolDefinition[];
   temperature?: number;
+  topK?: number;
   maxTokens?: number;
+  responseConstraint?: Record<string, unknown>;
+  omitResponseConstraintInput?: boolean;
 }
 
 export interface LlmAppendPayload {

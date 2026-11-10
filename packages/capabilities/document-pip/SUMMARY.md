@@ -35,8 +35,8 @@
 - `currentInterim`: `z.string().optional()`
 - **Additional Schemas**:
   - `openPayloadSchema`: `{ width?: number, height?: number, title?: string, assistantGreeting?: string }`
-  - `updatePayloadSchema`: `{ transcriptChunk?: TranscriptDelta, assistantText?: string, statusText?: string }`
-  - `closePayloadSchema`: `{}`
+  - `updatePayloadSchema`: `{ transcriptChunk?: TranscriptDelta, transcriptStream?: ReadableStream<TranscriptDelta>, assistantText?: string, statusText?: string }`
+  - `closePayloadSchema`: `{ reason?: string }`
   - `openedResultSchema`: `{ width: number, height: number }`
   - `updatedResultSchema`: `{ lines: string[], activeText?: string }`
   - `closedResultSchema`: `{ reason?: string }`
@@ -45,10 +45,15 @@
 ## Invariants & Design Principles
 - **API Guard**: Comprueba disponibilidad de `window.documentPictureInPicture` antes de solicitar ventana.
 - **Window Lifetime & Browser-Level Tracking**: Comprueba si existe una ventana activa en `this.activePipWindow` o a nivel de navegador en `window.documentPictureInPicture.window`. Si ya existe una ventana abierta, la re-vincula, enfoca y actualiza sin invocar de nuevo `requestWindow()` (evitando excepciones `DOMException` por ventanas duplicadas).
-- **Ventana Deslizante de 2 Líneas con Live Preview**:
-  - Acumula deltas de voz en `currentInterim` y proyecta el `preview` provisional de forma inmediata en la línea activa.
-  - Al recibir `isFinal: true`, añade la frase final a `lines` y descarta frases antiguas si `lines.length > 2` (`shift()`), limpiando el `preview`.
-  - Renderiza en el DOM de la ventana PiP como máximo 2 líneas (línea anterior y línea activa en tiempo real sin latencia).
+- **Web Streams Pipeline Reactivo (`TransformStream` + `WritableStream`)**:
+  - `TranscriptSlidingWindowTransform`: `TransformStream<TranscriptDelta, PipViewModel>` que desacopla la lógica de formateo y acumulación. Extrae el texto autoritativo (`chunk.accumulated || chunk.delta`), mantiene histórico limitado (hasta 5 turnos), gestiona previews y produce `PipViewModel` (`pastLine`, `activeLine`, `preview`, `isFinal`, `isEmpty`).
+  - `createPipRenderSink`: `WritableStream<PipViewModel>` que actúa como render sink en el DOM del PiP. Utiliza `requestAnimationFrame` para sincronización a 60fps con backpressure nativo y ejecuta auto-scroll (`scrollTop = scrollHeight`).
+  - `bindTranscriptStream(stream)`: Permite conectar directamente un `ReadableStream<TranscriptDelta>` nativo a la tubería `pipeThrough(transform).pipeTo(sink)`.
+  - Ciclo de vida y cancelación limpia: `AbortController` cancela la tubería en `pagehide`, `handleClose` o `onDenervated` sin memory leaks, ignorando limpiamente los `DOMException` de tipo `AbortError` resultantes de la cancelación esperada del stream y render sink protegido ante desmontajes concurrentes.
+- **Ventana Deslizante de 2 Líneas Dinámica con Auto-Scroll (`.transcript-viewport`)**:
+  - Captura autoritativamente `chunk.accumulated || chunk.delta` en cada actualización para eliminar cualquier retraso de refresco o pérdida de texto acumulado entre turnos de SpeechRecognition/Hearing.
+  - Al hablar, la burbuja comienza con 1 línea, se expande de forma natural a 2 líneas (`max-height: 38px`, `word-break: break-word`, `line-height: 1.4`), y si la locución continúa creciendo hacia 3 o más líneas, auto-desplaza el visor al fondo (`scrollTop = scrollHeight`) manteniendo siempre visibles las 2 líneas más recientes (la anterior y la activa con preview).
+  - Al recibir `isFinal: true`, archiva la frase final en el histórico (`lines`), limpiando el `preview` y manteniendo la última locución visible en el viewport.
 - **Brand Identity & Iconography**: Utiliza el logotipo isotipo vectorial oficial de Nhiko (`NHIKO_LOGO_SVG` / `NHIKO_LOGO_DATA_URI`) con esquinas squircle alabastro (#FAF8F5), ligaduras 'nh' en Deep Architectural Navy (#14213D) y Warm Champagne Gold (#C89B5E), inyectado tanto en el encabezado de diálogo (`.brand img`) como en el favicon dinámico de la ventana PiP (`link[rel="icon"]`).
 - **1 Handler = 1 Pulse**: Cada manejador emite un único pulso hacia el bus.
 

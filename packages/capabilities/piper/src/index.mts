@@ -12,6 +12,11 @@ import {
   DEFAULT_VITS_NOISE_SCALE,
   DEFAULT_VITS_LENGTH_SCALE,
   DEFAULT_VITS_NOISE_W,
+  SHORT_SENTENCE_PHONEME_THRESHOLD,
+  DEFAULT_SHORT_VITS_NOISE_SCALE,
+  DEFAULT_SHORT_VITS_LENGTH_SCALE,
+  DEFAULT_SHORT_VITS_NOISE_W,
+  MIN_PCM_LEADING_PREROLL_SEC,
   PIPER_ASSETS_PATH,
   PIPER_WASM_FILE,
   PIPER_DATA_FILE,
@@ -20,6 +25,8 @@ import {
   NEURAL_VOICE_BY_SUBTAG,
   TRAINED_SPANISH_PHONEME_IDS,
   SPANISH_ALLOPHONE_ID_MAP,
+  resolveModelPunctuation,
+  type ModelPunctuationTokens,
   type NeuralVoiceDescriptor,
 } from './constants.mjs';
 import {
@@ -72,6 +79,7 @@ export {
 interface CachedVoiceSession {
   readonly session: ort.InferenceSession;
   readonly config: any;
+  readonly punct: ModelPunctuationTokens;
 }
 
 export class Piper extends Capability<PiperBody> {
@@ -375,7 +383,8 @@ export class Piper extends Capability<PiperBody> {
 
     const session = await ort.InferenceSession.create(new Uint8Array(onnxBuffer), sessionOptions);
 
-    const voiceSession: CachedVoiceSession = { session, config };
+    const punct = resolveModelPunctuation(config);
+    const voiceSession: CachedVoiceSession = { session, config, punct };
     Piper.voiceSessionCache.set(descriptor.id, voiceSession);
     console.log(`[Piper] ✅ Sesión ONNX lista para voz "${descriptor.name}".`);
     return voiceSession;
@@ -459,7 +468,7 @@ export class Piper extends Capability<PiperBody> {
             const warmPhonemes = await Piper.phonemizeTextToIds(
               'hola',
               voiceSession.config.espeak?.voice ?? 'es',
-              descriptor.applyAllophoneMap ?? false
+              descriptor
             );
             if (warmPhonemes.length > 0) {
               const warmScales = [
@@ -564,7 +573,7 @@ export class Piper extends Capability<PiperBody> {
 
         // Pase JIT silencioso de 1 palabra para inicializar kernels ONNX sin latencia de turno
         try {
-          const warmPhonemes = await Piper.phonemizeTextToIds('hola', voiceSession.config.espeak?.voice ?? 'es', descriptor.applyAllophoneMap ?? false);
+          const warmPhonemes = await Piper.phonemizeTextToIds('hola', voiceSession.config.espeak?.voice ?? 'es', descriptor);
           if (warmPhonemes.length > 0) {
             const warmScales = [
               descriptor.noiseScale ?? DEFAULT_VITS_NOISE_SCALE,
@@ -643,7 +652,7 @@ export class Piper extends Capability<PiperBody> {
   private static runSinglePhonemizeCall(
     text: string,
     espeakVoice: string,
-    applyAllophoneMap: boolean,
+    descriptor: NeuralVoiceDescriptor,
   ): Promise<number[]> {
     return new Promise<number[]>((resolve, reject) => {
       let resolved = false;
@@ -662,7 +671,9 @@ export class Piper extends Capability<PiperBody> {
             }
           }
 
-          if (applyAllophoneMap) {
+          if (descriptor.postProcessPhonemeIds) {
+            ids = descriptor.postProcessPhonemeIds(ids);
+          } else if (descriptor.applyAllophoneMap) {
             ids = Piper.sanitizeSpanishPhonemeIds(ids);
           }
 
@@ -709,7 +720,11 @@ export class Piper extends Capability<PiperBody> {
     });
   }
 
-  private static async phonemizeTextToIds(text: string, espeakVoice: string, applyAllophoneMap: boolean): Promise<number[]> {
+  private static async phonemizeTextToIds(
+    text: string,
+    espeakVoice: string,
+    descriptor: NeuralVoiceDescriptor,
+  ): Promise<number[]> {
     if (!Piper.phonemizeInstance) return [];
 
     // Serializar llamadas al runtime Emscripten y reciclar preventivamente el heap WASM antes del límite C++ (~79 llamadas)
@@ -718,11 +733,11 @@ export class Piper extends Capability<PiperBody> {
         await Piper.instantiatePhonemizer();
       }
       try {
-        return await Piper.runSinglePhonemizeCall(text, espeakVoice, applyAllophoneMap);
+        return await Piper.runSinglePhonemizeCall(text, espeakVoice, descriptor);
       } catch (err) {
         console.warn('[Piper] ♻️ Reciclando instancia WASM de piper_phonemize tras fallo de heap y reintentando:', err);
         await Piper.instantiatePhonemizer();
-        return await Piper.runSinglePhonemizeCall(text, espeakVoice, applyAllophoneMap);
+        return await Piper.runSinglePhonemizeCall(text, espeakVoice, descriptor);
       }
     }));
   }
@@ -737,6 +752,26 @@ export class Piper extends Capability<PiperBody> {
       () => undefined,
     );
     return nextRun;
+  }
+
+  /**
+   * Garantiza un colchón acústico mínimo (45 ms) antes del primer fonema activo.
+   * Evita que arranques de VITS con 0–10 ms de pre-roll ("Claro.", "Gracias.") recorten
+   * oclusivas iniciales al aplicar el micro-fade o suenen como un golpe atropellado.
+   */
+  private static ensureLeadingPreRoll(pcm: Float32Array, sampleRate: number): Float32Array {
+    const minPreRollSamples = Math.floor(sampleRate * MIN_PCM_LEADING_PREROLL_SEC);
+    let firstActive = 0;
+    while (firstActive < pcm.length && Math.abs(pcm[firstActive]) < 0.012) {
+      firstActive += 1;
+    }
+    if (firstActive >= pcm.length || firstActive >= minPreRollSamples) {
+      return pcm;
+    }
+    const padSamples = minPreRollSamples - firstActive;
+    const padded = new Float32Array(pcm.length + padSamples);
+    padded.set(pcm, padSamples);
+    return padded;
   }
 
   /**
@@ -766,6 +801,9 @@ export class Piper extends Capability<PiperBody> {
       if (ids[i] === 2 && current.length > 2) {
         sentences.push(current);
         current = [];
+        while (i + 1 < ids.length && ids[i + 1] === 0) {
+          i += 1;
+        }
         if (i + 1 < ids.length && ids[i + 1] === 1) {
           i += 1;
           if (i + 1 < ids.length && ids[i + 1] === 0) {
@@ -784,6 +822,60 @@ export class Piper extends Capability<PiperBody> {
     return sentences.length > 0 ? sentences : [ids];
   }
 
+  /**
+   * Enlaza bloques fonéticos declarativos demasiado cortos (< shortThreshold IDs, sin '?' = question)
+   * con el bloque oracional siguiente sustituyendo el cierre [period, 0, eos] + [bos, 0] por una
+   * coma prosódica entrenada [comma, 0, space, 0], manteniendo el tensor dentro de la
+   * distribución real de entrenamiento del modelo (dinámicamente resuelta desde config.phoneme_id_map).
+   */
+  private static mergeShortSentencePhonemeBlocks(
+    blocks: number[][],
+    shortThreshold: number,
+    punct: ModelPunctuationTokens,
+  ): number[][] {
+    if (blocks.length <= 1) return blocks;
+    const merged: number[][] = [];
+    let acc: number[] | null = null;
+
+    for (let i = 0; i < blocks.length; i += 1) {
+      const block = blocks[i];
+      const base: number[] = acc ?? block;
+
+      const len = base.length;
+      const punctBeforeEos = len >= 3 ? base[len - 3] : -1;
+      const isQuestion = punctBeforeEos === punct.question;
+      const hasNext = i + 1 < blocks.length;
+
+      if (hasNext && len < shortThreshold && !isQuestion) {
+        const next = blocks[i + 1];
+        const prefixEnd =
+          punctBeforeEos === punct.period || punctBeforeEos === punct.comma
+            ? len - 3
+            : Math.max(0, len - 2);
+        let nextStart = 0;
+        if (next[0] === punct.bos) {
+          nextStart = next[1] === 0 ? 2 : 1;
+        }
+        acc = [
+          ...base.slice(0, prefixEnd),
+          punct.comma,
+          0,
+          punct.space,
+          0,
+          ...next.slice(nextStart),
+        ];
+      } else {
+        merged.push(base);
+        acc = null;
+      }
+    }
+
+    if (acc) {
+      merged.push(acc);
+    }
+    return merged;
+  }
+
   /** Fonetiza y sintetiza una frase a PCM Float32; devuelve null si la frase no produce fonemas. */
   private async synthesize(
     voice: CachedVoiceSession,
@@ -795,7 +887,7 @@ export class Piper extends Capability<PiperBody> {
     const ids = await Piper.phonemizeTextToIds(
       text,
       voice.config.espeak?.voice ?? 'es',
-      descriptor.applyAllophoneMap ?? false,
+      descriptor,
     );
 
     if (ids.length === 0) {
@@ -806,17 +898,38 @@ export class Piper extends Capability<PiperBody> {
       const noiseScale = descriptor.noiseScale ?? voice.config.inference?.noise_scale ?? DEFAULT_VITS_NOISE_SCALE;
       const lengthScale = descriptor.lengthScale ?? voice.config.inference?.length_scale ?? DEFAULT_VITS_LENGTH_SCALE;
       const noiseW = descriptor.noiseW ?? voice.config.inference?.noise_w ?? DEFAULT_VITS_NOISE_W;
+      const shortThreshold = descriptor.shortPhonemeThreshold ?? SHORT_SENTENCE_PHONEME_THRESHOLD;
+      const shortNoiseScale = descriptor.shortNoiseScale ?? DEFAULT_SHORT_VITS_NOISE_SCALE;
+      const shortLengthScale = descriptor.shortLengthScale ?? DEFAULT_SHORT_VITS_LENGTH_SCALE;
+      const shortNoiseW = descriptor.shortNoiseW ?? DEFAULT_SHORT_VITS_NOISE_W;
       const sampleRate = voice.config.audio?.sample_rate ?? descriptor.sampleRate;
       const interSentencePauseSamples = Math.floor(sampleRate * 0.075);
 
-      const sentenceBlocks = Piper.splitSentencePhonemeIds(ids);
+      const rawBlocks = Piper.splitSentencePhonemeIds(ids);
+      const sentenceBlocks = Piper.mergeShortSentencePhonemeBlocks(
+        rawBlocks,
+        shortThreshold,
+        voice.punct,
+      );
       const pcmChunks: Float32Array[] = [];
 
-      for (const sentenceIds of sentenceBlocks) {
+      for (const rawSentenceIds of sentenceBlocks) {
+        const isShortStandalone = rawSentenceIds.length < shortThreshold;
+        const sentenceIds =
+          isShortStandalone &&
+          rawSentenceIds[0] === voice.punct.bos &&
+          rawSentenceIds[1] === 0 &&
+          rawSentenceIds[2] !== voice.punct.space
+            ? [voice.punct.bos, 0, voice.punct.space, 0, ...rawSentenceIds.slice(2)]
+            : rawSentenceIds;
+        const effectiveScales = isShortStandalone
+          ? [shortNoiseScale, shortLengthScale, shortNoiseW]
+          : [noiseScale, lengthScale, noiseW];
+
         const feeds: Record<string, any> = {
           input: new ort.Tensor('int64', new BigInt64Array(sentenceIds.map((id) => BigInt(id))), [1, sentenceIds.length]),
           input_lengths: new ort.Tensor('int64', new BigInt64Array([BigInt(sentenceIds.length)]), [1]),
-          scales: new ort.Tensor('float32', new Float32Array([noiseScale, lengthScale, noiseW]), [3]),
+          scales: new ort.Tensor('float32', new Float32Array(effectiveScales), [3]),
         };
         const isMultiSpeaker = (voice.config.num_speakers ?? 1) > 1;
         const effectiveSpeakerId = speakerId ?? descriptor.speakerId;
@@ -841,16 +954,17 @@ export class Piper extends Capability<PiperBody> {
         if (i < pcmChunks.length - 1) totalSamples += interSentencePauseSamples;
       }
 
-      const pcm = new Float32Array(totalSamples);
+      const joinedPcm = new Float32Array(totalSamples);
       let offset = 0;
       for (let i = 0; i < pcmChunks.length; i += 1) {
-        pcm.set(pcmChunks[i], offset);
+        joinedPcm.set(pcmChunks[i], offset);
         offset += pcmChunks[i].length;
         if (i < pcmChunks.length - 1) {
           offset += interSentencePauseSamples;
         }
       }
 
+      const pcm = Piper.ensureLeadingPreRoll(joinedPcm, sampleRate);
       Piper.applyEdgeMicroFade(pcm, sampleRate);
       console.log(
         `[Piper] ⚡ Inferencia VITS (${sentenceBlocks.length} oraciones): ${pcm.length} muestras (${(pcm.length / sampleRate).toFixed(2)}s)`
@@ -900,7 +1014,7 @@ export class Piper extends Capability<PiperBody> {
           readonly pcmPromise: Promise<Float32Array | null>;
         }
 
-        const phraseTransform = createPhraseTransformStream();
+        const phraseTransform = createPhraseTransformStream(descriptor.lang);
         const prefetchTransform = new TransformStream<string, PrefetchedPhrase>(
           {
             transform: (phrase, controller) => {

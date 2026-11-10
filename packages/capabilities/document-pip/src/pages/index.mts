@@ -23,7 +23,154 @@ import type {
   DocumentPipBody,
   DocumentPipOpenPayload,
   DocumentPipUpdatePayload,
+  PipViewModel,
+  TranscriptDelta,
 } from '../types.mts';
+
+export function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+export interface TranscriptSlidingWindowTransformOptions {
+  maxHistory?: number;
+}
+
+export class TranscriptSlidingWindowTransform extends TransformStream<
+  TranscriptDelta,
+  PipViewModel
+> {
+  constructor(options?: TranscriptSlidingWindowTransformOptions) {
+    const maxHistory = options?.maxHistory ?? 5;
+    const history: string[] = [];
+    let currentInterim = '';
+    let preview = '';
+
+    super({
+      transform(chunk, controller) {
+        const textCandidate = (chunk.accumulated || chunk.delta || '').trim();
+
+        if (!chunk.isFinal) {
+          currentInterim = textCandidate;
+          preview = (chunk.preview ?? '').trim();
+        } else {
+          const completed = (textCandidate || currentInterim).trim();
+          currentInterim = '';
+          preview = '';
+
+          if (completed.length > 0) {
+            history.push(completed);
+            while (history.length > maxHistory) {
+              history.shift();
+            }
+          }
+        }
+
+        const hasActive = currentInterim.length > 0 || preview.length > 0;
+        let pastLine: string | null = null;
+        let activeLine = '';
+
+        if (hasActive) {
+          pastLine = history.length > 0 ? history[history.length - 1] : null;
+          activeLine = currentInterim;
+        } else if (history.length > 0) {
+          pastLine = history.length > 1 ? history[history.length - 2] : null;
+          activeLine = history[history.length - 1];
+        }
+
+        const isEmpty = !hasActive && history.length === 0;
+
+        controller.enqueue({
+          pastLine,
+          activeLine,
+          preview,
+          isFinal: chunk.isFinal,
+          isEmpty,
+        });
+      },
+    });
+  }
+}
+
+export function createPipRenderSink(
+  getPipWindow: () => Window | null,
+  escapeFn: (str: string) => string = escapeHtml
+): WritableStream<PipViewModel> {
+  return new WritableStream<PipViewModel>({
+    write(model) {
+      return new Promise<void>((resolve) => {
+        const render = () => {
+          try {
+            const pip = getPipWindow();
+            if (!pip || pip.closed) {
+              resolve();
+              return;
+            }
+
+            const bubble = pip.document.getElementById('user-transcript-bubble');
+            if (!bubble) {
+              resolve();
+              return;
+            }
+
+            if (model.isEmpty) {
+              bubble.innerHTML = '<div class="transcript-empty">Esperando voz...</div>';
+              resolve();
+              return;
+            }
+
+            let fullActiveHtml = '';
+            if (model.activeLine.length > 0) {
+              fullActiveHtml += escapeFn(model.activeLine);
+            }
+            if (model.preview.length > 0) {
+              if (fullActiveHtml.length > 0) {
+                fullActiveHtml += ' ';
+              }
+              fullActiveHtml += `<span class="transcript-preview">${escapeFn(model.preview)}</span>`;
+            }
+
+            let html =
+              '<div class="transcript-viewport" id="transcript-viewport"><div class="transcript-content">';
+            if (model.pastLine) {
+              html += `<div class="transcript-row past">${escapeFn(model.pastLine)}</div>`;
+            }
+            if (fullActiveHtml.length > 0) {
+              html += `<div class="transcript-row active">${fullActiveHtml}</div>`;
+            }
+            html += '</div></div>';
+
+            bubble.innerHTML = html;
+
+            const viewport = bubble.querySelector(
+              '#transcript-viewport'
+            ) as HTMLElement | null;
+            if (viewport) {
+              viewport.scrollTop = viewport.scrollHeight;
+            }
+          } catch {
+            // Ventana o documento en cierre/desacoplado concurrente
+          } finally {
+            resolve();
+          }
+        };
+
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(render);
+        } else {
+          render();
+        }
+      });
+    },
+    abort(reason) {
+      console.log('[DocumentPip] Render sink aborted:', reason);
+    },
+  });
+}
 
 export class DocumentPip extends Capability<DocumentPipBody> {
   public static readonly __ID__ = __ID__;
@@ -95,6 +242,10 @@ export class DocumentPip extends Capability<DocumentPipBody> {
   private pipCurrentInterim: string = '';
   private pipPreview: string = '';
 
+  private transcriptInputController: ReadableStreamDefaultController<TranscriptDelta> | null = null;
+  private transcriptInputStream: ReadableStream<TranscriptDelta> | null = null;
+  private pipelineAbortController: AbortController | null = null;
+
   public constructor() {
     super(__ID__);
   }
@@ -106,6 +257,84 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         ? (window as any).documentPictureInPicture?.window
         : null);
     return Boolean(candidate && !candidate.closed);
+  }
+
+  private initTranscriptPipeline(): void {
+    this.teardownTranscriptPipeline();
+
+    const abortController = new AbortController();
+    this.pipelineAbortController = abortController;
+
+    const transform = new TranscriptSlidingWindowTransform();
+    const sink = createPipRenderSink(() => this.activePipWindow, escapeHtml);
+
+    this.transcriptInputStream = new ReadableStream<TranscriptDelta>({
+      start: (controller) => {
+        this.transcriptInputController = controller;
+      },
+      cancel: (reason) => {
+        console.log('[DocumentPip] transcriptInputStream cancelado:', reason);
+      },
+    });
+
+    this.transcriptInputStream
+      .pipeThrough(transform)
+      .pipeTo(sink, { signal: abortController.signal })
+      .catch((err) => {
+        if (
+          abortController.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError') ||
+          (err as any)?.name === 'AbortError'
+        ) {
+          return;
+        }
+        const errorName = (err as any)?.name || 'Error';
+        const errorMessage = (err as any)?.message || String(err);
+        console.warn(
+          `[DocumentPip] Error en pipeline de transcripción (${errorName}): ${errorMessage}`,
+          err
+        );
+      });
+  }
+
+  private teardownTranscriptPipeline(): void {
+    if (this.pipelineAbortController) {
+      this.pipelineAbortController.abort();
+      this.pipelineAbortController = null;
+    }
+    if (this.transcriptInputController) {
+      try {
+        this.transcriptInputController.close();
+      } catch {
+        // Ignorar si ya estaba cerrado
+      }
+      this.transcriptInputController = null;
+    }
+    this.transcriptInputStream = null;
+  }
+
+  public bindTranscriptStream(stream: ReadableStream<TranscriptDelta>): void {
+    const transform = new TranscriptSlidingWindowTransform();
+    const sink = createPipRenderSink(() => this.activePipWindow, escapeHtml);
+    const abortSignal = this.pipelineAbortController?.signal;
+    stream
+      .pipeThrough(transform)
+      .pipeTo(sink, abortSignal ? { signal: abortSignal } : {})
+      .catch((err) => {
+        if (
+          abortSignal?.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError') ||
+          (err as any)?.name === 'AbortError'
+        ) {
+          return;
+        }
+        const errorName = (err as any)?.name || 'Error';
+        const errorMessage = (err as any)?.message || String(err);
+        console.warn(
+          `[DocumentPip] Error en bindTranscriptStream pipeline (${errorName}): ${errorMessage}`,
+          err
+        );
+      });
   }
 
   private handleOpen(signal: Signal): void {
@@ -179,6 +408,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
 
           pip.addEventListener('pagehide', () => {
             console.log('[DocumentPip] Evento pagehide detectado en PiP');
+            this.teardownTranscriptPipeline();
             this.activePipWindow = null;
             this.updateDisposition({ isOpen: false });
             this.pulse(SignalType.CLOSED, {
@@ -246,18 +476,19 @@ export class DocumentPip extends Capability<DocumentPipBody> {
 
     if (payload?.transcriptChunk) {
       const chunk = payload.transcriptChunk;
+      const textCandidate = (chunk.accumulated || chunk.delta || '').trim();
+
       if (!chunk.isFinal) {
-        this.pipCurrentInterim += chunk.delta;
-        this.pipPreview = chunk.preview ?? '';
+        this.pipCurrentInterim = textCandidate;
+        this.pipPreview = (chunk.preview ?? '').trim();
       } else {
-        this.pipCurrentInterim += chunk.delta;
-        this.pipPreview = '';
-        const completed = this.pipCurrentInterim.trim();
+        const completed = (textCandidate || this.pipCurrentInterim).trim();
         this.pipCurrentInterim = '';
+        this.pipPreview = '';
 
         if (completed.length > 0) {
           this.pipLines.push(completed);
-          while (this.pipLines.length > 2) {
+          while (this.pipLines.length > 5) {
             this.pipLines.shift();
           }
         }
@@ -267,7 +498,21 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         lines: [...this.pipLines],
         currentInterim: this.pipCurrentInterim,
       });
-      this.renderTranscriptView();
+
+      if (this.transcriptInputController) {
+        try {
+          this.transcriptInputController.enqueue(chunk);
+        } catch (err) {
+          console.warn('[DocumentPip] Error encolando chunk en pipeline reactivo:', err);
+          this.renderTranscriptView();
+        }
+      } else {
+        this.renderTranscriptView();
+      }
+    }
+
+    if (payload?.transcriptStream) {
+      this.bindTranscriptStream(payload.transcriptStream);
     }
 
     if (payload?.assistantText !== undefined && this.activePipWindow && !this.activePipWindow.closed) {
@@ -295,6 +540,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
   }
 
   private handleClose(): void {
+    this.teardownTranscriptPipeline();
     this.pipPreview = '';
     this.pipCurrentInterim = '';
     if (this.activePipWindow && !this.activePipWindow.closed) {
@@ -417,44 +663,54 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       .bubble-user {
         background: #14213d;
         color: #ffffff;
-        padding: 10px 14px;
-        border-radius: 16px;
+        padding: 8px 12px;
+        border-radius: 14px;
         border-bottom-right-radius: 4px;
         box-shadow: 0 2px 10px rgba(20, 33, 61, 0.12);
         width: 100%;
-        min-height: 48px;
+        min-height: 36px;
         display: flex;
         flex-direction: column;
-        justify-content: center;
-        gap: 4px;
+        justify-content: flex-end;
       }
-      .transcript-line {
-        font-size: 13px;
+      .transcript-viewport {
+        width: 100%;
+        max-height: 38px; /* exactamente 2 líneas de texto a 13px * 1.4 ~ 36.4px */
         line-height: 1.4;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
+        font-size: 13px;
+        overflow-y: hidden;
+        word-break: break-word;
+        white-space: normal;
+        display: block;
       }
-      .transcript-line.past {
+      .transcript-content {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .transcript-row {
+        line-height: 1.4;
+        word-break: break-word;
+      }
+      .transcript-row.past {
         opacity: 0.65;
+        font-size: 12px;
       }
-      .transcript-line.active {
+      .transcript-row.active {
         color: #ffffff;
         font-weight: 500;
-        scrollbar-width: none;
-      }
-      .transcript-line.active::-webkit-scrollbar {
-        display: none;
+        font-size: 13px;
       }
       .transcript-preview {
         opacity: 0.85;
         font-style: italic;
         color: #fca311;
       }
-      .transcript-line.empty {
+      .transcript-empty {
         color: rgba(255, 255, 255, 0.45);
         font-style: italic;
         font-size: 12px;
+        line-height: 1.4;
       }
     `;
     doc.head.appendChild(styleEl);
@@ -477,12 +733,13 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         <div class="user-container">
           <span class="user-label">Tú</span>
           <div class="bubble-user" id="user-transcript-bubble">
-            <div class="transcript-line empty">Esperando voz...</div>
+            <div class="transcript-empty">Esperando voz...</div>
           </div>
         </div>
       </div>
     `;
 
+    this.initTranscriptPipeline();
     this.renderTranscriptView();
   }
 
@@ -495,35 +752,37 @@ export class DocumentPip extends Capability<DocumentPipBody> {
 
     const activeText = this.pipCurrentInterim.trim();
     const previewText = this.pipPreview.trim();
+    const hasActiveContent = activeText.length > 0 || previewText.length > 0;
 
-    if (activeText.length > 0 || previewText.length > 0) {
+    let fullActiveHtml = '';
+    if (activeText.length > 0) {
+      fullActiveHtml += this.escapeHtml(activeText);
+    }
+    if (previewText.length > 0) {
+      if (fullActiveHtml.length > 0) {
+        fullActiveHtml += ' ';
+      }
+      fullActiveHtml += `<span class="transcript-preview">${this.escapeHtml(previewText)}</span>`;
+    }
+
+    if (hasActiveContent) {
       const pastLine =
         this.pipLines.length > 0
           ? this.pipLines[this.pipLines.length - 1]
           : null;
 
-      let html = '';
+      let html = '<div class="transcript-viewport" id="transcript-viewport"><div class="transcript-content">';
       if (pastLine) {
-        html += `<div class="transcript-line past">${this.escapeHtml(pastLine)}</div>`;
+        html += `<div class="transcript-row past">${this.escapeHtml(pastLine)}</div>`;
       }
-
-      let activeContent = '';
-      if (activeText.length > 0) {
-        activeContent += this.escapeHtml(activeText);
-      }
-      if (previewText.length > 0) {
-        if (activeContent.length > 0) {
-          activeContent += ' ';
-        }
-        activeContent += `<span class="transcript-preview">${this.escapeHtml(previewText)}</span>`;
-      }
-
-      html += `<div class="transcript-line active">${activeContent}</div>`;
+      html += `<div class="transcript-row active">${fullActiveHtml}</div>`;
+      html += '</div></div>';
       bubble.innerHTML = html;
 
-      const activeEl = bubble.querySelector('.transcript-line.active') as HTMLElement | null;
-      if (activeEl) {
-        activeEl.scrollLeft = activeEl.scrollWidth;
+      // Mantener siempre visibles las 2 últimas líneas haciendo scroll automático al fondo
+      const viewport = bubble.querySelector('#transcript-viewport') as HTMLElement | null;
+      if (viewport) {
+        viewport.scrollTop = viewport.scrollHeight;
       }
     } else if (this.pipLines.length > 0) {
       const pastLine =
@@ -532,14 +791,20 @@ export class DocumentPip extends Capability<DocumentPipBody> {
           : null;
       const latestLine = this.pipLines[this.pipLines.length - 1];
 
-      let html = '';
+      let html = '<div class="transcript-viewport" id="transcript-viewport"><div class="transcript-content">';
       if (pastLine) {
-        html += `<div class="transcript-line past">${this.escapeHtml(pastLine)}</div>`;
+        html += `<div class="transcript-row past">${this.escapeHtml(pastLine)}</div>`;
       }
-      html += `<div class="transcript-line active">${this.escapeHtml(latestLine)}</div>`;
+      html += `<div class="transcript-row active">${this.escapeHtml(latestLine)}</div>`;
+      html += '</div></div>';
       bubble.innerHTML = html;
+
+      const viewport = bubble.querySelector('#transcript-viewport') as HTMLElement | null;
+      if (viewport) {
+        viewport.scrollTop = viewport.scrollHeight;
+      }
     } else {
-      bubble.innerHTML = `<div class="transcript-line empty">Esperando voz...</div>`;
+      bubble.innerHTML = `<div class="transcript-empty">Esperando voz...</div>`;
     }
   }
 
@@ -553,6 +818,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
   }
 
   protected override onDenervated(): void {
+    this.teardownTranscriptPipeline();
     if (this.activePipWindow && !this.activePipWindow.closed) {
       this.activePipWindow = null;
     }
