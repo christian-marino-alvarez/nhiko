@@ -368,6 +368,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       const lang = this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
       const ackMessage = resolveStopAckMessage(lang);
 
+      // Notificar inmediatamente a SpeechRecognition del texto y estado de habla para supresión de eco
+      this.pulse(SpeechRecognitionSignalType.FEED_SPOKEN, {
+        text: ackMessage,
+        isSpeaking: true,
+      });
+
       this.pulse(CommunicationSignalType.SET, {
         event: 'assistant.stream',
         value: {
@@ -496,6 +502,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     if (!text.trim()) return;
 
     console.log('[OffscreenAssistant] 🔊 Despachando síntesis de voz a Voice UCA:', text);
+    this.pulse(SpeechRecognitionSignalType.FEED_SPOKEN, {
+      text,
+      isSpeaking: true,
+    });
     this.pulse(VoiceSignalType.SPEAK, { text });
   }
 

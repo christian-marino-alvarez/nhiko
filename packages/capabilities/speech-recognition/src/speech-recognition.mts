@@ -172,12 +172,15 @@ class EchoCancelTransformer implements Transformer<SegmentEvent, CleanSegmentEve
   beginAssistantSpeech(): void {
     this.isAssistantSpeaking = true;
     this.hasBargedIn = false;
+    this.resetHypothesis();
   }
 
   setAssistantSpeaking(isSpeaking: boolean): void {
     this.isAssistantSpeaking = isSpeaking;
     if (!isSpeaking) {
       this.lastSpeechEndTime = Date.now();
+    } else {
+      this.resetHypothesis();
     }
   }
 
@@ -219,6 +222,10 @@ class EchoCancelTransformer implements Transformer<SegmentEvent, CleanSegmentEve
   }
 
   private cancelSegmentEcho(segment: Extract<SegmentEvent, { kind: 'segment' }>): CleanSegmentEvent {
+    // Si el asistente está hablando y NO es un barge-in verificado, suprimimos el texto antes de procesar prefijos
+    // para evitar que el audio de los altavoces contamine inFlightRawText o consumedPrefixWords.
+    const isSpeaking = this.isAssistantSpeaking;
+
     // El prefijo consumido pertenece a la hipótesis en vuelo: si acaba de finalizar, se aplica al final
     const final = segment.hasFinal ? this.stripConsumedPrefix(segment.final) : '';
     let interim = segment.hasFinal ? segment.interim : this.stripConsumedPrefix(segment.interim);
@@ -240,11 +247,18 @@ class EchoCancelTransformer implements Transformer<SegmentEvent, CleanSegmentEve
     this.inFlightRawText = interim;
     const bargeIn = this.detectBargeIn(cleanFinal || cleanInterim);
 
-    // Si el asistente está hablando y NO se ha detectado un barge-in legítimo (comando explícito o frase >= 3 palabras),
-    // cualquier texto acústico es residuo/fuga de los altavoces hacia el micrófono y DEBE suprimirse por completo
+    // Si el asistente está hablando o en enfriamiento acústico y NO se ha detectado un barge-in legítimo
+    // (comando explícito o frase >= 3 palabras distintas al TTS), cualquier texto acústico es residuo/fuga
+    // de los altavoces hacia el micrófono y DEBE suprimirse por completo tanto en final como en interim
     // para evitar acumulación errónea en TurnAccumulatorTransformer o interrupción espuria de la locución.
-    const effectiveFinal = this.isAssistantSpeaking && !bargeIn ? '' : cleanFinal;
-    const effectiveInterim = this.isAssistantSpeaking && !bargeIn ? '' : cleanInterim;
+    const effectiveFinal = (this.isAssistantSpeaking || (!bargeIn && this.isEchoActive())) && !bargeIn ? '' : cleanFinal;
+    const effectiveInterim = (this.isAssistantSpeaking || (!bargeIn && this.isEchoActive())) && !bargeIn ? '' : cleanInterim;
+
+    if ((this.isAssistantSpeaking || this.isEchoActive()) && !bargeIn && (cleanFinal || cleanInterim)) {
+      console.log(
+        `[SpeechRecognition] 🛡️ Supresión activa de eco de altavoces: final="${cleanFinal}", interim="${cleanInterim}"`
+      );
+    }
 
     return {
       kind: 'clean',
@@ -334,20 +348,25 @@ class EchoCancelTransformer implements Transformer<SegmentEvent, CleanSegmentEve
       return false;
     }
 
+    const ttsWords = this.getTtsWords();
+
+    // Palabras del usuario filtrando aquellas que pertenezcan al vocabulario del asistente
     const words = splitWords(userText)
       .map(normalizeWord)
-      .filter((w) => w.length > 1);
+      .filter((w) => w.length > 1 && !ttsWords.has(w));
 
     if (words.length === 0) {
       return false;
     }
 
     // 1. Comando explícito e intencional de interrupción ("para", "espera", "stop", etc.)
+    // Crucial: el comando NO debe coincidir con palabras que el asistente acaba de decir
+    // (ej. si el asistente dijo "me quedo a la espera", "espera" es parte del habla del asistente y NO un barge-in)
     const hasExplicitStop = words.some((word) =>
-      EchoCancelTransformer.INTENTIONAL_STOP_COMMANDS.has(word)
+      EchoCancelTransformer.INTENTIONAL_STOP_COMMANDS.has(word) && !ttsWords.has(word)
     );
 
-    // 2. Frase sustancial del usuario (al menos 3 palabras completas que no son eco)
+    // 2. Frase sustancial del usuario (al menos 3 palabras completas genuinas del usuario que no son del TTS)
     const hasSubstantialPhrase = words.length >= 3;
 
     const isBargeIn = hasExplicitStop || hasSubstantialPhrase;
@@ -361,7 +380,7 @@ class EchoCancelTransformer implements Transformer<SegmentEvent, CleanSegmentEve
       this.lastSpeechEndTime = Date.now();
     } else {
       console.log(
-        `[SpeechRecognition] 🛡️ Ignorando residuo acústico durante locución (< 3 palabras sin comando de parada): "${userText}"`
+        `[SpeechRecognition] 🛡️ Ignorando residuo acústico durante locución (< 3 palabras sin comando de parada o palabras del TTS): "${userText}"`
       );
     }
 
@@ -447,6 +466,13 @@ class TurnAccumulatorTransformer implements Transformer<CleanSegmentEvent, Trans
       clearTimeout(this.silenceTimer);
       this.silenceTimer = setTimeout(() => this.sealTurn(), Math.max(50, debounceMs - elapsed));
     }
+  }
+
+  resetAccumulated(): void {
+    this.clearSilenceTimer();
+    this.accumulated = '';
+    this.preview = '';
+    this.promotedWords = [];
   }
 
   private commitFinal(finalText: string): void {
@@ -886,6 +912,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     if (!stream) return;
 
     this.echoCancel.beginAssistantSpeech();
+    this.turnAccumulator?.resetAccumulated();
 
     void (async () => {
       let accumulated = '';
@@ -920,6 +947,9 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     }
     if (payload.isSpeaking !== undefined) {
       this.echoCancel.setAssistantSpeaking(payload.isSpeaking);
+      if (payload.isSpeaking) {
+        this.turnAccumulator?.resetAccumulated();
+      }
     }
     if (payload.durationMs && payload.durationMs > 0) {
       this.echoCancel.extendSpeechEnd(payload.durationMs);
