@@ -21,10 +21,12 @@ import type {
 import { OffscreenVoiceUca } from '@nhiko/uca-voice/engine/offscreen';
 import { SignalType as VoiceSignalType } from '@nhiko/uca-voice/constants';
 import { AssistantUca as BaseAssistantUca } from './index.mjs';
+import { createAssistantStreamDemux } from '../json-stream-demux.mjs';
 import {
   SignalType,
   isStopIntent,
   resolveStopAckMessage,
+  resolveSystemInstruction,
   DEFAULT_LANGUAGE,
 } from '../constants.mjs';
 import type {
@@ -241,9 +243,15 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const transformStream = this.createTranscriptTransformStream();
     const transformedStream = llmStream.pipeThrough(transformStream);
 
+    const effectiveLang = this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
+    const systemInstruction =
+      this.body?.systemInstruction ?? resolveSystemInstruction(effectiveLang);
+
     this.pulse(LlmSignalType.STREAM, {
       stream: transformedStream,
       intent: LlmIntent.CONVERSATIONAL,
+      systemInstruction,
+      language: effectiveLang,
     });
 
     // Consumir uiStream de forma asíncrona para actualizar en tiempo real el diálogo en Document PiP
@@ -430,21 +438,26 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const abortController = new AbortController();
     this.activeStreamAbortController = abortController;
 
-    // Ramificación limpia mediante stream.tee() en 3 ramas sin reader locks (Memory [5])
-    const [voiceStream, restStream] = stream.tee();
-    const [echoStream, uiStream] = restStream.tee();
+    // Demultiplexar el stream del LLM ({ speech, chat, actions } o texto plano directo)
+    const { speechStream, chatStream, actionsPromise } = createAssistantStreamDemux(
+      stream,
+      abortController.signal,
+    );
 
-    // 1. Despachar voiceStream a VoiceUca directamente (1 Handler = 1 Pulso)
+    // 1. Ramificar speechStream para Voice UCA (Piper) y Hearing UCA (AEC / cancelacion de eco en origen)
+    const [voiceStream, echoStream] = speechStream.tee();
+
+    // 2. Despachar voiceStream a VoiceUca directamente (1 Handler = 1 Pulso)
     this.pulse(VoiceSignalType.STREAM, { stream: voiceStream });
 
-    // 2. Despachar echoStream a Hearing UCA directamente para puerta Half-Duplex y eco en origen (1 Handler = 1 Pulso)
+    // 3. Despachar echoStream a Hearing UCA directamente para puerta Half-Duplex y eco en origen (1 Handler = 1 Pulso)
     this.pulse(HearingSignalType.FEED_STREAM, { stream: echoStream });
 
-    // 3. Consumir uiStream para sincronizar tokens hacia Session Storage para PiP
+    // 4. Consumir chatStream para sincronizar Markdown incremental hacia Session Storage para PiP
     void (async () => {
       let accumulated = '';
       try {
-        const reader = uiStream.getReader();
+        const reader = chatStream.getReader();
         while (true) {
           if (abortController.signal.aborted) {
             void reader.cancel('Aborted by barge-in');
@@ -489,6 +502,20 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         // Ignorar
       }
     })();
+
+    // 5. Monitorear resolución de actions para despachar herramientas WebMCP
+    void actionsPromise.then((actions) => {
+      if (abortController.signal.aborted || actions.length === 0) return;
+      console.log(`[OffscreenAssistant] ⚡ Acciones estructuradas recibidas (${actions.length}):`, actions);
+      for (const act of actions) {
+        this.pulse(SignalType.CALL, {
+          callId: `call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          tool: act.tool,
+          arguments: act.params,
+          supported: true,
+        });
+      }
+    });
   }
 
   @onDispositionEqual('status', 'speaking')

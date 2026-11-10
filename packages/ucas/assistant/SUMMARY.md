@@ -68,8 +68,20 @@
 - `LlmSignalType.STREAM` = `"llm.stream"`
 - `LlmSignalType.CREATE_SESSION` = `"llm.create-session"`
 
+## Cognitive Session & Structured Output Schemas
+- **`rulesSchema` / `RulesConfig`**: Define la personalidad y directivas ontológicas del asistente (`assistantName`, `role`, `tone`, `rules`, `limits`, `tools` WebMCP). Despojado de determinismos procedurales, listas negativas de palabras y ejemplos rígidos: el rol se concibe como un compañero cercano y cómplice que ya conoce a la persona, con tono profundamente humano, cálido, sereno y sobrio, sin fórmulas ceremoniales ni muletillas corporativas ("perfecto", "genial", "estoy aquí para..."), comprendiendo la totalidad vivencial del usuario (economía real, ritmo cotidiano, anhelos íntimos) y compartiendo sabiduría situada sobre el hogar.
+- **`sessionSchema` / `ConversationSession`**: Mantiene el estado continuo de la conversación (`time` ISO, `lastDialog`, `summary`, `goal`, `actionsDone`).
+- **`navigationSessionSchema` / `NavigationSession`**: Contexto web de la pestaña activa (`sessionId`, `urlsVisited`, `currentUrl`).
+- **`assistantResponseSchema` / `AssistantResponse`**: Salida estructurada de Gemini Nano (`responseConstraint`) con orden estricto de claves:
+  1. `speech`: Texto oral 100% limpio (fonético, números en palabras, sin markdown ni sintaxis visual) para streaming inmediato a Piper VITS.
+  2. `chat`: Texto visual enriquecido en Markdown para renderizar en la interfaz del chat.
+  3. `actions`: Array estructurado de acciones WebMCP a ejecutar (`tool`, `params`).
+- **Compilador y formateador de contexto (`constants.mts`)**:
+  - `compileSystemPrompt(rules, lang)`: Compila el `systemPrompt` estático para `LanguageModel.create()` preservando la KV-Cache de Chrome e integrando el contrato estricto de salida JSON estructurada (`DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS` / `resolveOutputFormatInstruction`) para obligar a Gemini Nano a responder con el esquema `{ speech, chat, actions }`.
+  - `formatSessionContext(session, nav, options)`: Formatea el contexto de turno con poda deslizante (sliding window, máx. 3 URLs y 3 acciones) para evitar degradación de latencia o agotamiento de cuota.
+
 ## Innate System Directives (`DEFAULT_SYSTEM_INSTRUCTIONS`)
-- Custodiadas de forma innata y desacoplada en `constants.mts` por idioma (`es`, `en`, `de`, `fr`, `ja`), resueltas dinámicamente mediante `resolveSystemInstruction(lang)`.
+- Custodiadas de forma innata y desacoplada en `constants.mts` por idioma (`es`, `en`, `de`, `fr`, `ja`), compiladas a partir de `DEFAULT_ASSISTANT_RULES` y resueltas dinámicamente mediante `resolveSystemInstruction(lang)`.
 - Diseñadas bajo principios cognitivos ontológicos abstractos y sin determinismos procedurales ni listas negativas de palabras:
   1. **Inmediatez comunicativa**: Ir al núcleo del mensaje con naturalidad y concisión, prescindiendo de fórmulas fijas, preámbulos o muletillas de apertura.
   2. **Preservación léxica y toponímica**: Fidelidad absoluta a nombres propios, términos geográficos y barrios sin diacríticos ajenos.
@@ -89,7 +101,11 @@
   - Al recibir `assistant.think`, ejecuta `handleThink` empaquetando el prompt en un `ReadableStream` con chunk final (`isFinal: true`) y despachándolo a `llm.stream` con intent `CONVERSATIONAL` para cumplir estrictamente el contrato consumidor de streams de `LlmUca.handleStream`.
   - Al recibir `assistant.listen`, emite `hearing.start` hacia `OffscreenHearingUca`.
   - Recibe `hearing.stream` desde `OffscreenHearingUca` (`SileroVad` + `SpeechRecognition`) ya limpio, estable y purgado de eco acústico. Cuando un delta trae `bargeIn: true` (procesado con prioridad), `interruptAssistantSpeech` aborta la locución física (`voice.stop`), la ramificación de UI y transiciona a `listening`. Al completarse el turno (`processFinalChunk`), ante una intención de parada (`isStopIntent`) transiciona a `waiting`, notifica `hearing.feed-spoken` (`isSpeaking: true`) y emite la confirmación serena por voz (`resolveStopAckMessage`); en caso contrario canaliza el turno hacia `llm.stream`.
-  - Al recibir `llm.streamed`, transiciona a `status: 'speaking'` y ramifica mediante `stream.tee()` hacia `voice.stream` (`OffscreenVoiceUca`), `hearing.feed-stream` (`OffscreenHearingUca`) y sincronización con PiP (`assistant.stream`). Al completarse `voice.spoken`, transiciona a `status: 'listening'` y emite `assistant.spoken`.
+  - Al recibir `llm.streamed`, transiciona a `status: 'speaking'` y procesa el stream con el demultiplexor incremental `createAssistantStreamDemux` (`src/json-stream-demux.mts`):
+    - `speechStream`: extrae el texto oral desescapado de `"speech"` y lo canaliza mediante `stream.tee()` hacia `voice.stream` (`OffscreenVoiceUca` para Piper VITS) y `hearing.feed-stream` (`OffscreenHearingUca` para cancelación de eco). Se cierra inmediatamente al terminar la clave `"speech"`, evitando que Piper reciba tokens de Markdown o JSON.
+    - `chatStream`: extrae el texto visual de `"chat"` y lo transmite incrementalmente hacia Session Storage para Document PiP (`assistant.stream`).
+    - `actionsPromise`: resuelve el array de acciones estructuradas de `"actions"` emitiendo `assistant.call` para cada herramienta WebMCP.
+    - Modo passthrough automático: si la respuesta no es JSON, ambas ramas reciben el texto íntegro para total compatibilidad hacia atrás. Al completarse `voice.spoken`, transiciona a `status: 'listening'` y emite `assistant.spoken`.
 - **`./pages` (`PagesAssistantUca`)**:
   - Corre en páginas de la extensión (ej. Setup o futuro PiP).
   - Inerva `Communication` y actúa como puente desacoplado hacia `OffscreenAssistantUca`.

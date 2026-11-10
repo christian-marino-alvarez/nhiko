@@ -63,7 +63,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
   private queueSessionOp<T>(op: () => Promise<T>): Promise<T> {
     const res = this.sessionOpChain.then(op);
-    this.sessionOpChain = res.then(() => {}, () => {});
+    this.sessionOpChain = res.then(() => { }, () => { });
     return res;
   }
 
@@ -581,9 +581,18 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       let resolveStreamDone!: () => void;
 
       try {
-        if (!this.activeSession) {
-          console.warn('[OffscreenPromptApi] 🔄 Sesión no activa detectada en stream. Recreando sesión automáticamente (retry)...');
-          await this.executeCreateSession({});
+        const targetLang = this.resolveLanguage();
+        const hasMatchingInstruction =
+          this.activeSystemInstruction === payload.systemInstruction &&
+          this.activeSessionLanguage === targetLang;
+
+        if (!this.activeSession || (!hasMatchingInstruction && Boolean(payload.systemInstruction))) {
+          console.log('[OffscreenPromptApi] 🔄 Inicializando/sincronizando sesión de LanguageModel con directivas cognitivas estructuradas...');
+          await this.executeCreateSession({
+            systemInstruction: payload.systemInstruction,
+            temperature: payload.temperature,
+            topK: payload.topK,
+          });
         }
 
         if (this.activeAbortController) {

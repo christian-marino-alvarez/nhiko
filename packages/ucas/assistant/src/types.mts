@@ -1,9 +1,18 @@
 import type { AssistantStatusValue } from './constants.mjs';
+import type { z } from 'zod';
+import type {
+  rulesSchema,
+  sessionSchema,
+  navigationSessionSchema,
+  assistantActionItemSchema,
+  assistantResponseSchema,
+} from './schema.mjs';
 
 export type AssistantStatus = AssistantStatusValue;
 
 export interface AssistantBody {
   status: AssistantStatus;
+  systemInstruction?: string;
   speechText?: string;
   thoughtPrompt?: string;
   thoughtResult?: string;
@@ -149,4 +158,10 @@ export interface AssistantResponseResult {
   status: AssistantStatus;
   call?: AssistantCallResult;
 }
+
+export type RulesConfig = z.infer<typeof rulesSchema>;
+export type ConversationSession = z.infer<typeof sessionSchema>;
+export type NavigationSession = z.infer<typeof navigationSessionSchema>;
+export type AssistantActionItem = z.infer<typeof assistantActionItemSchema>;
+export type AssistantResponse = z.infer<typeof assistantResponseSchema>;
 

@@ -137,3 +137,96 @@ export const assistantErrorSchema = z.object({
   message: z.string(),
 });
 
+// ============================================================================
+// Cognitive Session & Structured Output Schemas (Gemini Nano GBNF & WebMCP)
+// ============================================================================
+
+export const rulesSchema = z.object({
+  assistantName: z
+    .string()
+    .default('Nhiko')
+    .describe('Nombre propio con el que se reconoce la presencia conversacional'),
+  role: z
+    .string()
+    .describe('Identidad y cometido ontológico fundamental del agente'),
+  tone: z
+    .string()
+    .describe('Postura vivencial, tesitura afectiva y grado de proximidad humana'),
+  rules: z
+    .array(z.string())
+    .describe('Principios cognitivos invariantes que rigen el discernimiento y la elocución'),
+  limits: z
+    .array(z.string())
+    .describe('Fronteras y restricciones ontológicas infranqueables'),
+  tools: z
+    .array(
+      z.object({
+        name: z.string().describe('Identificador de la capacidad operativa'),
+        description: z.string().describe('Propósito pragmático de la herramienta'),
+        parameters: z.record(z.string(), z.unknown()).describe('Parámetros constitutivos'),
+      }),
+    )
+    .default([])
+    .describe('Capacidades operativas WebMCP disponibles'),
+});
+
+export const sessionSchema = z.object({
+  time: z
+    .string()
+    .describe('Momento cronológico de la interacción para anclaje situacional'),
+  lastDialog: z
+    .object({
+      user: z.string().describe('Manifestación receptada del interlocutor'),
+      assistant: z.string().describe('Respuesta expresada por el asistente'),
+    })
+    .nullable(),
+  summary: z
+    .string()
+    .describe('Comprensión acumulada de la realidad vital, anhelos y situación del interlocutor'),
+  goal: z
+    .string()
+    .describe('Propósito vivo orientativo de la interacción compartida'),
+  actionsDone: z
+    .array(
+      z.object({
+        action: z.string().describe('Determinación ejecutada'),
+        timestamp: z.string().describe('Instante de ocurrencia'),
+        result: z.string().optional().describe('Desenlace observado'),
+      }),
+    )
+    .default([])
+    .describe('Registro histórico de intervenciones para continuidad causal sin reiteraciones'),
+});
+
+export const navigationSessionSchema = z.object({
+  sessionId: z.string().describe('Identificador vinculante de la sesión'),
+  urlsVisited: z
+    .array(z.string())
+    .default([])
+    .describe('Trayectoria de navegación web recorrida'),
+  currentUrl: z.string().describe('Espacio web sobre el que converge la atención actual'),
+});
+
+export const assistantActionItemSchema = z.object({
+  tool: z.string().describe('Identificador de la capacidad operativa a activar'),
+  params: z.record(z.string(), z.unknown()).describe('Parámetros constitutivos de la acción'),
+});
+
+export const assistantResponseSchema = z.object({
+  // ⚠️ CRÍTICO: speech en primer lugar para streaming instantáneo con Piper VITS
+  speech: z
+    .string()
+    .describe(
+      'Manifestación oral continua: habla espontánea, despojada de fórmulas artificiales, números verbalizados y sin sintaxis visual',
+    ),
+  chat: z
+    .string()
+    .describe(
+      'Manifestación visual complementaria: estructura legible y enriquecida para contemplación en pantalla',
+    ),
+  actions: z
+    .array(assistantActionItemSchema)
+    .default([])
+    .describe('Determinaciones pragmáticas que se proyectan sobre el entorno'),
+});
+

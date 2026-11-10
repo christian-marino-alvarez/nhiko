@@ -11,9 +11,9 @@
         "code": "es"
     },
     "inference": {
-        "noise_scale": 0.55,
-        "length_scale": 1.02,
-        "noise_w": 0.72
+        "noise_scale": 0.48,
+        "length_scale": 1.05,
+        "noise_w": 0.60
     },
     "phoneme_type": "espeak",
     "phoneme_map": {},

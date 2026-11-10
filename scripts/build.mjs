@@ -342,7 +342,14 @@ async function assets() {
   // Copiar runtime de Piper (phonemize WASM + datos espeak-ng) y modelo de voz local a dist/vendor/piper/
   const piperAssetsSrc = entry('packages/capabilities/piper/assets');
   if (existsSync(piperAssetsSrc)) {
-    const required = ['piper_phonemize.wasm', 'piper_phonemize.data', 'nhiko.onnx', 'nhiko.onnx.json'];
+    const required = [
+      'piper_phonemize.wasm',
+      'piper_phonemize.data',
+      'nhiko.onnx',
+      'nhiko.onnx.json',
+      'nhiko-medium.onnx',
+      'nhiko-medium.onnx.json',
+    ];
     const missing = required.filter((file) => !existsSync(join(piperAssetsSrc, file)));
     if (missing.length > 0) {
       console.warn(`[build] ⚠️ Faltan recursos de Piper en ${piperAssetsSrc}: ${missing.join(', ')}`);

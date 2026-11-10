@@ -16,7 +16,9 @@ import {
   PIPER_WASM_FILE,
   PIPER_DATA_FILE,
   ORT_WASM_PATH,
+  MAX_PHONEMIZE_CALLS_BEFORE_RESET,
   NEURAL_VOICE_BY_SUBTAG,
+  TRAINED_SPANISH_PHONEME_IDS,
   SPANISH_ALLOPHONE_ID_MAP,
   type NeuralVoiceDescriptor,
 } from './constants.mjs';
@@ -77,7 +79,9 @@ export class Piper extends Capability<PiperBody> {
   static readonly AIM: string = AIM;
 
   private static phonemizeInstance: any = null;
-  private static phonemizePromise: Promise<any> | null = null;
+  private static phonemizeWasmBuf: ArrayBuffer | null = null;
+  private static phonemizeDataBuf: ArrayBuffer | null = null;
+  private static phonemizeCallCount = 0;
   private static preloadPromise: Promise<void> | null = null;
   private static readonly voiceSessionCache: Map<string, CachedVoiceSession> = new Map();
   private static activeAudioContext: AudioContext | null = null;
@@ -311,24 +315,33 @@ export class Piper extends Capability<PiperBody> {
     return await resp.arrayBuffer();
   }
 
+  private static async instantiatePhonemizer(): Promise<void> {
+    if (!Piper.phonemizeWasmBuf || !Piper.phonemizeDataBuf) {
+      const [wasmBuf, dataBuf] = await Promise.all([
+        Piper.fetchBundled(PIPER_ASSETS_PATH + PIPER_WASM_FILE),
+        Piper.fetchBundled(PIPER_ASSETS_PATH + PIPER_DATA_FILE),
+      ]);
+      Piper.phonemizeWasmBuf = wasmBuf;
+      Piper.phonemizeDataBuf = dataBuf;
+    }
+    const wasmCopy = Piper.phonemizeWasmBuf.slice(0);
+    const dataRef = Piper.phonemizeDataBuf;
+    Piper.phonemizeInstance = await createPiperPhonemize({
+      wasmBinary: wasmCopy,
+      locateFile: (file: string) => Piper.assetUrl(PIPER_ASSETS_PATH + file),
+      getPreloadedPackage: () => dataRef.slice(0),
+      print: (output: string) => Piper.phonemizeStdoutHandler?.(output),
+      printErr: (err: string) => Piper.phonemizeStderrHandler?.(err),
+    });
+    Piper.phonemizeCallCount = 0;
+  }
+
   private async preloadRuntimes(): Promise<void> {
     if (Piper.preloadPromise) return Piper.preloadPromise;
 
     Piper.preloadPromise = (async () => {
       console.log('[Piper] 🚀 Cargando Piper Phonemize y ONNX WASM empaquetados...');
-      const [phonemizeWasmBuf, phonemizeDataBuf] = await Promise.all([
-        Piper.fetchBundled(PIPER_ASSETS_PATH + PIPER_WASM_FILE),
-        Piper.fetchBundled(PIPER_ASSETS_PATH + PIPER_DATA_FILE),
-      ]);
-
-      Piper.phonemizeInstance = await createPiperPhonemize({
-        wasmBinary: phonemizeWasmBuf,
-        locateFile: (file: string) => Piper.assetUrl(PIPER_ASSETS_PATH + file),
-        getPreloadedPackage: () => phonemizeDataBuf.slice(0),
-        print: (output: string) => Piper.phonemizeStdoutHandler?.(output),
-        printErr: (err: string) => Piper.phonemizeStderrHandler?.(err),
-      });
-
+      await Piper.instantiatePhonemizer();
       console.log('[Piper] ✅ Piper Phonemize inicializado correctamente.');
     })().catch((err) => {
       Piper.preloadPromise = null;
@@ -449,6 +462,11 @@ export class Piper extends Capability<PiperBody> {
               descriptor.applyAllophoneMap ?? false
             );
             if (warmPhonemes.length > 0) {
+              const warmScales = [
+                descriptor.noiseScale ?? DEFAULT_VITS_NOISE_SCALE,
+                descriptor.lengthScale ?? DEFAULT_VITS_LENGTH_SCALE,
+                descriptor.noiseW ?? DEFAULT_VITS_NOISE_W,
+              ];
               const feeds: Record<string, any> = {
                 input: new ort.Tensor(
                   'int64',
@@ -460,7 +478,7 @@ export class Piper extends Capability<PiperBody> {
                   new BigInt64Array([BigInt(warmPhonemes.length)]),
                   [1]
                 ),
-                scales: new ort.Tensor('float32', new Float32Array([0.5, 1.0, 0.7]), [3]),
+                scales: new ort.Tensor('float32', new Float32Array(warmScales), [3]),
               };
               const isMultiSpeaker = (voiceSession.config.num_speakers ?? 1) > 1;
               if (
@@ -548,10 +566,15 @@ export class Piper extends Capability<PiperBody> {
         try {
           const warmPhonemes = await Piper.phonemizeTextToIds('hola', voiceSession.config.espeak?.voice ?? 'es', descriptor.applyAllophoneMap ?? false);
           if (warmPhonemes.length > 0) {
+            const warmScales = [
+              descriptor.noiseScale ?? DEFAULT_VITS_NOISE_SCALE,
+              descriptor.lengthScale ?? DEFAULT_VITS_LENGTH_SCALE,
+              descriptor.noiseW ?? DEFAULT_VITS_NOISE_W,
+            ];
             const feeds: Record<string, any> = {
               input: new ort.Tensor('int64', new BigInt64Array(warmPhonemes.map((id) => BigInt(id))), [1, warmPhonemes.length]),
               input_lengths: new ort.Tensor('int64', new BigInt64Array([BigInt(warmPhonemes.length)]), [1]),
-              scales: new ort.Tensor('float32', new Float32Array([0.5, 1.0, 0.7]), [3]),
+              scales: new ort.Tensor('float32', new Float32Array(warmScales), [3]),
             };
             const isMultiSpeaker = (voiceSession.config.num_speakers ?? 1) > 1;
             if (isMultiSpeaker && descriptor.speakerId !== undefined && descriptor.speakerId !== null) {
@@ -579,95 +602,128 @@ export class Piper extends Capability<PiperBody> {
     })();
   }
 
+  private static sanitizeSpanishPhonemeIds(rawIds: number[]): number[] {
+    // 1. Remapear alófonos/puntuación no convergida y filtrar estrictamente por la lista blanca de 38 IDs entrenados
+    //    (eliminando cualquier diacrítico foráneo ̃=141, oclusiva glotal ʔ=109 o marca ː=122 junto a su pad 0).
+    const mapped: number[] = [];
+    for (let i = 0; i < rawIds.length; i += 1) {
+      const orig = rawIds[i];
+      const id = SPANISH_ALLOPHONE_ID_MAP.get(orig) ?? orig;
+      if (TRAINED_SPANISH_PHONEME_IDS.has(id)) {
+        mapped.push(id);
+      } else if (i + 1 < rawIds.length && rawIds[i + 1] === 0) {
+        i += 1;
+      }
+    }
+
+    // 2. Sinalefa homosilábica en español: fusionar vocales idénticas átonas contiguas separadas por espacio
+    //    [v, 0, 3, 0, v, 0] -> [v, 0]. Elimina el hiato glotal artificial de eSpeak en clíticos ("me encanta",
+    //    "que esté", "de entre", "la amiga"), causante del quiebro tonal percibido como acento chino/asiático.
+    const sinalefaCleaned: number[] = [];
+    for (let i = 0; i < mapped.length; i += 1) {
+      const curr = mapped[i];
+      if (
+        (curr === 14 || curr === 18 || curr === 27) &&
+        i + 5 < mapped.length &&
+        mapped[i + 1] === 0 &&
+        mapped[i + 2] === 3 &&
+        mapped[i + 3] === 0 &&
+        mapped[i + 4] === curr &&
+        mapped[i + 5] === 0
+      ) {
+        sinalefaCleaned.push(curr, 0);
+        i += 5;
+        continue;
+      }
+      sinalefaCleaned.push(curr);
+    }
+    return sinalefaCleaned;
+  }
+
+  private static runSinglePhonemizeCall(
+    text: string,
+    espeakVoice: string,
+    applyAllophoneMap: boolean,
+  ): Promise<number[]> {
+    return new Promise<number[]>((resolve, reject) => {
+      let resolved = false;
+
+      Piper.phonemizeStdoutHandler = (output: string) => {
+        try {
+          const parsed = JSON.parse(output);
+          let ids: number[] = [];
+          if (Array.isArray(parsed.phoneme_ids)) {
+            ids = parsed.phoneme_ids;
+          } else if (Array.isArray(parsed)) {
+            for (const item of parsed) {
+              if (item?.phoneme_ids) {
+                ids.push(...item.phoneme_ids);
+              }
+            }
+          }
+
+          if (applyAllophoneMap) {
+            ids = Piper.sanitizeSpanishPhonemeIds(ids);
+          }
+
+          if (!resolved) {
+            resolved = true;
+            Piper.phonemizeStdoutHandler = null;
+            Piper.phonemizeStderrHandler = null;
+            resolve(ids);
+          }
+        } catch {
+          // Ignorar líneas no JSON emitidas por espeak
+        }
+      };
+
+      Piper.phonemizeStderrHandler = (errText: string) => {
+        console.warn('[Piper] phonemize stderr:', errText);
+      };
+
+      const payload = JSON.stringify([{ text: text.trim() }]);
+      try {
+        Piper.phonemizeCallCount += 1;
+        Piper.phonemizeInstance.callMain([
+          '-l',
+          espeakVoice,
+          '--input',
+          payload,
+          '--espeak_data',
+          '/espeak-ng-data',
+        ]);
+        if (!resolved) {
+          resolved = true;
+          Piper.phonemizeStdoutHandler = null;
+          Piper.phonemizeStderrHandler = null;
+          resolve([]);
+        }
+      } catch (err) {
+        if (!resolved) {
+          resolved = true;
+          Piper.phonemizeStdoutHandler = null;
+          Piper.phonemizeStderrHandler = null;
+          reject(err);
+        }
+      }
+    });
+  }
+
   private static async phonemizeTextToIds(text: string, espeakVoice: string, applyAllophoneMap: boolean): Promise<number[]> {
     if (!Piper.phonemizeInstance) return [];
 
-    // Serializar llamadas al runtime Emscripten para que stdout/print y callMain no colisionen
-    return (Piper.phonemizeMutex = Piper.phonemizeMutex.then(() => {
-      return new Promise<number[]>((resolve, reject) => {
-        let resolved = false;
-
-        Piper.phonemizeStdoutHandler = (output: string) => {
-          try {
-            const parsed = JSON.parse(output);
-            let ids: number[] = [];
-            if (Array.isArray(parsed.phoneme_ids)) {
-              ids = parsed.phoneme_ids;
-            } else if (Array.isArray(parsed)) {
-              for (const item of parsed) {
-                if (item?.phoneme_ids) {
-                  ids.push(...item.phoneme_ids);
-                }
-              }
-            }
-
-            if (applyAllophoneMap) {
-              ids = ids.map((id) => SPANISH_ALLOPHONE_ID_MAP.get(id) ?? id);
-            }
-
-            // Sinalefa homosilábica en español: fusionar vocales idénticas átonas contiguas separadas por espacio
-            // [v, 0, 3, 0, v, 0] -> [v, 0]. Elimina el hiato artificial de eSpeak en clíticos como "me encanta",
-            // "de entre", "la amiga" o "no odio", que generaba un quiebro tonal percibido como acento extranjero/asiático.
-            const sinalefaCleaned: number[] = [];
-            for (let i = 0; i < ids.length; i += 1) {
-              const curr = ids[i];
-              if (
-                (curr === 14 || curr === 18 || curr === 27) &&
-                i + 5 < ids.length &&
-                ids[i + 1] === 0 &&
-                ids[i + 2] === 3 &&
-                ids[i + 3] === 0 &&
-                ids[i + 4] === curr &&
-                ids[i + 5] === 0
-              ) {
-                sinalefaCleaned.push(curr, 0);
-                i += 5;
-                continue;
-              }
-              sinalefaCleaned.push(curr);
-            }
-            ids = sinalefaCleaned;
-
-            if (!resolved) {
-              resolved = true;
-              Piper.phonemizeStdoutHandler = null;
-              Piper.phonemizeStderrHandler = null;
-              resolve(ids);
-            }
-          } catch {
-            // Ignorar líneas no JSON emitidas por espeak
-          }
-        };
-
-        Piper.phonemizeStderrHandler = (errText: string) => {
-          console.warn('[Piper] phonemize stderr:', errText);
-        };
-
-        const payload = JSON.stringify([{ text: text.trim() }]);
-        try {
-          Piper.phonemizeInstance.callMain([
-            '-l',
-            espeakVoice,
-            '--input',
-            payload,
-            '--espeak_data',
-            '/espeak-ng-data',
-          ]);
-          if (!resolved) {
-            resolved = true;
-            Piper.phonemizeStdoutHandler = null;
-            Piper.phonemizeStderrHandler = null;
-            resolve([]);
-          }
-        } catch (err) {
-          if (!resolved) {
-            resolved = true;
-            Piper.phonemizeStdoutHandler = null;
-            Piper.phonemizeStderrHandler = null;
-            reject(err);
-          }
-        }
-      });
+    // Serializar llamadas al runtime Emscripten y reciclar preventivamente el heap WASM antes del límite C++ (~79 llamadas)
+    return (Piper.phonemizeMutex = Piper.phonemizeMutex.then(async () => {
+      if (Piper.phonemizeCallCount >= MAX_PHONEMIZE_CALLS_BEFORE_RESET) {
+        await Piper.instantiatePhonemizer();
+      }
+      try {
+        return await Piper.runSinglePhonemizeCall(text, espeakVoice, applyAllophoneMap);
+      } catch (err) {
+        console.warn('[Piper] ♻️ Reciclando instancia WASM de piper_phonemize tras fallo de heap y reintentando:', err);
+        await Piper.instantiatePhonemizer();
+        return await Piper.runSinglePhonemizeCall(text, espeakVoice, applyAllophoneMap);
+      }
     }));
   }
 
@@ -747,11 +803,11 @@ export class Piper extends Capability<PiperBody> {
     } else {
       console.log(`[Piper] 🔤 Fonemas (${ids.length}): "${text.slice(0, 40)}"`);
 
-      const noiseScale = DEFAULT_VITS_NOISE_SCALE;
-      const lengthScale = DEFAULT_VITS_LENGTH_SCALE;
-      const noiseW = DEFAULT_VITS_NOISE_W;
+      const noiseScale = descriptor.noiseScale ?? voice.config.inference?.noise_scale ?? DEFAULT_VITS_NOISE_SCALE;
+      const lengthScale = descriptor.lengthScale ?? voice.config.inference?.length_scale ?? DEFAULT_VITS_LENGTH_SCALE;
+      const noiseW = descriptor.noiseW ?? voice.config.inference?.noise_w ?? DEFAULT_VITS_NOISE_W;
       const sampleRate = voice.config.audio?.sample_rate ?? descriptor.sampleRate;
-      const interSentencePauseSamples = Math.floor(sampleRate * 0.065);
+      const interSentencePauseSamples = Math.floor(sampleRate * 0.075);
 
       const sentenceBlocks = Piper.splitSentencePhonemeIds(ids);
       const pcmChunks: Float32Array[] = [];
@@ -1014,49 +1070,49 @@ export class Piper extends Capability<PiperBody> {
     const source = audioCtx.createBufferSource();
     source.buffer = audioBuffer;
 
-    // Cadena de masterización vocal juvenil, fresca y limpia (22.05 kHz VITS):
-    // 1. Corte de subgraves y aspereza grave residual (100 Hz)
+    // Cadena de masterización de estudio calibrada para barítono cálido y sereno (F0 = 75–135 Hz, mediana ~105 Hz):
+    // 1. Filtro subsónico / DC (62 Hz) preservando íntegro el fundamental barítono (75–120 Hz) en cierres de frase
     const highpass = audioCtx.createBiquadFilter();
     highpass.type = 'highpass';
-    highpass.frequency.value = 100;
+    highpass.frequency.value = 62;
     highpass.Q.value = 0.707;
 
-    // 2. Atenuación de ronquera torácica grave en ataques de frase (~185 Hz)
-    const deRasp = audioCtx.createBiquadFilter();
-    deRasp.type = 'peaking';
-    deRasp.frequency.value = 185;
-    deRasp.Q.value = 1.1;
-    deRasp.gain.value = -1.5;
+    // 2. Cuerpo y calidez pectoral de estudio (~132 Hz, +1.2 dB) alineado con el registro original Gemini TTS
+    const warmBody = audioCtx.createBiquadFilter();
+    warmBody.type = 'peaking';
+    warmBody.frequency.value = 132;
+    warmBody.Q.value = 0.85;
+    warmBody.gain.value = 1.2;
 
-    // 3. Recorte anti-encajonamiento ("boxiness" en 340 Hz)
+    // 3. Limpieza anti-encajonamiento ("boxiness" en 355 Hz) por encima de los armónicos de pecho
     const deBox = audioCtx.createBiquadFilter();
     deBox.type = 'peaking';
-    deBox.frequency.value = 340;
-    deBox.Q.value = 1.2;
-    deBox.gain.value = -1.6;
+    deBox.frequency.value = 355;
+    deBox.Q.value = 1.25;
+    deBox.gain.value = -1.4;
 
     // 4. Atenuación quirúrgica de resonancia metálica/robótica de vocoder HiFi-GAN (~3.15 kHz)
     const deHarsh = audioCtx.createBiquadFilter();
     deHarsh.type = 'peaking';
     deHarsh.frequency.value = 3150;
-    deHarsh.Q.value = 1.6;
-    deHarsh.gain.value = -2.2;
+    deHarsh.Q.value = 1.55;
+    deHarsh.gain.value = -2.4;
 
-    // 5. Apertura de aire, frescura juvenil y articulación de consonantes (5.2 kHz – 10.5 kHz)
+    // 5. Aire sutil y dicción limpia (5.4 kHz, +0.9 dB) sin amplificar vibrato ni zumbido armónico de vocoder
     const airShelf = audioCtx.createBiquadFilter();
     airShelf.type = 'highshelf';
-    airShelf.frequency.value = 5200;
-    airShelf.gain.value = 2.6;
+    airShelf.frequency.value = 5400;
+    airShelf.gain.value = 0.9;
 
-    // 6. Anti-aliasing suave en el borde de Nyquist (10.5 kHz sobre 11.025 kHz)
+    // 6. Filtro sedoso anti-aliasing / anti-roboticidad en agudos extremos (9.8 kHz sobre 11.025 kHz)
     const lowpass = audioCtx.createBiquadFilter();
     lowpass.type = 'lowpass';
-    lowpass.frequency.value = 10500;
+    lowpass.frequency.value = 9800;
     lowpass.Q.value = 0.707;
 
     source.connect(highpass);
-    highpass.connect(deRasp);
-    deRasp.connect(deBox);
+    highpass.connect(warmBody);
+    warmBody.connect(deBox);
     deBox.connect(deHarsh);
     deHarsh.connect(airShelf);
     airShelf.connect(lowpass);

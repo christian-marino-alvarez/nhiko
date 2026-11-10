@@ -30,10 +30,12 @@ import type {
 import {
   llmStreamedResultSchema,
 } from '@nhiko/uca-llm/schema';
+import { createAssistantStreamDemux } from '../json-stream-demux.mjs';
 import {
   __ID__,
   SignalType,
   DataType,
+  DEFAULT_LANGUAGE,
   resolveSystemInstruction,
   type AssistantStatusValue,
 } from '../constants.mjs';
@@ -485,9 +487,15 @@ export class AssistantUca extends Uca<AssistantBody> {
         controller.close();
       },
     });
+    const effectiveLang = this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
+    const systemInstruction =
+      this.body?.systemInstruction ?? resolveSystemInstruction(effectiveLang);
+
     this.pulse(LlmSignalType.STREAM, {
       stream,
       intent: LlmIntent.CONVERSATIONAL,
+      systemInstruction,
+      language: effectiveLang,
     });
   }
 
@@ -623,10 +631,28 @@ export class AssistantUca extends Uca<AssistantBody> {
     const stream = payload?.stream;
     if (!stream) return;
 
+    const { speechStream, chatStream, actionsPromise } = createAssistantStreamDemux(stream);
+
+    // 1. Consumir speechStream para registrar speechText
+    let spokenAccumulated = '';
+    void (async () => {
+      try {
+        const speechReader = speechStream.getReader();
+        while (true) {
+          const { done, value } = await speechReader.read();
+          if (done) break;
+          spokenAccumulated += String(value ?? '');
+        }
+      } catch {
+        // Ignorar
+      }
+    })();
+
+    // 2. Consumir chatStream para sincronizar tokens hacia Session Storage para UI / PiP
     void (async () => {
       let accumulated = '';
       try {
-        const reader = stream.getReader();
+        const reader = chatStream.getReader();
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
@@ -654,12 +680,25 @@ export class AssistantUca extends Uca<AssistantBody> {
         const isSpeaking = this.body?.status === 'speaking' || (this as any).isVoiceStreaming;
         this.updateDisposition({
           status: isSpeaking ? 'speaking' : 'ready',
-          speechText: accumulated,
+          speechText: spokenAccumulated || accumulated,
         });
       } catch (err) {
         console.warn('[AssistantUca] Error consumiendo stream transformado de LLM:', err);
       }
     })();
+
+    // 3. Monitorear resolución de actions para despachar herramientas
+    void actionsPromise.then((actions) => {
+      if (actions.length === 0) return;
+      for (const act of actions) {
+        this.pulse(SignalType.CALL, {
+          callId: `call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          tool: act.tool,
+          arguments: act.params,
+          supported: true,
+        });
+      }
+    });
   }
 
   private handleLlmResponse(signal: Signal): void {

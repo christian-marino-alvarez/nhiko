@@ -653,16 +653,18 @@ export class LlmUca extends Uca<LlmBody> {
       payload?.intent,
       Boolean(payload?.tools?.length),
     );
+    const effectiveSystemInstruction = payload?.systemInstruction ?? this.body?.systemInstruction;
     this.updateDisposition({
       lastPrompt: prompt,
       resolvedDriver: driver,
       resolvedProvider: provider,
       activeStreamAccumulated: '',
+      systemInstruction: effectiveSystemInstruction,
       status: LlmStatus.STREAMING,
     });
     this.pulse(PromptApiSignalType.STREAM, {
       prompt,
-      systemInstruction: payload?.systemInstruction ?? this.body?.systemInstruction,
+      systemInstruction: effectiveSystemInstruction,
     });
   }
 
