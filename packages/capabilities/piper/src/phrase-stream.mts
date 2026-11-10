@@ -19,6 +19,10 @@ export function sanitizeForSpeech(text: string): string {
     .replace(/[*_#~>|]+/g, ' ')
     .replace(/^\s*[-•]\s+/gm, '')
     .replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, '')
+    // Normalizar grafías y diacríticos no estándar en lenguas romances a sus caracteres base legibles por fonetizador
+    .normalize('NFD')
+    .replace(/[\u0302\u030c\u030a\u030b\u0327\u0328]/g, '') // circunflejo, carón, anillo, etc.
+    .normalize('NFC')
     .replace(/\s+/g, ' ')
     .trim();
 }

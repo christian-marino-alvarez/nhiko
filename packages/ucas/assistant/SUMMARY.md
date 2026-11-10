@@ -70,7 +70,12 @@
 
 ## Innate System Directives (`DEFAULT_SYSTEM_INSTRUCTIONS`)
 - Custodiadas de forma innata y desacoplada en `constants.mts` por idioma (`es`, `en`, `de`, `fr`, `ja`), resueltas dinámicamente mediante `resolveSystemInstruction(lang)`.
-- Diseñadas y especializadas para síntesis neural de voz con Piper y personalidad altamente empática, serena, cálida y de energía positiva: transmite calma y acompañamiento sin estrés, prohíbe repetir coletillas o muletillas al inicio de cada respuesta (como "Sí, te escucho", "Dime", "¡Por supuesto!"), verbaliza números, precios y superficies en palabras completas ("doscientos cincuenta mil euros", "noventa metros cuadrados"), fija el nombre como "Niko", oraciones cortas con signos de puntuación estándar para pausas y entonación VITS, y prohibición estricta de Markdown, asteriscos, emojis, viñetas y paréntesis. SetupUca solo envía policy/intent/language, sin inyectar prompts.
+- Diseñadas bajo principios cognitivos ontológicos abstractos y sin determinismos procedurales ni listas negativas de palabras:
+  1. **Inmediatez comunicativa**: Ir al núcleo del mensaje con naturalidad y concisión, prescindiendo de fórmulas fijas, preámbulos o muletillas de apertura.
+  2. **Preservación léxica y toponímica**: Fidelidad absoluta a nombres propios, términos geográficos y barrios sin diacríticos ajenos.
+  3. **Adaptabilidad situacional**: Asimilación orgánica de interrupciones o pausas con serenidad y espontaneidad humana.
+  4. **Claridad numérica**: Verbalización íntegra de cantidades y superficies en palabras completas para síntesis fluida.
+  5. **Integridad acústica**: Lenguaje exclusivamente oral con puntuación estándar regulando las pausas de respiración VITS sin sintaxis visual, caracteres de marcado, símbolos ni paréntesis. SetupUca solo envía policy/intent/language, sin inyectar prompts.
 
 ## Scopes
 - **`./engine` (`AssistantUca`)**:
