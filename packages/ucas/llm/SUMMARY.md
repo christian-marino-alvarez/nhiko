@@ -31,6 +31,7 @@
 - `SignalType.SESSION_CREATED` = `"llm.session-created"` (notificación de sesión creada y lista)
 - `SignalType.RESPONSE` = `"llm.response"`
 - `SignalType.STREAM_CHUNK` = `"llm.stream-chunk"`
+- `SignalType.STREAMED` = `"llm.streamed"` (ReadableStream continuo transformado hacia AssistantUca)
 - `SignalType.CALL` = `"llm.call"`
 - `SignalType.TOKENS` = `"llm.tokens"`
 - `SignalType.ERROR` = `"llm.error"`
@@ -41,9 +42,10 @@
   - Inerva `Communication`, `StreamTransformer` y `PromptApiUca`.
   - Reacciona a `prompt-api.session-created` marcando la sesión activa como lista y orquesta `prompt-api.create-session` antes de emitir appends o streams.
   - Reacciona a `llm.stream`: consume exclusivamente el `ReadableStream` de entrada iterativamente. Por cada chunk parcial (`!chunk.isFinal`), efectúa un append al contexto (`prompt-api.append`); al recibir el chunk final (`chunk.isFinal === true`), ejecuta la inferencia en streaming (`prompt-api.stream`). Si ya existe un stream en ejecución (`status === STREAMING`), aborta reactivamente la inferencia previa mediante `prompt-api.abort` y cancelación de reader antes de iniciar la nueva. Invocaciones con prompt directo corresponden al input `llm.infer`.
-  - Reacciona a `prompt-api.streamed` consumiendo el `ReadableStream` de Prompt API y trazando cada chunk en consola.
+  - Reacciona a `prompt-api.streamed` canalizando el `ReadableStream` nativo hacia `StreamTransformer` (`stream-transformer.transform`).
+  - Reacciona a `stream-transformer.transformed` emitiendo un único pulso `llm.streamed` con el `ReadableStream<string>` transformado hacia `AssistantUca` (1 Handler = 1 Pulso), eliminando por completo la saturación del bus UCA con pulsos por token.
 - **`./engine/offscreen` (`OffscreenLlmUca`)**:
   - Corre directamente en el documento Offscreen.
   - Inerva `Communication`, `OffscreenStreamTransformer` y `OffscreenPromptApiUca` sin necesidad de saltos IPC entre Service Worker y Offscreen para el ciclo LLM.
   - Hereda el consumo reactivo de stream de `LlmUca`, procesando chunks parciales como appends y chunks finales como inferencia streaming.
-  - Reacciona a `prompt-api.streamed` consumiendo directamente el `ReadableStream` de `OffscreenPromptApiUca` y emitiendo deltas estables hacia AssistantUca.
+  - Reacciona a `prompt-api.streamed` canalizando hacia `StreamTransformer` y entregando el `ReadableStream` transformado hacia `AssistantUca` vía `llm.streamed`.

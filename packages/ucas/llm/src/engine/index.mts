@@ -18,8 +18,7 @@ import {
   DataType as StreamTransformerDataType,
 } from '@nhiko/capability-stream-transformer/engine';
 import type {
-  StreamTransformerChunkResult,
-  StreamTransformerCompleteResult,
+  StreamTransformerTransformedResult,
 } from '@nhiko/capability-stream-transformer/types';
 import {
   PromptApiUca,
@@ -71,6 +70,7 @@ import {
   llmSessionCreatedResultSchema,
   llmResponseResultSchema,
   llmStreamResultSchema,
+  llmStreamedResultSchema,
   llmToolCallResultSchema,
   llmTokensResultSchema,
   llmErrorResultSchema,
@@ -135,8 +135,7 @@ export class LlmUca extends Uca<LlmBody> {
       PromptApiSignalType.SESSION_CREATED,
       PromptApiSignalType.STREAMED,
       PromptApiSignalType.ERROR,
-      StreamTransformerSignalType.CHUNK,
-      StreamTransformerSignalType.COMPLETE,
+      StreamTransformerSignalType.TRANSFORMED,
     ],
     inputs: [
       {
@@ -248,16 +247,10 @@ export class LlmUca extends Uca<LlmBody> {
       },
       // Reacciones reactivas a StreamTransformer
       {
-        signal: StreamTransformerSignalType.CHUNK,
-        type: StreamTransformerDataType.CHUNK_RESULT,
-        description: 'Reacción a chunks procesados por StreamTransformer',
-        handler: LlmUca.prototype.handleStreamTransformerChunk,
-      },
-      {
-        signal: StreamTransformerSignalType.COMPLETE,
-        type: StreamTransformerDataType.COMPLETE_RESULT,
-        description: 'Reacción al stream completado por StreamTransformer',
-        handler: LlmUca.prototype.handleStreamTransformerComplete,
+        signal: StreamTransformerSignalType.TRANSFORMED,
+        type: StreamTransformerDataType.TRANSFORMED_RESULT,
+        description: 'Reacción al stream transformado por StreamTransformer',
+        handler: LlmUca.prototype.handleStreamTransformerTransformed,
       },
     ],
     outputs: [
@@ -290,6 +283,17 @@ export class LlmUca extends Uca<LlmBody> {
         type: DataType.STREAM_RESULT,
         schema: llmStreamResultSchema,
         description: 'Chunk incremental de texto en stream',
+      },
+      {
+        signal: SignalType.STREAMED,
+        type: DataType.STREAMED_RESULT,
+        schema: llmStreamedResultSchema,
+        description: 'ReadableStream continuo entregado a AssistantUca',
+      },
+      {
+        signal: StreamTransformerSignalType.TRANSFORM,
+        type: StreamTransformerDataType.TRANSFORM_PAYLOAD,
+        description: 'Canalizar stream hacia StreamTransformer',
       },
       {
         signal: SignalType.CALL,
@@ -546,7 +550,7 @@ export class LlmUca extends Uca<LlmBody> {
   private processPartialChunk(delta: string): boolean {
     if (!delta) return false;
 
-    if (this.body?.status === LlmStatus.STREAMING) {
+    if (this.body?.status === LlmStatus.STREAMING || this.body?.status === LlmStatus.INFERRING) {
       console.warn('[LlmUca] ⏳ Ignorando append durante streaming para evitar colisión en LanguageModel');
       return false;
     }
@@ -760,183 +764,54 @@ export class LlmUca extends Uca<LlmBody> {
     });
   }
 
-  private async handlePromptApiStreamed(signal: Signal): Promise<void> {
+  private handlePromptApiStreamed(signal: Signal): void {
     const payload = signal.value as PromptApiStreamedResult | undefined;
     const stream = payload?.stream;
     if (!stream) return;
 
-    const streamExecutionId = ++this.activeStreamExecutionId;
-    console.log('[LlmUca] 🌊 Stream recibido desde Prompt API. Emitiendo chunks hacia Assistant...');
-    let accumulated = '';
-    const hasRepetitionLoop = (text: string): boolean => {
-      if (text.length < 30) return false;
-      // Comprobar si los últimos 3 bloques de 8-20 caracteres son idénticos
-      for (let len = 8; len <= 35; len++) {
-        if (text.length >= len * 3) {
-          const part1 = text.slice(-len);
-          const part2 = text.slice(-len * 2, -len);
-          const part3 = text.slice(-len * 3, -len * 2);
-          if (part1 === part2 && part2 === part3) {
-            return true;
-          }
-        }
-      }
-      return false;
-    };
-
-    try {
-      if (Symbol.asyncIterator in stream) {
-        for await (const rawChunk of stream as AsyncIterable<string>) {
-          if (this.activeStreamExecutionId !== streamExecutionId) {
-            console.log('[LlmUca] ⏹️ Stream anterior abortado/descartado por nueva ejecución.');
-            return;
-          }
-          const chunkStr = String(rawChunk ?? '');
-          let delta = chunkStr;
-          if (chunkStr.startsWith(accumulated)) {
-            delta = chunkStr.slice(accumulated.length);
-            accumulated = chunkStr;
-          } else {
-            accumulated += chunkStr;
-          }
-
-          if (hasRepetitionLoop(accumulated)) {
-            console.warn('[LlmUca] ⚠️ Bucle degenerativo de repetición detectado en Gemini Nano. Abortando stream...');
-            break;
-          }
-
-          this.pulse(SignalType.STREAM_CHUNK, {
-            chunk: delta,
-            accumulated,
-            done: false,
-          });
-        }
-      } else {
-        const reader = (stream as ReadableStream<string>).getReader();
-        this.activePromptApiStreamReader = reader;
-        try {
-          while (true) {
-            if (this.activeStreamExecutionId !== streamExecutionId) {
-              console.log('[LlmUca] ⏹️ Reader anterior detenido por nueva ejecución.');
-              break;
-            }
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (this.activeStreamExecutionId !== streamExecutionId) {
-              console.log('[LlmUca] ⏹️ Chunks de reader anterior descartados.');
-              break;
-            }
-            const chunkStr = String(value ?? '');
-            let delta = chunkStr;
-            if (chunkStr.startsWith(accumulated)) {
-              delta = chunkStr.slice(accumulated.length);
-              accumulated = chunkStr;
-            } else {
-              accumulated += chunkStr;
-            }
-
-            if (hasRepetitionLoop(accumulated)) {
-              console.warn('[LlmUca] ⚠️ Bucle degenerativo de repetición detectado en Gemini Nano. Cancelando reader...');
-              await reader.cancel('Repetition loop detected');
-              break;
-            }
-
-            this.pulse(SignalType.STREAM_CHUNK, {
-              chunk: delta,
-              accumulated,
-              done: false,
-            });
-          }
-        } finally {
-          if (this.activePromptApiStreamReader === reader) {
-            this.activePromptApiStreamReader = null;
-          }
-          try {
-            reader.releaseLock();
-          } catch {
-            // Ignorar
-          }
-        }
-      }
-
-      if (this.activeStreamExecutionId !== streamExecutionId) {
-        console.log('[LlmUca] ⏹️ Evitando emisión de done para stream antiguo abortado.');
-        return;
-      }
-
-      this.pulse(SignalType.STREAM_CHUNK, {
-        chunk: '',
-        accumulated,
-        done: true,
-      });
-      this.updateDisposition({
-        lastResponse: accumulated,
-        status: LlmStatus.READY,
-      });
-      console.log('[LlmUca] ✅ Lectura de stream finalizada. Total:', accumulated);
-    } catch (err: any) {
-      if (err?.name === 'AbortError' || this.activeStreamExecutionId !== streamExecutionId) {
-        console.log('[LlmUca] ⏹️ Stream de Prompt API abortado intencionadamente.');
-        return;
-      }
-      console.error(
-        '[LlmUca] ❌ Error leyendo stream de Prompt API:',
-        err?.name,
-        err?.message,
-        err
-      );
-    }
+    console.log('[LlmUca] 🌊 Stream recibido desde Prompt API. Canalizando hacia StreamTransformer...');
+    this.pulse(StreamTransformerSignalType.TRANSFORM, {
+      stream,
+    });
   }
 
-  // --- Reacciones a StreamTransformer Capability ---
+  private handleStreamTransformerTransformed(signal: Signal): void {
+    const payload = signal.value as StreamTransformerTransformedResult | undefined;
+    const stream = payload?.stream;
+    if (!stream) return;
 
-  private handleStreamTransformerChunk(signal: Signal): void {
-    const payload = this.extractPayload<StreamTransformerChunkResult>(signal.value);
-    if (!payload) return;
+    console.log('[LlmUca] ✨ Stream transformado por StreamTransformer. Despachando llm.streamed hacia AssistantUca...');
 
-    if (payload.detectedToolCall) {
-      this.updateDisposition({
-        activeToolCall: {
-          callId: payload.streamId ?? 'call-fallback',
-          tool: payload.detectedToolCall.tool,
-          arguments: payload.detectedToolCall.arguments,
-          supported: payload.detectedToolCall.supported,
-          rawCallText: payload.detectedToolCall.rawCallText,
-        },
-        activeStreamAccumulated: payload.accumulatedText,
-        status: payload.isDone ? LlmStatus.READY : LlmStatus.STREAMING,
-      });
-    } else {
-      this.updateDisposition({
-        activeStreamAccumulated: payload.accumulatedText,
-        status: payload.isDone ? LlmStatus.READY : LlmStatus.STREAMING,
-      });
-    }
+    // Ramificar con tee() para que LlmUca actualice su disposition al completarse
+    const [consumerStream, monitorStream] = stream.tee();
+
+    void (async () => {
+      let accumulated = '';
+      try {
+        const reader = monitorStream.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          accumulated += String(value ?? '');
+        }
+        this.updateDisposition({
+          lastResponse: accumulated,
+          status: LlmStatus.READY,
+        });
+        this.pulse(SignalType.RESPONSE, {
+          text: accumulated,
+          status: 'complete',
+        });
+      } catch {
+        // Errores manejados en la rama principal de consumo
+      }
+    })();
+
+    this.pulse(SignalType.STREAMED, {
+      stream: consumerStream,
+    });
   }
 
-  private handleStreamTransformerComplete(signal: Signal): void {
-    const payload = this.extractPayload<StreamTransformerCompleteResult>(signal.value);
-    if (!payload) return;
-
-    if (payload.detectedToolCall) {
-      this.updateDisposition({
-        lastResponse: payload.accumulatedText,
-        activeToolCall: {
-          callId: payload.streamId ?? 'call-fallback',
-          tool: payload.detectedToolCall.tool,
-          arguments: payload.detectedToolCall.arguments,
-          supported: payload.detectedToolCall.supported,
-          rawCallText: payload.detectedToolCall.rawCallText,
-        },
-        status: LlmStatus.READY,
-      });
-    } else {
-      this.updateDisposition({
-        lastResponse: payload.accumulatedText,
-        status: LlmStatus.READY,
-      });
-    }
-  }
 
   private handlePromptApiError(signal: Signal): void {
     const payload = this.extractPayload<PromptApiErrorResult>(signal.value);

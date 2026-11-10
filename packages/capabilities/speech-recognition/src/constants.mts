@@ -8,6 +8,8 @@ export const SignalType = {
   START: 'speech-recognition.start',
   STOP: 'speech-recognition.stop',
   ABORT: 'speech-recognition.abort',
+  FEED_SPOKEN: 'speech-recognition.feed-spoken',
+  FEED_STREAM: 'speech-recognition.feed-stream',
   CHUNK: 'speech-recognition.chunk',
   STREAM: 'speech-recognition.stream',
   STARTED: 'speech-recognition.started',
@@ -21,6 +23,8 @@ export const DataType = {
   START_PAYLOAD: 'speech-recognition.start.payload',
   STOP_PAYLOAD: 'speech-recognition.stop.payload',
   ABORT_PAYLOAD: 'speech-recognition.abort.payload',
+  FEED_SPOKEN_PAYLOAD: 'speech-recognition.feed-spoken.payload',
+  FEED_STREAM_PAYLOAD: 'speech-recognition.feed-stream.payload',
   RAW_CHUNK_RESULT: 'speech-recognition.chunk.raw',
   STREAM_RESULT: 'speech-recognition.stream.result',
   STARTED_RESULT: 'speech-recognition.started.result',
@@ -34,4 +38,3 @@ export const DEFAULT_LANGUAGE = 'es-ES';
 export const DEFAULT_CONTINUOUS = true;
 export const DEFAULT_INTERIM_RESULTS = true;
 export const DEFAULT_MAX_ALTERNATIVES = 1;
-

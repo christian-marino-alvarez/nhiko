@@ -54,6 +54,8 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     'Ejecutar Chrome Built-in AI LanguageModel en el contexto DOM del documento Offscreen';
 
   private activeSession: any = null;
+  private activeSystemInstruction: string | undefined = undefined;
+  private activeSessionLanguage: string | undefined = undefined;
   private sessionOpChain: Promise<void> = Promise.resolve();
   private unsubscribeListeners: Array<() => void> = [];
   private activeAbortController: AbortController | null = null;
@@ -400,7 +402,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       }
 
       const targetLang = this.resolveLanguage();
-      this.activeSession = await lmApi.create({
+      const probeSession = await lmApi.create({
         expectedInputs: [{ type: 'text', languages: [targetLang] }],
         expectedOutputs: [{ type: 'text', languages: [targetLang] }],
         monitor: (m: any) => {
@@ -413,6 +415,18 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
           });
         },
       });
+
+      // La sesión de descarga/monitoreo no tiene el systemPrompt configurado.
+      // Se destruye inmediatamente para forzar que CREATE_SESSION inicialice
+      // la sesión definitiva con el systemPrompt y directivas idiomáticas reales.
+      try {
+        probeSession.destroy?.();
+      } catch {
+        // Ignorar
+      }
+      this.activeSession = null;
+      this.activeSystemInstruction = undefined;
+      this.activeSessionLanguage = undefined;
 
       const readyRes = { loaded: 100, total: 100, percentage: 100 };
       await writeSignal('prompt-api.progress', readyRes);
@@ -431,8 +445,13 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   private async executeCreateSession(payload: PromptApiCreateSessionPayload): Promise<void> {
     return this.queueSessionOp(async () => {
       try {
-        if (this.activeSession && !(payload as any)?.force) {
-          console.log('[OffscreenPromptApi] ℹ️ Sesión ya activa en LanguageModel. Reutilizando instancia existente sin destruirla.');
+        const targetLang = this.resolveLanguage(payload.language);
+        const hasMatchingInstruction =
+          this.activeSystemInstruction === payload.systemInstruction &&
+          this.activeSessionLanguage === targetLang;
+
+        if (this.activeSession && hasMatchingInstruction && !(payload as any)?.force) {
+          console.log('[OffscreenPromptApi] ℹ️ Sesión ya activa en LanguageModel con el mismo systemPrompt e idioma. Reutilizando instancia existente sin destruirla.');
           const res: PromptApiSessionCreatedResult = {
             created: true,
             timestamp: Date.now(),
@@ -450,13 +469,14 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
             // Ignorar error al destruir
           }
           this.activeSession = null;
+          this.activeSystemInstruction = undefined;
+          this.activeSessionLanguage = undefined;
         }
         const lmApi = this.getLanguageModelApi();
         if (!lmApi?.create) {
           throw new Error('Chrome Built-in AI LanguageModel no está disponible en este entorno');
         }
 
-        const targetLang = this.resolveLanguage(payload.language);
         console.log('[OffscreenPromptApi] 🏗️ Creando sesión de LanguageModel coordinada por LLM:', { ...payload, language: targetLang });
         this.activeSession = await lmApi.create({
           expectedInputs: [{ type: 'text', languages: [targetLang] }],
@@ -465,6 +485,9 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
           temperature: payload.temperature ?? 0.3,
           topK: payload.topK ?? 3,
         });
+
+        this.activeSystemInstruction = payload.systemInstruction;
+        this.activeSessionLanguage = targetLang;
 
         // Warmup: ejecutar primer append para precalentar GPU/Metal y compilar contexto
         try {
@@ -645,6 +668,8 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         // Ignorar error al destruir
       }
       this.activeSession = null;
+      this.activeSystemInstruction = undefined;
+      this.activeSessionLanguage = undefined;
     }
   }
 }

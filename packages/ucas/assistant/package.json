@@ -16,6 +16,7 @@
     "@nhiko/capability-communication": "*",
     "@nhiko/capability-speech-recognition": "*",
     "@nhiko/uca-llm": "*",
+    "@nhiko/uca-voice": "*",
     "zod": "*"
   }
 }

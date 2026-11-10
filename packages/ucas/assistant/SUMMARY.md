@@ -9,7 +9,8 @@
   - `Communication` (`@nhiko/capability-communication/engine` / `engine/offscreen` / `pages`)
   - `LlmUca` (`@nhiko/uca-llm/engine` / `engine/offscreen`)
   - `OffscreenSpeechRecognition` (`@nhiko/capability-speech-recognition/engine/offscreen`, en Offscreen)
-- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.3`, `@nhiko/capability-communication@*`, `@nhiko/uca-llm@*`, `@nhiko/capability-speech-recognition@*`
+  - `OffscreenVoiceUca` (`@nhiko/uca-voice/engine/offscreen`, en Offscreen)
+- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.3`, `@nhiko/capability-communication@*`, `@nhiko/uca-llm@*`, `@nhiko/capability-speech-recognition@*`, `@nhiko/uca-voice@*`
 - **AIM**: Gestionar las acciones, habla, navegación y pensamiento del asistente cognitivo tanto en Engine como en Offscreen (ejecución autónoma y persistente) y Pages (proxy reactivo vía Session Storage)
 
 ## Catalogs
@@ -40,6 +41,7 @@
 - `SignalType.LISTEN` = `"assistant.listen"`
 - `SignalType.APPEND` = `"assistant.append"`
 - `LlmSignalType.SESSION_CREATED` = `"llm.session-created"`
+- `LlmSignalType.STREAMED` = `"llm.streamed"` (reemplaza a stream-chunk, consumiendo ReadableStream transformado)
 
 ### Salidas de estado y ciclo de vida (Outputs):
 - `SignalType.SUITABILITY` = `"assistant.suitability"`
@@ -62,6 +64,7 @@
 - `SignalType.LISTENED` = `"assistant.listened"`
 - `SignalType.CALL` = `"assistant.call"`
 - `SignalType.ERROR` = `"assistant.error"`
+- `SpeechRecognitionSignalType.FEED_SPOKEN` = `"speech-recognition.feed-spoken"`
 - `LlmSignalType.STREAM` = `"llm.stream"`
 - `LlmSignalType.CREATE_SESSION` = `"llm.create-session"`
 
@@ -69,12 +72,14 @@
 - **`./engine` (`AssistantUca`)**:
   - Corre en el Service Worker.
   - Inerva `LlmUca` y `Communication`.
+  - Recibe el stream transformado de LLM (`llm.streamed`) consumiendo el `ReadableStream` para emitir `assistant.stream` localmente y sincronizar con Session Storage mediante throttling.
 - **`./engine/offscreen` (`OffscreenAssistantUca`)**:
   - Corre en el documento Offscreen con acceso completo al DOM Window (Prompt API nativo o WASM).
-  - Inerva `OffscreenLlmUca`, `Communication` y `OffscreenSpeechRecognition`.
+  - Inerva `OffscreenLlmUca`, `Communication`, `OffscreenSpeechRecognition` y `OffscreenVoiceUca`.
   - Mapea de forma unificada `communication.changed` multiplexando eventos de Session Storage (`assistant.check-suitability`, `assistant.configure`, `assistant.download`, `assistant.prepare`, `assistant.listen`) para garantizar que `uca-core` no descarte puertos subsiguientes.
   - Al recibir `assistant.listen`, emite `speech-recognition.start` hacia `OffscreenSpeechRecognition`.
-  - Recibe `speech-recognition.stream` y lo transforma con un `TransformStream`. Emite `assistant.transcript` hacia Communication para el Document PiP y discrimina los chunks entre parciales y finales (`isFinal`), compartiendo el `ReadableStream` resultante hacia `OffscreenLlmUca` mediante `llm.stream`. OffscreenAssistant ya no consume el stream ni emite señales discretas `llm.append`.
+  - Recibe `speech-recognition.stream` (previamente purgado de autoescucha en origen mediante `EchoFilterTransformStream` en `SpeechRecognition`) y lo canaliza hacia el LLM.
+  - Al recibir el stream transformado del LLM (`llm.streamed`), transiciona la disposición a `status: 'speaking'` y ramifica el `ReadableStream<string>` nativo mediante `stream.tee()` en `[voiceStream, uiStream]`. Despacha inmediatamente `voiceStream` hacia `OffscreenVoiceUca` (`voice.stream`), y consume `uiStream` de forma asíncrona para registrar y alimentar frases a `SpeechRecognition` (`speech-recognition.feed-spoken`) y sincronizar los tokens con la ventana flotante PiP (`assistant.stream`), cumpliendo estrictamente el invariante 1 Handler = 1 Pulso sin contención de lectores. Al completarse la locución física en el driver (`voice.spoken`), transiciona nuevamente a `status: 'listening'` y emite `assistant.spoken`, notificando a `SpeechRecognition` el cese de habla para activar la ventana residual de enfriamiento.
 - **`./pages` (`PagesAssistantUca`)**:
   - Corre en páginas de la extensión (ej. Setup o futuro PiP).
   - Inerva `Communication` y actúa como puente desacoplado hacia `OffscreenAssistantUca`.

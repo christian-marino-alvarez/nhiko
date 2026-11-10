@@ -1,7 +1,5 @@
 import {
   Capability,
-  onDispositionEqual,
-  onDispositionPresent,
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
@@ -13,72 +11,19 @@ import {
 } from '../constants.mjs';
 import {
   streamTransformerPayloadSchema,
-  streamTransformerChunkResultSchema,
-  streamTransformerCompleteResultSchema,
+  streamTransformerTransformedResultSchema,
   streamTransformerErrorResultSchema,
   streamTransformerBodySchema,
 } from '../schema.mjs';
 import type {
   StreamTransformerBody,
   StreamTransformerPayload,
-  StreamTransformerParsedToolCall,
 } from '../types.mjs';
 
 /**
- * Helper para parsear bloques de fallback tool calling en texto acumulado:
- * Formatos soportados:
- * 1. ```json { "tool": "name", "arguments": { ... } } ```
- * 2. {"tool": "name", "arguments": { ... }}
- * 3. [CALL: toolName(arg1=val1)]
- */
-function extractFallbackToolCall(text: string): StreamTransformerParsedToolCall | undefined {
-  if (!text) return undefined;
-
-  // 1. Intentar bloque JSON explícito o markdown
-  const jsonMatch = text.match(/```(?:json)?\s*(\{[\s\S]*?"tool"[\s\S]*?\})\s*```/) ??
-                    text.match(/(\{[\s\S]*?"tool"\s*:\s*"[^"]+"[\s\S]*?\})/);
-  if (jsonMatch && jsonMatch[1]) {
-    try {
-      const parsed = JSON.parse(jsonMatch[1]);
-      if (typeof parsed.tool === 'string') {
-        return {
-          tool: parsed.tool,
-          arguments: (parsed.arguments && typeof parsed.arguments === 'object') ? parsed.arguments : {},
-          supported: false,
-          rawCallText: jsonMatch[1],
-        };
-      }
-    } catch {
-      // Stream todavía incompleto o JSON parcial
-    }
-  }
-
-  // 2. Intentar formato de llamada directa por comandos tipo CALL: tool(args)
-  const callMatch = text.match(/\[CALL:\s*([a-zA-Z0-9_-]+)\s*(?:\(([\s\S]*?)\))?\]/);
-  if (callMatch && callMatch[1]) {
-    let argsObj: Record<string, unknown> = {};
-    if (callMatch[2]) {
-      try {
-        argsObj = JSON.parse(`{${callMatch[2]}}`);
-      } catch {
-        argsObj = { raw: callMatch[2] };
-      }
-    }
-    return {
-      tool: callMatch[1],
-      arguments: argsObj,
-      supported: false,
-      rawCallText: callMatch[0],
-    };
-  }
-
-  return undefined;
-}
-
-/**
  * StreamTransformer Capability (`@nhiko/capability-stream-transformer`).
- * Procesa chunks de stream en tiempo real, acumulando texto, detectando completitud
- * y aislando llamadas a herramientas cuando el driver no las soporta nativamente.
+ * Procesa streams continuos en tiempo real mediante Web Streams, normalizando deltas
+ * y aislando bucles degenerativos de repetición.
  */
 export class StreamTransformer extends Capability<StreamTransformerBody> {
   static readonly __ID__ = __ID__;
@@ -101,16 +46,10 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
     ],
     outputs: [
       {
-        signal: SignalType.CHUNK,
-        type: DataType.CHUNK_RESULT,
-        schema: streamTransformerChunkResultSchema,
-        description: 'Chunk clasificado e individual emitido',
-      },
-      {
-        signal: SignalType.COMPLETE,
-        type: DataType.COMPLETE_RESULT,
-        schema: streamTransformerCompleteResultSchema,
-        description: 'Stream completado con texto acumulado y posible tool call detectado',
+        signal: SignalType.TRANSFORMED,
+        type: DataType.TRANSFORMED_RESULT,
+        schema: streamTransformerTransformedResultSchema,
+        description: 'ReadableStream continuo transformado',
       },
       {
         signal: SignalType.ERROR,
@@ -127,57 +66,99 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
 
   // --- Handlers de entrada (1 Handler = 1 Pulso / Mutación Atómica) ---
 
-  private handleTransform(signal: Signal): void {
-    const payload = this.extractPayload<StreamTransformerPayload>(signal.value);
-    if (!payload) return;
+  private createTransformedStream(
+    sourceStream: ReadableStream<string> | AsyncIterable<string>,
+  ): ReadableStream<string> {
+    let accumulated = '';
+    const hasRepetitionLoop = (text: string): boolean => {
+      if (text.length < 30) return false;
+      for (let len = 8; len <= 35; len++) {
+        if (text.length >= len * 3) {
+          const part1 = text.slice(-len);
+          const part2 = text.slice(-len * 2, -len);
+          const part3 = text.slice(-len * 3, -len * 2);
+          if (part1 === part2 && part2 === part3) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
 
-    const streamId = payload.streamId ?? this.body?.activeStreamId ?? 'default';
-    const isNewStream = streamId !== this.body?.activeStreamId;
-    const prevAccumulated = isNewStream ? '' : (this.body?.accumulatedText ?? '');
+    return new ReadableStream<string>({
+      start: async (controller) => {
+        try {
+          if (Symbol.asyncIterator in sourceStream) {
+            for await (const rawChunk of sourceStream as AsyncIterable<string>) {
+              const chunkStr = String(rawChunk ?? '');
+              let delta = chunkStr;
+              if (chunkStr.startsWith(accumulated)) {
+                delta = chunkStr.slice(accumulated.length);
+                accumulated = chunkStr;
+              } else {
+                accumulated += chunkStr;
+              }
 
-    let delta = payload.chunk ?? '';
-    let accumulated = payload.accumulated ?? (prevAccumulated + delta);
+              if (hasRepetitionLoop(accumulated)) {
+                console.warn('[StreamTransformer] ⚠️ Bucle degenerativo detectado en LLM. Cortando stream...');
+                break;
+              }
 
-    if (payload.accumulated !== undefined && !payload.chunk) {
-      delta = payload.accumulated.startsWith(prevAccumulated)
-        ? payload.accumulated.slice(prevAccumulated.length)
-        : payload.accumulated;
-    }
+              if (delta) {
+                controller.enqueue(delta);
+              }
+            }
+          } else {
+            const reader = (sourceStream as ReadableStream<string>).getReader();
+            try {
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                const chunkStr = String(value ?? '');
+                let delta = chunkStr;
+                if (chunkStr.startsWith(accumulated)) {
+                  delta = chunkStr.slice(accumulated.length);
+                  accumulated = chunkStr;
+                } else {
+                  accumulated += chunkStr;
+                }
 
-    const isDone = Boolean(payload.done);
+                if (hasRepetitionLoop(accumulated)) {
+                  console.warn('[StreamTransformer] ⚠️ Bucle degenerativo detectado en LLM. Cortando stream...');
+                  await reader.cancel('Repetition loop');
+                  break;
+                }
 
-    let detectedCall: StreamTransformerParsedToolCall | undefined = isNewStream
-      ? undefined
-      : this.body?.parsedToolCall;
-    if (payload.expectToolCall || !detectedCall) {
-      detectedCall = extractFallbackToolCall(accumulated);
-    }
-
-    this.updateDisposition({
-      activeStreamId: streamId,
-      accumulatedText: accumulated,
-      parsedToolCall: detectedCall,
-      isComplete: isDone,
-    });
-
-    this.pulse(SignalType.CHUNK, {
-      deltaText: delta,
-      accumulatedText: accumulated,
-      isDone,
-      streamId,
-      detectedToolCall: detectedCall,
+                if (delta) {
+                  controller.enqueue(delta);
+                }
+              }
+            } finally {
+              reader.releaseLock();
+            }
+          }
+          controller.close();
+        } catch (err) {
+          controller.error(err);
+        }
+      },
     });
   }
 
-  // --- Reacciones Encadenadas Desacopladas con Decoradores ---
-
-  @onDispositionEqual('isComplete', true)
-  private onStreamComplete(): void {
-    this.pulse(SignalType.COMPLETE, {
-      accumulatedText: this.body?.accumulatedText ?? '',
-      streamId: this.body?.activeStreamId,
-      detectedToolCall: this.body?.parsedToolCall,
-    });
+  private handleTransform(signal: Signal): void {
+    const payload = this.extractPayload<StreamTransformerPayload>(signal.value);
+    if (payload?.stream) {
+      const streamId = payload.streamId ?? this.body?.activeStreamId ?? 'default';
+      const transformedStream = this.createTransformedStream(payload.stream);
+      this.updateDisposition({
+        activeStreamId: streamId,
+        isComplete: false,
+      });
+      this.pulse(SignalType.TRANSFORMED, {
+        stream: transformedStream,
+        streamId,
+      });
+    }
   }
 }
 

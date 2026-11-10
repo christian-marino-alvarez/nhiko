@@ -23,10 +23,13 @@ import {
 } from '@nhiko/uca-llm/constants';
 import type {
   LlmProgressResult,
-  LlmStreamResult,
+  LlmStreamedResult,
   LlmResponseResult,
   LlmToolCall,
 } from '@nhiko/uca-llm/types';
+import {
+  llmStreamedResultSchema,
+} from '@nhiko/uca-llm/schema';
 import {
   __ID__,
   SignalType,
@@ -116,7 +119,7 @@ export class AssistantUca extends Uca<AssistantBody> {
       LlmSignalType.STATUS,
       LlmSignalType.PROGRESS,
       LlmSignalType.RESPONSE,
-      LlmSignalType.STREAM_CHUNK,
+      LlmSignalType.STREAMED,
       LlmSignalType.CALL,
       LlmSignalType.ERROR,
     ],
@@ -218,10 +221,11 @@ export class AssistantUca extends Uca<AssistantBody> {
         handler: AssistantUca.prototype.handleLlmResponse,
       },
       {
-        signal: LlmSignalType.STREAM_CHUNK,
-        type: LlmDataType.STREAM_RESULT,
-        description: 'Reaccionar a los chunks de stream en tiempo real del LLM',
-        handler: AssistantUca.prototype.handleLlmStreamChunk,
+        signal: LlmSignalType.STREAMED,
+        type: LlmDataType.STREAMED_RESULT,
+        schema: llmStreamedResultSchema,
+        description: 'Reaccionar al ReadableStream transformado emitido por el LLM',
+        handler: (AssistantUca.prototype as any).handleLlmStreamed,
       },
       {
         signal: LlmSignalType.CALL,
@@ -565,18 +569,7 @@ export class AssistantUca extends Uca<AssistantBody> {
   private lastStreamSyncTime = 0;
   private pendingStreamSyncTimer: any = null;
 
-  private handleLlmStreamChunk(signal: Signal): void {
-    const payload = this.extractPayload<LlmStreamResult>(signal.value);
-    if (!payload) return;
-
-    // Emisión local inmediata en el bus
-    this.pulse(SignalType.STREAM, {
-      chunk: payload.chunk,
-      accumulated: payload.accumulated,
-      done: payload.done,
-    });
-
-    // Throttling de sincronización a Session Storage para no saturar IPC
+  private syncStreamToStorage(chunk: string, accumulated: string, done: boolean): void {
     const now = Date.now();
     const THROTTLE_MS = 80;
 
@@ -589,14 +582,14 @@ export class AssistantUca extends Uca<AssistantBody> {
       this.pulse(CommunicationSignalType.SET, {
         event: 'assistant.stream',
         value: {
-          chunk: payload.chunk,
-          accumulated: payload.accumulated,
-          done: payload.done,
+          chunk,
+          accumulated,
+          done,
         },
       });
     };
 
-    if (payload.done) {
+    if (done) {
       emitToStorage();
     } else if (now - this.lastStreamSyncTime >= THROTTLE_MS) {
       emitToStorage();
@@ -605,11 +598,50 @@ export class AssistantUca extends Uca<AssistantBody> {
         emitToStorage();
       }, THROTTLE_MS - (now - this.lastStreamSyncTime));
     }
+  }
 
-    this.updateDisposition({
-      status: payload.done ? 'ready' : 'typing',
-      speechText: payload.accumulated,
-    });
+  protected handleLlmStreamed(signal: Signal): void {
+    const payload = this.extractPayload<LlmStreamedResult>(signal.value);
+    const stream = payload?.stream;
+    if (!stream) return;
+
+    void (async () => {
+      let accumulated = '';
+      try {
+        const reader = stream.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const chunk = String(value ?? '');
+          accumulated += chunk;
+
+          // Emisión local inmediata en el bus
+          this.pulse(SignalType.STREAM, {
+            chunk,
+            accumulated,
+            done: false,
+          });
+
+          // Throttling de sincronización a Session Storage para no saturar IPC
+          this.syncStreamToStorage(chunk, accumulated, false);
+        }
+
+        this.pulse(SignalType.STREAM, {
+          chunk: '',
+          accumulated,
+          done: true,
+        });
+        this.syncStreamToStorage('', accumulated, true);
+
+        const isSpeaking = this.body?.status === 'speaking' || (this as any).isVoiceStreaming;
+        this.updateDisposition({
+          status: isSpeaking ? 'speaking' : 'ready',
+          speechText: accumulated,
+        });
+      } catch (err) {
+        console.warn('[AssistantUca] Error consumiendo stream transformado de LLM:', err);
+      }
+    })();
   }
 
   private handleLlmResponse(signal: Signal): void {

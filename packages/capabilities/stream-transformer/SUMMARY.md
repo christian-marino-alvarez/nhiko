@@ -11,3 +11,11 @@
 ## Scopes
 - **`./engine` (`StreamTransformer`)**: En Service Worker.
 - **`./engine/offscreen` (`OffscreenStreamTransformer`)**: En documento Offscreen.
+
+## Signal Contract (`SignalType`)
+### Inputs:
+- `SignalType.TRANSFORM` = `"stream-transformer.transform"`: Procesa y normaliza un `ReadableStream<string>` completo.
+
+### Outputs:
+- `SignalType.TRANSFORMED` = `"stream-transformer.transformed"`: Emite el `ReadableStream<string>` transformado de forma continua (normalizando deltas y aislando bucles degenerativos).
+- `SignalType.ERROR` = `"stream-transformer.error"`: Notifica errores en el procesamiento del stream.

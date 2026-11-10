@@ -13,6 +13,22 @@ export const speechRecognitionStopPayloadSchema = z.object({}).optional();
 
 export const speechRecognitionAbortPayloadSchema = z.object({}).optional();
 
+export const speechRecognitionFeedSpokenPayloadSchema = z
+  .object({
+    text: z.string().optional(),
+    isSpeaking: z.boolean().optional(),
+    durationMs: z.number().optional(),
+    timestamp: z.number().optional(),
+  })
+  .optional();
+
+export const speechRecognitionFeedStreamPayloadSchema = z.object({
+  stream: z.custom<ReadableStream<string>>(
+    (val) => typeof val === 'object' && val !== null && 'getReader' in val,
+    { message: 'Debe ser una instancia de ReadableStream' }
+  ),
+});
+
 export const speechRecognitionChunkResultSchema = z.object({
   delta: z.string(),
   text: z.string().optional(),
@@ -64,4 +80,3 @@ export const speechRecognitionBodySchema = z.object({
   lastDelta: transcriptDeltaSchema.optional(),
   lastError: z.string().optional(),
 });
-

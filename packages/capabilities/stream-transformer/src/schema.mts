@@ -8,25 +8,17 @@ export const streamTransformerParsedToolCallSchema = z.object({
 });
 
 export const streamTransformerPayloadSchema = z.object({
-  chunk: z.string(),
+  chunk: z.string().optional(),
   accumulated: z.string().optional(),
   done: z.boolean().optional(),
   streamId: z.string().optional(),
   expectToolCall: z.boolean().optional(),
+  stream: z.custom<ReadableStream<string> | AsyncIterable<string>>().optional(),
 });
 
-export const streamTransformerChunkResultSchema = z.object({
-  deltaText: z.string(),
-  accumulatedText: z.string(),
-  isDone: z.boolean(),
+export const streamTransformerTransformedResultSchema = z.object({
+  stream: z.custom<ReadableStream<string>>(),
   streamId: z.string().optional(),
-  detectedToolCall: streamTransformerParsedToolCallSchema.optional(),
-});
-
-export const streamTransformerCompleteResultSchema = z.object({
-  accumulatedText: z.string(),
-  streamId: z.string().optional(),
-  detectedToolCall: streamTransformerParsedToolCallSchema.optional(),
 });
 
 export const streamTransformerErrorResultSchema = z.object({

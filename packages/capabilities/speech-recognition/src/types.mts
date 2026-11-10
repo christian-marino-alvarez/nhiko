@@ -3,6 +3,8 @@ import type {
   speechRecognitionStartPayloadSchema,
   speechRecognitionStopPayloadSchema,
   speechRecognitionAbortPayloadSchema,
+  speechRecognitionFeedSpokenPayloadSchema,
+  speechRecognitionFeedStreamPayloadSchema,
   speechRecognitionRawChunkResultSchema,
   transcriptDeltaSchema,
   speechRecognitionStreamResultSchema,
@@ -20,6 +22,12 @@ export type SpeechRecognitionStopPayload = z.infer<
 >;
 export type SpeechRecognitionAbortPayload = z.infer<
   typeof speechRecognitionAbortPayloadSchema
+>;
+export type SpeechRecognitionFeedSpokenPayload = z.infer<
+  typeof speechRecognitionFeedSpokenPayloadSchema
+>;
+export type SpeechRecognitionFeedStreamPayload = z.infer<
+  typeof speechRecognitionFeedStreamPayloadSchema
 >;
 export type SpeechRecognitionRawChunkResult = z.infer<
   typeof speechRecognitionRawChunkResultSchema
@@ -40,4 +48,3 @@ export type SpeechRecognitionErrorResult = z.infer<
 export type SpeechRecognitionBody = z.infer<
   typeof speechRecognitionBodySchema
 >;
-

@@ -1,0 +1,22 @@
+{
+  "name": "@nhiko/capability-web-speech",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.mts",
+    "./index": "./src/index.mts",
+    "./pages": "./src/pages/index.mts",
+    "./engine/offscreen": "./src/engine/offscreen.mts",
+    "./offscreen": "./src/engine/offscreen.mts",
+    "./constants": "./src/constants.mts",
+    "./schema": "./src/schema.mts",
+    "./types": "./src/types.mts"
+  },
+  "peerDependencies": {
+    "@christian-marino-alvarez/uca-core": "*",
+    "zod": "*"
+  }
+}
+

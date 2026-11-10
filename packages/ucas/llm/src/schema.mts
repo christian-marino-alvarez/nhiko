@@ -172,6 +172,10 @@ export const llmStreamResultSchema = z.object({
   done: z.boolean(),
 });
 
+export const llmStreamedResultSchema = z.object({
+  stream: z.custom<ReadableStream<string>>(),
+});
+
 export const llmToolCallResultSchema = z.object({
   callId: z.string(),
   tool: z.string(),

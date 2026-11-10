@@ -208,6 +208,10 @@ export interface LlmStreamResult {
   done: boolean;
 }
 
+export interface LlmStreamedResult {
+  stream: ReadableStream<string>;
+}
+
 export interface LlmToolCallResult {
   callId: string;
   tool: string;

@@ -32,6 +32,8 @@ export interface SetupBody {
   modelAvailable?: boolean;
   modelReady?: boolean;
   micGranted?: boolean;
+  voiceConfigured?: boolean;
+  selectedVoice?: any;
   streamText?: string;
   suitability?: AssistantSuitabilityResult;
 }

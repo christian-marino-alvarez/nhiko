@@ -1,4 +1,4 @@
-import { type Cooky, type Signal } from '@christian-marino-alvarez/uca-core';
+import { type Cooky, type Signal, onDispositionEqual } from '@christian-marino-alvarez/uca-core';
 import {
   Communication,
   SignalType as CommunicationSignalType,
@@ -8,14 +8,18 @@ import type { ChangedPayload } from '@nhiko/capability-communication/types';
 import { OffscreenLlmUca } from '@nhiko/uca-llm/engine/offscreen';
 import {
   SignalType as LlmSignalType,
+  DataType as LlmDataType,
   LlmIntent,
 } from '@nhiko/uca-llm/constants';
+import type { LlmStreamedResult } from '@nhiko/uca-llm/types';
 import { OffscreenSpeechRecognition } from '@nhiko/capability-speech-recognition/engine/offscreen';
 import { SignalType as SpeechRecognitionSignalType } from '@nhiko/capability-speech-recognition/constants';
 import type {
   SpeechRecognitionStreamResult,
   TranscriptDelta,
 } from '@nhiko/capability-speech-recognition/types';
+import { OffscreenVoiceUca } from '@nhiko/uca-voice/engine/offscreen';
+import { SignalType as VoiceSignalType } from '@nhiko/uca-voice/constants';
 import { AssistantUca as BaseAssistantUca } from './index.mjs';
 import { SignalType } from '../constants.mjs';
 import type {
@@ -44,9 +48,14 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       SpeechRecognitionSignalType.STARTED,
       SpeechRecognitionSignalType.STOPPED,
       SpeechRecognitionSignalType.ERROR,
+      LlmSignalType.STREAMED,
+      VoiceSignalType.SPOKEN,
+      VoiceSignalType.ERROR,
     ],
     inputs: [
-      ...((BaseAssistantUca.disposition.inputs as any[]) ?? []),
+      ...((BaseAssistantUca.disposition.inputs as any[]).filter(
+        (input) => input.signal !== LlmSignalType.STREAMED,
+      ) ?? []),
       {
         signal: CommunicationSignalType.CHANGED,
         type: CommunicationDataType.CHANGED_PAYLOAD,
@@ -57,6 +66,24 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         signal: SpeechRecognitionSignalType.STREAM,
         description: 'Recibir ReadableStream de deltas estables desde SpeechRecognition',
         handler: OffscreenAssistantUca.prototype.handleSpeechRecognitionStream,
+      },
+      {
+        signal: LlmSignalType.STREAMED,
+        type: LlmDataType.STREAMED_RESULT,
+        description: 'Recibir ReadableStream transformado desde LLM y ramificarlo a Voice UCA y PiP sin locks',
+        handler: OffscreenAssistantUca.prototype.handleOffscreenLlmStreamed,
+      },
+      {
+        signal: VoiceSignalType.SPOKEN,
+        type: VoiceSignalType.SPOKEN,
+        description: 'Reaccionar a la finalización de síntesis de voz en Voice UCA',
+        handler: OffscreenAssistantUca.prototype.handleVoiceSpoken,
+      },
+      {
+        signal: VoiceSignalType.ERROR,
+        type: VoiceSignalType.ERROR,
+        description: 'Reaccionar a errores en Voice UCA',
+        handler: OffscreenAssistantUca.prototype.handleVoiceError,
       },
     ],
     outputs: [
@@ -70,8 +97,36 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         description: 'Detener captura de voz en SpeechRecognition',
       },
       {
+        signal: SpeechRecognitionSignalType.FEED_STREAM,
+        description: 'Canalizar ReadableStream de locución hacia SpeechRecognition para supresión autónoma de eco en origen',
+      },
+      {
+        signal: SpeechRecognitionSignalType.FEED_SPOKEN,
+        description: 'Alimentar frases pronunciadas por el asistente a SpeechRecognition para supresión de eco',
+      },
+      {
         signal: LlmSignalType.STREAM,
         description: 'Compartir ReadableStream de voz hacia LLM',
+      },
+      {
+        signal: VoiceSignalType.SETUP,
+        description: 'Configurar parámetros de voz en Voice UCA',
+      },
+      {
+        signal: VoiceSignalType.STREAM,
+        description: 'Canalizar flujo de texto en tiempo real hacia Voice UCA',
+      },
+      {
+        signal: VoiceSignalType.SPEAK,
+        description: 'Despachar locución a Voice UCA',
+      },
+      {
+        signal: VoiceSignalType.STOP,
+        description: 'Detener síntesis de voz activa en Voice UCA',
+      },
+      {
+        signal: SignalType.SPOKEN,
+        description: 'Notificar que la locución ha finalizado',
       },
     ],
   };
@@ -81,6 +136,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       this.addToCatalog(Communication, { source: `${this.id}:${Communication.__ID__}` }),
       this.addToCatalog(OffscreenLlmUca, { source: `${this.id}:${OffscreenLlmUca.__ID__}` }),
       this.addToCatalog(OffscreenSpeechRecognition, { source: `${this.id}:${OffscreenSpeechRecognition.__ID__}` }),
+      this.addToCatalog(OffscreenVoiceUca, { source: `${this.id}:${OffscreenVoiceUca.__ID__}` }),
     ];
   }
 
@@ -120,11 +176,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const value = payload?.value as AssistantConfigurePayload;
     console.log('[OffscreenAssistant] Configuración recibida desde Pages:', value);
     (this as any).handleConfigure({ ...signal, value });
-    this.pulse(SignalType.AVAILABLE, {
-      available: true,
-      status: 'available',
-      isLocalFeasible: true,
-    });
     this.pulse(CommunicationSignalType.SET, {
       event: 'assistant.available',
       value: {
@@ -186,6 +237,16 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     chunk: TranscriptDelta,
     controller: TransformStreamDefaultController<{ isFinal: boolean; delta: string; accumulated?: string }>,
   ): void {
+    // Si el asistente está ocupado (hablando, pensando, escribiendo) o en cooldown post-habla, ignorar
+    if (this.shouldIgnoreChunk()) {
+      return;
+    }
+
+    // Si el contenido coincide con lo pronunciado recientemente por el asistente, descartar como eco acústico
+    if (this.isEchoOfAssistant(chunk.delta) || (chunk.accumulated && this.isEchoOfAssistant(chunk.accumulated))) {
+      return;
+    }
+
     this.broadcastTranscript(chunk);
 
     if (chunk.isFinal) {
@@ -202,15 +263,90 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     });
   }
 
-  private shouldIgnorePartialChunk(): boolean {
-    return this.body?.status === 'speaking' || this.body?.status === 'typing';
+  private isVoiceStreaming = false;
+  private lastSpeechEndTime = 0;
+  private readonly SPEECH_COOLDOWN_MS = 2200;
+  private readonly ECHO_WINDOW_MS = 6000;
+  private recentSpokenTexts: string[] = [];
+
+  private recordSpokenText(text: string): void {
+    const normalized = this.normalizeForEchoCheck(text);
+    if (!normalized) return;
+
+    // Si ya existe una frase que contiene esta o esta contiene una existente, mantener la más completa
+    const existingIndex = this.recentSpokenTexts.findIndex(
+      (existing) => existing.includes(normalized) || normalized.includes(existing),
+    );
+    if (existingIndex !== -1) {
+      if (normalized.length > this.recentSpokenTexts[existingIndex].length) {
+        this.recentSpokenTexts[existingIndex] = normalized;
+      }
+    } else {
+      this.recentSpokenTexts.push(normalized);
+      if (this.recentSpokenTexts.length > 6) {
+        this.recentSpokenTexts.shift();
+      }
+    }
+  }
+
+  private normalizeForEchoCheck(text: string): string {
+    return text
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9\s]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  private isEchoOfAssistant(text: string): boolean {
+    // Si han pasado más de 6 segundos desde la última locución, no puede ser eco acústico
+    if (Date.now() - this.lastSpeechEndTime > this.ECHO_WINDOW_MS) {
+      return false;
+    }
+
+    const candidate = this.normalizeForEchoCheck(text);
+    if (!candidate || candidate.length === 0) return false;
+
+    // Ruido irrelevante de 1 letra
+    if (candidate.length < 2) return true;
+
+    const candidateWords = candidate.split(' ').filter(Boolean);
+
+    for (const spoken of this.recentSpokenTexts) {
+      // 1. Coincidencia directa de subcadena
+      if (spoken.includes(candidate)) {
+        return true;
+      }
+      // 2. Si el candidato tiene 1 a 3 palabras y todas están presentes en lo que el asistente habló recientemente
+      if (candidateWords.length <= 3 && candidateWords.every((word) => spoken.includes(word))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private shouldIgnoreChunk(): boolean {
+    const isWithinCooldown = Date.now() - this.lastSpeechEndTime < this.SPEECH_COOLDOWN_MS;
+    return (
+      this.isVoiceStreaming ||
+      isWithinCooldown ||
+      this.body?.status === 'speaking' ||
+      this.body?.status === 'typing' ||
+      this.body?.status === 'thinking'
+    );
   }
 
   private processPartialChunk(
     chunk: TranscriptDelta,
     controller: TransformStreamDefaultController<{ isFinal: boolean; delta: string; accumulated?: string }>,
   ): void {
-    if (this.shouldIgnorePartialChunk()) {
+    if (this.shouldIgnoreChunk()) {
+      return;
+    }
+
+    if (this.isEchoOfAssistant(chunk.delta) || (chunk.accumulated && this.isEchoOfAssistant(chunk.accumulated))) {
+      console.log('[OffscreenAssistant] 🛑 Descartando eco acústico en chunk parcial:', chunk.delta);
       return;
     }
 
@@ -228,14 +364,141 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     chunk: TranscriptDelta,
     controller: TransformStreamDefaultController<{ isFinal: boolean; delta: string; accumulated?: string }>,
   ): void {
+    if (this.shouldIgnoreChunk()) {
+      console.log('[OffscreenAssistant] 🛑 Descartando chunk final recibido durante estado o cooldown:', this.body?.status);
+      return;
+    }
+
+    if (this.isEchoOfAssistant(chunk.delta) || (chunk.accumulated && this.isEchoOfAssistant(chunk.accumulated))) {
+      console.log('[OffscreenAssistant] 🛑 Descartando eco acústico de la voz del asistente en chunk final:', chunk.delta || chunk.accumulated);
+      return;
+    }
+
     console.log('[OffscreenAssistant] 🎯 Determinando chunk final:', {
       delta: chunk.delta,
       accumulated: chunk.accumulated,
     });
+
+    // Si la voz anterior aún estaba sonando, detenerla
+    if (this.isVoiceStreaming) {
+      this.pulse(VoiceSignalType.STOP, {});
+      this.isVoiceStreaming = false;
+    }
+
+    // Blindaje de concurrencia: transicionar inmediatamente a 'thinking'
+    // Evita colisiones de LanguageModel en los milisegundos previos a que LlmUca inicie el streaming
+    this.updateDisposition({ status: 'thinking' });
+
     controller.enqueue({
       isFinal: true,
       delta: chunk.delta,
       accumulated: chunk.accumulated,
+    });
+  }
+
+  private handleOffscreenLlmStreamed(signal: Signal): void {
+    const payload = signal.value as { stream: ReadableStream<string> } | undefined;
+    const stream = payload?.stream;
+    if (!stream) return;
+
+    console.log('[OffscreenAssistant] 🎙️ ReadableStream transformado recibido de LLM. Ramificando hacia Voice y UI...');
+
+    this.isVoiceStreaming = true;
+    this.updateDisposition({ status: 'speaking' });
+
+    // Ramificación limpia mediante stream.tee() en 3 ramas sin reader locks (Memory [5])
+    const [voiceStream, restStream] = stream.tee();
+    const [echoStream, uiStream] = restStream.tee();
+
+    // 1. Despachar voiceStream a VoiceUca directamente (1 Handler = 1 Pulso)
+    this.pulse(VoiceSignalType.STREAM, { stream: voiceStream });
+
+    // 2. Despachar echoStream a SpeechRecognition directamente para supresión de eco en origen (1 Handler = 1 Pulso)
+    this.pulse(SpeechRecognitionSignalType.FEED_STREAM, { stream: echoStream });
+
+    // 3. Consumir uiStream para registrar frases habladas (anti-eco local) y sincronizar a Session Storage para PiP
+    void (async () => {
+      let accumulated = '';
+      try {
+        const reader = uiStream.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const delta = String(value ?? '');
+          accumulated += delta;
+          this.recordSpokenText(accumulated);
+
+          this.pulse(SignalType.STREAM, {
+            chunk: delta,
+            accumulated,
+            done: false,
+          });
+
+          this.pulse(CommunicationSignalType.SET, {
+            event: 'assistant.stream',
+            value: {
+              chunk: delta,
+              accumulated,
+              done: false,
+            },
+          });
+        }
+        this.pulse(SignalType.STREAM, {
+          chunk: '',
+          accumulated,
+          done: true,
+        });
+        this.pulse(CommunicationSignalType.SET, {
+          event: 'assistant.stream',
+          value: {
+            chunk: '',
+            accumulated,
+            done: true,
+          },
+        });
+      } catch (err) {
+        console.warn('[OffscreenAssistant] Error consumiendo uiStream:', err);
+      }
+    })();
+  }
+
+  @onDispositionEqual('status', 'speaking')
+  private onOffscreenStatusSpeaking(): void {
+    if (this.isVoiceStreaming) {
+      // Si la locución proviene de streaming (llm.streamed), voiceStream ya fue despachado directamente a Voice UCA
+      return;
+    }
+
+    const text = this.body?.speechText ?? '';
+    if (!text.trim()) return;
+
+    this.recordSpokenText(text);
+
+    console.log('[OffscreenAssistant] 🔊 Despachando síntesis de voz a Voice UCA:', text);
+    this.pulse(VoiceSignalType.SPEAK, { text });
+  }
+
+  private handleVoiceSpoken(_signal: Signal): void {
+    console.log('[OffscreenAssistant] 🗣️ Locución completada por Voice UCA. Transicionando a listening...');
+    this.isVoiceStreaming = false;
+    this.lastSpeechEndTime = Date.now();
+    this.updateDisposition({ status: 'listening' });
+    this.pulse(SignalType.SPOKEN, { status: 'spoken' });
+  }
+
+  private handleVoiceError(signal: Signal): void {
+    const errorDetails = signal?.value ? JSON.stringify(signal.value) : 'desconocido';
+    console.warn(`[OffscreenAssistant] ⚠️ Error en Voice UCA: ${errorDetails}`);
+    this.isVoiceStreaming = false;
+    this.lastSpeechEndTime = Date.now();
+    this.updateDisposition({ status: 'ready' });
+    this.pulse(SignalType.SPOKEN, { status: 'error' });
+  }
+
+  @onDispositionEqual('status', 'listening')
+  private onOffscreenStatusListening(): void {
+    this.pulse(SpeechRecognitionSignalType.FEED_SPOKEN, {
+      isSpeaking: false,
     });
   }
 }

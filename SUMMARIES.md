@@ -61,9 +61,9 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 
 ### [SpeechRecognition](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/speech-recognition/SUMMARY.md) (`@nhiko/capability-speech-recognition`)
 - **ID**: `speech-recognition` (Pages) / `offscreen-speech-recognition` (Offscreen)
-- **Scopes**: Pages / Offscreen (`./pages`, `./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
-- **AIM**: Capturar voz mediante Web Speech API canalizando exclusivamente deltas de texto estable mediante LocalAgreement-2 y alineación de subsecuencia a través de su ReadableStream
-- **Inputs**: `speech-recognition.start` (`handleStart`), `speech-recognition.stop` (`handleStop`), `speech-recognition.abort` (`handleAbort`)
+- **Scopes**: Pages / Engine Offscreen (`./pages`, `./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
+- **AIM**: Capturar voz mediante Web Speech API canalizando exclusivamente deltas de texto estable mediante LocalAgreement-2, endpointing semántico adaptativo (1300ms/2800ms) y filtro anti-eco acústico en origen basado en delta a través de su ReadableStream
+- **Inputs**: `speech-recognition.start` (`handleStart`), `speech-recognition.stop` (`handleStop`), `speech-recognition.abort` (`handleAbort`), `speech-recognition.feed-stream` (`handleFeedStream`), `speech-recognition.feed-spoken` (`handleFeedSpoken`)
 - **Outputs**: `speech-recognition.stream`, `speech-recognition.started`, `speech-recognition.stopped`, `speech-recognition.error`
 
 ### [DocumentPip](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/document-pip/SUMMARY.md) (`@nhiko/capability-document-pip`)
@@ -72,6 +72,14 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **AIM**: Encapsular la API de Document Picture-in-Picture (`documentPictureInPicture.requestWindow`) para abrir, actualizar y cerrar ventanas flotantes en el contexto de páginas de extensión, gestionando el ciclo de vida, estilos, favicon y renderizado de la ventana PiP con el isotipo oficial de Nhiko (bicolor navy/gold sobre squircle alabastro), diálogo del asistente y streaming de transcripción con ventana deslizante de 2 líneas
 - **Inputs**: `document-pip.open` (`handleOpen`), `document-pip.update` (`handleUpdate`), `document-pip.close` (`handleClose`)
 - **Outputs**: `document-pip.opened`, `document-pip.updated`, `document-pip.closed`, `document-pip.error`
+
+### [WebSpeech](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/web-speech/SUMMARY.md) (`@nhiko/capability-web-speech`)
+- **ID**: `web-speech` (Pages) / `offscreen-web-speech` (Offscreen)
+- **Scopes**: Pages / Engine Offscreen (`./pages`, `./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`, `.`)
+- **AIM**: Sintetizar voz hablada nativa mediante Web Speech API procesando streams de texto en tiempo real (`ReadableStream<string>`) mediante una canalización Web Streams con `TransformStream` y `WritableStream` directamente en la API de Offscreen (`engine/offscreen.mts`) sin helpers externos, extrayendo chunks reproducibles, sanitizando emojis, formato Markdown y notas entre paréntesis mediante `sanitizeForSpeech` y seleccionando voces de alta calidad (voces avanzadas de Google en red y voces enhanced / mejoradas del sistema) evaluadas en su configuración de setup
+- **Inputs**: `web-speech.setup` (`handleSetup`), `web-speech.stream` (`handleStream`), `web-speech.speak` (`handleSpeak`), `web-speech.stop` (`handleStop`), `web-speech.pause` (`handlePause`), `web-speech.resume` (`handleResume`), `web-speech.voices` (`handleVoices`), `web-speech.check-suitability` (`handleCheckSuitability`)
+- **Outputs**: `web-speech.setup-completed`, `web-speech.suitability`, `web-speech.voices.result`, `web-speech.spoken`, `web-speech.stopped`, `web-speech.paused`, `web-speech.resumed`, `web-speech.started`, `web-speech.error`
+
 
 ---
 
@@ -97,10 +105,19 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Scopes**: Engine / Offscreen / Pages (`./engine`, `./engine/offscreen`, `./pages`, `./constants`, `./types`, `./schema`)
 - **AIM**: Gestionar las acciones, habla, navegación y pensamiento del asistente cognitivo con resolución dinámica del modelo LLM tanto en Engine como en Offscreen (ejecución autónoma sin depender de pestañas abiertas) y Pages (proxy reactivo)
 - **Statuses**: `downloaded`, `ready`, `speaking`, `thinking`, `waiting`, `typing`, `navigating`, `listening`
-- **Catalogs**: `Communication` (`@nhiko/capability-communication/engine` / `engine/offscreen` / `pages`), `LlmUca` (`@nhiko/uca-llm/engine` / `engine/offscreen`), `OffscreenSpeechRecognition` (`@nhiko/capability-speech-recognition/engine/offscreen` en Offscreen)
-- **Inputs**: `assistant.configure`, `assistant.check-suitability`, `assistant.download`, `assistant.prepare`, `assistant.speak`, `assistant.think`, `assistant.wait`, `assistant.type`, `assistant.navigate`, `assistant.listen`, `assistant.append`, `llm.session-created`, `speech-recognition.stream` y reacciones al LLM o multiplexadas desde Session Storage (`communication.changed`)
-- **Outputs**: `assistant.suitability`, `assistant.progress`, `assistant.available`, `assistant.ready`, `assistant.stream`, `assistant.response` (con `speakText`, `status`, `call`), `assistant.call`, `assistant.downloaded`, `assistant.speaking`, `assistant.spoken`, `assistant.thinking`, `assistant.thought`, `assistant.waiting`, `assistant.typing`, `assistant.typed`, `assistant.navigating`, `assistant.navigated`, `assistant.listening`, `assistant.listened`, `assistant.error`, `speech-recognition.start`, `speech-recognition.stop`, `llm.stream`, `llm.create-session`, `communication.set`
+- **Catalogs**: `Communication` (`@nhiko/capability-communication/engine` / `engine/offscreen` / `pages`), `LlmUca` (`@nhiko/uca-llm/engine` / `engine/offscreen`), `OffscreenSpeechRecognition` (`@nhiko/capability-speech-recognition/engine/offscreen` en Offscreen), `OffscreenVoiceUca` (`@nhiko/uca-voice/engine/offscreen` en Offscreen)
+- **Inputs**: `assistant.configure`, `assistant.check-suitability`, `assistant.download`, `assistant.prepare`, `assistant.speak`, `assistant.think`, `assistant.wait`, `assistant.type`, `assistant.navigate`, `assistant.listen`, `assistant.append`, `llm.session-created`, `llm.streamed` (canalizado mediante `stream.tee()` hacia `voice.stream` y sincronización con PiP Session Storage sin contención de lectores, reemplazando a `llm.stream-chunk`), `speech-recognition.stream` (canalizado hacia LLM descartando chunks durante `speaking`, `typing` y `thinking` para evitar colisiones con LanguageModel y bucles de eco), `voice.spoken`, `voice.error` y reacciones al LLM o multiplexadas desde Session Storage (`communication.changed`)
+- **Outputs**: `assistant.suitability`, `assistant.progress`, `assistant.available`, `assistant.ready`, `assistant.stream`, `assistant.response` (con `speakText`, `status`, `call`), `assistant.call`, `assistant.downloaded`, `assistant.speaking`, `assistant.spoken`, `assistant.thinking`, `assistant.thought`, `assistant.waiting`, `assistant.typing`, `assistant.typed`, `assistant.navigating`, `assistant.navigated`, `assistant.listening`, `assistant.listened`, `assistant.error`, `speech-recognition.start`, `speech-recognition.stop`, `speech-recognition.feed-stream`, `speech-recognition.feed-spoken`, `llm.stream`, `llm.create-session`, `voice.setup`, `voice.stream`, `voice.speak`, `voice.stop`, `communication.set`
 - **Decorators**: `@onDispositionEqual('status', value)` para emitir la salida correspondiente de cada estado (1 Handler = 1 Pulso), y multiplexación de eventos de Session Storage mediante diccionario reactivo unificado para compatibilidad estricta con uca-core (puerto único por señal)
+
+### [Voice UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/voice/SUMMARY.md) (`@nhiko/uca-voice`)
+- **ID**: `voice` (Pages) / `offscreen-voice` (Offscreen)
+- **Scopes**: Engine Offscreen / Pages (`./engine/offscreen`, `./offscreen`, `./pages`, `./constants`, `./types`, `./schema`, `.`)
+- **AIM**: Orquestador cognitivo de síntesis de voz que desacopla drivers de audio, permitiendo a Assistant configurar la voz (`voice.setup`) y enviar flujos de texto en tiempo real (`voice.stream`), utilizando Web Speech como driver por defecto
+- **Catalogs**: `OffscreenWebSpeech` (`@nhiko/capability-web-speech/engine/offscreen` en Offscreen), `PagesWebSpeech` (`@nhiko/capability-web-speech/pages` en Pages)
+- **Inputs**: `voice.setup` (`handleSetup`), `voice.stream` (`handleStream`), `voice.speak` (`handleSpeak`), `voice.stop` (`handleStop`), `voice.pause` (`handlePause`), `voice.resume` (`handleResume`), `voice.check-suitability` (`handleCheckSuitability`), y reacciones al driver (`web-speech.setup-completed`, `web-speech.spoken`, `web-speech.stopped`, `web-speech.paused`, `web-speech.resumed`, `web-speech.suitability`, `web-speech.error`)
+- **Outputs**: `voice.setup-completed`, `voice.spoken`, `voice.stopped`, `voice.paused`, `voice.resumed`, `voice.suitability`, `voice.error`, y comandos hacia el driver (`web-speech.setup`, `web-speech.stream`, `web-speech.speak`, `web-speech.stop`, `web-speech.pause`, `web-speech.resume`, `web-speech.check-suitability`)
+- **Decorators**: Invariante 1 Handler = 1 Pulso estricto por cada flujo de ejecución.
 
 ### [LLM UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/llm/SUMMARY.md) (`@nhiko/uca-llm`)
 - **ID**: `llm`
@@ -111,8 +128,8 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Policies & Intents**: `LlmRoutingPolicy` enum (`auto`, `local-only`, `local-first`, `remote-only`), `LlmIntent` enum (`auto`, `fast`, `conversational`, `reasoning`, `tooling`, `private`)
 - **Suitability**: Diagnóstico y verificación de hardware local (`score`, `isLocalFeasible`, `promptApiStatus`, `hasWebGpu`, `ramGb`, `freeStorageMb`, `recommendation`)
 - **Catalogs**: `Communication` (`@nhiko/capability-communication/engine`), `StreamTransformer` (`@nhiko/capability-stream-transformer/engine`), `PromptApiUca` (`@nhiko/uca-prompt-api/engine`)
-- **Inputs**: `llm.configure`, `llm.available`, `llm.download`, `llm.create-session`, `llm.infer` (inferencias con prompt único), `llm.stream` (consume exclusivamente `ReadableStream` de entrada con chunks parciales/finales con aborto reactivo de streams previos en curso ante nuevos chunks finales), `llm.tool-result`, `llm.cancel`, `llm.clear`, `llm.destroy`, y reacciones a `PromptApi` y `StreamTransformer`
-- **Outputs**: `llm.status`, `llm.progress`, `llm.session-created`, `llm.response` (texto final), `llm.stream-chunk` (chunks en tiempo real), `llm.call` (llamada a herramientas estructurada con fallback para modelos sin native calling), `llm.tokens`, `llm.error`, `communication.set`
+- **Inputs**: `llm.configure`, `llm.available`, `llm.download`, `llm.create-session`, `llm.infer` (inferencias con prompt único), `llm.stream` (consume exclusivamente `ReadableStream` de entrada con chunks parciales/finales con aborto reactivo de streams previos en curso ante nuevos chunks finales), `llm.tool-result`, `llm.cancel`, `llm.clear`, `llm.destroy`, y reacciones a `PromptApi` (`prompt-api.streamed`) y `StreamTransformer` (`stream-transformer.transformed`)
+- **Outputs**: `llm.status`, `llm.progress`, `llm.session-created`, `llm.response` (texto final), `llm.streamed` (ReadableStream transformado canalizado hacia Assistant sin emitir token por token en el bus UCA), `llm.stream-chunk` (chunks en tiempo real), `llm.call` (llamada a herramientas estructurada con fallback para modelos sin native calling), `llm.tokens`, `llm.error`, `communication.set`
 - **Decorators**: `@onDispositionEqual('status', value)`, `@onDispositionPresent` para `downloadProgress`, `lastResponse`, `activeStreamAccumulated`, `activeToolCall`, `tokenUsage`, `lastError`, y `@onDispositionChanged('status')` para persistencia en Session Storage
 
 ### [StreamTransformer Capability](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/stream-transformer/SUMMARY.md) (`@nhiko/capability-stream-transformer`)
@@ -120,16 +137,15 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Scopes**: Engine (`./engine`, `./constants`, `./types`, `./schema`)
 - **AIM**: Transformar streams de texto o JSON en objetos validados chunk por chunk mediante Zod, aislando llamadas a herramientas cuando el driver no posee calling nativo
 - **Inputs**: `stream-transformer.transform`
-- **Outputs**: `stream-transformer.chunk`, `stream-transformer.complete`, `stream-transformer.error`
+- **Outputs**: `stream-transformer.transformed` (emite ReadableStream normalizado y filtrado de loops sin saturar el bus UCA con eventos por token), `stream-transformer.error`
 
 ### [SpeechRecognition](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/speech-recognition/SUMMARY.md) (`@nhiko/capability-speech-recognition`)
 - **ID**: `speech-recognition` (Pages) / `offscreen-speech-recognition` (Offscreen)
 - **Scopes**: Pages / Engine Offscreen (`./pages`, `./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
-- **AIM**: Capturar voz mediante Web Speech API, emitiendo chunks de texto crudo y un ReadableStream con chunks de deltas de texto estable mediante el algoritmo de Google con escucha continua siempre activa (`continuous: true`) y rearmado automático
-- **Inputs**: `speech-recognition.start` (`handleStart`), `speech-recognition.stop` (`handleStop`), `speech-recognition.abort` (`handleAbort`)
+- **AIM**: Capturar voz mediante Web Speech API canalizando exclusivamente deltas de texto estable mediante LocalAgreement-2, endpointing semántico adaptativo (1300ms/2800ms) y filtro anti-eco acústico en origen basado en delta a través de su ReadableStream
+- **Inputs**: `speech-recognition.start` (`handleStart`), `speech-recognition.stop` (`handleStop`), `speech-recognition.abort` (`handleAbort`), `speech-recognition.feed-stream` (`handleFeedStream`), `speech-recognition.feed-spoken` (`handleFeedSpoken`)
 - **Outputs**:
-  - `speech-recognition.chunk`: Emisión exclusiva de deltas de texto estable novedosos (`delta`, `text`, `accumulated`, `isFinal`, `timestamp`) únicamente cuando se confirma nueva información
-  - `speech-recognition.stream`: ReadableStream de deltas de texto estable generado mediante el algoritmo Local-Agreement de Google
+  - `speech-recognition.stream`: ReadableStream de deltas de texto estable generado mediante el algoritmo Local-Agreement de Google con preview y filtro anti-eco en stream
   - `speech-recognition.started`: Sesión de reconocimiento iniciada
   - `speech-recognition.stopped`: Sesión de reconocimiento finalizada
   - `speech-recognition.error`: Error del motor de reconocimiento
@@ -156,10 +172,10 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **ID**: `setup`
 - **Scopes**: Pages (`./pages`, `./constants`, `./schema`, `./types`)
 - **AIM**: Mostrar y gestionar en Page las configuraciones necesarias para poder comenzar nhiko
-- **Catalogs**: `Card`, `Picture`, `Heading`, `Paragraph`, `Action`, `PagesAssistantUca`
-- **Inputs**: `setup.render`, `setup.pip-closed`, `card.created`, `picture.created`, `heading.created`, `heading.updated`, `paragraph.created`, `paragraph.updated`, `action.created`, `action.updated`, `action.event`, `assistant.suitability`, `assistant.progress`, `assistant.available`, `assistant.ready`, `assistant.stream`
-- **Outputs**: `card.render`, `picture.render`, `heading.render`, `heading.update`, `paragraph.render`, `paragraph.update`, `action.render`, `action.update`, `setup.rendered`, `setup.event`, `assistant.check-suitability`, `assistant.configure`, `assistant.download`, `assistant.prepare`
-- **Decorators**: `@onDispositionEqual('status', value)` para orquestar el flujo secuencial en fases sin `if/else` (1 Handler = 1 Pulso): comprobación de viabilidad -> botón activo "Comenzar carga de modelo" -> inicialización/descarga (barra 100% si es `readily`) con botón "Configurando modelo..." -> activación del botón "Continuar" al alcanzar estado `ready` -> paso de permiso de micrófono ("Permitir micrófono" vía `getUserMedia`) -> confirmación y activación del botón final "Comenzar a explorar" -> reapertura inmediata vía `setup.pip-closed` a "Volver a explorar" o renderizado directo en estado listo.
+- **Catalogs**: `Card`, `Picture`, `Heading`, `Paragraph`, `Action`, `PagesAssistantUca`, `PagesVoiceUca`
+- **Inputs**: `setup.render`, `setup.pip-closed`, `card.created`, `picture.created`, `heading.created`, `heading.updated`, `paragraph.created`, `paragraph.updated`, `action.created`, `action.updated`, `action.event`, `assistant.suitability`, `assistant.progress`, `assistant.available`, `assistant.ready`, `assistant.stream`, `voice.setup-completed`
+- **Outputs**: `card.render`, `picture.render`, `heading.render`, `heading.update`, `paragraph.render`, `paragraph.update`, `action.render`, `action.update`, `setup.rendered`, `setup.event`, `assistant.check-suitability`, `assistant.configure`, `assistant.download`, `assistant.prepare`, `voice.setup`
+- **Decorators**: `@onDispositionEqual('status', value)` para orquestar el flujo secuencial en fases sin `if/else` (1 Handler = 1 Pulso): comprobación de viabilidad -> botón activo "Comenzar carga de modelo" -> inicialización/descarga (barra 100% si es `readily`) con botón "Configurando modelo..." -> activación del botón "Continuar" al alcanzar estado `ready` -> paso de permiso de micrófono ("Permitir micrófono" vía `getUserMedia`) -> confirmación de micrófono e inicialización de voz (`configuring-voice` -> `voice.setup` hacia `VoiceUca`) -> recepción de `voice.setup-completed` y activación del botón final "Comenzar a explorar" (o reapertura inmediata vía `setup.pip-closed` / "Volver a explorar" con configuración de voz garantizada antes de entrar a sesión).
 
 ### [Card](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/card/SUMMARY.md) (`@nhiko/uca-card`)
 - **ID**: `card`

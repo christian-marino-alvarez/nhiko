@@ -17,6 +17,8 @@ export const setupBodySchema = z.object({
   modelAvailable: z.boolean().optional(),
   modelReady: z.boolean().optional(),
   micGranted: z.boolean().optional(),
+  voiceConfigured: z.boolean().optional(),
+  selectedVoice: z.any().optional(),
   streamText: z.string().optional(),
   suitability: z.any().optional(),
 });
