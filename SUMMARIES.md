@@ -62,7 +62,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 ### [SpeechRecognition](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/speech-recognition/SUMMARY.md) (`@nhiko/capability-speech-recognition`)
 - **ID**: `speech-recognition` (Pages) / `offscreen-speech-recognition` (Offscreen)
 - **Scopes**: Pages / Engine Offscreen (`./pages`, `./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
-- **AIM**: Capturar voz mediante Web Speech API canalizando exclusivamente deltas de texto estable mediante LocalAgreement-2, endpointing semántico adaptativo (1300ms/2800ms) y filtro anti-eco acústico en origen basado en delta a través de su ReadableStream
+- **AIM**: Capturar voz mediante Web Speech API canalizando deltas de texto completos en confirmación acústica, live preview sin truncado, pipeline de streams (segmentos Google → cancelación de eco por palabra → acumulador de turno) y barge-in señalizado dentro del ReadableStream (`TranscriptDelta.bargeIn`)
 - **Inputs**: `speech-recognition.start` (`handleStart`), `speech-recognition.stop` (`handleStop`), `speech-recognition.abort` (`handleAbort`), `speech-recognition.feed-stream` (`handleFeedStream`), `speech-recognition.feed-spoken` (`handleFeedSpoken`)
 - **Outputs**: `speech-recognition.stream`, `speech-recognition.started`, `speech-recognition.stopped`, `speech-recognition.error`
 
@@ -142,10 +142,10 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 ### [SpeechRecognition](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/speech-recognition/SUMMARY.md) (`@nhiko/capability-speech-recognition`)
 - **ID**: `speech-recognition` (Pages) / `offscreen-speech-recognition` (Offscreen)
 - **Scopes**: Pages / Engine Offscreen (`./pages`, `./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
-- **AIM**: Capturar voz mediante Web Speech API canalizando exclusivamente deltas de texto estable mediante LocalAgreement-2, endpointing semántico adaptativo (1300ms/2800ms) y filtro anti-eco acústico en origen basado en delta a través de su ReadableStream
+- **AIM**: Capturar voz mediante Web Speech API canalizando deltas de texto completos en confirmación acústica, live preview sin truncado, pipeline de streams (segmentos Google → cancelación de eco por palabra → acumulador de turno) y barge-in señalizado dentro del ReadableStream (`TranscriptDelta.bargeIn`)
 - **Inputs**: `speech-recognition.start` (`handleStart`), `speech-recognition.stop` (`handleStop`), `speech-recognition.abort` (`handleAbort`), `speech-recognition.feed-stream` (`handleFeedStream`), `speech-recognition.feed-spoken` (`handleFeedSpoken`)
 - **Outputs**:
-  - `speech-recognition.stream`: ReadableStream de deltas de texto estable generado mediante el algoritmo Local-Agreement de Google con preview y filtro anti-eco en stream
+  - `speech-recognition.stream`: ReadableStream<TranscriptDelta> resultante del pipeline (Google + cancelación de eco + acumulador), con `bargeIn: true` cuando el usuario interrumpe al TTS
   - `speech-recognition.started`: Sesión de reconocimiento iniciada
   - `speech-recognition.stopped`: Sesión de reconocimiento finalizada
   - `speech-recognition.error`: Error del motor de reconocimiento

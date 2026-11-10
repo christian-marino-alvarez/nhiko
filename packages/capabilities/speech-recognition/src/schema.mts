@@ -45,6 +45,8 @@ export const transcriptDeltaSchema = z.object({
   accumulated: z.string(),
   preview: z.string().optional(),
   isFinal: z.boolean(),
+  /** Voz del usuario (tras cancelación de eco) detectada con el TTS activo: el consumidor debe detener la locución */
+  bargeIn: z.boolean().optional(),
   timestamp: z.number(),
 });
 

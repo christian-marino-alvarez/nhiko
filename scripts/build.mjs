@@ -146,6 +146,17 @@ const manifest = {
     ...(hasOffscreen ? ['offscreen'] : []),
   ],
 
+  content_security_policy: {
+    extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
+  },
+
+  web_accessible_resources: [
+    {
+      resources: ['vendor/ort/*', 'app/offscreen/workers/*'],
+      matches: ['<all_urls>'],
+    },
+  ],
+
   host_permissions: [],
 
   background: {
@@ -221,6 +232,7 @@ const modular = {
 
     'vendor/zod': 'zod',
     'vendor/uca/core': '@christian-marino-alvarez/uca-core',
+    'app/offscreen/workers/semantic-turn.worker': entry('app/offscreen/workers/semantic-turn.worker.mts'),
   },
 
   outdir,
@@ -291,6 +303,18 @@ async function assets() {
   const iconsSrc = entry('app/icons');
   if (existsSync(iconsSrc)) {
     await cp(iconsSrc, join(outdir, 'icons'), { recursive: true });
+  }
+
+  // Copiar binarios WASM de ONNX Runtime Web a dist/vendor/ort/
+  const ortDistSrc = entry('node_modules/onnxruntime-web/dist');
+  if (existsSync(ortDistSrc)) {
+    const ortTarget = join(outdir, 'vendor/ort');
+    await mkdir(ortTarget, { recursive: true });
+    for (const item of readdirSync(ortDistSrc)) {
+      if (item.startsWith('ort-wasm') || item.startsWith('ort.wasm')) {
+        await cp(join(ortDistSrc, item), join(ortTarget, item));
+      }
+    }
   }
 
   await writeFile(

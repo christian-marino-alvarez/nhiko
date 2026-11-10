@@ -50,12 +50,447 @@ export interface SpeechRecognitionEventLike {
   readonly results: SpeechRecognitionResultListLike;
 }
 
+// --- Pipeline de reconocimiento: eventos → segmentos → cancelación de eco → turnos (deltas) ---
+
+interface RecognitionResultSnapshot {
+  readonly transcript: string;
+  readonly isFinal: boolean;
+}
+
+type PipelineControlEvent = { readonly kind: 'reset' } | { readonly kind: 'discard' };
+
+type RecognitionEvent =
+  | {
+      readonly kind: 'result';
+      readonly results: RecognitionResultSnapshot[];
+      readonly timestamp: number;
+    }
+  | PipelineControlEvent;
+
+type SegmentEvent =
+  | {
+      readonly kind: 'segment';
+      readonly final: string;
+      readonly interim: string;
+      readonly hasFinal: boolean;
+      readonly timestamp: number;
+    }
+  | PipelineControlEvent;
+
+type CleanSegmentEvent =
+  | {
+      readonly kind: 'clean';
+      readonly final: string;
+      readonly interim: string;
+      readonly hasFinal: boolean;
+      readonly bargeIn: boolean;
+      readonly timestamp: number;
+    }
+  | PipelineControlEvent;
+
+const normalizeWord = (text: string): string =>
+  text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+const splitWords = (text: string): string[] => text.trim().split(/\s+/).filter(Boolean);
+
+/**
+ * Etapa 1 — Algoritmo canónico de Google: un único recorrido de `event.results`
+ * desde el último índice final procesado, separando el segmento final nuevo de la
+ * hipótesis provisional en curso. `reset` (nueva sesión de Chromium) reinicia los índices.
+ */
+class SegmentTransformer implements Transformer<RecognitionEvent, SegmentEvent> {
+  private processedFinalIndex = 0;
+
+  transform(event: RecognitionEvent, controller: TransformStreamDefaultController<SegmentEvent>): void {
+    if (event.kind === 'result') {
+      controller.enqueue(this.splitSegments(event.results, event.timestamp));
+    } else {
+      if (event.kind === 'reset') {
+        this.processedFinalIndex = 0;
+      }
+      controller.enqueue(event);
+    }
+  }
+
+  private splitSegments(results: RecognitionResultSnapshot[], timestamp: number): SegmentEvent {
+    let final = '';
+    let interim = '';
+    for (let i = this.processedFinalIndex; i < results.length; i++) {
+      const result = results[i];
+      if (result.isFinal) {
+        final += result.transcript;
+        this.processedFinalIndex = i + 1;
+      } else {
+        interim += result.transcript;
+      }
+    }
+    return {
+      kind: 'segment',
+      final: final.trim(),
+      interim: interim.trim(),
+      hasFinal: final.trim().length > 0,
+      timestamp,
+    };
+  }
+}
+
+/**
+ * Etapa 2 — Cancelación de eco y detección de barge-in.
+ * - Prefijo consumido (por posición): palabras de la hipótesis en vuelo ya contabilizadas
+ *   (selladas en un turno por silencio o identificadas como eco en un barge-in).
+ * - Vocabulario TTS: mientras el asistente habla (o en su cola acústica) se elimina toda
+ *   palabra pronunciada por él. Lo que sobrevive es voz del usuario.
+ * - Si sobrevive alguna palabra con el TTS activo → `bargeIn: true`.
+ * Instancia persistente: su estado de TTS es alimentado por `feed-stream` / `feed-spoken`.
+ */
+class EchoCancelTransformer implements Transformer<SegmentEvent, CleanSegmentEvent> {
+  private readonly SPEECH_COOLDOWN_MS = 2200;
+  private readonly MAX_SPOKEN_TEXTS = 6;
+  private recentSpokenTexts: string[] = [];
+  private isAssistantSpeaking = false;
+  private lastSpeechEndTime = 0;
+  // Tras un barge-in el TTS está parado: no se cancela vocabulario, sólo el prefijo de eco por posición
+  private hasBargedIn = false;
+  private consumedPrefixWords: string[] = [];
+  private inFlightRawText = '';
+
+  transform(event: SegmentEvent, controller: TransformStreamDefaultController<CleanSegmentEvent>): void {
+    if (event.kind === 'segment') {
+      controller.enqueue(this.cancelSegmentEcho(event));
+    } else {
+      this.resetHypothesis();
+      controller.enqueue(event);
+    }
+  }
+
+  beginAssistantSpeech(): void {
+    this.isAssistantSpeaking = true;
+    this.hasBargedIn = false;
+  }
+
+  setAssistantSpeaking(isSpeaking: boolean): void {
+    this.isAssistantSpeaking = isSpeaking;
+    if (!isSpeaking) {
+      this.lastSpeechEndTime = Date.now();
+    }
+  }
+
+  extendSpeechEnd(durationMs: number): void {
+    this.lastSpeechEndTime = Date.now() + durationMs;
+  }
+
+  recordSpokenPhrase(text: string): void {
+    const normalized = normalizeWord(text);
+    if (normalized) {
+      const existingIndex = this.recentSpokenTexts.findIndex(
+        (existing) => existing.includes(normalized) || normalized.includes(existing)
+      );
+      if (existingIndex !== -1) {
+        if (normalized.length > this.recentSpokenTexts[existingIndex].length) {
+          this.recentSpokenTexts[existingIndex] = normalized;
+        }
+      } else {
+        this.recentSpokenTexts.push(normalized);
+        if (this.recentSpokenTexts.length > this.MAX_SPOKEN_TEXTS) {
+          this.recentSpokenTexts.shift();
+        }
+      }
+    }
+  }
+
+  /** La hipótesis en vuelo fue sellada como turno: su final tardío de Chromium no es voz nueva. */
+  consumeInFlightHypothesis(): void {
+    this.consumedPrefixWords = [
+      ...this.consumedPrefixWords,
+      ...splitWords(this.inFlightRawText).map(normalizeWord),
+    ];
+    this.inFlightRawText = '';
+  }
+
+  resetHypothesis(): void {
+    this.consumedPrefixWords = [];
+    this.inFlightRawText = '';
+  }
+
+  private cancelSegmentEcho(segment: Extract<SegmentEvent, { kind: 'segment' }>): CleanSegmentEvent {
+    // El prefijo consumido pertenece a la hipótesis en vuelo: si acaba de finalizar, se aplica al final
+    const final = segment.hasFinal ? this.stripConsumedPrefix(segment.final) : '';
+    const interim = segment.hasFinal ? segment.interim : this.stripConsumedPrefix(segment.interim);
+    if (segment.hasFinal) {
+      this.consumedPrefixWords = [];
+    }
+    this.inFlightRawText = interim;
+
+    const cleanFinal = this.cancelEcho(final);
+    const cleanInterim = this.cancelEcho(interim);
+    const bargeIn = this.detectBargeIn(cleanFinal || cleanInterim, cleanFinal ? final : interim);
+
+    return {
+      kind: 'clean',
+      final: cleanFinal,
+      interim: cleanInterim,
+      hasFinal: segment.hasFinal,
+      bargeIn,
+      timestamp: segment.timestamp,
+    };
+  }
+
+  /**
+   * Elimina por posición las palabras iniciales ya contabilizadas. Si la hipótesis
+   * no comparte prefijo, es un resultado nuevo y el prefijo se descarta.
+   */
+  private stripConsumedPrefix(text: string): string {
+    const words = splitWords(text);
+    const prefix = this.consumedPrefixWords;
+    let matched = 0;
+    while (
+      matched < prefix.length &&
+      matched < words.length &&
+      normalizeWord(words[matched]) === prefix[matched]
+    ) {
+      matched++;
+    }
+    if (prefix.length > 0 && matched === 0 && words.length > 0) {
+      this.consumedPrefixWords = [];
+    }
+    return words.slice(matched).join(' ');
+  }
+
+  private cancelEcho(text: string): string {
+    const isEchoActive =
+      this.isAssistantSpeaking ||
+      (!this.hasBargedIn && Date.now() - this.lastSpeechEndTime <= this.SPEECH_COOLDOWN_MS);
+
+    let result = text;
+    if (isEchoActive && text.length > 0) {
+      const ttsWords = this.getTtsWords();
+      const words = splitWords(text);
+      const residual = words.filter((word) => {
+        const normalized = normalizeWord(word);
+        return normalized.length > 1 && !ttsWords.has(normalized);
+      });
+      if (residual.length < words.length) {
+        console.log(`[SpeechRecognition] 🔇 Eco cancelado: "${text}" → "${residual.join(' ')}"`);
+      }
+      result = residual.join(' ');
+    }
+    return result;
+  }
+
+  private detectBargeIn(userText: string, rawText: string): boolean {
+    const isBargeIn = this.isAssistantSpeaking && userText.length > 0;
+    if (isBargeIn) {
+      console.log('[SpeechRecognition] ⚡ Barge-in: voz del usuario tras cancelación de eco:', userText);
+      this.isAssistantSpeaking = false;
+      this.hasBargedIn = true;
+      this.lastSpeechEndTime = Date.now();
+      // Las palabras previas a la primera palabra del usuario son eco: se consumen por posición
+      this.consumedPrefixWords = [...this.consumedPrefixWords, ...this.extractEchoPrefixWords(rawText)];
+    }
+    return isBargeIn;
+  }
+
+  private extractEchoPrefixWords(rawText: string): string[] {
+    const ttsWords = this.getTtsWords();
+    const words = splitWords(rawText).map(normalizeWord);
+    const firstUserIndex = words.findIndex((word) => word.length > 1 && !ttsWords.has(word));
+    return firstUserIndex > 0 ? words.slice(0, firstUserIndex) : [];
+  }
+
+  private getTtsWords(): Set<string> {
+    return new Set(splitWords(this.recentSpokenTexts.join(' ')));
+  }
+}
+
+interface TurnAccumulatorOptions {
+  /** Permite sellar el turno (sólo mientras se mantiene la escucha). */
+  readonly canSeal: () => boolean;
+  /** Solicita análisis semántico del texto candidato (Worker ONNX). */
+  readonly onAnalyze: (text: string, isAcousticFinal: boolean) => void;
+  /** Notifica que la hipótesis en vuelo quedó sellada en un turno. */
+  readonly onTurnSealed: () => void;
+}
+
+/**
+ * Etapa 3 — Acumulador de turno: buffer de texto estable, preview en vivo y cierre de turno
+ * por silencio (endpointing semántico). Emite `TranscriptDelta` hacia el Assistant.
+ * El flag `bargeIn` de la etapa anterior viaja en el primer delta emitido para ese evento.
+ */
+class TurnAccumulatorTransformer implements Transformer<CleanSegmentEvent, TranscriptDelta> {
+  private controller: TransformStreamDefaultController<TranscriptDelta> | null = null;
+  private accumulated = '';
+  private preview = '';
+  private lastFinalized = '';
+  private silenceTimer: ReturnType<typeof setTimeout> | null = null;
+  private silenceTimerStartTime = 0;
+  private pendingDebounceMs: number | null = null;
+  private pendingBargeIn = false;
+  private isDiscarded = false;
+
+  constructor(private readonly options: TurnAccumulatorOptions) {}
+
+  start(controller: TransformStreamDefaultController<TranscriptDelta>): void {
+    this.controller = controller;
+  }
+
+  transform(event: CleanSegmentEvent): void {
+    if (event.kind === 'clean') {
+      this.pendingBargeIn = event.bargeIn;
+      if (event.hasFinal) {
+        this.commitFinal(event.final);
+      }
+      this.updatePreview(event.interim);
+      this.flushPendingBargeIn();
+    } else if (event.kind === 'discard') {
+      this.discard();
+    }
+    // 'reset' (nueva sesión de Chromium): el turno en curso se conserva
+  }
+
+  flush(): void {
+    this.clearSilenceTimer();
+    const pending = this.composeCandidate();
+    if (!this.isDiscarded && pending.length > 0) {
+      this.emit({ delta: '', accumulated: pending, preview: '', isFinal: true, timestamp: Date.now() });
+    }
+    this.controller = null;
+  }
+
+  /** Recomendación de debounce del Worker semántico: reprograma el temporizador en curso. */
+  applyDebounceRecommendation(debounceMs: number): void {
+    this.pendingDebounceMs = debounceMs;
+    if (this.silenceTimer && this.silenceTimerStartTime > 0) {
+      const elapsed = Date.now() - this.silenceTimerStartTime;
+      clearTimeout(this.silenceTimer);
+      this.silenceTimer = setTimeout(() => this.sealTurn(), Math.max(50, debounceMs - elapsed));
+    }
+  }
+
+  private commitFinal(finalText: string): void {
+    const normalized = finalText.toLowerCase();
+    if (finalText.length === 0) {
+      // Segmento final compuesto íntegramente por eco o ya sellado
+      this.preview = '';
+    } else if (this.lastFinalized && this.lastFinalized === normalized) {
+      console.log('[SpeechRecognition] ⏭️ Ignorando segmento final duplicado ya emitido:', finalText);
+      this.preview = '';
+    } else {
+      console.log('[SpeechRecognition] 🎯 Segmento acústico final recibido de Chromium:', finalText);
+      this.lastFinalized = normalized;
+      const delta = (this.accumulated.length > 0 ? ' ' : '') + finalText;
+      this.accumulated += delta;
+      this.preview = '';
+      this.emit({ delta, accumulated: this.accumulated, preview: '', isFinal: false, timestamp: Date.now() });
+      this.scheduleSilenceTimer(true);
+    }
+  }
+
+  private updatePreview(interimText: string): void {
+    if (interimText.length > 0 && interimText !== this.preview) {
+      this.preview = interimText;
+      this.emit({
+        delta: '',
+        accumulated: this.accumulated,
+        preview: interimText,
+        isFinal: false,
+        timestamp: Date.now(),
+      });
+      this.scheduleSilenceTimer(false);
+    }
+  }
+
+  private flushPendingBargeIn(): void {
+    if (this.pendingBargeIn) {
+      this.emit({
+        delta: '',
+        accumulated: this.accumulated,
+        preview: this.preview,
+        isFinal: false,
+        timestamp: Date.now(),
+      });
+    }
+  }
+
+  private emit(delta: TranscriptDelta): void {
+    const chunk = this.pendingBargeIn ? { ...delta, bargeIn: true } : delta;
+    this.pendingBargeIn = false;
+    try {
+      this.controller?.enqueue(chunk);
+    } catch {
+      // Stream ya cerrado
+    }
+  }
+
+  private scheduleSilenceTimer(isAcousticFinal: boolean): void {
+    this.clearSilenceTimer();
+    const candidate = this.composeCandidate();
+    if (candidate.length > 0) {
+      this.options.onAnalyze(candidate, isAcousticFinal);
+    }
+    // Si Chromium ya confirmó acústicamente, 850ms de pausa pos-oración. Si sigue en interim, 1800ms.
+    const debounceMs = this.pendingDebounceMs ?? (isAcousticFinal ? 850 : 1800);
+    this.silenceTimerStartTime = Date.now();
+    this.silenceTimer = setTimeout(() => this.sealTurn(), debounceMs);
+  }
+
+  private sealTurn(): void {
+    if (this.options.canSeal()) {
+      const candidate = this.composeCandidate();
+      if (candidate.length > 0) {
+        console.log(
+          `[SpeechRecognition] ⚡ Silencio conversacional detectado. Sellando turno (${candidate.length} caracteres)...`
+        );
+        this.lastFinalized = candidate.toLowerCase();
+        this.emit({
+          delta: this.preview,
+          accumulated: candidate,
+          preview: '',
+          isFinal: true,
+          timestamp: Date.now(),
+        });
+        this.accumulated = '';
+        this.preview = '';
+        this.options.onTurnSealed();
+      }
+      this.silenceTimer = null;
+      this.silenceTimerStartTime = 0;
+      this.pendingDebounceMs = null;
+    }
+  }
+
+  private discard(): void {
+    this.clearSilenceTimer();
+    this.accumulated = '';
+    this.preview = '';
+    this.isDiscarded = true;
+  }
+
+  private clearSilenceTimer(): void {
+    if (this.silenceTimer) {
+      clearTimeout(this.silenceTimer);
+    }
+    this.silenceTimer = null;
+    this.silenceTimerStartTime = 0;
+  }
+
+  private composeCandidate(): string {
+    return (this.accumulated + (this.preview ? ' ' + this.preview : '')).trim();
+  }
+}
+
 /**
  * Capability SpeechRecognition (`@nhiko/capability-speech-recognition`).
  * Proporciona reconocimiento de voz continuo emitiendo dos salidas principales:
  * 1. Output chunk de texto crudo de cada evento de reconocimiento.
- * 2. Output stream (ReadableStream) que expide chunks de texto de deltas estables
- *    usando el algoritmo de Google (Local-Agreement prefix stabilization).
+ * 2. Output stream (ReadableStream) que expide deltas estables mediante un pipeline de streams:
+ *    eventos de Chromium → segmentos (Google) → cancelación de eco + barge-in → acumulador de turno.
+ *    El barge-in viaja dentro del propio stream (`TranscriptDelta.bargeIn`).
  */
 export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
   static readonly __ID__ = __ID__;
@@ -147,29 +582,51 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     ],
   };
 
-  private streamController: ReadableStreamDefaultController<TranscriptDelta> | null =
-    null;
-  private silenceTimer: any = null;
-  private readonly SILENCE_DEBOUNCE_DEFAULT_MS = 1300;
-  private readonly SILENCE_DEBOUNCE_SUSPENDED_MS = 2800;
+  private sourceController: ReadableStreamDefaultController<RecognitionEvent> | null = null;
   private recognizerInstance: any = null;
   private shouldKeepListening: boolean = false;
-  private accumulatedStableText: string = '';
-  private previousInterimWords: string[] = [];
-  private committedInterimWords: string[] = [];
-  private processedFinalIndex: number = 0;
-  private lastFinalizedTranscript: string = '';
-  private lastEmittedPreview: string = '';
 
-  // --- Estado y Cancelación de Autoescucha / Eco del Asistente ---
-  private lastSpeechEndTime: number = 0;
-  private isAssistantSpeaking: boolean = false;
-  private readonly SPEECH_COOLDOWN_MS = 2200;
-  private readonly ECHO_WINDOW_MS = 6000;
-  private recentSpokenTexts: string[] = [];
+  // Etapa de eco persistente entre sesiones: conserva el vocabulario y estado del TTS
+  private readonly echoCancel = new EchoCancelTransformer();
+  // Acumulador del pipeline activo (uno por stream emitido)
+  private turnAccumulator: TurnAccumulatorTransformer | null = null;
+
+  private semanticWorker: Worker | null = null;
+  private workerRequestId: number = 0;
 
   constructor(id: string = SpeechRecognition.__ID__) {
     super(id);
+  }
+
+  protected override onInnervated(): void {
+    super.onInnervated();
+    this.initSemanticWorker();
+  }
+
+  private initSemanticWorker(): void {
+    if (typeof Worker !== 'undefined' && typeof window !== 'undefined') {
+      try {
+        const workerUrl =
+          typeof chrome !== 'undefined' && chrome.runtime?.getURL
+            ? chrome.runtime.getURL('app/offscreen/workers/semantic-turn.worker.js')
+            : './workers/semantic-turn.worker.js';
+
+        const worker = new Worker(workerUrl, { type: 'module' });
+        worker.onmessage = (e: MessageEvent) => {
+          const data = e.data;
+          if (data && typeof data.recommendedDebounceMs === 'number') {
+            console.log(
+              `[SpeechRecognition] 🧠 ONNX WASM Worker: [${data.isComplete ? 'CLOSED' : 'SUSPENDED'}] ` +
+              `(${data.recommendedDebounceMs}ms | conf: ${(data.confidence * 100).toFixed(0)}%) - "${data.reason}"`
+            );
+            this.turnAccumulator?.applyDebounceRecommendation(data.recommendedDebounceMs);
+          }
+        };
+        this.semanticWorker = worker;
+      } catch (err) {
+        console.warn('[SpeechRecognition] ⚠️ No se pudo inicializar SemanticTurnWorker:', err);
+      }
+    }
   }
 
   // --- Handlers de entrada (1 Handler = 1 Pulso / Mutación Atómica) ---
@@ -194,8 +651,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
       return;
     }
 
-    this.resetAccumulator();
-    const stream = this.createStableStream();
+    const stream = this.createRecognitionPipeline();
 
     try {
       recognizer.start();
@@ -231,7 +687,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
       }
     }
 
-    this.flushPendingDeltas();
+    // Al cerrar la fuente, el acumulador emite en su flush() el turno pendiente
     this.closeStream();
 
     this.updateDisposition({
@@ -249,8 +705,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
       }
     }
 
-    this.closeStream();
-    this.resetAccumulator();
+    this.discardStream();
 
     this.updateDisposition({
       status: 'stopped',
@@ -262,7 +717,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     const stream = payload?.stream;
     if (!stream) return;
 
-    this.isAssistantSpeaking = true;
+    this.echoCancel.beginAssistantSpeech();
 
     void (async () => {
       let accumulated = '';
@@ -271,16 +726,20 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
-          const chunk = String(value ?? '');
-          accumulated += chunk;
-          this.recordSpokenPhrase(accumulated);
+          accumulated += String(value ?? '');
+          this.echoCancel.recordSpokenPhrase(accumulated);
         }
-      } catch (err) {
-        console.warn('[SpeechRecognition] Error consumiendo feed-stream del modelo:', err);
-      } finally {
-        this.isAssistantSpeaking = false;
-        this.lastSpeechEndTime = Date.now();
+      } catch {
+        // En abortos o sustitución rápida de turnos el reader puede ser cancelado;
+        // registramos lo acumulado hasta el momento para no perder la memoria de eco
+        if (accumulated) {
+          this.echoCancel.recordSpokenPhrase(accumulated);
+        }
       }
+      // El fin del stream de tokens NO implica fin de la locución física:
+      // WebSpeech sigue reproduciendo su cola de frases varios segundos después.
+      // El TTS se da por terminado sólo vía feed-spoken { isSpeaking: false }
+      // (emitido al completar/abortar la reproducción en Voice) o por barge-in.
     })();
   }
 
@@ -289,16 +748,13 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     if (!payload) return;
 
     if (payload.text) {
-      this.recordSpokenPhrase(payload.text);
+      this.echoCancel.recordSpokenPhrase(payload.text);
     }
     if (payload.isSpeaking !== undefined) {
-      this.isAssistantSpeaking = payload.isSpeaking;
-      if (!payload.isSpeaking) {
-        this.lastSpeechEndTime = Date.now();
-      }
+      this.echoCancel.setAssistantSpeaking(payload.isSpeaking);
     }
     if (payload.durationMs && payload.durationMs > 0) {
-      this.lastSpeechEndTime = Date.now() + payload.durationMs;
+      this.echoCancel.extendSpeechEnd(payload.durationMs);
     }
   }
 
@@ -328,7 +784,82 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     });
   }
 
-  // --- Métodos privados y ciclo de vida de Web Speech API ---
+  // --- Pipeline de streams ---
+
+  /**
+   * Fuente de eventos de Chromium encadenada a las etapas del pipeline:
+   * RecognitionEvent → SegmentTransformer → EchoCancelTransformer → TurnAccumulatorTransformer → TranscriptDelta
+   */
+  private createRecognitionPipeline(): ReadableStream<TranscriptDelta> {
+    const source = new ReadableStream<RecognitionEvent>({
+      start: (controller) => {
+        this.sourceController = controller;
+      },
+      cancel: () => {
+        this.sourceController = null;
+      },
+    });
+
+    this.echoCancel.resetHypothesis();
+    const accumulator = new TurnAccumulatorTransformer({
+      canSeal: () => this.shouldKeepListening,
+      onAnalyze: (text, isAcousticFinal) => this.requestSemanticAnalysis(text, isAcousticFinal),
+      onTurnSealed: () => this.echoCancel.consumeInFlightHypothesis(),
+    });
+    this.turnAccumulator = accumulator;
+
+    return source
+      .pipeThrough(new TransformStream<RecognitionEvent, SegmentEvent>(new SegmentTransformer()))
+      .pipeThrough(new TransformStream<SegmentEvent, CleanSegmentEvent>(this.echoCancel))
+      .pipeThrough(new TransformStream<CleanSegmentEvent, TranscriptDelta>(accumulator));
+  }
+
+  private enqueueRecognitionEvent(event: RecognitionEvent): void {
+    try {
+      this.sourceController?.enqueue(event);
+    } catch {
+      // Fuente ya cerrada
+    }
+  }
+
+  private snapshotResults(results: SpeechRecognitionResultListLike): RecognitionResultSnapshot[] {
+    return Array.from({ length: results?.length ?? 0 }, (_, i) => ({
+      transcript: results[i]?.[0]?.transcript ?? '',
+      isFinal: Boolean(results[i]?.isFinal),
+    }));
+  }
+
+  private requestSemanticAnalysis(text: string, isAcousticFinal: boolean): void {
+    if (this.semanticWorker) {
+      this.workerRequestId++;
+      this.semanticWorker.postMessage({
+        id: this.workerRequestId,
+        text,
+        isAcousticFinal,
+        lang: this.body?.lang ?? DEFAULT_LANGUAGE,
+      });
+    }
+  }
+
+  private closeStream(): void {
+    if (this.sourceController) {
+      try {
+        this.sourceController.close();
+      } catch {
+        // Ignorar si ya fue cerrado
+      }
+      this.sourceController = null;
+    }
+    this.turnAccumulator = null;
+  }
+
+  /** Cierra el stream descartando el turno pendiente (abort / error fatal). */
+  private discardStream(): void {
+    this.enqueueRecognitionEvent({ kind: 'discard' });
+    this.closeStream();
+  }
+
+  // --- Ciclo de vida de Web Speech API ---
 
   private initRecognizer(
     lang: string,
@@ -355,12 +886,16 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     const recognizer = new SpeechRecognitionClass();
     recognizer.lang = lang;
     // Siempre continuous true para evitar desconexiones
-    recognizer.continuous = true;
+    recognizer.continuous = continuous;
     recognizer.interimResults = interimResults;
     recognizer.maxAlternatives = maxAlternatives;
 
     recognizer.onresult = (event: SpeechRecognitionEventLike) => {
-      this.handleRecognitionResult(event);
+      this.enqueueRecognitionEvent({
+        kind: 'result',
+        results: this.snapshotResults(event.results),
+        timestamp: Date.now(),
+      });
     };
 
     recognizer.onerror = (event: any) => {
@@ -376,7 +911,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
         return;
       }
       console.warn('[SpeechRecognition] Error en captura de voz:', errorMsg);
-      this.closeStream();
+      this.discardStream();
       this.shouldKeepListening = false;
       this.updateDisposition({
         status: 'error',
@@ -389,19 +924,13 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
         console.log(
           '[SpeechRecognition] Ciclo cerrado por el navegador (silencio/límite). Reiniciando sesión fresca...'
         );
-        const pendingWords = this.extractUncommittedInterimWords();
-        if (pendingWords.length > 0) {
-          this.commitFinalWords(pendingWords, false);
-        }
         setTimeout(() => {
           this.restartSession();
         }, 150);
-        return;
+      } else {
+        this.closeStream();
+        this.updateDisposition({ status: 'stopped' });
       }
-
-      this.flushPendingDeltas();
-      this.closeStream();
-      this.updateDisposition({ status: 'stopped' });
     };
 
     this.recognizerInstance = recognizer;
@@ -424,8 +953,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     }
 
     // Una nueva instancia de SpeechRecognition inicia su propio event.results desde el índice 0
-    this.processedFinalIndex = 0;
-    this.resetInterimTracking();
+    this.enqueueRecognitionEvent({ kind: 'reset' });
 
     const lang = this.body?.lang ?? DEFAULT_LANGUAGE;
     const interimResults = this.body?.interimResults ?? DEFAULT_INTERIM_RESULTS;
@@ -458,557 +986,6 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
         setTimeout(() => this.restartSession(), 250);
       }
     }
-  }
-
-  private handleRecognitionResult(event: SpeechRecognitionEventLike): void {
-    const results = event.results;
-    if (!results || results.length === 0) return;
-
-    this.processFinalizedSegments(results, event.resultIndex);
-    this.processInterimSegment(results);
-  }
-
-  private processFinalizedSegments(
-    results: SpeechRecognitionResultListLike,
-    resultIndex: number
-  ): void {
-    const startIndex = Math.max(resultIndex ?? 0, this.processedFinalIndex);
-    for (let i = startIndex; i < results.length; i++) {
-      const result = results[i];
-      if (result && result.isFinal && result[0]) {
-        this.commitFinalizedSegment(result[0].transcript);
-        this.processedFinalIndex = i + 1;
-      }
-    }
-  }
-
-  private commitFinalizedSegment(finalTranscript: string): void {
-    console.log(
-      '[SpeechRecognition] 🎯 Segmento acústico final recibido de Chromium:',
-      finalTranscript
-    );
-    const normalized = finalTranscript.trim().toLowerCase();
-    if (this.lastFinalizedTranscript && this.lastFinalizedTranscript === normalized) {
-      console.log('[SpeechRecognition] ⏭️ Ignorando segmento final duplicado ya emitido por silencio:', finalTranscript);
-      this.resetInterimTracking(false);
-      return;
-    }
-
-    const finalWords = this.tokenizeWords(finalTranscript);
-    if (finalWords.length === 0) {
-      this.resetInterimTracking(false);
-      return;
-    }
-
-    const remainingWords = this.resolveRemainingFinalWords(
-      finalWords,
-      this.committedInterimWords
-    );
-
-    // Consolidar palabras de este bloque acústico como deltas estables (isTurnFinal: false)
-    // El turno conversacional completo se sellará únicamente cuando transcurra el silencio
-    this.commitFinalWords(remainingWords, false);
-    this.scheduleSilenceTimer();
-  }
-
-  private resolveRemainingFinalWords(
-    finalWords: string[],
-    committedWords: string[]
-  ): string[] {
-    if (committedWords.length === 0) {
-      return finalWords;
-    }
-
-    // 1. Intentar coincidencia contigua completa
-    const contiguousIndex = this.findCommittedWordsIndex(
-      finalWords,
-      committedWords
-    );
-    if (contiguousIndex !== -1) {
-      return finalWords.slice(contiguousIndex + committedWords.length);
-    }
-
-    // 2. Si Chromium insertó o saltó palabras intermedias no contiguas, anclarse en la palabra coincidente más reciente
-    for (let c = committedWords.length - 1; c >= 0; c--) {
-      const targetWord = committedWords[c];
-      const matchIdx = this.findLastWordIndex(finalWords, targetWord);
-      if (matchIdx !== -1) {
-        if (matchIdx >= finalWords.length - 1) {
-          return [];
-        }
-        return finalWords.slice(matchIdx + 1);
-      }
-    }
-
-    return [];
-  }
-
-  private findLastWordIndex(words: string[], target: string): number {
-    for (let i = words.length - 1; i >= 0; i--) {
-      if (this.wordsMatchOrStem(words[i], target)) {
-        return i;
-      }
-    }
-    return -1;
-  }
-
-  private findCommittedWordsIndex(
-    finalWords: string[],
-    committedWords: string[]
-  ): number {
-    if (committedWords.length === 0) return 0;
-    const k = committedWords.length;
-
-    for (let i = 0; i <= finalWords.length - k; i++) {
-      let allMatch = true;
-      for (let j = 0; j < k; j++) {
-        if (
-          this.normalizeWord(finalWords[i + j]) !==
-          this.normalizeWord(committedWords[j])
-        ) {
-          allMatch = false;
-          break;
-        }
-      }
-      if (allMatch) {
-        return i;
-      }
-    }
-
-    return -1;
-  }
-
-  private commitFinalWords(words: string[], isTurnFinal: boolean = true): void {
-    let delta = '';
-    if (words.length > 0) {
-      delta = this.formatDeltaChunk(
-        this.accumulatedStableText,
-        words,
-        false
-      );
-      this.accumulatedStableText += delta;
-    }
-
-    this.resetInterimTracking(isTurnFinal);
-
-    const finalAccumulated = this.accumulatedStableText;
-    if (finalAccumulated.trim().length > 0 || delta.trim().length > 0) {
-      const deltaChunk: TranscriptDelta = {
-        delta,
-        accumulated: finalAccumulated,
-        preview: '',
-        isFinal: isTurnFinal,
-        timestamp: Date.now(),
-      };
-      this.emitDelta(deltaChunk);
-      if (isTurnFinal) {
-        this.accumulatedStableText = '';
-      }
-    }
-  }
-
-  private processInterimSegment(
-    results: SpeechRecognitionResultListLike
-  ): void {
-    let combinedInterim = '';
-    for (let i = this.processedFinalIndex; i < results.length; i++) {
-      const result = results[i];
-      if (result && !result.isFinal && result[0]) {
-        combinedInterim += (combinedInterim ? ' ' : '') + result[0].transcript;
-      }
-    }
-
-    if (combinedInterim.trim().length > 0) {
-      this.stabilizeInterimPrefix(combinedInterim);
-    }
-  }
-
-  private extractUncommittedPreview(currentWords: string[]): string {
-    if (this.committedInterimWords.length === 0) {
-      return currentWords.join(' ');
-    }
-    const lastCommitted =
-      this.committedInterimWords[this.committedInterimWords.length - 1];
-    if (!lastCommitted) return currentWords.join(' ');
-    const anchorIdx = this.findLastWordIndex(currentWords, lastCommitted);
-    if (anchorIdx !== -1 && anchorIdx < currentWords.length - 1) {
-      return currentWords.slice(anchorIdx + 1).join(' ');
-    }
-    return '';
-  }
-
-  private stabilizeInterimPrefix(interimTranscript: string): void {
-    const currentWords = this.tokenizeWords(interimTranscript);
-    if (currentWords.length === 0) return;
-
-    const newWords = this.computeNewlyStabilizedWords(
-      this.previousInterimWords,
-      currentWords
-    );
-    this.previousInterimWords = currentWords;
-
-    if (newWords.length > 0) {
-      this.scheduleSilenceTimer();
-      const delta = this.formatDeltaChunk(
-        this.accumulatedStableText,
-        newWords,
-        true
-      );
-      this.accumulatedStableText += delta;
-      this.committedInterimWords.push(...newWords);
-
-      const preview = this.extractUncommittedPreview(currentWords);
-      this.lastEmittedPreview = preview;
-
-      if (delta.trim().length > 0 || preview.length > 0) {
-        const deltaChunk: TranscriptDelta = {
-          delta,
-          accumulated: this.accumulatedStableText,
-          preview,
-          isFinal: false,
-          timestamp: Date.now(),
-        };
-        this.emitDelta(deltaChunk);
-      }
-    } else {
-      // Proyección en vivo de palabras provisionales (Zero-Latency Visual Preview)
-      const preview = this.extractUncommittedPreview(currentWords);
-      if (preview.length > 0 && preview !== this.lastEmittedPreview) {
-        this.scheduleSilenceTimer();
-        this.lastEmittedPreview = preview;
-        const previewChunk: TranscriptDelta = {
-          delta: '',
-          accumulated: this.accumulatedStableText,
-          preview,
-          isFinal: false,
-          timestamp: Date.now(),
-        };
-        this.emitDelta(previewChunk);
-      }
-    }
-  }
-
-  private emitDelta(deltaChunk: TranscriptDelta): void {
-    // Enviar delta exclusivamente al ReadableStream
-    if (this.streamController) {
-      this.streamController.enqueue(deltaChunk);
-    }
-  }
-
-  // --- Algoritmo de Google para Cadenas de Texto Estable (Local-Agreement) ---
-
-  private createStableStream(): ReadableStream<TranscriptDelta> {
-    const rawStream = new ReadableStream<TranscriptDelta>({
-      start: (controller) => {
-        this.streamController = controller;
-      },
-      cancel: () => {
-        this.streamController = null;
-        this.resetAccumulator();
-      },
-    });
-
-    return rawStream.pipeThrough(this.createEchoFilterTransformStream());
-  }
-
-  private createEchoFilterTransformStream(): TransformStream<
-    TranscriptDelta,
-    TranscriptDelta
-  > {
-    return new TransformStream<TranscriptDelta, TranscriptDelta>({
-      transform: (chunk, controller) => {
-        // Evaluar eco exclusivamente en el nuevo texto incremental aportado (delta) o en preview.
-        // Nunca descartar por chunk.accumulated porque el historial conversacional acumulado
-        // no debe invalidar nuevos aportes del usuario que no son eco.
-        if (chunk.delta && this.isEchoOfAssistant(chunk.delta)) {
-          console.log(
-            '[SpeechRecognition] 🛑 Filtro anti-eco en stream descartó delta por eco del asistente:',
-            chunk.delta
-          );
-          return;
-        }
-
-        if (chunk.preview && this.isEchoOfAssistant(chunk.preview)) {
-          if (!chunk.delta) {
-            return;
-          }
-          controller.enqueue({
-            ...chunk,
-            preview: '',
-          });
-          return;
-        }
-
-        controller.enqueue(chunk);
-      },
-    });
-  }
-
-  private recordSpokenPhrase(text: string): void {
-    const normalized = this.normalizeForEchoCheck(text);
-    if (!normalized) return;
-
-    const existingIndex = this.recentSpokenTexts.findIndex(
-      (existing) => existing.includes(normalized) || normalized.includes(existing)
-    );
-    if (existingIndex !== -1) {
-      if (normalized.length > this.recentSpokenTexts[existingIndex].length) {
-        this.recentSpokenTexts[existingIndex] = normalized;
-      }
-    } else {
-      this.recentSpokenTexts.push(normalized);
-      if (this.recentSpokenTexts.length > 6) {
-        this.recentSpokenTexts.shift();
-      }
-    }
-  }
-
-  private normalizeForEchoCheck(text: string): string {
-    return text
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^a-z0-9\s]/g, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-  }
-
-  private isEchoOfAssistant(text: string): boolean {
-    if (
-      Date.now() - this.lastSpeechEndTime > this.ECHO_WINDOW_MS &&
-      !this.isAssistantSpeaking
-    ) {
-      return false;
-    }
-
-    const candidate = this.normalizeForEchoCheck(text);
-    if (!candidate || candidate.length === 0) return false;
-
-    // Ruido irrelevante de 1 letra
-    if (candidate.length < 2) return true;
-
-    const candidateWords = candidate.split(' ').filter(Boolean);
-
-    for (const spoken of this.recentSpokenTexts) {
-      // 1. Coincidencia directa de subcadena
-      if (spoken.includes(candidate)) {
-        return true;
-      }
-      // 2. Si el candidato tiene 1 a 3 palabras y todas están presentes en lo que el asistente habló recientemente
-      if (
-        candidateWords.length <= 3 &&
-        candidateWords.every((word) => spoken.includes(word))
-      ) {
-        return true;
-      }
-      // 3. Solapamiento porcentual (>= 75%) para frases de 4 o más palabras
-      if (candidateWords.length >= 4) {
-        const matchCount = candidateWords.filter((word) =>
-          spoken.includes(word)
-        ).length;
-        if (matchCount / candidateWords.length >= 0.75) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  private closeStream(): void {
-    if (this.streamController) {
-      try {
-        this.streamController.close();
-      } catch {
-        // Ignorar si ya fue cerrado
-      }
-      this.streamController = null;
-    }
-  }
-
-  private resetInterimTracking(clearSilenceTimer: boolean = true): void {
-    if (clearSilenceTimer && this.silenceTimer) {
-      clearTimeout(this.silenceTimer);
-      this.silenceTimer = null;
-    }
-    this.previousInterimWords = [];
-    this.committedInterimWords = [];
-  }
-
-  private resolveAdaptiveSilenceDebounce(currentText: string): number {
-    const tokens = this.tokenizeWords(currentText);
-    if (tokens.length === 0) {
-      return this.SILENCE_DEBOUNCE_DEFAULT_MS;
-    }
-
-    const lastToken = this.normalizeWord(tokens[tokens.length - 1]);
-
-    // Palabras o conectores que indican pensamiento suspendido o frase incompleta
-    const CONTINUATION_WORDS = new Set([
-      'que', 'y', 'o', 'pero', 'porque', 'por', 'para', 'de', 'en', 'a',
-      'con', 'sin', 'sobre', 'tras', 'hacia', 'desde', 'hasta', 'como',
-      'si', 'cuando', 'donde', 'quien', 'cual', 'cuyo',
-      'me', 'te', 'se', 'nos', 'os', 'le', 'les', 'lo', 'la', 'los', 'las',
-      'mi', 'tu', 'su', 'mis', 'tus', 'sus',
-      'un', 'una', 'unos', 'unas', 'el', 'la', 'los', 'las',
-      'este', 'esta', 'estos', 'estas', 'ese', 'esa', 'esos', 'esas',
-      'gustaria', 'quiero', 'quisiera', 'necesito', 'puedo', 'podrias',
-      'ayuda', 'ayudar', 'ayudes', 'buscar', 'hacer', 'decir', 'ver'
-    ]);
-
-    if (CONTINUATION_WORDS.has(lastToken)) {
-      return this.SILENCE_DEBOUNCE_SUSPENDED_MS;
-    }
-
-    return this.SILENCE_DEBOUNCE_DEFAULT_MS;
-  }
-
-  private scheduleSilenceTimer(): void {
-    if (this.silenceTimer) {
-      clearTimeout(this.silenceTimer);
-    }
-
-    const pendingWords = this.extractUncommittedInterimWords();
-    const candidateText = (this.accumulatedStableText + ' ' + pendingWords.join(' ')).trim();
-    const debounceMs = this.resolveAdaptiveSilenceDebounce(candidateText);
-
-    this.silenceTimer = setTimeout(() => {
-      this.flushSilenceTurn();
-    }, debounceMs);
-  }
-
-  private flushSilenceTurn(): void {
-    if (!this.shouldKeepListening) return;
-    const pendingWords = this.extractUncommittedInterimWords();
-    const hasText = this.accumulatedStableText.trim().length > 0 || pendingWords.length > 0;
-    if (hasText) {
-      const fullTurnText = (this.accumulatedStableText + ' ' + pendingWords.join(' ')).trim().toLowerCase();
-      console.log(`[SpeechRecognition] ⚡ Silencio conversacional detectado. Sellando turno conversacional completo (${fullTurnText.length} caracteres)...`);
-      this.lastFinalizedTranscript = fullTurnText;
-      this.commitFinalWords(pendingWords, true);
-    }
-  }
-
-  private resetAccumulator(): void {
-    this.accumulatedStableText = '';
-    this.resetInterimTracking(true);
-    this.processedFinalIndex = 0;
-  }
-
-  private normalizeWord(word: string | undefined): string {
-    if (!word) return '';
-    return word
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/^chr/g, 'cr')
-      .replace(/^ch/g, 'c')
-      .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
-  }
-
-  /**
-   * Determina si dos tokens coinciden exactamente o comparten la misma raíz/prefijo (morfología verbal o derivativa).
-   * Ej: 'ayuda' y 'ayudaras' comparten 'ayuda', evitando que una mutación de tiempo verbal rompa el anclaje.
-   */
-  private wordsMatchOrStem(wordA: string | undefined, wordB: string | undefined): boolean {
-    const a = this.normalizeWord(wordA);
-    const b = this.normalizeWord(wordB);
-    if (!a || !b) return false;
-    if (a === b) return true;
-    const minLen = Math.min(a.length, b.length);
-    // Para palabras de al menos 4 caracteres, admitir que una sea prefijo de la otra (raíz común)
-    if (minLen >= 4 && (a.startsWith(b) || b.startsWith(a))) {
-      return true;
-    }
-    return false;
-  }
-
-  private tokenizeWords(text: string): string[] {
-    if (!text) return [];
-    return text.trim().split(/\s+/).filter((w) => w.length > 0);
-  }
-
-  private computeNewlyStabilizedWords(
-    prevWords: string[],
-    currWords: string[]
-  ): string[] {
-    if (currWords.length === 0) return [];
-
-    // 1. Si ya se han consolidado palabras, anclarse a partir de la última palabra consolidada en currWords
-    if (this.committedInterimWords.length > 0) {
-      let anchorIdx = -1;
-      let prevAnchorIdx = -1;
-
-      for (let c = this.committedInterimWords.length - 1; c >= 0; c--) {
-        const target = this.committedInterimWords[c];
-        const matchCurr = this.findLastWordIndex(currWords, target);
-        const matchPrev = this.findLastWordIndex(prevWords, target);
-        if (matchCurr !== -1 && matchPrev !== -1) {
-          anchorIdx = matchCurr;
-          prevAnchorIdx = matchPrev;
-          break;
-        }
-      }
-
-      if (anchorIdx !== -1 && prevAnchorIdx !== -1) {
-        const currCandidates = currWords.slice(anchorIdx + 1);
-        const prevCandidates = prevWords.slice(prevAnchorIdx + 1);
-        const maxSearch = Math.min(currCandidates.length, prevCandidates.length);
-        let agreed = 0;
-
-        while (
-          agreed < maxSearch &&
-          this.wordsMatchOrStem(currCandidates[agreed], prevCandidates[agreed])
-        ) {
-          agreed++;
-        }
-
-        if (agreed > 0) {
-          return currCandidates.slice(0, agreed);
-        }
-        return [];
-      }
-    }
-
-    // 2. Fallback: acuerdo directo desde el inicio
-    const maxSearch = Math.min(prevWords.length, currWords.length);
-    let agreedCount = 0;
-
-    while (
-      agreedCount < maxSearch &&
-      this.wordsMatchOrStem(prevWords[agreedCount], currWords[agreedCount])
-    ) {
-      agreedCount++;
-    }
-
-    if (agreedCount > this.committedInterimWords.length) {
-      return currWords.slice(this.committedInterimWords.length, agreedCount);
-    }
-
-    return [];
-  }
-
-  private formatDeltaChunk(
-    currentAccumulated: string,
-    words: string[],
-    trailingSpace: boolean = true
-  ): string {
-    if (words.length === 0) return '';
-    const text = words.join(' ');
-    const needsLeadingSpace =
-      currentAccumulated.length > 0 && !currentAccumulated.endsWith(' ');
-    const leading = needsLeadingSpace ? ' ' : '';
-    const trailing = trailingSpace ? ' ' : '';
-    return `${leading}${text}${trailing}`;
-  }
-
-  private extractUncommittedInterimWords(): string[] {
-    return this.previousInterimWords.slice(this.committedInterimWords.length);
-  }
-
-  private flushPendingDeltas(): void {
-    const pendingWords = this.extractUncommittedInterimWords();
-    this.commitFinalWords(pendingWords, true);
-    this.resetAccumulator();
   }
 }
 

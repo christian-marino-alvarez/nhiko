@@ -32,7 +32,8 @@
     "@christian-marino-alvarez/uca-core": "file:../../../../../tmp/direct-0.1.5.tgz",
     "@nhiko/capability-browser": "1.0.0",
     "@nhiko/capability-communication": "^0.1.0",
-    "@nhiko/capability-runtime": "^1.0.0"
+    "@nhiko/capability-runtime": "^1.0.0",
+    "onnxruntime-web": "^1.31.1"
   },
   "allowScripts": {
     "esbuild": true

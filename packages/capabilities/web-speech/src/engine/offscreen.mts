@@ -462,12 +462,28 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
 
     while (remaining.length > 0) {
       // 1. Complete sentence boundary (. ! ? followed by space, line break or end of segment)
+      // Requerir una longitud mínima (ej. MIN_PHRASE_LENGTH_CHARS) para oraciones muy cortas (como "¡Hola!"),
+      // permitiendo agruparlas de forma fluida y natural sin fragmentar en múltiples locuciones discretas de 1 palabra.
       const sentenceMatch = remaining.match(/^([\s\S]*?[.!?])(?:\s+|$)([\s\S]*)$/);
       if (sentenceMatch) {
         const candidate = sentenceMatch[1].trim();
         const rest = sentenceMatch[2];
 
         if (candidate.length > 0) {
+          // Si la frase es extremadamente corta (< 18 caracteres) y todavía queda texto en el buffer sin ser isFinal,
+          // no fragmentar de inmediato; esperar a que se acumule más contexto para una locución fluida.
+          if (candidate.length < 18 && rest.length > 0 && !isFinal) {
+            // Intentar buscar el siguiente delimitador de oración en rest
+            const nextMatch = rest.match(/^([\s\S]*?[.!?])(?:\s+|$)([\s\S]*)$/);
+            if (nextMatch) {
+              const combinedCandidate = `${candidate} ${nextMatch[1].trim()}`;
+              phrases.push(combinedCandidate);
+              remaining = nextMatch[2];
+              continue;
+            }
+            break;
+          }
+
           phrases.push(candidate);
           remaining = rest;
           continue;
