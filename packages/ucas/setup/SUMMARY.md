@@ -36,8 +36,9 @@
 - `assistant.suitability`: Informe de viabilidad y hardware emitido por Assistant
 - `assistant.progress`: Progreso real de descarga o preparación del modelo emitido por Assistant
 - `assistant.available`: Estado de disponibilidad del asistente/modelo
-- `assistant.ready`: Confirmación de modelo 100% descargado y preparado
+- `assistant.ready`: Confirmación de modelo 100% descargado y preparado (transiciona a `model-ready-paragraph` únicamente si se encuentra en la fase de descarga/preparación)
 - `assistant.stream`: Tokens de stream en tiempo real del asistente
+- `assistant.spoken`: Notificación de finalización de la locución del asistente
 - `voice.setup-completed`: Confirmación de configuración de voz del sistema antes de entrar a sesión
 
 ## Disposition Outputs (`outputs`)
@@ -55,6 +56,7 @@
 - `assistant.configure`: Configurar política (local-only), intención (fast), idioma exclusivo del navegador (navigator.language normalizado a BCP-47 soportado: es, en, de, fr, ja) y systemInstruction con reglas estrictas de síntesis de voz (prohibiendo emojis, formato Markdown, URLs y caracteres especiales conflictivos)
 - `assistant.download`: Iniciar descarga del modelo IA
 - `assistant.prepare`: Poner a punto al asistente
+- `assistant.think`: Solicitar generación de pensamiento o presentación dinámica al Asistente
 - `voice.setup`: Configurar la UCA Voice con idioma y driver por defecto antes de entrar a sesión
 
 ## Invariants
@@ -66,5 +68,5 @@
   3. **Descarga o configuración de modelo**: Al hacer clic en "Comenzar carga de modelo", se inicia la configuración y descarga (`assistant.configure` -> `assistant.download`), el botón se deshabilita con etiqueta "Configurando modelo..." (o "Descargando modelo...") y la barra de progreso refleja el avance o se sitúa al 100% si ya está en disco (`readily`).
   4. **Modelo listo**: Al completarse (100% / estado `ready`), el botón pasa a **"Continuar"** habilitado con estilo de marca y el párrafo anuncia "¡Modelo preparado para su uso óptimo!".
   5. **Paso de permiso de micrófono**: Al hacer clic en "Continuar", se oculta la barra de progreso, el encabezado cambia a "Permiso de micrófono", el párrafo explica la necesidad del micrófono y el botón pasa a **"Permitir micrófono"**.
-  6. **Resolución de permiso y configuración de voz**: Al hacer clic en "Permitir micrófono", se solicita acceso con `navigator.mediaDevices.getUserMedia({ audio: true })`. Al ser concedido, se liberan las pistas temporales (`track.stop()`), el párrafo confirma el micrófono, transiciona a `configuring-voice` y emite `voice.setup` para inicializar y rankear las voces del sistema en `VoiceUca`. Al recibir `voice.setup-completed`, el botón pasa a **"Comenzar a explorar"**.
-  7. **Comienzo y reapertura**: Al hacer clic en "Comenzar a explorar", se emite `setup.event` para abrir la ventana Document PiP con modelo, micrófono y voz completamente inicializados. Si la ventana PiP se cierra, se recibe `setup.pip-closed`, transitando a `re-explore-action`, actualizando el botón a **"Volver a explorar"** habilitado en color de marca, listo para reabrir PiP sin reiniciar el ciclo. Si se renderiza con `actionLabel: 'Volver a explorar'`, se monta configurando la voz de forma transparente en `configuring-voice` y queda en estado listo sin barra de progreso ni comprobación redundante.
+  6. **Resolución de permiso, calentamiento y presentación dinámica**: Al hacer clic en "Permitir micrófono", se solicita acceso con `navigator.mediaDevices.getUserMedia({ audio: true })`. Al ser concedido, se liberan las pistas temporales (`track.stop()`), el párrafo confirma el micrófono y transiciona a `configuring-voice`. En esta fase se pulsa `assistant.think` con una instrucción dinámica adaptada al idioma ("Preséntate en una única frase breve de máximo 15 palabras como Nhiko..."). Prompt API (Gemini Nano) genera los tokens calentando el modelo de lenguaje, que se canalizan por streaming directamente a Piper VITS (`nhiko.onnx` WASM SIMD) para sintetizar y reproducir el audio por los altavoces mientras el párrafo refleja el texto generado entre comillas. En cuanto sale el primer token o mensaje de presentación en pantalla (`assistant.stream`), el encabezado se actualiza de inmediato a "¡Todo listo!", el botón en el DOM pasa instantáneamente a **"Comenzar a explorar"** (habilitado, `cursor: pointer` y superficie de marca) tanto de forma directa como vía transición reactiva a `mic-granted-action`, sin depender de que concluya la locución hablada.
+  7. **Comienzo y reapertura**: Al hacer clic en "Comenzar a explorar" (permitido tanto en `mic-granted-action` como en `ready-to-explore`), se emite `setup.event` para abrir la ventana Document PiP con modelo, micrófono y voz completamente inicializados. Si la ventana PiP se cierra, se recibe `setup.pip-closed`, transitando a `re-explore-action`, actualizando el botón a **"Volver a explorar"** habilitado en color de marca, listo para reabrir PiP sin reiniciar el ciclo. Si se renderiza con `actionLabel: 'Volver a explorar'`, se monta directamente en estado listo (`ready-to-explore`) sin barra de progreso ni comprobación redundante.

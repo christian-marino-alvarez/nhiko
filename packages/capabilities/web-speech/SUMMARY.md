@@ -6,7 +6,8 @@
 - **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`, `src/index.mts`
 - **Scopes**: Pages / Engine Offscreen (`./pages`, `./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`, `.`)
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.4`, `zod`
-- **AIM**: Sintetizar voz hablada nativa mediante Web Speech API procesando streams de texto en tiempo real (`ReadableStream<string>`) mediante una canalización Web Streams con `TransformStream` y `WritableStream` directamente en la API de Offscreen (`engine/offscreen.mts`) sin helpers externos, extrayendo chunks reproducibles y seleccionando voces de alta calidad (enhanced / mejoradas) evaluadas en su configuración de setup
+- **AIM**: Sintetizar voz hablada nativa mediante Web Speech API procesando streams de texto en tiempo real (`ReadableStream<string>`) mediante una canalización Web Streams con `TransformStream` y `WritableStream` directamente en la API de Offscreen (`engine/offscreen.mts`) sin helpers externos, extrayendo chunks reproducibles y seleccionando voces de alta calidad o restringidas a voces locales del sistema (`localOnly: true`) para garantizar cero tráfico hacia servidores remotos
+- **Catalogs**: Ninguno
 
 ## Scopes
 - **`./engine/offscreen` / `./offscreen` (`OffscreenWebSpeech`)**: Implementación directa y autónoma de la API Web Speech en el documento Offscreen con la razón `AUDIO_PLAYBACK` (ID: `offscreen-web-speech`).
@@ -14,13 +15,13 @@
 
 ## Signals
 ### Inputs
-- **`web-speech.setup`** (`handleSetup`): Configuración de voz, idioma (`lang`), velocidad (`rate`), tono (`pitch`), volumen (`volume`) y voz preferida (`preferredVoice`, por defecto `'Google'`). Evalúa y puntúa las voces del sistema priorizando voces avanzadas de Google en red (`google`, `wavenet`, `neural2`, `journey`, `studio` con +600 pts y +200 pts por red) y voces mejoradas del sistema operativo (`enhanced`, `neural`, `premium`, `siri` con +450 pts), penalizando severamente voces locales no mejoradas (-300 pts) y voces robóticas/novedad de macOS (-800 pts). Emite exactamente 1 pulso: `web-speech.setup-completed`.
+- **`web-speech.setup`** (`handleSetup`): Configuración de voz, idioma (`lang`), velocidad (`rate`), tono (`pitch`), volumen (`volume`), voz preferida (`preferredVoice`) y modo local (`localOnly`). Cuando `localOnly: true` está activo, descalifica voces de red (`!localService`) con fuerte penalización (-5000 pts) y filtra candidatos exclusivamente a voces locales del SO. Emite exactamente 1 pulso: `web-speech.setup-completed`.
 - **`web-speech.stream`** (`handleStream`): Consume un `ReadableStream<string>` canalizándolo a través de `TransformStream<string, string>` (`createPhraseTransformStream`) y `WritableStream<string>` (`createSpeechWritableStream`). Transforma deltas de texto en oraciones reproducibles y las reproduce secuencialmente con contrapresión nativa. Emite estrictamente 1 pulso al completar la locución íntegra del stream: `web-speech.spoken`.
 - **`web-speech.speak`** (`handleSpeak`): Locución de texto discreto (`text`) con parámetros opcionales. Emite estrictamente 1 pulso al completar la locución: `web-speech.spoken`.
 - **`web-speech.stop`** (`handleStop`): Cancela inmediatamente cualquier locución en curso y aborta la lectura del stream activo. Emite 1 pulso: `web-speech.stopped`.
 - **`web-speech.pause`** (`handlePause`): Pausa temporalmente la síntesis de voz. Emite 1 pulso: `web-speech.paused`.
 - **`web-speech.resume`** (`handleResume`): Reanuda la síntesis de voz pausada. Emite 1 pulso: `web-speech.resumed`.
-- **`web-speech.voices`** (`handleVoices`): Consulta las voces disponibles del sistema clasificadas por orden de puntuación y calidad. Emite 1 pulso: `web-speech.voices.result`.
+- **`web-speech.voices`** (`handleVoices`): Consulta las voces disponibles del sistema clasificadas por orden de puntuación y calidad (respetando `localOnly`). Emite 1 pulso: `web-speech.voices.result`.
 - **`web-speech.check-suitability`** (`handleCheckSuitability`): Comprueba la disponibilidad de la API Web Speech en el entorno y el recuento de voces disponibles y mejoradas. Emite 1 pulso: `web-speech.suitability`.
 
 ### Outputs

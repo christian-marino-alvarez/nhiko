@@ -24,6 +24,7 @@ import type {
   AssistantProgressResult,
   AssistantAvailableResult,
   AssistantStreamResult,
+  AssistantSpeakResult,
 } from '@nhiko/uca-assistant/types';
 import { PagesVoiceUca } from '@nhiko/uca-voice/pages';
 import {
@@ -86,6 +87,7 @@ export class SetupUca extends Uca<SetupBody> {
       AssistantSignalType.AVAILABLE,
       AssistantSignalType.READY,
       AssistantSignalType.STREAM,
+      AssistantSignalType.SPOKEN,
       VoiceSignalType.SETUP_COMPLETED,
     ],
     inputs: [
@@ -131,6 +133,12 @@ export class SetupUca extends Uca<SetupBody> {
         type: AssistantDataType.STREAM_RESULT,
         description: 'Reaccionar al stream emitido por el asistente',
         handler: SetupUca.prototype.handleAssistantStream,
+      },
+      {
+        signal: AssistantSignalType.SPOKEN,
+        type: AssistantDataType.SPOKEN_RESULT,
+        description: 'Reaccionar a la finalización de la locución del asistente',
+        handler: SetupUca.prototype.handleAssistantSpoken,
       },
       {
         signal: VoiceSignalType.SETUP_COMPLETED,
@@ -267,12 +275,19 @@ export class SetupUca extends Uca<SetupBody> {
         description: 'Iniciar preparación del asistente',
       },
       {
+        signal: AssistantSignalType.THINK,
+        type: AssistantDataType.THINK_PAYLOAD,
+        description: 'Solicitar generación de presentación inicial al Asistente',
+      },
+      {
         signal: VoiceSignalType.SETUP,
         type: VoiceSignalType.SETUP,
         description: 'Configurar la UCA Voice antes de entrar en sesión',
       },
     ],
   };
+
+  private voiceWarmupTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(id: string = SetupUca.__ID__) {
     super(id);
@@ -443,7 +458,7 @@ export class SetupUca extends Uca<SetupBody> {
   @onDispositionEqual('status', 'model-ready-action')
   private onModelReadyAction(): void {
     console.log('[SetupUca] Activando botón Continuar...');
-    this.activateActionButtonDom();
+    this.activateActionButtonDom(this.body?.actionLabel ?? DEFAULT_ACTION_LABEL);
     this.pulse(ActionSignalType.UPDATE, this.resolveReadyActionPayload());
   }
 
@@ -469,7 +484,7 @@ export class SetupUca extends Uca<SetupBody> {
   @onDispositionEqual('status', 'mic-action')
   private onMicAction(): void {
     console.log('[SetupUca] Configurando botón para solicitar permiso de micrófono...');
-    this.activateActionButtonDom();
+    this.activateActionButtonDom('Permitir micrófono');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
       content: 'Permitir micrófono',
@@ -487,7 +502,7 @@ export class SetupUca extends Uca<SetupBody> {
   @onDispositionEqual('status', 'requesting-mic-action')
   private onRequestingMicAction(): void {
     console.log('[SetupUca] Cambiando botón a estado de solicitud de permiso...');
-    this.disableActionButtonDom();
+    this.disableActionButtonDom('Solicitando permiso...');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
       content: 'Solicitando permiso...',
@@ -519,23 +534,35 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', 'configuring-voice')
   private onConfiguringVoice(): void {
-    console.log('[SetupUca] 🎙️ Configurando UCA Voice antes de entrar a sesión...');
+    console.log('[SetupUca] 🎙️ Calentando Prompt API y Piper con presentación dinámica...');
     const language = this.resolveSystemLanguage();
-    const voiceLocale = language === 'es' ? 'es-ES' : language;
-    this.pulse(VoiceSignalType.SETUP, {
-      driver: VoiceDriver.WEB_SPEECH,
-      lang: voiceLocale,
-      preferredVoice: 'Google',
-      rate: 1.0,
-      pitch: 1.0,
-      volume: 1.0,
-    });
+    const presentationPrompts: Record<string, string> = {
+      es: 'Preséntate en una única frase breve de máximo 15 palabras como Nhiko, asistente inmobiliario personal.',
+      en: 'Introduce yourself in a single short sentence of at most 15 words as Nhiko, your personal real estate assistant.',
+      de: 'Stelle dich in einem einzigen kurzen Satz mit maximal 15 Wörtern als Nhiko vor, dein persönlicher Immobilienassistent.',
+      fr: 'Présente-toi en une seule phrase courte d’au plus 15 mots en tant que Nhiko, ton assistant immobilier personnel.',
+      ja: 'Nhikoとして、15語以内の短い1文で自己紹介してください。',
+    };
+    const prompt = presentationPrompts[language] ?? presentationPrompts.es;
+
+    // Temporizador de seguridad: si la locución no finaliza en 12 segundos, habilitar botón igualmente
+    if (this.voiceWarmupTimer) {
+      clearTimeout(this.voiceWarmupTimer);
+    }
+    this.voiceWarmupTimer = setTimeout(() => {
+      if (this.body?.status === 'configuring-voice') {
+        console.warn('[SetupUca] ⏱️ Timeout de calentamiento de voz alcanzado. Habilitando botón...');
+        this.updateDisposition({ status: 'mic-granted-action' });
+      }
+    }, 12000);
+
+    this.pulse(AssistantSignalType.THINK, { prompt });
   }
 
   @onDispositionEqual('status', 'mic-granted-action')
   private onMicGrantedAction(): void {
     console.log('[SetupUca] Activando botón Comenzar a explorar...');
-    this.activateActionButtonDom();
+    this.activateActionButtonDom('Comenzar a explorar');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
       content: 'Comenzar a explorar',
@@ -562,7 +589,7 @@ export class SetupUca extends Uca<SetupBody> {
   @onDispositionEqual('status', 'mic-denied-action')
   private onMicDeniedAction(): void {
     console.log('[SetupUca] Configurando botón para reintentar permiso de micrófono...');
-    this.activateActionButtonDom();
+    this.activateActionButtonDom('Reintentar permiso');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
       content: 'Reintentar permiso',
@@ -580,7 +607,7 @@ export class SetupUca extends Uca<SetupBody> {
   @onDispositionEqual('status', 're-explore-action')
   private onReExploreAction(): void {
     console.log('[SetupUca] Reactivando botón para volver a explorar...');
-    this.activateActionButtonDom();
+    this.activateActionButtonDom('Volver a explorar');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
       content: 'Volver a explorar',
@@ -665,7 +692,7 @@ export class SetupUca extends Uca<SetupBody> {
   private handleActionCreated(): void {
     const isReExplore = this.body?.actionLabel === 'Volver a explorar';
     this.updateDisposition({
-      status: isReExplore ? 'configuring-voice' : 'checking-suitability',
+      status: isReExplore ? 'ready-to-explore' : 'checking-suitability',
     });
   }
 
@@ -745,24 +772,68 @@ export class SetupUca extends Uca<SetupBody> {
   }
 
   private handleAssistantReady(_signal: Signal): void {
+    const READY_ELIGIBLE_STATUSES = ['configuring-assistant', 'downloading-model'];
+    const shouldAdvance = READY_ELIGIBLE_STATUSES.includes(this.body?.status ?? '');
     this.updateDisposition({
-      status: 'model-ready-paragraph',
+      status: shouldAdvance ? 'model-ready-paragraph' : this.body?.status,
       modelReady: true,
     });
   }
 
   private handleAssistantStream(signal: Signal): void {
     const payload = this.extractPayload<AssistantStreamResult>(signal.value);
+    const text = payload?.accumulated ?? payload?.chunk ?? '';
+    const shouldActivateAction =
+      Boolean(text) &&
+      (this.body?.status === 'configuring-voice' ||
+        this.body?.status === 'mic-granted-paragraph' ||
+        this.body?.status === 'requesting-mic' ||
+        this.body?.status === 'requesting-mic-action');
+
     this.updateDisposition({
-      streamText: payload?.accumulated ?? payload?.chunk ?? '',
+      streamText: text,
+      ...(shouldActivateAction ? { status: 'mic-granted-action' } : {}),
+    });
+
+    if (text) {
+      if (typeof document !== 'undefined') {
+        const paragraphEl = document.getElementById(PARAGRAPH_ELEMENT_ID);
+        if (paragraphEl) {
+          paragraphEl.textContent = `«${text}»`;
+        }
+        const headingEl = document.getElementById(HEADING_ELEMENT_ID);
+        if (headingEl && headingEl.textContent !== '¡Todo listo!') {
+          headingEl.textContent = '¡Todo listo!';
+        }
+        this.activateActionButtonDom('Comenzar a explorar');
+      }
+      if (shouldActivateAction) {
+        console.log('[SetupUca] 🚀 Mensaje de presentación en pantalla: activando botón Comenzar a explorar...');
+      }
+    }
+  }
+
+  private handleAssistantSpoken(_signal: Signal): void {
+    console.log('[SetupUca] 🔊 Presentación hablada finalizada por el Asistente.');
+    if (this.voiceWarmupTimer) {
+      clearTimeout(this.voiceWarmupTimer);
+      this.voiceWarmupTimer = null;
+    }
+    this.updateDisposition({
+      status: 'mic-granted-action',
     });
   }
 
   private handleActionEvent(_signal: Signal): void {
+    if (this.voiceWarmupTimer) {
+      clearTimeout(this.voiceWarmupTimer);
+      this.voiceWarmupTimer = null;
+    }
     const CLICK_TRANSITIONS: Record<string, string> = {
       'ready-to-download': 'start-download-action',
       'ready-model': 'mic-heading',
       'ready-to-request-mic': 'requesting-mic-action',
+      'mic-granted-action': 'completed',
       'ready-to-explore': 'completed',
     };
     const nextStatus = CLICK_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
@@ -831,22 +902,28 @@ export class SetupUca extends Uca<SetupBody> {
     this.updateProgressBar(100);
   }
 
-  private activateActionButtonDom(): void {
+  private activateActionButtonDom(label?: string): void {
     if (typeof document === 'undefined') return;
     const actionEl = document.getElementById(ACTION_ELEMENT_ID);
     if (!actionEl) return;
     actionEl.removeAttribute('disabled');
     (actionEl as HTMLButtonElement).disabled = false;
     actionEl.style.cursor = 'pointer';
+    if (label) {
+      actionEl.textContent = label;
+    }
   }
 
-  private disableActionButtonDom(): void {
+  private disableActionButtonDom(label?: string): void {
     if (typeof document === 'undefined') return;
     const actionEl = document.getElementById(ACTION_ELEMENT_ID);
     if (!actionEl) return;
     actionEl.setAttribute('disabled', 'true');
     (actionEl as HTMLButtonElement).disabled = true;
     actionEl.style.cursor = 'not-allowed';
+    if (label) {
+      actionEl.textContent = label;
+    }
   }
 
   private requestMicrophonePermission(): void {

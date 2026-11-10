@@ -90,5 +90,7 @@ export interface VoiceBody {
   volume: number;
   speaking: boolean;
   paused: boolean;
+  /** Último fallo del driver Piper; su cambio dispara voice.error hacia Assistant. */
+  lastDriverError?: VoiceErrorPayload & { timestamp: number };
 }
 

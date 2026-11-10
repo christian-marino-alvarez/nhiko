@@ -27,6 +27,7 @@ import type {
   AssistantDownloadPayload,
   AssistantPreparePayload,
   AssistantListenPayload,
+  AssistantThinkPayload,
 } from '../types.mjs';
 
 /**
@@ -149,6 +150,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     'assistant.download': (signal) => this.handleStorageDownload(signal),
     'assistant.prepare': (signal) => this.handleStoragePrepare(signal),
     'assistant.listen': (signal) => this.handleStorageListen(signal),
+    'assistant.think': (signal) => this.handleStorageThink(signal),
   };
 
   constructor(id: string = OffscreenAssistantUca.__ID__) {
@@ -212,6 +214,13 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       lang: value?.language ?? 'es-ES',
       continuous: value?.continuous ?? true,
     });
+  }
+
+  private handleStorageThink(signal: Signal): void {
+    const payload = signal?.value as ChangedPayload | undefined;
+    const value = payload?.value as AssistantThinkPayload;
+    console.log('[OffscreenAssistant] Comando think recibido desde Pages:', value);
+    this.handleThink({ ...signal, value });
   }
 
   private handleSpeechRecognitionStream(signal: Signal): void {

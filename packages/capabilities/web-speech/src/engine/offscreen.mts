@@ -186,6 +186,7 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
         rate: payload.rate ?? this.config.rate ?? DEFAULT_RATE,
         pitch: payload.pitch ?? this.config.pitch ?? DEFAULT_PITCH,
         volume: payload.volume ?? this.config.volume ?? DEFAULT_VOLUME,
+        localOnly: payload.localOnly ?? this.config.localOnly ?? false,
       };
 
       const systemVoices = await this.loadSystemVoices();
@@ -558,8 +559,8 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
       score += 1000;
     }
 
-    // 2. Prioridad máxima para voces avanzadas/red de Google (menos robóticas)
-    if (isGoogle) {
+    // 2. Prioridad máxima para voces avanzadas/red de Google (menos robóticas, solo si no forzamos localOnly)
+    if (isGoogle && !this.config.localOnly) {
       score += 600;
     }
 
@@ -587,9 +588,13 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
       score -= 300;
     }
 
-    // 7. Bonificar voces remotas/red (las voces de Google en Chrome tienen localService: false)
+    // 7. Voces remotas/red: bonificar en modo normal, pero descalificar completamente si se exige localOnly
     if (!voice.localService) {
-      score += 200;
+      if (this.config.localOnly) {
+        score -= 5000;
+      } else {
+        score += 200;
+      }
     }
 
     if (voice.default) {
@@ -668,14 +673,22 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
       return { rankedVoices: [] };
     }
 
-    const descriptors = voices.map((v) => this.toVoiceDescriptor(v, targetLang, preferredVoice));
+    let candidates = voices;
+    if (this.config.localOnly) {
+      const localCandidates = voices.filter((v) => v.localService);
+      if (localCandidates.length > 0) {
+        candidates = localCandidates;
+      }
+    }
+
+    const descriptors = candidates.map((v) => this.toVoiceDescriptor(v, targetLang, preferredVoice));
     const rankedIndices = descriptors
       .map((d, index) => ({ descriptor: d, index }))
       .sort((a, b) => b.descriptor.score - a.descriptor.score);
 
     const best = rankedIndices[0];
     const selectedVoice = best ? best.descriptor : undefined;
-    const nativeVoice = best ? voices[best.index] : undefined;
+    const nativeVoice = best ? candidates[best.index] : undefined;
 
     return {
       selectedVoice,

@@ -14,6 +14,8 @@ export interface WebSpeechConfig {
   rate?: number;
   pitch?: number;
   volume?: number;
+  /** Si true, solo se seleccionan voces del sistema local (`localService === true`), descartando voces en red. */
+  localOnly?: boolean;
 }
 
 export interface WebSpeechSetupPayload {
@@ -22,6 +24,8 @@ export interface WebSpeechSetupPayload {
   rate?: number;
   pitch?: number;
   volume?: number;
+  /** Si true, restringe la selección a voces locales del sistema (sin llamadas de red). */
+  localOnly?: boolean;
 }
 
 export interface WebSpeechSetupCompletedPayload {

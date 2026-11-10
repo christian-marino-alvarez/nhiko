@@ -6,14 +6,15 @@
 - **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`, `src/index.mts`
 - **Scopes**: Engine Offscreen / Pages (`./engine/offscreen`, `./offscreen`, `./pages`, `./constants`, `./types`, `./schema`, `.`)
 - **Catalogs**:
+  - `OffscreenPiper` (`@nhiko/capability-piper` en Offscreen)
   - `OffscreenWebSpeech` (`@nhiko/capability-web-speech` en Offscreen)
   - `PagesWebSpeech` (`@nhiko/capability-web-speech` en Pages)
-- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.4`, `@nhiko/capability-web-speech@*`, `zod`
-- **AIM**: Orquestador cognitivo de síntesis de voz que desacopla drivers de audio, permitiendo a Assistant configurar la voz (`voice.setup`) y enviar flujos de texto en tiempo real (`voice.stream`), utilizando Web Speech como driver por defecto
+- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.4`, `@nhiko/capability-piper@*`, `@nhiko/capability-web-speech@*`, `zod`
+- **AIM**: Orquestador cognitivo de síntesis de voz que desacopla drivers de audio, priorizando el motor neuronal Piper VITS en WASM con modelo propio empaquetado de Nhiko (`nhiko.onnx`, 100% local, cero backend ni llamadas de red), con fallback automático a Web Speech restringido estrictamente a voces locales (`localOnly: true`) si Piper no está disponible
 
 ## Drivers Soportados
-- `VoiceDriver.WEB_SPEECH` (`'web-speech'`): Driver nativo por defecto mediante Web Speech API (`@nhiko/capability-web-speech`).
-- Arquitectura extensible para futuros drivers adicionales (Kokoro, Piper, Neural TTS).
+- `VoiceDriver.PIPER` (`'piper'`): Driver principal por defecto en Offscreen mediante Piper VITS neural acelerado por WASM SIMD y modelo empaquetado `nhiko.onnx`.
+- `VoiceDriver.WEB_SPEECH` (`'web-speech'`): Driver de respaldo en Offscreen (con `localOnly: true`) y driver primario en Pages (donde no existe contexto de audio offscreen).
 
 ## Scopes
 - **`./engine/offscreen` / `./offscreen` (`OffscreenVoiceUca`)**: Orquestador en el documento Offscreen (ID: `'offscreen-voice'`).
@@ -21,13 +22,13 @@
 
 ## Signals
 ### Inputs (Comandos desde Assistant / Sistema)
-- **`voice.setup`** (`handleSetup`): Configuración de driver, idioma (`lang`), velocidad (`rate`), tono (`pitch`), volumen (`volume`) y voz preferida (`preferredVoice`). Despacha la configuración al driver activo (`web-speech.setup`).
-- **`voice.stream`** (`handleStream`): Recibe un `ReadableStream<string>` y lo canaliza hacia el driver configurado (`web-speech.stream`).
-- **`voice.speak`** (`handleSpeak`): Locución de texto discreto a través del driver (`web-speech.speak`).
-- **`voice.stop`** (`handleStop`): Detiene la locución activa en el driver (`web-speech.stop`).
-- **`voice.pause`** (`handlePause`): Pausa la reproducción en el driver (`web-speech.pause`).
-- **`voice.resume`** (`handleResume`): Reanuda la reproducción en el driver (`web-speech.resume`).
-- **`voice.check-suitability`** (`handleCheckSuitability`): Comprueba la compatibilidad y disponibilidad de voces en el driver (`web-speech.check-suitability`).
+- **`voice.setup`** (`handleSetup`): Configuración de driver, idioma (`lang`), velocidad (`rate`), tono (`pitch`), volumen (`volume`) y voz preferida (`preferredVoice`). Despacha al driver activo (`piper.prepare` o `web-speech.setup`).
+- **`voice.stream`** (`handleStream`): Recibe un `ReadableStream<string>` y lo canaliza hacia el driver configurado (`piper.stream` o `web-speech.stream`).
+- **`voice.speak`** (`handleSpeak`): Locución de texto discreto a través del driver activo (canalizado transparentemente como stream unitario hacia `piper.stream` o hacia `web-speech.speak`).
+- **`voice.stop`** (`handleStop`): Detiene la locución activa en el driver activo.
+- **`voice.pause`** (`handlePause`): Pausa la reproducción en el driver activo.
+- **`voice.resume`** (`handleResume`): Reanuda la reproducción en el driver activo.
+- **`voice.check-suitability`** (`handleCheckSuitability`): Comprueba compatibilidad WASM SIMD / AudioContext con Piper y disponibilidad de Web Speech.
 
 ### Outputs (Hacia Assistant / Bus UCA)
 - **`voice.setup-completed`**: Notificación de setup completado con detalles de la voz seleccionada y el driver activo.
@@ -38,6 +39,6 @@
 - **`voice.suitability`**: Reporte de compatibilidad y soporte del driver de voz.
 - **`voice.error`**: Notificación de errores del driver o del pipeline de voz.
 
-## Invariante 1 Handler = 1 Pulso
-Cada handler comanda estrictamente un pulso hacia el driver catalogado o propaga un único pulso de respuesta hacia el bus reactivo, manteniendo la trazabilidad y determinismo del flujo UCA.
-
+## Invariante 1 Handler = 1 Pulso y Fallback Automático
+- Cada handler comanda estrictamente un pulso hacia el driver catalogado o propaga un único pulso de respuesta hacia el bus reactivo.
+- Si Piper arroja un error (`piper.error`), `handlePiperError` actualiza la disposición (`driver: VoiceDriver.WEB_SPEECH`) y el decorador `@onDispositionEqual('driver', VoiceDriver.WEB_SPEECH)` conmuta y reconfigura Web Speech con `localOnly: true`, mientras `@onDispositionChanged('lastDriverError')` emite `voice.error` garantizando que ningún handler viole el invariante.

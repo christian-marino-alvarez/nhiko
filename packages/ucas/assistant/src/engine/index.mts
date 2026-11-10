@@ -460,15 +460,26 @@ export class AssistantUca extends Uca<AssistantBody> {
     });
   }
 
-  private handleThink(signal: Signal): void {
+  protected handleThink(signal: Signal): void {
     const payload = this.extractPayload<AssistantThinkPayload>(signal.value);
+    const promptText = payload?.prompt ?? '';
     this.updateDisposition({
       status: 'thinking',
-      thoughtPrompt: payload?.prompt,
+      thoughtPrompt: promptText,
     });
-    // Disparar stream en LLM
+    // Disparar stream en LLM mediante un ReadableStream con chunk final (contrato de LlmUca.handleStream)
+    const stream = new ReadableStream<{ isFinal: boolean; delta: string; accumulated?: string }>({
+      start(controller) {
+        controller.enqueue({
+          isFinal: true,
+          delta: promptText,
+          accumulated: promptText,
+        });
+        controller.close();
+      },
+    });
     this.pulse(LlmSignalType.STREAM, {
-      prompt: payload?.prompt ?? '',
+      stream,
       intent: LlmIntent.CONVERSATIONAL,
     });
   }

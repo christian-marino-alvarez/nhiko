@@ -9,4 +9,7 @@ dist.zip
 test-*.ts
 test-*.mjs
 test_*.ts
+scratch/
+*.tar.gz
+*.tar
 

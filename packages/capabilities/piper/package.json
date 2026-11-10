@@ -1,0 +1,23 @@
+{
+  "name": "@nhiko/capability-piper",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.mts",
+    "./index": "./src/index.mts",
+    "./engine/offscreen": "./src/engine/offscreen.mts",
+    "./offscreen": "./src/engine/offscreen.mts",
+    "./constants": "./src/constants.mts",
+    "./schema": "./src/schema.mts",
+    "./types": "./src/types.mts"
+  },
+  "dependencies": {
+    "onnxruntime-web": "^1.31.1"
+  },
+  "peerDependencies": {
+    "@christian-marino-alvarez/uca-core": "*",
+    "zod": "*"
+  }
+}

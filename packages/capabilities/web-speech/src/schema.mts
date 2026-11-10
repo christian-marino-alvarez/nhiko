@@ -16,6 +16,7 @@ export const webSpeechSetupPayloadSchema = z.object({
   rate: z.number().min(0.1).max(10).optional(),
   pitch: z.number().min(0).max(2).optional(),
   volume: z.number().min(0).max(1).optional(),
+  localOnly: z.boolean().optional(),
 });
 
 export const webSpeechSetupCompletedPayloadSchema = z.object({

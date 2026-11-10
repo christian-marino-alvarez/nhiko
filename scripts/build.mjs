@@ -202,6 +202,8 @@ const common = {
 
   target: ['chrome120'],
 
+  external: ['fs', 'path'],
+
   define: {
     __ALL_OFFSCREEN_REASONS__: JSON.stringify(offscreenReasons),
   },
@@ -315,6 +317,17 @@ async function assets() {
         await cp(join(ortDistSrc, item), join(ortTarget, item));
       }
     }
+  }
+
+  // Copiar runtime de Piper (phonemize WASM + datos espeak-ng) y modelo de voz local a dist/vendor/piper/
+  const piperAssetsSrc = entry('packages/capabilities/piper/assets');
+  if (existsSync(piperAssetsSrc)) {
+    const required = ['piper_phonemize.wasm', 'piper_phonemize.data', 'nhiko.onnx', 'nhiko.onnx.json'];
+    const missing = required.filter((file) => !existsSync(join(piperAssetsSrc, file)));
+    if (missing.length > 0) {
+      console.warn(`[build] ⚠️ Faltan recursos de Piper en ${piperAssetsSrc}: ${missing.join(', ')}`);
+    }
+    await cp(piperAssetsSrc, join(outdir, 'vendor/piper'), { recursive: true });
   }
 
   await writeFile(

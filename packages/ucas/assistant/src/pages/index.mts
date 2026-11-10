@@ -33,6 +33,7 @@ import {
   assistantStreamResultSchema,
   assistantResponseResultSchema,
   assistantStatusResultSchema,
+  assistantSpeakResultSchema,
 } from '../schema.mjs';
 import type {
   AssistantBody,
@@ -40,6 +41,7 @@ import type {
   AssistantDownloadPayload,
   AssistantPreparePayload,
   AssistantSpeakPayload,
+  AssistantSpeakResult,
   AssistantThinkPayload,
   AssistantWaitPayload,
   AssistantTypePayload,
@@ -214,6 +216,12 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
         description: 'Emitir respuesta final estructurada hacia la página',
       },
       {
+        signal: SignalType.SPOKEN,
+        type: DataType.SPOKEN_RESULT,
+        schema: assistantSpeakResultSchema,
+        description: 'Emitir finalización de locución hacia la página',
+      },
+      {
         signal: CommunicationSignalType.SET,
         type: CommunicationDataType.SET_PAYLOAD,
         description: 'Persistir comandos en Session Storage para Offscreen',
@@ -327,6 +335,7 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
     'assistant.ready': (s) => this.handleStorageReady(s),
     'assistant.stream': (s) => this.handleStorageStream(s),
     'assistant.response': (s) => this.handleStorageResponse(s),
+    'assistant.spoken': (s) => this.handleStorageSpoken(s),
   };
 
   private handleCommunicationChanged(signal: Signal): void {
@@ -377,6 +386,13 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
     const payload = signal?.value as ChangedPayload | undefined;
     const value = payload?.value as AssistantResponseResult;
     this.pulse(SignalType.RESPONSE, value);
+  }
+
+  private handleStorageSpoken(signal: Signal): void {
+    const payload = signal?.value as ChangedPayload | undefined;
+    const value = payload?.value as AssistantSpeakResult;
+    console.log('[PagesAssistant] Locución completada en Offscreen:', value);
+    this.pulse(SignalType.SPOKEN, value ?? { success: true });
   }
 }
 

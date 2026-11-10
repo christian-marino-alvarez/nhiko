@@ -80,5 +80,6 @@ export const voiceBodySchema = z.object({
   volume: z.number(),
   speaking: z.boolean(),
   paused: z.boolean(),
+  lastDriverError: voiceErrorPayloadSchema.extend({ timestamp: z.number() }).optional(),
 });
 
