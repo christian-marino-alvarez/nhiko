@@ -66,6 +66,7 @@ export const componentKindSchema = z.enum([
   'separator',
   'slider',
   'status',
+  'stepper',
   'symbol',
   'toast',
   'toggle',

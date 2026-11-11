@@ -10,6 +10,7 @@
   - `Card` (`@nhiko/uca-card`)
   - `Picture` (`@nhiko/uca-picture`)
   - `Heading` (`@nhiko/uca-heading`)
+  - `Stepper` (`@nhiko/capability-stepper/pages`)
   - `Paragraph` (`@nhiko/uca-paragraph`)
   - `Action` (`@nhiko/uca-action`)
   - `PagesAssistantUca` (`@nhiko/uca-assistant/pages`)
@@ -34,9 +35,11 @@
 - `communication.changed`: Sincronización de deltas de transcripción y stream del asistente para actualizar Document PiP
 - `card.created`: Tarjeta creada en el DOM, renderizar logo dentro de ella
 - `picture.created`: Logotipo creado en el DOM, renderizar encabezado
-- `heading.created`: Encabezado creado en el DOM, continuar con párrafo
+- `heading.created`: Encabezado creado en el DOM, continuar con Stepper
 - `heading.updated`: Encabezado actualizado en el DOM, avanzar al siguiente paso atómico
-- `paragraph.created`: Párrafo creado en el DOM, montar contenedor de progreso y continuar con botón de acción
+- `stepper.rendered`: Stepper Material Design 3 renderizado en el DOM, continuar con párrafo
+- `stepper.updated`: Stepper actualizado en el DOM
+- `paragraph.created`: Párrafo creado en el DOM, continuar con botón de acción
 - `paragraph.updated`: Párrafo actualizado en el DOM, avanzar al siguiente paso atómico
 - `action.created`: Botón de acción creado en el DOM en estado inicial deshabilitado; iniciar comprobación de compatibilidad con asistente
 - `action.updated`: Botón de acción actualizado en el DOM, marcar setup como listo
@@ -55,6 +58,8 @@
 - `picture.render`: Renderizar el logotipo de Nhiko en el panel de configuración
 - `heading.render`: Renderizar el encabezado de configuración
 - `heading.update`: Actualizar el encabezado de configuración (ej. transición al paso de micrófono)
+- `stepper.render`: Renderizar el indicador de pasos Stepper en Material Design 3
+- `stepper.update`: Actualizar estado o paso activo del Stepper
 - `paragraph.render`: Renderizar el párrafo de configuración
 - `paragraph.update`: Actualizar texto del párrafo según el avance de la comprobación/descarga o permisos
 - `action.render`: Renderizar el botón de acción en estado inicial deshabilitado
@@ -76,12 +81,14 @@
 - Inerva a `PagesAssistantUca` (`@nhiko/uca-assistant/pages`) exclusivamente para interactuar con el asistente; no inerva ni gestiona drivers de voz (la voz es responsabilidad autónoma del propio Assistant).
 - **Transiciones declaradas como constantes**: Las secuencias reactivas de estados están centralizadas como constantes en `src/constants.mts` (`CLICK_TRANSITIONS`, `ACTION_TRANSITIONS`, `PARAGRAPH_TRANSITIONS`), eliminando mapas locales duplicados.
 - **Configuración provista por App**: `SetupUca` no define políticas (`local-only`), ni intenciones (`fast`), ni inspecciona `navigator.language`; recibe `assistantConfig` resuelto por `App` en el payload de `setup.render` y lo transmite directamente a `assistant.configure`.
-- Flujo secuencial atómico de interacción en fases con regla estricta (1 Handler = 1 Pulso/updateDisposition, sin if/else ni múltiples pulsos):
-  1. **Comprobación de compatibilidad**: Botón deshabilitado con etiqueta "Comprobando compatibilidad...".
-  2. **Confirmación de compatibilidad**: Si el hardware/navegador es viable, el botón se habilita y pasa a etiqueta **"Comenzar carga de modelo"** con estilo corporativo de marca, y el párrafo confirma la compatibilidad.
-  3. **Descarga o configuración de modelo**: Al hacer clic en "Comenzar carga de modelo", se inicia la configuración y descarga (`assistant.configure` -> `assistant.download`), el botón se deshabilita con etiqueta "Configurando modelo..." (o "Descargando modelo...") y la barra de progreso refleja el avance o se sitúa al 100% si ya está en disco (`readily`).
-  4. **Modelo listo**: Al completarse (100% / estado `ready`), el botón pasa a **"Continuar"** habilitado con estilo de marca y el párrafo anuncia "¡Modelo preparado para su uso óptimo!".
-  5. **Paso de permiso de micrófono**: Al hacer clic en "Continuar", se oculta la barra de progreso, el encabezado cambia a "Permiso de micrófono", el párrafo explica la necesidad del micrófono y el botón pasa a **"Permitir micrófono"**.
-  6. **Delegación de permiso a App**: Al hacer clic en "Permitir micrófono", `SetupUca` no accede a `navigator.mediaDevices`; en su lugar emite `setup.request-mic` hacia `PageAppUca`. Al recibir la confirmación `setup.mic-granted`, emite `assistant.listen` a Assistant, el párrafo confirma el micrófono y la actualización del párrafo transiciona inmediatamente a `mic-granted-action`, activando el botón "Comenzar a explorar" sin retardos artificiales ni manipulaciones de voz. Si recibe `setup.mic-denied`, actualiza el párrafo y permite reintentar la solicitud.
-  7. **Apertura de Document PiP**: Al hacer clic en "Comenzar a explorar", Setup abre Document PiP (`document-pip.open`), sincroniza `navigation.exploring` y emite `setup.event` para que App transicione a `step: 'ready'`.
-  7. **Comienzo, apertura directa de PiP y sincronización**: Al hacer clic en "Comenzar a explorar" (permitido tanto en `mic-granted-action` como en `ready-to-explore`), `SetupUca` actúa como owner de este dominio: emite directamente `document-pip.open` con `{ width: 380, height: 480, assistantGreeting: presentationText }` abriendo la ventana flotante en el gesto del usuario, activa la escucha continua (`assistant.listen`) y desbloquea el modo de exploración web (`navigation.exploring: true`) hacia Session Storage vía `Communication.set`. Asimismo emite `setup.event` para que `PageAppUca` avance su paso a `ready`. Cuando la ventana PiP se cierra (`document-pip.closed`), `SetupUca` reacciona directamente transitando a `re-explore-action` y actualizando el botón a **"Volver a explorar"** habilitado en color de marca, listo para reabrir PiP sin reiniciar el ciclo. Si se renderiza con `actionLabel: 'Volver a explorar'`, se monta directamente en estado listo (`ready-to-explore`) sin barra de progreso ni comprobación redundante.
+- **Cero manipulación imperativa del DOM en el orquestador**: Toda la visualización de pasos está encapsulada en la capacidad `Stepper` (`@nhiko/capability-stepper`), liberando a `SetupUca` de `createElement`, `innerHTML` o llamadas imperativas (`mountStepsBar`, `updateStepsBar`, `renderDeviceSelector`).
+- **Regla estricta 1 Handler = 1 Pulso**: Cada método handler emite estrictamente a lo sumo una señal `pulse` o actualiza su disposición (incluyendo `onMicGrantedParagraph` que muta únicamente el párrafo mediante `ParagraphSignalType.UPDATE` sin efectos colaterales).
+- Flujo secuencial atómico de interacción en fases:
+  1. **Montaje reactivo**: Card -> Picture -> Heading -> Stepper (Material Design 3) -> Paragraph -> Action.
+  2. **Comprobación de compatibilidad**: Botón deshabilitado con etiqueta "Comprobando compatibilidad...".
+  3. **Confirmación de compatibilidad**: Si el hardware/navegador es viable, el botón se habilita y pasa a etiqueta **"Comenzar carga de modelo"** con estilo corporativo de marca, y el párrafo confirma la compatibilidad mientras el paso 1 ("Modelo") en el Stepper se muestra activo.
+  4. **Descarga o configuración de modelo**: Al hacer clic en "Comenzar carga de modelo", se inicia la configuración y descarga (`assistant.configure` -> `assistant.download`), el botón se deshabilita con etiqueta "Configurando modelo..." y el Stepper activa de forma autónoma su spinner dinámico.
+  5. **Modelo listo**: Al completarse (`assistant.ready`), el Stepper transiciona el paso 1 a completado (`✓`), el botón pasa a **"Continuar"** habilitado con estilo de marca y el párrafo anuncia "¡Modelo preparado para su uso óptimo!".
+  6. **Paso de permiso de micrófono**: Al hacer clic en "Continuar", el Stepper activa el paso 2 ("Micrófono"), el encabezado cambia a "Acceso al micrófono", el párrafo explica la necesidad del micrófono y el botón pasa a **"Permitir micrófono"**.
+  7. **Delegación de permiso a App**: Al hacer clic en "Permitir micrófono", `SetupUca` emite `setup.request-mic` hacia `PageAppUca`. Al recibir la confirmación `setup.mic-granted`, el Stepper transiciona el paso 2 a completado (`✓`) y el paso 3 ("Explorar") a activo, el párrafo confirma la autorización y el botón pasa a "Comenzar a explorar".
+  8. **Comienzo, apertura directa de PiP y sincronización**: Al hacer clic en "Comenzar a explorar", `SetupUca` abre la ventana flotante Document PiP (`document-pip.open`), sincroniza la escucha activa con `deviceId` (`assistant.listen`) y el modo exploración (`navigation.exploring: true`) en Session Storage, y emite `setup.event` para que `PageAppUca` avance su paso a `ready`. Cuando la ventana PiP se cierra, el botón se actualiza a **"Volver a explorar"**. Si se renderiza con `actionLabel: 'Volver a explorar'`, se monta directamente en estado listo con el Stepper en paso 3 sin comprobaciones redundantes.

@@ -13,6 +13,7 @@
     "@nhiko/capability-communication": "*",
     "@nhiko/capability-document-pip": "*",
     "@nhiko/capability-media": "*",
+    "@nhiko/capability-stepper": "*",
     "@nhiko/uca-action": "*",
     "@nhiko/uca-assistant": "*",
     "@nhiko/uca-card": "*",

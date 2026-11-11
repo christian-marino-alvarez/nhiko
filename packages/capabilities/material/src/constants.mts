@@ -227,6 +227,15 @@ export const COMPONENT_QUALITIES: Readonly<Record<ComponentKind, Readonly<Record
     textSize: 'small',
     width: 'content',
   },
+  stepper: {
+    alignment: 'center',
+    direction: 'row',
+    distribution: 'spaceBetween',
+    gap: 'small',
+    shape: 'medium',
+    surface: 'surfaceContainerLow',
+    width: 'full',
+  },
   symbol: {
     alignment: 'center',
     distribution: 'center',
