@@ -2,7 +2,7 @@
 
 - **Kind**: Capability (`Capability<Body>`)
 - **ID**: `css`
-- **Source Files**: `src/constants.mts`, `src/index.mts`, `src/schema.mts`, `src/types.mts`
+- **Source Files**: `src/constants.mts`, `src/pages/index.mts`, `src/schema.mts`, `src/types.mts`
 - **AIM**: Aplicar hojas de estilo CSS basadas en W3C Design Tokens (DTCG), inyectando las variables raíz del sistema y reglas de estilo acotadas para elementos autónomos
 
 ## Signal Contract (`SignalType`)

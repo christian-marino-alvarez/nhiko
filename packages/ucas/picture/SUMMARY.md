@@ -2,7 +2,7 @@
 
 - **Kind**: UCA (`Uca<Body>`)
 - **ID**: `picture`
-- **Source Files**: `src/constants.mts`, `src/index.mts`, `src/schema.mts`, `src/types.mts`, `src/pages/index.mts`
+- **Source Files**: `src/constants.mts`, `src/pages/index.mts`, `src/schema.mts`, `src/types.mts`
 - **Purpose**: Renderizar imágenes e ilustraciones gráficas optimizadas y vectoriales con atributos visuales y tokens de diseño Material Design 3
 - **AIM**: Presentar una imagen o recurso visual (SVG, PNG, data URI) estructurado e integrado armónicamente en el layout
 - **Cataloged Children (`catalog()`)**: Css (`@nhiko/capability-css`), Material (`@nhiko/capability-material`), WebComponent (`@nhiko/capability-web-component`)

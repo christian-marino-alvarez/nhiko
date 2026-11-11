@@ -1,5 +1,5 @@
 import { type Cooky, type Disposition, type Signal, onDispositionChanged } from '@christian-marino-alvarez/uca-core';
-import { NavigationUca } from '../index.mjs';
+import { NavigationUca } from '../base.mjs';
 import { SignalType, DataType, type NavigationBody, type NavigationSnapshotResult, type NavigationSession, type NavigationStatus, type NavigationGeolocation, type NavigationWindowInfo, type NavigationOpenTab } from '../types.mjs';
 import {
   navigateInputSchema,

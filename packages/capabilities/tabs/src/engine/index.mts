@@ -1,5 +1,5 @@
 import { type Disposition, type Signal } from '@christian-marino-alvarez/uca-core';
-import { Tabs } from '../index.mjs';
+import { Tabs } from '../base.mjs';
 import { SignalType, DataType, type Body, type TabInfo } from '../types.mjs';
 import {
   openTabSchema,

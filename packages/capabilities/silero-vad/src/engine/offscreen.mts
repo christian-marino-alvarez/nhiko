@@ -1,4 +1,4 @@
-import { SileroVad as BaseSileroVad } from '../index.mjs';
+import { SileroVad as BaseSileroVad } from '../base.mjs';
 import { __OFFSCREEN_REASONS__ } from '../constants.mjs';
 
 /**

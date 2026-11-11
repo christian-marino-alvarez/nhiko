@@ -10,8 +10,7 @@
     "./shard": "./src/shard/index.mts",
     "./constants": "./src/constants.mts",
     "./types": "./src/types.mts",
-    "./schema": "./src/schema.mts",
-    ".": "./src/index.mts"
+    "./schema": "./src/schema.mts"
   },
   "peerDependencies": {
     "@christian-marino-alvarez/uca-core": "^0.1.3",

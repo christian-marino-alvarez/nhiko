@@ -1,4 +1,4 @@
-import { SileroVad as BaseSileroVad } from '../index.mjs';
+import { SileroVad as BaseSileroVad } from '../base.mjs';
 
 /**
  * Pages SileroVad Capability (`@nhiko/capability-silero-vad/pages`).

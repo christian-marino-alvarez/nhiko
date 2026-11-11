@@ -3,8 +3,8 @@
 - **Kind**: Capability (`Capability<PiperBody>`)
 - **ID**: `piper`
 - **Package**: `@nhiko/capability-piper`
-- **Source Files**: [constants.mts](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/piper/src/constants.mts), [schema.mts](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/piper/src/schema.mts), [types.mts](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/piper/src/types.mts), [index.mts](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/piper/src/index.mts), [phrase-stream.mts](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/piper/src/phrase-stream.mts), `src/engine/offscreen.mts`, `src/vendor/ort-wasm.mjs`, `src/vendor/piper-phonemize.mjs`
-- **Scopes**: Offscreen (`.`, `./engine/offscreen`, `./constants`, `./types`, `./schema`, `./phrase-stream`)
+- **Source Files**: [constants.mts](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/piper/src/constants.mts), [schema.mts](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/piper/src/schema.mts), [types.mts](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/piper/src/types.mts), [base.mts](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/piper/src/base.mts), [phrase-stream.mts](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/piper/src/phrase-stream.mts), `src/engine/offscreen.mts`, `src/vendor/ort-wasm.mjs`, `src/vendor/piper-phonemize.mjs`
+- **Scopes**: Offscreen (`./engine/offscreen`, `./constants`, `./types`, `./schema`, `./phrase-stream`)
 - **AIM**: Sintetizar voz neural en tiempo real a 22.05 kHz mediante Piper VITS ONNX acelerado con WASM SIMD directamente en Offscreen con el modelo de voz propio de Nhiko (`nhiko.onnx`, finetuneado desde davefx-medium con Gemini TTS) y entrada tanto de texto directa como en streaming mediante `TransformStream` y prefetch concurrente sin llamadas de red externas
 - **Catalogs**: Ninguno
 

@@ -3,7 +3,7 @@
 - **Kind**: UCA (`Uca<Body>`)
 - **ID**: `nhiko` (Engine) / `NhikoPage` (Pages)
 - **Package**: `@nhiko/uca-app`
-- **Source Files**: `src/index.mts`, `src/schema.mts`, `src/types.mts`, `src/engine/index.mts`, `src/pages/index.mts`
+- **Source Files**: `src/engine/index.mts`, `src/pages/index.mts`, `src/schema.mts`, `src/types.mts`
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.3`
 - **AIM**: Root orchestrator coordinating lifecycle, communications, and extension entry points
 

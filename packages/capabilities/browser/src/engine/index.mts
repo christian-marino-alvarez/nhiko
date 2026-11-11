@@ -1,4 +1,4 @@
-import { Browser } from '../index.mts';
+import { Browser } from '../base.mts';
 import { SignalType } from '../types.mts';
 import { __OFFSCREEN_REASONS__ } from '../constants.mts';
 

@@ -1,5 +1,5 @@
 import { type Disposition } from '@christian-marino-alvarez/uca-core';
-import { Tabs } from '../index.mts';
+import { Tabs } from '../base.mts';
 import type { Body } from '../types.mts';
 
 export class OffscreenTabs extends Tabs {

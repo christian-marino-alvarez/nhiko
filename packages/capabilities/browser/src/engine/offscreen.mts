@@ -1,4 +1,4 @@
-import { Browser } from '../index.mts';
+import { Browser } from '../base.mts';
 import { SignalType, DataType } from '../types.mts';
 
 const STORAGE_SESSION_ONLINE_KEY = 'signal::browser.online';
@@ -56,7 +56,7 @@ export class OffscreenBrowser extends Browser {
   }
 }
 
-export { Browser } from '../index.mts';
+export { Browser } from '../base.mts';
 export { SignalType, DataType } from '../types.mts';
 export {
   browserContextSchema,

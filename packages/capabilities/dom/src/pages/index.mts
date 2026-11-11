@@ -1,4 +1,4 @@
-import { Dom } from '../index.mts';
+import { Dom } from '../base.mts';
 import type { Disposition } from '@christian-marino-alvarez/uca-core';
 import type { DomBody } from '../types.mts';
 import { DEFAULT_DOM_BODY } from '../constants.mts';

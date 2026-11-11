@@ -1,5 +1,5 @@
 import { type Disposition, type Signal } from '@christian-marino-alvarez/uca-core';
-import { Runtime } from '../index.mjs';
+import { Runtime } from '../base.mjs';
 import { SignalType, DataType, type Body } from '../types.mjs';
 import { clickSchema, installSchema, openPageSchema, pageOpenedSchema, ensureOffscreenSchema, offscreenReadySchema, errorSchema } from '../schema.mjs';
 import { DEFAULT_OFFSCREEN_DOCUMENT_PATH, OffscreenReason } from '../constants.mjs';

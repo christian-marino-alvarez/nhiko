@@ -1,5 +1,5 @@
 import { type Disposition } from '@christian-marino-alvarez/uca-core';
-import { Runtime } from '../index.mts';
+import { Runtime } from '../base.mts';
 import type { Body } from '../types.mts';
 
 /** No unsupported Chrome listeners are registered in this scope. */

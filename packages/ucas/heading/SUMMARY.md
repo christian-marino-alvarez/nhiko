@@ -2,7 +2,7 @@
 
 - **Kind**: UCA (`Uca<Body>`)
 - **ID**: `heading`
-- **Source Files**: `src/constants.mts`, `src/index.mts`, `src/schema.mts`, `src/types.mts`
+- **Source Files**: `src/constants.mts`, `src/pages/index.mts`, `src/schema.mts`, `src/types.mts`
 - **Purpose**: Unidad tipográfica autónoma que establece la jerarquía semántica y el título identificador de áreas, tarjetas y secciones de contenido
 - **AIM**: Aplicar la escala tipográfica Material Design 3 según importance (1: display, 2: title, 3: large, 4-6: medium/small) con texto visible obligatorio en content, guiando el escaneo visual del usuario para que identifique de inmediato el propósito de cada región o panel
 - **Cataloged Children (`catalog()`)**: Css (`@nhiko/capability-css`), Material (`@nhiko/capability-material`), WebComponent (`@nhiko/capability-web-component`)

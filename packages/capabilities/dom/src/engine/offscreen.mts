@@ -7,7 +7,7 @@ import { onStorageChanged } from '@nhiko/capability-communication/decorators';
 import {
   SignalType as CommunicationSignalType,
 } from '@nhiko/capability-communication/types';
-import { Dom } from '../index.mts';
+import { Dom } from '../base.mts';
 import {
   SignalType,
   DataType,

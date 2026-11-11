@@ -3,7 +3,7 @@
 - **Kind**: Capability (`Capability<Body>`)
 - **ID**: `tabs` / `engine-tabs` (Engine) / `offscreen-tabs` (Offscreen) / `pages-tabs` (Pages) / `shard-tabs` (Shard)
 - **Package**: `@nhiko/capability-tabs`
-- **Source Files**: `src/index.mts`, `src/schema.mts`, `src/types.mts`, `src/constants.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`, `src/shard/index.mts`
+- **Source Files**: `src/base.mts`, `src/schema.mts`, `src/types.mts`, `src/constants.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`, `src/shard/index.mts`
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.3`
 - **AIM**: Gestionar las pestañas del navegador, navegación web, capturas de pantalla y extracción del DOM accesible
 

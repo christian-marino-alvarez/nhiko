@@ -1,5 +1,5 @@
 import { type Disposition } from '@christian-marino-alvarez/uca-core';
-import { NavigationUca } from '../index.mjs';
+import { NavigationUca } from '../base.mjs';
 import type { NavigationBody } from '../types.mjs';
 import { DEFAULT_SEARCH_ENGINE_URL } from '../constants.mjs';
 

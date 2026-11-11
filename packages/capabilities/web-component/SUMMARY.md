@@ -2,7 +2,7 @@
 
 - **Kind**: Capability (`Capability<Body>`)
 - **ID**: `web-component`
-- **Source Files**: `src/constants.mts`, `src/index.mts`, `src/schema.mts`, `src/types.mts`
+- **Source Files**: `src/constants.mts`, `src/pages/index.mts`, `src/schema.mts`, `src/types.mts`
 - **AIM**: Gestionar el ciclo de vida de Custom Elements nativos, el renderizado en Light DOM y la delegación de eventos de interacción
 
 ## Signal Contract (`SignalType`)

@@ -1,7 +1,7 @@
 import { type Cooky } from '@christian-marino-alvarez/uca-core';
 import { DEFAULT_UCA_ID, PAGES_VOICE_DRIVER } from '../constants.mts';
 import { OffscreenVoiceUca } from '../engine/offscreen.mts';
-import { PagesWebSpeech } from '@nhiko/capability-web-speech';
+import { PagesWebSpeech } from '@nhiko/capability-web-speech/pages';
 
 export class PagesVoiceUca extends OffscreenVoiceUca {
   public static override readonly __ID__: string = DEFAULT_UCA_ID;

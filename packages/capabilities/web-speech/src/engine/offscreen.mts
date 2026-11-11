@@ -962,4 +962,7 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
 }
 
 export { OffscreenWebSpeech as WebSpeech };
+export { SignalType } from '../constants.mts';
+export * from '../types.mts';
+export * from '../schema.mts';
 export default OffscreenWebSpeech;

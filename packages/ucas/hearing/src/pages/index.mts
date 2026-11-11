@@ -1,7 +1,7 @@
 import type { Cooky } from '@christian-marino-alvarez/uca-core';
 import { PagesSileroVad } from '@nhiko/capability-silero-vad/pages';
 import { PagesSpeechRecognition } from '@nhiko/capability-speech-recognition/pages';
-import { HearingUca as BaseHearingUca } from '../index.mjs';
+import { HearingUca as BaseHearingUca } from '../base.mjs';
 
 /**
  * Pages Hearing UCA (`@nhiko/uca-hearing/pages`).

@@ -7,7 +7,7 @@ import {
   SignalType as CommunicationSignalType,
   DataType as CommunicationDataType,
 } from '@nhiko/capability-communication/types';
-import { Dom } from '../index.mts';
+import { Dom } from '../base.mts';
 import {
   SignalType,
   DataType,

@@ -1,7 +1,7 @@
 import type { Cooky } from '@christian-marino-alvarez/uca-core';
 import { OffscreenSileroVad } from '@nhiko/capability-silero-vad/engine/offscreen';
 import { OffscreenSpeechRecognition } from '@nhiko/capability-speech-recognition/engine/offscreen';
-import { HearingUca as BaseHearingUca } from '../index.mjs';
+import { HearingUca as BaseHearingUca } from '../base.mjs';
 
 /**
  * Offscreen Hearing UCA (`@nhiko/uca-hearing/engine/offscreen`).

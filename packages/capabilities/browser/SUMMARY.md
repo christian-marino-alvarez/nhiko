@@ -3,7 +3,7 @@
 - **Kind**: Capability (`Capability<Body>`)
 - **ID**: `browser`
 - **Package**: `@nhiko/capability-browser`
-- **Source Files**: `src/index.mts`, `src/schema.mts`, `src/types.mts`, `src/constants.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`, `src/shard/index.mts`
+- **Source Files**: `src/base.mts`, `src/schema.mts`, `src/types.mts`, `src/constants.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`, `src/shard/index.mts`
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.4`
 - **AIM**: Detectar el entorno de la página, Service Worker, conectividad y user agent con soporte autónomo de Offscreen para el Service Worker
 

@@ -68,14 +68,14 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 
 ### [SileroVad](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/silero-vad/SUMMARY.md) (`@nhiko/capability-silero-vad`)
 - **ID**: `silero-vad` (Pages) / `offscreen-silero-vad` (Offscreen)
-- **Scopes**: Pages / Engine Offscreen (`.`, `./pages`, `./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
+- **Scopes**: Pages / Engine Offscreen (`./pages`, `./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
 - **AIM**: Detectar actividad de voz humana y barge-in acústico en tiempo real a 16 kHz mediante Silero VAD v5 ONNX WASM local (`silero_vad.onnx`, 2.2 MB, cero red) sobre `getUserMedia` con WebRTC AEC3 y remuestreo antialiasing en `AudioWorklet`
 - **Inputs**: `silero-vad.check-suitability`, `silero-vad.prepare`, `silero-vad.start`, `silero-vad.stop`, `silero-vad.set-mode`
 - **Outputs**: `silero-vad.suitability`, `silero-vad.ready`, `silero-vad.started`, `silero-vad.stopped`, `silero-vad.mode-changed`, `silero-vad.speech-start`, `silero-vad.speech-end`, `silero-vad.barge-in`, `silero-vad.error`
 
 ### [Media](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/media/SUMMARY.md) (`@nhiko/capability-media`)
 - **ID**: `media`
-- **Scopes**: Pages (`./pages`, `./constants`, `./types`, `./schema`, `.`)
+- **Scopes**: Pages (`./pages`, `./constants`, `./types`, `./schema`)
 - **AIM**: Gestionar el hardware multimedia del navegador (permisos de audio/video, enumeración de dispositivos y selección de dispositivo preferido)
 - **Inputs**: `media.query` (`handleQuery`), `media.request` (`handleRequest`), `media.list-devices` (`handleListDevices`), `media.select-device` (`handleSelectDevice`)
 - **Outputs**: `media.status` (estado de permisos y dispositivos disponibles), `media.devices`, `media.selected`, `media.device-changed`, `media.error`
@@ -89,28 +89,28 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 
 ### [Piper](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/piper/SUMMARY.md) (`@nhiko/capability-piper`)
 - **ID**: `piper`
-- **Scopes**: Engine Offscreen (`.`, `./engine/offscreen`, `./constants`, `./types`, `./schema`, `./phrase-stream`)
+- **Scopes**: Engine Offscreen (`./engine/offscreen`, `./constants`, `./types`, `./schema`, `./phrase-stream`)
 - **AIM**: Sintetizar voz neural en tiempo real a 22.05 kHz mediante Piper VITS ONNX acelerado con WASM SIMD en Offscreen con arquitectura multi-idioma escalable (resolución dinámica de tokens de puntuación `resolveModelPunctuation` desde `config.phoneme_id_map`, adaptadores léxicos por locale `LocaleTextAdapter` para `es`, `en`, `fr`, `de`, y hook modular `postProcessPhonemeIds` en `NeuralVoiceDescriptor`), puente prosódico por coma nativa para aperturas cortas de 1–3 palabras `< 42` IDs + escalas adaptativas `[0.44, 1.30, 0.36]` y *pre-roll* mínimo de `45 ms` para locuciones breves aisladas, segmentación prosódica adaptativa en streaming (prioridad a fin de oración `.!?\n`, última pausa sintáctica `[,;:—–]`, protección de sintagmas indivisibles y watchdog de seguridad a 240 caracteres con coma prosódica continuativa), blindaje fonético castellano `applyAllophoneMap: true` + sinalefa homosilábica en `nhiko-medium.onnx` (300 épocas / 14.400 pasos, registro barítono $F_0 = 75\text{--}135\text{ Hz}$), reciclaje preventivo del heap WASM cada 45 llamadas evitando `Aborted()` y caídas a WebSpeech, cadena DSP barítono sedosa de 6 etapas `highpass 62 Hz` / `warmBody 132 Hz +1.2 dB` / `deBox 355 Hz -1.4 dB` / `deHarsh 3.15 kHz -2.4 dB` / `airShelf 5.4 kHz +0.9 dB` / `lowpass 9.8 kHz`, prefetch concurrente real y reproducción continua sin huecos (*gapless scheduling* mediante `AudioContext.currentTime` sin necesidad de `AudioWorklet`) con telemetría de 3 métricas críticas (`firstChunkToSpeechMs`, `interSegmentGapsMs`, `interruptionLatencyMs`) y entrada de streaming mediante canalización Web Streams (`TransformStream` + `WritableStream`) con contrapresión nativa sin llamadas de red externas
 - **Inputs**: `piper.check-suitability`, `piper.preload`, `piper.create-session`, `piper.warm`, `piper.prepare`, `piper.voices`, `piper.languages`, `piper.stream`, `piper.stop`, `piper.pause`, `piper.resume`
 - **Outputs**: `piper.suitability`, `piper.preloaded`, `piper.session-created`, `piper.warmed`, `piper.ready`, `piper.voices.result`, `piper.languages.result`, `piper.spoken`, `piper.stopped`, `piper.paused`, `piper.resumed`, `piper.error`
 
 ### [WebSpeech](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/web-speech/SUMMARY.md) (`@nhiko/capability-web-speech`)
 - **ID**: `web-speech` (Pages) / `offscreen-web-speech` (Offscreen)
-- **Scopes**: Pages / Engine Offscreen (`./pages`, `./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`, `.`)
+- **Scopes**: Pages / Engine Offscreen (`./pages`, `./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
 - **AIM**: Sintetizar voz hablada nativa mediante Web Speech API procesando streams de texto en tiempo real (`ReadableStream<string>`) mediante una canalización Web Streams con `TransformStream` y `WritableStream` directamente en la API de Offscreen (`engine/offscreen.mts`) sin helpers externos, extrayendo chunks reproducibles, sanitizando emojis, formato Markdown y notas entre paréntesis mediante `sanitizeForSpeech` y seleccionando voces de alta calidad o restringidas a voces locales del sistema (`localOnly: true`) para garantizar cero tráfico hacia servidores remotos
 - **Inputs**: `web-speech.setup` (`handleSetup`), `web-speech.stream` (`handleStream`), `web-speech.speak` (`handleSpeak`), `web-speech.stop` (`handleStop`), `web-speech.pause` (`handlePause`), `web-speech.resume` (`handleResume`), `web-speech.voices` (`handleVoices`), `web-speech.check-suitability` (`handleCheckSuitability`)
 - **Outputs**: `web-speech.setup-completed`, `web-speech.suitability`, `web-speech.voices.result`, `web-speech.spoken`, `web-speech.stopped`, `web-speech.paused`, `web-speech.resumed`, `web-speech.started`, `web-speech.error`
 
 ### [Tabs](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/tabs/SUMMARY.md) (`@nhiko/capability-tabs`)
 - **ID**: `tabs` / `engine-tabs` (Engine) / `offscreen-tabs` (Offscreen) / `pages-tabs` (Pages) / `shard-tabs` (Shard)
-- **Scopes**: Engine / Offscreen / Pages / Shard (`./engine`, `./engine/offscreen`, `./pages`, `./shard`, `./constants`, `./types`, `./schema`, `.`)
+- **Scopes**: Engine / Offscreen / Pages / Shard (`./engine`, `./engine/offscreen`, `./pages`, `./shard`, `./constants`, `./types`, `./schema`)
 - **AIM**: Gestionar las pestañas del navegador, navegación web, foco de pestañas/ventanas, apertura de ventanas, consulta de pestañas abiertas, capturas visuales de pantalla y extracción de DOM accesible
 - **Inputs**: `tabs.open` (`handleOpen`), `tabs.navigate` (`handleNavigate`), `tabs.get-current` (`handleGetCurrent`), `tabs.go-back` (`handleGoBack`), `tabs.go-forward` (`handleGoForward`), `tabs.reload` (`handleReload`), `tabs.close` (`handleClose`), `tabs.capture` (`handleCapture`), `tabs.extract-dom` (`handleExtractDom`), `tabs.scroll` (`handleScroll`), `tabs.focus` (`handleFocus`, trayendo pestaña y ventana al primer plano del SO por ID, query o URL), `tabs.open-window` (`handleOpenWindow`), `tabs.query` (`handleQuery`), `tabs.query-windows` (`handleQueryWindows`)
 - **Outputs**: `tabs.opened`, `tabs.navigated`, `tabs.current`, `tabs.updated`, `tabs.closed`, `tabs.captured`, `tabs.dom-extracted`, `tabs.scrolled`, `tabs.focused`, `tabs.window-opened`, `tabs.queried`, `tabs.windows-queried`, `tabs.error`
 
 ### [Dom](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/dom/SUMMARY.md) (`@nhiko/capability-dom`)
 - **ID**: `dom` / `engine-dom` (Engine) / `offscreen-dom` (Offscreen) / `pages-dom` (Pages) / `shard-dom` (Shard)
-- **Scopes**: Engine / Offscreen / Pages / Shard (`./engine`, `./engine/offscreen`, `./pages`, `./shard`, `./constants`, `./types`, `./schema`, `.`)
+- **Scopes**: Engine / Offscreen / Pages / Shard (`./engine`, `./engine/offscreen`, `./pages`, `./shard`, `./constants`, `./types`, `./schema`)
 - **AIM**: Proporcionar la capacidad de interactuar directamente con los elementos y contenido del DOM de la página web activa (clic, rellenar inputs, seleccionar opciones, filtrar e inspeccionar) tanto mediante scripts inyectados desde Engine como directamente desde el Content Script (ShardDom) con MutationObserver e indexación reactiva
 - **Tool Ownership**: OWNER único de las herramientas de interacción en página (`click_element`, `fill_input`, `select_option`, `filter_page`, `inspect_page`), exportando `getDomTools` y `formatDomToolsForPrompt` para que `AssistantUca` las inyecte en `systemPrompt`.
 - **Inputs**: `dom.click` (`handleClick`), `dom.fill` (`handleFill`), `dom.select` (`handleSelect`), `dom.filter` (`handleFilter`), `dom.inspect` (`handleInspect`), `dom.scroll` (`handleScroll`), `communication.changed` (interpreta `assistant.call` desde Session Storage y reacciona a `navigation.session` para auto-inspeccionar páginas cargadas)
@@ -148,7 +148,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 
 ### [Navigation UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/navigation/SUMMARY.md) (`@nhiko/uca-navigation`)
 - **ID**: `navigation` (Engine) / `offscreen-navigation` (Offscreen) / `pages-navigation` (Pages)
-- **Scopes**: Engine / Offscreen / Pages (`./engine`, `./engine/offscreen`, `./pages`, `./constants`, `./types`, `./schema`, `.`)
+- **Scopes**: Engine / Offscreen / Pages (`./engine`, `./engine/offscreen`, `./pages`, `./constants`, `./types`, `./schema`)
 - **AIM**: Gestionar de forma determinista y 100% reactiva la sesión de navegación web, ventanas múltiples, descubrimiento de pestañas abiertas al arrancar y control de pestañas en respuesta a AssistantUca, sincronizando el contexto activo mediante NavigationSession
 - **Tool Ownership & Canonical Actions Catalog**: NavigationUca es el OWNER único de las herramientas y capacidades operativas web (`DEFAULT_NAVIGATION_TOOLS`, `NavigationToolDefinition`), exportando `getNavigationTools`, `formatNavigationToolsForPrompt` y `DEFAULT_NAVIGATION_ACTIONS` bajo el contrato `{ tool, url, parametros, context, intention, proposito }` para ser consumido e inyectado en el `systemPrompt` de `AssistantUca` (incluyendo `navigate`, `search`, `snapshot`, `scroll`, `back`, `reload`, `focus`, `open_window`, `close_tab`, `close_tabs`, `get_tabs`, `get_windows`, `filter_properties`)
 - **Statuses**: `idle`, `navigating`, `loading`, `ready`, `error`
@@ -160,7 +160,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 
 ### [Voice UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/voice/SUMMARY.md) (`@nhiko/uca-voice`)
 - **ID**: `voice` (Pages) / `offscreen-voice` (Offscreen)
-- **Scopes**: Engine Offscreen / Pages (`./engine/offscreen`, `./offscreen`, `./pages`, `./constants`, `./types`, `./schema`, `.`)
+- **Scopes**: Engine Offscreen / Pages (`./engine/offscreen`, `./offscreen`, `./pages`, `./constants`, `./types`, `./schema`)
 - **AIM**: Orquestador cognitivo de síntesis de voz que desacopla drivers de audio, priorizando el motor neuronal Piper VITS en WASM con modelo propio empaquetado de Nhiko (`nhiko.onnx`, 100% local, cero backend ni llamadas de red), con fallback automático a Web Speech restringido estrictamente a voces locales (`localOnly: true`) si Piper no está disponible
 - **Catalogs**: `OffscreenPiper` (`@nhiko/capability-piper/engine/offscreen` en Offscreen), `OffscreenWebSpeech` (`@nhiko/capability-web-speech/engine/offscreen` en Offscreen), `PagesWebSpeech` (`@nhiko/capability-web-speech/pages` en Pages)
 - **Inputs**: `voice.setup` (`handleSetup`), `voice.stream` (`handleStream`), `voice.speak` (`handleSpeak`), `voice.stop` (`handleStop`), `voice.pause` (`handlePause`), `voice.resume` (`handleResume`), `voice.check-suitability` (`handleCheckSuitability`), y reacciones a los drivers (`piper.ready`, `piper.spoken`, `piper.stopped`, `piper.paused`, `piper.resumed`, `piper.suitability`, `piper.error`, `web-speech.setup-completed`, `web-speech.spoken`, `web-speech.stopped`, `web-speech.paused`, `web-speech.resumed`, `web-speech.suitability`, `web-speech.error`)
@@ -189,7 +189,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 
 ### [Hearing UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/hearing/SUMMARY.md) (`@nhiko/uca-hearing`)
 - **ID**: `hearing` (Pages) / `offscreen-hearing` (Offscreen)
-- **Scopes**: Engine Offscreen / Pages (`.`, `./engine/offscreen`, `./offscreen`, `./pages`, `./constants`, `./types`, `./schema`)
+- **Scopes**: Engine Offscreen / Pages (`./engine/offscreen`, `./offscreen`, `./pages`, `./constants`, `./types`, `./schema`)
 - **AIM**: Orquestador cognitivo de escucha activa (simétrico a `@nhiko/uca-voice`) que desacopla y coordina la detección acústica neuronal local (`@nhiko/capability-silero-vad` sobre WebRTC AEC3) con la API nativa `@nhiko/capability-speech-recognition`, gobernando la puerta Half-Duplex durante la locución TTS, el barge-in acústico determinista (~128–250 ms), el acumulador semántico de turnos y sellado dinámico acelerado (400–450 ms) para respuestas breves y confirmaciones tras fin de fonación física
 - **Catalogs**: `OffscreenSileroVad` + `OffscreenSpeechRecognition` (en Offscreen), `PagesSileroVad` + `PagesSpeechRecognition` (en Pages)
 - **Inputs**: `hearing.start` (`handleStart`), `hearing.stop` (`handleStop`), `hearing.abort` (`handleAbort`), `hearing.feed-stream` (`handleFeedStream`), `hearing.feed-spoken` (`handleFeedSpoken`), y reacciones a los hijos (`silero-vad.*`, `speech-recognition.*`)

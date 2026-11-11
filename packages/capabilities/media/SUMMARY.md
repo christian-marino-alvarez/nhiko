@@ -3,7 +3,7 @@
 - **Kind**: Capability (`Capability<MediaBody>`)
 - **ID**: `media`
 - **Package**: `@nhiko/capability-media`
-- **Source Files**: `src/index.mts`, `src/schema.mts`, `src/types.mts`, `src/constants.mts`, `src/pages/index.mts`
+- **Source Files**: `src/pages/index.mts`, `src/schema.mts`, `src/types.mts`, `src/constants.mts`
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.4`
 - **AIM**: Gestionar el hardware multimedia del navegador (permisos de audio/video, enumeración de dispositivos y selección)
 

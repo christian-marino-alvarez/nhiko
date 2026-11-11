@@ -3,8 +3,8 @@
 - **Kind**: UCA (`Uca<VoiceBody>`)
 - **ID**: `voice` (Pages) / `offscreen-voice` (Offscreen)
 - **Package**: `@nhiko/uca-voice`
-- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`, `src/index.mts`
-- **Scopes**: Engine Offscreen / Pages (`./engine/offscreen`, `./offscreen`, `./pages`, `./constants`, `./types`, `./schema`, `.`)
+- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`
+- **Scopes**: Engine Offscreen / Pages (`./engine/offscreen`, `./offscreen`, `./pages`, `./constants`, `./types`, `./schema`)
 - **Catalogs**:
   - `OffscreenPiper` (`@nhiko/capability-piper` en Offscreen)
   - `OffscreenWebSpeech` (`@nhiko/capability-web-speech` en Offscreen)

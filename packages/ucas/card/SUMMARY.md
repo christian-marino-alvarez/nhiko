@@ -2,7 +2,7 @@
 
 - **Kind**: UCA (`Uca<Body>`)
 - **ID**: `card`
-- **Source Files**: `src/constants.mts`, `src/index.mts`, `src/schema.mts`, `src/types.mts`
+- **Source Files**: `src/constants.mts`, `src/pages/index.mts`, `src/schema.mts`, `src/types.mts`
 - **Purpose**: Contenedor de superficie tonal autónoma que encapsula una unidad temática coherente de información, métricas y controles interactivos relacionados
 - **AIM**: Proporcionar una tarjeta Material Design 3 con elevación sutil (surfaceContainerHigh, shape: medium, outline: subtle y spacing: medium) que actúa como contenedor estructural sin content directo, agrupando en su interior componentes hijos (heading, paragraph, status, progress, list o controles) con clara jerarquía visual y funcional
 - **Cataloged Children (`catalog()`)**: Css (`@nhiko/capability-css`), Material (`@nhiko/capability-material`), WebComponent (`@nhiko/capability-web-component`)

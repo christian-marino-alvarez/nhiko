@@ -3,7 +3,7 @@
 - **Kind**: Capability (`Capability<Body>`)
 - **ID**: `runtime`
 - **Package**: `@nhiko/capability-runtime`
-- **Source Files**: `src/index.mts`, `src/schema.mts`, `src/types.mts`, `src/constants.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`, `src/shard/index.mts`
+- **Source Files**: `src/base.mts`, `src/schema.mts`, `src/types.mts`, `src/constants.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`, `src/shard/index.mts`
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.1`
 - **AIM**: Monitor and dispatch extension lifecycle events, action clicks, and page navigation
 

@@ -20,7 +20,7 @@ import {
 import {
   SignalType as WebSpeechSignalType,
   OffscreenWebSpeech,
-} from '@nhiko/capability-web-speech';
+} from '@nhiko/capability-web-speech/engine/offscreen';
 import {
   SignalType as PiperSignalType,
   OffscreenPiper,

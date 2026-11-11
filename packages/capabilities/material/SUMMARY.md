@@ -2,7 +2,7 @@
 
 - **Kind**: Capability (`Capability<Body>`)
 - **ID**: `material`
-- **Source Files**: `src/constants.mts`, `src/index.mts`, `src/schema.mts`, `src/types.mts`
+- **Source Files**: `src/constants.mts`, `src/pages/index.mts`, `src/schema.mts`, `src/types.mts`
 - **AIM**: Proporcionar el sistema de distribución espacial, clases de tamaño de ventana, diseños canónicos y cualidades de componentes de Material Design 3 (M3)
 
 ## Signal Contract (`SignalType`)
