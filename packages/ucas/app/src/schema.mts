@@ -8,6 +8,11 @@ export {
 
 export { installSchema } from '@nhiko/capability-runtime/schema';
 
-export const bodySchema = z.object({});
+export const bodySchema = z.object({
+  online: z.boolean().optional(),
+  browser: z.any().optional(),
+  language: z.string().optional(),
+  step: z.string().optional(),
+});
 
 export type Body = z.infer<typeof bodySchema>;

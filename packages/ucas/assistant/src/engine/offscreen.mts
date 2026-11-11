@@ -39,6 +39,7 @@ import {
   assistantResponseSchema,
   assistantSpeakPayloadSchema,
   ASSISTANT_RESPONSE_JSON_SCHEMA,
+  resolveContextualSystemInstruction,
 } from '../schema.mjs';
 import type {
   AssistantConfigurePayload,
@@ -328,56 +329,11 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private resolveContextualSystemInstruction(): string {
     const base =
       this.body?.systemInstruction ?? resolveSystemInstruction(this.body?.listenLanguage);
-    let contextual = base;
-
-    const geo = this.body?.navigationSession?.geolocation;
-    if (geo?.city || geo?.region || geo?.country) {
-      const locParts = [geo.city, geo.region, geo.country].filter(Boolean).join(', ');
-      contextual +=
-        `\n\n[GEOLOCALIZACIÓN DEL USUARIO (suministrada por Navigation)]:\n` +
-        `Ubicación detectada del usuario: ${locParts}${geo.source ? ` (origen: ${geo.source})` : ''}.\n` +
-        `Directiva de uso: Si el usuario busca viviendas cerca o sin indicar zona específica, puedes sugerir de forma sutil y natural explorar opciones en este entorno o portales relevantes de la zona. NUNCA fuerces esta ubicación en el saludo inicial ni la repitas rígidamente si el usuario menciona otra zona de interés.`;
-    }
-
-    if (this.body?.hasIntroduced) {
-      contextual +=
-        `\n\n[ESTADO CONVERSACIONAL CRÍTICO]:\n` +
-        `Ya te has presentado al usuario previamente en este diálogo (hasIntroduced = true). ` +
-        `Tienes TERMINANTEMENTE PROHIBIDO volver a decir "Hola", "Soy Niko" o presentarte de nuevo en cualquier turno posterior. ` +
-        `Responde directamente in medias res o ejecuta la acción requerida.`;
-    }
-
-    const nav = this.body?.navigationSession;
-    if (nav?.managedWindows && nav.managedWindows.length > 0) {
-      const winSummary = nav.managedWindows
-        .map((w) => `Ventana ${w.windowId}${w.focused ? ' (en foco)' : ''}${w.url ? ` con pestaña activa "${w.title || ''}" (${w.url})` : ''}`)
-        .join('; ');
-      contextual +=
-        `\n\n[VENTANAS ABIERTAS EN EL NAVEGADOR]:\n` +
-        `Ventanas actuales: ${winSummary}.`;
-    }
-
-    if (nav?.openTabs && nav.openTabs.length > 0) {
-      const relevantTabs = nav.openTabs.filter(
-        (t) => t.url && !t.url.startsWith('chrome://')
-      );
-      if (relevantTabs.length > 0) {
-        const tabsSummary = relevantTabs
-          .slice(0, 12)
-          .map((t) => {
-            const isNhiko = Boolean(t.url?.includes('app/pages/index.html') || t.title?.includes('Nhiko'));
-            const name = isNhiko ? 'Nhiko (esta aplicación/conversación)' : (t.title || 'Sin título');
-            return `ID ${t.id}${t.active ? ' [activa]' : ''}${t.windowId ? ` [Ventana ${t.windowId}]` : ''}: "${name}" (${t.url})`;
-          })
-          .join('\n  • ');
-        contextual +=
-          `\n\n[PESTAÑAS ABIERTAS EN EL NAVEGADOR (consciencia situacional en tiempo real)]:\n` +
-          `  • ${tabsSummary}\n` +
-          `Directiva: Tienes consciencia directa de estas pestañas abiertas. Si el usuario pregunta qué páginas o pestañas están abiertas, descríbeselas con naturalidad basándote en esta lista sin inventar nada y usando "actions": [{"tool": "get_tabs", "params": {}}] o "actions": []. NUNCA navegues a ninguna página ni abras enlaces ante preguntas sobre pestañas o ventanas abiertas.`;
-      }
-    }
-
-    return contextual;
+    return resolveContextualSystemInstruction({
+      baseInstruction: base,
+      navigationSession: this.body?.navigationSession,
+      hasIntroduced: this.body?.hasIntroduced,
+    });
   }
 
   private handleHearingStream(signal: Signal): void {
@@ -570,6 +526,30 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private onOffscreenStatusListening(): void {
     this.pulse(HearingSignalType.FEED_SPOKEN, {
       isSpeaking: false,
+    });
+  }
+
+  @onDispositionEqual('status', 'ready')
+  private onOffscreenStatusReady(): void {
+    const lang = this.body?.listenLanguage ?? 'es-ES';
+    console.log(
+      '[OffscreenAssistant] 🎙️ Asistente preparado. Configurando voz interna autónoma de Assistant para idioma:',
+      lang
+    );
+    this.pulse(VoiceSignalType.SETUP, {
+      lang,
+    });
+  }
+
+  @onDispositionChanged<string>('listenLanguage')
+  private onOffscreenListenLanguageChanged(lang: string): void {
+    if (!lang) return;
+    console.log(
+      '[OffscreenAssistant] 🎙️ Idioma actualizado. Reconfigurando voz interna de Assistant para idioma:',
+      lang
+    );
+    this.pulse(VoiceSignalType.SETUP, {
+      lang,
     });
   }
 

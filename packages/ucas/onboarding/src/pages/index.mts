@@ -53,6 +53,7 @@ export class OnboardingUca extends Uca<OnboardingBody> {
     reactTo: [
       SignalType.RENDER,
       CardSignalType.CREATED,
+      CardSignalType.REMOVED,
       PictureSignalType.CREATED,
       HeadingSignalType.CREATED,
       ParagraphSignalType.CREATED,
@@ -72,6 +73,13 @@ export class OnboardingUca extends Uca<OnboardingBody> {
         type: DataType.BODY,
         description: 'Tarjeta creada en el DOM, renderizar logo dentro de ella',
         handler: OnboardingUca.prototype.handleCardCreated,
+      },
+      {
+        signal: CardSignalType.REMOVED,
+        type: DataType.BODY,
+        description:
+          'Tarjeta eliminada del DOM, emitir evento de onboarding completado',
+        handler: OnboardingUca.prototype.handleCardRemoved,
       },
       {
         signal: PictureSignalType.CREATED,
@@ -109,6 +117,11 @@ export class OnboardingUca extends Uca<OnboardingBody> {
         signal: CardSignalType.RENDER,
         type: DataType.BODY,
         description: 'Renderizar la tarjeta principal de onboarding',
+      },
+      {
+        signal: CardSignalType.REMOVE,
+        type: DataType.BODY,
+        description: 'Eliminar la tarjeta principal de onboarding del DOM',
       },
       {
         signal: PictureSignalType.RENDER,
@@ -161,16 +174,11 @@ export class OnboardingUca extends Uca<OnboardingBody> {
 
   private handleRender(signal: Signal): void {
     const payload = this.extractPayload<OnboardingRenderPayload>(signal.value) ?? {};
-    const parentTo = payload.parentTo ?? DEFAULT_PARENT_TO;
-    const title = payload.title ?? DEFAULT_TITLE;
-    const message = payload.message ?? DEFAULT_MESSAGE;
-    const actionLabel = payload.actionLabel ?? DEFAULT_ACTION_LABEL;
-
     this.updateDisposition({
-      parentTo,
-      title,
-      message,
-      actionLabel,
+      parentTo: payload.parentTo ?? DEFAULT_PARENT_TO,
+      title: payload.title ?? DEFAULT_TITLE,
+      message: payload.message ?? DEFAULT_MESSAGE,
+      actionLabel: payload.actionLabel ?? DEFAULT_ACTION_LABEL,
       status: 'rendering-card',
     });
   }
@@ -286,11 +294,23 @@ export class OnboardingUca extends Uca<OnboardingBody> {
     });
   }
 
-  private handleActionEvent(signal: Signal): void {
-    const payload = signal.value as { action?: string; elementId?: string } | undefined;
+  private handleActionEvent(): void {
+    this.updateDisposition({
+      status: 'unmounting',
+    });
+  }
+
+  @onDispositionEqual('status', 'unmounting')
+  private onUnmounting(): void {
+    this.pulse(CardSignalType.REMOVE, {
+      elementId: CARD_ELEMENT_ID,
+    });
+  }
+
+  private handleCardRemoved(): void {
     this.pulse(SignalType.EVENT, {
-      action: payload?.action ?? 'click',
-      elementId: payload?.elementId ?? ACTION_ELEMENT_ID,
+      action: 'click',
+      elementId: ACTION_ELEMENT_ID,
     });
   }
 }

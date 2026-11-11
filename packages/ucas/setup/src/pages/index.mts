@@ -24,14 +24,24 @@ import type {
   AssistantProgressResult,
   AssistantAvailableResult,
   AssistantStreamResult,
-  AssistantSpeakResult,
 } from '@nhiko/uca-assistant/types';
-import { PagesVoiceUca } from '@nhiko/uca-voice/pages';
+import { DocumentPip } from '@nhiko/capability-document-pip/pages';
 import {
-  SignalType as VoiceSignalType,
-  VoiceDriver,
-} from '@nhiko/uca-voice/constants';
-import type { VoiceSetupCompletedPayload } from '@nhiko/uca-voice/types';
+  SignalType as DocumentPipSignalType,
+  DataType as DocumentPipDataType,
+} from '@nhiko/capability-document-pip/constants';
+import {
+  openPayloadSchema as documentPipOpenPayloadSchema,
+  updatePayloadSchema as documentPipUpdatePayloadSchema,
+} from '@nhiko/capability-document-pip/schema';
+import {
+  Communication,
+  SignalType as CommunicationSignalType,
+  DataType as CommunicationDataType,
+} from '@nhiko/capability-communication/pages';
+import type { ChangedPayload } from '@nhiko/capability-communication/types';
+import type { TranscriptDelta } from '@nhiko/uca-hearing/types';
+import type { MediaDevice } from '@nhiko/capability-media/types';
 import {
   __ID__,
   CARD_ELEMENT_ID,
@@ -47,6 +57,9 @@ import {
   DEFAULT_MESSAGE,
   DEFAULT_ACTION_LABEL,
   NHIKO_LOGO_DATA_URI,
+  PARAGRAPH_TRANSITIONS,
+  ACTION_TRANSITIONS,
+  CLICK_TRANSITIONS,
 } from '../constants.mts';
 import {
   setupBodySchema,
@@ -73,6 +86,9 @@ export class SetupUca extends Uca<SetupBody> {
     reactTo: [
       SignalType.RENDER,
       SignalType.PIP_CLOSED,
+      DocumentPipSignalType.OPENED,
+      DocumentPipSignalType.CLOSED,
+      CommunicationSignalType.CHANGED,
       CardSignalType.CREATED,
       PictureSignalType.CREATED,
       HeadingSignalType.CREATED,
@@ -88,7 +104,8 @@ export class SetupUca extends Uca<SetupBody> {
       AssistantSignalType.READY,
       AssistantSignalType.STREAM,
       AssistantSignalType.SPOKEN,
-      VoiceSignalType.SETUP_COMPLETED,
+      SignalType.MIC_GRANTED,
+      SignalType.MIC_DENIED,
     ],
     inputs: [
       {
@@ -103,6 +120,24 @@ export class SetupUca extends Uca<SetupBody> {
         type: DataType.BODY,
         description: 'Ventana PiP cerrada, reactivar botón con Volver a explorar',
         handler: SetupUca.prototype.handlePipClosed,
+      },
+      {
+        signal: DocumentPipSignalType.CLOSED,
+        type: DocumentPipDataType.CLOSED_RESULT,
+        description: 'Ventana Document PiP cerrada, reactivar botón con Volver a explorar',
+        handler: SetupUca.prototype.handlePipClosed,
+      },
+      {
+        signal: DocumentPipSignalType.OPENED,
+        type: DocumentPipDataType.OPENED_RESULT,
+        description: 'Ventana Document PiP abierta correctamente',
+        handler: SetupUca.prototype.handleDocumentPipOpened,
+      },
+      {
+        signal: CommunicationSignalType.CHANGED,
+        type: CommunicationDataType.CHANGED_PAYLOAD,
+        description: 'Recibir cambios de Session Storage para actualizar Document PiP',
+        handler: SetupUca.prototype.handleCommunicationChanged,
       },
       {
         signal: AssistantSignalType.SUITABILITY,
@@ -141,10 +176,16 @@ export class SetupUca extends Uca<SetupBody> {
         handler: SetupUca.prototype.handleAssistantSpoken,
       },
       {
-        signal: VoiceSignalType.SETUP_COMPLETED,
-        type: VoiceSignalType.SETUP_COMPLETED,
-        description: 'Reaccionar a la confirmación de voz configurada con éxito antes de entrar en sesión',
-        handler: SetupUca.prototype.handleVoiceSetupCompleted,
+        signal: SignalType.MIC_GRANTED,
+        type: DataType.BODY,
+        description: 'Reaccionar a la confirmación de micrófono autorizado por App',
+        handler: SetupUca.prototype.handleMicGranted,
+      },
+      {
+        signal: SignalType.MIC_DENIED,
+        type: DataType.BODY,
+        description: 'Reaccionar a la denegación de micrófono reportada por App',
+        handler: SetupUca.prototype.handleMicDenied,
       },
       {
         signal: CardSignalType.CREATED,
@@ -255,6 +296,16 @@ export class SetupUca extends Uca<SetupBody> {
         description: 'Notificar eventos de interacción en el panel de configuración',
       },
       {
+        signal: SignalType.REQUEST_MIC,
+        type: DataType.BODY,
+        description: 'Solicitar a App que gestione la autorización del micrófono',
+      },
+      {
+        signal: SignalType.SELECT_DEVICE,
+        type: DataType.SELECT_DEVICE_PAYLOAD,
+        description: 'Notificar selección de dispositivo de entrada de micrófono',
+      },
+      {
         signal: AssistantSignalType.CHECK_SUITABILITY,
         type: AssistantDataType.CHECK_SUITABILITY_PAYLOAD,
         description: 'Consultar al asistente por la viabilidad de hardware del navegador/PC',
@@ -275,19 +326,24 @@ export class SetupUca extends Uca<SetupBody> {
         description: 'Iniciar preparación del asistente',
       },
       {
-        signal: AssistantSignalType.THINK,
-        type: AssistantDataType.THINK_PAYLOAD,
-        description: 'Solicitar generación de presentación inicial al Asistente',
+        signal: DocumentPipSignalType.OPEN,
+        type: DocumentPipDataType.OPEN_PAYLOAD,
+        schema: documentPipOpenPayloadSchema,
+        description: 'Solicitar apertura de la ventana Document PiP',
       },
       {
-        signal: VoiceSignalType.SETUP,
-        type: VoiceSignalType.SETUP,
-        description: 'Configurar la UCA Voice antes de entrar en sesión',
+        signal: DocumentPipSignalType.UPDATE,
+        type: DocumentPipDataType.UPDATE_PAYLOAD,
+        schema: documentPipUpdatePayloadSchema,
+        description: 'Actualizar diálogo o transcripción en Document PiP',
+      },
+      {
+        signal: CommunicationSignalType.SET,
+        type: CommunicationDataType.SET_PAYLOAD,
+        description: 'Sincronizar eventos hacia Session Storage (assistant.listen, navigation.exploring)',
       },
     ],
   };
-
-  private voiceWarmupTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(id: string = SetupUca.__ID__) {
     super(id);
@@ -301,22 +357,20 @@ export class SetupUca extends Uca<SetupBody> {
       this.addToCatalog(Paragraph, { source: `${this.id}:${Paragraph.__ID__}` }),
       this.addToCatalog(Action, { source: `${this.id}:${Action.__ID__}` }),
       this.addToCatalog(PagesAssistantUca, { source: `${this.id}:${PagesAssistantUca.__ID__}` }),
-      this.addToCatalog(PagesVoiceUca, { source: `${this.id}:${PagesVoiceUca.__ID__}` }),
+      this.addToCatalog(DocumentPip, { source: `${this.id}:${DocumentPip.__ID__}` }),
+      this.addToCatalog(Communication, { source: `${this.id}:${Communication.__ID__}` }),
     ];
   }
 
   private handleRender(signal: Signal): void {
     const payload = this.extractPayload<SetupRenderPayload>(signal.value) ?? {};
-    const parentTo = payload.parentTo ?? DEFAULT_PARENT_TO;
-    const title = payload.title ?? DEFAULT_TITLE;
-    const message = payload.message ?? DEFAULT_MESSAGE;
-    const actionLabel = payload.actionLabel ?? DEFAULT_ACTION_LABEL;
-
     this.updateDisposition({
-      parentTo,
-      title,
-      message,
-      actionLabel,
+      parentTo: payload.parentTo ?? DEFAULT_PARENT_TO,
+      title: payload.title ?? DEFAULT_TITLE,
+      message: payload.message ?? DEFAULT_MESSAGE,
+      actionLabel: payload.actionLabel ?? DEFAULT_ACTION_LABEL,
+      language: payload.language ?? payload.assistantConfig?.language,
+      assistantConfig: payload.assistantConfig,
       status: 'rendering-card',
     });
   }
@@ -438,8 +492,13 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', 'configuring-assistant')
   private onConfiguringAssistant(): void {
-    console.log('[SetupUca] Configurando política e intención del asistente...');
-    this.pulse(AssistantSignalType.CONFIGURE, this.resolveAssistantConfigurationPayload());
+    console.log('[SetupUca] Transmitiendo configuración del asistente provista por App...');
+    const config = this.body?.assistantConfig ?? {
+      policy: 'local-only',
+      intent: 'fast',
+      language: this.body?.language ?? 'es',
+    };
+    this.pulse(AssistantSignalType.CONFIGURE, config);
   }
 
   @onDispositionEqual('status', 'downloading-model')
@@ -519,44 +578,21 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', 'requesting-mic')
   private onRequestingMic(): void {
-    console.log('[SetupUca] Solicitando permiso de micrófono al navegador...');
-    this.requestMicrophonePermission();
+    console.log('[SetupUca] Solicitando a App que gestione la autorización de micrófono...');
+    this.pulse(SignalType.REQUEST_MIC, {});
   }
 
   @onDispositionEqual('status', 'mic-granted-paragraph')
   private onMicGrantedParagraph(): void {
     console.log('[SetupUca] Micrófono concedido, actualizando párrafo...');
+    const devices = this.body?.devices ?? [];
+    const defaultDevice = devices.find((d) => d.isDefault) ?? devices[0];
+    const deviceName = defaultDevice?.label ? ` (${defaultDevice.label})` : '';
+    this.renderDeviceSelector(devices);
     this.pulse(ParagraphSignalType.UPDATE, {
       elementId: PARAGRAPH_ELEMENT_ID,
-      content: '¡Micrófono configurado correctamente! Todo está listo para comenzar a usar Nhiko.',
+      content: `¡Micrófono configurado correctamente!${deviceName} Todo está listo para comenzar a usar Nhiko.`,
     });
-  }
-
-  @onDispositionEqual('status', 'configuring-voice')
-  private onConfiguringVoice(): void {
-    console.log('[SetupUca] 🎙️ Calentando Prompt API y Piper con presentación dinámica...');
-    const language = this.resolveSystemLanguage();
-    const presentationPrompts: Record<string, string> = {
-      es: 'Saluda al usuario de forma cálida, cercana y directa en una sola frase breve de máximo 14 palabras presentándote por tu nombre Niko y transmitiendo con naturalidad que ya estás listo para acompañarle a encontrar su hogar, sin fórmulas corporativas ni interjecciones vacías.',
-      en: 'Greet the user introducing yourself by your name Niko in a natural, warm, and relaxed tone in a single short sentence under 14 words, conveying warmly that you are ready to help them find their home.',
-      de: 'Grüße den Nutzer, stelle dich mit deinem Namen Niko herzlich, natürlich und entspannt in einem kurzen Satz mit maximal 14 Wörtern vor und sage ihm, dass du bereit bist, ihn bei der Wohnungssuche zu begleiten.',
-      fr: 'Salue l’utilisateur en te présentant par ton prénom Niko de manière naturelle, chaleureuse et détendue en une seule phrase courte de moins de 14 mots, en lui disant que tu es prêt à l’accompagner pour trouver son foyer.',
-      ja: '14語以内の短く温かい自然な1文で、自分の名前Nikoを名乗って挨拶し、住まい探しの準備ができたことを伝えてください。',
-    };
-    const prompt = presentationPrompts[language] ?? presentationPrompts.es;
-
-    // Temporizador de seguridad: si la locución no finaliza en 12 segundos, habilitar botón igualmente
-    if (this.voiceWarmupTimer) {
-      clearTimeout(this.voiceWarmupTimer);
-    }
-    this.voiceWarmupTimer = setTimeout(() => {
-      if (this.body?.status === 'configuring-voice') {
-        console.warn('[SetupUca] ⏱️ Timeout de calentamiento de voz alcanzado. Habilitando botón...');
-        this.updateDisposition({ status: 'mic-granted-action' });
-      }
-    }, 12000);
-
-    this.pulse(AssistantSignalType.THINK, { prompt });
   }
 
   @onDispositionEqual('status', 'mic-granted-action')
@@ -624,18 +660,62 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', 'completed')
   private onCompleted(): void {
-    console.log('[SetupUca] Botón Comenzar a explorar pulsado por el usuario, emitiendo setup.event');
+    console.log(
+      '[SetupUca] Botón Comenzar a explorar pulsado por el usuario: abriendo PiP e iniciando escucha activa'
+    );
+    const presentationText = this.body?.streamText;
+
+    this.pulse(DocumentPipSignalType.OPEN, {
+      width: 380,
+      height: 480,
+      ...(presentationText ? { assistantGreeting: presentationText } : {}),
+    });
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'assistant.listen',
+      value: { language: 'es-ES', continuous: true },
+    });
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'navigation.exploring',
+      value: { exploring: true, timestamp: Date.now() },
+    });
+
     this.pulse(SignalType.EVENT, {
       action: 'click',
       elementId: ACTION_ELEMENT_ID,
-      presentationText: this.body?.streamText,
+      presentationText,
     });
   }
 
+  private handleDocumentPipOpened(): void {
+    console.log('[SetupUca] Ventana Document PiP abierta correctamente');
+  }
+
   private handlePipClosed(): void {
+    console.log('[SetupUca] Ventana Document PiP cerrada, transitando a re-explore-action');
     this.updateDisposition({
       status: 're-explore-action',
     });
+  }
+
+  private handleCommunicationChanged(signal: Signal): void {
+    const payload = signal.value as ChangedPayload | undefined;
+    if (payload?.event === 'assistant.transcript') {
+      const chunk = payload.value as TranscriptDelta;
+      this.pulse(DocumentPipSignalType.UPDATE, {
+        transcriptChunk: chunk,
+        statusText: '🎙️ Escuchando...',
+      });
+    } else if (payload?.event === 'assistant.stream') {
+      const streamVal = payload.value as
+        | { chunk?: string; accumulated?: string; done?: boolean }
+        | undefined;
+      if (streamVal?.accumulated !== undefined) {
+        this.pulse(DocumentPipSignalType.UPDATE, {
+          assistantText: streamVal.accumulated,
+          statusText: streamVal.done ? '🎙️ Escuchando...' : '💬 Respondiendo...',
+        });
+      }
+    }
   }
 
   private handleCardCreated(): void {
@@ -676,14 +756,6 @@ export class SetupUca extends Uca<SetupBody> {
   }
 
   private handleParagraphUpdated(): void {
-    const PARAGRAPH_TRANSITIONS: Record<string, string> = {
-      'compatible-paragraph': 'compatible-action',
-      'start-download-paragraph': 'configuring-assistant',
-      'model-ready-paragraph': 'model-ready-action',
-      'mic-paragraph': 'mic-action',
-      'mic-granted-paragraph': 'configuring-voice',
-      'mic-denied-paragraph': 'mic-denied-action',
-    };
     const nextStatus = PARAGRAPH_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
     this.updateDisposition({
       status: nextStatus,
@@ -697,31 +769,7 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
-  private handleVoiceSetupCompleted(signal: Signal): void {
-    const payload = this.extractPayload<VoiceSetupCompletedPayload>(signal.value);
-    console.log(
-      '[SetupUca] 🎙️ UCA Voice configurada con éxito antes de entrar a sesión:',
-      payload?.selectedVoice?.name
-    );
-    const isReExplore = this.body?.actionLabel === 'Volver a explorar';
-    this.updateDisposition({
-      voiceConfigured: true,
-      selectedVoice: payload?.selectedVoice,
-      status: isReExplore ? 'ready-to-explore' : 'mic-granted-action',
-    });
-  }
-
   private handleActionUpdated(): void {
-    const ACTION_TRANSITIONS: Record<string, string> = {
-      'compatible-action': 'ready-to-download',
-      'start-download-action': 'start-download-paragraph',
-      'model-ready-action': 'ready-model',
-      'mic-action': 'ready-to-request-mic',
-      'requesting-mic-action': 'requesting-mic',
-      'mic-granted-action': 'ready-to-explore',
-      'mic-denied-action': 'ready-to-request-mic',
-      're-explore-action': 'ready-to-explore',
-    };
     const nextStatus = ACTION_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
     this.updateDisposition({
       status: nextStatus,
@@ -808,28 +856,10 @@ export class SetupUca extends Uca<SetupBody> {
   }
 
   private handleAssistantSpoken(_signal: Signal): void {
-    console.log('[SetupUca] 🔊 Presentación hablada finalizada por el Asistente. Activando botón...');
-    if (this.voiceWarmupTimer) {
-      clearTimeout(this.voiceWarmupTimer);
-      this.voiceWarmupTimer = null;
-    }
-    this.updateDisposition({
-      status: 'mic-granted-action',
-    });
+    console.log('[SetupUca] 🔊 Notificación de locución del asistente completada.');
   }
 
   private handleActionEvent(_signal: Signal): void {
-    if (this.voiceWarmupTimer) {
-      clearTimeout(this.voiceWarmupTimer);
-      this.voiceWarmupTimer = null;
-    }
-    const CLICK_TRANSITIONS: Record<string, string> = {
-      'ready-to-download': 'start-download-action',
-      'ready-model': 'mic-heading',
-      'ready-to-request-mic': 'requesting-mic-action',
-      'mic-granted-action': 'completed',
-      'ready-to-explore': 'completed',
-    };
     const nextStatus = CLICK_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
     this.updateDisposition({
       status: nextStatus,
@@ -920,33 +950,86 @@ export class SetupUca extends Uca<SetupBody> {
     }
   }
 
-  private requestMicrophonePermission(): void {
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      console.warn('[SetupUca] navigator.mediaDevices.getUserMedia no está disponible');
-      this.updateDisposition({
-        micGranted: false,
-        status: 'mic-denied-paragraph',
-      });
-      return;
+  private handleMicGranted(signal: Signal): void {
+    const payload = signal.value as { devices?: MediaDevice[] } | undefined;
+    const devices = payload?.devices ?? [];
+    console.log('[SetupUca] Permiso de micrófono concedido por App, devices:', devices);
+    this.updateDisposition({
+      micGranted: true,
+      devices,
+      status: 'mic-granted-paragraph',
+    });
+  }
+
+  private renderDeviceSelector(devices: MediaDevice[]): void {
+    if (typeof document === 'undefined') return;
+    const cardEl = document.getElementById(CARD_ELEMENT_ID);
+    const actionEl = document.getElementById(ACTION_ELEMENT_ID);
+    if (!cardEl || !actionEl || devices.length === 0) return;
+
+    let container = document.getElementById('setup-device-container');
+    if (!container) {
+      container = document.createElement('div');
+      container.id = 'setup-device-container';
+      container.style.width = '100%';
+      container.style.marginTop = '8px';
+      container.style.marginBottom = '12px';
+      cardEl.insertBefore(container, actionEl);
     }
 
-    navigator.mediaDevices
-      .getUserMedia({ audio: true })
-      .then((stream) => {
-        console.log('[SetupUca] Permiso de micrófono concedido con éxito');
-        stream.getTracks().forEach((track) => track.stop());
-        this.updateDisposition({
-          micGranted: true,
-          status: 'mic-granted-paragraph',
-        });
-      })
-      .catch((err) => {
-        console.warn('[SetupUca] Permiso de micrófono no concedido o error:', err);
-        this.updateDisposition({
-          micGranted: false,
-          status: 'mic-denied-paragraph',
-        });
-      });
+    container.innerHTML = '';
+    const label = document.createElement('label');
+    label.htmlFor = 'setup-device-select';
+    label.textContent = 'Micrófono de entrada:';
+    label.style.display = 'block';
+    label.style.fontSize = '12px';
+    label.style.fontWeight = '600';
+    label.style.color = 'rgba(20, 33, 61, 0.7)';
+    label.style.marginBottom = '4px';
+    container.appendChild(label);
+
+    const select = document.createElement('select');
+    select.id = 'setup-device-select';
+    select.style.width = '100%';
+    select.style.padding = '8px 12px';
+    select.style.borderRadius = '10px';
+    select.style.border = '1px solid rgba(20, 33, 61, 0.2)';
+    select.style.background = '#FAF8F5';
+    select.style.color = '#14213D';
+    select.style.fontSize = '13px';
+    select.style.fontFamily = 'inherit';
+    select.style.outline = 'none';
+    select.style.cursor = 'pointer';
+
+    devices.forEach((d, idx) => {
+      const option = document.createElement('option');
+      option.value = d.deviceId;
+      option.textContent = d.label || `Micrófono ${idx + 1}`;
+      if (d.isDefault || (!this.body?.selectedDeviceId && idx === 0)) {
+        option.selected = true;
+      }
+      select.appendChild(option);
+    });
+
+    select.addEventListener('change', () => {
+      this.handleDeviceSelected(select.value);
+    });
+
+    container.appendChild(select);
+  }
+
+  private handleDeviceSelected(deviceId: string): void {
+    console.log('[SetupUca] Dispositivo seleccionado por el usuario:', deviceId);
+    this.updateDisposition({ selectedDeviceId: deviceId });
+    this.pulse(SignalType.SELECT_DEVICE, { deviceId });
+  }
+
+  private handleMicDenied(): void {
+    console.log('[SetupUca] Permiso de micrófono denegado');
+    this.updateDisposition({
+      micGranted: false,
+      status: 'mic-denied-paragraph',
+    });
   }
 
   private resolveCompatibleParagraphPayload() {
@@ -1001,23 +1084,6 @@ export class SetupUca extends Uca<SetupBody> {
       content: isReadily
         ? 'Configurando modelo para su uso óptimo...'
         : 'Descargando e inicializando modelo de IA local...',
-    };
-  }
-
-  private resolveSystemLanguage(): string {
-    const rawLanguage = typeof navigator !== 'undefined' ? navigator.language : 'es';
-    const primary = rawLanguage.split('-')[0].toLowerCase() || 'es';
-    const supported = ['de', 'en', 'es', 'fr', 'ja'];
-    return supported.includes(primary) ? primary : 'es';
-  }
-
-  private resolveAssistantConfigurationPayload() {
-    const language = this.resolveSystemLanguage();
-
-    return {
-      policy: 'local-only' as const,
-      intent: 'fast' as const,
-      language,
     };
   }
 

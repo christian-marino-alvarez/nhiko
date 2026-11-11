@@ -7,6 +7,9 @@ import type {
   NavigationGeolocation,
   NavigationWindowInfo,
   NavigationOpenTab,
+  ContextualRules,
+  ConversationalState,
+  ResolveContextualSystemInstructionOptions,
   assistantActionItemSchema,
   assistantResponseSchema,
 } from './schema.mjs';
@@ -185,7 +188,14 @@ export interface AssistantResponseResult {
 export type RulesConfig = z.infer<typeof rulesSchema>;
 export type ConversationSession = z.infer<typeof sessionSchema>;
 export type NavigationSession = z.infer<typeof navigationSessionSchema>;
-export type { NavigationGeolocation, NavigationWindowInfo, NavigationOpenTab };
+export type {
+  NavigationGeolocation,
+  NavigationWindowInfo,
+  NavigationOpenTab,
+  ContextualRules,
+  ConversationalState,
+  ResolveContextualSystemInstructionOptions,
+};
 export type AssistantActionItem = z.infer<typeof assistantActionItemSchema>;
 export type AssistantResponse = z.infer<typeof assistantResponseSchema>;
 

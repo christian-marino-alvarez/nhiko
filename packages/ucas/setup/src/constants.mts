@@ -25,3 +25,32 @@ export const DEFAULT_MESSAGE =
   'Comprobando la compatibilidad de tu equipo con IA local...';
 export const DEFAULT_ACTION_LABEL = 'Continuar';
 
+export const PARAGRAPH_TRANSITIONS: Readonly<Record<string, string>> = {
+  'compatible-paragraph': 'compatible-action',
+  'start-download-paragraph': 'configuring-assistant',
+  'model-ready-paragraph': 'model-ready-action',
+  'mic-paragraph': 'mic-action',
+  'mic-granted-paragraph': 'mic-granted-action',
+  'mic-denied-paragraph': 'mic-denied-action',
+} as const;
+
+export const ACTION_TRANSITIONS: Readonly<Record<string, string>> = {
+  'compatible-action': 'ready-to-download',
+  'start-download-action': 'start-download-paragraph',
+  'model-ready-action': 'ready-model',
+  'mic-action': 'ready-to-request-mic',
+  'requesting-mic-action': 'requesting-mic',
+  'mic-granted-action': 'ready-to-explore',
+  'mic-denied-action': 'ready-to-request-mic',
+  're-explore-action': 'ready-to-explore',
+} as const;
+
+export const CLICK_TRANSITIONS: Readonly<Record<string, string>> = {
+  'ready-to-download': 'start-download-action',
+  'ready-model': 'mic-heading',
+  'ready-to-request-mic': 'requesting-mic-action',
+  'mic-granted-action': 'completed',
+  'ready-to-explore': 'completed',
+} as const;
+
+

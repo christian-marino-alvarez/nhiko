@@ -203,38 +203,100 @@ export const sessionSchema = z.object({
     .describe('Registro histórico de intervenciones para continuidad causal sin reiteraciones'),
 });
 
-export const navigationGeolocationSchema = z.object({
-  city: z.string().optional(),
-  region: z.string().optional(),
-  country: z.string().optional(),
-  latitude: z.number().optional(),
-  longitude: z.number().optional(),
-  timezone: z.string().optional(),
-  source: z.enum(['gps', 'browser-locale', 'portal-url', 'inferred']).optional(),
-});
+export const navigationGeolocationSchema = z
+  .object({
+    city: z.string().optional().describe('Ciudad detectada del usuario'),
+    region: z.string().optional().describe('Región o provincia detectada'),
+    country: z.string().optional().describe('País detectado'),
+    latitude: z.number().optional().describe('Latitud geográfica'),
+    longitude: z.number().optional().describe('Longitud geográfica'),
+    timezone: z.string().optional().describe('Zona horaria activa'),
+    source: z
+      .enum(['gps', 'browser-locale', 'portal-url', 'inferred'])
+      .optional()
+      .describe('Origen del dato geográfico'),
+  })
+  .describe(
+    'Directiva de uso: Si el usuario busca viviendas cerca o sin indicar zona específica, puedes sugerir de forma sutil y natural explorar opciones en este entorno o portales relevantes de la zona. NUNCA fuerces esta ubicación en el saludo inicial ni la repitas rígidamente si el usuario menciona otra zona de interés.',
+  );
 
 export type NavigationGeolocation = z.infer<typeof navigationGeolocationSchema>;
 
-export const navigationWindowInfoSchema = z.object({
-  windowId: z.number().describe('ID de ventana'),
-  tabId: z.number().optional().describe('ID de pestaña activa'),
-  url: z.string().optional().describe('URL actual'),
-  title: z.string().optional().describe('Título'),
-  focused: z.boolean().optional().describe('Si la ventana tiene el foco'),
-});
+export const navigationWindowInfoSchema = z
+  .object({
+    windowId: z.number().describe('ID de ventana'),
+    tabId: z.number().optional().describe('ID de pestaña activa'),
+    url: z.string().optional().describe('URL actual'),
+    title: z.string().optional().describe('Título'),
+    focused: z.boolean().optional().describe('Si la ventana tiene el foco'),
+  })
+  .describe(
+    'Directiva: Consciencia situacional de ventanas del navegador en tiempo real. Ante preguntas sobre qué ventanas están abiertas o en foco, descríbelas basándote en esta información y usa "actions": [{"tool": "get_windows", "params": {}}] o [].',
+  );
 
 export type NavigationWindowInfo = z.infer<typeof navigationWindowInfoSchema>;
 
-export const navigationOpenTabSchema = z.object({
-  id: z.number().optional().describe('Identificador de la pestaña'),
-  windowId: z.number().optional().describe('Identificador de la ventana contenedora'),
-  url: z.string().optional().describe('URL de la pestaña'),
-  title: z.string().optional().describe('Título de la página'),
-  active: z.boolean().optional().describe('Si la pestaña está activa en su ventana'),
-  status: z.string().optional().describe('Estado de carga de la pestaña'),
-});
+export const navigationOpenTabSchema = z
+  .object({
+    id: z.number().optional().describe('Identificador de la pestaña'),
+    windowId: z.number().optional().describe('Identificador de la ventana contenedora'),
+    url: z.string().optional().describe('URL de la pestaña'),
+    title: z.string().optional().describe('Título de la página'),
+    active: z.boolean().optional().describe('Si la pestaña está activa en su ventana'),
+    status: z.string().optional().describe('Estado de carga de la pestaña'),
+  })
+  .describe(
+    'Directiva: Tienes consciencia directa de estas pestañas abiertas. Si el usuario pregunta qué páginas o pestañas están abiertas, descríbeselas con naturalidad basándote en esta lista sin inventar nada y usando "actions": [{"tool": "get_tabs", "params": {}}] o "actions": []. NUNCA navegues a ninguna página ni abras enlaces ante preguntas sobre pestañas o ventanas abiertas.',
+  );
 
 export type NavigationOpenTab = z.infer<typeof navigationOpenTabSchema>;
+
+export const conversationalStateSchema = z
+  .object({
+    hasIntroduced: z
+      .boolean()
+      .describe(
+        'Ya te has presentado al usuario previamente en este diálogo (hasIntroduced = true). Tienes TERMINANTEMENTE PROHIBIDO volver a decir "Hola", "Soy Niko" o presentarte de nuevo en cualquier turno posterior. Responde directamente in medias res o ejecuta la acción requerida.',
+      ),
+  })
+  .describe('Directivas ontológicas de progresión y estado conversacional.');
+
+export type ConversationalState = z.infer<typeof conversationalStateSchema>;
+
+/**
+ * Esquema ontológico para directivas y reglas contextuales dinámicas gobernadas mediante `.describe()`.
+ * Centraliza las directivas cognitivas inyectadas en tiempo real según el estado de la sesión, ventanas y navegación.
+ */
+export const contextualRulesSchema = z
+  .object({
+    geolocation: z
+      .string()
+      .describe(
+        'Directiva de uso: Si el usuario busca viviendas cerca o sin indicar zona específica, puedes sugerir de forma sutil y natural explorar opciones en este entorno o portales relevantes de la zona. NUNCA fuerces esta ubicación en el saludo inicial ni la repitas rígidamente si el usuario menciona otra zona de interés.',
+      ),
+    hasIntroduced: z
+      .string()
+      .describe(
+        'Ya te has presentado al usuario previamente en este diálogo (hasIntroduced = true). Tienes TERMINANTEMENTE PROHIBIDO volver a decir "Hola", "Soy Niko" o presentarte de nuevo en cualquier turno posterior. Responde directamente in medias res o ejecuta la acción requerida.',
+      ),
+    managedWindows: z
+      .string()
+      .describe(
+        'Directiva: Consciencia situacional de ventanas del navegador en tiempo real. Ante preguntas sobre qué ventanas están abiertas o en foco, descríbelas basándote en esta información y usa "actions": [{"tool": "get_windows", "params": {}}] o [].',
+      ),
+    openTabs: z
+      .string()
+      .describe(
+        'Directiva: Tienes consciencia directa de estas pestañas abiertas. Si el usuario pregunta qué páginas o pestañas están abiertas, descríbeselas con naturalidad basándote en esta lista sin inventar nada y usando "actions": [{"tool": "get_tabs", "params": {}}] o "actions": []. NUNCA navegues a ninguna página ni abras enlaces ante preguntas sobre pestañas o ventanas abiertas.',
+      ),
+  })
+  .describe('Reglas y directivas contextuales dinámicas gobernadas mediante esquemas ontológicos.');
+
+export type ContextualRules = z.infer<typeof contextualRulesSchema>;
+
+export function getContextualRule(rule: keyof typeof contextualRulesSchema.shape): string {
+  return contextualRulesSchema.shape[rule].description ?? '';
+}
 
 export const navigationSessionSchema = z.object({
   sessionId: z.string().describe('Identificador vinculante de la sesión'),
@@ -317,5 +379,89 @@ export const ASSISTANT_RESPONSE_JSON_SCHEMA: Record<string, unknown> = {
   required: ['speech', 'chat'],
   additionalProperties: false,
 };
+
+export interface ResolveContextualSystemInstructionOptions {
+  baseInstruction?: string;
+  navigationSession?: z.infer<typeof navigationSessionSchema>;
+  hasIntroduced?: boolean;
+}
+
+/**
+ * Resuelve las instrucciones del sistema contextuales inyectando dinámicamente las directivas
+ * ontológicas gobernadas y extraídas directamente de los esquemas mediante `.describe()`.
+ */
+export function resolveContextualSystemInstruction(
+  options: ResolveContextualSystemInstructionOptions,
+): string {
+  let contextual = options.baseInstruction ?? '';
+
+  const geo = options.navigationSession?.geolocation;
+  if (geo?.city || geo?.region || geo?.country) {
+    const locParts = [geo.city, geo.region, geo.country].filter(Boolean).join(', ');
+    const rule =
+      navigationGeolocationSchema.description ??
+      getContextualRule('geolocation');
+    contextual +=
+      `\n\n[GEOLOCALIZACIÓN DEL USUARIO (suministrada por Navigation)]:\n` +
+      `Ubicación detectada del usuario: ${locParts}${geo.source ? ` (origen: ${geo.source})` : ''}.\n` +
+      `${rule}`;
+  }
+
+  if (options.hasIntroduced) {
+    const rule =
+      conversationalStateSchema.shape.hasIntroduced.description ??
+      getContextualRule('hasIntroduced');
+    contextual +=
+      `\n\n[ESTADO CONVERSACIONAL CRÍTICO]:\n` +
+      `${rule}`;
+  }
+
+  const nav = options.navigationSession;
+  if (nav?.managedWindows && nav.managedWindows.length > 0) {
+    const winSummary = nav.managedWindows
+      .map(
+        (w) =>
+          `Ventana ${w.windowId}${w.focused ? ' (en foco)' : ''}${w.url ? ` con pestaña activa "${w.title || ''}" (${w.url})` : ''}`,
+      )
+      .join('; ');
+    const rule =
+      navigationWindowInfoSchema.description ??
+      getContextualRule('managedWindows');
+    contextual +=
+      `\n\n[VENTANAS ABIERTAS EN EL NAVEGADOR]:\n` +
+      `Ventanas actuales: ${winSummary}.\n` +
+      `${rule}`;
+  }
+
+  if (nav?.openTabs && nav.openTabs.length > 0) {
+    const relevantTabs = nav.openTabs.filter(
+      (t) => t.url && !t.url.startsWith('chrome://'),
+    );
+    if (relevantTabs.length > 0) {
+      const tabsSummary = relevantTabs
+        .slice(0, 12)
+        .map((t) => {
+          const isNhiko = Boolean(
+            t.url?.includes('app/pages/index.html') || t.title?.includes('Nhiko'),
+          );
+          const name = isNhiko
+            ? 'Nhiko (esta aplicación/conversación)'
+            : t.title || 'Sin título';
+          return `ID ${t.id}${t.active ? ' [activa]' : ''}${t.windowId ? ` [Ventana ${t.windowId}]` : ''}: "${name}" (${t.url})`;
+        })
+        .join('\n  • ');
+      const rule =
+        navigationOpenTabSchema.description ??
+        getContextualRule('openTabs');
+      contextual +=
+        `\n\n[PESTAÑAS ABIERTAS EN EL NAVEGADOR (consciencia situacional en tiempo real)]:\n` +
+        `  • ${tabsSummary}\n` +
+        `${rule}`;
+    }
+  }
+
+  return contextual;
+}
+
 
 

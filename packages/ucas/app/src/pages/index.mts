@@ -19,27 +19,27 @@ import {
   DataType as CommunicationDataType,
   setPayloadSchema,
 } from '@nhiko/capability-communication/pages';
-import type { ChangedPayload } from '@nhiko/capability-communication/types';
-import type { TranscriptDelta } from '@nhiko/uca-hearing/types';
 import { OnboardingUca } from '@nhiko/uca-onboarding/pages';
 import { SignalType as OnboardingSignalType } from '@nhiko/uca-onboarding/types';
 import { SetupUca } from '@nhiko/uca-setup/pages';
 import { SignalType as SetupSignalType } from '@nhiko/uca-setup/types';
 import { PagesTelemetry } from '@nhiko/capability-telemetry/pages';
-import { NHIKO_LOGO_DATA_URI } from '@nhiko/uca-setup/constants';
-import { DocumentPip } from '@nhiko/capability-document-pip/pages';
+import { PageMedia } from '@nhiko/capability-media/pages';
 import {
-  SignalType as DocumentPipSignalType,
-  DataType as DocumentPipDataType,
-} from '@nhiko/capability-document-pip/constants';
+  SignalType as MediaSignalType,
+  DataType as MediaDataType,
+} from '@nhiko/capability-media/types';
 import {
-  openPayloadSchema as documentPipOpenPayloadSchema,
-  updatePayloadSchema as documentPipUpdatePayloadSchema,
-} from '@nhiko/capability-document-pip/schema';
+  DEFAULT_LANGUAGE,
+  resolveSupportedLanguage,
+  resolveAssistantConfiguration,
+  type SupportedLanguage,
+} from '../constants.mjs';
 
 export interface PageBody {
   online?: boolean;
   browser?: BrowserContext;
+  language?: SupportedLanguage;
   step?: 'onboarding' | 'setup' | 'ready';
 }
 
@@ -62,14 +62,14 @@ export class PageAppUca extends Uca<PageBody> {
       BrowserSignalType.DETECTED,
       BrowserSignalType.ONLINE,
       BrowserSignalType.OFFLINE,
-      CommunicationSignalType.CHANGED,
       OnboardingSignalType.RENDERED,
       OnboardingSignalType.EVENT,
       SetupSignalType.RENDERED,
       SetupSignalType.EVENT,
-      DocumentPipSignalType.OPENED,
-      DocumentPipSignalType.CLOSED,
-      DocumentPip.__ID__,
+      SetupSignalType.REQUEST_MIC,
+      SetupSignalType.SELECT_DEVICE,
+      MediaSignalType.STATUS,
+      MediaSignalType.DEVICES,
     ],
     inputs: [
       {
@@ -91,12 +91,6 @@ export class PageAppUca extends Uca<PageBody> {
         type: BrowserDataType.CONNECTIVITY,
         description: 'Actualizar la disposición a online: false',
         handler: PageAppUca.prototype.handleOffline,
-      },
-      {
-        signal: CommunicationSignalType.CHANGED,
-        type: CommunicationDataType.CHANGED_PAYLOAD,
-        description: 'Recibir cambios de Session Storage',
-        handler: PageAppUca.prototype.handleCommunicationChanged,
       },
       {
         signal: OnboardingSignalType.RENDERED,
@@ -123,16 +117,32 @@ export class PageAppUca extends Uca<PageBody> {
         handler: PageAppUca.prototype.handleSetupEvent,
       },
       {
-        signal: DocumentPipSignalType.OPENED,
-        type: DocumentPipDataType.OPENED_RESULT,
-        description: 'Ventana Document PiP abierta con éxito',
-        handler: PageAppUca.prototype.handleDocumentPipOpened,
+        signal: SetupSignalType.REQUEST_MIC,
+        type: PAGE_DATA_TYPE.EVENT,
+        description:
+          'Gestionar solicitud de autorización de micrófono del usuario desde Setup',
+        handler: PageAppUca.prototype.handleSetupRequestMic,
       },
       {
-        signal: DocumentPipSignalType.CLOSED,
-        type: DocumentPipDataType.CLOSED_RESULT,
-        description: 'Ventana Document PiP cerrada',
-        handler: PageAppUca.prototype.handleDocumentPipClosed,
+        signal: SetupSignalType.SELECT_DEVICE,
+        type: PAGE_DATA_TYPE.EVENT,
+        description:
+          'Gestionar selección de dispositivo de micrófono desde Setup',
+        handler: PageAppUca.prototype.handleSetupSelectDevice,
+      },
+      {
+        signal: MediaSignalType.STATUS,
+        type: MediaDataType.STATUS,
+        description:
+          'Recibir estado de permisos y dispositivos desde Capability Media',
+        handler: PageAppUca.prototype.handleMediaStatus,
+      },
+      {
+        signal: MediaSignalType.DEVICES,
+        type: MediaDataType.DEVICES,
+        description:
+          'Recibir lista de dispositivos actualizada desde Capability Media',
+        handler: PageAppUca.prototype.handleMediaDevices,
       },
     ],
     outputs: [
@@ -159,21 +169,29 @@ export class PageAppUca extends Uca<PageBody> {
         description: 'Iniciar renderizado de la configuración en la página',
       },
       {
-        signal: SetupSignalType.PIP_CLOSED,
-        type: PAGE_DATA_TYPE.NOTIFICATION,
-        description: 'Notificar a Setup que la ventana PiP se ha cerrado',
+        signal: SetupSignalType.MIC_GRANTED,
+        type: PAGE_DATA_TYPE.EVENT,
+        description: 'Notificar a Setup que el micrófono fue autorizado',
       },
       {
-        signal: DocumentPipSignalType.OPEN,
-        type: DocumentPipDataType.OPEN_PAYLOAD,
-        schema: documentPipOpenPayloadSchema,
-        description: 'Solicitar apertura de la ventana Document PiP',
+        signal: SetupSignalType.MIC_DENIED,
+        type: PAGE_DATA_TYPE.EVENT,
+        description: 'Notificar a Setup que el micrófono fue denegado',
       },
       {
-        signal: DocumentPipSignalType.UPDATE,
-        type: DocumentPipDataType.UPDATE_PAYLOAD,
-        schema: documentPipUpdatePayloadSchema,
-        description: 'Actualizar diálogo o transcripción en Document PiP',
+        signal: MediaSignalType.QUERY,
+        type: MediaDataType.QUERY_PAYLOAD,
+        description: 'Consultar estado previo de permisos en Capability Media',
+      },
+      {
+        signal: MediaSignalType.REQUEST,
+        type: MediaDataType.REQUEST_PAYLOAD,
+        description: 'Solicitar autorización de medios a Capability Media',
+      },
+      {
+        signal: MediaSignalType.SELECT_DEVICE,
+        type: MediaDataType.SELECT_PAYLOAD,
+        description: 'Seleccionar dispositivo en Capability Media',
       },
     ],
   };
@@ -186,7 +204,7 @@ export class PageAppUca extends Uca<PageBody> {
     return [
       this.addToCatalog(Browser),
       this.addToCatalog(Communication),
-      this.addToCatalog(DocumentPip),
+      this.addToCatalog(PageMedia),
       this.addToCatalog(PagesTelemetry, { source: `${this.id}:${PagesTelemetry.__ID__}` }),
       this.addToCatalog(OnboardingUca),
       this.addToCatalog(SetupUca),
@@ -209,9 +227,13 @@ export class PageAppUca extends Uca<PageBody> {
       } catch {
         isCompleted = false;
       }
+      const rawLanguage = context.navigator?.language;
+      const language = resolveSupportedLanguage(rawLanguage);
+      console.log('[PageAppUca] 🌐 Idioma resuelto para App desde Capability Browser:', { rawLanguage, language });
       this.updateDisposition({
         online: context.online,
         browser: context,
+        language,
         step: isCompleted ? 'ready' : 'onboarding',
       });
     }
@@ -244,79 +266,63 @@ export class PageAppUca extends Uca<PageBody> {
     console.log('[PageAppUca] Setup renderizado correctamente en Page');
   }
 
-  private handleCommunicationChanged(signal: Signal): void {
-    const payload = signal.value as ChangedPayload | undefined;
-    if (payload?.event === 'assistant.transcript') {
-      const chunk = payload.value as TranscriptDelta;
-      this.pulse(DocumentPipSignalType.UPDATE, {
-        transcriptChunk: chunk,
-        statusText: '🎙️ Escuchando...',
-      });
-    } else if (payload?.event === 'assistant.stream') {
-      const streamVal = payload.value as
-        | { chunk?: string; accumulated?: string; done?: boolean }
-        | undefined;
-      if (streamVal?.accumulated !== undefined) {
-        this.pulse(DocumentPipSignalType.UPDATE, {
-          assistantText: streamVal.accumulated,
-          statusText: streamVal.done ? '🎙️ Escuchando...' : '💬 Respondiendo...',
-        });
-      }
-    }
-  }
-
-  private handleSetupEvent(signal: Signal): void {
-    const payload = signal.value as { action: string; elementId?: string; presentationText?: string } | undefined;
-    const presentationText = payload?.presentationText;
-
-    console.log(
-      '[PageAppUca] Setup evento capturado (click en comenzar a explorar), abriendo PiP directamente con presentación:',
-      presentationText
-    );
-    this.pulse(DocumentPipSignalType.OPEN, {
-      width: 380,
-      height: 480,
-      ...(presentationText ? { assistantGreeting: presentationText } : {}),
-    });
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'assistant.listen',
-      value: { language: 'es-ES', continuous: true },
-    });
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'navigation.exploring',
-      value: { exploring: true, timestamp: Date.now() },
-    });
+  private handleSetupEvent(): void {
+    console.log('[PageAppUca] Setup evento capturado, transicionando a step: ready');
     this.updateDisposition({
       step: 'ready',
     });
   }
 
-  private handleDocumentPipOpened(): void {
-    console.log('[PageAppUca] Ventana Document PiP abierta correctamente');
+  private handleSetupRequestMic(): void {
+    console.log('[PageAppUca] 🎙️ Solicitud de micrófono recibida de Setup. Delegando a Capability Media...');
+    this.pulse(MediaSignalType.REQUEST, { audio: true });
   }
 
-  private handleDocumentPipClosed(): void {
-    console.log('[PageAppUca] Ventana Document PiP cerrada');
-    this.pulse(SetupSignalType.PIP_CLOSED, {});
+  private handleMediaStatus(signal: Signal): void {
+    const status = signal.value as
+      | { audio?: string; devices?: unknown[]; error?: string }
+      | undefined;
+    console.log('[PageAppUca] 🎙️ Estado de medios recibido de Capability Media:', status);
+    if (status?.audio === 'granted') {
+      this.pulse(SetupSignalType.MIC_GRANTED, {
+        devices: status.devices ?? [],
+      });
+    } else if (status?.audio === 'denied') {
+      this.pulse(SetupSignalType.MIC_DENIED, {
+        error: status.error ?? 'Permiso de micrófono no concedido',
+      });
+    }
+  }
+
+  private handleMediaDevices(signal: Signal): void {
+    const devices = (signal.value as unknown[]) ?? [];
+    console.log('[PageAppUca] 🎙️ Dispositivos multimedia actualizados:', devices);
+    this.pulse(SetupSignalType.MIC_GRANTED, { devices });
+  }
+
+  private handleSetupSelectDevice(signal: Signal): void {
+    const payload = signal.value as { deviceId?: string } | undefined;
+    const deviceId = payload?.deviceId ?? 'default';
+    console.log('[PageAppUca] 🎙️ Dispositivo de micrófono seleccionado por Setup:', deviceId);
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'media.selected-audio-device',
+      value: { deviceId },
+    });
   }
 
   @onDispositionEqual('step', 'onboarding')
   private onStartOnboarding(): void {
-    this.pulse(OnboardingSignalType.RENDER, {
-      parentTo: '#app',
-    });
+    this.pulse(OnboardingSignalType.RENDER, {});
   }
 
   @onDispositionEqual('step', 'setup')
   private onStartSetup(): void {
-    const appEl =
-      typeof document !== 'undefined' ? document.getElementById('app') : null;
-    if (appEl) {
-      appEl.innerHTML = '';
-    }
+    const language = this.body?.language ?? DEFAULT_LANGUAGE;
     this.pulse(SetupSignalType.RENDER, {
-      parentTo: '#app',
+      language,
+      assistantConfig: resolveAssistantConfiguration(language),
     });
+    this.pulse(MediaSignalType.QUERY, { kind: 'audio' });
   }
 
   @onDispositionEqual('step', 'ready')
@@ -328,37 +334,17 @@ export class PageAppUca extends Uca<PageBody> {
     } catch {
       // Ignore storage errors in restricted contexts
     }
+    const language = this.body?.language ?? DEFAULT_LANGUAGE;
     this.pulse(CommunicationSignalType.SET, {
       event: 'nhiko.setup.completed',
       value: { setupCompleted: true, timestamp: Date.now() },
     });
-
-    const hasCard =
-      typeof document !== 'undefined' &&
-      Boolean(document.getElementById('setup-card'));
-    if (!hasCard) {
-      const appEl =
-        typeof document !== 'undefined' ? document.getElementById('app') : null;
-      if (appEl) {
-        appEl.innerHTML = '';
-      }
-      this.pulse(SetupSignalType.RENDER, {
-        parentTo: '#app',
-        actionLabel: 'Volver a explorar',
-        message: '¡Todo listo para explorar viviendas con Nhiko!',
-      });
-    }
-
-    if (
-      typeof window !== 'undefined' &&
-      (window as any).documentPictureInPicture?.window
-    ) {
-      try {
-        (window as any).documentPictureInPicture.window.focus();
-      } catch {
-        // focus can fail if window is closing
-      }
-    }
+    this.pulse(SetupSignalType.RENDER, {
+      actionLabel: 'Volver a explorar',
+      message: '¡Todo listo para explorar viviendas con Nhiko!',
+      language,
+      assistantConfig: resolveAssistantConfiguration(language),
+    });
   }
 
   @onDispositionChanged<boolean>('online')

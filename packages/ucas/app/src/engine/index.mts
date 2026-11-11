@@ -37,11 +37,18 @@ import {
 
 import { installSchema } from '../schema.mjs';
 
+import {
+  DEFAULT_LANGUAGE,
+  resolveSupportedLanguage,
+  type SupportedLanguage,
+} from '../constants.mjs';
+
 const COMMUNICATION_CAPABILITY_ID = 'communication';
 
 export interface EngineBody {
   online?: boolean;
   browser?: BrowserContext;
+  language?: SupportedLanguage;
   reason?: string;
   setupCompleted?: boolean;
 }
@@ -149,9 +156,12 @@ export class AppUca extends Uca<EngineBody> {
     const context = this.extractPayload<BrowserContext>(signal.value);
     console.log('[AppUca:Engine] Browser DETECTED in Service Worker:', context);
     if (context) {
+      const rawLanguage = context.navigator?.language;
+      const language = resolveSupportedLanguage(rawLanguage);
       this.updateDisposition({
         online: context.online,
         browser: context,
+        language,
       });
     }
   }

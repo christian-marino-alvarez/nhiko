@@ -1,0 +1,19 @@
+{
+  "name": "@nhiko/capability-media",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.mts",
+    "./pages": "./src/pages/index.mts",
+    "./constants": "./src/constants.mts",
+    "./schema": "./src/schema.mts",
+    "./types": "./src/types.mts"
+  },
+  "peerDependencies": {
+    "@christian-marino-alvarez/uca-core": "^0.1.4",
+    "zod": "^4.0.0"
+  }
+}
+
