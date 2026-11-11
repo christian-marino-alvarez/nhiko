@@ -24,6 +24,8 @@ import {
 } from '@nhiko/capability-communication/schema';
 
 import { EngineRuntime } from '@nhiko/capability-runtime/engine';
+import { EngineNavigationUca } from '@nhiko/uca-navigation/engine';
+import { EngineDom } from '@nhiko/capability-dom/engine';
 
 import {
   BrowserSignalType as AppBrowserSignalType,
@@ -134,6 +136,8 @@ export class AppUca extends Uca<EngineBody> {
       this.addToCatalog(Browser),
       this.addToCatalog(Communication),
       this.addToCatalog(EngineRuntime),
+      this.addToCatalog(EngineNavigationUca),
+      this.addToCatalog(EngineDom),
     ];
   }
 
@@ -196,8 +200,13 @@ export class AppUca extends Uca<EngineBody> {
     });
   }
 
-  @onStorageChanged<{ online?: boolean }>(BrowserSignalType.ONLINE)
   private handleCommunicationChanged(signal: Signal<any>): void {
+    this.handleBrowserOnlineStorageChanged(signal);
+    this.handleSetupCompletedChanged(signal);
+  }
+
+  @onStorageChanged<{ online?: boolean }>(BrowserSignalType.ONLINE)
+  private handleBrowserOnlineStorageChanged(signal: Signal<any>): void {
     const value = signal?.value as { online?: boolean } | undefined;
     console.log('[AppUca:Engine] Received browser.online change from Communication:', value);
     if (typeof value?.online === 'boolean') {

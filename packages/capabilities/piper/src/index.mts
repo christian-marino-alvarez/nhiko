@@ -62,6 +62,8 @@ import type {
   PiperVoicesPayload,
   PiperLanguagesPayload,
   PiperStreamPayload,
+  PiperStopPayload,
+  PiperStreamMetrics,
 } from './types.mjs';
 import { createPiperPhonemize } from './vendor/piper-phonemize.mjs';
 import { createPhraseTransformStream } from './phrase-stream.mts';
@@ -93,8 +95,11 @@ export class Piper extends Capability<PiperBody> {
   private static preloadPromise: Promise<void> | null = null;
   private static readonly voiceSessionCache: Map<string, CachedVoiceSession> = new Map();
   private static activeAudioContext: AudioContext | null = null;
-  private static activeSource: AudioBufferSourceNode | null = null;
   private static masterGainNode: GainNode | null = null;
+  private static dspInputNode: GainNode | null = null;
+  private static readonly activeSources: Set<AudioBufferSourceNode> = new Set();
+  private static nextScheduleTime = 0;
+  private static lastInterruptionLatencyMs: number | null = null;
   private activeStreamAbortController: AbortController | null = null;
   private static phonemizeMutex: Promise<any> = Promise.resolve();
   private static inferenceMutex: Promise<any> = Promise.resolve();
@@ -1014,7 +1019,24 @@ export class Piper extends Capability<PiperBody> {
           readonly pcmPromise: Promise<Float32Array | null>;
         }
 
-        const phraseTransform = createPhraseTransformStream(descriptor.lang);
+        let firstGeminiChunkAt: number | null = null;
+        let firstPhraseEmittedAt: number | null = null;
+        let firstPhraseSynthStartAt: number | null = null;
+        let firstPhraseSynthFinishAt: number | null = null;
+
+        const phraseTransform = createPhraseTransformStream(descriptor.lang, {
+          onFirstChunk: () => {
+            if (firstGeminiChunkAt === null) {
+              firstGeminiChunkAt = performance.now();
+            }
+          },
+          onFirstPhrase: () => {
+            if (firstPhraseEmittedAt === null) {
+              firstPhraseEmittedAt = performance.now();
+            }
+          },
+        });
+
         const prefetchTransform = new TransformStream<string, PrefetchedPhrase>(
           {
             transform: (phrase, controller) => {
@@ -1022,18 +1044,39 @@ export class Piper extends Capability<PiperBody> {
               const text = phrase.trim();
               if (!text) return;
               console.log(`[Piper] 🌊 Prefetch VITS en curso: "${text}"`);
-              const pcmPromise = this.synthesize(voice, descriptor, text).catch((err) => {
-                if (!abortController.signal.aborted) {
-                  console.warn('[Piper] ⚠️ Error sintetizando frase en prefetch:', err);
-                }
-                return null;
-              });
+              const isFirstPhrase = spokenPhrases.length === 0 && firstPhraseSynthStartAt === null;
+              if (isFirstPhrase) {
+                firstPhraseSynthStartAt = performance.now();
+              }
+              const pcmPromise = this.synthesize(voice, descriptor, text)
+                .then((pcm) => {
+                  if (isFirstPhrase && firstPhraseSynthFinishAt === null) {
+                    firstPhraseSynthFinishAt = performance.now();
+                  }
+                  return pcm;
+                })
+                .catch((err) => {
+                  if (!abortController.signal.aborted) {
+                    console.warn('[Piper] ⚠️ Error sintetizando frase en prefetch:', err);
+                  }
+                  return null;
+                });
               controller.enqueue({ text, pcmPromise });
             },
           },
           new CountQueuingStrategy({ highWaterMark: 1 }),
           new CountQueuingStrategy({ highWaterMark: 2 }),
         );
+
+        const metrics: PiperStreamMetrics = {
+          interSegmentGapsMs: [],
+          averageGapMs: 0,
+          maxGapMs: 0,
+          totalPhrasesSpoken: 0,
+          totalPlaybackDurationMs: 0,
+        };
+
+        const MAX_AUDIO_LOOKAHEAD_SEC = 2.5;
 
         const speechWritable = new WritableStream<PrefetchedPhrase>({
           write: async (item) => {
@@ -1042,11 +1085,61 @@ export class Piper extends Capability<PiperBody> {
             if (abortController.signal.aborted) return;
 
             if (pcm && pcm.length > 0) {
-              await this.playPcm(pcm, sampleRate);
+              const audioCtx = Piper.getOrCreateAudioContext();
+              // Respetar contrapresión: pausar si la cola programada excede la ventana de lookahead
+              while (
+                audioCtx &&
+                !abortController.signal.aborted &&
+                Piper.nextScheduleTime - audioCtx.currentTime > MAX_AUDIO_LOOKAHEAD_SEC
+              ) {
+                const waitMs = Math.min(
+                  250,
+                  Math.max(
+                    50,
+                    (Piper.nextScheduleTime - audioCtx.currentTime - MAX_AUDIO_LOOKAHEAD_SEC) * 1000,
+                  ),
+                );
+                await new Promise((resolve) => setTimeout(resolve, waitMs));
+              }
+
               if (abortController.signal.aborted) return;
+
+              const scheduleResult = await this.schedulePcm(pcm, sampleRate);
+              if (!scheduleResult || abortController.signal.aborted) return;
+
+              if (spokenPhrases.length === 0) {
+                const nowPerf = performance.now();
+                const delayMs = Math.max(
+                  0,
+                  (scheduleResult.startTime - (audioCtx?.currentTime ?? scheduleResult.startTime)) *
+                    1000,
+                );
+                const speechStartPerf = nowPerf + delayMs;
+                if (firstGeminiChunkAt !== null) {
+                  metrics.firstChunkToSpeechMs = speechStartPerf - firstGeminiChunkAt;
+                }
+                if (firstPhraseEmittedAt !== null && firstGeminiChunkAt !== null) {
+                  metrics.phraseCutLatencyMs = firstPhraseEmittedAt - firstGeminiChunkAt;
+                }
+                if (firstPhraseSynthFinishAt !== null && firstPhraseSynthStartAt !== null) {
+                  metrics.firstPhraseSynthMs =
+                    firstPhraseSynthFinishAt - firstPhraseSynthStartAt;
+                }
+                console.log(
+                  `[Piper][Metrics] ⏱️ Tiempo desde primer chunk de Gemini hasta que Nico empieza a hablar: ${(metrics.firstChunkToSpeechMs ?? 0).toFixed(1)} ms` +
+                    (metrics.phraseCutLatencyMs
+                      ? ` (Corte frase: ${metrics.phraseCutLatencyMs.toFixed(1)} ms | Síntesis VITS: ${metrics.firstPhraseSynthMs?.toFixed(1) ?? 0} ms)`
+                      : ''),
+                );
+              } else {
+                metrics.interSegmentGapsMs.push(scheduleResult.gapMs);
+                console.log(
+                  `[Piper][Metrics] 📏 Silencio entre segmentos ${spokenPhrases.length - 1} y ${spokenPhrases.length}: ${scheduleResult.gapMs.toFixed(1)} ms (${scheduleResult.gapMs < 1 ? '✅ Continuidad perfecta (Gapless sin huecos)' : '⚠️ Esperando inferencia'})`,
+                );
+              }
+
+              metrics.totalPlaybackDurationMs += scheduleResult.durationSec * 1000;
               spokenPhrases.push(item.text);
-              const breathPauseMs = /[,;:]$/.test(item.text) ? 40 : 90;
-              await new Promise((resolve) => setTimeout(resolve, breathPauseMs));
             }
           },
         });
@@ -1058,7 +1151,34 @@ export class Piper extends Capability<PiperBody> {
 
         if (abortController.signal.aborted) return;
 
-        console.log(`[Piper] ✅ Stream completado (${spokenPhrases.length} frases): "${spokenPhrases.join(' ')}"`);
+        // Esperar a que el audio programado termine de reproducirse físicamente en el DAC
+        const audioCtx = Piper.getOrCreateAudioContext();
+        while (
+          audioCtx &&
+          !abortController.signal.aborted &&
+          audioCtx.currentTime < Piper.nextScheduleTime &&
+          Piper.activeSources.size > 0
+        ) {
+          const remainingSec = Piper.nextScheduleTime - audioCtx.currentTime;
+          const waitMs = Math.min(100, Math.max(20, remainingSec * 1000));
+          await new Promise((resolve) => setTimeout(resolve, waitMs));
+        }
+
+        if (abortController.signal.aborted) return;
+
+        metrics.totalPhrasesSpoken = spokenPhrases.length;
+        if (metrics.interSegmentGapsMs.length > 0) {
+          const sumGaps = metrics.interSegmentGapsMs.reduce((a, b) => a + b, 0);
+          metrics.averageGapMs = sumGaps / metrics.interSegmentGapsMs.length;
+          metrics.maxGapMs = Math.max(...metrics.interSegmentGapsMs);
+        }
+
+        console.log(
+          `[Piper][Metrics] 📊 Resumen de Continuidad de Audio (Sin AudioWorklet):\n` +
+            `  - Primer segmento hasta habla: ${metrics.firstChunkToSpeechMs?.toFixed(1) ?? 'N/A'} ms\n` +
+            `  - Silencio promedio entre segmentos: ${metrics.averageGapMs.toFixed(1)} ms (máx: ${metrics.maxGapMs.toFixed(1)} ms)\n` +
+            `  - Frases reproducidas con continuidad: ${metrics.totalPhrasesSpoken} (${(metrics.totalPlaybackDurationMs / 1000).toFixed(2)}s audio)`,
+        );
 
         this.pulse(SignalType.SPOKEN, {
           status: 'spoken',
@@ -1066,6 +1186,7 @@ export class Piper extends Capability<PiperBody> {
           lang: descriptor.lang,
           durationMs: Date.now() - startedAt,
           timestamp: Date.now(),
+          metrics,
         });
       } catch (err: any) {
         if (
@@ -1102,33 +1223,51 @@ export class Piper extends Capability<PiperBody> {
     })();
   }
 
-  private static stopActivePlayback(): void {
+  private static stopActivePlayback(interruptedAt?: number): number {
+    const stopStart = performance.now();
     if (Piper.masterGainNode && Piper.activeAudioContext) {
       const now = Piper.activeAudioContext.currentTime;
       Piper.masterGainNode.gain.cancelScheduledValues(now);
       Piper.masterGainNode.gain.setValueAtTime(0, now);
     }
-    if (Piper.activeSource) {
+    for (const src of Piper.activeSources) {
       try {
-        Piper.activeSource.onended = null;
-        Piper.activeSource.stop();
-        Piper.activeSource.disconnect();
+        src.onended = null;
+        src.stop(0);
+        src.disconnect();
       } catch {}
-      Piper.activeSource = null;
     }
+    Piper.activeSources.clear();
+    Piper.nextScheduleTime = 0;
+    const stopElapsedMs = performance.now() - stopStart;
+    const effectiveInterruptionMs = interruptedAt ? Date.now() - interruptedAt : stopElapsedMs;
+    Piper.lastInterruptionLatencyMs = effectiveInterruptionMs;
+    console.log(
+      `[Piper][Metrics] 🛑 Interrupción: silenciado en ${stopElapsedMs.toFixed(2)} ms (corte instantáneo WebAudio DAC) | Latencia total desde detección: ${effectiveInterruptionMs.toFixed(1)} ms`,
+    );
+    return stopElapsedMs;
   }
 
-  public handleStop(_signal: Signal): void {
+  public handleStop(signal: Signal): void {
+    const payload = signal.value as PiperStopPayload | undefined;
     if (this.activeStreamAbortController) {
       try {
         this.activeStreamAbortController.abort();
       } catch {}
       this.activeStreamAbortController = null;
     }
-    Piper.stopActivePlayback();
+    const stopElapsedMs = Piper.stopActivePlayback(payload?.interruptedAt);
     this.pulse(SignalType.STOPPED, {
       status: 'stopped',
       timestamp: Date.now(),
+      metrics: {
+        interruptionLatencyMs: Piper.lastInterruptionLatencyMs ?? stopElapsedMs,
+        interSegmentGapsMs: [],
+        averageGapMs: 0,
+        maxGapMs: 0,
+        totalPhrasesSpoken: 0,
+        totalPlaybackDurationMs: 0,
+      },
     });
   }
 
@@ -1145,122 +1284,137 @@ export class Piper extends Capability<PiperBody> {
   }
 
   /**
-   * Obtiene el nodo maestro conectado directamente a audioCtx.destination (DAC nativo de alta fidelidad),
-   * evitando el remuestreo/compresión del mezclador WebMediaPlayerMS cuando getUserMedia abre el micrófono
-   * en conversación, mientras conserva muteo instantáneo (< 1 ms) y Loopback AEC nativo de Chrome AudioService.
+   * Obtiene o inicializa la cadena de audio de estudio persistente conectada directamente a
+   * audioCtx.destination (DAC nativo de alta fidelidad), evitando degradación de WebMediaPlayerMS
+   * y recreación constante de nodos de filtrado en streaming frase a frase.
    */
-  private static ensureOutputNode(audioCtx: AudioContext): GainNode {
-    if (!Piper.masterGainNode) {
-      const gain = audioCtx.createGain();
-      gain.gain.value = 1;
-      gain.connect(audioCtx.destination);
-      Piper.masterGainNode = gain;
+  private static ensureAudioGraph(audioCtx: AudioContext): GainNode {
+    if (!Piper.masterGainNode || !Piper.dspInputNode) {
+      const masterGain = audioCtx.createGain();
+      masterGain.gain.value = 1;
+      masterGain.connect(audioCtx.destination);
+      Piper.masterGainNode = masterGain;
+
+      // Cadena de masterización de estudio calibrada para barítono cálido y sereno (F0 = 75–135 Hz):
+      // 1. Filtro subsónico / DC (62 Hz) preservando íntegro el fundamental barítono
+      const highpass = audioCtx.createBiquadFilter();
+      highpass.type = 'highpass';
+      highpass.frequency.value = 62;
+      highpass.Q.value = 0.707;
+
+      // 2. Cuerpo y calidez pectoral de estudio (~132 Hz, +1.2 dB)
+      const warmBody = audioCtx.createBiquadFilter();
+      warmBody.type = 'peaking';
+      warmBody.frequency.value = 132;
+      warmBody.Q.value = 0.85;
+      warmBody.gain.value = 1.2;
+
+      // 3. Limpieza anti-encajonamiento ("boxiness" en 355 Hz)
+      const deBox = audioCtx.createBiquadFilter();
+      deBox.type = 'peaking';
+      deBox.frequency.value = 355;
+      deBox.Q.value = 1.25;
+      deBox.gain.value = -1.4;
+
+      // 4. Atenuación quirúrgica de resonancia metálica/robótica de vocoder HiFi-GAN (~3.15 kHz)
+      const deHarsh = audioCtx.createBiquadFilter();
+      deHarsh.type = 'peaking';
+      deHarsh.frequency.value = 3150;
+      deHarsh.Q.value = 1.55;
+      deHarsh.gain.value = -2.4;
+
+      // 5. Aire sutil y dicción limpia (5.4 kHz, +0.9 dB)
+      const airShelf = audioCtx.createBiquadFilter();
+      airShelf.type = 'highshelf';
+      airShelf.frequency.value = 5400;
+      airShelf.gain.value = 0.9;
+
+      // 6. Filtro sedoso anti-aliasing / anti-roboticidad en agudos extremos (9.8 kHz)
+      const lowpass = audioCtx.createBiquadFilter();
+      lowpass.type = 'lowpass';
+      lowpass.frequency.value = 9800;
+      lowpass.Q.value = 0.707;
+
+      const inputGain = audioCtx.createGain();
+      inputGain.gain.value = 1;
+
+      inputGain.connect(highpass);
+      highpass.connect(warmBody);
+      warmBody.connect(deBox);
+      deBox.connect(deHarsh);
+      deHarsh.connect(airShelf);
+      airShelf.connect(lowpass);
+      lowpass.connect(masterGain);
+
+      Piper.dspInputNode = inputGain;
     }
+
     const now = audioCtx.currentTime;
     Piper.masterGainNode.gain.cancelScheduledValues(now);
     Piper.masterGainNode.gain.setValueAtTime(1, now);
-    return Piper.masterGainNode;
+    return Piper.dspInputNode;
   }
 
-  private async playPcm(pcm: Float32Array, sampleRate: number): Promise<void> {
+  /**
+   * Programa un búfer PCM directamente en el AudioContext con precisión temporal de reloj de hardware,
+   * garantizando continuidad perfecta (0 ms de silencio entre segmentos consecutivos) si la pre-inferencia
+   * ya tiene el PCM listo en memoria, sin incurrir en jitter ni caídas del event loop de JS.
+   */
+  private async schedulePcm(
+    pcm: Float32Array,
+    sampleRate: number,
+  ): Promise<{ startTime: number; durationSec: number; gapMs: number } | null> {
     const audioCtx = Piper.getOrCreateAudioContext();
-    if (!audioCtx) return;
+    if (!audioCtx) return null;
     if (audioCtx.state === 'suspended') {
       await audioCtx.resume();
     }
 
-    // Garantizar exclusión mutua absoluta: jamás pueden sonar dos buffers PCM a la vez
-    Piper.stopActivePlayback();
-    const outputNode = Piper.ensureOutputNode(audioCtx);
-
+    const dspInput = Piper.ensureAudioGraph(audioCtx);
     const durationSec = pcm.length / sampleRate;
-    console.log(
-      `[Piper] 🔊 Reproduciendo audio PCM: ${durationSec.toFixed(2)}s | sampleRate: ${sampleRate}Hz | AudioContext: ${audioCtx.sampleRate}Hz`
-    );
 
     const audioBuffer = audioCtx.createBuffer(1, pcm.length, sampleRate);
     audioBuffer.getChannelData(0).set(pcm);
 
     const source = audioCtx.createBufferSource();
     source.buffer = audioBuffer;
+    source.connect(dspInput);
 
-    // Cadena de masterización de estudio calibrada para barítono cálido y sereno (F0 = 75–135 Hz, mediana ~105 Hz):
-    // 1. Filtro subsónico / DC (62 Hz) preservando íntegro el fundamental barítono (75–120 Hz) en cierres de frase
-    const highpass = audioCtx.createBiquadFilter();
-    highpass.type = 'highpass';
-    highpass.frequency.value = 62;
-    highpass.Q.value = 0.707;
+    const now = audioCtx.currentTime;
+    // Si no hay nada programado previamente o el búfer anterior ya finalizó, arrancamos inmediatamente.
+    // Si la frase anterior aún está sonando, programamos el inicio en el instante exacto en que termina.
+    const isFirstInSequence = Piper.nextScheduleTime === 0 || Piper.nextScheduleTime < now - 0.005;
+    const startTime = isFirstInSequence ? now : Piper.nextScheduleTime;
+    const gapMs = !isFirstInSequence
+      ? 0
+      : Piper.nextScheduleTime > 0
+        ? Math.max(0, (now - Piper.nextScheduleTime) * 1000)
+        : 0;
 
-    // 2. Cuerpo y calidez pectoral de estudio (~132 Hz, +1.2 dB) alineado con el registro original Gemini TTS
-    const warmBody = audioCtx.createBiquadFilter();
-    warmBody.type = 'peaking';
-    warmBody.frequency.value = 132;
-    warmBody.Q.value = 0.85;
-    warmBody.gain.value = 1.2;
+    source.onended = () => {
+      Piper.activeSources.delete(source);
+      try {
+        source.disconnect();
+      } catch {}
+    };
 
-    // 3. Limpieza anti-encajonamiento ("boxiness" en 355 Hz) por encima de los armónicos de pecho
-    const deBox = audioCtx.createBiquadFilter();
-    deBox.type = 'peaking';
-    deBox.frequency.value = 355;
-    deBox.Q.value = 1.25;
-    deBox.gain.value = -1.4;
+    source.start(startTime);
+    Piper.nextScheduleTime = startTime + durationSec;
+    Piper.activeSources.add(source);
 
-    // 4. Atenuación quirúrgica de resonancia metálica/robótica de vocoder HiFi-GAN (~3.15 kHz)
-    const deHarsh = audioCtx.createBiquadFilter();
-    deHarsh.type = 'peaking';
-    deHarsh.frequency.value = 3150;
-    deHarsh.Q.value = 1.55;
-    deHarsh.gain.value = -2.4;
+    return { startTime, durationSec, gapMs };
+  }
 
-    // 5. Aire sutil y dicción limpia (5.4 kHz, +0.9 dB) sin amplificar vibrato ni zumbido armónico de vocoder
-    const airShelf = audioCtx.createBiquadFilter();
-    airShelf.type = 'highshelf';
-    airShelf.frequency.value = 5400;
-    airShelf.gain.value = 0.9;
+  private async playPcm(pcm: Float32Array, sampleRate: number): Promise<void> {
+    const audioCtx = Piper.getOrCreateAudioContext();
+    if (!audioCtx) return;
+    Piper.stopActivePlayback();
 
-    // 6. Filtro sedoso anti-aliasing / anti-roboticidad en agudos extremos (9.8 kHz sobre 11.025 kHz)
-    const lowpass = audioCtx.createBiquadFilter();
-    lowpass.type = 'lowpass';
-    lowpass.frequency.value = 9800;
-    lowpass.Q.value = 0.707;
+    const scheduled = await this.schedulePcm(pcm, sampleRate);
+    if (!scheduled) return;
 
-    source.connect(highpass);
-    highpass.connect(warmBody);
-    warmBody.connect(deBox);
-    deBox.connect(deHarsh);
-    deHarsh.connect(airShelf);
-    airShelf.connect(lowpass);
-    lowpass.connect(outputNode);
-
-    Piper.activeSource = source;
-
-    const maxPlaybackMs = Math.ceil(durationSec * 1000) + 800;
-    return new Promise<void>((resolve) => {
-      let settled = false;
-      const finishPlayback = () => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(safetyTimer);
-          if (Piper.activeSource === source) {
-            Piper.activeSource = null;
-          }
-          resolve();
-        }
-      };
-      // Si el contexto está suspendido (pausa), se re-arma el temporizador en lugar de dar la frase por terminada
-      const armSafety = (): ReturnType<typeof setTimeout> =>
-        setTimeout(() => {
-          if (audioCtx.state === 'suspended') {
-            safetyTimer = armSafety();
-            return;
-          }
-          finishPlayback();
-        }, maxPlaybackMs);
-      let safetyTimer = armSafety();
-      source.onended = () => {
-        finishPlayback();
-      };
-      source.start();
-    });
+    const remainingSec = scheduled.startTime + scheduled.durationSec - audioCtx.currentTime;
+    const waitMs = Math.max(0, Math.ceil(remainingSec * 1000) + 50);
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
   }
 }

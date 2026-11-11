@@ -4,9 +4,13 @@ import type {
   rulesSchema,
   sessionSchema,
   navigationSessionSchema,
+  NavigationGeolocation,
+  NavigationWindowInfo,
+  NavigationOpenTab,
   assistantActionItemSchema,
   assistantResponseSchema,
 } from './schema.mjs';
+import type { PageActionCatalog } from '@nhiko/capability-dom/types';
 
 export type AssistantStatus = AssistantStatusValue;
 
@@ -31,7 +35,18 @@ export interface AssistantBody {
   listenedTranscript?: string;
   suitability?: AssistantSuitabilityResult;
   hasIntroduced?: boolean;
+  interrupted?: boolean;
+  activeStreamAbortController?: AbortController | null;
+  spokenTimestamp?: number;
+  lastVoiceError?: string;
   lastError?: { operation: string; message: string };
+  availableResult?: AssistantAvailableResult;
+  progressResult?: AssistantProgressResult;
+  navigatedResult?: AssistantNavigateResult;
+  navigationSession?: NavigationSession;
+  pageActionCatalog?: PageActionCatalog;
+  lastCall?: AssistantCallResult;
+  lastInjectedTabsSummary?: string;
 }
 
 export interface AssistantDownloadPayload {
@@ -95,6 +110,7 @@ export interface AssistantTypeResult {
 
 export interface AssistantNavigateResult {
   url: string;
+  title?: string;
   target?: string;
   status: 'navigating' | 'navigated';
 }
@@ -169,6 +185,7 @@ export interface AssistantResponseResult {
 export type RulesConfig = z.infer<typeof rulesSchema>;
 export type ConversationSession = z.infer<typeof sessionSchema>;
 export type NavigationSession = z.infer<typeof navigationSessionSchema>;
+export type { NavigationGeolocation, NavigationWindowInfo, NavigationOpenTab };
 export type AssistantActionItem = z.infer<typeof assistantActionItemSchema>;
 export type AssistantResponse = z.infer<typeof assistantResponseSchema>;
 

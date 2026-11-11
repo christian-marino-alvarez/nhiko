@@ -282,6 +282,10 @@ export class PageAppUca extends Uca<PageBody> {
       event: 'assistant.listen',
       value: { language: 'es-ES', continuous: true },
     });
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'navigation.exploring',
+      value: { exploring: true, timestamp: Date.now() },
+    });
     this.updateDisposition({
       step: 'ready',
     });

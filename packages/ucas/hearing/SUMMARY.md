@@ -9,7 +9,7 @@
   - `OffscreenSileroVad` (`@nhiko/capability-silero-vad` en Offscreen) / `PagesSileroVad` (en Pages)
   - `OffscreenSpeechRecognition` (`@nhiko/capability-speech-recognition` en Offscreen) / `PagesSpeechRecognition` (en Pages)
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.4`, `@nhiko/capability-silero-vad@*`, `@nhiko/capability-speech-recognition@*`, `zod`
-- **AIM**: Orquestador cognitivo de escucha activa (simétrico a `@nhiko/uca-voice`) que coordina la detección acústica neuronal local (`SileroVad` sobre WebRTC AEC3) con la API nativa `SpeechRecognition`, aplicando puerta Half-Duplex durante la locución TTS, barge-in acústico determinista (~128–250 ms) y consolidación semántica de turnos
+- **AIM**: Orquestador cognitivo de escucha activa (simétrico a `@nhiko/uca-voice`) que coordina la detección acústica neuronal local (`SileroVad` sobre WebRTC AEC3) con la API nativa `SpeechRecognition`, aplicando puerta Half-Duplex durante la locución TTS, barge-in acústico determinista (~128–250 ms), consolidación semántica de turnos y sellado dinámico de latencia ultra-rápida (400–450 ms) para respuestas breves y confirmaciones monosilábicas (ej. "sí", "vale", "no") tras el cese de fonación física.
 
 ## Signals
 ### Inputs (Comandos desde Assistant)

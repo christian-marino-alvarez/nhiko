@@ -1,9 +1,12 @@
-import type { AssistantActionItem } from './types.mjs';
+export interface ParsedStreamAction {
+  tool: string;
+  params: Record<string, unknown>;
+}
 
-export interface AssistantStreamDemux {
+export interface StreamDemuxResult {
   speechStream: ReadableStream<string>;
   chatStream: ReadableStream<string>;
-  actionsPromise: Promise<AssistantActionItem[]>;
+  actionsPromise: Promise<ParsedStreamAction[]>;
   fullRawTextPromise: Promise<string>;
 }
 
@@ -11,25 +14,25 @@ export interface AssistantStreamDemux {
  * Demultiplexor incremental de streams JSON estructurados ({ speech, chat, actions }).
  * 
  * Separa en tiempo real:
- * - speechStream: contenido oral limpio (desescapado) emitido a Piper VITS.
+ * - speechStream: contenido oral limpio (desescapado) para síntesis de audio (Piper VITS).
  *   Se CIERRA inmediatamente cuando se detecta el cierre del campo "speech", sin esperar al resto del JSON.
- * - chatStream: contenido visual en Markdown emitido hacia Document PiP.
+ * - chatStream: contenido visual en Markdown emitido hacia Document PiP / UI.
  * - actionsPromise: array estructurado de acciones resuelto al completarse el array "actions".
  * 
  * Fallback automático: si los primeros caracteres no son JSON (no empiezan por '{'),
  * conmuta a modo passthrough enviando el texto íntegro a speechStream y chatStream.
  */
-export function createAssistantStreamDemux(
+export function createJsonStreamDemux(
   sourceStream: ReadableStream<string>,
   signal?: AbortSignal,
-): AssistantStreamDemux {
+): StreamDemuxResult {
   let speechController: ReadableStreamDefaultController<string> | null = null;
   let chatController: ReadableStreamDefaultController<string> | null = null;
   let speechClosed = false;
   let chatClosed = false;
 
-  let resolveActions: (actions: AssistantActionItem[]) => void;
-  const actionsPromise = new Promise<AssistantActionItem[]>((resolve) => {
+  let resolveActions: (actions: ParsedStreamAction[]) => void;
+  const actionsPromise = new Promise<ParsedStreamAction[]>((resolve) => {
     resolveActions = resolve;
   });
 
@@ -42,7 +45,7 @@ export function createAssistantStreamDemux(
     start(controller) {
       speechController = controller;
     },
-    cancel(reason) {
+    cancel(_reason) {
       speechClosed = true;
     },
   });
@@ -51,7 +54,7 @@ export function createAssistantStreamDemux(
     start(controller) {
       chatController = controller;
     },
-    cancel(reason) {
+    cancel(_reason) {
       chatClosed = true;
     },
   });
@@ -184,7 +187,7 @@ export function createAssistantStreamDemux(
         try {
           const parsed = JSON.parse(actionsBuffer);
           if (Array.isArray(parsed)) {
-            resolveActions!(parsed as AssistantActionItem[]);
+            resolveActions!(parsed as ParsedStreamAction[]);
           } else {
             resolveActions!([]);
           }

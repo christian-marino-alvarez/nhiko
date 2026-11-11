@@ -12,4 +12,5 @@ export type StreamTransformerPayload = z.infer<typeof streamTransformerPayloadSc
 export type StreamTransformerTransformedResult = z.infer<typeof streamTransformerTransformedResultSchema>;
 export type StreamTransformerErrorResult = z.infer<typeof streamTransformerErrorResultSchema>;
 export type StreamTransformerBody = z.infer<typeof streamTransformerBodySchema>;
+export * from './json-demux.mjs';
 

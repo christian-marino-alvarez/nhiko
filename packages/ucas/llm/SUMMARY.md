@@ -31,7 +31,7 @@
 - `SignalType.SESSION_CREATED` = `"llm.session-created"` (notificación de sesión creada y lista)
 - `SignalType.RESPONSE` = `"llm.response"`
 - `SignalType.STREAM_CHUNK` = `"llm.stream-chunk"`
-- `SignalType.STREAMED` = `"llm.streamed"` (ReadableStream continuo transformado hacia AssistantUca)
+- `SignalType.STREAMED` = `"llm.streamed"` (ReadableStream continuo transformado hacia AssistantUca, conteniendo `stream`, `speechStream`, `chatStream` y `actions` resueltos por StreamTransformer)
 - `SignalType.CALL` = `"llm.call"`
 - `SignalType.TOKENS` = `"llm.tokens"`
 - `SignalType.ERROR` = `"llm.error"`

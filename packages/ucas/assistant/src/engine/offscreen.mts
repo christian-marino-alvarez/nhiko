@@ -1,9 +1,10 @@
-import { type Cooky, type Signal, onDispositionEqual } from '@christian-marino-alvarez/uca-core';
+import { type Cooky, type Signal, onDispositionEqual, onDispositionChanged } from '@christian-marino-alvarez/uca-core';
 import {
   Communication,
   SignalType as CommunicationSignalType,
   DataType as CommunicationDataType,
 } from '@nhiko/capability-communication/engine/offscreen';
+import { onStorageChanged } from '@nhiko/capability-communication/decorators';
 import type { ChangedPayload } from '@nhiko/capability-communication/types';
 import { OffscreenLlmUca } from '@nhiko/uca-llm/engine/offscreen';
 import {
@@ -20,26 +21,82 @@ import type {
 } from '@nhiko/uca-hearing/types';
 import { OffscreenVoiceUca } from '@nhiko/uca-voice/engine/offscreen';
 import { SignalType as VoiceSignalType } from '@nhiko/uca-voice/constants';
+import { SignalType as NavigationSignalType, type NavigationSession } from '@nhiko/uca-navigation/types';
+import { OffscreenDom } from '@nhiko/capability-dom/engine/offscreen';
+import {
+  formatPageCatalogForPrompt,
+  type PageActionCatalog,
+} from '@nhiko/capability-dom/schema';
 import { AssistantUca as BaseAssistantUca } from './index.mjs';
-import { createAssistantStreamDemux } from '../json-stream-demux.mjs';
 import {
   SignalType,
-  isStopIntent,
-  resolveStopAckMessage,
-  resolveSystemInstruction,
-  resolveInitialPrompts,
-  DEFAULT_LANGUAGE,
+  DataType,
   DEFAULT_ASSISTANT_TEMPERATURE,
   DEFAULT_ASSISTANT_TOP_K,
+  resolveSystemInstruction,
 } from '../constants.mjs';
-import { assistantResponseSchema } from '../schema.mjs';
+import {
+  assistantResponseSchema,
+  assistantSpeakPayloadSchema,
+  ASSISTANT_RESPONSE_JSON_SCHEMA,
+} from '../schema.mjs';
 import type {
   AssistantConfigurePayload,
   AssistantDownloadPayload,
   AssistantPreparePayload,
   AssistantListenPayload,
   AssistantThinkPayload,
+  AssistantSpeakPayload,
+  AssistantCallResult,
 } from '../types.mjs';
+
+/**
+ * Poda dinámicamente prefijos de saludo redundantes ("Hola, soy Niko...") cuando la presentación
+ * ya ha ocurrido previamente en la sesión, evitando el efecto de repetición compulsiva (greeting contagion).
+ */
+function createAntiGreetingTransformStream(): TransformStream<string, string> {
+  let isHead = true;
+  let headBuffer = '';
+  const GREETING_PREFIX_REGEX =
+    /^(?:¡?Hola[!.,]?\s*(?:(?:Soy|soy)\s+Ni[kc]o[,.]?\s*(?:y\s+)?)?|(?:Soy|soy)\s+Ni[kc]o[,.]?\s*(?:y\s+)?)/u;
+
+  return new TransformStream<string, string>({
+    transform(chunk, controller) {
+      if (!isHead) {
+        controller.enqueue(chunk);
+        return;
+      }
+      headBuffer += chunk;
+      if (headBuffer.length >= 35 || /[.!?\n]/.test(headBuffer)) {
+        isHead = false;
+        const cleaned = headBuffer.replace(GREETING_PREFIX_REGEX, '');
+        const trimmedLeading = cleaned.replace(/^\s*(?:y\s+)?/i, '');
+        const capitalized =
+          trimmedLeading.length > 0
+            ? trimmedLeading.charAt(0).toUpperCase() + trimmedLeading.slice(1)
+            : trimmedLeading;
+        if (capitalized) {
+          controller.enqueue(capitalized);
+        }
+        headBuffer = '';
+      }
+    },
+    flush(controller) {
+      if (headBuffer) {
+        const cleaned = headBuffer
+          .replace(GREETING_PREFIX_REGEX, '')
+          .replace(/^\s*(?:y\s+)?/i, '');
+        const capitalized =
+          cleaned.length > 0
+            ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1)
+            : cleaned;
+        if (capitalized) {
+          controller.enqueue(capitalized);
+        }
+      }
+    },
+  });
+}
 
 /**
  * Offscreen Assistant UCA (`@nhiko/uca-assistant`).
@@ -69,8 +126,16 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         (input) =>
           input.signal !== LlmSignalType.STREAMED &&
           input.signal !== LlmSignalType.RESPONSE &&
-          input.signal !== SignalType.RESPONSE,
+          input.signal !== SignalType.RESPONSE &&
+          input.signal !== SignalType.SPEAK,
       ) ?? []),
+      {
+        signal: SignalType.SPEAK,
+        type: DataType.SPEAK_PAYLOAD,
+        schema: assistantSpeakPayloadSchema,
+        description: 'Emitir locución discreta a Voice UCA usando lector de payload',
+        handler: OffscreenAssistantUca.prototype.handleSpeak,
+      },
       {
         signal: CommunicationSignalType.CHANGED,
         type: CommunicationDataType.CHANGED_PAYLOAD,
@@ -152,48 +217,42 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       this.addToCatalog(OffscreenLlmUca, { source: `${this.id}:${OffscreenLlmUca.__ID__}` }),
       this.addToCatalog(OffscreenHearingUca, { source: `${this.id}:${OffscreenHearingUca.__ID__}` }),
       this.addToCatalog(OffscreenVoiceUca, { source: `${this.id}:${OffscreenVoiceUca.__ID__}` }),
+      this.addToCatalog(OffscreenDom, { source: `${this.id}:${OffscreenDom.__ID__}` }),
     ];
   }
-
-  private readonly storageHandlers: Record<string, (signal: Signal) => void> = {
-    'assistant.check-suitability': (signal) => this.handleStorageCheckSuitability(signal),
-    'assistant.configure': (signal) => this.handleStorageConfigure(signal),
-    'assistant.download': (signal) => this.handleStorageDownload(signal),
-    'assistant.prepare': (signal) => this.handleStoragePrepare(signal),
-    'assistant.listen': (signal) => this.handleStorageListen(signal),
-    'assistant.think': (signal) => this.handleStorageThink(signal),
-  };
 
   constructor(id: string = OffscreenAssistantUca.__ID__) {
     super(id);
   }
 
   private handleCommunicationChanged(signal: Signal): void {
-    const payload = signal?.value as ChangedPayload | undefined;
-    const event = payload?.event;
-    if (!event) return;
-    const handler = this.storageHandlers[event];
-    if (handler) {
-      handler(signal);
-    }
+    this.handleStorageCheckSuitability(signal);
+    this.handleStorageConfigure(signal as any);
+    this.handleStorageDownload(signal as any);
+    this.handleStoragePrepare(signal as any);
+    this.handleStorageListen(signal as any);
+    this.handleStorageThink(signal as any);
+    this.handleStorageSpeak(signal as any);
+    this.handleStorageNavigationSession(signal as any);
   }
 
+  @onStorageChanged(SignalType.CHECK_SUITABILITY)
   private handleStorageCheckSuitability(signal: Signal): void {
     console.log('[OffscreenAssistant] Solicitud de verificación de viabilidad recibida desde Pages');
     (this as any).handleCheckSuitability(signal);
     this.pulse(CommunicationSignalType.SET, {
-      event: 'assistant.suitability',
+      event: SignalType.SUITABILITY,
       value: this.body?.suitability,
     });
   }
 
-  private handleStorageConfigure(signal: Signal): void {
-    const payload = signal?.value as ChangedPayload | undefined;
-    const value = payload?.value as AssistantConfigurePayload;
+  @onStorageChanged<AssistantConfigurePayload>(SignalType.CONFIGURE)
+  private handleStorageConfigure(signal: Signal<AssistantConfigurePayload>): void {
+    const value = signal.value;
     console.log('[OffscreenAssistant] Configuración recibida desde Pages:', value);
     (this as any).handleConfigure({ ...signal, value });
     this.pulse(CommunicationSignalType.SET, {
-      event: 'assistant.available',
+      event: SignalType.AVAILABLE,
       value: {
         available: true,
         status: 'available',
@@ -202,36 +261,123 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     });
   }
 
-  private handleStorageDownload(signal: Signal): void {
-    const payload = signal?.value as ChangedPayload | undefined;
-    const value = payload?.value as AssistantDownloadPayload;
+  @onStorageChanged<AssistantDownloadPayload>(SignalType.DOWNLOAD)
+  private handleStorageDownload(signal: Signal<AssistantDownloadPayload>): void {
+    const value = signal.value;
     console.log('[OffscreenAssistant] Comando de descarga recibido desde Pages:', value);
     (this as any).handleDownload({ ...signal, value });
   }
 
-  private handleStoragePrepare(signal: Signal): void {
-    const payload = signal?.value as ChangedPayload | undefined;
-    const value = payload?.value as AssistantPreparePayload;
+  @onStorageChanged<AssistantPreparePayload>(SignalType.PREPARE)
+  private handleStoragePrepare(signal: Signal<AssistantPreparePayload>): void {
+    const value = signal.value;
     console.log('[OffscreenAssistant] Comando de preparación recibido desde Pages:', value);
     (this as any).handlePrepare({ ...signal, value });
   }
 
-  private handleStorageListen(signal: Signal): void {
-    const payload = signal?.value as ChangedPayload | undefined;
-    const value = payload?.value as AssistantListenPayload;
+  @onStorageChanged<AssistantListenPayload>(SignalType.LISTEN)
+  private handleStorageListen(signal: Signal<AssistantListenPayload>): void {
+    const value = signal.value;
     console.log('[OffscreenAssistant] Comando listen recibido desde Pages:', value);
     (this as any).handleListen({ ...signal, value });
+    if (!this.body?.hasIntroduced) {
+      this.updateDisposition({ hasIntroduced: true });
+    }
     this.pulse(HearingSignalType.START, {
       lang: value?.language ?? 'es-ES',
       continuous: value?.continuous ?? true,
     });
   }
 
-  private handleStorageThink(signal: Signal): void {
-    const payload = signal?.value as ChangedPayload | undefined;
-    const value = payload?.value as AssistantThinkPayload;
+  @onStorageChanged<AssistantThinkPayload>(SignalType.THINK)
+  private handleStorageThink(signal: Signal<AssistantThinkPayload>): void {
+    const value = signal.value;
     console.log('[OffscreenAssistant] Comando think recibido desde Pages:', value);
     this.handleThink({ ...signal, value });
+  }
+
+  @onStorageChanged<AssistantSpeakPayload>(SignalType.SPEAK)
+  private handleStorageSpeak(signal: Signal<AssistantSpeakPayload>): void {
+    const value = signal.value;
+    console.log('[OffscreenAssistant] Comando speak recibido desde Pages:', value);
+    this.handleSpeak({ ...signal, value });
+  }
+
+  @onStorageChanged<NavigationSession>(NavigationSignalType.SESSION)
+  private handleStorageNavigationSession(signal: Signal<NavigationSession>): void {
+    const value = signal.value;
+    if (!value) return;
+    console.log('[OffscreenAssistant] 🧭 Sesión de navegación recibida:', value);
+    this.updateDisposition({
+      navigationSession: value,
+    });
+  }
+
+  protected override handleSpeak(signal: Signal): void {
+    const payload = this.extractPayload<AssistantSpeakPayload>(signal.value);
+    const text = payload?.text;
+    if (!text?.trim()) return;
+
+    this.updateDisposition({
+      status: 'speaking',
+      speechText: text,
+    });
+    this.pulse(VoiceSignalType.SPEAK, { text });
+  }
+
+  private resolveContextualSystemInstruction(): string {
+    const base =
+      this.body?.systemInstruction ?? resolveSystemInstruction(this.body?.listenLanguage);
+    let contextual = base;
+
+    const geo = this.body?.navigationSession?.geolocation;
+    if (geo?.city || geo?.region || geo?.country) {
+      const locParts = [geo.city, geo.region, geo.country].filter(Boolean).join(', ');
+      contextual +=
+        `\n\n[GEOLOCALIZACIÓN DEL USUARIO (suministrada por Navigation)]:\n` +
+        `Ubicación detectada del usuario: ${locParts}${geo.source ? ` (origen: ${geo.source})` : ''}.\n` +
+        `Directiva de uso: Si el usuario busca viviendas cerca o sin indicar zona específica, puedes sugerir de forma sutil y natural explorar opciones en este entorno o portales relevantes de la zona. NUNCA fuerces esta ubicación en el saludo inicial ni la repitas rígidamente si el usuario menciona otra zona de interés.`;
+    }
+
+    if (this.body?.hasIntroduced) {
+      contextual +=
+        `\n\n[ESTADO CONVERSACIONAL CRÍTICO]:\n` +
+        `Ya te has presentado al usuario previamente en este diálogo (hasIntroduced = true). ` +
+        `Tienes TERMINANTEMENTE PROHIBIDO volver a decir "Hola", "Soy Niko" o presentarte de nuevo en cualquier turno posterior. ` +
+        `Responde directamente in medias res o ejecuta la acción requerida.`;
+    }
+
+    const nav = this.body?.navigationSession;
+    if (nav?.managedWindows && nav.managedWindows.length > 0) {
+      const winSummary = nav.managedWindows
+        .map((w) => `Ventana ${w.windowId}${w.focused ? ' (en foco)' : ''}${w.url ? ` con pestaña activa "${w.title || ''}" (${w.url})` : ''}`)
+        .join('; ');
+      contextual +=
+        `\n\n[VENTANAS ABIERTAS EN EL NAVEGADOR]:\n` +
+        `Ventanas actuales: ${winSummary}.`;
+    }
+
+    if (nav?.openTabs && nav.openTabs.length > 0) {
+      const relevantTabs = nav.openTabs.filter(
+        (t) => t.url && !t.url.startsWith('chrome://')
+      );
+      if (relevantTabs.length > 0) {
+        const tabsSummary = relevantTabs
+          .slice(0, 12)
+          .map((t) => {
+            const isNhiko = Boolean(t.url?.includes('app/pages/index.html') || t.title?.includes('Nhiko'));
+            const name = isNhiko ? 'Nhiko (esta aplicación/conversación)' : (t.title || 'Sin título');
+            return `ID ${t.id}${t.active ? ' [activa]' : ''}${t.windowId ? ` [Ventana ${t.windowId}]` : ''}: "${name}" (${t.url})`;
+          })
+          .join('\n  • ');
+        contextual +=
+          `\n\n[PESTAÑAS ABIERTAS EN EL NAVEGADOR (consciencia situacional en tiempo real)]:\n` +
+          `  • ${tabsSummary}\n` +
+          `Directiva: Tienes consciencia directa de estas pestañas abiertas. Si el usuario pregunta qué páginas o pestañas están abiertas, descríbeselas con naturalidad basándote en esta lista sin inventar nada y usando "actions": [{"tool": "get_tabs", "params": {}}] o "actions": []. NUNCA navegues a ninguna página ni abras enlaces ante preguntas sobre pestañas o ventanas abiertas.`;
+      }
+    }
+
+    return contextual;
   }
 
   private handleHearingStream(signal: Signal): void {
@@ -239,352 +385,296 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const stream = payload?.stream as ReadableStream<TranscriptDelta> | undefined;
     if (!stream) return;
 
-    console.log('[OffscreenAssistant] 🎙️ ReadableStream recibido de Hearing UCA. Ramificando hacia LLM y PiP UI...');
+    console.log('[OffscreenAssistant] 🎙️ ReadableStream recibido de Hearing UCA. Ramificando mediante tee()...');
 
-    // Ramificar el ReadableStream de transcripción limpia: una rama para el LLM y otra para la UI (Session Storage / PiP)
-    const [llmStream, uiStream] = stream.tee();
+    // Inspector de barge-in acústico/léxico en el stream de escucha:
+    // detecta interrupciones vocales inmediatas (bargeIn: true) y activa la detención física del TTS
+    const bargeInInspector = new TransformStream<TranscriptDelta, TranscriptDelta>({
+      transform: (chunk, controller) => {
+        if (chunk.bargeIn) {
+          this.interruptAssistantSpeech(chunk);
+        }
+        controller.enqueue(chunk);
+      },
+    });
 
-    const transformStream = this.createTranscriptTransformStream();
-    const transformedStream = llmStream.pipeThrough(transformStream);
+    const inspectedStream = stream.pipeThrough(bargeInInspector);
 
-    const effectiveLang = this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
-    const systemInstruction =
-      this.body?.systemInstruction ?? resolveSystemInstruction(effectiveLang);
-    const initialPrompts =
-      this.body?.initialPrompts ?? resolveInitialPrompts(effectiveLang);
+    // Ramificar el stream: una rama hacia LLM y otra hacia la UI (Session Storage / PiP)
+    const [llmStream, uiStream] = inspectedStream.tee();
 
+    // Pulso 1: Despachar stream de audio hacia LlmUca para inferencia conversacional
     this.pulse(LlmSignalType.STREAM, {
-      stream: transformedStream,
+      stream: llmStream,
       intent: LlmIntent.CONVERSATIONAL,
-      systemInstruction,
-      initialPrompts,
-      language: effectiveLang,
+      systemInstruction: this.resolveContextualSystemInstruction(),
+      initialPrompts: this.body?.initialPrompts,
+      language: this.body?.listenLanguage,
       temperature: DEFAULT_ASSISTANT_TEMPERATURE,
       topK: DEFAULT_ASSISTANT_TOP_K,
-      responseConstraint: assistantResponseSchema.shape,
+      responseConstraint: ASSISTANT_RESPONSE_JSON_SCHEMA,
       omitResponseConstraintInput: true,
     });
 
-    // Consumir uiStream de forma asíncrona para actualizar en tiempo real el diálogo en Document PiP
-    void (async () => {
-      try {
-        const reader = uiStream.getReader();
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) {
-            this.pulse(CommunicationSignalType.SET, {
-              event: 'assistant.transcript',
-              value,
-            });
-          }
-        }
-      } catch {
-        // Stream cancelado o finalizado
-      }
-    })();
+    // Pulso 2: Compartir stream de transcripción en tiempo real hacia Document PiP / UI vía Communication
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'assistant.transcript',
+      stream: uiStream,
+    });
   }
-
-  private activeStreamAbortController: AbortController | null = null;
-  // Turno del usuario posterior a un barge-in: se retiene hasta el final para decidir
-  // si es una orden de parada (no va al LLM) o una petición (va con nota de atención)
-  private isTurnAfterBargeIn = false;
 
   /**
    * Barge-in recibido dentro del stream de SpeechRecognition (`TranscriptDelta.bargeIn`):
-   * detiene la locución física y la ramificación de UI, y vuelve a escuchar.
+   * actualiza disposition para que los decoradores reactivos detengan la locución física.
    */
   private interruptAssistantSpeech(chunk: TranscriptDelta): void {
+    const isSpeaking = this.body?.status === 'speaking';
+    if (!isSpeaking) {
+      return;
+    }
+
     console.log('[OffscreenAssistant] ⚡ BARGE-IN recibido en stream:', chunk.preview || chunk.delta);
 
-    if (this.activeStreamAbortController) {
+    const controller = this.body?.activeStreamAbortController;
+    if (controller) {
       try {
-        this.activeStreamAbortController.abort('Barge-in: usuario interrumpió');
+        controller.abort('Barge-in: usuario interrumpió');
       } catch {
         // Ignorar
       }
-      this.activeStreamAbortController = null;
     }
 
-    this.isTurnAfterBargeIn = true;
-
-    this.pulse(VoiceSignalType.STOP, {});
-    this.isVoiceStreaming = false;
-    this.updateDisposition({ status: 'listening' });
-  }
-
-  private createTranscriptTransformStream(): TransformStream<TranscriptDelta, { isFinal: boolean; delta: string; accumulated?: string }> {
-    return new TransformStream<TranscriptDelta, { isFinal: boolean; delta: string; accumulated?: string }>({
-      transform: (chunk, controller) => this.transformTranscriptChunk(chunk, controller),
+    // Cero variables de clase y cero pulsos directos en el handler: todo el estado se gestiona en disposition
+    // y los decoradores reactivos (@onDispositionEqual) ejecutan el pulso correspondiente sin desincronizar el flujo.
+    this.updateDisposition({
+      status: 'listening',
+      interrupted: true,
+      activeStreamAbortController: null,
     });
-  }
-
-  private transformTranscriptChunk(
-    chunk: TranscriptDelta,
-    controller: TransformStreamDefaultController<{ isFinal: boolean; delta: string; accumulated?: string }>,
-  ): void {
-    // El barge-in se procesa siempre, con independencia del estado del asistente
-    if (chunk.bargeIn) {
-      this.interruptAssistantSpeech(chunk);
-    }
-
-    // Si el asistente está ocupado (pensando, escribiendo)
-    if (this.shouldIgnoreChunk()) {
-      return;
-    }
-
-    if (chunk.isFinal) {
-      this.processFinalChunk(chunk, controller);
-    } else {
-      this.processPartialChunk(chunk, controller);
-    }
-  }
-
-  private isVoiceStreaming = false;
-  private hasIntroduced = false;
-
-  private shouldIgnoreChunk(): boolean {
-    return (
-      this.body?.status === 'speaking' ||
-      this.body?.status === 'typing' ||
-      this.body?.status === 'thinking' ||
-      this.isVoiceStreaming
-    );
-  }
-
-  private processPartialChunk(
-    chunk: TranscriptDelta,
-    controller: TransformStreamDefaultController<{ isFinal: boolean; delta: string; accumulated?: string }>,
-  ): void {
-    if (!this.shouldIgnoreChunk()) {
-      if (chunk.delta && chunk.delta.trim()) {
-        console.log('[OffscreenAssistant] 🎙️ Determinando chunk parcial:', chunk.delta);
-        if (!this.isTurnAfterBargeIn) {
-          controller.enqueue({
-            isFinal: false,
-            delta: chunk.delta,
-            accumulated: chunk.accumulated,
-          });
-        }
-      }
-    }
-  }
-
-  private processFinalChunk(
-    chunk: TranscriptDelta,
-    controller: TransformStreamDefaultController<{ isFinal: boolean; delta: string; accumulated?: string }>,
-  ): void {
-    const turnText = (chunk.accumulated || chunk.delta).trim();
-    if (this.shouldIgnoreChunk()) {
-      console.log('[OffscreenAssistant] 🛑 Descartando chunk final recibido durante estado ocupado:', this.body?.status);
-      return;
-    }
-
-    if (isStopIntent(turnText)) {
-      console.log('[OffscreenAssistant] ✋ Intención de parada detectada:', turnText);
-      this.isTurnAfterBargeIn = false;
-      this.updateDisposition({ status: 'waiting' });
-
-      const lang = this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
-      const ackMessage = resolveStopAckMessage(lang);
-
-      // Notificar inmediatamente a Hearing UCA del texto y estado de habla para puerta Half-Duplex y eco
-      this.pulse(HearingSignalType.FEED_SPOKEN, {
-        text: ackMessage,
-        isSpeaking: true,
-      });
-
-      this.pulse(CommunicationSignalType.SET, {
-        event: 'assistant.stream',
-        value: {
-          chunk: ackMessage,
-          accumulated: ackMessage,
-          done: true,
-        },
-      });
-
-      this.pulse(VoiceSignalType.STREAM, {
-        stream: new ReadableStream({
-          start(ctrl) {
-            ctrl.enqueue(ackMessage);
-            ctrl.close();
-          },
-        }),
-      });
-      return;
-    }
-
-    console.log('[OffscreenAssistant] 🎯 Determinando chunk final:', {
-      delta: chunk.delta,
-      accumulated: chunk.accumulated,
-    });
-
-    this.updateDisposition({ status: 'thinking' });
-
-    // Enviamos el turno directamente al LLM de forma limpia, sin notas forzadas ni coletillas
-    controller.enqueue({
-      isFinal: true,
-      delta: turnText,
-      accumulated: turnText,
-    });
-    this.isTurnAfterBargeIn = false;
   }
 
   private handleOffscreenLlmStreamed(signal: Signal): void {
-    const payload = signal.value as { stream: ReadableStream<string> } | undefined;
-    const stream = payload?.stream;
-    if (!stream) return;
+    const payload = this.extractPayload<LlmStreamedResult>(signal.value);
+    if (!payload?.stream) return;
 
-    console.log('[OffscreenAssistant] 🎙️ ReadableStream transformado recibido de LLM. Ramificando hacia Voice y UI...');
+    // Si StreamTransformer ya demultiplexó speech y chat, se usan directamente;
+    // de lo contrario (texto plano / passthrough), se utiliza un tee() limpio.
+    const [rawSpeech, rawChat] =
+      payload.speechStream && payload.chatStream
+        ? [payload.speechStream, payload.chatStream]
+        : payload.stream.tee();
 
-    this.isVoiceStreaming = true;
-    this.updateDisposition({ status: 'speaking' });
+    // Filtro léxico anti-greeting: si ya hubo presentación previa, podar cualquier saludo inicial redundante ("Hola, soy Niko...")
+    const speechStream = this.body?.hasIntroduced
+      ? rawSpeech.pipeThrough(createAntiGreetingTransformStream())
+      : rawSpeech;
+    const chatStream = this.body?.hasIntroduced
+      ? rawChat.pipeThrough(createAntiGreetingTransformStream())
+      : rawChat;
 
-    if (this.activeStreamAbortController) {
-      try {
-        this.activeStreamAbortController.abort();
-      } catch {
-        // Ignorar
-      }
-    }
-    const abortController = new AbortController();
-    this.activeStreamAbortController = abortController;
+    // Bifurcar speechStream: una rama para síntesis física en Voice UCA
+    // y otra rama para alimentar el filtro léxico de eco y la puerta Half-Duplex en Hearing UCA
+    const [voiceStream, hearingStream] = speechStream.tee();
 
-    // Demultiplexar el stream del LLM ({ speech, chat, actions } o texto plano directo)
-    const { speechStream, chatStream, actionsPromise } = createAssistantStreamDemux(
-      stream,
-      abortController.signal,
-    );
+    this.updateDisposition({
+      status: 'speaking',
+      interrupted: false,
+      speechText: undefined,
+    });
 
-    // 1. Ramificar speechStream para Voice UCA (Piper) y Hearing UCA (AEC / cancelacion de eco en origen)
-    const [voiceStream, echoStream] = speechStream.tee();
+    // Pulso 1: Stream de habla hacia Voice UCA para síntesis física en su propio dominio
+    this.pulse(VoiceSignalType.STREAM, {
+      stream: voiceStream,
+    });
 
-    // 2. Despachar voiceStream a VoiceUca directamente (1 Handler = 1 Pulso)
-    this.pulse(VoiceSignalType.STREAM, { stream: voiceStream });
+    // Pulso 2: Stream de conversación hacia Communication para transporte cruzado de contextos
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'assistant.stream',
+      stream: chatStream,
+    });
 
-    // 3. Despachar echoStream a Hearing UCA directamente para puerta Half-Duplex y eco en origen (1 Handler = 1 Pulso)
-    this.pulse(HearingSignalType.FEED_STREAM, { stream: echoStream });
-
-    // 4. Consumir chatStream para sincronizar Markdown incremental hacia Session Storage para PiP (con throttling para no saturar el bus)
-    void (async () => {
-      let accumulated = '';
-      let lastFlushed = 0;
-      let pendingDelta = '';
-      try {
-        const reader = chatStream.getReader();
-        while (true) {
-          if (abortController.signal.aborted) {
-            void reader.cancel('Aborted by barge-in');
-            break;
-          }
-          const { done, value } = await reader.read();
-          if (done || abortController.signal.aborted) break;
-          const delta = String(value ?? '');
-          accumulated += delta;
-          pendingDelta += delta;
-
-          const now = Date.now();
-          // Throttling: emitir a session storage cada 120ms o si acumulamos más de 25 caracteres
-          if (now - lastFlushed >= 120 || pendingDelta.length >= 25) {
-            lastFlushed = now;
-            const chunkToEmit = pendingDelta;
-            pendingDelta = '';
-
-            this.pulse(SignalType.STREAM, {
-              chunk: chunkToEmit,
-              accumulated,
-              done: false,
-            });
-
-            this.pulse(CommunicationSignalType.SET, {
-              event: 'assistant.stream',
-              value: {
-                chunk: chunkToEmit,
-                accumulated,
-                done: false,
-              },
-            });
-          }
-        }
-        if (!abortController.signal.aborted) {
-          this.pulse(SignalType.STREAM, {
-            chunk: pendingDelta,
-            accumulated,
-            done: true,
-          });
-          this.pulse(CommunicationSignalType.SET, {
-            event: 'assistant.stream',
-            value: {
-              chunk: pendingDelta,
-              accumulated,
-              done: true,
-            },
-          });
-        }
-      } catch {
-        // Ignorar
-      }
-    })();
-
-    // 5. Monitorear resolución de actions para despachar herramientas WebMCP
-    void actionsPromise.then((actions) => {
-      if (abortController.signal.aborted || actions.length === 0) return;
-      console.log(`[OffscreenAssistant] ⚡ Acciones estructuradas recibidas (${actions.length}):`, actions);
-      for (const act of actions) {
-        this.pulse(SignalType.CALL, {
-          callId: `call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-          tool: act.tool,
-          arguments: act.params,
-          supported: true,
-        });
-      }
+    // Pulso 3: Canalizar stream de locución hacia Hearing UCA para filtro de eco léxico y puerta Half-Duplex
+    this.pulse(HearingSignalType.FEED_STREAM, {
+      stream: hearingStream,
     });
   }
 
   @onDispositionEqual('status', 'speaking')
   private onOffscreenStatusSpeaking(): void {
-    if (this.isVoiceStreaming) {
-      // Si la locución proviene de streaming (llm.streamed), voiceStream ya fue despachado directamente a Voice UCA
-      return;
+    if (this.body?.speechText) {
+      this.pulse(HearingSignalType.FEED_SPOKEN, {
+        isSpeaking: true,
+        text: this.body.speechText,
+      });
     }
+  }
 
-    const text = this.body?.speechText ?? '';
-    if (!text.trim()) return;
-
-    console.log('[OffscreenAssistant] 🔊 Despachando síntesis de voz a Voice UCA:', text);
-    this.pulse(HearingSignalType.FEED_SPOKEN, {
-      text,
-      isSpeaking: true,
-    });
-    this.pulse(VoiceSignalType.SPEAK, { text });
+  @onDispositionEqual('interrupted', true)
+  private onDispositionInterrupted(): void {
+    console.log('[OffscreenAssistant] ⚡ Reacción decorador: interrupción confirmada, deteniendo Voice UCA');
+    this.pulse(VoiceSignalType.STOP, {});
   }
 
   private handleVoiceSpoken(_signal: Signal): void {
-    console.log('[OffscreenAssistant] 🗣️ Locución completada por Voice UCA. Sincronizando assistant.spoken...');
-    this.isVoiceStreaming = false;
-    this.hasIntroduced = true;
-    this.updateDisposition({ status: 'listening', hasIntroduced: true });
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'assistant.spoken',
-      value: { status: 'spoken', timestamp: Date.now() },
+    console.log('[OffscreenAssistant] 🗣️ Locución completada por Voice UCA. Sincronizando disposition...');
+    this.updateDisposition({
+      status: 'listening',
+      hasIntroduced: true,
+      interrupted: false,
+      speechText: undefined,
+      spokenTimestamp: Date.now(),
     });
   }
 
   private handleVoiceError(signal: Signal): void {
     const errorDetails = signal?.value ? JSON.stringify(signal.value) : 'desconocido';
     console.warn(`[OffscreenAssistant] ⚠️ Error en Voice UCA: ${errorDetails}`);
-    this.isVoiceStreaming = false;
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'assistant.spoken',
-      value: { status: 'error', error: errorDetails, timestamp: Date.now() },
+    this.updateDisposition({
+      status: 'ready',
+      interrupted: false,
+      lastVoiceError: errorDetails,
     });
-    this.updateDisposition({ status: 'ready' });
+  }
+
+  @onDispositionChanged<number>('spokenTimestamp')
+  private onOffscreenSpokenChanged(timestamp: number): void {
+    this.pulse(CommunicationSignalType.SET, {
+      event: SignalType.SPOKEN,
+      value: { status: 'spoken', timestamp },
+    });
+  }
+
+  @onDispositionChanged<AssistantCallResult | undefined>('lastCall')
+  private onOffscreenLastCallChanged(call: AssistantCallResult | undefined): void {
+    if (!call) return;
+    console.log('[OffscreenAssistant] 📡 Puenteando assistant.call hacia Communication:', call);
+    this.pulse(CommunicationSignalType.SET, {
+      event: SignalType.CALL,
+      value: {
+        tool: call.tool,
+        arguments: call.arguments,
+        callId: call.callId,
+      },
+    });
+  }
+
+  @onDispositionChanged<string>('lastVoiceError')
+  private onOffscreenVoiceErrorChanged(error: string): void {
+    this.pulse(CommunicationSignalType.SET, {
+      event: SignalType.SPOKEN,
+      value: { status: 'error', error, timestamp: Date.now() },
+    });
   }
 
   @onDispositionEqual('status', 'listening')
   private onOffscreenStatusListening(): void {
     this.pulse(HearingSignalType.FEED_SPOKEN, {
       isSpeaking: false,
+    });
+  }
+
+  @onStorageChanged<NavigationSession>('navigation.session')
+  private handleNavigationSessionChanged(signal: Signal<NavigationSession>): void {
+    const session = signal?.value;
+    if (!session) return;
+    console.log('[OffscreenAssistant] 🧭 Contexto de navegación recibido de Session Storage:', session.currentUrl, session.title, {
+      openTabs: session.openTabs?.length ?? 0,
+      managedWindows: session.managedWindows?.length ?? 0,
+    });
+
+    const relevantTabs = session.openTabs?.filter(
+      (t) => t.url && !t.url.startsWith('chrome://')
+    );
+    let tabsSummary: string | undefined;
+    if (relevantTabs && relevantTabs.length > 0) {
+      tabsSummary = relevantTabs
+        .slice(0, 10)
+        .map((t) => {
+          const isNhiko = Boolean(t.url?.includes('app/pages/index.html') || t.title?.includes('Nhiko'));
+          const name = isNhiko ? 'Nhiko (esta aplicación/conversación)' : (t.title || 'Sin título');
+          return `ID ${t.id}${t.active ? ' [activa]' : ''}: "${name}" (${t.url})`;
+        })
+        .join('; ');
+    }
+
+    this.updateDisposition({
+      ...(session.currentUrl ? { navigationUrl: session.currentUrl } : {}),
+      navigationSession: session,
+      ...(tabsSummary !== undefined && tabsSummary !== this.body?.lastInjectedTabsSummary
+        ? { lastInjectedTabsSummary: tabsSummary }
+        : {}),
+      ...(session.currentUrl
+        ? {
+            navigatedResult: {
+              url: session.currentUrl,
+              title: session.title,
+              status: session.status === 'ready' ? 'navigated' : 'navigating',
+            },
+          }
+        : {}),
+    });
+  }
+
+  @onDispositionChanged<string | undefined>('lastInjectedTabsSummary')
+  private onOffscreenLastInjectedTabsSummaryChanged(summary: string | undefined): void {
+    if (!summary) return;
+    const note = `[Navegador: Pestañas abiertas en el navegador: ${summary}]`;
+    console.log('[OffscreenAssistant] 📝 Inyectando resumen situacional de pestañas abiertas a LLM:', note);
+    this.pulse(LlmSignalType.STREAM, {
+      stream: new ReadableStream({
+        start(controller) {
+          controller.enqueue({ isFinal: false, delta: note });
+          controller.close();
+        },
+      }),
+    });
+  }
+
+  @onDispositionChanged<string | undefined>('navigationUrl')
+  private onOffscreenNavigationUrlChanged(url: string | undefined): void {
+    if (!url) return;
+    const title = this.body?.navigatedResult?.title || '';
+    const openTabs = this.body?.navigationSession?.openTabs;
+    const tabsCount = openTabs?.filter((t) => t.url && !t.url.startsWith('chrome://'))?.length ?? 0;
+    const note = `[Navegador: página activa ${title ? `"${title}" ` : ''}(${url})${tabsCount > 1 ? ` | ${tabsCount} pestañas abiertas en el navegador` : ''}]`;
+    console.log('[OffscreenAssistant] 📝 Inyectando append de contexto de navegación a LLM:', note);
+    this.pulse(LlmSignalType.STREAM, {
+      stream: new ReadableStream({
+        start(controller) {
+          controller.enqueue({ isFinal: false, delta: note });
+          controller.close();
+        },
+      }),
+    });
+  }
+
+  @onStorageChanged<PageActionCatalog>('dom.actions')
+  private handleDomActionsChanged(signal: Signal<PageActionCatalog>): void {
+    const catalog = signal?.value;
+    if (!catalog?.url) return;
+    console.log('[OffscreenAssistant] 🎯 Catálogo de acciones de página recibido de Session Storage:', catalog.url, {
+      clickable: catalog.clickable?.length ?? 0,
+      fillable: catalog.fillable?.length ?? 0,
+      filters: catalog.filters?.length ?? 0,
+      listings: catalog.listings?.length ?? 0,
+    });
+    this.updateDisposition({
+      pageActionCatalog: catalog,
+    });
+  }
+
+  @onDispositionChanged<PageActionCatalog | undefined>('pageActionCatalog')
+  private onOffscreenPageActionCatalogChanged(catalog: PageActionCatalog | undefined): void {
+    if (!catalog) return;
+    const formatted = formatPageCatalogForPrompt(catalog);
+    console.log('[OffscreenAssistant] 📝 Inyectando catálogo de acciones de página al LLM:', formatted);
+    this.pulse(LlmSignalType.STREAM, {
+      stream: new ReadableStream({
+        start(controller) {
+          controller.enqueue({ isFinal: false, delta: `\n${formatted}` });
+          controller.close();
+        },
+      }),
     });
   }
 }

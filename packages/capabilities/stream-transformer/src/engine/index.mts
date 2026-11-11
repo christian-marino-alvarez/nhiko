@@ -9,6 +9,7 @@ import {
   SignalType,
   DataType,
 } from '../constants.mjs';
+import { createJsonStreamDemux } from '../json-demux.mjs';
 import {
   streamTransformerPayloadSchema,
   streamTransformerTransformedResultSchema,
@@ -150,12 +151,20 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
     if (payload?.stream) {
       const streamId = payload.streamId ?? this.body?.activeStreamId ?? 'default';
       const transformedStream = this.createTransformedStream(payload.stream);
+
+      // Descomponer incrementalmente el stream estructurado ({ speech, chat, actions })
+      const [streamForDemux, streamForPassthrough] = transformedStream.tee();
+      const demux = createJsonStreamDemux(streamForDemux);
+
       this.updateDisposition({
         activeStreamId: streamId,
         isComplete: false,
       });
       this.pulse(SignalType.TRANSFORMED, {
-        stream: transformedStream,
+        stream: streamForPassthrough,
+        speechStream: demux.speechStream,
+        chatStream: demux.chatStream,
+        actions: demux.actionsPromise,
         streamId,
       });
     }

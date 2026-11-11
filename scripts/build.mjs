@@ -143,6 +143,8 @@ const manifest = {
 
   permissions: [
     'storage',
+    'tabs',
+    'scripting',
     ...(hasOffscreen ? ['offscreen'] : []),
   ],
 
@@ -157,7 +159,7 @@ const manifest = {
     },
   ],
 
-  host_permissions: [],
+  host_permissions: ['<all_urls>'],
 
   background: {
     service_worker: 'app/engine/index.js',

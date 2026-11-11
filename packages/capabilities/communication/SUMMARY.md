@@ -37,7 +37,7 @@
 - `events`: `z.array(z.string().min(1)).readonly().optional()`
 
 ## Schemas
-- `setPayloadSchema`: `{ event: string, value?: unknown }`
+- `setPayloadSchema`: `{ event: string, value?: unknown, stream?: ReadableStream }`
 - `getPayloadSchema`: `{ events?: readonly string[], event?: string }`
 - `changedPayloadSchema`: `{ event: string, key: string, value?: unknown, writerId?: string, timestamp?: number }`
 
@@ -50,7 +50,9 @@
 
 ## Helper Functions & Methods
 - `writeSignal(event: string, value: unknown, writerId?: string): Promise<void>`: Persiste directamente una señal con clave `signal::<event>` y envelope `{ event, key, value, writerId, timestamp }` en Session Storage utilizando el bridge multiplataforma.
+- `consumeStreamToStorage(event: string, stream: ReadableStream, writerId?: string): Promise<void>`: Drena asíncronamente un `ReadableStream` persistiendo chunks y acumulado hacia Session Storage mediante un `WritableStream` con throttling adaptativo (100ms o 20 caracteres para texto, inmediato para deltas de objetos), emitiendo `{ chunk, accumulated, done }` hacia `communication.changed`.
 - `readSignal<T = unknown>(event: string): Promise<T | undefined>`: Lee de forma reactiva o en frío el valor persistido de una señal `signal::<event>`.
 - `Communication.addSignalListener<T = unknown>(event: string, callback: (value: T, envelope: StoredSignalEnvelope<T>) => void): () => void`: Suscripción directa y desacoplada a cambios en Session Storage por clave de evento, retornando función de desuscripción.
 - `Communication.prototype.set(event, value)` y `Communication.prototype.get(event)`: Métodos de instancia para interacción directa con storage.
+- `TRUSTED_AND_UNTRUSTED_CONTEXTS Access Level`: Al inicializarse en Engine (Service Worker), `Communication` invoca `chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' })` para que los Content Scripts (shards) accedan directamente a `chrome.storage.session` y reciban eventos nativos de `chrome.storage.onChanged`.
 

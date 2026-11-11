@@ -20,6 +20,7 @@ import {
   piperLanguagesResultSchema,
   piperVoiceItemSchema,
   piperStatusResultSchema,
+  piperStreamMetricsSchema,
   piperErrorResultSchema,
   piperBodySchema,
 } from './schema.mjs';
@@ -44,5 +45,6 @@ export type PiperVoicesResult = z.infer<typeof piperVoicesResultSchema>;
 export type PiperLanguagesResult = z.infer<typeof piperLanguagesResultSchema>;
 export type PiperVoiceItem = z.infer<typeof piperVoiceItemSchema>;
 export type PiperStatusResult = z.infer<typeof piperStatusResultSchema>;
+export type PiperStreamMetrics = z.infer<typeof piperStreamMetricsSchema>;
 export type PiperErrorResult = z.infer<typeof piperErrorResultSchema>;
 export type PiperBody = z.infer<typeof piperBodySchema>;

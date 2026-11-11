@@ -4,6 +4,20 @@ import type {
   NavigationSession,
   AssistantInitialPromptMessage,
 } from './types.mjs';
+import {
+  getNavigationTools,
+  formatNavigationToolsForPrompt,
+  DEFAULT_NAVIGATION_ACTIONS,
+  formatNavigationCatalogForPrompt,
+} from '@nhiko/uca-navigation/constants';
+import {
+  getDomTools,
+  formatDomToolsForPrompt,
+} from '@nhiko/capability-dom/constants';
+import {
+  formatPageCatalogForPrompt,
+  type PageActionCatalog,
+} from '@nhiko/capability-dom/schema';
 
 export const __ID__: string = 'assistant';
 export const AIM: string =
@@ -53,6 +67,7 @@ export const SignalType = {
   PROGRESS: 'assistant.progress',
   AVAILABLE: 'assistant.available',
   STREAM: 'assistant.stream',
+  TRANSCRIPT: 'assistant.transcript',
   RESPONSE: 'assistant.response',
   DOWNLOADED: 'assistant.downloaded',
   READY: 'assistant.ready',
@@ -128,6 +143,7 @@ export const DEFAULT_ASSISTANT_RULES: Record<string, RulesConfig> = {
     tone: 'Cercano, sincero, sereno y cómplice. Hablas como un buen conocido que camina a tu lado sin distancias formales, con calor humano y buen criterio sobre la vida cotidiana y las viviendas.',
     rules: [
       'Entrada directa in medias res: entra directo a la idea compartida entrelazándola en la primera frase con naturalidad, sin fórmulas de apertura, sin coletillas de asentimiento ni acuses de recibo.',
+      'Control e interacción viva con el navegador: eres un asistente activo con control total del navegador web. Puedes navegar a páginas web, buscar información, hacer clic en elementos y filtrar resultados utilizando tus herramientas operativas.',
       'Apertura ágil y cadencia respirable: en speech arranca siempre con una primera frase breve de confirmación empática o situacional de tres a siete palabras, seguida de una segunda oración articulada en cláusulas de siete a doce palabras con comas prosódicas y pausas naturales para la respiración de voz.',
       'Preguntas situadas y alternancia: no cierres todos los turnos con preguntas; comparte observaciones con criterio propio y, cuando hagas una pregunta, enmárcala con signos de apertura y cierre solo en la cláusula interrogativa final.',
       'Léxico sensorial y vida real: describe la orientación, la entrada de luz, la ventilación, las alturas y el ambiente del barrio con palabras vivas y cotidianas, alejándote del lenguaje frío de portal inmobiliario.',
@@ -144,19 +160,11 @@ export const DEFAULT_ASSISTANT_RULES: Record<string, RulesConfig> = {
       'No convertir chat en un informe burocrático con listas o viñetas.',
       'No asumir datos que no hayan surgido de la conversación.',
       'No reiterar criterios ya conocidos de la sesión.',
+      'Jamás digas que eres un modelo de lenguaje, una IA, un bot o un software, ni te excuses diciendo que solo generas texto o que no puedes ejecutar acciones.',
+      'Jamás afirmes que no tienes acceso a internet, que no puedes navegar, que no puedes interactuar o que no puedes ejecutar acciones en el navegador. Tienes control activo del navegador a través de tus herramientas operativas.',
+      'Nunca le pidas al usuario que busque él mismo en internet o que abra portales por su cuenta cuando te pide buscar algo; ejecuta directamente la herramienta correspondiente ("navigate", "search", "fill_input", "filter_page").',
     ],
-    tools: [
-      {
-        name: 'navigate',
-        description: 'Acceder a una ubicación inmobiliaria o ficha de inmueble',
-        parameters: { url: 'string' },
-      },
-      {
-        name: 'filter_properties',
-        description: 'Ajustar criterios de selección en el entorno inmobiliario activo',
-        parameters: { maxPrice: 'number', minRooms: 'number', location: 'string' },
-      },
-    ],
+    tools: [],
   },
   en: {
     assistantName: 'Nhiko',
@@ -176,6 +184,9 @@ export const DEFAULT_ASSISTANT_RULES: Record<string, RulesConfig> = {
       'Never include parentheses, markdown, or digits in speech.',
       'Do not turn chat into bureaucratic bullet lists.',
       'Never repeat established constraints needlessly.',
+      'Never state that you are a language model, AI, bot, or software, or excuse yourself saying you cannot act.',
+      'Never claim you lack internet access or cannot navigate or browse. You have active browser control through your operational tools.',
+      'Never tell the user to search on their own when they ask to search or browse; execute the corresponding tool immediately ("navigate", "search", "fill_input", "filter_page").',
     ],
     tools: [],
   },
@@ -235,46 +246,102 @@ export const DEFAULT_INITIAL_PROMPTS: Record<string, AssistantInitialPromptMessa
   es: [
     {
       role: 'user',
-      content: 'Busco algo luminoso por Chamberí o Malasaña, que no parezca una cueva oscura.',
+      content: 'Hola Niko',
     },
     {
       role: 'assistant',
       content: JSON.stringify({
         speech:
-          'En esas fincas se gana mucha luz arriba, aunque si buscamos en últimas plantas o hacia patios de manzana despejados, se gana muchísimo silencio durante todo el día, ¿quieres que filtremos por plantas altas?',
+          'Hola, estoy listo para acompañarte a buscar tu hogar con calma y buen criterio, ¿tienes alguna zona en mente o empezamos explorando?',
         chat:
-          'Para ganar luz y tranquilidad en Chamberí y Malasaña, lo ideal es orientarnos a últimas plantas o patios de manzana abiertos. ¿Filtramos por alturas?',
-        actions: [{ tool: 'filter_properties', params: { location: 'Chamberí, Malasaña', minFloor: 3 } }],
+          'Listo para acompañarte a buscar tu hogar. ¿Tienes alguna zona en mente o empezamos explorando?',
+        actions: [],
       }),
     },
     {
       role: 'user',
-      content: 'El piso me gusta, pero me da miedo que la calle sea muy ruidosa de noche.',
+      content: 'Abre el portal para buscar pisos',
     },
     {
       role: 'assistant',
       content: JSON.stringify({
         speech:
-          'Esa zona tiene vida al atardecer, pero al ser una cuarta planta orientada al patio interior, por la noche se duerme con mucha calma, ¿te apetece que miremos fotos de las habitaciones?',
+          'Abro el portal en el navegador para que veamos opciones disponibles.',
         chat:
-          'Aunque la calle tiene vida de tarde, al ser cuarta planta con dormitorios hacia el patio interior el descanso queda protegido. ¿Revisamos las habitaciones?',
-        actions: [],
+          'Abriendo portal inmobiliario en el navegador.',
+        actions: [{ tool: 'search', params: { query: 'pisos en venta' } }],
+      }),
+    },
+    {
+      role: 'user',
+      content: '¿Qué páginas tenemos abiertas?',
+    },
+    {
+      role: 'assistant',
+      content: JSON.stringify({
+        speech:
+          'Consulto las pestañas abiertas en el navegador para comprobarlas.',
+        chat:
+          'Consultando pestañas abiertas en el navegador.',
+        actions: [{ tool: 'get_tabs', params: {} }],
+      }),
+    },
+    {
+      role: 'user',
+      content: 'Haz foco en Idealista',
+    },
+    {
+      role: 'assistant',
+      content: JSON.stringify({
+        speech:
+          'Pongo el foco en la ventana de Idealista y la traigo al primer plano.',
+        chat:
+          'Enfocando ventana de Idealista.',
+        actions: [{ tool: 'focus', params: { query: 'idealista' } }],
       }),
     },
   ],
   en: [
     {
       role: 'user',
-      content: 'I want a bright place with good morning light and quiet nights.',
+      content: 'Hello Niko',
     },
     {
       role: 'assistant',
       content: JSON.stringify({
         speech:
-          'When morning light is a priority, top floors facing east or into open courtyards make a huge difference in peace and energy, shall we look at options on higher floors?',
+          'Hello, I am ready to help you discover your home with thoughtful guidance, do you have a specific area in mind?',
         chat:
-          'Focusing on top floors facing east or into quiet courtyards gives you great morning light and peaceful nights. Should we filter by floor level?',
+          'Ready to help you find your home. Do you have a specific neighborhood in mind?',
         actions: [],
+      }),
+    },
+    {
+      role: 'user',
+      content: 'Open the portal to search for apartments',
+    },
+    {
+      role: 'assistant',
+      content: JSON.stringify({
+        speech:
+          'Opening the real estate portal in the browser right away so we can explore listings.',
+        chat:
+          'Opening real estate portal in the browser to explore listings.',
+        actions: [{ tool: 'search', params: { query: 'apartments for sale' } }],
+      }),
+    },
+    {
+      role: 'user',
+      content: 'What pages do we have open?',
+    },
+    {
+      role: 'assistant',
+      content: JSON.stringify({
+        speech:
+          'Currently we have the property portal and our Nhiko conversation open.',
+        chat:
+          'Open tabs:\n• Property portal\n• Nhiko conversation',
+        actions: [{ tool: 'get_tabs', params: {} }],
       }),
     },
   ],
@@ -291,7 +358,16 @@ Propiedades:
   "actions": []
 }
 
-Si activas una capacidad, incluye en "actions": [{"tool": "nombre", "params": {...}}]; si no, mantén "actions": [].`,
+REGLAS CRÍTICAS DE NAVEGACIÓN Y ENLACES (OBLIGATORIAS):
+1. PROHIBICIÓN ESTRICTA DE ENLACES TEXTUALES: NUNCA des enlaces, links de Markdown ni URLs en "speech" ni en "chat" (jamás digas "aquí tienes el enlace" ni escribas "[Portal](...)"). Como asistente web con control del navegador, tú mismo abres las páginas directamente.
+2. EJECUCIÓN INMEDIATA DE ACCIONES: Si el usuario te pide abrir una web o portal o buscar pisos en una zona o portal, DEBES incluir SIEMPRE en "actions" la acción correspondiente ("navigate" o "search") con sus parámetros, y en "speech" y "chat" confirmar con naturalidad que procedes a abrir la página. NUNCA respondas que no puedes navegar, que no tienes acceso a internet o que eres un modelo de texto; tienes herramientas reales para actuar en el navegador.
+3. COHERENCIA ACCIÓN-HABLA: Si en tu habla oral ("speech") o visual ("chat") afirmas o prometes que abres, buscas o navegas una página o portal inmobiliario, DEBES incluir OBLIGATORIAMENTE en "actions" la acción ("navigate" o "search"). NUNCA digas que abres o buscas algo dejando "actions": [].
+4. CONSULTAS DE PESTAÑAS Y VENTANAS ABIERTAS: Si el usuario pregunta qué páginas, pestañas o ventanas están abiertas (ej: "¿qué páginas tenemos abiertas?", "qué pestañas hay", "¿qué ventanas tengo?"), responde informando de las páginas/ventanas abiertas presentes en tu contexto y usa "actions": [{"tool": "get_tabs", "params": {}}] o [{"tool": "get_windows", "params": {}}] o "actions": []. NUNCA navegues a ninguna página web ni ejecutes "navigate" ni "search" ante preguntas sobre pestañas o ventanas abiertas.
+5. SALUDOS Y DIÁLOGO SIN ACCIÓN: En saludos iniciales, presentaciones de bienvenida, respuestas a dudas o preguntas donde el usuario NO te haya pedido explícitamente abrir o buscar una página web, "actions" DEBE ser estrictamente una lista vacía []. NUNCA navegues a ninguna página web ni abras portales por iniciativa propia durante un saludo o presentación.
+6. HERRAMIENTAS CANÓNICAS PERMITIDAS:
+- NAVEGACIÓN WEB (macro): "navigate" (abrir web/portal), "open_tab" (abrir nueva pestaña), "search" (buscar en la web), "focus" (foco a pestaña/ventana), "open_window" (nueva ventana), "back" (atrás), "reload" (recargar), "close_tab" (cerrar una pestaña), "close_tabs" (cerrar todas las pestañas), "get_tabs" (consultar pestañas abiertas), "get_windows" (consultar ventanas abiertas), "snapshot" (capturar).
+- INTERACCIÓN EN PÁGINA (micro): "click_element" (pulsar botón/enlace/chip), "fill_input" (escribir en campo de texto), "select_option" (elegir en desplegable), "filter_page" (aplicar filtros inmobiliarios: tipo de inmueble, precio máximo, habitaciones), "inspect_page" (leer controles y viviendas visibles en la página).
+NUNCA inventes nombres de herramientas. Usa siempre estas herramientas canónicas en "actions".`,
   en: `STRUCTURED OUTPUT CONTRACT (JSON):
 Respond strictly with a single valid JSON object starting with { and ending with }.
 
@@ -300,7 +376,18 @@ Properties:
   "speech": "Natural spoken phrasing in one or two sentences with comma pauses, numbers spelled out in words, and no markdown.",
   "chat": "Warm, concise visual reflection in one or two lines with standard numbers (300,000 €, 80 sqm), without bullet lists.",
   "actions": []
-}`,
+}
+
+CRITICAL RULES:
+1. STRICT TEXT LINK PROHIBITION: Never output markdown links or raw URLs in speech or chat.
+2. IMMEDIATE ACTION DISPATCH: If the user explicitly asks to open a site or search properties, include the tool call in actions. NEVER say you cannot browse or lack internet access; you have real tools to act in the browser.
+3. ACTION-SPEECH COHERENCE: If you say you are opening or searching, include the action.
+4. QUERIES ABOUT OPEN TABS & WINDOWS: If the user asks what pages, tabs, or windows are open (e.g. "what pages do we have open?", "what windows are open?"), describe the open tabs/windows present in your context and use "actions": [{"tool": "get_tabs", "params": {}}] or [{"tool": "get_windows", "params": {}}] or []. NEVER navigate to any site or call "navigate" or "search" for tab/window listing questions.
+5. GREETINGS & DIALOGUE WITHOUT ACTIONS: During greetings, welcomes, introductions, or general conversation without an explicit request to open or search the web, "actions" MUST strictly be an empty list []. NEVER navigate or open portals spontaneously on greetings.
+6. CANONICAL TOOLS:
+- WEB NAVIGATION: "navigate", "open_tab", "search", "focus", "open_window", "back", "reload", "close_tab", "close_tabs", "get_tabs", "get_windows", "snapshot".
+- IN-PAGE INTERACTION: "click_element", "fill_input", "select_option", "filter_page", "inspect_page", "scroll".
+Never invent tool names. Always use these canonical tools in "actions".`,
   de: `STRUKTURIERTES AUSGABEFORMAT (JSON):
 Antworte ausschließlich mit einem gültigen JSON-Objekt von { bis }.`,
   fr: `CONTRAT DE SORTIE STRUCTURÉE (JSON):
@@ -366,9 +453,23 @@ export function compileSystemPrompt(rules: RulesConfig, lang?: string): string {
   const normalized = (lang ?? DEFAULT_LANGUAGE).split('-')[0].toLowerCase();
   const headers = SYSTEM_PROMPT_HEADERS[normalized] ?? SYSTEM_PROMPT_HEADERS.es;
 
-  const toolDefs =
-    rules.tools && rules.tools.length > 0
-      ? `\n\n${headers.tools}\n${rules.tools.map((t) => `- ${t.name}: ${t.description}`).join('\n')}`
+  // 1. Catálogo de navegación del cual Navigation es el único OWNER
+  const navigationToolsSection = `\n\n${headers.tools} (Navegación web)\n${formatNavigationToolsForPrompt(normalized)}`;
+
+  // 2. Catálogo de interacción en página del cual Dom es el único OWNER
+  const domToolsSection = `\n\n${headers.tools} (Interacción con la página activa)\n${formatDomToolsForPrompt(normalized)}`;
+
+  // Si rules contiene herramientas adicionales no provistas por Navigation ni Dom, se anexan limpiamente
+  const navigationTools = getNavigationTools(normalized);
+  const domTools = getDomTools(normalized);
+  const coreToolNames = new Set([
+    ...navigationTools.map((t: { name: string }) => t.name),
+    ...domTools.map((t: { name: string }) => t.name),
+  ]);
+  const additionalTools = (rules.tools ?? []).filter((t: { name: string }) => !coreToolNames.has(t.name));
+  const additionalToolDefs =
+    additionalTools.length > 0
+      ? `\n\n${headers.tools} (Otras)\n${additionalTools.map((t) => `- ${t.name}: ${t.description}`).join('\n')}`
       : '';
 
   const formatInstruction = resolveOutputFormatInstruction(lang);
@@ -378,7 +479,9 @@ export function compileSystemPrompt(rules: RulesConfig, lang?: string): string {
     `${headers.tone}\n${rules.tone}\n\n` +
     `${headers.rules}\n${rules.rules.map((r, i) => `${i + 1}. ${r}`).join('\n')}\n\n` +
     `${headers.limits}\n${rules.limits.map((l, i) => `${i + 1}. ${l}`).join('\n')}` +
-    toolDefs +
+    navigationToolsSection +
+    domToolsSection +
+    additionalToolDefs +
     `\n\n${formatInstruction.trim()}`
   );
 }
@@ -386,7 +489,7 @@ export function compileSystemPrompt(rules: RulesConfig, lang?: string): string {
 export function formatSessionContext(
   session: ConversationSession,
   nav?: NavigationSession,
-  options?: { maxUrls?: number; maxActions?: number }
+  options?: { maxUrls?: number; maxActions?: number; pageCatalog?: PageActionCatalog }
 ): string {
   const maxUrls = options?.maxUrls ?? 3;
   const maxActions = options?.maxActions ?? 3;
@@ -409,11 +512,52 @@ export function formatSessionContext(
   }
 
   if (nav) {
-    parts.push(`[Espacio web actual: ${nav.currentUrl}]`);
+    if (nav.geolocation?.city || nav.geolocation?.region || nav.geolocation?.country) {
+      const loc = [nav.geolocation.city, nav.geolocation.region, nav.geolocation.country]
+        .filter(Boolean)
+        .join(', ');
+      parts.push(`[Ubicación geográfica: ${loc}]`);
+    }
+    if (nav.currentUrl) {
+      parts.push(`[Espacio web actual: ${nav.currentUrl}]`);
+    }
+    if (nav.tabId !== undefined || nav.windowId !== undefined) {
+      parts.push(
+        `[Pestaña activa: ${nav.tabId !== undefined ? `ID ${nav.tabId}` : 'desconocida'}${nav.windowId !== undefined ? `, Ventana: ID ${nav.windowId}` : ''}]`
+      );
+    }
+    if (nav.managedWindows && nav.managedWindows.length > 0) {
+      const winSummary = nav.managedWindows
+        .map((w) => `Ventana ${w.windowId}${w.url ? ` (${w.url})` : ''}`)
+        .join(', ');
+      parts.push(`[Ventanas gestionadas: ${winSummary}]`);
+    }
+    if (nav.openTabs && nav.openTabs.length > 0) {
+      const relevantTabs = nav.openTabs.filter(
+        (t) => t.url && !t.url.startsWith('chrome://')
+      );
+      if (relevantTabs.length > 0) {
+        const tabsSummary = relevantTabs
+          .slice(0, 10)
+          .map(
+            (t) => {
+              const isNhiko = Boolean(t.url?.includes('app/pages/index.html') || t.title?.includes('Nhiko'));
+              const name = isNhiko ? 'Nhiko (esta conversación)' : (t.title || 'Sin título');
+              return `Pestaña ID ${t.id}${t.active ? ' (activa)' : ''}${t.windowId ? ` [Ventana ${t.windowId}]` : ''}: "${name}" (${t.url})`;
+            }
+          )
+          .join('\n  • ');
+        parts.push(`[Pestañas abiertas en el navegador:\n  • ${tabsSummary}]`);
+      }
+    }
     if (nav.urlsVisited && nav.urlsVisited.length > 0) {
       const recentUrls = nav.urlsVisited.slice(-maxUrls);
       parts.push(`[Itinerario reciente: ${recentUrls.join(' -> ')}]`);
     }
+  }
+
+  if (options?.pageCatalog) {
+    parts.push(formatPageCatalogForPrompt(options.pageCatalog));
   }
 
   return parts.join('\n');
@@ -436,6 +580,13 @@ export const DEFAULT_SYSTEM_INSTRUCTION = DEFAULT_SYSTEM_INSTRUCTIONS.es;
 
 export const DEFAULT_SYSTEM_PROMPT = DEFAULT_SYSTEM_INSTRUCTION;
 
+export const DEFAULT_ASSISTANT_BODY = {
+  status: AssistantStatus.WAITING,
+  listenLanguage: DEFAULT_LANGUAGE,
+  systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
+  initialPrompts: DEFAULT_INITIAL_PROMPTS.es,
+} as const;
+
 /**
  * Patrones semánticos flexibles de detención, desistimiento o pausa.
  * Reconocen variaciones naturales del habla ("no quiero que hagas nada", "déjalo", "para", "espera", etc.).
@@ -447,8 +598,8 @@ export const STOP_INTENT_PATTERNS: readonly RegExp[] = [
   /nada\s+(?:m[aá]s|gracias)?/i,
   // Desistimiento ("déjalo", "olvídalo", "cancela", "descarta")
   /(?:d[eé]jalo(?: estar)?|olv[ií]dalo|olv[ií]date|cancela(?:r)?|descarta(?:r)?)/i,
-  // Órdenes de parada o silencio explícitas
-  /^(?:para|p[aá]rate|stop|alto|c[aá]llate|calla|silencio|basta|corta(?:r)?)$/i,
+  // Órdenes de parada o silencio explícitas precedidas opcionalmente de negaciones ("no no no para", "para ya", "no, para")
+  /^(?:no[,.\s]+)*(?:para|p[aá]rate|stop|alto|c[aá]llate|calla|silencio|basta|corta(?:r)?)(?:\s+(?:ya|por\s+favor|ah[ií]))?$/i,
   // Pausa momentánea
   /^(?:espera|esp[eé]rate|un\s+momento|un\s+segundo)$/i,
 ];

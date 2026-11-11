@@ -44,6 +44,7 @@ export const piperStreamPayloadSchema = z.object({
 
 export const piperStopPayloadSchema = z.object({
   reason: z.string().optional(),
+  interruptedAt: z.number().optional(),
 });
 
 export const piperPausePayloadSchema = z.object({});
@@ -90,12 +91,25 @@ export const piperLanguagesResultSchema = z.object({
   languages: z.array(z.string()),
 });
 
+export const piperStreamMetricsSchema = z.object({
+  firstChunkToSpeechMs: z.number().optional(),
+  phraseCutLatencyMs: z.number().optional(),
+  firstPhraseSynthMs: z.number().optional(),
+  interSegmentGapsMs: z.array(z.number()),
+  averageGapMs: z.number(),
+  maxGapMs: z.number(),
+  interruptionLatencyMs: z.number().optional(),
+  totalPhrasesSpoken: z.number(),
+  totalPlaybackDurationMs: z.number(),
+});
+
 export const piperStatusResultSchema = z.object({
   status: z.enum(['speaking', 'spoken', 'stopped', 'paused', 'resumed']),
   text: z.string().optional(),
   lang: z.string().optional(),
   durationMs: z.number().optional(),
   timestamp: z.number(),
+  metrics: piperStreamMetricsSchema.optional(),
 });
 
 export const piperErrorResultSchema = z.object({
@@ -113,5 +127,6 @@ export const piperBodySchema = z.object({
   activeVoiceId: z.string().optional(),
   speakerId: z.number().optional(),
   lastSpokenText: z.string().optional(),
+  lastMetrics: piperStreamMetricsSchema.optional(),
   error: z.string().optional(),
 });

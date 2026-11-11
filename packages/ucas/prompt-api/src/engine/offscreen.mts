@@ -481,12 +481,13 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         cleaned[key] = sanitizeNode(value);
       }
 
-      if (cleaned.type === 'object') {
+      if (cleaned.type === 'object' || (!cleaned.type && cleaned.properties)) {
+        cleaned.type = 'object';
         const hasProps =
           cleaned.properties &&
           typeof cleaned.properties === 'object' &&
           Object.keys(cleaned.properties as Record<string, unknown>).length > 0;
-        if (!hasProps) {
+        if (!hasProps && cleaned.additionalProperties !== true) {
           cleaned.properties = { value: { type: 'string' } };
         }
         if (cleaned.additionalProperties === undefined) {
@@ -497,7 +498,11 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       return cleaned;
     };
 
-    return sanitizeNode(schema) as Record<string, unknown>;
+    const sanitized = sanitizeNode(schema) as Record<string, unknown>;
+    if (sanitized && !sanitized.type) {
+      sanitized.type = 'object';
+    }
+    return sanitized;
   }
 
   private computeInitialPromptsSignature(
@@ -776,7 +781,6 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
             return this.activeSession.promptStreaming(payload.prompt, {
               signal: abortController!.signal,
               responseConstraint: sanitizedConstraint,
-              omitResponseConstraintInput: payload.omitResponseConstraintInput ?? true,
             });
           }
           return this.activeSession.promptStreaming(payload.prompt, {
@@ -837,9 +841,12 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
                 !abortController?.signal.aborted &&
                 readErr?.name !== 'AbortError'
               ) {
+                const errorDetail =
+                  readErr instanceof Error
+                    ? `${readErr.name}: ${readErr.message}`
+                    : String(readErr);
                 console.warn(
-                  '[OffscreenPromptApi] ⚠️ responseConstraint falló en primer chunk; reintentando stream sin restricción GBNF:',
-                  readErr,
+                  `[OffscreenPromptApi] ⚠️ responseConstraint falló en primer chunk; reintentando stream sin restricción GBNF: ${errorDetail}`,
                 );
                 usedConstraint = false;
                 try {

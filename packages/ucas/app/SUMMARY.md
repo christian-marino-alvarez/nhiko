@@ -12,6 +12,8 @@
 - `Browser` (`@nhiko/capability-browser/engine`)
 - `Communication` (`@nhiko/capability-communication/engine`)
 - `EngineRuntime` (`@nhiko/capability-runtime/engine`)
+- `EngineNavigationUca` (`@nhiko/uca-navigation/engine`)
+- `EngineDom` (`@nhiko/capability-dom/engine`)
 
 ### In Pages context (`PageAppUca` in `src/pages/index.mts`):
 - `Browser` (`@nhiko/capability-browser/page`)
@@ -28,7 +30,7 @@
 - `BrowserSignalType.OFFLINE` (`"browser.offline"`): Conexión perdida detectada en el Service Worker
 - `RuntimeSignalType.INSTALLED` (`"runtime.installed"`): Handles extension installation and opens `app/pages/index.html` on first install
 - `RuntimeSignalType.ICON_CLICKED` (`"runtime.icon.clicked"`): Emits `RuntimeSignalType.OPEN_PAGE`
-- `CommunicationSignalType.CHANGED` (`"communication.changed"`): Receives cross-context changes (including `browser.online` from Page)
+- `CommunicationSignalType.CHANGED` (`"communication.changed"`): Receives cross-context changes (`browser.online`, `nhiko.setup.completed` para el ciclo de vida de la aplicación)
 
 ### Pages context:
 - `BrowserSignalType.DETECTED` (`"browser.detected"`): Receives full browser snapshot with User Agent and network status, updating disposition body and syncing `browser.online` to Communication
@@ -43,7 +45,7 @@
 - `document-pip.closed`: Notifica que la ventana flotante Document PiP se ha cerrado, emitiendo `setup.pip-closed` para actualizar el botón a "Volver a explorar"
 
 ## Document Picture-in-Picture & Diálogo del Asistente
-- Al pulsar **"Comenzar a explorar"** o **"Volver a explorar"** en Setup, `PageAppUca` emite directamente `DocumentPipSignalType.OPEN` (`document-pip.open`), inyectando el texto dinámico de presentación generado (`presentationText` -> `assistantGreeting`) para que la primera burbuja del asistente en el PiP sea exactamente la misma presentación reproducida, abriendo la ventana flotante `documentPictureInPicture.requestWindow({ width: 380, height: 480 })` en el gesto de usuario sin requerir un paso o pantalla intermedia en la página principal, e instruye a Offscreen Assistant (`assistant.listen`) para iniciar la escucha activa del micrófono de inmediato.
+- Al pulsar **"Comenzar a explorar"** o **"Volver a explorar"** en Setup, `PageAppUca` emite directamente `DocumentPipSignalType.OPEN` (`document-pip.open`), inyectando el texto dinámico de presentación generado (`presentationText` -> `assistantGreeting`) para que la primera burbuja del asistente en el PiP sea exactamente la misma presentación reproducida, abriendo la ventana flotante `documentPictureInPicture.requestWindow({ width: 380, height: 480 })` en el gesto de usuario sin requerir un paso o pantalla intermedia en la página principal, instruye a Offscreen Assistant (`assistant.listen`) para iniciar la escucha activa del micrófono de inmediato, y notifica a `EngineNavigationUca` mediante `navigation.exploring: { exploring: true }` a través de Communication para desbloquear el modo de exploración web.
 - Si la ventana PiP ya se encontraba abierta en Chromium, `DocumentPip` enfoca y actualiza la ventana existente sin arrojar excepciones `DOMException`.
 - Al cerrarse la ventana PiP, `PageAppUca` emite `setup.pip-closed` a `SetupUca`, lo que reactiva el botón como **"Volver a explorar"** en estado listo.
 - **Persistencia de sesión**: `PageAppUca` almacena `nhiko.setup.completed` en `localStorage` al alcanzar el estado listo. Al pulsar el icono de la extensión en la barra de herramientas o recargar la página, se monta directamente en el paso listo (`step: 'ready'`) mostrando el botón "Volver a explorar" sin forzar al usuario a pasar nuevamente por onboarding o descargas.
@@ -78,3 +80,4 @@
   - `@onDispositionChanged('online')` sincroniza `browser.online` hacia Session Storage vía Communication.
   - `@onDispositionEqual('reason', 'install')` reacciona a la instalación abriendo la página principal (`RuntimeSignalType.OPEN_PAGE`).
   - Permite cumplir de forma estricta la regla `1 handler = 1 pulse`: `handleInstalled` únicamente muta `reason` en `this.updateDisposition({ reason })`, delegando la emisión al método decorado.
+  - `handleCommunicationChanged` actúa como enrutador síncrono para eventos a nivel de aplicación (`handleBrowserOnlineStorageChanged` con `@onStorageChanged(BrowserSignalType.ONLINE)` y `handleSetupCompletedChanged` con `@onStorageChanged('nhiko.setup.completed')`). La reactividad de comandos de herramientas inmobiliarias (`'assistant.call'`) fluye de forma directa y desacoplada entre `OffscreenAssistantUca` y `EngineNavigationUca` a través de `Communication` sin intermediación de `AppUca`.

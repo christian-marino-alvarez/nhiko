@@ -399,11 +399,18 @@ class TurnAccumulatorTransformer implements Transformer<CleanSegmentEvent, Trans
       }
     } else {
       this.physicalHoldStartedAt = 0;
-      if (this.deferredSealPending && this.composeCandidate().length > 0) {
+      const candidate = this.composeCandidate();
+      const words = splitWords(candidate);
+      if (this.deferredSealPending && candidate.length > 0) {
         this.deferredSealPending = false;
         this.clearSilenceTimer();
         this.silenceTimerStartTime = Date.now();
         this.silenceTimer = setTimeout(() => this.sealTurn(), 220);
+      } else if (words.length > 0 && words.length <= 2 && this.silenceTimer) {
+        // En respuestas breves ("sí", "no", "vale", "adelante"), acelerar sellado a 400ms tras silencio físico
+        this.clearSilenceTimer();
+        this.silenceTimerStartTime = Date.now();
+        this.silenceTimer = setTimeout(() => this.sealTurn(), 400);
       }
     }
   }
@@ -489,7 +496,14 @@ class TurnAccumulatorTransformer implements Transformer<CleanSegmentEvent, Trans
     if (candidate.length > 0) {
       this.options.onAnalyze(candidate, isAcousticFinal);
     }
-    const debounceMs = this.pendingDebounceMs ?? (isAcousticFinal ? 850 : 1800);
+    const words = splitWords(candidate);
+    const isBriefUtterance = words.length > 0 && words.length <= 2 && !this.isPhysicalSpeechActive;
+    const baseDebounce = isBriefUtterance
+      ? 450
+      : isAcousticFinal
+        ? 850
+        : 1800;
+    const debounceMs = this.pendingDebounceMs ?? baseDebounce;
     this.silenceTimerStartTime = Date.now();
     this.silenceTimer = setTimeout(() => this.sealTurn(), debounceMs);
   }

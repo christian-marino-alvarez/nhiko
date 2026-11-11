@@ -232,6 +232,9 @@ export interface LlmStreamResult {
 
 export interface LlmStreamedResult {
   stream: ReadableStream<string>;
+  speechStream?: ReadableStream<string>;
+  chatStream?: ReadableStream<string>;
+  actions?: Promise<any[]>;
 }
 
 export interface LlmToolCallResult {

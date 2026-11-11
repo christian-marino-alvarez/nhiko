@@ -112,11 +112,16 @@ export const assistantAvailableResultSchema = z.object({
   isLocalFeasible: z.boolean().optional(),
 });
 
-export const assistantStreamResultSchema = z.object({
-  chunk: z.string(),
-  accumulated: z.string(),
-  done: z.boolean(),
-});
+export const assistantStreamResultSchema = z.union([
+  z.object({
+    stream: z.instanceof(ReadableStream),
+  }),
+  z.object({
+    chunk: z.string(),
+    accumulated: z.string(),
+    done: z.boolean(),
+  }),
+]);
 
 export const assistantCallResultSchema = z.object({
   callId: z.string(),
@@ -198,6 +203,39 @@ export const sessionSchema = z.object({
     .describe('Registro histórico de intervenciones para continuidad causal sin reiteraciones'),
 });
 
+export const navigationGeolocationSchema = z.object({
+  city: z.string().optional(),
+  region: z.string().optional(),
+  country: z.string().optional(),
+  latitude: z.number().optional(),
+  longitude: z.number().optional(),
+  timezone: z.string().optional(),
+  source: z.enum(['gps', 'browser-locale', 'portal-url', 'inferred']).optional(),
+});
+
+export type NavigationGeolocation = z.infer<typeof navigationGeolocationSchema>;
+
+export const navigationWindowInfoSchema = z.object({
+  windowId: z.number().describe('ID de ventana'),
+  tabId: z.number().optional().describe('ID de pestaña activa'),
+  url: z.string().optional().describe('URL actual'),
+  title: z.string().optional().describe('Título'),
+  focused: z.boolean().optional().describe('Si la ventana tiene el foco'),
+});
+
+export type NavigationWindowInfo = z.infer<typeof navigationWindowInfoSchema>;
+
+export const navigationOpenTabSchema = z.object({
+  id: z.number().optional().describe('Identificador de la pestaña'),
+  windowId: z.number().optional().describe('Identificador de la ventana contenedora'),
+  url: z.string().optional().describe('URL de la pestaña'),
+  title: z.string().optional().describe('Título de la página'),
+  active: z.boolean().optional().describe('Si la pestaña está activa en su ventana'),
+  status: z.string().optional().describe('Estado de carga de la pestaña'),
+});
+
+export type NavigationOpenTab = z.infer<typeof navigationOpenTabSchema>;
+
 export const navigationSessionSchema = z.object({
   sessionId: z.string().describe('Identificador vinculante de la sesión'),
   urlsVisited: z
@@ -205,6 +243,11 @@ export const navigationSessionSchema = z.object({
     .default([])
     .describe('Trayectoria de navegación web recorrida'),
   currentUrl: z.string().describe('Espacio web sobre el que converge la atención actual'),
+  tabId: z.number().optional().describe('Identificador de la pestaña activa'),
+  windowId: z.number().optional().describe('Identificador de la ventana activa del navegador'),
+  geolocation: navigationGeolocationSchema.optional().describe('Contexto geográfico del usuario'),
+  managedWindows: z.array(navigationWindowInfoSchema).optional().describe('Ventanas gestionadas del navegador'),
+  openTabs: z.array(navigationOpenTabSchema).optional().describe('Pestañas actualmente abiertas en el navegador'),
 });
 
 export const assistantActionItemSchema = z.object({
@@ -229,4 +272,50 @@ export const assistantResponseSchema = z.object({
     .default([])
     .describe('Acciones operativas WebMCP a ejecutar cuando proceda'),
 });
+
+/**
+ * Esquema JSON canónico para responseConstraint de Gemini Nano (Chrome Prompt API).
+ * Formato estándar JSON Schema estricto requerido por el compilador de gramáticas GBNF en Chromium.
+ */
+export const ASSISTANT_RESPONSE_JSON_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  properties: {
+    speech: {
+      type: 'string',
+      description: 'Habla oral limpia sin markdown ni cifras',
+    },
+    chat: {
+      type: 'string',
+      description: 'Resumen visual conciso en Markdown',
+    },
+    actions: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          tool: { type: 'string' },
+          params: {
+            type: 'object',
+            properties: {
+              query: { type: 'string' },
+              url: { type: 'string' },
+              type: { type: 'string' },
+              direction: { type: 'string' },
+              amount: { type: 'number' },
+              location: { type: 'string' },
+              minRooms: { type: 'number' },
+              minFloor: { type: 'number' },
+              maxPrice: { type: 'number' },
+            },
+            additionalProperties: true,
+          },
+        },
+        required: ['tool', 'params'],
+      },
+    },
+  },
+  required: ['speech', 'chat'],
+  additionalProperties: false,
+};
+
 

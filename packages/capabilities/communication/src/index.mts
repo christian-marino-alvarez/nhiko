@@ -93,6 +93,13 @@ function initSessionStorageBridge(): void {
     if (hasNativeSessionStorage()) {
       const isServiceWorker = typeof document === 'undefined';
       if (isServiceWorker) {
+        if (api.storage?.session?.setAccessLevel) {
+          void api.storage.session
+            .setAccessLevel({ accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' })
+            .catch((err) => {
+              console.warn('[Communication] Error setting session storage access level:', err);
+            });
+        }
         api.runtime.onMessage.addListener((rawMsg, _sender, sendResponse) => {
           const msg = rawMsg as
             | {
@@ -481,8 +488,82 @@ export class Communication extends Capability<Body> {
       value,
     } = signal;
     const payload = this.extractPayload<SetPayload>(value);
-    if (payload?.event) {
-      void this.persistSignal(payload);
+    if (!payload?.event) return;
+
+    const stream =
+      payload.stream ??
+      (this.isReadableStream(payload.value) ? (payload.value as ReadableStream) : undefined);
+
+    if (stream) {
+      void this.consumeStreamToStorage(payload.event, stream);
+      return;
+    }
+
+    void this.persistSignal(payload);
+  }
+
+  private isReadableStream(val: unknown): val is ReadableStream {
+    return Boolean(
+      typeof val === 'object' &&
+        val !== null &&
+        'getReader' in (val as Record<string, unknown>),
+    );
+  }
+
+  private async consumeStreamToStorage(
+    event: string,
+    stream: ReadableStream,
+  ): Promise<void> {
+    let accumulated = '';
+    let lastFlushed = 0;
+    let pendingDelta = '';
+
+    const writable = new WritableStream<any>({
+      write: async (chunk) => {
+        if (typeof chunk === 'string') {
+          accumulated += chunk;
+          pendingDelta += chunk;
+
+          const now = Date.now();
+          if (now - lastFlushed >= 100 || pendingDelta.length >= 20) {
+            lastFlushed = now;
+            const chunkToEmit = pendingDelta;
+            pendingDelta = '';
+
+            await this.persistSignal({
+              event,
+              value: {
+                chunk: chunkToEmit,
+                accumulated,
+                done: false,
+              },
+            });
+          }
+        } else {
+          await this.persistSignal({
+            event,
+            value: chunk,
+          });
+        }
+      },
+      close: async () => {
+        if (pendingDelta || accumulated) {
+          await this.persistSignal({
+            event,
+            value: {
+              chunk: pendingDelta,
+              accumulated,
+              done: true,
+            },
+          });
+        }
+      },
+    });
+
+    try {
+      await stream.pipeTo(writable);
+    } catch {
+      // Ignorar cancelaciones o aborts de streams esperados
     }
   }
 

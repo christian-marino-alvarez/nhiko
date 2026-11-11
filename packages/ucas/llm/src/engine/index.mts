@@ -829,7 +829,24 @@ export class LlmUca extends Uca<LlmBody> {
 
     this.pulse(SignalType.STREAMED, {
       stream: consumerStream,
+      speechStream: payload?.speechStream,
+      chatStream: payload?.chatStream,
     });
+
+    if (payload?.actions) {
+      void payload.actions.then((acts) => {
+        console.log('[LlmUca] 🎯 Acciones resueltas desde StreamTransformer:', acts);
+        if (!acts || acts.length === 0) return;
+        for (const act of acts) {
+          this.pulse(SignalType.CALL, {
+            callId: `call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            tool: act.tool,
+            arguments: act.params,
+            supported: true,
+          });
+        }
+      });
+    }
   }
 
 

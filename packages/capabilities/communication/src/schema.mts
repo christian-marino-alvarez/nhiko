@@ -3,6 +3,12 @@ import { z } from 'zod';
 export const setPayloadSchema = z.object({
   event: z.string().min(1),
   value: z.unknown().optional(),
+  stream: z
+    .custom<ReadableStream>(
+      (val) => typeof val === 'object' && val !== null && 'getReader' in val,
+      { message: 'Debe ser una instancia de ReadableStream' },
+    )
+    .optional(),
 });
 
 export const getPayloadSchema = z.object({
