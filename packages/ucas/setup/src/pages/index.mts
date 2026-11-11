@@ -672,7 +672,11 @@ export class SetupUca extends Uca<SetupBody> {
     });
     this.pulse(CommunicationSignalType.SET, {
       event: 'assistant.listen',
-      value: { language: 'es-ES', continuous: true },
+      value: {
+        language: 'es-ES',
+        continuous: true,
+        deviceId: this.body?.selectedDeviceId,
+      },
     });
     this.pulse(CommunicationSignalType.SET, {
       event: 'navigation.exploring',

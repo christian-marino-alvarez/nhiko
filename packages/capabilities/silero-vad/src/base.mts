@@ -159,6 +159,7 @@ export class SileroVad extends Capability<SileroVadBody> {
   private workerReadyPromise: Promise<boolean> | null = null;
   private resolveWorkerReady: ((ready: boolean) => void) | null = null;
   private mediaStream: MediaStream | null = null;
+  private requestedDeviceId: string | undefined = undefined;
   private audioContext: AudioContext | null = null;
   private workletLoaded: boolean = false;
   private micSource: MediaStreamAudioSourceNode | null = null;
@@ -252,12 +253,16 @@ export class SileroVad extends Capability<SileroVadBody> {
 
     if (!result && typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
       try {
+        const audioConstraints: MediaTrackConstraints = {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          ...(this.requestedDeviceId && this.requestedDeviceId !== 'default'
+            ? { deviceId: { exact: this.requestedDeviceId } }
+            : {}),
+        };
         const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
+          audio: audioConstraints,
         });
         this.mediaStream = stream;
         result = stream;
@@ -349,6 +354,9 @@ export class SileroVad extends Capability<SileroVadBody> {
     const payload = this.extractPayload<SileroVadStartPayload>(signal.value);
     if (payload?.ttsActive !== undefined) {
       this.ttsActive = payload.ttsActive;
+    }
+    if (payload?.deviceId !== undefined) {
+      this.requestedDeviceId = payload.deviceId;
     }
 
     void (async () => {

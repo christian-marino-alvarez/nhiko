@@ -13,9 +13,10 @@ export const mediaDeviceSchema = z.object({
 });
 
 export const mediaStatusSchema = z.object({
-  audio: mediaPermissionStateSchema,
+  audio: mediaPermissionStateSchema.optional(),
   video: mediaPermissionStateSchema.optional(),
   devices: z.array(mediaDeviceSchema).optional(),
+  error: z.string().optional(),
 });
 
 export const mediaQueryPayloadSchema = z.object({

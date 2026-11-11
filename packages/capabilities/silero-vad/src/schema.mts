@@ -7,6 +7,7 @@ export const sileroVadPreparePayloadSchema = z.object({}).optional();
 export const sileroVadStartPayloadSchema = z
   .object({
     ttsActive: z.boolean().optional(),
+    deviceId: z.string().optional(),
   })
   .optional();
 

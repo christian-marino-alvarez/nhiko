@@ -3,9 +3,21 @@
 - **Kind**: Capability (`Capability<MediaBody>`)
 - **ID**: `media`
 - **Package**: `@nhiko/capability-media`
-- **Source Files**: `src/pages/index.mts`, `src/schema.mts`, `src/types.mts`, `src/constants.mts`
+- **Source Files**: `src/base.mts`, `src/pages/index.mts`, `src/engine/offscreen.mts`, `src/schema.mts`, `src/types.mts`, `src/constants.mts`
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.4`
 - **AIM**: Gestionar el hardware multimedia del navegador (permisos de audio/video, enumeración de dispositivos y selección)
+- **Invariants**:
+  - **1 Handler = 1 Pulse**: Cada handler emite estrictamente un único pulso hacia el bus (`SignalType.STATUS`, `SignalType.DEVICES`, `SignalType.SELECTED`, etc.). Se erradican dobles emisiones causadas por llamadas redundantes a `updateDisposition` en la Capability.
+  - **Single Return**: Todos los métodos de la Capability siguen la regla de salida única sin bifurcaciones con retornos tempranos (`return;`).
+  - **Sub-process Decomposition**: `handleRequest` orquesta subprocesos modulares especializados con responsabilidad única:
+    - `isUserMediaSupported()`: Detección limpia de soporte de API nativa en el entorno.
+    - `resolveRequestConstraints(payload)`: Normalización de constraints de medios (`audio`/`video`), deduciendo flags `hasAudio` y `hasVideo`.
+    - `resolveKindFilter(hasAudio, hasVideo)`: Resolución dinámica del filtro de enumeración (`'audio'`, `'video'` o `'all'`).
+    - `requestDeviceAccess(constraints, kindFilter)`: Invocación de `getUserMedia` (audio y/o video), liberación inmediata de tracks y enumeración de periféricos según el medio solicitado.
+    - `releaseMediaStream(stream)`: Detención y descarte seguro de tracks para no retener el hardware.
+    - `executeMediaRequest(payload)`: Composición del estado final `MediaStatus` (`audio?: granted | denied`, `video?: granted | denied`) con blindaje de errores.
+    - `queryPermission(name)`: Consulta no intrusiva de permisos mediante Permissions API (`microphone` o `camera`).
+  - **Lifecycle Symmetrical Cleanup**: En `onInnervated()` se registra el listener nativo de `devicechange` mediante una referencia estable (`this.onDeviceChange`), y se desuscribe limpiamente en `onDenervated()` para evitar fugas de memoria.
 
 ## Signal Contract (`SignalType`)
 - `SignalType.QUERY` = `"media.query"`
@@ -58,4 +70,7 @@
   - Utiliza `navigator.permissions.query({ name: 'microphone' })` para validar el estado de autorización sin forzar modales molestos.
   - Al recibir `media.request`, invoca `navigator.mediaDevices.getUserMedia(constraints)` bajo gesto de usuario, detiene inmediatamente los tracks temporales y enumera los dispositivos con sus etiquetas reales (`MediaDevice.label`).
   - Escucha reactiva a `navigator.mediaDevices.addEventListener('devicechange')` emitiendo `media.device-changed` cuando se conectan o desconectan periféricos de audio.
+- **`src/engine/offscreen.mts` (`OffscreenMedia`)**:
+  - Se ejecuta en el documento Offscreen (`app/offscreen/index.html`) con las razones `['USER_MEDIA']`.
+  - Proporciona acceso a hardware multimedia (`getUserMedia`, `enumerateDevices`) dentro del contexto de fondo aislado para síntesis y captura de audio continua.
 

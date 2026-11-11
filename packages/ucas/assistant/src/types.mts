@@ -88,6 +88,7 @@ export interface AssistantNavigatePayload {
 export interface AssistantListenPayload {
   language?: string;
   continuous?: boolean;
+  deviceId?: string;
 }
 
 export interface AssistantStatusResult {

@@ -287,6 +287,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     this.pulse(HearingSignalType.START, {
       lang: value?.language ?? 'es-ES',
       continuous: value?.continuous ?? true,
+      deviceId: value?.deviceId,
     });
   }
 

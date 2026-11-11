@@ -6,6 +6,8 @@
   "sideEffects": false,
   "exports": {
     "./pages": "./src/pages/index.mts",
+    "./engine/offscreen": "./src/engine/offscreen.mts",
+    "./offscreen": "./src/engine/offscreen.mts",
     "./constants": "./src/constants.mts",
     "./schema": "./src/schema.mts",
     "./types": "./src/types.mts"

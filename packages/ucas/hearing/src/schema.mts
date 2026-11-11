@@ -6,6 +6,7 @@ export const hearingStartPayloadSchema = z
     continuous: z.boolean().optional(),
     interimResults: z.boolean().optional(),
     maxAlternatives: z.number().optional(),
+    deviceId: z.string().optional(),
   })
   .optional();
 

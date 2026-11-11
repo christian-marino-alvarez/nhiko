@@ -74,11 +74,12 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Outputs**: `silero-vad.suitability`, `silero-vad.ready`, `silero-vad.started`, `silero-vad.stopped`, `silero-vad.mode-changed`, `silero-vad.speech-start`, `silero-vad.speech-end`, `silero-vad.barge-in`, `silero-vad.error`
 
 ### [Media](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/media/SUMMARY.md) (`@nhiko/capability-media`)
-- **ID**: `media`
-- **Scopes**: Pages (`./pages`, `./constants`, `./types`, `./schema`)
+- **ID**: `media` (Pages) / `offscreen-media` (Offscreen)
+- **Scopes**: Pages / Offscreen (`./pages`, `./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
 - **AIM**: Gestionar el hardware multimedia del navegador (permisos de audio/video, enumeración de dispositivos y selección de dispositivo preferido)
 - **Inputs**: `media.query` (`handleQuery`), `media.request` (`handleRequest`), `media.list-devices` (`handleListDevices`), `media.select-device` (`handleSelectDevice`)
 - **Outputs**: `media.status` (estado de permisos y dispositivos disponibles), `media.devices`, `media.selected`, `media.device-changed`, `media.error`
+- **Invariants**: 1 Handler = 1 Pulso estricto (eliminando dobles emisiones por `updateDisposition` redundante) y regla de salida única (Single Return) sin bifurcaciones con retornos tempranos.
 
 ### [DocumentPip](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/document-pip/SUMMARY.md) (`@nhiko/capability-document-pip`)
 - **ID**: `document-pip`

@@ -784,6 +784,7 @@ export class HearingUca extends Uca<HearingBody> {
   private requestedContinuous: boolean = DEFAULT_CONTINUOUS;
   private requestedInterimResults: boolean = DEFAULT_INTERIM_RESULTS;
   private requestedMaxAlternatives: number = DEFAULT_MAX_ALTERNATIVES;
+  private requestedDeviceId: string | undefined = undefined;
 
   constructor(id: string = HearingUca.__ID__) {
     super(id);
@@ -841,6 +842,7 @@ export class HearingUca extends Uca<HearingBody> {
     this.requestedContinuous = payload?.continuous ?? DEFAULT_CONTINUOUS;
     this.requestedInterimResults = payload?.interimResults ?? DEFAULT_INTERIM_RESULTS;
     this.requestedMaxAlternatives = payload?.maxAlternatives ?? DEFAULT_MAX_ALTERNATIVES;
+    this.requestedDeviceId = payload?.deviceId;
 
     this.clearResumeTimer();
     this.isListening = true;
@@ -850,6 +852,7 @@ export class HearingUca extends Uca<HearingBody> {
 
     this.pulse(SileroVadSignalType.START, {
       ttsActive: this.currentVadTtsMode,
+      deviceId: this.requestedDeviceId,
     });
   }
 

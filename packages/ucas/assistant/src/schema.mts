@@ -41,6 +41,7 @@ export const assistantNavigatePayloadSchema = z.object({
 export const assistantListenPayloadSchema = z.object({
   language: z.string().optional(),
   continuous: z.boolean().optional(),
+  deviceId: z.string().optional(),
 });
 
 export const assistantStatusResultSchema = z.object({
