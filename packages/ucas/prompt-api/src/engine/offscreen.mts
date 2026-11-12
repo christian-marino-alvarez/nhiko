@@ -704,6 +704,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
       this.pulse(SignalType.INFERRED, inferredRes);
     } catch (err: any) {
+      console.error('[OffscreenPromptApi] ❌ Error en session.prompt:', err?.name, err?.message, err);
       if (err?.name !== 'AbortError') {
         const errRes = {
           operation: 'infer',

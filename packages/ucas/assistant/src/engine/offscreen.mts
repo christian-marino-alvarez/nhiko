@@ -795,6 +795,22 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     });
   }
 
+  @onDispositionEqual('status', 'waiting')
+  private onOffscreenStatusWaiting(): void {
+    const writer = this.body?.activeBridgeWriter;
+    if (writer) {
+      try {
+        void writer.abort('Assistant entered waiting state');
+      } catch {
+        // Ignorar
+      }
+      this.updateDisposition({
+        activeBridgeWriter: null,
+        thoughtPhase: undefined,
+      });
+    }
+  }
+
   @onDispositionChanged<string>('listenLanguage')
   private onOffscreenListenLanguageChanged(lang: string): void {
     if (!lang || this.body?.configuredVoiceLanguage === lang) return;

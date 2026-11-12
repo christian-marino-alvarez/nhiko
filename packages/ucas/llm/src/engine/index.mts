@@ -509,6 +509,8 @@ export class LlmUca extends Uca<LlmBody> {
       lastPrompt: payload?.prompt,
       resolvedDriver: driver,
       resolvedProvider: provider,
+      responseConstraint: payload?.responseConstraint,
+      omitResponseConstraintInput: payload?.omitResponseConstraintInput,
       status: LlmStatus.INFERRING,
     });
   }
@@ -910,6 +912,7 @@ export class LlmUca extends Uca<LlmBody> {
         language: this.body?.language,
         temperature: this.body?.temperature,
         topK: this.body?.topK,
+        force: !this.body?.hasActiveSession,
       });
     }
   }
