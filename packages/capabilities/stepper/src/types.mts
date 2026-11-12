@@ -5,6 +5,7 @@ export interface StepDefinition {
   label: string;
   index: number;
   state?: StepState;
+  icon?: string;
 }
 
 export interface StepperBody {
@@ -19,11 +20,13 @@ export interface RenderPayload {
   containerId: string;
   afterElementId?: string;
   activeStep?: number;
+  allCompleted?: boolean;
   steps?: StepDefinition[];
 }
 
 export interface UpdatePayload {
   activeStep?: number;
+  allCompleted?: boolean;
   stepId?: string;
   state?: StepState;
   steps?: StepDefinition[];
@@ -50,3 +53,4 @@ export interface RemovedResult {
 export interface ErrorPayload {
   message: string;
 }
+

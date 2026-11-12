@@ -327,6 +327,37 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     this.pulse(VoiceSignalType.SPEAK, { text });
   }
 
+  protected override handleThink(signal: Signal): void {
+    const payload = this.extractPayload<AssistantThinkPayload>(signal.value);
+    const promptText = payload?.prompt ?? '';
+    this.updateDisposition({
+      status: 'thinking',
+      thoughtPrompt: promptText,
+    });
+    const stream = new ReadableStream<{ isFinal: boolean; delta: string; accumulated?: string }>({
+      start(controller) {
+        controller.enqueue({
+          isFinal: true,
+          delta: promptText,
+          accumulated: promptText,
+        });
+        controller.close();
+      },
+    });
+
+    this.pulse(LlmSignalType.STREAM, {
+      stream,
+      intent: LlmIntent.CONVERSATIONAL,
+      systemInstruction: this.resolveContextualSystemInstruction(),
+      initialPrompts: this.body?.initialPrompts,
+      language: this.body?.listenLanguage,
+      temperature: DEFAULT_ASSISTANT_TEMPERATURE,
+      topK: DEFAULT_ASSISTANT_TOP_K,
+      responseConstraint: ASSISTANT_RESPONSE_JSON_SCHEMA,
+      omitResponseConstraintInput: true,
+    });
+  }
+
   private resolveContextualSystemInstruction(): string {
     const base =
       this.body?.systemInstruction ?? resolveSystemInstruction(this.body?.listenLanguage);

@@ -100,3 +100,14 @@ export const promptApiErrorResultSchema = z.object({
   code: z.string().optional(),
   requestId: z.string().optional(),
 });
+
+export const promptApiBodySchema = z.object({
+  availability: promptApiAvailabilitySchema.optional(),
+  downloadProgress: z.number().optional(),
+  activeSession: z.any().optional(),
+  systemInstruction: z.string().optional(),
+  initialPromptsSignature: z.string().optional(),
+  sessionLanguage: z.string().optional(),
+  activeAbortController: z.custom<AbortController | null>().optional(),
+  lastError: promptApiErrorResultSchema.optional(),
+});

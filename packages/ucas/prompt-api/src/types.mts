@@ -9,7 +9,11 @@ export type { PromptApiAvailabilityValue };
 export interface PromptApiBody {
   availability?: PromptApiAvailabilityValue;
   downloadProgress?: number;
-  activeSession?: boolean;
+  activeSession?: any;
+  systemInstruction?: string;
+  initialPromptsSignature?: string;
+  sessionLanguage?: string;
+  activeAbortController?: AbortController | null;
   lastError?: PromptApiErrorResult;
 }
 

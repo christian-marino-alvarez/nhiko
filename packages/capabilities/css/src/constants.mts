@@ -10,7 +10,7 @@ export const AIM =
 export const TOKENS_STYLE_ID = 'uca-tokens';
 
 export const GOOGLE_FONTS_STYLESHEET_URL =
-  'https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap';
+  'https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&display=swap';
 
 export const GOOGLE_FONTS_LINK_ID = 'uca-google-fonts';
 
@@ -847,7 +847,7 @@ export const BASE_STYLES = [
   'button[id]:not(:disabled) { cursor: pointer; transition: filter 0.18s ease, transform 0.15s ease, box-shadow 0.18s ease, opacity 0.18s ease; }',
   'button[id]:not(:disabled):hover { filter: brightness(1.12); transform: translateY(-1px); box-shadow: 0 12px 28px -4px rgba(20, 33, 61, 0.45), 0 4px 10px rgba(20, 33, 61, 0.20); }',
   'button[id]:not(:disabled):active { transform: translateY(0); filter: brightness(0.96); }',
-  'button[id]:disabled { background-color: #14213D !important; background-image: none !important; color: #FAF8F5 !important; opacity: 0.85; box-shadow: 0 4px 14px -4px rgba(20, 33, 61, 0.22); }',
+  'button[id]:disabled { background-color: rgba(20, 33, 61, 0.12) !important; background-image: none !important; color: rgba(20, 33, 61, 0.38) !important; border: 1px solid rgba(20, 33, 61, 0.12) !important; box-shadow: none !important; cursor: not-allowed !important; pointer-events: none !important; opacity: 1 !important; }',
   'input:focus-visible, button:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible { outline: auto; }',
   'input:disabled, button:disabled, select:disabled, textarea:disabled { cursor: not-allowed; }',
 ].join(' ');

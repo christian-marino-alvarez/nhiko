@@ -107,6 +107,12 @@ export interface LlmBody {
   activeToolCall?: LlmToolCall;
   tokenUsage?: LlmTokenUsage;
   lastError?: LlmErrorDetail;
+  hasActiveSession?: boolean;
+  isCreatingSession?: boolean;
+  activeStreamExecutionId?: number;
+  activePromptApiStreamReader?: ReadableStreamDefaultReader<string> | null;
+  responseConstraint?: Record<string, unknown>;
+  omitResponseConstraintInput?: boolean;
 }
 
 // Payloads de Entrada

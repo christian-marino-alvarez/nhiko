@@ -212,7 +212,7 @@ export function createJsonStreamDemux(
           if (char === '"') {
             readingKey = false;
             const normKey = keyBuffer.trim().toLowerCase();
-            if (normKey === 'speech') currentKey = 'speech';
+            if (normKey === 'speech' || normKey === 'speak') currentKey = 'speech';
             else if (normKey === 'chat') currentKey = 'chat';
             else if (normKey === 'actions') currentKey = 'actions';
             else currentKey = 'other';

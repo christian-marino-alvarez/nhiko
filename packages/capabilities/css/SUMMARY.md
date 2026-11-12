@@ -41,3 +41,4 @@
 ## Mandatory Invariants
 - **1 Handler = 1 Pulse**: Every `handle*` method must emit at most one `this.pulse(...)` (or `this.updateDispositionBody(...)`, chaining the next pulse in `handleUpdated`).
 - **Single Return**: Every method/function must have at most one `return` statement at the end.
+- **Material Design 3 Button Styling**: `button[id]:disabled` aplica fondo neutro atenuado (`rgba(20, 33, 61, 0.12)`), texto atenuado (`rgba(20, 33, 61, 0.38)`), borde transparente, sin elevación (`box-shadow: none`), `cursor: not-allowed` y `pointer-events: none`, garantizando un estado deshabilitado visualmente inequívoco frente al estado activo brand (`#14213D`).

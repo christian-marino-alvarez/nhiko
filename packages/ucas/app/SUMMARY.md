@@ -22,6 +22,7 @@
 - `PagesTelemetry` (`@nhiko/capability-telemetry/pages`)
 - `OnboardingUca` (`@nhiko/uca-onboarding`)
 - `SetupUca` (`@nhiko/uca-setup`)
+- `PagesAssistantUca` (`@nhiko/uca-assistant/pages`)
 
 ## Signal Reactions (`reactTo`)
 ### Engine context:
@@ -36,23 +37,32 @@
 - `BrowserSignalType.DETECTED` (`"browser.detected"`): Receives full browser snapshot with User Agent and network status, updating disposition body and syncing `browser.online` to Communication
 - `BrowserSignalType.ONLINE` (`"browser.online"`): Updates disposition `online: true` and syncs to Communication
 - `BrowserSignalType.OFFLINE` (`"browser.offline"`): Updates disposition `online: false` and syncs to Communication
+- `communication.set-completed`: Confirmación de persistencia en Session Storage para secuenciar de forma atómica y pura las fases de inicio (`readySyncPhase`: completed -> listen -> exploring -> render) respetando estrictamente 1 pulso por handler
 - `onboarding.rendered`: Notifica que la vista de bienvenida se ha renderizado
 - `onboarding.event`: Evento del usuario en Onboarding (ej. clic en Comenzar) transicionando a Setup
-- `setup.rendered`: Notifica que la vista de configuración se ha renderizado
-- `setup.event`: Evento del usuario en Setup (clic en Comenzar a explorar), transicionando exclusivamente la orquestación a `step: 'ready'`
+- `setup.rendered`: Notifica que la vista de configuración se ha renderizado completamente en el DOM
+- `setup.event`: Evento del usuario en Setup (`start-download`, `continue-step2`, `explore`), coordinando acciones con Assistant y transiciones
 - `setup.request-mic`: Recibe la solicitud de autorización de micrófono emitida desde `SetupUca` tras interacción del usuario
 - `setup.select-device`: Recibe la selección de micrófono preferido desde Setup y sincroniza en Communication
+- `setup.pip-closed`: Recibe la notificación de cierre de Document PiP para informar al asistente
 - `media.status`: Recibe el estado de permisos y dispositivos de hardware desde Capability Media
 - `media.devices`: Recibe la lista actualizada de dispositivos de audio desde Capability Media
+- `assistant.suitability`: Recibe viabilidad de hardware desde Assistant y habilita descarga en Setup
+- `assistant.progress`: Recibe progreso de descarga de modelo; al 100% ejecuta warmup (`assistant.prepare`) con el esquema de pasos
+- `assistant.available`: Confirmación de disponibilidad de Assistant para iniciar descarga (`assistant.download`), blindada con guard reactivo e indicador `isDownloadingModel` para ignorar emisiones duplicadas
+- `assistant.ready`: Confirmación de modelo listo; si no estaba listo previamente (`!modelReady`), actualiza Setup a `model-ready-stepper` e inicia presentación oral (`assistant.think` con `modelo_preparado`), descartando eventos tardíos redundantes que revertirían la fase
+- `assistant.stream`: Primer chunk de stream recibido; marca el paso 1 como completado
+- `assistant.spoken`: Notificación de locución finalizada; desbloquea el botón de acción en Setup según el paso activo (`ready-model` en paso 1, `ready-to-request-mic` en paso 2)
+- `assistant.error`: Error emitido por Assistant; recupera el estado y desbloquea la interfaz de Setup
 
-## Step Orchestration & Language Domain
-- **Owner de Configuración de la Aplicación, Idiomas y Permisos de Hardware Media**: `AppUca` / `PageAppUca` es el único OWNER de la configuración operativa del asistente en la aplicación (`DEFAULT_ASSISTANT_CONFIG`: `policy: 'local-only'`, `intent: 'fast'`), de los idiomas soportados (`SUPPORTED_LANGUAGES`: `['de', 'en', 'es', 'fr', 'ja']`, `DEFAULT_LANGUAGE`: `'es'`) y de la gestión de hardware multimedia a través de `PageMedia` (`@nhiko/capability-media`). Al arrancar el paso de setup (`onStartSetup`), consulta proactivamente el estado previo de permisos vía `media.query` (`navigator.permissions.query({ name: 'microphone' })`). Si el permiso ya fue concedido previamente, `PageMedia` enumera los dispositivos y `PageAppUca` emite `setup.mic-granted` con la lista de `devices`. Si no ha sido concedido, al recibir `setup.request-mic` pulsa `media.request`, delegando en `PageMedia` la invocación de `getUserMedia({ audio: true })`, la detención de tracks y la enumeración de dispositivos reales. Al recibir la selección de dispositivo (`setup.select-device`), persiste `media.selected-audio-device` hacia Session Storage vía `Communication` para que `HearingUca` / `SileroVad` utilice el micrófono elegido. Con el origen de la extensión autorizado (`chrome-extension://<id>`), el documento Offscreen puede instanciar libremente su propio stream persistente con cancelación de eco hardware (`echoCancellation: true`) sin nuevos prompts al usuario. Al recibir `browser.detected` desde Capability Browser, resuelve deterministamente el idioma mediante `resolveSupportedLanguage(context.navigator.language)` y emite el payload canónico `assistantConfig` (`resolveAssistantConfiguration(language)`) hacia `SetupUca` en el pulso `setup.render`.
+## Step Orchestration & Centralized Assistant Controller
+- **Punto Único de Verdad y Orquestación Centralizada de Assistant**: `PageAppUca` centraliza toda la interacción con `PagesAssistantUca` (`assistant.check-suitability`, `assistant.configure`, `assistant.download`, `assistant.prepare`, `assistant.think`). Las vistas (`OnboardingUca`, `SetupUca`, y futuras páginas) son componentes de presentación puros que no conocen ni inervan a Assistant; simplemente renderizan el DOM y emiten sus acciones y eventos de interacción.
+- **Custodia de la Máquina de Estados y Prompts Estructurados**: `PageAppUca` mantiene `buildStateMachine()` (`{ step1, step2, step3 }`) y `formatActionPrompt(action, context)`, garantizando coherencia conversacional continua, directivas de primera persona humana cálida ("yo", "ya estoy listo", "te escucharé"), y contratos de respuesta JSON `{"speak": "..."}` hacia Gemini Nano y Piper VITS.
+- **Owner de Configuración de la Aplicación, Idiomas y Permisos de Hardware Media**: `AppUca` / `PageAppUca` es el único OWNER de la configuración operativa del asistente en la aplicación (`DEFAULT_ASSISTANT_CONFIG`: `policy: 'local-only'`, `intent: 'fast'`), de los idiomas soportados (`SUPPORTED_LANGUAGES`: `['de', 'en', 'es', 'fr', 'ja']`, `DEFAULT_LANGUAGE`: `'es'`) y de la gestión de hardware multimedia a través de `PageMedia` (`@nhiko/capability-media`). Al arrancar el paso de setup (`onStartSetup`), emite `setup.render`, y al recibir `setup.rendered`, consulta compatibilidad con Assistant (`assistant.check-suitability`).
 - **Dominio exclusivo de `PageAppUca`**: Orquestar de forma atómica y puramente reactiva los pasos de la aplicación en la pestaña (`onboarding` -> `setup` -> `ready`), con cero manipulación de DOM directa (sin `innerHTML`, sin selectores DOM y sin inspección de tarjetas):
   - Al entrar en `step: 'onboarding'`, emite `onboarding.render`.
-  - Al completar Onboarding (`onboarding.event`), transiciona a `step: 'setup'` y emite `setup.render` con `{ language, assistantConfig }`.
-  - Al recibir `setup.event`, transiciona a `step: 'ready'` persistiendo `nhiko.setup.completed` y emitiendo `setup.render` con `actionLabel: 'Volver a explorar'`, `{ language, assistantConfig }`.
-  - Cada UCA especializada (`OnboardingUca`, `SetupUca`) es el OWNER exclusivo del montaje y limpieza de su propio contenedor visual.
-  - La apertura de la ventana flotante Document Picture-in-Picture (`document-pip.open`), la actualización del diálogo en vivo (`document-pip.update`), la activación del asistente (`assistant.listen`) y el desbloqueo del modo de exploración web (`navigation.exploring`) son propiedad y dominio exclusivo de **`SetupUca`**.
+  - Al completar Onboarding (`onboarding.event`), transiciona a `step: 'setup'` y emite `setup.render`.
+  - Al recibir `setup.event`, coordina la acción o transiciona a `step: 'ready'` persistiendo `nhiko.setup.completed`, sincronizando la escucha activa (`assistant.listen`) y el modo de exploración (`navigation.exploring: true`) en Session Storage vía `Communication`, y emitiendo `setup.render` con `actionLabel: 'Volver a explorar'`.
 - **Persistencia de sesión**: `PageAppUca` almacena `nhiko.setup.completed` en `localStorage` y en Session Storage al alcanzar el estado listo. Al pulsar el icono de la extensión en la barra de herramientas o recargar la página, se monta directamente en el paso listo (`step: 'ready'`) emitiendo `setup.render` con el botón "Volver a explorar" sin forzar al usuario a pasar nuevamente por onboarding o descargas.
 
 ## Emitted Signals
@@ -62,8 +72,14 @@
 - `BrowserSignalType.DETECT` (`"browser.detect"`): Requests immediate browser snapshot in `onReady()`
 - `onboarding.render`: Pulso para renderizar la bienvenida
 - `setup.render`: Pulso para renderizar la configuración
+- `setup.update`: Pulso para actualizar el estado visual de configuración
 - `setup.mic-granted`: Pulso que notifica a Setup que el micrófono ha sido concedido por el navegador
 - `setup.mic-denied`: Pulso que notifica a Setup que el micrófono ha sido denegado por el usuario o el navegador
+- `assistant.check-suitability`: Consulta viabilidad de hardware a Assistant
+- `assistant.configure`: Configura política e intención del asistente
+- `assistant.download`: Inicia descarga del modelo de IA
+- `assistant.prepare`: Precalienta el modelo con el esquema de pasos
+- `assistant.think`: Solicita inferencia cognitiva en primera persona humana a Assistant
 - `setup.pip-closed`: Pulso emitido a Setup cuando se cierra la ventana flotante Document PiP
 - `document-pip.open`: Pulso para solicitar la apertura de la ventana Document PiP
 - `document-pip.update`: Pulso para actualizar el contenido o la transcripción en Document PiP

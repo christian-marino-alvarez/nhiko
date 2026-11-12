@@ -15,7 +15,6 @@
     "@nhiko/capability-media": "*",
     "@nhiko/capability-stepper": "*",
     "@nhiko/uca-action": "*",
-    "@nhiko/uca-assistant": "*",
     "@nhiko/uca-card": "*",
     "@nhiko/uca-heading": "*",
     "@nhiko/uca-paragraph": "*",

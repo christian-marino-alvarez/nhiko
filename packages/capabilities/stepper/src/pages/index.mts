@@ -6,10 +6,9 @@ import {
 import {
   __ID__,
   AIM,
-  AssistantSignalType,
   DataType,
   DEFAULT_STEPS,
-  SetupSignalType,
+  MATERIAL_ICONS,
   SignalType,
   STEPPER_CONTAINER_ID,
   STEPPER_STYLE_ID,
@@ -43,10 +42,6 @@ export class Stepper extends Capability<StepperBody> {
       SignalType.RENDER,
       SignalType.UPDATE,
       SignalType.REMOVE,
-      AssistantSignalType.DOWNLOAD,
-      AssistantSignalType.READY,
-      SetupSignalType.REQUEST_MIC,
-      SetupSignalType.MIC_GRANTED,
     ],
     aim: {
       description: AIM,
@@ -78,30 +73,6 @@ export class Stepper extends Capability<StepperBody> {
         schema: removePayloadSchema,
         description: 'Eliminar el Stepper del DOM',
         handler: Stepper.prototype.handleRemove,
-      },
-      {
-        signal: AssistantSignalType.DOWNLOAD,
-        type: DataType.BODY,
-        description: 'Reaccionar al inicio de descarga del modelo para activar spinner en paso 1',
-        handler: Stepper.prototype.handleAssistantDownload,
-      },
-      {
-        signal: AssistantSignalType.READY,
-        type: DataType.BODY,
-        description: 'Reaccionar a modelo listo para completar paso 1 y activar paso 2',
-        handler: Stepper.prototype.handleAssistantReady,
-      },
-      {
-        signal: SetupSignalType.REQUEST_MIC,
-        type: DataType.BODY,
-        description: 'Reaccionar a solicitud de micrófono para activar spinner en paso 2',
-        handler: Stepper.prototype.handleRequestMic,
-      },
-      {
-        signal: SetupSignalType.MIC_GRANTED,
-        type: DataType.BODY,
-        description: 'Reaccionar a concesión de micrófono para completar paso 2 y activar paso 3',
-        handler: Stepper.prototype.handleMicGranted,
       },
     ],
     outputs: [
@@ -135,10 +106,11 @@ export class Stepper extends Capability<StepperBody> {
     const containerId = payload?.containerId;
     const afterElementId = payload?.afterElementId;
     const activeStep = payload?.activeStep ?? this.body?.activeStep ?? 1;
+    const allCompleted = payload?.allCompleted ?? (activeStep > (payload?.steps?.length ?? DEFAULT_STEPS.length));
     const steps = payload?.steps ?? this.body?.steps ?? [...DEFAULT_STEPS];
 
     this.ensureStylesMounted();
-    this.mountDom(containerId, afterElementId, steps, activeStep);
+    this.mountDom(containerId, afterElementId, steps, activeStep, allCompleted);
 
     this.updateDisposition({
       containerId,
@@ -161,7 +133,9 @@ export class Stepper extends Capability<StepperBody> {
 
     let nextSteps = payload?.steps ? [...payload.steps] : [...currentSteps];
 
-    if (payload?.stepId && payload?.state) {
+    if (payload?.allCompleted) {
+      nextSteps = nextSteps.map((step) => ({ ...step, state: 'completed' as StepState }));
+    } else if (payload?.stepId && payload?.state) {
       nextSteps = nextSteps.map((step) =>
         step.id === payload.stepId ? { ...step, state: payload.state } : step
       );
@@ -202,38 +176,6 @@ export class Stepper extends Capability<StepperBody> {
       isMounted: false,
     });
     this.pulse(SignalType.REMOVED, { containerId });
-  }
-
-  public handleAssistantDownload(_signal: Signal): void {
-    this.setStepState(1, 'loading');
-    this.pulse(SignalType.UPDATED, {
-      activeStep: 1,
-      steps: this.body?.steps ?? [],
-    });
-  }
-
-  public handleAssistantReady(_signal: Signal): void {
-    this.setStepTransition(1, 'completed', 2, 'active');
-    this.pulse(SignalType.UPDATED, {
-      activeStep: 2,
-      steps: this.body?.steps ?? [],
-    });
-  }
-
-  public handleRequestMic(_signal: Signal): void {
-    this.setStepState(2, 'loading');
-    this.pulse(SignalType.UPDATED, {
-      activeStep: 2,
-      steps: this.body?.steps ?? [],
-    });
-  }
-
-  public handleMicGranted(_signal: Signal): void {
-    this.setStepTransition(2, 'completed', 3, 'active');
-    this.pulse(SignalType.UPDATED, {
-      activeStep: 3,
-      steps: this.body?.steps ?? [],
-    });
   }
 
   private setStepState(stepIndex: number, state: StepState): void {
@@ -299,8 +241,8 @@ export class Stepper extends Capability<StepperBody> {
         min-width: 60px;
       }
       .md3-step-circle {
-        width: 28px;
-        height: 28px;
+        width: 32px;
+        height: 32px;
         border-radius: 50%;
         display: flex;
         align-items: center;
@@ -310,6 +252,11 @@ export class Stepper extends Capability<StepperBody> {
         font-family: inherit;
         transition: all 0.3s cubic-bezier(0.2, 0, 0, 1);
         box-sizing: border-box;
+      }
+      .md3-step-circle svg {
+        width: 16px;
+        height: 16px;
+        display: block;
       }
       .md3-step-label {
         font-size: 11px;
@@ -379,7 +326,8 @@ export class Stepper extends Capability<StepperBody> {
     containerId?: string,
     afterElementId?: string,
     steps: StepDefinition[] = [...DEFAULT_STEPS],
-    activeStep: number = 1
+    activeStep: number = 1,
+    allCompleted: boolean = false
   ): void {
     if (typeof document === 'undefined') return;
     const parent = containerId ? document.getElementById(containerId) : document.body;
@@ -414,9 +362,9 @@ export class Stepper extends Capability<StepperBody> {
     }
 
     const resolvedSteps = steps.map((s) => {
-      if (s.state) return s;
+      if (allCompleted) return { ...s, state: 'completed' as StepState };
       if (s.index < activeStep) return { ...s, state: 'completed' as StepState };
-      if (s.index === activeStep) return { ...s, state: 'active' as StepState };
+      if (s.index === activeStep) return { ...s, state: (s.state === 'loading' ? 'loading' : 'active') as StepState };
       return { ...s, state: 'pending' as StepState };
     });
 
@@ -435,9 +383,11 @@ export class Stepper extends Capability<StepperBody> {
       if (circle) {
         circle.className = `md3-step-circle ${state}`;
         if (state === 'completed') {
-          circle.textContent = '✓';
+          circle.innerHTML = MATERIAL_ICONS.check;
         } else if (state === 'loading') {
           circle.innerHTML = SPINNER_SVG;
+        } else if (step.icon && MATERIAL_ICONS[step.icon]) {
+          circle.innerHTML = MATERIAL_ICONS[step.icon];
         } else {
           circle.textContent = String(step.index);
         }

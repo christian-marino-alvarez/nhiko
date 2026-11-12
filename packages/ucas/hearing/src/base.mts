@@ -280,8 +280,7 @@ class EchoCancelTransformer implements Transformer<SpeechRecognitionSegmentEvent
           const hasExplicitStop = words.some(
             (word) => EchoCancelTransformer.INTENTIONAL_STOP_COMMANDS.has(word) && !ttsWords.has(word)
           );
-          const hasSubstantialPhrase = words.length >= 3;
-          isBargeIn = hasExplicitStop || hasSubstantialPhrase;
+          isBargeIn = hasExplicitStop;
 
           if (isBargeIn) {
             this.isAssistantSpeaking = false;
@@ -848,7 +847,7 @@ export class HearingUca extends Uca<HearingBody> {
     this.isListening = true;
     this.pendingStart = true;
     this.isWebSpeechSuspended = false;
-    this.currentVadTtsMode = this.echoCancel.isSpeaking();
+    this.currentVadTtsMode = this.currentVadTtsMode || this.echoCancel.isSpeaking();
 
     this.pulse(SileroVadSignalType.START, {
       ttsActive: this.currentVadTtsMode,

@@ -1,6 +1,7 @@
 import {
   Uca,
   onDispositionEqual,
+  onDispositionChanged,
   type Cooky,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
@@ -16,17 +17,6 @@ import { Action } from '@nhiko/uca-action/pages';
 import { SignalType as ActionSignalType } from '@nhiko/uca-action/types';
 import { Stepper } from '@nhiko/capability-stepper/pages';
 import { SignalType as StepperSignalType } from '@nhiko/capability-stepper/constants';
-import { PagesAssistantUca } from '@nhiko/uca-assistant/pages';
-import {
-  SignalType as AssistantSignalType,
-  DataType as AssistantDataType,
-} from '@nhiko/uca-assistant/constants';
-import type {
-  AssistantSuitabilityResult,
-  AssistantProgressResult,
-  AssistantAvailableResult,
-  AssistantStreamResult,
-} from '@nhiko/uca-assistant/types';
 import { DocumentPip } from '@nhiko/capability-document-pip/pages';
 import {
   SignalType as DocumentPipSignalType,
@@ -36,13 +26,17 @@ import {
   openPayloadSchema as documentPipOpenPayloadSchema,
   updatePayloadSchema as documentPipUpdatePayloadSchema,
 } from '@nhiko/capability-document-pip/schema';
+import { DeviceSelector } from '@nhiko/capability-device-selector/pages';
 import {
-  Communication,
-  SignalType as CommunicationSignalType,
-  DataType as CommunicationDataType,
-} from '@nhiko/capability-communication/pages';
-import type { ChangedPayload } from '@nhiko/capability-communication/types';
-import type { TranscriptDelta } from '@nhiko/uca-hearing/types';
+  SignalType as DeviceSelectorSignalType,
+  DataType as DeviceSelectorDataType,
+} from '@nhiko/capability-device-selector/constants';
+import {
+  renderPayloadSchema as deviceSelectorRenderPayloadSchema,
+  updatePayloadSchema as deviceSelectorUpdatePayloadSchema,
+  removePayloadSchema as deviceSelectorRemovePayloadSchema,
+  changePayloadSchema as deviceSelectorChangePayloadSchema,
+} from '@nhiko/capability-device-selector/schema';
 import type { MediaDevice } from '@nhiko/capability-media/types';
 import {
   __ID__,
@@ -55,21 +49,34 @@ import {
   DEFAULT_TITLE,
   DEFAULT_MESSAGE,
   DEFAULT_ACTION_LABEL,
+  DEFAULT_EXPLORING_TITLE,
+  STEP1_MESSAGE,
+  STEP1_READY_MESSAGE,
+  STEP2_MIC_MESSAGE,
+  STEP2_MIC_GRANTED_MESSAGE,
+  STEP3_EXPLORING_MESSAGE,
+  STEP3_PIP_CLOSED_MESSAGE,
+  DEFAULT_SETUP_STEPS,
   NHIKO_LOGO_DATA_URI,
   PARAGRAPH_TRANSITIONS,
   ACTION_TRANSITIONS,
-  CLICK_TRANSITIONS,
+  STEPPER_TRANSITIONS,
+  HEADING_TRANSITIONS,
+  SetupStatus,
 } from '../constants.mts';
 import {
   setupBodySchema,
   setupRenderPayloadSchema,
+  setupUpdatePayloadSchema,
   setupEventPayloadSchema,
+  type SetupStep,
 } from '../schema.mts';
 import {
   DataType,
   SignalType,
   type SetupBody,
   type SetupRenderPayload,
+  type SetupUpdatePayload,
 } from '../types.mts';
 
 export class SetupUca extends Uca<SetupBody> {
@@ -84,10 +91,11 @@ export class SetupUca extends Uca<SetupBody> {
     },
     reactTo: [
       SignalType.RENDER,
+      SignalType.UPDATE,
       SignalType.PIP_CLOSED,
       DocumentPipSignalType.OPENED,
       DocumentPipSignalType.CLOSED,
-      CommunicationSignalType.CHANGED,
+      DocumentPipSignalType.ERROR,
       CardSignalType.CREATED,
       PictureSignalType.CREATED,
       HeadingSignalType.CREATED,
@@ -99,12 +107,10 @@ export class SetupUca extends Uca<SetupBody> {
       ActionSignalType.CREATED,
       ActionSignalType.UPDATED,
       ActionSignalType.EVENT,
-      AssistantSignalType.SUITABILITY,
-      AssistantSignalType.PROGRESS,
-      AssistantSignalType.AVAILABLE,
-      AssistantSignalType.READY,
-      AssistantSignalType.STREAM,
-      AssistantSignalType.SPOKEN,
+      DeviceSelectorSignalType.RENDERED,
+      DeviceSelectorSignalType.UPDATED,
+      DeviceSelectorSignalType.REMOVED,
+      DeviceSelectorSignalType.CHANGE,
       SignalType.MIC_GRANTED,
       SignalType.MIC_DENIED,
     ],
@@ -115,6 +121,13 @@ export class SetupUca extends Uca<SetupBody> {
         schema: setupRenderPayloadSchema,
         description: 'Solicitar renderizado del panel de configuración',
         handler: SetupUca.prototype.handleRender,
+      },
+      {
+        signal: SignalType.UPDATE,
+        type: DataType.UPDATE_PAYLOAD,
+        schema: setupUpdatePayloadSchema,
+        description: 'Actualizar estado visual del panel de configuración desde App',
+        handler: SetupUca.prototype.handleUpdate,
       },
       {
         signal: SignalType.PIP_CLOSED,
@@ -135,46 +148,10 @@ export class SetupUca extends Uca<SetupBody> {
         handler: SetupUca.prototype.handleDocumentPipOpened,
       },
       {
-        signal: CommunicationSignalType.CHANGED,
-        type: CommunicationDataType.CHANGED_PAYLOAD,
-        description: 'Recibir cambios de Session Storage para actualizar Document PiP',
-        handler: SetupUca.prototype.handleCommunicationChanged,
-      },
-      {
-        signal: AssistantSignalType.SUITABILITY,
-        type: AssistantDataType.SUITABILITY_RESULT,
-        description: 'Reaccionar al informe de idoneidad y viabilidad de hardware emitido por el asistente',
-        handler: SetupUca.prototype.handleAssistantSuitability,
-      },
-      {
-        signal: AssistantSignalType.PROGRESS,
-        type: AssistantDataType.PROGRESS_RESULT,
-        description: 'Reaccionar al progreso de descarga o preparación del asistente',
-        handler: SetupUca.prototype.handleAssistantProgress,
-      },
-      {
-        signal: AssistantSignalType.AVAILABLE,
-        type: AssistantDataType.AVAILABLE_RESULT,
-        description: 'Reaccionar a la disponibilidad del asistente',
-        handler: SetupUca.prototype.handleAssistantAvailable,
-      },
-      {
-        signal: AssistantSignalType.READY,
-        type: AssistantDataType.READY_RESULT,
-        description: 'Reaccionar a la confirmación de modelo listo para uso',
-        handler: SetupUca.prototype.handleAssistantReady,
-      },
-      {
-        signal: AssistantSignalType.STREAM,
-        type: AssistantDataType.STREAM_RESULT,
-        description: 'Reaccionar al stream emitido por el asistente',
-        handler: SetupUca.prototype.handleAssistantStream,
-      },
-      {
-        signal: AssistantSignalType.SPOKEN,
-        type: AssistantDataType.SPOKEN_RESULT,
-        description: 'Reaccionar a la finalización de la locución del asistente',
-        handler: SetupUca.prototype.handleAssistantSpoken,
+        signal: DocumentPipSignalType.ERROR,
+        type: DocumentPipDataType.ERROR_RESULT,
+        description: 'Error al abrir ventana Document PiP, permitir reintentar',
+        handler: SetupUca.prototype.handleDocumentPipError,
       },
       {
         signal: SignalType.MIC_GRANTED,
@@ -203,7 +180,7 @@ export class SetupUca extends Uca<SetupBody> {
       {
         signal: HeadingSignalType.CREATED,
         type: DataType.BODY,
-        description: 'Encabezado creado en el DOM, continuar con párrafo',
+        description: 'Encabezado creado en el DOM, continuar con Stepper',
         handler: SetupUca.prototype.handleHeadingCreated,
       },
       {
@@ -227,7 +204,7 @@ export class SetupUca extends Uca<SetupBody> {
       {
         signal: ParagraphSignalType.CREATED,
         type: DataType.BODY,
-        description: 'Párrafo creado en el DOM, montar contenedor de progreso y continuar con botón de acción',
+        description: 'Párrafo creado en el DOM, continuar con botón de acción',
         handler: SetupUca.prototype.handleParagraphCreated,
       },
       {
@@ -239,13 +216,13 @@ export class SetupUca extends Uca<SetupBody> {
       {
         signal: ActionSignalType.CREATED,
         type: DataType.BODY,
-        description: 'Botón de acción creado en el DOM, iniciar comprobación de compatibilidad con asistente',
+        description: 'Botón de acción creado en el DOM, finalizar montaje',
         handler: SetupUca.prototype.handleActionCreated,
       },
       {
         signal: ActionSignalType.UPDATED,
         type: DataType.BODY,
-        description: 'Botón de acción actualizado en el DOM, avanzar al siguiente estado reactivo',
+        description: 'Botón de acción actualizado en el DOM',
         handler: SetupUca.prototype.handleActionUpdated,
       },
       {
@@ -253,6 +230,31 @@ export class SetupUca extends Uca<SetupBody> {
         type: DataType.EVENT_CONTEXT,
         description: 'Capturar interacción con el botón de acción y emitir setup.event',
         handler: SetupUca.prototype.handleActionEvent,
+      },
+      {
+        signal: DeviceSelectorSignalType.RENDERED,
+        type: DataType.BODY,
+        description: 'Selector de dispositivos renderizado en el DOM, continuar con botón de acción',
+        handler: SetupUca.prototype.handleDeviceSelectorRendered,
+      },
+      {
+        signal: DeviceSelectorSignalType.UPDATED,
+        type: DataType.BODY,
+        description: 'Selector de dispositivos actualizado en el DOM',
+        handler: SetupUca.prototype.handleDeviceSelectorUpdated,
+      },
+      {
+        signal: DeviceSelectorSignalType.REMOVED,
+        type: DataType.BODY,
+        description: 'Selector de dispositivos removido del DOM, continuar con paso de exploración',
+        handler: SetupUca.prototype.handleDeviceSelectorRemoved,
+      },
+      {
+        signal: DeviceSelectorSignalType.CHANGE,
+        type: DeviceSelectorDataType.CHANGE_PAYLOAD,
+        schema: deviceSelectorChangePayloadSchema,
+        description: 'Dispositivo de micrófono seleccionado por el usuario en el dropdown',
+        handler: SetupUca.prototype.handleDeviceSelected,
       },
     ],
     outputs: [
@@ -304,7 +306,7 @@ export class SetupUca extends Uca<SetupBody> {
       {
         signal: ActionSignalType.UPDATE,
         type: DataType.BODY,
-        description: 'Actualizar el botón de acción según la fase (carga de modelo / continuar / micrófono / explorar)',
+        description: 'Actualizar el botón de acción según la fase',
       },
       {
         signal: SignalType.RENDERED,
@@ -316,7 +318,7 @@ export class SetupUca extends Uca<SetupBody> {
         signal: SignalType.EVENT,
         type: DataType.EVENT_CONTEXT,
         schema: setupEventPayloadSchema,
-        description: 'Notificar eventos de interacción en el panel de configuración',
+        description: 'Notificar eventos de interacción en el panel de configuración hacia App',
       },
       {
         signal: SignalType.REQUEST_MIC,
@@ -326,27 +328,12 @@ export class SetupUca extends Uca<SetupBody> {
       {
         signal: SignalType.SELECT_DEVICE,
         type: DataType.SELECT_DEVICE_PAYLOAD,
-        description: 'Notificar selección de dispositivo de entrada de micrófono',
+        description: 'Notificar selección de dispositivo de entrada de micrófono hacia App',
       },
       {
-        signal: AssistantSignalType.CHECK_SUITABILITY,
-        type: AssistantDataType.CHECK_SUITABILITY_PAYLOAD,
-        description: 'Consultar al asistente por la viabilidad de hardware del navegador/PC',
-      },
-      {
-        signal: AssistantSignalType.CONFIGURE,
-        type: AssistantDataType.CONFIGURE_PAYLOAD,
-        description: 'Configurar intención y política del asistente',
-      },
-      {
-        signal: AssistantSignalType.DOWNLOAD,
-        type: AssistantDataType.DOWNLOAD_PAYLOAD,
-        description: 'Iniciar la descarga del modelo de IA',
-      },
-      {
-        signal: AssistantSignalType.PREPARE,
-        type: AssistantDataType.PREPARE_PAYLOAD,
-        description: 'Iniciar preparación del asistente',
+        signal: SignalType.PIP_CLOSED,
+        type: DataType.BODY,
+        description: 'Notificar a App que la ventana Document PiP se ha cerrado',
       },
       {
         signal: DocumentPipSignalType.OPEN,
@@ -361,9 +348,22 @@ export class SetupUca extends Uca<SetupBody> {
         description: 'Actualizar diálogo o transcripción en Document PiP',
       },
       {
-        signal: CommunicationSignalType.SET,
-        type: CommunicationDataType.SET_PAYLOAD,
-        description: 'Sincronizar eventos hacia Session Storage (assistant.listen, navigation.exploring)',
+        signal: DeviceSelectorSignalType.RENDER,
+        type: DeviceSelectorDataType.RENDER_PAYLOAD,
+        schema: deviceSelectorRenderPayloadSchema,
+        description: 'Renderizar el selector de dispositivos de entrada de audio en Material Design 3',
+      },
+      {
+        signal: DeviceSelectorSignalType.UPDATE,
+        type: DeviceSelectorDataType.UPDATE_PAYLOAD,
+        schema: deviceSelectorUpdatePayloadSchema,
+        description: 'Actualizar opciones o selección del selector de dispositivos',
+      },
+      {
+        signal: DeviceSelectorSignalType.REMOVE,
+        type: DeviceSelectorDataType.REMOVE_PAYLOAD,
+        schema: deviceSelectorRemovePayloadSchema,
+        description: 'Remover el selector de dispositivos del DOM',
       },
     ],
   };
@@ -379,27 +379,64 @@ export class SetupUca extends Uca<SetupBody> {
       this.addToCatalog(Heading, { source: `${this.id}:${Heading.__ID__}` }),
       this.addToCatalog(Stepper, { source: `${this.id}:${Stepper.__ID__}` }),
       this.addToCatalog(Paragraph, { source: `${this.id}:${Paragraph.__ID__}` }),
+      this.addToCatalog(DeviceSelector, { source: `${this.id}:${DeviceSelector.__ID__}` }),
       this.addToCatalog(Action, { source: `${this.id}:${Action.__ID__}` }),
-      this.addToCatalog(PagesAssistantUca, { source: `${this.id}:${PagesAssistantUca.__ID__}` }),
       this.addToCatalog(DocumentPip, { source: `${this.id}:${DocumentPip.__ID__}` }),
-      this.addToCatalog(Communication, { source: `${this.id}:${Communication.__ID__}` }),
     ];
   }
 
   private handleRender(signal: Signal): void {
     const payload = this.extractPayload<SetupRenderPayload>(signal.value) ?? {};
+    const isReExplore = (payload.actionLabel ?? DEFAULT_ACTION_LABEL) === 'Volver a explorar';
+    const isPipActive =
+      typeof window !== 'undefined' &&
+      Boolean((window as unknown as { documentPictureInPicture?: { window?: unknown } }).documentPictureInPicture?.window);
+    const initialSteps = DEFAULT_SETUP_STEPS.map((s) => ({
+      ...s,
+      done: isReExplore ? true : s.done,
+      status: isReExplore ? ('success' as const) : s.status,
+    }));
     this.updateDisposition({
       parentTo: payload.parentTo ?? DEFAULT_PARENT_TO,
-      title: payload.title ?? DEFAULT_TITLE,
-      message: payload.message ?? DEFAULT_MESSAGE,
+      title: payload.title ?? (isReExplore ? DEFAULT_EXPLORING_TITLE : DEFAULT_TITLE),
+      message: payload.message ?? (isReExplore ? (isPipActive ? STEP3_EXPLORING_MESSAGE : STEP3_PIP_CLOSED_MESSAGE) : DEFAULT_MESSAGE),
       actionLabel: payload.actionLabel ?? DEFAULT_ACTION_LABEL,
-      language: payload.language ?? payload.assistantConfig?.language,
-      assistantConfig: payload.assistantConfig,
-      status: 'rendering-card',
+      language: payload.language,
+      currentStepId: isReExplore ? 'explore' : 'model',
+      steps: initialSteps,
+      isPipActive: isReExplore ? isPipActive : false,
+      status: SetupStatus.RENDERING_CARD,
     });
   }
 
-  @onDispositionEqual('status', 'rendering-card')
+  private handleUpdate(signal: Signal): void {
+    const payload = this.extractPayload<SetupUpdatePayload>(signal.value);
+    console.log('[SetupUca] 📥 Actualización de estado recibida desde App:', payload);
+    if (payload?.status) {
+      this.updateDisposition({
+        status: payload.status,
+        ...(payload.currentStepId ? { currentStepId: payload.currentStepId } : {}),
+        ...(payload.activeStep ? { activeStep: payload.activeStep } : {}),
+        ...(payload.message ? { message: payload.message } : {}),
+        ...(payload.title ? { title: payload.title } : {}),
+        ...(payload.actionLabel ? { actionLabel: payload.actionLabel } : {}),
+        ...(payload.devices ? { devices: payload.devices } : {}),
+        ...(payload.selectedDeviceId ? { selectedDeviceId: payload.selectedDeviceId } : {}),
+      });
+    }
+  }
+
+  private updateStepState(stepId: string, updates: Partial<SetupStep>): SetupStep[] {
+    const currentSteps = this.body?.steps ?? [...DEFAULT_SETUP_STEPS];
+    const updatedSteps = currentSteps.map((step) => {
+      const isTarget = step.id === stepId;
+      const nextStep = isTarget ? { ...step, ...updates } : step;
+      return nextStep;
+    });
+    return updatedSteps;
+  }
+
+  @onDispositionEqual('status', SetupStatus.RENDERING_CARD)
   private onRenderCard(): void {
     const parentTo = this.body?.parentTo ?? DEFAULT_PARENT_TO;
     this.pulse(CardSignalType.RENDER, {
@@ -418,7 +455,7 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
-  @onDispositionEqual('status', 'rendering-logo')
+  @onDispositionEqual('status', SetupStatus.RENDERING_LOGO)
   private onRenderLogo(): void {
     this.pulse(PictureSignalType.RENDER, {
       elementId: LOGO_ELEMENT_ID,
@@ -435,7 +472,7 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
-  @onDispositionEqual('status', 'rendering-heading')
+  @onDispositionEqual('status', SetupStatus.RENDERING_HEADING)
   private onRenderHeading(): void {
     this.pulse(HeadingSignalType.RENDER, {
       elementId: HEADING_ELEMENT_ID,
@@ -449,17 +486,18 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
-  @onDispositionEqual('status', 'rendering-stepper')
+  @onDispositionEqual('status', SetupStatus.RENDERING_STEPPER)
   private onRenderStepper(): void {
     const isReExplore = this.body?.actionLabel === 'Volver a explorar';
     this.pulse(StepperSignalType.RENDER, {
       containerId: CARD_ELEMENT_ID,
       afterElementId: HEADING_ELEMENT_ID,
       activeStep: isReExplore ? 3 : 1,
+      allCompleted: isReExplore,
     });
   }
 
-  @onDispositionEqual('status', 'rendering-paragraph')
+  @onDispositionEqual('status', SetupStatus.RENDERING_PARAGRAPH)
   private onRenderParagraph(): void {
     this.pulse(ParagraphSignalType.RENDER, {
       elementId: PARAGRAPH_ELEMENT_ID,
@@ -472,125 +510,94 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
-  @onDispositionEqual('status', 'rendering-action')
+  @onDispositionEqual('status', SetupStatus.RENDERING_ACTION)
   private onRenderAction(): void {
     const isReExplore = this.body?.actionLabel === 'Volver a explorar';
+    const isPipActive = Boolean(this.body?.isPipActive);
     this.pulse(ActionSignalType.RENDER, {
       elementId: ACTION_ELEMENT_ID,
       parentTo: `#${CARD_ELEMENT_ID}`,
-      content: isReExplore ? 'Volver a explorar' : 'Comprobando compatibilidad...',
+      content: isReExplore
+        ? (isPipActive ? 'Ventana flotante activa' : 'Volver a explorar')
+        : 'Comprobando compatibilidad...',
+      icon: isReExplore ? 'picture_in_picture_alt' : undefined,
+      iconPosition: isReExplore ? 'start' : undefined,
+      disabled: isReExplore ? isPipActive : true,
       qualities: {
-        surface: isReExplore ? 'brand' : 'muted',
+        surface: isReExplore ? (isPipActive ? 'muted' : 'brand') : 'muted',
         textColor: 'dark',
         shape: 'full',
       },
       attributes: {
-        disabled: isReExplore ? undefined : 'true',
+        disabled: (isReExplore ? isPipActive : true) ? 'true' : undefined,
       },
       events: ['click'],
     });
   }
 
-  @onDispositionEqual('status', 'checking-suitability')
-  private onCheckingSuitability(): void {
-    console.log('[SetupUca] Solicitando verificación de compatibilidad a Assistant...');
-    this.pulse(AssistantSignalType.CHECK_SUITABILITY, {});
+  @onDispositionEqual('status', SetupStatus.MOUNTED)
+  private onMounted(): void {
+    console.log('[SetupUca] Vista renderizada y montada completamente. Emitiendo setup.rendered hacia App...');
+    this.pulse(SignalType.RENDERED, {});
   }
 
-  @onDispositionEqual('status', 'compatible-paragraph')
+  @onDispositionEqual('status', SetupStatus.COMPATIBLE_PARAGRAPH)
   private onCompatibleParagraph(): void {
     console.log('[SetupUca] Actualizando párrafo con compatibilidad confirmada...');
     this.pulse(ParagraphSignalType.UPDATE, this.resolveCompatibleParagraphPayload());
   }
 
-  @onDispositionEqual('status', 'compatible-action')
+  @onDispositionEqual('status', SetupStatus.COMPATIBLE_ACTION)
   private onCompatibleAction(): void {
     console.log('[SetupUca] Actualizando botón a Comenzar carga de modelo...');
     this.pulse(ActionSignalType.UPDATE, this.resolveCompatibleActionPayload());
   }
 
-  @onDispositionEqual('status', 'start-download-action')
+  @onDispositionEqual('status', SetupStatus.START_DOWNLOAD_ACTION)
   private onStartDownloadAction(): void {
     console.log('[SetupUca] Cambiando botón a estado de descarga...');
     this.pulse(ActionSignalType.UPDATE, this.resolveDownloadingActionPayload());
   }
 
-  @onDispositionEqual('status', 'start-download-paragraph')
+  @onDispositionEqual('status', SetupStatus.START_DOWNLOAD_PARAGRAPH)
   private onStartDownloadParagraph(): void {
     console.log('[SetupUca] Actualizando párrafo con inicio de descarga de modelo...');
     this.pulse(ParagraphSignalType.UPDATE, this.resolveDownloadParagraphPayload());
   }
 
-  @onDispositionEqual('status', 'configuring-assistant')
-  private onConfiguringAssistant(): void {
-    console.log('[SetupUca] Transmitiendo configuración del asistente provista por App...');
-    const config = this.body?.assistantConfig ?? {
-      policy: 'local-only',
-      intent: 'fast',
-      language: this.body?.language ?? 'es',
-    };
-    this.pulse(AssistantSignalType.CONFIGURE, config);
+  @onDispositionEqual('status', SetupStatus.START_DOWNLOAD_STEPPER)
+  private onStartDownloadStepper(): void {
+    console.log('[SetupUca] Actualizando Stepper a estado de carga en paso 1...');
+    this.pulse(StepperSignalType.UPDATE, {
+      stepId: 'model',
+      state: 'loading',
+    });
   }
 
-  @onDispositionEqual('status', 'downloading-model')
-  private onDownloadingModel(): void {
-    console.log('[SetupUca] Iniciando comando de descarga del modelo...');
-    this.pulse(AssistantSignalType.DOWNLOAD, {});
+  @onDispositionEqual('status', SetupStatus.MODEL_READY_STEPPER)
+  private onModelReadyStepper(): void {
+    console.log('[SetupUca] Actualizando Stepper con paso 1 completado...');
+    this.pulse(StepperSignalType.UPDATE, {
+      stepId: 'model',
+      state: 'completed',
+    });
   }
 
-  @onDispositionEqual('status', 'model-ready-paragraph')
+  @onDispositionEqual('status', SetupStatus.MODEL_READY_PARAGRAPH)
   private onModelReadyParagraph(): void {
     console.log('[SetupUca] Actualizando párrafo con modelo preparado...');
     this.pulse(ParagraphSignalType.UPDATE, this.resolveReadyParagraphPayload());
   }
 
-  @onDispositionEqual('status', 'model-ready-action')
+  @onDispositionEqual('status', SetupStatus.MODEL_READY_ACTION)
   private onModelReadyAction(): void {
-    console.log('[SetupUca] Activando botón Continuar...');
-    this.pulse(ActionSignalType.UPDATE, this.resolveReadyActionPayload());
-  }
-
-  @onDispositionEqual('status', 'mic-heading')
-  private onMicHeading(): void {
-    console.log('[SetupUca] Actualizando encabezado para paso de micrófono...');
-    this.pulse(HeadingSignalType.UPDATE, {
-      elementId: HEADING_ELEMENT_ID,
-      content: 'Acceso al micrófono',
-    });
-  }
-
-  @onDispositionEqual('status', 'mic-paragraph')
-  private onMicParagraph(): void {
-    console.log('[SetupUca] Actualizando párrafo para paso de micrófono...');
-    this.pulse(ParagraphSignalType.UPDATE, {
-      elementId: PARAGRAPH_ELEMENT_ID,
-      content: 'Nhiko necesita acceso al micrófono para interactuar por voz. Haz clic en el botón para conceder el permiso.',
-    });
-  }
-
-  @onDispositionEqual('status', 'mic-action')
-  private onMicAction(): void {
-    console.log('[SetupUca] Configurando botón para solicitar permiso de micrófono...');
+    console.log('[SetupUca] Configurando botón Continuar (deshabilitado durante locución)...');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
-      content: 'Permitir micrófono',
-      qualities: {
-        surface: 'brand' as const,
-        textColor: 'dark' as const,
-        shape: 'full' as const,
-      },
-      attributes: {
-        disabled: undefined,
-      },
-    });
-  }
-
-  @onDispositionEqual('status', 'requesting-mic-action')
-  private onRequestingMicAction(): void {
-    console.log('[SetupUca] Cambiando botón a estado de solicitud de permiso...');
-    this.pulse(ActionSignalType.UPDATE, {
-      elementId: ACTION_ELEMENT_ID,
-      content: 'Solicitando permiso...',
+      content: 'Continuar',
+      icon: 'arrow_forward',
+      iconPosition: 'end',
+      disabled: true,
       qualities: {
         surface: 'muted' as const,
         textColor: 'dark' as const,
@@ -602,42 +609,138 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
-  @onDispositionEqual('status', 'requesting-mic')
+  @onDispositionEqual('status', SetupStatus.READY_MODEL)
+  private onReadyModel(): void {
+    console.log('[SetupUca] Habilitando botón Continuar...');
+    this.pulse(ActionSignalType.UPDATE, this.resolveReadyActionPayload());
+  }
+
+  @onDispositionEqual('status', SetupStatus.MIC_STEPPER)
+  private onMicStepper(): void {
+    console.log('[SetupUca] Actualizando Stepper para paso 2 (micrófono)...');
+    this.pulse(StepperSignalType.UPDATE, {
+      activeStep: 2,
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.MIC_HEADING)
+  private onMicHeading(): void {
+    console.log('[SetupUca] Actualizando encabezado para paso de presentación y micrófono...');
+    this.pulse(HeadingSignalType.UPDATE, {
+      elementId: HEADING_ELEMENT_ID,
+      content: 'Presentación y Micrófono',
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.MIC_PARAGRAPH)
+  private onMicParagraph(): void {
+    console.log('[SetupUca] Actualizando párrafo para paso de micrófono...');
+    this.pulse(ParagraphSignalType.UPDATE, {
+      elementId: PARAGRAPH_ELEMENT_ID,
+      content: STEP2_MIC_MESSAGE,
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.MIC_ACTION)
+  private onMicAction(): void {
+    console.log('[SetupUca] Configurando botón para solicitar permiso de micrófono (bloqueado durante locución)...');
+    this.pulse(ActionSignalType.UPDATE, {
+      elementId: ACTION_ELEMENT_ID,
+      content: 'Permitir micrófono',
+      icon: 'mic',
+      iconPosition: 'start',
+      disabled: true,
+      qualities: {
+        surface: 'muted' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: 'true',
+      },
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.REQUESTING_MIC_ACTION)
+  private onRequestingMicAction(): void {
+    console.log('[SetupUca] Cambiando botón a estado de solicitud de permiso...');
+    this.pulse(ActionSignalType.UPDATE, {
+      elementId: ACTION_ELEMENT_ID,
+      content: 'Solicitando permiso...',
+      icon: 'mic',
+      iconPosition: 'start',
+      disabled: true,
+      qualities: {
+        surface: 'muted' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: 'true',
+      },
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.REQUESTING_MIC)
   private onRequestingMic(): void {
     console.log('[SetupUca] Solicitando a App que gestione la autorización de micrófono...');
     this.pulse(SignalType.REQUEST_MIC, {});
   }
 
-  @onDispositionEqual('status', 'mic-granted-paragraph')
-  private onMicGrantedParagraph(): void {
-    console.log('[SetupUca] Micrófono concedido, actualizando párrafo...');
-    const devices = this.body?.devices ?? [];
-    const defaultDevice = devices.find((d) => d.isDefault) ?? devices[0];
-    const deviceName = defaultDevice?.label ? ` (${defaultDevice.label})` : '';
-    this.pulse(ParagraphSignalType.UPDATE, {
-      elementId: PARAGRAPH_ELEMENT_ID,
-      content: `¡Micrófono configurado correctamente!${deviceName} Todo está listo para comenzar a usar Nhiko.`,
+  @onDispositionEqual('status', SetupStatus.MIC_GRANTED_STEPPER)
+  private onMicGrantedStepper(): void {
+    console.log('[SetupUca] Actualizando Stepper con paso 2 completado...');
+    this.pulse(StepperSignalType.UPDATE, {
+      activeStep: 2,
+      stepId: 'mic',
+      state: 'completed',
     });
   }
 
-  @onDispositionEqual('status', 'mic-granted-action')
+  @onDispositionEqual('status', SetupStatus.MIC_GRANTED_PARAGRAPH)
+  private onMicGrantedParagraph(): void {
+    console.log('[SetupUca] Micrófono concedido, actualizando párrafo...');
+    this.pulse(ParagraphSignalType.UPDATE, {
+      elementId: PARAGRAPH_ELEMENT_ID,
+      content: STEP2_MIC_GRANTED_MESSAGE,
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.RENDERING_DEVICE_SELECTOR)
+  private onRenderDeviceSelector(): void {
+    console.log('[SetupUca] Renderizando selector de dispositivos de micrófono...');
+    const devices = this.body?.devices ?? [];
+    const defaultDevice = devices.find((d) => d.isDefault) ?? devices[0];
+    const selectedDeviceId = this.body?.selectedDeviceId ?? defaultDevice?.deviceId;
+    this.pulse(DeviceSelectorSignalType.RENDER, {
+      containerId: CARD_ELEMENT_ID,
+      afterElementId: PARAGRAPH_ELEMENT_ID,
+      devices,
+      selectedDeviceId,
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.MIC_GRANTED_ACTION)
   private onMicGrantedAction(): void {
-    console.log('[SetupUca] Activando botón Comenzar a explorar...');
+    console.log('[SetupUca] Configurando botón Comenzar a explorar (bloqueado durante locución)...');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
       content: 'Comenzar a explorar',
+      icon: 'picture_in_picture_alt',
+      iconPosition: 'start',
+      disabled: true,
       qualities: {
-        surface: 'brand' as const,
+        surface: 'muted' as const,
         textColor: 'dark' as const,
         shape: 'full' as const,
       },
       attributes: {
-        disabled: undefined,
+        disabled: 'true',
       },
     });
   }
 
-  @onDispositionEqual('status', 'mic-denied-paragraph')
+  @onDispositionEqual('status', SetupStatus.MIC_DENIED_PARAGRAPH)
   private onMicDeniedParagraph(): void {
     console.log('[SetupUca] Permiso de micrófono denegado, actualizando párrafo...');
     this.pulse(ParagraphSignalType.UPDATE, {
@@ -646,12 +749,53 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
-  @onDispositionEqual('status', 'mic-denied-action')
+  @onDispositionEqual('status', SetupStatus.MIC_DENIED_ACTION)
   private onMicDeniedAction(): void {
-    console.log('[SetupUca] Configurando botón para reintentar permiso de micrófono...');
+    console.log('[SetupUca] Configurando botón para reintentar permiso de micrófono (bloqueado durante locución)...');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
       content: 'Reintentar permiso',
+      icon: 'mic',
+      iconPosition: 'start',
+      disabled: true,
+      qualities: {
+        surface: 'muted' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: 'true',
+      },
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.REMOVING_DEVICE_SELECTOR)
+  private onRemovingDeviceSelector(): void {
+    console.log('[SetupUca] Removiendo selector de dispositivos antes de la exploración...');
+    this.pulse(DeviceSelectorSignalType.REMOVE, {
+      containerId: CARD_ELEMENT_ID,
+    });
+  }
+
+  @onDispositionChanged<string | undefined>('selectedDeviceId')
+  private onSelectedDeviceIdChanged(): void {
+    const deviceId = this.body?.selectedDeviceId;
+    if (deviceId) {
+      console.log('[SetupUca] 🎙️ Sincronizando dispositivo seleccionado hacia App:', deviceId);
+      this.pulse(SignalType.SELECT_DEVICE, { deviceId });
+    }
+  }
+
+  @onDispositionEqual('status', SetupStatus.READY_TO_REQUEST_MIC)
+  private onReadyToRequestMic(): void {
+    console.log('[SetupUca] Locución completada. Habilitando botón de micrófono...');
+    const isDenied = this.body?.micGranted === false;
+    this.pulse(ActionSignalType.UPDATE, {
+      elementId: ACTION_ELEMENT_ID,
+      content: isDenied ? 'Reintentar permiso' : 'Permitir micrófono',
+      icon: 'mic',
+      iconPosition: 'start',
+      disabled: false,
       qualities: {
         surface: 'brand' as const,
         textColor: 'dark' as const,
@@ -663,12 +807,148 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
-  @onDispositionEqual('status', 're-explore-action')
+  @onDispositionEqual('status', SetupStatus.READY_TO_EXPLORE)
+  private onReadyToExplore(): void {
+    console.log('[SetupUca] Locución completada. Evaluando estado del botón...');
+    const exploreStep = this.body?.steps?.find((s) => s.id === 'explore');
+    const isError = exploreStep?.status === 'error';
+    const isReExplore = exploreStep?.done && exploreStep?.status === 'success';
+    const isPipActive = Boolean(this.body?.isPipActive);
+
+    let content = 'Comenzar a explorar';
+    let icon = 'picture_in_picture_alt';
+    let disabled = false;
+    let surface: 'brand' | 'muted' = 'brand';
+
+    if (isPipActive) {
+      content = 'Ventana flotante activa';
+      disabled = true;
+      surface = 'muted';
+    } else if (isError) {
+      content = 'Reintentar apertura';
+      icon = 'refresh';
+    } else if (isReExplore) {
+      content = 'Volver a explorar';
+    }
+
+    this.pulse(ActionSignalType.UPDATE, {
+      elementId: ACTION_ELEMENT_ID,
+      content,
+      icon,
+      iconPosition: 'start',
+      disabled,
+      qualities: {
+        surface,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: disabled ? 'true' : undefined,
+      },
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.EXPLORE_STEPPER)
+  private onExploreStepper(): void {
+    console.log('[SetupUca] Actualizando Stepper para paso 3 (explorar)...');
+    this.pulse(StepperSignalType.UPDATE, {
+      activeStep: 3,
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.EXPLORE_HEADING)
+  private onExploreHeading(): void {
+    console.log('[SetupUca] Actualizando encabezado para exploración...');
+    this.pulse(HeadingSignalType.UPDATE, {
+      elementId: HEADING_ELEMENT_ID,
+      content: DEFAULT_EXPLORING_TITLE,
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.EXPLORING_STEPPER)
+  private onExploringStepper(): void {
+    console.log('[SetupUca] Actualizando Stepper con todos los pasos completados...');
+    this.pulse(StepperSignalType.UPDATE, {
+      allCompleted: true,
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.EXPLORING_HEADING)
+  private onExploringHeading(): void {
+    console.log('[SetupUca] Actualizando encabezado a Modo Exploración...');
+    this.pulse(HeadingSignalType.UPDATE, {
+      elementId: HEADING_ELEMENT_ID,
+      content: DEFAULT_EXPLORING_TITLE,
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.EXPLORING_PARAGRAPH)
+  private onExploringParagraph(): void {
+    console.log('[SetupUca] Actualizando párrafo con ventana flotante activa...');
+    this.pulse(ParagraphSignalType.UPDATE, {
+      elementId: PARAGRAPH_ELEMENT_ID,
+      content: STEP3_EXPLORING_MESSAGE,
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.EXPLORING_ACTION)
+  private onExploringAction(): void {
+    console.log('[SetupUca] Deshabilitando botón mientras la ventana flotante está activa...');
+    this.pulse(ActionSignalType.UPDATE, {
+      elementId: ACTION_ELEMENT_ID,
+      content: 'Ventana flotante activa',
+      icon: 'picture_in_picture_alt',
+      iconPosition: 'start',
+      disabled: true,
+      qualities: {
+        surface: 'muted' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: 'true',
+      },
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.PIP_CLOSED_PARAGRAPH)
+  private onPipClosedParagraph(): void {
+    console.log('[SetupUca] Actualizando párrafo tras cierre de PiP...');
+    this.pulse(ParagraphSignalType.UPDATE, {
+      elementId: PARAGRAPH_ELEMENT_ID,
+      content: STEP3_PIP_CLOSED_MESSAGE,
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.PIP_CLOSED_ACTION)
+  private onPipClosedAction(): void {
+    console.log('[SetupUca] Habilitando botón para Volver a explorar...');
+    this.pulse(ActionSignalType.UPDATE, {
+      elementId: ACTION_ELEMENT_ID,
+      content: 'Volver a explorar',
+      icon: 'picture_in_picture_alt',
+      iconPosition: 'start',
+      disabled: false,
+      qualities: {
+        surface: 'brand' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: undefined,
+      },
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.RE_EXPLORE_ACTION)
   private onReExploreAction(): void {
     console.log('[SetupUca] Reactivando botón para volver a explorar...');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
       content: 'Volver a explorar',
+      icon: 'picture_in_picture_alt',
+      iconPosition: 'start',
+      disabled: false,
       qualities: {
         surface: 'brand' as const,
         textColor: 'dark' as const,
@@ -680,102 +960,118 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
-  @onDispositionEqual('status', 'completed')
-  private onCompleted(): void {
-    console.log(
-      '[SetupUca] Botón Comenzar a explorar pulsado por el usuario: abriendo PiP e iniciando escucha activa'
-    );
-    const presentationText = this.body?.streamText;
+  @onDispositionEqual('status', SetupStatus.PIP_ERROR_PARAGRAPH)
+  private onPipErrorParagraph(): void {
+    console.log('[SetupUca] Error al abrir PiP: actualizando párrafo...');
+    this.pulse(ParagraphSignalType.UPDATE, {
+      elementId: PARAGRAPH_ELEMENT_ID,
+      content: 'No se pudo abrir la ventana flotante de búsqueda. Puedes pulsar en Reintentar para volver a probar.',
+    });
+  }
 
+  @onDispositionEqual('status', SetupStatus.PIP_ERROR_ACTION)
+  private onPipErrorAction(): void {
+    console.log('[SetupUca] Configurando botón para reintentar apertura de PiP...');
+    this.pulse(ActionSignalType.UPDATE, {
+      elementId: ACTION_ELEMENT_ID,
+      content: 'Reintentar apertura',
+      icon: 'refresh',
+      iconPosition: 'start',
+      disabled: false,
+      qualities: {
+        surface: 'brand' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: undefined,
+      },
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.OPENING_PIP)
+  private onOpeningPip(): void {
+    console.log('[SetupUca] Abriendo ventana flotante Document PiP...');
     this.pulse(DocumentPipSignalType.OPEN, {
       width: 380,
       height: 480,
-      ...(presentationText ? { assistantGreeting: presentationText } : {}),
-    });
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'assistant.listen',
-      value: {
-        language: 'es-ES',
-        continuous: true,
-        deviceId: this.body?.selectedDeviceId,
-      },
-    });
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'navigation.exploring',
-      value: { exploring: true, timestamp: Date.now() },
-    });
-
-    this.pulse(SignalType.EVENT, {
-      action: 'click',
-      elementId: ACTION_ELEMENT_ID,
-      presentationText,
     });
   }
 
   private handleDocumentPipOpened(): void {
     console.log('[SetupUca] Ventana Document PiP abierta correctamente');
+    this.updateDisposition({
+      isPipActive: true,
+      steps: this.updateStepState('explore', { done: true, status: 'success' }),
+      status: SetupStatus.EXPLORING_STEPPER,
+      pipOpenedPending: true,
+    });
+  }
+
+  @onDispositionEqual('pipOpenedPending', true)
+  private onPipOpenedEvent(): void {
+    console.log('[SetupUca] Setup completado: emitiendo setup.event hacia App');
+    this.pulse(SignalType.EVENT, {
+      action: 'explore',
+      elementId: ACTION_ELEMENT_ID,
+    });
   }
 
   private handlePipClosed(): void {
-    console.log('[SetupUca] Ventana Document PiP cerrada, transitando a re-explore-action');
+    console.log('[SetupUca] Ventana Document PiP cerrada');
     this.updateDisposition({
-      status: 're-explore-action',
+      isPipActive: false,
+      status: SetupStatus.PIP_CLOSED_PARAGRAPH,
+      pipClosed: true,
     });
   }
 
-  private handleCommunicationChanged(signal: Signal): void {
-    const payload = signal.value as ChangedPayload | undefined;
-    if (payload?.event === 'assistant.transcript') {
-      const chunk = payload.value as TranscriptDelta;
-      this.pulse(DocumentPipSignalType.UPDATE, {
-        transcriptChunk: chunk,
-        statusText: '🎙️ Escuchando...',
-      });
-    } else if (payload?.event === 'assistant.stream') {
-      const streamVal = payload.value as
-        | { chunk?: string; accumulated?: string; done?: boolean }
-        | undefined;
-      if (streamVal?.accumulated !== undefined) {
-        this.pulse(DocumentPipSignalType.UPDATE, {
-          assistantText: streamVal.accumulated,
-          statusText: streamVal.done ? '🎙️ Escuchando...' : '💬 Respondiendo...',
-        });
-      }
-    }
+  @onDispositionEqual('pipClosed', true)
+  private onPipClosedSync(): void {
+    console.log('[SetupUca] Notificando PIP_CLOSED hacia App...');
+    this.pulse(SignalType.PIP_CLOSED, {});
   }
 
   private handleCardCreated(): void {
-    this.updateDisposition({
-      status: 'rendering-logo',
-    });
+    if (this.body?.status === SetupStatus.RENDERING_CARD) {
+      this.updateDisposition({
+        status: SetupStatus.RENDERING_LOGO,
+      });
+    }
   }
 
   private handleLogoCreated(): void {
-    this.updateDisposition({
-      status: 'rendering-heading',
-    });
+    if (this.body?.status === SetupStatus.RENDERING_LOGO) {
+      this.updateDisposition({
+        status: SetupStatus.RENDERING_HEADING,
+      });
+    }
   }
 
   private handleHeadingCreated(): void {
-    this.updateDisposition({
-      status: 'rendering-stepper',
-    });
+    if (this.body?.status === SetupStatus.RENDERING_HEADING) {
+      this.updateDisposition({
+        status: SetupStatus.RENDERING_STEPPER,
+      });
+    }
   }
 
   private handleStepperRendered(): void {
-    this.updateDisposition({
-      status: 'rendering-paragraph',
-    });
+    if (this.body?.status === SetupStatus.RENDERING_STEPPER) {
+      this.updateDisposition({
+        status: SetupStatus.RENDERING_PARAGRAPH,
+      });
+    }
   }
 
   private handleStepperUpdated(): void {
-    // Stepper actualizado en el DOM
+    const nextStatus = STEPPER_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
+    this.updateDisposition({
+      status: nextStatus,
+    });
   }
 
   private handleHeadingUpdated(): void {
-    const HEADING_TRANSITIONS: Record<string, string> = {
-      'mic-heading': 'mic-paragraph',
-    };
     const nextStatus = HEADING_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
     this.updateDisposition({
       status: nextStatus,
@@ -783,9 +1079,11 @@ export class SetupUca extends Uca<SetupBody> {
   }
 
   private handleParagraphCreated(): void {
-    this.updateDisposition({
-      status: 'rendering-action',
-    });
+    if (this.body?.status === SetupStatus.RENDERING_PARAGRAPH) {
+      this.updateDisposition({
+        status: SetupStatus.RENDERING_ACTION,
+      });
+    }
   }
 
   private handleParagraphUpdated(): void {
@@ -795,11 +1093,44 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
-  private handleActionCreated(): void {
-    const isReExplore = this.body?.actionLabel === 'Volver a explorar';
+  private handleDeviceSelectorRendered(): void {
+    if (this.body?.status === SetupStatus.RENDERING_DEVICE_SELECTOR) {
+      this.updateDisposition({
+        status: SetupStatus.MIC_GRANTED_ACTION,
+      });
+    }
+  }
+
+  private handleDeviceSelectorUpdated(): void {
+    // Selector de dispositivos actualizado
+  }
+
+  private handleDeviceSelectorRemoved(): void {
     this.updateDisposition({
-      status: isReExplore ? 'ready-to-explore' : 'checking-suitability',
+      currentStepId: 'explore',
+      status: SetupStatus.EXPLORE_STEPPER,
     });
+  }
+
+  private handleDeviceSelected(signal: Signal): void {
+    const payload = this.extractPayload<{ deviceId: string; label?: string }>(signal.value);
+    const deviceId = payload?.deviceId;
+    console.log('[SetupUca] 🎙️ Dispositivo seleccionado por el usuario en UI:', deviceId);
+    this.updateDisposition({
+      selectedDeviceId: deviceId,
+    });
+  }
+
+  private handleActionCreated(): void {
+    if (this.body?.status === SetupStatus.RENDERING_ACTION) {
+      const isReExplore = this.body?.actionLabel === 'Volver a explorar';
+      const isPipActive = Boolean(this.body?.isPipActive);
+      this.updateDisposition({
+        status: isReExplore
+          ? (isPipActive ? SetupStatus.EXPLORING_ACTIVE : SetupStatus.READY_TO_EXPLORE)
+          : SetupStatus.MOUNTED,
+      });
+    }
   }
 
   private handleActionUpdated(): void {
@@ -809,77 +1140,72 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
-  private handleAssistantSuitability(signal: Signal): void {
-    const payload = this.extractPayload<AssistantSuitabilityResult>(signal.value);
-    console.log('[SetupUca] Idoneidad de hardware recibida de Assistant:', payload);
-    this.updateDisposition({
-      suitability: payload,
-      status: 'compatible-paragraph',
-    });
-  }
+  private handleActionEvent(): void {
+    const currentStatus = this.body?.status ?? '';
+    console.log('[SetupUca] Interacción de botón detectada en estado:', currentStatus);
 
-  private handleAssistantProgress(signal: Signal): void {
-    const payload = this.extractPayload<AssistantProgressResult>(signal.value);
-    this.updateDisposition({
-      modelProgress: payload?.percentage ?? 0,
-    });
-  }
-
-  private handleAssistantAvailable(signal: Signal): void {
-    const payload = this.extractPayload<AssistantAvailableResult>(signal.value);
-    const AVAILABLE_TRANSITIONS: Record<string, string> = {
-      'configuring-assistant': 'downloading-model',
-    };
-    const nextStatus = AVAILABLE_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
-    this.updateDisposition({
-      modelAvailable: payload?.available,
-      status: nextStatus,
-    });
-  }
-
-  private handleAssistantReady(_signal: Signal): void {
-    const READY_ELIGIBLE_STATUSES = ['configuring-assistant', 'downloading-model'];
-    const shouldAdvance = READY_ELIGIBLE_STATUSES.includes(this.body?.status ?? '');
-    this.updateDisposition({
-      status: shouldAdvance ? 'model-ready-paragraph' : this.body?.status,
-      modelReady: true,
-    });
-  }
-
-  private handleAssistantStream(signal: Signal): void {
-    const payload = this.extractPayload<AssistantStreamResult>(signal.value);
-    const rawText = payload?.accumulated ?? payload?.chunk ?? '';
-    const cleanText = rawText
-      .replace(/^(?:¡?\s*(?:ajá|aja|ah|eh)\s*[!,.:]?\s*)+/gi, '')
-      .replace(/[«»“”"']/g, '')
-      .trim();
-
-    this.updateDisposition({
-      streamText: cleanText,
-    });
-
-    if (cleanText) {
-      if (typeof document !== 'undefined') {
-        const paragraphEl = document.getElementById(PARAGRAPH_ELEMENT_ID);
-        if (paragraphEl) {
-          paragraphEl.textContent = `"${cleanText}"`;
+    switch (currentStatus) {
+      case SetupStatus.READY_TO_DOWNLOAD:
+        this.updateDisposition({
+          status: SetupStatus.START_DOWNLOAD_ACTION,
+          actionEventPending: 'start-download',
+        });
+        break;
+      case SetupStatus.READY_MODEL:
+        this.pulse(SignalType.EVENT, { action: 'continue-step2' });
+        break;
+      case SetupStatus.READY_TO_REQUEST_MIC:
+        this.updateDisposition({
+          status: SetupStatus.REQUESTING_MIC_ACTION,
+        });
+        break;
+      case SetupStatus.READY_TO_EXPLORE: {
+        const isPipOpen =
+          Boolean(this.body?.isPipActive) ||
+          (typeof window !== 'undefined' &&
+            Boolean(
+              (window as unknown as { documentPictureInPicture?: { window?: unknown } })
+                .documentPictureInPicture?.window
+            ));
+        if (isPipOpen) {
+          this.updateDisposition({
+            isPipActive: true,
+            status: SetupStatus.EXPLORING_ACTIVE,
+          });
+        } else if (this.body?.currentStepId === 'explore' || this.body?.steps?.every((s) => s.done)) {
+          this.updateDisposition({
+            status: SetupStatus.OPENING_PIP,
+          });
+        } else {
+          this.updateDisposition({
+            status: SetupStatus.REMOVING_DEVICE_SELECTOR,
+          });
         }
-        const headingEl = document.getElementById(HEADING_ELEMENT_ID);
-        if (headingEl && headingEl.textContent !== '¡Todo listo!') {
-          headingEl.textContent = '¡Todo listo!';
-        }
+        break;
       }
+      case SetupStatus.PIP_CLOSED_ACTION:
+      case SetupStatus.RE_EXPLORE_ACTION:
+      case SetupStatus.PIP_ERROR_ACTION:
+        this.updateDisposition({
+          status: SetupStatus.OPENING_PIP,
+        });
+        break;
+      default:
+        break;
     }
   }
 
-  private handleAssistantSpoken(_signal: Signal): void {
-    console.log('[SetupUca] 🔊 Notificación de locución del asistente completada.');
+  @onDispositionEqual('actionEventPending', 'start-download')
+  private onStartDownloadEvent(): void {
+    console.log('[SetupUca] Despachando evento start-download hacia App...');
+    this.pulse(SignalType.EVENT, { action: 'start-download' });
   }
 
-  private handleActionEvent(_signal: Signal): void {
-    const nextStatus = CLICK_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
+  private handleDocumentPipError(signal: Signal): void {
+    console.error('[SetupUca] ⚠️ Error al abrir Document PiP:', signal.value);
     this.updateDisposition({
-      status: nextStatus,
+      steps: this.updateStepState('explore', { done: false, status: 'error' }),
+      status: SetupStatus.PIP_ERROR_PARAGRAPH,
     });
   }
 
@@ -891,8 +1217,10 @@ export class SetupUca extends Uca<SetupBody> {
     this.updateDisposition({
       micGranted: true,
       devices,
-      selectedDeviceId: defaultDevice?.deviceId,
-      status: 'mic-granted-paragraph',
+      selectedDeviceId: this.body?.selectedDeviceId ?? defaultDevice?.deviceId,
+      currentStepId: 'mic',
+      steps: this.updateStepState('mic', { done: true, status: 'success' }),
+      status: SetupStatus.MIC_GRANTED_STEPPER,
     });
   }
 
@@ -900,21 +1228,26 @@ export class SetupUca extends Uca<SetupBody> {
     console.log('[SetupUca] Permiso de micrófono denegado');
     this.updateDisposition({
       micGranted: false,
-      status: 'mic-denied-paragraph',
+      currentStepId: 'mic',
+      steps: this.updateStepState('mic', { done: false, status: 'error' }),
+      status: SetupStatus.MIC_DENIED_PARAGRAPH,
     });
   }
 
   private resolveCompatibleParagraphPayload() {
     return {
       elementId: PARAGRAPH_ELEMENT_ID,
-      content: 'Tu equipo es compatible con la IA local de Nhiko.',
+      content: STEP1_MESSAGE,
     };
   }
 
   private resolveCompatibleActionPayload() {
     return {
       elementId: ACTION_ELEMENT_ID,
-      content: 'Comenzar carga de modelo',
+      content: 'Iniciar configuración de Nhiko',
+      icon: 'person',
+      iconPosition: 'start',
+      disabled: false,
       qualities: {
         surface: 'brand' as const,
         textColor: 'dark' as const,
@@ -927,10 +1260,12 @@ export class SetupUca extends Uca<SetupBody> {
   }
 
   private resolveDownloadingActionPayload() {
-    const isReadily = this.body?.suitability?.promptApiStatus === 'readily';
     return {
       elementId: ACTION_ELEMENT_ID,
-      content: isReadily ? 'Configurando modelo...' : 'Descargando modelo...',
+      content: 'Configurando...',
+      icon: 'person',
+      iconPosition: 'start' as const,
+      disabled: true,
       qualities: {
         surface: 'muted' as const,
         textColor: 'dark' as const,
@@ -943,19 +1278,16 @@ export class SetupUca extends Uca<SetupBody> {
   }
 
   private resolveDownloadParagraphPayload() {
-    const isReadily = this.body?.suitability?.promptApiStatus === 'readily';
     return {
       elementId: PARAGRAPH_ELEMENT_ID,
-      content: isReadily
-        ? 'Configurando modelo para su uso óptimo...'
-        : 'Descargando e inicializando modelo de IA local...',
+      content: STEP1_MESSAGE,
     };
   }
 
   private resolveReadyParagraphPayload() {
     return {
       elementId: PARAGRAPH_ELEMENT_ID,
-      content: '¡Modelo preparado para su uso óptimo! Nhiko está listo para ayudarte.',
+      content: STEP1_READY_MESSAGE,
     };
   }
 
@@ -963,6 +1295,9 @@ export class SetupUca extends Uca<SetupBody> {
     return {
       elementId: ACTION_ELEMENT_ID,
       content: this.body?.actionLabel ?? DEFAULT_ACTION_LABEL,
+      icon: 'arrow_forward',
+      iconPosition: 'end',
+      disabled: false,
       qualities: {
         surface: 'brand' as const,
         textColor: 'dark' as const,

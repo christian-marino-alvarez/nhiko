@@ -780,15 +780,45 @@ export class Piper extends Capability<PiperBody> {
   }
 
   /**
-   * Suavizado cosenoidal de 5 ms en extremos del PCM para eliminar micro-clics de cruce por cero
-   * entre frases sintetizadas consecutivas.
+   * Suavizado de bordes y desvanecimiento respiratorio (release) para eliminar:
+   * 1. Clics de cruce por cero y transitorios de ataque (fade-in Hann de 6 ms).
+   * 2. Zumbidos metálicos, vibrato y ringing residual del vocoder HiFi-GAN en EOS (fade-out cosenoidal de 32 ms).
+   * 3. Ruido de fondo o DC offset residual en la cola activa mediante recorte adaptativo.
    */
   private static applyEdgeMicroFade(pcm: Float32Array, sampleRate: number): void {
-    const fadeSamples = Math.min(Math.floor(sampleRate * 0.005), Math.floor(pcm.length / 4));
-    for (let i = 0; i < fadeSamples; i += 1) {
-      const gain = 0.5 * (1 - Math.cos((Math.PI * i) / fadeSamples));
+    if (pcm.length < 32) return;
+
+    // 1. Recorte de ruido de fondo / DC offset residual en la cola activa
+    let lastActive = pcm.length - 1;
+    while (lastActive > 0 && Math.abs(pcm[lastActive]) < 0.005) {
+      pcm[lastActive] = 0;
+      lastActive -= 1;
+    }
+
+    // 2. Ataque suave de 6 ms para evitar clics de cruce por cero iniciales
+    const attackSamples = Math.min(Math.floor(sampleRate * 0.006), Math.floor(pcm.length / 4));
+    for (let i = 0; i < attackSamples; i += 1) {
+      const gain = 0.5 * (1 - Math.cos((Math.PI * i) / attackSamples));
       pcm[i] *= gain;
-      pcm[pcm.length - 1 - i] *= gain;
+    }
+
+    // 3. Desvanecimiento respiratorio (release) de 32 ms en la cola activa
+    // Absorbe completamente el timbre metálico / calambre del vocoder HiFi-GAN en EOS
+    const releaseDurationMs = 0.032;
+    const releaseSamples = Math.min(Math.floor(sampleRate * releaseDurationMs), Math.floor(pcm.length / 3));
+    const startRelease = Math.max(0, lastActive - releaseSamples + 1);
+
+    for (let i = 0; i < releaseSamples; i += 1) {
+      const idx = startRelease + i;
+      if (idx < pcm.length) {
+        const gain = 0.5 * (1 + Math.cos((Math.PI * i) / releaseSamples));
+        pcm[idx] *= gain;
+      }
+    }
+
+    // Asegurar que cualquier muestra posterior a la cola activa quede a cero absoluto
+    for (let i = lastActive + 1; i < pcm.length; i += 1) {
+      pcm[i] = 0;
     }
   }
 

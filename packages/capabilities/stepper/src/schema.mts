@@ -7,6 +7,7 @@ export const stepDefinitionSchema = z.object({
   label: z.string(),
   index: z.number().int().min(1),
   state: stepStateSchema.optional(),
+  icon: z.string().optional(),
 });
 
 export const stepperBodySchema = z.object({
@@ -21,11 +22,13 @@ export const renderPayloadSchema = z.object({
   containerId: z.string(),
   afterElementId: z.string().optional(),
   activeStep: z.number().int().min(1).optional(),
+  allCompleted: z.boolean().optional(),
   steps: z.array(stepDefinitionSchema).optional(),
 });
 
 export const updatePayloadSchema = z.object({
   activeStep: z.number().int().min(1).optional(),
+  allCompleted: z.boolean().optional(),
   stepId: z.string().optional(),
   state: stepStateSchema.optional(),
   steps: z.array(stepDefinitionSchema).optional(),
@@ -52,3 +55,4 @@ export const removedResultSchema = z.object({
 export const errorPayloadSchema = z.object({
   message: z.string(),
 });
+

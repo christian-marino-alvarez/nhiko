@@ -8,12 +8,12 @@ import {
   Communication,
   SignalType as CommunicationSignalType,
   DataType as CommunicationDataType,
-  writeSignal,
 } from '@nhiko/capability-communication/engine';
 import {
   __ID__,
   SignalType,
   DataType,
+  DEFAULT_PROMPT_API_BODY,
 } from '../constants.mjs';
 import {
   promptApiCheckAvailabilityPayloadSchema,
@@ -55,8 +55,6 @@ export class PromptApiUca extends Uca<PromptApiBody> {
   static readonly AIM: string =
     'Orquestar peticiones a Chrome Built-in AI LanguageModel desde Service Worker hacia Offscreen';
 
-  private unsubscribeListeners: Array<() => void> = [];
-
   protected override catalog(): Cooky {
     return [
       this.addToCatalog(Communication, { source: `${this.id}:${Communication.__ID__}` }),
@@ -66,6 +64,7 @@ export class PromptApiUca extends Uca<PromptApiBody> {
   static override disposition: Disposition<PromptApiBody> = {
     aim: {
       description: PromptApiUca.AIM,
+      body: DEFAULT_PROMPT_API_BODY,
     },
     reactTo: [
       SignalType.CHECK_AVAILABILITY,
@@ -190,94 +189,109 @@ export class PromptApiUca extends Uca<PromptApiBody> {
   }
 
   private setupResponseListeners(): void {
-    const unsubAvail = Communication.addSignalListener<PromptApiAvailabilityResult>(
+    Communication.addSignalListener<PromptApiAvailabilityResult>(
       'prompt-api.availability',
       (res) => {
         this.pulse(SignalType.AVAILABILITY, res);
       },
     );
 
-    const unsubProg = Communication.addSignalListener<PromptApiProgressResult>(
+    Communication.addSignalListener<PromptApiProgressResult>(
       'prompt-api.progress',
       (res) => {
         this.pulse(SignalType.PROGRESS, res);
       },
     );
 
-    const unsubCreated = Communication.addSignalListener<PromptApiSessionCreatedResult>(
+    Communication.addSignalListener<PromptApiSessionCreatedResult>(
       'prompt-api.session-created',
       (res) => {
         this.pulse(SignalType.SESSION_CREATED, res);
       },
     );
 
-    const unsubInf = Communication.addSignalListener<PromptApiInferredResult>(
+    Communication.addSignalListener<PromptApiInferredResult>(
       'prompt-api.inferred',
       (res) => {
         this.pulse(SignalType.INFERRED, res);
       },
     );
 
-    const unsubStreamed = Communication.addSignalListener<PromptApiStreamedResult>(
+    Communication.addSignalListener<PromptApiStreamedResult>(
       'prompt-api.streamed',
       (res) => {
         this.pulse(SignalType.STREAMED, res);
       },
     );
 
-    const unsubErr = Communication.addSignalListener<PromptApiErrorResult>(
+    Communication.addSignalListener<PromptApiErrorResult>(
       'prompt-api.error',
       (res) => {
         this.pulse(SignalType.ERROR, res);
       },
-    );
-
-    this.unsubscribeListeners.push(
-      unsubAvail,
-      unsubProg,
-      unsubCreated,
-      unsubInf,
-      unsubStreamed,
-      unsubErr,
     );
   }
 
   // --- Handlers de entrada (1 Handler = 1 Acción / Pulso) ---
 
   private handleCheckAvailability(signal: Signal): void {
-    void writeSignal('prompt-api.request.check-availability', { timestamp: Date.now() });
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'prompt-api.request.check-availability',
+      value: { timestamp: Date.now() },
+    });
   }
 
   private handleDownload(signal: Signal): void {
-    void writeSignal('prompt-api.request.download', { timestamp: Date.now() });
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'prompt-api.request.download',
+      value: { timestamp: Date.now() },
+    });
   }
 
   private handleCreateSession(signal: Signal): void {
     const payload = this.extractPayload<PromptApiCreateSessionPayload>(signal.value);
-    void writeSignal('prompt-api.request.create-session', payload ?? {});
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'prompt-api.request.create-session',
+      value: payload ?? {},
+    });
   }
 
   private handleInfer(signal: Signal): void {
     const payload = this.extractPayload<PromptApiInferPayload>(signal.value);
-    void writeSignal('prompt-api.request.infer', payload ?? {});
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'prompt-api.request.infer',
+      value: payload ?? {},
+    });
   }
 
   private handleStream(signal: Signal): void {
     const payload = this.extractPayload<PromptApiStreamPayload>(signal.value);
-    void writeSignal('prompt-api.request.stream', payload ?? {});
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'prompt-api.request.stream',
+      value: payload ?? {},
+    });
   }
 
   private handleAppend(signal: Signal): void {
     const payload = this.extractPayload<PromptApiAppendPayload>(signal.value);
-    void writeSignal('prompt-api.request.append', payload ?? {});
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'prompt-api.request.append',
+      value: payload ?? {},
+    });
   }
 
   private handleAbort(signal: Signal): void {
-    void writeSignal('prompt-api.request.abort', { timestamp: Date.now() });
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'prompt-api.request.abort',
+      value: { timestamp: Date.now() },
+    });
   }
 
   private handleDestroy(signal: Signal): void {
-    void writeSignal('prompt-api.request.destroy', { timestamp: Date.now() });
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'prompt-api.request.destroy',
+      value: { timestamp: Date.now() },
+    });
   }
 }
 

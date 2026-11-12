@@ -1,5 +1,17 @@
 import { z } from 'zod';
-import { assistantConfigurePayloadSchema } from '@nhiko/uca-assistant/schema';
+
+export const setupStepStatusSchema = z.enum(['waiting', 'error', 'success']);
+export type SetupStepStatus = z.infer<typeof setupStepStatusSchema>;
+
+export const setupStepSchema = z.object({
+  id: z.string(),
+  titulo: z.string(),
+  description: z.string(),
+  goal: z.string(),
+  done: z.boolean(),
+  status: setupStepStatusSchema,
+});
+export type SetupStep = z.infer<typeof setupStepSchema>;
 
 export const setupRenderPayloadSchema = z.object({
   parentTo: z.string().optional(),
@@ -7,7 +19,17 @@ export const setupRenderPayloadSchema = z.object({
   message: z.string().optional(),
   actionLabel: z.string().optional(),
   language: z.string().optional(),
-  assistantConfig: assistantConfigurePayloadSchema.optional(),
+});
+
+export const setupUpdatePayloadSchema = z.object({
+  status: z.string().optional(),
+  currentStepId: z.string().optional(),
+  activeStep: z.number().optional(),
+  message: z.string().optional(),
+  title: z.string().optional(),
+  actionLabel: z.string().optional(),
+  devices: z.array(z.any()).optional(),
+  selectedDeviceId: z.string().optional(),
 });
 
 export const setupBodySchema = z.object({
@@ -16,19 +38,21 @@ export const setupBodySchema = z.object({
   message: z.string().optional(),
   actionLabel: z.string().optional(),
   language: z.string().optional(),
-  assistantConfig: assistantConfigurePayloadSchema.optional(),
   status: z.string().optional(),
-  modelProgress: z.number().optional(),
-  modelAvailable: z.boolean().optional(),
-  modelReady: z.boolean().optional(),
+  currentStepId: z.string().optional(),
+  steps: z.array(setupStepSchema).optional(),
+  activeStep: z.number().optional(),
   micGranted: z.boolean().optional(),
-  streamText: z.string().optional(),
-  suitability: z.any().optional(),
+  actionEventPending: z.string().optional(),
+  pipOpenedPending: z.boolean().optional(),
+  isPipActive: z.boolean().optional(),
+  devices: z.array(z.any()).optional(),
+  selectedDeviceId: z.string().optional(),
 });
 
 export const setupEventPayloadSchema = z.object({
   action: z.string(),
   elementId: z.string().optional(),
   presentationText: z.string().optional(),
+  data: z.unknown().optional(),
 });
-

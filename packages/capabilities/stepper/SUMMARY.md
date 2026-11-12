@@ -22,10 +22,6 @@
 | `SignalType.RENDER` | `handleRender` | `RenderPayload` | `renderPayloadSchema` | Renderizar el componente Stepper conforme a Material Design 3 |
 | `SignalType.UPDATE` | `handleUpdate` | `UpdatePayload` | `updatePayloadSchema` | Actualizar el estado o paso activo del Stepper |
 | `SignalType.REMOVE` | `handleRemove` | `RemovePayload` | `removePayloadSchema` | Eliminar el Stepper del DOM |
-| `assistant.download` | `handleAssistantDownload` | - | - | Reaccionar al inicio de descarga del modelo para activar spinner en paso 1 |
-| `assistant.ready` | `handleAssistantReady` | - | - | Reaccionar a modelo listo para completar paso 1 y activar paso 2 |
-| `setup.request-mic` | `handleRequestMic` | - | - | Reaccionar a solicitud de micrófono para activar spinner en paso 2 |
-| `setup.mic-granted` | `handleMicGranted` | - | - | Reaccionar a concesión de micrófono para completar paso 2 y activar paso 3 |
 
 ## Disposition Outputs (`outputs`)
 | Signal | DataType | Schema | Description |
@@ -37,11 +33,18 @@
 ## Body Schema (`bodySchema`) & Payload Schemas
 - `containerId`: `z.string().optional()`
 - `activeStep`: `z.number().int().min(1).optional()`
-- `steps`: `z.array(stepDefinitionSchema).optional()`
+- `allCompleted`: `z.boolean().optional()` (marca todos los pasos como completados con checkmark `✓` al culminar el flujo de exploración)
+- `steps`: `z.array(stepDefinitionSchema).optional()` (`id`, `label`, `index`, `state`, `icon`)
 - `isMounted`: `z.boolean().optional()`
 - `lastError`: `z.string().optional()`
+
+## 3 Pasos Canónicos e Iconografía Material Design 3
+1. **Paso 1 - Nhiko (`model`)**: Icono Material `person`. Inicialización y configuración de Nhiko como compañero de IA local.
+2. **Paso 2 - Micrófono (`mic`)**: Icono Material `mic`. Presentación del asistente, explicación por voz y selección de hardware de micrófono.
+3. **Paso 3 - Explorar (`explore`)**: Icono Material `picture_in_picture_alt`. Apertura de la ventana flotante Document PiP.
 
 ## Mandatory Invariants
 - **1 Handler = 1 Pulse**: Cada método handler emite estrictamente a lo sumo una señal `pulse` o actualiza su disposición.
 - **Single Return**: Cada función contiene a lo sumo una sentencia `return`.
-- **Material Design 3**: Aplica tokens y clases M3 de forma reactiva y encapsulada (estados `pending`, `active`, `loading`, `completed` con spinner dinámico y checkmark), liberando a los orquestadores de manipulación imperativa del DOM.
+- **Material Design 3**: Aplica tokens y clases M3 de forma reactiva y encapsulada (estados `pending`, `active`, `loading`, `completed` con spinner dinámico, checkmark e iconografía Material vectorial SVG integrada), liberando a los orquestadores de manipulación imperativa del DOM.
+

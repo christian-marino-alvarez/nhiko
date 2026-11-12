@@ -67,3 +67,13 @@ export const PROMPT_API_BRIDGE_KEYS = {
   RES_STREAMED: 'signal::prompt-api.streamed',
   RES_ERROR: 'signal::prompt-api.error',
 } as const;
+
+export const DEFAULT_PROMPT_API_BODY = {
+  availability: PromptApiAvailability.NO,
+  downloadProgress: 0,
+  activeSession: null,
+  systemInstruction: undefined,
+  initialPromptsSignature: undefined,
+  sessionLanguage: undefined,
+  activeAbortController: null,
+} as const;

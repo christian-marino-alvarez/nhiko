@@ -26,6 +26,7 @@ export interface AssistantBody {
   status: AssistantStatus;
   systemInstruction?: string;
   initialPrompts?: AssistantInitialPromptMessage[];
+  sessionRequested?: boolean;
   speechText?: string;
   thoughtPrompt?: string;
   thoughtResult?: string;

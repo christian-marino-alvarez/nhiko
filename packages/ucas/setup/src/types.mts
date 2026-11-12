@@ -1,19 +1,20 @@
 import { z } from 'zod';
-import type {
-  AssistantConfigurePayload,
-  AssistantSuitabilityResult,
-} from '@nhiko/uca-assistant/types';
 import type { MediaDevice } from '@nhiko/capability-media/types';
+import type { SetupStep, SetupStepStatus } from './schema.mts';
+
+export type { SetupStep, SetupStepStatus };
 
 export enum DataType {
   BODY = 'uca::body',
   RENDER_PAYLOAD = 'setup::render.payload',
+  UPDATE_PAYLOAD = 'setup::update.payload',
   EVENT_CONTEXT = 'setup::event.context',
   SELECT_DEVICE_PAYLOAD = 'setup::select-device.payload',
 }
 
 export enum SignalType {
   RENDER = 'setup.render',
+  UPDATE = 'setup.update',
   RENDERED = 'setup.rendered',
   SAVE = 'setup.save',
   EVENT = 'setup.event',
@@ -30,7 +31,17 @@ export interface SetupRenderPayload {
   message?: string;
   actionLabel?: string;
   language?: string;
-  assistantConfig?: AssistantConfigurePayload;
+}
+
+export interface SetupUpdatePayload {
+  status?: string;
+  currentStepId?: string;
+  activeStep?: number;
+  message?: string;
+  title?: string;
+  actionLabel?: string;
+  devices?: MediaDevice[];
+  selectedDeviceId?: string;
 }
 
 export interface SetupBody {
@@ -39,20 +50,22 @@ export interface SetupBody {
   message?: string;
   actionLabel?: string;
   language?: string;
-  assistantConfig?: AssistantConfigurePayload;
   status?: string;
-  modelProgress?: number;
-  modelAvailable?: boolean;
-  modelReady?: boolean;
+  currentStepId?: string;
+  steps?: SetupStep[];
+  activeStep?: number;
   micGranted?: boolean;
+  actionEventPending?: string;
+  pipOpenedPending?: boolean;
+  isPipActive?: boolean;
+  pipClosed?: boolean;
   devices?: MediaDevice[];
   selectedDeviceId?: string;
-  streamText?: string;
-  suitability?: AssistantSuitabilityResult;
 }
 
 export interface SetupEventPayload {
   action: string;
   elementId?: string;
   presentationText?: string;
+  data?: unknown;
 }

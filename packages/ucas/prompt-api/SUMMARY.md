@@ -56,9 +56,9 @@
 | `SignalType.DOWNLOAD` | `handleDownload` | `DataType.DOWNLOAD_PAYLOAD` | `promptApiDownloadPayloadSchema` | Iniciar descarga o inicialización de pesos |
 | `SignalType.CREATE_SESSION` | `handleCreateSession` | `DataType.CREATE_SESSION_PAYLOAD` | `promptApiCreateSessionPayloadSchema` | Crear explícitamente sesión de LanguageModel coordinada por LLM configurando initialPrompts, systemPrompt y expectedInputs/expectedOutputs con el idioma del navegador y ejecutando warmup sobre un clon efímero |
 | `SignalType.INFER` | `handleInfer` | `DataType.INFER_PAYLOAD` | `promptApiInferPayloadSchema` | Inferencia puntual única con soporte de responseConstraint y omitResponseConstraintInput |
-| `SignalType.STREAM` | `handleStream` | `DataType.STREAM_PAYLOAD` | `promptApiStreamPayloadSchema` | Inferencia con streaming delegando ReadableStream con responseConstraint sanitizado y fallback automático a stream limpio si el compilador GBNF rechaza la restricción |
+| `SignalType.STREAM` | `handleStream` | `DataType.STREAM_PAYLOAD` | `promptApiStreamPayloadSchema` | Inferencia con streaming delegando directamente el ReadableStream nativo de LanguageModel.promptStreaming al consumidor |
 | `SignalType.APPEND` | `handleAppend` | `DataType.APPEND_PAYLOAD` | `promptApiAppendPayloadSchema` | Inyectar delta de contexto a la sesión activa |
-| `SignalType.ABORT` | `handleAbort` | `DataType.ABORT_PAYLOAD` | `promptApiAbortPayloadSchema` | Abortar inferencia o stream en curso cancelando el AbortController activo en LanguageModel y liberando la cola de la sesión |
+| `SignalType.ABORT` | `handleAbort` | `DataType.ABORT_PAYLOAD` | `promptApiAbortPayloadSchema` | Abortar inferencia o stream en curso cancelando el AbortController activo en LanguageModel |
 | `SignalType.DESTROY` | `handleDestroy` | `DataType.DESTROY_PAYLOAD` | `promptApiDestroyPayloadSchema` | Destruir la sesión activa de LanguageModel |
 
 ## Disposition Outputs (`outputs`)
@@ -75,8 +75,13 @@
 ## Body Schema (`bodySchema`)
 - `availability`: `'readily' | 'after-download' | 'no'`
 - `downloadProgress`: `number`
-- `activeSession`: `boolean`
+- `activeSession`: `any` (instancia activa de LanguageModel o null)
+- `systemInstruction`: `string`
+- `initialPromptsSignature`: `string`
+- `sessionLanguage`: `string`
+- `activeAbortController`: `AbortController | null`
 - `lastError`: `{ operation: string, message: string, code?: string }`
+- **Invariante Cero Variables de Clase**: En cumplimiento estricto de la arquitectura UCA, ni `OffscreenPromptApiUca` ni `PromptApiUca` poseen propiedades o variables de instancia privadas; toda la data de estado reside en `disposition.aim.body` y se muta mediante `this.updateDisposition`.
 
 ## Scopes
 - **`./engine` (`PromptApiUca`)**:
@@ -86,6 +91,8 @@
 - **`./engine/offscreen` (`OffscreenPromptApiUca`)**:
   - Se ejecuta en el contexto DOM del documento offscreen con acceso nativo a `window.ai.languageModel`.
   - Cataloga `Communication`.
+  - **Fachada Delgada (Thin Facade) sin Colas de Serialización Internas**: `OffscreenPromptApiUca` actúa estrictamente como fachada directa sobre el driver nativo de `LanguageModel`. No implementa colas de promesas ni bloqueos artificiales (`queueSessionOp`, `sessionOpChain`), permitiendo la creación concurrente de sesiones en paralelo y delegando cualquier política de control u orquestación a capas superiores (`LlmUca`, `AssistantUca`).
+  - **Sesión Única Persistente Creada en Step 1 y Reutilización Permanente**: La sesión de `LanguageModel` se crea y calienta deterministamente en Step 1 con su `systemPrompt` idiomático e `initialPrompts`, permaneciendo abierta y reutilizándose permanentemente en todas las inferencias y streams (`executePromptStream`, `executePromptInfer`), erradicando re-creaciones y warmups redundantes en cada turno.
   - Crea sesiones, monitorea el evento `downloadprogress` y ejecuta `prompt()` y `promptStreaming()`, soportando cancelación y aborto reactivo inmediato mediante `AbortController` nativo al recibir `prompt-api.abort`.
   - Persiste y publica las respuestas en Session Storage y en su bus de señales.
 - **`./pages` (`PagePromptApiUca`)**:

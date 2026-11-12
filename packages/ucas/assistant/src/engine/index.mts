@@ -543,28 +543,35 @@ export class AssistantUca extends Uca<AssistantBody> {
 
   private handlePrepare(signal: Signal): void {
     const payload = this.extractPayload<AssistantPreparePayload>(signal.value);
-    if (payload?.language || payload?.systemInstruction) {
-      const effectiveLang = payload.language ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
-      const systemInstruction =
-        payload.systemInstruction ?? resolveSystemInstruction(effectiveLang);
-      const initialPrompts = resolveInitialPrompts(effectiveLang);
-      this.updateDisposition({
-        listenLanguage: effectiveLang,
-        systemInstruction,
-        initialPrompts,
-      });
-    }
+    const effectiveLang = payload?.language ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
+    const systemInstruction =
+      payload?.systemInstruction ?? this.body?.systemInstruction ?? resolveSystemInstruction(effectiveLang);
+    const initialPrompts = this.body?.initialPrompts ?? resolveInitialPrompts(effectiveLang);
 
-    console.log('[AssistantUca] 🏗️ Preparando asistente: solicitando CREATE_SESSION a LLM...');
+    this.updateDisposition({
+      listenLanguage: effectiveLang,
+      systemInstruction,
+      initialPrompts,
+      sessionRequested: true,
+    });
+  }
+
+  @onDispositionEqual('sessionRequested', true)
+  private onSessionRequested(): void {
+    console.log('[AssistantUca] 🏗️ Preparando asistente en Step 1: solicitando CREATE_SESSION a LLM...');
     this.pulse(LlmSignalType.CREATE_SESSION, {
       systemInstruction: this.body?.systemInstruction,
+      initialPrompts: this.body?.initialPrompts,
       language: this.body?.listenLanguage,
     });
   }
 
   private handleLlmSessionCreated(_signal: Signal): void {
-    console.log('[AssistantUca] ✅ Sesión de LLM confirmada. Marcando asistente como READY.');
-    this.updateDisposition({ status: 'ready' });
+    console.log('[AssistantUca] ✅ Sesión de LLM confirmada y precalentada. Marcando asistente como READY.');
+    this.updateDisposition({
+      status: 'ready',
+      sessionRequested: undefined,
+    });
   }
 
   protected handleSpeak(signal: Signal): void {
@@ -692,8 +699,9 @@ export class AssistantUca extends Uca<AssistantBody> {
   private handleListen(signal: Signal): void {
     const payload = this.extractPayload<AssistantListenPayload>(signal.value);
     const lang = payload?.language ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
+    const isCurrentlySpeaking = this.body?.status === 'speaking' || this.body?.status === 'thinking';
     const updates: Partial<AssistantBody> = {
-      status: 'listening',
+      ...(isCurrentlySpeaking ? {} : { status: 'listening' }),
       listenLanguage: lang,
       listenContinuous: payload?.continuous,
     };
