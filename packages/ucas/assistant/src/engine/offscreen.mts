@@ -116,6 +116,72 @@ function buildSingleSessionLeadInPrompt(action: string, contextSummary: string):
   );
 }
 
+function extractActionAndContext(promptText: string): { action: string; context: string } {
+  let action = '';
+  let context = '';
+
+  const jsonBlockMatch =
+    promptText.match(/ACCIÓN DEL USUARIO Y CONTEXTO:\s*(\{[\s\S]*?\})\s*(?:\n\n|\n[A-Z]|$)/i) ??
+    promptText.match(/(\{[\s\S]*?"action"[\s\S]*?"context"[\s\S]*?\})/i);
+
+  if (jsonBlockMatch?.[1]) {
+    try {
+      const parsed = JSON.parse(jsonBlockMatch[1]);
+      if (typeof parsed?.action === 'string') action = parsed.action;
+      if (typeof parsed?.context === 'string') context = parsed.context;
+    } catch {
+      // Ignorar error de parseo y continuar con fallback
+    }
+  }
+
+  if (!context) {
+    const contextMatch = promptText.match(/"context"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"/);
+    if (contextMatch?.[1]) {
+      try {
+        context = JSON.parse(`"${contextMatch[1]}"`);
+      } catch {
+        context = contextMatch[1].replace(/\\"/g, '"');
+      }
+    }
+  }
+
+  if (!action) {
+    const actionMatch = promptText.match(/"action"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"/);
+    if (actionMatch?.[1]) {
+      action = actionMatch[1];
+    }
+  }
+
+  return { action, context };
+}
+
+function extractSpeechFromLeadIn(rawText: string): string {
+  let text = rawText.trim();
+  if (text.startsWith('{') && text.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(text);
+      if (typeof parsed?.speech === 'string' && parsed.speech.trim()) {
+        text = parsed.speech;
+      } else if (typeof parsed?.speak === 'string' && parsed.speak.trim()) {
+        text = parsed.speak;
+      } else if (typeof parsed?.chat === 'string' && parsed.chat.trim()) {
+        text = parsed.chat;
+      }
+    } catch {
+      const match = text.match(/"(?:speech|speak|chat)"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"/);
+      if (match?.[1]) {
+        try {
+          text = JSON.parse(`"${match[1]}"`);
+        } catch {
+          text = match[1];
+        }
+      }
+    }
+  }
+
+  return sanitizeLeadIn(text);
+}
+
 function sanitizeLeadIn(rawText: string): string {
   return rawText
     .replace(/¿[^?]*\?/g, '')
@@ -387,10 +453,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const promptText = payload?.prompt ?? '';
 
     if (promptText.trim().length > 0) {
-      const contextMatch = promptText.match(/"context":\s*"([^"]+)"/);
-      const actionMatch = promptText.match(/"action":\s*"([^"]+)"/);
-      const action = actionMatch?.[1] ?? '';
-      const context = contextMatch?.[1] ?? '';
+      const { action, context } = extractActionAndContext(promptText);
 
       const bridge = new TransformStream<string, string>();
       const bridgeWriter = bridge.writable.getWriter();
@@ -427,8 +490,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     if (this.body?.thoughtPhase === 'lead-in') {
       const payload = signal?.value as { text?: string } | undefined;
       const rawText = payload?.text ?? '';
-      const leadIn = sanitizeLeadIn(rawText);
-      console.log('[OffscreenAssistant] ⚡ Lead-in Turno 1 recibido:', leadIn);
+      const leadIn = extractSpeechFromLeadIn(rawText);
+      console.log('[OffscreenAssistant] ⚡ Lead-in Turno 1 procesado (oral):', leadIn);
 
       const writer = this.body?.activeBridgeWriter;
       if (writer && leadIn) {
