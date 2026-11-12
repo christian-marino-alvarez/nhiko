@@ -42,6 +42,7 @@ export interface SetupUpdatePayload {
   actionLabel?: string;
   devices?: MediaDevice[];
   selectedDeviceId?: string;
+  userSelectedDeviceId?: string;
 }
 
 export interface SetupBody {
@@ -61,6 +62,7 @@ export interface SetupBody {
   pipClosed?: boolean;
   devices?: MediaDevice[];
   selectedDeviceId?: string;
+  userSelectedDeviceId?: string;
 }
 
 export interface SetupEventPayload {

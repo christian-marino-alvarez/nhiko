@@ -52,7 +52,7 @@
 - `assistant.available`: Confirmación de disponibilidad de Assistant para iniciar descarga (`assistant.download`), blindada con guard reactivo e indicador `isDownloadingModel` para ignorar emisiones duplicadas
 - `assistant.ready`: Confirmación de modelo listo; si no estaba listo previamente (`!modelReady`), actualiza Setup a `model-ready-stepper` e inicia presentación oral (`assistant.think` con `modelo_preparado`), descartando eventos tardíos redundantes que revertirían la fase
 - `assistant.stream`: Primer chunk de stream recibido; marca el paso 1 como completado
-- `assistant.spoken`: Notificación de locución finalizada; desbloquea el botón de acción en Setup según el paso activo (`ready-model` en paso 1, `ready-to-request-mic` en paso 2)
+- `assistant.spoken`: Notificación de locución finalizada; desbloquea el botón de acción en Setup según el paso activo (`ready-model` en paso 1, `ready-to-request-mic` en paso 2), ignora sobreescrituras en modo exploración (`step: 'ready'` / `isExploring`), y activa la escucha diferida (`assistant.listen`) tras culminar la locución de bienvenida de PiP (`pip_abierto`) para prevenir retroalimentación acústica
 - `assistant.error`: Error emitido por Assistant; recupera el estado y desbloquea la interfaz de Setup
 
 ## Step Orchestration & Centralized Assistant Controller

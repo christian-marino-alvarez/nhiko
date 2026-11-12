@@ -63,7 +63,7 @@ export interface PageBody {
   browser?: BrowserContext;
   language?: SupportedLanguage;
   step?: 'onboarding' | 'setup' | 'ready';
-  readySyncPhase?: 'completed' | 'listen' | 'exploring' | 'render';
+  readySyncPhase?: 'completed' | 'listen' | 'exploring' | 'render' | 'pending-listen';
   selectedDeviceId?: string;
   devices?: MediaDevice[];
   suitability?: AssistantSuitabilityResult;
@@ -80,6 +80,8 @@ export interface PageBody {
   isModelDownloaded?: boolean;
   modelReady?: boolean;
   hasIntroduced?: boolean;
+  isExploring?: boolean;
+  isSpeakingPipGreeting?: boolean;
 }
 
 const PAGE_DATA_TYPE = {
@@ -510,6 +512,8 @@ export class PageAppUca extends Uca<PageBody> {
       case 'explore':
         this.updateDisposition({
           step: 'ready',
+          isExploring: true,
+          isSpeakingPipGreeting: true,
           pendingAssistantThink: 'pip_abierto',
         });
         break;
@@ -601,29 +605,36 @@ export class PageAppUca extends Uca<PageBody> {
 
   private handleAssistantSpoken(_signal: Signal): void {
     console.log('[PageAppUca] 🔊 Locución de Assistant finalizada.');
-    if (this.body?.step !== 'ready') {
-      let nextStatus: string = SetupStatus.READY_TO_EXPLORE;
-
-      switch (this.body?.setupStatus) {
-        case SetupStatus.MODEL_READY_STEPPER:
-          nextStatus = SetupStatus.READY_MODEL;
-          break;
-        case SetupStatus.MIC_STEPPER:
-        case SetupStatus.MIC_ACTION:
-          nextStatus = this.body?.stepMicDone ? SetupStatus.READY_TO_EXPLORE : SetupStatus.READY_TO_REQUEST_MIC;
-          break;
-        default:
-          nextStatus = this.body?.stepModelDone ? SetupStatus.READY_TO_EXPLORE : SetupStatus.READY_MODEL;
-          break;
-      }
-
-      this.updateDisposition({
-        setupStatus: nextStatus,
-        ...(this.body?.setupStatus === SetupStatus.MODEL_READY_STEPPER ? { hasIntroduced: true } : {}),
-      });
-    } else {
+    if (this.body?.step === 'ready' || Boolean(this.body?.isExploring)) {
       console.log('[PageAppUca] En modo ready / exploración. Setup visual permanece en modo ventana flotante activa.');
+      if (this.body?.readySyncPhase === 'pending-listen' || Boolean(this.body?.isSpeakingPipGreeting)) {
+        this.updateDisposition({
+          isSpeakingPipGreeting: false,
+          readySyncPhase: 'listen',
+        });
+      }
+      return;
     }
+
+    let nextStatus: string = SetupStatus.READY_TO_EXPLORE;
+
+    switch (this.body?.setupStatus) {
+      case SetupStatus.MODEL_READY_STEPPER:
+        nextStatus = SetupStatus.READY_MODEL;
+        break;
+      case SetupStatus.MIC_STEPPER:
+      case SetupStatus.MIC_ACTION:
+        nextStatus = this.body?.stepMicDone ? SetupStatus.READY_TO_EXPLORE : SetupStatus.READY_TO_REQUEST_MIC;
+        break;
+      default:
+        nextStatus = this.body?.stepModelDone ? SetupStatus.READY_TO_EXPLORE : SetupStatus.READY_MODEL;
+        break;
+    }
+
+    this.updateDisposition({
+      setupStatus: nextStatus,
+      ...(this.body?.setupStatus === SetupStatus.MODEL_READY_STEPPER ? { hasIntroduced: true } : {}),
+    });
   }
 
   private handleSetupRequestMic(): void {
@@ -674,6 +685,10 @@ export class PageAppUca extends Uca<PageBody> {
   private handleSetupSelectDevice(signal: Signal): void {
     const payload = signal.value as { deviceId?: string } | undefined;
     const deviceId = payload?.deviceId ?? 'default';
+    if (this.body?.selectedDeviceId === deviceId) {
+      console.log('[PageAppUca] 🎙️ Ignorando cambio de micrófono redundante:', deviceId);
+      return;
+    }
     console.log('[PageAppUca] 🎙️ Dispositivo de micrófono seleccionado por Setup:', deviceId);
     this.updateDisposition({
       selectedDeviceId: deviceId,
@@ -717,12 +732,14 @@ export class PageAppUca extends Uca<PageBody> {
 
     switch (payload?.event) {
       case 'nhiko.setup.completed':
-        this.updateDisposition({ readySyncPhase: 'listen' });
-        break;
-      case 'assistant.listen':
         this.updateDisposition({ readySyncPhase: 'exploring' });
         break;
       case 'navigation.exploring':
+        this.updateDisposition({
+          readySyncPhase: this.body?.isSpeakingPipGreeting ? 'pending-listen' : 'listen',
+        });
+        break;
+      case 'assistant.listen':
         this.updateDisposition({ readySyncPhase: 'render' });
         break;
       default:
@@ -776,43 +793,40 @@ export class PageAppUca extends Uca<PageBody> {
       }
       case 'continuar_paso2': {
         contextDesc =
-          'El usuario acaba de pulsar "Continuar" tras completar la preparación. Habéis pasado al Paso 2: acceso al micrófono. Confirma el avance en primera persona como compañero humano cercano, explícale con sencillez y calidez que necesitas su micrófono para que podáis hablar y buscar casa juntos con total privacidad en su propio ordenador, y anímale a pulsar en "Permitir micrófono".';
+          'Habéis pasado al Paso 2: acceso al micrófono. En una sola frase breve y directa (máximo 15 palabras), pídele permiso para usar su micrófono y anímale a pulsar en "Permitir micrófono".';
         thinkContext = { step: 'mic', phase: 'presentation' };
         break;
       }
       case 'microfono_concedido': {
-        const devices = this.body?.devices ?? [];
-        const defaultDevice = devices.find((d) => d.isDefault) ?? devices[0];
-        const deviceName = defaultDevice?.label ? ` Dispositivo detectado: "${defaultDevice.label}".` : '';
         contextDesc =
-          `El usuario acaba de pulsar en "Permitir micrófono" y ha concedido el acceso correctamente.${deviceName} En primera persona y con calidez humana, agradéceselo y confirma con naturalidad que ya puedes escucharle. Dile que si lo desea puede elegir otro micrófono en el desplegable, o pulsar en "Comenzar a explorar" para empezar a buscar juntos.`;
+          'El usuario acaba de pulsar en "Permitir micrófono" y ha concedido el acceso correctamente. En una sola frase muy breve y cercana (máximo 12 palabras), agradéceselo y dile que pulse en "Comenzar a explorar" cuando quiera.';
         thinkContext = { step: 'mic', granted: true };
         break;
       }
       case 'error_microfono': {
         contextDesc =
-          'El usuario ha intentado permitir el micrófono, pero el navegador o el sistema ha denegado el permiso o ha ocurrido un problema con el dispositivo de audio. Con empatía, calma y comprensión humana en primera persona, dile que no se preocupe. Explícale con claridad cómo puede resolverlo (por ejemplo revisando el icono de candado o configuración de permisos de la barra del navegador) y anímale a pulsar en "Reintentar permiso" cuando lo tenga listo.';
+          'El usuario ha intentado permitir el micrófono, pero el permiso fue denegado. En una sola frase comprensiva y breve (máximo 15 palabras), dile cómo activarlo en el navegador y que pulse en "Reintentar permiso".';
         thinkContext = { step: 'mic', error: 'permission_denied' };
         break;
       }
       case 'cambio_microfono': {
         const devices = this.body?.devices ?? [];
         const device = devices.find((d) => d.deviceId === this.body?.selectedDeviceId);
-        const deviceName = device?.label ? ` "${device.label}"` : '';
+        const deviceName = device?.label ? ` a ${device.label}` : '';
         contextDesc =
-          `El usuario acaba de cambiar de micrófono en el desplegable y ha seleccionado${deviceName}. Confírmale en primera persona y en una sola frase breve y natural que te has conectado a ese micrófono y que estáis listos para arrancar cuando pulse en "Comenzar a explorar".`;
+          `El usuario acaba de cambiar de micrófono${deviceName}. En una sola frase breve (máximo 10 palabras), confirma que te has conectado a ese micrófono.`;
         thinkContext = { step: 'mic', selectedDevice: this.body?.selectedDeviceId };
         break;
       }
       case 'pip_cerrado': {
         contextDesc =
-          'La ventana flotante de búsqueda se ha cerrado. En primera persona, como compañero humano, indícale con calma y cercanía que la ventana se ha cerrado, y recuérdale que cuando quiera continuar solo tiene que pulsar en "Volver a explorar".';
+          'La ventana flotante de búsqueda se ha cerrado. En una sola frase breve y cercana (máximo 12 palabras), indícaselo y recuérdale que puede pulsar en "Volver a explorar".';
         thinkContext = { step: 'explore', event: 'pip_closed' };
         break;
       }
       case 'pip_abierto': {
         contextDesc =
-          'La ventana flotante Document PiP de Nhiko se acaba de abrir en pantalla. En primera persona, como compañero humano cercano y cálido, dale la bienvenida al modo de exploración. Explícale con naturalidad cómo funciona esta ventana flotante: estará siempre visible por encima de tus pestañas mientras navegas por portales inmobiliarios (como Fotocasa o Idealista), permitiéndote hablar conmigo directamente por voz para pedirme que busque, compare o revise detalles de cualquier vivienda en tiempo real.';
+          'La ventana flotante de Nhiko se acaba de abrir en pantalla. En una sola frase breve y cálida (máximo 15 palabras), dale la bienvenida y dile que puede hablarte directamente para buscar viviendas.';
         thinkContext = { step: 'explore', event: 'pip_opened' };
         break;
       }

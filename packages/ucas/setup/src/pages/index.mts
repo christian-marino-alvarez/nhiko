@@ -777,9 +777,9 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
-  @onDispositionChanged<string | undefined>('selectedDeviceId')
+  @onDispositionChanged<string | undefined>('userSelectedDeviceId')
   private onSelectedDeviceIdChanged(): void {
-    const deviceId = this.body?.selectedDeviceId;
+    const deviceId = this.body?.userSelectedDeviceId;
     if (deviceId) {
       console.log('[SetupUca] 🎙️ Sincronizando dispositivo seleccionado hacia App:', deviceId);
       this.pulse(SignalType.SELECT_DEVICE, { deviceId });
@@ -813,7 +813,13 @@ export class SetupUca extends Uca<SetupBody> {
     const exploreStep = this.body?.steps?.find((s) => s.id === 'explore');
     const isError = exploreStep?.status === 'error';
     const isReExplore = exploreStep?.done && exploreStep?.status === 'success';
-    const isPipActive = Boolean(this.body?.isPipActive);
+    const isPipActive =
+      Boolean(this.body?.isPipActive) ||
+      (typeof window !== 'undefined' &&
+        Boolean(
+          (window as unknown as { documentPictureInPicture?: { window?: unknown } })
+            .documentPictureInPicture?.window
+        ));
 
     let content = 'Comenzar a explorar';
     let icon = 'picture_in_picture_alt';
@@ -1118,6 +1124,7 @@ export class SetupUca extends Uca<SetupBody> {
     console.log('[SetupUca] 🎙️ Dispositivo seleccionado por el usuario en UI:', deviceId);
     this.updateDisposition({
       selectedDeviceId: deviceId,
+      userSelectedDeviceId: deviceId,
     });
   }
 
@@ -1170,7 +1177,7 @@ export class SetupUca extends Uca<SetupBody> {
         if (isPipOpen) {
           this.updateDisposition({
             isPipActive: true,
-            status: SetupStatus.EXPLORING_ACTIVE,
+            status: SetupStatus.EXPLORING_ACTION,
           });
         } else if (this.body?.currentStepId === 'explore' || this.body?.steps?.every((s) => s.done)) {
           this.updateDisposition({

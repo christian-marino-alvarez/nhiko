@@ -71,7 +71,7 @@
 - `SignalType.RENDERED`: Notificar que el panel de configuración se ha renderizado completamente hacia App (`PageAppUca`)
 - `SignalType.EVENT`: Notificar eventos de interacción en el panel de configuración hacia App (`PageAppUca`) con `{ action }`
 - `SignalType.REQUEST_MIC`: Solicitar a `PageAppUca` que invoque el diálogo de autorización de micrófono del navegador
-- `SignalType.SELECT_DEVICE`: Notificar a `PageAppUca` la selección del micrófono preferido por el usuario
+- `SignalType.SELECT_DEVICE`: Notificar a `PageAppUca` la selección del micrófono preferido por el usuario (disparado exclusivamente por selección deliberada del usuario mediante `userSelectedDeviceId`, evitando pulsos automáticos espurios al conceder permisos)
 - `SignalType.PIP_CLOSED`: Notificar a `PageAppUca` que la ventana Document PiP ha sido cerrada
 
 ## Invariants

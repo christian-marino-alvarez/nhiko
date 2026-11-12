@@ -786,7 +786,8 @@ export class LlmUca extends Uca<LlmBody> {
     const payload = signal.value as StreamTransformerTransformedResult | undefined;
     if (payload?.stream) {
       console.log('[LlmUca] ✨ Stream transformado por StreamTransformer. Despachando llm.streamed hacia AssistantUca...');
-      const trackingStream = payload.stream.pipeThrough(
+
+      const createTrackingTransform = () =>
         new TransformStream<string, string>({
           transform(chunk, controller) {
             controller.enqueue(chunk);
@@ -797,11 +798,19 @@ export class LlmUca extends Uca<LlmBody> {
               status: LlmStatus.READY,
             });
           },
-        })
-      );
+        });
+
+      const trackingSpeechStream = payload.speechStream
+        ? payload.speechStream.pipeThrough(createTrackingTransform())
+        : undefined;
+
+      const trackingStream = trackingSpeechStream
+        ? payload.stream
+        : payload.stream.pipeThrough(createTrackingTransform());
+
       this.pulse(SignalType.STREAMED, {
         stream: trackingStream,
-        speechStream: payload.speechStream,
+        speechStream: trackingSpeechStream ?? payload.speechStream,
         chatStream: payload.chatStream,
         actions: payload.actions,
       });

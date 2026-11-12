@@ -30,6 +30,7 @@ export const setupUpdatePayloadSchema = z.object({
   actionLabel: z.string().optional(),
   devices: z.array(z.any()).optional(),
   selectedDeviceId: z.string().optional(),
+  userSelectedDeviceId: z.string().optional(),
 });
 
 export const setupBodySchema = z.object({
@@ -48,6 +49,7 @@ export const setupBodySchema = z.object({
   isPipActive: z.boolean().optional(),
   devices: z.array(z.any()).optional(),
   selectedDeviceId: z.string().optional(),
+  userSelectedDeviceId: z.string().optional(),
 });
 
 export const setupEventPayloadSchema = z.object({
