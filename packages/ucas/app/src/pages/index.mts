@@ -638,24 +638,11 @@ export class PageAppUca extends Uca<PageBody> {
   }
 
   private handleAssistantStream(_signal: Signal): void {
-    if (!this.body?.stepModelDone) {
-      console.log('[PageAppUca] ⚡ Primer byte de respuesta de Assistant recibido: Step 1 completado y transición a MODEL_READY_STEPPER');
-      this.updateDisposition({
-        stepModelDone: true,
-        setupStatus: SetupStatus.MODEL_READY_STEPPER,
-      });
-    }
+    // Preservar estado loading en Step 1 durante el streaming para reflejar carga real
   }
 
   private handleAssistantSpeaking(_signal: Signal): void {
     console.log('[PageAppUca] 🗣️ Assistant ha comenzado a hablar.');
-    if (!this.body?.stepModelDone) {
-      console.log('[PageAppUca] ⚡ Locución de presentación iniciada: Step 1 completado (MODEL_READY_STEPPER)');
-      this.updateDisposition({
-        stepModelDone: true,
-        setupStatus: SetupStatus.MODEL_READY_STEPPER,
-      });
-    }
   }
 
   private handleAssistantSpoken(_signal: Signal): void {
@@ -672,7 +659,7 @@ export class PageAppUca extends Uca<PageBody> {
       }
 
       if (!this.body?.stepModelDone) {
-        console.log('[PageAppUca] ⚡ Locución de presentación finalizada sin stream previo: Step 1 completado (MODEL_READY_STEPPER)');
+        console.log('[PageAppUca] ⚡ Locución de presentación completada: Step 1 completado (MODEL_READY_STEPPER)');
         this.updateDisposition({
           stepModelDone: true,
           setupStatus: SetupStatus.MODEL_READY_STEPPER,
@@ -685,8 +672,8 @@ export class PageAppUca extends Uca<PageBody> {
 
       switch (this.body?.setupStatus) {
         case SetupStatus.MODEL_READY_STEPPER:
-          nextStatus = SetupStatus.READY_MODEL;
-          break;
+          // Dejar que SetupUca complete su cascada atómica (MODEL_READY_STEPPER -> MODEL_READY_PARAGRAPH -> MODEL_READY_ACTION -> READY_MODEL)
+          return;
         case SetupStatus.MIC_STEPPER:
         case SetupStatus.MIC_ACTION:
           nextStatus = this.body?.stepMicDone ? SetupStatus.READY_TO_EXPLORE : SetupStatus.READY_TO_REQUEST_MIC;
@@ -892,9 +879,31 @@ export class PageAppUca extends Uca<PageBody> {
         break;
       }
       case 'continuar_paso2': {
+        const devices = this.body?.devices ?? [];
+        const deviceNames = devices
+          .map((d, i) => `${d.label || `Micrófono ${i + 1}`}${d.isDefault ? ' (predeterminado)' : ''}`)
+          .join(', ');
+        const devicesSummary =
+          devices.length > 0
+            ? `Se han detectado ${devices.length} dispositivo(s) de audio disponibles en el selector desplegable: [${deviceNames}].`
+            : 'En pantalla se muestra un selector desplegable interactivo para elegir el micrófono de entrada.';
+
         contextDesc =
-          'Habéis pasado al Paso 2: acceso al micrófono. En una sola frase breve y directa (máximo 15 palabras), pídele permiso para usar su micrófono y anímale a pulsar en "Permitir micrófono".';
-        thinkContext = { step: 'mic', phase: 'presentation' };
+          `Habéis avanzado al Paso 2: acceso al micrófono. En la interfaz se presenta un listado desplegable para que el usuario pueda elegir su micrófono de entrada (${devicesSummary}) junto al botón principal "Permitir micrófono". ` +
+          `En una o dos frases breves, cercanas y naturales (máximo 20 palabras), dile en primera persona que puede seleccionar su micrófono preferido en el listado desplegable y pulsar en "Permitir micrófono" para conversar contigo con total privacidad local.`;
+
+        thinkContext = {
+          step: 'mic',
+          phase: 'presentation',
+          hasDeviceList: true,
+          devicesCount: devices.length,
+          availableDevices: devices.map((d) => ({
+            deviceId: d.deviceId,
+            label: d.label || 'Micrófono del sistema',
+            isDefault: Boolean(d.isDefault),
+          })),
+          actionButton: 'Permitir micrófono',
+        };
         break;
       }
       case 'microfono_concedido': {
@@ -961,18 +970,24 @@ export class PageAppUca extends Uca<PageBody> {
     });
   }
 
-    @onDispositionEqual('step', 'explore')
-    private onStartExplore(): void {
-      try {
-        if(typeof window !== 'undefined') {
-      window.localStorage?.setItem('nhiko.setup.completed', 'true');
+  @onDispositionEqual('step', 'explore')
+  private onStartExplore(): void {
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage?.setItem('nhiko.setup.completed', 'true');
+      }
+    } catch {
+      // Ignore storage errors in restricted contexts
     }
-  } catch {
-    // Ignore storage errors in restricted contexts
-  }
-this.updateDisposition({
-  readySyncPhase: 'completed',
-});
+    console.log('[PageAppUca] 🎨 Montando página ExploreUca inmediatamente en gesto de usuario (openPipImmediate: true)...');
+    this.pulse(ExploreSignalType.RENDER, {
+      isModelActive: Boolean(this.body?.modelReady),
+      parentTo: '#app',
+      openPipImmediate: true,
+    });
+    this.updateDisposition({
+      readySyncPhase: 'completed',
+    });
   }
 
 @onDispositionEqual('step', 'ready')
@@ -1013,14 +1028,10 @@ private onReadySyncExploring(): void {
   });
 }
 
-@onDispositionEqual('readySyncPhase', 'render')
-private onReadySyncRender(): void {
-    console.log('[PageAppUca] 🎨 Montando página ExploreUca en modo exploración...');
-  this.pulse(ExploreSignalType.RENDER, {
-    isModelActive: Boolean(this.body?.modelReady),
-    parentTo: '#app',
-  });
-}
+  @onDispositionEqual('readySyncPhase', 'render')
+  private onReadySyncRender(): void {
+    console.log('[PageAppUca] 🎨 Sincronización previa a exploración completada en Session Storage.');
+  }
 
 @onDispositionChanged<boolean>('online')
 private onOnlineChanged(online: boolean): void {

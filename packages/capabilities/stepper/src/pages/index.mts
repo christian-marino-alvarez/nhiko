@@ -110,12 +110,18 @@ export class Stepper extends Capability<StepperBody> {
     const steps = payload?.steps ?? this.body?.steps ?? [...DEFAULT_STEPS];
 
     this.ensureStylesMounted();
+    const resolvedSteps = steps.map((s) => {
+      if (allCompleted) return { ...s, state: 'completed' as StepState };
+      if (s.index < activeStep) return { ...s, state: 'completed' as StepState };
+      if (s.index === activeStep) return { ...s, state: (s.state === 'loading' ? 'loading' : 'active') as StepState };
+      return { ...s, state: 'pending' as StepState };
+    });
     this.mountDom(containerId, afterElementId, steps, activeStep, allCompleted);
 
     this.updateDisposition({
       containerId,
       activeStep,
-      steps,
+      steps: resolvedSteps,
       isMounted: true,
     });
 
@@ -133,23 +139,35 @@ export class Stepper extends Capability<StepperBody> {
 
     let nextSteps = payload?.steps ? [...payload.steps] : [...currentSteps];
 
-    if (payload?.allCompleted) {
-      nextSteps = nextSteps.map((step) => ({ ...step, state: 'completed' as StepState }));
-    } else if (payload?.stepId && payload?.state) {
-      nextSteps = nextSteps.map((step) =>
-        step.id === payload.stepId ? { ...step, state: payload.state } : step
-      );
-    } else if (payload?.activeStep !== undefined) {
+    if (payload?.activeStep !== undefined) {
       nextActive = payload.activeStep;
       nextSteps = nextSteps.map((step) => {
         if (step.index < nextActive) {
           return { ...step, state: 'completed' as StepState };
         }
         if (step.index === nextActive) {
-          return { ...step, state: (payload?.state ?? 'active') as StepState };
+          return { ...step, state: (step.state === 'loading' ? 'loading' : 'active') as StepState };
         }
         return { ...step, state: 'pending' as StepState };
       });
+    }
+
+    if (payload?.stepId && payload?.state) {
+      nextSteps = nextSteps.map((step) =>
+        step.id === payload.stepId ? { ...step, state: payload.state } : step
+      );
+    }
+
+    // Preservar de forma inviolable que cualquier paso previo al paso activo actual permanezca completed
+    nextSteps = nextSteps.map((step) => {
+      if (step.index < nextActive) {
+        return { ...step, state: 'completed' as StepState };
+      }
+      return step;
+    });
+
+    if (payload?.allCompleted) {
+      nextSteps = nextSteps.map((step) => ({ ...step, state: 'completed' as StepState }));
     }
 
     this.renderStepStatesInDom(nextSteps);

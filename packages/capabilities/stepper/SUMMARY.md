@@ -47,4 +47,5 @@
 - **1 Handler = 1 Pulse**: Cada método handler emite estrictamente a lo sumo una señal `pulse` o actualiza su disposición.
 - **Single Return**: Cada función contiene a lo sumo una sentencia `return`.
 - **Material Design 3**: Aplica tokens y clases M3 de forma reactiva y encapsulada (estados `pending`, `active`, `loading`, `completed` con spinner dinámico, checkmark e iconografía Material vectorial SVG integrada), liberando a los orquestadores de manipulación imperativa del DOM.
+- **Preservación Invariante de Estados Previos**: En `handleUpdate`, cuando se actualiza `activeStep`, todos los pasos con `index < activeStep` quedan preservados de forma determinista e inmutable en estado `completed` (checkmark `✓`), evitando que pasos anteriores (como el paso 1) pierdan su marca de verificación al actualizar o seleccionar pasos posteriores.
 

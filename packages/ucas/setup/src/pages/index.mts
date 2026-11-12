@@ -345,24 +345,14 @@ export class SetupUca extends Uca<SetupBody> {
 
   private handleRender(signal: Signal): void {
     const payload = this.extractPayload<SetupRenderPayload>(signal.value) ?? {};
-    const isReExplore = (payload.actionLabel ?? DEFAULT_ACTION_LABEL) === 'Volver a explorar';
-    const isPipActive =
-      typeof window !== 'undefined' &&
-      Boolean((window as unknown as { documentPictureInPicture?: { window?: unknown } }).documentPictureInPicture?.window);
-    const initialSteps = DEFAULT_SETUP_STEPS.map((s) => ({
-      ...s,
-      done: isReExplore ? true : s.done,
-      status: isReExplore ? ('success' as const) : s.status,
-    }));
     this.updateDisposition({
       parentTo: payload.parentTo ?? DEFAULT_PARENT_TO,
-      title: payload.title ?? (isReExplore ? DEFAULT_EXPLORING_TITLE : DEFAULT_TITLE),
-      message: payload.message ?? (isReExplore ? (isPipActive ? STEP3_EXPLORING_MESSAGE : STEP3_PIP_CLOSED_MESSAGE) : DEFAULT_MESSAGE),
+      title: payload.title ?? DEFAULT_TITLE,
+      message: payload.message ?? DEFAULT_MESSAGE,
       actionLabel: payload.actionLabel ?? DEFAULT_ACTION_LABEL,
       language: payload.language,
-      currentStepId: isReExplore ? 'explore' : 'model',
-      steps: initialSteps,
-      isPipActive: isReExplore ? isPipActive : false,
+      currentStepId: 'model',
+      steps: [...DEFAULT_SETUP_STEPS],
       status: SetupStatus.RENDERING_CARD,
     });
   }
@@ -470,24 +460,18 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.RENDERING_ACTION)
   private onRenderAction(): void {
-    const isReExplore = this.body?.actionLabel === 'Volver a explorar';
-    const isPipActive = Boolean(this.body?.isPipActive);
     this.pulse(ActionSignalType.RENDER, {
       elementId: ACTION_ELEMENT_ID,
       parentTo: `#${CARD_ELEMENT_ID}`,
-      content: isReExplore
-        ? (isPipActive ? 'Ventana flotante activa' : 'Volver a explorar')
-        : 'Comprobando compatibilidad...',
-      icon: isReExplore ? 'picture_in_picture_alt' : undefined,
-      iconPosition: isReExplore ? 'start' : undefined,
-      disabled: isReExplore ? isPipActive : true,
+      content: 'Comprobando compatibilidad...',
+      disabled: true,
       qualities: {
-        surface: isReExplore ? (isPipActive ? 'muted' : 'brand') : 'muted',
+        surface: 'muted',
         textColor: 'dark',
         shape: 'full',
       },
       attributes: {
-        disabled: (isReExplore ? isPipActive : true) ? 'true' : undefined,
+        disabled: 'true',
       },
       events: ['click'],
     });
@@ -549,22 +533,8 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.MODEL_READY_ACTION)
   private onModelReadyAction(): void {
-    console.log('[SetupUca] Configurando botón Continuar (deshabilitado durante locución)...');
-    this.pulse(ActionSignalType.UPDATE, {
-      elementId: ACTION_ELEMENT_ID,
-      content: 'Continuar',
-      icon: 'arrow_forward',
-      iconPosition: 'end',
-      disabled: true,
-      qualities: {
-        surface: 'muted' as const,
-        textColor: 'dark' as const,
-        shape: 'full' as const,
-      },
-      attributes: {
-        disabled: 'true',
-      },
-    });
+    console.log('[SetupUca] Habilitando botón Continuar...');
+    this.pulse(ActionSignalType.UPDATE, this.resolveReadyActionPayload());
   }
 
   @onDispositionEqual('status', SetupStatus.READY_MODEL)
@@ -852,18 +822,14 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
-        private handleCardRemoved(): void {
-          if (this.body?.status === SetupStatus.UNMOUNTING_SETUP) {
-            console.log('[SetupUca] Tarjeta de configuración desmontada del DOM. Notificando evento explore hacia App...');
-            this.updateDisposition({
-              status: SetupStatus.COMPLETED,
-            });
-            this.pulse(SignalType.EVENT, {
-              action: 'explore',
-              elementId: ACTION_ELEMENT_ID,
-            });
-          }
-        }
+  private handleCardRemoved(): void {
+    if (this.body?.status === SetupStatus.UNMOUNTING_SETUP) {
+      console.log('[SetupUca] Tarjeta de configuración desmontada del DOM.');
+      this.updateDisposition({
+        status: SetupStatus.COMPLETED,
+      });
+    }
+  }
 
   private handleCardCreated(): void {
       if(this.body?.status === SetupStatus.RENDERING_CARD) {
@@ -987,6 +953,7 @@ export class SetupUca extends Uca<SetupBody> {
           actionEventPending: 'start-download',
         });
         break;
+      case SetupStatus.MODEL_READY_ACTION:
       case SetupStatus.READY_MODEL:
         this.pulse(SignalType.EVENT, { action: 'continue-step2' });
         break;
@@ -997,6 +964,7 @@ export class SetupUca extends Uca<SetupBody> {
         break;
       case SetupStatus.READY_TO_EXPLORE:
       case SetupStatus.READY_TO_START_EXPLORE:
+        this.pulse(SignalType.EVENT, { action: 'explore', elementId: ACTION_ELEMENT_ID });
         this.updateDisposition({
           status: SetupStatus.UNMOUNTING_SETUP,
         });
@@ -1109,6 +1077,7 @@ export class SetupUca extends Uca<SetupBody> {
       attributes: {
         disabled: undefined,
       },
+      events: ['click'],
     };
   }
 }

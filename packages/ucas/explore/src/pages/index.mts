@@ -33,9 +33,11 @@ import {
   ACTION_ELEMENT_ID,
   DEFAULT_PARENT_TO,
   DEFAULT_TITLE,
+  EXPLORING_START_MESSAGE,
   EXPLORING_ACTIVE_MESSAGE,
   EXPLORING_CLOSED_MESSAGE,
   PIP_ERROR_MESSAGE,
+  ACTION_LABEL_START,
   ACTION_LABEL_ACTIVE,
   ACTION_LABEL_CLOSED,
   ACTION_LABEL_WAITING,
@@ -262,15 +264,25 @@ export class ExploreUca extends Uca<ExploreBody> {
         (window as unknown as { documentPictureInPicture?: { window?: unknown } })
           .documentPictureInPicture?.window
       );
+    const openPipImmediate = Boolean(payload.openPipImmediate);
 
     this.updateDisposition({
       parentTo: payload.parentTo ?? DEFAULT_PARENT_TO,
       title: payload.title ?? DEFAULT_TITLE,
-      message: isPipActive ? EXPLORING_ACTIVE_MESSAGE : EXPLORING_CLOSED_MESSAGE,
+      message: (isPipActive || openPipImmediate) ? EXPLORING_ACTIVE_MESSAGE : EXPLORING_START_MESSAGE,
       isModelActive,
-      isPipActive,
+      isPipActive: isPipActive || openPipImmediate,
+      openPipImmediate,
       status: ExploreStatus.RENDERING_CARD,
     });
+
+    if (openPipImmediate && isModelActive) {
+      console.log('[ExploreUca] 🚀 openPipImmediate activo en gesto de usuario: solicitando Document PiP...');
+      this.pulse(DocumentPipSignalType.OPEN, {
+        width: 380,
+        height: 480,
+      });
+    }
   }
 
   private handleUpdate(signal: Signal): void {
@@ -287,20 +299,23 @@ export class ExploreUca extends Uca<ExploreBody> {
   private onRenderCard(): void {
     const parentTo = this.body?.parentTo ?? DEFAULT_PARENT_TO;
     console.log('[ExploreUca] Renderizando tarjeta de exploración en:', parentTo);
-    this.pulse(CardSignalType.RENDER, {
-      elementId: CARD_ELEMENT_ID,
-      parentTo,
-      qualities: {
-        surface: 'card',
-        shape: 'large',
-        elevation: 'high',
-        spacing: 'large',
-        alignment: 'center',
-        distribution: 'center',
-        direction: 'column',
-        gap: 'medium',
-      },
-    });
+    this.pulse(
+      CardSignalType.RENDER,
+      {
+        elementId: CARD_ELEMENT_ID,
+        parentTo,
+        qualities: {
+          surface: 'card',
+          shape: 'large',
+          elevation: 'high',
+          spacing: 'large',
+          alignment: 'center',
+          distribution: 'center',
+          direction: 'column',
+          gap: 'medium',
+        },
+      }
+    );
   }
 
   private handleCardCreated(): void {
@@ -312,19 +327,22 @@ export class ExploreUca extends Uca<ExploreBody> {
   @onDispositionEqual('status', ExploreStatus.RENDERING_LOGO)
   private onRenderLogo(): void {
     console.log('[ExploreUca] Renderizando logo de Nhiko...');
-    this.pulse(PictureSignalType.RENDER, {
-      elementId: LOGO_ELEMENT_ID,
-      parentTo: `#${CARD_ELEMENT_ID}`,
-      src: NHIKO_LOGO_DATA_URI,
-      alt: 'Nhiko App',
-      width: 56,
-      height: 56,
-      qualities: {
-        alignment: 'center',
-        shape: 'medium',
-        width: 'auto',
-      },
-    });
+    this.pulse(
+      PictureSignalType.RENDER,
+      {
+        elementId: LOGO_ELEMENT_ID,
+        parentTo: `#${CARD_ELEMENT_ID}`,
+        src: NHIKO_LOGO_DATA_URI,
+        alt: 'Nhiko App',
+        width: 56,
+        height: 56,
+        qualities: {
+          alignment: 'center',
+          shape: 'medium',
+          width: 'auto',
+        },
+      }
+    );
   }
 
   private handleLogoCreated(): void {
@@ -337,16 +355,19 @@ export class ExploreUca extends Uca<ExploreBody> {
   private onRenderHeading(): void {
     const content = this.body?.title ?? DEFAULT_TITLE;
     console.log('[ExploreUca] Renderizando encabezado:', content);
-    this.pulse(HeadingSignalType.RENDER, {
-      elementId: HEADING_ELEMENT_ID,
-      parentTo: `#${CARD_ELEMENT_ID}`,
-      content,
-      importance: 2,
-      qualities: {
-        textAlign: 'center',
-        textColor: 'light',
-      },
-    });
+    this.pulse(
+      HeadingSignalType.RENDER,
+      {
+        elementId: HEADING_ELEMENT_ID,
+        parentTo: `#${CARD_ELEMENT_ID}`,
+        content,
+        importance: 2,
+        qualities: {
+          textAlign: 'center',
+          textColor: 'light',
+        },
+      }
+    );
   }
 
   private handleHeadingCreated(): void {
@@ -357,18 +378,21 @@ export class ExploreUca extends Uca<ExploreBody> {
 
   @onDispositionEqual('status', ExploreStatus.RENDERING_PARAGRAPH)
   private onRenderParagraph(): void {
-    const content = this.body?.message ?? EXPLORING_ACTIVE_MESSAGE;
+    const content = this.body?.message ?? EXPLORING_START_MESSAGE;
     console.log('[ExploreUca] Renderizando párrafo de exploración...');
-    this.pulse(ParagraphSignalType.RENDER, {
-      elementId: PARAGRAPH_ELEMENT_ID,
-      parentTo: `#${CARD_ELEMENT_ID}`,
-      content,
-      qualities: {
-        textAlign: 'center',
-        textColor: 'light',
-        textSize: 'medium',
-      },
-    });
+    this.pulse(
+      ParagraphSignalType.RENDER,
+      {
+        elementId: PARAGRAPH_ELEMENT_ID,
+        parentTo: `#${CARD_ELEMENT_ID}`,
+        content,
+        qualities: {
+          textAlign: 'center',
+          textColor: 'light',
+          textSize: 'medium',
+        },
+      }
+    );
   }
 
   private handleParagraphCreated(): void {
@@ -383,52 +407,56 @@ export class ExploreUca extends Uca<ExploreBody> {
     const isPipActive = Boolean(this.body?.isPipActive);
     const isModelActive = Boolean(this.body?.isModelActive);
 
-    let content = ACTION_LABEL_ACTIVE;
-    let disabled = true;
-    let surface: 'brand' | 'muted' = 'muted';
+    let content = ACTION_LABEL_START;
+    let disabled = false;
+    let surface: 'brand' | 'muted' = 'brand';
 
     if (!isModelActive) {
       content = ACTION_LABEL_WAITING;
       disabled = true;
       surface = 'muted';
-    } else if (!isPipActive) {
-      content = ACTION_LABEL_CLOSED;
-      disabled = false;
-      surface = 'brand';
+    } else if (isPipActive) {
+      content = ACTION_LABEL_ACTIVE;
+      disabled = true;
+      surface = 'muted';
     }
 
-    this.pulse(ActionSignalType.RENDER, {
-      elementId: ACTION_ELEMENT_ID,
-      parentTo: `#${CARD_ELEMENT_ID}`,
-      content,
-      icon: 'picture_in_picture_alt',
-      iconPosition: 'start',
-      disabled,
-      qualities: {
-        surface,
-        textColor: 'dark',
-        shape: 'full',
-      },
-      attributes: {
-        disabled: disabled ? 'true' : undefined,
-      },
-    });
+    this.pulse(
+      ActionSignalType.RENDER,
+      {
+        elementId: ACTION_ELEMENT_ID,
+        parentTo: `#${CARD_ELEMENT_ID}`,
+        content,
+        icon: 'picture_in_picture_alt',
+        iconPosition: 'start',
+        disabled,
+        qualities: {
+          surface,
+          textColor: 'dark',
+          shape: 'full',
+        },
+        attributes: {
+          disabled: disabled ? 'true' : undefined,
+        },
+        events: ['click'],
+      }
+    );
   }
 
   private handleActionCreated(): void {
     if (this.body?.status === ExploreStatus.RENDERING_ACTION) {
-      const isModelActive = Boolean(this.body?.isModelActive);
       const isPipActive = Boolean(this.body?.isPipActive);
-      console.log('[ExploreUca] Montaje de página completado. isModelActive:', isModelActive, 'isPipActive:', isPipActive);
-
-      if (isModelActive && !isPipActive) {
-        this.updateDisposition({ status: ExploreStatus.OPENING_PIP });
-      } else {
-        this.updateDisposition({
-          status: isPipActive ? ExploreStatus.PIP_ACTIVE : ExploreStatus.PIP_CLOSED_ACTION,
-        });
-      }
+      console.log('[ExploreUca] Montaje de página completado. isPipActive:', isPipActive);
+      this.updateDisposition({
+        status: isPipActive ? ExploreStatus.PIP_ACTIVE : ExploreStatus.MOUNTED,
+      });
     }
+  }
+
+  @onDispositionEqual('status', ExploreStatus.MOUNTED)
+  private onExploreMounted(): void {
+    console.log('[ExploreUca] Vista de exploración montada completamente en DOM. Emitiendo explore.rendered...');
+    this.pulse(SignalType.RENDERED, {});
   }
 
   private handleActionUpdated(): void {
@@ -436,7 +464,9 @@ export class ExploreUca extends Uca<ExploreBody> {
   }
 
   private handleParagraphUpdated(): void {
-    if (this.body?.status === ExploreStatus.PIP_CLOSED_PARAGRAPH) {
+    if (this.body?.status === ExploreStatus.PIP_ACTIVE_PARAGRAPH) {
+      this.updateDisposition({ status: ExploreStatus.PIP_ACTIVE_ACTION });
+    } else if (this.body?.status === ExploreStatus.PIP_CLOSED_PARAGRAPH) {
       this.updateDisposition({ status: ExploreStatus.PIP_CLOSED_ACTION });
     } else if (this.body?.status === ExploreStatus.PIP_ERROR_PARAGRAPH) {
       this.updateDisposition({ status: ExploreStatus.PIP_ERROR_ACTION });
@@ -446,38 +476,56 @@ export class ExploreUca extends Uca<ExploreBody> {
   @onDispositionEqual('status', ExploreStatus.OPENING_PIP)
   private onOpeningPip(): void {
     console.log('[ExploreUca] 🚀 Abriendo ventana flotante Document PiP...');
-    this.pulse(DocumentPipSignalType.OPEN, {
-      width: 380,
-      height: 480,
-    });
+    this.pulse(
+      DocumentPipSignalType.OPEN,
+      {
+        width: 380,
+        height: 480,
+      }
+    );
   }
 
   private handleDocumentPipOpened(): void {
     console.log('[ExploreUca] ✅ Ventana Document PiP abierta correctamente');
     this.updateDisposition({
       isPipActive: true,
-      status: ExploreStatus.PIP_ACTIVE,
+      status: ExploreStatus.PIP_ACTIVE_PARAGRAPH,
     });
   }
 
-  @onDispositionEqual('status', ExploreStatus.PIP_ACTIVE)
-  private onPipActive(): void {
-    console.log('[ExploreUca] PiP activo: deshabilitando botón y notificando pip-opened...');
-    this.pulse(ActionSignalType.UPDATE, {
-      elementId: ACTION_ELEMENT_ID,
-      content: ACTION_LABEL_ACTIVE,
-      icon: 'picture_in_picture_alt',
-      iconPosition: 'start',
-      disabled: true,
-      qualities: {
-        surface: 'muted',
-        textColor: 'dark',
-        shape: 'full',
-      },
-      attributes: {
-        disabled: 'true',
-      },
-    });
+  @onDispositionEqual('status', ExploreStatus.PIP_ACTIVE_PARAGRAPH)
+  private onPipActiveParagraph(): void {
+    console.log('[ExploreUca] PiP activo: actualizando mensaje en párrafo...');
+    this.pulse(
+      ParagraphSignalType.UPDATE,
+      {
+        elementId: PARAGRAPH_ELEMENT_ID,
+        content: EXPLORING_ACTIVE_MESSAGE,
+      }
+    );
+  }
+
+  @onDispositionEqual('status', ExploreStatus.PIP_ACTIVE_ACTION)
+  private onPipActiveAction(): void {
+    console.log('[ExploreUca] PiP activo: deshabilitando botón de acción...');
+    this.pulse(
+      ActionSignalType.UPDATE,
+      {
+        elementId: ACTION_ELEMENT_ID,
+        content: ACTION_LABEL_ACTIVE,
+        icon: 'picture_in_picture_alt',
+        iconPosition: 'start',
+        disabled: true,
+        qualities: {
+          surface: 'muted',
+          textColor: 'dark',
+          shape: 'full',
+        },
+        attributes: {
+          disabled: 'true',
+        },
+      }
+    );
   }
 
   @onDispositionChanged<boolean | undefined>('isPipActive')
@@ -500,30 +548,37 @@ export class ExploreUca extends Uca<ExploreBody> {
   @onDispositionEqual('status', ExploreStatus.PIP_CLOSED_PARAGRAPH)
   private onPipClosedParagraph(): void {
     console.log('[ExploreUca] Actualizando párrafo tras cierre de PiP...');
-    this.pulse(ParagraphSignalType.UPDATE, {
-      elementId: PARAGRAPH_ELEMENT_ID,
-      content: EXPLORING_CLOSED_MESSAGE,
-    });
+    this.pulse(
+      ParagraphSignalType.UPDATE,
+      {
+        elementId: PARAGRAPH_ELEMENT_ID,
+        content: EXPLORING_CLOSED_MESSAGE,
+      }
+    );
   }
 
   @onDispositionEqual('status', ExploreStatus.PIP_CLOSED_ACTION)
   private onPipClosedAction(): void {
     console.log('[ExploreUca] Habilitando botón Volver a explorar...');
-    this.pulse(ActionSignalType.UPDATE, {
-      elementId: ACTION_ELEMENT_ID,
-      content: ACTION_LABEL_CLOSED,
-      icon: 'picture_in_picture_alt',
-      iconPosition: 'start',
-      disabled: false,
-      qualities: {
-        surface: 'brand',
-        textColor: 'dark',
-        shape: 'full',
-      },
-      attributes: {
-        disabled: undefined,
-      },
-    });
+    this.pulse(
+      ActionSignalType.UPDATE,
+      {
+        elementId: ACTION_ELEMENT_ID,
+        content: ACTION_LABEL_CLOSED,
+        icon: 'picture_in_picture_alt',
+        iconPosition: 'start',
+        disabled: false,
+        qualities: {
+          surface: 'brand',
+          textColor: 'dark',
+          shape: 'full',
+        },
+        attributes: {
+          disabled: undefined,
+        },
+        events: ['click'],
+      }
+    );
   }
 
   private handleDocumentPipError(signal: Signal): void {
@@ -536,29 +591,36 @@ export class ExploreUca extends Uca<ExploreBody> {
 
   @onDispositionEqual('status', ExploreStatus.PIP_ERROR_PARAGRAPH)
   private onPipErrorParagraph(): void {
-    this.pulse(ParagraphSignalType.UPDATE, {
-      elementId: PARAGRAPH_ELEMENT_ID,
-      content: PIP_ERROR_MESSAGE,
-    });
+    this.pulse(
+      ParagraphSignalType.UPDATE,
+      {
+        elementId: PARAGRAPH_ELEMENT_ID,
+        content: PIP_ERROR_MESSAGE,
+      }
+    );
   }
 
   @onDispositionEqual('status', ExploreStatus.PIP_ERROR_ACTION)
   private onPipErrorAction(): void {
-    this.pulse(ActionSignalType.UPDATE, {
-      elementId: ACTION_ELEMENT_ID,
-      content: ACTION_LABEL_RETRY,
-      icon: 'refresh',
-      iconPosition: 'start',
-      disabled: false,
-      qualities: {
-        surface: 'brand',
-        textColor: 'dark',
-        shape: 'full',
-      },
-      attributes: {
-        disabled: undefined,
-      },
-    });
+    this.pulse(
+      ActionSignalType.UPDATE,
+      {
+        elementId: ACTION_ELEMENT_ID,
+        content: ACTION_LABEL_RETRY,
+        icon: 'refresh',
+        iconPosition: 'start',
+        disabled: false,
+        qualities: {
+          surface: 'brand',
+          textColor: 'dark',
+          shape: 'full',
+        },
+        attributes: {
+          disabled: undefined,
+        },
+        events: ['click'],
+      }
+    );
   }
 
   private handleActionEvent(): void {
@@ -567,8 +629,13 @@ export class ExploreUca extends Uca<ExploreBody> {
     const isModelActive = Boolean(this.body?.isModelActive);
 
     if (!isPipActive && isModelActive) {
+      this.pulse(DocumentPipSignalType.OPEN, {
+        width: 380,
+        height: 480,
+      });
       this.updateDisposition({
-        status: ExploreStatus.OPENING_PIP,
+        isPipActive: true,
+        status: ExploreStatus.PIP_ACTIVE_PARAGRAPH,
       });
     }
   }

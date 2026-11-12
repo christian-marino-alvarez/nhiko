@@ -141,6 +141,7 @@ export const PARAGRAPH_TRANSITIONS: Readonly<Record<string, string>> = {
 export const ACTION_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.COMPATIBLE_ACTION]: SetupStatus.READY_TO_DOWNLOAD,
   [SetupStatus.START_DOWNLOAD_ACTION]: SetupStatus.START_DOWNLOAD_PARAGRAPH,
+  [SetupStatus.MODEL_READY_ACTION]: SetupStatus.READY_MODEL,
   [SetupStatus.REQUESTING_MIC_ACTION]: SetupStatus.REQUESTING_MIC,
   [SetupStatus.EXPLORE_ACTION]: SetupStatus.READY_TO_START_EXPLORE,
 } as const;

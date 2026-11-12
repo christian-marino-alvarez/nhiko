@@ -573,6 +573,24 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     });
   }
 
+  @onDispositionEqual('status', 'downloading')
+  private onOffscreenStatusDownloading(): void {
+    const lang = this.body?.listenLanguage ?? 'es-ES';
+    if (this.body?.configuredVoiceLanguage === lang) {
+      return;
+    }
+    console.log(
+      '[OffscreenAssistant] 🎙️ Precalentando voz interna de Assistant en paralelo durante descarga de modelo para idioma:',
+      lang
+    );
+    this.updateDisposition({
+      configuredVoiceLanguage: lang,
+    });
+    this.pulse(VoiceSignalType.SETUP, {
+      lang,
+    });
+  }
+
   @onDispositionEqual('status', 'preparing')
   private onOffscreenStatusPreparing(): void {
     const lang = this.body?.listenLanguage ?? 'es-ES';

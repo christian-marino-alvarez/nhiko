@@ -5,6 +5,7 @@ export const exploreRenderPayloadSchema = z.object({
   title: z.string().optional(),
   message: z.string().optional(),
   isModelActive: z.boolean().optional(),
+  openPipImmediate: z.boolean().optional(),
 });
 
 export const exploreUpdatePayloadSchema = z.object({
@@ -20,6 +21,7 @@ export const exploreBodySchema = z.object({
   status: z.string().optional(),
   isModelActive: z.boolean().optional(),
   isPipActive: z.boolean().optional(),
+  openPipImmediate: z.boolean().optional(),
 });
 
 export const exploreEventPayloadSchema = z.object({
