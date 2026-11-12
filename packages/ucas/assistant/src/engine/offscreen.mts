@@ -99,13 +99,20 @@ function createAntiGreetingTransformStream(): TransformStream<string, string> {
   });
 }
 
-function buildSingleSessionLeadInPrompt(actionContext: string): string {
+function buildSingleSessionLeadInPrompt(action: string, contextSummary: string): string {
+  if (action === 'modelo_preparado') {
+    return 'Di exactamente una frase breve de 4 palabras para abrir la conversación: "De acuerdo, te comento."';
+  }
+  if (action === 'continuar_paso2') {
+    return 'Di exactamente una frase breve de 5 palabras para dar paso al micrófono: "Muy bien, veamos el micrófono."';
+  }
+  if (action === 'microfono_concedido') {
+    return 'Di exactamente una frase breve de 4 palabras confirmando el micrófono: "¡Genial, micrófono listo!"';
+  }
   return (
-    `Eres Nhiko, de género masculino, un compañero humano cercano. ` +
-    `Genera una única frase inmediata de 6 a 8 palabras en primera persona ("yo", "estoy", "vamos"), ` +
-    `cálida y natural, acusando recibo de esta situación sin preguntas: "${actionContext}". ` +
-    `ESTRICTAMENTE PROHIBIDO formular preguntas (como "¿en qué te ayudo?", "¿qué sigue?", "¿vale?", "¿verdad?"). ` +
-    `Termina con punto. Responde únicamente la frase en texto plano directo sin comillas ni formato JSON.`
+    `Eres Nhiko. Genera una única frase inmediata de 4 a 6 palabras de confirmación cordial y directa basada en: "${contextSummary.slice(0, 80)}". ` +
+    `ESTRICTAMENTE PROHIBIDO saludar, presentarte o formular preguntas (como "¿en qué te ayudo?", "¿qué sigue?", "¿vale?"). ` +
+    `Termina con punto. Responde únicamente la frase en texto plano sin comillas ni formato JSON.`
   );
 }
 
@@ -382,7 +389,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     if (promptText.trim().length > 0) {
       const contextMatch = promptText.match(/"context":\s*"([^"]+)"/);
       const actionMatch = promptText.match(/"action":\s*"([^"]+)"/);
-      const actionContext = [contextMatch?.[1], actionMatch?.[1]].filter(Boolean).join(' - ') || promptText;
+      const action = actionMatch?.[1] ?? '';
+      const context = contextMatch?.[1] ?? '';
 
       const bridge = new TransformStream<string, string>();
       const bridgeWriter = bridge.writable.getWriter();
@@ -391,7 +399,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
       this.updateDisposition({
         status: 'thinking',
-        thoughtPrompt: promptText,
+        thoughtPrompt: context || promptText,
         thoughtPhase: 'lead-in',
         activeBridgeWriter: bridgeWriter,
       });
@@ -410,7 +418,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
       // Disparar Turno 1 (Lead-In puntual no-stream) sobre la sesión activa de LLM
       this.pulse(LlmSignalType.INFER, {
-        prompt: buildSingleSessionLeadInPrompt(actionContext),
+        prompt: buildSingleSessionLeadInPrompt(action, context),
       });
     }
   }
@@ -433,8 +441,11 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
       const thoughtPrompt = this.body?.thoughtPrompt ?? '';
       const continuationPrompt =
-        `Continúa de forma fluida y natural tu intervención como Nhiko en primera persona para completar la tarea requerida sin repetir lo que acabas de decir:\n` +
-        thoughtPrompt;
+        `Acabas de decir: "${leadIn}".\n` +
+        `Continúa tu intervención oral como Nhiko en primera persona de forma natural, completando la siguiente tarea sin repetir ese inicio:\n` +
+        `${thoughtPrompt}\n\n` +
+        `Directiva: Eres Nhiko, de género masculino. Habla siempre en primera persona como un compañero cercano ("yo", "estoy listo", "te escucharé"), natural, cálido y conciso (1 o 2 frases directas).\n` +
+        `Responde estrictamente con un JSON que contenga "speak" con tu mensaje oral: {"speak": "..."}`;
 
       const stream = new ReadableStream<{ isFinal: boolean; delta: string; accumulated?: string }>({
         start(controller) {
