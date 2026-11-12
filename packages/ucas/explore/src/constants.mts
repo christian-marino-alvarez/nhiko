@@ -20,7 +20,7 @@ export const ACTION_LABEL_EXPLORE = 'Explorar';
 export const ACTION_LABEL_START = 'Explorar';
 export const ACTION_LABEL_ACTIVE = 'Ventana flotante activa';
 export const ACTION_LABEL_CLOSED = 'Explorar';
-export const ACTION_LABEL_WAITING = 'Esperando modelo...';
+export const ACTION_LABEL_WAITING = 'Preparando a Nhiko...';
 export const ACTION_LABEL_RETRY = 'Reintentar apertura';
 
 export const ExploreStatus = {

@@ -409,10 +409,10 @@ export class PageAppUca extends Uca<PageBody> {
 
     return {
       step1: {
-        title: 'Carga y configuración de modelo',
-        description: 'Descargar e inicializar el modelo de inteligencia artificial local (Gemini Nano) con precalentamiento neuronal.',
+        title: 'Configuración de Nhiko',
+        description: 'Preparar a Nhiko en el navegador con total privacidad local.',
         status: isModelDone ? 'done' : 'pending',
-        goal: 'Disponer del modelo de IA 100% operativo y precalentado en memoria con total privacidad local.',
+        goal: 'Nhiko 100% operativo y listo para interactuar con total privacidad local.',
       },
       step2: {
         title: 'Presentación y acceso al micrófono',
@@ -643,30 +643,36 @@ export class PageAppUca extends Uca<PageBody> {
 
   private handleAssistantSpeaking(_signal: Signal): void {
     console.log('[PageAppUca] 🗣️ Assistant ha comenzado a hablar.');
+    if (!this.body?.stepModelDone && this.body?.step === 'setup') {
+      console.log('[PageAppUca] ⚡ Nhiko comienza a hablar en Step 1: actualizando a "Nhiko ya está configurado"...');
+      this.updateDisposition({
+        setupStatus: SetupStatus.MODEL_SPEAKING_STEPPER,
+      });
+    }
   }
 
   private handleAssistantSpoken(_signal: Signal): void {
     console.log('[PageAppUca] 🔊 Locución de Assistant finalizada.');
-      if (this.body?.step === 'explore' || this.body?.step === 'ready' || Boolean(this.body?.isExploring)) {
-        console.log('[PageAppUca] En modo exploración. Locución de Assistant finalizada.');
-        if (this.body?.readySyncPhase === 'pending-listen' || Boolean(this.body?.isSpeakingPipGreeting)) {
-          this.updateDisposition({
-            isSpeakingPipGreeting: false,
-            readySyncPhase: 'listen',
-          });
-        }
-        return;
-      }
-
-      if (!this.body?.stepModelDone) {
-        console.log('[PageAppUca] ⚡ Locución de presentación completada: Step 1 completado (MODEL_READY_STEPPER)');
+    if (this.body?.step === 'explore' || this.body?.step === 'ready' || Boolean(this.body?.isExploring)) {
+      console.log('[PageAppUca] En modo exploración. Locución de Assistant finalizada.');
+      if (this.body?.readySyncPhase === 'pending-listen' || Boolean(this.body?.isSpeakingPipGreeting)) {
         this.updateDisposition({
-          stepModelDone: true,
-          setupStatus: SetupStatus.MODEL_READY_STEPPER,
-          hasIntroduced: true,
+          isSpeakingPipGreeting: false,
+          readySyncPhase: 'listen',
         });
-        return;
       }
+      return;
+    }
+
+    if (!this.body?.stepModelDone) {
+      console.log('[PageAppUca] ⚡ Locución de presentación completada: activando botón Continuar (READY_MODEL)');
+      this.updateDisposition({
+        stepModelDone: true,
+        setupStatus: SetupStatus.READY_MODEL,
+        hasIntroduced: true,
+      });
+      return;
+    }
 
       let nextStatus: string = SetupStatus.READY_TO_EXPLORE;
 
@@ -873,7 +879,7 @@ export class PageAppUca extends Uca<PageBody> {
       case 'modelo_preparado': {
         const isFirstTime = !this.body?.hasIntroduced;
         contextDesc = isFirstTime
-          ? 'El modelo ha completado su preparación y optimización local en el navegador del usuario. Preséntate cálidamente en primera persona como Nhiko, su compañero para buscar hogar, explícale que ya estás listo para ayudarle a buscar su casa ideal con total privacidad en su propio ordenador, y anímale a pulsar en "Continuar" para dar paso a la configuración del micrófono.'
+          ? 'Nhiko ha completado su preparación y optimización local en el navegador del usuario. Preséntate cálidamente en primera persona como Nhiko, su compañero para buscar hogar, explícale que ya estás listo para ayudarle a buscar su casa ideal con total privacidad en su propio ordenador, y anímale a pulsar en "Continuar" para dar paso a la configuración del micrófono.'
           : 'Ya estás listo y preparado. Confirma con naturalidad y cercanía en primera persona que ya estás listo y anímale a pulsar en "Continuar" para dar paso a la configuración del micrófono.';
         thinkContext = { step: 'model', ready: true };
         break;

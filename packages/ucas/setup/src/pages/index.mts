@@ -516,6 +516,27 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
+  @onDispositionEqual('status', SetupStatus.MODEL_SPEAKING_STEPPER)
+  private onModelSpeakingStepper(): void {
+    console.log('[SetupUca] Nhiko comenzando a hablar: actualizando Stepper con paso 1 completado...');
+    this.pulse(StepperSignalType.UPDATE, {
+      stepId: 'model',
+      state: 'completed',
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.MODEL_SPEAKING_PARAGRAPH)
+  private onModelSpeakingParagraph(): void {
+    console.log('[SetupUca] Nhiko comenzando a hablar: actualizando párrafo a "Nhiko ya está configurado"...');
+    this.pulse(ParagraphSignalType.UPDATE, this.resolveReadyParagraphPayload());
+  }
+
+  @onDispositionEqual('status', SetupStatus.MODEL_SPEAKING_ACTION)
+  private onModelSpeakingAction(): void {
+    console.log('[SetupUca] Nhiko comenzando a hablar: configurando botón Continuar bloqueado durante locución...');
+    this.pulse(ActionSignalType.UPDATE, this.resolveSpeakingActionPayload());
+  }
+
   @onDispositionEqual('status', SetupStatus.MODEL_READY_STEPPER)
   private onModelReadyStepper(): void {
     console.log('[SetupUca] Actualizando Stepper con paso 1 completado...');
@@ -527,7 +548,7 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.MODEL_READY_PARAGRAPH)
   private onModelReadyParagraph(): void {
-    console.log('[SetupUca] Actualizando párrafo con modelo preparado...');
+    console.log('[SetupUca] Actualizando párrafo con Nhiko configurado...');
     this.pulse(ParagraphSignalType.UPDATE, this.resolveReadyParagraphPayload());
   }
 
@@ -1059,6 +1080,24 @@ export class SetupUca extends Uca<SetupBody> {
     return {
       elementId: PARAGRAPH_ELEMENT_ID,
       content: STEP1_READY_MESSAGE,
+    };
+  }
+
+  private resolveSpeakingActionPayload() {
+    return {
+      elementId: ACTION_ELEMENT_ID,
+      content: this.body?.actionLabel ?? DEFAULT_ACTION_LABEL,
+      icon: 'arrow_forward',
+      iconPosition: 'end' as const,
+      disabled: true,
+      qualities: {
+        surface: 'muted' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: 'true',
+      },
     };
   }
 

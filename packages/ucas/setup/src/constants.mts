@@ -22,13 +22,13 @@ export const NHIKO_LOGO_DATA_URI = `data:image/svg+xml;utf8,${encodeURIComponent
 export const DEFAULT_PARENT_TO = '#app';
 export const DEFAULT_TITLE = 'Configuración de Nhiko';
 export const DEFAULT_MESSAGE =
-  'Perdone las molestias, estamos configurando su browser para optimizar la inteligencia artificial local...';
+  'Perdone las molestias, estamos preparando a Nhiko en su navegador con privacidad 100% local...';
 export const DEFAULT_ACTION_LABEL = 'Continuar';
 
 export const STEP1_MESSAGE =
-  'Perdone las molestias, estamos configurando su browser para optimizar la inteligencia artificial local...';
+  'Perdone las molestias, estamos preparando a Nhiko en su navegador con privacidad 100% local...';
 export const STEP1_READY_MESSAGE =
-  '¡Modelo preparado y optimizado para su uso!';
+  'Nhiko ya está configurado';
 export const STEP2_MIC_MESSAGE =
   'Estamos en el paso 2: acceso al micrófono. Como tu asistente inmobiliario personal, necesito acceso a tu micrófono para que podamos conversar en tiempo real con privacidad 100% local.';
 export const STEP2_MIC_GRANTED_MESSAGE =
@@ -83,6 +83,9 @@ export const SetupStatus = {
   START_DOWNLOAD_PARAGRAPH: 'start-download-paragraph',
   START_DOWNLOAD_STEPPER: 'start-download-stepper',
   DOWNLOADING_MODEL: 'downloading-model',
+  MODEL_SPEAKING_STEPPER: 'model-speaking-stepper',
+  MODEL_SPEAKING_PARAGRAPH: 'model-speaking-paragraph',
+  MODEL_SPEAKING_ACTION: 'model-speaking-action',
   MODEL_READY_STEPPER: 'model-ready-stepper',
   MODEL_READY_PARAGRAPH: 'model-ready-paragraph',
   MODEL_READY_ACTION: 'model-ready-action',
@@ -117,6 +120,7 @@ export type SetupStatusType = (typeof SetupStatus)[keyof typeof SetupStatus];
 
 export const STEPPER_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.START_DOWNLOAD_STEPPER]: SetupStatus.DOWNLOADING_MODEL,
+  [SetupStatus.MODEL_SPEAKING_STEPPER]: SetupStatus.MODEL_SPEAKING_PARAGRAPH,
   [SetupStatus.MODEL_READY_STEPPER]: SetupStatus.MODEL_READY_PARAGRAPH,
   [SetupStatus.MIC_STEPPER]: SetupStatus.MIC_HEADING,
   [SetupStatus.MIC_GRANTED_STEPPER]: SetupStatus.MIC_GRANTED_PARAGRAPH,
@@ -131,6 +135,7 @@ export const HEADING_TRANSITIONS: Readonly<Record<string, string>> = {
 export const PARAGRAPH_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.COMPATIBLE_PARAGRAPH]: SetupStatus.COMPATIBLE_ACTION,
   [SetupStatus.START_DOWNLOAD_PARAGRAPH]: SetupStatus.START_DOWNLOAD_STEPPER,
+  [SetupStatus.MODEL_SPEAKING_PARAGRAPH]: SetupStatus.MODEL_SPEAKING_ACTION,
   [SetupStatus.MODEL_READY_PARAGRAPH]: SetupStatus.MODEL_READY_ACTION,
   [SetupStatus.MIC_PARAGRAPH]: SetupStatus.RENDERING_DEVICE_SELECTOR,
   [SetupStatus.MIC_GRANTED_PARAGRAPH]: SetupStatus.UPDATING_DEVICE_SELECTOR,
@@ -141,6 +146,7 @@ export const PARAGRAPH_TRANSITIONS: Readonly<Record<string, string>> = {
 export const ACTION_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.COMPATIBLE_ACTION]: SetupStatus.READY_TO_DOWNLOAD,
   [SetupStatus.START_DOWNLOAD_ACTION]: SetupStatus.START_DOWNLOAD_PARAGRAPH,
+  [SetupStatus.MODEL_SPEAKING_ACTION]: SetupStatus.DOWNLOADING_MODEL,
   [SetupStatus.MODEL_READY_ACTION]: SetupStatus.READY_MODEL,
   [SetupStatus.REQUESTING_MIC_ACTION]: SetupStatus.REQUESTING_MIC,
   [SetupStatus.EXPLORE_ACTION]: SetupStatus.READY_TO_START_EXPLORE,
