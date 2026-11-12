@@ -108,6 +108,15 @@ export abstract class Media extends Capability<MediaBody> {
   protected override onInnervated(): void {
     if (typeof navigator !== 'undefined' && navigator.mediaDevices) {
       navigator.mediaDevices.addEventListener('devicechange', this.onDeviceChange);
+      if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
+        this.queryEnumerateDevices('audio')
+          .then((devices) => {
+            this.pulse(SignalType.DEVICES, devices);
+          })
+          .catch(() => {
+            // Ignore enumeration errors on initial load
+          });
+      }
     }
   }
 
@@ -134,10 +143,7 @@ export abstract class Media extends Capability<MediaBody> {
     }
 
     let devices: MediaDevice[] = [];
-    const isGranted =
-      (queryAudio && audio === 'granted') || (queryVideo && video === 'granted');
     if (
-      isGranted &&
       typeof navigator !== 'undefined' &&
       typeof navigator.mediaDevices?.enumerateDevices === 'function'
     ) {

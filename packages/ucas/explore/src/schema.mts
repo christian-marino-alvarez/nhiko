@@ -1,0 +1,35 @@
+import { z } from 'zod';
+
+export const exploreRenderPayloadSchema = z.object({
+  parentTo: z.string().optional(),
+  title: z.string().optional(),
+  message: z.string().optional(),
+  isModelActive: z.boolean().optional(),
+});
+
+export const exploreUpdatePayloadSchema = z.object({
+  isModelActive: z.boolean().optional(),
+  status: z.string().optional(),
+  message: z.string().optional(),
+});
+
+export const exploreBodySchema = z.object({
+  parentTo: z.string().optional(),
+  title: z.string().optional(),
+  message: z.string().optional(),
+  status: z.string().optional(),
+  isModelActive: z.boolean().optional(),
+  isPipActive: z.boolean().optional(),
+});
+
+export const exploreEventPayloadSchema = z.object({
+  action: z.string(),
+  elementId: z.string().optional(),
+  data: z.unknown().optional(),
+});
+
+export type ExploreRenderPayload = z.infer<typeof exploreRenderPayloadSchema>;
+export type ExploreUpdatePayload = z.infer<typeof exploreUpdatePayloadSchema>;
+export type ExploreBody = z.infer<typeof exploreBodySchema>;
+export type ExploreEventPayload = z.infer<typeof exploreEventPayloadSchema>;
+

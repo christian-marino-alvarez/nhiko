@@ -252,6 +252,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const value = signal.value;
     console.log('[OffscreenAssistant] Configuración recibida desde Pages:', value);
     (this as any).handleConfigure({ ...signal, value });
+    this.updateDisposition({
+      configuredVoiceLanguage: undefined,
+    });
     this.pulse(CommunicationSignalType.SET, {
       event: SignalType.AVAILABLE,
       value: {
@@ -497,6 +500,14 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     }
   }
 
+  @onDispositionEqual('status', 'speaking')
+  private onOffscreenStatusSpeakingSync(): void {
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'assistant.speaking',
+      value: { status: 'speaking', timestamp: Date.now() },
+    });
+  }
+
   @onDispositionEqual('interrupted', true)
   private onDispositionInterrupted(): void {
     console.log('[OffscreenAssistant] ⚡ Reacción decorador: interrupción confirmada, deteniendo Voice UCA');
@@ -521,6 +532,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       status: 'ready',
       interrupted: false,
       lastVoiceError: errorDetails,
+      configuredVoiceLanguage: undefined,
     });
   }
 
@@ -561,13 +573,37 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     });
   }
 
+  @onDispositionEqual('status', 'preparing')
+  private onOffscreenStatusPreparing(): void {
+    const lang = this.body?.listenLanguage ?? 'es-ES';
+    if (this.body?.configuredVoiceLanguage === lang) {
+      return;
+    }
+    console.log(
+      '[OffscreenAssistant] 🎙️ Preparando voz interna autónoma de Assistant en paralelo durante preparación para idioma:',
+      lang
+    );
+    this.updateDisposition({
+      configuredVoiceLanguage: lang,
+    });
+    this.pulse(VoiceSignalType.SETUP, {
+      lang,
+    });
+  }
+
   @onDispositionEqual('status', 'ready')
   private onOffscreenStatusReady(): void {
     const lang = this.body?.listenLanguage ?? 'es-ES';
+    if (this.body?.configuredVoiceLanguage === lang) {
+      return;
+    }
     console.log(
       '[OffscreenAssistant] 🎙️ Asistente preparado. Configurando voz interna autónoma de Assistant para idioma:',
       lang
     );
+    this.updateDisposition({
+      configuredVoiceLanguage: lang,
+    });
     this.pulse(VoiceSignalType.SETUP, {
       lang,
     });
@@ -575,11 +611,14 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   @onDispositionChanged<string>('listenLanguage')
   private onOffscreenListenLanguageChanged(lang: string): void {
-    if (!lang) return;
+    if (!lang || this.body?.configuredVoiceLanguage === lang) return;
     console.log(
       '[OffscreenAssistant] 🎙️ Idioma actualizado. Reconfigurando voz interna de Assistant para idioma:',
       lang
     );
+    this.updateDisposition({
+      configuredVoiceLanguage: lang,
+    });
     this.pulse(VoiceSignalType.SETUP, {
       lang,
     });

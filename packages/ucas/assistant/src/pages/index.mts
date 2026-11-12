@@ -222,6 +222,11 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
         description: 'Emitir finalización de locución hacia la página',
       },
       {
+        signal: SignalType.SPEAKING,
+        type: DataType.SPEAKING_RESULT,
+        description: 'Emitir inicio de locución del asistente hacia la página',
+      },
+      {
         signal: CommunicationSignalType.SET,
         type: CommunicationDataType.SET_PAYLOAD,
         description: 'Persistir comandos en Session Storage para Offscreen',
@@ -336,11 +341,12 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
     'assistant.stream': (s) => this.handleStorageStream(s),
     'assistant.response': (s) => this.handleStorageResponse(s),
     'assistant.spoken': (s) => this.handleStorageSpoken(s),
+    'assistant.speaking': (s) => this.handleStorageSpeaking(s),
   };
 
   private handleCommunicationChanged(signal: Signal): void {
     const payload = signal?.value as ChangedPayload | undefined;
-    const event = payload?.event;
+    const event = payload?.event ?? (payload as any)?.key;
     if (!event) return;
     const handler = this.storageHandlers[event];
     if (handler) {
@@ -377,9 +383,16 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
   }
 
   private handleStorageStream(signal: Signal): void {
+    const payload = signal?.value as any;
+    const value = payload?.value ?? payload?.chunk ?? payload?.accumulated;
+    this.pulse(SignalType.STREAM, value ?? {});
+  }
+
+  private handleStorageSpeaking(signal: Signal): void {
     const payload = signal?.value as ChangedPayload | undefined;
-    const value = payload?.value as AssistantStreamResult;
-    this.pulse(SignalType.STREAM, value);
+    const value = payload?.value as any;
+    console.log('[PagesAssistant] Locución iniciada en Offscreen:', value);
+    this.pulse(SignalType.SPEAKING, value ?? { status: 'speaking' });
   }
 
   private handleStorageResponse(signal: Signal): void {

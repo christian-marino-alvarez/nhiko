@@ -1,0 +1,12 @@
+{
+  "name": "@nhiko/uca-explore",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    "./pages": "./src/pages/index.mts",
+    "./constants": "./src/constants.mts",
+    "./schema": "./src/schema.mts",
+    "./types": "./src/types.mts"
+  }
+}
+

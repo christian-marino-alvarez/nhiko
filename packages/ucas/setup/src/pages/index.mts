@@ -17,15 +17,6 @@ import { Action } from '@nhiko/uca-action/pages';
 import { SignalType as ActionSignalType } from '@nhiko/uca-action/types';
 import { Stepper } from '@nhiko/capability-stepper/pages';
 import { SignalType as StepperSignalType } from '@nhiko/capability-stepper/constants';
-import { DocumentPip } from '@nhiko/capability-document-pip/pages';
-import {
-  SignalType as DocumentPipSignalType,
-  DataType as DocumentPipDataType,
-} from '@nhiko/capability-document-pip/constants';
-import {
-  openPayloadSchema as documentPipOpenPayloadSchema,
-  updatePayloadSchema as documentPipUpdatePayloadSchema,
-} from '@nhiko/capability-document-pip/schema';
 import { DeviceSelector } from '@nhiko/capability-device-selector/pages';
 import {
   SignalType as DeviceSelectorSignalType,
@@ -54,6 +45,7 @@ import {
   STEP1_READY_MESSAGE,
   STEP2_MIC_MESSAGE,
   STEP2_MIC_GRANTED_MESSAGE,
+  STEP3_READY_MESSAGE,
   STEP3_EXPLORING_MESSAGE,
   STEP3_PIP_CLOSED_MESSAGE,
   DEFAULT_SETUP_STEPS,
@@ -92,11 +84,8 @@ export class SetupUca extends Uca<SetupBody> {
     reactTo: [
       SignalType.RENDER,
       SignalType.UPDATE,
-      SignalType.PIP_CLOSED,
-      DocumentPipSignalType.OPENED,
-      DocumentPipSignalType.CLOSED,
-      DocumentPipSignalType.ERROR,
       CardSignalType.CREATED,
+      CardSignalType.REMOVED,
       PictureSignalType.CREATED,
       HeadingSignalType.CREATED,
       HeadingSignalType.UPDATED,
@@ -130,30 +119,6 @@ export class SetupUca extends Uca<SetupBody> {
         handler: SetupUca.prototype.handleUpdate,
       },
       {
-        signal: SignalType.PIP_CLOSED,
-        type: DataType.BODY,
-        description: 'Ventana PiP cerrada, reactivar botón con Volver a explorar',
-        handler: SetupUca.prototype.handlePipClosed,
-      },
-      {
-        signal: DocumentPipSignalType.CLOSED,
-        type: DocumentPipDataType.CLOSED_RESULT,
-        description: 'Ventana Document PiP cerrada, reactivar botón con Volver a explorar',
-        handler: SetupUca.prototype.handlePipClosed,
-      },
-      {
-        signal: DocumentPipSignalType.OPENED,
-        type: DocumentPipDataType.OPENED_RESULT,
-        description: 'Ventana Document PiP abierta correctamente',
-        handler: SetupUca.prototype.handleDocumentPipOpened,
-      },
-      {
-        signal: DocumentPipSignalType.ERROR,
-        type: DocumentPipDataType.ERROR_RESULT,
-        description: 'Error al abrir ventana Document PiP, permitir reintentar',
-        handler: SetupUca.prototype.handleDocumentPipError,
-      },
-      {
         signal: SignalType.MIC_GRANTED,
         type: DataType.BODY,
         description: 'Reaccionar a la confirmación de micrófono autorizado por App',
@@ -170,6 +135,12 @@ export class SetupUca extends Uca<SetupBody> {
         type: DataType.BODY,
         description: 'Tarjeta creada en el DOM, renderizar logo dentro de ella',
         handler: SetupUca.prototype.handleCardCreated,
+      },
+      {
+        signal: CardSignalType.REMOVED,
+        type: DataType.BODY,
+        description: 'Tarjeta eliminada del DOM, emitir evento explore hacia App',
+        handler: SetupUca.prototype.handleCardRemoved,
       },
       {
         signal: PictureSignalType.CREATED,
@@ -331,21 +302,9 @@ export class SetupUca extends Uca<SetupBody> {
         description: 'Notificar selección de dispositivo de entrada de micrófono hacia App',
       },
       {
-        signal: SignalType.PIP_CLOSED,
+        signal: CardSignalType.REMOVE,
         type: DataType.BODY,
-        description: 'Notificar a App que la ventana Document PiP se ha cerrado',
-      },
-      {
-        signal: DocumentPipSignalType.OPEN,
-        type: DocumentPipDataType.OPEN_PAYLOAD,
-        schema: documentPipOpenPayloadSchema,
-        description: 'Solicitar apertura de la ventana Document PiP',
-      },
-      {
-        signal: DocumentPipSignalType.UPDATE,
-        type: DocumentPipDataType.UPDATE_PAYLOAD,
-        schema: documentPipUpdatePayloadSchema,
-        description: 'Actualizar diálogo o transcripción en Document PiP',
+        description: 'Eliminar tarjeta de configuración del DOM al avanzar a exploración',
       },
       {
         signal: DeviceSelectorSignalType.RENDER,
@@ -381,7 +340,6 @@ export class SetupUca extends Uca<SetupBody> {
       this.addToCatalog(Paragraph, { source: `${this.id}:${Paragraph.__ID__}` }),
       this.addToCatalog(DeviceSelector, { source: `${this.id}:${DeviceSelector.__ID__}` }),
       this.addToCatalog(Action, { source: `${this.id}:${Action.__ID__}` }),
-      this.addToCatalog(DocumentPip, { source: `${this.id}:${DocumentPip.__ID__}` }),
     ];
   }
 
@@ -720,14 +678,26 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
+  @onDispositionEqual('status', SetupStatus.UPDATING_DEVICE_SELECTOR)
+  private onUpdatingDeviceSelector(): void {
+    console.log('[SetupUca] Actualizando selector de dispositivos con periféricos detectados...');
+    const devices = this.body?.devices ?? [];
+    const defaultDevice = devices.find((d) => d.isDefault) ?? devices[0];
+    const selectedDeviceId = this.body?.selectedDeviceId ?? defaultDevice?.deviceId;
+    this.pulse(DeviceSelectorSignalType.UPDATE, {
+      devices,
+      selectedDeviceId,
+    });
+  }
+
   @onDispositionEqual('status', SetupStatus.MIC_GRANTED_ACTION)
   private onMicGrantedAction(): void {
-    console.log('[SetupUca] Configurando botón Comenzar a explorar (bloqueado durante locución)...');
+    console.log('[SetupUca] Configurando botón Continuar hacia paso 3 (bloqueado durante locución)...');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
-      content: 'Comenzar a explorar',
-      icon: 'picture_in_picture_alt',
-      iconPosition: 'start',
+      content: 'Continuar',
+      icon: 'arrow_forward',
+      iconPosition: 'end',
       disabled: true,
       qualities: {
         surface: 'muted' as const,
@@ -809,47 +779,20 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.READY_TO_EXPLORE)
   private onReadyToExplore(): void {
-    console.log('[SetupUca] Locución completada. Evaluando estado del botón...');
-    const exploreStep = this.body?.steps?.find((s) => s.id === 'explore');
-    const isError = exploreStep?.status === 'error';
-    const isReExplore = exploreStep?.done && exploreStep?.status === 'success';
-    const isPipActive =
-      Boolean(this.body?.isPipActive) ||
-      (typeof window !== 'undefined' &&
-        Boolean(
-          (window as unknown as { documentPictureInPicture?: { window?: unknown } })
-            .documentPictureInPicture?.window
-        ));
-
-    let content = 'Comenzar a explorar';
-    let icon = 'picture_in_picture_alt';
-    let disabled = false;
-    let surface: 'brand' | 'muted' = 'brand';
-
-    if (isPipActive) {
-      content = 'Ventana flotante activa';
-      disabled = true;
-      surface = 'muted';
-    } else if (isError) {
-      content = 'Reintentar apertura';
-      icon = 'refresh';
-    } else if (isReExplore) {
-      content = 'Volver a explorar';
-    }
-
+    console.log('[SetupUca] Locución completada. Habilitando botón Comenzar a explorar...');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
-      content,
-      icon,
+      content: 'Comenzar a explorar',
+      icon: 'picture_in_picture_alt',
       iconPosition: 'start',
-      disabled,
+      disabled: false,
       qualities: {
-        surface,
+        surface: 'brand' as const,
         textColor: 'dark' as const,
         shape: 'full' as const,
       },
       attributes: {
-        disabled: disabled ? 'true' : undefined,
+        disabled: undefined,
       },
     });
   }
@@ -859,79 +802,34 @@ export class SetupUca extends Uca<SetupBody> {
     console.log('[SetupUca] Actualizando Stepper para paso 3 (explorar)...');
     this.pulse(StepperSignalType.UPDATE, {
       activeStep: 3,
+      allCompleted: true,
     });
   }
 
   @onDispositionEqual('status', SetupStatus.EXPLORE_HEADING)
   private onExploreHeading(): void {
-    console.log('[SetupUca] Actualizando encabezado para exploración...');
+    console.log('[SetupUca] Actualizando encabezado para paso 3 (exploración)...');
     this.pulse(HeadingSignalType.UPDATE, {
       elementId: HEADING_ELEMENT_ID,
       content: DEFAULT_EXPLORING_TITLE,
     });
   }
 
-  @onDispositionEqual('status', SetupStatus.EXPLORING_STEPPER)
-  private onExploringStepper(): void {
-    console.log('[SetupUca] Actualizando Stepper con todos los pasos completados...');
-    this.pulse(StepperSignalType.UPDATE, {
-      allCompleted: true,
-    });
-  }
-
-  @onDispositionEqual('status', SetupStatus.EXPLORING_HEADING)
-  private onExploringHeading(): void {
-    console.log('[SetupUca] Actualizando encabezado a Modo Exploración...');
-    this.pulse(HeadingSignalType.UPDATE, {
-      elementId: HEADING_ELEMENT_ID,
-      content: DEFAULT_EXPLORING_TITLE,
-    });
-  }
-
-  @onDispositionEqual('status', SetupStatus.EXPLORING_PARAGRAPH)
-  private onExploringParagraph(): void {
-    console.log('[SetupUca] Actualizando párrafo con ventana flotante activa...');
+  @onDispositionEqual('status', SetupStatus.EXPLORE_PARAGRAPH)
+  private onExploreParagraph(): void {
+    console.log('[SetupUca] Actualizando párrafo para paso 3...');
     this.pulse(ParagraphSignalType.UPDATE, {
       elementId: PARAGRAPH_ELEMENT_ID,
-      content: STEP3_EXPLORING_MESSAGE,
+      content: STEP3_READY_MESSAGE,
     });
   }
 
-  @onDispositionEqual('status', SetupStatus.EXPLORING_ACTION)
-  private onExploringAction(): void {
-    console.log('[SetupUca] Deshabilitando botón mientras la ventana flotante está activa...');
+  @onDispositionEqual('status', SetupStatus.EXPLORE_ACTION)
+  private onExploreAction(): void {
+    console.log('[SetupUca] Habilitando botón Comenzar a explorar en paso 3...');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
-      content: 'Ventana flotante activa',
-      icon: 'picture_in_picture_alt',
-      iconPosition: 'start',
-      disabled: true,
-      qualities: {
-        surface: 'muted' as const,
-        textColor: 'dark' as const,
-        shape: 'full' as const,
-      },
-      attributes: {
-        disabled: 'true',
-      },
-    });
-  }
-
-  @onDispositionEqual('status', SetupStatus.PIP_CLOSED_PARAGRAPH)
-  private onPipClosedParagraph(): void {
-    console.log('[SetupUca] Actualizando párrafo tras cierre de PiP...');
-    this.pulse(ParagraphSignalType.UPDATE, {
-      elementId: PARAGRAPH_ELEMENT_ID,
-      content: STEP3_PIP_CLOSED_MESSAGE,
-    });
-  }
-
-  @onDispositionEqual('status', SetupStatus.PIP_CLOSED_ACTION)
-  private onPipClosedAction(): void {
-    console.log('[SetupUca] Habilitando botón para Volver a explorar...');
-    this.pulse(ActionSignalType.UPDATE, {
-      elementId: ACTION_ELEMENT_ID,
-      content: 'Volver a explorar',
+      content: 'Comenzar a explorar',
       icon: 'picture_in_picture_alt',
       iconPosition: 'start',
       disabled: false,
@@ -946,100 +844,29 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
-  @onDispositionEqual('status', SetupStatus.RE_EXPLORE_ACTION)
-  private onReExploreAction(): void {
-    console.log('[SetupUca] Reactivando botón para volver a explorar...');
-    this.pulse(ActionSignalType.UPDATE, {
-      elementId: ACTION_ELEMENT_ID,
-      content: 'Volver a explorar',
-      icon: 'picture_in_picture_alt',
-      iconPosition: 'start',
-      disabled: false,
-      qualities: {
-        surface: 'brand' as const,
-        textColor: 'dark' as const,
-        shape: 'full' as const,
-      },
-      attributes: {
-        disabled: undefined,
-      },
+  @onDispositionEqual('status', SetupStatus.UNMOUNTING_SETUP)
+  private onUnmountingSetup(): void {
+    console.log('[SetupUca] Desmontando tarjeta de configuración...');
+    this.pulse(CardSignalType.REMOVE, {
+      elementId: CARD_ELEMENT_ID,
     });
   }
 
-  @onDispositionEqual('status', SetupStatus.PIP_ERROR_PARAGRAPH)
-  private onPipErrorParagraph(): void {
-    console.log('[SetupUca] Error al abrir PiP: actualizando párrafo...');
-    this.pulse(ParagraphSignalType.UPDATE, {
-      elementId: PARAGRAPH_ELEMENT_ID,
-      content: 'No se pudo abrir la ventana flotante de búsqueda. Puedes pulsar en Reintentar para volver a probar.',
-    });
-  }
-
-  @onDispositionEqual('status', SetupStatus.PIP_ERROR_ACTION)
-  private onPipErrorAction(): void {
-    console.log('[SetupUca] Configurando botón para reintentar apertura de PiP...');
-    this.pulse(ActionSignalType.UPDATE, {
-      elementId: ACTION_ELEMENT_ID,
-      content: 'Reintentar apertura',
-      icon: 'refresh',
-      iconPosition: 'start',
-      disabled: false,
-      qualities: {
-        surface: 'brand' as const,
-        textColor: 'dark' as const,
-        shape: 'full' as const,
-      },
-      attributes: {
-        disabled: undefined,
-      },
-    });
-  }
-
-  @onDispositionEqual('status', SetupStatus.OPENING_PIP)
-  private onOpeningPip(): void {
-    console.log('[SetupUca] Abriendo ventana flotante Document PiP...');
-    this.pulse(DocumentPipSignalType.OPEN, {
-      width: 380,
-      height: 480,
-    });
-  }
-
-  private handleDocumentPipOpened(): void {
-    console.log('[SetupUca] Ventana Document PiP abierta correctamente');
-    this.updateDisposition({
-      isPipActive: true,
-      steps: this.updateStepState('explore', { done: true, status: 'success' }),
-      status: SetupStatus.EXPLORING_STEPPER,
-      pipOpenedPending: true,
-    });
-  }
-
-  @onDispositionEqual('pipOpenedPending', true)
-  private onPipOpenedEvent(): void {
-    console.log('[SetupUca] Setup completado: emitiendo setup.event hacia App');
-    this.pulse(SignalType.EVENT, {
-      action: 'explore',
-      elementId: ACTION_ELEMENT_ID,
-    });
-  }
-
-  private handlePipClosed(): void {
-    console.log('[SetupUca] Ventana Document PiP cerrada');
-    this.updateDisposition({
-      isPipActive: false,
-      status: SetupStatus.PIP_CLOSED_PARAGRAPH,
-      pipClosed: true,
-    });
-  }
-
-  @onDispositionEqual('pipClosed', true)
-  private onPipClosedSync(): void {
-    console.log('[SetupUca] Notificando PIP_CLOSED hacia App...');
-    this.pulse(SignalType.PIP_CLOSED, {});
-  }
+        private handleCardRemoved(): void {
+          if (this.body?.status === SetupStatus.UNMOUNTING_SETUP) {
+            console.log('[SetupUca] Tarjeta de configuración desmontada del DOM. Notificando evento explore hacia App...');
+            this.updateDisposition({
+              status: SetupStatus.COMPLETED,
+            });
+            this.pulse(SignalType.EVENT, {
+              action: 'explore',
+              elementId: ACTION_ELEMENT_ID,
+            });
+          }
+        }
 
   private handleCardCreated(): void {
-    if (this.body?.status === SetupStatus.RENDERING_CARD) {
+      if(this.body?.status === SetupStatus.RENDERING_CARD) {
       this.updateDisposition({
         status: SetupStatus.RENDERING_LOGO,
       });
@@ -1102,18 +929,24 @@ export class SetupUca extends Uca<SetupBody> {
   private handleDeviceSelectorRendered(): void {
     if (this.body?.status === SetupStatus.RENDERING_DEVICE_SELECTOR) {
       this.updateDisposition({
-        status: SetupStatus.MIC_GRANTED_ACTION,
+        status: this.body?.micGranted ? SetupStatus.MIC_GRANTED_ACTION : SetupStatus.MIC_ACTION,
       });
     }
   }
 
   private handleDeviceSelectorUpdated(): void {
-    // Selector de dispositivos actualizado
+    if (this.body?.status === SetupStatus.UPDATING_DEVICE_SELECTOR) {
+      this.updateDisposition({
+        status: SetupStatus.MIC_GRANTED_ACTION,
+      });
+    }
   }
 
   private handleDeviceSelectorRemoved(): void {
+    console.log('[SetupUca] Selector de dispositivos removido. Transicionando a Step 3 (Explorar)...');
     this.updateDisposition({
       currentStepId: 'explore',
+      steps: this.updateStepState('explore', { done: true, status: 'success' }),
       status: SetupStatus.EXPLORE_STEPPER,
     });
   }
@@ -1130,12 +963,8 @@ export class SetupUca extends Uca<SetupBody> {
 
   private handleActionCreated(): void {
     if (this.body?.status === SetupStatus.RENDERING_ACTION) {
-      const isReExplore = this.body?.actionLabel === 'Volver a explorar';
-      const isPipActive = Boolean(this.body?.isPipActive);
       this.updateDisposition({
-        status: isReExplore
-          ? (isPipActive ? SetupStatus.EXPLORING_ACTIVE : SetupStatus.READY_TO_EXPLORE)
-          : SetupStatus.MOUNTED,
+        status: SetupStatus.MOUNTED,
       });
     }
   }
@@ -1166,35 +995,10 @@ export class SetupUca extends Uca<SetupBody> {
           status: SetupStatus.REQUESTING_MIC_ACTION,
         });
         break;
-      case SetupStatus.READY_TO_EXPLORE: {
-        const isPipOpen =
-          Boolean(this.body?.isPipActive) ||
-          (typeof window !== 'undefined' &&
-            Boolean(
-              (window as unknown as { documentPictureInPicture?: { window?: unknown } })
-                .documentPictureInPicture?.window
-            ));
-        if (isPipOpen) {
-          this.updateDisposition({
-            isPipActive: true,
-            status: SetupStatus.EXPLORING_ACTION,
-          });
-        } else if (this.body?.currentStepId === 'explore' || this.body?.steps?.every((s) => s.done)) {
-          this.updateDisposition({
-            status: SetupStatus.OPENING_PIP,
-          });
-        } else {
-          this.updateDisposition({
-            status: SetupStatus.REMOVING_DEVICE_SELECTOR,
-          });
-        }
-        break;
-      }
-      case SetupStatus.PIP_CLOSED_ACTION:
-      case SetupStatus.RE_EXPLORE_ACTION:
-      case SetupStatus.PIP_ERROR_ACTION:
+      case SetupStatus.READY_TO_EXPLORE:
+      case SetupStatus.READY_TO_START_EXPLORE:
         this.updateDisposition({
-          status: SetupStatus.OPENING_PIP,
+          status: SetupStatus.UNMOUNTING_SETUP,
         });
         break;
       default:
@@ -1208,14 +1012,6 @@ export class SetupUca extends Uca<SetupBody> {
     this.pulse(SignalType.EVENT, { action: 'start-download' });
   }
 
-  private handleDocumentPipError(signal: Signal): void {
-    console.error('[SetupUca] ⚠️ Error al abrir Document PiP:', signal.value);
-    this.updateDisposition({
-      steps: this.updateStepState('explore', { done: false, status: 'error' }),
-      status: SetupStatus.PIP_ERROR_PARAGRAPH,
-    });
-  }
-
   private handleMicGranted(signal: Signal): void {
     const payload = signal.value as { devices?: MediaDevice[] } | undefined;
     const devices = payload?.devices ?? [];
@@ -1225,9 +1021,9 @@ export class SetupUca extends Uca<SetupBody> {
       micGranted: true,
       devices,
       selectedDeviceId: this.body?.selectedDeviceId ?? defaultDevice?.deviceId,
-      currentStepId: 'mic',
+      currentStepId: 'explore',
       steps: this.updateStepState('mic', { done: true, status: 'success' }),
-      status: SetupStatus.MIC_GRANTED_STEPPER,
+      status: SetupStatus.REMOVING_DEVICE_SELECTOR,
     });
   }
 

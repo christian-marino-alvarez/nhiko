@@ -9,6 +9,7 @@
 - **Invariants**:
   - **1 Handler = 1 Pulse**: Cada handler emite estrictamente un único pulso hacia el bus (`SignalType.STATUS`, `SignalType.DEVICES`, `SignalType.SELECTED`, etc.). Se erradican dobles emisiones causadas por llamadas redundantes a `updateDisposition` en la Capability.
   - **Single Return**: Todos los métodos de la Capability siguen la regla de salida única sin bifurcaciones con retornos tempranos (`return;`).
+  - **Early Enumeration**: `onReady` y `handleQuery` enumeran dispositivos de audio de forma preventiva mediante `navigator.mediaDevices.enumerateDevices()` sin requerir permisos previos, proveyendo al selector de dispositivos la lista inicial con identificadores y etiquetas de sistema.
   - **Sub-process Decomposition**: `handleRequest` orquesta subprocesos modulares especializados con responsabilidad única:
     - `isUserMediaSupported()`: Detección limpia de soporte de API nativa en el entorno.
     - `resolveRequestConstraints(payload)`: Normalización de constraints de medios (`audio`/`video`), deduciendo flags `hasAudio` y `hasVideo`.

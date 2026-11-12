@@ -36,6 +36,7 @@ export interface AssistantBody {
   waitReason?: string;
   listenLanguage?: string;
   listenContinuous?: boolean;
+  configuredVoiceLanguage?: string;
   listenedTranscript?: string;
   suitability?: AssistantSuitabilityResult;
   hasIntroduced?: boolean;

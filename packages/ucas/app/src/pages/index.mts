@@ -27,13 +27,17 @@ import {
   DataType as SetupDataType,
   type SetupEventPayload,
 } from '@nhiko/uca-setup/types';
-import {
-  SetupStatus,
-  DEFAULT_SETUP_STEPS,
-  DEFAULT_EXPLORING_TITLE,
-  STEP3_PIP_CLOSED_MESSAGE,
-} from '@nhiko/uca-setup/constants';
+import { SetupStatus, DEFAULT_SETUP_STEPS } from '@nhiko/uca-setup/constants';
 import { setupUpdatePayloadSchema } from '@nhiko/uca-setup/schema';
+import { ExploreUca } from '@nhiko/uca-explore/pages';
+import {
+SignalType as ExploreSignalType,
+  DataType as ExploreDataType,
+} from '@nhiko/uca-explore/types';
+import {
+  exploreRenderPayloadSchema,
+  exploreUpdatePayloadSchema,
+} from '@nhiko/uca-explore/schema';
 import { PagesAssistantUca } from '@nhiko/uca-assistant/pages';
 import {
   SignalType as AssistantSignalType,
@@ -62,7 +66,7 @@ export interface PageBody {
   online?: boolean;
   browser?: BrowserContext;
   language?: SupportedLanguage;
-  step?: 'onboarding' | 'setup' | 'ready';
+  step?: 'onboarding' | 'setup' | 'explore' | 'ready';
   readySyncPhase?: 'completed' | 'listen' | 'exploring' | 'render' | 'pending-listen';
   selectedDeviceId?: string;
   devices?: MediaDevice[];
@@ -82,6 +86,7 @@ export interface PageBody {
   hasIntroduced?: boolean;
   isExploring?: boolean;
   isSpeakingPipGreeting?: boolean;
+  isRequestingMic?: boolean;
 }
 
 const PAGE_DATA_TYPE = {
@@ -110,7 +115,10 @@ export class PageAppUca extends Uca<PageBody> {
       SetupSignalType.EVENT,
       SetupSignalType.REQUEST_MIC,
       SetupSignalType.SELECT_DEVICE,
-      SetupSignalType.PIP_CLOSED,
+      ExploreSignalType.RENDERED,
+      ExploreSignalType.PIP_OPENED,
+      ExploreSignalType.PIP_CLOSED,
+      ExploreSignalType.EVENT,
       MediaSignalType.STATUS,
       MediaSignalType.DEVICES,
       AssistantSignalType.SUITABILITY,
@@ -118,6 +126,7 @@ export class PageAppUca extends Uca<PageBody> {
       AssistantSignalType.AVAILABLE,
       AssistantSignalType.READY,
       AssistantSignalType.STREAM,
+      AssistantSignalType.SPEAKING,
       AssistantSignalType.SPOKEN,
       AssistantSignalType.ERROR,
     ],
@@ -184,10 +193,28 @@ export class PageAppUca extends Uca<PageBody> {
         handler: PageAppUca.prototype.handleSetupSelectDevice,
       },
       {
-        signal: SetupSignalType.PIP_CLOSED,
+        signal: ExploreSignalType.RENDERED,
         type: PAGE_DATA_TYPE.NOTIFICATION,
-        description: 'Ventana PiP cerrada por el usuario',
-        handler: PageAppUca.prototype.handleSetupPipClosed,
+        description: 'Confirmación de que la página de exploración se ha renderizado en el DOM',
+        handler: PageAppUca.prototype.handleExploreRendered,
+      },
+      {
+        signal: ExploreSignalType.PIP_OPENED,
+        type: PAGE_DATA_TYPE.NOTIFICATION,
+        description: 'Notificación de apertura de Document PiP desde ExploreUca',
+        handler: PageAppUca.prototype.handleExplorePipOpened,
+      },
+      {
+        signal: ExploreSignalType.PIP_CLOSED,
+        type: PAGE_DATA_TYPE.NOTIFICATION,
+        description: 'Notificación de cierre de Document PiP desde ExploreUca',
+        handler: PageAppUca.prototype.handleExplorePipClosed,
+      },
+      {
+        signal: ExploreSignalType.EVENT,
+        type: PAGE_DATA_TYPE.EVENT,
+        description: 'Capturar eventos de interacción emitidos por ExploreUca',
+        handler: PageAppUca.prototype.handleExploreEvent,
       },
       {
         signal: MediaSignalType.STATUS,
@@ -230,6 +257,12 @@ export class PageAppUca extends Uca<PageBody> {
         type: AssistantDataType.STREAM_RESULT,
         description: 'Primer chunk de stream emitido por Assistant',
         handler: PageAppUca.prototype.handleAssistantStream,
+      },
+      {
+        signal: AssistantSignalType.SPEAKING,
+        type: AssistantDataType.SPEAKING_RESULT,
+        description: 'Inicio de locución oral emitida por Assistant',
+        handler: PageAppUca.prototype.handleAssistantSpeaking,
       },
       {
         signal: AssistantSignalType.SPOKEN,
@@ -281,6 +314,18 @@ export class PageAppUca extends Uca<PageBody> {
         signal: SetupSignalType.MIC_DENIED,
         type: PAGE_DATA_TYPE.EVENT,
         description: 'Notificar a Setup que el micrófono fue denegado',
+      },
+      {
+        signal: ExploreSignalType.RENDER,
+        type: ExploreDataType.RENDER_PAYLOAD,
+        schema: exploreRenderPayloadSchema,
+        description: 'Iniciar renderizado de la página de exploración',
+      },
+      {
+        signal: ExploreSignalType.UPDATE,
+        type: ExploreDataType.UPDATE_PAYLOAD,
+        schema: exploreUpdatePayloadSchema,
+        description: 'Actualizar estado visual de la página de exploración',
       },
       {
         signal: MediaSignalType.QUERY,
@@ -337,6 +382,7 @@ export class PageAppUca extends Uca<PageBody> {
       this.addToCatalog(PagesTelemetry, { source: `${this.id}:${PagesTelemetry.__ID__}` }),
       this.addToCatalog(OnboardingUca),
       this.addToCatalog(SetupUca),
+      this.addToCatalog(ExploreUca),
       this.addToCatalog(PagesAssistantUca, { source: `${this.id}:${PagesAssistantUca.__ID__}` }),
     ];
   }
@@ -436,7 +482,7 @@ export class PageAppUca extends Uca<PageBody> {
         online: context.online,
         browser: context,
         language,
-        step: isCompleted ? 'ready' : 'onboarding',
+        step: isCompleted ? 'explore' : 'onboarding',
       });
     }
   }
@@ -511,10 +557,8 @@ export class PageAppUca extends Uca<PageBody> {
         break;
       case 'explore':
         this.updateDisposition({
-          step: 'ready',
+          step: 'explore',
           isExploring: true,
-          isSpeakingPipGreeting: true,
-          pendingAssistantThink: 'pip_abierto',
         });
         break;
       default:
@@ -583,10 +627,9 @@ export class PageAppUca extends Uca<PageBody> {
   private handleAssistantReady(_signal: Signal): void {
     const isAlreadyReady = Boolean(this.body?.modelReady);
     if (!isAlreadyReady) {
-      console.log('[PageAppUca] Modelo listo y precalentado en Assistant. Actualizando Setup...');
+      console.log('[PageAppUca] Modelo listo y precalentado en Assistant. Iniciando presentación (preservando carga en Step 1 hasta la primera respuesta)...');
       this.updateDisposition({
         modelReady: true,
-        setupStatus: SetupStatus.MODEL_READY_STEPPER,
         pendingAssistantThink: 'modelo_preparado',
       });
     } else {
@@ -596,50 +639,78 @@ export class PageAppUca extends Uca<PageBody> {
 
   private handleAssistantStream(_signal: Signal): void {
     if (!this.body?.stepModelDone) {
-      console.log('[PageAppUca] ⚡ Primer byte de respuesta de Assistant recibido: Step 1 completado');
+      console.log('[PageAppUca] ⚡ Primer byte de respuesta de Assistant recibido: Step 1 completado y transición a MODEL_READY_STEPPER');
       this.updateDisposition({
         stepModelDone: true,
+        setupStatus: SetupStatus.MODEL_READY_STEPPER,
+      });
+    }
+  }
+
+  private handleAssistantSpeaking(_signal: Signal): void {
+    console.log('[PageAppUca] 🗣️ Assistant ha comenzado a hablar.');
+    if (!this.body?.stepModelDone) {
+      console.log('[PageAppUca] ⚡ Locución de presentación iniciada: Step 1 completado (MODEL_READY_STEPPER)');
+      this.updateDisposition({
+        stepModelDone: true,
+        setupStatus: SetupStatus.MODEL_READY_STEPPER,
       });
     }
   }
 
   private handleAssistantSpoken(_signal: Signal): void {
     console.log('[PageAppUca] 🔊 Locución de Assistant finalizada.');
-    if (this.body?.step === 'ready' || Boolean(this.body?.isExploring)) {
-      console.log('[PageAppUca] En modo ready / exploración. Setup visual permanece en modo ventana flotante activa.');
-      if (this.body?.readySyncPhase === 'pending-listen' || Boolean(this.body?.isSpeakingPipGreeting)) {
-        this.updateDisposition({
-          isSpeakingPipGreeting: false,
-          readySyncPhase: 'listen',
-        });
+      if (this.body?.step === 'explore' || this.body?.step === 'ready' || Boolean(this.body?.isExploring)) {
+        console.log('[PageAppUca] En modo exploración. Locución de Assistant finalizada.');
+        if (this.body?.readySyncPhase === 'pending-listen' || Boolean(this.body?.isSpeakingPipGreeting)) {
+          this.updateDisposition({
+            isSpeakingPipGreeting: false,
+            readySyncPhase: 'listen',
+          });
+        }
+        return;
       }
-      return;
+
+      if (!this.body?.stepModelDone) {
+        console.log('[PageAppUca] ⚡ Locución de presentación finalizada sin stream previo: Step 1 completado (MODEL_READY_STEPPER)');
+        this.updateDisposition({
+          stepModelDone: true,
+          setupStatus: SetupStatus.MODEL_READY_STEPPER,
+          hasIntroduced: true,
+        });
+        return;
+      }
+
+      let nextStatus: string = SetupStatus.READY_TO_EXPLORE;
+
+      switch (this.body?.setupStatus) {
+        case SetupStatus.MODEL_READY_STEPPER:
+          nextStatus = SetupStatus.READY_MODEL;
+          break;
+        case SetupStatus.MIC_STEPPER:
+        case SetupStatus.MIC_ACTION:
+          nextStatus = this.body?.stepMicDone ? SetupStatus.READY_TO_EXPLORE : SetupStatus.READY_TO_REQUEST_MIC;
+          break;
+        default:
+          nextStatus = this.body?.stepModelDone ? SetupStatus.READY_TO_EXPLORE : SetupStatus.READY_MODEL;
+          break;
+      }
+
+      this.updateDisposition({
+        setupStatus: nextStatus,
+        ...(this.body?.setupStatus === SetupStatus.MODEL_READY_STEPPER ? { hasIntroduced: true } : {}),
+      });
     }
-
-    let nextStatus: string = SetupStatus.READY_TO_EXPLORE;
-
-    switch (this.body?.setupStatus) {
-      case SetupStatus.MODEL_READY_STEPPER:
-        nextStatus = SetupStatus.READY_MODEL;
-        break;
-      case SetupStatus.MIC_STEPPER:
-      case SetupStatus.MIC_ACTION:
-        nextStatus = this.body?.stepMicDone ? SetupStatus.READY_TO_EXPLORE : SetupStatus.READY_TO_REQUEST_MIC;
-        break;
-      default:
-        nextStatus = this.body?.stepModelDone ? SetupStatus.READY_TO_EXPLORE : SetupStatus.READY_MODEL;
-        break;
-    }
-
-    this.updateDisposition({
-      setupStatus: nextStatus,
-      ...(this.body?.setupStatus === SetupStatus.MODEL_READY_STEPPER ? { hasIntroduced: true } : {}),
-    });
-  }
 
   private handleSetupRequestMic(): void {
     console.log('[PageAppUca] 🎙️ Solicitud de micrófono recibida de Setup. Delegando a Capability Media...');
-    this.pulse(MediaSignalType.REQUEST, { audio: true });
+    const selectedDeviceId = this.body?.selectedDeviceId;
+    const audioConstraint =
+      selectedDeviceId && selectedDeviceId !== 'default'
+        ? { deviceId: { exact: selectedDeviceId } }
+        : true;
+    this.updateDisposition({ isRequestingMic: true });
+    this.pulse(MediaSignalType.REQUEST, { audio: audioConstraint });
   }
 
   private handleMediaStatus(signal: Signal): void {
@@ -652,12 +723,14 @@ export class PageAppUca extends Uca<PageBody> {
       case 'granted': {
         const devices = status.devices ?? [];
         const defaultDevice = devices.find((d) => d.isDefault) ?? devices[0];
+        const isUserRequest = Boolean(this.body?.isRequestingMic);
         this.updateDisposition({
           devices,
           selectedDeviceId: this.body?.selectedDeviceId ?? defaultDevice?.deviceId,
           stepMicDone: true,
           stepMicError: undefined,
-          pendingAssistantThink: 'microfono_concedido',
+          isRequestingMic: false,
+          ...(isUserRequest ? { pendingAssistantThink: 'microfono_concedido' } : {}),
         });
         break;
       }
@@ -665,12 +738,18 @@ export class PageAppUca extends Uca<PageBody> {
         this.updateDisposition({
           stepMicDone: false,
           stepMicError: status.error ?? 'Permiso de micrófono no concedido',
+          isRequestingMic: false,
           pendingAssistantThink: 'error_microfono',
         });
         break;
       }
-      default:
+      default: {
+        const devices = status?.devices ?? [];
+        if (devices.length > 0) {
+          this.updateDisposition({ devices });
+        }
         break;
+      }
     }
   }
 
@@ -690,17 +769,34 @@ export class PageAppUca extends Uca<PageBody> {
       return;
     }
     console.log('[PageAppUca] 🎙️ Dispositivo de micrófono seleccionado por Setup:', deviceId);
+    const isMicAlreadyGranted = Boolean(this.body?.stepMicDone);
     this.updateDisposition({
       selectedDeviceId: deviceId,
-      pendingAssistantThink: 'cambio_microfono',
+      ...(isMicAlreadyGranted ? { pendingAssistantThink: 'cambio_microfono' } : {}),
     });
   }
 
-  private handleSetupPipClosed(): void {
-    console.log('[PageAppUca] Ventana Document PiP cerrada');
+  private handleExploreRendered(): void {
+    console.log('[PageAppUca] 🎨 ExploreUca renderizado completamente en el DOM.');
+  }
+
+  private handleExplorePipOpened(): void {
+    console.log('[PageAppUca] 🪟 Document PiP abierto desde ExploreUca.');
+    this.updateDisposition({
+      isSpeakingPipGreeting: true,
+      pendingAssistantThink: 'pip_abierto',
+    });
+  }
+
+  private handleExplorePipClosed(): void {
+    console.log('[PageAppUca] 🪟 Document PiP cerrado desde ExploreUca.');
     this.updateDisposition({
       pendingAssistantThink: 'pip_cerrado',
     });
+  }
+
+  private handleExploreEvent(signal: Signal): void {
+    console.log('[PageAppUca] 📥 Evento de ExploreUca recibido:', signal.value);
   }
 
   private handleAssistantError(signal: Signal): void {
@@ -754,7 +850,11 @@ export class PageAppUca extends Uca<PageBody> {
     const status = this.body?.setupStatus;
     if (status) {
       console.log('[PageAppUca] 📤 Transmitiendo cambio de estado visual hacia Setup:', status);
-      this.pulse(SetupSignalType.UPDATE, { status });
+      this.pulse(SetupSignalType.UPDATE, {
+        status,
+        devices: this.body?.devices,
+        selectedDeviceId: this.body?.selectedDeviceId,
+      });
     }
   }
 
@@ -861,85 +961,84 @@ export class PageAppUca extends Uca<PageBody> {
     });
   }
 
-  @onDispositionEqual('step', 'ready')
-  private onStartReady(): void {
-    try {
-      if (typeof window !== 'undefined') {
-        window.localStorage?.setItem('nhiko.setup.completed', 'true');
-      }
-    } catch {
-      // Ignore storage errors in restricted contexts
+    @onDispositionEqual('step', 'explore')
+    private onStartExplore(): void {
+      try {
+        if(typeof window !== 'undefined') {
+      window.localStorage?.setItem('nhiko.setup.completed', 'true');
     }
-    this.updateDisposition({
-      readySyncPhase: 'completed',
-    });
+  } catch {
+    // Ignore storage errors in restricted contexts
+  }
+this.updateDisposition({
+  readySyncPhase: 'completed',
+});
   }
 
-  @onDispositionEqual('readySyncPhase', 'completed')
-  private onReadySyncCompleted(): void {
-    console.log('[PageAppUca] 🚀 Sincronizando setup.completed hacia Session Storage...');
+@onDispositionEqual('step', 'ready')
+private onStartReady(): void {
+  this.updateDisposition({
+    step: 'explore',
+  });
+}
+
+@onDispositionEqual('readySyncPhase', 'completed')
+private onReadySyncCompleted(): void {
+  console.log('[PageAppUca] 🚀 Sincronizando setup.completed hacia Session Storage...');
+  this.pulse(CommunicationSignalType.SET, {
+    event: 'nhiko.setup.completed',
+    value: { setupCompleted: true, timestamp: Date.now() },
+  });
+}
+
+@onDispositionEqual('readySyncPhase', 'listen')
+private onReadySyncListen(): void {
+  console.log('[PageAppUca] 🎙️ Sincronizando assistant.listen hacia Session Storage...');
+  this.pulse(CommunicationSignalType.SET, {
+    event: 'assistant.listen',
+    value: {
+      language: 'es-ES',
+      continuous: true,
+      deviceId: this.body?.selectedDeviceId,
+    },
+  });
+}
+
+@onDispositionEqual('readySyncPhase', 'exploring')
+private onReadySyncExploring(): void {
+  console.log('[PageAppUca] 🧭 Sincronizando navigation.exploring hacia Session Storage...');
+  this.pulse(CommunicationSignalType.SET, {
+    event: 'navigation.exploring',
+    value: { exploring: true, timestamp: Date.now() },
+  });
+}
+
+@onDispositionEqual('readySyncPhase', 'render')
+private onReadySyncRender(): void {
+    console.log('[PageAppUca] 🎨 Montando página ExploreUca en modo exploración...');
+  this.pulse(ExploreSignalType.RENDER, {
+    isModelActive: Boolean(this.body?.modelReady),
+    parentTo: '#app',
+  });
+}
+
+@onDispositionChanged<boolean>('online')
+private onOnlineChanged(online: boolean): void {
+  this.pulse(CommunicationSignalType.SET, {
+    event: BrowserSignalType.ONLINE,
+    value: { online },
+  });
+}
+
+@onDispositionChanged<string | undefined>('selectedDeviceId')
+private onSelectedDeviceIdChanged(deviceId: string | undefined): void {
+  if(deviceId) {
     this.pulse(CommunicationSignalType.SET, {
-      event: 'nhiko.setup.completed',
-      value: { setupCompleted: true, timestamp: Date.now() },
+      event: 'media.selected-audio-device',
+      value: { deviceId },
     });
   }
-
-  @onDispositionEqual('readySyncPhase', 'listen')
-  private onReadySyncListen(): void {
-    console.log('[PageAppUca] 🎙️ Sincronizando assistant.listen hacia Session Storage...');
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'assistant.listen',
-      value: {
-        language: 'es-ES',
-        continuous: true,
-        deviceId: this.body?.selectedDeviceId,
-      },
-    });
-  }
-
-  @onDispositionEqual('readySyncPhase', 'exploring')
-  private onReadySyncExploring(): void {
-    console.log('[PageAppUca] 🧭 Sincronizando navigation.exploring hacia Session Storage...');
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'navigation.exploring',
-      value: { exploring: true, timestamp: Date.now() },
-    });
-  }
-
-  @onDispositionEqual('readySyncPhase', 'render')
-  private onReadySyncRender(): void {
-    const isCardAlreadyMounted = typeof document !== 'undefined' && Boolean(document.getElementById('setup-card'));
-    if (!isCardAlreadyMounted) {
-      console.log('[PageAppUca] 🎨 Montando vista de Setup en frío en modo exploración...');
-      const language = this.body?.language ?? DEFAULT_LANGUAGE;
-      this.pulse(SetupSignalType.RENDER, {
-        title: DEFAULT_EXPLORING_TITLE,
-        actionLabel: 'Volver a explorar',
-        message: STEP3_PIP_CLOSED_MESSAGE,
-        language,
-      });
-    } else {
-      console.log('[PageAppUca] 🎨 Vista de Setup ya montada en DOM. La transición visual es orquestada por SetupUca.');
-    }
-  }
-
-  @onDispositionChanged<boolean>('online')
-  private onOnlineChanged(online: boolean): void {
-    this.pulse(CommunicationSignalType.SET, {
-      event: BrowserSignalType.ONLINE,
-      value: { online },
-    });
-  }
-
-  @onDispositionChanged<string | undefined>('selectedDeviceId')
-  private onSelectedDeviceIdChanged(deviceId: string | undefined): void {
-    if (deviceId) {
-      this.pulse(CommunicationSignalType.SET, {
-        event: 'media.selected-audio-device',
-        value: { deviceId },
-      });
-    }
-  }
+}
 }
 
 export default PageAppUca;

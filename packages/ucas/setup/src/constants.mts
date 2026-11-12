@@ -97,25 +97,19 @@ export const SetupStatus = {
   MIC_GRANTED_STEPPER: 'mic-granted-stepper',
   MIC_GRANTED_PARAGRAPH: 'mic-granted-paragraph',
   RENDERING_DEVICE_SELECTOR: 'rendering-device-selector',
+  UPDATING_DEVICE_SELECTOR: 'updating-device-selector',
   MIC_GRANTED_ACTION: 'mic-granted-action',
   MIC_DENIED_PARAGRAPH: 'mic-denied-paragraph',
   MIC_DENIED_ACTION: 'mic-denied-action',
   SELECTING_DEVICE: 'selecting-device',
   REMOVING_DEVICE_SELECTOR: 'removing-device-selector',
-  READY_TO_EXPLORE: 'ready-to-explore',
   EXPLORE_STEPPER: 'explore-stepper',
   EXPLORE_HEADING: 'explore-heading',
-  EXPLORING_STEPPER: 'exploring-stepper',
-  EXPLORING_HEADING: 'exploring-heading',
-  EXPLORING_PARAGRAPH: 'exploring-paragraph',
-  EXPLORING_ACTION: 'exploring-action',
-  EXPLORING_ACTIVE: 'exploring-active',
-  PIP_CLOSED_PARAGRAPH: 'pip-closed-paragraph',
-  PIP_CLOSED_ACTION: 'pip-closed-action',
-  RE_EXPLORE_ACTION: 're-explore-action',
-  PIP_ERROR_PARAGRAPH: 'pip-error-paragraph',
-  PIP_ERROR_ACTION: 'pip-error-action',
-  OPENING_PIP: 'opening-pip',
+  EXPLORE_PARAGRAPH: 'explore-paragraph',
+  EXPLORE_ACTION: 'explore-action',
+  READY_TO_START_EXPLORE: 'ready-to-start-explore',
+  READY_TO_EXPLORE: 'ready-to-explore',
+  UNMOUNTING_SETUP: 'unmounting-setup',
   COMPLETED: 'completed',
 } as const;
 
@@ -127,41 +121,34 @@ export const STEPPER_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.MIC_STEPPER]: SetupStatus.MIC_HEADING,
   [SetupStatus.MIC_GRANTED_STEPPER]: SetupStatus.MIC_GRANTED_PARAGRAPH,
   [SetupStatus.EXPLORE_STEPPER]: SetupStatus.EXPLORE_HEADING,
-  [SetupStatus.EXPLORING_STEPPER]: SetupStatus.EXPLORING_PARAGRAPH,
 } as const;
 
 export const HEADING_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.MIC_HEADING]: SetupStatus.MIC_PARAGRAPH,
-  [SetupStatus.EXPLORE_HEADING]: SetupStatus.OPENING_PIP,
-  [SetupStatus.EXPLORING_HEADING]: SetupStatus.EXPLORING_PARAGRAPH,
+  [SetupStatus.EXPLORE_HEADING]: SetupStatus.EXPLORE_PARAGRAPH,
 } as const;
 
 export const PARAGRAPH_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.COMPATIBLE_PARAGRAPH]: SetupStatus.COMPATIBLE_ACTION,
   [SetupStatus.START_DOWNLOAD_PARAGRAPH]: SetupStatus.START_DOWNLOAD_STEPPER,
   [SetupStatus.MODEL_READY_PARAGRAPH]: SetupStatus.MODEL_READY_ACTION,
-  [SetupStatus.MIC_PARAGRAPH]: SetupStatus.MIC_ACTION,
-  [SetupStatus.MIC_GRANTED_PARAGRAPH]: SetupStatus.RENDERING_DEVICE_SELECTOR,
+  [SetupStatus.MIC_PARAGRAPH]: SetupStatus.RENDERING_DEVICE_SELECTOR,
+  [SetupStatus.MIC_GRANTED_PARAGRAPH]: SetupStatus.UPDATING_DEVICE_SELECTOR,
   [SetupStatus.MIC_DENIED_PARAGRAPH]: SetupStatus.MIC_DENIED_ACTION,
-  [SetupStatus.PIP_ERROR_PARAGRAPH]: SetupStatus.PIP_ERROR_ACTION,
-  [SetupStatus.EXPLORING_PARAGRAPH]: SetupStatus.EXPLORING_ACTION,
-  [SetupStatus.PIP_CLOSED_PARAGRAPH]: SetupStatus.PIP_CLOSED_ACTION,
+  [SetupStatus.EXPLORE_PARAGRAPH]: SetupStatus.EXPLORE_ACTION,
 } as const;
 
 export const ACTION_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.COMPATIBLE_ACTION]: SetupStatus.READY_TO_DOWNLOAD,
   [SetupStatus.START_DOWNLOAD_ACTION]: SetupStatus.START_DOWNLOAD_PARAGRAPH,
   [SetupStatus.REQUESTING_MIC_ACTION]: SetupStatus.REQUESTING_MIC,
-  [SetupStatus.EXPLORING_ACTION]: SetupStatus.EXPLORING_ACTIVE,
-  [SetupStatus.PIP_CLOSED_ACTION]: SetupStatus.READY_TO_EXPLORE,
+  [SetupStatus.EXPLORE_ACTION]: SetupStatus.READY_TO_START_EXPLORE,
 } as const;
 
 export const CLICK_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.READY_TO_DOWNLOAD]: SetupStatus.START_DOWNLOAD_ACTION,
   [SetupStatus.READY_MODEL]: SetupStatus.MIC_STEPPER,
   [SetupStatus.READY_TO_REQUEST_MIC]: SetupStatus.REQUESTING_MIC_ACTION,
-  [SetupStatus.READY_TO_EXPLORE]: SetupStatus.REMOVING_DEVICE_SELECTOR,
-  [SetupStatus.PIP_CLOSED_ACTION]: SetupStatus.OPENING_PIP,
-  [SetupStatus.RE_EXPLORE_ACTION]: SetupStatus.OPENING_PIP,
-  [SetupStatus.PIP_ERROR_ACTION]: SetupStatus.OPENING_PIP,
+  [SetupStatus.READY_TO_EXPLORE]: SetupStatus.UNMOUNTING_SETUP,
+  [SetupStatus.READY_TO_START_EXPLORE]: SetupStatus.UNMOUNTING_SETUP,
 } as const;
