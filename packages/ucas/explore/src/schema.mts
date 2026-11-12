@@ -22,6 +22,8 @@ export const exploreBodySchema = z.object({
   isModelActive: z.boolean().optional(),
   isPipActive: z.boolean().optional(),
   openPipImmediate: z.boolean().optional(),
+  isMounted: z.boolean().optional(),
+  pendingPipOpenedNotification: z.boolean().optional(),
 });
 
 export const exploreEventPayloadSchema = z.object({

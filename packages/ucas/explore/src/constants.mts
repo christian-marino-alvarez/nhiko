@@ -8,18 +8,18 @@ export const ACTION_ELEMENT_ID = 'explore-action';
 
 export const DEFAULT_PARENT_TO = '#app';
 export const DEFAULT_TITLE = 'Modo Exploración';
-export const EXPLORING_START_MESSAGE =
-  'Pulsa en el botón para abrir la ventana flotante de Nhiko y comenzar la búsqueda asistida por voz.';
-export const EXPLORING_ACTIVE_MESSAGE =
-  'La ventana flotante de Nhiko está activa. Puedes navegar por cualquier web inmobiliaria y conversar por voz en tiempo real.';
-export const EXPLORING_CLOSED_MESSAGE =
-  'La ventana flotante se ha cerrado. Pulsa en Volver a explorar para reanudar la búsqueda asistida.';
+export const DEFAULT_MESSAGE =
+  'Esta es la página de la aplicación. Por favor, evita cerrarla.';
+export const EXPLORING_START_MESSAGE = DEFAULT_MESSAGE;
+export const EXPLORING_ACTIVE_MESSAGE = DEFAULT_MESSAGE;
+export const EXPLORING_CLOSED_MESSAGE = DEFAULT_MESSAGE;
 export const PIP_ERROR_MESSAGE =
   'No se pudo abrir la ventana flotante. Asegúrate de otorgar permisos o interactuar con el botón para reintentar.';
 
-export const ACTION_LABEL_START = 'Comenzar a explorar';
+export const ACTION_LABEL_EXPLORE = 'Explorar';
+export const ACTION_LABEL_START = 'Explorar';
 export const ACTION_LABEL_ACTIVE = 'Ventana flotante activa';
-export const ACTION_LABEL_CLOSED = 'Volver a explorar';
+export const ACTION_LABEL_CLOSED = 'Explorar';
 export const ACTION_LABEL_WAITING = 'Esperando modelo...';
 export const ACTION_LABEL_RETRY = 'Reintentar apertura';
 
@@ -30,14 +30,11 @@ export const ExploreStatus = {
   RENDERING_PARAGRAPH: 'rendering-paragraph',
   RENDERING_ACTION: 'rendering-action',
   MOUNTED: 'mounted',
-  OPENING_PIP: 'opening-pip',
-  PIP_ACTIVE: 'pip-active',
-  PIP_ACTIVE_PARAGRAPH: 'pip-active-paragraph',
-  PIP_ACTIVE_ACTION: 'pip-active-action',
-  PIP_CLOSED_PARAGRAPH: 'pip-closed-paragraph',
+  PIP_OPENING: 'pip-opening',
+  PIP_OPENED_ACTION: 'pip-opened-action',
   PIP_CLOSED_ACTION: 'pip-closed-action',
-  PIP_ERROR_PARAGRAPH: 'pip-error-paragraph',
   PIP_ERROR_ACTION: 'pip-error-action',
+  NOTIFY_PIP_OPENED: 'notify-pip-opened',
 } as const;
 
 export type ExploreStatusType = (typeof ExploreStatus)[keyof typeof ExploreStatus];

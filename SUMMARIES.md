@@ -302,6 +302,15 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Inputs**: `action.render`, `action.update`, `action.remove`
 - **Outputs**: `action.created`, `action.updated`, `action.removed`, `action.event`, `action.error`
 
+### [Explore](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/explore/SUMMARY.md) (`@nhiko/uca-explore`)
+- **ID**: `explore`
+- **Scopes**: Pages (`./pages`, `./constants`, `./types`, `./schema`)
+- **AIM**: Gestionar la vista de exploración (`#explore-card`) con aviso permanente de aplicación y el control exclusivo de la ventana flotante Document Picture-in-Picture (`DocumentPip`)
+- **Catalogs**: `Card`, `Picture`, `Heading`, `Paragraph`, `Action`, `DocumentPip`
+- **Inputs**: `explore.render`, `explore.update`, `card.created`, `picture.created`, `heading.created`, `paragraph.created`, `action.created`, `action.updated`, `action.event`, `document-pip.opened`, `document-pip.closed`, `document-pip.error`
+- **Outputs**: `card.render`, `picture.render`, `heading.render`, `paragraph.render`, `action.render`, `action.update`, `document-pip.open`, `document-pip.update`, `explore.rendered`, `explore.pip-opened`, `explore.pip-closed`, `explore.event`
+- **Invariants**: Pipeline de montaje inmune a condiciones de carrera con PiP (`!isMounted`), mensaje permanente de aplicación ("Esta es la página de la aplicación. Por favor, evita cerrarla.") y botón de acción de 2 estados estrictos ("Ventana flotante activa" deshabilitado frente a "Explorar" activo para reapertura reactiva). 1 Handler = 1 Pulso estricto, Zero Direct DOM y Single Return.
+
 ---
 
 ## 3. Catálogo de Decoradores Reactivos Oficiales de UCA Core
