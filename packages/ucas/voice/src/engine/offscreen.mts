@@ -96,6 +96,7 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
       // Receptores del driver Piper
       { signal: PiperSignalType.READY, type: PiperSignalType.READY, handler: OffscreenVoiceUca.prototype.handlePiperReady },
       { signal: PiperSignalType.SUITABILITY, type: PiperSignalType.SUITABILITY, handler: OffscreenVoiceUca.prototype.handlePiperSuitability },
+      { signal: PiperSignalType.SPEAKING, type: PiperSignalType.SPEAKING, handler: OffscreenVoiceUca.prototype.handlePiperSpeaking },
       { signal: PiperSignalType.SPOKEN, type: PiperSignalType.SPOKEN, handler: OffscreenVoiceUca.prototype.handlePiperSpoken },
       { signal: PiperSignalType.STOPPED, type: PiperSignalType.STOPPED, handler: OffscreenVoiceUca.prototype.handleDriverStopped },
       { signal: PiperSignalType.PAUSED, type: PiperSignalType.PAUSED, handler: OffscreenVoiceUca.prototype.handleDriverPaused },
@@ -105,6 +106,7 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
     outputs: [
       { signal: SignalType.SETUP_COMPLETED, type: SignalType.SETUP_COMPLETED },
       { signal: SignalType.SUITABILITY, type: SignalType.SUITABILITY },
+      { signal: SignalType.SPEAKING, type: SignalType.SPEAKING },
       { signal: SignalType.SPOKEN, type: SignalType.SPOKEN },
       { signal: SignalType.STOPPED, type: SignalType.STOPPED },
       { signal: SignalType.PAUSED, type: SignalType.PAUSED },
@@ -346,6 +348,12 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
       bestVoice: { name: piperPayload.voiceId ?? PIPER_VOICE_LABEL, lang: this.body?.lang ?? DEFAULT_LANG, score: 1000, isEnhanced: true },
     };
     this.pulse(SignalType.SUITABILITY, response);
+  }
+
+  public handlePiperSpeaking(_signal: Signal): void {
+    console.log('[OffscreenVoiceUca] 🔊 Inicio de reproducción física de audio detectado en Piper.');
+    this.updateDisposition({ speaking: true });
+    this.pulse(SignalType.SPEAKING, { timestamp: Date.now() });
   }
 
   public handlePiperSpoken(signal: Signal): void {

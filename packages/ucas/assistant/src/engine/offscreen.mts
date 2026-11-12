@@ -119,6 +119,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       HearingSignalType.STOPPED,
       HearingSignalType.ERROR,
       LlmSignalType.STREAMED,
+      VoiceSignalType.SPEAKING,
       VoiceSignalType.SPOKEN,
       VoiceSignalType.ERROR,
     ],
@@ -153,6 +154,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         type: LlmDataType.STREAMED_RESULT,
         description: 'Recibir ReadableStream transformado desde LLM y ramificarlo a Voice UCA y PiP sin locks',
         handler: OffscreenAssistantUca.prototype.handleOffscreenLlmStreamed,
+      },
+      {
+        signal: VoiceSignalType.SPEAKING,
+        type: VoiceSignalType.SPEAKING,
+        description: 'Reaccionar al inicio de reproducción física de voz en altavoces',
+        handler: OffscreenAssistantUca.prototype.handleVoiceSpeaking,
       },
       {
         signal: VoiceSignalType.SPOKEN,
@@ -251,10 +258,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private handleStorageConfigure(signal: Signal<AssistantConfigurePayload>): void {
     const value = signal.value;
     console.log('[OffscreenAssistant] Configuración recibida desde Pages:', value);
-    (this as any).handleConfigure({ ...signal, value });
     this.updateDisposition({
+      status: 'downloading',
       configuredVoiceLanguage: undefined,
+      listenLanguage: value?.language ?? this.body?.listenLanguage ?? 'es-ES',
     });
+    (this as any).handleConfigure({ ...signal, value });
     this.pulse(CommunicationSignalType.SET, {
       event: SignalType.AVAILABLE,
       value: {
@@ -269,6 +278,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private handleStorageDownload(signal: Signal<AssistantDownloadPayload>): void {
     const value = signal.value;
     console.log('[OffscreenAssistant] Comando de descarga recibido desde Pages:', value);
+    this.updateDisposition({
+      status: 'downloading',
+    });
     (this as any).handleDownload({ ...signal, value });
   }
 
@@ -500,8 +512,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     }
   }
 
-  @onDispositionEqual('status', 'speaking')
-  private onOffscreenStatusSpeakingSync(): void {
+  private handleVoiceSpeaking(_signal: Signal): void {
+    console.log('[OffscreenAssistant] 🔊 Audio físico comenzando a reproducirse en altavoces. Sincronizando assistant.speaking...');
     this.pulse(CommunicationSignalType.SET, {
       event: 'assistant.speaking',
       value: { status: 'speaking', timestamp: Date.now() },

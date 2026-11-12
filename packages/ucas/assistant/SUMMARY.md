@@ -22,7 +22,9 @@
 - `Dom` (`@nhiko/capability-dom/engine` o `engine/offscreen`)
 
 ## Statuses (`AssistantStatus`)
+- `'downloading'`: Modelo o recursos del asistente en proceso de descarga e inicialización acústica paralela de Piper.
 - `'downloaded'`: Modelo o recursos del asistente descargados y presentes localmente.
+- `'preparing'`: Creación y precalentamiento JIT de la sesión de inferencia en curso.
 - `'ready'`: Asistente preparado, inicializado y listo para recibir órdenes.
 - `'speaking'`: Asistente ejecutando una locución o emitiendo habla.
 - `'thinking'`: Asistente procesando, razonando o esperando respuesta de inferencia.
@@ -142,7 +144,7 @@
     - Pulso 2: `assistant.stream` (`CommunicationSignalType.SET`) compartiendo `chatStream` directamente hacia Document PiP / UI vía `Communication`.
     - Pulso 3: `hearing.feed-stream` (`HearingSignalType.FEED_STREAM`) compartiendo `hearingStream` directamente con `OffscreenHearingUca` para activar la puerta Half-Duplex (`silero-vad.set-mode({ ttsActive: true })` encadenando `speech-recognition.suspend`) y alimentar el cancelador léxico de eco (`EchoCancelTransformer`).
     - Cada UCA consumidora gobierna su propio dominio de acción, lectura y transforms sin bucles de sincronización manual.
-    - El decorador `@onDispositionEqual('status', 'speaking')` notifica complementariamente `hearing.feed-spoken` (`isSpeaking: true`) cuando la locución es por texto discreto (`handleSpeak`), y sincroniza de forma desacoplada `assistant.speaking` (`CommunicationSignalType.SET`) hacia Session Storage para que las páginas conozcan el instante exacto en que la locución física comienza.
+    - El decorador `@onDispositionEqual('status', 'speaking')` notifica complementariamente `hearing.feed-spoken` (`isSpeaking: true`) cuando la locución es por texto discreto (`handleSpeak`), mientras que la señal hacia páginas `assistant.speaking` (`CommunicationSignalType.SET`) se despacha reactivamente desde `handleVoiceSpeaking` en el instante milimétrico en que el audio físico comienza a sonar en el DAC (`voice.speaking` <- `piper.speaking`), erradicando cualquier desfase entre el cambio visual de la UI y el sonido real.
     - Al completarse la locución (`voice.spoken`), `handleVoiceSpoken` actualiza la disposición (`status: 'listening'`, `hasIntroduced: true`, `spokenTimestamp`) con cero pulsos directos; `@onDispositionChanged('spokenTimestamp')` emite estrictamente 1 pulso `assistant.spoken` y `@onDispositionEqual('status', 'listening')` emite `hearing.feed-spoken` (`isSpeaking: false`), reanudando `speech-recognition.resume` tras el periodo de reverberación de la sala y garantizando la eliminación completa del bucle de auto-escucha y eco acústico.
     - **Propagación Dinámica de Presentación y Filtro Anti-Greeting**: Al despachar `llm.stream` en `handleHearingStream`, `resolveContextualSystemInstruction()` inyecta dinámicamente la directiva de estado `[ESTADO CONVERSACIONAL CRÍTICO]` (extraída de `conversationalStateSchema` vía `.describe()`) prohibiendo terminantemente volver a decir "Hola, soy Niko" o presentarte si `hasIntroduced: true`. Complementariamente, `handleOffscreenLlmStreamed` canaliza `speechStream` y `chatStream` a través de `createAntiGreetingTransformStream()`, podando cualquier prefijo repetitivo remanente (`/^Hola,?\s+soy Niko/i`) para erradicar el contagio de saludos en SLMs locales.
 - **`./pages` (`PagesAssistantUca`)**:

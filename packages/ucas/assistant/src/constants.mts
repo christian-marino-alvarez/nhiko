@@ -24,7 +24,9 @@ export const AIM: string =
   'Gestionar las acciones, habla, navegación y pensamiento del asistente cognitivo';
 
 export const AssistantStatus = {
+  DOWNLOADING: 'downloading',
   DOWNLOADED: 'downloaded',
+  PREPARING: 'preparing',
   READY: 'ready',
   SPEAKING: 'speaking',
   THINKING: 'thinking',
@@ -38,7 +40,9 @@ export type AssistantStatusValue =
   (typeof AssistantStatus)[keyof typeof AssistantStatus];
 
 export const ALL_ASSISTANT_STATUSES: readonly AssistantStatusValue[] = [
+  AssistantStatus.DOWNLOADING,
   AssistantStatus.DOWNLOADED,
+  AssistantStatus.PREPARING,
   AssistantStatus.READY,
   AssistantStatus.SPEAKING,
   AssistantStatus.THINKING,

@@ -27,6 +27,7 @@ export enum SignalType {
   RESUME = 'voice.resume',
   CHECK_SUITABILITY = 'voice.check-suitability',
   SUITABILITY = 'voice.suitability',
+  SPEAKING = 'voice.speaking',
   SPOKEN = 'voice.spoken',
   STOPPED = 'voice.stopped',
   PAUSED = 'voice.paused',

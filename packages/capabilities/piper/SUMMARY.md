@@ -27,6 +27,7 @@
 - `SignalType.READY` = `"piper.ready"`
 - `SignalType.VOICES_RESULT` = `"piper.voices.result"`
 - `SignalType.LANGUAGES_RESULT` = `"piper.languages.result"`
+- `SignalType.SPEAKING` = `"piper.speaking"`
 - `SignalType.SPOKEN` = `"piper.spoken"`
 - `SignalType.STOPPED` = `"piper.stopped"`
 - `SignalType.PAUSED` = `"piper.paused"`
@@ -41,7 +42,7 @@
 - `piper.prepare`: Orquestador de alto nivel que asegura preload + sesión ONNX + calentamiento JIT. Emite 1 pulso: `piper.ready`.
 - `piper.voices`: Consultar catálogo de voces neuronales locales. Emite 1 pulso: `piper.voices.result`.
 - `piper.languages`: Consultar idiomas soportados por Piper (`es-ES`, `en-US`). Emite 1 pulso: `piper.languages.result`.
-- `piper.stream`: Canalizar `ReadableStream<string>` mediante `TransformStream` (`createPhraseTransformStream()`) con segmentación prosódica adaptativa y callbacks de primer chunk/frase, prefetch concurrente real en `prefetchTransform` y reproducción continua sin huecos (*gapless scheduling*) mediante programación precisa en reloj de hardware (`AudioContext.currentTime` sin requerir `AudioWorklet`), ventana de lookahead con contrapresión nativa y telemetría de 3 métricas críticas (`firstChunkToSpeechMs` latencia inicial Gemini->habla, `interSegmentGapsMs` silencio entre segmentos consecutivos con 0 ms garantizados en prefetch listo, y `interruptionLatencyMs` tiempo de detención vocal). Emite estrictamente 1 pulso al completar la locución total: `piper.spoken` con `metrics`.
+- `piper.stream`: Canalizar `ReadableStream<string>` mediante `TransformStream` (`createPhraseTransformStream()`) con segmentación prosódica adaptativa y callbacks de primer chunk/frase, prefetch concurrente real en `prefetchTransform` y reproducción continua sin huecos (*gapless scheduling*) mediante programación precisa en reloj de hardware (`AudioContext.currentTime` sin requerir `AudioWorklet`), ventana de lookahead con contrapresión nativa y telemetría de 3 métricas críticas (`firstChunkToSpeechMs` latencia inicial Gemini->habla, `interSegmentGapsMs` silencio entre segmentos consecutivos con 0 ms garantizados en prefetch listo, y `interruptionLatencyMs` tiempo de detención vocal). Emite `piper.speaking` en el instante exacto en que el primer segmento de audio se programa en DAC para reproducción física, y `piper.spoken` con `metrics` al completar la locución total.
 - `piper.stop`: Detener reproducción activa, silenciar instantáneamente (`< 1 ms` vía `MasterGainNode.gain.setValueAtTime(0)` y cancelación síncrona de `activeSources`), abortar prefetch/stream en curso y calcular latencia de interrupción (`interruptionLatencyMs`). Emite 1 pulso: `piper.stopped` con `metrics`.
 - `piper.pause`: Pausar reproducción activa de AudioContext. Emite 1 pulso: `piper.paused`.
 - `piper.resume`: Reanudar reproducción pausada. Emite 1 pulso: `piper.resumed`.

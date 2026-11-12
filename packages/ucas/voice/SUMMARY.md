@@ -32,6 +32,7 @@
 
 ### Outputs (Hacia Assistant / Bus UCA)
 - **`voice.setup-completed`**: Notificación de setup completado con detalles de la voz seleccionada y el driver activo.
+- **`voice.speaking`**: Notificación de inicio de reproducción física de audio en DAC/altavoces.
 - **`voice.spoken`**: Notificación de fin de locución emitida tras completarse la reproducción del stream o texto.
 - **`voice.stopped`**: Notificación de reproducción detenida.
 - **`voice.paused`**: Notificación de reproducción pausada.

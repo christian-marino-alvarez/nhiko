@@ -252,6 +252,12 @@ export class Piper extends Capability<PiperBody> {
         description: 'Lista de idiomas soportados',
       },
       {
+        signal: SignalType.SPEAKING,
+        type: DataType.STATUS_RESULT,
+        schema: piperStatusResultSchema,
+        description: 'Notificación de inicio de reproducción física de audio en DAC',
+      },
+      {
         signal: SignalType.SPOKEN,
         type: DataType.STATUS_RESULT,
         schema: piperStatusResultSchema,
@@ -1138,6 +1144,10 @@ export class Piper extends Capability<PiperBody> {
               if (!scheduleResult || abortController.signal.aborted) return;
 
               if (spokenPhrases.length === 0) {
+                this.pulse(SignalType.SPEAKING, {
+                  status: 'speaking',
+                  timestamp: Date.now(),
+                });
                 const nowPerf = performance.now();
                 const delayMs = Math.max(
                   0,
