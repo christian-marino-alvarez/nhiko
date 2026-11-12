@@ -329,6 +329,11 @@ export class LlmUca extends Uca<LlmBody> {
         description: 'Solicitar inicio de streaming a Prompt API',
       },
       {
+        signal: PromptApiSignalType.INFER,
+        type: PromptApiDataType.INFER_PAYLOAD,
+        description: 'Solicitar inferencia puntual no-stream a Prompt API',
+      },
+      {
         signal: PromptApiSignalType.CREATE_SESSION,
         type: PromptApiDataType.CREATE_SESSION_PAYLOAD,
         description: 'Crear explícitamente sesión de Prompt API',
@@ -861,6 +866,20 @@ export class LlmUca extends Uca<LlmBody> {
       resolvedProvider: this.body?.resolvedProvider,
       timestamp: Date.now(),
     });
+  }
+
+  @onDispositionEqual('status', LlmStatus.INFERRING)
+  private onStatusInferring(): void {
+    const prompt = this.body?.lastPrompt;
+    if (!prompt) return;
+    if ((this.body?.driver ?? LlmDriver.PROMPT_API) === LlmDriver.PROMPT_API) {
+      console.log('[LlmUca] 🚀 Despachando inferencia puntual (no-stream) a Prompt API...');
+      this.pulse(PromptApiSignalType.INFER, {
+        prompt,
+        responseConstraint: this.body?.responseConstraint,
+        omitResponseConstraintInput: this.body?.omitResponseConstraintInput,
+      });
+    }
   }
 
   @onDispositionChanged<number>('activeStreamExecutionId')

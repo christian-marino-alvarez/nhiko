@@ -99,6 +99,28 @@ function createAntiGreetingTransformStream(): TransformStream<string, string> {
   });
 }
 
+function buildSingleSessionLeadInPrompt(actionContext: string): string {
+  return (
+    `Eres Nhiko, de género masculino, un compañero humano cercano. ` +
+    `Genera una única frase inmediata de 6 a 8 palabras en primera persona ("yo", "estoy", "vamos"), ` +
+    `cálida y natural, acusando recibo de esta situación sin preguntas: "${actionContext}". ` +
+    `ESTRICTAMENTE PROHIBIDO formular preguntas (como "¿en qué te ayudo?", "¿qué sigue?", "¿vale?", "¿verdad?"). ` +
+    `Termina con punto. Responde únicamente la frase en texto plano directo sin comillas ni formato JSON.`
+  );
+}
+
+function sanitizeLeadIn(rawText: string): string {
+  return rawText
+    .replace(/¿[^?]*\?/g, '')
+    .replace(/[,;.]\s*(?:¿[^?]*\?|¿?vale\??|¿?verdad\??|¿?qué\s+tal\??|¿?qué\s+sigue\??)\s*$/gi, '')
+    .replace(/(?:[Cc]onfigurando|[Pp]reparando)\s+N(?:h)?[ik]o/gi, 'Me preparo')
+    .replace(/\bN(?:h)?[ik]o\s+está\s+listo\b/gi, 'Estoy listo')
+    .replace(/\bN(?:h)?[ik]o\s+va\s+a\b/gi, 'Voy a')
+    .replace(/\bN(?:h)?[ik]o\b/gi, 'mí')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /**
  * Offscreen Assistant UCA (`@nhiko/uca-assistant`).
  * Corre dentro del documento Offscreen de Chrome, inervando directamente a OffscreenLlmUca,
@@ -118,6 +140,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       HearingSignalType.STARTED,
       HearingSignalType.STOPPED,
       HearingSignalType.ERROR,
+      LlmSignalType.RESPONSE,
       LlmSignalType.STREAMED,
       VoiceSignalType.SPEAKING,
       VoiceSignalType.SPOKEN,
@@ -154,6 +177,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         type: LlmDataType.STREAMED_RESULT,
         description: 'Recibir ReadableStream transformado desde LLM y ramificarlo a Voice UCA y PiP sin locks',
         handler: OffscreenAssistantUca.prototype.handleOffscreenLlmStreamed,
+      },
+      {
+        signal: LlmSignalType.RESPONSE,
+        type: LlmDataType.RESPONSE_RESULT,
+        description: 'Recibir respuesta puntual de lead-in desde LLM (Turno 1 en misma sesión)',
+        handler: OffscreenAssistantUca.prototype.handleOffscreenLlmResponse,
       },
       {
         signal: VoiceSignalType.SPEAKING,
@@ -215,6 +244,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       {
         signal: SignalType.SPOKEN,
         description: 'Notificar que la locución ha finalizado',
+      },
+      {
+        signal: LlmSignalType.INFER,
+        description: 'Despachar inferencia puntual para Turno 1 en misma sesión',
       },
     ],
   };
@@ -345,32 +378,87 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   protected override handleThink(signal: Signal): void {
     const payload = this.extractPayload<AssistantThinkPayload>(signal.value);
     const promptText = payload?.prompt ?? '';
-    this.updateDisposition({
-      status: 'thinking',
-      thoughtPrompt: promptText,
-    });
-    const stream = new ReadableStream<{ isFinal: boolean; delta: string; accumulated?: string }>({
-      start(controller) {
-        controller.enqueue({
-          isFinal: true,
-          delta: promptText,
-          accumulated: promptText,
-        });
-        controller.close();
-      },
-    });
 
-    this.pulse(LlmSignalType.STREAM, {
-      stream,
-      intent: LlmIntent.CONVERSATIONAL,
-      systemInstruction: this.resolveContextualSystemInstruction(),
-      initialPrompts: this.body?.initialPrompts,
-      language: this.body?.listenLanguage,
-      temperature: DEFAULT_ASSISTANT_TEMPERATURE,
-      topK: DEFAULT_ASSISTANT_TOP_K,
-      responseConstraint: ASSISTANT_RESPONSE_JSON_SCHEMA,
-      omitResponseConstraintInput: true,
-    });
+    if (promptText.trim().length > 0) {
+      const contextMatch = promptText.match(/"context":\s*"([^"]+)"/);
+      const actionMatch = promptText.match(/"action":\s*"([^"]+)"/);
+      const actionContext = [contextMatch?.[1], actionMatch?.[1]].filter(Boolean).join(' - ') || promptText;
+
+      const bridge = new TransformStream<string, string>();
+      const bridgeWriter = bridge.writable.getWriter();
+      const [voiceStream, hearingStream] = bridge.readable.tee();
+      const [chatStream, finalVoiceStream] = voiceStream.tee();
+
+      this.updateDisposition({
+        status: 'thinking',
+        thoughtPrompt: promptText,
+        thoughtPhase: 'lead-in',
+        activeBridgeWriter: bridgeWriter,
+      });
+
+      // Conectar el bridge inmediatamente a Voice, Communication y Hearing
+      this.pulse(VoiceSignalType.STREAM, {
+        stream: finalVoiceStream,
+      });
+      this.pulse(CommunicationSignalType.SET, {
+        event: 'assistant.stream',
+        stream: chatStream,
+      });
+      this.pulse(HearingSignalType.FEED_STREAM, {
+        stream: hearingStream,
+      });
+
+      // Disparar Turno 1 (Lead-In puntual no-stream) sobre la sesión activa de LLM
+      this.pulse(LlmSignalType.INFER, {
+        prompt: buildSingleSessionLeadInPrompt(actionContext),
+      });
+    }
+  }
+
+  private handleOffscreenLlmResponse(signal: Signal): void {
+    if (this.body?.thoughtPhase === 'lead-in') {
+      const payload = signal?.value as { text?: string } | undefined;
+      const rawText = payload?.text ?? '';
+      const leadIn = sanitizeLeadIn(rawText);
+      console.log('[OffscreenAssistant] ⚡ Lead-in Turno 1 recibido:', leadIn);
+
+      const writer = this.body?.activeBridgeWriter;
+      if (writer && leadIn) {
+        void writer.write(leadIn + '\n');
+      }
+
+      this.updateDisposition({
+        thoughtPhase: 'continuation',
+      });
+
+      const thoughtPrompt = this.body?.thoughtPrompt ?? '';
+      const continuationPrompt =
+        `Continúa de forma fluida y natural tu intervención como Nhiko en primera persona para completar la tarea requerida sin repetir lo que acabas de decir:\n` +
+        thoughtPrompt;
+
+      const stream = new ReadableStream<{ isFinal: boolean; delta: string; accumulated?: string }>({
+        start(controller) {
+          controller.enqueue({
+            isFinal: true,
+            delta: continuationPrompt,
+            accumulated: continuationPrompt,
+          });
+          controller.close();
+        },
+      });
+
+      this.pulse(LlmSignalType.STREAM, {
+        stream,
+        intent: LlmIntent.CONVERSATIONAL,
+        systemInstruction: this.resolveContextualSystemInstruction(),
+        initialPrompts: this.body?.initialPrompts,
+        language: this.body?.listenLanguage,
+        temperature: DEFAULT_ASSISTANT_TEMPERATURE,
+        topK: DEFAULT_ASSISTANT_TOP_K,
+        responseConstraint: ASSISTANT_RESPONSE_JSON_SCHEMA,
+        omitResponseConstraintInput: true,
+      });
+    }
   }
 
   private resolveContextualSystemInstruction(): string {
@@ -386,44 +474,44 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private handleHearingStream(signal: Signal): void {
     const payload = signal.value as HearingStreamResult | undefined;
     const stream = payload?.stream as ReadableStream<TranscriptDelta> | undefined;
-    if (!stream) return;
+    if (stream) {
+      console.log('[OffscreenAssistant] 🎙️ ReadableStream recibido de Hearing UCA. Ramificando mediante tee()...');
 
-    console.log('[OffscreenAssistant] 🎙️ ReadableStream recibido de Hearing UCA. Ramificando mediante tee()...');
+      // Inspector de barge-in acústico/léxico en el stream de escucha:
+      // detecta interrupciones vocales inmediatas (bargeIn: true) y activa la detención física del TTS
+      const bargeInInspector = new TransformStream<TranscriptDelta, TranscriptDelta>({
+        transform: (chunk, controller) => {
+          if (chunk.bargeIn) {
+            this.interruptAssistantSpeech(chunk);
+          }
+          controller.enqueue(chunk);
+        },
+      });
 
-    // Inspector de barge-in acústico/léxico en el stream de escucha:
-    // detecta interrupciones vocales inmediatas (bargeIn: true) y activa la detención física del TTS
-    const bargeInInspector = new TransformStream<TranscriptDelta, TranscriptDelta>({
-      transform: (chunk, controller) => {
-        if (chunk.bargeIn) {
-          this.interruptAssistantSpeech(chunk);
-        }
-        controller.enqueue(chunk);
-      },
-    });
+      const inspectedStream = stream.pipeThrough(bargeInInspector);
 
-    const inspectedStream = stream.pipeThrough(bargeInInspector);
+      // Ramificar el stream: una rama hacia LLM y otra hacia la UI (Session Storage / PiP)
+      const [llmStream, uiStream] = inspectedStream.tee();
 
-    // Ramificar el stream: una rama hacia LLM y otra hacia la UI (Session Storage / PiP)
-    const [llmStream, uiStream] = inspectedStream.tee();
+      // Pulso 1: Despachar stream de audio hacia LlmUca para inferencia conversacional
+      this.pulse(LlmSignalType.STREAM, {
+        stream: llmStream,
+        intent: LlmIntent.CONVERSATIONAL,
+        systemInstruction: this.resolveContextualSystemInstruction(),
+        initialPrompts: this.body?.initialPrompts,
+        language: this.body?.listenLanguage,
+        temperature: DEFAULT_ASSISTANT_TEMPERATURE,
+        topK: DEFAULT_ASSISTANT_TOP_K,
+        responseConstraint: ASSISTANT_RESPONSE_JSON_SCHEMA,
+        omitResponseConstraintInput: true,
+      });
 
-    // Pulso 1: Despachar stream de audio hacia LlmUca para inferencia conversacional
-    this.pulse(LlmSignalType.STREAM, {
-      stream: llmStream,
-      intent: LlmIntent.CONVERSATIONAL,
-      systemInstruction: this.resolveContextualSystemInstruction(),
-      initialPrompts: this.body?.initialPrompts,
-      language: this.body?.listenLanguage,
-      temperature: DEFAULT_ASSISTANT_TEMPERATURE,
-      topK: DEFAULT_ASSISTANT_TOP_K,
-      responseConstraint: ASSISTANT_RESPONSE_JSON_SCHEMA,
-      omitResponseConstraintInput: true,
-    });
-
-    // Pulso 2: Compartir stream de transcripción en tiempo real hacia Document PiP / UI vía Communication
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'assistant.transcript',
-      stream: uiStream,
-    });
+      // Pulso 2: Compartir stream de transcripción en tiempo real hacia Document PiP / UI vía Communication
+      this.pulse(CommunicationSignalType.SET, {
+        event: 'assistant.transcript',
+        stream: uiStream,
+      });
+    }
   }
 
   /**
@@ -432,73 +520,114 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
    */
   private interruptAssistantSpeech(chunk: TranscriptDelta): void {
     const isSpeaking = this.body?.status === 'speaking';
-    if (!isSpeaking) {
-      return;
-    }
+    if (isSpeaking) {
+      console.log('[OffscreenAssistant] ⚡ BARGE-IN recibido en stream:', chunk.preview || chunk.delta);
 
-    console.log('[OffscreenAssistant] ⚡ BARGE-IN recibido en stream:', chunk.preview || chunk.delta);
-
-    const controller = this.body?.activeStreamAbortController;
-    if (controller) {
-      try {
-        controller.abort('Barge-in: usuario interrumpió');
-      } catch {
-        // Ignorar
+      const controller = this.body?.activeStreamAbortController;
+      if (controller) {
+        try {
+          controller.abort('Barge-in: usuario interrumpió');
+        } catch {
+          // Ignorar
+        }
       }
-    }
 
-    // Cero variables de clase y cero pulsos directos en el handler: todo el estado se gestiona en disposition
-    // y los decoradores reactivos (@onDispositionEqual) ejecutan el pulso correspondiente sin desincronizar el flujo.
-    this.updateDisposition({
-      status: 'listening',
-      interrupted: true,
-      activeStreamAbortController: null,
-    });
+      const writer = this.body?.activeBridgeWriter;
+      if (writer) {
+        try {
+          void writer.abort('Barge-in: usuario interrumpió');
+        } catch {
+          // Ignorar
+        }
+      }
+
+      // Cero variables de clase y cero pulsos directos en el handler: todo el estado se gestiona en disposition
+      // y los decoradores reactivos (@onDispositionEqual) ejecutan el pulso correspondiente sin desincronizar el flujo.
+      this.updateDisposition({
+        status: 'listening',
+        interrupted: true,
+        activeStreamAbortController: null,
+        activeBridgeWriter: null,
+        thoughtPhase: undefined,
+      });
+    }
   }
 
   private handleOffscreenLlmStreamed(signal: Signal): void {
     const payload = this.extractPayload<LlmStreamedResult>(signal.value);
-    if (!payload?.stream) return;
+    if (payload?.stream) {
+      // Si StreamTransformer ya demultiplexó speech y chat, se usan directamente;
+      // de lo contrario (texto plano / passthrough), se utiliza un tee() limpio.
+      const [rawSpeech, rawChat] =
+        payload.speechStream && payload.chatStream
+          ? [payload.speechStream, payload.chatStream]
+          : payload.stream.tee();
 
-    // Si StreamTransformer ya demultiplexó speech y chat, se usan directamente;
-    // de lo contrario (texto plano / passthrough), se utiliza un tee() limpio.
-    const [rawSpeech, rawChat] =
-      payload.speechStream && payload.chatStream
-        ? [payload.speechStream, payload.chatStream]
-        : payload.stream.tee();
+      // Filtro léxico anti-greeting: si ya hubo presentación previa, podar cualquier saludo inicial redundante ("Hola, soy Niko...")
+      const speechStream = this.body?.hasIntroduced
+        ? rawSpeech.pipeThrough(createAntiGreetingTransformStream())
+        : rawSpeech;
+      const chatStream = this.body?.hasIntroduced
+        ? rawChat.pipeThrough(createAntiGreetingTransformStream())
+        : rawChat;
 
-    // Filtro léxico anti-greeting: si ya hubo presentación previa, podar cualquier saludo inicial redundante ("Hola, soy Niko...")
-    const speechStream = this.body?.hasIntroduced
-      ? rawSpeech.pipeThrough(createAntiGreetingTransformStream())
-      : rawSpeech;
-    const chatStream = this.body?.hasIntroduced
-      ? rawChat.pipeThrough(createAntiGreetingTransformStream())
-      : rawChat;
+      const writer = this.body?.activeBridgeWriter;
+      if (writer) {
+        console.log('[OffscreenAssistant] 🔗 Encadenando stream de Turno 2 (Continuation) hacia el bridge activo...');
+        this.updateDisposition({
+          interrupted: false,
+          activeBridgeWriter: null,
+          thoughtPhase: undefined,
+        });
 
-    // Bifurcar speechStream: una rama para síntesis física en Voice UCA
-    // y otra rama para alimentar el filtro léxico de eco y la puerta Half-Duplex en Hearing UCA
-    const [voiceStream, hearingStream] = speechStream.tee();
+        void (async () => {
+          try {
+            const reader = speechStream.getReader();
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value) {
+                await writer.write(value);
+              }
+            }
+            await writer.close();
+            console.log('[OffscreenAssistant] 🏁 Bridge de turno completado y cerrado con éxito.');
+          } catch (err) {
+            console.warn('[OffscreenAssistant] ⚠️ Error pipeando speechStream a bridgeWriter:', err);
+            try {
+              await writer.abort(err);
+            } catch {
+              // Ignorar
+            }
+          }
+        })();
+      } else {
+        // Bifurcar speechStream: una rama para síntesis física en Voice UCA
+        // y otra rama para alimentar el filtro léxico de eco y la puerta Half-Duplex en Hearing UCA
+        const [voiceStream, hearingStream] = speechStream.tee();
 
-    this.updateDisposition({
-      interrupted: false,
-      speechText: undefined,
-    });
+        this.updateDisposition({
+          interrupted: false,
+          speechText: undefined,
+        });
 
-    // Pulso 1: Stream de habla hacia Voice UCA para síntesis física en su propio dominio
-    this.pulse(VoiceSignalType.STREAM, {
-      stream: voiceStream,
-    });
+        // Pulso 1: Stream de habla hacia Voice UCA para síntesis física en su propio dominio
+        this.pulse(VoiceSignalType.STREAM, {
+          stream: voiceStream,
+        });
 
-    // Pulso 2: Stream de conversación hacia Communication para transporte cruzado de contextos
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'assistant.stream',
-      stream: chatStream,
-    });
+        // Pulso 2: Stream de conversación hacia Communication para transporte cruzado de contextos
+        this.pulse(CommunicationSignalType.SET, {
+          event: 'assistant.stream',
+          stream: chatStream,
+        });
 
-    // Pulso 3: Canalizar stream de locución hacia Hearing UCA para filtro de eco léxico y puerta Half-Duplex
-    this.pulse(HearingSignalType.FEED_STREAM, {
-      stream: hearingStream,
-    });
+        // Pulso 3: Canalizar stream de locución hacia Hearing UCA para filtro de eco léxico y puerta Half-Duplex
+        this.pulse(HearingSignalType.FEED_STREAM, {
+          stream: hearingStream,
+        });
+      }
+    }
   }
 
   @onDispositionEqual('status', 'speaking')
@@ -535,23 +664,43 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   private handleVoiceSpoken(_signal: Signal): void {
     console.log('[OffscreenAssistant] 🗣️ Locución completada por Voice UCA. Sincronizando disposition...');
+    const writer = this.body?.activeBridgeWriter;
+    if (writer) {
+      try {
+        void writer.close();
+      } catch {
+        // Ignorar
+      }
+    }
     this.updateDisposition({
       status: 'listening',
       hasIntroduced: true,
       interrupted: false,
       speechText: undefined,
       spokenTimestamp: Date.now(),
+      activeBridgeWriter: null,
+      thoughtPhase: undefined,
     });
   }
 
   private handleVoiceError(signal: Signal): void {
     const errorDetails = signal?.value ? JSON.stringify(signal.value) : 'desconocido';
     console.warn(`[OffscreenAssistant] ⚠️ Error en Voice UCA: ${errorDetails}`);
+    const writer = this.body?.activeBridgeWriter;
+    if (writer) {
+      try {
+        void writer.abort('Voice error');
+      } catch {
+        // Ignorar
+      }
+    }
     this.updateDisposition({
       status: 'ready',
       interrupted: false,
       lastVoiceError: errorDetails,
       configuredVoiceLanguage: undefined,
+      activeBridgeWriter: null,
+      thoughtPhase: undefined,
     });
   }
 

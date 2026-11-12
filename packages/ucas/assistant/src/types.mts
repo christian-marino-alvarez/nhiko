@@ -53,6 +53,8 @@ export interface AssistantBody {
   pageActionCatalog?: PageActionCatalog;
   lastCall?: AssistantCallResult;
   lastInjectedTabsSummary?: string;
+  thoughtPhase?: 'lead-in' | 'continuation';
+  activeBridgeWriter?: WritableStreamDefaultWriter<string> | null;
 }
 
 export interface AssistantDownloadPayload {
