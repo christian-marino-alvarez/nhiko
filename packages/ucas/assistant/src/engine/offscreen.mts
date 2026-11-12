@@ -480,7 +480,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const [voiceStream, hearingStream] = speechStream.tee();
 
     this.updateDisposition({
-      status: 'speaking',
       interrupted: false,
       speechText: undefined,
     });
@@ -514,9 +513,17 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   private handleVoiceSpeaking(_signal: Signal): void {
     console.log('[OffscreenAssistant] 🔊 Audio físico comenzando a reproducirse en altavoces. Sincronizando assistant.speaking...');
+    this.updateDisposition({
+      status: 'speaking',
+      speakingTimestamp: Date.now(),
+    });
+  }
+
+  @onDispositionChanged<number>('speakingTimestamp')
+  private onOffscreenSpeakingChanged(timestamp: number): void {
     this.pulse(CommunicationSignalType.SET, {
-      event: 'assistant.speaking',
-      value: { status: 'speaking', timestamp: Date.now() },
+      event: SignalType.SPEAKING,
+      value: { status: 'speaking', timestamp },
     });
   }
 

@@ -42,6 +42,7 @@ export interface AssistantBody {
   hasIntroduced?: boolean;
   interrupted?: boolean;
   activeStreamAbortController?: AbortController | null;
+  speakingTimestamp?: number;
   spokenTimestamp?: number;
   lastVoiceError?: string;
   lastError?: { operation: string; message: string };

@@ -145,6 +145,7 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
       WebSpeechSignalType.ERROR,
       PiperSignalType.READY,
       PiperSignalType.SUITABILITY,
+      PiperSignalType.SPEAKING,
       PiperSignalType.SPOKEN,
       PiperSignalType.STOPPED,
       PiperSignalType.PAUSED,
