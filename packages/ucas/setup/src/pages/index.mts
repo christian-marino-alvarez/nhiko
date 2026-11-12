@@ -516,6 +516,15 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
+  @onDispositionEqual('status', SetupStatus.MODEL_AVAILABLE)
+  private onModelAvailable(): void {
+    console.log('[SetupUca] Nhiko comenzando a hablar (MODEL_AVAILABLE): actualizando Stepper con paso 1 completado...');
+    this.pulse(StepperSignalType.UPDATE, {
+      stepId: 'model',
+      state: 'completed',
+    });
+  }
+
   @onDispositionEqual('status', SetupStatus.MODEL_SPEAKING_STEPPER)
   private onModelSpeakingStepper(): void {
     console.log('[SetupUca] Nhiko comenzando a hablar: actualizando Stepper con paso 1 completado...');
@@ -555,6 +564,12 @@ export class SetupUca extends Uca<SetupBody> {
   @onDispositionEqual('status', SetupStatus.MODEL_READY_ACTION)
   private onModelReadyAction(): void {
     console.log('[SetupUca] Habilitando botón Continuar...');
+    this.pulse(ActionSignalType.UPDATE, this.resolveReadyActionPayload());
+  }
+
+  @onDispositionEqual('status', SetupStatus.MODEL_SPOKEN)
+  private onModelSpoken(): void {
+    console.log('[SetupUca] Nhiko ha finalizado su presentación (MODEL_SPOKEN): habilitando botón Continuar...');
     this.pulse(ActionSignalType.UPDATE, this.resolveReadyActionPayload());
   }
 
@@ -976,6 +991,7 @@ export class SetupUca extends Uca<SetupBody> {
         break;
       case SetupStatus.MODEL_READY_ACTION:
       case SetupStatus.READY_MODEL:
+      case SetupStatus.MODEL_SPOKEN:
         this.pulse(SignalType.EVENT, { action: 'continue-step2' });
         break;
       case SetupStatus.READY_TO_REQUEST_MIC:

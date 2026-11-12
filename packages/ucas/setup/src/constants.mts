@@ -83,9 +83,11 @@ export const SetupStatus = {
   START_DOWNLOAD_PARAGRAPH: 'start-download-paragraph',
   START_DOWNLOAD_STEPPER: 'start-download-stepper',
   DOWNLOADING_MODEL: 'downloading-model',
+  MODEL_AVAILABLE: 'model-available',
   MODEL_SPEAKING_STEPPER: 'model-speaking-stepper',
   MODEL_SPEAKING_PARAGRAPH: 'model-speaking-paragraph',
   MODEL_SPEAKING_ACTION: 'model-speaking-action',
+  MODEL_SPOKEN: 'model-spoken',
   MODEL_READY_STEPPER: 'model-ready-stepper',
   MODEL_READY_PARAGRAPH: 'model-ready-paragraph',
   MODEL_READY_ACTION: 'model-ready-action',
@@ -120,6 +122,7 @@ export type SetupStatusType = (typeof SetupStatus)[keyof typeof SetupStatus];
 
 export const STEPPER_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.START_DOWNLOAD_STEPPER]: SetupStatus.DOWNLOADING_MODEL,
+  [SetupStatus.MODEL_AVAILABLE]: SetupStatus.MODEL_SPEAKING_PARAGRAPH,
   [SetupStatus.MODEL_SPEAKING_STEPPER]: SetupStatus.MODEL_SPEAKING_PARAGRAPH,
   [SetupStatus.MODEL_READY_STEPPER]: SetupStatus.MODEL_READY_PARAGRAPH,
   [SetupStatus.MIC_STEPPER]: SetupStatus.MIC_HEADING,
@@ -148,6 +151,7 @@ export const ACTION_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.START_DOWNLOAD_ACTION]: SetupStatus.START_DOWNLOAD_PARAGRAPH,
   [SetupStatus.MODEL_SPEAKING_ACTION]: SetupStatus.DOWNLOADING_MODEL,
   [SetupStatus.MODEL_READY_ACTION]: SetupStatus.READY_MODEL,
+  [SetupStatus.MODEL_SPOKEN]: SetupStatus.READY_MODEL,
   [SetupStatus.REQUESTING_MIC_ACTION]: SetupStatus.REQUESTING_MIC,
   [SetupStatus.EXPLORE_ACTION]: SetupStatus.READY_TO_START_EXPLORE,
 } as const;
@@ -155,6 +159,7 @@ export const ACTION_TRANSITIONS: Readonly<Record<string, string>> = {
 export const CLICK_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.READY_TO_DOWNLOAD]: SetupStatus.START_DOWNLOAD_ACTION,
   [SetupStatus.READY_MODEL]: SetupStatus.MIC_STEPPER,
+  [SetupStatus.MODEL_SPOKEN]: SetupStatus.MIC_STEPPER,
   [SetupStatus.READY_TO_REQUEST_MIC]: SetupStatus.REQUESTING_MIC_ACTION,
   [SetupStatus.READY_TO_EXPLORE]: SetupStatus.UNMOUNTING_SETUP,
   [SetupStatus.READY_TO_START_EXPLORE]: SetupStatus.UNMOUNTING_SETUP,

@@ -644,9 +644,9 @@ export class PageAppUca extends Uca<PageBody> {
   private handleAssistantSpeaking(_signal: Signal): void {
     console.log('[PageAppUca] 🗣️ Assistant ha comenzado a hablar.');
     if (!this.body?.stepModelDone && this.body?.step === 'setup') {
-      console.log('[PageAppUca] ⚡ Nhiko comienza a hablar en Step 1: actualizando a "Nhiko ya está configurado"...');
+      console.log('[PageAppUca] ⚡ Nhiko comienza a hablar en Step 1: actualizando a "Nhiko ya está configurado" (MODEL_AVAILABLE)...');
       this.updateDisposition({
-        setupStatus: SetupStatus.MODEL_SPEAKING_STEPPER,
+        setupStatus: SetupStatus.MODEL_AVAILABLE,
       });
     }
   }
@@ -665,10 +665,10 @@ export class PageAppUca extends Uca<PageBody> {
     }
 
     if (!this.body?.stepModelDone) {
-      console.log('[PageAppUca] ⚡ Locución de presentación completada: activando botón Continuar (READY_MODEL)');
+      console.log('[PageAppUca] ⚡ Locución de presentación completada: activando botón Continuar (MODEL_SPOKEN)');
       this.updateDisposition({
         stepModelDone: true,
-        setupStatus: SetupStatus.READY_MODEL,
+        setupStatus: SetupStatus.MODEL_SPOKEN,
         hasIntroduced: true,
       });
       return;
