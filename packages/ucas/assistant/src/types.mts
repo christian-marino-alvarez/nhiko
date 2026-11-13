@@ -12,6 +12,7 @@ import type {
   ResolveContextualSystemInstructionOptions,
   assistantActionItemSchema,
   assistantResponseSchema,
+  assistantTranscriptResultSchema,
 } from './schema.mjs';
 import type { PageActionCatalog } from '@nhiko/capability-dom/types';
 
@@ -29,6 +30,8 @@ export interface AssistantBody {
   sessionRequested?: boolean;
   speechText?: string;
   thoughtPrompt?: string;
+  thoughtTargetModel?: 'reflex' | 'brain';
+  thoughtContext?: Record<string, unknown>;
   thoughtResult?: string;
   typedText?: string;
   navigationUrl?: string;
@@ -36,6 +39,7 @@ export interface AssistantBody {
   waitReason?: string;
   listenLanguage?: string;
   listenContinuous?: boolean;
+  listeningEnabled?: boolean;
   configuredVoiceLanguage?: string;
   listenedTranscript?: string;
   suitability?: AssistantSuitabilityResult;
@@ -44,6 +48,24 @@ export interface AssistantBody {
   activeStreamAbortController?: AbortController | null;
   speakingTimestamp?: number;
   spokenTimestamp?: number;
+  brainSessionReady?: boolean;
+  brainReady?: boolean;
+  reflexReady?: boolean;
+  activeBridgeWriter?: WritableStreamDefaultWriter<string> | null;
+  activeBridgeVoiceStream?: ReadableStream<string>;
+  activeBridgeChatStream?: ReadableStream<string>;
+  activeBridgeHearingStream?: ReadableStream<string>;
+  reflexRequestPayload?: any;
+  fastPathVoiceStream?: ReadableStream<string>;
+  fastPathChatStream?: ReadableStream<string>;
+  fastPathHearingStream?: ReadableStream<string>;
+  fastPathSessionId?: number;
+  hearingUiStream?: ReadableStream<any>;
+  hearingBrainStream?: ReadableStream<any>;
+  hearingStreamSessionId?: number;
+  reflexDone?: boolean;
+  leadInText?: string;
+  launchBrainSessionRequested?: boolean;
   lastVoiceError?: string;
   lastError?: { operation: string; message: string };
   availableResult?: AssistantAvailableResult;
@@ -53,8 +75,6 @@ export interface AssistantBody {
   pageActionCatalog?: PageActionCatalog;
   lastCall?: AssistantCallResult;
   lastInjectedTabsSummary?: string;
-  thoughtPhase?: 'lead-in' | 'continuation';
-  activeBridgeWriter?: WritableStreamDefaultWriter<string> | null;
 }
 
 export interface AssistantDownloadPayload {
@@ -204,4 +224,5 @@ export type {
 };
 export type AssistantActionItem = z.infer<typeof assistantActionItemSchema>;
 export type AssistantResponse = z.infer<typeof assistantResponseSchema>;
+export type AssistantTranscriptResult = z.infer<typeof assistantTranscriptResultSchema>;
 

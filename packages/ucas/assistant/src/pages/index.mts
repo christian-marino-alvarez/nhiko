@@ -31,6 +31,7 @@ import {
   assistantProgressResultSchema,
   assistantAvailableResultSchema,
   assistantStreamResultSchema,
+  assistantTranscriptResultSchema,
   assistantResponseResultSchema,
   assistantStatusResultSchema,
   assistantSpeakResultSchema,
@@ -52,6 +53,7 @@ import type {
   AssistantProgressResult,
   AssistantAvailableResult,
   AssistantStreamResult,
+  AssistantTranscriptResult,
   AssistantResponseResult,
   AssistantStatusResult,
 } from '../types.mjs';
@@ -210,6 +212,12 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
         description: 'Emitir chunk de stream hacia la página',
       },
       {
+        signal: SignalType.TRANSCRIPT,
+        type: DataType.TRANSCRIPT_RESULT,
+        schema: assistantTranscriptResultSchema,
+        description: 'Emitir chunk o stream de transcripción del usuario hacia la página',
+      },
+      {
         signal: SignalType.RESPONSE,
         type: DataType.RESPONSE_RESULT,
         schema: assistantResponseResultSchema,
@@ -339,6 +347,7 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
     'assistant.available': (s) => this.handleStorageAvailable(s),
     'assistant.ready': (s) => this.handleStorageReady(s),
     'assistant.stream': (s) => this.handleStorageStream(s),
+    'assistant.transcript': (s) => this.handleStorageTranscript(s),
     'assistant.response': (s) => this.handleStorageResponse(s),
     'assistant.spoken': (s) => this.handleStorageSpoken(s),
     'assistant.speaking': (s) => this.handleStorageSpeaking(s),
@@ -386,6 +395,12 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
     const payload = signal?.value as any;
     const value = payload?.value ?? payload?.chunk ?? payload?.accumulated;
     this.pulse(SignalType.STREAM, value ?? {});
+  }
+
+  private handleStorageTranscript(signal: Signal): void {
+    const payload = signal?.value as ChangedPayload | undefined;
+    const value = (payload?.value ?? (payload as any)?.chunk ?? payload) as AssistantTranscriptResult;
+    this.pulse(SignalType.TRANSCRIPT, value);
   }
 
   private handleStorageSpeaking(signal: Signal): void {

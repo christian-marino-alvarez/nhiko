@@ -76,8 +76,8 @@ export const DEFAULT_SHORT_VITS_NOISE_SCALE = 0.44;
 export const DEFAULT_SHORT_VITS_LENGTH_SCALE = 1.3;
 export const DEFAULT_SHORT_VITS_NOISE_W = 0.36;
 
-/** Silencio preparatorio mínimo (45 ms) antes del primer ataque consonántico/vocálico. */
-export const MIN_PCM_LEADING_PREROLL_SEC = 0.045;
+/** Silencio preparatorio mínimo (50 ms) antes del primer ataque consonántico/vocálico. */
+export const MIN_PCM_LEADING_PREROLL_SEC = 0.050;
 
 /**
  * Límite preventivo de invocaciones a callMain() sobre una misma instancia WASM de piper_phonemize
@@ -127,6 +127,47 @@ export interface LocaleTextAdapter {
   stripLanguageSpecificArtifacts?(text: string): string;
 }
 
+/**
+ * Mapa de acentuación vocálica española para formas compuestas y esdrújulas regulares.
+ */
+const VOWEL_ACCENTS_MAP: Readonly<Record<string, string>> = {
+  a: 'á',
+  e: 'é',
+  i: 'í',
+  o: 'ó',
+  u: 'ú',
+  A: 'Á',
+  E: 'É',
+  I: 'Í',
+  O: 'Ó',
+  U: 'Ú',
+};
+
+/**
+ * Expresión regular para formas compositivas neoclásicas grecolatinas en español que son
+ * invariablemente esdrújulas (proparoxítonas): -fono, -grafo/a, -metro, -logo/a, -nomo/a, -voro/a, -podo/a.
+ * Aplica acento gráfico en la vocal previa en palabras de 3 o más sílabas que carezcan de tilde.
+ */
+const NEOCLASSICAL_PROPAROXYTONES_REGEX =
+  /\b([a-záéíóúñA-ZÁÉÍÓÚÑ]{2,})([aeiouAEIOU])(fono|fonos|grafo|grafos|grafa|grafas|metro|metros|logo|logos|loga|logas|nomo|nomos|noma|nomas|voro|voros|vora|voras|podo|podos|poda|podas)\b/g;
+
+/**
+ * Restaura algorítmicamente el acento ortográfico en palabras esdrújulas morfológicas
+ * compuestas sin recurrir a listas deterministas de palabras fijas.
+ */
+export function restoreNeoclassicalProparoxytones(text: string): string {
+  return text.replace(
+    NEOCLASSICAL_PROPAROXYTONES_REGEX,
+    (match, prefix, vowel, suffix) => {
+      if (/[áéíóúÁÉÍÓÚ]/.test(match)) {
+        return match;
+      }
+      const accented = VOWEL_ACCENTS_MAP[vowel] ?? vowel;
+      return `${prefix}${accented}${suffix}`;
+    },
+  );
+}
+
 export const LOCALE_TEXT_ADAPTERS: Readonly<Record<string, LocaleTextAdapter>> = {
   es: {
     lang: 'es',
@@ -138,10 +179,13 @@ export const LOCALE_TEXT_ADAPTERS: Readonly<Record<string, LocaleTextAdapter>> =
         .replace(/\bhab\./gi, 'habitaciones')
         .replace(/%/g, ' por ciento'),
     stripLanguageSpecificArtifacts: (t) =>
-      t
-        .replace(/^(?:¡?\s*(?:ajá|aja|ah|eh)\s*[!,.:]?\s*)+/gi, '')
-        .replace(/([^\s¡¿])([¡¿])/g, '$1 $2')
-        .replace(/([¡¿])\s+/g, '$1'),
+      restoreNeoclassicalProparoxytones(
+        t
+          .replace(/^(?:¡?\s*(?:ajá|aja|ah|eh)\b\s*[!,.:]?\s*)+/gi, '')
+          .replace(/([^\s¡¿])([¡¿])/g, '$1 $2')
+          .replace(/([¡¿])\s+/g, '$1')
+          .replace(/\s+\b(?:punto|coma)\b(?=\s*[.!?]?$)/gi, ''),
+      ),
   },
   en: {
     lang: 'en',
@@ -354,4 +398,43 @@ export const SPANISH_ALLOPHONE_ID_MAP: ReadonlyMap<number, number> = new Map<
   [29, 23],  // q -> k
   [155, 31], // ʦ -> s
 ]);
+
+/**
+ * Conjunto de IDs fonéticos de obstruentes (oclusivas y labiodentales) en español
+ * que forman grupos consonánticos de ataque complejo con líquidas (/ɾ/, /r/, /l/).
+ */
+export const SPANISH_COMPLEX_ONSET_OBSTRUENTS: ReadonlySet<number> = new Set<number>([
+  23,  // k
+  16,  // c
+  29,  // q
+  28,  // p
+  32,  // t
+  15,  // b
+  125, // β
+  17,  // d
+  41,  // ð
+  66,  // ɡ
+  154, // g ASCII
+  68,  // ɣ
+  19,  // f
+]);
+
+/**
+ * Conjunto de IDs fonéticos de líquidas (vibrantes y laterales) en español
+ * que componen ataques complejos tras una obstruente.
+ */
+export const SPANISH_COMPLEX_ONSET_LIQUIDS: ReadonlySet<number> = new Set<number>([
+  92, // ɾ (tap)
+  30, // r (trill)
+  24, // l
+]);
+
+/**
+ * Tokens de acento tónico (primario ˈ=120, secundario ˌ=121).
+ */
+export const SPANISH_STRESS_TOKENS: ReadonlySet<number> = new Set<number>([
+  120, // ˈ (acento primario)
+  121, // ˌ (acento secundario)
+]);
+
 

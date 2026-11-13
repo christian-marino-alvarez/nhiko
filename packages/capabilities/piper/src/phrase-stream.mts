@@ -64,7 +64,11 @@ export function sanitizeForSpeech(text: string, lang?: string): string {
     // Convertir puntos suspensivos y rayas de inciso a comas prosódicas (eSpeak ignora '…' y pega las palabras)
     .replace(/(?:…|\.{2,})\s*(?=[¡¿A-ZÁÉÍÓÚÑÀ-ÖØ-öø-ÿ])/gu, '. ')
     .replace(/…|\.{2,}/g, ', ')
-    .replace(/\s*[—–]\s*/g, ', ')
+    // Convertir dos puntos y puntos y comas a comas para evitar que eSpeak vocalice "dos puntos" o "punto y coma"
+    .replace(/[:;]/g, ', ')
+    // Convertir rayas, guiones y barras a comas prosódicas o espacios para evitar que eSpeak vocalice "guion", "menos" o "barra"
+    .replace(/\s*[-—–]\s*/g, ', ')
+    .replace(/[-—–/\\()\[\]{}]/g, ' ')
     // Eliminar comillas angulares, tipográficas o caracteres residuales que confundan al fonetizador
     .replace(/[«»“”"']/g, '')
     .replace(/\bNhiko\b/gi, 'Niko');
@@ -77,12 +81,14 @@ export function sanitizeForSpeech(text: string, lang?: string): string {
   }
 
   cleaned = cleaned
+    // Purgar palabras residuales de puntuación ("punto", "coma") al final de cláusulas o frases fruto de contaminación de prompt
+    .replace(/\s+\b(?:punto|coma)\b(?=\s*[.!?]?$)/gi, '')
     // Normalizar espacios antes de signos de puntuación y colapsar signos duplicados (ej. ', ,')
-    .replace(/\s+([,;:?.!])/g, '$1')
+    .replace(/\s+([,?.!])/g, '$1')
     .replace(/,\s*,+/g, ',')
     .replace(/([.!?]),+/g, '$1')
-    // Asegurar espacio semántico tras comas, puntos y comas, dos puntos, exclamaciones y preguntas si van seguidos de texto
-    .replace(/([,;:!?])(?=[^\s\d])/g, '$1 ')
+    // Asegurar espacio semántico tras comas, exclamaciones y preguntas si van seguidos de texto
+    .replace(/([,!?])(?=[^\s\d])/g, '$1 ')
     // Asegurar espacio tras punto si va seguido de texto (no número ni URL)
     .replace(/\.([^\s\d.])/g, '. $1')
     // Normalizar grafías y diacríticos no estándar en lenguas romances a sus caracteres base legibles por fonetizador
@@ -134,7 +140,25 @@ function findCut(buffer: string, isFirstPhrase: boolean): CutResult {
     ? FIRST_PHRASE_CLAUSE_MIN_CHARS
     : MIN_PHRASE_LENGTH_CHARS;
 
-  // 1. Prioridad: Final de oración completo
+  // 1. Prioridad para la primera frase de un turno: Si la oración completa es larga (> 65 chars),
+  // preferir cortar en la primera pausa sintáctica (coma, dos puntos) para emitir el primer bloque de audio
+  // en < 400 ms y evitar cualquier bache acústico con el lead-in previo.
+  if (isFirstPhrase && (sentenceCut > 65 || sentenceCut === -1)) {
+    CLAUSE_END.lastIndex = 0;
+    const firstClauseMatch = CLAUSE_END.exec(buffer);
+    if (firstClauseMatch !== null) {
+      const candidate = firstClauseMatch.index + firstClauseMatch[0].length;
+      if (
+        candidate >= FIRST_PHRASE_CLAUSE_MIN_CHARS &&
+        candidate <= 75 &&
+        !hasUnclosedExpressivePunctuation(buffer.slice(0, candidate))
+      ) {
+        return { cut: candidate, isWatchdog: false };
+      }
+    }
+  }
+
+  // 2. Prioridad: Final de oración completo
   if (sentenceCut > 0) {
     if (sentenceCut >= minSentenceChars) {
       return { cut: sentenceCut, isWatchdog: false };
@@ -147,7 +171,7 @@ function findCut(buffer: string, isFirstPhrase: boolean): CutResult {
     }
   }
 
-  // 2. Si no hay fin de oración, buscar la última pausa sintáctica válida dentro del rango
+  // 3. Si no hay fin de oración, buscar la última pausa sintáctica válida dentro del rango
   if (buffer.length >= minClauseChars) {
     let lastValidClause = -1;
     CLAUSE_END.lastIndex = 0;

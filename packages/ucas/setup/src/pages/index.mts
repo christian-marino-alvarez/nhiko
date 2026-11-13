@@ -361,8 +361,10 @@ export class SetupUca extends Uca<SetupBody> {
     const payload = this.extractPayload<SetupUpdatePayload>(signal.value);
     console.log('[SetupUca] 📥 Actualización de estado recibida desde App:', payload);
     if (payload?.status) {
+      const isReadyToExplore = payload.status === SetupStatus.READY_TO_EXPLORE;
       this.updateDisposition({
         status: payload.status,
+        ...(isReadyToExplore ? { isExploreReady: true } : {}),
         ...(payload.currentStepId ? { currentStepId: payload.currentStepId } : {}),
         ...(payload.activeStep ? { activeStep: payload.activeStep } : {}),
         ...(payload.message ? { message: payload.message } : {}),
@@ -832,20 +834,21 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.EXPLORE_ACTION)
   private onExploreAction(): void {
-    console.log('[SetupUca] Habilitando botón Comenzar a explorar en paso 3...');
+    const isReady = Boolean(this.body?.isExploreReady);
+    console.log(`[SetupUca] Configurando botón Comenzar a explorar en paso 3 (isReady=${isReady})...`);
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
       content: 'Comenzar a explorar',
       icon: 'picture_in_picture_alt',
       iconPosition: 'start',
-      disabled: false,
+      disabled: !isReady,
       qualities: {
-        surface: 'brand' as const,
+        surface: isReady ? ('brand' as const) : ('muted' as const),
         textColor: 'dark' as const,
         shape: 'full' as const,
       },
       attributes: {
-        disabled: undefined,
+        disabled: isReady ? undefined : 'true',
       },
     });
   }
@@ -1024,6 +1027,7 @@ export class SetupUca extends Uca<SetupBody> {
     const defaultDevice = devices.find((d) => d.isDefault) ?? devices[0];
     this.updateDisposition({
       micGranted: true,
+      isExploreReady: false,
       devices,
       selectedDeviceId: this.body?.selectedDeviceId ?? defaultDevice?.deviceId,
       currentStepId: 'explore',

@@ -153,7 +153,8 @@ export const ACTION_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.MODEL_READY_ACTION]: SetupStatus.READY_MODEL,
   [SetupStatus.MODEL_SPOKEN]: SetupStatus.READY_MODEL,
   [SetupStatus.REQUESTING_MIC_ACTION]: SetupStatus.REQUESTING_MIC,
-  [SetupStatus.EXPLORE_ACTION]: SetupStatus.READY_TO_START_EXPLORE,
+  [SetupStatus.EXPLORE_ACTION]: SetupStatus.EXPLORE_ACTION,
+  [SetupStatus.READY_TO_EXPLORE]: SetupStatus.READY_TO_START_EXPLORE,
 } as const;
 
 export const CLICK_TRANSITIONS: Readonly<Record<string, string>> = {

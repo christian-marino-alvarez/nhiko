@@ -24,7 +24,7 @@
 
 ## Disposition Inputs (`inputs`)
 - `SignalType.RENDER`: Renderizar la página de exploración en el contenedor especificado
-- `SignalType.UPDATE`: Actualizar estado de exploración o disponibilidad de modelo
+- `SignalType.UPDATE`: Actualizar estado de exploración, disponibilidad de modelo o delegar deltas/stream de transcripción hacia Document PiP (`document-pip.update`)
 - `card.created`: Tarjeta creada en el DOM, continuar con renderizado de logo
 - `picture.created`: Logotipo de Nhiko creado en el DOM, continuar con encabezado
 - `heading.created`: Encabezado creado en el DOM, continuar con párrafo de la aplicación

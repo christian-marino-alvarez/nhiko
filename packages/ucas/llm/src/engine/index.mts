@@ -489,11 +489,13 @@ export class LlmUca extends Uca<LlmBody> {
   private handleCreateSession(signal: Signal): void {
     const payload = this.extractPayload<LlmCreateSessionPayload>(signal.value);
     this.updateDisposition({
+      sessionId: payload?.sessionId ?? this.body?.sessionId,
       systemInstruction: payload?.systemInstruction ?? this.body?.systemInstruction,
       initialPrompts: payload?.initialPrompts ?? this.body?.initialPrompts,
       language: payload?.language ?? this.body?.language,
       temperature: payload?.temperature ?? this.body?.temperature,
       topK: payload?.topK ?? this.body?.topK,
+      forceCreateSession: payload?.force ?? false,
       isCreatingSession: true,
       sessionRequested: true,
     });
@@ -506,11 +508,10 @@ export class LlmUca extends Uca<LlmBody> {
       Boolean(payload?.tools?.length),
     );
     this.updateDisposition({
+      sessionId: payload?.sessionId ?? this.body?.sessionId,
       lastPrompt: payload?.prompt,
       resolvedDriver: driver,
       resolvedProvider: provider,
-      responseConstraint: payload?.responseConstraint,
-      omitResponseConstraintInput: payload?.omitResponseConstraintInput,
       status: LlmStatus.INFERRING,
     });
   }
@@ -520,6 +521,7 @@ export class LlmUca extends Uca<LlmBody> {
     if (payload?.stream) {
       if (!this.body?.hasActiveSession && !this.body?.isCreatingSession) {
         this.updateDisposition({
+          sessionId: payload?.sessionId ?? this.body?.sessionId,
           isCreatingSession: true,
           sessionRequested: true,
         });
@@ -571,6 +573,7 @@ export class LlmUca extends Uca<LlmBody> {
       } else {
         console.log('[LlmUca] ➡️ Inyectando chunk parcial al contexto del modelo (append):', delta);
         this.pulse(PromptApiSignalType.APPEND, {
+          sessionId: this.body?.sessionId,
           content: delta,
           role: 'user',
         });
@@ -687,6 +690,7 @@ export class LlmUca extends Uca<LlmBody> {
       topK: effectiveTopK,
       responseConstraint: payload?.responseConstraint,
       omitResponseConstraintInput: payload?.omitResponseConstraintInput,
+      sessionId: payload?.sessionId ?? this.body?.sessionId,
       sessionRequested: needsSession ? true : undefined,
       isCreatingSession: needsSession ? true : undefined,
       status: LlmStatus.STREAMING,
@@ -738,11 +742,8 @@ export class LlmUca extends Uca<LlmBody> {
     const payload = this.extractPayload<PromptApiAvailabilityResult>(signal.value);
     const isAvailable = payload?.availability === 'readily' || payload?.availability === 'after-download';
     const isReadily = payload?.availability === 'readily';
-    const needsSession = isReadily && !this.body?.hasActiveSession && !this.body?.isCreatingSession;
     this.updateDisposition({
       status: isAvailable ? (isReadily && this.body?.hasActiveSession ? LlmStatus.READY : LlmStatus.AVAILABLE) : LlmStatus.NOT_AVAILABLE,
-      isCreatingSession: needsSession ? true : undefined,
-      sessionRequested: needsSession ? true : undefined,
     });
   }
 
@@ -826,7 +827,10 @@ export class LlmUca extends Uca<LlmBody> {
 
   private handlePromptApiError(signal: Signal): void {
     const payload = this.extractPayload<PromptApiErrorResult>(signal.value);
-    console.warn('[LlmUca] ⚠️ Error en Prompt API recibido. Detectada pérdida de sesión y solicitando recreación (retry)...', payload);
+    console.warn(
+      '[LlmUca] ⚠️ Error en Prompt API recibido. Detectada pérdida de sesión y solicitando recreación (retry)...',
+      JSON.stringify(payload),
+    );
     this.updateDisposition({
       hasActiveSession: false,
       isCreatingSession: true,
@@ -877,6 +881,7 @@ export class LlmUca extends Uca<LlmBody> {
     if ((this.body?.driver ?? LlmDriver.PROMPT_API) === LlmDriver.PROMPT_API) {
       console.log('[LlmUca] 🚀 Despachando inferencia puntual (no-stream) a Prompt API...');
       this.pulse(PromptApiSignalType.INFER, {
+        sessionId: this.body?.sessionId,
         prompt,
         responseConstraint: this.body?.responseConstraint,
         omitResponseConstraintInput: this.body?.omitResponseConstraintInput,
@@ -890,6 +895,7 @@ export class LlmUca extends Uca<LlmBody> {
     if ((this.body?.driver ?? LlmDriver.PROMPT_API) === LlmDriver.PROMPT_API) {
       console.log(`[LlmUca] 🚀 Despachando inferencia stream a Prompt API (executionId: ${executionId})...`);
       this.pulse(PromptApiSignalType.STREAM, {
+        sessionId: this.body?.sessionId,
         prompt: this.body?.lastPrompt ?? '',
         systemInstruction: this.body?.systemInstruction,
         initialPrompts: this.body?.initialPrompts,
@@ -907,12 +913,13 @@ export class LlmUca extends Uca<LlmBody> {
     if ((this.body?.driver ?? LlmDriver.PROMPT_API) === LlmDriver.PROMPT_API) {
       console.log('[LlmUca] 🏗️ Despachando creación de sesión a Prompt API...');
       this.pulse(PromptApiSignalType.CREATE_SESSION, {
+        sessionId: this.body?.sessionId,
         systemInstruction: this.body?.systemInstruction,
         initialPrompts: this.body?.initialPrompts,
         language: this.body?.language,
         temperature: this.body?.temperature,
         topK: this.body?.topK,
-        force: !this.body?.hasActiveSession,
+        force: this.body?.forceCreateSession ?? false,
       });
     }
   }
@@ -922,6 +929,7 @@ export class LlmUca extends Uca<LlmBody> {
     this.pulse(SignalType.SESSION_CREATED, {
       created: true,
       driver: this.body?.driver ?? LlmDriver.PROMPT_API,
+      sessionId: this.body?.sessionId,
       timestamp: Date.now(),
     });
   }

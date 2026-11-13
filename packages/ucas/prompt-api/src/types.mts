@@ -6,6 +6,14 @@ import {
 export { PromptApiAvailability };
 export type { PromptApiAvailabilityValue };
 
+export interface PromptApiSessionEntry {
+  session: any;
+  systemInstruction?: string;
+  initialPromptsSignature?: string;
+  sessionLanguage?: string;
+  activeAbortController?: AbortController | null;
+}
+
 export interface PromptApiBody {
   availability?: PromptApiAvailabilityValue;
   downloadProgress?: number;
@@ -14,6 +22,8 @@ export interface PromptApiBody {
   initialPromptsSignature?: string;
   sessionLanguage?: string;
   activeAbortController?: AbortController | null;
+  sessions?: Record<string, PromptApiSessionEntry>;
+  activeSessionId?: string;
   lastError?: PromptApiErrorResult;
 }
 
@@ -32,6 +42,7 @@ export interface PromptApiDownloadPayload {
 }
 
 export interface PromptApiCreateSessionPayload {
+  sessionId?: string;
   systemInstruction?: string;
   initialPrompts?: PromptApiInitialMessage[];
   language?: string;
@@ -42,6 +53,7 @@ export interface PromptApiCreateSessionPayload {
 }
 
 export interface PromptApiInferPayload {
+  sessionId?: string;
   prompt: string;
   systemInstruction?: string;
   initialPrompts?: PromptApiInitialMessage[];
@@ -54,6 +66,7 @@ export interface PromptApiInferPayload {
 }
 
 export interface PromptApiStreamPayload {
+  sessionId?: string;
   prompt: string;
   systemInstruction?: string;
   initialPrompts?: PromptApiInitialMessage[];
@@ -66,16 +79,19 @@ export interface PromptApiStreamPayload {
 }
 
 export interface PromptApiAppendPayload {
+  sessionId?: string;
   content: string;
   role?: 'user' | 'assistant' | 'system';
 }
 
 export interface PromptApiAbortPayload {
+  sessionId?: string;
   requestId?: string;
   reason?: string;
 }
 
 export interface PromptApiDestroyPayload {
+  sessionId?: string;
   reason?: string;
 }
 
@@ -95,11 +111,13 @@ export interface PromptApiProgressResult {
 export interface PromptApiSessionCreatedResult {
   created: boolean;
   timestamp: number;
+  sessionId?: string;
   requestId?: string;
 }
 
 export interface PromptApiInferredResult {
   text: string;
+  sessionId?: string;
   requestId?: string;
   promptTokens?: number;
   completionTokens?: number;
@@ -107,6 +125,7 @@ export interface PromptApiInferredResult {
 
 export interface PromptApiStreamedResult {
   stream: ReadableStream<string> | AsyncIterable<string>;
+  sessionId?: string;
   requestId?: string;
 }
 
@@ -114,5 +133,6 @@ export interface PromptApiErrorResult {
   operation: string;
   message: string;
   code?: string;
+  sessionId?: string;
   requestId?: string;
 }

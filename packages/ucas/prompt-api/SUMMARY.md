@@ -75,25 +75,29 @@
 ## Body Schema (`bodySchema`)
 - `availability`: `'readily' | 'after-download' | 'no'`
 - `downloadProgress`: `number`
-- `activeSession`: `any` (instancia activa de LanguageModel o null)
+- `activeSession`: `any` (instancia activa de LanguageModel por defecto o null)
 - `systemInstruction`: `string`
 - `initialPromptsSignature`: `string`
 - `sessionLanguage`: `string`
 - `activeAbortController`: `AbortController | null`
-- `lastError`: `{ operation: string, message: string, code?: string }`
+- `sessions`: `Record<string, PromptApiSessionEntry>` (pool multi-tenant de sesiones indexadas por `sessionId`, ej. `'reflex'`, `'brain'`, `'default'`, con su propio `session`, `systemInstruction`, `sessionLanguage` y `activeAbortController`)
+- `activeSessionId`: `string`
+- `lastError`: `{ operation: string, message: string, code?: string, sessionId?: string, requestId?: string }`
 - **Invariante Cero Variables de Clase**: En cumplimiento estricto de la arquitectura UCA, ni `OffscreenPromptApiUca` ni `PromptApiUca` poseen propiedades o variables de instancia privadas; toda la data de estado reside en `disposition.aim.body` y se muta mediante `this.updateDisposition`.
 
 ## Scopes
 - **`./engine` (`PromptApiUca`)**:
   - Se ejecuta en el Service Worker (`Engine`).
   - Cataloga `Communication`.
-  - Despacha las peticiones a través de Communication Session Storage y escucha las respuestas reactivas.
+  - Despacha las peticiones a través de Communication Session Storage y escucha las respuestas reactivas propagando `sessionId`.
 - **`./engine/offscreen` (`OffscreenPromptApiUca`)**:
   - Se ejecuta en el contexto DOM del documento offscreen con acceso nativo a `window.ai.languageModel`.
   - Cataloga `Communication`.
   - **Fachada Delgada (Thin Facade) sin Colas de Serialización Internas**: `OffscreenPromptApiUca` actúa estrictamente como fachada directa sobre el driver nativo de `LanguageModel`. No implementa colas de promesas ni bloqueos artificiales (`queueSessionOp`, `sessionOpChain`), permitiendo la creación concurrente de sesiones en paralelo y delegando cualquier política de control u orquestación a capas superiores (`LlmUca`, `AssistantUca`).
-  - **Sesión Única Persistente Creada en Step 1 y Reutilización Permanente**: La sesión de `LanguageModel` se crea y calienta deterministamente en Step 1 con su `systemPrompt` idiomático e `initialPrompts`, permaneciendo abierta y reutilizándose permanentemente en todas las inferencias y streams (`executePromptStream`, `executePromptInfer`), erradicando re-creaciones y warmups redundantes en cada turno.
-  - Crea sesiones, monitorea el evento `downloadprogress` y ejecuta `prompt()` y `promptStreaming()`, soportando cancelación y aborto reactivo inmediato mediante `AbortController` nativo al recibir `prompt-api.abort`.
+  - **Multi-Tenant Session Pool (Soporte Multisesión Reflex + Brain)**: `OffscreenPromptApiUca` gestiona un pool de sesiones persistentes en `disposition.aim.body.sessions` (`PromptApiSessionEntry`) indexado por `sessionId` (`'reflex'`, `'brain'`, `'default'`). Cada sesión retiene de forma independiente su propia instancia nativa de `LanguageModel`, su `systemInstruction`, su lenguaje y su `AbortController`. Al solicitar inferencias, streams o appends, cada subsistema interactúa con su sesión sin destruir ni interferir con las directivas de las otras sesiones vivas, erradicando al 100% las recreaciones de sesión y los warmups redundantes (1-2s) en cada turno conversacional.
+  - **Deduplicación In-Flight de Creación de Sesiones**: Control concurrente a nivel de módulo (`inFlightSessionCreations = new Map<string, Promise<void>>()`) que deduplica llamadas simultáneas a `createSession` o `ensureSession` sobre el mismo `sessionId`. Si una sesión está en proceso de creación/warmup (~2.5s), cualquier llamada concurrente (como `ensureSession` disparada por un stream Just-In-Time) espera la promesa existente en lugar de lanzar una inicialización paralela duplicada o registrar falsas advertencias JIT.
+  - **Modularización Pura y Single Return**: Todas las operaciones complejas de driver nativo y transformación (`getLanguageModelApi`, `resolveLanguage`, `computeInitialPromptsSignature`, `sanitizeResponseConstraint`, `queryNativeAvailability`, `createNativeLanguageModelSession`, `performEphemeralWarmup`) están desacopladas como funciones puras de módulo fuera de la clase, garantizando que los métodos de `OffscreenPromptApiUca` sean lineales, fáciles de leer e interpretar, y cumplan estrictamente Single Return y 1 Handler = 1 Pulso.
+  - Crea sesiones, monitorea el evento `downloadprogress` y ejecuta `prompt()` y `promptStreaming()`, soportando cancelación y aborto reactivo inmediato por `sessionId` mediante `AbortController` nativo al recibir `prompt-api.abort`.
   - Persiste y publica las respuestas en Session Storage y en su bus de señales.
 - **`./pages` (`PagePromptApiUca`)**:
   - Se ejecuta en páginas de extensión (Settings, Onboarding, Setup) con acceso directo al DOM.

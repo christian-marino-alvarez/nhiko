@@ -524,7 +524,7 @@ class TurnAccumulatorTransformer implements Transformer<CleanSegmentEvent, Trans
         this.deferredSealPending = false;
         if (candidate.length > 0) {
           console.log(
-            `[HearingUca] ⚡ Silencio conversacional confirmado. Sellando turno (${candidate.length} caracteres)...`
+            `[HearingUca] ⚡ Silencio conversacional confirmado. Sellando turno (${candidate.length} caracteres): "${candidate}"`
           );
           this.lastFinalized = candidate.toLowerCase();
           this.emit({

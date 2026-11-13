@@ -48,6 +48,7 @@ import type {
   AssistantProgressResult,
   AssistantAvailableResult,
 } from '@nhiko/uca-assistant/types';
+import type { TranscriptDelta } from '@nhiko/capability-document-pip/types';
 import { PagesTelemetry } from '@nhiko/capability-telemetry/pages';
 import { PageMedia } from '@nhiko/capability-media/pages';
 import {
@@ -126,6 +127,7 @@ export class PageAppUca extends Uca<PageBody> {
       AssistantSignalType.AVAILABLE,
       AssistantSignalType.READY,
       AssistantSignalType.STREAM,
+      AssistantSignalType.TRANSCRIPT,
       AssistantSignalType.SPEAKING,
       AssistantSignalType.SPOKEN,
       AssistantSignalType.ERROR,
@@ -257,6 +259,12 @@ export class PageAppUca extends Uca<PageBody> {
         type: AssistantDataType.STREAM_RESULT,
         description: 'Primer chunk de stream emitido por Assistant',
         handler: PageAppUca.prototype.handleAssistantStream,
+      },
+      {
+        signal: AssistantSignalType.TRANSCRIPT,
+        type: AssistantDataType.TRANSCRIPT_RESULT,
+        description: 'Chunk o stream de transcripción del habla del usuario emitido por Assistant',
+        handler: PageAppUca.prototype.handleAssistantTranscript,
       },
       {
         signal: AssistantSignalType.SPEAKING,
@@ -443,8 +451,10 @@ export class PageAppUca extends Uca<PageBody> {
       `${JSON.stringify(stateMachine, null, 2)}\n\n` +
       `ACCIÓN DEL USUARIO Y CONTEXTO:\n` +
       `${JSON.stringify(actionPayload, null, 2)}\n\n` +
-      `Directiva: Eres Nhiko, de género masculino. Habla siempre en primera persona como un hombre y compañero humano cercano ("yo", "un compañero", "ya estoy listo", "preparado", "te escucharé", concordancia gramatical en masculino), sé natural, cálido y conciso (1 o 2 frases orales directas para síntesis de voz), sin tecnicismos sobre modelos o hardware.\n` +
-      `Responde estrictamente con un JSON que contenga "speak" con tu mensaje oral: {"speak": "..."}`
+      `Directiva: Eres Nhiko, con presencia masculina y cercana. Habla siempre en primera persona con concordancia gramatical masculina, sin vocativos ni apelativos. ` +
+      `Resuelve el paso indicando la acción con naturalidad y precisión en una frase asertiva de MÁXIMO 8 A 10 PALABRAS con punto ortográfico final. ` +
+      `Evita preguntas abiertas, muletillas mecánicas o tecnicismos.\n` +
+      `Responde estrictamente con un JSON que contenga "speech" con tu mensaje oral y "chat" con el resumen visual: {"speech": "...", "chat": "..."}`
     );
   }
 
@@ -453,11 +463,11 @@ export class PageAppUca extends Uca<PageBody> {
     return (
       `ESQUEMA DE MÁQUINA DE ESTADOS:\n` +
       `${JSON.stringify(stateMachine, null, 2)}\n\n` +
-      `Directiva: Eres Nhiko, un hombre y compañero humano cercano de género masculino para buscar hogar con total privacidad en el ordenador del usuario. ` +
+      `Directiva: Eres Nhiko, una presencia humana cercana y masculina. ` +
       `En cada acción recibirás el estado de los pasos y la acción realizada por el usuario. ` +
-      `Habla siempre en primera persona con concordancia gramatical masculina ("yo", "un compañero", "ya estoy listo", "preparado", "te escucharé"), sé natural, cálido y conciso (1 o 2 frases orales directas para síntesis de voz), ` +
-      `sin tecnicismos sobre modelos o hardware.\n` +
-      `Responde estrictamente con un JSON que contenga "speak": {"speak": "..."}`
+      `Habla siempre en primera persona con concordancia gramatical masculina, sin vocativos ni apelativos. ` +
+      `Resuelve el paso con naturalidad y precisión en una frase asertiva de MÁXIMO 8 A 10 PALABRAS con punto ortográfico final, sin preguntas abiertas ni tecnicismos.\n` +
+      `Responde estrictamente con un JSON que contenga "speech" y "chat": {"speech": "...", "chat": "..."}`
     );
   }
 
@@ -639,6 +649,35 @@ export class PageAppUca extends Uca<PageBody> {
 
   private handleAssistantStream(_signal: Signal): void {
     // Preservar estado loading en Step 1 durante el streaming para reflejar carga real
+  }
+
+  private handleAssistantTranscript(signal: Signal): void {
+    const value = signal.value as any;
+    const chunk =
+      value && ('delta' in value || 'chunk' in value)
+        ? (value as TranscriptDelta)
+        : undefined;
+    const stream =
+      value && 'stream' in value ? (value.stream as ReadableStream) : undefined;
+    const isPipActive =
+      typeof window !== 'undefined' &&
+      Boolean(
+        (window as unknown as { documentPictureInPicture?: { window?: unknown } })
+          .documentPictureInPicture?.window
+      );
+    const shouldForward =
+      this.body?.isExploring ||
+      this.body?.step === 'explore' ||
+      this.body?.step === 'ready' ||
+      isPipActive;
+
+    if (shouldForward && (chunk || stream)) {
+      this.pulse(ExploreSignalType.UPDATE, {
+        ...(chunk ? { transcriptChunk: chunk } : {}),
+        ...(stream ? { transcriptStream: stream } : {}),
+        statusText: '🎙️ Escuchando...',
+      });
+    }
   }
 
   private handleAssistantSpeaking(_signal: Signal): void {
@@ -877,26 +916,15 @@ export class PageAppUca extends Uca<PageBody> {
 
     switch (action) {
       case 'modelo_preparado': {
-        const isFirstTime = !this.body?.hasIntroduced;
-        contextDesc = isFirstTime
-          ? 'Nhiko ha completado su preparación y optimización local en el navegador del usuario. Preséntate cálidamente en primera persona como Nhiko, su compañero para buscar hogar, explícale que ya estás listo para ayudarle a buscar su casa ideal con total privacidad en su propio ordenador, y anímale a pulsar en "Continuar" para dar paso a la configuración del micrófono.'
-          : 'Ya estás listo y preparado. Confirma con naturalidad y cercanía en primera persona que ya estás listo y anímale a pulsar en "Continuar" para dar paso a la configuración del micrófono.';
+        contextDesc =
+          'Indica al usuario que pulse en "Continuar" para configurar su micrófono.';
         thinkContext = { step: 'model', ready: true };
         break;
       }
       case 'continuar_paso2': {
         const devices = this.body?.devices ?? [];
-        const deviceNames = devices
-          .map((d, i) => `${d.label || `Micrófono ${i + 1}`}${d.isDefault ? ' (predeterminado)' : ''}`)
-          .join(', ');
-        const devicesSummary =
-          devices.length > 0
-            ? `Se han detectado ${devices.length} dispositivo(s) de audio disponibles en el selector desplegable: [${deviceNames}].`
-            : 'En pantalla se muestra un selector desplegable interactivo para elegir el micrófono de entrada.';
-
         contextDesc =
-          `Habéis avanzado al Paso 2: acceso al micrófono. El usuario aún debe otorgar el permiso de audio. En la interfaz se presenta un listado desplegable para que elija su micrófono (${devicesSummary}) y el botón principal "Permitir micrófono". ` +
-          `En una frase cercana y natural (máximo 18 palabras), dile que elija su micrófono preferido en el desplegable y pulse en "Permitir micrófono" para conversar contigo con total privacidad.`;
+          'Indica al usuario que elija su micrófono en el selector y pulse en "Permitir micrófono".';
 
         thinkContext = {
           step: 'mic',
@@ -914,34 +942,31 @@ export class PageAppUca extends Uca<PageBody> {
       }
       case 'microfono_concedido': {
         contextDesc =
-          'El usuario acaba de otorgar el permiso de micrófono correctamente. En una frase breve y cercana (máximo 12 palabras), agradéceselo y anímale a pulsar en "Comenzar a explorar" para empezar a buscar viviendas juntos.';
+          'Indica al usuario que pulse en "Comenzar a explorar".';
         thinkContext = { step: 'mic', granted: true };
         break;
       }
       case 'error_microfono': {
         contextDesc =
-          'El usuario ha intentado permitir el micrófono, pero el permiso fue denegado. En una sola frase comprensiva y breve (máximo 15 palabras), dile cómo activarlo en el navegador y que pulse en "Reintentar permiso".';
+          'Dile que active el permiso y pulse en "Reintentar permiso".';
         thinkContext = { step: 'mic', error: 'permission_denied' };
         break;
       }
       case 'cambio_microfono': {
-        const devices = this.body?.devices ?? [];
-        const device = devices.find((d) => d.deviceId === this.body?.selectedDeviceId);
-        const deviceName = device?.label ? ` a ${device.label}` : '';
         contextDesc =
-          `El usuario acaba de cambiar de micrófono${deviceName}. En una sola frase breve (máximo 10 palabras), confirma que te has conectado a ese micrófono.`;
+          'Confirma que te has conectado al nuevo micrófono.';
         thinkContext = { step: 'mic', selectedDevice: this.body?.selectedDeviceId };
         break;
       }
       case 'pip_cerrado': {
         contextDesc =
-          'La ventana flotante de búsqueda se ha cerrado. En una sola frase breve y cercana (máximo 12 palabras), indícaselo y recuérdale que puede pulsar en "Volver a explorar".';
+          'Indica que la búsqueda se cerró y dile que pulse en "Volver a explorar".';
         thinkContext = { step: 'explore', event: 'pip_closed' };
         break;
       }
       case 'pip_abierto': {
         contextDesc =
-          'La ventana flotante de Nhiko se acaba de abrir en pantalla. En una sola frase breve y cálida (máximo 15 palabras), dale la bienvenida y dile que puede hablarte directamente para buscar viviendas.';
+          'Dale la bienvenida y dile que ya puede hablarte directamente.';
         thinkContext = { step: 'explore', event: 'pip_opened' };
         break;
       }

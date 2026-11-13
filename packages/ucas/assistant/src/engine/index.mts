@@ -483,7 +483,7 @@ export class AssistantUca extends Uca<AssistantBody> {
 
   // --- Handlers de entrada (1 Handler = 1 Pulso vía updateDisposition) ---
 
-  private handleCheckSuitability(_signal: Signal): void {
+  protected handleCheckSuitability(_signal: Signal): void {
     const hasWebGpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
     const ramGb =
       typeof navigator !== 'undefined' && 'deviceMemory' in navigator
@@ -512,7 +512,7 @@ export class AssistantUca extends Uca<AssistantBody> {
     });
   }
 
-  private handleConfigure(signal: Signal): void {
+  protected handleConfigure(signal: Signal): void {
     const payload = this.extractPayload<AssistantConfigurePayload>(signal.value);
     const effectiveLang = payload?.language ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
     const systemInstruction =
@@ -534,14 +534,14 @@ export class AssistantUca extends Uca<AssistantBody> {
     });
   }
 
-  private handleDownload(signal: Signal): void {
+  protected handleDownload(signal: Signal): void {
     const payload = this.extractPayload<AssistantDownloadPayload>(signal.value);
     this.pulse(LlmSignalType.DOWNLOAD, {
       model: payload?.model,
     });
   }
 
-  private handlePrepare(signal: Signal): void {
+  protected handlePrepare(signal: Signal): void {
     const payload = this.extractPayload<AssistantPreparePayload>(signal.value);
     const effectiveLang = payload?.language ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
     const systemInstruction =
@@ -614,7 +614,7 @@ export class AssistantUca extends Uca<AssistantBody> {
     });
   }
 
-  private handleAppend(signal: Signal): void {
+  protected handleAppend(signal: Signal): void {
     const payload = this.extractPayload<AssistantAppendPayload>(signal.value);
     if (!payload?.content) return;
     const stream = new ReadableStream({
@@ -626,7 +626,7 @@ export class AssistantUca extends Uca<AssistantBody> {
     this.pulse(LlmSignalType.STREAM, { stream });
   }
 
-  private handleWait(signal: Signal): void {
+  protected handleWait(signal: Signal): void {
     const payload = this.extractPayload<AssistantWaitPayload>(signal.value);
     this.updateDisposition({
       status: 'waiting',
@@ -634,7 +634,7 @@ export class AssistantUca extends Uca<AssistantBody> {
     });
   }
 
-  private handleType(signal: Signal): void {
+  protected handleType(signal: Signal): void {
     const payload = this.extractPayload<AssistantTypePayload>(signal.value);
     this.updateDisposition({
       status: 'typing',
@@ -642,7 +642,7 @@ export class AssistantUca extends Uca<AssistantBody> {
     });
   }
 
-  private handleNavigate(signal: Signal): void {
+  protected handleNavigate(signal: Signal): void {
     const payload = this.extractPayload<AssistantNavigatePayload>(signal.value);
     this.updateDisposition({
       status: 'navigating',
@@ -696,7 +696,7 @@ export class AssistantUca extends Uca<AssistantBody> {
     this.updateDisposition({ pageActionCatalog: catalog });
   }
 
-  private handleListen(signal: Signal): void {
+  protected handleListen(signal: Signal): void {
     const payload = this.extractPayload<AssistantListenPayload>(signal.value);
     const lang = payload?.language ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
     const isCurrentlySpeaking = this.body?.status === 'speaking' || this.body?.status === 'thinking';

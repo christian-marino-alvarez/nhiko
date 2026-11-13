@@ -16,9 +16,11 @@
     "@nhiko/capability-communication": "*",
     "@nhiko/capability-dom": "*",
     "@nhiko/capability-tabs": "*",
+    "@nhiko/uca-brain": "*",
     "@nhiko/uca-hearing": "*",
     "@nhiko/uca-llm": "*",
     "@nhiko/uca-navigation": "*",
+    "@nhiko/uca-reflex": "*",
     "@nhiko/uca-voice": "*",
     "zod": "*"
   }

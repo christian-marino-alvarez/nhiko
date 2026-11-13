@@ -25,6 +25,9 @@ import {
   NEURAL_VOICE_BY_SUBTAG,
   TRAINED_SPANISH_PHONEME_IDS,
   SPANISH_ALLOPHONE_ID_MAP,
+  SPANISH_COMPLEX_ONSET_OBSTRUENTS,
+  SPANISH_COMPLEX_ONSET_LIQUIDS,
+  SPANISH_STRESS_TOKENS,
   resolveModelPunctuation,
   type ModelPunctuationTokens,
   type NeuralVoiceDescriptor,
@@ -657,7 +660,39 @@ export class Piper extends Capability<PiperBody> {
       }
       sinalefaCleaned.push(curr);
     }
-    return sinalefaCleaned;
+
+    // 3. Alineación fonotáctica del ataque complejo en español (Complex Onset Stress Alignment):
+    //    eSpeak-ng coloca sistemáticamente el marcador de acento tónico (ˈ=120, ˌ=121) entre
+    //    el grupo consonántico de ataque y el núcleo vocálico [C1, 0, C2, 0, ˈ, 0, V], provocando
+    //    que la consonante oclusiva inicial C1 (ej. /k/, /p/, /t/, /b/, /d/, /g/, /f/) quede
+    //    asignada a la coda de la sílaba precedente y sufra lenición / debilitamiento acústico
+    //    (ej. /k/ debilitándose en [ð] o [d], percibido como "dro" en lugar de "cro" en "micrófono").
+    //    Reordenamos el acento al inicio del ataque complejo indivisible: [ˈ, 0, C1, 0, C2, 0, V],
+    //    otorgando a C1 su energía de ataque, duración adecuada y cierre sordo sin lenición.
+    const onsetAligned: number[] = [...sinalefaCleaned];
+    for (let i = 0; i + 5 < onsetAligned.length; i += 2) {
+      const c1 = onsetAligned[i];
+      const pad1 = onsetAligned[i + 1];
+      const c2 = onsetAligned[i + 2];
+      const pad2 = onsetAligned[i + 3];
+      const stress = onsetAligned[i + 4];
+      const padStress = onsetAligned[i + 5];
+
+      if (
+        pad1 === 0 &&
+        pad2 === 0 &&
+        padStress === 0 &&
+        SPANISH_COMPLEX_ONSET_OBSTRUENTS.has(c1) &&
+        SPANISH_COMPLEX_ONSET_LIQUIDS.has(c2) &&
+        SPANISH_STRESS_TOKENS.has(stress)
+      ) {
+        onsetAligned.splice(i + 4, 2);
+        onsetAligned.splice(i, 0, stress, 0);
+        i += 4;
+      }
+    }
+
+    return onsetAligned;
   }
 
   private static runSinglePhonemizeCall(
@@ -766,23 +801,24 @@ export class Piper extends Capability<PiperBody> {
   }
 
   /**
-   * Garantiza un colchón acústico mínimo (45 ms) antes del primer fonema activo.
-   * Evita que arranques de VITS con 0–10 ms de pre-roll ("Claro.", "Gracias.") recorten
-   * oclusivas iniciales al aplicar el micro-fade o suenen como un golpe atropellado.
+   * Garantiza un colchón acústico mínimo (50 ms) antes del primer fonema activo.
+   * Evita que arranques de VITS con 0–10 ms de pre-roll ("Todo.", "Claro.", "Gracias.") recorten
+   * la fase oclusiva y el burst de consonantes sordas iniciales (/t/, /p/, /k/) o suenen como un golpe atropellado.
    */
   private static ensureLeadingPreRoll(pcm: Float32Array, sampleRate: number): Float32Array {
+    let result = pcm;
     const minPreRollSamples = Math.floor(sampleRate * MIN_PCM_LEADING_PREROLL_SEC);
     let firstActive = 0;
-    while (firstActive < pcm.length && Math.abs(pcm[firstActive]) < 0.012) {
+    while (firstActive < pcm.length && Math.abs(pcm[firstActive]) < 0.003) {
       firstActive += 1;
     }
-    if (firstActive >= pcm.length || firstActive >= minPreRollSamples) {
-      return pcm;
+    if (firstActive < pcm.length && firstActive < minPreRollSamples) {
+      const padSamples = minPreRollSamples - firstActive;
+      const padded = new Float32Array(pcm.length + padSamples);
+      padded.set(pcm, padSamples);
+      result = padded;
     }
-    const padSamples = minPreRollSamples - firstActive;
-    const padded = new Float32Array(pcm.length + padSamples);
-    padded.set(pcm, padSamples);
-    return padded;
+    return result;
   }
 
   /**
@@ -956,13 +992,13 @@ export class Piper extends Capability<PiperBody> {
 
       for (const rawSentenceIds of sentenceBlocks) {
         const isShortStandalone = rawSentenceIds.length < shortThreshold;
-        const sentenceIds =
-          isShortStandalone &&
+        const needsLeadingSpace =
           rawSentenceIds[0] === voice.punct.bos &&
           rawSentenceIds[1] === 0 &&
-          rawSentenceIds[2] !== voice.punct.space
-            ? [voice.punct.bos, 0, voice.punct.space, 0, ...rawSentenceIds.slice(2)]
-            : rawSentenceIds;
+          rawSentenceIds[2] !== voice.punct.space;
+        const sentenceIds = needsLeadingSpace
+          ? [voice.punct.bos, 0, voice.punct.space, 0, ...rawSentenceIds.slice(2)]
+          : rawSentenceIds;
         const effectiveScales = isShortStandalone
           ? [shortNoiseScale, shortLengthScale, shortNoiseW]
           : [noiseScale, lengthScale, noiseW];
@@ -1424,7 +1460,7 @@ export class Piper extends Capability<PiperBody> {
     // Si no hay nada programado previamente o el búfer anterior ya finalizó, arrancamos inmediatamente.
     // Si la frase anterior aún está sonando, programamos el inicio en el instante exacto en que termina.
     const isFirstInSequence = Piper.nextScheduleTime === 0 || Piper.nextScheduleTime < now - 0.005;
-    const startTime = isFirstInSequence ? now : Piper.nextScheduleTime;
+    const startTime = isFirstInSequence ? now + 0.025 : Piper.nextScheduleTime;
     const gapMs = !isFirstInSequence
       ? 0
       : Piper.nextScheduleTime > 0

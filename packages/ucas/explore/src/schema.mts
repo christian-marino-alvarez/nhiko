@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { transcriptDeltaSchema } from '@nhiko/capability-document-pip/schema';
 
 export const exploreRenderPayloadSchema = z.object({
   parentTo: z.string().optional(),
@@ -12,6 +13,12 @@ export const exploreUpdatePayloadSchema = z.object({
   isModelActive: z.boolean().optional(),
   status: z.string().optional(),
   message: z.string().optional(),
+  transcriptChunk: transcriptDeltaSchema.optional(),
+  transcriptStream: z.custom<ReadableStream<any>>((val) => {
+    return Boolean(val && typeof val === 'object' && 'getReader' in (val as any));
+  }).optional(),
+  assistantText: z.string().optional(),
+  statusText: z.string().optional(),
 });
 
 export const exploreBodySchema = z.object({

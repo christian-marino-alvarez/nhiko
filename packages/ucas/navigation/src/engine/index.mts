@@ -755,6 +755,7 @@ export class EngineNavigationUca extends NavigationUca {
     const rawPayload = signal.value;
     const rawWindows = Array.isArray(rawPayload)
       ? (rawPayload as Array<{
+          windowId?: number;
           id?: number;
           focused?: boolean;
           type?: string;
@@ -771,6 +772,7 @@ export class EngineNavigationUca extends NavigationUca {
         }>)
       : (rawPayload as {
           windows?: Array<{
+            windowId?: number;
             id?: number;
             focused?: boolean;
             type?: string;
@@ -792,10 +794,11 @@ export class EngineNavigationUca extends NavigationUca {
     const managedWindows: NavigationWindowInfo[] = [];
 
     for (const win of rawWindows) {
-      if (win.id !== undefined) {
+      const windowId = win.windowId ?? win.id;
+      if (windowId !== undefined) {
         const activeTab = win.tabs?.find((t) => t.active);
         managedWindows.push({
-          windowId: win.id,
+          windowId,
           tabId: activeTab?.tabId ?? activeTab?.id,
           url: activeTab?.url,
           title: activeTab?.title,
@@ -806,7 +809,7 @@ export class EngineNavigationUca extends NavigationUca {
         for (const t of win.tabs) {
           allTabs.push({
             id: t.tabId ?? t.id,
-            windowId: t.windowId ?? win.id,
+            windowId: t.windowId ?? windowId,
             url: t.url,
             title: t.title,
             active: t.active,

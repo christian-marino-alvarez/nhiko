@@ -71,20 +71,6 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
     sourceStream: ReadableStream<string> | AsyncIterable<string>,
   ): ReadableStream<string> {
     let accumulated = '';
-    const hasRepetitionLoop = (text: string): boolean => {
-      if (text.length < 30) return false;
-      for (let len = 8; len <= 35; len++) {
-        if (text.length >= len * 3) {
-          const part1 = text.slice(-len);
-          const part2 = text.slice(-len * 2, -len);
-          const part3 = text.slice(-len * 3, -len * 2);
-          if (part1 === part2 && part2 === part3) {
-            return true;
-          }
-        }
-      }
-      return false;
-    };
 
     return new ReadableStream<string>({
       start: async (controller) => {
@@ -92,17 +78,15 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
           if (Symbol.asyncIterator in sourceStream) {
             for await (const rawChunk of sourceStream as AsyncIterable<string>) {
               const chunkStr = String(rawChunk ?? '');
-              let delta = chunkStr;
-              if (chunkStr.startsWith(accumulated)) {
+              let delta = '';
+              if (accumulated.length > 0 && chunkStr.startsWith(accumulated)) {
                 delta = chunkStr.slice(accumulated.length);
                 accumulated = chunkStr;
+              } else if (accumulated.length > 0 && chunkStr === accumulated) {
+                delta = '';
               } else {
+                delta = chunkStr;
                 accumulated += chunkStr;
-              }
-
-              if (hasRepetitionLoop(accumulated)) {
-                console.warn('[StreamTransformer] ⚠️ Bucle degenerativo detectado en LLM. Cortando stream...');
-                break;
               }
 
               if (delta) {
@@ -116,18 +100,15 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
                 const { done, value } = await reader.read();
                 if (done) break;
                 const chunkStr = String(value ?? '');
-                let delta = chunkStr;
-                if (chunkStr.startsWith(accumulated)) {
+                let delta = '';
+                if (accumulated.length > 0 && chunkStr.startsWith(accumulated)) {
                   delta = chunkStr.slice(accumulated.length);
                   accumulated = chunkStr;
+                } else if (accumulated.length > 0 && chunkStr === accumulated) {
+                  delta = '';
                 } else {
+                  delta = chunkStr;
                   accumulated += chunkStr;
-                }
-
-                if (hasRepetitionLoop(accumulated)) {
-                  console.warn('[StreamTransformer] ⚠️ Bucle degenerativo detectado en LLM. Cortando stream...');
-                  await reader.cancel('Repetition loop');
-                  break;
                 }
 
                 if (delta) {

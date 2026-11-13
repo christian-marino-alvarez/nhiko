@@ -5,11 +5,15 @@ import type { ChangedPayload } from './types.mts';
  * Method decorator that filters `CommunicationSignalType.CHANGED` signals by event name
  * and unwraps the stored value (`payload.value`) directly into `signal.value`.
  *
+ * It also seamlessly supports direct UCA signal dispatches matching `targetEvent`
+ * (`rawSignal.signal === targetEvent`), allowing handlers to act as direct handlers for both
+ * local UCA signals and distributed storage changes.
+ *
  * It preserves the exact `Signal<T>` contract required by `Port.handler` / `SignalHandler`
  * in UCA static dispositions, allowing handlers to consume `signal.value` directly
  * with full type safety.
  *
- * Supports both Stage 3 standard decorators and legacy experimental decorators.
+ * Supports both TypeScript Stage 3 standard decorators and legacy experimental decorators.
  *
  * @param targetEvent The event / key in storage to filter for (e.g. `BrowserSignalType.ONLINE`).
  *
@@ -32,11 +36,14 @@ export function onStorageChanged<T = unknown>(targetEvent: string) {
       const originalMethod = target;
       return function (this: unknown, rawSignal: Signal): void | Promise<void> {
         const payload = (rawSignal?.value ?? {}) as ChangedPayload;
-        if (payload?.event === targetEvent) {
-          const unwrappedSignal: Signal<T> = {
-            ...rawSignal,
-            value: payload.value as T,
-          };
+        if (payload?.event === targetEvent || (rawSignal as any)?.signal === targetEvent) {
+          const unwrappedSignal: Signal<T> =
+            payload?.event === targetEvent
+              ? {
+                  ...rawSignal,
+                  value: payload.value as T,
+                }
+              : (rawSignal as Signal<T>);
           return originalMethod.call(this, unwrappedSignal);
         }
       };
@@ -47,11 +54,14 @@ export function onStorageChanged<T = unknown>(targetEvent: string) {
       const originalMethod = descriptor.value;
       descriptor.value = function (this: unknown, rawSignal: Signal): void | Promise<void> {
         const payload = (rawSignal?.value ?? {}) as ChangedPayload;
-        if (payload?.event === targetEvent) {
-          const unwrappedSignal: Signal<T> = {
-            ...rawSignal,
-            value: payload.value as T,
-          };
+        if (payload?.event === targetEvent || (rawSignal as any)?.signal === targetEvent) {
+          const unwrappedSignal: Signal<T> =
+            payload?.event === targetEvent
+              ? {
+                  ...rawSignal,
+                  value: payload.value as T,
+                }
+              : (rawSignal as Signal<T>);
           return originalMethod.call(this, unwrappedSignal);
         }
       };

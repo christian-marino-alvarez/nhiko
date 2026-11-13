@@ -124,6 +124,20 @@ export const assistantStreamResultSchema = z.union([
   }),
 ]);
 
+export const assistantTranscriptResultSchema = z.union([
+  z.object({
+    delta: z.string(),
+    text: z.string().optional(),
+    accumulated: z.string().optional(),
+    preview: z.string().optional(),
+    isFinal: z.boolean(),
+    timestamp: z.number().optional(),
+  }),
+  z.object({
+    stream: z.instanceof(ReadableStream),
+  }),
+]);
+
 export const assistantCallResultSchema = z.object({
   callId: z.string(),
   tool: z.string(),
@@ -213,12 +227,12 @@ export const navigationGeolocationSchema = z
     longitude: z.number().optional().describe('Longitud geográfica'),
     timezone: z.string().optional().describe('Zona horaria activa'),
     source: z
-      .enum(['gps', 'browser-locale', 'portal-url', 'inferred'])
+      .enum(['gps', 'browser-locale', 'portal-url', 'url', 'inferred'])
       .optional()
       .describe('Origen del dato geográfico'),
   })
   .describe(
-    'Directiva de uso: Si el usuario busca viviendas cerca o sin indicar zona específica, puedes sugerir de forma sutil y natural explorar opciones en este entorno o portales relevantes de la zona. NUNCA fuerces esta ubicación en el saludo inicial ni la repitas rígidamente si el usuario menciona otra zona de interés.',
+    'Directiva de uso: Si el usuario busca información local o servicios cercanos sin indicar ubicación específica, puedes sugerir de forma sutil y natural explorar opciones en este entorno geográfico. NUNCA fuerces esta ubicación en el saludo inicial ni la repitas rígidamente si el usuario menciona otra ubicación de interés.',
   );
 
 export type NavigationGeolocation = z.infer<typeof navigationGeolocationSchema>;
@@ -273,7 +287,7 @@ export const contextualRulesSchema = z
     geolocation: z
       .string()
       .describe(
-        'Directiva de uso: Si el usuario busca viviendas cerca o sin indicar zona específica, puedes sugerir de forma sutil y natural explorar opciones en este entorno o portales relevantes de la zona. NUNCA fuerces esta ubicación en el saludo inicial ni la repitas rígidamente si el usuario menciona otra zona de interés.',
+        'Directiva de uso: Si el usuario busca información local o servicios cercanos sin indicar ubicación específica, puedes sugerir de forma sutil y natural explorar opciones en este entorno geográfico. NUNCA fuerces esta ubicación en el saludo inicial ni la repitas rígidamente si el usuario menciona otra ubicación de interés.',
       ),
     hasIntroduced: z
       .string()

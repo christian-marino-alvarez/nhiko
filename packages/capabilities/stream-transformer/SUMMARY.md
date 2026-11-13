@@ -17,7 +17,7 @@
 - `SignalType.TRANSFORM` = `"stream-transformer.transform"`: Procesa y normaliza un `ReadableStream<string>` completo.
 
 ### Outputs:
-- `SignalType.TRANSFORMED` = `"stream-transformer.transformed"`: Emite el `ReadableStream<string>` transformado de forma continua (normalizando deltas y aislando bucles degenerativos) junto con la demultiplexación incremental `{ stream, speechStream, chatStream, actions, streamId }`.
+- `SignalType.TRANSFORMED` = `"stream-transformer.transformed"`: Emite el `ReadableStream<string>` transformado de forma continua (extrayendo deltas mediante un algoritmo híbrido adaptativo que soporta indistintamente chunks acumulativos y deltas nativos de Chrome Prompt API sin pérdidas de texto) junto con la demultiplexación incremental `{ stream, speechStream, chatStream, actions, streamId }`.
 - `SignalType.ERROR` = `"stream-transformer.error"`: Notifica errores en el procesamiento del stream.
 
 ## Helper Functions & Web Streams

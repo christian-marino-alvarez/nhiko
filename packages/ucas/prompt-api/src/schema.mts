@@ -17,6 +17,7 @@ export const promptApiInitialMessageSchema = z.object({
 });
 
 export const promptApiCreateSessionPayloadSchema = z.object({
+  sessionId: z.string().optional(),
   systemInstruction: z.string().optional(),
   initialPrompts: z.array(promptApiInitialMessageSchema).optional(),
   language: z.string().optional(),
@@ -27,6 +28,7 @@ export const promptApiCreateSessionPayloadSchema = z.object({
 });
 
 export const promptApiInferPayloadSchema = z.object({
+  sessionId: z.string().optional(),
   prompt: z.string().min(1),
   systemInstruction: z.string().optional(),
   initialPrompts: z.array(promptApiInitialMessageSchema).optional(),
@@ -39,6 +41,7 @@ export const promptApiInferPayloadSchema = z.object({
 });
 
 export const promptApiStreamPayloadSchema = z.object({
+  sessionId: z.string().optional(),
   prompt: z.string().min(1),
   systemInstruction: z.string().optional(),
   initialPrompts: z.array(promptApiInitialMessageSchema).optional(),
@@ -51,16 +54,19 @@ export const promptApiStreamPayloadSchema = z.object({
 });
 
 export const promptApiAppendPayloadSchema = z.object({
+  sessionId: z.string().optional(),
   content: z.string().min(1),
   role: z.enum(['user', 'assistant', 'system']).optional(),
 });
 
 export const promptApiAbortPayloadSchema = z.object({
+  sessionId: z.string().optional(),
   requestId: z.string().optional(),
   reason: z.string().optional(),
 });
 
 export const promptApiDestroyPayloadSchema = z.object({
+  sessionId: z.string().optional(),
   reason: z.string().optional(),
 });
 
@@ -79,11 +85,13 @@ export const promptApiProgressResultSchema = z.object({
 export const promptApiSessionCreatedResultSchema = z.object({
   created: z.boolean(),
   timestamp: z.number(),
+  sessionId: z.string().optional(),
   requestId: z.string().optional(),
 });
 
 export const promptApiInferredResultSchema = z.object({
   text: z.string(),
+  sessionId: z.string().optional(),
   requestId: z.string().optional(),
   promptTokens: z.number().optional(),
   completionTokens: z.number().optional(),
@@ -91,6 +99,7 @@ export const promptApiInferredResultSchema = z.object({
 
 export const promptApiStreamedResultSchema = z.object({
   stream: z.custom<any>((val) => val !== null && (typeof val === 'object' || typeof val === 'function')),
+  sessionId: z.string().optional(),
   requestId: z.string().optional(),
 });
 
@@ -98,7 +107,16 @@ export const promptApiErrorResultSchema = z.object({
   operation: z.string(),
   message: z.string(),
   code: z.string().optional(),
+  sessionId: z.string().optional(),
   requestId: z.string().optional(),
+});
+
+export const promptApiSessionEntrySchema = z.object({
+  session: z.any(),
+  systemInstruction: z.string().optional(),
+  initialPromptsSignature: z.string().optional(),
+  sessionLanguage: z.string().optional(),
+  activeAbortController: z.custom<AbortController | null>().optional(),
 });
 
 export const promptApiBodySchema = z.object({
@@ -109,5 +127,7 @@ export const promptApiBodySchema = z.object({
   initialPromptsSignature: z.string().optional(),
   sessionLanguage: z.string().optional(),
   activeAbortController: z.custom<AbortController | null>().optional(),
+  sessions: z.record(z.string(), promptApiSessionEntrySchema).optional(),
+  activeSessionId: z.string().optional(),
   lastError: promptApiErrorResultSchema.optional(),
 });

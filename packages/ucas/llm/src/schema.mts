@@ -86,6 +86,7 @@ export const llmDownloadPayloadSchema = z.object({
 });
 
 export const llmCreateSessionPayloadSchema = z.object({
+  sessionId: z.string().optional(),
   systemInstruction: z.string().optional(),
   initialPrompts: z.array(llmInitialMessageSchema).optional(),
   language: z.string().optional(),
@@ -95,6 +96,7 @@ export const llmCreateSessionPayloadSchema = z.object({
 });
 
 export const llmInferPayloadSchema = z.object({
+  sessionId: z.string().optional(),
   prompt: z.string().min(1),
   intent: llmIntentSchema.optional(),
   systemInstruction: z.string().optional(),
@@ -110,6 +112,7 @@ export const llmInferPayloadSchema = z.object({
 
 export const llmStreamPayloadSchema = z
   .object({
+    sessionId: z.string().optional(),
     prompt: z.string().optional(),
     stream: z
       .custom<ReadableStream>(
@@ -133,6 +136,7 @@ export const llmStreamPayloadSchema = z
   });
 
 export const llmAppendPayloadSchema = z.object({
+  sessionId: z.string().optional(),
   role: z.enum(['user', 'assistant', 'system']),
   content: z.string(),
 });
@@ -176,6 +180,7 @@ export const llmProgressResultSchema = z.object({
 export const llmSessionCreatedResultSchema = z.object({
   created: z.boolean(),
   driver: llmDriverSchema,
+  sessionId: z.string().optional(),
   timestamp: z.number(),
 });
 

@@ -435,7 +435,7 @@ export class EngineTabs extends Tabs {
             title: t.title || '',
             status: t.status === 'complete' ? 'complete' : 'loading',
             active: t.active,
-            windowId: t.windowId,
+            windowId: t.windowId ?? w.id,
           })),
         }));
         this.updateDisposition({

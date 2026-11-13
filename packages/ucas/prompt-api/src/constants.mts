@@ -68,6 +68,8 @@ export const PROMPT_API_BRIDGE_KEYS = {
   RES_ERROR: 'signal::prompt-api.error',
 } as const;
 
+export const DEFAULT_SESSION_ID = 'default';
+
 export const DEFAULT_PROMPT_API_BODY = {
   availability: PromptApiAvailability.NO,
   downloadProgress: 0,
@@ -76,4 +78,6 @@ export const DEFAULT_PROMPT_API_BODY = {
   initialPromptsSignature: undefined,
   sessionLanguage: undefined,
   activeAbortController: null,
+  sessions: {},
+  activeSessionId: DEFAULT_SESSION_ID,
 } as const;

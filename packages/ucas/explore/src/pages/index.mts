@@ -272,6 +272,12 @@ export class ExploreUca extends Uca<ExploreBody> {
       ...(payload.message ? { message: payload.message } : {}),
       ...(payload.status ? { status: payload.status } : {}),
     });
+    this.pulse(DocumentPipSignalType.UPDATE, {
+      ...(payload.transcriptChunk ? { transcriptChunk: payload.transcriptChunk } : {}),
+      ...(payload.transcriptStream ? { transcriptStream: payload.transcriptStream } : {}),
+      ...(payload.assistantText !== undefined ? { assistantText: payload.assistantText } : {}),
+      ...(payload.statusText !== undefined ? { statusText: payload.statusText } : {}),
+    });
   }
 
   @onDispositionEqual('status', ExploreStatus.RENDERING_CARD)

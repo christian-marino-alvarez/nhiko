@@ -96,6 +96,7 @@ export interface LlmBody {
   language?: string;
   temperature?: number;
   topK?: number;
+  forceCreateSession?: boolean;
   sessionRequested?: boolean;
   sessionCreated?: boolean;
   downloadProgress?: number;
@@ -111,6 +112,7 @@ export interface LlmBody {
   isCreatingSession?: boolean;
   activeStreamExecutionId?: number;
   activePromptApiStreamReader?: ReadableStreamDefaultReader<string> | null;
+  sessionId?: string;
   responseConstraint?: Record<string, unknown>;
   omitResponseConstraintInput?: boolean;
 }
@@ -140,6 +142,7 @@ export interface LlmDownloadPayload {
 }
 
 export interface LlmCreateSessionPayload {
+  sessionId?: string;
   systemInstruction?: string;
   initialPrompts?: LlmInitialMessage[];
   language?: string;
@@ -149,6 +152,7 @@ export interface LlmCreateSessionPayload {
 }
 
 export interface LlmInferPayload {
+  sessionId?: string;
   prompt: string;
   intent?: LlmIntentValue;
   systemInstruction?: string;
@@ -163,6 +167,7 @@ export interface LlmInferPayload {
 }
 
 export interface LlmStreamPayload {
+  sessionId?: string;
   prompt?: string;
   stream?: ReadableStream<any>;
   intent?: LlmIntentValue;
@@ -178,6 +183,7 @@ export interface LlmStreamPayload {
 }
 
 export interface LlmAppendPayload {
+  sessionId?: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
 }
@@ -221,6 +227,7 @@ export interface LlmProgressResult {
 export interface LlmSessionCreatedResult {
   created: boolean;
   driver: LlmDriverValue;
+  sessionId?: string;
   timestamp: number;
 }
 
