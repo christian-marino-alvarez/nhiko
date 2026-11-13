@@ -267,6 +267,21 @@ export class ExploreUca extends Uca<ExploreBody> {
   private handleUpdate(signal: Signal): void {
     const payload = this.extractPayload<ExploreUpdatePayload>(signal.value) ?? {};
     console.log('[ExploreUca] Actualización recibida:', payload);
+
+    const hasPipUpdate =
+      payload.assistantText !== undefined ||
+      payload.statusText !== undefined ||
+      payload.transcriptChunk !== undefined;
+
+    if (hasPipUpdate && this.body?.isPipActive) {
+      this.pulse(DocumentPipSignalType.UPDATE, {
+        ...(payload.assistantText !== undefined ? { assistantText: payload.assistantText } : {}),
+        ...(payload.statusText !== undefined ? { statusText: payload.statusText } : {}),
+        ...(payload.transcriptChunk !== undefined ? { transcriptChunk: payload.transcriptChunk as any } : {}),
+      });
+      return;
+    }
+
     this.updateDisposition({
       ...(payload.isModelActive !== undefined ? { isModelActive: payload.isModelActive } : {}),
       ...(payload.message ? { message: payload.message } : {}),

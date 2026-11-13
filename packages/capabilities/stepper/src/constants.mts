@@ -41,5 +41,5 @@ export const MATERIAL_ICONS: Readonly<Record<string, string>> = {
 export const DEFAULT_STEPS: ReadonlyArray<StepDefinition> = [
   { id: 'model', label: 'Nhiko', index: 1, state: 'active', icon: 'person' },
   { id: 'mic', label: 'Micrófono', index: 2, state: 'pending', icon: 'mic' },
-  { id: 'explore', label: 'Explorar', index: 3, state: 'pending', icon: 'picture_in_picture_alt' },
+  { id: 'voice-check', label: 'Voz', index: 3, state: 'pending', icon: 'record_voice_over' },
 ];

@@ -139,7 +139,7 @@ export const LOCALE_TEXT_ADAPTERS: Readonly<Record<string, LocaleTextAdapter>> =
         .replace(/%/g, ' por ciento'),
     stripLanguageSpecificArtifacts: (t) =>
       t
-        .replace(/^(?:¡?\s*(?:ajá|aja|ah|eh)\s*[!,.:]?\s*)+/gi, '')
+        .replace(/^(?:¡?\s*(?:ajá|aja|ah|eh)(?!\p{L})\s*[!,.:]?\s*)+/giu, '')
         .replace(/([^\s¡¿])([¡¿])/g, '$1 $2')
         .replace(/([¡¿])\s+/g, '$1'),
   },
@@ -164,7 +164,7 @@ export const LOCALE_TEXT_ADAPTERS: Readonly<Record<string, LocaleTextAdapter>> =
         .replace(/\bbr\./gi, 'bedrooms')
         .replace(/%/g, ' percent'),
     stripLanguageSpecificArtifacts: (t) =>
-      t.replace(/^(?:(?:uh-huh|uh|ah|um)\s*[!,.:]?\s*)+/gi, ''),
+      t.replace(/^(?:(?:uh-huh|uh|ah|um)(?!\p{L})\s*[!,.:]?\s*)+/giu, ''),
   },
   fr: {
     lang: 'fr',
@@ -178,7 +178,7 @@ export const LOCALE_TEXT_ADAPTERS: Readonly<Record<string, LocaleTextAdapter>> =
         .replace(/\bch\./gi, 'chambres')
         .replace(/%/g, ' pour cent'),
     stripLanguageSpecificArtifacts: (t) =>
-      t.replace(/^(?:(?:ouais|ah|euh)\s*[!,.:]?\s*)+/gi, ''),
+      t.replace(/^(?:(?:ouais|ah|euh)(?!\p{L})\s*[!,.:]?\s*)+/giu, ''),
   },
   de: {
     lang: 'de',
@@ -192,7 +192,7 @@ export const LOCALE_TEXT_ADAPTERS: Readonly<Record<string, LocaleTextAdapter>> =
         .replace(/\bZi\./gi, 'Zimmer')
         .replace(/%/g, ' Prozent'),
     stripLanguageSpecificArtifacts: (t) =>
-      t.replace(/^(?:(?:äh|hm|ach)\s*[!,.:]?\s*)+/gi, ''),
+      t.replace(/^(?:(?:äh|hm|ach)(?!\p{L})\s*[!,.:]?\s*)+/giu, ''),
   },
 };
 

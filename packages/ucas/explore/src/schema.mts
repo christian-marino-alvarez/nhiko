@@ -12,6 +12,9 @@ export const exploreUpdatePayloadSchema = z.object({
   isModelActive: z.boolean().optional(),
   status: z.string().optional(),
   message: z.string().optional(),
+  assistantText: z.string().optional(),
+  statusText: z.string().optional(),
+  transcriptChunk: z.unknown().optional(),
 });
 
 export const exploreBodySchema = z.object({

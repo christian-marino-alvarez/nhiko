@@ -475,9 +475,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       ? rawChat.pipeThrough(createAntiGreetingTransformStream())
       : rawChat;
 
-    // Bifurcar speechStream: una rama para síntesis física en Voice UCA
-    // y otra rama para alimentar el filtro léxico de eco y la puerta Half-Duplex en Hearing UCA
-    const [voiceStream, hearingStream] = speechStream.tee();
+    // Bifurcar speechStream:
+    // 1) rama para síntesis física en Voice UCA
+    // 2) rama para alimentar el filtro léxico de eco y la puerta Half-Duplex en Hearing UCA
+    // 3) rama para transporte cruzado hacia Session Storage (Communication) para Document PiP y UI
+    const [voiceStream, remainingSpeech] = speechStream.tee();
+    const [hearingStream, pipStream] = remainingSpeech.tee();
 
     this.updateDisposition({
       interrupted: false,
@@ -489,10 +492,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       stream: voiceStream,
     });
 
-    // Pulso 2: Stream de conversación hacia Communication para transporte cruzado de contextos
+    // Pulso 2: Stream de transcripción oral reproducida hacia Communication para Document PiP y UI
     this.pulse(CommunicationSignalType.SET, {
       event: 'assistant.stream',
-      stream: chatStream,
+      stream: pipStream,
     });
 
     // Pulso 3: Canalizar stream de locución hacia Hearing UCA para filtro de eco léxico y puerta Half-Duplex

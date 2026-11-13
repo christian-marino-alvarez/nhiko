@@ -474,9 +474,22 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
 
       recognizer.onresult = (event: SpeechRecognitionEventLike) => {
         if (!this.isSuspended) {
+          const snapshots = this.snapshotResults(event.results);
           this.enqueueRawEvent({
             kind: 'result',
-            results: this.snapshotResults(event.results),
+            results: snapshots,
+            timestamp: Date.now(),
+          });
+          const last = snapshots[snapshots.length - 1];
+          const fullText = snapshots
+            .map((s) => s.transcript)
+            .filter(Boolean)
+            .join(' ')
+            .trim();
+          this.pulse(SignalType.CHUNK, {
+            delta: last?.transcript ?? '',
+            text: fullText,
+            isFinal: last?.isFinal ?? false,
             timestamp: Date.now(),
           });
         }

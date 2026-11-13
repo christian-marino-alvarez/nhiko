@@ -32,10 +32,137 @@ export const STEP1_READY_MESSAGE =
 export const STEP2_MIC_MESSAGE =
   'Estamos en el paso 2: acceso al micrófono. Como tu asistente inmobiliario personal, necesito acceso a tu micrófono para que podamos conversar en tiempo real con privacidad 100% local.';
 export const STEP2_MIC_GRANTED_MESSAGE =
-  '¡Micrófono configurado correctamente! Todo está listo para comenzar a explorar.';
-export const STEP3_READY_MESSAGE =
-  'La configuración ha finalizado con éxito. Pulsa en "Comenzar a explorar" para abrir la ventana flotante de Nhiko.';
-export const DEFAULT_EXPLORING_TITLE = 'Modo Exploración';
+  '¡Micrófono configurado correctamente! Pulsa en "Continuar" para realizar una breve prueba de voz.';
+export const STEP3_TEST_PHRASE = 'Hola Nhiko, busca un piso luminoso en el centro';
+
+export function calculateMatchedTargetLength(target: string, transcript: string): number {
+  if (!transcript || !transcript.trim()) {
+    return 0;
+  }
+  const clean = transcript
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length === 0) {
+    return 0;
+  }
+
+  const tokens: Array<{ canonical: string[]; end: number }> = [
+    { canonical: ['hola', 'buenos'], end: 4 },
+    { canonical: ['nhiko', 'nico', 'niko', 'miko', 'hiko'], end: 11 },
+    { canonical: ['busca', 'busco', 'buscar'], end: 17 },
+    { canonical: ['un', 'el'], end: 20 },
+    { canonical: ['piso', 'casa', 'apartamento'], end: 25 },
+    { canonical: ['luminoso', 'luminosa', 'amplio'], end: 34 },
+    { canonical: ['en'], end: 37 },
+    { canonical: ['el'], end: 40 },
+    { canonical: ['centro', 'medio'], end: target.length },
+  ];
+
+  let maxEnd = 0;
+  let tokenIdx = 0;
+
+  for (const word of words) {
+    for (let i = tokenIdx; i < tokens.length; i++) {
+      const match = tokens[i].canonical.some((c) => word.includes(c) || c.includes(word));
+      if (match) {
+        maxEnd = tokens[i].end;
+        tokenIdx = i + 1;
+        break;
+      }
+    }
+  }
+
+  if (maxEnd === 0) {
+    const cleanTarget = target.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    let charMatch = 0;
+    while (charMatch < cleanTarget.length && charMatch < clean.length) {
+      if (cleanTarget[charMatch] === clean[charMatch]) {
+        charMatch++;
+      } else {
+        break;
+      }
+    }
+    if (charMatch > 0) {
+      maxEnd = charMatch;
+    }
+  }
+
+  return Math.min(target.length, maxEnd);
+}
+
+export function renderVoiceCheckHtml(
+  target: string,
+  transcript: string = '',
+  isValidated: boolean = false,
+  isError: boolean = false,
+  matchedLen: number = 0,
+): string {
+  if (isValidated) {
+    return (
+      `<div style="color: var(--md-sys-color-on-surface-variant, #49454F); margin-bottom: 12px; font-size: 0.95rem; text-align: center;">` +
+      `¡Prueba de voz superada con éxito! Te he entendido a la perfección.` +
+      `</div>` +
+      `<div style="background: rgba(46, 125, 50, 0.08); border: 2px solid #2e7d32; border-radius: 14px; padding: 16px 20px; font-size: 1.15rem; line-height: 1.5; text-align: center; letter-spacing: 0.2px;">` +
+      `«<span style="color: #2e7d32; font-weight: 700;">${target}</span>»` +
+      `<div style="margin-top: 12px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 1rem; font-weight: 700; color: #2e7d32;">` +
+      `<span>✅</span> OK — Frase reconocida correctamente` +
+      `</div>` +
+      `</div>` +
+      `<div style="margin-top: 12px; font-size: 0.88rem; color: var(--md-sys-color-on-surface-variant, #49454F); text-align: center;">` +
+      `Pulsa en <strong>"Comenzar a explorar"</strong> para abrir la ventana flotante.` +
+      `</div>`
+    );
+  }
+
+  if (isError) {
+    return (
+      `<div style="color: var(--md-sys-color-on-surface-variant, #49454F); margin-bottom: 12px; font-size: 0.95rem; text-align: center;">` +
+      `No se pudo comprobar la voz. Puedes continuar o reintentar la prueba.` +
+      `</div>` +
+      `<div style="background: rgba(198, 40, 40, 0.08); border: 2px solid #c62828; border-radius: 14px; padding: 16px 20px; font-size: 1.15rem; line-height: 1.5; text-align: center; letter-spacing: 0.2px;">` +
+      `«<span style="color: #c62828; font-weight: 600;">${target}</span>»` +
+      `<div style="margin-top: 12px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 1rem; font-weight: 700; color: #c62828;">` +
+      `<span>❌</span> KO — No se pudo verificar la voz` +
+      `</div>` +
+      `</div>`
+    );
+  }
+
+  const hasMatched = matchedLen > 0;
+  const illuminatedPart = hasMatched
+    ? `<span style="color: #2e7d32; font-weight: 700; text-shadow: 0 0 1px rgba(46, 125, 50, 0.4);">${target.slice(0, matchedLen)}</span>`
+    : '';
+  const pendingPart = `<span style="color: rgba(20, 33, 61, 0.35); font-weight: 400;">${target.slice(matchedLen)}</span>`;
+  const feedbackStatus = transcript.trim()
+    ? `🎙️ <span>"${transcript}"</span>`
+    : `🎙️ Esperando que comiences a hablar...`;
+
+  return (
+    `<div style="color: var(--md-sys-color-on-surface-variant, #49454F); margin-bottom: 12px; font-size: 0.95rem; text-align: center;">` +
+    `Lee en voz alta la siguiente frase para comprobar tu pronunciación:` +
+    `</div>` +
+    `<div style="background: rgba(20, 33, 61, 0.04); border: 1.5px solid rgba(20, 33, 61, 0.15); border-radius: 14px; padding: 16px 20px; font-size: 1.15rem; line-height: 1.5; text-align: center; letter-spacing: 0.2px;">` +
+    `«${illuminatedPart}${pendingPart}»` +
+    `<div style="margin-top: 12px; font-size: 0.88rem; color: #14213D; font-weight: 500; display: flex; align-items: center; justify-content: center; gap: 6px;">` +
+    `${feedbackStatus}` +
+    `</div>` +
+    `</div>`
+  );
+}
+
+export const STEP3_VOICE_CHECK_MESSAGE = renderVoiceCheckHtml(STEP3_TEST_PHRASE, '', false, false, 0);
+export const STEP3_READY_MESSAGE = STEP3_VOICE_CHECK_MESSAGE;
+export const STEP3_VALIDATED_MESSAGE = renderVoiceCheckHtml(
+  STEP3_TEST_PHRASE,
+  '',
+  true,
+  false,
+  STEP3_TEST_PHRASE.length,
+);
+export const DEFAULT_EXPLORING_TITLE = 'Prueba de voz';
 export const STEP3_EXPLORING_MESSAGE =
   'La ventana flotante de Nhiko está activa. Puedes navegar por cualquier web inmobiliaria y conversar por voz en tiempo real.';
 export const STEP3_PIP_CLOSED_MESSAGE =
@@ -59,10 +186,10 @@ export const DEFAULT_SETUP_STEPS: ReadonlyArray<SetupStep> = [
     status: 'waiting',
   },
   {
-    id: 'explore',
-    titulo: 'Apertura de exploración en Picture-in-Picture',
-    description: 'Lanzar la ventana flotante Document PiP y activar la escucha interactiva y exploración asistida.',
-    goal: 'Iniciar la experiencia interactiva multimodal de búsqueda de viviendas en segundo plano.',
+    id: 'voice-check',
+    titulo: 'Prueba de voz',
+    description: 'Comprobar la captación y transcripción de voz para asegurar que Nhiko comprende correctamente.',
+    goal: 'Verificar la correcta vocalización del usuario y transcripción antes de abrir el modo exploración.',
     done: false,
     status: 'waiting',
   },
@@ -96,6 +223,7 @@ export const SetupStatus = {
   MIC_HEADING: 'mic-heading',
   MIC_PARAGRAPH: 'mic-paragraph',
   MIC_ACTION: 'mic-action',
+  READY_TO_REQUEST_MIC_STEPPER: 'ready-to-request-mic-stepper',
   READY_TO_REQUEST_MIC: 'ready-to-request-mic',
   REQUESTING_MIC_ACTION: 'requesting-mic-action',
   REQUESTING_MIC: 'requesting-mic',
@@ -104,10 +232,20 @@ export const SetupStatus = {
   RENDERING_DEVICE_SELECTOR: 'rendering-device-selector',
   UPDATING_DEVICE_SELECTOR: 'updating-device-selector',
   MIC_GRANTED_ACTION: 'mic-granted-action',
+  READY_TO_CONTINUE_STEP3: 'ready-to-continue-step3',
   MIC_DENIED_PARAGRAPH: 'mic-denied-paragraph',
   MIC_DENIED_ACTION: 'mic-denied-action',
   SELECTING_DEVICE: 'selecting-device',
   REMOVING_DEVICE_SELECTOR: 'removing-device-selector',
+  VOICE_CHECK_STEPPER: 'voice-check-stepper',
+  VOICE_CHECK_HEADING: 'voice-check-heading',
+  VOICE_CHECK_PARAGRAPH: 'voice-check-paragraph',
+  VOICE_CHECK_ACTION: 'voice-check-action',
+  VOICE_CHECK_LISTENING_STEPPER: 'voice-check-listening-stepper',
+  VOICE_CHECK_LISTENING: 'voice-check-listening',
+  VOICE_CHECK_VALIDATED: 'voice-check-validated',
+  VOICE_CHECK_VALIDATED_PARAGRAPH: 'voice-check-validated-paragraph',
+  VOICE_CHECK_VALIDATED_ACTION: 'voice-check-validated-action',
   EXPLORE_STEPPER: 'explore-stepper',
   EXPLORE_HEADING: 'explore-heading',
   EXPLORE_PARAGRAPH: 'explore-paragraph',
@@ -126,12 +264,17 @@ export const STEPPER_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.MODEL_SPEAKING_STEPPER]: SetupStatus.MODEL_SPEAKING_PARAGRAPH,
   [SetupStatus.MODEL_READY_STEPPER]: SetupStatus.MODEL_READY_PARAGRAPH,
   [SetupStatus.MIC_STEPPER]: SetupStatus.MIC_HEADING,
+  [SetupStatus.READY_TO_REQUEST_MIC_STEPPER]: SetupStatus.READY_TO_REQUEST_MIC,
   [SetupStatus.MIC_GRANTED_STEPPER]: SetupStatus.MIC_GRANTED_PARAGRAPH,
+  [SetupStatus.VOICE_CHECK_STEPPER]: SetupStatus.VOICE_CHECK_HEADING,
+  [SetupStatus.VOICE_CHECK_LISTENING_STEPPER]: SetupStatus.VOICE_CHECK_LISTENING,
+  [SetupStatus.VOICE_CHECK_VALIDATED]: SetupStatus.VOICE_CHECK_VALIDATED_PARAGRAPH,
   [SetupStatus.EXPLORE_STEPPER]: SetupStatus.EXPLORE_HEADING,
 } as const;
 
 export const HEADING_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.MIC_HEADING]: SetupStatus.MIC_PARAGRAPH,
+  [SetupStatus.VOICE_CHECK_HEADING]: SetupStatus.VOICE_CHECK_PARAGRAPH,
   [SetupStatus.EXPLORE_HEADING]: SetupStatus.EXPLORE_PARAGRAPH,
 } as const;
 
@@ -143,6 +286,8 @@ export const PARAGRAPH_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.MIC_PARAGRAPH]: SetupStatus.RENDERING_DEVICE_SELECTOR,
   [SetupStatus.MIC_GRANTED_PARAGRAPH]: SetupStatus.UPDATING_DEVICE_SELECTOR,
   [SetupStatus.MIC_DENIED_PARAGRAPH]: SetupStatus.MIC_DENIED_ACTION,
+  [SetupStatus.VOICE_CHECK_PARAGRAPH]: SetupStatus.VOICE_CHECK_ACTION,
+  [SetupStatus.VOICE_CHECK_VALIDATED_PARAGRAPH]: SetupStatus.VOICE_CHECK_VALIDATED_ACTION,
   [SetupStatus.EXPLORE_PARAGRAPH]: SetupStatus.EXPLORE_ACTION,
 } as const;
 
@@ -153,7 +298,7 @@ export const ACTION_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.MODEL_READY_ACTION]: SetupStatus.READY_MODEL,
   [SetupStatus.MODEL_SPOKEN]: SetupStatus.READY_MODEL,
   [SetupStatus.REQUESTING_MIC_ACTION]: SetupStatus.REQUESTING_MIC,
-  [SetupStatus.EXPLORE_ACTION]: SetupStatus.READY_TO_START_EXPLORE,
+  [SetupStatus.VOICE_CHECK_ACTION]: SetupStatus.VOICE_CHECK_LISTENING,
 } as const;
 
 export const CLICK_TRANSITIONS: Readonly<Record<string, string>> = {
@@ -161,6 +306,9 @@ export const CLICK_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.READY_MODEL]: SetupStatus.MIC_STEPPER,
   [SetupStatus.MODEL_SPOKEN]: SetupStatus.MIC_STEPPER,
   [SetupStatus.READY_TO_REQUEST_MIC]: SetupStatus.REQUESTING_MIC_ACTION,
+  [SetupStatus.READY_TO_CONTINUE_STEP3]: SetupStatus.REMOVING_DEVICE_SELECTOR,
+  [SetupStatus.VOICE_CHECK_VALIDATED]: SetupStatus.UNMOUNTING_SETUP,
+  [SetupStatus.VOICE_CHECK_VALIDATED_PARAGRAPH]: SetupStatus.UNMOUNTING_SETUP,
   [SetupStatus.READY_TO_EXPLORE]: SetupStatus.UNMOUNTING_SETUP,
   [SetupStatus.READY_TO_START_EXPLORE]: SetupStatus.UNMOUNTING_SETUP,
 } as const;

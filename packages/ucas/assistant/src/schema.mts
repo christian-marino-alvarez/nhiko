@@ -290,6 +290,11 @@ export const contextualRulesSchema = z
       .describe(
         'Directiva: Tienes consciencia directa de estas pestañas abiertas. Si el usuario pregunta qué páginas o pestañas están abiertas, descríbeselas con naturalidad basándote en esta lista sin inventar nada y usando "actions": [{"tool": "get_tabs", "params": {}}] o "actions": []. NUNCA navegues a ninguna página ni abras enlaces ante preguntas sobre pestañas o ventanas abiertas.',
       ),
+    domainBoundary: z
+      .string()
+      .describe(
+        'Directiva estricta de límites temáticos: Tu único cometido es asesorar y hablar sobre la compra y venta de pisos y viviendas. Si el usuario te pregunta por cualquier tema ajeno a la compraventa inmobiliaria (recetas, programación, deportes, etc.), declina con calidez y cercanía reconduciendo siempre la conversación a los pisos y viviendas.',
+      ),
   })
   .describe('Reglas y directivas contextuales dinámicas gobernadas mediante esquemas ontológicos.');
 

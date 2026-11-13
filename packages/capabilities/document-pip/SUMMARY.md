@@ -55,5 +55,9 @@
   - Al hablar, la burbuja comienza con 1 línea, se expande de forma natural a 2 líneas (`max-height: 38px`, `word-break: break-word`, `line-height: 1.4`), y si la locución continúa creciendo hacia 3 o más líneas, auto-desplaza el visor al fondo (`scrollTop = scrollHeight`) manteniendo siempre visibles las 2 líneas más recientes (la anterior y la activa con preview).
   - Al recibir `isFinal: true`, archiva la frase final en el histórico (`lines`), limpiando el `preview` y manteniendo la última locución visible en el viewport.
 - **Brand Identity & Iconography**: Utiliza el logotipo isotipo vectorial oficial de Nhiko (`NHIKO_LOGO_SVG` / `NHIKO_LOGO_DATA_URI`) con esquinas squircle alabastro (#FAF8F5), ligaduras 'nh' en Deep Architectural Navy (#14213D) y Warm Champagne Gold (#C89B5E), inyectado tanto en el encabezado de diálogo (`.brand img`) como en el favicon dinámico de la ventana PiP (`link[rel="icon"]`).
+- **Sincronización en Vivo de Diálogo y Transcripción de Presentación Oral (`#assistant-message-bubble`)**:
+  - Al recibir `assistantText` a través de `document-pip.update`, actualiza en tiempo real el contenido textual de la burbuja del asistente `#assistant-message-bubble` y ejecuta auto-scroll continuo (`scrollTop = scrollHeight`), garantizando que la transcripción de la locución reproducida físicamente por el sintetizador (Piper VITS) se proyecte de forma inmediata e idéntica en pantalla.
+  - Almacena el último texto en `pipAssistantText` para asegurar que, si la inferencia y locución comienzan antes de completarse la inyección DOM de la ventana flotante, `setupPipDom` pinte directamente la locución viva en lugar del saludo estático por defecto.
+  - Sincroniza dinámicamente el estado del indicador de cabecera `#status-text` ("Hablando..." mientras la locución se sintetiza y reproduce, y "Escuchando..." tras completarse).
 - **1 Handler = 1 Pulse**: Cada manejador emite un único pulso hacia el bus.
 

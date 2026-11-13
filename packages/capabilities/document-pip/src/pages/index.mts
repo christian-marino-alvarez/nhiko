@@ -241,6 +241,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
   private pipLines: string[] = [];
   private pipCurrentInterim: string = '';
   private pipPreview: string = '';
+  private pipAssistantText: string = '';
 
   private transcriptInputController: ReadableStreamDefaultController<TranscriptDelta> | null = null;
   private transcriptInputStream: ReadableStream<TranscriptDelta> | null = null;
@@ -367,7 +368,8 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       const title = payload?.title ?? 'Nhiko Assistant';
       const greeting =
         payload?.assistantGreeting ??
-        '¡Hola! Soy Nhiko. Estoy escuchándote para ayudarte a buscar y comparar pisos en tiempo real.';
+        (this.pipAssistantText ||
+          '¡Hola! Soy Nhiko. Preparando presentación...');
       this.setupPipDom(existingWindow, title, greeting);
       this.updateDisposition({ isOpen: true });
       this.pulse(SignalType.OPENED, {
@@ -385,7 +387,8 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     const title = payload?.title ?? 'Nhiko Assistant';
     const greeting =
       payload?.assistantGreeting ??
-      '¡Hola! Soy Nhiko. Estoy escuchándote para ayudarte a buscar y comparar pisos en tiempo real.';
+      (this.pipAssistantText ||
+        '¡Hola! Soy Nhiko. Preparando presentación...');
 
     this.pipPreview = '';
     this.pipCurrentInterim = '';
@@ -515,12 +518,16 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       this.bindTranscriptStream(payload.transcriptStream);
     }
 
-    if (payload?.assistantText !== undefined && this.activePipWindow && !this.activePipWindow.closed) {
-      const assistantEl = this.activePipWindow.document.getElementById(
-        'assistant-message-bubble'
-      );
-      if (assistantEl) {
-        assistantEl.textContent = payload.assistantText;
+    if (payload?.assistantText !== undefined) {
+      this.pipAssistantText = payload.assistantText;
+      if (this.activePipWindow && !this.activePipWindow.closed) {
+        const assistantEl = this.activePipWindow.document.getElementById(
+          'assistant-message-bubble'
+        );
+        if (assistantEl) {
+          assistantEl.textContent = payload.assistantText;
+          assistantEl.scrollTop = assistantEl.scrollHeight;
+        }
       }
     }
 
@@ -543,6 +550,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     this.teardownTranscriptPipeline();
     this.pipPreview = '';
     this.pipCurrentInterim = '';
+    this.pipAssistantText = '';
     if (this.activePipWindow && !this.activePipWindow.closed) {
       this.activePipWindow.close();
       this.activePipWindow = null;
@@ -645,6 +653,9 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         line-height: 1.45;
         box-shadow: 0 2px 8px rgba(20, 33, 61, 0.04);
         max-width: 88%;
+        max-height: 220px;
+        overflow-y: auto;
+        word-break: break-word;
       }
       .user-container {
         align-self: flex-end;

@@ -227,6 +227,11 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
         description: 'Emitir inicio de locución del asistente hacia la página',
       },
       {
+        signal: SignalType.TRANSCRIPT,
+        type: DataType.TRANSCRIPT_RESULT,
+        description: 'Emitir chunk de transcripción de escucha activa hacia la página',
+      },
+      {
         signal: CommunicationSignalType.SET,
         type: CommunicationDataType.SET_PAYLOAD,
         description: 'Persistir comandos en Session Storage para Offscreen',
@@ -342,6 +347,7 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
     'assistant.response': (s) => this.handleStorageResponse(s),
     'assistant.spoken': (s) => this.handleStorageSpoken(s),
     'assistant.speaking': (s) => this.handleStorageSpeaking(s),
+    'assistant.transcript': (s) => this.handleStorageTranscript(s),
   };
 
   private handleCommunicationChanged(signal: Signal): void {
@@ -406,6 +412,14 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
     const value = payload?.value as AssistantSpeakResult;
     console.log('[PagesAssistant] Locución completada en Offscreen:', value);
     this.pulse(SignalType.SPOKEN, value ?? { success: true });
+  }
+
+  private handleStorageTranscript(signal: Signal): void {
+    const payload = signal?.value as ChangedPayload | undefined;
+    const value = payload?.value;
+    if (value) {
+      this.pulse(SignalType.TRANSCRIPT, value);
+    }
   }
 }
 
