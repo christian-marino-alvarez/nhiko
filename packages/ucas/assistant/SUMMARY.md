@@ -8,17 +8,15 @@
 - **Catalogs**:
   - `Communication` (`@nhiko/capability-communication/engine` / `engine/offscreen` / `pages`)
   - `LlmUca` (`@nhiko/uca-llm/engine` / `engine/offscreen`)
-  - `NavigationUca` (`@nhiko/uca-navigation/engine`)
   - `Dom` (`@nhiko/capability-dom/engine` / `engine/offscreen`)
   - `OffscreenHearingUca` (`@nhiko/uca-hearing/engine/offscreen`, en Offscreen)
   - `OffscreenVoiceUca` (`@nhiko/uca-voice/engine/offscreen`, en Offscreen)
-- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.3`, `@nhiko/capability-communication@*`, `@nhiko/capability-dom@*`, `@nhiko/capability-tabs@*`, `@nhiko/uca-llm@*`, `@nhiko/uca-navigation@*`, `@nhiko/uca-hearing@*`, `@nhiko/uca-voice@*`
-- **AIM**: Gestionar las acciones, habla, navegación y pensamiento del asistente cognitivo tanto en Engine como en Offscreen (ejecución autónoma y persistente) y Pages (proxy reactivo vía Session Storage), inervando tanto a NavigationUca (macro-navegación web) como a Dom (interacción directa y filtros en página)
+- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.3`, `@nhiko/capability-communication@*`, `@nhiko/capability-dom@*`, `@nhiko/uca-llm@*`, `@nhiko/uca-hearing@*`, `@nhiko/uca-voice@*`
+- **AIM**: Gestionar las acciones, habla y pensamiento del asistente cognitivo tanto en Engine como en Offscreen (ejecución autónoma y persistente) y Pages (proxy reactivo vía Session Storage), inervando a Dom (interacción directa y filtros en página)
 
 ## Catalogs
 - `Communication` (`@nhiko/capability-communication/engine`, `engine/offscreen` o `pages`)
 - `LlmUca` (`@nhiko/uca-llm/engine` o `engine/offscreen`)
-- `NavigationUca` (`@nhiko/uca-navigation/engine`)
 - `Dom` (`@nhiko/capability-dom/engine` o `engine/offscreen`)
 
 ## Statuses (`AssistantStatus`)
@@ -30,7 +28,6 @@
 - `'thinking'`: Asistente procesando, razonando o esperando respuesta de inferencia.
 - `'waiting'`: Asistente en reposo / espera activa de la siguiente interacción.
 - `'typing'`: Asistente generando o simulando texto / mecanografía.
-- `'navigating'`: Asistente ejecutando una redirección o navegación de página.
 - `'listening'`: Asistente escuchando activamente la entrada de audio / voz.
 
 ## Signal Contract (`SignalType`)
@@ -43,14 +40,10 @@
 - `SignalType.THINK` = `"assistant.think"`
 - `SignalType.WAIT` = `"assistant.wait"`
 - `SignalType.TYPE` = `"assistant.type"`
-- `SignalType.NAVIGATE` = `"assistant.navigate"`
 - `SignalType.LISTEN` = `"assistant.listen"`
 - `SignalType.APPEND` = `"assistant.append"`
 - `LlmSignalType.SESSION_CREATED` = `"llm.session-created"`
 - `LlmSignalType.STREAMED` = `"llm.streamed"` (reemplaza a stream-chunk, consumiendo ReadableStream transformado)
-- `NavigationSignalType.NAVIGATED` = `"navigation.navigated"`
-- `NavigationSignalType.LOADED` = `"navigation.loaded"`
-- `NavigationSignalType.SNAPSHOT_RESULT` = `"navigation.snapshot-result"`
 - `DomSignalType.ACTIONS` = `"dom.actions"` (recibe el catálogo estructurado de acciones de la página activa desde Dom)
 
 ### Salidas de estado y ciclo de vida (Outputs):
@@ -69,15 +62,10 @@
 - `SignalType.WAITING` = `"assistant.waiting"`
 - `SignalType.TYPING` = `"assistant.typing"`
 - `SignalType.TYPED` = `"assistant.typed"`
-- `SignalType.NAVIGATING` = `"assistant.navigating"`
-- `SignalType.NAVIGATED` = `"assistant.navigated"`
 - `SignalType.LISTENING` = `"assistant.listening"`
 - `SignalType.LISTENED` = `"assistant.listened"`
 - `SignalType.CALL` = `"assistant.call"`
 - `SignalType.ERROR` = `"assistant.error"`
-- `NavigationSignalType.NAVIGATE` = `"navigation.navigate"`
-- `NavigationSignalType.SEARCH` = `"navigation.search"`
-- `NavigationSignalType.SNAPSHOT` = `"navigation.snapshot"`
 - `HearingSignalType.FEED_SPOKEN` = `"hearing.feed-spoken"`
 - `LlmSignalType.STREAM` = `"llm.stream"`
 - `LlmSignalType.CREATE_SESSION` = `"llm.create-session"`
@@ -86,25 +74,21 @@
 - **`rulesSchema` / `RulesConfig`**: Define la personalidad y directivas ontológicas del asistente (`assistantName`, `role`, `tone`, `rules`, `limits`, `tools` WebMCP). Despojado de determinismos procedurales, listas negativas de palabras y ejemplos rígidos: el rol se concibe como un compañero masculino cercano y asesor experto exclusivo en la compra y venta de pisos y viviendas, con tono profundamente humano, cálido, sereno y sobrio, sin fórmulas ceremoniales ni muletillas corporativas ("perfecto", "genial", "estoy aquí para..."), comprendiendo la totalidad vivencial del usuario (economía real, ritmo cotidiano, anhelos íntimos) y compartiendo sabiduría situada sobre el hogar. Incluye directivas y límites estrictos:
   1. **Límite temático estricto (Compra y venta de pisos)**: Ámbito exclusivo de conocimiento y conversación restringido a la compra y venta de viviendas (búsqueda, comparación de pisos, precios, zonas, calidades, hipotecas, visitas). Cualquier consulta ajena (recetas, deportes, programación, política, etc.) debe ser declinada amablemente con calidez humana reconduciendo la conversación a la vivienda.
   2. Directivas contra disclaimers de IA (prohibición de definirse como modelo de lenguaje o IA).
-  3. Prohibición de negar conectividad o control del navegador (mandato de usar herramientas activas `navigate`, `search`, `fill_input`, `filter_page`).
-- **`contextualRulesSchema` / `ContextualRules` & `conversationalStateSchema`**: Esquemas ontológicos con directivas y reglas cognitivas dinámicas gobernadas mediante `.describe()`. Centralizan las directivas de geolocalización, estado conversacional (`hasIntroduced`), ventanas abiertas (`managedWindows`) y pestañas abiertas (`openTabs`). La función `resolveContextualSystemInstruction` extrae e inyecta dinámicamente estas reglas leyendo directamente los metadatos `.describe()` (`.description`) de los esquemas (`navigationGeolocationSchema`, `conversationalStateSchema`, `navigationWindowInfoSchema`, `navigationOpenTabSchema` y `contextualRulesSchema`), erradicando directivas hardcodeadas en strings arbitrarios.
+  3. Directivas de interacción activa en página mediante herramientas de Dom (`click_element`, `fill_input`, `filter_page`, `inspect_page`).
+- **`contextualRulesSchema` / `ContextualRules` & `conversationalStateSchema`**: Esquemas ontológicos con directivas y reglas cognitivas dinámicas gobernadas mediante `.describe()`. Centralizan las directivas del estado conversacional (`hasIntroduced`) y límites temáticos (`domainBoundary`). La función `resolveContextualSystemInstruction` extrae e inyecta dinámicamente estas reglas leyendo directamente los metadatos `.describe()` (`.description`) de los esquemas, erradicando directivas hardcodeadas en strings arbitrarios.
 - **`sessionSchema` / `ConversationSession`**: Mantiene el estado continuo de la conversación (`time` ISO, `lastDialog`, `summary`, `goal`, `actionsDone`).
-- **`navigationSessionSchema` / `NavigationSession`**: Contexto web de la pestaña y ventana activas (`sessionId`, `urlsVisited`, `currentUrl`, `tabId`, `windowId`, `managedWindows`, `openTabs`, `geolocation`). Integra de forma reactiva la geolocalización viva provista por `NavigationUca` (`city`, `region`, `country`, `timezone`, `source`), así como las ventanas y todas las pestañas abiertas descubiertas al arrancar (`openTabs`) para permitir foco (`focus`) o apertura de ventanas (`open_window`), inyectándolas dinámicamente en el contexto situacional de turno (`formatSessionContext`).
 - **`assistantResponseSchema` / `AssistantResponse` / `ASSISTANT_RESPONSE_JSON_SCHEMA`**: Salida estructurada de Gemini Nano (`responseConstraint`) mediante JSON Schema canónico estricto (OpenAPI/JSON Schema Draft) con orden de claves para GBNF:
   1. `speech`: Texto oral 100% limpio (fonético, números en palabras, sin markdown ni sintaxis visual) para streaming inmediato a Piper VITS.
   2. `chat`: Texto visual enriquecido en Markdown para renderizar en la interfaz del chat.
-  3. `actions`: Array estructurado de acciones WebMCP a ejecutar (`tool`, `params`), integrando el catálogo dual: navegación web macro (`navigate`, `open_tab`, `search`, `snapshot`, `scroll`, `back`, `reload`, `focus`, `open_window`, `close_tab`, `close_tabs`, `get_tabs`, `get_windows`) e interacción micro en el DOM de la página activa (`click_element`, `fill_input`, `select_option`, `filter_page`, `inspect_page`).
+  3. `actions`: Array estructurado de acciones WebMCP a ejecutar (`tool`, `params`), integrando interacción micro en el DOM de la página activa (`click_element`, `fill_input`, `select_option`, `filter_page`, `inspect_page`, `scroll`).
 - **Catálogo de Acciones en Página (`pageActionCatalog` / `dom.actions`)**:
   - `AssistantBody.pageActionCatalog`: `AssistantUca` reacciona de forma continua a `dom.actions` (emitido por `EngineDom` al detectar que una página externa ha completado su carga o tras una inspección).
   - Al actualizarse, `OffscreenAssistantUca` inyecta de inmediato mediante append reactivo en streaming (`LlmSignalType.STREAM`) un bloque formateado con `formatPageCatalogForPrompt(catalog)` indicando los botones pulsables (`clickable`), campos para escribir (`fillable`), filtros inmobiliarios disponibles (`filters`) y tarjetas de viviendas listadas en pantalla (`listings`). De este modo, Gemini Nano sabe en todo momento qué acciones exactas puede ejecutar en la página activa.
-- **Consciencia Dinámica de Pestañas Abiertas (`lastInjectedTabsSummary`)**:
-  - Al recibir actualizaciones de `NavigationSession` con `openTabs`, `OffscreenAssistantUca` extrae un resumen compacto con IDs, títulos y URLs.
-  - Al cambiar `lastInjectedTabsSummary`, el decorador `@onDispositionChanged('lastInjectedTabsSummary')` inyecta mediante append reactivo en streaming (`LlmSignalType.STREAM`) la notificación `[Navegador: Pestañas abiertas en el navegador: ...]`, asegurando que Gemini Nano disponga en todo momento de la lista real y actualizada de pestañas abiertas para responder consultas o invocar `focus` con precisión.
 - **Compilador y formateador de contexto (`constants.mts`)**:
-  - `compileSystemPrompt(rules, lang)`: Compila el `systemPrompt` estático para `LanguageModel.create()` preservando la KV-Cache de Chrome con cabeceras idiomáticas localizadas, consumiendo directamente las herramientas de las cuales `NavigationUca` es OWNER único (`formatNavigationToolsForPrompt` / `getNavigationTools`) y las herramientas de las cuales `Dom` es OWNER único (`formatDomToolsForPrompt` / `getDomTools`), sin duplicación de definiciones en `rules.tools`, regla de coherencia imperativa Acción-Habla y contrato estricto de salida JSON estructurada (`DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS` / `resolveOutputFormatInstruction`).
-  - `resolveInitialPrompts(lang)`: Provee ejemplares conversacionales Few-Shot nativos (`initialPrompts`) neutrales y sin sesgo ni URLs fijas de portales ("Fotocasa"), articulando el habla oral cercana en grupos fónicos de 7–12 palabras con comas prosódicas, ejemplificando explícitamente que los saludos y preguntas conversacionales mantienen `actions: []`, que las acciones de navegación (`search`, `navigate`) solo se activan ante peticiones expresas del usuario, y proveyendo un ejemplar de foco con `focus` y `params: { query: '...' }`.
+  - `compileSystemPrompt(rules, lang)`: Compila el `systemPrompt` estático para `LanguageModel.create()` preservando la KV-Cache de Chrome con cabeceras idiomáticas localizadas, consumiendo directamente las herramientas de las cuales `Dom` es OWNER único (`formatDomToolsForPrompt` / `getDomTools`), sin duplicación de definiciones en `rules.tools`, regla de coherencia imperativa Acción-Habla y contrato estricto de salida JSON estructurada (`DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS` / `resolveOutputFormatInstruction`).
+  - `resolveInitialPrompts(lang)`: Provee ejemplares conversacionales Few-Shot nativos (`initialPrompts`) neutrales, articulando el habla oral cercana en grupos fónicos de 7–12 palabras con comas prosódicas, ejemplificando explícitamente que los saludos y preguntas conversacionales mantienen `actions: []`, y que las acciones en página (`filter_page`, `click_element`) solo se activan ante peticiones expresas del usuario.
   - Parámetros de muestreo calibrados: `DEFAULT_ASSISTANT_TEMPERATURE = 0.62` y `DEFAULT_ASSISTANT_TOP_K = 30` propagados a través de `LlmUca` y `PromptApiUca` junto a `responseConstraint` nativo (`ASSISTANT_RESPONSE_JSON_SCHEMA`) de Gemini Nano para maximizar riqueza expresiva, conectores orales y espontaneidad sin pérdida de validez estructural.
-  - `formatSessionContext(session, nav, options)`: Formatea el contexto de turno con poda deslizante (sliding window, máx. 3 URLs y 3 acciones) para evitar degradación de latencia o agotamiento de cuota.
+  - `formatSessionContext(session, options)`: Formatea el contexto de turno con poda deslizante para evitar degradación de latencia o agotamiento de cuota.
 
 ## Innate System Directives (`DEFAULT_SYSTEM_INSTRUCTIONS`)
 - Custodiadas de forma innata y desacoplada en `constants.mts` por idioma (`es`, `en`, `de`, `fr`, `ja`), compiladas a partir de `DEFAULT_ASSISTANT_RULES` y resueltas dinámicamente mediante `resolveSystemInstruction(lang)`.
@@ -120,15 +104,13 @@
 ## Scopes
 - **`./engine` (`AssistantUca`)**:
   - Corre en el Service Worker.
-  - Inerva `LlmUca` y `Communication`.
-  - Recibe el stream transformado de LLM (`llm.streamed`) mediante un handler estrictamente minimalista (`handleLlmStreamed`), delegando el stream directamente a `Communication` (`CommunicationSignalType.SET` con `{ event: 'assistant.stream', stream: chatStream }`) para su persistencia en Session Storage y consumo por Document PiP, sin bucles manuales de drenaje, sin WritableStream de sincronización, sin acumulación y con cero lectura o despacho de `actions` en el Asistente (delegadas íntegramente al dominio de `NavigationUca` vía `assistant.call`).
-  - Cumple estrictamente la regla 1 Handler = 1 Pulso / Cero pulsos directos vía decoradores causales en todas las reacciones al LLM y navegación:
-    - `handleLlmCall`: actualiza la disposición con `lastCall: callResult` y emite estrictamente 1 pulso `SignalType.CALL` (`assistant.call`), eliminando la emisión redundante simultánea de `SignalType.RESPONSE`.
+  - Inerva `LlmUca`, `Dom` y `Communication`.
+  - Recibe el stream transformado de LLM (`llm.streamed`) mediante un handler estrictamente minimalista (`handleLlmStreamed`), delegando el stream directamente a `Communication` (`CommunicationSignalType.SET` con `{ event: 'assistant.stream', stream: chatStream }`) para su persistencia en Session Storage y consumo por Document PiP, sin bucles manuales de drenaje, sin WritableStream de sincronización, sin acumulación.
+  - Cumple estrictamente la regla 1 Handler = 1 Pulso / Cero pulsos directos vía decoradores causales en todas las reacciones al LLM:
+    - `handleLlmCall`: actualiza la disposición con `lastCall: callResult` y emite estrictamente 1 pulso `SignalType.CALL` (`assistant.call`).
     - `handleLlmError`: actualiza la disposición (`status: 'waiting'`, `lastError`) con 0 pulsos directos; `@onDispositionChanged('lastError')` emite `SignalType.ERROR` y `@onDispositionEqual('status', 'waiting')` emite `SignalType.WAITING`.
     - `handleLlmStatus`: actualiza la disposición (`availableResult`, condicionalmente `status: 'ready'`) con 0 pulsos directos; `@onDispositionPresent('availableResult')` emite `SignalType.AVAILABLE` y `@onDispositionChanged('availableResult')` emite `CommunicationSignalType.SET` (`assistant.available`).
     - `handleLlmProgress`: actualiza la disposición (`progressResult`, condicionalmente `status: 'downloaded'`) con 0 pulsos directos; `@onDispositionPresent('progressResult')` emite `SignalType.PROGRESS` y `@onDispositionChanged('progressResult')` emite `CommunicationSignalType.SET` (`assistant.progress`).
-    - `handleNavigationNavigated`: muta únicamente la disposición (`status: 'navigating'`, `navigationUrl`) con 0 pulsos directos, delegando en `@onDispositionEqual('status', 'navigating')` la emisión de `SignalType.NAVIGATING`.
-    - `handleNavigationLoaded`: muta la disposición (`status: 'ready'`, `navigationUrl`, `navigatedResult`) con 0 pulsos directos, delegando en `@onDispositionPresent('navigatedResult')` la emisión de `SignalType.NAVIGATED`.
     - `onStatusReady`: desacoplado en métodos independientes de 1 pulso (`onStatusReady` para `SignalType.READY` y `onStatusReadySync` para `CommunicationSignalType.SET`).
     - `handlePrepare`: actualiza la disposición (`status: 'preparing'`, `systemInstruction`, `initialPrompts`, `sessionRequested: true`) con 0 pulsos directos, delegando en `@onDispositionEqual('sessionRequested', true)` la emisión atómica de `llm.create-session` con las directivas cognitivas completas e `initialPrompts`. Al recibir `llm.session-created`, transiciona a `status: 'ready'`, emitiendo `assistant.ready` tras confirmar la sesión creada y calentada.
 - **`./engine/offscreen` (`OffscreenAssistantUca`)**:

@@ -307,8 +307,6 @@ export const CLICK_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.MODEL_SPOKEN]: SetupStatus.MIC_STEPPER,
   [SetupStatus.READY_TO_REQUEST_MIC]: SetupStatus.REQUESTING_MIC_ACTION,
   [SetupStatus.READY_TO_CONTINUE_STEP3]: SetupStatus.REMOVING_DEVICE_SELECTOR,
-  [SetupStatus.VOICE_CHECK_VALIDATED]: SetupStatus.UNMOUNTING_SETUP,
-  [SetupStatus.VOICE_CHECK_VALIDATED_PARAGRAPH]: SetupStatus.UNMOUNTING_SETUP,
   [SetupStatus.READY_TO_EXPLORE]: SetupStatus.UNMOUNTING_SETUP,
   [SetupStatus.READY_TO_START_EXPLORE]: SetupStatus.UNMOUNTING_SETUP,
 } as const;

@@ -634,7 +634,6 @@ export class EngineDom extends Dom {
 
   private handleCommunicationChanged(signal: Signal): void {
     this.handleAssistantCallFromStorage(signal as any);
-    this.handleNavigationSessionChanged(signal as any);
   }
 
   /**
@@ -723,23 +722,6 @@ export class EngineDom extends Dom {
       event: SignalType.ACTIONS,
       value: catalog,
     });
-  }
-
-  /**
-   * Reacciona automáticamente al estado de navegación: cuando una página externa termina de cargar (status 'ready'),
-   * extrae e indexa de inmediato el catálogo de acciones para que Assistant y el modelo sepan qué hacer.
-   */
-  @onStorageChanged<{ currentUrl?: string; status?: string; tabId?: number }>('navigation.session')
-  private handleNavigationSessionChanged(signal: Signal<{ currentUrl?: string; status?: string; tabId?: number }>): void {
-    const session = signal?.value;
-    if (!session?.currentUrl || session.status !== 'ready') return;
-    if (!session.currentUrl.startsWith('http://') && !session.currentUrl.startsWith('https://')) return;
-    if (session.currentUrl === this.body?.lastCatalog?.url) return;
-
-    console.log('[EngineDom] 🧭 Página lista detectada en NavigationSession. Extrayendo catálogo de acciones:', session.currentUrl);
-    setTimeout(() => {
-      this.handleInspect({ signal: SignalType.INSPECT, value: { tabId: session.tabId } } as any);
-    }, 700);
   }
 }
 

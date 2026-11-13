@@ -1,15 +1,8 @@
 import type {
   RulesConfig,
   ConversationSession,
-  NavigationSession,
   AssistantInitialPromptMessage,
 } from './types.mjs';
-import {
-  getNavigationTools,
-  formatNavigationToolsForPrompt,
-  DEFAULT_NAVIGATION_ACTIONS,
-  formatNavigationCatalogForPrompt,
-} from '@nhiko/uca-navigation/constants';
 import {
   getDomTools,
   formatDomToolsForPrompt,
@@ -21,7 +14,7 @@ import {
 
 export const __ID__: string = 'assistant';
 export const AIM: string =
-  'Gestionar las acciones, habla, navegación y pensamiento del asistente cognitivo';
+  'Gestionar las acciones, habla y pensamiento del asistente cognitivo';
 
 export const AssistantStatus = {
   DOWNLOADING: 'downloading',
@@ -32,7 +25,6 @@ export const AssistantStatus = {
   THINKING: 'thinking',
   WAITING: 'waiting',
   TYPING: 'typing',
-  NAVIGATING: 'navigating',
   LISTENING: 'listening',
 } as const;
 
@@ -48,7 +40,6 @@ export const ALL_ASSISTANT_STATUSES: readonly AssistantStatusValue[] = [
   AssistantStatus.THINKING,
   AssistantStatus.WAITING,
   AssistantStatus.TYPING,
-  AssistantStatus.NAVIGATING,
   AssistantStatus.LISTENING,
 ] as const;
 
@@ -62,7 +53,6 @@ export const SignalType = {
   THINK: 'assistant.think',
   WAIT: 'assistant.wait',
   TYPE: 'assistant.type',
-  NAVIGATE: 'assistant.navigate',
   LISTEN: 'assistant.listen',
   APPEND: 'assistant.append',
 
@@ -82,8 +72,6 @@ export const SignalType = {
   WAITING: 'assistant.waiting',
   TYPING: 'assistant.typing',
   TYPED: 'assistant.typed',
-  NAVIGATING: 'assistant.navigating',
-  NAVIGATED: 'assistant.navigated',
   LISTENING: 'assistant.listening',
   LISTENED: 'assistant.listened',
   CALL: 'assistant.call',
@@ -120,9 +108,6 @@ export const DataType = {
   TYPE_PAYLOAD: 'assistant.type.payload',
   TYPING_RESULT: 'assistant.typing.result',
   TYPED_RESULT: 'assistant.typed.result',
-  NAVIGATE_PAYLOAD: 'assistant.navigate.payload',
-  NAVIGATING_RESULT: 'assistant.navigating.result',
-  NAVIGATED_RESULT: 'assistant.navigated.result',
   LISTEN_PAYLOAD: 'assistant.listen.payload',
   LISTENING_RESULT: 'assistant.listening.result',
   LISTENED_RESULT: 'assistant.listened.result',
@@ -281,44 +266,16 @@ export const DEFAULT_INITIAL_PROMPTS: Record<string, AssistantInitialPromptMessa
     },
     {
       role: 'user',
-      content: 'Abre el portal para buscar pisos',
+      content: 'Busco un piso de 3 habitaciones en Chamberí por menos de 400.000 euros',
     },
     {
       role: 'assistant',
       content: JSON.stringify({
         speech:
-          'Abro el portal en el navegador para que veamos opciones disponibles.',
+          'Entendido, tomo nota de tu búsqueda de tres habitaciones en Chamberí por debajo de cuatrocientos mil euros para filtrar opciones acordes.',
         chat:
-          'Abriendo portal inmobiliario en el navegador.',
-        actions: [{ tool: 'search', params: { query: 'pisos en venta' } }],
-      }),
-    },
-    {
-      role: 'user',
-      content: '¿Qué páginas tenemos abiertas?',
-    },
-    {
-      role: 'assistant',
-      content: JSON.stringify({
-        speech:
-          'Consulto las pestañas abiertas en el navegador para comprobarlas.',
-        chat:
-          'Consultando pestañas abiertas en el navegador.',
-        actions: [{ tool: 'get_tabs', params: {} }],
-      }),
-    },
-    {
-      role: 'user',
-      content: 'Haz foco en Idealista',
-    },
-    {
-      role: 'assistant',
-      content: JSON.stringify({
-        speech:
-          'Pongo el foco en la ventana de Idealista y la traigo al primer plano.',
-        chat:
-          'Enfocando ventana de Idealista.',
-        actions: [{ tool: 'focus', params: { query: 'idealista' } }],
+          'Buscando piso de 3 habitaciones en Chamberí (< 400.000 €).',
+        actions: [{ tool: 'filter_page', params: { zone: 'Chamberí', rooms: 3, maxPrice: 400000 } }],
       }),
     },
   ],
@@ -339,30 +296,16 @@ export const DEFAULT_INITIAL_PROMPTS: Record<string, AssistantInitialPromptMessa
     },
     {
       role: 'user',
-      content: 'Open the portal to search for apartments',
+      content: 'Looking for a 2 bedroom flat in Barcelona under 300000 euros',
     },
     {
       role: 'assistant',
       content: JSON.stringify({
         speech:
-          'Opening the real estate portal in the browser right away so we can explore listings.',
+          'Got it, keeping in mind a two bedroom flat in Barcelona under three hundred thousand euros to match suitable listings.',
         chat:
-          'Opening real estate portal in the browser to explore listings.',
-        actions: [{ tool: 'search', params: { query: 'apartments for sale' } }],
-      }),
-    },
-    {
-      role: 'user',
-      content: 'What pages do we have open?',
-    },
-    {
-      role: 'assistant',
-      content: JSON.stringify({
-        speech:
-          'Currently we have the property portal and our Nhiko conversation open.',
-        chat:
-          'Open tabs:\n• Property portal\n• Nhiko conversation',
-        actions: [{ tool: 'get_tabs', params: {} }],
+          'Searching 2-bedroom flat in Barcelona (< 300,000 €).',
+        actions: [{ tool: 'filter_page', params: { zone: 'Barcelona', rooms: 2, maxPrice: 300000 } }],
       }),
     },
   ],
@@ -379,15 +322,11 @@ Propiedades:
   "actions": []
 }
 
-REGLAS CRÍTICAS DE NAVEGACIÓN Y ENLACES (OBLIGATORIAS):
-1. PROHIBICIÓN ESTRICTA DE ENLACES TEXTUALES: NUNCA des enlaces, links de Markdown ni URLs en "speech" ni en "chat" (jamás digas "aquí tienes el enlace" ni escribas "[Portal](...)"). Como asistente web con control del navegador, tú mismo abres las páginas directamente.
-2. EJECUCIÓN INMEDIATA DE ACCIONES: Si el usuario te pide abrir una web o portal o buscar pisos en una zona o portal, DEBES incluir SIEMPRE en "actions" la acción correspondiente ("navigate" o "search") con sus parámetros, y en "speech" y "chat" confirmar con naturalidad que procedes a abrir la página. NUNCA respondas que no puedes navegar, que no tienes acceso a internet o que eres un modelo de texto; tienes herramientas reales para actuar en el navegador.
-3. COHERENCIA ACCIÓN-HABLA: Si en tu habla oral ("speech") o visual ("chat") afirmas o prometes que abres, buscas o navegas una página o portal inmobiliario, DEBES incluir OBLIGATORIAMENTE en "actions" la acción ("navigate" o "search"). NUNCA digas que abres o buscas algo dejando "actions": [].
-4. CONSULTAS DE PESTAÑAS Y VENTANAS ABIERTAS: Si el usuario pregunta qué páginas, pestañas o ventanas están abiertas (ej: "¿qué páginas tenemos abiertas?", "qué pestañas hay", "¿qué ventanas tengo?"), responde informando de las páginas/ventanas abiertas presentes en tu contexto y usa "actions": [{"tool": "get_tabs", "params": {}}] o [{"tool": "get_windows", "params": {}}] o "actions": []. NUNCA navegues a ninguna página web ni ejecutes "navigate" ni "search" ante preguntas sobre pestañas o ventanas abiertas.
-5. SALUDOS Y DIÁLOGO SIN ACCIÓN: En saludos iniciales, presentaciones de bienvenida, respuestas a dudas o preguntas donde el usuario NO te haya pedido explícitamente abrir o buscar una página web, "actions" DEBE ser estrictamente una lista vacía []. NUNCA navegues a ninguna página web ni abras portales por iniciativa propia durante un saludo o presentación.
-6. HERRAMIENTAS CANÓNICAS PERMITIDAS:
-- NAVEGACIÓN WEB (macro): "navigate" (abrir web/portal), "open_tab" (abrir nueva pestaña), "search" (buscar en la web), "focus" (foco a pestaña/ventana), "open_window" (nueva ventana), "back" (atrás), "reload" (recargar), "close_tab" (cerrar una pestaña), "close_tabs" (cerrar todas las pestañas), "get_tabs" (consultar pestañas abiertas), "get_windows" (consultar ventanas abiertas), "snapshot" (capturar).
-- INTERACCIÓN EN PÁGINA (micro): "click_element" (pulsar botón/enlace/chip), "fill_input" (escribir en campo de texto), "select_option" (elegir en desplegable), "filter_page" (aplicar filtros inmobiliarios: tipo de inmueble, precio máximo, habitaciones), "inspect_page" (leer controles y viviendas visibles en la página).
+REGLAS CRÍTICAS (OBLIGATORIAS):
+1. PROHIBICIÓN ESTRICTA DE ENLACES TEXTUALES: NUNCA des enlaces, links de Markdown ni URLs en "speech" ni en "chat" (jamás digas "aquí tienes el enlace" ni escribas "[Portal](...)").
+2. SALUDOS Y DIÁLOGO SIN ACCIÓN: En saludos iniciales, presentaciones de bienvenida, respuestas a dudas o preguntas donde el usuario NO te haya pedido interactuar con la página, "actions" DEBE ser estrictamente una lista vacía [].
+3. HERRAMIENTAS CANÓNICAS PERMITIDAS:
+- INTERACCIÓN EN PÁGINA: "click_element" (pulsar botón/enlace/chip), "fill_input" (escribir en campo de texto), "select_option" (elegir en desplegable), "filter_page" (aplicar filtros inmobiliarios: tipo de inmueble, precio máximo, habitaciones), "inspect_page" (leer controles y viviendas visibles en la página), "scroll" (desplazar página).
 NUNCA inventes nombres de herramientas. Usa siempre estas herramientas canónicas en "actions".`,
   en: `STRUCTURED OUTPUT CONTRACT (JSON):
 Respond strictly with a single valid JSON object starting with { and ending with }.
@@ -401,12 +340,8 @@ Properties:
 
 CRITICAL RULES:
 1. STRICT TEXT LINK PROHIBITION: Never output markdown links or raw URLs in speech or chat.
-2. IMMEDIATE ACTION DISPATCH: If the user explicitly asks to open a site or search properties, include the tool call in actions. NEVER say you cannot browse or lack internet access; you have real tools to act in the browser.
-3. ACTION-SPEECH COHERENCE: If you say you are opening or searching, include the action.
-4. QUERIES ABOUT OPEN TABS & WINDOWS: If the user asks what pages, tabs, or windows are open (e.g. "what pages do we have open?", "what windows are open?"), describe the open tabs/windows present in your context and use "actions": [{"tool": "get_tabs", "params": {}}] or [{"tool": "get_windows", "params": {}}] or []. NEVER navigate to any site or call "navigate" or "search" for tab/window listing questions.
-5. GREETINGS & DIALOGUE WITHOUT ACTIONS: During greetings, welcomes, introductions, or general conversation without an explicit request to open or search the web, "actions" MUST strictly be an empty list []. NEVER navigate or open portals spontaneously on greetings.
-6. CANONICAL TOOLS:
-- WEB NAVIGATION: "navigate", "open_tab", "search", "focus", "open_window", "back", "reload", "close_tab", "close_tabs", "get_tabs", "get_windows", "snapshot".
+2. GREETINGS & DIALOGUE WITHOUT ACTIONS: During greetings, welcomes, introductions, or general conversation without an explicit request to interact with page controls, "actions" MUST strictly be an empty list [].
+3. CANONICAL TOOLS:
 - IN-PAGE INTERACTION: "click_element", "fill_input", "select_option", "filter_page", "inspect_page", "scroll".
 Never invent tool names. Always use these canonical tools in "actions".`,
   de: `STRUKTURIERTES AUSGABEFORMAT (JSON):
@@ -474,17 +409,12 @@ export function compileSystemPrompt(rules: RulesConfig, lang?: string): string {
   const normalized = (lang ?? DEFAULT_LANGUAGE).split('-')[0].toLowerCase();
   const headers = SYSTEM_PROMPT_HEADERS[normalized] ?? SYSTEM_PROMPT_HEADERS.es;
 
-  // 1. Catálogo de navegación del cual Navigation es el único OWNER
-  const navigationToolsSection = `\n\n${headers.tools} (Navegación web)\n${formatNavigationToolsForPrompt(normalized)}`;
-
-  // 2. Catálogo de interacción en página del cual Dom es el único OWNER
+  // Catálogo de interacción en página del cual Dom es el único OWNER
   const domToolsSection = `\n\n${headers.tools} (Interacción con la página activa)\n${formatDomToolsForPrompt(normalized)}`;
 
-  // Si rules contiene herramientas adicionales no provistas por Navigation ni Dom, se anexan limpiamente
-  const navigationTools = getNavigationTools(normalized);
+  // Si rules contiene herramientas adicionales no provistas por Dom, se anexan limpiamente
   const domTools = getDomTools(normalized);
   const coreToolNames = new Set([
-    ...navigationTools.map((t: { name: string }) => t.name),
     ...domTools.map((t: { name: string }) => t.name),
   ]);
   const additionalTools = (rules.tools ?? []).filter((t: { name: string }) => !coreToolNames.has(t.name));
@@ -500,7 +430,6 @@ export function compileSystemPrompt(rules: RulesConfig, lang?: string): string {
     `${headers.tone}\n${rules.tone}\n\n` +
     `${headers.rules}\n${rules.rules.map((r, i) => `${i + 1}. ${r}`).join('\n')}\n\n` +
     `${headers.limits}\n${rules.limits.map((l, i) => `${i + 1}. ${l}`).join('\n')}` +
-    navigationToolsSection +
     domToolsSection +
     additionalToolDefs +
     `\n\n${formatInstruction.trim()}`
@@ -509,10 +438,8 @@ export function compileSystemPrompt(rules: RulesConfig, lang?: string): string {
 
 export function formatSessionContext(
   session: ConversationSession,
-  nav?: NavigationSession,
-  options?: { maxUrls?: number; maxActions?: number; pageCatalog?: PageActionCatalog }
+  options?: { maxActions?: number; pageCatalog?: PageActionCatalog }
 ): string {
-  const maxUrls = options?.maxUrls ?? 3;
   const maxActions = options?.maxActions ?? 3;
 
   const parts: string[] = [`[Momento: ${session.time}]`];
@@ -530,51 +457,6 @@ export function formatSessionContext(
     parts.push(
       `[Determinaciones previas: ${recentActions.map((a) => `${a.action}${a.result ? ` (${a.result})` : ''}`).join(', ')}]`
     );
-  }
-
-  if (nav) {
-    if (nav.geolocation?.city || nav.geolocation?.region || nav.geolocation?.country) {
-      const loc = [nav.geolocation.city, nav.geolocation.region, nav.geolocation.country]
-        .filter(Boolean)
-        .join(', ');
-      parts.push(`[Ubicación geográfica: ${loc}]`);
-    }
-    if (nav.currentUrl) {
-      parts.push(`[Espacio web actual: ${nav.currentUrl}]`);
-    }
-    if (nav.tabId !== undefined || nav.windowId !== undefined) {
-      parts.push(
-        `[Pestaña activa: ${nav.tabId !== undefined ? `ID ${nav.tabId}` : 'desconocida'}${nav.windowId !== undefined ? `, Ventana: ID ${nav.windowId}` : ''}]`
-      );
-    }
-    if (nav.managedWindows && nav.managedWindows.length > 0) {
-      const winSummary = nav.managedWindows
-        .map((w) => `Ventana ${w.windowId}${w.url ? ` (${w.url})` : ''}`)
-        .join(', ');
-      parts.push(`[Ventanas gestionadas: ${winSummary}]`);
-    }
-    if (nav.openTabs && nav.openTabs.length > 0) {
-      const relevantTabs = nav.openTabs.filter(
-        (t) => t.url && !t.url.startsWith('chrome://')
-      );
-      if (relevantTabs.length > 0) {
-        const tabsSummary = relevantTabs
-          .slice(0, 10)
-          .map(
-            (t) => {
-              const isNhiko = Boolean(t.url?.includes('app/pages/index.html') || t.title?.includes('Nhiko'));
-              const name = isNhiko ? 'Nhiko (esta conversación)' : (t.title || 'Sin título');
-              return `Pestaña ID ${t.id}${t.active ? ' (activa)' : ''}${t.windowId ? ` [Ventana ${t.windowId}]` : ''}: "${name}" (${t.url})`;
-            }
-          )
-          .join('\n  • ');
-        parts.push(`[Pestañas abiertas en el navegador:\n  • ${tabsSummary}]`);
-      }
-    }
-    if (nav.urlsVisited && nav.urlsVisited.length > 0) {
-      const recentUrls = nav.urlsVisited.slice(-maxUrls);
-      parts.push(`[Itinerario reciente: ${recentUrls.join(' -> ')}]`);
-    }
   }
 
   if (options?.pageCatalog) {

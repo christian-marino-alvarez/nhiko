@@ -52,7 +52,7 @@
 - Ejecuta los scripts en el contexto de la página activa mediante `chrome.scripting.executeScript({ target: { tabId }, func: ... })`.
 - Resuelve automáticamente la pestaña activa si no se proporciona un `tabId` explícito.
 - Despacha eventos nativos (`input`, `change`, eventos de ratón) compatibles con frameworks SPA modernos (React, Angular, Vue).
-- Cableado reactivo al bus con `CommunicationSignalType.CHANGED` en `reactTo` e `inputs` para recibir `assistant.call` y `navigation.session` de forma autónoma.
+- Cableado reactivo al bus con `CommunicationSignalType.CHANGED` en `reactTo` e `inputs` para recibir `assistant.call` de forma autónoma.
 
 ## Shard Implementation (`ShardDom`)
 - Se ejecuta directamente en el contexto del Content Script (`app/shards/index.js`) inyectado en la página web.

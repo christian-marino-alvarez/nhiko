@@ -24,7 +24,6 @@ import {
   assistantThinkPayloadSchema,
   assistantWaitPayloadSchema,
   assistantTypePayloadSchema,
-  assistantNavigatePayloadSchema,
   assistantListenPayloadSchema,
   assistantAppendPayloadSchema,
   assistantSuitabilityResultSchema,
@@ -45,7 +44,6 @@ import type {
   AssistantThinkPayload,
   AssistantWaitPayload,
   AssistantTypePayload,
-  AssistantNavigatePayload,
   AssistantListenPayload,
   AssistantAppendPayload,
   AssistantSuitabilityResult,
@@ -88,7 +86,6 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
       SignalType.THINK,
       SignalType.WAIT,
       SignalType.TYPE,
-      SignalType.NAVIGATE,
       SignalType.LISTEN,
       SignalType.APPEND,
       CommunicationSignalType.CHANGED,
@@ -149,13 +146,6 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
         schema: assistantTypePayloadSchema,
         description: 'Reenviar comando de mecanografía a Offscreen',
         handler: PagesAssistantUca.prototype.handleType,
-      },
-      {
-        signal: SignalType.NAVIGATE,
-        type: DataType.NAVIGATE_PAYLOAD,
-        schema: assistantNavigatePayloadSchema,
-        description: 'Reenviar comando de navegación a Offscreen',
-        handler: PagesAssistantUca.prototype.handleNavigate,
       },
       {
         signal: SignalType.LISTEN,
@@ -308,14 +298,6 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
     const payload = this.extractPayload<AssistantTypePayload>(signal.value);
     this.pulse(CommunicationSignalType.SET, {
       event: 'assistant.type',
-      value: payload ?? {},
-    });
-  }
-
-  private handleNavigate(signal: Signal): void {
-    const payload = this.extractPayload<AssistantNavigatePayload>(signal.value);
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'assistant.navigate',
       value: payload ?? {},
     });
   }

@@ -799,16 +799,14 @@ export class PageAppUca extends Uca<PageBody> {
       return;
     }
 
-    // Step 3 validado: Nhiko comienza a reproducir celebración -> habilitar botón de exploración
+    // Step 3 validado: Nhiko comienza a reproducir confirmación de voz -> NO habilitar botón de exploración aún;
+    // mantener bloqueado hasta que el asistente termine de confirmar oralmente la frase leída (assistant.spoken)
     if (
       this.body?.setupStatus === SetupStatus.VOICE_CHECK_VALIDATED ||
       this.body?.setupStatus === SetupStatus.VOICE_CHECK_VALIDATED_PARAGRAPH ||
       this.body?.setupStatus === SetupStatus.VOICE_CHECK_VALIDATED_ACTION
     ) {
-      console.log('[PageAppUca] ⚡ Nhiko comienza a reproducir audio de validación: habilitando botón exploración (READY_TO_EXPLORE)...');
-      this.updateDisposition({
-        setupStatus: SetupStatus.READY_TO_EXPLORE,
-      });
+      console.log('[PageAppUca] ⏳ Nhiko confirmando la lectura de la frase. Botón Comenzar a explorar permanecerá bloqueado hasta assistant.spoken.');
       return;
     }
   }
@@ -1129,9 +1127,6 @@ export class PageAppUca extends Uca<PageBody> {
 
     switch (payload?.event) {
       case 'nhiko.setup.completed':
-        this.updateDisposition({ readySyncPhase: 'exploring' });
-        break;
-      case 'navigation.exploring':
         this.updateDisposition({
           readySyncPhase: this.body?.isSpeakingPipGreeting ? 'pending-listen' : 'listen',
         });
@@ -1383,15 +1378,6 @@ private onReadySyncListen(): void {
       continuous: true,
       deviceId: this.body?.selectedDeviceId,
     },
-  });
-}
-
-@onDispositionEqual('readySyncPhase', 'exploring')
-private onReadySyncExploring(): void {
-  console.log('[PageAppUca] 🧭 Sincronizando navigation.exploring hacia Session Storage...');
-  this.pulse(CommunicationSignalType.SET, {
-    event: 'navigation.exploring',
-    value: { exploring: true, timestamp: Date.now() },
   });
 }
 

@@ -16,9 +16,6 @@ import {
   LlmUca,
 } from '@nhiko/uca-llm/engine';
 import {
-  EngineNavigationUca,
-} from '@nhiko/uca-navigation/engine';
-import {
   EngineDom,
 } from '@nhiko/capability-dom/engine';
 import {
@@ -30,10 +27,6 @@ import {
   pageActionCatalogSchema,
   formatPageCatalogForPrompt,
 } from '@nhiko/capability-dom/schema';
-import {
-  SignalType as NavigationSignalType,
-  DataType as NavigationDataType,
-} from '@nhiko/uca-navigation/types';
 import {
   SignalType as LlmSignalType,
   DataType as LlmDataType,
@@ -72,7 +65,6 @@ import {
   assistantThinkPayloadSchema,
   assistantWaitPayloadSchema,
   assistantTypePayloadSchema,
-  assistantNavigatePayloadSchema,
   assistantListenPayloadSchema,
   assistantAppendPayloadSchema,
   assistantProgressResultSchema,
@@ -84,10 +76,8 @@ import {
   assistantSpeakResultSchema,
   assistantThinkResultSchema,
   assistantTypeResultSchema,
-  assistantNavigateResultSchema,
   assistantListenResultSchema,
   assistantErrorSchema,
-  navigationSessionSchema,
 } from '../schema.mjs';
 import type {
   AssistantBody,
@@ -100,14 +90,11 @@ import type {
   AssistantThinkPayload,
   AssistantWaitPayload,
   AssistantTypePayload,
-  AssistantNavigatePayload,
   AssistantListenPayload,
   AssistantAppendPayload,
   AssistantCallResult,
   AssistantAvailableResult,
   AssistantProgressResult,
-  AssistantNavigateResult,
-  NavigationSession,
 } from '../types.mjs';
 
 /**
@@ -125,7 +112,6 @@ export class AssistantUca extends Uca<AssistantBody> {
     return [
       this.addToCatalog(Communication, { source: `${this.id}:${Communication.__ID__}` }),
       this.addToCatalog(LlmUca, { source: `${this.id}:${LlmUca.__ID__}` }),
-      this.addToCatalog(EngineNavigationUca, { source: `${this.id}:${EngineNavigationUca.__ID__}` }),
       this.addToCatalog(EngineDom, { source: `${this.id}:${EngineDom.__ID__}` }),
     ];
   }
@@ -146,7 +132,6 @@ export class AssistantUca extends Uca<AssistantBody> {
       SignalType.THINK,
       SignalType.WAIT,
       SignalType.TYPE,
-      SignalType.NAVIGATE,
       SignalType.LISTEN,
       SignalType.APPEND,
       LlmSignalType.STATUS,
@@ -155,11 +140,6 @@ export class AssistantUca extends Uca<AssistantBody> {
       LlmSignalType.STREAMED,
       LlmSignalType.CALL,
       LlmSignalType.ERROR,
-      NavigationSignalType.NAVIGATED,
-      NavigationSignalType.LOADED,
-      NavigationSignalType.SNAPSHOT_RESULT,
-      NavigationSignalType.SESSION,
-      NavigationSignalType.ERROR,
       DomSignalType.ACTIONS,
     ],
     inputs: [
@@ -220,13 +200,6 @@ export class AssistantUca extends Uca<AssistantBody> {
         handler: AssistantUca.prototype.handleType,
       },
       {
-        signal: SignalType.NAVIGATE,
-        type: DataType.NAVIGATE_PAYLOAD,
-        schema: assistantNavigatePayloadSchema,
-        description: 'Verbo de entrada para ordenar una navegación web',
-        handler: AssistantUca.prototype.handleNavigate,
-      },
-      {
         signal: SignalType.LISTEN,
         type: DataType.LISTEN_PAYLOAD,
         schema: assistantListenPayloadSchema,
@@ -283,31 +256,6 @@ export class AssistantUca extends Uca<AssistantBody> {
         type: LlmDataType.SESSION_CREATED_RESULT,
         description: 'Reacción a la confirmación de sesión creada en LLM',
         handler: AssistantUca.prototype.handleLlmSessionCreated,
-      },
-      {
-        signal: NavigationSignalType.NAVIGATED,
-        type: NavigationDataType.NAVIGATED,
-        description: 'Reaccionar al inicio o progreso de navegación reportado por Navigation UCA',
-        handler: AssistantUca.prototype.handleNavigationNavigated,
-      },
-      {
-        signal: NavigationSignalType.LOADED,
-        type: NavigationDataType.LOADED,
-        description: 'Reaccionar a la finalización de carga de página web reportada por Navigation UCA',
-        handler: AssistantUca.prototype.handleNavigationLoaded,
-      },
-      {
-        signal: NavigationSignalType.SNAPSHOT_RESULT,
-        type: NavigationDataType.SNAPSHOT_RESULT,
-        description: 'Reaccionar al resultado de snapshot de página web',
-        handler: AssistantUca.prototype.handleNavigationSnapshotResult,
-      },
-      {
-        signal: NavigationSignalType.SESSION,
-        type: NavigationDataType.SESSION,
-        schema: navigationSessionSchema,
-        description: 'Sincronizar sesión de navegación y geolocalización',
-        handler: AssistantUca.prototype.handleNavigationSession,
       },
       {
         signal: DomSignalType.ACTIONS,
@@ -409,18 +357,6 @@ export class AssistantUca extends Uca<AssistantBody> {
         description: 'Notificación de que la escritura ha finalizado',
       },
       {
-        signal: SignalType.NAVIGATING,
-        type: DataType.NAVIGATING_RESULT,
-        schema: assistantNavigateResultSchema,
-        description: 'Notificación de que el asistente está ejecutando navegación',
-      },
-      {
-        signal: SignalType.NAVIGATED,
-        type: DataType.NAVIGATED_RESULT,
-        schema: assistantNavigateResultSchema,
-        description: 'Notificación de que la navegación ha concluido',
-      },
-      {
         signal: SignalType.LISTENING,
         type: DataType.LISTENING_RESULT,
         schema: assistantListenResultSchema,
@@ -458,21 +394,6 @@ export class AssistantUca extends Uca<AssistantBody> {
         signal: LlmSignalType.CREATE_SESSION,
         type: LlmDataType.CREATE_SESSION_PAYLOAD,
         description: 'Solicitar creación explícita de sesión de LLM',
-      },
-      {
-        signal: NavigationSignalType.NAVIGATE,
-        type: NavigationDataType.NAVIGATE,
-        description: 'Ordenar navegación a URL a Navigation UCA',
-      },
-      {
-        signal: NavigationSignalType.SEARCH,
-        type: NavigationDataType.SEARCH,
-        description: 'Ordenar búsqueda web a Navigation UCA',
-      },
-      {
-        signal: NavigationSignalType.SNAPSHOT,
-        type: NavigationDataType.SNAPSHOT,
-        description: 'Solicitar snapshot semántico o visual a Navigation UCA',
       },
     ],
   };
@@ -640,53 +561,6 @@ export class AssistantUca extends Uca<AssistantBody> {
       status: 'typing',
       typedText: payload?.text,
     });
-  }
-
-  private handleNavigate(signal: Signal): void {
-    const payload = this.extractPayload<AssistantNavigatePayload>(signal.value);
-    this.updateDisposition({
-      status: 'navigating',
-      navigationUrl: payload?.url,
-      navigationTarget: payload?.target,
-    });
-    if (payload?.url) {
-      this.pulse(NavigationSignalType.NAVIGATE, { url: payload.url });
-    }
-  }
-
-  private handleNavigationNavigated(signal: Signal): void {
-    const payload = signal.value as { url?: string; title?: string };
-    if (payload?.url) {
-      this.updateDisposition({
-        status: 'navigating',
-        navigationUrl: payload.url,
-      });
-    }
-  }
-
-  private handleNavigationLoaded(signal: Signal): void {
-    const payload = signal.value as { url?: string; title?: string };
-    if (payload?.url) {
-      this.updateDisposition({
-        status: 'ready',
-        navigationUrl: payload.url,
-        navigatedResult: {
-          url: payload.url,
-          status: 'navigated',
-        },
-      });
-    }
-  }
-
-  private handleNavigationSnapshotResult(signal: Signal): void {
-    const payload = signal.value as { title?: string; url?: string };
-    console.log('[AssistantUca] 📸 Snapshot recibido de Navigation UCA:', payload?.title || payload?.url);
-  }
-
-  private handleNavigationSession(signal: Signal): void {
-    const session = signal.value as NavigationSession | undefined;
-    if (!session) return;
-    this.updateDisposition({ navigationSession: session });
   }
 
   private handleDomActions(signal: Signal): void {
@@ -869,11 +743,6 @@ export class AssistantUca extends Uca<AssistantBody> {
     });
   }
 
-  @onDispositionPresent<AssistantNavigateResult>('navigatedResult')
-  private onNavigatedResultPresent(result: AssistantNavigateResult): void {
-    this.pulse(SignalType.NAVIGATED, result);
-  }
-
   @onDispositionChanged<{ operation: string; message: string }>('lastError')
   private onLastErrorChanged(lastError: { operation: string; message: string }): void {
     this.pulse(SignalType.ERROR, {
@@ -911,15 +780,6 @@ export class AssistantUca extends Uca<AssistantBody> {
     this.pulse(SignalType.TYPING, {
       text: this.body?.typedText ?? this.body?.speechText ?? '',
       status: 'typing',
-    });
-  }
-
-  @onDispositionEqual('status', 'navigating')
-  private onStatusNavigating(): void {
-    this.pulse(SignalType.NAVIGATING, {
-      url: this.body?.navigationUrl ?? '',
-      target: this.body?.navigationTarget,
-      status: 'navigating',
     });
   }
 

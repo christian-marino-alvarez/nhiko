@@ -21,7 +21,6 @@ import type {
 } from '@nhiko/uca-hearing/types';
 import { OffscreenVoiceUca } from '@nhiko/uca-voice/engine/offscreen';
 import { SignalType as VoiceSignalType } from '@nhiko/uca-voice/constants';
-import { SignalType as NavigationSignalType, type NavigationSession } from '@nhiko/uca-navigation/types';
 import { OffscreenDom } from '@nhiko/capability-dom/engine/offscreen';
 import {
   formatPageCatalogForPrompt,
@@ -241,7 +240,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     this.handleStorageListen(signal as any);
     this.handleStorageThink(signal as any);
     this.handleStorageSpeak(signal as any);
-    this.handleStorageNavigationSession(signal as any);
   }
 
   @onStorageChanged(SignalType.CHECK_SUITABILITY)
@@ -320,16 +318,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     this.handleSpeak({ ...signal, value });
   }
 
-  @onStorageChanged<NavigationSession>(NavigationSignalType.SESSION)
-  private handleStorageNavigationSession(signal: Signal<NavigationSession>): void {
-    const value = signal.value;
-    if (!value) return;
-    console.log('[OffscreenAssistant] 🧭 Sesión de navegación recibida:', value);
-    this.updateDisposition({
-      navigationSession: value,
-    });
-  }
-
   protected override handleSpeak(signal: Signal): void {
     const payload = this.extractPayload<AssistantSpeakPayload>(signal.value);
     const text = payload?.text;
@@ -378,7 +366,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       this.body?.systemInstruction ?? resolveSystemInstruction(this.body?.listenLanguage);
     return resolveContextualSystemInstruction({
       baseInstruction: base,
-      navigationSession: this.body?.navigationSession,
       hasIntroduced: this.body?.hasIntroduced,
     });
   }
@@ -661,81 +648,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     });
     this.pulse(VoiceSignalType.SETUP, {
       lang,
-    });
-  }
-
-  @onStorageChanged<NavigationSession>('navigation.session')
-  private handleNavigationSessionChanged(signal: Signal<NavigationSession>): void {
-    const session = signal?.value;
-    if (!session) return;
-    console.log('[OffscreenAssistant] 🧭 Contexto de navegación recibido de Session Storage:', session.currentUrl, session.title, {
-      openTabs: session.openTabs?.length ?? 0,
-      managedWindows: session.managedWindows?.length ?? 0,
-    });
-
-    const relevantTabs = session.openTabs?.filter(
-      (t) => t.url && !t.url.startsWith('chrome://')
-    );
-    let tabsSummary: string | undefined;
-    if (relevantTabs && relevantTabs.length > 0) {
-      tabsSummary = relevantTabs
-        .slice(0, 10)
-        .map((t) => {
-          const isNhiko = Boolean(t.url?.includes('app/pages/index.html') || t.title?.includes('Nhiko'));
-          const name = isNhiko ? 'Nhiko (esta aplicación/conversación)' : (t.title || 'Sin título');
-          return `ID ${t.id}${t.active ? ' [activa]' : ''}: "${name}" (${t.url})`;
-        })
-        .join('; ');
-    }
-
-    this.updateDisposition({
-      ...(session.currentUrl ? { navigationUrl: session.currentUrl } : {}),
-      navigationSession: session,
-      ...(tabsSummary !== undefined && tabsSummary !== this.body?.lastInjectedTabsSummary
-        ? { lastInjectedTabsSummary: tabsSummary }
-        : {}),
-      ...(session.currentUrl
-        ? {
-            navigatedResult: {
-              url: session.currentUrl,
-              title: session.title,
-              status: session.status === 'ready' ? 'navigated' : 'navigating',
-            },
-          }
-        : {}),
-    });
-  }
-
-  @onDispositionChanged<string | undefined>('lastInjectedTabsSummary')
-  private onOffscreenLastInjectedTabsSummaryChanged(summary: string | undefined): void {
-    if (!summary) return;
-    const note = `[Navegador: Pestañas abiertas en el navegador: ${summary}]`;
-    console.log('[OffscreenAssistant] 📝 Inyectando resumen situacional de pestañas abiertas a LLM:', note);
-    this.pulse(LlmSignalType.STREAM, {
-      stream: new ReadableStream({
-        start(controller) {
-          controller.enqueue({ isFinal: false, delta: note });
-          controller.close();
-        },
-      }),
-    });
-  }
-
-  @onDispositionChanged<string | undefined>('navigationUrl')
-  private onOffscreenNavigationUrlChanged(url: string | undefined): void {
-    if (!url) return;
-    const title = this.body?.navigatedResult?.title || '';
-    const openTabs = this.body?.navigationSession?.openTabs;
-    const tabsCount = openTabs?.filter((t) => t.url && !t.url.startsWith('chrome://'))?.length ?? 0;
-    const note = `[Navegador: página activa ${title ? `"${title}" ` : ''}(${url})${tabsCount > 1 ? ` | ${tabsCount} pestañas abiertas en el navegador` : ''}]`;
-    console.log('[OffscreenAssistant] 📝 Inyectando append de contexto de navegación a LLM:', note);
-    this.pulse(LlmSignalType.STREAM, {
-      stream: new ReadableStream({
-        start(controller) {
-          controller.enqueue({ isFinal: false, delta: note });
-          controller.close();
-        },
-      }),
     });
   }
 

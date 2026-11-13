@@ -1124,7 +1124,6 @@ export class SetupUca extends Uca<SetupBody> {
           actionEventPending: 'continue-step3',
         });
         break;
-      case SetupStatus.VOICE_CHECK_VALIDATED:
       case SetupStatus.READY_TO_EXPLORE:
       case SetupStatus.READY_TO_START_EXPLORE:
         this.pulse(SignalType.EVENT, { action: 'explore', elementId: ACTION_ELEMENT_ID });

@@ -3,10 +3,6 @@ import type { z } from 'zod';
 import type {
   rulesSchema,
   sessionSchema,
-  navigationSessionSchema,
-  NavigationGeolocation,
-  NavigationWindowInfo,
-  NavigationOpenTab,
   ContextualRules,
   ConversationalState,
   ResolveContextualSystemInstructionOptions,
@@ -31,8 +27,6 @@ export interface AssistantBody {
   thoughtPrompt?: string;
   thoughtResult?: string;
   typedText?: string;
-  navigationUrl?: string;
-  navigationTarget?: string;
   waitReason?: string;
   listenLanguage?: string;
   listenContinuous?: boolean;
@@ -48,11 +42,8 @@ export interface AssistantBody {
   lastError?: { operation: string; message: string };
   availableResult?: AssistantAvailableResult;
   progressResult?: AssistantProgressResult;
-  navigatedResult?: AssistantNavigateResult;
-  navigationSession?: NavigationSession;
   pageActionCatalog?: PageActionCatalog;
   lastCall?: AssistantCallResult;
-  lastInjectedTabsSummary?: string;
 }
 
 export interface AssistantDownloadPayload {
@@ -83,11 +74,6 @@ export interface AssistantTypePayload {
   text: string;
 }
 
-export interface AssistantNavigatePayload {
-  url: string;
-  target?: string;
-}
-
 export interface AssistantListenPayload {
   language?: string;
   continuous?: boolean;
@@ -113,13 +99,6 @@ export interface AssistantThinkResult {
 export interface AssistantTypeResult {
   text: string;
   status: 'typing' | 'typed';
-}
-
-export interface AssistantNavigateResult {
-  url: string;
-  title?: string;
-  target?: string;
-  status: 'navigating' | 'navigated';
 }
 
 export interface AssistantListenResult {
@@ -191,11 +170,7 @@ export interface AssistantResponseResult {
 
 export type RulesConfig = z.infer<typeof rulesSchema>;
 export type ConversationSession = z.infer<typeof sessionSchema>;
-export type NavigationSession = z.infer<typeof navigationSessionSchema>;
 export type {
-  NavigationGeolocation,
-  NavigationWindowInfo,
-  NavigationOpenTab,
   ContextualRules,
   ConversationalState,
   ResolveContextualSystemInstructionOptions,
