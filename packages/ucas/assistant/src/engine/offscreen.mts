@@ -99,20 +99,15 @@ function createAntiGreetingTransformStream(): TransformStream<string, string> {
   });
 }
 
-function buildSingleSessionLeadInPrompt(action: string, contextSummary: string): string {
-  if (action === 'modelo_preparado') {
-    return 'Di exactamente una frase breve de 4 palabras para abrir la conversación: "De acuerdo, te comento."';
-  }
-  if (action === 'continuar_paso2') {
-    return 'Di exactamente una frase breve de 5 palabras para dar paso al micrófono: "Muy bien, veamos el micrófono."';
-  }
-  if (action === 'microfono_concedido') {
-    return 'Di exactamente una frase breve de 4 palabras confirmando el micrófono: "¡Genial, micrófono listo!"';
-  }
+function buildSingleSessionLeadInPrompt(contextSummary: string): string {
+  const cleanContext = (contextSummary || '').slice(0, 250).trim();
   return (
-    `Eres Nhiko. Genera una única frase inmediata de 4 a 6 palabras de confirmación cordial y directa basada en: "${contextSummary.slice(0, 80)}". ` +
-    `ESTRICTAMENTE PROHIBIDO saludar, presentarte o formular preguntas (como "¿en qué te ayudo?", "¿qué sigue?", "¿vale?"). ` +
-    `Termina con punto. Responde únicamente la frase en texto plano sin comillas ni formato JSON.`
+    `Eres Nhiko, compañero para buscar hogar. Según esta situación:\n"${cleanContext}"\n\n` +
+    `Genera ÚNICAMENTE tu primera frase oral de apertura (máximo 6 a 8 palabras) con la que comienzas a hablar. ` +
+    `Si la situación pide presentarte o saludar, saluda o preséntate cálidamente en esta primera frase ("¡Hola! Soy Nhiko..."). ` +
+    `Si la situación es un avance de paso o confirmación, di tu reacción o confirmación inicial directa. ` +
+    `ESTRICTAMENTE PROHIBIDO dar instrucciones de botones o explicaciones largas en este inicio. ` +
+    `Responde en texto plano breve o JSON {"speak":"..."}.`
   );
 }
 
@@ -184,12 +179,12 @@ function extractSpeechFromLeadIn(rawText: string): string {
 
 function sanitizeLeadIn(rawText: string): string {
   return rawText
+    .replace(/[*_~`#]/g, '')
     .replace(/¿[^?]*\?/g, '')
     .replace(/[,;.]\s*(?:¿[^?]*\?|¿?vale\??|¿?verdad\??|¿?qué\s+tal\??|¿?qué\s+sigue\??)\s*$/gi, '')
     .replace(/(?:[Cc]onfigurando|[Pp]reparando)\s+N(?:h)?[ik]o/gi, 'Me preparo')
     .replace(/\bN(?:h)?[ik]o\s+está\s+listo\b/gi, 'Estoy listo')
     .replace(/\bN(?:h)?[ik]o\s+va\s+a\b/gi, 'Voy a')
-    .replace(/\bN(?:h)?[ik]o\b/gi, 'mí')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -481,7 +476,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
       // Disparar Turno 1 (Lead-In puntual no-stream) sobre la sesión activa de LLM
       this.pulse(LlmSignalType.INFER, {
-        prompt: buildSingleSessionLeadInPrompt(action, context),
+        prompt: buildSingleSessionLeadInPrompt(context || promptText),
       });
     }
   }
@@ -504,8 +499,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
       const thoughtPrompt = this.body?.thoughtPrompt ?? '';
       const continuationPrompt =
-        `Acabas de decir: "${leadIn}".\n` +
-        `Continúa tu intervención oral como Nhiko en primera persona de forma natural, completando la siguiente tarea sin repetir ese inicio:\n` +
+        `Acabas de abrir la conversación diciendo: "${leadIn}".\n` +
+        `Continúa tu intervención oral como Nhiko en primera persona de forma natural, completando las instrucciones o detalles de la siguiente situación sin repetir tu saludo inicial ni presentarte otra vez:\n` +
         `${thoughtPrompt}\n\n` +
         `Directiva: Eres Nhiko, de género masculino. Habla siempre en primera persona como un compañero cercano ("yo", "estoy listo", "te escucharé"), natural, cálido y conciso (1 o 2 frases directas).\n` +
         `Responde estrictamente con un JSON que contenga "speak" con tu mensaje oral: {"speak": "..."}`;
@@ -637,11 +632,13 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           ? [payload.speechStream, payload.chatStream]
           : payload.stream.tee();
 
-      // Filtro léxico anti-greeting: si ya hubo presentación previa, podar cualquier saludo inicial redundante ("Hola, soy Niko...")
-      const speechStream = this.body?.hasIntroduced
+      // Filtro léxico anti-greeting: si ya hubo presentación previa o es el Turno 2 dentro de un bridge activo,
+      // podar cualquier saludo redundante ("Hola, soy Niko...") para evitar repeticiones
+      const shouldFilterGreeting = Boolean(this.body?.hasIntroduced || this.body?.activeBridgeWriter);
+      const speechStream = shouldFilterGreeting
         ? rawSpeech.pipeThrough(createAntiGreetingTransformStream())
         : rawSpeech;
-      const chatStream = this.body?.hasIntroduced
+      const chatStream = shouldFilterGreeting
         ? rawChat.pipeThrough(createAntiGreetingTransformStream())
         : rawChat;
 
@@ -932,12 +929,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         : {}),
       ...(session.currentUrl
         ? {
-            navigatedResult: {
-              url: session.currentUrl,
-              title: session.title,
-              status: session.status === 'ready' ? 'navigated' : 'navigating',
-            },
-          }
+          navigatedResult: {
+            url: session.currentUrl,
+            title: session.title,
+            status: session.status === 'ready' ? 'navigated' : 'navigating',
+          },
+        }
         : {}),
     });
   }
