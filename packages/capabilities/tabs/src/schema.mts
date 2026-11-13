@@ -1,146 +1,313 @@
 import { z } from 'zod';
 
-export const openTabSchema = z.object({
+// ============================================================================
+// Chrome Tabs Primitive Types & Entities
+// ============================================================================
+
+export const tabMutedInfoReasonSchema = z.enum(['user', 'capture', 'extension']);
+export type TabMutedInfoReason = z.infer<typeof tabMutedInfoReasonSchema>;
+
+export const tabMutedInfoSchema = z.object({
+  muted: z.boolean(),
+  reason: tabMutedInfoReasonSchema.optional(),
+  extensionId: z.string().optional(),
+});
+export type TabMutedInfo = z.infer<typeof tabMutedInfoSchema>;
+
+export const tabStatusSchema = z.enum(['unloaded', 'loading', 'complete']);
+export type TabStatus = z.infer<typeof tabStatusSchema>;
+
+export const tabWindowTypeSchema = z.enum(['normal', 'popup', 'panel', 'app', 'devtools']);
+export type TabWindowType = z.infer<typeof tabWindowTypeSchema>;
+
+/**
+ * Representación tipada de `chrome.tabs.Tab`.
+ */
+export const tabSchema = z.object({
+  id: z.number().optional(),
+  index: z.number(),
+  windowId: z.number(),
+  openerTabId: z.number().optional(),
+  selected: z.boolean().optional(),
+  highlighted: z.boolean().optional(),
+  active: z.boolean(),
+  pinned: z.boolean(),
+  audible: z.boolean().optional(),
+  discarded: z.boolean().optional(),
+  autoDiscardable: z.boolean().optional(),
+  mutedInfo: tabMutedInfoSchema.optional(),
   url: z.string().optional(),
-  active: z.boolean().optional().default(true),
+  pendingUrl: z.string().optional(),
+  title: z.string().optional(),
+  favIconUrl: z.string().optional(),
+  status: tabStatusSchema.optional(),
+  incognito: z.boolean(),
+  width: z.number().optional(),
+  height: z.number().optional(),
+  sessionId: z.string().optional(),
+  groupId: z.number().optional(),
 });
+export type Tab = z.infer<typeof tabSchema>;
 
-export const navigateTabSchema = z.object({
-  url: z.string().min(1),
+// ============================================================================
+// Command Input Schemas (Facade hacia chrome.tabs.*)
+// ============================================================================
+
+/** chrome.tabs.create(createProperties) */
+export const createTabSchema = z.object({
+  url: z.string().optional(),
+  active: z.boolean().optional(),
+  index: z.number().optional(),
+  windowId: z.number().optional(),
+  pinned: z.boolean().optional(),
+  openerTabId: z.number().optional(),
+});
+export type CreateTab = z.infer<typeof createTabSchema>;
+
+/** chrome.tabs.get(tabId) */
+export const getTabSchema = z.object({
+  tabId: z.number(),
+});
+export type GetTab = z.infer<typeof getTabSchema>;
+
+/** chrome.tabs.getCurrent() */
+export const getCurrentTabSchema = z.object({}).optional();
+export type GetCurrentTab = z.infer<typeof getCurrentTabSchema>;
+
+/** chrome.tabs.query(queryInfo) */
+export const queryTabSchema = z.object({
+  active: z.boolean().optional(),
+  pinned: z.boolean().optional(),
+  audible: z.boolean().optional(),
+  muted: z.boolean().optional(),
+  highlighted: z.boolean().optional(),
+  discarded: z.boolean().optional(),
+  autoDiscardable: z.boolean().optional(),
+  currentWindow: z.boolean().optional(),
+  lastFocusedWindow: z.boolean().optional(),
+  status: tabStatusSchema.optional(),
+  title: z.string().optional(),
+  url: z.union([z.string(), z.array(z.string())]).optional(),
+  groupId: z.number().optional(),
+  windowId: z.number().optional(),
+  windowType: tabWindowTypeSchema.optional(),
+  index: z.number().optional(),
+});
+export type QueryTab = z.infer<typeof queryTabSchema>;
+
+/** chrome.tabs.update(tabId?, updateProperties) */
+export const updateTabSchema = z.object({
   tabId: z.number().optional(),
+  url: z.string().optional(),
+  active: z.boolean().optional(),
+  highlighted: z.boolean().optional(),
+  pinned: z.boolean().optional(),
+  muted: z.boolean().optional(),
+  openerTabId: z.number().optional(),
+  autoDiscardable: z.boolean().optional(),
 });
+export type UpdateTab = z.infer<typeof updateTabSchema>;
 
-export const getCurrentTabSchema = z.object({
+/** chrome.tabs.remove(tabIds) */
+export const removeTabSchema = z.object({
+  tabIds: z.union([z.number(), z.array(z.number())]),
+});
+export type RemoveTab = z.infer<typeof removeTabSchema>;
+
+/** chrome.tabs.reload(tabId?, reloadProperties?) */
+export const reloadTabSchema = z.object({
   tabId: z.number().optional(),
+  bypassCache: z.boolean().optional(),
 });
+export type ReloadTab = z.infer<typeof reloadTabSchema>;
 
+/** chrome.tabs.duplicate(tabId) */
+export const duplicateTabSchema = z.object({
+  tabId: z.number(),
+});
+export type DuplicateTab = z.infer<typeof duplicateTabSchema>;
+
+/** chrome.tabs.highlight(highlightInfo) */
+export const highlightTabSchema = z.object({
+  windowId: z.number().optional(),
+  tabs: z.union([z.number(), z.array(z.number())]),
+});
+export type HighlightTab = z.infer<typeof highlightTabSchema>;
+
+/** chrome.tabs.move(tabIds, moveProperties) */
+export const moveTabSchema = z.object({
+  tabIds: z.union([z.number(), z.array(z.number())]),
+  index: z.number(),
+  windowId: z.number().optional(),
+});
+export type MoveTab = z.infer<typeof moveTabSchema>;
+
+/** chrome.tabs.goBack(tabId?) */
 export const goBackTabSchema = z.object({
   tabId: z.number().optional(),
 });
+export type GoBackTab = z.infer<typeof goBackTabSchema>;
 
+/** chrome.tabs.goForward(tabId?) */
 export const goForwardTabSchema = z.object({
   tabId: z.number().optional(),
 });
+export type GoForwardTab = z.infer<typeof goForwardTabSchema>;
 
-export const reloadTabSchema = z.object({
-  tabId: z.number().optional(),
-  bypassCache: z.boolean().optional().default(false),
-});
-
-export const closeTabSchema = z.object({
+/** chrome.tabs.discard(tabId?) */
+export const discardTabSchema = z.object({
   tabId: z.number().optional(),
 });
+export type DiscardTab = z.infer<typeof discardTabSchema>;
 
-export const captureTabSchema = z.object({
-  format: z.enum(['jpeg', 'png']).optional().default('jpeg'),
-  quality: z.number().min(1).max(100).optional().default(80),
+/** chrome.tabs.group(options) */
+export const groupTabSchema = z.object({
+  tabIds: z.union([z.number(), z.array(z.number())]),
+  groupId: z.number().optional(),
+  createProperties: z
+    .object({
+      windowId: z.number().optional(),
+    })
+    .optional(),
+});
+export type GroupTab = z.infer<typeof groupTabSchema>;
+
+/** chrome.tabs.ungroup(tabIds) */
+export const ungroupTabSchema = z.object({
+  tabIds: z.union([z.number(), z.array(z.number())]),
+});
+export type UngroupTab = z.infer<typeof ungroupTabSchema>;
+
+// ============================================================================
+// Output Schemas (Resultados de comandos)
+// ============================================================================
+
+export const tabRemovedResultSchema = z.object({
+  tabIds: z.array(z.number()),
+});
+export type TabRemovedResult = z.infer<typeof tabRemovedResultSchema>;
+
+export const tabReloadedResultSchema = z.object({
   tabId: z.number().optional(),
 });
+export type TabReloadedResult = z.infer<typeof tabReloadedResultSchema>;
 
-export const extractDomSchema = z.object({
-  tabId: z.number().optional(),
-  maxLength: z.number().optional().default(8000),
-});
-
-export const scrollTabSchema = z.object({
-  direction: z.enum(['up', 'down']).optional().default('down'),
-  amount: z.number().optional().default(500),
+export const tabNavigatedHistoryResultSchema = z.object({
   tabId: z.number().optional(),
 });
+export type TabNavigatedHistoryResult = z.infer<typeof tabNavigatedHistoryResultSchema>;
 
-export const focusTabSchema = z.object({
-  tabId: z.number().optional(),
+export const tabHighlightedResultSchema = z.object({
   windowId: z.number().optional(),
-  query: z.string().optional(),
-  url: z.string().optional(),
+  tabIds: z.array(z.number()),
 });
+export type TabHighlightedResult = z.infer<typeof tabHighlightedResultSchema>;
 
-export const openWindowSchema = z.object({
-  url: z.string().optional(),
-  focused: z.boolean().optional().default(true),
-  type: z.enum(['normal', 'popup', 'panel']).optional().default('normal'),
-  width: z.number().optional(),
-  height: z.number().optional(),
-  top: z.number().optional(),
-  left: z.number().optional(),
+export const tabGroupedResultSchema = z.object({
+  groupId: z.number(),
 });
+export type TabGroupedResult = z.infer<typeof tabGroupedResultSchema>;
 
-export const windowInfoSchema = z.object({
-  windowId: z.number(),
-  tabId: z.number().optional(),
-  url: z.string().optional(),
-  focused: z.boolean().optional(),
-  type: z.string().optional(),
+export const tabUngroupedResultSchema = z.object({
+  tabIds: z.array(z.number()),
 });
+export type TabUngroupedResult = z.infer<typeof tabUngroupedResultSchema>;
 
-export const tabFocusedSchema = z.object({
-  tabId: z.number().optional(),
-  windowId: z.number().optional(),
-  focused: z.boolean(),
-});
-
-export const tabInfoSchema = z.object({
-  tabId: z.number(),
-  url: z.string(),
-  title: z.string().optional(),
-  status: z.enum(['loading', 'complete']).optional(),
-  active: z.boolean().optional(),
-  windowId: z.number().optional(),
-});
-
-export const tabCapturedSchema = z.object({
-  tabId: z.number().optional(),
-  dataUrl: z.string(),
-  format: z.string(),
-});
-
-export const domLinkSchema = z.object({
-  text: z.string(),
-  href: z.string(),
-});
-
-export const tabDomExtractedSchema = z.object({
-  tabId: z.number(),
-  url: z.string(),
-  title: z.string(),
-  text: z.string(),
-  links: z.array(domLinkSchema),
-  headings: z.array(z.string()),
-});
-
-export const tabClosedSchema = z.object({
-  tabId: z.number(),
-});
-
-export const errorSchema = z.object({
+export const tabsErrorSchema = z.object({
   operation: z.string(),
   message: z.string(),
+  tabId: z.number().optional(),
 });
+export type TabsError = z.infer<typeof tabsErrorSchema>;
 
-export const queryTabSchema = z
-  .object({
-    currentWindow: z.boolean().optional(),
-    active: z.boolean().optional(),
-  })
-  .optional();
+// ============================================================================
+// Event Schemas (chrome.tabs.on* listeners)
+// ============================================================================
 
-export const tabsQueriedSchema = z.array(tabInfoSchema);
+export const tabChangeInfoSchema = z.object({
+  status: tabStatusSchema.optional(),
+  url: z.string().optional(),
+  pinned: z.boolean().optional(),
+  audible: z.boolean().optional(),
+  discarded: z.boolean().optional(),
+  autoDiscardable: z.boolean().optional(),
+  mutedInfo: tabMutedInfoSchema.optional(),
+  favIconUrl: z.string().optional(),
+  title: z.string().optional(),
+  groupId: z.number().optional(),
+});
+export type TabChangeInfo = z.infer<typeof tabChangeInfoSchema>;
 
-export const queryWindowsSchema = z
-  .object({
-    populate: z.boolean().optional().default(true),
-  })
-  .optional();
+export const tabOnUpdatedEventSchema = z.object({
+  tabId: z.number(),
+  changeInfo: tabChangeInfoSchema,
+  tab: tabSchema,
+});
+export type TabOnUpdatedEvent = z.infer<typeof tabOnUpdatedEventSchema>;
 
-export const browserWindowDetailSchema = z.object({
+export const tabMoveInfoSchema = z.object({
   windowId: z.number(),
-  focused: z.boolean(),
-  state: z.string().optional(),
-  type: z.string().optional(),
-  tabs: z.array(tabInfoSchema).default([]),
+  fromIndex: z.number(),
+  toIndex: z.number(),
 });
+export type TabMoveInfo = z.infer<typeof tabMoveInfoSchema>;
 
-export const windowsQueriedSchema = z.array(browserWindowDetailSchema);
+export const tabOnMovedEventSchema = z.object({
+  tabId: z.number(),
+  moveInfo: tabMoveInfoSchema,
+});
+export type TabOnMovedEvent = z.infer<typeof tabOnMovedEventSchema>;
 
-export type BrowserWindowDetail = z.infer<typeof browserWindowDetailSchema>;
+export const tabOnActivatedEventSchema = z.object({
+  tabId: z.number(),
+  windowId: z.number(),
+});
+export type TabOnActivatedEvent = z.infer<typeof tabOnActivatedEventSchema>;
 
+export const tabOnHighlightedEventSchema = z.object({
+  windowId: z.number(),
+  tabIds: z.array(z.number()),
+});
+export type TabOnHighlightedEvent = z.infer<typeof tabOnHighlightedEventSchema>;
+
+export const tabDetachInfoSchema = z.object({
+  oldWindowId: z.number(),
+  oldPosition: z.number(),
+});
+export type TabDetachInfo = z.infer<typeof tabDetachInfoSchema>;
+
+export const tabOnDetachedEventSchema = z.object({
+  tabId: z.number(),
+  detachInfo: tabDetachInfoSchema,
+});
+export type TabOnDetachedEvent = z.infer<typeof tabOnDetachedEventSchema>;
+
+export const tabAttachInfoSchema = z.object({
+  newWindowId: z.number(),
+  newPosition: z.number(),
+});
+export type TabAttachInfo = z.infer<typeof tabAttachInfoSchema>;
+
+export const tabOnAttachedEventSchema = z.object({
+  tabId: z.number(),
+  attachInfo: tabAttachInfoSchema,
+});
+export type TabOnAttachedEvent = z.infer<typeof tabOnAttachedEventSchema>;
+
+export const tabRemoveInfoSchema = z.object({
+  windowId: z.number(),
+  isWindowClosing: z.boolean(),
+});
+export type TabRemoveInfo = z.infer<typeof tabRemoveInfoSchema>;
+
+export const tabOnRemovedEventSchema = z.object({
+  tabId: z.number(),
+  removeInfo: tabRemoveInfoSchema,
+});
+export type TabOnRemovedEvent = z.infer<typeof tabOnRemovedEventSchema>;
+
+export const tabOnReplacedEventSchema = z.object({
+  addedTabId: z.number(),
+  removedTabId: z.number(),
+});
+export type TabOnReplacedEvent = z.infer<typeof tabOnReplacedEventSchema>;

@@ -81,6 +81,7 @@ export function createJsonStreamDemux(
 
     const closeSpeech = () => {
       if (!speechClosed && speechController) {
+        console.log('[JsonDemux] 🔒 Cierre de speechStream');
         try {
           speechController.close();
         } catch {
@@ -92,6 +93,7 @@ export function createJsonStreamDemux(
 
     const closeChat = () => {
       if (!chatClosed && chatController) {
+        console.log('[JsonDemux] 🔒 Cierre de chatStream');
         try {
           chatController.close();
         } catch {
@@ -104,6 +106,7 @@ export function createJsonStreamDemux(
     const enqueueSpeech = (text: string) => {
       if (!speechClosed && speechController && text.length > 0) {
         try {
+          console.log(`[JsonDemux] 🗣️ Speech encolado (${text.length} chars): "${text.slice(0, 80)}"`);
           speechController.enqueue(text);
         } catch {
           speechClosed = true;
@@ -122,8 +125,10 @@ export function createJsonStreamDemux(
     };
 
     try {
+      console.log('[JsonDemux] 🎬 Iniciando lectura de sourceStream...');
       while (true) {
         if (signal?.aborted) {
+          console.log('[JsonDemux] ⏹️ Señal de aborto recibida durante lectura');
           void reader.cancel('Aborted');
           break;
         }
@@ -146,6 +151,7 @@ export function createJsonStreamDemux(
           const jsonStartIndex = accumulatedRaw.indexOf('{');
           if (jsonStartIndex !== -1) {
             mode = 'JSON';
+            console.log('[JsonDemux] 🔄 Modo detectado: JSON (inicio en índice', jsonStartIndex, ')');
             // Procesamos todo el acumulado desde el inicio del JSON
             const toProcess = accumulatedRaw.slice(jsonStartIndex);
             processJsonTokens(toProcess);
@@ -155,11 +161,13 @@ export function createJsonStreamDemux(
               continue; // Esperar siguientes chunks antes de descartar JSON
             }
             mode = 'PASSTHROUGH';
+            console.log('[JsonDemux] 🔄 Modo detectado: PASSTHROUGH (bloque markdown sin { temprano)');
             enqueueSpeech(accumulatedRaw);
             enqueueChat(accumulatedRaw);
           } else {
             // No es JSON, conmutar a passthrough
             mode = 'PASSTHROUGH';
+            console.log('[JsonDemux] 🔄 Modo detectado: PASSTHROUGH (texto plano)');
             enqueueSpeech(accumulatedRaw);
             enqueueChat(accumulatedRaw);
           }
@@ -176,9 +184,15 @@ export function createJsonStreamDemux(
           processJsonTokens(chunk);
         }
       }
-    } catch {
-      // Ignorar cancelaciones o errores de lectura
+    } catch (err: any) {
+      if (err?.name !== 'AbortError' && !signal?.aborted) {
+        const errDetail = err instanceof Error || err?.name
+          ? `${err?.name ?? 'Error'}: ${err?.message ?? String(err)}`
+          : String(err);
+        console.error(`[JsonDemux] ❌ Error leyendo stream de entrada en demux (${errDetail}):`, err);
+      }
     } finally {
+      console.log(`[JsonDemux] 🏁 Fin de stream demux (mode: ${mode}). Raw total (${accumulatedRaw.length} chars):`, accumulatedRaw || '(stream completamente vacío)');
       closeSpeech();
       closeChat();
 
@@ -187,11 +201,13 @@ export function createJsonStreamDemux(
         try {
           const parsed = JSON.parse(actionsBuffer);
           if (Array.isArray(parsed)) {
+            console.log('[JsonDemux] 🎯 Acciones parseadas:', parsed);
             resolveActions!(parsed as ParsedStreamAction[]);
           } else {
             resolveActions!([]);
           }
-        } catch {
+        } catch (jsonErr) {
+          console.warn('[JsonDemux] ⚠️ Fallo al parsear actionsBuffer JSON:', actionsBuffer, jsonErr);
           resolveActions!([]);
         }
       } else {
@@ -216,6 +232,7 @@ export function createJsonStreamDemux(
             else if (normKey === 'chat') currentKey = 'chat';
             else if (normKey === 'actions') currentKey = 'actions';
             else currentKey = 'other';
+            console.log(`[JsonDemux] 🔑 Clave JSON detectada: "${normKey}" (asignada a: ${currentKey})`);
             keyBuffer = '';
           } else {
             keyBuffer += char;

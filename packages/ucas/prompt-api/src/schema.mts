@@ -23,6 +23,8 @@ export const promptApiCreateSessionPayloadSchema = z.object({
   temperature: z.number().min(0).max(2).optional(),
   topK: z.number().positive().optional(),
   force: z.boolean().optional(),
+  cloneFromBase: z.boolean().optional(),
+  resetBase: z.boolean().optional(),
   requestId: z.string().optional(),
 });
 
@@ -92,6 +94,14 @@ export const promptApiInferredResultSchema = z.object({
 export const promptApiStreamedResultSchema = z.object({
   stream: z.custom<any>((val) => val !== null && (typeof val === 'object' || typeof val === 'function')),
   requestId: z.string().optional(),
+});
+
+export const promptApiQuotaResultSchema = z.object({
+  inputUsage: z.number(),
+  inputQuota: z.number(),
+  ratio: z.number(),
+  overflow: z.boolean(),
+  timestamp: z.number(),
 });
 
 export const promptApiErrorResultSchema = z.object({

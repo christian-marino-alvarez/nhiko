@@ -17,7 +17,7 @@
 - `SignalType.TRANSFORM` = `"stream-transformer.transform"`: Procesa y normaliza un `ReadableStream<string>` completo.
 
 ### Outputs:
-- `SignalType.TRANSFORMED` = `"stream-transformer.transformed"`: Emite el `ReadableStream<string>` transformado de forma continua (normalizando deltas y aislando bucles degenerativos) junto con la demultiplexación incremental `{ stream, speechStream, chatStream, actions, streamId }`.
+- `SignalType.TRANSFORMED` = `"stream-transformer.transformed"`: Emite estrictamente 1 pulso (`1 Handler = 1 Pulso`, sin `updateDisposition` dual) con el `ReadableStream<string>` transformado de forma continua (normalizando deltas y aislando bucles degenerativos con contenido alfanumérico real `>= 4` chars en ventanas de `8–42` chars, inmune a indentación JSON o separadores Markdown) junto con la demultiplexación incremental `{ stream, speechStream, chatStream, actions, streamId }`.
 - `SignalType.ERROR` = `"stream-transformer.error"`: Notifica errores en el procesamiento del stream.
 
 ## Helper Functions & Web Streams

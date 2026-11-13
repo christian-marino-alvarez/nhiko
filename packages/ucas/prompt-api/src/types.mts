@@ -9,11 +9,24 @@ export type { PromptApiAvailabilityValue };
 export interface PromptApiBody {
   availability?: PromptApiAvailabilityValue;
   downloadProgress?: number;
+  progressEventId?: number;
+  lastProgressResult?: PromptApiProgressResult;
   activeSession?: any;
+  baseSession?: any;
   systemInstruction?: string;
   initialPromptsSignature?: string;
   sessionLanguage?: string;
+  sessionCreatedEventId?: number;
+  lastSessionCreatedResult?: PromptApiSessionCreatedResult;
+  quotaEventId?: number;
+  lastQuotaResult?: PromptApiQuotaResult;
+  streamedEventId?: number;
+  pendingStreamedResult?: PromptApiStreamedResult;
   activeAbortController?: AbortController | null;
+  appendStreamController?: ReadableStreamDefaultController<PromptApiAppendPayload> | null;
+  lastAppendKey?: string | null;
+  isStreamingActive?: boolean;
+  streamIdleResolvers?: Array<() => void>;
   lastError?: PromptApiErrorResult;
 }
 
@@ -38,7 +51,17 @@ export interface PromptApiCreateSessionPayload {
   temperature?: number;
   topK?: number;
   force?: boolean;
+  cloneFromBase?: boolean;
+  resetBase?: boolean;
   requestId?: string;
+}
+
+export interface PromptApiQuotaResult {
+  inputUsage: number;
+  inputQuota: number;
+  ratio: number;
+  overflow: boolean;
+  timestamp: number;
 }
 
 export interface PromptApiInferPayload {

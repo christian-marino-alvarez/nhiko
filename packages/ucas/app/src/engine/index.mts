@@ -24,6 +24,7 @@ import {
 } from '@nhiko/capability-communication/schema';
 
 import { EngineRuntime } from '@nhiko/capability-runtime/engine';
+import { EngineNavigationUca } from '@nhiko/uca-navigation/engine';
 import { EngineDom } from '@nhiko/capability-dom/engine';
 
 import {
@@ -142,6 +143,7 @@ export class AppUca extends Uca<EngineBody> {
       this.addToCatalog(Browser),
       this.addToCatalog(Communication),
       this.addToCatalog(EngineRuntime),
+      this.addToCatalog(EngineNavigationUca),
       this.addToCatalog(EngineDom),
     ];
   }

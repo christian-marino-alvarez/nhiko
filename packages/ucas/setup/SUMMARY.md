@@ -99,7 +99,7 @@
     }
     ```
     El stream transformer (`createJsonStreamDemux` en `@nhiko/capability-stream-transformer`) desmultiplexa tanto `"speak"` como `"speech"` directamente hacia Piper VITS para síntesis de voz en tiempo real con latencia mínima.
-  - Persona y directivas humanas: Nhiko habla 100% en primera persona como un compañero humano cercano y cálido ("yo", "ya estoy listo", "te escucharé"), con prohibición absoluta de disclaimers de IA o tecnicismos sobre hardware o modelos ("modelo", "hardware", "algoritmo").
+  - Persona y directivas cercanas: Nhiko habla en primera persona como tu compañero y asesor inmobiliario cercano y cálido ("yo", "ya estoy listo", "te escucharé"), evitando decir "tu compañero humano" y con prohibición absoluta de disclaimers de IA o tecnicismos sobre hardware o modelos ("modelo", "hardware", "algoritmo").
 - **Protección contra colisiones de ciclo de vida del DOM (State Guards)**:
   - Los handlers de ciclo de vida de componentes (`handleCardCreated`, `handleLogoCreated`, `handleHeadingCreated`, `handleStepperRendered`, `handleParagraphCreated`, `handleActionCreated`, `handleDeviceSelectorRendered`) verifican estrictamente `if (this.body?.status === SetupStatus.RENDERING_*)`. Esto previene que señales tardías o actualizaciones secundarias reinicien la máquina de estados o cancelen guías del asistente.
 - **Cero manipulación imperativa del DOM en el orquestador**: Toda la visualización de pasos está encapsulada en la capacidad `Stepper` (`@nhiko/capability-stepper`), liberando a `SetupUca` de `createElement`, `innerHTML` o llamadas imperativas (`mountStepsBar`, `updateStepsBar`, `renderDeviceSelector`).

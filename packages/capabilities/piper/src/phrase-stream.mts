@@ -5,8 +5,8 @@
 
 import { resolveLocaleTextAdapter } from './constants.mts';
 
-export const FIRST_PHRASE_CLAUSE_MIN_CHARS = 24;
-export const MIN_PHRASE_LENGTH_CHARS = 90;
+export const FIRST_PHRASE_CLAUSE_MIN_CHARS = 36;
+export const MIN_PHRASE_LENGTH_CHARS = 155;
 export const MAX_PHRASE_LENGTH_CHARS = 240;
 export const MIN_SENTENCE_CHARS = 18;
 export const MAX_MICRO_OPENER_WORDS = 3;
@@ -244,7 +244,16 @@ export function createPhraseTransformStream(
       }
     },
     flush(controller) {
-      if (buffer.trim()) emit(buffer, controller, false);
+      const remaining = buffer.trim();
+      if (remaining) {
+        let normalizedTail = remaining.replace(/[,;:—–]+\s*$/, '').trim();
+        if (normalizedTail && !/[.!?]["»)]?$/.test(normalizedTail)) {
+          normalizedTail = `${normalizedTail}.`;
+        }
+        if (normalizedTail) {
+          emit(normalizedTail, controller, false);
+        }
+      }
       buffer = '';
     },
   });

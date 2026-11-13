@@ -203,7 +203,7 @@ class EchoCancelTransformer implements Transformer<SpeechRecognitionSegmentEvent
     this.inFlightRawText = interim;
     const bargeIn = this.detectFallbackBargeIn(cleanFinal || cleanInterim);
 
-    const suppressResidual = (this.isAssistantSpeaking || (!bargeIn && this.isEchoActive())) && !bargeIn;
+    const suppressResidual = this.isAssistantSpeaking && !bargeIn;
     const effectiveFinal = suppressResidual ? '' : cleanFinal;
     const effectiveInterim = suppressResidual ? '' : cleanInterim;
 
@@ -237,12 +237,25 @@ class EchoCancelTransformer implements Transformer<SpeechRecognitionSegmentEvent
   private cancelEcho(text: string, isInterim: boolean): string {
     let result = text;
     if (this.isEchoActive() && text.length > 0) {
-      const ttsWords = this.getTtsWords();
-      const words = splitWords(text);
-      const residual = words.filter(
-        (word, index) => !this.isEchoWord(word, ttsWords, isInterim && index === words.length - 1)
-      );
-      result = residual.join(' ');
+      if (this.isAssistantSpeaking) {
+        const ttsWords = this.getTtsWords();
+        const words = splitWords(text);
+        const residual = words.filter(
+          (word, index) => !this.isEchoWord(word, ttsWords, isInterim && index === words.length - 1)
+        );
+        result = residual.join(' ');
+      } else {
+        // Durante el enfriamiento post-TTS: solo suprimir si es un eco de secuencia multi-palabra contigua
+        // (nunca borrar palabras sueltas como respuestas breves del usuario que coincidan con vocabulario previo).
+        const normalized = normalizeWord(text);
+        const words = splitWords(normalized);
+        if (
+          words.length >= 2 &&
+          this.recentSpokenTexts.some((spoken) => spoken.includes(normalized))
+        ) {
+          result = '';
+        }
+      }
     }
     return result;
   }

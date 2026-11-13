@@ -1,115 +1,169 @@
-import type { z } from 'zod';
 import type {
-  openTabSchema,
-  navigateTabSchema,
-  getCurrentTabSchema,
-  goBackTabSchema,
-  goForwardTabSchema,
-  reloadTabSchema,
-  closeTabSchema,
-  captureTabSchema,
-  extractDomSchema,
-  scrollTabSchema,
-  tabInfoSchema,
-  tabCapturedSchema,
-  tabDomExtractedSchema,
-  tabClosedSchema,
-  errorSchema,
-  focusTabSchema,
-  openWindowSchema,
-  windowInfoSchema,
-  tabFocusedSchema,
-  queryTabSchema,
-  tabsQueriedSchema,
-  queryWindowsSchema,
-  windowsQueriedSchema,
-  BrowserWindowDetail,
+  Tab,
+  CreateTab,
+  GetTab,
+  GetCurrentTab,
+  QueryTab,
+  UpdateTab,
+  RemoveTab,
+  ReloadTab,
+  DuplicateTab,
+  HighlightTab,
+  MoveTab,
+  GoBackTab,
+  GoForwardTab,
+  DiscardTab,
+  GroupTab,
+  UngroupTab,
+  TabRemovedResult,
+  TabReloadedResult,
+  TabNavigatedHistoryResult,
+  TabHighlightedResult,
+  TabGroupedResult,
+  TabUngroupedResult,
+  TabsError,
+  TabOnUpdatedEvent,
+  TabOnMovedEvent,
+  TabOnActivatedEvent,
+  TabOnHighlightedEvent,
+  TabOnDetachedEvent,
+  TabOnAttachedEvent,
+  TabOnRemovedEvent,
+  TabOnReplacedEvent,
 } from './schema.mts';
 
-export enum SignalType {
-  OPEN = 'tabs.open',
-  NAVIGATE = 'tabs.navigate',
-  GET_CURRENT = 'tabs.get-current',
-  GO_BACK = 'tabs.go-back',
-  GO_FORWARD = 'tabs.go-forward',
-  RELOAD = 'tabs.reload',
-  CLOSE = 'tabs.close',
-  CAPTURE = 'tabs.capture',
-  EXTRACT_DOM = 'tabs.extract-dom',
-  SCROLL = 'tabs.scroll',
-  FOCUS = 'tabs.focus',
-  OPEN_WINDOW = 'tabs.open-window',
-  QUERY = 'tabs.query',
-  QUERY_WINDOWS = 'tabs.query-windows',
+export const SignalType = {
+  // Verbos de entrada (comandos facade hacia chrome.tabs)
+  CREATE: 'tabs.create',
+  GET: 'tabs.get',
+  GET_CURRENT: 'tabs.get-current',
+  QUERY: 'tabs.query',
+  UPDATE: 'tabs.update',
+  REMOVE: 'tabs.remove',
+  RELOAD: 'tabs.reload',
+  DUPLICATE: 'tabs.duplicate',
+  HIGHLIGHT: 'tabs.highlight',
+  MOVE: 'tabs.move',
+  GO_BACK: 'tabs.go-back',
+  GO_FORWARD: 'tabs.go-forward',
+  DISCARD: 'tabs.discard',
+  GROUP: 'tabs.group',
+  UNGROUP: 'tabs.ungroup',
 
-  OPENED = 'tabs.opened',
-  NAVIGATED = 'tabs.navigated',
-  CURRENT = 'tabs.current',
-  UPDATED = 'tabs.updated',
-  CLOSED = 'tabs.closed',
-  CAPTURED = 'tabs.captured',
-  DOM_EXTRACTED = 'tabs.dom-extracted',
-  SCROLLED = 'tabs.scrolled',
-  FOCUSED = 'tabs.focused',
-  WINDOW_OPENED = 'tabs.window-opened',
-  QUERIED = 'tabs.queried',
-  WINDOWS_QUERIED = 'tabs.windows-queried',
-  ERROR = 'tabs.error',
-}
+  // Respuestas a comandos (outputs)
+  CREATED: 'tabs.created',
+  GOT: 'tabs.got',
+  CURRENT: 'tabs.current',
+  QUERIED: 'tabs.queried',
+  UPDATED: 'tabs.updated',
+  REMOVED: 'tabs.removed',
+  RELOADED: 'tabs.reloaded',
+  DUPLICATED: 'tabs.duplicated',
+  HIGHLIGHTED: 'tabs.highlighted',
+  MOVED: 'tabs.moved',
+  WENT_BACK: 'tabs.went-back',
+  WENT_FORWARD: 'tabs.went-forward',
+  DISCARDED: 'tabs.discarded',
+  GROUPED: 'tabs.grouped',
+  UNGROUPED: 'tabs.ungrouped',
+  ERROR: 'tabs.error',
 
-export enum DataType {
-  OPEN = 'tabs.open.request',
-  NAVIGATE = 'tabs.navigate.request',
-  GET_CURRENT = 'tabs.get-current.request',
-  GO_BACK = 'tabs.go-back.request',
-  GO_FORWARD = 'tabs.go-forward.request',
-  RELOAD = 'tabs.reload.request',
-  CLOSE = 'tabs.close.request',
-  CAPTURE = 'tabs.capture.request',
-  EXTRACT_DOM = 'tabs.extract-dom.request',
-  SCROLL = 'tabs.scroll.request',
-  FOCUS = 'tabs.focus.request',
-  OPEN_WINDOW = 'tabs.open-window.request',
-  QUERY = 'tabs.query.request',
-  QUERY_WINDOWS = 'tabs.query-windows.request',
+  // Eventos reactivos de chrome.tabs (listeners nativos hacia outputs)
+  ON_CREATED: 'tabs.on-created',
+  ON_UPDATED: 'tabs.on-updated',
+  ON_MOVED: 'tabs.on-moved',
+  ON_ACTIVATED: 'tabs.on-activated',
+  ON_HIGHLIGHTED: 'tabs.on-highlighted',
+  ON_DETACHED: 'tabs.on-detached',
+  ON_ATTACHED: 'tabs.on-attached',
+  ON_REMOVED: 'tabs.on-removed',
+  ON_REPLACED: 'tabs.on-replaced',
+} as const;
 
-  OPENED = 'tabs.opened.result',
-  NAVIGATED = 'tabs.navigated.result',
-  CURRENT = 'tabs.current.result',
-  UPDATED = 'tabs.updated.result',
-  CLOSED = 'tabs.closed.result',
-  CAPTURED = 'tabs.captured.result',
-  DOM_EXTRACTED = 'tabs.dom-extracted.result',
-  SCROLLED = 'tabs.scrolled.result',
-  FOCUSED = 'tabs.focused.result',
-  WINDOW_OPENED = 'tabs.window-opened.result',
-  QUERIED = 'tabs.queried.result',
-  WINDOWS_QUERIED = 'tabs.windows-queried.result',
-  ERROR = 'tabs.error.result',
-}
+export type SignalTypeValue = (typeof SignalType)[keyof typeof SignalType];
 
-export type OpenTab = z.infer<typeof openTabSchema>;
-export type NavigateTab = z.infer<typeof navigateTabSchema>;
-export type GetCurrentTab = z.infer<typeof getCurrentTabSchema>;
-export type TabInfo = z.infer<typeof tabInfoSchema>;
-export type TabCaptured = z.infer<typeof tabCapturedSchema>;
-export type TabDomExtracted = z.infer<typeof tabDomExtractedSchema>;
-export type TabClosed = z.infer<typeof tabClosedSchema>;
-export type TabsError = z.infer<typeof errorSchema>;
-export type FocusTab = z.infer<typeof focusTabSchema>;
-export type OpenWindow = z.infer<typeof openWindowSchema>;
-export type WindowInfo = z.infer<typeof windowInfoSchema>;
-export type TabFocused = z.infer<typeof tabFocusedSchema>;
-export type QueryTab = z.infer<typeof queryTabSchema>;
-export type TabsQueried = z.infer<typeof tabsQueriedSchema>;
-export type { BrowserWindowDetail };
+export const DataType = {
+  // Payloads de comandos
+  CREATE_PAYLOAD: 'tabs.create.payload',
+  GET_PAYLOAD: 'tabs.get.payload',
+  GET_CURRENT_PAYLOAD: 'tabs.get-current.payload',
+  QUERY_PAYLOAD: 'tabs.query.payload',
+  UPDATE_PAYLOAD: 'tabs.update.payload',
+  REMOVE_PAYLOAD: 'tabs.remove.payload',
+  RELOAD_PAYLOAD: 'tabs.reload.payload',
+  DUPLICATE_PAYLOAD: 'tabs.duplicate.payload',
+  HIGHLIGHT_PAYLOAD: 'tabs.highlight.payload',
+  MOVE_PAYLOAD: 'tabs.move.payload',
+  GO_BACK_PAYLOAD: 'tabs.go-back.payload',
+  GO_FORWARD_PAYLOAD: 'tabs.go-forward.payload',
+  DISCARD_PAYLOAD: 'tabs.discard.payload',
+  GROUP_PAYLOAD: 'tabs.group.payload',
+  UNGROUP_PAYLOAD: 'tabs.ungroup.payload',
 
-export interface Body {
-  currentTab?: TabInfo;
-  activeTabId?: number;
-  activeWindowId?: number;
-  managedWindows?: WindowInfo[];
-  openTabs?: TabInfo[];
-  windows?: BrowserWindowDetail[];
-}
+  // Resultados de comandos
+  CREATED_RESULT: 'tabs.created.result',
+  GOT_RESULT: 'tabs.got.result',
+  CURRENT_RESULT: 'tabs.current.result',
+  QUERIED_RESULT: 'tabs.queried.result',
+  UPDATED_RESULT: 'tabs.updated.result',
+  REMOVED_RESULT: 'tabs.removed.result',
+  RELOADED_RESULT: 'tabs.reloaded.result',
+  DUPLICATED_RESULT: 'tabs.duplicated.result',
+  HIGHLIGHTED_RESULT: 'tabs.highlighted.result',
+  MOVED_RESULT: 'tabs.moved.result',
+  WENT_BACK_RESULT: 'tabs.went-back.result',
+  WENT_FORWARD_RESULT: 'tabs.went-forward.result',
+  DISCARDED_RESULT: 'tabs.discarded.result',
+  GROUPED_RESULT: 'tabs.grouped.result',
+  UNGROUPED_RESULT: 'tabs.ungrouped.result',
+  ERROR_RESULT: 'tabs.error.result',
 
+  // Eventos nativos
+  ON_CREATED_EVENT: 'tabs.on-created.event',
+  ON_UPDATED_EVENT: 'tabs.on-updated.event',
+  ON_MOVED_EVENT: 'tabs.on-moved.event',
+  ON_ACTIVATED_EVENT: 'tabs.on-activated.event',
+  ON_HIGHLIGHTED_EVENT: 'tabs.on-highlighted.event',
+  ON_DETACHED_EVENT: 'tabs.on-detached.event',
+  ON_ATTACHED_EVENT: 'tabs.on-attached.event',
+  ON_REMOVED_EVENT: 'tabs.on-removed.event',
+  ON_REPLACED_EVENT: 'tabs.on-replaced.event',
+} as const;
+
+export type DataTypeValues = (typeof DataType)[keyof typeof DataType];
+
+export type TabsBody = Record<string, never>;
+
+export type {
+  Tab,
+  CreateTab,
+  GetTab,
+  GetCurrentTab,
+  QueryTab,
+  UpdateTab,
+  RemoveTab,
+  ReloadTab,
+  DuplicateTab,
+  HighlightTab,
+  MoveTab,
+  GoBackTab,
+  GoForwardTab,
+  DiscardTab,
+  GroupTab,
+  UngroupTab,
+  TabRemovedResult,
+  TabReloadedResult,
+  TabNavigatedHistoryResult,
+  TabHighlightedResult,
+  TabGroupedResult,
+  TabUngroupedResult,
+  TabsError,
+  TabOnUpdatedEvent,
+  TabOnMovedEvent,
+  TabOnActivatedEvent,
+  TabOnHighlightedEvent,
+  TabOnDetachedEvent,
+  TabOnAttachedEvent,
+  TabOnRemovedEvent,
+  TabOnReplacedEvent,
+};

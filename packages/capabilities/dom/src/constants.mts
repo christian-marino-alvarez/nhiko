@@ -21,7 +21,7 @@ export const DEFAULT_DOM_TOOLS: Record<string, readonly DomToolDefinition[]> = {
     },
     {
       name: 'fill_input',
-      description: 'Escribir o rellenar un campo de texto en la página web (ej: escribir localidad "Portugalete", precio máximo o número de habitaciones)',
+      description: 'Escribir o rellenar un campo de texto en la página web (como la localidad deseada, precio máximo o número de habitaciones)',
       parameters: { value: 'string (texto o valor a introducir)', placeholder: 'string (opcional)', label: 'string (opcional)', selector: 'string (opcional)' },
       context: 'Página web con campos de búsqueda o formulario',
       intention: 'El usuario quiere rellenar o cambiar un dato en un campo de texto de la página',
@@ -39,7 +39,7 @@ export const DEFAULT_DOM_TOOLS: Record<string, readonly DomToolDefinition[]> = {
       name: 'filter_page',
       description: 'Aplicar criterios de filtrado inmobiliario (tipo de vivienda: chalet/piso, precio máximo/mínimo, habitaciones, localidad) en la página o portal activo',
       parameters: { propertyType: 'string (ej: chalet, casa adosada, piso)', location: 'string (opcional)', maxPrice: 'number (opcional)', minRooms: 'number (opcional)' },
-      context: 'Portal inmobiliario activo (Fotocasa, Idealista, etc.) o listado de viviendas',
+      context: 'Portal inmobiliario activo o listado de viviendas',
       intention: 'El usuario pide filtrar las viviendas por tipo, precio, habitaciones o zona',
       proposito: 'Aplicar los filtros en los controles de la página o navegar a la vista filtrada correspondiente',
     },

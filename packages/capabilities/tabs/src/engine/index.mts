@@ -1,188 +1,425 @@
-import { type Disposition, type Signal } from '@christian-marino-alvarez/uca-core';
-import { Tabs } from '../base.mjs';
-import { SignalType, DataType, type Body, type TabInfo } from '../types.mjs';
 import {
-  openTabSchema,
-  navigateTabSchema,
+  type Disposition,
+  type Signal,
+} from '@christian-marino-alvarez/uca-core';
+import { Tabs } from '../base.mts';
+import {
+  SignalType,
+  DataType,
+  type TabsBody,
+  type CreateTab,
+  type GetTab,
+  type QueryTab,
+  type UpdateTab,
+  type RemoveTab,
+  type ReloadTab,
+  type DuplicateTab,
+  type HighlightTab,
+  type MoveTab,
+  type GoBackTab,
+  type GoForwardTab,
+  type DiscardTab,
+  type GroupTab,
+  type UngroupTab,
+  type TabsError,
+} from '../types.mts';
+import {
+  createTabSchema,
+  getTabSchema,
   getCurrentTabSchema,
+  queryTabSchema,
+  updateTabSchema,
+  removeTabSchema,
+  reloadTabSchema,
+  duplicateTabSchema,
+  highlightTabSchema,
+  moveTabSchema,
   goBackTabSchema,
   goForwardTabSchema,
-  reloadTabSchema,
-  closeTabSchema,
-  captureTabSchema,
-  extractDomSchema,
-  scrollTabSchema,
-  tabInfoSchema,
-  tabCapturedSchema,
-  tabDomExtractedSchema,
-  tabClosedSchema,
-  errorSchema,
-  focusTabSchema,
-  openWindowSchema,
-  windowInfoSchema,
-  tabFocusedSchema,
-  queryTabSchema,
-  tabsQueriedSchema,
-  queryWindowsSchema,
-  windowsQueriedSchema,
-  BrowserWindowDetail,
-} from '../schema.mjs';
-import { DEFAULT_DOM_EXTRACT_MAX_LENGTH } from '../constants.mjs';
+  discardTabSchema,
+  groupTabSchema,
+  ungroupTabSchema,
+  tabSchema,
+  tabRemovedResultSchema,
+  tabReloadedResultSchema,
+  tabNavigatedHistoryResultSchema,
+  tabHighlightedResultSchema,
+  tabGroupedResultSchema,
+  tabUngroupedResultSchema,
+  tabsErrorSchema,
+  tabOnUpdatedEventSchema,
+  tabOnMovedEventSchema,
+  tabOnActivatedEventSchema,
+  tabOnHighlightedEventSchema,
+  tabOnDetachedEventSchema,
+  tabOnAttachedEventSchema,
+  tabOnRemovedEventSchema,
+  tabOnReplacedEventSchema,
+} from '../schema.mts';
 
 function extensionApi(): typeof chrome {
-  if (typeof chrome === 'undefined' || !chrome.runtime?.id) {
-    throw new Error('Chrome extension runtime is not available in this context');
+  if (typeof chrome === 'undefined' || !chrome.tabs) {
+    throw new Error('Chrome extension tabs API is not available in this context');
   }
   return chrome;
 }
 
+/**
+ * EngineTabs (`@nhiko/capability-tabs/engine`).
+ * Facade reactivo puro de la API `chrome.tabs` para Service Worker.
+ * Expone métodos nativos y despacha eventos de ciclo de vida de pestañas.
+ */
 export class EngineTabs extends Tabs {
   static override readonly __ID__ = 'engine-tabs';
   static override readonly AIM =
-    'Gestionar pestañas, navegación activa, capturas y extracción de DOM en Service Worker';
+    'Facade reactivo de la API chrome.tabs para gestión y observación de pestañas en Service Worker';
 
-  static override disposition: Disposition<Body> = {
+  static override disposition: Disposition<TabsBody> = {
     aim: { description: EngineTabs.AIM, body: {} },
     reactTo: [
-      SignalType.OPEN,
-      SignalType.NAVIGATE,
+      SignalType.CREATE,
+      SignalType.GET,
       SignalType.GET_CURRENT,
+      SignalType.QUERY,
+      SignalType.UPDATE,
+      SignalType.REMOVE,
+      SignalType.RELOAD,
+      SignalType.DUPLICATE,
+      SignalType.HIGHLIGHT,
+      SignalType.MOVE,
       SignalType.GO_BACK,
       SignalType.GO_FORWARD,
-      SignalType.RELOAD,
-      SignalType.CLOSE,
-      SignalType.CAPTURE,
-      SignalType.EXTRACT_DOM,
-      SignalType.SCROLL,
-      SignalType.FOCUS,
-      SignalType.OPEN_WINDOW,
-      SignalType.QUERY,
-      SignalType.QUERY_WINDOWS,
+      SignalType.DISCARD,
+      SignalType.GROUP,
+      SignalType.UNGROUP,
     ],
     inputs: [
       {
-        signal: SignalType.OPEN,
-        type: DataType.OPEN,
-        schema: openTabSchema,
-        description: 'Abrir nueva pestaña',
-        handler: EngineTabs.prototype.handleOpen,
+        signal: SignalType.CREATE,
+        type: DataType.CREATE_PAYLOAD,
+        schema: createTabSchema,
+        description: 'Crear una nueva pestaña en el navegador',
+        handler: EngineTabs.prototype.handleCreate,
       },
       {
-        signal: SignalType.NAVIGATE,
-        type: DataType.NAVIGATE,
-        schema: navigateTabSchema,
-        description: 'Navegar pestaña a URL',
-        handler: EngineTabs.prototype.handleNavigate,
+        signal: SignalType.GET,
+        type: DataType.GET_PAYLOAD,
+        schema: getTabSchema,
+        description: 'Obtener información de una pestaña por su tabId',
+        handler: EngineTabs.prototype.handleGet,
       },
       {
         signal: SignalType.GET_CURRENT,
-        type: DataType.GET_CURRENT,
+        type: DataType.GET_CURRENT_PAYLOAD,
         schema: getCurrentTabSchema,
-        description: 'Obtener información de pestaña actual',
+        description: 'Obtener la pestaña en la que se ejecuta el script actual',
         handler: EngineTabs.prototype.handleGetCurrent,
       },
       {
+        signal: SignalType.QUERY,
+        type: DataType.QUERY_PAYLOAD,
+        schema: queryTabSchema,
+        description: 'Consultar pestañas del navegador coincidentes con los criterios de búsqueda',
+        handler: EngineTabs.prototype.handleQuery,
+      },
+      {
+        signal: SignalType.UPDATE,
+        type: DataType.UPDATE_PAYLOAD,
+        schema: updateTabSchema,
+        description: 'Modificar propiedades de una pestaña (URL, active, pinned, muted, etc.)',
+        handler: EngineTabs.prototype.handleUpdate,
+      },
+      {
+        signal: SignalType.REMOVE,
+        type: DataType.REMOVE_PAYLOAD,
+        schema: removeTabSchema,
+        description: 'Cerrar una o varias pestañas',
+        handler: EngineTabs.prototype.handleRemove,
+      },
+      {
+        signal: SignalType.RELOAD,
+        type: DataType.RELOAD_PAYLOAD,
+        schema: reloadTabSchema,
+        description: 'Recargar una pestaña',
+        handler: EngineTabs.prototype.handleReload,
+      },
+      {
+        signal: SignalType.DUPLICATE,
+        type: DataType.DUPLICATE_PAYLOAD,
+        schema: duplicateTabSchema,
+        description: 'Duplicar una pestaña existente',
+        handler: EngineTabs.prototype.handleDuplicate,
+      },
+      {
+        signal: SignalType.HIGHLIGHT,
+        type: DataType.HIGHLIGHT_PAYLOAD,
+        schema: highlightTabSchema,
+        description: 'Resaltar pestañas especificadas',
+        handler: EngineTabs.prototype.handleHighlight,
+      },
+      {
+        signal: SignalType.MOVE,
+        type: DataType.MOVE_PAYLOAD,
+        schema: moveTabSchema,
+        description: 'Mover una o varias pestañas a otra posición o ventana',
+        handler: EngineTabs.prototype.handleMove,
+      },
+      {
         signal: SignalType.GO_BACK,
-        type: DataType.GO_BACK,
+        type: DataType.GO_BACK_PAYLOAD,
         schema: goBackTabSchema,
-        description: 'Retroceder página',
+        description: 'Retroceder en el historial de navegación de la pestaña',
         handler: EngineTabs.prototype.handleGoBack,
       },
       {
         signal: SignalType.GO_FORWARD,
-        type: DataType.GO_FORWARD,
+        type: DataType.GO_FORWARD_PAYLOAD,
         schema: goForwardTabSchema,
-        description: 'Avanzar página',
+        description: 'Avanzar en el historial de navegación de la pestaña',
         handler: EngineTabs.prototype.handleGoForward,
       },
       {
-        signal: SignalType.RELOAD,
-        type: DataType.RELOAD,
-        schema: reloadTabSchema,
-        description: 'Recargar pestaña',
-        handler: EngineTabs.prototype.handleReload,
+        signal: SignalType.DISCARD,
+        type: DataType.DISCARD_PAYLOAD,
+        schema: discardTabSchema,
+        description: 'Descartar una pestaña para liberar memoria del sistema',
+        handler: EngineTabs.prototype.handleDiscard,
       },
       {
-        signal: SignalType.CLOSE,
-        type: DataType.CLOSE,
-        schema: closeTabSchema,
-        description: 'Cerrar pestaña',
-        handler: EngineTabs.prototype.handleClose,
+        signal: SignalType.GROUP,
+        type: DataType.GROUP_PAYLOAD,
+        schema: groupTabSchema,
+        description: 'Agrupar una o varias pestañas en un grupo de pestañas',
+        handler: EngineTabs.prototype.handleGroup,
       },
       {
-        signal: SignalType.CAPTURE,
-        type: DataType.CAPTURE,
-        schema: captureTabSchema,
-        description: 'Capturar pantalla de la pestaña activa',
-        handler: EngineTabs.prototype.handleCapture,
-      },
-      {
-        signal: SignalType.EXTRACT_DOM,
-        type: DataType.EXTRACT_DOM,
-        schema: extractDomSchema,
-        description: 'Extraer contenido semántico y enlaces del DOM',
-        handler: EngineTabs.prototype.handleExtractDom,
-      },
-      {
-        signal: SignalType.SCROLL,
-        type: DataType.SCROLL,
-        schema: scrollTabSchema,
-        description: 'Desplazar scroll en la pestaña',
-        handler: EngineTabs.prototype.handleScroll,
-      },
-      {
-        signal: SignalType.FOCUS,
-        type: DataType.FOCUS,
-        schema: focusTabSchema,
-        description: 'Enfocar pestaña y ventana en el navegador',
-        handler: EngineTabs.prototype.handleFocus,
-      },
-      {
-        signal: SignalType.OPEN_WINDOW,
-        type: DataType.OPEN_WINDOW,
-        schema: openWindowSchema,
-        description: 'Abrir nueva ventana de navegador para gestión multi-ventana',
-        handler: EngineTabs.prototype.handleOpenWindow,
-      },
-      {
-        signal: SignalType.QUERY,
-        type: DataType.QUERY,
-        schema: queryTabSchema,
-        description: 'Consultar pestañas abiertas en el navegador',
-        handler: EngineTabs.prototype.handleQuery,
-      },
-      {
-        signal: SignalType.QUERY_WINDOWS,
-        type: DataType.QUERY_WINDOWS,
-        schema: queryWindowsSchema,
-        description: 'Consultar ventanas abiertas en el navegador con sus pestañas',
-        handler: EngineTabs.prototype.handleQueryWindows,
+        signal: SignalType.UNGROUP,
+        type: DataType.UNGROUP_PAYLOAD,
+        schema: ungroupTabSchema,
+        description: 'Desagrupar una o varias pestañas',
+        handler: EngineTabs.prototype.handleUngroup,
       },
     ],
     outputs: [
-      { signal: SignalType.OPENED, type: DataType.OPENED, schema: tabInfoSchema, description: 'Pestaña abierta' },
-      { signal: SignalType.NAVIGATED, type: DataType.NAVIGATED, schema: tabInfoSchema, description: 'Pestaña navegada' },
-      { signal: SignalType.CURRENT, type: DataType.CURRENT, schema: tabInfoSchema, description: 'Datos de pestaña actual' },
-      { signal: SignalType.UPDATED, type: DataType.UPDATED, schema: tabInfoSchema, description: 'Pestaña actualizada o carga completa' },
-      { signal: SignalType.CLOSED, type: DataType.CLOSED, schema: tabClosedSchema, description: 'Pestaña cerrada' },
-      { signal: SignalType.CAPTURED, type: DataType.CAPTURED, schema: tabCapturedSchema, description: 'Captura visual realizada' },
-      { signal: SignalType.DOM_EXTRACTED, type: DataType.DOM_EXTRACTED, schema: tabDomExtractedSchema, description: 'DOM extraído' },
-      { signal: SignalType.SCROLLED, type: DataType.SCROLLED, schema: tabInfoSchema, description: 'Scroll ejecutado' },
-      { signal: SignalType.FOCUSED, type: DataType.FOCUSED, schema: tabFocusedSchema, description: 'Pestaña o ventana enfocada' },
-      { signal: SignalType.WINDOW_OPENED, type: DataType.WINDOW_OPENED, schema: windowInfoSchema, description: 'Ventana abierta' },
-      { signal: SignalType.QUERIED, type: DataType.QUERIED, schema: tabsQueriedSchema, description: 'Pestañas consultadas' },
-      { signal: SignalType.WINDOWS_QUERIED, type: DataType.WINDOWS_QUERIED, schema: windowsQueriedSchema, description: 'Ventanas consultadas' },
-      { signal: SignalType.ERROR, type: DataType.ERROR, schema: errorSchema, description: 'Error en operación de pestaña' },
+      {
+        signal: SignalType.CREATED,
+        type: DataType.CREATED_RESULT,
+        schema: tabSchema,
+        description: 'Confirmación de pestaña creada',
+      },
+      {
+        signal: SignalType.GOT,
+        type: DataType.GOT_RESULT,
+        schema: tabSchema,
+        description: 'Información de pestaña obtenida',
+      },
+      {
+        signal: SignalType.CURRENT,
+        type: DataType.CURRENT_RESULT,
+        schema: tabSchema.nullable(),
+        description: 'Información de la pestaña actual',
+      },
+      {
+        signal: SignalType.QUERIED,
+        type: DataType.QUERIED_RESULT,
+        description: 'Listado de pestañas consultadas',
+      },
+      {
+        signal: SignalType.UPDATED,
+        type: DataType.UPDATED_RESULT,
+        schema: tabSchema,
+        description: 'Confirmación de pestaña actualizada',
+      },
+      {
+        signal: SignalType.REMOVED,
+        type: DataType.REMOVED_RESULT,
+        schema: tabRemovedResultSchema,
+        description: 'Confirmación de pestañas cerradas',
+      },
+      {
+        signal: SignalType.RELOADED,
+        type: DataType.RELOADED_RESULT,
+        schema: tabReloadedResultSchema,
+        description: 'Confirmación de pestaña recargada',
+      },
+      {
+        signal: SignalType.DUPLICATED,
+        type: DataType.DUPLICATED_RESULT,
+        schema: tabSchema,
+        description: 'Confirmación de pestaña duplicada',
+      },
+      {
+        signal: SignalType.HIGHLIGHTED,
+        type: DataType.HIGHLIGHTED_RESULT,
+        schema: tabHighlightedResultSchema,
+        description: 'Confirmación de pestañas resaltadas',
+      },
+      {
+        signal: SignalType.MOVED,
+        type: DataType.MOVED_RESULT,
+        description: 'Confirmación de pestaña movida',
+      },
+      {
+        signal: SignalType.WENT_BACK,
+        type: DataType.WENT_BACK_RESULT,
+        schema: tabNavigatedHistoryResultSchema,
+        description: 'Confirmación de navegación atrás ejecutada',
+      },
+      {
+        signal: SignalType.WENT_FORWARD,
+        type: DataType.WENT_FORWARD_RESULT,
+        schema: tabNavigatedHistoryResultSchema,
+        description: 'Confirmación de navegación adelante ejecutada',
+      },
+      {
+        signal: SignalType.DISCARDED,
+        type: DataType.DISCARDED_RESULT,
+        schema: tabSchema.nullable(),
+        description: 'Confirmación de pestaña descartada',
+      },
+      {
+        signal: SignalType.GROUPED,
+        type: DataType.GROUPED_RESULT,
+        schema: tabGroupedResultSchema,
+        description: 'Confirmación de pestañas agrupadas',
+      },
+      {
+        signal: SignalType.UNGROUPED,
+        type: DataType.UNGROUPED_RESULT,
+        schema: tabUngroupedResultSchema,
+        description: 'Confirmación de pestañas desagrupadas',
+      },
+      {
+        signal: SignalType.ERROR,
+        type: DataType.ERROR_RESULT,
+        schema: tabsErrorSchema,
+        description: 'Error en operación de chrome.tabs',
+      },
+      // Eventos nativos de chrome.tabs
+      {
+        signal: SignalType.ON_CREATED,
+        type: DataType.ON_CREATED_EVENT,
+        schema: tabSchema,
+        description: 'Evento chrome.tabs.onCreated emitido por el navegador',
+      },
+      {
+        signal: SignalType.ON_UPDATED,
+        type: DataType.ON_UPDATED_EVENT,
+        schema: tabOnUpdatedEventSchema,
+        description: 'Evento chrome.tabs.onUpdated emitido por el navegador',
+      },
+      {
+        signal: SignalType.ON_MOVED,
+        type: DataType.ON_MOVED_EVENT,
+        schema: tabOnMovedEventSchema,
+        description: 'Evento chrome.tabs.onMoved emitido por el navegador',
+      },
+      {
+        signal: SignalType.ON_ACTIVATED,
+        type: DataType.ON_ACTIVATED_EVENT,
+        schema: tabOnActivatedEventSchema,
+        description: 'Evento chrome.tabs.onActivated emitido por el navegador',
+      },
+      {
+        signal: SignalType.ON_HIGHLIGHTED,
+        type: DataType.ON_HIGHLIGHTED_EVENT,
+        schema: tabOnHighlightedEventSchema,
+        description: 'Evento chrome.tabs.onHighlighted emitido por el navegador',
+      },
+      {
+        signal: SignalType.ON_DETACHED,
+        type: DataType.ON_DETACHED_EVENT,
+        schema: tabOnDetachedEventSchema,
+        description: 'Evento chrome.tabs.onDetached emitido por el navegador',
+      },
+      {
+        signal: SignalType.ON_ATTACHED,
+        type: DataType.ON_ATTACHED_EVENT,
+        schema: tabOnAttachedEventSchema,
+        description: 'Evento chrome.tabs.onAttached emitido por el navegador',
+      },
+      {
+        signal: SignalType.ON_REMOVED,
+        type: DataType.ON_REMOVED_EVENT,
+        schema: tabOnRemovedEventSchema,
+        description: 'Evento chrome.tabs.onRemoved emitido por el navegador',
+      },
+      {
+        signal: SignalType.ON_REPLACED,
+        type: DataType.ON_REPLACED_EVENT,
+        schema: tabOnReplacedEventSchema,
+        description: 'Evento chrome.tabs.onReplaced emitido por el navegador',
+      },
     ],
   };
 
-  private listening = false;
-  private managedTabId?: number;
+  private listening: boolean = false;
+
+  private readonly onCreated = (tab: chrome.tabs.Tab): void => {
+    this.pulse(SignalType.ON_CREATED, tab);
+  };
+
+  private readonly onUpdated = (
+    ...args: Parameters<Parameters<typeof chrome.tabs.onUpdated.addListener>[0]>
+  ): void => {
+    const [tabId, changeInfo, tab] = args;
+    this.pulse(SignalType.ON_UPDATED, { tabId, changeInfo, tab });
+  };
+
+  private readonly onMoved = (
+    ...args: Parameters<Parameters<typeof chrome.tabs.onMoved.addListener>[0]>
+  ): void => {
+    const [tabId, moveInfo] = args;
+    this.pulse(SignalType.ON_MOVED, { tabId, moveInfo });
+  };
+
+  private readonly onActivated = (
+    ...args: Parameters<Parameters<typeof chrome.tabs.onActivated.addListener>[0]>
+  ): void => {
+    const [activeInfo] = args;
+    this.pulse(SignalType.ON_ACTIVATED, activeInfo);
+  };
+
+  private readonly onHighlighted = (
+    ...args: Parameters<Parameters<typeof chrome.tabs.onHighlighted.addListener>[0]>
+  ): void => {
+    const [highlightInfo] = args;
+    this.pulse(SignalType.ON_HIGHLIGHTED, highlightInfo);
+  };
+
+  private readonly onDetached = (
+    ...args: Parameters<Parameters<typeof chrome.tabs.onDetached.addListener>[0]>
+  ): void => {
+    const [tabId, detachInfo] = args;
+    this.pulse(SignalType.ON_DETACHED, { tabId, detachInfo });
+  };
+
+  private readonly onAttached = (
+    ...args: Parameters<Parameters<typeof chrome.tabs.onAttached.addListener>[0]>
+  ): void => {
+    const [tabId, attachInfo] = args;
+    this.pulse(SignalType.ON_ATTACHED, { tabId, attachInfo });
+  };
+
+  private readonly onRemoved = (
+    ...args: Parameters<Parameters<typeof chrome.tabs.onRemoved.addListener>[0]>
+  ): void => {
+    const [tabId, removeInfo] = args;
+    this.pulse(SignalType.ON_REMOVED, { tabId, removeInfo });
+  };
+
+  private readonly onReplaced = (
+    ...args: Parameters<Parameters<typeof chrome.tabs.onReplaced.addListener>[0]>
+  ): void => {
+    const [addedTabId, removedTabId] = args;
+    this.pulse(SignalType.ON_REPLACED, { addedTabId, removedTabId });
+  };
 
   constructor(id: string = EngineTabs.__ID__) {
     super(id);
   }
 
+  /** Called by the UCA Core runtime when the capability is innervated. */
   protected override onInnervated(): void {
     this.start();
   }
@@ -193,528 +430,296 @@ export class EngineTabs extends Tabs {
   }
 
   public start(): void {
-    if (this.listening) return;
-    try {
-      const api = extensionApi();
-      api.tabs.onUpdated.addListener(this.onTabUpdated);
-      api.tabs.onRemoved.addListener(this.onTabRemoved);
+    if (!this.listening && typeof chrome !== 'undefined' && chrome.tabs) {
+      chrome.tabs.onCreated.addListener(this.onCreated);
+      chrome.tabs.onUpdated.addListener(this.onUpdated);
+      chrome.tabs.onMoved.addListener(this.onMoved);
+      chrome.tabs.onActivated.addListener(this.onActivated);
+      chrome.tabs.onHighlighted.addListener(this.onHighlighted);
+      chrome.tabs.onDetached.addListener(this.onDetached);
+      chrome.tabs.onAttached.addListener(this.onAttached);
+      chrome.tabs.onRemoved.addListener(this.onRemoved);
+      chrome.tabs.onReplaced.addListener(this.onReplaced);
       this.listening = true;
-    } catch {
-      // Chrome extension runtime not available (e.g. tests)
     }
   }
 
   public stop(): void {
-    if (!this.listening) return;
+    if (this.listening && typeof chrome !== 'undefined' && chrome.tabs) {
+      chrome.tabs.onCreated.removeListener(this.onCreated);
+      chrome.tabs.onUpdated.removeListener(this.onUpdated);
+      chrome.tabs.onMoved.removeListener(this.onMoved);
+      chrome.tabs.onActivated.removeListener(this.onActivated);
+      chrome.tabs.onHighlighted.removeListener(this.onHighlighted);
+      chrome.tabs.onDetached.removeListener(this.onDetached);
+      chrome.tabs.onAttached.removeListener(this.onAttached);
+      chrome.tabs.onRemoved.removeListener(this.onRemoved);
+      chrome.tabs.onReplaced.removeListener(this.onReplaced);
+      this.listening = false;
+    }
+  }
+
+  private pulseError(operation: string, error: unknown, tabId?: number): void {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`[EngineTabs] Error in operation '${operation}':`, message);
+    this.pulse(SignalType.ERROR, { operation, message, tabId });
+  }
+
+  // --- Handlers de comandos de entrada ---
+
+  private async handleCreate(signal: Signal): Promise<void> {
+    const payload = this.extractPayload<CreateTab>(signal.value) ?? {};
     try {
       const api = extensionApi();
-      api.tabs.onUpdated.removeListener(this.onTabUpdated);
-      api.tabs.onRemoved.removeListener(this.onTabRemoved);
-      this.listening = false;
-    } catch {
-      // Ignore
-    }
-  }
-
-  private readonly onTabUpdated = (
-    tabId: number,
-    changeInfo: chrome.tabs.OnUpdatedInfo,
-    tab: chrome.tabs.Tab,
-  ): void => {
-    if (this.managedTabId !== undefined && tabId !== this.managedTabId) {
-      return;
-    }
-    if (changeInfo.status === 'complete' || changeInfo.url) {
-      this.pulse(SignalType.UPDATED, {
-        tabId,
-        url: tab.url || '',
-        title: tab.title || '',
-        status: tab.status === 'complete' ? 'complete' : 'loading',
-        active: tab.active,
-        windowId: tab.windowId,
+      const tab = await api.tabs.create({
+        url: payload.url,
+        active: payload.active,
+        index: payload.index,
+        windowId: payload.windowId,
+        pinned: payload.pinned,
+        openerTabId: payload.openerTabId,
       });
+      this.pulse(SignalType.CREATED, tab);
+    } catch (err) {
+      this.pulseError('create', err);
     }
-  };
+  }
 
-  private readonly onTabRemoved = (tabId: number): void => {
-    if (this.managedTabId === tabId) {
-      this.managedTabId = undefined;
+  private async handleGet(signal: Signal): Promise<void> {
+    const payload = this.extractPayload<GetTab>(signal.value);
+    if (!payload?.tabId) {
+      this.pulseError('get', 'tabId is required');
+    } else {
+      try {
+        const api = extensionApi();
+        const tab = await api.tabs.get(payload.tabId);
+        this.pulse(SignalType.GOT, tab);
+      } catch (err) {
+        this.pulseError('get', err, payload.tabId);
+      }
     }
-    this.pulse(SignalType.CLOSED, { tabId });
-  };
+  }
 
-  private async resolveTargetTabId(requestedTabId?: number): Promise<number> {
-    if (requestedTabId !== undefined) {
-      return requestedTabId;
+  private async handleGetCurrent(_signal: Signal): Promise<void> {
+    try {
+      const api = extensionApi();
+      const tab = await api.tabs.getCurrent();
+      this.pulse(SignalType.CURRENT, tab ?? null);
+    } catch (err) {
+      this.pulseError('getCurrent', err);
     }
-    if (this.managedTabId !== undefined) {
-      return this.managedTabId;
+  }
+
+  private async handleQuery(signal: Signal): Promise<void> {
+    const payload = this.extractPayload<QueryTab>(signal.value) ?? {};
+    try {
+      const api = extensionApi();
+      const tabs = await api.tabs.query(payload as chrome.tabs.QueryInfo);
+      this.pulse(SignalType.QUERIED, tabs);
+    } catch (err) {
+      this.pulseError('query', err);
     }
-    const api = extensionApi();
-    const [activeTab] = await api.tabs.query({ active: true, currentWindow: true });
-    if (activeTab && activeTab.id !== undefined) {
-      return activeTab.id;
+  }
+
+  private async handleUpdate(signal: Signal): Promise<void> {
+    const payload = this.extractPayload<UpdateTab>(signal.value);
+    if (!payload) {
+      this.pulseError('update', 'payload is required');
+    } else {
+      try {
+        const api = extensionApi();
+        const updateProps: chrome.tabs.UpdateProperties = {};
+        if (payload.url !== undefined) updateProps.url = payload.url;
+        if (payload.active !== undefined) updateProps.active = payload.active;
+        if (payload.highlighted !== undefined) updateProps.highlighted = payload.highlighted;
+        if (payload.pinned !== undefined) updateProps.pinned = payload.pinned;
+        if (payload.muted !== undefined) updateProps.muted = payload.muted;
+        if (payload.openerTabId !== undefined) updateProps.openerTabId = payload.openerTabId;
+        if (payload.autoDiscardable !== undefined) updateProps.autoDiscardable = payload.autoDiscardable;
+
+        const tab = payload.tabId !== undefined
+          ? await api.tabs.update(payload.tabId, updateProps)
+          : await api.tabs.update(updateProps);
+        this.pulse(SignalType.UPDATED, tab);
+      } catch (err) {
+        this.pulseError('update', err, payload.tabId);
+      }
     }
-    throw new Error('No active or managed tab available');
   }
 
-  private handleOpen(signal: Signal): void {
-    const parsed = openTabSchema.safeParse(this.extractPayload(signal.value));
-    if (!parsed.success) {
-      this.fail('tabs.open', parsed.error);
-      return;
+  private async handleRemove(signal: Signal): Promise<void> {
+    const payload = this.extractPayload<RemoveTab>(signal.value);
+    if (!payload) {
+      this.pulseError('remove', 'payload is required');
+    } else {
+      try {
+        const api = extensionApi();
+        if (Array.isArray(payload.tabIds)) {
+          await api.tabs.remove(payload.tabIds);
+        } else {
+          await api.tabs.remove(payload.tabIds);
+        }
+        const tabIds = Array.isArray(payload.tabIds) ? payload.tabIds : [payload.tabIds];
+        this.pulse(SignalType.REMOVED, { tabIds });
+      } catch (err) {
+        this.pulseError('remove', err);
+      }
     }
-    void (async () => {
-      try {
-        const api = extensionApi();
-        const tab = await api.tabs.create({
-          url: parsed.data.url || 'about:blank',
-          active: parsed.data.active ?? true,
-        });
-        if (tab.id !== undefined) {
-          this.managedTabId = tab.id;
-        }
-        if (tab.windowId !== undefined) {
-          try {
-            await api.windows.update(tab.windowId, { focused: true });
-          } catch {}
-        }
-        this.pulse(SignalType.OPENED, {
-          tabId: tab.id ?? -1,
-          url: tab.url || parsed.data.url || '',
-          title: tab.title || '',
-          status: tab.status === 'complete' ? 'complete' : 'loading',
-          active: tab.active,
-          windowId: tab.windowId,
-        });
-      } catch (err) {
-        this.fail('tabs.open', err);
-      }
-    })();
   }
 
-  private handleFocus(signal: Signal): void {
-    const parsed = focusTabSchema.safeParse(this.extractPayload(signal.value));
-    if (!parsed.success) {
-      this.fail('tabs.focus', parsed.error);
-      return;
+  private async handleReload(signal: Signal): Promise<void> {
+    const payload = this.extractPayload<ReloadTab>(signal.value) ?? {};
+    try {
+      const api = extensionApi();
+      if (payload.tabId !== undefined) {
+        await api.tabs.reload(payload.tabId, { bypassCache: payload.bypassCache });
+      } else {
+        await api.tabs.reload({ bypassCache: payload.bypassCache });
+      }
+      this.pulse(SignalType.RELOADED, { tabId: payload.tabId });
+    } catch (err) {
+      this.pulseError('reload', err, payload.tabId);
     }
-    void (async () => {
-      try {
-        const api = extensionApi();
-        let targetTabId = parsed.data.tabId;
-        let targetWindowId = parsed.data.windowId;
-
-        if (targetTabId === undefined && (parsed.data.query || parsed.data.url)) {
-          const q = (parsed.data.query || parsed.data.url || '').toLowerCase();
-          const allTabs = await api.tabs.query({});
-          const matched = allTabs.find(
-            (t) => (t.url && t.url.toLowerCase().includes(q)) || (t.title && t.title.toLowerCase().includes(q))
-          );
-          if (matched && matched.id !== undefined) {
-            targetTabId = matched.id;
-            targetWindowId = matched.windowId;
-          }
-        }
-
-        if (targetTabId === undefined && targetWindowId === undefined) {
-          targetTabId = await this.resolveTargetTabId();
-        }
-
-        if (targetTabId !== undefined) {
-          const tab = await api.tabs.update(targetTabId, { active: true });
-          if (tab?.windowId !== undefined && targetWindowId === undefined) {
-            targetWindowId = tab.windowId;
-          }
-          this.managedTabId = targetTabId;
-        }
-
-        if (targetWindowId !== undefined) {
-          await api.windows.update(targetWindowId, { focused: true });
-        }
-
-        this.pulse(SignalType.FOCUSED, {
-          tabId: targetTabId,
-          windowId: targetWindowId,
-          focused: true,
-        });
-      } catch (err) {
-        this.fail('tabs.focus', err);
-      }
-    })();
   }
 
-  private handleOpenWindow(signal: Signal): void {
-    const parsed = openWindowSchema.safeParse(this.extractPayload(signal.value));
-    if (!parsed.success) {
-      this.fail('tabs.open-window', parsed.error);
-      return;
+  private async handleDuplicate(signal: Signal): Promise<void> {
+    const payload = this.extractPayload<DuplicateTab>(signal.value);
+    if (!payload?.tabId) {
+      this.pulseError('duplicate', 'tabId is required');
+    } else {
+      try {
+        const api = extensionApi();
+        const tab = await api.tabs.duplicate(payload.tabId);
+        this.pulse(SignalType.DUPLICATED, tab);
+      } catch (err) {
+        this.pulseError('duplicate', err, payload.tabId);
+      }
     }
-    void (async () => {
-      try {
-        const api = extensionApi();
-        const createData: chrome.windows.CreateData = {
-          url: parsed.data.url || 'about:blank',
-          focused: parsed.data.focused ?? true,
-          type: parsed.data.type || 'normal',
-        };
-        if (parsed.data.width) createData.width = parsed.data.width;
-        if (parsed.data.height) createData.height = parsed.data.height;
-        if (parsed.data.top) createData.top = parsed.data.top;
-        if (parsed.data.left) createData.left = parsed.data.left;
-
-        const win = await api.windows.create(createData);
-        if (!win) {
-          throw new Error('chrome.windows.create returned undefined');
-        }
-        const winId = win.id ?? -1;
-        const firstTab = win.tabs && win.tabs.length > 0 ? win.tabs[0] : undefined;
-        const tabId = firstTab?.id;
-        if (tabId !== undefined) {
-          this.managedTabId = tabId;
-        }
-
-        this.pulse(SignalType.WINDOW_OPENED, {
-          windowId: winId,
-          tabId,
-          url: parsed.data.url || firstTab?.url || '',
-          focused: win.focused ?? true,
-          type: win.type,
-        });
-      } catch (err) {
-        this.fail('tabs.open-window', err);
-      }
-    })();
   }
 
-  private handleQuery(signal: Signal): void {
-    const parsed = queryTabSchema.safeParse(this.extractPayload(signal.value));
-    const queryInfo: chrome.tabs.QueryInfo = {};
-    if (parsed.success && parsed.data) {
-      if (parsed.data.currentWindow !== undefined) queryInfo.currentWindow = parsed.data.currentWindow;
-      if (parsed.data.active !== undefined) queryInfo.active = parsed.data.active;
+  private async handleHighlight(signal: Signal): Promise<void> {
+    const payload = this.extractPayload<HighlightTab>(signal.value);
+    if (!payload) {
+      this.pulseError('highlight', 'payload is required');
+    } else {
+      try {
+        const api = extensionApi();
+        await api.tabs.highlight({
+          windowId: payload.windowId,
+          tabs: payload.tabs,
+        });
+        const tabIds = Array.isArray(payload.tabs) ? payload.tabs : [payload.tabs];
+        this.pulse(SignalType.HIGHLIGHTED, {
+          windowId: payload.windowId,
+          tabIds,
+        });
+      } catch (err) {
+        this.pulseError('highlight', err);
+      }
     }
-    void (async () => {
-      try {
-        const api = extensionApi();
-        const tabs = await api.tabs.query(queryInfo);
-        const mappedTabs: TabInfo[] = tabs.map((t) => ({
-          tabId: t.id ?? -1,
-          url: t.url || '',
-          title: t.title || '',
-          status: t.status === 'complete' ? 'complete' : 'loading',
-          active: t.active,
-          windowId: t.windowId,
-        }));
-        this.updateDisposition({
-          openTabs: mappedTabs,
-        });
-        this.pulse(SignalType.QUERIED, mappedTabs);
-      } catch (err) {
-        this.fail('tabs.query', err);
-      }
-    })();
   }
 
-  private handleQueryWindows(signal: Signal): void {
-    const parsed = queryWindowsSchema.safeParse(this.extractPayload(signal.value));
-    const populate = parsed.success && parsed.data ? parsed.data.populate : true;
-
-    void (async () => {
+  private async handleMove(signal: Signal): Promise<void> {
+    const payload = this.extractPayload<MoveTab>(signal.value);
+    if (!payload) {
+      this.pulseError('move', 'payload is required');
+    } else {
       try {
         const api = extensionApi();
-        const windows = await api.windows.getAll({ populate });
-        const mappedWindows: BrowserWindowDetail[] = windows.map((w) => ({
-          windowId: w.id ?? -1,
-          focused: Boolean(w.focused),
-          state: w.state,
-          type: w.type,
-          tabs: (w.tabs ?? []).map((t) => ({
-            tabId: t.id ?? -1,
-            url: t.url || '',
-            title: t.title || '',
-            status: t.status === 'complete' ? 'complete' : 'loading',
-            active: t.active,
-            windowId: t.windowId,
-          })),
-        }));
-        this.updateDisposition({
-          windows: mappedWindows,
-        });
-        this.pulse(SignalType.WINDOWS_QUERIED, { windows: mappedWindows });
-      } catch (err) {
-        this.fail('tabs.query-windows', err);
-      }
-    })();
-  }
-
-  private handleNavigate(signal: Signal): void {
-    const parsed = navigateTabSchema.safeParse(this.extractPayload(signal.value));
-    if (!parsed.success) {
-      this.fail('tabs.navigate', parsed.error);
-      return;
-    }
-    void (async () => {
-      try {
-        const api = extensionApi();
-        const tabId = await this.resolveTargetTabId(parsed.data.tabId);
-        const updated = await api.tabs.update(tabId, { url: parsed.data.url, active: true });
-        this.managedTabId = tabId;
-        if (updated?.windowId !== undefined) {
-          try {
-            await api.windows.update(updated.windowId, { focused: true });
-          } catch {}
-        }
-        this.pulse(SignalType.NAVIGATED, {
-          tabId,
-          url: updated?.url || parsed.data.url,
-          title: updated?.title || '',
-          status: updated?.status === 'complete' ? 'complete' : 'loading',
-          active: updated?.active,
-          windowId: updated?.windowId,
-        });
-      } catch (err) {
-        this.fail('tabs.navigate', err);
-      }
-    })();
-  }
-
-  private handleGetCurrent(signal: Signal): void {
-    const parsed = getCurrentTabSchema.safeParse(this.extractPayload(signal.value));
-    void (async () => {
-      try {
-        const api = extensionApi();
-        const tabId = await this.resolveTargetTabId(parsed.success ? parsed.data.tabId : undefined);
-        const tab = await api.tabs.get(tabId);
-        this.pulse(SignalType.CURRENT, {
-          tabId,
-          url: tab.url || '',
-          title: tab.title || '',
-          status: tab.status === 'complete' ? 'complete' : 'loading',
-          active: tab.active,
-          windowId: tab.windowId,
-        });
-      } catch (err) {
-        this.fail('tabs.get-current', err);
-      }
-    })();
-  }
-
-  private handleGoBack(signal: Signal): void {
-    const parsed = goBackTabSchema.safeParse(this.extractPayload(signal.value));
-    void (async () => {
-      try {
-        const api = extensionApi();
-        const tabId = await this.resolveTargetTabId(parsed.success ? parsed.data.tabId : undefined);
-        await api.tabs.goBack(tabId);
-        const tab = await api.tabs.get(tabId);
-        this.pulse(SignalType.NAVIGATED, {
-          tabId,
-          url: tab.url || '',
-          title: tab.title || '',
-          status: tab.status === 'complete' ? 'complete' : 'loading',
-          active: tab.active,
-          windowId: tab.windowId,
-        });
-      } catch (err) {
-        this.fail('tabs.go-back', err);
-      }
-    })();
-  }
-
-  private handleGoForward(signal: Signal): void {
-    const parsed = goForwardTabSchema.safeParse(this.extractPayload(signal.value));
-    void (async () => {
-      try {
-        const api = extensionApi();
-        const tabId = await this.resolveTargetTabId(parsed.success ? parsed.data.tabId : undefined);
-        await api.tabs.goForward(tabId);
-        const tab = await api.tabs.get(tabId);
-        this.pulse(SignalType.NAVIGATED, {
-          tabId,
-          url: tab.url || '',
-          title: tab.title || '',
-          status: tab.status === 'complete' ? 'complete' : 'loading',
-          active: tab.active,
-          windowId: tab.windowId,
-        });
-      } catch (err) {
-        this.fail('tabs.go-forward', err);
-      }
-    })();
-  }
-
-  private handleReload(signal: Signal): void {
-    const parsed = reloadTabSchema.safeParse(this.extractPayload(signal.value));
-    void (async () => {
-      try {
-        const api = extensionApi();
-        const tabId = await this.resolveTargetTabId(parsed.success ? parsed.data.tabId : undefined);
-        await api.tabs.reload(tabId, { bypassCache: parsed.success ? parsed.data.bypassCache : false });
-        const tab = await api.tabs.get(tabId);
-        this.pulse(SignalType.NAVIGATED, {
-          tabId,
-          url: tab.url || '',
-          title: tab.title || '',
-          status: tab.status === 'complete' ? 'complete' : 'loading',
-          active: tab.active,
-          windowId: tab.windowId,
-        });
-      } catch (err) {
-        this.fail('tabs.reload', err);
-      }
-    })();
-  }
-
-  private handleClose(signal: Signal): void {
-    const parsed = closeTabSchema.safeParse(this.extractPayload(signal.value));
-    void (async () => {
-      try {
-        const api = extensionApi();
-        const tabId = await this.resolveTargetTabId(parsed.success ? parsed.data.tabId : undefined);
-        await api.tabs.remove(tabId);
-        this.pulse(SignalType.CLOSED, { tabId });
-      } catch (err) {
-        this.fail('tabs.close', err);
-      }
-    })();
-  }
-
-  private handleCapture(signal: Signal): void {
-    const parsed = captureTabSchema.safeParse(this.extractPayload(signal.value));
-    void (async () => {
-      try {
-        const api = extensionApi();
-        const tabId = await this.resolveTargetTabId(parsed.success ? parsed.data.tabId : undefined);
-        const tab = await api.tabs.get(tabId);
-        const format = parsed.success ? parsed.data.format : 'jpeg';
-        const quality = parsed.success ? parsed.data.quality : 80;
-
-        const dataUrl = await api.tabs.captureVisibleTab(tab.windowId, {
-          format,
-          quality,
-        });
-
-        this.pulse(SignalType.CAPTURED, {
-          tabId,
-          dataUrl,
-          format,
-        });
-      } catch (err) {
-        this.fail('tabs.capture', err);
-      }
-    })();
-  }
-
-  private handleExtractDom(signal: Signal): void {
-    const parsed = extractDomSchema.safeParse(this.extractPayload(signal.value));
-    const maxLength = parsed.success ? parsed.data.maxLength : DEFAULT_DOM_EXTRACT_MAX_LENGTH;
-
-    void (async () => {
-      try {
-        const api = extensionApi();
-        const tabId = await this.resolveTargetTabId(parsed.success ? parsed.data.tabId : undefined);
-        const tab = await api.tabs.get(tabId);
-
-        if (!api.scripting) {
-          throw new Error('chrome.scripting API is not available');
-        }
-
-        const results = await api.scripting.executeScript({
-          target: { tabId },
-          func: (maxLen: number) => {
-            const title = document.title || '';
-            const headings: string[] = [];
-            document.querySelectorAll('h1, h2, h3').forEach((el) => {
-              const text = (el.textContent || '').trim();
-              if (text && headings.length < 25) headings.push(text);
+        const result = Array.isArray(payload.tabIds)
+          ? await api.tabs.move(payload.tabIds, {
+              index: payload.index,
+              windowId: payload.windowId,
+            })
+          : await api.tabs.move(payload.tabIds, {
+              index: payload.index,
+              windowId: payload.windowId,
             });
-
-            const links: Array<{ text: string; href: string }> = [];
-            document.querySelectorAll('a[href]').forEach((el) => {
-              const a = el as HTMLAnchorElement;
-              const text = (a.textContent || '').trim();
-              const href = a.href;
-              if (text && href && !href.startsWith('javascript:') && links.length < 35) {
-                links.push({ text: text.slice(0, 100), href });
-              }
-            });
-
-            const clone = document.body ? (document.body.cloneNode(true) as HTMLElement) : null;
-            let cleanText = '';
-            if (clone) {
-              clone.querySelectorAll('script, style, svg, noscript, nav, footer').forEach((el) => el.remove());
-              const raw = clone.innerText || clone.textContent || '';
-              cleanText = raw.replace(/\s+/g, ' ').trim().slice(0, maxLen);
-            }
-
-            return { title, headings, links, text: cleanText };
-          },
-          args: [maxLength],
-        });
-
-        const extraction = results?.[0]?.result || {
-          title: tab.title || '',
-          headings: [],
-          links: [],
-          text: '',
-        };
-
-        this.pulse(SignalType.DOM_EXTRACTED, {
-          tabId,
-          url: tab.url || '',
-          title: extraction.title || tab.title || '',
-          text: extraction.text,
-          links: extraction.links,
-          headings: extraction.headings,
-        });
+        this.pulse(SignalType.MOVED, result);
       } catch (err) {
-        this.fail('tabs.extract-dom', err);
+        this.pulseError('move', err);
       }
-    })();
+    }
   }
 
-  private handleScroll(signal: Signal): void {
-    const parsed = scrollTabSchema.safeParse(this.extractPayload(signal.value));
-    void (async () => {
+  private async handleGoBack(signal: Signal): Promise<void> {
+    const payload = this.extractPayload<GoBackTab>(signal.value) ?? {};
+    try {
+      const api = extensionApi();
+      if (payload.tabId !== undefined) {
+        await api.tabs.goBack(payload.tabId);
+      } else {
+        await api.tabs.goBack();
+      }
+      this.pulse(SignalType.WENT_BACK, { tabId: payload.tabId });
+    } catch (err) {
+      this.pulseError('goBack', err, payload.tabId);
+    }
+  }
+
+  private async handleGoForward(signal: Signal): Promise<void> {
+    const payload = this.extractPayload<GoForwardTab>(signal.value) ?? {};
+    try {
+      const api = extensionApi();
+      if (payload.tabId !== undefined) {
+        await api.tabs.goForward(payload.tabId);
+      } else {
+        await api.tabs.goForward();
+      }
+      this.pulse(SignalType.WENT_FORWARD, { tabId: payload.tabId });
+    } catch (err) {
+      this.pulseError('goForward', err, payload.tabId);
+    }
+  }
+
+  private async handleDiscard(signal: Signal): Promise<void> {
+    const payload = this.extractPayload<DiscardTab>(signal.value) ?? {};
+    try {
+      const api = extensionApi();
+      const tab = payload.tabId !== undefined
+        ? await api.tabs.discard(payload.tabId)
+        : await api.tabs.discard();
+      this.pulse(SignalType.DISCARDED, tab ?? null);
+    } catch (err) {
+      this.pulseError('discard', err, payload.tabId);
+    }
+  }
+
+  private async handleGroup(signal: Signal): Promise<void> {
+    const payload = this.extractPayload<GroupTab>(signal.value);
+    if (!payload) {
+      this.pulseError('group', 'payload is required');
+    } else {
       try {
         const api = extensionApi();
-        const tabId = await this.resolveTargetTabId(parsed.success ? parsed.data.tabId : undefined);
-        const tab = await api.tabs.get(tabId);
-        const direction = parsed.success ? parsed.data.direction : 'down';
-        const amount = parsed.success ? parsed.data.amount : 500;
-
-        if (api.scripting) {
-          await api.scripting.executeScript({
-            target: { tabId },
-            func: (dir: string, amt: number) => {
-              const delta = dir === 'up' ? -Math.abs(amt) : Math.abs(amt);
-              window.scrollBy({ top: delta, behavior: 'smooth' });
-            },
-            args: [direction, amount],
-          });
-        }
-
-        this.pulse(SignalType.SCROLLED, {
-          tabId,
-          url: tab.url || '',
-          title: tab.title || '',
-          status: tab.status === 'complete' ? 'complete' : 'loading',
-          active: tab.active,
-          windowId: tab.windowId,
+        const tabIds = (Array.isArray(payload.tabIds) ? payload.tabIds : [payload.tabIds]) as [number, ...number[]];
+        const groupId = await api.tabs.group({
+          tabIds,
+          groupId: payload.groupId,
+          createProperties: payload.createProperties,
         });
+        this.pulse(SignalType.GROUPED, { groupId });
       } catch (err) {
-        this.fail('tabs.scroll', err);
+        this.pulseError('group', err);
       }
-    })();
+    }
   }
 
-  private fail(operation: string, error: unknown): void {
-    this.pulse(SignalType.ERROR, {
-      operation,
-      message: error instanceof Error ? error.message : String(error),
-    });
+  private async handleUngroup(signal: Signal): Promise<void> {
+    const payload = this.extractPayload<UngroupTab>(signal.value);
+    if (!payload) {
+      this.pulseError('ungroup', 'payload is required');
+    } else {
+      try {
+        const api = extensionApi();
+        const tabIds = (Array.isArray(payload.tabIds) ? payload.tabIds : [payload.tabIds]) as [number, ...number[]];
+        await api.tabs.ungroup(tabIds);
+        this.pulse(SignalType.UNGROUPED, { tabIds });
+      } catch (err) {
+        this.pulseError('ungroup', err);
+      }
+    }
   }
 }
 
-export { SignalType, DataType } from '../types.mjs';
+export default EngineTabs;

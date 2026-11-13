@@ -10,6 +10,7 @@ import type {
   assistantResponseSchema,
 } from './schema.mjs';
 import type { PageActionCatalog } from '@nhiko/capability-dom/types';
+import type { NavigationSession } from '@nhiko/uca-navigation/types';
 
 export type AssistantStatus = AssistantStatusValue;
 
@@ -22,7 +23,23 @@ export interface AssistantBody {
   status: AssistantStatus;
   systemInstruction?: string;
   initialPrompts?: AssistantInitialPromptMessage[];
+  configuredPolicy?: 'auto' | 'local-only' | 'local-first' | 'remote-only';
+  configuredIntent?: 'auto' | 'fast' | 'conversational' | 'reasoning' | 'tooling' | 'private';
+  configureRequestId?: number;
+  isExploring?: boolean;
+  downloadModel?: string;
+  downloadRequestId?: number;
   sessionRequested?: boolean;
+  sessionRequestId?: number;
+  sessionRotateRequestId?: number;
+  sessionRecreateMode?: 'clone' | 'reset';
+  thinkRequestId?: number;
+  speakRequestId?: number;
+  appendRequestId?: number;
+  pendingAppendPayload?: { content: string; role: 'system' | 'user' | 'assistant' };
+  responseId?: number;
+  suitabilityCheckId?: number;
+  availableSyncId?: number;
   speechText?: string;
   thoughtPrompt?: string;
   thoughtResult?: string;
@@ -30,12 +47,22 @@ export interface AssistantBody {
   waitReason?: string;
   listenLanguage?: string;
   listenContinuous?: boolean;
+  listenDeviceId?: string;
+  hearingStartRequestId?: number;
   configuredVoiceLanguage?: string;
+  voiceSetupRequestId?: number;
   listenedTranscript?: string;
   suitability?: AssistantSuitabilityResult;
   hasIntroduced?: boolean;
   interrupted?: boolean;
   activeStreamAbortController?: AbortController | null;
+  pendingHearingLlmStream?: ReadableStream<any> | null;
+  pendingHearingUiStream?: ReadableStream<any> | null;
+  hearingStreamId?: number;
+  pendingVoiceStream?: ReadableStream<string> | null;
+  pendingPipStream?: ReadableStream<string> | null;
+  pendingHearingFeedStream?: ReadableStream<string> | null;
+  llmStreamedId?: number;
   speakingTimestamp?: number;
   spokenTimestamp?: number;
   lastVoiceError?: string;
@@ -44,6 +71,8 @@ export interface AssistantBody {
   progressResult?: AssistantProgressResult;
   pageActionCatalog?: PageActionCatalog;
   lastCall?: AssistantCallResult;
+  navigationSession?: NavigationSession;
+  navigationUrl?: string;
 }
 
 export interface AssistantDownloadPayload {

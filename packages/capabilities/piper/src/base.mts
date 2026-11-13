@@ -1113,6 +1113,7 @@ export class Piper extends Capability<PiperBody> {
         };
 
         const MAX_AUDIO_LOOKAHEAD_SEC = 2.5;
+        let lastSegmentEndedPromise: Promise<void> | null = null;
 
         const speechWritable = new WritableStream<PrefetchedPhrase>({
           write: async (item) => {
@@ -1142,6 +1143,7 @@ export class Piper extends Capability<PiperBody> {
 
               const scheduleResult = await this.schedulePcm(pcm, sampleRate);
               if (!scheduleResult || abortController.signal.aborted) return;
+              lastSegmentEndedPromise = scheduleResult.endedPromise;
 
               if (spokenPhrases.length === 0) {
                 this.pulse(SignalType.SPEAKING, {
@@ -1191,17 +1193,19 @@ export class Piper extends Capability<PiperBody> {
 
         if (abortController.signal.aborted) return;
 
-        // Esperar a que el audio programado termine de reproducirse físicamente en el DAC
+        // Esperar al fin exacto de reproducción física en DAC sin polling mediante la promesa onended del último segmento
         const audioCtx = Piper.getOrCreateAudioContext();
-        while (
+        if (
           audioCtx &&
           !abortController.signal.aborted &&
-          audioCtx.currentTime < Piper.nextScheduleTime &&
+          lastSegmentEndedPromise &&
           Piper.activeSources.size > 0
         ) {
-          const remainingSec = Piper.nextScheduleTime - audioCtx.currentTime;
-          const waitMs = Math.min(100, Math.max(20, remainingSec * 1000));
-          await new Promise((resolve) => setTimeout(resolve, waitMs));
+          const remainingMs = Math.max(0, (Piper.nextScheduleTime - audioCtx.currentTime) * 1000) + 150;
+          await Promise.race([
+            lastSegmentEndedPromise,
+            new Promise<void>((resolve) => setTimeout(resolve, remainingMs)),
+          ]);
         }
 
         if (abortController.signal.aborted) return;
@@ -1354,26 +1358,35 @@ export class Piper extends Capability<PiperBody> {
       deBox.type = 'peaking';
       deBox.frequency.value = 355;
       deBox.Q.value = 1.25;
-      deBox.gain.value = -1.4;
+      deBox.gain.value = -1.2;
 
-      // 4. Atenuación quirúrgica de resonancia metálica/robótica de vocoder HiFi-GAN (~3.15 kHz)
+      // 4. Atenuación suave del modo metálico de vocoder HiFi-GAN (~1160 Hz, -2.0 dB) sin recortar audio
+      const deScanner = audioCtx.createBiquadFilter();
+      deScanner.type = 'peaking';
+      deScanner.frequency.value = 1160;
+      deScanner.Q.value = 2.0;
+      deScanner.gain.value = -2.0;
+
+      // 5. Atenuación quirúrgica de aspereza alta (~3.35 kHz, -1.8 dB)
       const deHarsh = audioCtx.createBiquadFilter();
       deHarsh.type = 'peaking';
-      deHarsh.frequency.value = 3150;
-      deHarsh.Q.value = 1.55;
-      deHarsh.gain.value = -2.4;
+      deHarsh.frequency.value = 3350;
+      deHarsh.Q.value = 1.5;
+      deHarsh.gain.value = -1.8;
 
-      // 5. Aire sutil y dicción limpia (5.4 kHz, +0.9 dB)
-      const airShelf = audioCtx.createBiquadFilter();
-      airShelf.type = 'highshelf';
-      airShelf.frequency.value = 5400;
-      airShelf.gain.value = 0.9;
-
-      // 6. Filtro sedoso anti-aliasing / anti-roboticidad en agudos extremos (9.8 kHz)
+      // 6. Filtro anti-aliasing / anti-escáner en agudos (corte limpio a 7.9 kHz antes de resamplear a 48 kHz)
       const lowpass = audioCtx.createBiquadFilter();
       lowpass.type = 'lowpass';
-      lowpass.frequency.value = 9800;
+      lowpass.frequency.value = 7900;
       lowpass.Q.value = 0.707;
+
+      // 7. Control de dinámica y picos (oclusivas y uniformidad de sonoridad entre frases)
+      const compressor = audioCtx.createDynamicsCompressor();
+      compressor.threshold.value = -14;
+      compressor.knee.value = 12;
+      compressor.ratio.value = 3;
+      compressor.attack.value = 0.005;
+      compressor.release.value = 0.12;
 
       const inputGain = audioCtx.createGain();
       inputGain.gain.value = 1;
@@ -1381,10 +1394,11 @@ export class Piper extends Capability<PiperBody> {
       inputGain.connect(highpass);
       highpass.connect(warmBody);
       warmBody.connect(deBox);
-      deBox.connect(deHarsh);
-      deHarsh.connect(airShelf);
-      airShelf.connect(lowpass);
-      lowpass.connect(masterGain);
+      deBox.connect(deScanner);
+      deScanner.connect(deHarsh);
+      deHarsh.connect(lowpass);
+      lowpass.connect(compressor);
+      compressor.connect(masterGain);
 
       Piper.dspInputNode = inputGain;
     }
@@ -1403,7 +1417,7 @@ export class Piper extends Capability<PiperBody> {
   private async schedulePcm(
     pcm: Float32Array,
     sampleRate: number,
-  ): Promise<{ startTime: number; durationSec: number; gapMs: number } | null> {
+  ): Promise<{ startTime: number; durationSec: number; gapMs: number; endedPromise: Promise<void> } | null> {
     const audioCtx = Piper.getOrCreateAudioContext();
     if (!audioCtx) return null;
     if (audioCtx.state === 'suspended') {
@@ -1431,18 +1445,24 @@ export class Piper extends Capability<PiperBody> {
         ? Math.max(0, (now - Piper.nextScheduleTime) * 1000)
         : 0;
 
+    let resolveEnded!: () => void;
+    const endedPromise = new Promise<void>((resolve) => {
+      resolveEnded = resolve;
+    });
+
     source.onended = () => {
       Piper.activeSources.delete(source);
       try {
         source.disconnect();
       } catch {}
+      resolveEnded();
     };
 
     source.start(startTime);
     Piper.nextScheduleTime = startTime + durationSec;
     Piper.activeSources.add(source);
 
-    return { startTime, durationSec, gapMs };
+    return { startTime, durationSec, gapMs, endedPromise };
   }
 
   private async playPcm(pcm: Float32Array, sampleRate: number): Promise<void> {

@@ -13,6 +13,7 @@
   "dependencies": {
     "@nhiko/capability-media": "0.1.0",
     "@nhiko/capability-speech-recognition": "*",
-    "@nhiko/uca-explore": "1.0.0"
+    "@nhiko/uca-explore": "1.0.0",
+    "@nhiko/uca-navigation": "*"
   }
 }

@@ -1,5 +1,6 @@
 import {
   Uca,
+  onDispositionChanged,
   type Cooky,
   type Disposition,
   type Signal,
@@ -30,6 +31,7 @@ import {
   promptApiSessionCreatedResultSchema,
   promptApiInferredResultSchema,
   promptApiStreamedResultSchema,
+  promptApiQuotaResultSchema,
   promptApiErrorResultSchema,
 } from '../schema.mjs';
 import type {
@@ -40,6 +42,7 @@ import type {
   PromptApiAppendPayload,
   PromptApiSessionCreatedResult,
   PromptApiStreamedResult,
+  PromptApiQuotaResult,
 } from '../types.mjs';
 
 /**
@@ -164,6 +167,12 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         description: 'ReadableStream de inferencia en Offscreen',
       },
       {
+        signal: SignalType.QUOTA,
+        type: DataType.QUOTA_RESULT,
+        schema: promptApiQuotaResultSchema,
+        description: 'Estado de cuota de contexto de LanguageModel en Offscreen',
+      },
+      {
         signal: SignalType.ERROR,
         type: DataType.ERROR_RESULT,
         schema: promptApiErrorResultSchema,
@@ -183,7 +192,108 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
   protected override onInnervated(): void {
     super.onInnervated();
+    this.initAppendQueuePipeline();
     this.setupStorageBridgeListeners();
+  }
+
+  public override denervate(): void {
+    this.closeAppendQueuePipeline();
+    super.denervate();
+  }
+
+  private initAppendQueuePipeline(): void {
+    if (!this.body?.appendStreamController) {
+      let streamController: ReadableStreamDefaultController<PromptApiAppendPayload> | null = null;
+      const inputStream = new ReadableStream<PromptApiAppendPayload>({
+        start: (controller) => {
+          streamController = controller;
+        },
+        cancel: () => {
+          this.updateDisposition({ appendStreamController: null });
+        },
+      });
+
+      this.updateDisposition({
+        appendStreamController: streamController,
+        streamIdleResolvers: this.body?.streamIdleResolvers ?? [],
+      });
+
+      const dedupAndValidateTransform = new TransformStream<PromptApiAppendPayload, PromptApiAppendPayload>({
+        transform: async (payload, controller) => {
+          const content = typeof payload?.content === 'string' ? payload.content.trim() : '';
+          if (content) {
+            const key = `${payload.role ?? 'user'}:${content}`;
+            if (key === this.body?.lastAppendKey) {
+              console.log('[OffscreenPromptApi] 🧹 Descartando append duplicado en cola');
+            } else {
+              await this.waitUntilSessionCanAppend();
+              if (this.body?.activeSession) {
+                this.updateDisposition({ lastAppendKey: key });
+                controller.enqueue({ ...payload, content });
+              }
+            }
+          }
+        },
+      });
+
+      const appendSink = new WritableStream<PromptApiAppendPayload>({
+        write: async (payload) => {
+          await this.executePromptAppend(payload);
+        },
+      });
+
+      void inputStream
+        .pipeThrough(dedupAndValidateTransform)
+        .pipeTo(appendSink)
+        .catch((err) => {
+          console.warn('[OffscreenPromptApi] ⚠️ Pipeline de cola append finalizado con error:', err);
+        });
+    }
+  }
+
+  private closeAppendQueuePipeline(): void {
+    const controller = this.body?.appendStreamController;
+    if (controller) {
+      try {
+        controller.close();
+      } catch {
+        // Ignorar si ya está cerrado
+      }
+      this.updateDisposition({ appendStreamController: null });
+    }
+    this.notifyStreamIdle();
+  }
+
+  private enqueueAppendRequest(payload: PromptApiAppendPayload): void {
+    if (!this.body?.appendStreamController) {
+      this.initAppendQueuePipeline();
+    }
+    try {
+      this.body?.appendStreamController?.enqueue(payload);
+    } catch (err) {
+      console.warn('[OffscreenPromptApi] ⚠️ No se pudo encolar petición de append:', err);
+    }
+  }
+
+  private async waitUntilSessionCanAppend(): Promise<void> {
+    while (this.body?.isStreamingActive) {
+      await new Promise<void>((resolve) => {
+        const resolvers = this.body?.streamIdleResolvers ?? [];
+        resolvers.push(resolve);
+        this.updateDisposition({ streamIdleResolvers: resolvers });
+      });
+    }
+  }
+
+  private notifyStreamIdle(): void {
+    const resolvers = [...(this.body?.streamIdleResolvers ?? [])];
+    this.updateDisposition({
+      isStreamingActive: false,
+      streamIdleResolvers: [],
+    });
+    for (const resolve of resolvers) {
+      resolve();
+    }
   }
 
   private setupStorageBridgeListeners(): void {
@@ -225,7 +335,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     Communication.addSignalListener<PromptApiAppendPayload>(
       'prompt-api.request.append',
       (payload) => {
-        void this.executePromptAppend(payload);
+        this.enqueueAppendRequest(payload);
       },
     );
 
@@ -269,7 +379,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   private handleAppend(signal: Signal): void {
     const payload = this.extractPayload<PromptApiAppendPayload>(signal.value);
     if (payload) {
-      void this.executePromptAppend(payload);
+      this.enqueueAppendRequest(payload);
     }
   }
 
@@ -283,6 +393,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       }
       this.updateDisposition({ activeAbortController: null });
     }
+    this.notifyStreamIdle();
   }
 
   private handleDestroy(signal: Signal): void {
@@ -394,15 +505,16 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       } catch {
         // Ignorar
       }
+      const readyRes = { loaded: 100, total: 100, percentage: 100 };
       this.updateDisposition({
         activeSession: null,
         systemInstruction: undefined,
         initialPromptsSignature: undefined,
         sessionLanguage: undefined,
+        downloadProgress: 100,
+        lastProgressResult: readyRes,
+        progressEventId: (this.body?.progressEventId ?? 0) + 1,
       });
-
-      const readyRes = { loaded: 100, total: 100, percentage: 100 };
-      this.pulse(SignalType.PROGRESS, readyRes);
     } catch (err: any) {
       const errRes = {
         operation: 'download',
@@ -491,9 +603,24 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     const targetLang = this.resolveLanguage(payload.language);
     const incomingSignature = this.computeInitialPromptsSignature(payload.initialPrompts);
 
-    if (this.body?.activeSession && !payload.force) {
+    const canCloneFromBase =
+      Boolean(payload.cloneFromBase) &&
+      !payload.resetBase &&
+      Boolean(this.body?.baseSession) &&
+      typeof this.body?.baseSession?.clone === 'function' &&
+      (!payload.systemInstruction || this.body?.systemInstruction === payload.systemInstruction) &&
+      (!incomingSignature || this.body?.initialPromptsSignature === incomingSignature);
+
+    const canReuseSession =
+      !canCloneFromBase &&
+      Boolean(this.body?.activeSession) &&
+      !payload.force &&
+      !payload.resetBase &&
+      (!payload.systemInstruction || this.body?.systemInstruction === payload.systemInstruction);
+
+    if (canReuseSession) {
       console.log(
-        '[OffscreenPromptApi] ℹ️ Sesión ya activa en LanguageModel. Reutilizando instancia existente sin recrear.',
+        '[OffscreenPromptApi] ℹ️ Sesión ya activa en LanguageModel con directivas compatibles. Reutilizando instancia existente sin recrear.',
       );
       if (emitSignals) {
         const res: PromptApiSessionCreatedResult = {
@@ -501,10 +628,61 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
           timestamp: Date.now(),
           requestId: payload.requestId,
         };
-        this.pulse(SignalType.SESSION_CREATED, res);
+        this.updateDisposition({
+          lastSessionCreatedResult: res,
+          sessionCreatedEventId: (this.body?.sessionCreatedEventId ?? 0) + 1,
+        });
       }
+    } else if (canCloneFromBase) {
+      const prevActive = this.body?.activeSession;
+      const base = this.body!.baseSession;
+      if (prevActive && prevActive !== base) {
+        try {
+          prevActive.destroy?.();
+        } catch {
+          // Ignorar error al destruir sesión activa previa
+        }
+      }
+
+      console.log('[OffscreenPromptApi] 🧬 Clonando sesión limpia desde baseSession inmaculada...');
+      const clonedSession = await base.clone();
+      this.attachQuotaListener(clonedSession);
+
+      const sessionCreatedRes: PromptApiSessionCreatedResult | undefined = emitSignals
+        ? {
+            created: true,
+            timestamp: Date.now(),
+            requestId: payload.requestId,
+          }
+        : undefined;
+
+      this.updateDisposition({
+        activeSession: clonedSession,
+        lastAppendKey: null,
+        ...(sessionCreatedRes
+          ? {
+              lastSessionCreatedResult: sessionCreatedRes,
+              sessionCreatedEventId: (this.body?.sessionCreatedEventId ?? 0) + 1,
+            }
+          : {}),
+      });
     } else {
-      this.destroyActiveSession();
+      const prevActive = this.body?.activeSession;
+      const prevBase = this.body?.baseSession;
+      if (prevActive) {
+        try {
+          prevActive.destroy?.();
+        } catch {
+          // Ignorar error al destruir sesión previa
+        }
+      }
+      if (prevBase && prevBase !== prevActive) {
+        try {
+          prevBase.destroy?.();
+        } catch {
+          // Ignorar error al destruir baseSession previa
+        }
+      }
 
       const lmApi = this.getLanguageModelApi();
       if (!lmApi?.create) {
@@ -527,10 +705,10 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         fewShotCount: fewShotTurns.length,
       });
 
-      let sessionInstance: any;
+      let baseSession: any;
       if (fewShotTurns.length > 0) {
         try {
-          sessionInstance = await lmApi.create({
+          baseSession = await lmApi.create({
             ...baseOptions,
             systemPrompt: payload.systemInstruction,
             initialPrompts: fewShotTurns,
@@ -543,30 +721,34 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
                 : []),
               ...fewShotTurns,
             ];
-            sessionInstance = await lmApi.create({
+            baseSession = await lmApi.create({
               ...baseOptions,
               initialPrompts: combinedInitialPrompts,
             });
           } catch {
-            sessionInstance = await lmApi.create({
+            baseSession = await lmApi.create({
               ...baseOptions,
               systemPrompt: payload.systemInstruction,
             });
           }
         }
       } else {
-        sessionInstance = await lmApi.create({
+        baseSession = await lmApi.create({
           ...baseOptions,
           systemPrompt: payload.systemInstruction,
         });
       }
 
+      const sessionInstance =
+        typeof baseSession.clone === 'function' ? await baseSession.clone() : baseSession;
+      this.attachQuotaListener(sessionInstance);
+
       // Warmup aislado sobre un clon desechable para precalentar GPU/Metal y KV-Cache
-      // sin dejar ningún turno fantasma (' ') en el historial de activeSession.
+      // sin dejar ningún turno fantasma (' ') en el historial de activeSession ni baseSession.
       try {
         console.log('[OffscreenPromptApi] 🔥 Calentando sesión de LanguageModel sobre clon efímero...');
-        if (typeof sessionInstance.clone === 'function') {
-          const warmClone = await sessionInstance.clone();
+        if (typeof baseSession.clone === 'function') {
+          const warmClone = await baseSession.clone();
           try {
             if (typeof warmClone.append === 'function') {
               await warmClone.append([{ role: 'user', content: 'Hola' }]);
@@ -584,21 +766,27 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         console.warn('[OffscreenPromptApi] Advertencia en warmup de sesión:', warmupErr);
       }
 
+      const sessionCreatedRes: PromptApiSessionCreatedResult | undefined = emitSignals
+        ? {
+            created: true,
+            timestamp: Date.now(),
+            requestId: payload.requestId,
+          }
+        : undefined;
+
       this.updateDisposition({
         activeSession: sessionInstance,
+        baseSession,
         systemInstruction: payload.systemInstruction,
         initialPromptsSignature: incomingSignature,
         sessionLanguage: targetLang,
+        ...(sessionCreatedRes
+          ? {
+              lastSessionCreatedResult: sessionCreatedRes,
+              sessionCreatedEventId: (this.body?.sessionCreatedEventId ?? 0) + 1,
+            }
+          : {}),
       });
-
-      if (emitSignals) {
-        const res: PromptApiSessionCreatedResult = {
-          created: true,
-          timestamp: Date.now(),
-          requestId: payload.requestId,
-        };
-        this.pulse(SignalType.SESSION_CREATED, res);
-      }
     }
   }
 
@@ -622,7 +810,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     }
   }
 
-  private renewAbortController(): AbortController {
+  private abortPreviousController(): AbortController {
     if (this.body?.activeAbortController) {
       try {
         this.body.activeAbortController.abort();
@@ -630,15 +818,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         // Ignorar
       }
     }
-    const controller = new AbortController();
-    this.updateDisposition({ activeAbortController: controller });
-    return controller;
-  }
-
-  private cleanupAbortController(controller: AbortController | null): void {
-    if (this.body?.activeAbortController === controller) {
-      this.updateDisposition({ activeAbortController: null });
-    }
+    return new AbortController();
   }
 
   private resolveStreamingOptions(
@@ -661,8 +841,24 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     prompt: string,
     options: Record<string, unknown>,
   ): ReadableStream<string> {
-    const stream = this.body!.activeSession.promptStreaming(prompt, options);
-    return stream;
+    const rawStream = this.body!.activeSession.promptStreaming(prompt, options);
+    let chunkCount = 0;
+    let totalChars = 0;
+
+    const loggingStream = new TransformStream<string, string>({
+      transform(chunk, controller) {
+        chunkCount++;
+        const str = String(chunk ?? '');
+        totalChars += str.length;
+        console.log(`[OffscreenPromptApi] 📥 Chunk #${chunkCount} (${str.length} chars, acumulado: ${totalChars}): "${str.slice(0, 100)}"`);
+        controller.enqueue(chunk);
+      },
+      flush() {
+        console.log(`[OffscreenPromptApi] 🏁 Stream nativo completado. Total chunks: ${chunkCount}, Total caracteres: ${totalChars}`);
+      },
+    });
+
+    return rawStream.pipeThrough(loggingStream);
   }
 
   private async handleStreamError(
@@ -673,10 +869,14 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     if (err?.name === 'AbortError' || abortSignal?.aborted) {
       console.log('[OffscreenPromptApi] ⏹️ Stream de Prompt API abortado intencionadamente.');
     } else {
+      const errDetail = err instanceof Error || err?.name
+        ? `${err?.name ?? 'Error'}: ${err?.message ?? String(err)}`
+        : String(err);
+      console.error(`[OffscreenPromptApi] ❌ Error durante streaming nativo en Prompt API (${errDetail}):`, err);
       const errRes = {
         operation: 'stream',
         message: err?.message ?? 'Error durante streaming en Prompt API',
-        code: 'STREAM_FAILED',
+        code: err?.name || 'STREAM_FAILED',
         requestId,
       };
       this.pulse(SignalType.ERROR, errRes);
@@ -727,6 +927,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         } catch {
           await this.body.activeSession.append({ role: payload.role ?? 'user', content: payload.content });
         }
+        this.emitQuotaSnapshot(false);
       }
     } catch (err: any) {
       console.warn('[OffscreenPromptApi] Error ejecutando append en session:', err);
@@ -744,36 +945,157 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
     try {
       this.assertActiveSession();
-      abortController = this.renewAbortController();
+      abortController = this.abortPreviousController();
 
       console.log('[OffscreenPromptApi] 🚀 Despachando promptStreaming nativo con prompt:', payload.prompt);
       const options = this.resolveStreamingOptions(payload, abortController.signal);
-      const stream = this.dispatchNativeStream(payload.prompt, options);
+      abortController.signal.addEventListener('abort', () => this.notifyStreamIdle(), { once: true });
+      const rawStream = this.dispatchNativeStream(payload.prompt, options);
+      const reader = rawStream.getReader();
+      const stream = new ReadableStream<string>({
+        pull: async (controller) => {
+          try {
+            const { done, value } = await reader.read();
+            if (done) {
+              this.notifyStreamIdle();
+              this.emitQuotaSnapshot(false);
+              controller.close();
+            } else {
+              controller.enqueue(value);
+            }
+          } catch (err: any) {
+            this.notifyStreamIdle();
+            await this.handleStreamError(err, payload.requestId, abortController?.signal);
+            controller.error(err);
+          }
+        },
+        cancel: async (reason) => {
+          this.notifyStreamIdle();
+          await reader.cancel(reason).catch(() => {});
+        },
+      });
 
       const streamedRes: PromptApiStreamedResult = {
         stream,
         requestId: payload.requestId,
       };
-      this.pulse(SignalType.STREAMED, streamedRes);
+      this.updateDisposition({
+        isStreamingActive: true,
+        activeAbortController: abortController,
+        pendingStreamedResult: streamedRes,
+        streamedEventId: (this.body?.streamedEventId ?? 0) + 1,
+      });
     } catch (err: any) {
+      this.notifyStreamIdle();
       await this.handleStreamError(err, payload.requestId, abortController?.signal);
-    } finally {
-      this.cleanupAbortController(abortController);
+    }
+  }
+
+  @onDispositionChanged<number>('progressEventId')
+  private onProgressEventIdChanged(eventId?: number): void {
+    if (eventId && this.body?.lastProgressResult) {
+      this.pulse(SignalType.PROGRESS, this.body.lastProgressResult);
+    }
+  }
+
+  @onDispositionChanged<number>('sessionCreatedEventId')
+  private onSessionCreatedEventIdChanged(eventId?: number): void {
+    if (eventId && this.body?.lastSessionCreatedResult) {
+      this.pulse(SignalType.SESSION_CREATED, this.body.lastSessionCreatedResult);
+    }
+  }
+
+  @onDispositionChanged<number>('streamedEventId')
+  private onStreamedEventIdChanged(eventId?: number): void {
+    if (eventId && this.body?.pendingStreamedResult) {
+      this.pulse(SignalType.STREAMED, this.body.pendingStreamedResult);
+    }
+  }
+
+  @onDispositionChanged<number>('quotaEventId')
+  private onQuotaEventIdChanged(eventId?: number): void {
+    if (eventId && this.body?.lastQuotaResult) {
+      this.pulse(SignalType.QUOTA, this.body.lastQuotaResult);
+    }
+  }
+
+  private attachQuotaListener(session: any): void {
+    if (typeof session?.addEventListener === 'function') {
+      const onOverflow = () => {
+        console.warn('[OffscreenPromptApi] ⚠️ Evento quotaoverflow/contextoverflow detectado en LanguageModel');
+        this.emitQuotaSnapshot(true, session);
+      };
+      session.addEventListener('quotaoverflow', onOverflow);
+      session.addEventListener('contextoverflow', onOverflow);
+    }
+  }
+
+  private emitQuotaSnapshot(overflow: boolean, targetSession?: any): void {
+    const session = targetSession ?? this.body?.activeSession;
+    if (session) {
+      const inputUsage = Number(session.inputUsage ?? session.contextUsage ?? session.tokensSoFar ?? 0);
+      const inputQuota = Number(session.inputQuota ?? session.contextWindow ?? session.maxTokens ?? 0);
+      const ratio = inputQuota > 0 ? inputUsage / inputQuota : 0;
+
+      if (inputQuota > 0) {
+        console.log(
+          `[OffscreenPromptApi] 📊 Cuota de sesión: ${inputUsage} / ${inputQuota} tokens (${Math.round(ratio * 100)}%)`,
+        );
+      }
+
+      if (overflow || (inputQuota > 0 && ratio >= 0.8)) {
+        const quotaRes: PromptApiQuotaResult = {
+          inputUsage,
+          inputQuota,
+          ratio,
+          overflow,
+          timestamp: Date.now(),
+        };
+        this.updateDisposition({
+          lastQuotaResult: quotaRes,
+          quotaEventId: (this.body?.quotaEventId ?? 0) + 1,
+        });
+      }
     }
   }
 
   private destroyActiveSession(): void {
-    if (this.body?.activeSession) {
+    const resolvers = [...(this.body?.streamIdleResolvers ?? [])];
+    for (const resolve of resolvers) {
+      resolve();
+    }
+    const prevActive = this.body?.activeSession;
+    const prevBase = this.body?.baseSession;
+    if (prevActive) {
       try {
-        this.body.activeSession.destroy?.();
+        prevActive.destroy?.();
       } catch {
         // Ignorar error al destruir
       }
+    }
+    if (prevBase && prevBase !== prevActive) {
+      try {
+        prevBase.destroy?.();
+      } catch {
+        // Ignorar error al destruir baseSession
+      }
+    }
+    if (prevActive || prevBase) {
       this.updateDisposition({
         activeSession: null,
+        baseSession: null,
         systemInstruction: undefined,
         initialPromptsSignature: undefined,
         sessionLanguage: undefined,
+        lastAppendKey: null,
+        isStreamingActive: false,
+        streamIdleResolvers: [],
+      });
+    } else {
+      this.updateDisposition({
+        lastAppendKey: null,
+        isStreamingActive: false,
+        streamIdleResolvers: [],
       });
     }
   }

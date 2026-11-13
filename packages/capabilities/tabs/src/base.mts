@@ -1,14 +1,17 @@
 import { Capability, type Disposition } from '@christian-marino-alvarez/uca-core';
-import type { Body } from './types.mts';
+import type { TabsBody } from './types.mts';
+import { __ID__, AIM } from './constants.mts';
 
-/** Common base: scope-specific subclasses declare only supported operations. */
-export class Tabs extends Capability<Body> {
-  static readonly __ID__: string = 'tabs';
-  static readonly AIM: string =
-    'Gestionar las pestañas, navegación web y extracción del DOM del navegador';
+/**
+ * Base abstracta para la capability Tabs (`@nhiko/capability-tabs`).
+ * Facade de la API `chrome.tabs` para gestión y observación de pestañas en extensiones.
+ */
+export class Tabs extends Capability<TabsBody> {
+  static readonly __ID__: string = __ID__;
+  static readonly AIM: string = AIM;
 
-  static override disposition: Disposition<Body> = {
-    aim: { description: Tabs.AIM, body: {} },
+  static override disposition: Disposition<TabsBody> = {
+    aim: { description: AIM, body: {} },
     reactTo: [],
     inputs: [],
     outputs: [],
@@ -19,7 +22,6 @@ export class Tabs extends Capability<Body> {
   }
 }
 
-export { SignalType, DataType } from './types.mjs';
-export * from './schema.mjs';
+export { SignalType, DataType } from './types.mts';
+export * from './schema.mts';
 export * from './constants.mts';
-

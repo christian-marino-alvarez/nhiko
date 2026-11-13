@@ -92,6 +92,8 @@ export const llmCreateSessionPayloadSchema = z.object({
   temperature: z.number().min(0).max(2).optional(),
   topK: z.number().positive().optional(),
   force: z.boolean().optional(),
+  cloneFromBase: z.boolean().optional(),
+  resetBase: z.boolean().optional(),
 });
 
 export const llmInferPayloadSchema = z.object({
@@ -208,6 +210,14 @@ export const llmToolCallResultSchema = z.object({
 
 export const llmTokensResultSchema = z.object({
   usage: llmTokenUsageSchema,
+});
+
+export const llmQuotaResultSchema = z.object({
+  inputUsage: z.number(),
+  inputQuota: z.number(),
+  ratio: z.number(),
+  overflow: z.boolean(),
+  timestamp: z.number(),
 });
 
 export const llmErrorResultSchema = z.object({

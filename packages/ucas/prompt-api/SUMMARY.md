@@ -30,6 +30,7 @@
 - `SignalType.SESSION_CREATED` = `"prompt-api.session-created"`
 - `SignalType.INFERRED` = `"prompt-api.inferred"`
 - `SignalType.STREAMED` = `"prompt-api.streamed"`
+- `SignalType.QUOTA` = `"prompt-api.quota"`
 - `SignalType.ERROR` = `"prompt-api.error"`
 - `communication.set`: Sincronización en Session Storage
 
@@ -47,6 +48,7 @@
 - `DataType.SESSION_CREATED_RESULT` = `"prompt-api.session-created.result"`
 - `DataType.INFERRED_RESULT` = `"prompt-api.inferred.result"`
 - `DataType.STREAMED_RESULT` = `"prompt-api.streamed.result"`
+- `DataType.QUOTA_RESULT` = `"prompt-api.quota.result"`
 - `DataType.ERROR_RESULT` = `"prompt-api.error.result"`
 
 ## Disposition Inputs (`inputs`)
@@ -69,6 +71,7 @@
 | `SignalType.SESSION_CREATED` | `DataType.SESSION_CREATED_RESULT` | `promptApiSessionCreatedResultSchema` | Confirmación de sesión de LanguageModel creada |
 | `SignalType.INFERRED` | `DataType.INFERRED_RESULT` | `promptApiInferredResultSchema` | Texto generado de respuesta completa |
 | `SignalType.STREAMED` | `DataType.STREAMED_RESULT` | `promptApiStreamedResultSchema` | ReadableStream emitido directamente para que el LLM lo consuma |
+| `SignalType.QUOTA` | `DataType.QUOTA_RESULT` | `promptApiQuotaResultSchema` | Estado de cuota (`inputUsage`/`inputQuota`/`ratio`/`overflow`) al superar el 80% o dispararse `quotaoverflow` |
 | `SignalType.ERROR` | `DataType.ERROR_RESULT` | `promptApiErrorResultSchema` | Notificación de error en la API |
 | `communication.set` | `CommunicationDataType.SET_PAYLOAD` | - | Sincronización en Session Storage |
 
@@ -81,7 +84,7 @@
 - `sessionLanguage`: `string`
 - `activeAbortController`: `AbortController | null`
 - `lastError`: `{ operation: string, message: string, code?: string }`
-- **Invariante Cero Variables de Clase**: En cumplimiento estricto de la arquitectura UCA, ni `OffscreenPromptApiUca` ni `PromptApiUca` poseen propiedades o variables de instancia privadas; toda la data de estado reside en `disposition.aim.body` y se muta mediante `this.updateDisposition`.
+- **Invariante Cero Variables de Clase y 1 Handler = 1 Pulso**: En cumplimiento estricto de la arquitectura UCA, ni `OffscreenPromptApiUca` ni `PromptApiUca` poseen propiedades o variables de instancia privadas; toda la data de estado (`progressEventId`, `sessionCreatedEventId`, `streamedEventId`, `activeSession`, `activeAbortController`, etc.) reside en `disposition.aim.body` y se muta mediante una única llamada atómica `this.updateDisposition`, delegando la emisión de `prompt-api.progress`, `prompt-api.session-created` y `prompt-api.streamed` a decoradores `@onDispositionChanged` sin mezclar `updateDisposition` y `this.pulse` en el mismo método.
 
 ## Scopes
 - **`./engine` (`PromptApiUca`)**:
@@ -91,8 +94,8 @@
 - **`./engine/offscreen` (`OffscreenPromptApiUca`)**:
   - Se ejecuta en el contexto DOM del documento offscreen con acceso nativo a `window.ai.languageModel`.
   - Cataloga `Communication`.
-  - **Fachada Delgada (Thin Facade) sin Colas de Serialización Internas**: `OffscreenPromptApiUca` actúa estrictamente como fachada directa sobre el driver nativo de `LanguageModel`. No implementa colas de promesas ni bloqueos artificiales (`queueSessionOp`, `sessionOpChain`), permitiendo la creación concurrente de sesiones en paralelo y delegando cualquier política de control u orquestación a capas superiores (`LlmUca`, `AssistantUca`).
-  - **Sesión Única Persistente Creada en Step 1 y Reutilización Permanente**: La sesión de `LanguageModel` se crea y calienta deterministamente en Step 1 con su `systemPrompt` idiomático e `initialPrompts`, permaneciendo abierta y reutilizándose permanentemente en todas las inferencias y streams (`executePromptStream`, `executePromptInfer`), erradicando re-creaciones y warmups redundantes en cada turno.
+  - **Cola Web Streams de `append` (`ReadableStream` + `TransformStream` + `WritableStream`)**: `handleAppend` y `prompt-api.request.append` encolan peticiones en un `ReadableStream<PromptApiAppendPayload>` cuyo `TransformStream` descarta duplicados (`role + content`) y espera a que `activeSession` esté libre (sin `promptStreaming` activo) antes de ejecutar `activeSession.append(...)` en el `WritableStream` consumidor.
+  - **Gestión de `baseSession`, clonación (`clone()`) y monitoreo de cuota**: Mantiene una `baseSession` inmaculada (con `systemPrompt` + `initialPrompts`) y opera sobre un clon `activeSession`. Ante `create-session` con `cloneFromBase: true`, destruye la `activeSession` previa y clona instantáneamente desde `baseSession` sin re-parsear el prompt de sistema; con `resetBase: true` (cambio de fase Setup → Exploración) destruye ambas y crea una base limpia. Tras cada stream/`append` y ante eventos `quotaoverflow`/`contextoverflow`, inspecciona `inputUsage`/`inputQuota` y emite `prompt-api.quota` si `ratio >= 0.80` o hay overflow.
   - Crea sesiones, monitorea el evento `downloadprogress` y ejecuta `prompt()` y `promptStreaming()`, soportando cancelación y aborto reactivo inmediato mediante `AbortController` nativo al recibir `prompt-api.abort`.
   - Persiste y publica las respuestas en Session Storage y en su bus de señales.
 - **`./pages` (`PagePromptApiUca`)**:

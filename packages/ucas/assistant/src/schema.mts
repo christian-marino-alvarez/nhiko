@@ -254,8 +254,29 @@ export const assistantResponseSchema = z.object({
 });
 
 /**
- * Esquema JSON canónico para responseConstraint de Gemini Nano (Chrome Prompt API).
- * Formato estándar JSON Schema estricto requerido por el compilador de gramáticas GBNF en Chromium.
+ * Esquema JSON canónico para fases previas al modo exploración (onboarding / setup).
+ * Restringe la salida exclusivamente a `speech` y `chat` sin habilitar `actions` / tools.
+ */
+export const ASSISTANT_ONBOARDING_JSON_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  properties: {
+    speech: {
+      type: 'string',
+      description: 'Habla oral limpia sin markdown ni cifras',
+    },
+    chat: {
+      type: 'string',
+      description: 'Resumen visual conciso en Markdown',
+    },
+  },
+  required: ['speech', 'chat'],
+  additionalProperties: false,
+};
+
+/**
+ * Esquema JSON canónico para responseConstraint de Gemini Nano (Chrome Prompt API) a partir de modo exploración.
+ * Formato estándar JSON Schema estricto requerido por el compilador de gramáticas GBNF en Chromium,
+ * haciendo obligatoria la propiedad `actions` para ejecutar tools cuando proceda.
  */
 export const ASSISTANT_RESPONSE_JSON_SCHEMA: Record<string, unknown> = {
   type: 'object',
@@ -279,6 +300,8 @@ export const ASSISTANT_RESPONSE_JSON_SCHEMA: Record<string, unknown> = {
             properties: {
               query: { type: 'string' },
               url: { type: 'string' },
+              target: { type: 'string' },
+              tabId: { type: 'number' },
               type: { type: 'string' },
               direction: { type: 'string' },
               amount: { type: 'number' },
@@ -294,7 +317,7 @@ export const ASSISTANT_RESPONSE_JSON_SCHEMA: Record<string, unknown> = {
       },
     },
   },
-  required: ['speech', 'chat'],
+  required: ['speech', 'chat', 'actions'],
   additionalProperties: false,
 };
 

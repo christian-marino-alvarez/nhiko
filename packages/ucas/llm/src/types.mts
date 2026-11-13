@@ -97,7 +97,12 @@ export interface LlmBody {
   temperature?: number;
   topK?: number;
   sessionRequested?: boolean;
+  sessionCreationId?: number;
+  forceRecreateSession?: boolean;
+  cloneFromBaseSession?: boolean;
+  resetBaseSession?: boolean;
   sessionCreated?: boolean;
+  pendingStreamPrompt?: string;
   downloadProgress?: number;
   downloadLoaded?: number;
   downloadTotal?: number;
@@ -110,6 +115,7 @@ export interface LlmBody {
   hasActiveSession?: boolean;
   isCreatingSession?: boolean;
   activeStreamExecutionId?: number;
+  cancelExecutionId?: number;
   activePromptApiStreamReader?: ReadableStreamDefaultReader<string> | null;
   responseConstraint?: Record<string, unknown>;
   omitResponseConstraintInput?: boolean;
@@ -146,6 +152,8 @@ export interface LlmCreateSessionPayload {
   temperature?: number;
   topK?: number;
   force?: boolean;
+  cloneFromBase?: boolean;
+  resetBase?: boolean;
 }
 
 export interface LlmInferPayload {
@@ -251,6 +259,14 @@ export interface LlmToolCallResult {
 
 export interface LlmTokensResult {
   usage: LlmTokenUsage;
+}
+
+export interface LlmQuotaResult {
+  inputUsage: number;
+  inputQuota: number;
+  ratio: number;
+  overflow: boolean;
+  timestamp: number;
 }
 
 export interface LlmErrorResult {

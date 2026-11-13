@@ -29,6 +29,7 @@ export const SignalType = {
   SESSION_CREATED: 'prompt-api.session-created',
   INFERRED: 'prompt-api.inferred',
   STREAMED: 'prompt-api.streamed',
+  QUOTA: 'prompt-api.quota',
   ERROR: 'prompt-api.error',
 } as const;
 
@@ -47,6 +48,7 @@ export const DataType = {
   SESSION_CREATED_RESULT: 'prompt-api.session-created.result',
   INFERRED_RESULT: 'prompt-api.inferred.result',
   STREAMED_RESULT: 'prompt-api.streamed.result',
+  QUOTA_RESULT: 'prompt-api.quota.result',
   ERROR_RESULT: 'prompt-api.error.result',
 } as const;
 

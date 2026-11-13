@@ -12,6 +12,7 @@
 - `Browser` (`@nhiko/capability-browser/engine`)
 - `Communication` (`@nhiko/capability-communication/engine`)
 - `EngineRuntime` (`@nhiko/capability-runtime/engine`)
+- `EngineNavigationUca` (`@nhiko/uca-navigation/engine`)
 - `EngineDom` (`@nhiko/capability-dom/engine`)
 
 ### In Pages context (`PageAppUca` in `src/pages/index.mts`):
@@ -44,8 +45,8 @@
 - `setup.event`: Evento del usuario en Setup (`start-download`, `continue-step2`, `explore`), coordinando acciones con Assistant y transiciones
 - `setup.request-mic`: Recibe la solicitud de autorización de micrófono emitida desde `SetupUca` tras interacción del usuario y delega a `media.request` incluyendo `selectedDeviceId` si fue elegido
 - `setup.select-device`: Recibe la selección de micrófono preferido desde Setup y sincroniza en Communication, emitiendo `assistant.think` (`cambio_microfono`) tanto en el Paso 2 (reconociendo la elección en el selector antes de conceder permisos) como con micrófono ya concedido para que Nhiko confirme la selección oralmente
-- `explore.rendered`: Notifica que la página de exploración se ha renderizado
-- `explore.pip-opened`: Notifica apertura de ventana Document PiP desde `ExploreUca` para coordinar bienvenida oral
+- `explore.rendered`: Notifica que la página de exploración se ha renderizado; si la sesión del asistente aún no estaba activa en frío (`!modelReady` y `!isExploreWarmupRequested`), muta `isExploreWarmupRequested: true` en la disposición para que `@onDispositionEqual('isExploreWarmupRequested', true)` despache `assistant.prepare` respetando estrictamente 1 Handler = 1 Pulso y Single Return en toda `PageAppUca`
+- `explore.pip-opened`: Notifica apertura de ventana Document PiP desde `ExploreUca` para coordinar bienvenida oral como compañero y asesor inmobiliario
 - `explore.pip-closed`: Notifica cierre de ventana Document PiP desde `ExploreUca` para coordinar locución oral
 - `explore.event`: Notifica eventos de interacción en exploración
 - `media.status`: Recibe el estado de permisos y dispositivos de hardware desde Capability Media
@@ -71,7 +72,7 @@
   - Al entrar en `step: 'onboarding'`, emite `onboarding.render`.
   - Al completar Onboarding (`onboarding.event`), transiciona a `step: 'setup'` y emite `setup.render`.
   - Al completar Setup (`setup.event` con `action: 'explore'`), transiciona a `step: 'explore'` persistiendo `nhiko.setup.completed`, sincronizando la escucha activa (`assistant.listen`) y el modo de exploración (`navigation.exploring: true`) en Session Storage vía `Communication`, y emitiendo `explore.render`.
-- **Persistencia de sesión**: `PageAppUca` almacena `nhiko.setup.completed` en `localStorage` y en Session Storage al alcanzar el estado listo. Al pulsar el icono de la extensión en la barra de herramientas o recargar la página, se monta directamente en la página de exploración (`step: 'explore'`) emitiendo `explore.render` sin forzar al usuario a pasar nuevamente por onboarding o descargas.
+- **Persistencia de sesión y verificación de permisos al inicio**: `PageAppUca` almacena `nhiko.setup.completed` en `localStorage` y en Session Storage al alcanzar el estado listo. Al pulsar el icono de la extensión en la barra de herramientas o recargar la página, consulta `media.query` sin activar diálogos intrusivos: si el permiso de micrófono sigue `'granted'`, se monta directamente en la página de inicio/exploración (`step: 'explore'` -> `explore.render`); si el permiso fue revocado o está pendiente, retoma Setup directamente en el **Paso 2 (Acceso al micrófono)** (`resumeFromMicStep: true`, `stepModelDone: true`, `SetupStatus.MIC_STEPPER`, preparando Assistant en segundo plano hacia `continuar_paso2`).
 
 ## Emitted Signals
 - `RuntimeSignalType.OPEN_PAGE` (`"runtime.open-page"`): Opens `app/pages/index.html` on first install / icon click

@@ -29,6 +29,7 @@ import {
   promptApiSessionCreatedResultSchema,
   promptApiInferredResultSchema,
   promptApiStreamedResultSchema,
+  promptApiQuotaResultSchema,
   promptApiErrorResultSchema,
 } from '../schema.mjs';
 import type {
@@ -42,6 +43,7 @@ import type {
   PromptApiSessionCreatedResult,
   PromptApiInferredResult,
   PromptApiStreamedResult,
+  PromptApiQuotaResult,
   PromptApiErrorResult,
 } from '../types.mjs';
 
@@ -166,6 +168,12 @@ export class PromptApiUca extends Uca<PromptApiBody> {
         description: 'ReadableStream emitido desde Offscreen',
       },
       {
+        signal: SignalType.QUOTA,
+        type: DataType.QUOTA_RESULT,
+        schema: promptApiQuotaResultSchema,
+        description: 'Estado de cuota de contexto de LanguageModel reportado por Offscreen',
+      },
+      {
         signal: SignalType.ERROR,
         type: DataType.ERROR_RESULT,
         schema: promptApiErrorResultSchema,
@@ -221,6 +229,13 @@ export class PromptApiUca extends Uca<PromptApiBody> {
       'prompt-api.streamed',
       (res) => {
         this.pulse(SignalType.STREAMED, res);
+      },
+    );
+
+    Communication.addSignalListener<PromptApiQuotaResult>(
+      'prompt-api.quota',
+      (res) => {
+        this.pulse(SignalType.QUOTA, res);
       },
     );
 

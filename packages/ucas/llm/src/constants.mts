@@ -94,6 +94,7 @@ export const SignalType = {
   CREATE_SESSION: 'llm.create-session',
   INFER: 'llm.infer',
   STREAM: 'llm.stream',
+  APPEND: 'llm.append',
   TOOL_RESULT: 'llm.tool-result',
   CANCEL: 'llm.cancel',
   CLEAR: 'llm.clear',
@@ -108,6 +109,7 @@ export const SignalType = {
   STREAMED: 'llm.streamed',
   CALL: 'llm.call',
   TOKENS: 'llm.tokens',
+  QUOTA: 'llm.quota',
   ERROR: 'llm.error',
 } as const;
 
@@ -118,6 +120,7 @@ export const DataType = {
   CREATE_SESSION_PAYLOAD: 'llm.create-session.payload',
   INFER_PAYLOAD: 'llm.infer.payload',
   STREAM_PAYLOAD: 'llm.stream.payload',
+  APPEND_PAYLOAD: 'llm.append.payload',
   TOOL_RESULT_PAYLOAD: 'llm.tool-result.payload',
   CANCEL_PAYLOAD: 'llm.cancel.payload',
   CLEAR_PAYLOAD: 'llm.clear.payload',
@@ -131,6 +134,7 @@ export const DataType = {
   STREAMED_RESULT: 'llm.streamed.result',
   CALL_RESULT: 'llm.call.result',
   TOKENS_RESULT: 'llm.tokens.result',
+  QUOTA_RESULT: 'llm.quota.result',
   ERROR_RESULT: 'llm.error.result',
 } as const;
 

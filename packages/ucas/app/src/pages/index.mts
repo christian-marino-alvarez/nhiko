@@ -107,6 +107,20 @@ export interface PageBody {
   isExploring?: boolean;
   isSpeakingPipGreeting?: boolean;
   isRequestingMic?: boolean;
+  isSuitabilityRequested?: boolean;
+  isExploreWarmupRequested?: boolean;
+  pendingStartupMicCheck?: boolean;
+  resumeFromMicStep?: boolean;
+  micRequestId?: number;
+  voiceStopRequestId?: number;
+  exploreUpdateId?: number;
+  lastExploreUpdate?: {
+    assistantText?: string;
+    transcriptChunk?: unknown;
+    statusText?: string;
+  };
+  listeningUpdateId?: number;
+  lastListeningMessage?: string;
 }
 
 const PAGE_DATA_TYPE = {
@@ -488,21 +502,25 @@ export class PageAppUca extends Uca<PageBody> {
 
   private formatActionPrompt(action: string, context: string): string {
     const stateMachine = this.buildStateMachine();
+    const isExploreMode = this.body?.step === 'explore' || Boolean(this.body?.isExploring);
     const actionPayload = {
       action,
       context,
     };
+    const jsonContract = isExploreMode
+      ? `Responde estrictamente con un JSON que contenga "speech", "chat" y "actions" (un array [] si no hay acción): {"speech": "...", "chat": "...", "actions": []}`
+      : `Responde estrictamente con un JSON que contenga "speech" y "chat": {"speech": "...", "chat": "..."}`;
 
     return (
       `ESTADO ACTUAL DE LOS PASOS:\n` +
       `${JSON.stringify(stateMachine, null, 2)}\n\n` +
       `ACCIÓN DEL USUARIO Y CONTEXTO:\n` +
       `${JSON.stringify(actionPayload, null, 2)}\n\n` +
-      `Directiva: Eres Nhiko, una persona real, compañero cercano masculino y asesor experto exclusivo en la compra y venta de pisos y viviendas. Habla siempre en primera persona con naturalidad humana, calidez y concordancia masculina, sin vocativos ni apelativos mecánicos. ` +
-      `Tu ámbito exclusivo de asesoramiento y conversación es la compra y venta de pisos y viviendas; cualquier tema ajeno debe ser declinado amablemente con calidez humana reconduciendo a los pisos. ` +
+      `Directiva: Eres Nhiko, tu compañero y asesor inmobiliario experto exclusivo en la compra y venta de pisos y viviendas. Habla siempre en primera persona con naturalidad, calidez y concordancia masculina, sin vocativos ni apelativos mecánicos, y sin decir nunca "tu compañero humano" ni "compañero humano". ` +
+      `Tu ámbito exclusivo de asesoramiento y conversación es la compra y venta de pisos y viviendas; cualquier tema ajeno debe ser declinado amablemente con cercanía reconduciendo a los pisos. ` +
       `Resuelve el paso indicando la acción con naturalidad, cercanía y elocuencia en una o dos frases fluidas y completas (entre 15 y 25 palabras) con punto ortográfico final. ` +
       `Prohibido usar clichés robóticos de asistente virtual, preguntas abiertas o tecnicismos.\n` +
-      `Responde estrictamente con un JSON que contenga "speech" con tu mensaje oral y "chat" con tu mensaje para pantalla: {"speech": "...", "chat": "..."}`
+      jsonContract
     );
   }
 
@@ -511,7 +529,7 @@ export class PageAppUca extends Uca<PageBody> {
     return (
       `ESQUEMA DE MÁQUINA DE ESTADOS:\n` +
       `${JSON.stringify(stateMachine, null, 2)}\n\n` +
-      `Directiva: Eres Nhiko, una presencia humana cercana y masculina, asesor experto exclusivo en compra y venta de pisos y viviendas. ` +
+      `Directiva: Eres Nhiko, tu compañero y asesor inmobiliario cercano y masculino, experto exclusivo en compra y venta de pisos y viviendas. Nunca te presentes como "tu compañero humano" ni "compañero humano"; eres únicamente su compañero y asesor inmobiliario. ` +
       `En cada acción recibirás el estado de los pasos y la acción realizada por el usuario. ` +
       `Habla siempre en primera persona con concordancia gramatical masculina, calidez y sin vocativos ni apelativos. ` +
       `Tu ámbito exclusivo es la compraventa de viviendas; declina con cercanía cualquier tema ajeno reconduciendo a los pisos. ` +
@@ -541,9 +559,15 @@ export class PageAppUca extends Uca<PageBody> {
         online: context.online,
         browser: context,
         language,
-        step: isCompleted ? 'explore' : 'onboarding',
+        ...(isCompleted ? { pendingStartupMicCheck: true } : { step: 'onboarding' }),
       });
     }
+  }
+
+  @onDispositionEqual('pendingStartupMicCheck', true)
+  private onStartupMicCheck(): void {
+    console.log('[PageAppUca] 🔍 Setup previo completado: verificando permiso vigente de micrófono (media.query)...');
+    this.pulse(MediaSignalType.QUERY, { audio: true });
   }
 
   private handleOnline(): void {
@@ -572,7 +596,22 @@ export class PageAppUca extends Uca<PageBody> {
   // --- Handlers de Setup y Coordinación con Assistant ---
 
   private handleSetupRendered(): void {
-    console.log('[PageAppUca] Setup renderizado en Page. Comprobando compatibilidad con Assistant...');
+    if (this.body?.resumeFromMicStep) {
+      console.log('[PageAppUca] 🔄 Retomando Setup en Step 2 (Acceso al micrófono) y preparando Assistant...');
+      this.updateDisposition({
+        setupStatus: SetupStatus.MIC_STEPPER,
+        lastSetupAction: 'start-download',
+      });
+    } else {
+      console.log('[PageAppUca] Setup renderizado en Page. Comprobando compatibilidad con Assistant...');
+      this.updateDisposition({
+        isSuitabilityRequested: true,
+      });
+    }
+  }
+
+  @onDispositionEqual('isSuitabilityRequested', true)
+  private onSuitabilityRequested(): void {
     this.pulse(
       AssistantSignalType.CHECK_SUITABILITY,
       {},
@@ -698,10 +737,21 @@ export class PageAppUca extends Uca<PageBody> {
   private handleAssistantReady(_signal: Signal): void {
     const isAlreadyReady = Boolean(this.body?.modelReady);
     if (!isAlreadyReady) {
-      console.log('[PageAppUca] Modelo listo y precalentado en Assistant. Iniciando presentación (preservando carga en Step 1 hasta la primera respuesta)...');
+      const isExploreStep = this.body?.step === 'explore' || Boolean(this.body?.isExploring);
+      const nextThink = isExploreStep
+        ? undefined
+        : this.body?.resumeFromMicStep
+          ? 'continuar_paso2'
+          : 'modelo_preparado';
+      console.log(
+        isExploreStep
+          ? '[PageAppUca] Modelo listo y precalentado en modo exploración.'
+          : `[PageAppUca] Modelo listo y precalentado en Assistant. Iniciando ${nextThink}...`,
+      );
       this.updateDisposition({
         modelReady: true,
-        pendingAssistantThink: 'modelo_preparado',
+        ...(isExploreStep ? { hasIntroduced: true } : { pendingAssistantThink: nextThink }),
+        ...(this.body?.resumeFromMicStep ? { resumeFromMicStep: false } : {}),
       });
     } else {
       console.log('[PageAppUca] Modelo ya estaba listo previamente. Ignorando assistant.ready redundante.');
@@ -725,11 +775,13 @@ export class PageAppUca extends Uca<PageBody> {
         Boolean(this.body?.isSpeakingPipGreeting)) &&
       text.length > 0
     ) {
-      this.pulse(ExploreSignalType.UPDATE, {
-        assistantText: text,
-        statusText: isDone ? 'Escuchando...' : 'Hablando...',
+      this.updateDisposition({
+        lastExploreUpdate: {
+          assistantText: text,
+          statusText: isDone ? 'Escuchando...' : 'Hablando...',
+        },
+        exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
       });
-      return;
     }
   }
 
@@ -737,9 +789,12 @@ export class PageAppUca extends Uca<PageBody> {
     if (this.body?.isExploring || this.body?.step === 'explore') {
       const chunk = signal.value;
       if (chunk) {
-        this.pulse(ExploreSignalType.UPDATE, {
-          transcriptChunk: chunk,
-          statusText: 'Escuchando...',
+        this.updateDisposition({
+          lastExploreUpdate: {
+            transcriptChunk: chunk,
+            statusText: 'Escuchando...',
+          },
+          exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
         });
       }
     }
@@ -748,31 +803,32 @@ export class PageAppUca extends Uca<PageBody> {
   private handleAssistantSpeaking(_signal: Signal): void {
     console.log('[PageAppUca] 🗣️ Assistant ha comenzado a hablar en estado:', this.body?.setupStatus);
 
-    // Puerta Half-Duplex estricta: detener inmediatamente SpeechRecognition si estaba activo
-    // para evitar retroalimentación acústica y que el modelo se escuche a sí mismo por los altavoces
+    const stopVoicePatch: Partial<PageBody> = this.body?.isVoiceChecking
+      ? {
+          isVoiceChecking: false,
+          voiceStopRequestId: (this.body?.voiceStopRequestId ?? 0) + 1,
+        }
+      : {};
+
     if (this.body?.isVoiceChecking) {
       console.log('[PageAppUca] 🔇 Silenciando SpeechRecognition durante locución de Assistant (Half-Duplex)...');
-      this.pulse(SpeechRecognitionSignalType.STOP, {});
-      this.updateDisposition({ isVoiceChecking: false });
     }
 
     if (this.body?.step === 'explore' || this.body?.step === 'ready' || Boolean(this.body?.isExploring)) {
-      this.pulse(ExploreSignalType.UPDATE, {
-        statusText: 'Hablando...',
+      this.updateDisposition({
+        ...stopVoicePatch,
+        lastExploreUpdate: {
+          statusText: 'Hablando...',
+        },
+        exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
       });
-      return;
-    }
-
-    if (!this.body?.stepModelDone && this.body?.step === 'setup') {
+    } else if (!this.body?.stepModelDone && this.body?.step === 'setup') {
       console.log('[PageAppUca] ⚡ Nhiko comienza a hablar en Step 1: actualizando a "Nhiko ya está configurado" (MODEL_AVAILABLE)...');
       this.updateDisposition({
+        ...stopVoicePatch,
         setupStatus: SetupStatus.MODEL_AVAILABLE,
       });
-      return;
-    }
-
-    // Step 2: Nhiko comienza a reproducir su presentación (continuar_paso2) -> quitar loading de inmediato y activar paso 2 / botón de micrófono
-    if (
+    } else if (
       this.body?.setupStatus === SetupStatus.MIC_STEPPER ||
       this.body?.setupStatus === SetupStatus.MIC_ACTION ||
       this.body?.setupStatus === SetupStatus.MIC_HEADING ||
@@ -780,13 +836,10 @@ export class PageAppUca extends Uca<PageBody> {
     ) {
       console.log('[PageAppUca] ⚡ Nhiko comienza a reproducir audio en Step 2: quitando loading (READY_TO_REQUEST_MIC_STEPPER)...');
       this.updateDisposition({
+        ...stopVoicePatch,
         setupStatus: SetupStatus.READY_TO_REQUEST_MIC_STEPPER,
       });
-      return;
-    }
-
-    // Step 2 con micrófono concedido: Nhiko comienza a reproducir confirmación -> habilitar botón Continuar
-    if (
+    } else if (
       this.body?.setupStatus === SetupStatus.MIC_GRANTED_ACTION ||
       this.body?.setupStatus === SetupStatus.MIC_GRANTED_STEPPER ||
       this.body?.setupStatus === SetupStatus.MIC_GRANTED_PARAGRAPH ||
@@ -794,20 +847,20 @@ export class PageAppUca extends Uca<PageBody> {
     ) {
       console.log('[PageAppUca] ⚡ Nhiko comienza a reproducir audio en confirmación de micrófono: quitando loading (READY_TO_CONTINUE_STEP3)...');
       this.updateDisposition({
+        ...stopVoicePatch,
         setupStatus: SetupStatus.READY_TO_CONTINUE_STEP3,
       });
-      return;
-    }
-
-    // Step 3 validado: Nhiko comienza a reproducir confirmación de voz -> NO habilitar botón de exploración aún;
-    // mantener bloqueado hasta que el asistente termine de confirmar oralmente la frase leída (assistant.spoken)
-    if (
+    } else if (
       this.body?.setupStatus === SetupStatus.VOICE_CHECK_VALIDATED ||
       this.body?.setupStatus === SetupStatus.VOICE_CHECK_VALIDATED_PARAGRAPH ||
       this.body?.setupStatus === SetupStatus.VOICE_CHECK_VALIDATED_ACTION
     ) {
       console.log('[PageAppUca] ⏳ Nhiko confirmando la lectura de la frase. Botón Comenzar a explorar permanecerá bloqueado hasta assistant.spoken.');
-      return;
+      if (Object.keys(stopVoicePatch).length > 0) {
+        this.updateDisposition(stopVoicePatch);
+      }
+    } else if (Object.keys(stopVoicePatch).length > 0) {
+      this.updateDisposition(stopVoicePatch);
     }
   }
 
@@ -821,6 +874,20 @@ export class PageAppUca extends Uca<PageBody> {
     });
   }
 
+  @onDispositionChanged<number>('voiceStopRequestId')
+  private onVoiceStopRequestIdChanged(stopId?: number): void {
+    if (stopId) {
+      this.pulse(SpeechRecognitionSignalType.STOP, {});
+    }
+  }
+
+  @onDispositionChanged<number>('exploreUpdateId')
+  private onExploreUpdateIdChanged(updateId?: number): void {
+    if (updateId && this.body?.lastExploreUpdate) {
+      this.pulse(ExploreSignalType.UPDATE, this.body.lastExploreUpdate);
+    }
+  }
+
   private handleAssistantSpoken(_signal: Signal): void {
     console.log('[PageAppUca] 🔊 Locución de Assistant finalizada.');
     if (this.body?.step === 'explore' || this.body?.step === 'ready' || Boolean(this.body?.isExploring)) {
@@ -831,10 +898,7 @@ export class PageAppUca extends Uca<PageBody> {
           readySyncPhase: 'listen',
         });
       }
-      return;
-    }
-
-    if (!this.body?.stepModelDone) {
+    } else if (!this.body?.stepModelDone) {
       console.log('[PageAppUca] ⚡ Locución de presentación completada: activando botón Continuar (MODEL_SPOKEN)');
       this.updateDisposition({
         stepModelDone: true,
@@ -842,146 +906,146 @@ export class PageAppUca extends Uca<PageBody> {
         hasIntroduced: true,
         pendingAssistantThink: undefined,
       });
-      return;
-    }
+    } else if (this.body?.setupStatus !== SetupStatus.MODEL_READY_STEPPER) {
+      let nextStatus: string = SetupStatus.READY_TO_EXPLORE;
+      let startVoiceCheck = false;
 
-    let nextStatus: string = SetupStatus.READY_TO_EXPLORE;
-
-    switch (this.body?.setupStatus) {
-      case SetupStatus.MODEL_READY_STEPPER:
-        // Dejar que SetupUca complete su cascada atómica (MODEL_READY_STEPPER -> MODEL_READY_PARAGRAPH -> MODEL_READY_ACTION -> READY_MODEL)
-        return;
-      case SetupStatus.MIC_STEPPER:
-      case SetupStatus.MIC_ACTION:
-        nextStatus = this.body?.stepMicDone ? SetupStatus.READY_TO_CONTINUE_STEP3 : SetupStatus.READY_TO_REQUEST_MIC_STEPPER;
-        break;
-      case SetupStatus.MIC_GRANTED_ACTION:
-      case SetupStatus.MIC_GRANTED_STEPPER:
-      case SetupStatus.MIC_GRANTED_PARAGRAPH:
-      case SetupStatus.UPDATING_DEVICE_SELECTOR:
-      case SetupStatus.READY_TO_CONTINUE_STEP3:
-        nextStatus = SetupStatus.READY_TO_CONTINUE_STEP3;
-        break;
-      case SetupStatus.VOICE_CHECK_STEPPER:
-      case SetupStatus.VOICE_CHECK_HEADING:
-      case SetupStatus.VOICE_CHECK_PARAGRAPH:
-      case SetupStatus.VOICE_CHECK_ACTION:
-      case SetupStatus.EXPLORE_STEPPER:
-      case SetupStatus.EXPLORE_HEADING:
-      case SetupStatus.EXPLORE_PARAGRAPH:
-      case SetupStatus.EXPLORE_ACTION:
-      case SetupStatus.REMOVING_DEVICE_SELECTOR:
-      case SetupStatus.READY_TO_START_EXPLORE:
-        if (!this.body?.stepVoiceDone) {
-          nextStatus = SetupStatus.VOICE_CHECK_LISTENING_STEPPER;
-          this.updateDisposition({
-            setupStatus: nextStatus,
-            isVoiceChecking: true,
-            pendingAssistantThink: undefined,
-          });
-          return;
-        }
-        nextStatus = SetupStatus.READY_TO_EXPLORE;
-        break;
-      case SetupStatus.VOICE_CHECK_VALIDATED:
-      case SetupStatus.VOICE_CHECK_VALIDATED_PARAGRAPH:
-      case SetupStatus.VOICE_CHECK_VALIDATED_ACTION:
-        nextStatus = SetupStatus.READY_TO_EXPLORE;
-        break;
-      default:
-        if (!this.body?.stepModelDone) {
-          nextStatus = SetupStatus.READY_MODEL;
-        } else if (!this.body?.stepMicDone) {
-          nextStatus = SetupStatus.READY_TO_REQUEST_MIC_STEPPER;
-        } else if (!this.body?.stepVoiceDone) {
+      switch (this.body?.setupStatus) {
+        case SetupStatus.MIC_STEPPER:
+        case SetupStatus.MIC_ACTION:
+          nextStatus = this.body?.stepMicDone ? SetupStatus.READY_TO_CONTINUE_STEP3 : SetupStatus.READY_TO_REQUEST_MIC_STEPPER;
+          break;
+        case SetupStatus.MIC_GRANTED_ACTION:
+        case SetupStatus.MIC_GRANTED_STEPPER:
+        case SetupStatus.MIC_GRANTED_PARAGRAPH:
+        case SetupStatus.UPDATING_DEVICE_SELECTOR:
+        case SetupStatus.READY_TO_CONTINUE_STEP3:
           nextStatus = SetupStatus.READY_TO_CONTINUE_STEP3;
-        } else {
+          break;
+        case SetupStatus.VOICE_CHECK_STEPPER:
+        case SetupStatus.VOICE_CHECK_HEADING:
+        case SetupStatus.VOICE_CHECK_PARAGRAPH:
+        case SetupStatus.VOICE_CHECK_ACTION:
+        case SetupStatus.VOICE_CHECK_LISTENING_STEPPER:
+        case SetupStatus.VOICE_CHECK_LISTENING:
+        case SetupStatus.EXPLORE_STEPPER:
+        case SetupStatus.EXPLORE_HEADING:
+        case SetupStatus.EXPLORE_PARAGRAPH:
+        case SetupStatus.EXPLORE_ACTION:
+        case SetupStatus.REMOVING_DEVICE_SELECTOR:
+        case SetupStatus.READY_TO_START_EXPLORE:
+          if (!this.body?.stepVoiceDone) {
+            nextStatus = SetupStatus.VOICE_CHECK_LISTENING_STEPPER;
+            startVoiceCheck = true;
+          } else {
+            nextStatus = SetupStatus.READY_TO_EXPLORE;
+          }
+          break;
+        case SetupStatus.VOICE_CHECK_VALIDATED:
+        case SetupStatus.VOICE_CHECK_VALIDATED_PARAGRAPH:
+        case SetupStatus.VOICE_CHECK_VALIDATED_ACTION:
           nextStatus = SetupStatus.READY_TO_EXPLORE;
-        }
-        break;
-    }
+          break;
+        default:
+          if (!this.body?.stepMicDone) {
+            nextStatus = SetupStatus.READY_TO_REQUEST_MIC_STEPPER;
+          } else if (!this.body?.stepVoiceDone) {
+            nextStatus = SetupStatus.READY_TO_CONTINUE_STEP3;
+          } else {
+            nextStatus = SetupStatus.READY_TO_EXPLORE;
+          }
+          break;
+      }
 
-    this.updateDisposition({
-      setupStatus: nextStatus,
-      pendingAssistantThink: undefined,
-    });
+      this.updateDisposition({
+        setupStatus: nextStatus,
+        ...(startVoiceCheck ? { isVoiceChecking: true } : {}),
+        pendingAssistantThink: undefined,
+      });
+    }
   }
 
   private handleSpeechRecognitionChunk(signal: Signal): void {
     const chunk = signal.value as { delta?: string; text?: string; isFinal?: boolean } | undefined;
     const transcript = (chunk?.text || chunk?.delta || '').trim();
-    if (!transcript || !this.body?.isVoiceChecking || Boolean(this.body?.stepVoiceDone)) {
-      return;
+    if (transcript && this.body?.isVoiceChecking && !this.body?.stepVoiceDone) {
+      console.log('[PageAppUca] 🎙️ Transcripción captada en prueba de voz:', transcript);
+
+      const targetPhrase = STEP3_TEST_PHRASE;
+      const matchedLen = calculateMatchedTargetLength(targetPhrase, transcript);
+      const normalized = transcript
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+
+      const hasGreeting = normalized.includes('hola') || normalized.includes('buenos');
+      const hasName =
+        normalized.includes('nhiko') ||
+        normalized.includes('niko') ||
+        normalized.includes('nico') ||
+        normalized.includes('miko') ||
+        normalized.includes('hiko');
+      const hasSearch =
+        normalized.includes('busca') ||
+        normalized.includes('busco') ||
+        normalized.includes('buscar') ||
+        normalized.includes('encuentra');
+      const hasProperty =
+        normalized.includes('piso') ||
+        normalized.includes('apartamento') ||
+        normalized.includes('casa');
+      const hasFeature =
+        normalized.includes('luminos') ||
+        normalized.includes('luz');
+      const hasLocation =
+        normalized.includes('centr');
+
+      const hasCoreSubject = hasSearch || hasProperty;
+      const hasKeyModifiers = hasFeature && hasLocation;
+      const hasContext = hasGreeting || hasName || (hasSearch && hasProperty);
+      const isFullKeyMatch = hasCoreSubject && hasKeyModifiers && hasContext;
+      const isSufficientlyRecognized = matchedLen >= 38 || isFullKeyMatch;
+
+      if (isSufficientlyRecognized) {
+        console.log('[PageAppUca] ✅ Prueba de voz validada con éxito:', transcript);
+        const validatedMessage = renderVoiceCheckHtml(
+          targetPhrase,
+          transcript,
+          true,
+          false,
+          targetPhrase.length,
+        );
+        this.updateDisposition({
+          stepVoiceDone: true,
+          isVoiceChecking: false,
+          voiceStopRequestId: (this.body?.voiceStopRequestId ?? 0) + 1,
+          lastVoiceTranscript: transcript,
+          lastVoiceMessage: validatedMessage,
+          pendingAssistantThink: 'voz_validada',
+          setupStatus: SetupStatus.VOICE_CHECK_VALIDATED,
+        });
+      } else {
+        const listeningMessage = renderVoiceCheckHtml(
+          targetPhrase,
+          transcript,
+          false,
+          false,
+          matchedLen,
+        );
+        this.updateDisposition({
+          lastListeningMessage: listeningMessage,
+          listeningUpdateId: (this.body?.listeningUpdateId ?? 0) + 1,
+        });
+      }
     }
+  }
 
-    console.log('[PageAppUca] 🎙️ Transcripción captada en prueba de voz:', transcript);
-
-    const targetPhrase = STEP3_TEST_PHRASE;
-    const matchedLen = calculateMatchedTargetLength(targetPhrase, transcript);
-    const normalized = transcript
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase();
-
-    // Comprobar coincidencia rigurosa con la frase objetivo: «Hola Nhiko, busca un piso luminoso en el centro»
-    const hasGreeting = normalized.includes('hola') || normalized.includes('buenos');
-    const hasName =
-      normalized.includes('nhiko') ||
-      normalized.includes('niko') ||
-      normalized.includes('nico') ||
-      normalized.includes('miko') ||
-      normalized.includes('hiko');
-    const hasSearch =
-      normalized.includes('busca') ||
-      normalized.includes('busco') ||
-      normalized.includes('buscar') ||
-      normalized.includes('encuentra');
-    const hasProperty =
-      normalized.includes('piso') ||
-      normalized.includes('apartamento') ||
-      normalized.includes('casa');
-    const hasFeature =
-      normalized.includes('luminos') ||
-      normalized.includes('luz');
-    const hasLocation =
-      normalized.includes('centr');
-
-    // Validación rigurosa: no basta con solo decir palabras sueltas como "hola niko busca", se exige la frase completa con sus atributos
-    const hasCoreSubject = hasSearch || hasProperty;
-    const hasKeyModifiers = hasFeature && hasLocation;
-    const hasContext = hasGreeting || hasName || (hasSearch && hasProperty);
-    const isFullKeyMatch = hasCoreSubject && hasKeyModifiers && hasContext;
-    const isSufficientlyRecognized = matchedLen >= 38 || isFullKeyMatch;
-
-    if (isSufficientlyRecognized) {
-      console.log('[PageAppUca] ✅ Prueba de voz validada con éxito:', transcript);
-      this.pulse(SpeechRecognitionSignalType.STOP, {});
-      const validatedMessage = renderVoiceCheckHtml(
-        targetPhrase,
-        transcript,
-        true,
-        false,
-        targetPhrase.length,
-      );
-      this.updateDisposition({
-        stepVoiceDone: true,
-        isVoiceChecking: false,
-        lastVoiceTranscript: transcript,
-        lastVoiceMessage: validatedMessage,
-        pendingAssistantThink: 'voz_validada',
-        setupStatus: SetupStatus.VOICE_CHECK_VALIDATED,
-      });
-    } else {
-      const listeningMessage = renderVoiceCheckHtml(
-        targetPhrase,
-        transcript,
-        false,
-        false,
-        matchedLen,
-      );
+  @onDispositionChanged<number>('listeningUpdateId')
+  private onListeningUpdateIdChanged(updateId?: number): void {
+    if (updateId && this.body?.lastListeningMessage) {
       this.pulse(SetupSignalType.UPDATE, {
         status: SetupStatus.VOICE_CHECK_LISTENING,
-        message: listeningMessage,
+        message: this.body.lastListeningMessage,
       });
     }
   }
@@ -989,10 +1053,6 @@ export class PageAppUca extends Uca<PageBody> {
   private handleSpeechRecognitionError(signal: Signal): void {
     console.warn('[PageAppUca] ⚠️ Incidencia en SpeechRecognition durante prueba de voz:', signal.value);
     const errorMessage = renderVoiceCheckHtml(STEP3_TEST_PHRASE, '', false, true, 0);
-    this.pulse(SetupSignalType.UPDATE, {
-      status: SetupStatus.READY_TO_EXPLORE,
-      message: errorMessage,
-    });
     this.updateDisposition({
       stepVoiceDone: true,
       isVoiceChecking: false,
@@ -1003,13 +1063,22 @@ export class PageAppUca extends Uca<PageBody> {
 
   private handleSetupRequestMic(): void {
     console.log('[PageAppUca] 🎙️ Solicitud de micrófono recibida de Setup. Delegando a Capability Media...');
-    const selectedDeviceId = this.body?.selectedDeviceId;
-    const audioConstraint =
-      selectedDeviceId && selectedDeviceId !== 'default'
-        ? { deviceId: { exact: selectedDeviceId } }
-        : true;
-    this.updateDisposition({ isRequestingMic: true });
-    this.pulse(MediaSignalType.REQUEST, { audio: audioConstraint });
+    this.updateDisposition({
+      isRequestingMic: true,
+      micRequestId: (this.body?.micRequestId ?? 0) + 1,
+    });
+  }
+
+  @onDispositionChanged<number>('micRequestId')
+  private onMicRequestIdChanged(requestId?: number): void {
+    if (requestId) {
+      const selectedDeviceId = this.body?.selectedDeviceId;
+      const audioConstraint =
+        selectedDeviceId && selectedDeviceId !== 'default'
+          ? { deviceId: { exact: selectedDeviceId } }
+          : true;
+      this.pulse(MediaSignalType.REQUEST, { audio: audioConstraint });
+    }
   }
 
   private handleMediaStatus(signal: Signal): void {
@@ -1018,37 +1087,65 @@ export class PageAppUca extends Uca<PageBody> {
       | undefined;
     console.log('[PageAppUca] 🎙️ Estado de medios recibido de Capability Media:', status);
 
-    switch (status?.audio) {
-      case 'granted': {
-        const devices = status.devices ?? [];
-        const defaultDevice = devices.find((d) => d.isDefault) ?? devices[0];
-        const isUserRequest = Boolean(this.body?.isRequestingMic);
+    if (this.body?.pendingStartupMicCheck) {
+      const devices = status?.devices ?? [];
+      const defaultDevice = devices.find((d) => d.isDefault) ?? devices[0];
+      if (status?.audio === 'granted') {
+        console.log('[PageAppUca] ✅ Permiso de micrófono vigente tras setup previo. Abriendo página de inicio (ExploreUca)...');
         this.updateDisposition({
           devices,
           selectedDeviceId: this.body?.selectedDeviceId ?? defaultDevice?.deviceId,
           stepMicDone: true,
           stepMicError: undefined,
-          isRequestingMic: false,
-          setupStatus: SetupStatus.MIC_GRANTED_STEPPER,
-          ...(isUserRequest ? { pendingAssistantThink: 'microfono_concedido' } : {}),
+          pendingStartupMicCheck: false,
+          step: 'explore',
         });
-        break;
-      }
-      case 'denied': {
+      } else {
+        console.log('[PageAppUca] ⚠️ Permiso de micrófono ausente/revocado tras setup previo. Redirigiendo a Setup Step 2...');
         this.updateDisposition({
+          devices,
+          selectedDeviceId: this.body?.selectedDeviceId ?? defaultDevice?.deviceId ?? 'default',
+          stepModelDone: true,
           stepMicDone: false,
-          stepMicError: status.error ?? 'Permiso de micrófono no concedido',
-          isRequestingMic: false,
-          pendingAssistantThink: 'error_microfono',
+          stepMicError: undefined,
+          pendingStartupMicCheck: false,
+          resumeFromMicStep: true,
+          step: 'setup',
         });
-        break;
       }
-      default: {
-        const devices = status?.devices ?? [];
-        if (devices.length > 0) {
-          this.updateDisposition({ devices });
+    } else {
+      switch (status?.audio) {
+        case 'granted': {
+          const devices = status.devices ?? [];
+          const defaultDevice = devices.find((d) => d.isDefault) ?? devices[0];
+          const isUserRequest = Boolean(this.body?.isRequestingMic);
+          this.updateDisposition({
+            devices,
+            selectedDeviceId: this.body?.selectedDeviceId ?? defaultDevice?.deviceId,
+            stepMicDone: true,
+            stepMicError: undefined,
+            isRequestingMic: false,
+            setupStatus: SetupStatus.MIC_GRANTED_STEPPER,
+            ...(isUserRequest ? { pendingAssistantThink: 'microfono_concedido' } : {}),
+          });
+          break;
         }
-        break;
+        case 'denied': {
+          this.updateDisposition({
+            stepMicDone: false,
+            stepMicError: status.error ?? 'Permiso de micrófono no concedido',
+            isRequestingMic: false,
+            pendingAssistantThink: 'error_microfono',
+          });
+          break;
+        }
+        default: {
+          const devices = status?.devices ?? [];
+          if (devices.length > 0) {
+            this.updateDisposition({ devices });
+          }
+          break;
+        }
       }
     }
   }
@@ -1066,17 +1163,33 @@ export class PageAppUca extends Uca<PageBody> {
     const deviceId = payload?.deviceId ?? 'default';
     if (this.body?.selectedDeviceId === deviceId) {
       console.log('[PageAppUca] 🎙️ Ignorando cambio de micrófono redundante:', deviceId);
-      return;
+    } else {
+      console.log('[PageAppUca] 🎙️ Dispositivo de micrófono seleccionado por Setup:', deviceId);
+      this.updateDisposition({
+        selectedDeviceId: deviceId,
+        pendingAssistantThink: 'cambio_microfono',
+      });
     }
-    console.log('[PageAppUca] 🎙️ Dispositivo de micrófono seleccionado por Setup:', deviceId);
-    this.updateDisposition({
-      selectedDeviceId: deviceId,
-      pendingAssistantThink: 'cambio_microfono',
-    });
   }
 
   private handleExploreRendered(): void {
     console.log('[PageAppUca] 🎨 ExploreUca renderizado completamente en el DOM.');
+    if (!this.body?.modelReady && !this.body?.isExploreWarmupRequested) {
+      this.updateDisposition({
+        isExploreWarmupRequested: true,
+      });
+    }
+  }
+
+  @onDispositionEqual('isExploreWarmupRequested', true)
+  private onExploreWarmupRequested(): void {
+    const language = this.body?.language ?? DEFAULT_LANGUAGE;
+    console.log('[PageAppUca] 🔥 Precalentando sesión de Assistant al montar modo exploración...');
+    this.pulse(
+      AssistantSignalType.PREPARE,
+      { language },
+      `${this.id}:${PagesAssistantUca.__ID__}`,
+    );
   }
 
   private handleExplorePipOpened(): void {
@@ -1147,6 +1260,8 @@ export class PageAppUca extends Uca<PageBody> {
     if (status) {
       console.log('[PageAppUca] 📤 Transmitiendo cambio de estado visual hacia Setup:', status);
       const isVoiceValidated = status === SetupStatus.VOICE_CHECK_VALIDATED;
+      const isExploreFallbackWithMessage =
+        status === SetupStatus.READY_TO_EXPLORE && Boolean(this.body?.lastVoiceMessage);
       const message = isVoiceValidated
         ? this.body?.lastVoiceMessage ||
           renderVoiceCheckHtml(
@@ -1156,7 +1271,9 @@ export class PageAppUca extends Uca<PageBody> {
             false,
             STEP3_TEST_PHRASE.length,
           )
-        : undefined;
+        : isExploreFallbackWithMessage
+          ? this.body?.lastVoiceMessage
+          : undefined;
 
       this.pulse(SetupSignalType.UPDATE, {
         status,
@@ -1186,136 +1303,136 @@ export class PageAppUca extends Uca<PageBody> {
   @onDispositionPresent('pendingAssistantThink')
   private onPendingAssistantThink(): void {
     const action = this.body?.pendingAssistantThink;
-    if (!action) return;
+    if (action) {
+      let contextDesc = '';
+      let thinkContext: Record<string, unknown> = { action };
 
-    let contextDesc = '';
-    let thinkContext: Record<string, unknown> = { action };
-
-    switch (action) {
-      case 'modelo_preparado': {
-        contextDesc =
-          'Preséntate con calidez en primera persona como Nhiko, un compañero humano cercano. Explica que ya has terminado de preparar todo en el navegador con total privacidad local e indica al usuario que pulse en el botón "Continuar" para configurar el micrófono.';
-        thinkContext = { step: 'model', ready: true };
-        break;
-      }
-      case 'continuar_paso2': {
-        const devices = this.body?.devices ?? [];
-        const defaultDevice =
-          devices.find((d) => d.deviceId === this.body?.selectedDeviceId) ??
-          devices.find((d) => d.isDefault) ??
-          devices[0];
-        const defaultDeviceName = defaultDevice?.label || 'el micrófono predeterminado del sistema';
-        const deviceNames = devices
-          .map((d, i) => `${d.label || `Micrófono ${i + 1}`}${d.deviceId === defaultDevice?.deviceId ? ' (seleccionado por defecto)' : ''}`)
-          .join(', ');
-        const devicesSummary =
-          devices.length > 0
-            ? `Se han detectado ${devices.length} dispositivos en el selector: [${deviceNames}]. El dispositivo seleccionado por defecto es: "${defaultDeviceName}".`
-            : 'En pantalla se muestra un selector desplegable interactivo para elegir el micrófono de entrada.';
-
-        contextDesc =
-          `Habéis avanzado al Paso 2: acceso al micrófono. En la interfaz se presenta un selector desplegable con los micrófonos disponibles (${devicesSummary}) y el botón "Permitir micrófono". ` +
-          `Dile al usuario en primera persona con cercanía y naturalidad humana que has preseleccionado "${defaultDeviceName}", pero que si prefiere otro puede cambiarlo en el desplegable, y anímale a pulsar en "Permitir micrófono" para interactuar por voz contigo. Prohibido terminantemente mencionar la palabra grabación o grabar.`;
-
-        thinkContext = {
-          step: 'mic',
-          phase: 'presentation',
-          hasDeviceList: true,
-          devicesCount: devices.length,
-          defaultDevice: {
-            deviceId: defaultDevice?.deviceId,
-            label: defaultDeviceName,
-            isDefault: Boolean(defaultDevice?.isDefault),
-          },
-          selectedDevice: {
-            deviceId: defaultDevice?.deviceId,
-            label: defaultDeviceName,
-          },
-          availableDevices: devices.map((d) => ({
-            deviceId: d.deviceId,
-            label: d.label || 'Micrófono del sistema',
-            isDefault: Boolean(d.isDefault),
-          })),
-          actionButton: 'Permitir micrófono',
-        };
-        break;
-      }
-      case 'microfono_concedido': {
-        contextDesc =
-          'El usuario ha concedido el permiso de micrófono en el Paso 2. Confirma con entusiasmo y cercanía que el micrófono está configurado e indícale que pulse en el botón "Continuar" para realizar una breve prueba de voz.';
-        thinkContext = { step: 'mic', granted: true };
-        break;
-      }
-      case 'continuar_paso3': {
-        contextDesc =
-          'Habéis avanzado al Paso 3: comprobación de voz. Explica con cercanía que para comprobar que le escuchas bien, debe leer en voz alta la frase que aparece en pantalla: «Hola Nhiko, busca un piso luminoso en el centro».';
-        thinkContext = { step: 'voice-check', action: 'read_sentence' };
-        break;
-      }
-      case 'voz_validada': {
-        contextDesc =
-          'El usuario ha leído la frase de prueba y has comprobado que su voz se escucha y transcribe con total claridad. Confirma con alegría y cercanía que le escuchas perfecto e indícale que pulse en el botón "Comenzar a explorar" para abrir la ventana flotante.';
-        thinkContext = { step: 'voice-check', validated: true, transcript: this.body?.lastVoiceTranscript };
-        break;
-      }
-      case 'error_microfono': {
-        contextDesc =
-          'Explica con calma que active el permiso de micrófono y pulse en "Reintentar permiso" para poder hablar contigo.';
-        thinkContext = { step: 'mic', error: 'permission_denied' };
-        break;
-      }
-      case 'cambio_microfono': {
-        const devices = this.body?.devices ?? [];
-        const device = devices.find((d) => d.deviceId === this.body?.selectedDeviceId);
-        const deviceName = device?.label ? `"${device.label}"` : 'el nuevo micrófono';
-        const isGranted = Boolean(this.body?.stepMicDone);
-
-        if (!isGranted) {
+      switch (action) {
+        case 'modelo_preparado': {
           contextDesc =
-            `El usuario acaba de seleccionar ${deviceName} en el selector desplegable del Paso 2. ` +
-            `Confirma con naturalidad y cercanía que has tomado nota de su elección (${deviceName}) y anímale a pulsar en "Permitir micrófono" para autorizar el acceso y poder hablar. Prohibido terminantemente mencionar la palabra grabación o grabar.`;
-        } else {
-          contextDesc =
-            `El usuario ha cambiado el micrófono activo a ${deviceName}. ` +
-            `Confirma con cercanía que te has conectado correctamente a ese micrófono.`;
+            'Preséntate con calidez en primera persona como Nhiko, tu compañero y asesor inmobiliario (prohibido decir "tu compañero humano" o "compañero humano"). Explica que ya has terminado de preparar todo en el navegador con total privacidad local e indica al usuario que pulse en el botón "Continuar" para configurar el micrófono.';
+          thinkContext = { step: 'model', ready: true };
+          break;
         }
+        case 'continuar_paso2': {
+          const devices = this.body?.devices ?? [];
+          const defaultDevice =
+            devices.find((d) => d.deviceId === this.body?.selectedDeviceId) ??
+            devices.find((d) => d.isDefault) ??
+            devices[0];
+          const defaultDeviceName = defaultDevice?.label || 'el micrófono predeterminado del sistema';
+          const deviceNames = devices
+            .map((d, i) => `${d.label || `Micrófono ${i + 1}`}${d.deviceId === defaultDevice?.deviceId ? ' (seleccionado por defecto)' : ''}`)
+            .join(', ');
+          const devicesSummary =
+            devices.length > 0
+              ? `Se han detectado ${devices.length} dispositivos en el selector: [${deviceNames}]. El dispositivo seleccionado por defecto es: "${defaultDeviceName}".`
+              : 'En pantalla se muestra un selector desplegable interactivo para elegir el micrófono de entrada.';
 
-        thinkContext = {
-          step: 'mic',
-          action: 'select_device',
-          selectedDeviceId: this.body?.selectedDeviceId,
-          selectedDeviceLabel: device?.label,
-          micGranted: isGranted,
-        };
-        break;
+          contextDesc =
+            `Habéis avanzado al Paso 2: acceso al micrófono. En la interfaz se presenta un selector desplegable con los micrófonos disponibles (${devicesSummary}) y el botón "Permitir micrófono". ` +
+            `Dile al usuario en primera persona con cercanía y naturalidad que has preseleccionado "${defaultDeviceName}", pero que si prefiere otro puede cambiarlo en el desplegable, y anímale a pulsar en "Permitir micrófono" para interactuar por voz contigo. Prohibido terminantemente mencionar la palabra grabación o grabar.`;
+
+          thinkContext = {
+            step: 'mic',
+            phase: 'presentation',
+            hasDeviceList: true,
+            devicesCount: devices.length,
+            defaultDevice: {
+              deviceId: defaultDevice?.deviceId,
+              label: defaultDeviceName,
+              isDefault: Boolean(defaultDevice?.isDefault),
+            },
+            selectedDevice: {
+              deviceId: defaultDevice?.deviceId,
+              label: defaultDeviceName,
+            },
+            availableDevices: devices.map((d) => ({
+              deviceId: d.deviceId,
+              label: d.label || 'Micrófono del sistema',
+              isDefault: Boolean(d.isDefault),
+            })),
+            actionButton: 'Permitir micrófono',
+          };
+          break;
+        }
+        case 'microfono_concedido': {
+          contextDesc =
+            'El usuario ha concedido el permiso de micrófono en el Paso 2. Confirma con entusiasmo y cercanía que el micrófono está configurado e indícale que pulse en el botón "Continuar" para realizar una breve prueba de voz.';
+          thinkContext = { step: 'mic', granted: true };
+          break;
+        }
+        case 'continuar_paso3': {
+          contextDesc =
+            'Habéis avanzado al Paso 3: comprobación de voz. Explica con cercanía que para comprobar que le escuchas bien, debe leer en voz alta la frase que aparece en pantalla: «Hola Nhiko, busca un piso luminoso en el centro».';
+          thinkContext = { step: 'voice-check', action: 'read_sentence' };
+          break;
+        }
+        case 'voz_validada': {
+          contextDesc =
+            'El usuario ha leído la frase de prueba y has comprobado que su voz se escucha y transcribe con total claridad. Confirma con alegría y cercanía que le escuchas perfecto e indícale que pulse en el botón "Comenzar a explorar" para abrir la ventana flotante.';
+          thinkContext = { step: 'voice-check', validated: true, transcript: this.body?.lastVoiceTranscript };
+          break;
+        }
+        case 'error_microfono': {
+          contextDesc =
+            'Explica con calma que active el permiso de micrófono y pulse en "Reintentar permiso" para poder hablar contigo.';
+          thinkContext = { step: 'mic', error: 'permission_denied' };
+          break;
+        }
+        case 'cambio_microfono': {
+          const devices = this.body?.devices ?? [];
+          const device = devices.find((d) => d.deviceId === this.body?.selectedDeviceId);
+          const deviceName = device?.label ? `"${device.label}"` : 'el nuevo micrófono';
+          const isGranted = Boolean(this.body?.stepMicDone);
+
+          if (!isGranted) {
+            contextDesc =
+              `El usuario acaba de seleccionar ${deviceName} en el selector desplegable del Paso 2. ` +
+              `Confirma con naturalidad y cercanía que has tomado nota de su elección (${deviceName}) y anímale a pulsar en "Permitir micrófono" para autorizar el acceso y poder hablar. Prohibido terminantemente mencionar la palabra grabación o grabar.`;
+          } else {
+            contextDesc =
+              `El usuario ha cambiado el micrófono activo a ${deviceName}. ` +
+              `Confirma con cercanía que te has conectado correctamente a ese micrófono.`;
+          }
+
+          thinkContext = {
+            step: 'mic',
+            action: 'select_device',
+            selectedDeviceId: this.body?.selectedDeviceId,
+            selectedDeviceLabel: device?.label,
+            micGranted: isGranted,
+          };
+          break;
+        }
+        case 'pip_cerrado': {
+          contextDesc =
+            'Comenta con serenidad que la ventana flotante se ha cerrado e indica con naturalidad que pulse en "Volver a explorar" cuando desee reanudar.';
+          thinkContext = { step: 'explore', event: 'pip_closed' };
+          break;
+        }
+        case 'pip_abierto': {
+          contextDesc =
+            'Dale una bienvenida cálida y cercana a la ventana flotante como su compañero y asesor inmobiliario (sin decir nunca "compañero humano"), explicando con naturalidad que ya puede hablarte directamente sobre los pisos o viviendas que necesite buscar o consultar.';
+          thinkContext = { step: 'explore', event: 'pip_opened' };
+          break;
+        }
+        default:
+          break;
       }
-      case 'pip_cerrado': {
-        contextDesc =
-          'Comenta con serenidad que la ventana flotante se ha cerrado e indica con naturalidad que pulse en "Volver a explorar" cuando desee reanudar.';
-        thinkContext = { step: 'explore', event: 'pip_closed' };
-        break;
-      }
-      case 'pip_abierto': {
-        contextDesc =
-          'Dale una bienvenida cálida y humana a la ventana flotante, explicando con naturalidad que ya puede hablarte directamente sobre lo que necesite buscar o consultar.';
-        thinkContext = { step: 'explore', event: 'pip_opened' };
-        break;
-      }
-      default:
-        break;
+
+      const prompt = this.formatActionPrompt(action, contextDesc);
+      console.log('[PageAppUca] 🧠 Enviando inferencia a Assistant con acción:', action);
+
+      this.pulse(
+        AssistantSignalType.THINK,
+        {
+          prompt,
+          context: thinkContext,
+        },
+        `${this.id}:${PagesAssistantUca.__ID__}`,
+      );
     }
-
-    const prompt = this.formatActionPrompt(action, contextDesc);
-    console.log('[PageAppUca] 🧠 Enviando inferencia a Assistant con acción:', action);
-
-    this.pulse(
-      AssistantSignalType.THINK,
-      {
-        prompt,
-        context: thinkContext,
-      },
-      `${this.id}:${PagesAssistantUca.__ID__}`,
-    );
   }
 
   @onDispositionEqual('step', 'onboarding')
@@ -1347,8 +1464,14 @@ export class PageAppUca extends Uca<PageBody> {
       parentTo: '#app',
       openPipImmediate: true,
     });
-    this.updateDisposition({
-      readySyncPhase: 'completed',
+  }
+
+  @onDispositionEqual('step', 'explore')
+  private onStartExploreSyncCompleted(): void {
+    console.log('[PageAppUca] 🚀 Sincronizando setup.completed hacia Session Storage...');
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'nhiko.setup.completed',
+      value: { setupCompleted: true, timestamp: Date.now() },
     });
   }
 

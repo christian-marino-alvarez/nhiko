@@ -63,7 +63,7 @@ export const DEFAULT_VOLUME = 1.0;
 
 export const DEFAULT_VITS_NOISE_SCALE = 0.46;
 export const DEFAULT_VITS_LENGTH_SCALE = 1.03;
-export const DEFAULT_VITS_NOISE_W = 0.58;
+export const DEFAULT_VITS_NOISE_W = 0.46;
 
 /**
  * Umbral de IDs fonéticos por debajo del cual un tensor oracional cae fuera de la distribución
@@ -73,7 +73,7 @@ export const DEFAULT_VITS_NOISE_W = 0.58;
  */
 export const SHORT_SENTENCE_PHONEME_THRESHOLD = 42;
 export const DEFAULT_SHORT_VITS_NOISE_SCALE = 0.44;
-export const DEFAULT_SHORT_VITS_LENGTH_SCALE = 1.3;
+export const DEFAULT_SHORT_VITS_LENGTH_SCALE = 1.28;
 export const DEFAULT_SHORT_VITS_NOISE_W = 0.36;
 
 /** Silencio preparatorio mínimo (45 ms) antes del primer ataque consonántico/vocálico. */
@@ -136,7 +136,32 @@ export const LOCALE_TEXT_ADAPTERS: Readonly<Record<string, LocaleTextAdapter>> =
         .replace(/€/g, ' euros')
         .replace(/m²|m2/gi, ' metros cuadrados')
         .replace(/\bhab\./gi, 'habitaciones')
-        .replace(/%/g, ' por ciento'),
+        .replace(/%/g, ' por ciento')
+        .replace(/\bmicrofono(s)?\b/gi, (m, plural = '') =>
+          `${m[0] === 'M' ? 'Micrófono' : 'micrófono'}${plural}`,
+        )
+        .replace(/\btelefono(s)?\b/gi, (m, plural = '') =>
+          `${m[0] === 'T' ? 'Teléfono' : 'teléfono'}${plural}`,
+        )
+        .replace(/\batico(s)?\b/gi, (m, plural = '') =>
+          `${m[0] === 'A' ? 'Ático' : 'ático'}${plural}`,
+        )
+        .replace(/\bsotano(s)?\b/gi, (m, plural = '') =>
+          `${m[0] === 'S' ? 'Sótano' : 'sótano'}${plural}`,
+        )
+        .replace(/\bduplex\b/gi, (m) => (m[0] === 'D' ? 'Dúplex' : 'dúplex'))
+        .replace(/\bcodigo(s)?\b/gi, (m, plural = '') =>
+          `${m[0] === 'C' ? 'Código' : 'código'}${plural}`,
+        )
+        .replace(/\bnumero(s)?\b/gi, (m, plural = '') =>
+          `${m[0] === 'N' ? 'Número' : 'número'}${plural}`,
+        )
+        .replace(/\bpagina(s)?\b/gi, (m, plural = '') =>
+          `${m[0] === 'P' ? 'Página' : 'página'}${plural}`,
+        )
+        .replace(/\bbusqueda(s)?\b/gi, (m, plural = '') =>
+          `${m[0] === 'B' ? 'Búsqueda' : 'búsqueda'}${plural}`,
+        ),
     stripLanguageSpecificArtifacts: (t) =>
       t
         .replace(/^(?:¡?\s*(?:ajá|aja|ah|eh)(?!\p{L})\s*[!,.:]?\s*)+/giu, '')
@@ -240,10 +265,10 @@ export const NEURAL_VOICE_BY_SUBTAG: Readonly<
     applyAllophoneMap: true,
     noiseScale: 0.46,
     lengthScale: 1.03,
-    noiseW: 0.58,
+    noiseW: 0.46,
     shortPhonemeThreshold: 42,
     shortNoiseScale: 0.44,
-    shortLengthScale: 1.3,
+    shortLengthScale: 1.28,
     shortNoiseW: 0.36,
   },
 } as const;
@@ -354,4 +379,5 @@ export const SPANISH_ALLOPHONE_ID_MAP: ReadonlyMap<number, number> = new Map<
   [29, 23],  // q -> k
   [155, 31], // ʦ -> s
 ]);
+
 
