@@ -65,21 +65,21 @@ function createAntiGreetingTransformStream(): TransformStream<string, string> {
     transform(chunk, controller) {
       if (!isHead) {
         controller.enqueue(chunk);
-        return;
-      }
-      headBuffer += chunk;
-      if (headBuffer.length >= 35 || /[.!?\n]/.test(headBuffer)) {
-        isHead = false;
-        const cleaned = headBuffer.replace(GREETING_PREFIX_REGEX, '');
-        const trimmedLeading = cleaned.replace(/^\s*(?:y\s+)?/i, '');
-        const capitalized =
-          trimmedLeading.length > 0
-            ? trimmedLeading.charAt(0).toUpperCase() + trimmedLeading.slice(1)
-            : trimmedLeading;
-        if (capitalized) {
-          controller.enqueue(capitalized);
+      } else {
+        headBuffer += chunk;
+        if (headBuffer.length >= 35 || /[.!?\n]/.test(headBuffer)) {
+          isHead = false;
+          const cleaned = headBuffer.replace(GREETING_PREFIX_REGEX, '');
+          const trimmedLeading = cleaned.replace(/^\s*(?:y\s+)?/i, '');
+          const capitalized =
+            trimmedLeading.length > 0
+              ? trimmedLeading.charAt(0).toUpperCase() + trimmedLeading.slice(1)
+              : trimmedLeading;
+          if (capitalized) {
+            controller.enqueue(capitalized);
+          }
+          headBuffer = '';
         }
-        headBuffer = '';
       }
     },
     flush(controller) {
@@ -424,23 +424,24 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   @onStorageChanged<NavigationSession>(NavigationSignalType.SESSION)
   private handleStorageNavigationSession(signal: Signal<NavigationSession>): void {
     const value = signal.value;
-    if (!value) return;
-    console.log('[OffscreenAssistant] 🧭 Sesión de navegación recibida:', value);
-    this.updateDisposition({
-      navigationSession: value,
-    });
+    if (value) {
+      console.log('[OffscreenAssistant] 🧭 Sesión de navegación recibida:', value);
+      this.updateDisposition({
+        navigationSession: value,
+      });
+    }
   }
 
   protected override handleSpeak(signal: Signal): void {
     const payload = this.extractPayload<AssistantSpeakPayload>(signal.value);
     const text = payload?.text;
-    if (!text?.trim()) return;
-
-    this.updateDisposition({
-      status: 'speaking',
-      speechText: text,
-    });
-    this.pulse(VoiceSignalType.SPEAK, { text });
+    if (text?.trim()) {
+      this.updateDisposition({
+        status: 'speaking',
+        speechText: text,
+      });
+      this.pulse(VoiceSignalType.SPEAK, { text });
+    }
   }
 
   protected override handleThink(signal: Signal): void {
@@ -785,16 +786,17 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   @onDispositionChanged<AssistantCallResult | undefined>('lastCall')
   private onOffscreenLastCallChanged(call: AssistantCallResult | undefined): void {
-    if (!call) return;
-    console.log('[OffscreenAssistant] 📡 Puenteando assistant.call hacia Communication:', call);
-    this.pulse(CommunicationSignalType.SET, {
-      event: SignalType.CALL,
-      value: {
-        tool: call.tool,
-        arguments: call.arguments,
-        callId: call.callId,
-      },
-    });
+    if (call) {
+      console.log('[OffscreenAssistant] 📡 Puenteando assistant.call hacia Communication:', call);
+      this.pulse(CommunicationSignalType.SET, {
+        event: SignalType.CALL,
+        value: {
+          tool: call.tool,
+          arguments: call.arguments,
+          callId: call.callId,
+        },
+      });
+    }
   }
 
   @onDispositionChanged<string>('lastVoiceError')
@@ -815,55 +817,52 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   @onDispositionEqual('status', 'downloading')
   private onOffscreenStatusDownloading(): void {
     const lang = this.body?.listenLanguage ?? 'es-ES';
-    if (this.body?.configuredVoiceLanguage === lang) {
-      return;
+    if (this.body?.configuredVoiceLanguage !== lang) {
+      console.log(
+        '[OffscreenAssistant] 🎙️ Precalentando voz interna de Assistant en paralelo durante descarga de modelo para idioma:',
+        lang
+      );
+      this.updateDisposition({
+        configuredVoiceLanguage: lang,
+      });
+      this.pulse(VoiceSignalType.SETUP, {
+        lang,
+      });
     }
-    console.log(
-      '[OffscreenAssistant] 🎙️ Precalentando voz interna de Assistant en paralelo durante descarga de modelo para idioma:',
-      lang
-    );
-    this.updateDisposition({
-      configuredVoiceLanguage: lang,
-    });
-    this.pulse(VoiceSignalType.SETUP, {
-      lang,
-    });
   }
 
   @onDispositionEqual('status', 'preparing')
   private onOffscreenStatusPreparing(): void {
     const lang = this.body?.listenLanguage ?? 'es-ES';
-    if (this.body?.configuredVoiceLanguage === lang) {
-      return;
+    if (this.body?.configuredVoiceLanguage !== lang) {
+      console.log(
+        '[OffscreenAssistant] 🎙️ Preparando voz interna autónoma de Assistant en paralelo durante preparación para idioma:',
+        lang
+      );
+      this.updateDisposition({
+        configuredVoiceLanguage: lang,
+      });
+      this.pulse(VoiceSignalType.SETUP, {
+        lang,
+      });
     }
-    console.log(
-      '[OffscreenAssistant] 🎙️ Preparando voz interna autónoma de Assistant en paralelo durante preparación para idioma:',
-      lang
-    );
-    this.updateDisposition({
-      configuredVoiceLanguage: lang,
-    });
-    this.pulse(VoiceSignalType.SETUP, {
-      lang,
-    });
   }
 
   @onDispositionEqual('status', 'ready')
   private onOffscreenStatusReady(): void {
     const lang = this.body?.listenLanguage ?? 'es-ES';
-    if (this.body?.configuredVoiceLanguage === lang) {
-      return;
+    if (this.body?.configuredVoiceLanguage !== lang) {
+      console.log(
+        '[OffscreenAssistant] 🎙️ Asistente preparado. Configurando voz interna autónoma de Assistant para idioma:',
+        lang
+      );
+      this.updateDisposition({
+        configuredVoiceLanguage: lang,
+      });
+      this.pulse(VoiceSignalType.SETUP, {
+        lang,
+      });
     }
-    console.log(
-      '[OffscreenAssistant] 🎙️ Asistente preparado. Configurando voz interna autónoma de Assistant para idioma:',
-      lang
-    );
-    this.updateDisposition({
-      configuredVoiceLanguage: lang,
-    });
-    this.pulse(VoiceSignalType.SETUP, {
-      lang,
-    });
   }
 
   @onDispositionEqual('status', 'waiting')
@@ -884,122 +883,128 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   @onDispositionChanged<string>('listenLanguage')
   private onOffscreenListenLanguageChanged(lang: string): void {
-    if (!lang || this.body?.configuredVoiceLanguage === lang) return;
-    console.log(
-      '[OffscreenAssistant] 🎙️ Idioma actualizado. Reconfigurando voz interna de Assistant para idioma:',
-      lang
-    );
-    this.updateDisposition({
-      configuredVoiceLanguage: lang,
-    });
-    this.pulse(VoiceSignalType.SETUP, {
-      lang,
-    });
+    if (lang && this.body?.configuredVoiceLanguage !== lang) {
+      console.log(
+        '[OffscreenAssistant] 🎙️ Idioma actualizado. Reconfigurando voz interna de Assistant para idioma:',
+        lang
+      );
+      this.updateDisposition({
+        configuredVoiceLanguage: lang,
+      });
+      this.pulse(VoiceSignalType.SETUP, {
+        lang,
+      });
+    }
   }
 
   @onStorageChanged<NavigationSession>('navigation.session')
   private handleNavigationSessionChanged(signal: Signal<NavigationSession>): void {
     const session = signal?.value;
-    if (!session) return;
-    console.log('[OffscreenAssistant] 🧭 Contexto de navegación recibido de Session Storage:', session.currentUrl, session.title, {
-      openTabs: session.openTabs?.length ?? 0,
-      managedWindows: session.managedWindows?.length ?? 0,
-    });
+    if (session) {
+      console.log('[OffscreenAssistant] 🧭 Contexto de navegación recibido de Session Storage:', session.currentUrl, session.title, {
+        openTabs: session.openTabs?.length ?? 0,
+        managedWindows: session.managedWindows?.length ?? 0,
+      });
 
-    const relevantTabs = session.openTabs?.filter(
-      (t) => t.url && !t.url.startsWith('chrome://')
-    );
-    let tabsSummary: string | undefined;
-    if (relevantTabs && relevantTabs.length > 0) {
-      tabsSummary = relevantTabs
-        .slice(0, 10)
-        .map((t) => {
-          const isNhiko = Boolean(t.url?.includes('app/pages/index.html') || t.title?.includes('Nhiko'));
-          const name = isNhiko ? 'Nhiko (esta aplicación/conversación)' : (t.title || 'Sin título');
-          return `ID ${t.id}${t.active ? ' [activa]' : ''}: "${name}" (${t.url})`;
-        })
-        .join('; ');
+      const relevantTabs = session.openTabs?.filter(
+        (t) => t.url && !t.url.startsWith('chrome://')
+      );
+      let tabsSummary: string | undefined;
+      if (relevantTabs && relevantTabs.length > 0) {
+        tabsSummary = relevantTabs
+          .slice(0, 10)
+          .map((t) => {
+            const isNhiko = Boolean(t.url?.includes('app/pages/index.html') || t.title?.includes('Nhiko'));
+            const name = isNhiko ? 'Nhiko (esta aplicación/conversación)' : (t.title || 'Sin título');
+            return `ID ${t.id}${t.active ? ' [activa]' : ''}: "${name}" (${t.url})`;
+          })
+          .join('; ');
+      }
+
+      this.updateDisposition({
+        ...(session.currentUrl ? { navigationUrl: session.currentUrl } : {}),
+        navigationSession: session,
+        ...(tabsSummary !== undefined && tabsSummary !== this.body?.lastInjectedTabsSummary
+          ? { lastInjectedTabsSummary: tabsSummary }
+          : {}),
+        ...(session.currentUrl
+          ? {
+            navigatedResult: {
+              url: session.currentUrl,
+              title: session.title,
+              status: session.status === 'ready' ? 'navigated' : 'navigating',
+            },
+          }
+          : {}),
+      });
     }
-
-    this.updateDisposition({
-      ...(session.currentUrl ? { navigationUrl: session.currentUrl } : {}),
-      navigationSession: session,
-      ...(tabsSummary !== undefined && tabsSummary !== this.body?.lastInjectedTabsSummary
-        ? { lastInjectedTabsSummary: tabsSummary }
-        : {}),
-      ...(session.currentUrl
-        ? {
-          navigatedResult: {
-            url: session.currentUrl,
-            title: session.title,
-            status: session.status === 'ready' ? 'navigated' : 'navigating',
-          },
-        }
-        : {}),
-    });
   }
 
   @onDispositionChanged<string | undefined>('lastInjectedTabsSummary')
   private onOffscreenLastInjectedTabsSummaryChanged(summary: string | undefined): void {
-    if (!summary) return;
-    const note = `[Navegador: Pestañas abiertas en el navegador: ${summary}]`;
-    console.log('[OffscreenAssistant] 📝 Inyectando resumen situacional de pestañas abiertas a LLM:', note);
-    this.pulse(LlmSignalType.STREAM, {
-      stream: new ReadableStream({
-        start(controller) {
-          controller.enqueue({ isFinal: false, delta: note });
-          controller.close();
-        },
-      }),
-    });
+    if (summary) {
+      const note = `[Navegador: Pestañas abiertas en el navegador: ${summary}]`;
+      console.log('[OffscreenAssistant] 📝 Inyectando resumen situacional de pestañas abiertas a LLM:', note);
+      this.pulse(LlmSignalType.STREAM, {
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ isFinal: false, delta: note });
+            controller.close();
+          },
+        }),
+      });
+    }
   }
 
   @onDispositionChanged<string | undefined>('navigationUrl')
   private onOffscreenNavigationUrlChanged(url: string | undefined): void {
-    if (!url) return;
-    const title = this.body?.navigatedResult?.title || '';
-    const openTabs = this.body?.navigationSession?.openTabs;
-    const tabsCount = openTabs?.filter((t) => t.url && !t.url.startsWith('chrome://'))?.length ?? 0;
-    const note = `[Navegador: página activa ${title ? `"${title}" ` : ''}(${url})${tabsCount > 1 ? ` | ${tabsCount} pestañas abiertas en el navegador` : ''}]`;
-    console.log('[OffscreenAssistant] 📝 Inyectando append de contexto de navegación a LLM:', note);
-    this.pulse(LlmSignalType.STREAM, {
-      stream: new ReadableStream({
-        start(controller) {
-          controller.enqueue({ isFinal: false, delta: note });
-          controller.close();
-        },
-      }),
-    });
+    if (url) {
+      const title = this.body?.navigatedResult?.title || '';
+      const openTabs = this.body?.navigationSession?.openTabs;
+      const tabsCount = openTabs?.filter((t) => t.url && !t.url.startsWith('chrome://'))?.length ?? 0;
+      const note = `[Navegador: página activa ${title ? `"${title}" ` : ''}(${url})${tabsCount > 1 ? ` | ${tabsCount} pestañas abiertas en el navegador` : ''}]`;
+      console.log('[OffscreenAssistant] 📝 Inyectando append de contexto de navegación a LLM:', note);
+      this.pulse(LlmSignalType.STREAM, {
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ isFinal: false, delta: note });
+            controller.close();
+          },
+        }),
+      });
+    }
   }
 
   @onStorageChanged<PageActionCatalog>('dom.actions')
   private handleDomActionsChanged(signal: Signal<PageActionCatalog>): void {
     const catalog = signal?.value;
-    if (!catalog?.url) return;
-    console.log('[OffscreenAssistant] 🎯 Catálogo de acciones de página recibido de Session Storage:', catalog.url, {
-      clickable: catalog.clickable?.length ?? 0,
-      fillable: catalog.fillable?.length ?? 0,
-      filters: catalog.filters?.length ?? 0,
-      listings: catalog.listings?.length ?? 0,
-    });
-    this.updateDisposition({
-      pageActionCatalog: catalog,
-    });
+    if (catalog?.url) {
+      console.log('[OffscreenAssistant] 🎯 Catálogo de acciones de página recibido de Session Storage:', catalog.url, {
+        clickable: catalog.clickable?.length ?? 0,
+        fillable: catalog.fillable?.length ?? 0,
+        filters: catalog.filters?.length ?? 0,
+        listings: catalog.listings?.length ?? 0,
+      });
+      this.updateDisposition({
+        pageActionCatalog: catalog,
+      });
+    }
   }
 
   @onDispositionChanged<PageActionCatalog | undefined>('pageActionCatalog')
   private onOffscreenPageActionCatalogChanged(catalog: PageActionCatalog | undefined): void {
-    if (!catalog) return;
-    const formatted = formatPageCatalogForPrompt(catalog);
-    console.log('[OffscreenAssistant] 📝 Inyectando catálogo de acciones de página al LLM:', formatted);
-    this.pulse(LlmSignalType.STREAM, {
-      stream: new ReadableStream({
-        start(controller) {
-          controller.enqueue({ isFinal: false, delta: `\n${formatted}` });
-          controller.close();
-        },
-      }),
-    });
+    if (catalog) {
+      const formatted = formatPageCatalogForPrompt(catalog);
+      console.log('[OffscreenAssistant] 📝 Inyectando catálogo de acciones de página al LLM:', formatted);
+      this.pulse(LlmSignalType.STREAM, {
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ isFinal: false, delta: `\n${formatted}` });
+            controller.close();
+          },
+        }),
+      });
+    }
   }
 }
 
