@@ -1,18 +1,7 @@
 import type {
   RulesConfig,
-  ConversationSession,
   AssistantInitialPromptMessage,
 } from './types.mjs';
-import {
-  formatNavigationToolsForPrompt,
-} from '@nhiko/uca-navigation/constants';
-import {
-  formatDomToolsForPrompt,
-} from '@nhiko/capability-dom/constants';
-import {
-  formatPageCatalogForPrompt,
-  type PageActionCatalog,
-} from '@nhiko/capability-dom/schema';
 
 export const __ID__: string = 'assistant';
 export const AIM: string =
@@ -358,50 +347,40 @@ Répondez exclusivement par un objet JSON valide débutant par { et finissant pa
 
 export const DEFAULT_OUTPUT_FORMAT_INSTRUCTION = DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS.es;
 
-export function resolveOutputFormatInstruction(lang?: string): string {
-  const normalized = (lang ?? DEFAULT_LANGUAGE).split('-')[0].toLowerCase();
-  return (
-    DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS[normalized] ??
-    DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS.es
-  );
-}
-
-export function resolveInitialPrompts(lang?: string): AssistantInitialPromptMessage[] {
-  const normalized = (lang ?? DEFAULT_LANGUAGE).split('-')[0].toLowerCase();
-  return DEFAULT_INITIAL_PROMPTS[normalized] ?? DEFAULT_INITIAL_PROMPTS.es ?? [];
-}
-
-const SYSTEM_PROMPT_HEADERS: Record<string, { role: (name: string, role: string) => string; tone: string; rules: string; limits: string; tools: string }> = {
+export const SYSTEM_PROMPT_HEADERS: Record<
+  string,
+  { roleTemplate: string; tone: string; rules: string; limits: string; tools: string }
+> = {
   es: {
-    role: (name, role) => `Eres ${name}. ${role}`,
+    roleTemplate: 'Eres {name}. {role}',
     tone: 'Tono y presencia:',
     rules: 'Directivas de habla y elocución:',
     limits: 'Límites:',
     tools: 'Capacidades operativas:',
   },
   en: {
-    role: (name, role) => `You are ${name}. ${role}`,
+    roleTemplate: 'You are {name}. {role}',
     tone: 'Tone and presence:',
     rules: 'Speech and conversation directives:',
     limits: 'Boundaries:',
     tools: 'Operational capabilities:',
   },
   de: {
-    role: (name, role) => `Du bist ${name}. ${role}`,
+    roleTemplate: 'Du bist {name}. {role}',
     tone: 'Haltung und Ton:',
     rules: 'Sprachrichtlinien:',
     limits: 'Grenzen:',
     tools: 'Fähigkeiten:',
   },
   fr: {
-    role: (name, role) => `Tu es ${name}. ${role}`,
+    roleTemplate: 'Tu es {name}. {role}',
     tone: 'Ton et posture:',
     rules: 'Directives d’expression orale:',
     limits: 'Limites:',
     tools: 'Capacités opérationnelles:',
   },
   ja: {
-    role: (name, role) => `あなたは${name}です。${role}`,
+    roleTemplate: 'あなたは{name}です。{role}',
     tone: '姿勢とトーン:',
     rules: '発話と対話の指針:',
     limits: '制限事項:',
@@ -409,97 +388,13 @@ const SYSTEM_PROMPT_HEADERS: Record<string, { role: (name: string, role: string)
   },
 };
 
-export function compileSystemPrompt(
-  rules: RulesConfig,
-  lang?: string,
-  options?: { includeTools?: boolean }
-): string {
-  const normalized = (lang ?? DEFAULT_LANGUAGE).split('-')[0].toLowerCase();
-  const headers = SYSTEM_PROMPT_HEADERS[normalized] ?? SYSTEM_PROMPT_HEADERS.es;
-  const includeTools = options?.includeTools !== false;
-
-  // Catálogo único por sesión registrado una sola vez en systemPrompt en modo exploración:
-  // incluye Navigation (navegación, ventanas y pestañas) y Dom (interacción y snapshot en página).
-  const navToolsSection = includeTools
-    ? `\n\n${headers.tools} (Navegación, ventanas y pestañas)\n${formatNavigationToolsForPrompt(normalized)}`
-    : '';
-  const domToolsSection = includeTools
-    ? `\n\n${headers.tools} (Interacción y snapshot de la página activa)\n${formatDomToolsForPrompt(normalized)}`
-    : '';
-
-  const formatInstruction = includeTools
-    ? resolveOutputFormatInstruction(lang)
-    : 'Formato de salida JSON obligatorio: responde única y estrictamente con un objeto JSON válido con las claves "speech" y "chat". No incluyas herramientas ni "actions".';
-
-  return (
-    `${headers.role(rules.assistantName, rules.role)}\n\n` +
-    `${headers.tone}\n${rules.tone}\n\n` +
-    `${headers.rules}\n${rules.rules.map((r, i) => `${i + 1}. ${r}`).join('\n')}\n\n` +
-    `${headers.limits}\n${rules.limits.map((l, i) => `${i + 1}. ${l}`).join('\n')}` +
-    navToolsSection +
-    domToolsSection +
-    `\n\n${formatInstruction.trim()}`
-  );
-}
-
-export function formatSessionContext(
-  session: ConversationSession,
-  options?: { maxActions?: number; pageCatalog?: PageActionCatalog }
-): string {
-  const maxActions = options?.maxActions ?? 3;
-
-  const parts: string[] = [`[Momento: ${session.time}]`];
-
-  if (session.goal) {
-    parts.push(`[Propósito compartido: ${session.goal}]`);
-  }
-
-  if (session.summary) {
-    parts.push(`[Comprensión acumulada: ${session.summary}]`);
-  }
-
-  if (session.actionsDone && session.actionsDone.length > 0) {
-    const recentActions = session.actionsDone.slice(-maxActions);
-    parts.push(
-      `[Determinaciones previas: ${recentActions.map((a) => `${a.action}${a.result ? ` (${a.result})` : ''}`).join(', ')}]`
-    );
-  }
-
-  if (options?.pageCatalog) {
-    parts.push(formatPageCatalogForPrompt(options.pageCatalog));
-  }
-
-  return parts.join('\n');
-}
-
-export const DEFAULT_SYSTEM_INSTRUCTIONS: Record<string, string> = {
-  es: compileSystemPrompt(DEFAULT_ASSISTANT_RULES.es, 'es'),
-  en: compileSystemPrompt(DEFAULT_ASSISTANT_RULES.en, 'en'),
-  de: compileSystemPrompt(DEFAULT_ASSISTANT_RULES.de, 'de'),
-  fr: compileSystemPrompt(DEFAULT_ASSISTANT_RULES.fr, 'fr'),
-  ja: compileSystemPrompt(DEFAULT_ASSISTANT_RULES.ja, 'ja'),
-};
-
-export function resolveSystemInstruction(
-  lang?: string,
-  options?: { includeTools?: boolean }
-): string {
-  const normalized = (lang ?? DEFAULT_LANGUAGE).split('-')[0].toLowerCase();
-  if (options?.includeTools === false) {
-    const rules = DEFAULT_ASSISTANT_RULES[normalized] ?? DEFAULT_ASSISTANT_RULES.es;
-    return compileSystemPrompt(rules, normalized, { includeTools: false });
-  }
-  return DEFAULT_SYSTEM_INSTRUCTIONS[normalized] ?? DEFAULT_SYSTEM_INSTRUCTIONS.es;
-}
-
-export const DEFAULT_SYSTEM_INSTRUCTION = DEFAULT_SYSTEM_INSTRUCTIONS.es;
-
-export const DEFAULT_SYSTEM_PROMPT = DEFAULT_SYSTEM_INSTRUCTION;
+export const DEFAULT_SETUP_FORMAT_INSTRUCTION =
+  'Formato de salida JSON obligatorio: responde única y estrictamente con un objeto JSON válido con las claves "speech" y "chat". No incluyas herramientas ni "actions".';
 
 export const DEFAULT_ASSISTANT_BODY = {
   status: AssistantStatus.WAITING,
   listenLanguage: DEFAULT_LANGUAGE,
-  systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
+  systemInstruction: '',
   initialPrompts: DEFAULT_INITIAL_PROMPTS.es,
 } as const;
 
@@ -520,16 +415,6 @@ export const STOP_INTENT_PATTERNS: readonly RegExp[] = [
   /^(?:espera|esp[eé]rate|un\s+momento|un\s+segundo)$/i,
 ];
 
-export function isStopIntent(text: string): boolean {
-  const normalized = text
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .trim();
-  if (!normalized) return false;
-  return STOP_INTENT_PATTERNS.some((pattern) => pattern.test(normalized));
-}
-
 /** Respuestas serenas, cálidas y empáticas para confirmar la parada sin recurrir al LLM. */
 export const DEFAULT_STOP_ACK_MESSAGES: Record<string, string> = {
   es: 'De acuerdo, me quedo a la espera. Tómate tu tiempo y aquí estaré cuando me necesites.',
@@ -538,11 +423,6 @@ export const DEFAULT_STOP_ACK_MESSAGES: Record<string, string> = {
   fr: 'D’accord, je reste en attente. Prends ton temps, je suis là si tu as besoin de moi.',
   ja: '了解しました。静かにお待ちしています。いつでも声をかけてくださいね。',
 };
-
-export function resolveStopAckMessage(lang?: string): string {
-  const normalized = (lang ?? DEFAULT_LANGUAGE).split('-')[0].toLowerCase();
-  return DEFAULT_STOP_ACK_MESSAGES[normalized] ?? DEFAULT_STOP_ACK_MESSAGES.es;
-}
 
 /** Alias de compatibilidad hacia atrás */
 export const BARGE_IN_STOP_PHRASES: readonly string[] = [

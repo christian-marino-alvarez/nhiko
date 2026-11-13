@@ -240,35 +240,3 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
     },
   ],
 };
-
-export function getNavigationTools(lang: string = 'es'): readonly NavigationToolDefinition[] {
-  const normalized = (lang ?? 'es').split('-')[0].toLowerCase();
-  return DEFAULT_NAVIGATION_TOOLS[normalized] ?? DEFAULT_NAVIGATION_TOOLS.es;
-}
-
-export function formatNavigationToolsForPrompt(lang: string = 'es'): string {
-  const normalized = (lang ?? 'es').split('-')[0].toLowerCase();
-  const isEn = normalized === 'en';
-  const header = isEn
-    ? 'OPERATIONAL NAVIGATION & BROWSER TOOLS (OWNED BY NAVIGATION UCA):'
-    : 'CAPACIDADES OPERATIVAS DE NAVEGACIÓN Y CONTROL DEL NAVEGADOR (SUMINISTRADAS POR NAVIGATION UCA):';
-
-  const tools = getNavigationTools(normalized);
-  const purposeLabel = isEn ? 'Purpose' : 'Propósito';
-  const paramsLabel = isEn ? 'Parameters' : 'Parámetros';
-  const contextLabel = isEn ? 'When to use' : 'Cuándo usarla';
-  const intentLabel = isEn ? 'Usage guide' : 'Manual de uso';
-
-  const items = tools.map((t) => {
-    const paramsStr = JSON.stringify(t.parameters);
-    return (
-      '- Tool: "' + t.name + '"\n' +
-      '  • ' + purposeLabel + ': ' + t.description + '\n' +
-      '  • ' + paramsLabel + ': ' + paramsStr +
-      (t.context ? '\n  • ' + contextLabel + ': ' + t.context : '') +
-      (t.intention ? '\n  • ' + intentLabel + ': ' + t.intention + ' -> {"tool":"' + t.name + '","arguments":' + paramsStr + '}' : '')
-    );
-  });
-
-  return header + '\n' + items.join('\n\n');
-}

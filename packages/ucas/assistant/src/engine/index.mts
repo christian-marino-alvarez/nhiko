@@ -54,6 +54,12 @@ import {
   llmStreamedResultSchema,
 } from '@nhiko/uca-llm/schema';
 import {
+  DEFAULT_NAVIGATION_TOOLS,
+} from '@nhiko/uca-navigation/constants';
+import {
+  DEFAULT_DOM_TOOLS,
+} from '@nhiko/capability-dom/constants';
+import {
   __ID__,
   SignalType,
   DataType,
@@ -61,8 +67,11 @@ import {
   DEFAULT_ASSISTANT_BODY,
   DEFAULT_ASSISTANT_TEMPERATURE,
   DEFAULT_ASSISTANT_TOP_K,
-  resolveSystemInstruction,
-  resolveInitialPrompts,
+  DEFAULT_ASSISTANT_RULES,
+  DEFAULT_INITIAL_PROMPTS,
+  DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS,
+  DEFAULT_SETUP_FORMAT_INSTRUCTION,
+  SYSTEM_PROMPT_HEADERS,
   type AssistantStatusValue,
 } from '../constants.mjs';
 import {
@@ -561,14 +570,93 @@ export class AssistantUca extends Uca<AssistantBody> {
       : {};
   }
 
+  protected resolveInitialPrompts(lang?: string) {
+    const normalized = (lang ?? DEFAULT_LANGUAGE).split('-')[0].toLowerCase();
+    return DEFAULT_INITIAL_PROMPTS[normalized] ?? DEFAULT_INITIAL_PROMPTS.es ?? [];
+  }
+
+  private formatNavigationToolsForPrompt(lang: string = 'es'): string {
+    const normalized = (lang ?? 'es').split('-')[0].toLowerCase();
+    const isEn = normalized === 'en';
+    const header = isEn
+      ? 'OPERATIONAL NAVIGATION & BROWSER TOOLS (OWNED BY NAVIGATION UCA):'
+      : 'CAPACIDADES OPERATIVAS DE NAVEGACIÓN Y CONTROL DEL NAVEGADOR (SUMINISTRADAS POR NAVIGATION UCA):';
+
+    const tools = DEFAULT_NAVIGATION_TOOLS[normalized] ?? DEFAULT_NAVIGATION_TOOLS.es;
+    const purposeLabel = isEn ? 'Purpose' : 'Propósito';
+    const paramsLabel = isEn ? 'Parameters' : 'Parámetros';
+    const contextLabel = isEn ? 'When to use' : 'Cuándo usarla';
+    const intentLabel = isEn ? 'Usage guide' : 'Manual de uso';
+
+    const items = tools.map((t) => {
+      const paramsStr = JSON.stringify(t.parameters);
+      return (
+        '- Tool: "' + t.name + '"\n' +
+        '  • ' + purposeLabel + ': ' + t.description + '\n' +
+        '  • ' + paramsLabel + ': ' + paramsStr +
+        (t.context ? '\n  • ' + contextLabel + ': ' + t.context : '') +
+        (t.intention ? '\n  • ' + intentLabel + ': ' + t.intention + ' -> {"tool":"' + t.name + '","arguments":' + paramsStr + '}' : '')
+      );
+    });
+
+    return header + '\n' + items.join('\n\n');
+  }
+
+  private formatDomToolsForPrompt(lang: string = 'es'): string {
+    const normalized = lang.toLowerCase().startsWith('en') ? 'en' : 'es';
+    const tools = DEFAULT_DOM_TOOLS[normalized] || DEFAULT_DOM_TOOLS.es;
+    const lines = tools.map((t) => {
+      const paramsStr = Object.entries(t.parameters)
+        .map(([k, v]) => `${k}: ${v}`)
+        .join(', ');
+      return `- ${t.name}(${paramsStr}): ${t.description}`;
+    });
+    return lines.join('\n');
+  }
+
+  protected resolveSystemInstruction(
+    lang?: string,
+    options?: { includeTools?: boolean }
+  ): string {
+    const normalized = (lang ?? DEFAULT_LANGUAGE).split('-')[0].toLowerCase();
+    const rules = DEFAULT_ASSISTANT_RULES[normalized] ?? DEFAULT_ASSISTANT_RULES.es;
+    const headers = SYSTEM_PROMPT_HEADERS[normalized] ?? SYSTEM_PROMPT_HEADERS.es;
+    const includeTools = options?.includeTools !== false;
+
+    const navToolsSection = includeTools
+      ? `\n\n${headers.tools} (Navegación, ventanas y pestañas)\n${this.formatNavigationToolsForPrompt(normalized)}`
+      : '';
+    const domToolsSection = includeTools
+      ? `\n\n${headers.tools} (Interacción y snapshot de la página activa)\n${this.formatDomToolsForPrompt(normalized)}`
+      : '';
+
+    const formatInstruction = includeTools
+      ? (DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS[normalized] ?? DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS.es)
+      : DEFAULT_SETUP_FORMAT_INSTRUCTION;
+
+    const roleHeader = headers.roleTemplate
+      .replace('{name}', rules.assistantName)
+      .replace('{role}', rules.role);
+
+    return (
+      `${roleHeader}\n\n` +
+      `${headers.tone}\n${rules.tone}\n\n` +
+      `${headers.rules}\n${rules.rules.map((r, i) => `${i + 1}. ${r}`).join('\n')}\n\n` +
+      `${headers.limits}\n${rules.limits.map((l, i) => `${i + 1}. ${l}`).join('\n')}` +
+      navToolsSection +
+      domToolsSection +
+      `\n\n${formatInstruction.trim()}`
+    );
+  }
+
   protected buildConfigureDispositionPatch(
     payload?: AssistantConfigurePayload,
     forceVoiceReset: boolean = false,
   ): Partial<AssistantBody> {
     const effectiveLang = payload?.language ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
     const systemInstruction =
-      payload?.systemInstruction ?? resolveSystemInstruction(effectiveLang);
-    const initialPrompts = resolveInitialPrompts(effectiveLang);
+      payload?.systemInstruction ?? this.resolveSystemInstruction(effectiveLang);
+    const initialPrompts = this.resolveInitialPrompts(effectiveLang);
 
     return {
       listenLanguage: effectiveLang,
@@ -600,8 +688,8 @@ export class AssistantUca extends Uca<AssistantBody> {
     const payload = this.extractPayload<AssistantPreparePayload>(signal.value);
     const effectiveLang = payload?.language ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
     const systemInstruction =
-      payload?.systemInstruction ?? this.body?.systemInstruction ?? resolveSystemInstruction(effectiveLang);
-    const initialPrompts = this.body?.initialPrompts ?? resolveInitialPrompts(effectiveLang);
+      payload?.systemInstruction ?? this.body?.systemInstruction ?? this.resolveSystemInstruction(effectiveLang);
+    const initialPrompts = this.body?.initialPrompts ?? this.resolveInitialPrompts(effectiveLang);
 
     this.updateDisposition({
       status: 'preparing',
@@ -728,8 +816,8 @@ export class AssistantUca extends Uca<AssistantBody> {
       ...this.resolveVoiceSetupPatch(lang),
     };
     if (payload?.language && payload.language !== this.body?.listenLanguage) {
-      updates.systemInstruction = resolveSystemInstruction(lang);
-      updates.initialPrompts = resolveInitialPrompts(lang);
+      updates.systemInstruction = this.resolveSystemInstruction(lang);
+      updates.initialPrompts = this.resolveInitialPrompts(lang);
     }
     return updates;
   }

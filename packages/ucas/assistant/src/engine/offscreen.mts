@@ -33,7 +33,6 @@ import {
   DataType,
   DEFAULT_ASSISTANT_TEMPERATURE,
   DEFAULT_ASSISTANT_TOP_K,
-  resolveSystemInstruction,
 } from '../constants.mjs';
 import {
   assistantResponseSchema,
@@ -341,8 +340,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private resolveContextualSystemInstruction(): string {
     const isExploring = Boolean(this.body?.isExploring);
     const base = isExploring
-      ? (this.body?.systemInstruction ?? resolveSystemInstruction(this.body?.listenLanguage, { includeTools: true }))
-      : resolveSystemInstruction(this.body?.listenLanguage, { includeTools: false });
+      ? (this.body?.systemInstruction ?? this.resolveSystemInstruction(this.body?.listenLanguage, { includeTools: true }))
+      : this.resolveSystemInstruction(this.body?.listenLanguage, { includeTools: false });
     return resolveContextualSystemInstruction({
       baseInstruction: base,
       hasIntroduced: this.body?.hasIntroduced,

@@ -96,19 +96,3 @@ export const DEFAULT_DOM_TOOLS: Record<string, readonly DomToolDefinition[]> = {
   ],
 };
 
-export function getDomTools(lang: string = 'es'): readonly DomToolDefinition[] {
-  const normalized = lang.toLowerCase().startsWith('en') ? 'en' : 'es';
-  return DEFAULT_DOM_TOOLS[normalized] || DEFAULT_DOM_TOOLS.es;
-}
-
-export function formatDomToolsForPrompt(lang: string = 'es'): string {
-  const tools = getDomTools(lang);
-  const lines = tools.map((t) => {
-    const paramsStr = Object.entries(t.parameters)
-      .map(([k, v]) => `${k}: ${v}`)
-      .join(', ');
-    return `- ${t.name}(${paramsStr}): ${t.description}`;
-  });
-  return lines.join('\n');
-}
-
