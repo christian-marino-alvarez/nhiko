@@ -525,6 +525,9 @@ export class LlmUca extends Uca<LlmBody> {
   private handleCreateSession(signal: Signal): void {
     const payload = this.extractPayload<LlmCreateSessionPayload>(signal.value);
     const nextSessionCreationId = (this.body?.sessionCreationId ?? 0) + 1;
+    const invalidatesActiveSession = Boolean(
+      payload?.force || payload?.resetBase || payload?.cloneFromBase,
+    );
     this.updateDisposition({
       systemInstruction: payload?.systemInstruction ?? this.body?.systemInstruction,
       initialPrompts: payload?.initialPrompts ?? this.body?.initialPrompts,
@@ -534,6 +537,7 @@ export class LlmUca extends Uca<LlmBody> {
       forceRecreateSession: Boolean(payload?.force),
       cloneFromBaseSession: Boolean(payload?.cloneFromBase),
       resetBaseSession: Boolean(payload?.resetBase),
+      ...(invalidatesActiveSession ? { hasActiveSession: false } : {}),
       sessionCreated: false,
       isCreatingSession: true,
       sessionRequested: true,

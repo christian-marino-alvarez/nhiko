@@ -59,6 +59,14 @@ import {
   navigationGetHistorySchema,
 } from '../schema.mts';
 
+interface CallQueueState {
+  controller: ReadableStreamDefaultController<Signal>;
+  lastSignature?: string;
+  lastTimestamp?: number;
+}
+
+const callQueueStates = new WeakMap<EngineNavigationUca, CallQueueState>();
+
 export class EngineNavigationUca extends BaseNavigationUca {
   public static readonly __ID__: string = NAVIGATION_UCA_ID;
   public static override disposition: Disposition<NavigationBody> = {
@@ -164,69 +172,77 @@ export class EngineNavigationUca extends BaseNavigationUca {
   }
 
   public override denervate(): void {
-    const controller = this.body?.callStreamController;
-    if (controller) {
+    const state = callQueueStates.get(this);
+    if (state) {
       try {
-        controller.close();
+        state.controller.close();
       } catch {
         // Ignorar si ya está cerrado
       }
-      this.updateDisposition({ callStreamController: null });
+      callQueueStates.delete(this);
     }
     super.denervate();
   }
 
-  private initCallQueuePipeline(): void {
-    if (!this.body?.callStreamController) {
-      let streamController: ReadableStreamDefaultController<Signal> | null = null;
-      const inputStream = new ReadableStream<Signal>({
-        start: (controller) => {
-          streamController = controller;
-        },
-        cancel: () => {
-          this.updateDisposition({ callStreamController: null });
-        },
-      });
-
-      this.updateDisposition({ callStreamController: streamController });
-
-      const dedupAndValidateTransform = new TransformStream<Signal, Signal>({
-        transform: (signal, controller) => {
-          const payload = signal?.value as { tool?: string; arguments?: Record<string, unknown>; callId?: string } | undefined;
-          if (payload?.tool) {
-            const signature = payload.callId
-              ? `id:${payload.callId}`
-              : `cmd:${payload.tool}:${JSON.stringify(payload.arguments ?? {})}`;
-            const now = Date.now();
-            const isDuplicate =
-              signature === this.body?.lastCallSignature &&
-              now - (this.body?.lastCallTimestamp ?? 0) < 1500;
-            if (isDuplicate) {
-              console.log('[EngineNavigationUca] 🧹 Descartando comando duplicado en cola:', signature);
-            } else {
-              this.updateDisposition({
-                lastCallSignature: signature,
-                lastCallTimestamp: now,
-              });
-              controller.enqueue(signal);
-            }
-          }
-        },
-      });
-
-      const executionSink = new WritableStream<Signal>({
-        write: async (signal) => {
-          await this.executeQueuedAssistantCall(signal);
-        },
-      });
-
-      void inputStream
-        .pipeThrough(dedupAndValidateTransform)
-        .pipeTo(executionSink)
-        .catch((err) => {
-          console.warn('[EngineNavigationUca] ⚠️ Pipeline de cola navigation finalizado con error:', err);
-        });
+  private initCallQueuePipeline(): CallQueueState | null {
+    const existing = callQueueStates.get(this);
+    if (existing) {
+      return existing;
     }
+
+    let streamController: ReadableStreamDefaultController<Signal> | null = null;
+    const inputStream = new ReadableStream<Signal>({
+      start: (controller) => {
+        streamController = controller;
+      },
+      cancel: () => {
+        callQueueStates.delete(this);
+      },
+    });
+
+    if (!streamController) {
+      return null;
+    }
+
+    const queueState: CallQueueState = { controller: streamController };
+    callQueueStates.set(this, queueState);
+
+    const dedupAndValidateTransform = new TransformStream<Signal, Signal>({
+      transform: (signal, controller) => {
+        const payload = signal?.value as { tool?: string; arguments?: Record<string, unknown>; callId?: string } | undefined;
+        if (payload?.tool) {
+          const signature = payload.callId
+            ? `id:${payload.callId}`
+            : `cmd:${payload.tool}:${JSON.stringify(payload.arguments ?? {})}`;
+          const now = Date.now();
+          const isDuplicate =
+            signature === queueState.lastSignature &&
+            now - (queueState.lastTimestamp ?? 0) < 1500;
+          if (isDuplicate) {
+            console.log('[EngineNavigationUca] 🧹 Descartando comando duplicado en cola:', signature);
+          } else {
+            queueState.lastSignature = signature;
+            queueState.lastTimestamp = now;
+            controller.enqueue(signal);
+          }
+        }
+      },
+    });
+
+    const executionSink = new WritableStream<Signal>({
+      write: async (signal) => {
+        await this.executeQueuedAssistantCall(signal);
+      },
+    });
+
+    void inputStream
+      .pipeThrough(dedupAndValidateTransform)
+      .pipeTo(executionSink)
+      .catch((err) => {
+        console.warn('[EngineNavigationUca] ⚠️ Pipeline de cola navigation finalizado con error:', err);
+      });
+
+    return queueState;
   }
 
   protected override async onReady(): Promise<void> {
@@ -776,17 +792,19 @@ export class EngineNavigationUca extends BaseNavigationUca {
   }
 
   public handleCommunicationChanged(signal: Signal): void {
-    // assistant.call, navigation.exploring y nhiko.setup.completed ya están gestionados por @onStorageChanged;
-    // evitamos invocarlos dos veces para no duplicar ejecuciones.
-    void signal;
+    this.handleExploringStorageChanged(signal);
+    this.handleSetupCompletedStorageChanged(signal);
+    this.handleAssistantCallStorageChanged(signal);
   }
 
   public handleAssistantCall(signal: Signal): void {
-    if (!this.body?.callStreamController) {
-      this.initCallQueuePipeline();
+    const state = callQueueStates.get(this) ?? this.initCallQueuePipeline();
+    if (!state) {
+      console.warn('[EngineNavigationUca] ⚠️ No se pudo inicializar la cola de navegación.');
+      return;
     }
     try {
-      this.body?.callStreamController?.enqueue(signal);
+      state.controller.enqueue(signal);
     } catch (err) {
       console.warn('[EngineNavigationUca] ⚠️ No se pudo encolar petición de navegación:', err);
     }

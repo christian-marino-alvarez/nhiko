@@ -45,11 +45,11 @@ export const DEFAULT_DOM_TOOLS: Record<string, readonly DomToolDefinition[]> = {
     },
     {
       name: 'inspect_page',
-      description: 'Inspeccionar y leer qué hay en la página web activa: botones, campos de filtro disponibles y viviendas listadas con precios y características',
+      description: 'Consultar un snapshot estructurado de la página web activa (formularios, inputs, listas, enlaces, menús, botones y viviendas visibles) para saber qué elementos se pueden usar o resumir',
       parameters: {},
-      context: 'Página cargada donde el asistente necesita saber qué elementos o viviendas hay en pantalla',
-      intention: 'El usuario o el asistente quieren saber qué opciones o viviendas se están viendo',
-      proposito: 'Extraer un resumen estructurado del contenido visible para basar las respuestas en la realidad',
+      context: 'Página cargada donde el asistente necesita tener noción de los formularios, listas, enlaces, menús o viviendas disponibles',
+      intention: 'El asistente necesita ver qué hay en la página antes de responder o interactuar con un elemento',
+      proposito: 'Obtener un snapshot real del DOM visible (controles interactivos y listados) para basar la respuesta o siguiente acción en la página actual',
     },
   ],
   en: [

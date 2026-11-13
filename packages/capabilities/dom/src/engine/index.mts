@@ -702,6 +702,8 @@ export class EngineDom extends Dom {
       value: {
         url: inspection.url,
         title: inspection.title,
+        controls: inspection.controls.slice(0, 25),
+        listings: inspection.listings.slice(0, 10),
         controlsCount: inspection.controls.length,
         listingsCount: inspection.listings.length,
         timestamp: Date.now(),

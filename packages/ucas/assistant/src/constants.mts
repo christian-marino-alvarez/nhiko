@@ -409,16 +409,27 @@ const SYSTEM_PROMPT_HEADERS: Record<string, { role: (name: string, role: string)
   },
 };
 
-export function compileSystemPrompt(rules: RulesConfig, lang?: string): string {
+export function compileSystemPrompt(
+  rules: RulesConfig,
+  lang?: string,
+  options?: { includeTools?: boolean }
+): string {
   const normalized = (lang ?? DEFAULT_LANGUAGE).split('-')[0].toLowerCase();
   const headers = SYSTEM_PROMPT_HEADERS[normalized] ?? SYSTEM_PROMPT_HEADERS.es;
+  const includeTools = options?.includeTools !== false;
 
-  // Catálogo único por sesión registrado una sola vez en systemPrompt:
-  // incluye Navigation (navegación, ventanas y pestañas) y Dom (interacción en página) con su manual de uso.
-  const navToolsSection = `\n\n${headers.tools} (Navegación, ventanas y pestañas)\n${formatNavigationToolsForPrompt(normalized)}`;
-  const domToolsSection = `\n\n${headers.tools} (Interacción con la página activa)\n${formatDomToolsForPrompt(normalized)}`;
+  // Catálogo único por sesión registrado una sola vez en systemPrompt en modo exploración:
+  // incluye Navigation (navegación, ventanas y pestañas) y Dom (interacción y snapshot en página).
+  const navToolsSection = includeTools
+    ? `\n\n${headers.tools} (Navegación, ventanas y pestañas)\n${formatNavigationToolsForPrompt(normalized)}`
+    : '';
+  const domToolsSection = includeTools
+    ? `\n\n${headers.tools} (Interacción y snapshot de la página activa)\n${formatDomToolsForPrompt(normalized)}`
+    : '';
 
-  const formatInstruction = resolveOutputFormatInstruction(lang);
+  const formatInstruction = includeTools
+    ? resolveOutputFormatInstruction(lang)
+    : 'Formato de salida JSON obligatorio: responde única y estrictamente con un objeto JSON válido con las claves "speech" y "chat". No incluyas herramientas ni "actions".';
 
   return (
     `${headers.role(rules.assistantName, rules.role)}\n\n` +
@@ -469,8 +480,15 @@ export const DEFAULT_SYSTEM_INSTRUCTIONS: Record<string, string> = {
   ja: compileSystemPrompt(DEFAULT_ASSISTANT_RULES.ja, 'ja'),
 };
 
-export function resolveSystemInstruction(lang?: string): string {
+export function resolveSystemInstruction(
+  lang?: string,
+  options?: { includeTools?: boolean }
+): string {
   const normalized = (lang ?? DEFAULT_LANGUAGE).split('-')[0].toLowerCase();
+  if (options?.includeTools === false) {
+    const rules = DEFAULT_ASSISTANT_RULES[normalized] ?? DEFAULT_ASSISTANT_RULES.es;
+    return compileSystemPrompt(rules, normalized, { includeTools: false });
+  }
   return DEFAULT_SYSTEM_INSTRUCTIONS[normalized] ?? DEFAULT_SYSTEM_INSTRUCTIONS.es;
 }
 

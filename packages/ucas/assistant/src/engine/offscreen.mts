@@ -38,6 +38,7 @@ import {
 import {
   assistantResponseSchema,
   assistantSpeakPayloadSchema,
+  ASSISTANT_ONBOARDING_JSON_SCHEMA,
   ASSISTANT_RESPONSE_JSON_SCHEMA,
   resolveContextualSystemInstruction,
 } from '../schema.mjs';
@@ -80,7 +81,7 @@ function createAntiGreetingTransformStream(): TransformStream<string, string> {
           if (capitalized) {
             controller.enqueue(capitalized);
           } else {
-            console.warn('[AntiGreeting] ⚠️ Todo el contenido inicial coincidió con saludo y fue podado.');
+            console.log('[AntiGreeting] ℹ️ Todo el contenido inicial coincidió con saludo y fue podado.');
           }
           headBuffer = '';
         }
@@ -267,7 +268,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     this.handleStorageThink(signal as any);
     this.handleStorageSpeak(signal as any);
     this.handleDomActionsChanged(signal as any);
+    this.handleDomSnapshotStorageChanged(signal as any);
     this.handleNavigationSessionStorageChanged(signal as any);
+    this.handleNavigationExploringChanged(signal as any);
   }
 
   @onStorageChanged(SignalType.CHECK_SUITABILITY)
@@ -336,8 +339,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   }
 
   private resolveContextualSystemInstruction(): string {
-    const base =
-      this.body?.systemInstruction ?? resolveSystemInstruction(this.body?.listenLanguage);
+    const isExploring = Boolean(this.body?.isExploring);
+    const base = isExploring
+      ? (this.body?.systemInstruction ?? resolveSystemInstruction(this.body?.listenLanguage, { includeTools: true }))
+      : resolveSystemInstruction(this.body?.listenLanguage, { includeTools: false });
     return resolveContextualSystemInstruction({
       baseInstruction: base,
       hasIntroduced: this.body?.hasIntroduced,
@@ -366,14 +371,16 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       // Ramificar el stream: una rama hacia LLM y otra hacia la UI (Session Storage / PiP)
       const [llmRawStream, uiStream] = inspectedStream.tee();
 
-      // Transformador para el LLM: inyecta la directiva estructurada en el chunk final
-      // garantizando que Gemini Nano devuelva JSON con "speech", "chat" y "actions"
+      // Transformador para el LLM: en modo exploración exige JSON con "speech", "chat" y "actions";
+      // en Setup/Onboarding exige únicamente "speech" y "chat" sin tools.
       const llmStream = llmRawStream.pipeThrough(
         new TransformStream<TranscriptDelta, TranscriptDelta>({
           transform: (chunk, controller) => {
             if (chunk.isFinal) {
               const userText = chunk.accumulated || chunk.delta || '';
-              const reminder = `\n(Directiva obligatoria: Responde única y estrictamente con un JSON que empiece por { y termine por } con "speech", "chat" y "actions". Si el usuario pide buscar o abrir portales inmobiliarios o navegar, emite inmediatamente la herramienta canónica de navegación en "actions" con url o query. NUNCA digas que lo abres sin emitir la acción en "actions".)`;
+              const reminder = this.body?.isExploring
+                ? `\n(Directiva obligatoria: Responde única y estrictamente con un JSON que empiece por { y termine por } con "speech", "chat" y "actions". Si necesitas ver qué formularios, listas, enlaces, menús o botones hay en la página activa, llama a "inspect_page". Si el usuario pide buscar, abrir portales o interactuar con la página, emite inmediatamente la herramienta correspondiente en "actions". NUNCA digas que lo haces sin emitir la acción en "actions".)`
+                : `\n(Directiva obligatoria: Responde única y estrictamente con un JSON que empiece por { y termine por } con "speech" y "chat".)`;
               controller.enqueue({
                 ...chunk,
                 accumulated: `${userText}${reminder}`,
@@ -635,7 +642,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         language: this.body?.listenLanguage,
         temperature: DEFAULT_ASSISTANT_TEMPERATURE,
         topK: DEFAULT_ASSISTANT_TOP_K,
-        responseConstraint: ASSISTANT_RESPONSE_JSON_SCHEMA,
+        responseConstraint: this.body?.isExploring
+          ? ASSISTANT_RESPONSE_JSON_SCHEMA
+          : ASSISTANT_ONBOARDING_JSON_SCHEMA,
         omitResponseConstraintInput: true,
       });
     }
@@ -713,10 +722,27 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     }
   }
 
-  @onStorageChanged<boolean>('navigation.exploring')
-  private handleNavigationExploringChanged(signal: Signal<boolean>): void {
+  @onDispositionChanged<number>('sessionRotateRequestId')
+  private onOffscreenSessionRotateRequestIdChanged(requestId?: number): void {
+    if (requestId) {
+      const mode = this.body?.sessionRecreateMode ?? 'clone';
+      console.log(`[OffscreenAssistant] 🔄 Rotando/recreando sesión de LLM (modo: ${mode}, exploring: ${Boolean(this.body?.isExploring)})...`);
+      this.pulse(LlmSignalType.CREATE_SESSION, {
+        systemInstruction: this.resolveContextualSystemInstruction(),
+        initialPrompts: this.body?.initialPrompts,
+        language: this.body?.listenLanguage,
+        force: true,
+        cloneFromBase: mode === 'clone',
+        resetBase: mode === 'reset',
+      });
+    }
+  }
+
+  @onStorageChanged<boolean | { exploring?: boolean }>('navigation.exploring')
+  private handleNavigationExploringChanged(signal: Signal<boolean | { exploring?: boolean }>): void {
     const wasExploring = Boolean(this.body?.isExploring);
-    const isExploring = Boolean(signal?.value);
+    const raw = signal?.value;
+    const isExploring = typeof raw === 'object' && raw !== null ? Boolean(raw.exploring) : Boolean(raw);
     if (wasExploring !== isExploring) {
       console.log('[OffscreenAssistant] 🧭 Modo exploración actualizado desde Session Storage:', isExploring);
       if (!wasExploring && isExploring) {
@@ -754,6 +780,50 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private onOffscreenPageActionCatalogChanged(_catalog: PageActionCatalog | undefined): void {
     // El catálogo de tools y su manual de uso se registra una sola vez por sesión en el systemPrompt;
     // evitamos reinyectar el catálogo vía append en cada cambio de DOM o inferencia.
+  }
+
+  @onStorageChanged<{
+    url?: string;
+    title?: string;
+    controls?: Array<{ tag?: string; text?: string; type?: string; placeholder?: string; id?: string }>;
+    listings?: Array<{ title?: string; price?: string; details?: string; url?: string }>;
+    controlsCount?: number;
+    listingsCount?: number;
+  }>('dom.snapshot')
+  private handleDomSnapshotStorageChanged(
+    signal: Signal<{
+      url?: string;
+      title?: string;
+      controls?: Array<{ tag?: string; text?: string; type?: string; placeholder?: string; id?: string }>;
+      listings?: Array<{ title?: string; price?: string; details?: string; url?: string }>;
+      controlsCount?: number;
+      listingsCount?: number;
+    }>
+  ): void {
+    const snap = signal?.value;
+    const canAppend =
+      this.body?.isExploring &&
+      (this.body?.status === 'ready' ||
+        this.body?.status === 'listening' ||
+        this.body?.status === 'speaking');
+    if (snap?.url && canAppend) {
+      const controlsSummary = (snap.controls ?? [])
+        .map((c) => {
+          const desc = c.text || c.placeholder || c.id || '';
+          return `[${c.tag ?? 'el'}${c.type ? `:${c.type}` : ''}] "${desc}"`;
+        })
+        .filter((s) => !s.endsWith('""'))
+        .join(', ');
+      const listingsSummary = (snap.listings ?? [])
+        .map((l, i) => `${i + 1}. ${l.title ?? ''}${l.price ? ` (${l.price})` : ''}${l.details ? ` - ${l.details}` : ''}`)
+        .join(' | ');
+      const formatted = `\n[SNAPSHOT DE PÁGINA ACTIVA (${snap.url} | "${snap.title ?? ''}"): Controles (${snap.controlsCount ?? 0}): ${controlsSummary || 'ninguno'}. Listados (${snap.listingsCount ?? 0}): ${listingsSummary || 'ninguno'}.]`;
+      console.log('[OffscreenAssistant] 📸 Inyectando dom.snapshot al LLM (append):', snap.url);
+      this.pulse(LlmSignalType.APPEND, {
+        content: formatted,
+        role: 'user',
+      });
+    }
   }
 
   @onStorageChanged<NavigationSession>('navigation.session')
