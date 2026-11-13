@@ -103,10 +103,11 @@ function buildSingleSessionLeadInPrompt(contextSummary: string): string {
   const cleanContext = (contextSummary || '').slice(0, 250).trim();
   return (
     `Eres Nhiko, compañero para buscar hogar. Según esta situación:\n"${cleanContext}"\n\n` +
-    `Genera ÚNICAMENTE tu primera frase oral de apertura (máximo 6 a 8 palabras) con la que comienzas a hablar. ` +
-    `Si la situación pide presentarte o saludar, saluda o preséntate cálidamente en esta primera frase ("¡Hola! Soy Nhiko..."). ` +
-    `Si la situación es un avance de paso o confirmación, di tu reacción o confirmación inicial directa. ` +
-    `ESTRICTAMENTE PROHIBIDO dar instrucciones de botones o explicaciones largas en este inicio. ` +
+    `Genera ÚNICAMENTE una primera oración oral breve (entre 4 y 10 palabras) con la que inicias tu respuesta de forma cálida y natural. ` +
+    `La oración DEBE ser gramaticalmente completa y terminar en punto (NUNCA la dejes a medias ni termines en verbos o palabras sueltas como "pulsar" o "y"). ` +
+    `Si la situación pide presentarte o saludar, saluda o preséntate ("¡Hola! Soy Nhiko, tu nuevo compañero."). ` +
+    `Si la situación es configurar el micrófono, propón configurarlo ("Vamos a configurar tu micrófono de entrada."). ` +
+    `Si es confirmación o agradecimiento, di tu reacción directa ("¡Muchas gracias, micrófono listo!"). ` +
     `Responde en texto plano breve o JSON {"speak":"..."}.`
   );
 }
@@ -178,7 +179,7 @@ function extractSpeechFromLeadIn(rawText: string): string {
 }
 
 function sanitizeLeadIn(rawText: string): string {
-  return rawText
+  let cleaned = rawText
     .replace(/[*_~`#]/g, '')
     .replace(/¿[^?]*\?/g, '')
     .replace(/[,;.]\s*(?:¿[^?]*\?|¿?vale\??|¿?verdad\??|¿?qué\s+tal\??|¿?qué\s+sigue\??)\s*$/gi, '')
@@ -187,6 +188,14 @@ function sanitizeLeadIn(rawText: string): string {
     .replace(/\bN(?:h)?[ik]o\s+va\s+a\b/gi, 'Voy a')
     .replace(/\s+/g, ' ')
     .trim();
+
+  // Poda de coletillas o verbos sueltos colgados al final si la oración quedó incompleta
+  cleaned = cleaned.replace(/\s+(?:y\s+pulsar|pulsar|hacer\s+clic|clic|y|para|de|a|en|que)[.,!]*$/i, '').trim();
+  if (cleaned.length > 0 && !/[.!?]$/.test(cleaned)) {
+    cleaned += '.';
+  }
+
+  return cleaned;
 }
 
 /**
@@ -500,10 +509,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
       const thoughtPrompt = this.body?.thoughtPrompt ?? '';
       const continuationPrompt =
-        `Acabas de abrir la conversación diciendo: "${leadIn}".\n` +
-        `Continúa tu intervención oral como Nhiko en primera persona de forma natural, completando las instrucciones o detalles de la siguiente situación sin repetir tu saludo inicial ni presentarte otra vez:\n` +
+        `Acabas de decir: "${leadIn}".\n` +
+        `Continúa tu intervención oral como Nhiko en primera persona de forma natural, completando las instrucciones o detalles de la siguiente situación sin repetir lo que acabas de decir:\n` +
         `${thoughtPrompt}\n\n` +
-        `Directiva: Eres Nhiko, de género masculino. Habla siempre en primera persona como un compañero cercano ("yo", "estoy listo", "te escucharé"), natural, cálido y conciso (1 o 2 frases directas).\n` +
+        `Directiva: Eres Nhiko, de género masculino. Habla siempre en primera persona como un compañero cercano ("yo", "estoy listo", "te escucharé"), natural, cálido y conciso (1 o 2 frases directas y gramaticalmente completas, nunca dejes oraciones a medias).\n` +
         `Responde estrictamente con un JSON que contenga "speak" con tu mensaje oral: {"speak": "..."}`;
 
       const stream = new ReadableStream<{ isFinal: boolean; delta: string; accumulated?: string }>({

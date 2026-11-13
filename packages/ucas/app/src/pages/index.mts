@@ -895,8 +895,8 @@ export class PageAppUca extends Uca<PageBody> {
             : 'En pantalla se muestra un selector desplegable interactivo para elegir el micrófono de entrada.';
 
         contextDesc =
-          `Habéis avanzado al Paso 2: acceso al micrófono. En la interfaz se presenta un listado desplegable para que el usuario pueda elegir su micrófono de entrada (${devicesSummary}) junto al botón principal "Permitir micrófono". ` +
-          `En una o dos frases breves, cercanas y naturales (máximo 20 palabras), dile en primera persona que puede seleccionar su micrófono preferido en el listado desplegable y pulsar en "Permitir micrófono" para conversar contigo con total privacidad local.`;
+          `Habéis avanzado al Paso 2: acceso al micrófono. El usuario aún debe otorgar el permiso de audio. En la interfaz se presenta un listado desplegable para que elija su micrófono (${devicesSummary}) y el botón principal "Permitir micrófono". ` +
+          `En una frase cercana y natural (máximo 18 palabras), dile que elija su micrófono preferido en el desplegable y pulse en "Permitir micrófono" para conversar contigo con total privacidad.`;
 
         thinkContext = {
           step: 'mic',
@@ -914,7 +914,7 @@ export class PageAppUca extends Uca<PageBody> {
       }
       case 'microfono_concedido': {
         contextDesc =
-          'El usuario acaba de pulsar en "Permitir micrófono" y ha concedido el acceso correctamente. En una sola frase muy breve y cercana (máximo 12 palabras), agradéceselo y dile que pulse en "Comenzar a explorar" cuando quiera.';
+          'El usuario acaba de otorgar el permiso de micrófono correctamente. En una frase breve y cercana (máximo 12 palabras), agradéceselo y anímale a pulsar en "Comenzar a explorar" para empezar a buscar viviendas juntos.';
         thinkContext = { step: 'mic', granted: true };
         break;
       }
