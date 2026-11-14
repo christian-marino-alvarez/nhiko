@@ -33,6 +33,13 @@ export interface AssistantBody {
   sessionRequestId?: number;
   sessionRotateRequestId?: number;
   sessionRecreateMode?: 'clone' | 'reset';
+  conversationTurns?: Array<{ role: 'user' | 'assistant'; text: string; timestamp: number }>;
+  sessionSummary?: string;
+  summarizeRequestId?: number;
+  pendingSummarizeText?: string;
+  pendingQuotaRotate?: boolean;
+  summaryInjectRequestId?: number;
+  pendingSummaryInject?: boolean;
   thinkRequestId?: number;
   speakRequestId?: number;
   appendRequestId?: number;

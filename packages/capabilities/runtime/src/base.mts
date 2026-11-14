@@ -15,6 +15,14 @@ export class Runtime extends Capability<Body> {
   constructor(id: string = Runtime.__ID__) {
     super(id);
   }
+
+  public static getURL(path: string): string {
+    const resolved =
+      typeof chrome !== 'undefined' && chrome.runtime?.getURL
+        ? chrome.runtime.getURL(path)
+        : path;
+    return resolved;
+  }
 }
 
 export { SignalType, DataType } from './types.mjs';

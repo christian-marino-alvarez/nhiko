@@ -31,8 +31,6 @@ import {
   SetupStatus,
   DEFAULT_SETUP_STEPS,
   STEP3_TEST_PHRASE,
-  calculateMatchedTargetLength,
-  renderVoiceCheckHtml,
 } from '@nhiko/uca-setup/constants';
 import { setupUpdatePayloadSchema } from '@nhiko/uca-setup/schema';
 import { ExploreUca } from '@nhiko/uca-explore/pages';
@@ -72,8 +70,8 @@ import {
 import type { MediaDevice } from '@nhiko/capability-media/types';
 import {
   DEFAULT_LANGUAGE,
-  resolveSupportedLanguage,
-  resolveAssistantConfiguration,
+  SUPPORTED_LANGUAGES,
+  DEFAULT_ASSISTANT_CONFIG,
   type SupportedLanguage,
 } from '../constants.mjs';
 
@@ -553,7 +551,7 @@ export class PageAppUca extends Uca<PageBody> {
         isCompleted = false;
       }
       const rawLanguage = context.navigator?.language;
-      const language = resolveSupportedLanguage(rawLanguage);
+      const language = this.resolveSupportedLanguage(rawLanguage);
       console.log('[PageAppUca] 🌐 Idioma resuelto para App desde Capability Browser:', { rawLanguage, language });
       this.updateDisposition({
         online: context.online,
@@ -682,7 +680,7 @@ export class PageAppUca extends Uca<PageBody> {
     const language = this.body?.language ?? DEFAULT_LANGUAGE;
     this.pulse(
       AssistantSignalType.CONFIGURE,
-      resolveAssistantConfiguration(language),
+      this.resolveAssistantConfiguration(language),
       `${this.id}:${PagesAssistantUca.__ID__}`,
     );
   }
@@ -972,7 +970,7 @@ export class PageAppUca extends Uca<PageBody> {
       console.log('[PageAppUca] 🎙️ Transcripción captada en prueba de voz:', transcript);
 
       const targetPhrase = STEP3_TEST_PHRASE;
-      const matchedLen = calculateMatchedTargetLength(targetPhrase, transcript);
+      const matchedLen = this.calculateMatchedTargetLength(targetPhrase, transcript);
       const normalized = transcript
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
@@ -1008,7 +1006,7 @@ export class PageAppUca extends Uca<PageBody> {
 
       if (isSufficientlyRecognized) {
         console.log('[PageAppUca] ✅ Prueba de voz validada con éxito:', transcript);
-        const validatedMessage = renderVoiceCheckHtml(
+        const validatedMessage = this.renderVoiceCheckHtml(
           targetPhrase,
           transcript,
           true,
@@ -1025,7 +1023,7 @@ export class PageAppUca extends Uca<PageBody> {
           setupStatus: SetupStatus.VOICE_CHECK_VALIDATED,
         });
       } else {
-        const listeningMessage = renderVoiceCheckHtml(
+        const listeningMessage = this.renderVoiceCheckHtml(
           targetPhrase,
           transcript,
           false,
@@ -1052,7 +1050,7 @@ export class PageAppUca extends Uca<PageBody> {
 
   private handleSpeechRecognitionError(signal: Signal): void {
     console.warn('[PageAppUca] ⚠️ Incidencia en SpeechRecognition durante prueba de voz:', signal.value);
-    const errorMessage = renderVoiceCheckHtml(STEP3_TEST_PHRASE, '', false, true, 0);
+    const errorMessage = this.renderVoiceCheckHtml(STEP3_TEST_PHRASE, '', false, true, 0);
     this.updateDisposition({
       stepVoiceDone: true,
       isVoiceChecking: false,
@@ -1264,7 +1262,7 @@ export class PageAppUca extends Uca<PageBody> {
         status === SetupStatus.READY_TO_EXPLORE && Boolean(this.body?.lastVoiceMessage);
       const message = isVoiceValidated
         ? this.body?.lastVoiceMessage ||
-          renderVoiceCheckHtml(
+          this.renderVoiceCheckHtml(
             STEP3_TEST_PHRASE,
             this.body?.lastVoiceTranscript,
             true,
@@ -1535,6 +1533,133 @@ private onSelectedDeviceIdChanged(deviceId: string | undefined): void {
     });
   }
 }
+
+  private resolveSupportedLanguage(rawLanguage?: string): SupportedLanguage {
+    let result: SupportedLanguage = DEFAULT_LANGUAGE;
+    if (rawLanguage) {
+      const primary = rawLanguage.split('-')[0].toLowerCase() as SupportedLanguage;
+      if ((SUPPORTED_LANGUAGES as readonly string[]).includes(primary)) {
+        result = primary;
+      }
+    }
+    return result;
+  }
+
+  private resolveAssistantConfiguration(language: string = DEFAULT_LANGUAGE) {
+    return {
+      ...DEFAULT_ASSISTANT_CONFIG,
+      language,
+    };
+  }
+
+  private calculateMatchedTargetLength(target: string, transcript: string): number {
+    let matched = 0;
+    if (transcript && transcript.trim()) {
+      const clean = transcript
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+      const words = clean.split(/\s+/).filter(Boolean);
+      if (words.length > 0) {
+        const tokens: Array<{ canonical: string[]; end: number }> = [
+          { canonical: ['hola', 'buenos'], end: 4 },
+          { canonical: ['nhiko', 'nico', 'niko', 'miko', 'hiko'], end: 11 },
+          { canonical: ['busca', 'busco', 'buscar'], end: 17 },
+          { canonical: ['un', 'el'], end: 20 },
+          { canonical: ['piso', 'casa', 'apartamento'], end: 25 },
+          { canonical: ['luminoso', 'luminosa', 'amplio'], end: 34 },
+          { canonical: ['en'], end: 37 },
+          { canonical: ['el'], end: 40 },
+          { canonical: ['centro', 'medio'], end: target.length },
+        ];
+        let maxEnd = 0;
+        let tokenIdx = 0;
+        for (const word of words) {
+          for (let i = tokenIdx; i < tokens.length; i++) {
+            const match = tokens[i].canonical.some((c) => word.includes(c) || c.includes(word));
+            if (match) {
+              maxEnd = tokens[i].end;
+              tokenIdx = i + 1;
+              break;
+            }
+          }
+        }
+        if (maxEnd === 0) {
+          const cleanTarget = target.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+          let charMatch = 0;
+          while (charMatch < cleanTarget.length && charMatch < clean.length) {
+            if (cleanTarget[charMatch] === clean[charMatch]) {
+              charMatch++;
+            } else {
+              break;
+            }
+          }
+          if (charMatch > 0) {
+            maxEnd = charMatch;
+          }
+        }
+        matched = Math.min(target.length, maxEnd);
+      }
+    }
+    return matched;
+  }
+
+  private renderVoiceCheckHtml(
+    target: string,
+    transcript: string = '',
+    isValidated: boolean = false,
+    isError: boolean = false,
+    matchedLen: number = 0,
+  ): string {
+    let html = '';
+    if (isValidated) {
+      html =
+        `<div style="color: var(--md-sys-color-on-surface-variant, #49454F); margin-bottom: 12px; font-size: 0.95rem; text-align: center;">` +
+        `¡Prueba de voz superada con éxito! Te he entendido a la perfección.` +
+        `</div>` +
+        `<div style="background: rgba(46, 125, 50, 0.08); border: 2px solid #2e7d32; border-radius: 14px; padding: 16px 20px; font-size: 1.15rem; line-height: 1.5; text-align: center; letter-spacing: 0.2px;">` +
+        `«<span style="color: #2e7d32; font-weight: 700;">${target}</span>»` +
+        `<div style="margin-top: 12px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 1rem; font-weight: 700; color: #2e7d32;">` +
+        `<span>✅</span> OK — Frase reconocida correctamente` +
+        `</div>` +
+        `</div>` +
+        `<div style="margin-top: 12px; font-size: 0.88rem; color: var(--md-sys-color-on-surface-variant, #49454F); text-align: center;">` +
+        `Pulsa en <strong>"Comenzar a explorar"</strong> para abrir la ventana flotante.` +
+        `</div>`;
+    } else if (isError) {
+      html =
+        `<div style="color: var(--md-sys-color-on-surface-variant, #49454F); margin-bottom: 12px; font-size: 0.95rem; text-align: center;">` +
+        `No se pudo comprobar la voz. Puedes continuar o reintentar la prueba.` +
+        `</div>` +
+        `<div style="background: rgba(198, 40, 40, 0.08); border: 2px solid #c62828; border-radius: 14px; padding: 16px 20px; font-size: 1.15rem; line-height: 1.5; text-align: center; letter-spacing: 0.2px;">` +
+        `«<span style="color: #c62828; font-weight: 600;">${target}</span>»` +
+        `<div style="margin-top: 12px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 1rem; font-weight: 700; color: #c62828;">` +
+        `<span>❌</span> KO — No se pudo verificar la voz` +
+        `</div>` +
+        `</div>`;
+    } else {
+      const hasMatched = matchedLen > 0;
+      const illuminatedPart = hasMatched
+        ? `<span style="color: #2e7d32; font-weight: 700; text-shadow: 0 0 1px rgba(46, 125, 50, 0.4);">${target.slice(0, matchedLen)}</span>`
+        : '';
+      const pendingPart = `<span style="color: rgba(20, 33, 61, 0.35); font-weight: 400;">${target.slice(matchedLen)}</span>`;
+      const feedbackStatus = transcript.trim()
+        ? `🎙️ <span>"${transcript}"</span>`
+        : `🎙️ Esperando que comiences a hablar...`;
+
+      html =
+        `<div style="color: var(--md-sys-color-on-surface-variant, #49454F); margin-bottom: 12px; font-size: 0.95rem; text-align: center;">` +
+        `Lee en voz alta la siguiente frase para comprobar tu pronunciación:` +
+        `</div>` +
+        `<div style="background: rgba(20, 33, 61, 0.04); border: 1.5px solid rgba(20, 33, 61, 0.15); border-radius: 14px; padding: 16px 20px; font-size: 1.15rem; line-height: 1.5; text-align: center; letter-spacing: 0.2px;">` +
+        `«${illuminatedPart}${pendingPart}»` +
+        `<div style="margin-top: 12px; font-size: 0.88rem; color: #14213D; font-weight: 500; display: flex; align-items: center; justify-content: center; gap: 6px;">` +
+        `${feedbackStatus}` +
+        `</div>` +
+        `</div>`;
+    }
+    return html;
+  }
 }
 
 export default PageAppUca;

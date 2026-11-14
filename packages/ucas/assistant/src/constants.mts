@@ -116,6 +116,8 @@ export const DEFAULT_LANGUAGE = 'es';
 
 export const DEFAULT_ASSISTANT_TEMPERATURE = 0.62;
 export const DEFAULT_ASSISTANT_TOP_K = 30;
+export const ASSISTANT_SESSION_STORAGE_KEY = 'nhiko.assistant.session.memory';
+export const DEFAULT_MAX_PERSISTED_TURNS = 30;
 
 export const DEFAULT_ASSISTANT_RULES: Record<string, RulesConfig> = {
   es: {

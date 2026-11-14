@@ -35,133 +35,32 @@ export const STEP2_MIC_GRANTED_MESSAGE =
   '¡Micrófono configurado correctamente! Pulsa en "Continuar" para realizar una breve prueba de voz.';
 export const STEP3_TEST_PHRASE = 'Hola Nhiko, busca un piso luminoso en el centro';
 
-export function calculateMatchedTargetLength(target: string, transcript: string): number {
-  if (!transcript || !transcript.trim()) {
-    return 0;
-  }
-  const clean = transcript
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase();
+export const STEP3_VOICE_CHECK_MESSAGE =
+  `<div style="color: var(--md-sys-color-on-surface-variant, #49454F); margin-bottom: 12px; font-size: 0.95rem; text-align: center;">` +
+  `Lee en voz alta la siguiente frase para comprobar tu pronunciación:` +
+  `</div>` +
+  `<div style="background: rgba(20, 33, 61, 0.04); border: 1.5px solid rgba(20, 33, 61, 0.15); border-radius: 14px; padding: 16px 20px; font-size: 1.15rem; line-height: 1.5; text-align: center; letter-spacing: 0.2px;">` +
+  `«<span style="color: rgba(20, 33, 61, 0.35); font-weight: 400;">${STEP3_TEST_PHRASE}</span>»` +
+  `<div style="margin-top: 12px; font-size: 0.88rem; color: #14213D; font-weight: 500; display: flex; align-items: center; justify-content: center; gap: 6px;">` +
+  `🎙️ Esperando que comiences a hablar...` +
+  `</div>` +
+  `</div>`;
 
-  const words = clean.split(/\s+/).filter(Boolean);
-  if (words.length === 0) {
-    return 0;
-  }
-
-  const tokens: Array<{ canonical: string[]; end: number }> = [
-    { canonical: ['hola', 'buenos'], end: 4 },
-    { canonical: ['nhiko', 'nico', 'niko', 'miko', 'hiko'], end: 11 },
-    { canonical: ['busca', 'busco', 'buscar'], end: 17 },
-    { canonical: ['un', 'el'], end: 20 },
-    { canonical: ['piso', 'casa', 'apartamento'], end: 25 },
-    { canonical: ['luminoso', 'luminosa', 'amplio'], end: 34 },
-    { canonical: ['en'], end: 37 },
-    { canonical: ['el'], end: 40 },
-    { canonical: ['centro', 'medio'], end: target.length },
-  ];
-
-  let maxEnd = 0;
-  let tokenIdx = 0;
-
-  for (const word of words) {
-    for (let i = tokenIdx; i < tokens.length; i++) {
-      const match = tokens[i].canonical.some((c) => word.includes(c) || c.includes(word));
-      if (match) {
-        maxEnd = tokens[i].end;
-        tokenIdx = i + 1;
-        break;
-      }
-    }
-  }
-
-  if (maxEnd === 0) {
-    const cleanTarget = target.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-    let charMatch = 0;
-    while (charMatch < cleanTarget.length && charMatch < clean.length) {
-      if (cleanTarget[charMatch] === clean[charMatch]) {
-        charMatch++;
-      } else {
-        break;
-      }
-    }
-    if (charMatch > 0) {
-      maxEnd = charMatch;
-    }
-  }
-
-  return Math.min(target.length, maxEnd);
-}
-
-export function renderVoiceCheckHtml(
-  target: string,
-  transcript: string = '',
-  isValidated: boolean = false,
-  isError: boolean = false,
-  matchedLen: number = 0,
-): string {
-  if (isValidated) {
-    return (
-      `<div style="color: var(--md-sys-color-on-surface-variant, #49454F); margin-bottom: 12px; font-size: 0.95rem; text-align: center;">` +
-      `¡Prueba de voz superada con éxito! Te he entendido a la perfección.` +
-      `</div>` +
-      `<div style="background: rgba(46, 125, 50, 0.08); border: 2px solid #2e7d32; border-radius: 14px; padding: 16px 20px; font-size: 1.15rem; line-height: 1.5; text-align: center; letter-spacing: 0.2px;">` +
-      `«<span style="color: #2e7d32; font-weight: 700;">${target}</span>»` +
-      `<div style="margin-top: 12px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 1rem; font-weight: 700; color: #2e7d32;">` +
-      `<span>✅</span> OK — Frase reconocida correctamente` +
-      `</div>` +
-      `</div>` +
-      `<div style="margin-top: 12px; font-size: 0.88rem; color: var(--md-sys-color-on-surface-variant, #49454F); text-align: center;">` +
-      `Pulsa en <strong>"Comenzar a explorar"</strong> para abrir la ventana flotante.` +
-      `</div>`
-    );
-  }
-
-  if (isError) {
-    return (
-      `<div style="color: var(--md-sys-color-on-surface-variant, #49454F); margin-bottom: 12px; font-size: 0.95rem; text-align: center;">` +
-      `No se pudo comprobar la voz. Puedes continuar o reintentar la prueba.` +
-      `</div>` +
-      `<div style="background: rgba(198, 40, 40, 0.08); border: 2px solid #c62828; border-radius: 14px; padding: 16px 20px; font-size: 1.15rem; line-height: 1.5; text-align: center; letter-spacing: 0.2px;">` +
-      `«<span style="color: #c62828; font-weight: 600;">${target}</span>»` +
-      `<div style="margin-top: 12px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 1rem; font-weight: 700; color: #c62828;">` +
-      `<span>❌</span> KO — No se pudo verificar la voz` +
-      `</div>` +
-      `</div>`
-    );
-  }
-
-  const hasMatched = matchedLen > 0;
-  const illuminatedPart = hasMatched
-    ? `<span style="color: #2e7d32; font-weight: 700; text-shadow: 0 0 1px rgba(46, 125, 50, 0.4);">${target.slice(0, matchedLen)}</span>`
-    : '';
-  const pendingPart = `<span style="color: rgba(20, 33, 61, 0.35); font-weight: 400;">${target.slice(matchedLen)}</span>`;
-  const feedbackStatus = transcript.trim()
-    ? `🎙️ <span>"${transcript}"</span>`
-    : `🎙️ Esperando que comiences a hablar...`;
-
-  return (
-    `<div style="color: var(--md-sys-color-on-surface-variant, #49454F); margin-bottom: 12px; font-size: 0.95rem; text-align: center;">` +
-    `Lee en voz alta la siguiente frase para comprobar tu pronunciación:` +
-    `</div>` +
-    `<div style="background: rgba(20, 33, 61, 0.04); border: 1.5px solid rgba(20, 33, 61, 0.15); border-radius: 14px; padding: 16px 20px; font-size: 1.15rem; line-height: 1.5; text-align: center; letter-spacing: 0.2px;">` +
-    `«${illuminatedPart}${pendingPart}»` +
-    `<div style="margin-top: 12px; font-size: 0.88rem; color: #14213D; font-weight: 500; display: flex; align-items: center; justify-content: center; gap: 6px;">` +
-    `${feedbackStatus}` +
-    `</div>` +
-    `</div>`
-  );
-}
-
-export const STEP3_VOICE_CHECK_MESSAGE = renderVoiceCheckHtml(STEP3_TEST_PHRASE, '', false, false, 0);
 export const STEP3_READY_MESSAGE = STEP3_VOICE_CHECK_MESSAGE;
-export const STEP3_VALIDATED_MESSAGE = renderVoiceCheckHtml(
-  STEP3_TEST_PHRASE,
-  '',
-  true,
-  false,
-  STEP3_TEST_PHRASE.length,
-);
+
+export const STEP3_VALIDATED_MESSAGE =
+  `<div style="color: var(--md-sys-color-on-surface-variant, #49454F); margin-bottom: 12px; font-size: 0.95rem; text-align: center;">` +
+  `¡Prueba de voz superada con éxito! Te he entendido a la perfección.` +
+  `</div>` +
+  `<div style="background: rgba(46, 125, 50, 0.08); border: 2px solid #2e7d32; border-radius: 14px; padding: 16px 20px; font-size: 1.15rem; line-height: 1.5; text-align: center; letter-spacing: 0.2px;">` +
+  `«<span style="color: #2e7d32; font-weight: 700;">${STEP3_TEST_PHRASE}</span>»` +
+  `<div style="margin-top: 12px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 1rem; font-weight: 700; color: #2e7d32;">` +
+  `<span>✅</span> OK — Frase reconocida correctamente` +
+  `</div>` +
+  `</div>` +
+  `<div style="margin-top: 12px; font-size: 0.88rem; color: var(--md-sys-color-on-surface-variant, #49454F); text-align: center;">` +
+  `Pulsa en <strong>"Comenzar a explorar"</strong> para abrir la ventana flotante.` +
+  `</div>`;
 export const DEFAULT_EXPLORING_TITLE = 'Prueba de voz';
 export const STEP3_EXPLORING_MESSAGE =
   'La ventana flotante de Nhiko está activa. Puedes navegar por cualquier web inmobiliaria y conversar por voz en tiempo real.';

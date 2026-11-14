@@ -25,7 +25,6 @@ import {
   NEURAL_VOICE_BY_SUBTAG,
   TRAINED_SPANISH_PHONEME_IDS,
   SPANISH_ALLOPHONE_ID_MAP,
-  resolveModelPunctuation,
   type ModelPunctuationTokens,
   type NeuralVoiceDescriptor,
 } from './constants.mjs';
@@ -394,11 +393,23 @@ export class Piper extends Capability<PiperBody> {
 
     const session = await ort.InferenceSession.create(new Uint8Array(onnxBuffer), sessionOptions);
 
-    const punct = resolveModelPunctuation(config);
+    const punct = this.resolveModelPunctuation(config);
     const voiceSession: CachedVoiceSession = { session, config, punct };
     Piper.voiceSessionCache.set(descriptor.id, voiceSession);
     console.log(`[Piper] ✅ Sesión ONNX lista para voz "${descriptor.name}".`);
     return voiceSession;
+  }
+
+  private resolveModelPunctuation(config: any): ModelPunctuationTokens {
+    const map = config?.phoneme_id_map ?? {};
+    return {
+      comma: Array.isArray(map[',']) ? map[','][0] : 8,
+      period: Array.isArray(map['.']) ? map['.'][0] : 10,
+      question: Array.isArray(map['?']) ? map['?'][0] : 13,
+      space: Array.isArray(map[' ']) ? map[' '][0] : 3,
+      bos: Array.isArray(map['^']) ? map['^'][0] : 1,
+      eos: Array.isArray(map['$']) ? map['$'][0] : 2,
+    };
   }
 
   public handleCheckSuitability(signal: Signal): void {

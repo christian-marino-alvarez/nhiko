@@ -104,128 +104,96 @@ export interface ModelPunctuationTokens {
   readonly eos: number;
 }
 
-/**
- * Resuelve dinámicamente los IDs fonéticos de puntuación a partir del config JSON del modelo ONNX.
- * Elimina cualquier dependencia de IDs fijos ("8", "10", "13") permitiendo usar modelos de cualquier idioma.
- */
-export function resolveModelPunctuation(config: any): ModelPunctuationTokens {
-  const map = config?.phoneme_id_map ?? {};
-  return {
-    comma: Array.isArray(map[',']) ? map[','][0] : 8,
-    period: Array.isArray(map['.']) ? map['.'][0] : 10,
-    question: Array.isArray(map['?']) ? map['?'][0] : 13,
-    space: Array.isArray(map[' ']) ? map[' '][0] : 3,
-    bos: Array.isArray(map['^']) ? map['^'][0] : 1,
-    eos: Array.isArray(map['$']) ? map['$'][0] : 2,
-  };
-}
-
-/** Adaptador de normalización léxica y limpieza de artefactos por idioma / locale */
-export interface LocaleTextAdapter {
+/** Reglas declarativas puras de normalización léxica y limpieza de artefactos por idioma / locale */
+export interface LocaleTextRules {
   readonly lang: string;
-  normalizeUnits?(text: string): string;
-  stripLanguageSpecificArtifacts?(text: string): string;
+  readonly unitRules: ReadonlyArray<readonly [RegExp, string]>;
+  readonly accentRules?: ReadonlyArray<readonly [RegExp, string, string]>;
+  readonly artifactRules: ReadonlyArray<readonly [RegExp, string]>;
 }
 
-export const LOCALE_TEXT_ADAPTERS: Readonly<Record<string, LocaleTextAdapter>> = {
+export const LOCALE_TEXT_RULES: Readonly<Record<string, LocaleTextRules>> = {
   es: {
     lang: 'es',
-    normalizeUnits: (t) =>
-      t
-        .replace(/€\s*\/mes/gi, ' euros al mes')
-        .replace(/€/g, ' euros')
-        .replace(/m²|m2/gi, ' metros cuadrados')
-        .replace(/\bhab\./gi, 'habitaciones')
-        .replace(/%/g, ' por ciento')
-        .replace(/\bmicrofono(s)?\b/gi, (m, plural = '') =>
-          `${m[0] === 'M' ? 'Micrófono' : 'micrófono'}${plural}`,
-        )
-        .replace(/\btelefono(s)?\b/gi, (m, plural = '') =>
-          `${m[0] === 'T' ? 'Teléfono' : 'teléfono'}${plural}`,
-        )
-        .replace(/\batico(s)?\b/gi, (m, plural = '') =>
-          `${m[0] === 'A' ? 'Ático' : 'ático'}${plural}`,
-        )
-        .replace(/\bsotano(s)?\b/gi, (m, plural = '') =>
-          `${m[0] === 'S' ? 'Sótano' : 'sótano'}${plural}`,
-        )
-        .replace(/\bduplex\b/gi, (m) => (m[0] === 'D' ? 'Dúplex' : 'dúplex'))
-        .replace(/\bcodigo(s)?\b/gi, (m, plural = '') =>
-          `${m[0] === 'C' ? 'Código' : 'código'}${plural}`,
-        )
-        .replace(/\bnumero(s)?\b/gi, (m, plural = '') =>
-          `${m[0] === 'N' ? 'Número' : 'número'}${plural}`,
-        )
-        .replace(/\bpagina(s)?\b/gi, (m, plural = '') =>
-          `${m[0] === 'P' ? 'Página' : 'página'}${plural}`,
-        )
-        .replace(/\bbusqueda(s)?\b/gi, (m, plural = '') =>
-          `${m[0] === 'B' ? 'Búsqueda' : 'búsqueda'}${plural}`,
-        ),
-    stripLanguageSpecificArtifacts: (t) =>
-      t
-        .replace(/^(?:¡?\s*(?:ajá|aja|ah|eh)(?!\p{L})\s*[!,.:]?\s*)+/giu, '')
-        .replace(/([^\s¡¿])([¡¿])/g, '$1 $2')
-        .replace(/([¡¿])\s+/g, '$1'),
+    unitRules: [
+      [/€\s*\/mes/gi, ' euros al mes'],
+      [/€/g, ' euros'],
+      [/m²|m2/gi, ' metros cuadrados'],
+      [/\bhab\./gi, 'habitaciones'],
+      [/%/g, ' por ciento'],
+    ],
+    accentRules: [
+      [/\bmicrofono(s)?\b/gi, 'Micrófono', 'micrófono'],
+      [/\btelefono(s)?\b/gi, 'Teléfono', 'teléfono'],
+      [/\batico(s)?\b/gi, 'Ático', 'ático'],
+      [/\bsotano(s)?\b/gi, 'Sótano', 'sótano'],
+      [/\bduplex\b/gi, 'Dúplex', 'dúplex'],
+      [/\bcodigo(s)?\b/gi, 'Código', 'código'],
+      [/\bnumero(s)?\b/gi, 'Número', 'número'],
+      [/\bpagina(s)?\b/gi, 'Página', 'página'],
+      [/\bbusqueda(s)?\b/gi, 'Búsqueda', 'búsqueda'],
+    ],
+    artifactRules: [
+      [/^(?:¡?\s*(?:ajá|aja|ah|eh)(?!\p{L})\s*[!,.:]?\s*)+/giu, ''],
+      [/([^\s¡¿])([¡¿])/g, '$1 $2'],
+      [/([¡¿])\s+/g, '$1'],
+    ],
   },
   en: {
     lang: 'en',
-    normalizeUnits: (t) =>
-      t
-        .replace(/\$\s*(\d+(?:[.,]\d+)?)\s*\/\s*mo(?:nth)?/gi, '$1 dollars a month')
-        .replace(/(\d+(?:[.,]\d+)?)\s*\$\s*\/\s*mo(?:nth)?/gi, '$1 dollars a month')
-        .replace(/\$\s*\/mo(?:nth)?/gi, ' dollars a month')
-        .replace(/\$\s*(\d+(?:[.,]\d+)?)/gi, '$1 dollars')
-        .replace(/(\d+(?:[.,]\d+)?)\s*\$/gi, '$1 dollars')
-        .replace(/\$/g, ' dollars ')
-        .replace(/€\s*(\d+(?:[.,]\d+)?)\s*\/\s*mo(?:nth)?/gi, '$1 euros a month')
-        .replace(/(\d+(?:[.,]\d+)?)\s*€\s*\/\s*mo(?:nth)?/gi, '$1 euros a month')
-        .replace(/€\s*\/mo(?:nth)?/gi, ' euros a month')
-        .replace(/€\s*(\d+(?:[.,]\d+)?)/gi, '$1 euros')
-        .replace(/(\d+(?:[.,]\d+)?)\s*€/gi, '$1 euros')
-        .replace(/€/g, ' euros ')
-        .replace(/sq\s*ft|sqft/gi, ' square feet')
-        .replace(/m²|m2/gi, ' square meters')
-        .replace(/\bbr\./gi, 'bedrooms')
-        .replace(/%/g, ' percent'),
-    stripLanguageSpecificArtifacts: (t) =>
-      t.replace(/^(?:(?:uh-huh|uh|ah|um)(?!\p{L})\s*[!,.:]?\s*)+/giu, ''),
+    unitRules: [
+      [/\$\s*(\d+(?:[.,]\d+)?)\s*\/\s*mo(?:nth)?/gi, '$1 dollars a month'],
+      [/(\d+(?:[.,]\d+)?)\s*\$\s*\/\s*mo(?:nth)?/gi, '$1 dollars a month'],
+      [/\$\s*\/mo(?:nth)?/gi, ' dollars a month'],
+      [/\$\s*(\d+(?:[.,]\d+)?)/gi, '$1 dollars'],
+      [/(\d+(?:[.,]\d+)?)\s*\$/gi, '$1 dollars'],
+      [/\$/g, ' dollars '],
+      [/€\s*(\d+(?:[.,]\d+)?)\s*\/\s*mo(?:nth)?/gi, '$1 euros a month'],
+      [/(\d+(?:[.,]\d+)?)\s*€\s*\/\s*mo(?:nth)?/gi, '$1 euros a month'],
+      [/€\s*\/mo(?:nth)?/gi, ' euros a month'],
+      [/€\s*(\d+(?:[.,]\d+)?)/gi, '$1 euros'],
+      [/(\d+(?:[.,]\d+)?)\s*€/gi, '$1 euros'],
+      [/€/g, ' euros '],
+      [/sq\s*ft|sqft/gi, ' square feet'],
+      [/m²|m2/gi, ' square meters'],
+      [/\bbr\./gi, 'bedrooms'],
+      [/%/g, ' percent'],
+    ],
+    artifactRules: [
+      [/^(?:(?:uh-huh|uh|ah|um)(?!\p{L})\s*[!,.:]?\s*)+/giu, ''],
+    ],
   },
   fr: {
     lang: 'fr',
-    normalizeUnits: (t) =>
-      t
-        .replace(/(\d+(?:[.,]\d+)?)\s*€\s*\/\s*mois/gi, '$1 euros par mois')
-        .replace(/€\s*\/mois/gi, ' euros par mois')
-        .replace(/(\d+(?:[.,]\d+)?)\s*€/gi, '$1 euros')
-        .replace(/€/g, ' euros ')
-        .replace(/m²|m2/gi, ' mètres carrés')
-        .replace(/\bch\./gi, 'chambres')
-        .replace(/%/g, ' pour cent'),
-    stripLanguageSpecificArtifacts: (t) =>
-      t.replace(/^(?:(?:ouais|ah|euh)(?!\p{L})\s*[!,.:]?\s*)+/giu, ''),
+    unitRules: [
+      [/(\d+(?:[.,]\d+)?)\s*€\s*\/\s*mois/gi, '$1 euros par mois'],
+      [/€\s*\/mois/gi, ' euros par mois'],
+      [/(\d+(?:[.,]\d+)?)\s*€/gi, '$1 euros'],
+      [/€/g, ' euros '],
+      [/m²|m2/gi, ' mètres carrés'],
+      [/\bch\./gi, 'chambres'],
+      [/%/g, ' pour cent'],
+    ],
+    artifactRules: [
+      [/^(?:(?:ouais|ah|euh)(?!\p{L})\s*[!,.:]?\s*)+/giu, ''],
+    ],
   },
   de: {
     lang: 'de',
-    normalizeUnits: (t) =>
-      t
-        .replace(/(\d+(?:[.,]\d+)?)\s*€\s*\/\s*Monat/gi, '$1 Euro im Monat')
-        .replace(/€\s*\/Monat/gi, ' Euro im Monat')
-        .replace(/(\d+(?:[.,]\d+)?)\s*€/gi, '$1 Euro')
-        .replace(/€/g, ' Euro ')
-        .replace(/m²|m2/gi, ' Quadratmeter')
-        .replace(/\bZi\./gi, 'Zimmer')
-        .replace(/%/g, ' Prozent'),
-    stripLanguageSpecificArtifacts: (t) =>
-      t.replace(/^(?:(?:äh|hm|ach)(?!\p{L})\s*[!,.:]?\s*)+/giu, ''),
+    unitRules: [
+      [/(\d+(?:[.,]\d+)?)\s*€\s*\/\s*Monat/gi, '$1 Euro im Monat'],
+      [/€\s*\/Monat/gi, ' Euro im Monat'],
+      [/(\d+(?:[.,]\d+)?)\s*€/gi, '$1 Euro'],
+      [/€/g, ' Euro '],
+      [/m²|m2/gi, ' Quadratmeter'],
+      [/\bZi\./gi, 'Zimmer'],
+      [/%/g, ' Prozent'],
+    ],
+    artifactRules: [
+      [/^(?:(?:äh|hm|ach)(?!\p{L})\s*[!,.:]?\s*)+/giu, ''],
+    ],
   },
 };
-
-export function resolveLocaleTextAdapter(lang?: string): LocaleTextAdapter {
-  if (!lang) return LOCALE_TEXT_ADAPTERS['es'];
-  const subtag = lang.toLowerCase().split(/[-_]/)[0];
-  return LOCALE_TEXT_ADAPTERS[subtag] ?? LOCALE_TEXT_ADAPTERS['es'];
-}
 
 export interface NeuralVoiceDescriptor {
   readonly id: string;

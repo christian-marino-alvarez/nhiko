@@ -1126,14 +1126,19 @@ export class SetupUca extends Uca<SetupBody> {
         break;
       case SetupStatus.READY_TO_EXPLORE:
       case SetupStatus.READY_TO_START_EXPLORE:
-        this.pulse(SignalType.EVENT, { action: 'explore', elementId: ACTION_ELEMENT_ID });
         this.updateDisposition({
           status: SetupStatus.UNMOUNTING_SETUP,
+          actionEventPending: 'explore',
         });
         break;
       default:
         break;
     }
+  }
+
+  @onDispositionEqual('actionEventPending', 'explore')
+  private onExploreEvent(): void {
+    this.pulse(SignalType.EVENT, { action: 'explore', elementId: ACTION_ELEMENT_ID });
   }
 
   @onDispositionEqual('actionEventPending', 'start-download')

@@ -258,18 +258,26 @@ export class PagePromptApiUca extends Uca<PromptApiBody> {
       }
 
       this.updateDisposition({ activeSession: true });
-      this.pulse(SignalType.SESSION_CREATED, {
-        created: true,
-        timestamp: Date.now(),
-        requestId: payload?.requestId,
-      });
+      this.emitPageSessionCreated(payload?.requestId);
     } catch (err: any) {
-      this.pulse(SignalType.ERROR, {
-        operation: 'create-session',
-        message: err?.message ?? 'Fallo al crear sesión en Page',
-        requestId: payload?.requestId,
-      });
+      this.emitPageCreateSessionError(err, payload?.requestId);
     }
+  }
+
+  private emitPageSessionCreated(requestId?: string): void {
+    this.pulse(SignalType.SESSION_CREATED, {
+      created: true,
+      timestamp: Date.now(),
+      requestId,
+    });
+  }
+
+  private emitPageCreateSessionError(err: any, requestId?: string): void {
+    this.pulse(SignalType.ERROR, {
+      operation: 'create-session',
+      message: err?.message ?? 'Fallo al crear sesión en Page',
+      requestId,
+    });
   }
 
   private async handleInfer(signal: Signal): Promise<void> {

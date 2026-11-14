@@ -230,6 +230,18 @@ export function getContextualRule(rule: keyof typeof contextualRulesSchema.shape
   return contextualRulesSchema.shape[rule].description ?? '';
 }
 
+export const assistantTurnSchema = z.object({
+  role: z.enum(['user', 'assistant']),
+  text: z.string(),
+  timestamp: z.number(),
+});
+
+export const persistedAssistantMemorySchema = z.object({
+  summary: z.string().optional(),
+  turns: z.array(assistantTurnSchema),
+  updatedAt: z.number(),
+});
+
 export const assistantActionItemSchema = z.object({
   tool: z.string().describe('Identificador de la capacidad operativa a activar'),
   params: z.record(z.string(), z.unknown()).describe('Parámetros constitutivos de la acción'),

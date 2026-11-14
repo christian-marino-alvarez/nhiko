@@ -492,7 +492,11 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
             const total = Number(e.total ?? 1);
             const percentage = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
             const progressRes = { loaded, total, percentage };
-            this.pulse(SignalType.PROGRESS, progressRes);
+            this.updateDisposition({
+              downloadProgress: percentage,
+              lastProgressResult: progressRes,
+              progressEventId: (this.body?.progressEventId ?? 0) + 1,
+            });
           });
         },
       });
@@ -516,13 +520,16 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         progressEventId: (this.body?.progressEventId ?? 0) + 1,
       });
     } catch (err: any) {
-      const errRes = {
-        operation: 'download',
-        message: err?.message ?? 'Fallo al descargar modelo Gemini Nano',
-        code: 'DOWNLOAD_FAILED',
-      };
-      this.pulse(SignalType.ERROR, errRes);
+      this.emitDownloadError(err);
     }
+  }
+
+  private emitDownloadError(err: any): void {
+    this.pulse(SignalType.ERROR, {
+      operation: 'download',
+      message: err?.message ?? 'Fallo al descargar modelo Gemini Nano',
+      code: 'DOWNLOAD_FAILED',
+    });
   }
 
   private sanitizeResponseConstraint(

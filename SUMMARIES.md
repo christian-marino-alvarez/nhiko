@@ -147,6 +147,13 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Outputs**: `storage.got`, `storage.set-completed`, `storage.removed`, `storage.cleared`, `storage.changed`, `storage.error`
 - **Facade API**: Métodos directos asíncronos (`storage.get`, `storage.set`, `storage.remove`, `storage.clear`, `storage.has`, `storage.onChanged`) y funciones standalone (`storageGet`, `storageSet`, `storageRemove`, `storageClear`, `storageHas`, `storageWatch`)
 
+### [Summarizer](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/summarizer/SUMMARY.md) (`@nhiko/capability-summarizer`)
+- **ID**: `summarizer`
+- **Scopes**: Engine / Offscreen (`./engine`, `./engine/offscreen`, `./constants`, `./schema`, `./types`)
+- **AIM**: Resumir el historial de diálogo de la sesión mediante Chrome Built-in AI `Summarizer` API (`globalThis.Summarizer` / `self.ai.summarizer`) con fallback extractivo limpio para preservar memoria compacta entre rotaciones de contexto
+- **Inputs**: `summarizer.summarize` (`handleSummarize`), `summarizer.destroy` (`handleDestroy`)
+- **Outputs**: `summarizer.summarized`, `summarizer.error`
+
 
 
 ---

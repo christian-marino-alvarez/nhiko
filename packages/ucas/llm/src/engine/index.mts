@@ -900,6 +900,21 @@ export class LlmUca extends Uca<LlmBody> {
     }
   }
 
+  private createStreamCompletionTracker(): TransformStream<string, string> {
+    return new TransformStream<string, string>({
+      transform(chunk, controller) {
+        console.log(`[LlmUca] 📤 Tracking chunk emitido (${chunk.length} chars): "${chunk.slice(0, 60)}"`);
+        controller.enqueue(chunk);
+      },
+      flush: () => {
+        console.log('[LlmUca] ✅ Stream completado en su totalidad. Transicionando status a READY.');
+        this.updateDisposition({
+          status: LlmStatus.READY,
+        });
+      },
+    });
+  }
+
   private handleStreamTransformerTransformed(signal: Signal): void {
     const payload = signal.value as StreamTransformerTransformedResult | undefined;
     if (payload?.stream) {
@@ -909,23 +924,9 @@ export class LlmUca extends Uca<LlmBody> {
         hasActionsPromise: Boolean(payload.actions),
       });
 
-      const createTrackingTransform = () =>
-        new TransformStream<string, string>({
-          transform(chunk, controller) {
-            console.log(`[LlmUca] 📤 Tracking chunk emitido (${chunk.length} chars): "${chunk.slice(0, 60)}"`);
-            controller.enqueue(chunk);
-          },
-          flush: () => {
-            console.log('[LlmUca] ✅ Stream completado en su totalidad. Transicionando status a READY.');
-            this.updateDisposition({
-              status: LlmStatus.READY,
-            });
-          },
-        });
-
       // Siempre trackear el stream principal completo para no transicionar a READY
       // mientras speechStream cierra antes de que terminen chat y actions.
-      const trackingStream = payload.stream.pipeThrough(createTrackingTransform());
+      const trackingStream = payload.stream.pipeThrough(this.createStreamCompletionTracker());
 
       this.pulse(SignalType.STREAMED, {
         stream: trackingStream,

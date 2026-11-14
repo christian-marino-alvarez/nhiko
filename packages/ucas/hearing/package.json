@@ -14,6 +14,7 @@
   },
   "peerDependencies": {
     "@christian-marino-alvarez/uca-core": "*",
+    "@nhiko/capability-runtime": "*",
     "@nhiko/capability-silero-vad": "*",
     "@nhiko/capability-speech-recognition": "*",
     "zod": "*"

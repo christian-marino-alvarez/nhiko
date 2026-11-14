@@ -339,14 +339,23 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
           timestamp: Date.now(),
         },
       });
-      return;
+    } else {
+      this.emitPiperSuitabilitySuccess(piperPayload);
     }
+  }
+
+  private emitPiperSuitabilitySuccess(piperPayload: any): void {
     const response: VoiceSuitabilityPayload = {
       supported: true,
       driver: VoiceDriver.PIPER,
       totalVoices: 1,
       enhancedVoices: 1,
-      bestVoice: { name: piperPayload.voiceId ?? PIPER_VOICE_LABEL, lang: this.body?.lang ?? DEFAULT_LANG, score: 1000, isEnhanced: true },
+      bestVoice: {
+        name: piperPayload.voiceId ?? PIPER_VOICE_LABEL,
+        lang: this.body?.lang ?? DEFAULT_LANG,
+        score: 1000,
+        isEnhanced: true,
+      },
     };
     this.pulse(SignalType.SUITABILITY, response);
   }
@@ -354,6 +363,10 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
   public handlePiperSpeaking(_signal: Signal): void {
     console.log('[OffscreenVoiceUca] 🔊 Inicio de reproducción física de audio detectado en Piper.');
     this.updateDisposition({ speaking: true });
+  }
+
+  @onDispositionEqual('speaking', true)
+  private onSpeakingStarted(): void {
     this.pulse(SignalType.SPEAKING, { timestamp: Date.now() });
   }
 

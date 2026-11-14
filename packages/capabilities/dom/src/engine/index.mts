@@ -197,12 +197,21 @@ export class EngineDom extends Dom {
     console.warn(`[EngineDom] ⚠️ Fallo en ${operation}:`, message);
     this.updateDisposition({
       status: 'error',
-      lastError: message,
+      lastError: `${operation}::${message}`,
     });
-    this.pulse(SignalType.ERROR, {
-      operation,
-      message,
-    } as DomError);
+  }
+
+  @onDispositionChanged<string | undefined>('lastError')
+  private onLastErrorChanged(rawError: string | undefined): void {
+    if (rawError) {
+      const separatorIdx = rawError.indexOf('::');
+      const operation = separatorIdx > 0 ? rawError.slice(0, separatorIdx) : 'dom';
+      const message = separatorIdx > 0 ? rawError.slice(separatorIdx + 2) : rawError;
+      this.pulse(SignalType.ERROR, {
+        operation,
+        message,
+      } as DomError);
+    }
   }
 
   private handleClick(signal: Signal): void {
@@ -597,7 +606,6 @@ export class EngineDom extends Dom {
           this.updateDisposition({
             lastCatalog: catalog,
           });
-          this.pulse(SignalType.ACTIONS, catalog);
         } else {
           this.fail('dom.inspect', 'No inspection catalog returned');
         }
@@ -724,6 +732,13 @@ export class EngineDom extends Dom {
       event: SignalType.ACTIONS,
       value: catalog,
     });
+  }
+
+  @onDispositionChanged<PageActionCatalog | undefined>('lastCatalog')
+  private onLastCatalogEmitActions(catalog: PageActionCatalog | undefined): void {
+    if (catalog) {
+      this.pulse(SignalType.ACTIONS, catalog);
+    }
   }
 }
 

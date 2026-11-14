@@ -3,6 +3,7 @@ import {
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
+import { Runtime } from '@nhiko/capability-runtime';
 import {
   SignalType as SileroVadSignalType,
   DataType as SileroVadDataType,
@@ -810,10 +811,7 @@ export class HearingUca extends Uca<HearingBody> {
   private initSemanticWorker(): void {
     if (typeof Worker !== 'undefined' && typeof window !== 'undefined') {
       try {
-        const workerUrl =
-          typeof chrome !== 'undefined' && chrome.runtime?.getURL
-            ? chrome.runtime.getURL('app/offscreen/workers/semantic-turn.worker.js')
-            : './workers/semantic-turn.worker.js';
+        const workerUrl = Runtime.getURL('app/offscreen/workers/semantic-turn.worker.js');
 
         const worker = new Worker(workerUrl, { type: 'module' });
         worker.onmessage = (e: MessageEvent) => {

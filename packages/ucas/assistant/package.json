@@ -15,6 +15,8 @@
     "@christian-marino-alvarez/uca-core": "*",
     "@nhiko/capability-communication": "*",
     "@nhiko/capability-dom": "*",
+    "@nhiko/capability-storage": "*",
+    "@nhiko/capability-summarizer": "*",
     "@nhiko/uca-hearing": "*",
     "@nhiko/uca-llm": "*",
     "@nhiko/uca-navigation": "*",

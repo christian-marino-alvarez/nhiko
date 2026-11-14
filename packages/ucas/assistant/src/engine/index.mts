@@ -702,7 +702,7 @@ export class AssistantUca extends Uca<AssistantBody> {
     });
   }
 
-  private handleLlmSessionCreated(_signal: Signal): void {
+  protected handleLlmSessionCreated(_signal: Signal): void {
     const isConversationalActive =
       this.body?.status === 'speaking' ||
       this.body?.status === 'listening' ||

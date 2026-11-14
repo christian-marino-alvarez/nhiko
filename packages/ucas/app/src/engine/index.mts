@@ -39,7 +39,7 @@ import { installSchema } from '../schema.mjs';
 
 import {
   DEFAULT_LANGUAGE,
-  resolveSupportedLanguage,
+  SUPPORTED_LANGUAGES,
   type SupportedLanguage,
 } from '../constants.mjs';
 
@@ -152,12 +152,23 @@ export class AppUca extends Uca<EngineBody> {
     this.pulse(BrowserSignalType.DETECT, {});
   }
 
+  private resolveSupportedLanguage(rawLanguage?: string): SupportedLanguage {
+    let result: SupportedLanguage = DEFAULT_LANGUAGE;
+    if (rawLanguage) {
+      const primary = rawLanguage.split('-')[0].toLowerCase() as SupportedLanguage;
+      if ((SUPPORTED_LANGUAGES as readonly string[]).includes(primary)) {
+        result = primary;
+      }
+    }
+    return result;
+  }
+
   private handleBrowserDetected(signal: Signal): void {
     const context = this.extractPayload<BrowserContext>(signal.value);
     console.log('[AppUca:Engine] Browser DETECTED in Service Worker:', context);
     if (context) {
       const rawLanguage = context.navigator?.language;
-      const language = resolveSupportedLanguage(rawLanguage);
+      const language = this.resolveSupportedLanguage(rawLanguage);
       this.updateDisposition({
         online: context.online,
         browser: context,

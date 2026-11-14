@@ -22,6 +22,13 @@ import type {
 import { OffscreenVoiceUca } from '@nhiko/uca-voice/engine/offscreen';
 import { SignalType as VoiceSignalType } from '@nhiko/uca-voice/constants';
 import { OffscreenDom } from '@nhiko/capability-dom/engine/offscreen';
+import { storage } from '@nhiko/capability-storage/facade';
+import { OffscreenSummarizer } from '@nhiko/capability-summarizer/engine/offscreen';
+import {
+  SignalType as SummarizerSignalType,
+  DataType as SummarizerDataType,
+} from '@nhiko/capability-summarizer/constants';
+import type { SummarizerSummarizedResult } from '@nhiko/capability-summarizer/types';
 import {
   formatPageCatalogForPrompt,
   type PageActionCatalog,
@@ -33,6 +40,8 @@ import {
   DataType,
   DEFAULT_ASSISTANT_TEMPERATURE,
   DEFAULT_ASSISTANT_TOP_K,
+  ASSISTANT_SESSION_STORAGE_KEY,
+  DEFAULT_MAX_PERSISTED_TURNS,
 } from '../constants.mjs';
 import {
   assistantResponseSchema,
@@ -40,6 +49,7 @@ import {
   ASSISTANT_ONBOARDING_JSON_SCHEMA,
   ASSISTANT_RESPONSE_JSON_SCHEMA,
   resolveContextualSystemInstruction,
+  persistedAssistantMemorySchema,
 } from '../schema.mjs';
 import type {
   AssistantConfigurePayload,
@@ -127,6 +137,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       HearingSignalType.ERROR,
       LlmSignalType.STREAMED,
       LlmSignalType.QUOTA,
+      SummarizerSignalType.SUMMARIZED,
+      SummarizerSignalType.ERROR,
       VoiceSignalType.SPEAKING,
       VoiceSignalType.SPOKEN,
       VoiceSignalType.STOPPED,
@@ -135,11 +147,18 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     inputs: [
       ...((BaseAssistantUca.disposition.inputs as any[]).filter(
         (input) =>
+          input.signal !== LlmSignalType.SESSION_CREATED &&
           input.signal !== LlmSignalType.STREAMED &&
           input.signal !== LlmSignalType.RESPONSE &&
           input.signal !== SignalType.RESPONSE &&
           input.signal !== SignalType.SPEAK,
       ) ?? []),
+      {
+        signal: LlmSignalType.SESSION_CREATED,
+        type: LlmDataType.SESSION_CREATED_RESULT,
+        description: 'Confirmar creación de sesión LLM e inyectar resumen si existe',
+        handler: OffscreenAssistantUca.prototype.handleLlmSessionCreated,
+      },
       {
         signal: SignalType.SPEAK,
         type: DataType.SPEAK_PAYLOAD,
@@ -169,6 +188,18 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         type: LlmDataType.QUOTA_RESULT,
         description: 'Monitorear cuota de contexto de Prompt API y rotar sesión vía clone()',
         handler: OffscreenAssistantUca.prototype.handleLlmQuota,
+      },
+      {
+        signal: SummarizerSignalType.SUMMARIZED,
+        type: SummarizerDataType.SUMMARIZED_RESULT,
+        description: 'Recibir resumen de conversación y disparar rotación limpia de sesión',
+        handler: OffscreenAssistantUca.prototype.handleSummarizerSummarized,
+      },
+      {
+        signal: SummarizerSignalType.ERROR,
+        type: SummarizerDataType.ERROR_RESULT,
+        description: 'Recuperar rotación si Summarizer API falla',
+        handler: OffscreenAssistantUca.prototype.handleSummarizerError,
       },
       {
         signal: VoiceSignalType.SPEAKING,
@@ -241,6 +272,14 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         signal: SignalType.SPOKEN,
         description: 'Notificar que la locución ha finalizado',
       },
+      {
+        signal: SummarizerSignalType.SUMMARIZE,
+        description: 'Solicitar resumen compacto del historial de conversación antes de rotar sesión',
+      },
+      {
+        signal: LlmSignalType.APPEND,
+        description: 'Inyectar contexto o resumen en caliente en la sesión activa del LLM',
+      },
     ],
   };
 
@@ -251,11 +290,58 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       this.addToCatalog(OffscreenHearingUca, { source: `${this.id}:${OffscreenHearingUca.__ID__}` }),
       this.addToCatalog(OffscreenVoiceUca, { source: `${this.id}:${OffscreenVoiceUca.__ID__}` }),
       this.addToCatalog(OffscreenDom, { source: `${this.id}:${OffscreenDom.__ID__}` }),
+      this.addToCatalog(OffscreenSummarizer, { source: `${this.id}:${OffscreenSummarizer.__ID__}` }),
     ];
   }
 
   constructor(id: string = OffscreenAssistantUca.__ID__) {
     super(id);
+  }
+
+  protected override async onReady(): Promise<void> {
+    await super.onReady?.();
+    await this.hydratePersistedSessionMemory();
+  }
+
+  private async hydratePersistedSessionMemory(): Promise<void> {
+    try {
+      const raw = await storage.get<unknown>(ASSISTANT_SESSION_STORAGE_KEY);
+      const parsed = persistedAssistantMemorySchema.safeParse(raw);
+      if (parsed.success) {
+        const { summary, turns } = parsed.data;
+        if (summary || turns.length > 0) {
+          console.log(
+            `[OffscreenAssistant] 💾 Memoria de sesión recuperada de Storage (resumen: ${summary?.length ?? 0} chars, turnos: ${turns.length})`,
+          );
+          this.updateDisposition({
+            ...(summary ? { sessionSummary: summary, pendingSummaryInject: true } : {}),
+            conversationTurns: turns,
+          });
+        }
+      }
+    } catch (err) {
+      console.warn('[OffscreenAssistant] ⚠️ No se pudo recuperar memoria de sesión de Storage:', err);
+    }
+  }
+
+  private recordConversationTurn(role: 'user' | 'assistant', rawText: string): void {
+    const text = rawText.trim();
+    if (text) {
+      const existing = this.body?.conversationTurns ?? [];
+      const nextTurns = [...existing, { role, text, timestamp: Date.now() }].slice(
+        -DEFAULT_MAX_PERSISTED_TURNS,
+      );
+      this.updateDisposition({ conversationTurns: nextTurns });
+      void storage
+        .set(ASSISTANT_SESSION_STORAGE_KEY, {
+          ...(this.body?.sessionSummary ? { summary: this.body.sessionSummary } : {}),
+          turns: nextTurns,
+          updatedAt: Date.now(),
+        })
+        .catch(() => {
+          // Ignorar errores puntuales de persistencia local
+        });
+    }
   }
 
   private handleCommunicationChanged(signal: Signal): void {
@@ -377,6 +463,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           transform: (chunk, controller) => {
             if (chunk.isFinal) {
               const userText = chunk.accumulated || chunk.delta || '';
+              if (this.body?.isExploring && userText.trim()) {
+                this.recordConversationTurn('user', userText);
+              }
               const reminder = this.body?.isExploring
                 ? `\n(Directiva obligatoria: Responde única y estrictamente con un JSON que empiece por { y termine por } con "speech", "chat" y "actions". Si necesitas ver qué formularios, listas, enlaces, menús o botones hay en la página activa, llama a "inspect_page". Si el usuario pide buscar, abrir portales o interactuar con la página, emite inmediatamente la herramienta correspondiente en "actions". NUNCA digas que lo haces sin emitir la acción en "actions".)`
                 : `\n(Directiva obligatoria: Responde única y estrictamente con un JSON que empiece por { y termine por } con "speech" y "chat".)`;
@@ -454,12 +543,27 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           : payload.stream.tee();
 
       // Filtro léxico anti-greeting: si ya hubo presentación previa, podar cualquier saludo inicial redundante ("Hola, soy Niko...")
-      const speechStream = this.body?.hasIntroduced
+      const filteredSpeech = this.body?.hasIntroduced
         ? rawSpeech.pipeThrough(createAntiGreetingTransformStream())
         : rawSpeech;
       const chatStream = this.body?.hasIntroduced
         ? rawChat.pipeThrough(createAntiGreetingTransformStream())
         : rawChat;
+
+      let assistantTurnBuffer = '';
+      const speechStream = filteredSpeech.pipeThrough(
+        new TransformStream<string, string>({
+          transform: (chunk, controller) => {
+            assistantTurnBuffer += chunk;
+            controller.enqueue(chunk);
+          },
+          flush: () => {
+            if (this.body?.isExploring && assistantTurnBuffer.trim()) {
+              this.recordConversationTurn('assistant', assistantTurnBuffer);
+            }
+          },
+        }),
+      );
 
       // Bifurcar speechStream:
       // 1) rama para síntesis física en Voice UCA
@@ -708,17 +812,132 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     }
   }
 
+  protected override handleLlmSessionCreated(signal: Signal): void {
+    const isConversationalActive =
+      this.body?.status === 'speaking' ||
+      this.body?.status === 'listening' ||
+      this.body?.status === 'thinking';
+    const shouldInjectSummary =
+      Boolean(this.body?.isExploring) &&
+      Boolean(this.body?.sessionSummary) &&
+      Boolean(this.body?.pendingSummaryInject);
+    console.log('[OffscreenAssistant] ✅ Sesión de LLM confirmada y precalentada.');
+    this.updateDisposition({
+      ...(isConversationalActive ? {} : { status: 'ready', ...this.resolveVoiceSetupPatch() }),
+      sessionRequested: false,
+      ...(shouldInjectSummary
+        ? {
+            pendingSummaryInject: false,
+            summaryInjectRequestId: (this.body?.summaryInjectRequestId ?? 0) + 1,
+          }
+        : {}),
+    });
+  }
+
+  @onDispositionChanged<number>('summaryInjectRequestId')
+  private onOffscreenSummaryInjectRequestIdChanged(requestId?: number): void {
+    if (requestId && this.body?.sessionSummary) {
+      console.log('[OffscreenAssistant] 🧠 Inyectando resumen de sesión previa en nueva sesión de LLM...');
+      this.pulse(LlmSignalType.APPEND, {
+        content: `[RESUMEN DE SESIÓN PREVIA]: ${this.body.sessionSummary}`,
+        role: 'user',
+      });
+    }
+  }
+
   private handleLlmQuota(signal: Signal): void {
     const payload = signal.value as LlmQuotaResult | undefined;
     if (payload && (payload.overflow || payload.ratio >= 0.8)) {
-      console.warn(
-        `[OffscreenAssistant] ⚠️ Cuota de Prompt API al ${Math.round(payload.ratio * 100)}% (overflow: ${payload.overflow}). Rotando sesión limpia vía clone()...`,
-      );
-      this.updateDisposition({
-        sessionRecreateMode: 'clone',
-        sessionRotateRequestId: (this.body?.sessionRotateRequestId ?? 0) + 1,
+      const turns = this.body?.conversationTurns ?? [];
+      const priorSummary = this.body?.sessionSummary;
+      const lines: string[] = [];
+      if (priorSummary) {
+        lines.push(`Resumen previo: ${priorSummary}`);
+      }
+      for (const turn of turns) {
+        lines.push(`${turn.role === 'user' ? 'Usuario' : 'Nhiko'}: ${turn.text}`);
+      }
+      const transcriptToSummarize = lines.join('\n').trim();
+
+      if (transcriptToSummarize) {
+        console.warn(
+          `[OffscreenAssistant] ⚠️ Cuota de Prompt API al ${Math.round(payload.ratio * 100)}% (overflow: ${payload.overflow}). Resumiendo diálogo con Summarizer antes de rotar...`,
+        );
+        this.updateDisposition({
+          pendingQuotaRotate: true,
+          pendingSummarizeText: transcriptToSummarize,
+          summarizeRequestId: (this.body?.summarizeRequestId ?? 0) + 1,
+        });
+      } else {
+        console.warn(
+          `[OffscreenAssistant] ⚠️ Cuota de Prompt API al ${Math.round(payload.ratio * 100)}% (overflow: ${payload.overflow}). Rotando sesión limpia vía clone()...`,
+        );
+        this.updateDisposition({
+          sessionRecreateMode: 'clone',
+          sessionRotateRequestId: (this.body?.sessionRotateRequestId ?? 0) + 1,
+        });
+      }
+    }
+  }
+
+  @onDispositionChanged<number>('summarizeRequestId')
+  private onOffscreenSummarizeRequestIdChanged(requestId?: number): void {
+    const text = this.body?.pendingSummarizeText;
+    if (requestId && text) {
+      this.pulse(SummarizerSignalType.SUMMARIZE, {
+        text,
+        context: 'Conversación entre usuario y Nhiko (asesor inmobiliario) buscando vivienda.',
+        type: 'tldr',
+        format: 'plain-text',
+        length: 'short',
+        language: this.body?.listenLanguage ?? 'es',
       });
     }
+  }
+
+  private handleSummarizerSummarized(signal: Signal): void {
+    const payload = signal.value as SummarizerSummarizedResult | undefined;
+    const summary = payload?.summary?.trim();
+    if (summary) {
+      console.log(
+        `[OffscreenAssistant] 📝 Resumen de sesión generado (${payload?.sourceLength ?? 0} -> ${summary.length} chars, fallback: ${Boolean(payload?.usedFallback)}).`,
+      );
+      void storage
+        .set(ASSISTANT_SESSION_STORAGE_KEY, {
+          summary,
+          turns: [],
+          updatedAt: Date.now(),
+        })
+        .catch(() => {
+          // Ignorar errores puntuales de persistencia local
+        });
+    }
+    const shouldRotate = Boolean(this.body?.pendingQuotaRotate);
+    this.updateDisposition({
+      ...(summary ? { sessionSummary: summary, conversationTurns: [], pendingSummaryInject: true } : {}),
+      pendingSummarizeText: undefined,
+      pendingQuotaRotate: false,
+      ...(shouldRotate
+        ? {
+            sessionRecreateMode: 'clone',
+            sessionRotateRequestId: (this.body?.sessionRotateRequestId ?? 0) + 1,
+          }
+        : {}),
+    });
+  }
+
+  private handleSummarizerError(_signal: Signal): void {
+    const shouldRotate = Boolean(this.body?.pendingQuotaRotate);
+    this.updateDisposition({
+      pendingSummarizeText: undefined,
+      pendingQuotaRotate: false,
+      ...(shouldRotate
+        ? {
+            sessionRecreateMode: 'clone',
+            sessionRotateRequestId: (this.body?.sessionRotateRequestId ?? 0) + 1,
+          }
+        : {}),
+    });
   }
 
   @onDispositionChanged<number>('sessionRotateRequestId')

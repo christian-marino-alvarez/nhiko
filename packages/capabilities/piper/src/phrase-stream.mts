@@ -3,7 +3,7 @@
  * Convierte deltas de texto del LLM en frases pronunciables (TransformStream<string, string>).
  */
 
-import { resolveLocaleTextAdapter } from './constants.mts';
+import { LOCALE_TEXT_RULES, type LocaleTextRules } from './constants.mts';
 
 export const FIRST_PHRASE_CLAUSE_MIN_CHARS = 36;
 export const MIN_PHRASE_LENGTH_CHARS = 155;
@@ -50,9 +50,33 @@ function hasUnclosedExpressivePunctuation(slice: string): boolean {
   return openE > closeE;
 }
 
+function resolveLocaleTextRules(lang?: string): LocaleTextRules {
+  const subtag = lang ? lang.toLowerCase().split(/[-_]/)[0] : 'es';
+  return LOCALE_TEXT_RULES[subtag] ?? LOCALE_TEXT_RULES['es'];
+}
+
+function applyLocaleTextRules(text: string, rules: LocaleTextRules): string {
+  let result = text;
+  for (const [pattern, replacement] of rules.artifactRules) {
+    result = result.replace(pattern, replacement);
+  }
+  for (const [pattern, replacement] of rules.unitRules) {
+    result = result.replace(pattern, replacement);
+  }
+  if (rules.accentRules) {
+    for (const [pattern, upper, lower] of rules.accentRules) {
+      result = result.replace(pattern, (m, plural = '') => {
+        const isCap = m[0] === m[0].toUpperCase() && m[0] !== m[0].toLowerCase();
+        return `${isCap ? upper : lower}${plural}`;
+      });
+    }
+  }
+  return result;
+}
+
 /** Limpia emojis, Markdown y notas entre paréntesis para que el TTS solo pronuncie texto natural. */
 export function sanitizeForSpeech(text: string, lang?: string): string {
-  const adapter = resolveLocaleTextAdapter(lang);
+  const rules = resolveLocaleTextRules(lang);
   let cleaned = text
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`([^`]*)`/g, '$1')
@@ -69,12 +93,7 @@ export function sanitizeForSpeech(text: string, lang?: string): string {
     .replace(/[«»“”"']/g, '')
     .replace(/\bNhiko\b/gi, 'Niko');
 
-  if (adapter.stripLanguageSpecificArtifacts) {
-    cleaned = adapter.stripLanguageSpecificArtifacts(cleaned);
-  }
-  if (adapter.normalizeUnits) {
-    cleaned = adapter.normalizeUnits(cleaned);
-  }
+  cleaned = applyLocaleTextRules(cleaned, rules);
 
   cleaned = cleaned
     // Normalizar espacios antes de signos de puntuación y colapsar signos duplicados (ej. ', ,')
