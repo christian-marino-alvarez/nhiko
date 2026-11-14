@@ -1,8 +1,8 @@
 import { BaseStorage } from '../base.mts';
 
 export class PageStorage extends BaseStorage {
-  public constructor() {
-    super('page-storage');
+  public constructor(id: string = 'page-storage') {
+    super(id);
   }
 }
 

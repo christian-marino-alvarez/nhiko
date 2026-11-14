@@ -1,5 +1,6 @@
 import {
   Capability,
+  onDispositionChanged,
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
@@ -97,8 +98,8 @@ export class Stepper extends Capability<StepperBody> {
     ],
   };
 
-  public constructor() {
-    super(__ID__);
+  public constructor(id: string = __ID__) {
+    super(id);
   }
 
   public handleRender(signal: Signal): void {
@@ -123,13 +124,19 @@ export class Stepper extends Capability<StepperBody> {
       activeStep,
       steps: resolvedSteps,
       isMounted: true,
-    });
+      renderEventId: ((this.body as any)?.renderEventId ?? 0) + 1,
+    } as any);
+  }
 
-    const result: RenderedResult = {
-      containerId,
-      activeStep,
-    };
-    this.pulse(SignalType.RENDERED, result);
+  @onDispositionChanged<number>('renderEventId' as any)
+  private onStepperMounted(eventId?: number): void {
+    if (eventId) {
+      const result: RenderedResult = {
+        containerId: this.body?.containerId ?? '',
+        activeStep: this.body?.activeStep ?? 1,
+      };
+      this.pulse(SignalType.RENDERED, result);
+    }
   }
 
   public handleUpdate(signal: Signal): void {
@@ -175,25 +182,38 @@ export class Stepper extends Capability<StepperBody> {
     this.updateDisposition({
       activeStep: nextActive,
       steps: nextSteps,
-    });
+      updateEventId: ((this.body as any)?.updateEventId ?? 0) + 1,
+    } as any);
+  }
 
-    const result: UpdatedResult = {
-      activeStep: nextActive,
-      steps: nextSteps,
-    };
-    this.pulse(SignalType.UPDATED, result);
+  @onDispositionChanged<number>('updateEventId' as any)
+  private onStepperUpdated(eventId: number): void {
+    if (eventId) {
+      const result: UpdatedResult = {
+        activeStep: this.body?.activeStep ?? 1,
+        steps: this.body?.steps ?? [],
+      };
+      this.pulse(SignalType.UPDATED, result);
+    }
   }
 
   public handleRemove(_signal: Signal): void {
-    const containerId = this.body?.containerId ?? '';
     if (typeof document !== 'undefined') {
       const el = document.getElementById(STEPPER_CONTAINER_ID);
       el?.remove();
     }
     this.updateDisposition({
       isMounted: false,
-    });
-    this.pulse(SignalType.REMOVED, { containerId });
+      removeEventId: ((this.body as any)?.removeEventId ?? 0) + 1,
+    } as any);
+  }
+
+  @onDispositionChanged<number>('removeEventId' as any)
+  private onStepperRemoved(eventId?: number): void {
+    if (eventId) {
+      const containerId = this.body?.containerId ?? '';
+      this.pulse(SignalType.REMOVED, { containerId });
+    }
   }
 
   private setStepState(stepIndex: number, state: StepState): void {

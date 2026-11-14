@@ -1,8 +1,8 @@
 import { BaseStorage } from '../base.mts';
 
 export class OffscreenStorage extends BaseStorage {
-  public constructor() {
-    super('offscreen-storage');
+  public constructor(id: string = 'offscreen-storage') {
+    super(id);
   }
 }
 

@@ -1,5 +1,6 @@
 import {
   Capability,
+  onDispositionChanged,
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
@@ -106,8 +107,8 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
 
   private abortController?: AbortController;
 
-  public constructor() {
-    super(__ID__);
+  public constructor(id: string = __ID__) {
+    super(id);
   }
 
   public handleRender(signal: Signal): void {
@@ -125,14 +126,20 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
       devices,
       selectedDeviceId,
       isMounted: true,
-    });
+      renderEventId: ((this.body as any)?.renderEventId ?? 0) + 1,
+    } as any);
+  }
 
-    const result: RenderedResult = {
-      containerId,
-      deviceCount: devices.length,
-      selectedDeviceId,
-    };
-    this.pulse(SignalType.RENDERED, result);
+  @onDispositionChanged<number>('renderEventId' as any)
+  private onDeviceSelectorMounted(eventId?: number): void {
+    if (eventId) {
+      const result: RenderedResult = {
+        containerId: this.body?.containerId ?? 'app',
+        deviceCount: this.body?.devices?.length ?? 0,
+        selectedDeviceId: this.body?.selectedDeviceId,
+      };
+      this.pulse(SignalType.RENDERED, result);
+    }
   }
 
   public handleUpdate(signal: Signal): void {
@@ -146,17 +153,22 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
     this.updateDisposition({
       devices: nextDevices,
       selectedDeviceId: nextSelected,
-    });
+      updateEventId: ((this.body as any)?.updateEventId ?? 0) + 1,
+    } as any);
+  }
 
-    const result: UpdatedResult = {
-      deviceCount: nextDevices.length,
-      selectedDeviceId: nextSelected,
-    };
-    this.pulse(SignalType.UPDATED, result);
+  @onDispositionChanged<number>('updateEventId' as any)
+  private onDeviceSelectorUpdated(eventId: number): void {
+    if (eventId) {
+      const result: UpdatedResult = {
+        deviceCount: this.body?.devices?.length ?? 0,
+        selectedDeviceId: this.body?.selectedDeviceId,
+      };
+      this.pulse(SignalType.UPDATED, result);
+    }
   }
 
   public handleRemove(_signal: Signal): void {
-    const containerId = this.body?.containerId ?? '';
     this.abortController?.abort();
     this.abortController = undefined;
 
@@ -167,8 +179,24 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
 
     this.updateDisposition({
       isMounted: false,
-    });
-    this.pulse(SignalType.REMOVED, { containerId });
+      removeEventId: ((this.body as any)?.removeEventId ?? 0) + 1,
+    } as any);
+  }
+
+  @onDispositionChanged<number>('removeEventId' as any)
+  private onDeviceSelectorRemoved(eventId?: number): void {
+    if (eventId) {
+      const containerId = this.body?.containerId ?? '';
+      this.pulse(SignalType.REMOVED, { containerId });
+    }
+  }
+
+  @onDispositionChanged<number>('changeEventId' as any)
+  private onDeviceSelectionChanged(): void {
+    const payload = (this.body as any)?.lastChangePayload as ChangePayload | undefined;
+    if (payload) {
+      this.pulse(SignalType.CHANGE, payload);
+    }
   }
 
   private ensureStylesMounted(): void {
@@ -286,11 +314,11 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
       () => {
         const value = select.value;
         const text = select.options[select.selectedIndex]?.text;
-        this.updateDisposition({ selectedDeviceId: value });
-        this.pulse(SignalType.CHANGE, {
-          deviceId: value,
-          label: text,
-        } as ChangePayload);
+        this.updateDisposition({
+          selectedDeviceId: value,
+          lastChangePayload: { deviceId: value, label: text },
+          changeEventId: ((this.body as any)?.changeEventId ?? 0) + 1,
+        } as any);
       },
       { signal: this.abortController.signal },
     );

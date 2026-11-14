@@ -1,5 +1,6 @@
 import {
   Capability,
+  onDispositionChanged,
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
@@ -247,8 +248,8 @@ export class DocumentPip extends Capability<DocumentPipBody> {
   private transcriptInputStream: ReadableStream<TranscriptDelta> | null = null;
   private pipelineAbortController: AbortController | null = null;
 
-  public constructor() {
-    super(__ID__);
+  public constructor(id: string = __ID__) {
+    super(id);
   }
 
   public isOpen(): boolean {
@@ -342,10 +343,13 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     console.log('[DocumentPip] 🚀 handleOpen ejecutado, solicitando PiP...');
     if (typeof window === 'undefined' || !('documentPictureInPicture' in window)) {
       console.warn('[DocumentPip] ⚠️ Document Picture-in-Picture API no disponible en este navegador');
-      this.pulse(SignalType.ERROR, {
-        error:
-          'Document Picture-in-Picture API no está soportada en este entorno.',
-      });
+      this.updateDisposition({
+        lastErrorPayload: {
+          error:
+            'Document Picture-in-Picture API no está soportada en este entorno.',
+        },
+        errorEventId: ((this.body as any)?.errorEventId ?? 0) + 1,
+      } as any);
       return;
     }
 
@@ -371,11 +375,14 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         (this.pipAssistantText ||
           '¡Hola! Soy Nhiko. Preparando presentación...');
       this.setupPipDom(existingWindow, title, greeting);
-      this.updateDisposition({ isOpen: true });
-      this.pulse(SignalType.OPENED, {
-        width: existingWindow.innerWidth,
-        height: existingWindow.innerHeight,
-      });
+      this.updateDisposition({
+        isOpen: true,
+        lastOpenedPayload: {
+          width: existingWindow.innerWidth,
+          height: existingWindow.innerHeight,
+        },
+        openedEventId: ((this.body as any)?.openedEventId ?? 0) + 1,
+      } as any);
       return;
     }
 
@@ -413,17 +420,18 @@ export class DocumentPip extends Capability<DocumentPipBody> {
             console.log('[DocumentPip] Evento pagehide detectado en PiP');
             this.teardownTranscriptPipeline();
             this.activePipWindow = null;
-            this.updateDisposition({ isOpen: false });
-            this.pulse(SignalType.CLOSED, {
-              reason: 'pagehide',
-            });
+            this.updateDisposition({
+              isOpen: false,
+              lastClosedPayload: { reason: 'pagehide' },
+              closedEventId: ((this.body as any)?.closedEventId ?? 0) + 1,
+            } as any);
           });
 
-          this.updateDisposition({ isOpen: true });
-          this.pulse(SignalType.OPENED, {
-            width,
-            height,
-          });
+          this.updateDisposition({
+            isOpen: true,
+            lastOpenedPayload: { width, height },
+            openedEventId: ((this.body as any)?.openedEventId ?? 0) + 1,
+          } as any);
         })
         .catch((err: unknown) => {
           const domError = err as
@@ -452,9 +460,10 @@ export class DocumentPip extends Capability<DocumentPipBody> {
               err,
             }
           );
-          this.pulse(SignalType.ERROR, {
-            error: `${errorName}: ${errorMessage}`,
-          });
+          this.updateDisposition({
+            lastErrorPayload: { error: `${errorName}: ${errorMessage}` },
+            errorEventId: ((this.body as any)?.errorEventId ?? 0) + 1,
+          } as any);
         });
     } catch (err: unknown) {
       const domError = err as
@@ -466,9 +475,10 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         `[DocumentPip] ❌ Excepción al invocar requestWindow (${errorName}): ${errorMessage}`,
         err
       );
-      this.pulse(SignalType.ERROR, {
-        error: `${errorName}: ${errorMessage}`,
-      });
+      this.updateDisposition({
+        lastErrorPayload: { error: `${errorName}: ${errorMessage}` },
+        errorEventId: ((this.body as any)?.errorEventId ?? 0) + 1,
+      } as any);
     }
   }
 
@@ -540,10 +550,13 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       }
     }
 
-    this.pulse(SignalType.UPDATED, {
-      lines: [...this.pipLines],
-      activeText: this.pipCurrentInterim.trim(),
-    });
+    this.updateDisposition({
+      lastUpdatedPayload: {
+        lines: [...this.pipLines],
+        activeText: this.pipCurrentInterim.trim(),
+      },
+      updatedEventId: ((this.body as any)?.updatedEventId ?? 0) + 1,
+    } as any);
   }
 
   private handleClose(): void {
@@ -555,10 +568,43 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       this.activePipWindow.close();
       this.activePipWindow = null;
     }
-    this.updateDisposition({ isOpen: false });
-    this.pulse(SignalType.CLOSED, {
-      reason: 'manual-close',
-    });
+    this.updateDisposition({
+      isOpen: false,
+      lastClosedPayload: { reason: 'manual-close' },
+      closedEventId: ((this.body as any)?.closedEventId ?? 0) + 1,
+    } as any);
+  }
+
+  @onDispositionChanged<number>('openedEventId' as any)
+  private onPipOpenedEvent(): void {
+    const payload = (this.body as any)?.lastOpenedPayload;
+    if (payload) {
+      this.pulse(SignalType.OPENED, payload);
+    }
+  }
+
+  @onDispositionChanged<number>('closedEventId' as any)
+  private onPipClosedEvent(): void {
+    const payload = (this.body as any)?.lastClosedPayload;
+    if (payload) {
+      this.pulse(SignalType.CLOSED, payload);
+    }
+  }
+
+  @onDispositionChanged<number>('updatedEventId' as any)
+  private onPipUpdatedEvent(): void {
+    const payload = (this.body as any)?.lastUpdatedPayload;
+    if (payload) {
+      this.pulse(SignalType.UPDATED, payload);
+    }
+  }
+
+  @onDispositionChanged<number>('errorEventId' as any)
+  private onPipErrorEvent(): void {
+    const payload = (this.body as any)?.lastErrorPayload;
+    if (payload) {
+      this.pulse(SignalType.ERROR, payload);
+    }
   }
 
   private setupPipDom(pip: Window, title: string, greeting: string): void {
