@@ -50,8 +50,7 @@
 - **Restauración en Arranque**: En `onReady()`, recupera el historial previo desde `StorageFacade` y descubre las pestañas abiertas mediante `tabs.query`.
 
 ## Catálogo de Herramientas Canónicas (`DEFAULT_NAVIGATION_TOOLS`)
-Navigation UCA es OWNER único de las herramientas operativas de navegación web:
-- `getNavigationTools(lang)` / `formatNavigationToolsForPrompt(lang)`:
+Navigation UCA es OWNER único de las herramientas operativas de navegación web (`DEFAULT_NAVIGATION_TOOLS` en `constants.mts`, sin funciones ni lógica):
   1. `navigate`: Cargar el portal o vivienda solicitada en el navegador.
   2. `search`: Localizar listados de viviendas acordes al criterio geográfico y abrir resultados.
   3. `open_tab`: Abrir una nueva pestaña independiente en el navegador.

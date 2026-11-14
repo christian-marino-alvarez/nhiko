@@ -15,8 +15,8 @@ import {
 } from '../types.mts';
 
 export class PagesNavigationUca extends BaseNavigationUca {
-  public constructor() {
-    super('pages-navigation');
+  public constructor(id: string = 'pages-navigation') {
+    super(id);
   }
 
   public override async handleNavigate(_signal: Signal<NavigationNavigatePayload>): Promise<void> {}

@@ -61,7 +61,7 @@ export abstract class BaseNavigationUca extends Uca<NavigationBody> {
         type: DataType.NAVIGATE_PAYLOAD,
         schema: navigationNavigateSchema,
         handler: BaseNavigationUca.prototype.handleNavigate as any,
-        description: 'Cargar una URL o portal en el navegador (pestaña activa o nueva)',
+        description: 'Cargar una URL o portal en el navegador (pestaña web activa o nueva)',
       },
       {
         signal: SignalType.SEARCH,
@@ -96,42 +96,42 @@ export abstract class BaseNavigationUca extends Uca<NavigationBody> {
         type: DataType.OPEN_PAYLOAD,
         schema: navigationOpenSchema,
         handler: BaseNavigationUca.prototype.handleOpen as any,
-        description: 'Abrir una nueva pestaña independiente en el navegador',
+        description: 'Abrir una pestaña con la URL indicada o enfocarla si ya está abierta',
       },
       {
         signal: SignalType.CLOSE,
         type: DataType.CLOSE_PAYLOAD,
         schema: navigationCloseSchema,
         handler: BaseNavigationUca.prototype.handleClose as any,
-        description: 'Cerrar una pestaña específica o la pestaña activa externa',
+        description: 'Cerrar la pestaña indicada o la pestaña activa',
       },
       {
         signal: SignalType.FOCUS,
         type: DataType.FOCUS_PAYLOAD,
         schema: navigationFocusSchema,
         handler: BaseNavigationUca.prototype.handleFocus as any,
-        description: 'Traer al primer plano del SO una pestaña o ventana específica',
+        description: 'Enfocar y traer al primer plano una pestaña o ventana específica',
       },
       {
         signal: SignalType.GET_SESSION,
         type: DataType.GET_SESSION_PAYLOAD,
         schema: navigationGetSessionSchema,
         handler: BaseNavigationUca.prototype.handleGetSession as any,
-        description: 'Consultar el snapshot actual de la sesión de navegación',
+        description: 'Consultar el snapshot de sesión de navegación actual',
       },
       {
         signal: SignalType.GET_HISTORY,
         type: DataType.GET_HISTORY_PAYLOAD,
         schema: navigationGetHistorySchema,
         handler: BaseNavigationUca.prototype.handleGetHistory as any,
-        description: 'Consultar las páginas y portales registrados en el historial de navegación',
+        description: 'Consultar el historial reciente de navegación',
       },
       {
         signal: SignalType.CLEAR_HISTORY,
         type: DataType.CLEAR_HISTORY_PAYLOAD,
         schema: navigationClearHistorySchema,
         handler: BaseNavigationUca.prototype.handleClearHistory as any,
-        description: 'Limpiar el historial de navegación registrado',
+        description: 'Limpiar el historial persistido de navegación',
       },
     ],
     outputs: [
@@ -139,67 +139,67 @@ export abstract class BaseNavigationUca extends Uca<NavigationBody> {
         signal: SignalType.NAVIGATED,
         type: DataType.NAVIGATED_RESULT,
         schema: navigationNavigatedSchema,
-        description: 'Notificación de inicio de navegación a una URL',
+        description: 'Confirmación de navegación iniciada hacia una URL',
       },
       {
         signal: SignalType.LOADED,
         type: DataType.LOADED_RESULT,
         schema: navigationLoadedSchema,
-        description: 'Notificación de página web cargada completamente',
+        description: 'Notificación de página web cargada por completo',
       },
       {
         signal: SignalType.RECORDED,
-        type: DataType.RECORDED_RESULT,
+        type: DataType.RECORDED_EVENT,
         schema: navigationRecordedSchema,
-        description: 'Registro de una nueva página visitada en el historial del usuario',
+        description: 'Nueva entrada registrada en el historial de navegación',
       },
       {
         signal: SignalType.SESSION,
         type: DataType.SESSION_RESULT,
         schema: navigationSessionSchema,
-        description: 'Snapshot continuo del estado y sesión de navegación del usuario',
+        description: 'Snapshot reactivo del estado actual de la sesión de navegación',
       },
       {
         signal: SignalType.HISTORY,
         type: DataType.HISTORY_RESULT,
         schema: navigationHistorySchema,
-        description: 'Historial cronológico de navegación del usuario',
+        description: 'Listado de entradas del historial de navegación',
       },
       {
         signal: SignalType.HISTORY_CLEARED,
         type: DataType.HISTORY_CLEARED_RESULT,
         schema: navigationHistoryClearedSchema,
-        description: 'Confirmación de historial de navegación limpiado',
+        description: 'Confirmación de limpieza del historial',
       },
       {
         signal: SignalType.OPENED,
         type: DataType.OPENED_RESULT,
         schema: navigationOpenedSchema,
-        description: 'Confirmación de pestaña abierta',
+        description: 'Confirmación de apertura de pestaña',
       },
       {
         signal: SignalType.CLOSED,
         type: DataType.CLOSED_RESULT,
         schema: navigationClosedSchema,
-        description: 'Confirmación de pestaña cerrada',
+        description: 'Confirmación de cierre de pestaña',
       },
       {
         signal: SignalType.FOCUSED,
         type: DataType.FOCUSED_RESULT,
         schema: navigationFocusedSchema,
-        description: 'Confirmación de pestaña y ventana enfocadas',
+        description: 'Confirmación de foco sobre pestaña o ventana',
       },
       {
         signal: SignalType.RELOADED,
         type: DataType.RELOADED_RESULT,
         schema: navigationReloadedSchema,
-        description: 'Confirmación de recarga de página',
+        description: 'Confirmación de recarga de pestaña',
       },
       {
         signal: SignalType.ERROR,
-        type: DataType.ERROR_RESULT,
+        type: DataType.ERROR_EVENT,
         schema: navigationErrorSchema,
-        description: 'Error durante una operación de navegación',
+        description: 'Error ocurrido durante una operación de navegación',
       },
     ],
   };
@@ -208,16 +208,15 @@ export abstract class BaseNavigationUca extends Uca<NavigationBody> {
     super(id);
   }
 
-  public async handleNavigate(_signal: Signal<NavigationNavigatePayload>): Promise<void> {}
-  public async handleSearch(_signal: Signal<NavigationSearchPayload>): Promise<void> {}
-  public async handleBack(_signal: Signal<NavigationBackPayload>): Promise<void> {}
-  public async handleForward(_signal: Signal<NavigationForwardPayload>): Promise<void> {}
-  public async handleReload(_signal: Signal<NavigationReloadPayload>): Promise<void> {}
-  public async handleOpen(_signal: Signal<NavigationOpenPayload>): Promise<void> {}
-  public async handleClose(_signal: Signal<NavigationClosePayload>): Promise<void> {}
-  public async handleFocus(_signal: Signal<NavigationFocusPayload>): Promise<void> {}
-  public async handleGetSession(_signal: Signal<NavigationGetSessionPayload>): Promise<void> {}
-  public async handleGetHistory(_signal: Signal<NavigationGetHistoryPayload>): Promise<void> {}
-  public async handleClearHistory(_signal: Signal<NavigationClearHistoryPayload>): Promise<void> {}
+  public abstract handleNavigate(signal: Signal<NavigationNavigatePayload>): Promise<void>;
+  public abstract handleSearch(signal: Signal<NavigationSearchPayload>): Promise<void>;
+  public abstract handleBack(signal: Signal<NavigationBackPayload>): Promise<void>;
+  public abstract handleForward(signal: Signal<NavigationForwardPayload>): Promise<void>;
+  public abstract handleReload(signal: Signal<NavigationReloadPayload>): Promise<void>;
+  public abstract handleOpen(signal: Signal<NavigationOpenPayload>): Promise<void>;
+  public abstract handleClose(signal: Signal<NavigationClosePayload>): Promise<void>;
+  public abstract handleFocus(signal: Signal<NavigationFocusPayload>): Promise<void>;
+  public abstract handleGetSession(signal: Signal<NavigationGetSessionPayload>): Promise<void>;
+  public abstract handleGetHistory(signal: Signal<NavigationGetHistoryPayload>): Promise<void>;
+  public abstract handleClearHistory(signal: Signal<NavigationClearHistoryPayload>): Promise<void>;
 }
-

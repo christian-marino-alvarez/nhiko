@@ -15,8 +15,8 @@ import {
 } from '../types.mts';
 
 export class OffscreenNavigationUca extends BaseNavigationUca {
-  public constructor() {
-    super('offscreen-navigation');
+  public constructor(id: string = 'offscreen-navigation') {
+    super(id);
   }
 
   public override async handleNavigate(_signal: Signal<NavigationNavigatePayload>): Promise<void> {}

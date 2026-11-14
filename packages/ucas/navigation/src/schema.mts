@@ -100,32 +100,30 @@ export const navigationGetSessionSchema = z
 
 export const navigationGetHistorySchema = z
   .object({
-    limit: z.number().int().positive().optional(),
+    limit: z.number().int().positive().max(200).optional(),
   })
   .optional();
 
 export const navigationClearHistorySchema = z
   .object({
-    timestamp: z.number().optional(),
+    confirm: z.boolean().optional(),
   })
   .optional();
 
 export const navigationNavigatedSchema = z.object({
   tabId: z.number().int().optional(),
   url: z.string(),
-  timestamp: z.number(),
+  newTab: z.boolean().optional(),
 });
 
 export const navigationLoadedSchema = z.object({
   tabId: z.number().int(),
-  url: z.string(),
+  windowId: z.number().int().optional(),
+  url: z.string().optional(),
   title: z.string().optional(),
-  timestamp: z.number(),
 });
 
-export const navigationRecordedSchema = z.object({
-  entry: navigationHistoryEntrySchema,
-});
+export const navigationRecordedSchema = navigationHistoryEntrySchema;
 
 export const navigationHistorySchema = z.object({
   history: z.array(navigationHistoryEntrySchema),
@@ -133,38 +131,35 @@ export const navigationHistorySchema = z.object({
 });
 
 export const navigationHistoryClearedSchema = z.object({
+  cleared: z.boolean(),
   timestamp: z.number(),
 });
 
 export const navigationOpenedSchema = z.object({
   tabId: z.number().int(),
+  windowId: z.number().int().optional(),
   url: z.string().optional(),
-  timestamp: z.number(),
 });
 
 export const navigationClosedSchema = z.object({
   tabId: z.number().int(),
-  timestamp: z.number(),
+  windowId: z.number().int().optional(),
 });
 
 export const navigationFocusedSchema = z.object({
   tabId: z.number().int(),
   windowId: z.number().int().optional(),
-  timestamp: z.number(),
 });
 
 export const navigationReloadedSchema = z.object({
   tabId: z.number().int(),
-  timestamp: z.number(),
 });
 
 export const navigationToolDefinitionSchema = z.object({
   name: z.string().min(1),
-  description: z.string(),
+  description: z.string().min(1),
   parameters: z.record(z.string(), z.string()),
-  context: z.string().optional(),
-  intention: z.string().optional(),
-  proposito: z.string().optional(),
+  context: z.string().min(1),
+  intention: z.string().min(1),
+  proposito: z.string().min(1),
 });
-
-export type NavigationToolDefinition = z.infer<typeof navigationToolDefinitionSchema>;
