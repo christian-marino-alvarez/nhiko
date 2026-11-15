@@ -40,13 +40,14 @@
 - Exporta `formatPageCatalogForPrompt(catalog)` para serializar el catálogo en un bloque conciso y situacional para el LLM.
 
 ## Tool Ownership & Canonical Tools Catalog (`DEFAULT_DOM_TOOLS`)
-- `Dom` es el OWNER único de las herramientas de interacción dentro de la página:
-  1. `click_element`: Hacer clic en botones, enlaces o chips por texto visible o selector.
-  2. `fill_input`: Rellenar campos de texto (localidad, precio, habitaciones).
-  3. `select_option`: Elegir opciones en menús desplegables.
+- `Dom` es el OWNER único de las herramientas de interacción dentro de la página (`DEFAULT_DOM_TOOLS` en `constants.mts`, sin funciones ni lógica), definiendo cada descriptor con `{ name, description, inputSchema, parameters, context, intention, proposito }` conforme al estándar WebMCP / Chrome `LanguageModelTool` (`additionalProperties: false` en `inputSchema`):
+  1. `click_element`: Hacer clic en botones, enlaces o chips por texto visible o selector (`inputSchema` requiere `text`).
+  2. `fill_input`: Rellenar campos de texto como localidad, precio o habitaciones (`inputSchema` requiere `value`).
+  3. `select_option`: Elegir opciones en menús desplegables (`inputSchema` requiere `value`).
   4. `filter_page`: Aplicar filtros inmobiliarios (tipo de vivienda, precio, habitaciones, zona).
   5. `inspect_page`: Extraer resumen estructurado de controles interactivos y listados visibles.
-- Exporta `getDomTools(lang)` y `formatDomToolsForPrompt(lang)` para ser consumidas e inyectadas por `AssistantUca` en el `systemPrompt`.
+- Tanto `EngineDom` como `ShardDom` filtran `assistant.call` mediante `parseDomAssistantCall` (ignorando herramientas ajenas como `search`/`navigate`) y deduplican por `callId` (`lastProcessedCallId` -> `pendingAssistantAction`) bajo Single Return y 1 Handler = 1 Pulso.
+- `ShardDom` deduplica las publicaciones de `dom.actions` usando `buildDomCatalogSignature` (`lastCatalogSignature`) para evitar emisiones repetidas tras mutaciones cosméticas sin cambios reales.
 
 ## Engine Implementation (`EngineDom`)
 - Ejecuta los scripts en el contexto de la página activa mediante `chrome.scripting.executeScript({ target: { tabId }, func: ... })`.

@@ -25,29 +25,55 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
   es: [
     {
       name: 'navigate',
-      description: 'Cargar una página o portal web en el navegador (si newTab es false reutiliza la pestaña web activa)',
-      parameters: {
-        url: 'string (URL web completa hacia la que navegar)',
-        newTab: 'boolean (opcional, false para reutilizar la pestaña web activa; por defecto abre nueva pestaña)',
+      description: 'Cargar directamente una dirección web completa (URL) ya conocida en el navegador',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          url: { type: 'string' },
+          newTab: { type: 'boolean' },
+        },
+        required: ['url'],
+        additionalProperties: false,
       },
-      context: 'Navegador web listo para abrir un portal, página o anuncio inmobiliario',
-      intention: 'El usuario pide explícitamente abrir, ir o navegar a un portal web o URL específica',
-      proposito: 'Cargar directamente la página web o portal solicitado en el navegador',
+      parameters: {
+        url: 'string (URL web completa del sitio o página solicitada)',
+        newTab: 'boolean (opcional, true solo para abrir en otra pestaña; por defecto reutiliza la pestaña web activa)',
+      },
+      context: 'Ya se conoce o se ha indicado una dirección web o URL completa a la que ir directamente',
+      intention: 'El usuario pide abrir una URL o dirección web exacta ya conocida',
+      proposito: 'Cargar directamente el destino web cuando ya se dispone de su URL completa',
     },
     {
       name: 'search',
-      description: 'Buscar pisos, viviendas o términos en la web mediante el navegador abriendo los resultados',
-      parameters: {
-        query: 'string (términos de búsqueda con zona, barrio, portal o criterio)',
-        newTab: 'boolean (opcional, false para reutilizar la pestaña web activa)',
+      description: 'Buscar en el navegador con una consulta de texto cuando el usuario pide buscar viviendas o nombra un sitio/plataforma sin dar su URL completa',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string' },
+          newTab: { type: 'boolean' },
+        },
+        required: ['query'],
+        additionalProperties: false,
       },
-      context: 'Cualquier momento donde el usuario busca pisos o información en una zona o portal',
-      intention: 'El usuario quiere buscar o ver resultados disponibles en un área geográfica o portal',
-      proposito: 'Buscar en la web y abrir los resultados en el navegador',
+      parameters: {
+        query: 'string (criterios completos y nombre de plataforma si fue mencionado, combinados en texto)',
+        newTab: 'boolean (opcional, true solo para abrir en otra pestaña; por defecto reutiliza la pestaña web activa)',
+      },
+      context: 'El usuario pide buscar viviendas o nombra un portal o plataforma sin proporcionar su dirección URL completa',
+      intention: 'El usuario quiere buscar resultados en la web o localizar una plataforma nombrada sin URL exacta',
+      proposito: 'Consultar resultados web en el buscador para localizar el sitio o los listados solicitados',
     },
     {
       name: 'open_tab',
       description: 'Abrir una pestaña con la URL indicada o enfocarla si ya está abierta',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          url: { type: 'string' },
+        },
+        required: ['url'],
+        additionalProperties: false,
+      },
       parameters: {
         url: 'string (URL web a abrir o enfocar en el navegador)',
       },
@@ -58,6 +84,11 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
     {
       name: 'back',
       description: 'Volver a la página o listado previo en el historial de navegación',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
       parameters: {},
       context: 'Historial con páginas anteriores',
       intention: 'El usuario quiere regresar a la vista anterior o desestimar el anuncio actual',
@@ -66,6 +97,11 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
     {
       name: 'forward',
       description: 'Avanzar a la página siguiente en el historial de navegación',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
       parameters: {},
       context: 'Historial con páginas siguientes',
       intention: 'El usuario quiere avanzar a la página posterior',
@@ -74,6 +110,11 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
     {
       name: 'reload',
       description: 'Recargar la página web activa para actualizar datos o refrescar la vista',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
       parameters: {},
       context: 'Página activa con error de carga o datos desactualizados',
       intention: 'El usuario pide refrescar o recargar la página',
@@ -82,6 +123,13 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
     {
       name: 'close_tab',
       description: 'Cerrar una pestaña concreta del navegador o la pestaña activa si no se especifica tabId',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tabId: { type: 'number' },
+        },
+        additionalProperties: false,
+      },
       parameters: {
         tabId: 'number (opcional, ID de la pestaña a cerrar)',
       },
@@ -92,6 +140,15 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
     {
       name: 'focus',
       description: 'Enfocar y traer al primer plano del sistema operativo una pestaña o ventana específica',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tabId: { type: 'number' },
+          windowId: { type: 'number' },
+          query: { type: 'string' },
+        },
+        additionalProperties: false,
+      },
       parameters: {
         tabId: 'number (opcional, ID de la pestaña a enfocar)',
         windowId: 'number (opcional, ID de la ventana a enfocar)',
@@ -104,6 +161,13 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
     {
       name: 'get_history',
       description: 'Consultar el historial reciente de páginas visitadas por el usuario',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          limit: { type: 'number' },
+        },
+        additionalProperties: false,
+      },
       parameters: {
         limit: 'number (opcional, número máximo de entradas a recuperar)',
       },
@@ -114,6 +178,13 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
     {
       name: 'get_windows',
       description: 'Consultar todas las ventanas abiertas del navegador y sus pestañas',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          populate: { type: 'boolean' },
+        },
+        additionalProperties: false,
+      },
       parameters: {
         populate: 'boolean (opcional, incluir pestañas de cada ventana)',
       },
@@ -124,6 +195,11 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
     {
       name: 'get_tabs',
       description: 'Consultar todas las pestañas abiertas en el navegador',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
       parameters: {},
       context: 'El usuario pregunta qué pestañas tiene abiertas',
       intention: 'El usuario quiere listar las pestañas abiertas actualmente',
@@ -133,29 +209,55 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
   en: [
     {
       name: 'navigate',
-      description: 'Load a web page or portal in the browser (set newTab=false to reuse the active web tab)',
-      parameters: {
-        url: 'string (full target web URL)',
-        newTab: 'boolean (optional, false to reuse the active web tab; defaults to opening a new tab)',
+      description: 'Directly load a known full web URL in the browser',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          url: { type: 'string' },
+          newTab: { type: 'boolean' },
+        },
+        required: ['url'],
+        additionalProperties: false,
       },
-      context: 'Browser ready to open a real estate portal, listing or web page',
-      intention: 'User explicitly asks to open, go to or navigate to a specific website or URL',
-      proposito: 'Directly load the requested web page or portal in the browser',
+      parameters: {
+        url: 'string (full web URL of the requested site or page)',
+        newTab: 'boolean (optional, true only to open a separate tab; reuses the active web tab by default)',
+      },
+      context: 'A complete web URL is already known or provided by the user or active state',
+      intention: 'User asks to open an exact, known web URL',
+      proposito: 'Load the requested destination directly when its full URL is already known',
     },
     {
       name: 'search',
-      description: 'Search for properties, homes or terms on the web using the browser',
-      parameters: {
-        query: 'string (search terms including area, neighborhood, portal or criteria)',
-        newTab: 'boolean (optional, false to reuse the active web tab)',
+      description: 'Search in the browser with a text query when the user asks to search or names a platform/site without giving a full URL',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string' },
+          newTab: { type: 'boolean' },
+        },
+        required: ['query'],
+        additionalProperties: false,
       },
-      context: 'Any moment when the user searches for homes or information in an area or portal',
-      intention: 'User wants to search or browse results for a location or portal',
-      proposito: 'Search the web and open results in the browser',
+      parameters: {
+        query: 'string (combined search terms and platform name if mentioned, in plain text)',
+        newTab: 'boolean (optional, true only to open a separate tab; reuses the active web tab by default)',
+      },
+      context: 'User wants to search for homes or reach a named platform/site without providing a complete URL',
+      intention: 'User asks to search the web or find a named platform/site without an exact URL',
+      proposito: 'Search the web and open results in the browser to locate the site or listings',
     },
     {
       name: 'open_tab',
       description: 'Open a tab with the given URL or focus it if already open',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          url: { type: 'string' },
+        },
+        required: ['url'],
+        additionalProperties: false,
+      },
       parameters: {
         url: 'string (target web URL to open or focus)',
       },
@@ -166,6 +268,11 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
     {
       name: 'back',
       description: 'Go back to the previous page or listing in browser history',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
       parameters: {},
       context: 'History with previous pages',
       intention: 'User wants to return to the previous page or dismiss the current listing',
@@ -174,6 +281,11 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
     {
       name: 'forward',
       description: 'Go forward to the next page in browser history',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
       parameters: {},
       context: 'History with forward pages',
       intention: 'User wants to advance to the next page',
@@ -182,6 +294,11 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
     {
       name: 'reload',
       description: 'Reload the active web page to refresh data or fix display',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
       parameters: {},
       context: 'Active page with stale data or load error',
       intention: 'User asks to refresh or reload the page',
@@ -190,6 +307,13 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
     {
       name: 'close_tab',
       description: 'Close a specific browser tab or the active tab if tabId is omitted',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tabId: { type: 'number' },
+        },
+        additionalProperties: false,
+      },
       parameters: {
         tabId: 'number (optional, ID of the tab to close)',
       },
@@ -200,6 +324,15 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
     {
       name: 'focus',
       description: 'Focus and bring a specific browser tab or window to the foreground',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tabId: { type: 'number' },
+          windowId: { type: 'number' },
+          query: { type: 'string' },
+        },
+        additionalProperties: false,
+      },
       parameters: {
         tabId: 'number (optional, tab ID to focus)',
         windowId: 'number (optional, window ID to focus)',
@@ -212,6 +345,13 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
     {
       name: 'get_history',
       description: 'Query the user recent browsing history',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          limit: { type: 'number' },
+        },
+        additionalProperties: false,
+      },
       parameters: {
         limit: 'number (optional, max entries to return)',
       },
@@ -222,6 +362,13 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
     {
       name: 'get_windows',
       description: 'Query all open browser windows and their tabs',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          populate: { type: 'boolean' },
+        },
+        additionalProperties: false,
+      },
       parameters: {
         populate: 'boolean (optional, include tabs in each window)',
       },
@@ -232,6 +379,11 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
     {
       name: 'get_tabs',
       description: 'Query all open tabs in the browser',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
       parameters: {},
       context: 'User asks which tabs are currently open',
       intention: 'User wants to list all open browser tabs',

@@ -51,11 +51,14 @@ export interface LlmSuitability {
 export interface LlmToolDefinition {
   name: string;
   description: string;
+  inputSchema?: Record<string, unknown>;
   parameters?: Record<string, unknown>;
 }
 
 export interface LlmToolCall {
   callId: string;
+  name?: string;
+  args?: Record<string, unknown>;
   tool: string;
   arguments: Record<string, unknown>;
   supported?: boolean;
@@ -103,6 +106,11 @@ export interface LlmBody {
   resetBaseSession?: boolean;
   sessionCreated?: boolean;
   pendingStreamPrompt?: string;
+  pendingAppends?: string[];
+  pendingAppendFlushText?: string;
+  appendFlushId?: number;
+  pendingStreamedResult?: LlmStreamedResult | null;
+  streamedEventId?: number;
   downloadProgress?: number;
   downloadLoaded?: number;
   downloadTotal?: number;
@@ -253,6 +261,8 @@ export interface LlmStreamedResult {
 
 export interface LlmToolCallResult {
   callId: string;
+  name?: string;
+  args?: Record<string, unknown>;
   tool: string;
   arguments: Record<string, unknown>;
 }

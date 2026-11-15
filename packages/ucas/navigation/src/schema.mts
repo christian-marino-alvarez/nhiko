@@ -158,6 +158,7 @@ export const navigationReloadedSchema = z.object({
 export const navigationToolDefinitionSchema = z.object({
   name: z.string().min(1),
   description: z.string().min(1),
+  inputSchema: z.record(z.string(), z.unknown()),
   parameters: z.record(z.string(), z.string()),
   context: z.string().min(1),
   intention: z.string().min(1),

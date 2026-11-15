@@ -1,4 +1,5 @@
 import {
+  onDispositionChanged,
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
@@ -18,6 +19,7 @@ import {
   type FilterInput,
   type PageActionCatalog,
   type PageActionItem,
+  type DomPendingAssistantAction,
 } from '../types.mts';
 import {
   clickInputSchema,
@@ -26,6 +28,8 @@ import {
   filterInputSchema,
   inspectInputSchema,
   scrollInputSchema,
+  buildDomCatalogSignature,
+  parseDomAssistantCall,
 } from '../schema.mts';
 import { DEFAULT_DOM_BODY } from '../constants.mts';
 
@@ -163,55 +167,47 @@ export class ShardDom extends Dom {
 
   @onStorageChanged<Record<string, unknown>>('assistant.call')
   private handleAssistantCallFromStorage(signal: Signal<Record<string, unknown>>): void {
-    const payload = signal?.value;
-    if (!payload || typeof payload !== 'object') return;
+    const parsed = parseDomAssistantCall(signal?.value);
+    const isNewCall =
+      Boolean(parsed) &&
+      (!parsed?.callId || parsed.callId !== this.body?.lastProcessedCallId);
 
-    const tool = String(payload.tool || '').toLowerCase().trim();
-    const args = (payload.arguments || payload.params || {}) as Record<string, unknown>;
-
-    console.log('[ShardDom] 📥 Evaluando assistant.call en Content Script:', tool, args);
-
-    if (tool === 'click_element' || tool === 'click' || tool === 'press') {
-      this.executeClick({
-        selector: typeof args.selector === 'string' ? args.selector : undefined,
-        text: typeof args.text === 'string' ? args.text : (typeof args.element === 'string' ? args.element : undefined),
-        role: typeof args.role === 'string' ? args.role : undefined,
+    if (parsed && isNewCall) {
+      console.log('[ShardDom] 📥 Recibida llamada DOM en Content Script:', parsed.toolName, parsed.payload);
+      this.updateDisposition({
+        ...(parsed.callId ? { lastProcessedCallId: parsed.callId } : {}),
+        pendingAssistantAction: {
+          verb: parsed.verb,
+          payload: parsed.payload,
+          sequenceId: (this.body?.pendingAssistantAction?.sequenceId ?? 0) + 1,
+        },
       });
-      return;
     }
+  }
 
-    if (tool === 'fill_input' || tool === 'fill' || tool === 'type_text' || tool === 'enter_text') {
-      this.executeFill({
-        value: String(args.value || args.text || ''),
-        selector: typeof args.selector === 'string' ? args.selector : undefined,
-        placeholder: typeof args.placeholder === 'string' ? args.placeholder : undefined,
-        label: typeof args.label === 'string' ? args.label : undefined,
-        name: typeof args.name === 'string' ? args.name : undefined,
-      });
-      return;
-    }
-
-    if (tool === 'select_option' || tool === 'select') {
-      this.executeSelect({
-        value: String(args.value || args.option || ''),
-        selector: typeof args.selector === 'string' ? args.selector : undefined,
-      });
-      return;
-    }
-
-    if (tool === 'filter_page' || tool === 'filter_properties' || tool === 'filter') {
-      this.executeFilter({
-        propertyType: typeof args.propertyType === 'string' ? args.propertyType : (typeof args.tipo === 'string' ? args.tipo : undefined),
-        location: typeof args.location === 'string' ? args.location : (typeof args.zona === 'string' ? args.zona : undefined),
-        maxPrice: typeof args.maxPrice === 'number' ? args.maxPrice : (typeof args.precioMaximo === 'number' ? args.precioMaximo : undefined),
-        minRooms: typeof args.minRooms === 'number' ? args.minRooms : (typeof args.habitaciones === 'number' ? args.habitaciones : undefined),
-      });
-      return;
-    }
-
-    if (tool === 'inspect_page' || tool === 'inspect_dom' || tool === 'read_page') {
-      this.executeInspect();
-      return;
+  @onDispositionChanged<DomPendingAssistantAction | undefined>('pendingAssistantAction')
+  private onPendingAssistantActionChanged(action: DomPendingAssistantAction | undefined): void {
+    if (action) {
+      if (action.verb === 'click') {
+        this.executeClick(action.payload as ClickInput);
+      } else if (action.verb === 'fill') {
+        this.executeFill(action.payload as FillInput);
+      } else if (action.verb === 'select') {
+        this.executeSelect(action.payload as SelectInput);
+      } else if (action.verb === 'filter') {
+        this.executeFilter(action.payload as FilterInput);
+      } else if (action.verb === 'inspect') {
+        this.executeInspect();
+      } else if (action.verb === 'scroll') {
+        const amount =
+          (typeof action.payload.amount === 'number' ? action.payload.amount : 400) *
+          (action.payload.direction === 'up' ? -1 : 1);
+        window.scrollBy({ top: amount, behavior: 'smooth' });
+        this.pulse(SignalType.SCROLLED, {
+          direction: action.payload.direction === 'up' ? 'up' : 'down',
+          amount: Math.abs(amount),
+        });
+      }
     }
   }
 
@@ -456,19 +452,38 @@ export class ShardDom extends Dom {
         timestamp: Date.now(),
       };
 
-      console.log(`[ShardDom] 📑 Catálogo de página extraído en vivo (${url}):`, {
-        clickable: clickable.length,
-        fillable: fillable.length,
-        listings: listings.length,
-      });
+      const signature = buildDomCatalogSignature(catalog);
+      if (signature !== this.body?.lastCatalogSignature) {
+        console.log(`[ShardDom] 📑 Catálogo de página extraído en vivo (${url}):`, {
+          clickable: clickable.length,
+          fillable: fillable.length,
+          listings: listings.length,
+        });
 
+        this.updateDisposition({
+          lastCatalog: catalog,
+          lastCatalogSignature: signature,
+        });
+      }
+    } catch (err) {
+      console.warn('[ShardDom] ⚠️ Error al extraer catálogo de acciones:', err);
+    }
+  }
+
+  @onDispositionChanged<PageActionCatalog | undefined>('lastCatalog')
+  private onLastCatalogEmitActions(catalog: PageActionCatalog | undefined): void {
+    if (catalog) {
       this.pulse(SignalType.ACTIONS, catalog);
+    }
+  }
+
+  @onDispositionChanged<PageActionCatalog | undefined>('lastCatalog')
+  private onLastCatalogSyncStorage(catalog: PageActionCatalog | undefined): void {
+    if (catalog) {
       this.pulse(CommunicationSignalType.SET, {
         event: SignalType.ACTIONS,
         value: catalog,
       });
-    } catch (err) {
-      console.warn('[ShardDom] ⚠️ Error al extraer catálogo de acciones:', err);
     }
   }
 }

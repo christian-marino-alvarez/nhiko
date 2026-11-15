@@ -115,6 +115,8 @@ export const assistantStreamResultSchema = z.union([
 
 export const assistantCallResultSchema = z.object({
   callId: z.string(),
+  name: z.string().optional(),
+  args: z.record(z.string(), z.unknown()).optional(),
   tool: z.string(),
   arguments: z.record(z.string(), z.unknown()),
   supported: z.boolean().default(true),
@@ -214,12 +216,12 @@ export const contextualRulesSchema = z
     hasIntroduced: z
       .string()
       .describe(
-        'Ya te has presentado al usuario previamente en este diálogo (hasIntroduced = true). Tienes TERMINANTEMENTE PROHIBIDO volver a decir "Hola", "Soy Niko" o presentarte de nuevo en cualquier turno posterior. Responde directamente in medias res o ejecuta la acción requerida.',
+        'Ya te has presentado al usuario previamente en este diálogo (hasIntroduced = true). Tienes TERMINANTEMENTE PROHIBIDO volver a saludar o presentarte de nuevo en cualquier turno posterior. Responde directamente in medias res o ejecuta la acción requerida.',
       ),
     domainBoundary: z
       .string()
       .describe(
-        'Directiva estricta de límites temáticos: Tu único cometido es asesorar y hablar sobre la compra y venta de pisos y viviendas. Si el usuario te pregunta por cualquier tema ajeno a la compraventa inmobiliaria (recetas, programación, deportes, etc.), declina con calidez y cercanía reconduciendo siempre la conversación a los pisos y viviendas.',
+        'Directiva estricta de límites temáticos: Tu único cometido es asesorar y hablar sobre la compra y venta de viviendas. Si el usuario te pregunta por cualquier tema ajeno al sector inmobiliario, declina con calidez y cercanía reconduciendo siempre la conversación hacia la búsqueda o consulta de viviendas.',
       ),
   })
   .describe('Reglas y directivas contextuales dinámicas gobernadas mediante esquemas ontológicos.');
@@ -243,8 +245,8 @@ export const persistedAssistantMemorySchema = z.object({
 });
 
 export const assistantActionItemSchema = z.object({
-  tool: z.string().describe('Identificador de la capacidad operativa a activar'),
-  params: z.record(z.string(), z.unknown()).describe('Parámetros constitutivos de la acción'),
+  name: z.string().describe('Nombre canónico de la herramienta operativa a invocar'),
+  args: z.record(z.string(), z.unknown()).default({}).describe('Argumentos estructurados conforme al inputSchema de la herramienta'),
 });
 
 export const assistantResponseSchema = z.object({
@@ -262,7 +264,7 @@ export const assistantResponseSchema = z.object({
   actions: z
     .array(assistantActionItemSchema)
     .default([])
-    .describe('Acciones operativas WebMCP a ejecutar cuando proceda'),
+    .describe('Acciones operativas WebMCP / Gemini function_call ({ name, args }) a ejecutar cuando proceda'),
 });
 
 /**
@@ -285,53 +287,83 @@ export const ASSISTANT_ONBOARDING_JSON_SCHEMA: Record<string, unknown> = {
   additionalProperties: false,
 };
 
+export interface AssistantToolConstraintDescriptor {
+  name: string;
+  inputSchema: Record<string, unknown>;
+}
+
 /**
- * Esquema JSON canónico para responseConstraint de Gemini Nano (Chrome Prompt API) a partir de modo exploración.
- * Formato estándar JSON Schema estricto requerido por el compilador de gramáticas GBNF en Chromium,
- * haciendo obligatoria la propiedad `actions` para ejecutar tools cuando proceda.
+ * Construye el JSON Schema estricto (unión discriminada `anyOf` sobre `{ name, args }`)
+ * compatible con el compilador C++ GBNF de Chromium Prompt API a partir de los descriptores
+ * WebMCP / `LanguageModelTool` de las capacidades y UCAs catalogadas.
  */
-export const ASSISTANT_RESPONSE_JSON_SCHEMA: Record<string, unknown> = {
-  type: 'object',
-  properties: {
-    speech: {
-      type: 'string',
-      description: 'Habla oral limpia sin markdown ni cifras',
-    },
-    chat: {
-      type: 'string',
-      description: 'Resumen visual conciso en Markdown',
-    },
-    actions: {
-      type: 'array',
-      items: {
+export function buildAssistantResponseJsonSchema(
+  tools: readonly AssistantToolConstraintDescriptor[],
+): Record<string, unknown> {
+  const anyOfBranches = tools.map((tool) => {
+    const requiredParams = (tool.inputSchema as { required?: unknown })?.required;
+    const hasRequiredArgs = Array.isArray(requiredParams) && requiredParams.length > 0;
+    return {
+      type: 'object',
+      properties: {
+        name: {
+          type: 'string',
+          enum: [tool.name],
+        },
+        args: tool.inputSchema,
+      },
+      required: hasRequiredArgs ? ['name', 'args'] : ['name'],
+      additionalProperties: false,
+    };
+  });
+
+  const actionsItemsSchema: Record<string, unknown> =
+    anyOfBranches.length > 0
+      ? { anyOf: anyOfBranches }
+      : {
         type: 'object',
         properties: {
-          tool: { type: 'string' },
-          params: {
+          name: { type: 'string' },
+          args: {
             type: 'object',
             properties: {
               query: { type: 'string' },
               url: { type: 'string' },
-              target: { type: 'string' },
-              tabId: { type: 'number' },
-              type: { type: 'string' },
-              direction: { type: 'string' },
-              amount: { type: 'number' },
-              location: { type: 'string' },
-              minRooms: { type: 'number' },
-              minFloor: { type: 'number' },
-              maxPrice: { type: 'number' },
             },
-            additionalProperties: true,
+            additionalProperties: false,
           },
         },
-        required: ['tool', 'params'],
+        required: ['name', 'args'],
+        additionalProperties: false,
+      };
+
+  return {
+    type: 'object',
+    properties: {
+      speech: {
+        type: 'string',
+        description: 'Locución oral breve y directa en primera persona sin markdown ni cifras',
+      },
+      chat: {
+        type: 'string',
+        description:
+          'Reflejo visual breve en Markdown del mismo mensaje, intención y datos de speech, sin añadir criterios ni cambiar de persona',
+      },
+      actions: {
+        type: 'array',
+        items: actionsItemsSchema,
       },
     },
-  },
-  required: ['speech', 'chat', 'actions'],
-  additionalProperties: false,
-};
+    required: ['speech', 'chat', 'actions'],
+    additionalProperties: false,
+  };
+}
+
+/**
+ * Esquema JSON base de respaldo para `responseConstraint` en modo exploración.
+ */
+export const ASSISTANT_RESPONSE_JSON_SCHEMA: Record<string, unknown> =
+  buildAssistantResponseJsonSchema([]);
 
 export interface ResolveContextualSystemInstructionOptions {
   baseInstruction?: string;

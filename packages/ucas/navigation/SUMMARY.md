@@ -50,10 +50,10 @@
 - **Restauración en Arranque**: En `onReady()`, recupera el historial previo desde `StorageFacade` y descubre las pestañas abiertas mediante `tabs.query`.
 
 ## Catálogo de Herramientas Canónicas (`DEFAULT_NAVIGATION_TOOLS`)
-Navigation UCA es OWNER único de las herramientas operativas de navegación web (`DEFAULT_NAVIGATION_TOOLS` en `constants.mts`, sin funciones ni lógica):
-  1. `navigate`: Cargar el portal o vivienda solicitada en el navegador.
-  2. `search`: Localizar listados de viviendas acordes al criterio geográfico y abrir resultados.
-  3. `open_tab`: Abrir una nueva pestaña independiente en el navegador.
+Navigation UCA es OWNER único de las herramientas operativas de navegación web (`DEFAULT_NAVIGATION_TOOLS` en `constants.mts`, sin funciones ni lógica), definiendo cada descriptor con `{ name, description, inputSchema, parameters, context, intention, proposito }` alineado con el estándar WebMCP / Chrome `LanguageModelTool` (`additionalProperties: false` en `inputSchema`):
+  1. `navigate`: Cargar el portal o vivienda solicitada en el navegador (`inputSchema` requiere `url`).
+  2. `search`: Localizar listados de viviendas acordes al criterio completo y abrir resultados (`inputSchema` requiere `query`).
+  3. `open_tab`: Abrir una nueva pestaña independiente en el navegador (`inputSchema` requiere `url`).
   4. `back`: Volver a la página previa en el historial.
   5. `forward`: Avanzar a la página siguiente en el historial.
   6. `reload`: Recargar la página activa.
@@ -65,4 +65,4 @@ Navigation UCA es OWNER único de las herramientas operativas de navegación web
 
 ## Puente Cross-Context con Assistant (`assistant.call` y `navigation.exploring`)
 - `@onStorageChanged('navigation.exploring')`: Confirma que el usuario ha iniciado la fase de exploración interactiva (`isExploring: true`).
-- `@onStorageChanged('assistant.call')`: Reacciona a las llamadas a herramientas despachadas por `OffscreenAssistantUca` vía Session Storage. Decodifica la herramienta canónica solicitada (`navigate`, `search`, `open_tab`, `back`, `forward`, `reload`, `close_tab`, `focus`, `get_history`), normaliza URLs de portales o términos de búsqueda y delega de forma simétrica en `handleNavigate`, `handleOpen`, `handleSearch`, etc., interactuando directamente con `chrome.tabs` a través de `EngineTabs` con estricto respeto a 1 Handler = 1 Pulso y Single Return.
+- `@onStorageChanged('assistant.call')`: Reacciona a las llamadas a herramientas despachadas por `OffscreenAssistantUca` vía Session Storage en formato nativo Gemini / WebMCP (`{ name, args }`). Decodifica la herramienta canónica solicitada (`navigate`, `search`, `open_tab`, `back`, `forward`, `reload`, `close_tab`, `focus`, `get_history`, `get_windows`, `get_tabs`), normaliza URLs de forma puramente sintáctica (sin portales hardcodeados ni fallbacks deterministas), reutiliza la pestaña web activa salvo `newTab: true`, filtra URLs internas (`chrome://`, `chrome-extension://`) en `handleTabActivated`/`handleTabsQueried` para no publicar `navigation.session` de pestañas de sistema, y delega en `EngineTabs` y `EngineWindows` (cero llamadas directas a `chrome.*`) con estricto respeto a 1 Handler = 1 Pulso y Single Return.

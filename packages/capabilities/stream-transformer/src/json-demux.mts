@@ -1,6 +1,40 @@
 export interface ParsedStreamAction {
-  tool: string;
-  params: Record<string, unknown>;
+  name: string;
+  args: Record<string, unknown>;
+  callId?: string;
+  /** @deprecated Alias de compatibilidad hacia atrás */
+  tool?: string;
+  /** @deprecated Alias de compatibilidad hacia atrás */
+  params?: Record<string, unknown>;
+}
+
+function normalizeParsedActions(raw: unknown): ParsedStreamAction[] {
+  const normalized: ParsedStreamAction[] = [];
+  if (Array.isArray(raw)) {
+    for (const entry of raw) {
+      if (entry && typeof entry === 'object') {
+        const record = entry as Record<string, unknown>;
+        const nestedCall = (record.functionCall ?? record.function_call) as Record<string, unknown> | undefined;
+        const source = nestedCall && typeof nestedCall === 'object' ? nestedCall : record;
+        const resolvedName = String(source.name ?? source.tool ?? '').trim();
+        const rawArgs = source.args ?? source.arguments ?? source.params;
+        const resolvedArgs: Record<string, unknown> =
+          rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+            ? (rawArgs as Record<string, unknown>)
+            : {};
+        if (resolvedName.length > 0) {
+          normalized.push({
+            name: resolvedName,
+            args: resolvedArgs,
+            ...(typeof record.callId === 'string' ? { callId: record.callId } : {}),
+            tool: resolvedName,
+            params: resolvedArgs,
+          });
+        }
+      }
+    }
+  }
+  return normalized;
 }
 
 export interface StreamDemuxResult {
@@ -103,11 +137,15 @@ export function createJsonStreamDemux(
       }
     };
 
+    const stripUnexpectedScripts = (text: string): string =>
+      text.replace(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu, '');
+
     const enqueueSpeech = (text: string) => {
-      if (!speechClosed && speechController && text.length > 0) {
+      const sanitized = stripUnexpectedScripts(text);
+      if (!speechClosed && speechController && sanitized.length > 0) {
         try {
-          console.log(`[JsonDemux] 🗣️ Speech encolado (${text.length} chars): "${text.slice(0, 80)}"`);
-          speechController.enqueue(text);
+          console.log(`[JsonDemux] 🗣️ Speech encolado (${sanitized.length} chars): "${sanitized.slice(0, 80)}"`);
+          speechController.enqueue(sanitized);
         } catch {
           speechClosed = true;
         }
@@ -115,9 +153,10 @@ export function createJsonStreamDemux(
     };
 
     const enqueueChat = (text: string) => {
-      if (!chatClosed && chatController && text.length > 0) {
+      const sanitized = stripUnexpectedScripts(text);
+      if (!chatClosed && chatController && sanitized.length > 0) {
         try {
-          chatController.enqueue(text);
+          chatController.enqueue(sanitized);
         } catch {
           chatClosed = true;
         }
@@ -200,12 +239,11 @@ export function createJsonStreamDemux(
       if (actionsBuffer.trim().length > 0) {
         try {
           const parsed = JSON.parse(actionsBuffer);
-          if (Array.isArray(parsed)) {
-            console.log('[JsonDemux] 🎯 Acciones parseadas:', parsed);
-            resolveActions!(parsed as ParsedStreamAction[]);
-          } else {
-            resolveActions!([]);
+          const normalizedActions = normalizeParsedActions(parsed);
+          if (normalizedActions.length > 0) {
+            console.log('[JsonDemux] 🎯 Acciones parseadas y normalizadas:', normalizedActions);
           }
+          resolveActions!(normalizedActions);
         } catch (jsonErr) {
           console.warn('[JsonDemux] ⚠️ Fallo al parsear actionsBuffer JSON:', actionsBuffer, jsonErr);
           resolveActions!([]);

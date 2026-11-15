@@ -222,26 +222,35 @@ export class EngineNavigationUca extends BaseNavigationUca {
 
       const activeTab = summaries.find((t) => t.active && this.isWebTab({ url: t.url }));
       const body = this.body ?? DEFAULT_NAVIGATION_BODY;
-      const now = Date.now();
-      const snapshot: NavigationSession = {
-        activeTabId: activeTab?.tabId ?? body.activeTabId,
-        activeWindowId: activeTab?.windowId ?? body.activeWindowId,
-        currentUrl: activeTab?.url ?? body.currentUrl,
-        currentTitle: activeTab?.title ?? body.currentTitle,
-        status: activeTab?.status === 'loading' ? 'loading' : 'complete',
-        openTabsCount: summaries.length,
-        historyCount: body.history.length,
-        timestamp: now,
-      };
+      const hasWebActive = Boolean(
+        activeTab?.url && !this.isInternalOrProtectedUrl(activeTab.url)
+      );
 
-      this.updateDisposition({
-        openTabs: summaries,
-        activeTabId: snapshot.activeTabId,
-        activeWindowId: snapshot.activeWindowId,
-        currentUrl: snapshot.currentUrl,
-        currentTitle: snapshot.currentTitle,
-        lastSessionSnapshot: snapshot,
-      });
+      if (hasWebActive && activeTab?.url) {
+        const snapshot: NavigationSession = {
+          activeTabId: activeTab.tabId,
+          activeWindowId: activeTab.windowId,
+          currentUrl: activeTab.url,
+          currentTitle: activeTab.title,
+          status: activeTab.status === 'loading' ? 'loading' : 'complete',
+          openTabsCount: summaries.length,
+          historyCount: body.history.length,
+          timestamp: Date.now(),
+        };
+
+        this.updateDisposition({
+          openTabs: summaries,
+          activeTabId: snapshot.activeTabId,
+          activeWindowId: snapshot.activeWindowId,
+          currentUrl: snapshot.currentUrl,
+          currentTitle: snapshot.currentTitle,
+          lastSessionSnapshot: snapshot,
+        });
+      } else {
+        this.updateDisposition({
+          openTabs: summaries,
+        });
+      }
     }
   }
 
@@ -265,26 +274,39 @@ export class EngineNavigationUca extends BaseNavigationUca {
         active: t.tabId === tabId,
       }));
       const matched = updatedTabs.find((t: NavigationTabSummary) => t.tabId === tabId);
-      const now = Date.now();
-      const snapshot: NavigationSession = {
-        activeTabId: tabId,
-        activeWindowId: windowId ?? matched?.windowId ?? body.activeWindowId,
-        currentUrl: matched?.url ?? body.currentUrl,
-        currentTitle: matched?.title ?? body.currentTitle,
-        status: matched?.status === 'loading' ? 'loading' : 'complete',
-        openTabsCount: updatedTabs.length,
-        historyCount: body.history.length,
-        timestamp: now,
-      };
+      const isWebUrl = Boolean(
+        matched?.url &&
+          !this.isInternalOrProtectedUrl(matched.url) &&
+          this.isWebTab({ url: matched.url })
+      );
 
-      this.updateDisposition({
-        openTabs: updatedTabs,
-        activeTabId: tabId,
-        activeWindowId: snapshot.activeWindowId,
-        currentUrl: snapshot.currentUrl,
-        currentTitle: snapshot.currentTitle,
-        lastSessionSnapshot: snapshot,
-      });
+      if (isWebUrl && matched?.url) {
+        const snapshot: NavigationSession = {
+          activeTabId: tabId,
+          activeWindowId: windowId ?? matched.windowId ?? body.activeWindowId,
+          currentUrl: matched.url,
+          currentTitle: matched.title ?? body.currentTitle,
+          status: matched.status === 'loading' ? 'loading' : 'complete',
+          openTabsCount: updatedTabs.length,
+          historyCount: body.history.length,
+          timestamp: Date.now(),
+        };
+
+        this.updateDisposition({
+          openTabs: updatedTabs,
+          activeTabId: tabId,
+          activeWindowId: snapshot.activeWindowId,
+          currentUrl: snapshot.currentUrl,
+          currentTitle: snapshot.currentTitle,
+          lastSessionSnapshot: snapshot,
+        });
+      } else {
+        this.updateDisposition({
+          openTabs: updatedTabs,
+          activeTabId: tabId,
+          activeWindowId: windowId ?? matched?.windowId ?? body.activeWindowId,
+        });
+      }
     }
   }
 
@@ -593,7 +615,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
       if (this.canUpdateTabWithUrl(explicitTabId)) {
         targetTabId = explicitTabId;
       }
-    } else if (newTab === false) {
+    } else if (newTab !== true) {
       targetTabId = this.getActiveWebTabId();
     }
 
@@ -614,18 +636,9 @@ export class EngineNavigationUca extends BaseNavigationUca {
 
     if (raw) {
       const trimmed = raw.trim();
-      const lower = trimmed.toLowerCase();
       if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
         resolved = trimmed;
-      } else if (lower === 'idealista' || lower.startsWith('idealista.')) {
-        resolved = 'https://www.idealista.com';
-      } else if (lower === 'fotocasa' || lower.startsWith('fotocasa.')) {
-        resolved = 'https://www.fotocasa.es';
-      } else if (lower === 'habitaclia' || lower.startsWith('habitaclia.')) {
-        resolved = 'https://www.habitaclia.com';
-      } else if (lower === 'pisos' || lower.startsWith('pisos.')) {
-        resolved = 'https://www.pisos.com';
-      } else if (lower.includes('.') && !lower.includes(' ')) {
+      } else if (trimmed.includes('.') && !trimmed.includes(' ')) {
         resolved = `https://${trimmed}`;
       }
     }
@@ -829,7 +842,13 @@ export class EngineNavigationUca extends BaseNavigationUca {
     }
   }
 
-  @onStorageChanged<{ tool?: string; arguments?: Record<string, unknown>; callId?: string }>('assistant.call')
+  @onStorageChanged<{
+    name?: string;
+    args?: Record<string, unknown>;
+    tool?: string;
+    arguments?: Record<string, unknown>;
+    callId?: string;
+  }>('assistant.call')
   public handleAssistantCallStorageChanged(signal: Signal<any>): void {
     void this.handleAssistantCall(signal);
   }
@@ -841,15 +860,24 @@ export class EngineNavigationUca extends BaseNavigationUca {
   }
 
   public async handleAssistantCall(signal: Signal): Promise<void> {
-    const payload = signal.value as { tool?: string; arguments?: Record<string, unknown> } | undefined;
-    if (payload?.tool) {
+    const payload = signal.value as
+      | {
+          name?: string;
+          args?: Record<string, unknown>;
+          tool?: string;
+          arguments?: Record<string, unknown>;
+          params?: Record<string, unknown>;
+        }
+      | undefined;
+    const resolvedTool = payload?.name ?? payload?.tool;
+    if (resolvedTool) {
       if (!this.body?.isExploring) {
         console.warn(
-          `[EngineNavigationUca] ⏸️ Ignorando comando "${payload.tool}" de Assistant: el foco se mantiene en Nhiko hasta que el usuario explore.`
+          `[EngineNavigationUca] ⏸️ Ignorando comando "${resolvedTool}" de Assistant: el foco se mantiene en Nhiko hasta que el usuario explore.`
         );
       } else {
-        const tool = payload.tool;
-        const params = payload.arguments ?? {};
+        const tool = resolvedTool;
+        const params = payload?.args ?? payload?.arguments ?? payload?.params ?? {};
 
         const isTabOpening =
           tool === 'open_tab' ||
@@ -879,23 +907,25 @@ export class EngineNavigationUca extends BaseNavigationUca {
           const normalizedUrl = this.normalizePortalUrl(rawUrl);
           await this.handleOpen({ ...signal, value: { url: normalizedUrl, active: true } });
         } else if (isNavigation) {
-          const rawUrl = (params.url || params.targetUrl || params.link || params.site || params.website || params.query) as string | undefined;
+          const rawUrl = (params.url || params.targetUrl || params.link || params.site || params.website) as string | undefined;
           const normalizedUrl = this.normalizePortalUrl(rawUrl);
           if (normalizedUrl) {
             await this.handleNavigate({ ...signal, value: { url: normalizedUrl, newTab: params.newTab as boolean | undefined } });
-          } else if (rawUrl) {
-            await this.handleSearch({ ...signal, value: { query: rawUrl } });
           } else {
-            await this.handleOpen({ ...signal, value: { url: undefined } });
+            this.pulse(SignalType.ERROR, {
+              operation: 'navigate',
+              message: 'Se requiere una URL web válida para navegar.',
+            });
           }
         } else if (isSearch) {
-          const query = (params.query || params.terms || params.q || params.search || params.details || params.location || '') as string;
-          if (query) {
-            await this.handleSearch({ ...signal, value: { query } });
-          } else if (params.url || params.targetUrl || params.link || params.site) {
-            const rawUrl = (params.url || params.targetUrl || params.link || params.site) as string;
-            const normalizedUrl = this.normalizePortalUrl(rawUrl);
-            await this.handleNavigate({ ...signal, value: { url: normalizedUrl ?? rawUrl } });
+          const query = (params.query || params.q || params.terms || params.search || '') as string;
+          if (query.trim()) {
+            await this.handleSearch({ ...signal, value: { query, newTab: params.newTab as boolean | undefined } });
+          } else {
+            this.pulse(SignalType.ERROR, {
+              operation: 'search',
+              message: 'Se requiere un texto de búsqueda en query.',
+            });
           }
         } else if (tool === 'back') {
           await this.handleBack({ ...signal, value: {} });
@@ -904,7 +934,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
         } else if (tool === 'reload') {
           await this.handleReload({ ...signal, value: {} });
         } else if (tool === 'close_tab' || tool === 'close') {
-          await this.handleClose({ ...signal, value: {} });
+          await this.handleClose({ ...signal, value: { tabId: params.tabId as number | undefined } });
         } else if (tool === 'focus') {
           await this.handleFocus({ ...signal, value: params as any });
         } else if (tool === 'get_history') {

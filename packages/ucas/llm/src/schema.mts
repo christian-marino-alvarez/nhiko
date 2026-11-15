@@ -32,11 +32,14 @@ export const llmSuitabilitySchema = z.object({
 export const llmToolDefinitionSchema = z.object({
   name: z.string().min(1),
   description: z.string(),
+  inputSchema: z.record(z.string(), z.unknown()).optional(),
   parameters: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const llmToolCallSchema = z.object({
   callId: z.string(),
+  name: z.string().optional(),
+  args: z.record(z.string(), z.unknown()).optional(),
   tool: z.string(),
   arguments: z.record(z.string(), z.unknown()),
   supported: z.boolean().default(true),
@@ -202,6 +205,8 @@ export const llmStreamedResultSchema = z.object({
 
 export const llmToolCallResultSchema = z.object({
   callId: z.string(),
+  name: z.string().optional(),
+  args: z.record(z.string(), z.unknown()).optional(),
   tool: z.string(),
   arguments: z.record(z.string(), z.unknown()),
   supported: z.boolean().default(true),

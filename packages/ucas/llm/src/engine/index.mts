@@ -85,6 +85,7 @@ import type {
   LlmDownloadPayload,
   LlmCreateSessionPayload,
   LlmSessionCreatedResult,
+  LlmStreamedResult,
   LlmInferPayload,
   LlmStreamPayload,
   LlmAppendPayload,
@@ -128,6 +129,11 @@ export class LlmUca extends Uca<LlmBody> {
         activeStreamExecutionId: 0,
         cancelExecutionId: 0,
         activePromptApiStreamReader: null,
+        pendingAppends: [],
+        pendingAppendFlushText: undefined,
+        appendFlushId: 0,
+        pendingStreamedResult: null,
+        streamedEventId: 0,
       },
     },
     reactTo: [
@@ -574,7 +580,7 @@ export class LlmUca extends Uca<LlmBody> {
   protected handleAppend(signal: Signal): void {
     const payload = this.extractPayload<LlmAppendPayload>(signal.value);
     if (payload?.content) {
-      this.processPartialChunk(payload.content);
+      this.processPartialChunk(payload.content, true);
     }
   }
 
@@ -605,18 +611,55 @@ export class LlmUca extends Uca<LlmBody> {
     };
   }
 
-  private processPartialChunk(delta: string): boolean {
+  private buildReadyStatusUpdate(sessionReady = Boolean(this.body?.hasActiveSession)): Partial<LlmBody> {
+    const queued = this.body?.pendingAppends ?? [];
+    const shouldFlush = sessionReady && queued.length > 0;
+    return shouldFlush
+      ? {
+          status: LlmStatus.READY,
+          pendingAppends: [],
+          pendingAppendFlushText: queued.join('\n'),
+          appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
+        }
+      : {
+          status: LlmStatus.READY,
+        };
+  }
+
+  private enqueuePendingAppend(delta: string): void {
+    const current = this.body?.pendingAppends ?? [];
+    const isNavContext = delta.includes('[CONTEXTO DE NAVEGACIÓN ACTIVO:');
+    const filtered = isNavContext
+      ? current.filter((item) => !item.includes('[CONTEXTO DE NAVEGACIÓN ACTIVO:'))
+      : current;
+    const nextAppends = [...filtered, delta].slice(-8);
+    console.log(`[LlmUca] 📥 Encolando append pendiente (${nextAppends.length} en cola) hasta que LanguageModel esté listo.`);
+    this.updateDisposition({
+      pendingAppends: nextAppends,
+    });
+  }
+
+  private processPartialChunk(delta: string, queueIfBusy = false): boolean {
     let appended = false;
     if (delta) {
-      if (this.body?.status === LlmStatus.STREAMING || this.body?.status === LlmStatus.INFERRING) {
-        console.warn('[LlmUca] ⏳ Ignorando append durante streaming para evitar colisión en LanguageModel');
-      } else if (!this.body?.hasActiveSession) {
-        console.log('[LlmUca] ⏳ Omitiendo append parcial mientras la sesión de LanguageModel aún no está activa.');
+      const isBusy = this.body?.status === LlmStatus.STREAMING || this.body?.status === LlmStatus.INFERRING;
+      if (!this.body?.hasActiveSession) {
+        if (queueIfBusy) {
+          this.enqueuePendingAppend(delta);
+        } else {
+          console.log('[LlmUca] ⏳ Omitiendo append parcial mientras la sesión de LanguageModel aún no está activa.');
+        }
+      } else if (isBusy) {
+        if (queueIfBusy) {
+          this.enqueuePendingAppend(delta);
+        } else {
+          console.warn('[LlmUca] ⏳ Ignorando append durante streaming para evitar colisión en LanguageModel');
+        }
       } else {
         console.log('[LlmUca] ➡️ Inyectando chunk parcial al contexto del modelo (append):', delta);
-        this.pulse(PromptApiSignalType.APPEND, {
-          content: delta,
-          role: 'user',
+        this.updateDisposition({
+          pendingAppendFlushText: delta,
+          appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
         });
         appended = true;
       }
@@ -787,7 +830,7 @@ export class LlmUca extends Uca<LlmBody> {
       pendingStreamPrompt: undefined,
       activePromptApiStreamReader: null,
       activeStreamAccumulated: '',
-      status: LlmStatus.READY,
+      ...this.buildReadyStatusUpdate(),
     });
   }
 
@@ -796,6 +839,7 @@ export class LlmUca extends Uca<LlmBody> {
       lastPrompt: undefined,
       lastResponse: undefined,
       pendingStreamPrompt: undefined,
+      pendingAppends: [],
       activeStreamAccumulated: undefined,
       activeToolCall: undefined,
       status: LlmStatus.READY,
@@ -875,7 +919,7 @@ export class LlmUca extends Uca<LlmBody> {
         cloneFromBaseSession: false,
         resetBaseSession: false,
         sessionCreated: true,
-        status: LlmStatus.READY,
+        ...this.buildReadyStatusUpdate(true),
       });
     }
   }
@@ -892,8 +936,14 @@ export class LlmUca extends Uca<LlmBody> {
     const stream = payload?.stream;
     if (stream) {
       console.log('[LlmUca] 🌊 Stream recibido desde Prompt API. Canalizando hacia StreamTransformer...');
+      // Trackear el stream nativo de PromptApi hasta su cierre en StreamTransformer
+      // para devolver status a READY en cuanto termine la inferencia del modelo.
+      const trackedStream =
+        'pipeThrough' in stream && typeof stream.pipeThrough === 'function'
+          ? stream.pipeThrough(this.createStreamCompletionTracker())
+          : stream;
       this.pulse(StreamTransformerSignalType.TRANSFORM, {
-        stream,
+        stream: trackedStream,
       });
     } else {
       console.warn('[LlmUca] ⚠️ handlePromptApiStreamed recibió señal sin stream válido:', signal);
@@ -903,14 +953,11 @@ export class LlmUca extends Uca<LlmBody> {
   private createStreamCompletionTracker(): TransformStream<string, string> {
     return new TransformStream<string, string>({
       transform(chunk, controller) {
-        console.log(`[LlmUca] 📤 Tracking chunk emitido (${chunk.length} chars): "${chunk.slice(0, 60)}"`);
         controller.enqueue(chunk);
       },
       flush: () => {
-        console.log('[LlmUca] ✅ Stream completado en su totalidad. Transicionando status a READY.');
-        this.updateDisposition({
-          status: LlmStatus.READY,
-        });
+        console.log('[LlmUca] ✅ Stream de Prompt API completado. Transicionando status a READY.');
+        this.updateDisposition(this.buildReadyStatusUpdate());
       },
     });
   }
@@ -918,22 +965,52 @@ export class LlmUca extends Uca<LlmBody> {
   private handleStreamTransformerTransformed(signal: Signal): void {
     const payload = signal.value as StreamTransformerTransformedResult | undefined;
     if (payload?.stream) {
-      console.log('[LlmUca] ✨ Stream transformado por StreamTransformer. Despachando llm.streamed hacia AssistantUca...', {
+      console.log('[LlmUca] ✨ Stream transformado por StreamTransformer. Actualizando disposition para llm.streamed y actions...', {
         hasSpeechStream: Boolean(payload.speechStream),
         hasChatStream: Boolean(payload.chatStream),
         hasActionsPromise: Boolean(payload.actions),
       });
 
-      // Siempre trackear el stream principal completo para no transicionar a READY
-      // mientras speechStream cierra antes de que terminen chat y actions.
-      const trackingStream = payload.stream.pipeThrough(this.createStreamCompletionTracker());
-
-      this.pulse(SignalType.STREAMED, {
-        stream: trackingStream,
-        speechStream: payload.speechStream,
-        chatStream: payload.chatStream,
-        actions: payload.actions,
+      this.updateDisposition({
+        pendingStreamedResult: {
+          stream: payload.stream,
+          speechStream: payload.speechStream,
+          chatStream: payload.chatStream,
+          actions: payload.actions,
+        },
+        streamedEventId: (this.body?.streamedEventId ?? 0) + 1,
       });
+    }
+  }
+
+  private async dispatchResolvedActions(actionsPromise?: Promise<any[]>): Promise<void> {
+    if (actionsPromise) {
+      try {
+        const actions = await actionsPromise;
+        if (Array.isArray(actions) && actions.length > 0) {
+          for (const action of actions) {
+            const toolName = String(action?.name ?? action?.tool ?? '').trim();
+            if (toolName) {
+              const toolArgs = (action?.args ?? action?.params ?? action?.arguments ?? {}) as Record<string, unknown>;
+              const callId =
+                typeof action?.callId === 'string' && action.callId.trim().length > 0
+                  ? action.callId
+                  : `call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+              console.log('[LlmUca] 🎯 Acción WebMCP resuelta desde StreamTransformer:', toolName, toolArgs);
+              this.pulse(SignalType.CALL, {
+                callId,
+                name: toolName,
+                args: toolArgs,
+                tool: toolName,
+                arguments: toolArgs,
+                supported: true,
+              });
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('[LlmUca] ⚠️ Error resolviendo promesa de actions:', err);
+      }
     }
   }
 
@@ -996,6 +1073,32 @@ export class LlmUca extends Uca<LlmBody> {
       resolvedProvider: this.body?.resolvedProvider,
       timestamp: Date.now(),
     });
+  }
+
+  @onDispositionChanged<number>('appendFlushId')
+  private onAppendFlushIdChanged(flushId?: number): void {
+    const content = this.body?.pendingAppendFlushText;
+    if (flushId && content && this.body?.hasActiveSession) {
+      console.log(`[LlmUca] 📤 Drenando appends pendientes hacia Prompt API (flushId: ${flushId})...`);
+      this.pulse(PromptApiSignalType.APPEND, {
+        content,
+        role: 'user',
+      });
+    }
+  }
+
+  @onDispositionChanged<number>('streamedEventId')
+  private onStreamedEventIdChanged(eventId?: number): void {
+    if (eventId && this.body?.pendingStreamedResult) {
+      this.pulse(SignalType.STREAMED, this.body.pendingStreamedResult);
+    }
+  }
+
+  @onDispositionChanged<number>('streamedEventId')
+  private onStreamedActionsChanged(eventId?: number): void {
+    if (eventId && this.body?.pendingStreamedResult?.actions) {
+      void this.dispatchResolvedActions(this.body.pendingStreamedResult.actions);
+    }
   }
 
   @onDispositionChanged<number>('activeStreamExecutionId')
@@ -1094,15 +1197,19 @@ export class LlmUca extends Uca<LlmBody> {
     });
   }
 
-  @onDispositionPresent<LlmToolCall>('activeToolCall')
-  private onActiveToolCall(call: LlmToolCall): void {
-    this.pulse(SignalType.CALL, {
-      callId: call.callId,
-      tool: call.tool,
-      arguments: call.arguments,
-      supported: call.supported ?? true,
-      rawCallText: call.rawCallText,
-    });
+  @onDispositionChanged<LlmToolCall | undefined>('activeToolCall')
+  private onActiveToolCall(call?: LlmToolCall): void {
+    if (call) {
+      this.pulse(SignalType.CALL, {
+        callId: call.callId,
+        name: call.name ?? call.tool,
+        args: call.args ?? call.arguments,
+        tool: call.tool,
+        arguments: call.arguments,
+        supported: call.supported ?? true,
+        rawCallText: call.rawCallText,
+      });
+    }
   }
 
   @onDispositionPresent<LlmTokenUsage>('tokenUsage')

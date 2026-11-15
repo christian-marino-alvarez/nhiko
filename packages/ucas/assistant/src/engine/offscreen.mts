@@ -30,6 +30,7 @@ import {
 } from '@nhiko/capability-summarizer/constants';
 import type { SummarizerSummarizedResult } from '@nhiko/capability-summarizer/types';
 import {
+  buildDomCatalogSignature,
   formatPageCatalogForPrompt,
   type PageActionCatalog,
 } from '@nhiko/capability-dom/schema';
@@ -46,8 +47,6 @@ import {
 import {
   assistantResponseSchema,
   assistantSpeakPayloadSchema,
-  ASSISTANT_ONBOARDING_JSON_SCHEMA,
-  ASSISTANT_RESPONSE_JSON_SCHEMA,
   resolveContextualSystemInstruction,
   persistedAssistantMemorySchema,
 } from '../schema.mjs';
@@ -60,61 +59,6 @@ import type {
   AssistantSpeakPayload,
   AssistantCallResult,
 } from '../types.mjs';
-
-/**
- * Poda dinámicamente prefijos de saludo redundantes ("Hola, soy Niko...") cuando la presentación
- * ya ha ocurrido previamente en la sesión, evitando el efecto de repetición compulsiva (greeting contagion).
- */
-function createAntiGreetingTransformStream(): TransformStream<string, string> {
-  let isHead = true;
-  let headBuffer = '';
-  const GREETING_PREFIX_REGEX =
-    /^(?:¡?Hola[!.,]?\s*(?:(?:Soy|soy)\s+Ni[kc]o[,.]?\s*(?:y\s+)?)?|(?:Soy|soy)\s+Ni[kc]o[,.]?\s*(?:y\s+)?)/u;
-
-  return new TransformStream<string, string>({
-    transform(chunk, controller) {
-      if (!isHead) {
-        controller.enqueue(chunk);
-      } else {
-        headBuffer += chunk;
-        console.log(`[AntiGreeting] 📥 Acumulando cabecera (${headBuffer.length} chars): "${headBuffer}"`);
-        if (headBuffer.length >= 35 || /[.!?\n]/.test(headBuffer)) {
-          isHead = false;
-          const cleaned = headBuffer.replace(GREETING_PREFIX_REGEX, '');
-          const trimmedLeading = cleaned.replace(/^\s*(?:y\s+)?/i, '');
-          const capitalized =
-            trimmedLeading.length > 0
-              ? trimmedLeading.charAt(0).toUpperCase() + trimmedLeading.slice(1)
-              : trimmedLeading;
-          console.log(`[AntiGreeting] ✂️ Poda aplicada. Original: "${headBuffer}" -> Limpio: "${capitalized}"`);
-          if (capitalized) {
-            controller.enqueue(capitalized);
-          } else {
-            console.log('[AntiGreeting] ℹ️ Todo el contenido inicial coincidió con saludo y fue podado.');
-          }
-          headBuffer = '';
-        }
-      }
-    },
-    flush(controller) {
-      if (headBuffer) {
-        const cleaned = headBuffer
-          .replace(GREETING_PREFIX_REGEX, '')
-          .replace(/^\s*(?:y\s+)?/i, '');
-        const capitalized =
-          cleaned.length > 0
-            ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1)
-            : cleaned;
-        console.log(`[AntiGreeting] ✂️ Flush podado: "${headBuffer}" -> "${capitalized}"`);
-        if (capitalized) {
-          controller.enqueue(capitalized);
-        } else {
-          console.warn('[AntiGreeting] ⚠️ Flush podó todo el buffer residual sin emitir texto.');
-        }
-      }
-    },
-  });
-}
 
 /**
  * Offscreen Assistant UCA (`@nhiko/uca-assistant`).
@@ -425,8 +369,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   private resolveContextualSystemInstruction(): string {
     const isExploring = Boolean(this.body?.isExploring);
+    const customInstruction = this.body?.systemInstruction?.trim();
     const base = isExploring
-      ? (this.body?.systemInstruction ?? this.resolveSystemInstruction(this.body?.listenLanguage, { includeTools: true }))
+      ? (customInstruction || this.resolveSystemInstruction(this.body?.listenLanguage, { includeTools: true }))
       : this.resolveSystemInstruction(this.body?.listenLanguage, { includeTools: false });
     return resolveContextualSystemInstruction({
       baseInstruction: base,
@@ -456,8 +401,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       // Ramificar el stream: una rama hacia LLM y otra hacia la UI (Session Storage / PiP)
       const [llmRawStream, uiStream] = inspectedStream.tee();
 
-      // Transformador para el LLM: en modo exploración exige JSON con "speech", "chat" y "actions";
-      // en Setup/Onboarding exige únicamente "speech" y "chat" sin tools.
+      // Transformador para el LLM: registra el turno del usuario sin inyectar directivas deterministas repetitivas
       const llmStream = llmRawStream.pipeThrough(
         new TransformStream<TranscriptDelta, TranscriptDelta>({
           transform: (chunk, controller) => {
@@ -466,12 +410,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
               if (this.body?.isExploring && userText.trim()) {
                 this.recordConversationTurn('user', userText);
               }
-              const reminder = this.body?.isExploring
-                ? `\n(Directiva obligatoria: Responde única y estrictamente con un JSON que empiece por { y termine por } con "speech", "chat" y "actions". Si necesitas ver qué formularios, listas, enlaces, menús o botones hay en la página activa, llama a "inspect_page". Si el usuario pide buscar, abrir portales o interactuar con la página, emite inmediatamente la herramienta correspondiente en "actions". NUNCA digas que lo haces sin emitir la acción en "actions".)`
-                : `\n(Directiva obligatoria: Responde única y estrictamente con un JSON que empiece por { y termine por } con "speech" y "chat".)`;
               controller.enqueue({
                 ...chunk,
-                accumulated: `${userText}${reminder}`,
+                accumulated: userText,
               });
             } else {
               controller.enqueue(chunk);
@@ -537,21 +478,13 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
       // Si StreamTransformer ya demultiplexó speech y chat, se usan directamente;
       // de lo contrario (texto plano / passthrough), se utiliza un tee() limpio.
-      const [rawSpeech, rawChat] =
+      const [rawSpeech, chatStream] =
         payload.speechStream && payload.chatStream
           ? [payload.speechStream, payload.chatStream]
           : payload.stream.tee();
 
-      // Filtro léxico anti-greeting: si ya hubo presentación previa, podar cualquier saludo inicial redundante ("Hola, soy Niko...")
-      const filteredSpeech = this.body?.hasIntroduced
-        ? rawSpeech.pipeThrough(createAntiGreetingTransformStream())
-        : rawSpeech;
-      const chatStream = this.body?.hasIntroduced
-        ? rawChat.pipeThrough(createAntiGreetingTransformStream())
-        : rawChat;
-
       let assistantTurnBuffer = '';
-      const speechStream = filteredSpeech.pipeThrough(
+      const speechStream = rawSpeech.pipeThrough(
         new TransformStream<string, string>({
           transform: (chunk, controller) => {
             assistantTurnBuffer += chunk;
@@ -580,27 +513,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         pendingHearingFeedStream: hearingStream,
         llmStreamedId: (this.body?.llmStreamedId ?? 0) + 1,
       });
-
-      // Procesar acciones de navegación resueltas por StreamTransformer
-      if (payload.actions) {
-        void payload.actions.then((actions) => {
-          if (Array.isArray(actions) && actions.length > 0) {
-            for (const action of actions) {
-              if (action?.tool) {
-                console.log('[OffscreenAssistant] 🎯 Acción de herramienta detectada desde LLM:', action.tool, action.params);
-                this.updateDisposition({
-                  lastCall: {
-                    tool: action.tool,
-                    arguments: (action.params ?? (action as any).arguments ?? {}) as Record<string, unknown>,
-                    callId: action.callId ?? `call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-                    supported: true,
-                  },
-                });
-              }
-            }
-          }
-        });
-      }
     }
   }
 
@@ -677,11 +589,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     });
   }
 
-  @onDispositionChanged<number>('spokenTimestamp')
-  private onOffscreenSpokenResumeHearing(): void {
-    this.pulse(HearingSignalType.FEED_SPOKEN, {
-      isSpeaking: false,
-    });
+  protected override shouldDispatchDirectNavigation(): boolean {
+    return false;
   }
 
   @onDispositionChanged<AssistantCallResult | undefined>('lastCall')
@@ -691,6 +600,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       this.pulse(CommunicationSignalType.SET, {
         event: SignalType.CALL,
         value: {
+          name: call.name ?? call.tool,
+          args: call.args ?? call.arguments,
           tool: call.tool,
           arguments: call.arguments,
           callId: call.callId,
@@ -745,9 +656,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         language: this.body?.listenLanguage,
         temperature: DEFAULT_ASSISTANT_TEMPERATURE,
         topK: DEFAULT_ASSISTANT_TOP_K,
-        responseConstraint: this.body?.isExploring
-          ? ASSISTANT_RESPONSE_JSON_SCHEMA
-          : ASSISTANT_ONBOARDING_JSON_SCHEMA,
+        responseConstraint: this.resolveResponseConstraint(this.body?.listenLanguage),
         omitResponseConstraintInput: true,
       });
     }
@@ -940,22 +849,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     });
   }
 
-  @onDispositionChanged<number>('sessionRotateRequestId')
-  private onOffscreenSessionRotateRequestIdChanged(requestId?: number): void {
-    if (requestId) {
-      const mode = this.body?.sessionRecreateMode ?? 'clone';
-      console.log(`[OffscreenAssistant] 🔄 Rotando/recreando sesión de LLM (modo: ${mode}, exploring: ${Boolean(this.body?.isExploring)})...`);
-      this.pulse(LlmSignalType.CREATE_SESSION, {
-        systemInstruction: this.resolveContextualSystemInstruction(),
-        initialPrompts: this.body?.initialPrompts,
-        language: this.body?.listenLanguage,
-        force: true,
-        cloneFromBase: mode === 'clone',
-        resetBase: mode === 'reset',
-      });
-    }
-  }
-
   @onStorageChanged<boolean | { exploring?: boolean }>('navigation.exploring')
   private handleNavigationExploringChanged(signal: Signal<boolean | { exploring?: boolean }>): void {
     const wasExploring = Boolean(this.body?.isExploring);
@@ -981,23 +874,51 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   @onStorageChanged<PageActionCatalog>('dom.actions')
   private handleDomActionsChanged(signal: Signal<PageActionCatalog>): void {
     const catalog = signal?.value;
-    if (catalog?.url) {
-      console.log('[OffscreenAssistant] 🎯 Catálogo de acciones de página recibido de Session Storage:', catalog.url, {
-        clickable: catalog.clickable?.length ?? 0,
-        fillable: catalog.fillable?.length ?? 0,
-        filters: catalog.filters?.length ?? 0,
-        listings: catalog.listings?.length ?? 0,
-      });
-      this.updateDisposition({
-        pageActionCatalog: catalog,
-      });
+    const isWebUrl = Boolean(
+      catalog?.url &&
+        (catalog.url.startsWith('http://') || catalog.url.startsWith('https://'))
+    );
+    const hasUsefulContent = Boolean(
+      catalog &&
+        ((catalog.clickable?.length ?? 0) > 0 ||
+          (catalog.fillable?.length ?? 0) > 0 ||
+          (catalog.filters?.length ?? 0) > 0 ||
+          (catalog.listings?.length ?? 0) > 0)
+    );
+
+    if (catalog && isWebUrl && hasUsefulContent) {
+      const signature = buildDomCatalogSignature(catalog);
+      if (signature !== this.body?.lastPageCatalogSignature) {
+        console.log('[OffscreenAssistant] 🎯 Catálogo de acciones de página recibido de Session Storage:', catalog.url, {
+          clickable: catalog.clickable?.length ?? 0,
+          fillable: catalog.fillable?.length ?? 0,
+          filters: catalog.filters?.length ?? 0,
+          listings: catalog.listings?.length ?? 0,
+        });
+        this.updateDisposition({
+          pageActionCatalog: catalog,
+          lastPageCatalogSignature: signature,
+        });
+      }
     }
   }
 
   @onDispositionChanged<PageActionCatalog | undefined>('pageActionCatalog')
-  private onOffscreenPageActionCatalogChanged(_catalog: PageActionCatalog | undefined): void {
-    // El catálogo de tools y su manual de uso se registra una sola vez por sesión en el systemPrompt;
-    // evitamos reinyectar el catálogo vía append en cada cambio de DOM o inferencia.
+  private onOffscreenPageActionCatalogChanged(catalog: PageActionCatalog | undefined): void {
+    const canAppendCatalog =
+      this.body?.isExploring &&
+      (this.body?.status === 'ready' ||
+        this.body?.status === 'listening' ||
+        this.body?.status === 'speaking');
+
+    if (catalog?.url && canAppendCatalog) {
+      const formatted = `\n${formatPageCatalogForPrompt(catalog)}`;
+      console.log('[OffscreenAssistant] 🧩 Inyectando catálogo real de página al LLM (append):', catalog.url);
+      this.pulse(LlmSignalType.APPEND, {
+        content: formatted,
+        role: 'user',
+      });
+    }
   }
 
   @onStorageChanged<{
@@ -1047,8 +968,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   @onStorageChanged<NavigationSession>('navigation.session')
   private handleNavigationSessionStorageChanged(signal: Signal<NavigationSession>): void {
     const session = signal?.value;
-    if (session?.currentUrl) {
-      console.log('[OffscreenAssistant] 🧭 Sesión de navegación recibida de Session Storage:', session.currentUrl);
+    const url = session?.currentUrl ?? '';
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      console.log('[OffscreenAssistant] 🧭 Sesión de navegación recibida de Session Storage:', url);
       this.updateDisposition({
         navigationSession: session,
       });

@@ -77,6 +77,7 @@ export interface AssistantBody {
   availableResult?: AssistantAvailableResult;
   progressResult?: AssistantProgressResult;
   pageActionCatalog?: PageActionCatalog;
+  lastPageCatalogSignature?: string;
   lastCall?: AssistantCallResult;
   navigationSession?: NavigationSession;
   navigationUrl?: string;
@@ -180,6 +181,8 @@ export interface AssistantStreamResult {
 
 export interface AssistantCallResult {
   callId: string;
+  name?: string;
+  args?: Record<string, unknown>;
   tool: string;
   arguments: Record<string, unknown>;
   supported: boolean;

@@ -85,6 +85,8 @@ export function sanitizeForSpeech(text: string, lang?: string): string {
     .replace(/[*_#~>|]+/g, ' ')
     .replace(/^\s*[-•]\s+/gm, '')
     .replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, '')
+    // Eliminar caracteres CJK/Hangul espurios (p. ej. tokens residuales de modelos locales)
+    .replace(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu, '')
     // Convertir puntos suspensivos y rayas de inciso a comas prosódicas (eSpeak ignora '…' y pega las palabras)
     .replace(/(?:…|\.{2,})\s*(?=[¡¿A-ZÁÉÍÓÚÑÀ-ÖØ-öø-ÿ])/gu, '. ')
     .replace(/…|\.{2,}/g, ', ')

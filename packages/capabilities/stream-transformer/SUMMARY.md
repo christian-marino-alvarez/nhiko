@@ -21,8 +21,8 @@
 - `SignalType.ERROR` = `"stream-transformer.error"`: Notifica errores en el procesamiento del stream.
 
 ## Helper Functions & Web Streams
-- `createJsonStreamDemux(sourceStream, signal)`: Parser incremental en Web Streams que despieza en tiempo real las respuestas estructuradas (`{ speech, chat, actions }`):
-  - `speechStream`: contenido oral limpio (desescapado) emitido inmediatamente a Piper VITS, cerrándose en cuanto finaliza el campo `"speech"` sin esperar al resto del stream.
+- `createJsonStreamDemux(sourceStream, signal)`: Parser incremental en Web Streams que despieza en tiempo real las respuestas estructuradas (`{ speech, chat, actions }`), purgando además caracteres CJK/Hangul espurios en `speech` y `chat`:
+  - `speechStream`: contenido oral limpio (desescapado y libre de CJK/Hangul) emitido inmediatamente a Piper VITS, cerrándose en cuanto finaliza el campo `"speech"` sin esperar al resto del stream.
   - `chatStream`: contenido visual en Markdown emitido hacia Document PiP / UI.
-  - `actionsPromise`: array estructurado de llamadas a herramientas WebMCP resuelto al completarse el bloque `"actions"`.
+  - `actionsPromise`: array estructurado `ParsedStreamAction[]` resuelto y normalizado al formato nativo Gemini / WebMCP `{ name, args, callId?, tool, params }` (con compatibilidad hacia atrás para `{ functionCall }`, `{ function_call }` y `{ tool, params }`) al completarse el bloque `"actions"`.
   - Modo passthrough automático si los primeros caracteres no corresponden a sintaxis JSON.

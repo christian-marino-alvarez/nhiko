@@ -500,39 +500,17 @@ export class PageAppUca extends Uca<PageBody> {
 
   private formatActionPrompt(action: string, context: string): string {
     const stateMachine = this.buildStateMachine();
-    const isExploreMode = this.body?.step === 'explore' || Boolean(this.body?.isExploring);
     const actionPayload = {
       action,
       context,
     };
-    const jsonContract = isExploreMode
-      ? `Responde estrictamente con un JSON que contenga "speech", "chat" y "actions" (un array [] si no hay acción): {"speech": "...", "chat": "...", "actions": []}`
-      : `Responde estrictamente con un JSON que contenga "speech" y "chat": {"speech": "...", "chat": "..."}`;
 
     return (
       `ESTADO ACTUAL DE LOS PASOS:\n` +
       `${JSON.stringify(stateMachine, null, 2)}\n\n` +
       `ACCIÓN DEL USUARIO Y CONTEXTO:\n` +
       `${JSON.stringify(actionPayload, null, 2)}\n\n` +
-      `Directiva: Eres Nhiko, tu compañero y asesor inmobiliario experto exclusivo en la compra y venta de pisos y viviendas. Habla siempre en primera persona con naturalidad, calidez y concordancia masculina, sin vocativos ni apelativos mecánicos, y sin decir nunca "tu compañero humano" ni "compañero humano". ` +
-      `Tu ámbito exclusivo de asesoramiento y conversación es la compra y venta de pisos y viviendas; cualquier tema ajeno debe ser declinado amablemente con cercanía reconduciendo a los pisos. ` +
-      `Resuelve el paso indicando la acción con naturalidad, cercanía y elocuencia en una o dos frases fluidas y completas (entre 15 y 25 palabras) con punto ortográfico final. ` +
-      `Prohibido usar clichés robóticos de asistente virtual, preguntas abiertas o tecnicismos.\n` +
-      jsonContract
-    );
-  }
-
-  private buildWarmupInstruction(): string {
-    const stateMachine = this.buildStateMachine();
-    return (
-      `ESQUEMA DE MÁQUINA DE ESTADOS:\n` +
-      `${JSON.stringify(stateMachine, null, 2)}\n\n` +
-      `Directiva: Eres Nhiko, tu compañero y asesor inmobiliario cercano y masculino, experto exclusivo en compra y venta de pisos y viviendas. Nunca te presentes como "tu compañero humano" ni "compañero humano"; eres únicamente su compañero y asesor inmobiliario. ` +
-      `En cada acción recibirás el estado de los pasos y la acción realizada por el usuario. ` +
-      `Habla siempre en primera persona con concordancia gramatical masculina, calidez y sin vocativos ni apelativos. ` +
-      `Tu ámbito exclusivo es la compraventa de viviendas; declina con cercanía cualquier tema ajeno reconduciendo a los pisos. ` +
-      `Resuelve el paso con naturalidad, cercanía y elocuencia en una o dos frases fluidas y completas (entre 15 y 25 palabras) con punto ortográfico final, sin clichés robóticos de asistente virtual ni tecnicismos.\n` +
-      `Responde estrictamente con un JSON que contenga "speech" y "chat": {"speech": "...", "chat": "..."}`
+      `Objetivo del turno: comunica o guía este paso al usuario con naturalidad, calidez y brevedad según el contexto indicado.`
     );
   }
 
@@ -720,13 +698,12 @@ export class PageAppUca extends Uca<PageBody> {
 
   @onDispositionEqual('isModelDownloaded', true)
   private onModelDownloadedWarmup(): void {
-    console.log('[PageAppUca] Descarga de modelo al 100%. Iniciando precalentamiento con esquema de pasos...');
+    console.log('[PageAppUca] Descarga de modelo al 100%. Iniciando precalentamiento de sesión...');
     const language = this.body?.language ?? DEFAULT_LANGUAGE;
     this.pulse(
       AssistantSignalType.PREPARE,
       {
         language,
-        systemInstruction: this.buildWarmupInstruction(),
       },
       `${this.id}:${PagesAssistantUca.__ID__}`,
     );

@@ -69,10 +69,21 @@ export type FilterResult = z.infer<typeof filterResultSchema>;
 export type InspectResult = z.infer<typeof inspectResultSchema>;
 export type DomError = z.infer<typeof domErrorSchema>;
 
+export type DomActionVerb = 'click' | 'fill' | 'select' | 'filter' | 'inspect' | 'scroll';
+
+export interface DomPendingAssistantAction {
+  verb: DomActionVerb;
+  payload: Record<string, unknown>;
+  sequenceId: number;
+}
+
 export interface DomBody {
   status: 'idle' | 'executing' | 'inspecting' | 'error';
   lastInspection?: InspectResult;
   lastCatalog?: PageActionCatalog;
+  lastCatalogSignature?: string;
+  lastProcessedCallId?: string;
+  pendingAssistantAction?: DomPendingAssistantAction;
   lastError?: string;
 }
 

@@ -77,7 +77,7 @@ import {
 import {
   assistantResponseSchema,
   ASSISTANT_ONBOARDING_JSON_SCHEMA,
-  ASSISTANT_RESPONSE_JSON_SCHEMA,
+  buildAssistantResponseJsonSchema,
 } from '../schema.mjs';
 import {
   assistantConfigurePayloadSchema,
@@ -575,6 +575,17 @@ export class AssistantUca extends Uca<AssistantBody> {
     return DEFAULT_INITIAL_PROMPTS[normalized] ?? DEFAULT_INITIAL_PROMPTS.es ?? [];
   }
 
+  protected resolveResponseConstraint(lang?: string): Record<string, unknown> {
+    let constraint: Record<string, unknown> = ASSISTANT_ONBOARDING_JSON_SCHEMA;
+    if (this.body?.isExploring) {
+      const normalized = (lang ?? DEFAULT_LANGUAGE).split('-')[0].toLowerCase();
+      const navTools = DEFAULT_NAVIGATION_TOOLS[normalized] ?? DEFAULT_NAVIGATION_TOOLS.es;
+      const domTools = DEFAULT_DOM_TOOLS[normalized] ?? DEFAULT_DOM_TOOLS.es;
+      constraint = buildAssistantResponseJsonSchema([...navTools, ...domTools]);
+    }
+    return constraint;
+  }
+
   private formatNavigationToolsForPrompt(lang: string = 'es'): string {
     const normalized = (lang ?? 'es').split('-')[0].toLowerCase();
     const isEn = normalized === 'en';
@@ -584,7 +595,7 @@ export class AssistantUca extends Uca<AssistantBody> {
 
     const tools = DEFAULT_NAVIGATION_TOOLS[normalized] ?? DEFAULT_NAVIGATION_TOOLS.es;
     const purposeLabel = isEn ? 'Purpose' : 'Propósito';
-    const paramsLabel = isEn ? 'Parameters' : 'Parámetros';
+    const paramsLabel = isEn ? 'Args' : 'Args';
     const contextLabel = isEn ? 'When to use' : 'Cuándo usarla';
     const intentLabel = isEn ? 'Usage guide' : 'Manual de uso';
 
@@ -595,7 +606,7 @@ export class AssistantUca extends Uca<AssistantBody> {
         '  • ' + purposeLabel + ': ' + t.description + '\n' +
         '  • ' + paramsLabel + ': ' + paramsStr +
         (t.context ? '\n  • ' + contextLabel + ': ' + t.context : '') +
-        (t.intention ? '\n  • ' + intentLabel + ': ' + t.intention + ' -> {"tool":"' + t.name + '","arguments":' + paramsStr + '}' : '')
+        (t.intention ? '\n  • ' + intentLabel + ': ' + t.intention + ' -> {"name":"' + t.name + '","args":' + paramsStr + '}' : '')
       );
     });
 
@@ -606,10 +617,8 @@ export class AssistantUca extends Uca<AssistantBody> {
     const normalized = lang.toLowerCase().startsWith('en') ? 'en' : 'es';
     const tools = DEFAULT_DOM_TOOLS[normalized] || DEFAULT_DOM_TOOLS.es;
     const lines = tools.map((t) => {
-      const paramsStr = Object.entries(t.parameters)
-        .map(([k, v]) => `${k}: ${v}`)
-        .join(', ');
-      return `- ${t.name}(${paramsStr}): ${t.description}`;
+      const paramsStr = JSON.stringify(t.parameters);
+      return `- "${t.name}": ${t.description} -> {"name":"${t.name}","args":${paramsStr}}`;
     });
     return lines.join('\n');
   }
@@ -797,7 +806,8 @@ export class AssistantUca extends Uca<AssistantBody> {
 
   private handleNavigationSession(signal: Signal): void {
     const session = signal.value as NavigationSession | undefined;
-    if (session) {
+    const url = session?.currentUrl ?? '';
+    if (url.startsWith('http://') || url.startsWith('https://')) {
       this.updateDisposition({ navigationSession: session });
     }
   }
@@ -891,12 +901,16 @@ export class AssistantUca extends Uca<AssistantBody> {
   }
 
   private handleLlmCall(signal: Signal): void {
-    const payload = this.extractPayload<LlmToolCall>(signal.value);
+    const payload = this.extractPayload<LlmToolCall & { name?: string; args?: Record<string, unknown> }>(signal.value);
     if (payload) {
+      const resolvedName = payload.name ?? payload.tool;
+      const resolvedArgs = payload.args ?? payload.arguments ?? {};
       const callResult: AssistantCallResult = {
         callId: payload.callId,
-        tool: payload.tool,
-        arguments: payload.arguments,
+        name: resolvedName,
+        args: resolvedArgs,
+        tool: resolvedName,
+        arguments: resolvedArgs,
         supported: payload.supported ?? true,
         rawCallText: payload.rawCallText,
       };
@@ -993,9 +1007,7 @@ export class AssistantUca extends Uca<AssistantBody> {
         language: this.body?.listenLanguage,
         temperature: DEFAULT_ASSISTANT_TEMPERATURE,
         topK: DEFAULT_ASSISTANT_TOP_K,
-        responseConstraint: this.body?.isExploring
-          ? ASSISTANT_RESPONSE_JSON_SCHEMA
-          : ASSISTANT_ONBOARDING_JSON_SCHEMA,
+        responseConstraint: this.resolveResponseConstraint(this.body?.listenLanguage),
         omitResponseConstraintInput: true,
       });
     }
@@ -1145,11 +1157,15 @@ export class AssistantUca extends Uca<AssistantBody> {
     }
   }
 
+  protected shouldDispatchDirectNavigation(): boolean {
+    return true;
+  }
+
   @onDispositionChanged<AssistantCallResult | undefined>('lastCall')
   private onLastCallChanged(call: AssistantCallResult | undefined): void {
-    if (call?.tool) {
-      const tool = call.tool;
-      const args = (call.arguments as Record<string, unknown>) || {};
+    const tool = call?.name ?? call?.tool;
+    if (tool && this.shouldDispatchDirectNavigation()) {
+      const args = ((call?.args ?? call?.arguments) as Record<string, unknown>) || {};
       switch (tool) {
         case 'navigate': {
           const url = (args.url as string) || '';

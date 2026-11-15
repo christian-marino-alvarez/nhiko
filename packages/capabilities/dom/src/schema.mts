@@ -97,6 +97,7 @@ export const domErrorSchema = z.object({
 export const domToolDefinitionSchema = z.object({
   name: z.string().describe('Identificador de la acción DOM'),
   description: z.string().describe('Descripción del propósito operativo'),
+  inputSchema: z.record(z.string(), z.unknown()).describe('Esquema JSON estricto de parámetros de entrada (WebMCP / Prompt API)'),
   parameters: z.record(z.string(), z.unknown()).describe('Parámetros esperados'),
   context: z.string().optional().describe('Contexto de la página donde aplica'),
   intention: z.string().optional().describe('Intención del usuario'),
@@ -142,6 +143,116 @@ export const pageActionCatalogSchema = z.object({
 });
 
 export type PageActionCatalog = z.infer<typeof pageActionCatalogSchema>;
+
+export type DomCanonicalVerb = 'click' | 'fill' | 'select' | 'filter' | 'inspect' | 'scroll';
+
+export interface ParsedDomAssistantCall {
+  callId?: string;
+  toolName: string;
+  verb: DomCanonicalVerb;
+  payload: Record<string, unknown>;
+}
+
+/**
+ * Genera una firma estructural estable del catálogo de página (excluyendo `timestamp`)
+ * para evitar publicaciones e inyecciones redundantes en Session Storage o LLM.
+ */
+export function buildDomCatalogSignature(catalog: PageActionCatalog): string {
+  const listingsKey = (catalog.listings ?? [])
+    .slice(0, 5)
+    .map((l) => `${l.title}|${l.price ?? ''}|${l.url ?? ''}`)
+    .join(';');
+  return [
+    catalog.url,
+    catalog.title,
+    (catalog.clickable ?? []).slice(0, 12).join(','),
+    (catalog.fillable ?? []).slice(0, 6).join(','),
+    (catalog.filters ?? []).slice(0, 10).join(','),
+    listingsKey,
+  ].join('||');
+}
+
+/**
+ * Decodifica y valida que una llamada `assistant.call` pertenezca al dominio DOM.
+ * Ignora herramientas ajenas (como `search` o `navigate`) para evitar evaluaciones duplicadas o ruido.
+ */
+export function parseDomAssistantCall(rawPayload: unknown): ParsedDomAssistantCall | undefined {
+  let result: ParsedDomAssistantCall | undefined;
+
+  if (rawPayload && typeof rawPayload === 'object') {
+    const payload = rawPayload as Record<string, unknown>;
+    const tool = String(payload.name || payload.tool || '').toLowerCase().trim();
+    const args = ((payload.args || payload.arguments || payload.params || {}) as Record<string, unknown>);
+    const callId = typeof payload.callId === 'string' && payload.callId.trim() ? payload.callId.trim() : undefined;
+
+    if (tool === 'click_element' || tool === 'click' || tool === 'press') {
+      result = {
+        callId,
+        toolName: tool,
+        verb: 'click',
+        payload: {
+          selector: typeof args.selector === 'string' ? args.selector : undefined,
+          text: typeof args.text === 'string' ? args.text : (typeof args.element === 'string' ? args.element : undefined),
+          role: typeof args.role === 'string' ? args.role : undefined,
+        },
+      };
+    } else if (tool === 'fill_input' || tool === 'fill' || tool === 'type_text' || tool === 'enter_text') {
+      result = {
+        callId,
+        toolName: tool,
+        verb: 'fill',
+        payload: {
+          value: String(args.value || args.text || ''),
+          selector: typeof args.selector === 'string' ? args.selector : undefined,
+          placeholder: typeof args.placeholder === 'string' ? args.placeholder : undefined,
+          label: typeof args.label === 'string' ? args.label : undefined,
+          name: typeof args.name === 'string' ? args.name : undefined,
+        },
+      };
+    } else if (tool === 'select_option' || tool === 'select') {
+      result = {
+        callId,
+        toolName: tool,
+        verb: 'select',
+        payload: {
+          value: String(args.value || args.option || ''),
+          selector: typeof args.selector === 'string' ? args.selector : undefined,
+        },
+      };
+    } else if (tool === 'filter_page' || tool === 'filter_properties' || tool === 'filter') {
+      result = {
+        callId,
+        toolName: tool,
+        verb: 'filter',
+        payload: {
+          propertyType: typeof args.propertyType === 'string' ? args.propertyType : (typeof args.tipo === 'string' ? args.tipo : undefined),
+          location: typeof args.location === 'string' ? args.location : (typeof args.zona === 'string' ? args.zona : undefined),
+          maxPrice: typeof args.maxPrice === 'number' ? args.maxPrice : (typeof args.precioMaximo === 'number' ? args.precioMaximo : undefined),
+          minRooms: typeof args.minRooms === 'number' ? args.minRooms : (typeof args.habitaciones === 'number' ? args.habitaciones : undefined),
+        },
+      };
+    } else if (tool === 'inspect_page' || tool === 'inspect_dom' || tool === 'read_page') {
+      result = {
+        callId,
+        toolName: tool,
+        verb: 'inspect',
+        payload: {},
+      };
+    } else if (tool === 'scroll_page' || tool === 'scroll') {
+      result = {
+        callId,
+        toolName: tool,
+        verb: 'scroll',
+        payload: {
+          direction: args.direction === 'up' ? 'up' : 'down',
+          amount: typeof args.amount === 'number' ? args.amount : 500,
+        },
+      };
+    }
+  }
+
+  return result;
+}
 
 /**
  * Formatea el catálogo de acciones de la página para inyectarlo en el contexto cognitivo del LLM.

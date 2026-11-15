@@ -27,6 +27,7 @@ import {
   type InspectResult,
   type DomError,
   type PageActionCatalog,
+  type DomPendingAssistantAction,
 } from '../types.mts';
 import {
   clickInputSchema,
@@ -36,6 +37,7 @@ import {
   inspectInputSchema,
   scrollInputSchema,
   pageActionCatalogSchema,
+  parseDomAssistantCall,
 } from '../schema.mts';
 import { DEFAULT_DOM_BODY } from '../constants.mts';
 
@@ -646,59 +648,44 @@ export class EngineDom extends Dom {
 
   /**
    * Recibe llamadas de herramientas de interacción en página desde Session Storage ('assistant.call').
-   * Interpreta herramientas como click_element, fill_input, select_option, filter_page, inspect_page.
+   * Filtra exclusivamente herramientas del dominio DOM y deduplica por `callId` para evitar dobles evaluaciones.
    */
   @onStorageChanged<Record<string, unknown>>('assistant.call')
   private handleAssistantCallFromStorage(signal: Signal<Record<string, unknown>>): void {
-    const payload = signal?.value;
-    if (!payload || typeof payload !== 'object') return;
+    const parsed = parseDomAssistantCall(signal?.value);
+    const isNewCall =
+      Boolean(parsed) &&
+      (!parsed?.callId || parsed.callId !== this.body?.lastProcessedCallId);
 
-    const tool = String(payload.tool || '').toLowerCase().trim();
-    const args = (payload.arguments || payload.params || {}) as Record<string, unknown>;
-
-    console.log('[EngineDom] 📥 Evaluando assistant.call para interacción DOM:', tool, args);
-
-    if (tool === 'click_element' || tool === 'click' || tool === 'press') {
-      this.pulse(SignalType.CLICK, {
-        selector: typeof args.selector === 'string' ? args.selector : undefined,
-        text: typeof args.text === 'string' ? args.text : (typeof args.element === 'string' ? args.element : undefined),
-        role: typeof args.role === 'string' ? args.role : undefined,
+    if (parsed && isNewCall) {
+      console.log('[EngineDom] 📥 Recibida llamada DOM válida:', parsed.toolName, parsed.payload);
+      this.updateDisposition({
+        ...(parsed.callId ? { lastProcessedCallId: parsed.callId } : {}),
+        pendingAssistantAction: {
+          verb: parsed.verb,
+          payload: parsed.payload,
+          sequenceId: (this.body?.pendingAssistantAction?.sequenceId ?? 0) + 1,
+        },
       });
-      return;
     }
+  }
 
-    if (tool === 'fill_input' || tool === 'fill' || tool === 'type_text' || tool === 'enter_text') {
-      this.pulse(SignalType.FILL, {
-        value: String(args.value || args.text || ''),
-        selector: typeof args.selector === 'string' ? args.selector : undefined,
-        placeholder: typeof args.placeholder === 'string' ? args.placeholder : undefined,
-        label: typeof args.label === 'string' ? args.label : undefined,
-        name: typeof args.name === 'string' ? args.name : undefined,
-      });
-      return;
-    }
-
-    if (tool === 'select_option' || tool === 'select') {
-      this.pulse(SignalType.SELECT, {
-        value: String(args.value || args.option || ''),
-        selector: typeof args.selector === 'string' ? args.selector : undefined,
-      });
-      return;
-    }
-
-    if (tool === 'filter_page' || tool === 'filter_properties' || tool === 'filter') {
-      this.pulse(SignalType.FILTER, {
-        propertyType: typeof args.propertyType === 'string' ? args.propertyType : (typeof args.tipo === 'string' ? args.tipo : undefined),
-        location: typeof args.location === 'string' ? args.location : (typeof args.zona === 'string' ? args.zona : undefined),
-        maxPrice: typeof args.maxPrice === 'number' ? args.maxPrice : (typeof args.precioMaximo === 'number' ? args.precioMaximo : undefined),
-        minRooms: typeof args.minRooms === 'number' ? args.minRooms : (typeof args.habitaciones === 'number' ? args.habitaciones : undefined),
-      });
-      return;
-    }
-
-    if (tool === 'inspect_page' || tool === 'inspect_dom' || tool === 'read_page') {
-      this.pulse(SignalType.INSPECT, {});
-      return;
+  @onDispositionChanged<DomPendingAssistantAction | undefined>('pendingAssistantAction')
+  private onPendingAssistantActionChanged(action: DomPendingAssistantAction | undefined): void {
+    if (action) {
+      if (action.verb === 'click') {
+        this.pulse(SignalType.CLICK, action.payload);
+      } else if (action.verb === 'fill') {
+        this.pulse(SignalType.FILL, action.payload);
+      } else if (action.verb === 'select') {
+        this.pulse(SignalType.SELECT, action.payload);
+      } else if (action.verb === 'filter') {
+        this.pulse(SignalType.FILTER, action.payload);
+      } else if (action.verb === 'inspect') {
+        this.pulse(SignalType.INSPECT, action.payload);
+      } else if (action.verb === 'scroll') {
+        this.pulse(SignalType.SCROLL, action.payload);
+      }
     }
   }
 
