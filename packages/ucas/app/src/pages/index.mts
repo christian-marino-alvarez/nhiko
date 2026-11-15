@@ -944,44 +944,14 @@ export class PageAppUca extends Uca<PageBody> {
     const chunk = signal.value as { delta?: string; text?: string; isFinal?: boolean } | undefined;
     const transcript = (chunk?.text || chunk?.delta || '').trim();
     if (transcript && this.body?.isVoiceChecking && !this.body?.stepVoiceDone) {
-      console.log('[PageAppUca] 🎙️ Transcripción captada en prueba de voz:', transcript);
-
       const targetPhrase = STEP3_TEST_PHRASE;
-      const matchedLen = this.calculateMatchedTargetLength(targetPhrase, transcript);
-      const normalized = transcript
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .toLowerCase();
+      const { matchedLen, isValidated } = this.evaluateVoiceCheckMatch(targetPhrase, transcript);
+      console.log(
+        `[PageAppUca] 🎙️ Transcripción captada en prueba de voz (matchedLen=${matchedLen}/${targetPhrase.length}, validated=${isValidated}):`,
+        transcript,
+      );
 
-      const hasGreeting = normalized.includes('hola') || normalized.includes('buenos');
-      const hasName =
-        normalized.includes('nhiko') ||
-        normalized.includes('niko') ||
-        normalized.includes('nico') ||
-        normalized.includes('miko') ||
-        normalized.includes('hiko');
-      const hasSearch =
-        normalized.includes('busca') ||
-        normalized.includes('busco') ||
-        normalized.includes('buscar') ||
-        normalized.includes('encuentra');
-      const hasProperty =
-        normalized.includes('piso') ||
-        normalized.includes('apartamento') ||
-        normalized.includes('casa');
-      const hasFeature =
-        normalized.includes('luminos') ||
-        normalized.includes('luz');
-      const hasLocation =
-        normalized.includes('centr');
-
-      const hasCoreSubject = hasSearch || hasProperty;
-      const hasKeyModifiers = hasFeature && hasLocation;
-      const hasContext = hasGreeting || hasName || (hasSearch && hasProperty);
-      const isFullKeyMatch = hasCoreSubject && hasKeyModifiers && hasContext;
-      const isSufficientlyRecognized = matchedLen >= 38 || isFullKeyMatch;
-
-      if (isSufficientlyRecognized) {
+      if (isValidated) {
         console.log('[PageAppUca] ✅ Prueba de voz validada con éxito:', transcript);
         const validatedMessage = this.renderVoiceCheckHtml(
           targetPhrase,
@@ -1529,56 +1499,81 @@ private onSelectedDeviceIdChanged(deviceId: string | undefined): void {
     };
   }
 
-  private calculateMatchedTargetLength(target: string, transcript: string): number {
-    let matched = 0;
+  /** Evaluates progressive phrase match and strict validation for Step 3 voice check. */
+  private evaluateVoiceCheckMatch(
+    target: string,
+    transcript: string,
+  ): { matchedLen: number; isValidated: boolean } {
+    let matchedLen = 0;
+    let isValidated = false;
+
     if (transcript && transcript.trim()) {
-      const clean = transcript
+      const normalized = transcript
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
-        .toLowerCase();
-      const words = clean.split(/\s+/).filter(Boolean);
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s]/gu, ' ');
+      const words = normalized.split(/\s+/).filter(Boolean);
+
       if (words.length > 0) {
-        const tokens: Array<{ canonical: string[]; end: number }> = [
+        const tokens: Array<{ canonical: string[]; end: number; optional?: boolean }> = [
           { canonical: ['hola', 'buenos'], end: 4 },
           { canonical: ['nhiko', 'nico', 'niko', 'miko', 'hiko'], end: 11 },
           { canonical: ['busca', 'busco', 'buscar'], end: 17 },
-          { canonical: ['un', 'el'], end: 20 },
+          { canonical: ['un', 'el'], end: 20, optional: true },
           { canonical: ['piso', 'casa', 'apartamento'], end: 25 },
           { canonical: ['luminoso', 'luminosa', 'amplio'], end: 34 },
-          { canonical: ['en'], end: 37 },
-          { canonical: ['el'], end: 40 },
+          { canonical: ['en'], end: 37, optional: true },
+          { canonical: ['el'], end: 40, optional: true },
           { canonical: ['centro', 'medio'], end: target.length },
         ];
+
+        const matchesToken = (word: string, canonical: string[]): boolean =>
+          canonical.some((c) => (c.length <= 3 ? word === c : word === c || word.includes(c)));
+
         let maxEnd = 0;
         let tokenIdx = 0;
+        let matchedContentCount = 0;
+
         for (const word of words) {
-          for (let i = tokenIdx; i < tokens.length; i++) {
-            const match = tokens[i].canonical.some((c) => word.includes(c) || c.includes(word));
-            if (match) {
-              maxEnd = tokens[i].end;
-              tokenIdx = i + 1;
+          let searchIdx = tokenIdx;
+          while (searchIdx < tokens.length) {
+            if (matchesToken(word, tokens[searchIdx].canonical)) {
+              maxEnd = tokens[searchIdx].end;
+              if (!tokens[searchIdx].optional) {
+                matchedContentCount += 1;
+              }
+              tokenIdx = searchIdx + 1;
               break;
             }
-          }
-        }
-        if (maxEnd === 0) {
-          const cleanTarget = target.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-          let charMatch = 0;
-          while (charMatch < cleanTarget.length && charMatch < clean.length) {
-            if (cleanTarget[charMatch] === clean[charMatch]) {
-              charMatch++;
-            } else {
+            // Only skip optional filler words, or initial greeting if mic clipped the opening word
+            const canSkipToken = tokens[searchIdx].optional === true || (tokenIdx === 0 && searchIdx === 0);
+            if (!canSkipToken) {
               break;
             }
-          }
-          if (charMatch > 0) {
-            maxEnd = charMatch;
+            searchIdx += 1;
           }
         }
-        matched = Math.min(target.length, maxEnd);
+
+        matchedLen = Math.min(target.length, maxEnd);
+
+        const hasGreeting = words.some((w) => w === 'hola' || w === 'buenos');
+        const hasName = words.some((w) => ['nhiko', 'niko', 'nico', 'miko', 'hiko'].some((n) => w.includes(n)));
+        const hasSearch = words.some((w) => ['busca', 'busco', 'buscar', 'encuentra'].some((s) => w.includes(s)));
+        const hasProperty = words.some((w) => ['piso', 'apartamento', 'casa'].some((p) => w.includes(p)));
+        const hasFeature = words.some((w) => w.includes('luminos') || w === 'luz');
+        const hasLocation = words.some((w) => w.includes('centr'));
+
+        const hasCoreSubject = hasSearch || hasProperty;
+        const hasKeyModifiers = hasFeature && hasLocation;
+        const hasContext = hasGreeting || hasName || (hasSearch && hasProperty);
+        const isFullKeyMatch = hasCoreSubject && hasKeyModifiers && hasContext;
+
+        isValidated = (matchedLen >= 38 && matchedContentCount >= 4) || isFullKeyMatch;
       }
     }
-    return matched;
+
+    return { matchedLen, isValidated };
   }
 
   private renderVoiceCheckHtml(

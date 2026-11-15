@@ -23,8 +23,8 @@ import type {
 
 /**
  * StreamTransformer Capability (`@nhiko/capability-stream-transformer`).
- * Procesa streams continuos en tiempo real mediante Web Streams, normalizando deltas
- * y aislando bucles degenerativos de repetición.
+ * Procesa streams continuos de texto o JSON en tiempo real mediante Web Streams,
+ * consumiendo directamente los chunks incrementales emitidos por el driver LLM.
  */
 export class StreamTransformer extends Capability<StreamTransformerBody> {
   static readonly __ID__ = __ID__;
@@ -70,73 +70,29 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
   private createTransformedStream(
     sourceStream: ReadableStream<string> | AsyncIterable<string>,
   ): ReadableStream<string> {
-    let accumulated = '';
-    const hasRepetitionLoop = (text: string): boolean => {
-      let detected = false;
-      if (text.length >= 24) {
-        for (let len = 8; len <= 42 && !detected; len += 1) {
-          if (text.length >= len * 3) {
-            const part1 = text.slice(-len);
-            const part2 = text.slice(-len * 2, -len);
-            const part3 = text.slice(-len * 3, -len * 2);
-            if (part1 === part2 && part2 === part3) {
-              const lexicalChars = part1.match(/[\p{L}\p{N}]/gu)?.length ?? 0;
-              if (lexicalChars >= 4) {
-                detected = true;
-              }
-            }
-          }
-        }
-      }
-      return detected;
-    };
-
     return new ReadableStream<string>({
       start: async (controller) => {
         try {
           if (Symbol.asyncIterator in sourceStream) {
             for await (const rawChunk of sourceStream as AsyncIterable<string>) {
-              const chunkStr = String(rawChunk ?? '');
-              let delta = chunkStr;
-              if (chunkStr.startsWith(accumulated)) {
-                delta = chunkStr.slice(accumulated.length);
-                accumulated = chunkStr;
-              } else {
-                accumulated += chunkStr;
-              }
-
-              if (hasRepetitionLoop(accumulated)) {
-                console.warn('[StreamTransformer] ⚠️ Bucle degenerativo detectado en LLM. Cortando stream...');
-                break;
-              }
-
-              if (delta) {
+              const delta = String(rawChunk ?? '');
+              if (delta.length > 0) {
                 controller.enqueue(delta);
               }
             }
           } else {
             const reader = (sourceStream as ReadableStream<string>).getReader();
             try {
-              while (true) {
+              let reading = true;
+              while (reading) {
                 const { done, value } = await reader.read();
-                if (done) break;
-                const chunkStr = String(value ?? '');
-                let delta = chunkStr;
-                if (chunkStr.startsWith(accumulated)) {
-                  delta = chunkStr.slice(accumulated.length);
-                  accumulated = chunkStr;
+                if (done) {
+                  reading = false;
                 } else {
-                  accumulated += chunkStr;
-                }
-
-                if (hasRepetitionLoop(accumulated)) {
-                  console.warn('[StreamTransformer] ⚠️ Bucle degenerativo detectado en LLM. Cortando stream...');
-                  await reader.cancel('Repetition loop');
-                  break;
-                }
-
-                if (delta) {
-                  controller.enqueue(delta);
+                  const delta = String(value ?? '');
+                  if (delta.length > 0) {
+                    controller.enqueue(delta);
+                  }
                 }
               }
             } finally {

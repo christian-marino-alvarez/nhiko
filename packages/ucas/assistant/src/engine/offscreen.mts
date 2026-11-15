@@ -506,6 +506,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       const [hearingStream, pipStream] = remainingSpeech.tee();
 
       this.updateDisposition({
+        status: 'thinking',
         interrupted: false,
         speechText: undefined,
         pendingVoiceStream: voiceStream,
@@ -969,10 +970,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private handleNavigationSessionStorageChanged(signal: Signal<NavigationSession>): void {
     const session = signal?.value;
     const url = session?.currentUrl ?? '';
-    if (url.startsWith('http://') || url.startsWith('https://')) {
+    if (this.isHttpUrl(url)) {
+      const urlChanged = url !== (this.body?.navigationSession?.currentUrl ?? '');
       console.log('[OffscreenAssistant] 🧭 Sesión de navegación recibida de Session Storage:', url);
       this.updateDisposition({
         navigationSession: session,
+        ...(urlChanged ? { pageActionCatalog: undefined, lastPageCatalogSignature: undefined } : {}),
       });
     }
   }
@@ -983,9 +986,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       this.body?.status === 'ready' ||
       this.body?.status === 'listening' ||
       this.body?.status === 'speaking';
-    if (session?.currentUrl && canAppendContext) {
-      const titlePart = session.currentTitle ? ` | Título: "${session.currentTitle}"` : '';
-      const formatted = `\n[CONTEXTO DE NAVEGACIÓN ACTIVO: El usuario ha cambiado de página o pestaña activa. URL actual: "${session.currentUrl}"${titlePart}]`;
+    if (this.isHttpUrl(session?.currentUrl) && canAppendContext) {
+      const titlePart = session?.currentTitle ? ` | Título: "${session.currentTitle}"` : '';
+      const formatted = `\n[CONTEXTO DE NAVEGACIÓN ACTIVO: El usuario ha cambiado de página o pestaña activa. URL actual: "${session?.currentUrl ?? ''}"${titlePart}]`;
       console.log('[OffscreenAssistant] 📝 Inyectando contexto de navegación al LLM (append):', formatted);
       this.pulse(LlmSignalType.APPEND, {
         content: formatted,

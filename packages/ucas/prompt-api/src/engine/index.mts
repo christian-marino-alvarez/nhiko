@@ -1,5 +1,6 @@
 import {
   Uca,
+  onDispositionChanged,
   type Cooky,
   type Disposition,
   type Signal,
@@ -9,10 +10,12 @@ import {
   SignalType as CommunicationSignalType,
   DataType as CommunicationDataType,
 } from '@nhiko/capability-communication/engine';
+import { onStorageChanged } from '@nhiko/capability-communication/decorators';
 import {
   __ID__,
   SignalType,
   DataType,
+  PROMPT_API_BRIDGE_EVENTS,
   DEFAULT_PROMPT_API_BODY,
 } from '../constants.mjs';
 import {
@@ -49,8 +52,9 @@ import type {
 
 /**
  * Prompt API UCA para Engine (Service Worker).
- * Como UCA, cataloga Communication y orquesta peticiones hacia el documento Offscreen
- * de forma reactiva y desacoplada respetando la invariante 1 Handler = 1 Pulso.
+ * Como UCA, cataloga Communication y orquesta peticiones y respuestas con Offscreen
+ * íntegramente a través de disposition (`updateDisposition` + `@onDispositionChanged`
+ * + `@onStorageChanged`), respetando Cero Variables de Clase y 1 Handler = 1 Pulso.
  */
 export class PromptApiUca extends Uca<PromptApiBody> {
   static readonly __ID__: string = __ID__;
@@ -77,6 +81,7 @@ export class PromptApiUca extends Uca<PromptApiBody> {
       SignalType.APPEND,
       SignalType.ABORT,
       SignalType.DESTROY,
+      CommunicationSignalType.CHANGED,
     ],
     inputs: [
       {
@@ -135,6 +140,12 @@ export class PromptApiUca extends Uca<PromptApiBody> {
         description: 'Destruir sesión en Offscreen',
         handler: PromptApiUca.prototype.handleDestroy,
       },
+      {
+        signal: CommunicationSignalType.CHANGED,
+        type: CommunicationDataType.CHANGED_PAYLOAD,
+        description: 'Reaccionar a resultados de Prompt API sincronizados desde Offscreen vía Session Storage',
+        handler: PromptApiUca.prototype.handleCommunicationChanged,
+      },
     ],
     outputs: [
       {
@@ -182,7 +193,7 @@ export class PromptApiUca extends Uca<PromptApiBody> {
       {
         signal: CommunicationSignalType.SET,
         type: CommunicationDataType.SET_PAYLOAD,
-        description: 'Persistir en Session Storage',
+        description: 'Persistir peticiones en Session Storage',
       },
     ],
   };
@@ -191,122 +202,199 @@ export class PromptApiUca extends Uca<PromptApiBody> {
     super(id);
   }
 
-  protected override onInnervated(): void {
-    super.onInnervated();
-    this.setupResponseListeners();
+  // --- Recepción Reactiva desde Session Storage (Communication UCA) ---
+
+  private handleCommunicationChanged(signal: Signal): void {
+    this.handleStorageAvailability(signal as any);
+    this.handleStorageProgress(signal as any);
+    this.handleStorageSessionCreated(signal as any);
+    this.handleStorageInferred(signal as any);
+    this.handleStorageStreamed(signal as any);
+    this.handleStorageQuota(signal as any);
+    this.handleStorageError(signal as any);
   }
 
-  private setupResponseListeners(): void {
-    Communication.addSignalListener<PromptApiAvailabilityResult>(
-      'prompt-api.availability',
-      (res) => {
-        this.pulse(SignalType.AVAILABILITY, res);
-      },
-    );
-
-    Communication.addSignalListener<PromptApiProgressResult>(
-      'prompt-api.progress',
-      (res) => {
-        this.pulse(SignalType.PROGRESS, res);
-      },
-    );
-
-    Communication.addSignalListener<PromptApiSessionCreatedResult>(
-      'prompt-api.session-created',
-      (res) => {
-        this.pulse(SignalType.SESSION_CREATED, res);
-      },
-    );
-
-    Communication.addSignalListener<PromptApiInferredResult>(
-      'prompt-api.inferred',
-      (res) => {
-        this.pulse(SignalType.INFERRED, res);
-      },
-    );
-
-    Communication.addSignalListener<PromptApiStreamedResult>(
-      'prompt-api.streamed',
-      (res) => {
-        this.pulse(SignalType.STREAMED, res);
-      },
-    );
-
-    Communication.addSignalListener<PromptApiQuotaResult>(
-      'prompt-api.quota',
-      (res) => {
-        this.pulse(SignalType.QUOTA, res);
-      },
-    );
-
-    Communication.addSignalListener<PromptApiErrorResult>(
-      'prompt-api.error',
-      (res) => {
-        this.pulse(SignalType.ERROR, res);
-      },
-    );
+  @onStorageChanged<PromptApiAvailabilityResult>(SignalType.AVAILABILITY)
+  private handleStorageAvailability(signal: Signal<PromptApiAvailabilityResult>): void {
+    if (signal.value) {
+      this.updateDisposition({
+        availability: signal.value.availability,
+        lastAvailabilityResult: signal.value,
+        availabilityEventId: (this.body?.availabilityEventId ?? 0) + 1,
+      });
+    }
   }
 
-  // --- Handlers de entrada (1 Handler = 1 Acción / Pulso) ---
+  @onStorageChanged<PromptApiProgressResult>(SignalType.PROGRESS)
+  private handleStorageProgress(signal: Signal<PromptApiProgressResult>): void {
+    if (signal.value) {
+      this.updateDisposition({
+        downloadProgress: signal.value.percentage,
+        lastProgressResult: signal.value,
+        progressEventId: (this.body?.progressEventId ?? 0) + 1,
+      });
+    }
+  }
 
-  private handleCheckAvailability(signal: Signal): void {
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'prompt-api.request.check-availability',
-      value: { timestamp: Date.now() },
+  @onStorageChanged<PromptApiSessionCreatedResult>(SignalType.SESSION_CREATED)
+  private handleStorageSessionCreated(signal: Signal<PromptApiSessionCreatedResult>): void {
+    if (signal.value) {
+      this.updateDisposition({
+        lastSessionCreatedResult: signal.value,
+        sessionCreatedEventId: (this.body?.sessionCreatedEventId ?? 0) + 1,
+      });
+    }
+  }
+
+  @onStorageChanged<PromptApiInferredResult>(SignalType.INFERRED)
+  private handleStorageInferred(signal: Signal<PromptApiInferredResult>): void {
+    if (signal.value) {
+      this.updateDisposition({
+        lastInferredResult: signal.value,
+        inferredEventId: (this.body?.inferredEventId ?? 0) + 1,
+      });
+    }
+  }
+
+  @onStorageChanged<PromptApiStreamedResult>(SignalType.STREAMED)
+  private handleStorageStreamed(signal: Signal<PromptApiStreamedResult>): void {
+    if (signal.value) {
+      this.updateDisposition({
+        pendingStreamedResult: signal.value,
+        streamedEventId: (this.body?.streamedEventId ?? 0) + 1,
+      });
+    }
+  }
+
+  @onStorageChanged<PromptApiQuotaResult>(SignalType.QUOTA)
+  private handleStorageQuota(signal: Signal<PromptApiQuotaResult>): void {
+    if (signal.value) {
+      this.updateDisposition({
+        lastQuotaResult: signal.value,
+        quotaEventId: (this.body?.quotaEventId ?? 0) + 1,
+      });
+    }
+  }
+
+  @onStorageChanged<PromptApiErrorResult>(SignalType.ERROR)
+  private handleStorageError(signal: Signal<PromptApiErrorResult>): void {
+    if (signal.value) {
+      this.updateDisposition({
+        lastError: signal.value,
+        errorEventId: (this.body?.errorEventId ?? 0) + 1,
+      });
+    }
+  }
+
+  // --- Handlers de entrada (1 Handler = mutación única de disposition; 0 pulsos directos) ---
+
+  private dispatchBridgeRequest(event: string, value: unknown): void {
+    this.updateDisposition({
+      pendingBridgeRequest: { event, value },
+      bridgeRequestId: (this.body?.bridgeRequestId ?? 0) + 1,
     });
   }
 
-  private handleDownload(signal: Signal): void {
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'prompt-api.request.download',
-      value: { timestamp: Date.now() },
+  private handleCheckAvailability(_signal: Signal): void {
+    this.dispatchBridgeRequest(PROMPT_API_BRIDGE_EVENTS.REQ_AVAILABILITY, {
+      timestamp: Date.now(),
+    });
+  }
+
+  private handleDownload(_signal: Signal): void {
+    this.dispatchBridgeRequest(PROMPT_API_BRIDGE_EVENTS.REQ_DOWNLOAD, {
+      timestamp: Date.now(),
     });
   }
 
   private handleCreateSession(signal: Signal): void {
     const payload = this.extractPayload<PromptApiCreateSessionPayload>(signal.value);
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'prompt-api.request.create-session',
-      value: payload ?? {},
-    });
+    this.dispatchBridgeRequest(PROMPT_API_BRIDGE_EVENTS.REQ_CREATE_SESSION, payload ?? {});
   }
 
   private handleInfer(signal: Signal): void {
     const payload = this.extractPayload<PromptApiInferPayload>(signal.value);
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'prompt-api.request.infer',
-      value: payload ?? {},
-    });
+    this.dispatchBridgeRequest(PROMPT_API_BRIDGE_EVENTS.REQ_INFER, payload ?? {});
   }
 
   private handleStream(signal: Signal): void {
     const payload = this.extractPayload<PromptApiStreamPayload>(signal.value);
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'prompt-api.request.stream',
-      value: payload ?? {},
-    });
+    this.dispatchBridgeRequest(PROMPT_API_BRIDGE_EVENTS.REQ_STREAM, payload ?? {});
   }
 
   private handleAppend(signal: Signal): void {
     const payload = this.extractPayload<PromptApiAppendPayload>(signal.value);
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'prompt-api.request.append',
-      value: payload ?? {},
+    this.dispatchBridgeRequest(PROMPT_API_BRIDGE_EVENTS.REQ_APPEND, payload ?? {});
+  }
+
+  private handleAbort(_signal: Signal): void {
+    this.dispatchBridgeRequest(PROMPT_API_BRIDGE_EVENTS.REQ_ABORT, {
+      timestamp: Date.now(),
     });
   }
 
-  private handleAbort(signal: Signal): void {
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'prompt-api.request.abort',
-      value: { timestamp: Date.now() },
+  private handleDestroy(_signal: Signal): void {
+    this.dispatchBridgeRequest(PROMPT_API_BRIDGE_EVENTS.REQ_DESTROY, {
+      timestamp: Date.now(),
     });
   }
 
-  private handleDestroy(signal: Signal): void {
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'prompt-api.request.destroy',
-      value: { timestamp: Date.now() },
-    });
+  // --- Encadenamiento Causal Reactivo (1 Decorador = 1 Pulso) ---
+
+  @onDispositionChanged<number>('bridgeRequestId')
+  private onBridgeRequestIdChanged(requestId?: number): void {
+    if (requestId && this.body?.pendingBridgeRequest) {
+      this.pulse(CommunicationSignalType.SET, this.body.pendingBridgeRequest);
+    }
+  }
+
+  @onDispositionChanged<number>('availabilityEventId')
+  private onAvailabilityEventIdChanged(eventId?: number): void {
+    if (eventId && this.body?.lastAvailabilityResult) {
+      this.pulse(SignalType.AVAILABILITY, this.body.lastAvailabilityResult);
+    }
+  }
+
+  @onDispositionChanged<number>('progressEventId')
+  private onProgressEventIdChanged(eventId?: number): void {
+    if (eventId && this.body?.lastProgressResult) {
+      this.pulse(SignalType.PROGRESS, this.body.lastProgressResult);
+    }
+  }
+
+  @onDispositionChanged<number>('sessionCreatedEventId')
+  private onSessionCreatedEventIdChanged(eventId?: number): void {
+    if (eventId && this.body?.lastSessionCreatedResult) {
+      this.pulse(SignalType.SESSION_CREATED, this.body.lastSessionCreatedResult);
+    }
+  }
+
+  @onDispositionChanged<number>('inferredEventId')
+  private onInferredEventIdChanged(eventId?: number): void {
+    if (eventId && this.body?.lastInferredResult) {
+      this.pulse(SignalType.INFERRED, this.body.lastInferredResult);
+    }
+  }
+
+  @onDispositionChanged<number>('streamedEventId')
+  private onStreamedEventIdChanged(eventId?: number): void {
+    if (eventId && this.body?.pendingStreamedResult) {
+      this.pulse(SignalType.STREAMED, this.body.pendingStreamedResult);
+    }
+  }
+
+  @onDispositionChanged<number>('quotaEventId')
+  private onQuotaEventIdChanged(eventId?: number): void {
+    if (eventId && this.body?.lastQuotaResult) {
+      this.pulse(SignalType.QUOTA, this.body.lastQuotaResult);
+    }
+  }
+
+  @onDispositionChanged<number>('errorEventId')
+  private onErrorEventIdChanged(eventId?: number): void {
+    if (eventId && this.body?.lastError) {
+      this.pulse(SignalType.ERROR, this.body.lastError);
+    }
   }
 }
 

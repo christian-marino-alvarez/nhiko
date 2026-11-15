@@ -40,6 +40,7 @@
 - **`voice.suitability`**: Reporte de compatibilidad y soporte del driver de voz.
 - **`voice.error`**: Notificación de errores del driver o del pipeline de voz.
 
-## Invariante 1 Handler = 1 Pulso y Fallback Automático
-- Cada handler comanda estrictamente un pulso hacia el driver catalogado o propaga un único pulso de respuesta hacia el bus reactivo.
-- Si Piper arroja un error (`piper.error`), `handlePiperError` actualiza la disposición (`driver: VoiceDriver.WEB_SPEECH`) y el decorador `@onDispositionEqual('driver', VoiceDriver.WEB_SPEECH)` conmuta y reconfigura Web Speech con `localOnly: true`, mientras `@onDispositionChanged('lastDriverError')` emite `voice.error` garantizando que ningún handler viole el invariante.
+## Invariante 1 Handler = 1 Pulso, Single Return y Estado `speaking`
+- Cada handler comanda estrictamente un pulso hacia el driver catalogado o muta `disposition` delegando en reactores `@onDisposition*` sin `return;` anticipados.
+- `handlePiperSpeaking` muta `{ speaking: true }` (disparando `@onDispositionEqual('speaking', true)` -> `voice.speaking`), mientras `handlePiperSpoken`, `handleDriverSpoken`, `handleDriverStopped`, `handlePiperError` y `handleDriverError` restablecen `{ speaking: false, paused: false }` junto a `lastSpoken` / `lastStopped` / `lastDriverError` para garantizar la emisión reactiva de `voice.speaking` en cada turno sucesivo.
+- Si Piper arroja un error (`piper.error`), `handlePiperError` actualiza la disposición (`speaking: false, driver: VoiceDriver.WEB_SPEECH, lastDriverError`) y el decorador `@onDispositionEqual('driver', VoiceDriver.WEB_SPEECH)` conmuta y reconfigura Web Speech con `localOnly: true`, mientras `@onDispositionChanged('lastDriverError')` emite `voice.error`.

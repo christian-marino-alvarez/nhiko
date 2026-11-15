@@ -62,6 +62,7 @@
 | `SignalType.APPEND` | `handleAppend` | `DataType.APPEND_PAYLOAD` | `promptApiAppendPayloadSchema` | Inyectar delta de contexto a la sesión activa |
 | `SignalType.ABORT` | `handleAbort` | `DataType.ABORT_PAYLOAD` | `promptApiAbortPayloadSchema` | Abortar inferencia o stream en curso cancelando el AbortController activo en LanguageModel |
 | `SignalType.DESTROY` | `handleDestroy` | `DataType.DESTROY_PAYLOAD` | `promptApiDestroyPayloadSchema` | Destruir la sesión activa de LanguageModel |
+| `CommunicationSignalType.CHANGED` | `handleCommunicationChanged` | `CommunicationDataType.CHANGED_PAYLOAD` | `changedPayloadSchema` | Recepción reactiva vía `@onStorageChanged` de peticiones/resultados puenteados entre Service Worker y Offscreen |
 
 ## Disposition Outputs (`outputs`)
 | Signal | DataType | Schema | Description |
@@ -84,19 +85,18 @@
 - `sessionLanguage`: `string`
 - `activeAbortController`: `AbortController | null`
 - `lastError`: `{ operation: string, message: string, code?: string }`
-- **Invariante Cero Variables de Clase y 1 Handler = 1 Pulso**: En cumplimiento estricto de la arquitectura UCA, ni `OffscreenPromptApiUca` ni `PromptApiUca` poseen propiedades o variables de instancia privadas; toda la data de estado (`progressEventId`, `sessionCreatedEventId`, `streamedEventId`, `activeSession`, `activeAbortController`, etc.) reside en `disposition.aim.body` y se muta mediante una única llamada atómica `this.updateDisposition`, delegando la emisión de `prompt-api.progress`, `prompt-api.session-created` y `prompt-api.streamed` a decoradores `@onDispositionChanged` sin mezclar `updateDisposition` y `this.pulse` en el mismo método.
+- **Invariante Cero Variables de Clase y 1 Handler = 1 Pulso**: En cumplimiento estricto de la arquitectura UCA, `OffscreenPromptApiUca`, `PromptApiUca` y `PagePromptApiUca` carecen de variables de instancia privadas (`private activeSession` eliminado en Pages); toda la data de estado (`availabilityEventId`, `progressEventId`, `sessionCreatedEventId`, `inferredEventId`, `streamedEventId`, `quotaEventId`, `errorEventId`, `bridgeRequestId`, `activeSession`, `activeAbortController`, etc.) reside en `disposition.aim.body` y se muta vía `this.updateDisposition`, delegando cada emisión (`prompt-api.*` y `communication.set`) a decoradores `@onDispositionChanged` independientes sin mezclar `updateDisposition` y `this.pulse`, y recibiendo eventos de Session Storage únicamente vía `CommunicationSignalType.CHANGED` + `@onStorageChanged` (cero `Communication.addSignalListener`).
 
 ## Scopes
 - **`./engine` (`PromptApiUca`)**:
   - Se ejecuta en el Service Worker (`Engine`).
   - Cataloga `Communication`.
-  - Despacha las peticiones a través de Communication Session Storage y escucha las respuestas reactivas.
+  - Despacha las peticiones (`prompt-api.request.*`) mediante `updateDisposition` -> `@onDispositionChanged('bridgeRequestId')` -> `communication.set`, y recibe las respuestas desde Offscreen exclusivamente vía `communication.changed` + `@onStorageChanged` en `disposition.inputs`.
 - **`./engine/offscreen` (`OffscreenPromptApiUca`)**:
   - Se ejecuta en el contexto DOM del documento offscreen con acceso nativo a `window.ai.languageModel`.
-  - Cataloga `Communication`.
-  - **Cola Web Streams de `append` (`ReadableStream` + `TransformStream` + `WritableStream`)**: `handleAppend` y `prompt-api.request.append` encolan peticiones en un `ReadableStream<PromptApiAppendPayload>` cuyo `TransformStream` descarta duplicados (`role + content`) y espera a que `activeSession` esté libre (sin `promptStreaming` activo) antes de ejecutar `activeSession.append(...)` en el `WritableStream` consumidor.
-  - **Gestión de `baseSession`, clonación (`clone()`) y monitoreo de cuota**: Mantiene una `baseSession` inmaculada (con `systemPrompt` + `initialPrompts`) y opera sobre un clon `activeSession`. Ante `create-session` con `cloneFromBase: true`, destruye la `activeSession` previa y clona instantáneamente desde `baseSession` sin re-parsear el prompt de sistema; con `resetBase: true` (cambio de fase Setup → Exploración) destruye ambas y crea una base limpia. Tras cada stream/`append` y ante eventos `quotaoverflow`/`contextoverflow`, inspecciona `inputUsage`/`inputQuota` y emite `prompt-api.quota` si `ratio >= 0.80` o hay overflow.
-  - Crea sesiones, monitorea el evento `downloadprogress` y ejecuta `prompt()` y `promptStreaming()`, soportando cancelación y aborto reactivo inmediato mediante `AbortController` nativo al recibir `prompt-api.abort`.
-  - Persiste y publica las respuestas en Session Storage y en su bus de señales.
+  - Cataloga `Communication` y recibe comandos puenteados del Service Worker vía `communication.changed` + `@onStorageChanged` (incluyendo `prompt-api.request.abort`).
+  - **Cola Web Streams de `append` (`ReadableStream` + `TransformStream` + `WritableStream`)**: `handleAppend` y `handleStorageAppend` encolan peticiones en un `ReadableStream<PromptApiAppendPayload>` cuyo `TransformStream` descarta duplicados (`role + content`) y espera a que `activeSession` esté libre (sin `promptStreaming` activo) antes de ejecutar `activeSession.append(...)` en el `WritableStream` consumidor.
+  - **Gestión de `baseSession`, clonación (`clone()`), `initialPrompts` con rol `'system'` y monitoreo de cuota**: Mantiene una `baseSession` inmaculada pasando siempre `{ role: 'system', content: payload.systemInstruction }` en `initialPrompts` (incluso sin turnos few-shot) para que Chrome no ignore `systemInstruction`, y opera sobre un clon `activeSession`. Ante `create-session` con `cloneFromBase: true`, destruye la `activeSession` previa y clona instantáneamente desde `baseSession`; con `resetBase: true` (cambio de fase Setup → Exploración) destruye ambas y crea una base limpia. Tras cada stream/`append` y ante eventos `quotaoverflow`/`contextoverflow`, inspecciona `inputUsage`/`inputQuota` y emite `prompt-api.quota` si `ratio >= 0.80` o hay overflow.
+  - Crea sesiones, monitorea el evento `downloadprogress` y ejecuta `prompt()` y `promptStreaming()`, soportando cancelación y aborto reactivo inmediato mediante `AbortController` nativo al recibir `prompt-api.abort`, y sincronizando sus señales serializables hacia `Communication` mediante decoradores `@onDispositionChanged` dedicados.
 - **`./pages` (`PagePromptApiUca`)**:
-  - Se ejecuta en páginas de extensión (Settings, Onboarding, Setup) con acceso directo al DOM.
+  - Se ejecuta en páginas de extensión (Settings, Onboarding, Setup) con acceso directo al DOM, almacenando `activeSession` y `activeAbortController` en `disposition.aim.body` y usando `@nhiko/capability-communication/pages`.

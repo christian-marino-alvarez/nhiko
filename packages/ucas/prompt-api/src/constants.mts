@@ -52,6 +52,17 @@ export const DataType = {
   ERROR_RESULT: 'prompt-api.error.result',
 } as const;
 
+export const PROMPT_API_BRIDGE_EVENTS = {
+  REQ_AVAILABILITY: 'prompt-api.request.check-availability',
+  REQ_DOWNLOAD: 'prompt-api.request.download',
+  REQ_CREATE_SESSION: 'prompt-api.request.create-session',
+  REQ_INFER: 'prompt-api.request.infer',
+  REQ_STREAM: 'prompt-api.request.stream',
+  REQ_APPEND: 'prompt-api.request.append',
+  REQ_ABORT: 'prompt-api.request.abort',
+  REQ_DESTROY: 'prompt-api.request.destroy',
+} as const;
+
 export const PROMPT_API_BRIDGE_KEYS = {
   REQ_AVAILABILITY: 'signal::prompt-api.request.check-availability',
   REQ_DOWNLOAD: 'signal::prompt-api.request.download',
@@ -73,9 +84,20 @@ export const PROMPT_API_BRIDGE_KEYS = {
 export const DEFAULT_PROMPT_API_BODY = {
   availability: PromptApiAvailability.NO,
   downloadProgress: 0,
+  availabilityEventId: 0,
+  progressEventId: 0,
+  sessionCreatedEventId: 0,
+  inferredEventId: 0,
+  quotaEventId: 0,
+  streamedEventId: 0,
+  errorEventId: 0,
+  bridgeRequestId: 0,
   activeSession: null,
+  baseSession: null,
   systemInstruction: undefined,
   initialPromptsSignature: undefined,
   sessionLanguage: undefined,
   activeAbortController: null,
+  isStreamingActive: false,
+  streamIdleResolvers: [],
 } as const;

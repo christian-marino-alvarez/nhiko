@@ -6,9 +6,16 @@ import {
 export { PromptApiAvailability };
 export type { PromptApiAvailabilityValue };
 
+export interface PromptApiBridgeRequest {
+  event: string;
+  value?: unknown;
+}
+
 export interface PromptApiBody {
   availability?: PromptApiAvailabilityValue;
   downloadProgress?: number;
+  availabilityEventId?: number;
+  lastAvailabilityResult?: PromptApiAvailabilityResult;
   progressEventId?: number;
   lastProgressResult?: PromptApiProgressResult;
   activeSession?: any;
@@ -18,15 +25,20 @@ export interface PromptApiBody {
   sessionLanguage?: string;
   sessionCreatedEventId?: number;
   lastSessionCreatedResult?: PromptApiSessionCreatedResult;
+  inferredEventId?: number;
+  lastInferredResult?: PromptApiInferredResult;
   quotaEventId?: number;
   lastQuotaResult?: PromptApiQuotaResult;
   streamedEventId?: number;
   pendingStreamedResult?: PromptApiStreamedResult;
+  errorEventId?: number;
+  bridgeRequestId?: number;
+  pendingBridgeRequest?: PromptApiBridgeRequest;
   activeAbortController?: AbortController | null;
   appendStreamController?: ReadableStreamDefaultController<PromptApiAppendPayload> | null;
   lastAppendKey?: string | null;
   isStreamingActive?: boolean;
-  streamIdleResolvers?: Array<() => void>;
+  streamIdleResolvers?: readonly (() => void)[];
   lastError?: PromptApiErrorResult;
 }
 

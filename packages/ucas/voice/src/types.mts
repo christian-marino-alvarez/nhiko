@@ -90,6 +90,10 @@ export interface VoiceBody {
   volume: number;
   speaking: boolean;
   paused: boolean;
+  /** Último resultado de locución completada; su cambio emite voice.spoken tras resetear speaking. */
+  lastSpoken?: VoiceSpokenPayload;
+  /** Último resultado de detención física; su cambio emite voice.stopped tras resetear speaking. */
+  lastStopped?: VoiceStoppedPayload;
   /** Último fallo del driver Piper; su cambio dispara voice.error hacia Assistant. */
   lastDriverError?: VoiceErrorPayload & { timestamp: number };
 }

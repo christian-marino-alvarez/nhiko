@@ -575,12 +575,21 @@ export class AssistantUca extends Uca<AssistantBody> {
     return DEFAULT_INITIAL_PROMPTS[normalized] ?? DEFAULT_INITIAL_PROMPTS.es ?? [];
   }
 
+  /** Returns true when a URL belongs to an injectable http(s) web page. */
+  protected isHttpUrl(url?: string): boolean {
+    const valid = Boolean(url && (url.startsWith('http://') || url.startsWith('https://')));
+    return valid;
+  }
+
   protected resolveResponseConstraint(lang?: string): Record<string, unknown> {
     let constraint: Record<string, unknown> = ASSISTANT_ONBOARDING_JSON_SCHEMA;
     if (this.body?.isExploring) {
       const normalized = (lang ?? DEFAULT_LANGUAGE).split('-')[0].toLowerCase();
       const navTools = DEFAULT_NAVIGATION_TOOLS[normalized] ?? DEFAULT_NAVIGATION_TOOLS.es;
-      const domTools = DEFAULT_DOM_TOOLS[normalized] ?? DEFAULT_DOM_TOOLS.es;
+      const hasActiveWebPage = this.isHttpUrl(this.body?.navigationSession?.currentUrl);
+      const domTools = hasActiveWebPage
+        ? (DEFAULT_DOM_TOOLS[normalized] ?? DEFAULT_DOM_TOOLS.es)
+        : [];
       constraint = buildAssistantResponseJsonSchema([...navTools, ...domTools]);
     }
     return constraint;
@@ -807,7 +816,7 @@ export class AssistantUca extends Uca<AssistantBody> {
   private handleNavigationSession(signal: Signal): void {
     const session = signal.value as NavigationSession | undefined;
     const url = session?.currentUrl ?? '';
-    if (url.startsWith('http://') || url.startsWith('https://')) {
+    if (this.isHttpUrl(url)) {
       this.updateDisposition({ navigationSession: session });
     }
   }

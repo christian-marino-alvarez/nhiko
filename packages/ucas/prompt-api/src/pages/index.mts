@@ -1,5 +1,6 @@
 import {
   Uca,
+  onDispositionChanged,
   type Cooky,
   type Disposition,
   type Signal,
@@ -8,12 +9,13 @@ import {
   Communication,
   SignalType as CommunicationSignalType,
   DataType as CommunicationDataType,
-} from '@nhiko/capability-communication/engine';
+} from '@nhiko/capability-communication/pages';
 import {
   __ID__,
   SignalType,
   DataType,
   PromptApiAvailability,
+  DEFAULT_PROMPT_API_BODY,
 } from '../constants.mjs';
 import {
   promptApiCheckAvailabilityPayloadSchema,
@@ -37,20 +39,22 @@ import type {
   PromptApiInferPayload,
   PromptApiStreamPayload,
   PromptApiAppendPayload,
+  PromptApiAvailabilityResult,
   PromptApiSessionCreatedResult,
+  PromptApiInferredResult,
   PromptApiStreamedResult,
+  PromptApiErrorResult,
 } from '../types.mjs';
 
 /**
  * Prompt API UCA para Pages (Extension Pages / Popup).
- * Ejecuta directamente Chrome Built-in AI en el contexto DOM del documento.
+ * Ejecuta directamente Chrome Built-in AI en el contexto DOM del documento
+ * respetando Cero Variables de Clase, Single Return y 1 Handler = 1 Pulso.
  */
 export class PagePromptApiUca extends Uca<PromptApiBody> {
   static readonly __ID__: string = `${__ID__}:page`;
   static readonly AIM: string =
     'Ejecutar LanguageModel directamente en páginas de extensión con DOM activo';
-
-  private activeSession: any = null;
 
   protected override catalog(): Cooky {
     return [
@@ -61,6 +65,7 @@ export class PagePromptApiUca extends Uca<PromptApiBody> {
   static override disposition: Disposition<PromptApiBody> = {
     aim: {
       description: PagePromptApiUca.AIM,
+      body: DEFAULT_PROMPT_API_BODY,
     },
     reactTo: [
       SignalType.CHECK_AVAILABILITY,
@@ -179,51 +184,81 @@ export class PagePromptApiUca extends Uca<PromptApiBody> {
     super(id);
   }
 
-  private async handleCheckAvailability(signal: Signal): Promise<void> {
+  private resolveLanguageModelApi(): any {
+    const ai = (globalThis as any).ai ?? (typeof window !== 'undefined' ? (window as any).ai : undefined);
+    return (globalThis as any).LanguageModel ?? ai?.languageModel;
+  }
+
+  private publishError(errRes: PromptApiErrorResult): void {
+    this.updateDisposition({
+      lastError: errRes,
+      errorEventId: (this.body?.errorEventId ?? 0) + 1,
+    });
+  }
+
+  private async handleCheckAvailability(_signal: Signal): Promise<void> {
     try {
-      const ai = (globalThis as any).ai ?? (typeof window !== 'undefined' ? (window as any).ai : undefined);
+      const lmApi = this.resolveLanguageModelApi();
       let availability: PromptApiAvailability = PromptApiAvailability.NO;
 
-      if (ai?.languageModel?.availability) {
-        const result = await ai.languageModel.availability();
-        if (result === 'readily') availability = PromptApiAvailability.READILY;
-        else if (result === 'after-download') availability = PromptApiAvailability.AFTER_DOWNLOAD;
+      if (lmApi?.availability) {
+        const result = await lmApi.availability();
+        if (result === 'readily' || result === 'available') {
+          availability = PromptApiAvailability.READILY;
+        } else if (result === 'after-download' || result === 'downloadable' || result === 'downloading') {
+          availability = PromptApiAvailability.AFTER_DOWNLOAD;
+        }
       }
 
-      this.pulse(SignalType.AVAILABILITY, {
+      const res: PromptApiAvailabilityResult = {
         availability,
         supported: availability !== PromptApiAvailability.NO,
         timestamp: Date.now(),
+      };
+
+      this.updateDisposition({
+        availability,
+        lastAvailabilityResult: res,
+        availabilityEventId: (this.body?.availabilityEventId ?? 0) + 1,
       });
     } catch (err: any) {
-      this.pulse(SignalType.ERROR, {
+      this.publishError({
         operation: 'check-availability',
         message: err?.message ?? 'Error verificando disponibilidad en Page',
       });
     }
   }
 
-  private async handleDownload(signal: Signal): Promise<void> {
+  private async handleDownload(_signal: Signal): Promise<void> {
     try {
-      const ai = (globalThis as any).ai ?? (typeof window !== 'undefined' ? (window as any).ai : undefined);
-      if (!ai?.languageModel?.create) {
+      const lmApi = this.resolveLanguageModelApi();
+      if (!lmApi?.create) {
         throw new Error('Chrome Built-in AI LanguageModel no está disponible');
       }
 
-      this.activeSession = await ai.languageModel.create({
+      const session = await lmApi.create({
         monitor: (m: any) => {
           m.addEventListener('downloadprogress', (e: any) => {
             const loaded = Number(e.loaded ?? 0);
             const total = Number(e.total ?? 1);
             const percentage = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
-            this.pulse(SignalType.PROGRESS, { loaded, total, percentage });
+            this.updateDisposition({
+              downloadProgress: percentage,
+              lastProgressResult: { loaded, total, percentage },
+              progressEventId: (this.body?.progressEventId ?? 0) + 1,
+            });
           });
         },
       });
 
-      this.pulse(SignalType.PROGRESS, { loaded: 100, total: 100, percentage: 100 });
+      this.updateDisposition({
+        activeSession: session,
+        downloadProgress: 100,
+        lastProgressResult: { loaded: 100, total: 100, percentage: 100 },
+        progressEventId: (this.body?.progressEventId ?? 0) + 1,
+      });
     } catch (err: any) {
-      this.pulse(SignalType.ERROR, {
+      this.publishError({
         operation: 'download',
         message: err?.message ?? 'Fallo al inicializar sesión en Page',
       });
@@ -234,131 +269,225 @@ export class PagePromptApiUca extends Uca<PromptApiBody> {
     const payload = this.extractPayload<PromptApiCreateSessionPayload>(signal.value);
     try {
       this.destroyActiveSession();
-      const lmApi =
-        (globalThis as any).LanguageModel ??
-        ((globalThis as any).ai ?? (typeof window !== 'undefined' ? (window as any).ai : undefined))?.languageModel;
+      const lmApi = this.resolveLanguageModelApi();
       if (!lmApi?.create) {
         throw new Error('Chrome Built-in AI LanguageModel no está disponible en este entorno');
       }
 
       const fewShotTurns = (payload?.initialPrompts ?? []).filter((m) => m.role !== 'system');
-      try {
-        this.activeSession = await lmApi.create({
-          systemPrompt: payload?.systemInstruction,
-          ...(fewShotTurns.length > 0 ? { initialPrompts: fewShotTurns } : {}),
-          temperature: payload?.temperature,
-          topK: payload?.topK,
-        });
-      } catch {
-        this.activeSession = await lmApi.create({
-          systemPrompt: payload?.systemInstruction,
+      const systemTurns = payload?.systemInstruction
+        ? [{ role: 'system' as const, content: payload.systemInstruction }]
+        : [];
+      const combinedInitialPrompts = [...systemTurns, ...fewShotTurns];
+
+      let session: any;
+      if (combinedInitialPrompts.length > 0) {
+        try {
+          session = await lmApi.create({
+            initialPrompts: combinedInitialPrompts,
+            temperature: payload?.temperature,
+            topK: payload?.topK,
+          });
+        } catch {
+          session = await lmApi.create({
+            systemPrompt: payload?.systemInstruction,
+            ...(fewShotTurns.length > 0 ? { initialPrompts: fewShotTurns } : {}),
+            temperature: payload?.temperature,
+            topK: payload?.topK,
+          });
+        }
+      } else {
+        session = await lmApi.create({
           temperature: payload?.temperature,
           topK: payload?.topK,
         });
       }
 
-      this.updateDisposition({ activeSession: true });
-      this.emitPageSessionCreated(payload?.requestId);
+      const sessionCreatedRes: PromptApiSessionCreatedResult = {
+        created: true,
+        timestamp: Date.now(),
+        requestId: payload?.requestId,
+      };
+
+      this.updateDisposition({
+        activeSession: session,
+        systemInstruction: payload?.systemInstruction,
+        sessionLanguage: payload?.language,
+        lastSessionCreatedResult: sessionCreatedRes,
+        sessionCreatedEventId: (this.body?.sessionCreatedEventId ?? 0) + 1,
+      });
     } catch (err: any) {
-      this.emitPageCreateSessionError(err, payload?.requestId);
+      this.publishError({
+        operation: 'create-session',
+        message: err?.message ?? 'Fallo al crear sesión en Page',
+        requestId: payload?.requestId,
+      });
     }
-  }
-
-  private emitPageSessionCreated(requestId?: string): void {
-    this.pulse(SignalType.SESSION_CREATED, {
-      created: true,
-      timestamp: Date.now(),
-      requestId,
-    });
-  }
-
-  private emitPageCreateSessionError(err: any, requestId?: string): void {
-    this.pulse(SignalType.ERROR, {
-      operation: 'create-session',
-      message: err?.message ?? 'Fallo al crear sesión en Page',
-      requestId,
-    });
   }
 
   private async handleInfer(signal: Signal): Promise<void> {
     const payload = this.extractPayload<PromptApiInferPayload>(signal.value);
-    if (!payload?.prompt) return;
+    if (payload?.prompt) {
+      try {
+        const session = this.body?.activeSession;
+        if (!session) {
+          throw new Error('No hay sesión activa para inferencia. Debe crearse previamente con CREATE_SESSION.');
+        }
 
-    try {
-      if (!this.activeSession) {
-        throw new Error('No hay sesión activa para inferencia. Debe crearse previamente con CREATE_SESSION.');
+        const text = await session.prompt(payload.prompt);
+        const inferredRes: PromptApiInferredResult = {
+          text,
+          requestId: payload.requestId,
+        };
+        this.updateDisposition({
+          lastInferredResult: inferredRes,
+          inferredEventId: (this.body?.inferredEventId ?? 0) + 1,
+        });
+      } catch (err: any) {
+        this.publishError({
+          operation: 'infer',
+          message: err?.message ?? 'Fallo en inferencia en Page',
+          requestId: payload.requestId,
+        });
       }
-
-      const text = await this.activeSession.prompt(payload.prompt);
-      this.pulse(SignalType.INFERRED, { text, requestId: payload.requestId });
-    } catch (err: any) {
-      this.pulse(SignalType.ERROR, {
-        operation: 'infer',
-        message: err?.message ?? 'Fallo en inferencia en Page',
-        requestId: payload.requestId,
-      });
     }
   }
 
   private async handleStream(signal: Signal): Promise<void> {
     const payload = this.extractPayload<PromptApiStreamPayload>(signal.value);
-    if (!payload?.prompt) return;
+    if (payload?.prompt) {
+      try {
+        const session = this.body?.activeSession;
+        if (!session) {
+          throw new Error('No hay sesión activa para streaming. Debe crearse previamente con CREATE_SESSION.');
+        }
 
-    try {
-      if (!this.activeSession) {
-        throw new Error('No hay sesión activa para streaming. Debe crearse previamente con CREATE_SESSION.');
+        if (this.body?.activeAbortController) {
+          try {
+            this.body.activeAbortController.abort();
+          } catch {
+            // Ignorar
+          }
+        }
+        const abortController = new AbortController();
+        const stream = session.promptStreaming(payload.prompt, { signal: abortController.signal });
+        const streamedRes: PromptApiStreamedResult = {
+          stream,
+          requestId: payload.requestId,
+        };
+
+        this.updateDisposition({
+          activeAbortController: abortController,
+          pendingStreamedResult: streamedRes,
+          streamedEventId: (this.body?.streamedEventId ?? 0) + 1,
+        });
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') {
+          this.publishError({
+            operation: 'stream',
+            message: err?.message ?? 'Fallo en streaming en Page',
+            requestId: payload.requestId,
+          });
+        }
       }
-
-      const stream = this.activeSession.promptStreaming(payload.prompt);
-      this.pulse(SignalType.STREAMED, {
-        stream,
-        requestId: payload.requestId,
-      });
-    } catch (err: any) {
-      this.pulse(SignalType.ERROR, {
-        operation: 'stream',
-        message: err?.message ?? 'Fallo en streaming en Page',
-        requestId: payload.requestId,
-      });
     }
   }
 
   private async handleAppend(signal: Signal): Promise<void> {
     const payload = this.extractPayload<PromptApiAppendPayload>(signal.value);
-    if (!payload?.content) return;
-    try {
-      if (!this.activeSession) {
-        throw new Error('No hay sesión activa para append. Debe crearse previamente con CREATE_SESSION.');
-      }
-      if (typeof this.activeSession.append === 'function') {
-        try {
-          await this.activeSession.append([{ role: payload.role ?? 'user', content: payload.content }]);
-        } catch {
-          await this.activeSession.append({ role: payload.role ?? 'user', content: payload.content });
+    if (payload?.content) {
+      try {
+        const session = this.body?.activeSession;
+        if (!session) {
+          throw new Error('No hay sesión activa para append. Debe crearse previamente con CREATE_SESSION.');
         }
+        if (typeof session.append === 'function') {
+          try {
+            await session.append([{ role: payload.role ?? 'user', content: payload.content }]);
+          } catch {
+            await session.append({ role: payload.role ?? 'user', content: payload.content });
+          }
+        }
+      } catch (err: any) {
+        console.warn('[PagePromptApi] Error en append:', err);
       }
-    } catch (err: any) {
-      console.warn('[PagePromptApi] Error en append:', err);
     }
   }
 
-  private handleAbort(signal: Signal): void {
-    // Abort logic
+  private handleAbort(_signal: Signal): void {
+    if (this.body?.activeAbortController) {
+      try {
+        this.body.activeAbortController.abort();
+      } catch {
+        // Ignorar
+      }
+      this.updateDisposition({ activeAbortController: null });
+    }
   }
 
   private destroyActiveSession(): void {
-    if (this.activeSession) {
+    const session = this.body?.activeSession;
+    if (session) {
       try {
-        this.activeSession.destroy?.();
+        session.destroy?.();
       } catch {
         // ignore
       }
-      this.activeSession = null;
+      this.updateDisposition({
+        activeSession: null,
+        activeAbortController: null,
+        systemInstruction: undefined,
+        sessionLanguage: undefined,
+      });
     }
   }
 
-  private handleDestroy(signal: Signal): void {
+  private handleDestroy(_signal: Signal): void {
     this.destroyActiveSession();
+  }
+
+  // --- Encadenamiento Causal Reactivo (1 Decorador = 1 Pulso) ---
+
+  @onDispositionChanged<number>('availabilityEventId')
+  private onAvailabilityEventIdChanged(eventId?: number): void {
+    if (eventId && this.body?.lastAvailabilityResult) {
+      this.pulse(SignalType.AVAILABILITY, this.body.lastAvailabilityResult);
+    }
+  }
+
+  @onDispositionChanged<number>('progressEventId')
+  private onProgressEventIdChanged(eventId?: number): void {
+    if (eventId && this.body?.lastProgressResult) {
+      this.pulse(SignalType.PROGRESS, this.body.lastProgressResult);
+    }
+  }
+
+  @onDispositionChanged<number>('sessionCreatedEventId')
+  private onSessionCreatedEventIdChanged(eventId?: number): void {
+    if (eventId && this.body?.lastSessionCreatedResult) {
+      this.pulse(SignalType.SESSION_CREATED, this.body.lastSessionCreatedResult);
+    }
+  }
+
+  @onDispositionChanged<number>('inferredEventId')
+  private onInferredEventIdChanged(eventId?: number): void {
+    if (eventId && this.body?.lastInferredResult) {
+      this.pulse(SignalType.INFERRED, this.body.lastInferredResult);
+    }
+  }
+
+  @onDispositionChanged<number>('streamedEventId')
+  private onStreamedEventIdChanged(eventId?: number): void {
+    if (eventId && this.body?.pendingStreamedResult) {
+      this.pulse(SignalType.STREAMED, this.body.pendingStreamedResult);
+    }
+  }
+
+  @onDispositionChanged<number>('errorEventId')
+  private onErrorEventIdChanged(eventId?: number): void {
+    if (eventId && this.body?.lastError) {
+      this.pulse(SignalType.ERROR, this.body.lastError);
+    }
   }
 }
 

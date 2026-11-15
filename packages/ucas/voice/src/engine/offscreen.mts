@@ -192,9 +192,9 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
     const payload = this.extractPayload<VoiceSetupPayload>(signal.value) ?? {};
     if (this.usesPiper) {
       this.pulse(PiperSignalType.PREPARE, { lang: payload.lang ?? this.body?.lang ?? DEFAULT_LANG });
-      return;
+    } else {
+      this.pulse(WebSpeechSignalType.SETUP, this.webSpeechConfig(payload));
     }
-    this.pulse(WebSpeechSignalType.SETUP, this.webSpeechConfig(payload));
   }
 
   public handleStream(signal: Signal): void {
@@ -202,9 +202,9 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
     if (this.usesPiper) {
       const stream = payload instanceof ReadableStream ? payload : payload?.stream;
       this.pulse(PiperSignalType.STREAM, { stream, lang: this.body?.lang ?? DEFAULT_LANG });
-      return;
+    } else {
+      this.pulse(WebSpeechSignalType.STREAM, payload);
     }
-    this.pulse(WebSpeechSignalType.STREAM, payload);
   }
 
   public handleSpeak(signal: Signal): void {
@@ -218,9 +218,9 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
         },
       });
       this.pulse(PiperSignalType.STREAM, { stream, lang: payload?.lang ?? this.body?.lang ?? DEFAULT_LANG });
-      return;
+    } else {
+      this.pulse(WebSpeechSignalType.SPEAK, payload);
     }
-    this.pulse(WebSpeechSignalType.SPEAK, payload);
   }
 
   public handleStop(_signal: Signal): void {
@@ -238,9 +238,9 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
   public handleCheckSuitability(_signal: Signal): void {
     if (this.usesPiper) {
       this.pulse(PiperSignalType.CHECK_SUITABILITY, { lang: this.body?.lang ?? DEFAULT_LANG });
-      return;
+    } else {
+      this.pulse(WebSpeechSignalType.CHECK_SUITABILITY, {});
     }
-    this.pulse(WebSpeechSignalType.CHECK_SUITABILITY, {});
   }
 
   // --------------------------------------------------
@@ -263,13 +263,28 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
 
   public handleDriverSpoken(signal: Signal): void {
     const payload = this.extractPayload<VoiceSpokenPayload>(signal.value);
-    this.pulse(SignalType.SPOKEN, payload);
+    const response: VoiceSpokenPayload = {
+      text: payload?.text ?? '',
+      voice: payload?.voice,
+      lang: payload?.lang ?? this.body?.lang ?? DEFAULT_LANG,
+      durationMs: payload?.durationMs ?? 0,
+      timestamp: payload?.timestamp ?? Date.now(),
+    };
+    this.updateDisposition({
+      speaking: false,
+      paused: false,
+      lastSpoken: response,
+    });
   }
 
   public handleDriverStopped(signal: Signal): void {
     const payload = this.extractPayload<any>(signal.value) ?? {};
     const response: VoiceStoppedPayload = { timestamp: payload.timestamp ?? Date.now() };
-    this.pulse(SignalType.STOPPED, response);
+    this.updateDisposition({
+      speaking: false,
+      paused: false,
+      lastStopped: response,
+    });
   }
 
   public handleDriverPaused(signal: Signal): void {
@@ -298,7 +313,15 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
 
   public handleDriverError(signal: Signal): void {
     const payload = this.extractPayload<VoiceErrorPayload>(signal.value);
-    this.pulse(SignalType.ERROR, payload);
+    this.updateDisposition({
+      speaking: false,
+      paused: false,
+      lastDriverError: {
+        error: payload?.error ?? 'Error desconocido en driver de voz',
+        code: payload?.code ?? 'voice.error',
+        timestamp: Date.now(),
+      },
+    });
   }
 
   // --------------------------------------------------
@@ -379,13 +402,19 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
       durationMs: piperPayload.durationMs ?? 0,
       timestamp: piperPayload.timestamp ?? Date.now(),
     };
-    this.pulse(SignalType.SPOKEN, response);
+    this.updateDisposition({
+      speaking: false,
+      paused: false,
+      lastSpoken: response,
+    });
   }
 
   /** Fallo de Piper: conmuta al respaldo Web Speech (sin pulso; lo emiten los reactores de disposición). */
   public handlePiperError(signal: Signal): void {
     const piperPayload = this.extractPayload<any>(signal.value) ?? {};
     this.updateDisposition({
+      speaking: false,
+      paused: false,
       driver: VoiceDriver.WEB_SPEECH,
       lastDriverError: {
         error: piperPayload.error ?? 'Error desconocido en Piper',
@@ -399,6 +428,22 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
   // Reactores de disposición (1 Pulso cada uno)
   // --------------------------------------------------
 
+  /** Emite voice.spoken tras restablecer speaking: false para habilitar el siguiente voice.speaking. */
+  @onDispositionChanged<VoiceSpokenPayload | undefined>('lastSpoken')
+  private onSpokenRecorded(spoken: VoiceSpokenPayload | undefined): void {
+    if (spoken) {
+      this.pulse(SignalType.SPOKEN, spoken);
+    }
+  }
+
+  /** Emite voice.stopped tras restablecer speaking: false. */
+  @onDispositionChanged<VoiceStoppedPayload | undefined>('lastStopped')
+  private onStoppedRecorded(stopped: VoiceStoppedPayload | undefined): void {
+    if (stopped) {
+      this.pulse(SignalType.STOPPED, stopped);
+    }
+  }
+
   /** Al activarse el respaldo se configura Web Speech, que responderá con voice.setup-completed. */
   @onDispositionEqual('driver', VoiceDriver.WEB_SPEECH)
   private onFallbackToWebSpeech(): void {
@@ -410,9 +455,10 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
   @onDispositionChanged('lastDriverError')
   private onDriverErrorRecorded(): void {
     const lastError = this.body?.lastDriverError;
-    if (!lastError) return;
-    const response: VoiceErrorPayload = { error: lastError.error, code: lastError.code };
-    this.pulse(SignalType.ERROR, response);
+    if (lastError) {
+      const response: VoiceErrorPayload = { error: lastError.error, code: lastError.code };
+      this.pulse(SignalType.ERROR, response);
+    }
   }
 }
 

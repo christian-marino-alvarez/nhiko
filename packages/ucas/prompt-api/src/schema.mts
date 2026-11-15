@@ -111,13 +111,38 @@ export const promptApiErrorResultSchema = z.object({
   requestId: z.string().optional(),
 });
 
+export const promptApiBridgeRequestSchema = z.object({
+  event: z.string().min(1),
+  value: z.unknown().optional(),
+});
+
 export const promptApiBodySchema = z.object({
   availability: promptApiAvailabilitySchema.optional(),
   downloadProgress: z.number().optional(),
+  availabilityEventId: z.number().optional(),
+  lastAvailabilityResult: promptApiAvailabilityResultSchema.optional(),
+  progressEventId: z.number().optional(),
+  lastProgressResult: promptApiProgressResultSchema.optional(),
   activeSession: z.any().optional(),
+  baseSession: z.any().optional(),
   systemInstruction: z.string().optional(),
   initialPromptsSignature: z.string().optional(),
   sessionLanguage: z.string().optional(),
+  sessionCreatedEventId: z.number().optional(),
+  lastSessionCreatedResult: promptApiSessionCreatedResultSchema.optional(),
+  inferredEventId: z.number().optional(),
+  lastInferredResult: promptApiInferredResultSchema.optional(),
+  quotaEventId: z.number().optional(),
+  lastQuotaResult: promptApiQuotaResultSchema.optional(),
+  streamedEventId: z.number().optional(),
+  pendingStreamedResult: promptApiStreamedResultSchema.optional(),
+  errorEventId: z.number().optional(),
+  bridgeRequestId: z.number().optional(),
+  pendingBridgeRequest: promptApiBridgeRequestSchema.optional(),
   activeAbortController: z.custom<AbortController | null>().optional(),
+  appendStreamController: z.any().optional(),
+  lastAppendKey: z.string().nullable().optional(),
+  isStreamingActive: z.boolean().optional(),
+  streamIdleResolvers: z.array(z.any()).optional(),
   lastError: promptApiErrorResultSchema.optional(),
 });
