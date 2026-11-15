@@ -882,8 +882,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
         const isTabOpening =
           tool === 'open_tab' ||
           tool === 'new_tab' ||
-          tool === 'open' ||
-          params.newTab === true;
+          tool === 'open';
 
         const isNavigation =
           tool === 'navigate' ||

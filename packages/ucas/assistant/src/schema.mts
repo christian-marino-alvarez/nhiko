@@ -351,6 +351,7 @@ export function buildAssistantResponseJsonSchema(
       },
       actions: {
         type: 'array',
+        maxItems: 3,
         items: actionsItemsSchema,
       },
     },
