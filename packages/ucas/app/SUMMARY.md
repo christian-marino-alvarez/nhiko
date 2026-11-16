@@ -13,7 +13,8 @@
 - `Communication` (`@nhiko/capability-communication/engine`)
 - `EngineRuntime` (`@nhiko/capability-runtime/engine`)
 - `EngineNavigationUca` (`@nhiko/uca-navigation/engine`)
-- `EngineDom` (`@nhiko/capability-dom/engine`)
+- `EnginePageInteractionUca` (`@nhiko/uca-page-interaction/engine`)
+- `EngineUserDataUca` (`@nhiko/uca-user-data/engine`)
 
 ### In Pages context (`PageAppUca` in `src/pages/index.mts`):
 - `Browser` (`@nhiko/capability-browser/page`)

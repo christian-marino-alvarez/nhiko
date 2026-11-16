@@ -19,7 +19,7 @@
 - `SignalType.DOWNLOAD` = `"llm.download"`
 - `SignalType.CREATE_SESSION` = `"llm.create-session"` (crear explícitamente la sesión del modelo de lenguaje, con soporte de `isolatedBridge: true` para instancias técnicas sin colisionar en Session Storage)
 - `SignalType.INFER` = `"llm.infer"` (despacha inferencias puntuales hacia `prompt-api.infer` con soporte de `useFreshClone: true`, `responseConstraint` y `omitResponseConstraintInput`)
-- `SignalType.STREAM` = `"llm.stream"` (recibe exclusivamente `ReadableStream` de entrada propagando `initialPrompts`, `systemInstruction`, `temperature: 0.62`, `topK: 30` y `responseConstraint` hacia PromptApi con aborto reactivo de streams previos en curso ante nuevos chunks finales)
+- `SignalType.STREAM` = `"llm.stream"` (recibe exclusivamente `ReadableStream` de entrada propagando `initialPrompts`, `systemInstruction`, `temperature: 0.62`, `topK: 30`, `responseConstraint` y `expectIntent` hacia PromptApi y StreamTransformer con aborto reactivo de streams previos en curso ante nuevos chunks finales)
 - `SignalType.APPEND` = `"llm.append"` (inyectar contenido directamente en el contexto del modelo sin disparar inferencia delegando en `prompt-api.append`)
 - `SignalType.TOOL_RESULT` = `"llm.tool-result"`
 - `SignalType.CANCEL` = `"llm.cancel"`

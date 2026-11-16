@@ -18,5 +18,5 @@
 - `SignalType.ERROR` = `"summarizer.error"` (`{ operation, message, requestId? }`)
 
 ## Implementation (`OffscreenSummarizer`)
-- Encapsula `globalThis.Summarizer` (`availability`, `create`, `summarize`) y `self.ai.summarizer` con fallback extractivo automático (`DEFAULT_SUMMARIZER_MAX_FALLBACK_CHARS`) si la API nativa no está disponible.
+- Encapsula `globalThis.Summarizer` (`availability === 'available' | 'readily'`, `create`, `summarize`) y `self.ai.summarizer` con fallback extractivo automático (`DEFAULT_SUMMARIZER_MAX_FALLBACK_CHARS`, conservando el tramo inicial para resúmenes DOM `requestId: 'dom-*'` y el tramo reciente para sesiones conversacionales) si la API nativa no está lista o disponible, propagando `requestId` tanto en `summarizer.summarized` como en `summarizer.error`.
 - Cumple `1 Handler = 1 Pulso`, `Single Return`, cero variables de clase (instancia nativa almacenada en `WeakMap<OffscreenSummarizer, ChromeSummarizerInstance>`) y `constants.mts` 100% libre de funciones.

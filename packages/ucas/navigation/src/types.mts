@@ -1,9 +1,12 @@
 import { z } from 'zod';
 import {
+  navigationPhaseSchema,
   navigationBodySchema,
   navigationHistoryEntrySchema,
   navigationTabSummarySchema,
   navigationSessionSchema,
+  navigationChangedSchema,
+  navigationGetDomSchema,
   navigationErrorSchema,
   navigationNavigateSchema,
   navigationSearchSchema,
@@ -13,12 +16,20 @@ import {
   navigationOpenSchema,
   navigationCloseSchema,
   navigationFocusSchema,
+  navigationDuplicateSchema,
+  navigationMoveSchema,
+  navigationGroupSchema,
+  navigationUngroupSchema,
+  navigationDiscardSchema,
   navigationGetSessionSchema,
+  navigationGetTabsSchema,
+  navigationGetWindowsSchema,
   navigationGetHistorySchema,
   navigationClearHistorySchema,
   navigationNavigatedSchema,
   navigationLoadedSchema,
   navigationRecordedSchema,
+  navigationTabsResultSchema,
   navigationHistorySchema,
   navigationHistoryClearedSchema,
   navigationOpenedSchema,
@@ -37,13 +48,25 @@ export const SignalType = {
   OPEN: 'navigation.open',
   CLOSE: 'navigation.close',
   FOCUS: 'navigation.focus',
+  DUPLICATE: 'navigation.duplicate',
+  MOVE: 'navigation.move',
+  GROUP: 'navigation.group',
+  UNGROUP: 'navigation.ungroup',
+  DISCARD: 'navigation.discard',
   GET_SESSION: 'navigation.get-session',
+  GET_DOM: 'navigation.get-dom',
+  GET_TABS: 'navigation.get-tabs',
+  GET_WINDOWS: 'navigation.get-windows',
   GET_HISTORY: 'navigation.get-history',
   CLEAR_HISTORY: 'navigation.clear-history',
+  CALL: 'navigation.call',
+
+  CHANGED: 'navigation.changed',
   NAVIGATED: 'navigation.navigated',
   LOADED: 'navigation.loaded',
   RECORDED: 'navigation.recorded',
   SESSION: 'navigation.session',
+  TABS: 'navigation.tabs',
   HISTORY: 'navigation.history',
   HISTORY_CLEARED: 'navigation.history-cleared',
   OPENED: 'navigation.opened',
@@ -65,15 +88,27 @@ export const DataType = {
   OPEN_PAYLOAD: 'navigation.open.payload',
   CLOSE_PAYLOAD: 'navigation.close.payload',
   FOCUS_PAYLOAD: 'navigation.focus.payload',
+  DUPLICATE_PAYLOAD: 'navigation.duplicate.payload',
+  MOVE_PAYLOAD: 'navigation.move.payload',
+  GROUP_PAYLOAD: 'navigation.group.payload',
+  UNGROUP_PAYLOAD: 'navigation.ungroup.payload',
+  DISCARD_PAYLOAD: 'navigation.discard.payload',
   GET_SESSION_PAYLOAD: 'navigation.get-session.payload',
+  GET_DOM_PAYLOAD: 'navigation.get-dom.payload',
+  GET_TABS_PAYLOAD: 'navigation.get-tabs.payload',
+  GET_WINDOWS_PAYLOAD: 'navigation.get-windows.payload',
   GET_HISTORY_PAYLOAD: 'navigation.get-history.payload',
   CLEAR_HISTORY_PAYLOAD: 'navigation.clear-history.payload',
+  CALL_PAYLOAD: 'navigation.call.payload',
+
+  CHANGED_EVENT: 'navigation.changed.event',
   NAVIGATED_RESULT: 'navigation.navigated.result',
   LOADED_EVENT: 'navigation.loaded.event',
   LOADED_RESULT: 'navigation.loaded.result',
   RECORDED_EVENT: 'navigation.recorded.event',
   SESSION_SNAPSHOT: 'navigation.session.snapshot',
   SESSION_RESULT: 'navigation.session.result',
+  TABS_RESULT: 'navigation.tabs.result',
   HISTORY_RESULT: 'navigation.history.result',
   HISTORY_CLEARED_RESULT: 'navigation.history-cleared.result',
   OPENED_RESULT: 'navigation.opened.result',
@@ -85,10 +120,13 @@ export const DataType = {
 
 export type NavigationDataType = (typeof DataType)[keyof typeof DataType];
 
+export type NavigationPhase = z.infer<typeof navigationPhaseSchema>;
 export type NavigationBody = z.infer<typeof navigationBodySchema>;
 export type NavigationHistoryEntry = z.infer<typeof navigationHistoryEntrySchema>;
 export type NavigationTabSummary = z.infer<typeof navigationTabSummarySchema>;
 export type NavigationSession = z.infer<typeof navigationSessionSchema>;
+export type NavigationChangedPayload = z.infer<typeof navigationChangedSchema>;
+export type NavigationGetDomPayload = z.infer<typeof navigationGetDomSchema>;
 export type NavigationError = z.infer<typeof navigationErrorSchema>;
 
 export type NavigationNavigatePayload = z.infer<typeof navigationNavigateSchema>;
@@ -99,13 +137,21 @@ export type NavigationReloadPayload = z.infer<typeof navigationReloadSchema>;
 export type NavigationOpenPayload = z.infer<typeof navigationOpenSchema>;
 export type NavigationClosePayload = z.infer<typeof navigationCloseSchema>;
 export type NavigationFocusPayload = z.infer<typeof navigationFocusSchema>;
+export type NavigationDuplicatePayload = z.infer<typeof navigationDuplicateSchema>;
+export type NavigationMovePayload = z.infer<typeof navigationMoveSchema>;
+export type NavigationGroupPayload = z.infer<typeof navigationGroupSchema>;
+export type NavigationUngroupPayload = z.infer<typeof navigationUngroupSchema>;
+export type NavigationDiscardPayload = z.infer<typeof navigationDiscardSchema>;
 export type NavigationGetSessionPayload = z.infer<typeof navigationGetSessionSchema>;
+export type NavigationGetTabsPayload = z.infer<typeof navigationGetTabsSchema>;
+export type NavigationGetWindowsPayload = z.infer<typeof navigationGetWindowsSchema>;
 export type NavigationGetHistoryPayload = z.infer<typeof navigationGetHistorySchema>;
 export type NavigationClearHistoryPayload = z.infer<typeof navigationClearHistorySchema>;
 
 export type NavigationNavigatedResult = z.infer<typeof navigationNavigatedSchema>;
 export type NavigationLoadedEvent = z.infer<typeof navigationLoadedSchema>;
 export type NavigationRecordedEvent = z.infer<typeof navigationRecordedSchema>;
+export type NavigationTabsResult = z.infer<typeof navigationTabsResultSchema>;
 export type NavigationHistoryPayload = z.infer<typeof navigationHistorySchema>;
 export type NavigationHistoryClearedResult = z.infer<typeof navigationHistoryClearedSchema>;
 export type NavigationOpenedResult = z.infer<typeof navigationOpenedSchema>;
@@ -113,44 +159,3 @@ export type NavigationClosedResult = z.infer<typeof navigationClosedSchema>;
 export type NavigationFocusedResult = z.infer<typeof navigationFocusedSchema>;
 export type NavigationReloadedResult = z.infer<typeof navigationReloadedSchema>;
 export type NavigationToolDefinition = z.infer<typeof navigationToolDefinitionSchema>;
-
-export interface NavigationIntentPayload {
-  proposito: string;
-  intencion: string;
-  context: string;
-  timestamp?: number;
-}
-
-export interface NavigationDispatchedAction {
-  callId: string;
-  name: string;
-  args: Record<string, unknown>;
-}
-
-export interface OffscreenNavigationBody extends NavigationBody {
-  llmSessionReady?: boolean;
-  llmCreateSessionId?: number;
-  llmInferRequestId?: number;
-  pendingInferPrompt?: string;
-  pendingInferConstraint?: Record<string, unknown>;
-  cancelLlmEventId?: number;
-  activeIntent?: NavigationIntentPayload | null;
-  queuedIntent?: NavigationIntentPayload | null;
-  lastProcessedIntentSignature?: string;
-  pageCatalog?: Record<string, unknown> | null;
-  pendingActions?: NavigationDispatchedAction[];
-  actionDispatchId?: number;
-  awaitingPageFeedback?: boolean;
-  actionStartedUrl?: string;
-  requiresNavigationLoad?: boolean;
-  expectedNavigationKind?: 'search' | 'navigate' | 'back' | 'any';
-  expectedTargetHost?: string;
-  dispatchedActionCount?: number;
-  pageReadyEventId?: number;
-  pendingPageReadyPayload?: Record<string, unknown> | null;
-  lastFeedbackSignature?: string;
-  allowNewTab?: boolean;
-  needsDomRefresh?: boolean;
-  domRefreshCallId?: number;
-  pendingDomRefreshPayload?: Record<string, unknown> | null;
-}

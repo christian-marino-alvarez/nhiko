@@ -9,7 +9,7 @@ import {
   SignalType,
   DataType,
 } from '../constants.mjs';
-import { createJsonStreamDemux } from '../json-demux.mjs';
+import { createJsonStreamDemux, type JsonDemuxCancelReason } from '../json-demux.mjs';
 import {
   streamTransformerPayloadSchema,
   streamTransformerTransformedResultSchema,
@@ -70,6 +70,7 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
   private createTransformedStream(
     sourceStream: ReadableStream<string> | AsyncIterable<string>,
     completionSignal?: AbortSignal,
+    getCancelReason?: () => JsonDemuxCancelReason,
   ): ReadableStream<string> {
     let cancelUpstream: ((reason?: unknown) => Promise<void>) | null = null;
     return new ReadableStream<string>({
@@ -102,7 +103,9 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
               await reader.cancel(reason).catch(() => {});
             };
             const onCompleteAbort = () => {
-              void cancelUpstream?.('JSON_COMPLETE');
+              const reason = getCancelReason ? getCancelReason() : 'JSON_COMPLETE';
+              safeClose();
+              void cancelUpstream?.(reason);
             };
             completionSignal?.addEventListener('abort', onCompleteAbort, { once: true });
             try {
@@ -146,9 +149,11 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
     if (payload?.stream) {
       const streamId = payload.streamId ?? this.body?.activeStreamId ?? 'default';
       const completionController = new AbortController();
+      let cancelReason: JsonDemuxCancelReason = 'JSON_COMPLETE';
       const transformedStream = this.createTransformedStream(
         payload.stream,
         completionController.signal,
+        () => cancelReason,
       );
 
       // Descomponer incrementalmente el stream estructurado ({ speech, chat, actions, intent })
@@ -156,7 +161,11 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
       const demux = createJsonStreamDemux(
         streamForDemux,
         undefined,
-        () => completionController.abort(),
+        (reason) => {
+          cancelReason = reason;
+          completionController.abort();
+        },
+        { expectIntent: payload.expectIntent },
       );
 
       this.pulse(SignalType.TRANSFORMED, {

@@ -1,33 +1,19 @@
 import {
   onDispositionChanged,
-  type Cooky,
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
-import { onStorageChanged } from '@nhiko/capability-communication/decorators';
-import {
-  SignalType as CommunicationSignalType,
-  DataType as CommunicationDataType,
-} from '@nhiko/capability-communication/types';
 import { Dom } from '../base.mts';
 import {
   SignalType,
   DataType,
   type DomBody,
-  type ClickInput,
-  type FillInput,
-  type SelectInput,
-  type FilterInput,
-  type InspectInput,
-  type ScrollInput,
   type ClickResult,
   type FillResult,
   type SelectResult,
   type FilterResult,
-  type InspectResult,
   type DomError,
   type PageActionCatalog,
-  type DomPendingAssistantAction,
 } from '../types.mts';
 import {
   clickInputSchema,
@@ -36,9 +22,7 @@ import {
   filterInputSchema,
   inspectInputSchema,
   scrollInputSchema,
-  pageActionCatalogSchema,
   extractDomCatalogInPage,
-  parseDomAssistantCall,
 } from '../schema.mts';
 import { DEFAULT_DOM_BODY } from '../constants.mts';
 
@@ -71,15 +55,8 @@ export class EngineDom extends Dom {
       SignalType.FILTER,
       SignalType.INSPECT,
       SignalType.SCROLL,
-      CommunicationSignalType.CHANGED,
     ],
     inputs: [
-      {
-        signal: CommunicationSignalType.CHANGED,
-        type: CommunicationDataType.CHANGED_PAYLOAD,
-        description: 'Recibir llamadas de herramientas y cambios de navegación desde Session Storage',
-        handler: EngineDom.prototype.handleCommunicationChanged,
-      },
       {
         signal: SignalType.CLICK,
         type: DataType.CLICK,
@@ -157,8 +134,28 @@ export class EngineDom extends Dom {
         type: DataType.ERROR,
       },
       {
-        signal: CommunicationSignalType.SET,
-        type: 'communication.set.payload',
+        signal: SignalType.CLICK,
+        type: DataType.CLICK,
+      },
+      {
+        signal: SignalType.FILL,
+        type: DataType.FILL,
+      },
+      {
+        signal: SignalType.SELECT,
+        type: DataType.SELECT,
+      },
+      {
+        signal: SignalType.FILTER,
+        type: DataType.FILTER,
+      },
+      {
+        signal: SignalType.INSPECT,
+        type: DataType.INSPECT,
+      },
+      {
+        signal: SignalType.SCROLL,
+        type: DataType.SCROLL,
       },
     ],
   };
@@ -173,35 +170,65 @@ export class EngineDom extends Dom {
   }
 
   private resolvePayload(value: unknown): unknown {
-    if (value && typeof value === 'object' && 'value' in value) {
-      return (value as { value: unknown }).value;
-    }
-    return value;
+    const resolved =
+      value && typeof value === 'object' && 'value' in value
+        ? (value as { value: unknown }).value
+        : value;
+    return resolved;
+  }
+
+  private isWebTabUrl(url?: string): boolean {
+    const valid = Boolean(url && (url.startsWith('http://') || url.startsWith('https://')));
+    return valid;
   }
 
   private async resolveTargetTabId(requestedTabId?: number): Promise<number> {
-    if (typeof requestedTabId === 'number' && requestedTabId > 0) {
-      return requestedTabId;
-    }
     const api = extensionApi();
-    const tabs = await api.tabs.query({ active: true, lastFocusedWindow: true });
-    if (tabs.length > 0 && typeof tabs[0].id === 'number') {
-      return tabs[0].id;
+    let tabId: number | undefined;
+
+    if (typeof requestedTabId === 'number' && requestedTabId > 0) {
+      const explicitTab = await api.tabs.get(requestedTabId).catch(() => undefined);
+      if (explicitTab && typeof explicitTab.id === 'number' && this.isWebTabUrl(explicitTab.url)) {
+        tabId = explicitTab.id;
+      }
     }
-    const allActive = await api.tabs.query({ active: true });
-    if (allActive.length > 0 && typeof allActive[0].id === 'number') {
-      return allActive[0].id;
+
+    if (typeof tabId !== 'number') {
+      const focusedActive = await api.tabs.query({ active: true, lastFocusedWindow: true });
+      const focusedWeb = focusedActive.find((t: any) => typeof t.id === 'number' && this.isWebTabUrl(t.url));
+      if (focusedWeb) {
+        tabId = focusedWeb.id;
+      } else {
+        const allActive = await api.tabs.query({ active: true });
+        const activeWeb = allActive.find((t: any) => typeof t.id === 'number' && this.isWebTabUrl(t.url));
+        if (activeWeb) {
+          tabId = activeWeb.id;
+        } else {
+          const allTabs = await api.tabs.query({});
+          const webTabs = allTabs
+            .filter((t: any) => typeof t.id === 'number' && this.isWebTabUrl(t.url))
+            .sort((a: any, b: any) => Number(b.lastAccessed ?? 0) - Number(a.lastAccessed ?? 0));
+          if (webTabs.length > 0) {
+            tabId = webTabs[0].id;
+          }
+        }
+      }
     }
-    throw new Error('No active browser tab found for DOM execution');
+
+    if (typeof tabId !== 'number') {
+      throw new Error('No active http(s) browser tab found for DOM execution');
+    }
+    return tabId;
   }
 
-  private fail(operation: string, error: unknown): void {
+  private buildErrorPatch(operation: string, error: unknown): Partial<DomBody> {
     const message = error instanceof Error ? error.message : String(error);
     console.warn(`[EngineDom] ⚠️ Fallo en ${operation}:`, message);
-    this.updateDisposition({
+    return {
       status: 'error',
+      inFlightInspectUrl: undefined,
       lastError: `${operation}::${message}`,
-    });
+    };
   }
 
   @onDispositionChanged<string | undefined>('lastError')
@@ -217,302 +244,469 @@ export class EngineDom extends Dom {
     }
   }
 
+  @onDispositionChanged<number | undefined>('clickedEventId')
+  private onClickedEventIdChanged(eventId: number | undefined): void {
+    if (eventId && this.body?.lastClicked) {
+      this.pulse(SignalType.CLICKED, this.body.lastClicked);
+    }
+  }
+
+  @onDispositionChanged<number | undefined>('filledEventId')
+  private onFilledEventIdChanged(eventId: number | undefined): void {
+    if (eventId && this.body?.lastFilled) {
+      this.pulse(SignalType.FILLED, this.body.lastFilled);
+    }
+  }
+
+  @onDispositionChanged<number | undefined>('selectedEventId')
+  private onSelectedEventIdChanged(eventId: number | undefined): void {
+    if (eventId && this.body?.lastSelected) {
+      this.pulse(SignalType.SELECTED, this.body.lastSelected);
+    }
+  }
+
+  @onDispositionChanged<number | undefined>('filteredEventId')
+  private onFilteredEventIdChanged(eventId: number | undefined): void {
+    if (eventId && this.body?.lastFiltered) {
+      this.pulse(SignalType.FILTERED, this.body.lastFiltered);
+    }
+  }
+
+  @onDispositionChanged<number | undefined>('scrolledEventId')
+  private onScrolledEventIdChanged(eventId: number | undefined): void {
+    if (eventId && this.body?.lastScrolled) {
+      this.pulse(SignalType.SCROLLED, this.body.lastScrolled);
+    }
+  }
+
+  @onDispositionChanged<{ tabId: number; beforeUrl?: string; sequenceId: number } | undefined>(
+    'postActionInspectRequest',
+  )
+  private onPostActionInspectRequestChanged(
+    req: { tabId: number; beforeUrl?: string; sequenceId: number } | undefined,
+  ): void {
+    if (req) {
+      this.pulse(SignalType.INSPECT, {
+        tabId: req.tabId,
+        beforeUrl: req.beforeUrl,
+        delayMs: 500,
+        trigger: 'dom-action',
+      });
+    }
+  }
+
   private handleClick(signal: Signal): void {
     const parsed = clickInputSchema.safeParse(this.resolvePayload(signal.value));
-    if (!parsed.success) {
-      this.fail('dom.click', parsed.error);
-      return;
-    }
-    const input = parsed.data;
-
     void (async () => {
-      try {
-        const api = extensionApi();
-        const tabId = await this.resolveTargetTabId(input.tabId);
+      let patch: Partial<DomBody>;
+      if (!parsed.success) {
+        patch = this.buildErrorPatch('dom.click', parsed.error);
+      } else {
+        const input = parsed.data;
+        try {
+          const api = extensionApi();
+          const tabId = await this.resolveTargetTabId(input.tabId);
+          const beforeUrl = (await api.tabs.get(tabId).catch(() => undefined))?.url;
+          console.log(
+            `[NavWorkflow] 3. EXEC | tool=click_element | tab=${tabId} | args=${JSON.stringify({
+              selector: input.selector,
+              text: input.text,
+              role: input.role,
+            })}`,
+          );
 
-        const results = await api.scripting.executeScript({
-          target: { tabId },
-          func: (sel?: string, txt?: string, role?: string) => {
-            const normalizedTarget = (txt || '').trim().toLowerCase();
+          const results = await api.scripting.executeScript({
+            target: { tabId },
+            func: (sel: string, txt: string, role: string) => {
+              const normalizedSel = (sel || '').trim();
+              const normalizedTarget = (txt || '').trim().toLowerCase();
+              const normalizedRole = (role || '').trim().toLowerCase();
+              let matchedEl: HTMLElement | null = null;
 
-            // 1. Selector explícito si se proporcionó
-            if (sel) {
-              const el = document.querySelector<HTMLElement>(sel);
-              if (el) {
-                el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                el.click();
-                return { success: true, text: el.textContent?.trim().slice(0, 100), tag: el.tagName };
+              const isHttpSelector =
+                normalizedSel.startsWith('http://') || normalizedSel.startsWith('https://');
+              const isGenericTagSelector = /^(?:a|button|div|span|li|h[1-6]|input|\[role=['"]?\w+['"]?\])$/i.test(
+                normalizedSel,
+              );
+
+              if (isHttpSelector) {
+                const anchors = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]'));
+                matchedEl =
+                  anchors.find(
+                    (a) =>
+                      a.href === normalizedSel ||
+                      a.href.startsWith(normalizedSel) ||
+                      normalizedSel.startsWith(a.href),
+                  ) ?? null;
+              } else if (normalizedSel && (!isGenericTagSelector || !normalizedTarget)) {
+                try {
+                  matchedEl = document.querySelector<HTMLElement>(normalizedSel);
+                } catch {
+                  matchedEl = null;
+                }
               }
-            }
 
-            // 2. Búsqueda por texto visible en botones, enlaces o chips
-            const candidates = Array.from(
-              document.querySelectorAll<HTMLElement>(
-                'button, a, [role="button"], [role="tab"], input[type="button"], input[type="submit"], [data-testid*="filter"], [class*="chip"], [class*="badge"], [class*="tag"]'
-              )
-            );
+              if (!matchedEl) {
+                let candidateSelector =
+                  'button, a[href], a, [role="button"], [role="link"], [role="tab"], input[type="button"], input[type="submit"], [data-testid*="filter"], [class*="chip"], [class*="badge"], [class*="tag"]';
+                if (normalizedSel && isGenericTagSelector) {
+                  candidateSelector = normalizedSel;
+                }
+                let candidates: HTMLElement[] = [];
+                try {
+                  candidates = Array.from(document.querySelectorAll<HTMLElement>(candidateSelector));
+                } catch {
+                  candidates = Array.from(document.querySelectorAll<HTMLElement>('button, a[href], [role="button"]'));
+                }
 
-            // Coincidencia exacta de texto
-            for (const el of candidates) {
-              const text = (el.textContent || el.innerText || '').trim().toLowerCase();
-              if (text === normalizedTarget) {
-                el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                el.click();
-                return { success: true, text: el.textContent?.trim().slice(0, 100), tag: el.tagName };
+                if (normalizedRole) {
+                  const roleFiltered = candidates.filter(
+                    (c) => (c.getAttribute('role') || '').toLowerCase() === normalizedRole,
+                  );
+                  if (roleFiltered.length > 0) {
+                    candidates = roleFiltered;
+                  }
+                }
+
+                if (normalizedTarget) {
+                  matchedEl =
+                    candidates.find((el) => {
+                      const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                      return text === normalizedTarget;
+                    }) ??
+                    candidates.find((el) => {
+                      const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                      return (
+                        text.includes(normalizedTarget) ||
+                        (normalizedTarget.length > 4 && text.length > 4 && normalizedTarget.includes(text))
+                      );
+                    }) ??
+                    null;
+                }
               }
-            }
 
-            // Coincidencia parcial o inclusiva
-            for (const el of candidates) {
-              const text = (el.textContent || el.innerText || '').trim().toLowerCase();
-              if (text.includes(normalizedTarget) || (normalizedTarget.length > 3 && normalizedTarget.includes(text) && text.length > 2)) {
-                el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                el.click();
-                return { success: true, text: el.textContent?.trim().slice(0, 100), tag: el.tagName };
+              let clickOutcome: { success: boolean; text?: string; tag?: string; url?: string };
+              if (matchedEl) {
+                const actionable =
+                  (matchedEl.closest('a[href], button, [role="button"]') as HTMLElement | null) ??
+                  matchedEl;
+                actionable.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                if (actionable instanceof HTMLAnchorElement && actionable.target === '_blank') {
+                  actionable.removeAttribute('target');
+                }
+                actionable.click();
+                clickOutcome = {
+                  success: true,
+                  text: (actionable.innerText || actionable.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 100),
+                  tag: actionable.tagName,
+                  url: actionable instanceof HTMLAnchorElement ? actionable.href : undefined,
+                };
+              } else {
+                clickOutcome = { success: false, text: txt || undefined };
               }
-            }
 
-            return { success: false, text: txt };
-          },
-          args: [input.selector, input.text, input.role],
-        });
+              return clickOutcome;
+            },
+            args: [input.selector ?? '', input.text ?? '', input.role ?? ''],
+          });
 
-        const execResult = results?.[0]?.result as ClickResult | undefined;
-        console.log('[EngineDom] 🖱️ Resultado de clic:', execResult);
-        this.pulse(SignalType.CLICKED, execResult ?? { success: false, text: input.text });
-      } catch (err) {
-        this.fail('dom.click', err);
+          const execResult = results?.[0]?.result as ClickResult | undefined;
+          console.log('[EngineDom] 🖱️ Resultado de clic:', execResult);
+          patch = {
+            status: 'idle',
+            lastClicked: execResult ?? { success: false, text: input.text },
+            clickedEventId: (this.body?.clickedEventId ?? 0) + 1,
+            postActionInspectRequest: {
+              tabId,
+              beforeUrl,
+              sequenceId: (this.body?.postActionInspectRequest?.sequenceId ?? 0) + 1,
+            },
+          };
+        } catch (err) {
+          patch = this.buildErrorPatch('dom.click', err);
+        }
       }
+      this.updateDisposition(patch);
     })();
   }
 
   private handleFill(signal: Signal): void {
     const parsed = fillInputSchema.safeParse(this.resolvePayload(signal.value));
-    if (!parsed.success) {
-      this.fail('dom.fill', parsed.error);
-      return;
-    }
-    const input = parsed.data;
-
     void (async () => {
-      try {
-        const api = extensionApi();
-        const tabId = await this.resolveTargetTabId(input.tabId);
+      let patch: Partial<DomBody>;
+      if (!parsed.success) {
+        patch = this.buildErrorPatch('dom.fill', parsed.error);
+      } else {
+        const input = parsed.data;
+        try {
+          const api = extensionApi();
+          const tabId = await this.resolveTargetTabId(input.tabId);
+          const beforeUrl = (await api.tabs.get(tabId).catch(() => undefined))?.url;
 
-        const results = await api.scripting.executeScript({
-          target: { tabId },
-          func: (val: string, sel?: string, ph?: string, lbl?: string, name?: string, submit?: boolean) => {
-            let targetInput: HTMLInputElement | HTMLTextAreaElement | null = null;
+          const results = await api.scripting.executeScript({
+            target: { tabId },
+            func: (val: string, sel?: string, ph?: string, lbl?: string, name?: string, submit?: boolean) => {
+              let targetInput: HTMLInputElement | HTMLTextAreaElement | null = null;
 
-            if (sel) {
-              targetInput = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(sel);
-            }
+              if (sel) {
+                targetInput = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(sel);
+              }
 
-            if (!targetInput && ph) {
-              const normalizedPh = ph.trim().toLowerCase();
-              const inputs = Array.from(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea'));
-              targetInput =
-                inputs.find(
-                  (i) =>
-                    (i.placeholder || '').toLowerCase().includes(normalizedPh) ||
-                    (i.getAttribute('aria-label') || '').toLowerCase().includes(normalizedPh),
-                ) || null;
-            }
+              if (!targetInput && ph) {
+                const normalizedPh = ph.trim().toLowerCase();
+                const inputs = Array.from(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea'));
+                targetInput =
+                  inputs.find(
+                    (i) =>
+                      (i.placeholder || '').toLowerCase().includes(normalizedPh) ||
+                      (i.getAttribute('aria-label') || '').toLowerCase().includes(normalizedPh),
+                  ) || null;
+              }
 
-            if (!targetInput && (name || lbl)) {
-              const key = (name || lbl || '').trim().toLowerCase();
-              const inputs = Array.from(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea'));
-              targetInput =
-                inputs.find((i) => {
-                  if ((i.name || '').toLowerCase() === key || (i.id || '').toLowerCase() === key) {
-                    return true;
-                  }
-                  if ((i.getAttribute('aria-label') || '').toLowerCase().includes(key)) {
-                    return true;
-                  }
-                  if (i.id) {
-                    const assocLabel = document.querySelector(`label[for="${CSS.escape(i.id)}"]`);
-                    if (assocLabel && (assocLabel.textContent || '').toLowerCase().includes(key)) {
+              if (!targetInput && (name || lbl)) {
+                const key = (name || lbl || '').trim().toLowerCase();
+                const inputs = Array.from(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea'));
+                targetInput =
+                  inputs.find((i) => {
+                    if ((i.name || '').toLowerCase() === key || (i.id || '').toLowerCase() === key) {
                       return true;
                     }
-                  }
-                  return false;
-                }) || null;
-            }
-
-            if (!targetInput) {
-              targetInput = document.querySelector<HTMLInputElement>('input[type="text"], input[type="search"], textarea');
-            }
-
-            if (targetInput) {
-              targetInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
-              targetInput.focus();
-
-              // Despachar valor nativo compatible con React/Vue/Angular
-              const setter = Object.getOwnPropertyDescriptor(
-                targetInput instanceof HTMLTextAreaElement ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype,
-                'value'
-              )?.set;
-              if (setter) {
-                setter.call(targetInput, val);
-              } else {
-                targetInput.value = val;
+                    if ((i.getAttribute('aria-label') || '').toLowerCase().includes(key)) {
+                      return true;
+                    }
+                    if (i.id) {
+                      const assocLabel = document.querySelector(`label[for="${CSS.escape(i.id)}"]`);
+                      if (assocLabel && (assocLabel.textContent || '').toLowerCase().includes(key)) {
+                        return true;
+                      }
+                    }
+                    return false;
+                  }) || null;
               }
 
-              targetInput.dispatchEvent(new Event('input', { bubbles: true }));
-              targetInput.dispatchEvent(new Event('change', { bubbles: true }));
-              if (submit) {
-                targetInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-                targetInput.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-                const form = targetInput.closest('form');
-                if (form && typeof form.requestSubmit === 'function') {
-                  form.requestSubmit();
+              if (!targetInput) {
+                targetInput = document.querySelector<HTMLInputElement>('input[type="text"], input[type="search"], textarea');
+              }
+
+              if (targetInput) {
+                targetInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                targetInput.focus();
+
+                const setter = Object.getOwnPropertyDescriptor(
+                  targetInput instanceof HTMLTextAreaElement ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype,
+                  'value'
+                )?.set;
+                if (setter) {
+                  setter.call(targetInput, val);
+                } else {
+                  targetInput.value = val;
                 }
+
+                targetInput.dispatchEvent(new Event('input', { bubbles: true }));
+                targetInput.dispatchEvent(new Event('change', { bubbles: true }));
+                if (submit) {
+                  targetInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+                  targetInput.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+                  const form = targetInput.closest('form');
+                  if (form && typeof form.requestSubmit === 'function') {
+                    form.requestSubmit();
+                  }
+                }
+                return { success: true, field: targetInput.name || targetInput.placeholder || targetInput.id, value: val };
               }
-              return { success: true, field: targetInput.name || targetInput.placeholder || targetInput.id, value: val };
-            }
 
-            return { success: false, value: val };
-          },
-          args: [input.value, input.selector, input.placeholder, input.label, input.name, input.submit],
-        });
+              return { success: false, value: val };
+            },
+            args: [
+              input.value ?? '',
+              input.selector ?? '',
+              input.placeholder ?? '',
+              input.label ?? '',
+              input.name ?? '',
+              Boolean(input.submit),
+            ],
+          });
 
-        const execResult = results?.[0]?.result as FillResult | undefined;
-        console.log('[EngineDom] ✍️ Resultado de relleno:', execResult);
-        this.pulse(SignalType.FILLED, execResult ?? { success: false, value: input.value });
-      } catch (err) {
-        this.fail('dom.fill', err);
+          const execResult = results?.[0]?.result as FillResult | undefined;
+          console.log('[EngineDom] ✍️ Resultado de relleno:', execResult);
+          patch = {
+            status: 'idle',
+            lastFilled: execResult ?? { success: false, value: input.value },
+            filledEventId: (this.body?.filledEventId ?? 0) + 1,
+            postActionInspectRequest: {
+              tabId,
+              beforeUrl,
+              sequenceId: (this.body?.postActionInspectRequest?.sequenceId ?? 0) + 1,
+            },
+          };
+        } catch (err) {
+          patch = this.buildErrorPatch('dom.fill', err);
+        }
       }
+      this.updateDisposition(patch);
     })();
   }
 
   private handleSelect(signal: Signal): void {
     const parsed = selectInputSchema.safeParse(this.resolvePayload(signal.value));
-    if (!parsed.success) {
-      this.fail('dom.select', parsed.error);
-      return;
-    }
-    const input = parsed.data;
-
     void (async () => {
-      try {
-        const api = extensionApi();
-        const tabId = await this.resolveTargetTabId(input.tabId);
+      let patch: Partial<DomBody>;
+      if (!parsed.success) {
+        patch = this.buildErrorPatch('dom.select', parsed.error);
+      } else {
+        const input = parsed.data;
+        try {
+          const api = extensionApi();
+          const tabId = await this.resolveTargetTabId(input.tabId);
+          const beforeUrl = (await api.tabs.get(tabId).catch(() => undefined))?.url;
 
-        const results = await api.scripting.executeScript({
-          target: { tabId },
-          func: (val: string, sel?: string) => {
-            let selectEl = sel ? document.querySelector<HTMLSelectElement>(sel) : null;
-            if (!selectEl) {
-              selectEl = document.querySelector<HTMLSelectElement>('select');
-            }
+          const results = await api.scripting.executeScript({
+            target: { tabId },
+            func: (val: string, sel?: string) => {
+              let selectEl = sel ? document.querySelector<HTMLSelectElement>(sel) : null;
+              if (!selectEl) {
+                selectEl = document.querySelector<HTMLSelectElement>('select');
+              }
 
-            if (selectEl) {
-              const normalized = val.trim().toLowerCase();
-              let matchedOption: HTMLOptionElement | null = null;
+              if (selectEl) {
+                const normalized = val.trim().toLowerCase();
+                let matchedOption: HTMLOptionElement | null = null;
 
-              for (const opt of Array.from(selectEl.options)) {
-                if (opt.value.toLowerCase() === normalized || opt.text.toLowerCase().includes(normalized)) {
-                  matchedOption = opt;
-                  break;
+                for (const opt of Array.from(selectEl.options)) {
+                  if (opt.value.toLowerCase() === normalized || opt.text.toLowerCase().includes(normalized)) {
+                    matchedOption = opt;
+                    break;
+                  }
+                }
+
+                if (matchedOption) {
+                  selectEl.value = matchedOption.value;
+                  selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+                  return { success: true, option: matchedOption.text };
                 }
               }
 
-              if (matchedOption) {
-                selectEl.value = matchedOption.value;
-                selectEl.dispatchEvent(new Event('change', { bubbles: true }));
-                return { success: true, option: matchedOption.text };
-              }
-            }
+              return { success: false };
+            },
+            args: [input.value ?? '', input.selector ?? ''],
+          });
 
-            return { success: false };
-          },
-          args: [input.value, input.selector],
-        });
-
-        const execResult = results?.[0]?.result as SelectResult | undefined;
-        this.pulse(SignalType.SELECTED, execResult ?? { success: false });
-      } catch (err) {
-        this.fail('dom.select', err);
+          const execResult = results?.[0]?.result as SelectResult | undefined;
+          patch = {
+            status: 'idle',
+            lastSelected: execResult ?? { success: false },
+            selectedEventId: (this.body?.selectedEventId ?? 0) + 1,
+            postActionInspectRequest: {
+              tabId,
+              beforeUrl,
+              sequenceId: (this.body?.postActionInspectRequest?.sequenceId ?? 0) + 1,
+            },
+          };
+        } catch (err) {
+          patch = this.buildErrorPatch('dom.select', err);
+        }
       }
+      this.updateDisposition(patch);
     })();
   }
 
   private handleFilter(signal: Signal): void {
     const parsed = filterInputSchema.safeParse(this.resolvePayload(signal.value));
-    if (!parsed.success) {
-      this.fail('dom.filter', parsed.error);
-      return;
-    }
-    const input = parsed.data;
-
     void (async () => {
-      try {
-        const api = extensionApi();
-        const tabId = await this.resolveTargetTabId(input.tabId);
+      let patch: Partial<DomBody>;
+      if (!parsed.success) {
+        patch = this.buildErrorPatch('dom.filter', parsed.error);
+      } else {
+        const input = parsed.data;
+        try {
+          const api = extensionApi();
+          const tabId = await this.resolveTargetTabId(input.tabId);
+          const beforeUrl = (await api.tabs.get(tabId).catch(() => undefined))?.url;
 
-        const results = await api.scripting.executeScript({
-          target: { tabId },
-          func: (filterData: FilterInput) => {
-            const applied: Record<string, unknown> = {};
+          const results = await api.scripting.executeScript({
+            target: { tabId },
+            func: (filterData: {
+              location: string;
+              propertyType: string;
+              minPrice: number | null;
+              maxPrice: number | null;
+              minRooms: number | null;
+            }) => {
+              const applied: Record<string, unknown> = {};
 
-            // 1. Tipo de inmueble (chalet, piso, etc.)
-            if (filterData.propertyType) {
-              const typeTarget = filterData.propertyType.trim().toLowerCase();
-              const buttons = Array.from(
-                document.querySelectorAll<HTMLElement>(
-                  'button, [role="button"], [role="tab"], [class*="chip"], [class*="tag"], [data-testid*="property-type"]'
-                )
-              );
-              const foundBtn = buttons.find((b) => (b.textContent || '').toLowerCase().includes(typeTarget));
-              if (foundBtn) {
-                foundBtn.click();
-                applied.propertyType = filterData.propertyType;
+              if (filterData.propertyType) {
+                const typeTarget = filterData.propertyType.trim().toLowerCase();
+                const buttons = Array.from(
+                  document.querySelectorAll<HTMLElement>(
+                    'button, [role="button"], [role="tab"], [class*="chip"], [class*="tag"], [data-testid*="property-type"]'
+                  )
+                );
+                const foundBtn = buttons.find((b) => (b.textContent || '').toLowerCase().includes(typeTarget));
+                if (foundBtn) {
+                  foundBtn.click();
+                  applied.propertyType = filterData.propertyType;
+                }
               }
-            }
 
-            // 2. Precio máximo
-            if (typeof filterData.maxPrice === 'number') {
-              const priceInputs = Array.from(
-                document.querySelectorAll<HTMLInputElement>('input[placeholder*="precio" i], input[name*="price" i], input[id*="price" i], input[placeholder*="hasta" i]')
-              );
-              if (priceInputs.length > 0) {
-                const inputEl = priceInputs[priceInputs.length - 1]; // Suele ser el "hasta" o max
-                inputEl.focus();
-                inputEl.value = String(filterData.maxPrice);
-                inputEl.dispatchEvent(new Event('input', { bubbles: true }));
-                inputEl.dispatchEvent(new Event('change', { bubbles: true }));
-                applied.maxPrice = filterData.maxPrice;
+              if (typeof filterData.maxPrice === 'number') {
+                const priceInputs = Array.from(
+                  document.querySelectorAll<HTMLInputElement>('input[placeholder*="precio" i], input[name*="price" i], input[id*="price" i], input[placeholder*="hasta" i]')
+                );
+                if (priceInputs.length > 0) {
+                  const inputEl = priceInputs[priceInputs.length - 1];
+                  inputEl.focus();
+                  inputEl.value = String(filterData.maxPrice);
+                  inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+                  inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+                  applied.maxPrice = filterData.maxPrice;
+                }
               }
-            }
 
-            // 3. Habitaciones
-            if (typeof filterData.minRooms === 'number') {
-              const roomButtons = Array.from(
-                document.querySelectorAll<HTMLElement>('button, [role="button"], [class*="chip"]')
-              );
-              const roomBtn = roomButtons.find((b) => (b.textContent || '').includes(`${filterData.minRooms}+`) || (b.textContent || '').includes(`${filterData.minRooms} hab`));
-              if (roomBtn) {
-                roomBtn.click();
-                applied.minRooms = filterData.minRooms;
+              if (typeof filterData.minRooms === 'number') {
+                const roomButtons = Array.from(
+                  document.querySelectorAll<HTMLElement>('button, [role="button"], [class*="chip"]')
+                );
+                const roomBtn = roomButtons.find((b) => (b.textContent || '').includes(`${filterData.minRooms}+`) || (b.textContent || '').includes(`${filterData.minRooms} hab`));
+                if (roomBtn) {
+                  roomBtn.click();
+                  applied.minRooms = filterData.minRooms;
+                }
               }
-            }
 
-            return {
-              success: Object.keys(applied).length > 0,
-              applied,
-              url: window.location.href,
-            };
-          },
-          args: [input],
-        });
+              return {
+                success: Object.keys(applied).length > 0,
+                applied,
+                url: window.location.href,
+              };
+            },
+            args: [
+              {
+                location: input.location ?? '',
+                propertyType: input.propertyType ?? '',
+                minPrice: typeof input.minPrice === 'number' ? input.minPrice : null,
+                maxPrice: typeof input.maxPrice === 'number' ? input.maxPrice : null,
+                minRooms: typeof input.minRooms === 'number' ? input.minRooms : null,
+              },
+            ],
+          });
 
-        const execResult = results?.[0]?.result as FilterResult | undefined;
-        console.log('[EngineDom] 🎯 Filtros aplicados en DOM:', execResult);
-        this.pulse(SignalType.FILTERED, execResult ?? { success: false, applied: {} });
-      } catch (err) {
-        this.fail('dom.filter', err);
+          const execResult = results?.[0]?.result as FilterResult | undefined;
+          console.log('[EngineDom] 🎯 Filtros aplicados en DOM:', execResult);
+          patch = {
+            status: 'idle',
+            lastFiltered: execResult ?? { success: false, applied: {} },
+            filteredEventId: (this.body?.filteredEventId ?? 0) + 1,
+            postActionInspectRequest: {
+              tabId,
+              beforeUrl,
+              sequenceId: (this.body?.postActionInspectRequest?.sequenceId ?? 0) + 1,
+            },
+          };
+        } catch (err) {
+          patch = this.buildErrorPatch('dom.filter', err);
+        }
       }
+      this.updateDisposition(patch);
     })();
   }
 
@@ -521,33 +715,53 @@ export class EngineDom extends Dom {
     const input = parsed.success ? parsed.data : {};
 
     void (async () => {
+      if (input.delayMs && input.delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, input.delayMs));
+      }
+      let patch: Partial<DomBody> | undefined;
       try {
         const api = extensionApi();
         const tabId = await this.resolveTargetTabId(input.tabId);
+        const tab = await api.tabs.get(tabId).catch(() => undefined);
+        const tabUrl = tab?.url ?? '';
+        const isWeb = this.isWebTabUrl(tabUrl);
+        let shouldRun = isWeb;
 
-        const results = await api.scripting.executeScript({
-          target: { tabId },
-          func: extractDomCatalogInPage,
-        });
+        if (input.trigger === 'dom-action') {
+          const stayedInSamePage = !input.beforeUrl || !tabUrl || tabUrl === input.beforeUrl;
+          shouldRun = Boolean(tab && isWeb && tab.status === 'complete' && stayedInSamePage);
+        } else if (isWeb) {
+          console.log(`[NavWorkflow] 3. EXEC | tool=inspect_page | tab=${tabId} | args=${JSON.stringify({ tabId })}`);
+        }
 
-        const catalog = results?.[0]?.result as PageActionCatalog | undefined;
-        if (catalog) {
-          const enriched: PageActionCatalog = {
-            ...catalog,
-            tabId,
-          };
-          this.updateDisposition({
-            lastCatalog: enriched,
-            lastInspectedUrl: enriched.url,
-            inFlightInspectUrl: undefined,
+        if (shouldRun) {
+          const results = await api.scripting.executeScript({
+            target: { tabId },
+            func: extractDomCatalogInPage,
           });
-        } else {
-          this.updateDisposition({ inFlightInspectUrl: undefined });
-          this.fail('dom.inspect', 'No inspection catalog returned');
+          const catalog = results?.[0]?.result as PageActionCatalog | undefined;
+          if (catalog) {
+            patch = {
+              lastCatalog: {
+                ...catalog,
+                tabId,
+                trigger: input.trigger ?? 'inspect',
+                timestamp: Date.now(),
+              },
+              lastInspectedUrl: catalog.url,
+              inFlightInspectUrl: undefined,
+            };
+          } else if (input.trigger !== 'dom-action') {
+            patch = this.buildErrorPatch('dom.inspect', 'No inspection catalog returned');
+          }
         }
       } catch (err) {
-        this.updateDisposition({ inFlightInspectUrl: undefined });
-        this.fail('dom.inspect', err);
+        if (input.trigger !== 'dom-action') {
+          patch = this.buildErrorPatch('dom.inspect', err);
+        }
+      }
+      if (patch) {
+        this.updateDisposition(patch);
       }
     })();
   }
@@ -557,9 +771,11 @@ export class EngineDom extends Dom {
     const input = parsed.success ? parsed.data : { direction: 'down' as const, amount: 500 };
 
     void (async () => {
+      let patch: Partial<DomBody>;
       try {
         const api = extensionApi();
         const tabId = await this.resolveTargetTabId(input.tabId);
+        const beforeUrl = (await api.tabs.get(tabId).catch(() => undefined))?.url;
 
         await api.scripting.executeScript({
           target: { tabId },
@@ -570,115 +786,21 @@ export class EngineDom extends Dom {
           args: [input.direction, input.amount],
         });
 
-        this.pulse(SignalType.SCROLLED, { success: true });
+        patch = {
+          status: 'idle',
+          lastScrolled: { success: true },
+          scrolledEventId: (this.body?.scrolledEventId ?? 0) + 1,
+          postActionInspectRequest: {
+            tabId,
+            beforeUrl,
+            sequenceId: (this.body?.postActionInspectRequest?.sequenceId ?? 0) + 1,
+          },
+        };
       } catch (err) {
-        this.fail('dom.scroll', err);
+        patch = this.buildErrorPatch('dom.scroll', err);
       }
+      this.updateDisposition(patch);
     })();
-  }
-
-  private handleCommunicationChanged(signal: Signal): void {
-    this.handleAssistantCallFromStorage(signal as any);
-    this.handleNavigationSessionFromStorage(signal as any);
-  }
-
-  @onStorageChanged<{ currentUrl?: string; activeTabId?: number; status?: string }>('navigation.session')
-  private handleNavigationSessionFromStorage(
-    signal: Signal<{ currentUrl?: string; activeTabId?: number; status?: string }>,
-  ): void {
-    const session = signal?.value;
-    const url = session?.currentUrl ?? '';
-    const isWebUrl = url.startsWith('http://') || url.startsWith('https://');
-    if (
-      isWebUrl &&
-      session?.status === 'complete' &&
-      url !== this.body?.lastInspectedUrl &&
-      url !== this.body?.inFlightInspectUrl
-    ) {
-      this.updateDisposition({
-        inFlightInspectUrl: url,
-        pendingAssistantAction: {
-          verb: 'inspect',
-          payload: typeof session.activeTabId === 'number' ? { tabId: session.activeTabId } : {},
-          sequenceId: (this.body?.pendingAssistantAction?.sequenceId ?? 0) + 1,
-        },
-      });
-    }
-  }
-
-  /**
-   * Recibe llamadas de herramientas de interacción en página desde Session Storage ('assistant.call').
-   * Filtra exclusivamente herramientas del dominio DOM y deduplica por `callId` para evitar dobles evaluaciones.
-   */
-  @onStorageChanged<Record<string, unknown>>('assistant.call')
-  private handleAssistantCallFromStorage(signal: Signal<Record<string, unknown>>): void {
-    const parsed = parseDomAssistantCall(signal?.value);
-    const isNewCall =
-      Boolean(parsed) &&
-      (!parsed?.callId || parsed.callId !== this.body?.lastProcessedCallId);
-
-    if (parsed && isNewCall) {
-      console.log('[EngineDom] 📥 Recibida llamada DOM válida:', parsed.toolName, parsed.payload);
-      this.updateDisposition({
-        ...(parsed.callId ? { lastProcessedCallId: parsed.callId } : {}),
-        pendingAssistantAction: {
-          verb: parsed.verb,
-          payload: parsed.payload,
-          sequenceId: (this.body?.pendingAssistantAction?.sequenceId ?? 0) + 1,
-        },
-      });
-    }
-  }
-
-  @onDispositionChanged<DomPendingAssistantAction | undefined>('pendingAssistantAction')
-  private onPendingAssistantActionChanged(action: DomPendingAssistantAction | undefined): void {
-    if (action) {
-      if (action.verb === 'click') {
-        this.pulse(SignalType.CLICK, action.payload);
-      } else if (action.verb === 'fill') {
-        this.pulse(SignalType.FILL, action.payload);
-      } else if (action.verb === 'select') {
-        this.pulse(SignalType.SELECT, action.payload);
-      } else if (action.verb === 'filter') {
-        this.pulse(SignalType.FILTER, action.payload);
-      } else if (action.verb === 'inspect') {
-        this.pulse(SignalType.INSPECT, action.payload);
-      } else if (action.verb === 'scroll') {
-        this.pulse(SignalType.SCROLL, action.payload);
-      }
-    }
-  }
-
-  @onDispositionChanged<InspectResult | undefined>('lastInspection')
-  private onLastInspectionChanged(inspection: InspectResult | undefined): void {
-    if (!inspection) return;
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'dom.snapshot',
-      value: {
-        url: inspection.url,
-        title: inspection.title,
-        controls: inspection.controls.slice(0, 25),
-        listings: inspection.listings.slice(0, 10),
-        controlsCount: inspection.controls.length,
-        listingsCount: inspection.listings.length,
-        timestamp: Date.now(),
-      },
-    });
-  }
-
-  @onDispositionChanged<PageActionCatalog | undefined>('lastCatalog')
-  private onLastCatalogChanged(catalog: PageActionCatalog | undefined): void {
-    if (!catalog) return;
-    console.log(`[EngineDom] 📑 Catálogo de acciones de página emitido (${catalog.url}):`, {
-      clickable: catalog.clickable.length,
-      fillable: catalog.fillable.length,
-      filters: catalog.filters.length,
-      listings: catalog.listings.length,
-    });
-    this.pulse(CommunicationSignalType.SET, {
-      event: SignalType.ACTIONS,
-      value: catalog,
-    });
   }
 
   @onDispositionChanged<PageActionCatalog | undefined>('lastCatalog')

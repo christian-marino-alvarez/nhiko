@@ -114,7 +114,11 @@ export class OffscreenSummarizer extends Capability<SummarizerBody> {
       const result = await this.executeSummarization(parsed.data);
       this.commitSummarizedResult(result);
     } else {
-      this.commitSummarizeError(parsed.error.message);
+      const rawReqId =
+        signal?.value && typeof signal.value === 'object' && 'requestId' in signal.value
+          ? String((signal.value as { requestId?: unknown }).requestId ?? '')
+          : undefined;
+      this.commitSummarizeError(parsed.error.message, rawReqId || undefined);
     }
   }
 
@@ -124,7 +128,8 @@ export class OffscreenSummarizer extends Capability<SummarizerBody> {
     const options = this.normalizeSummarizeOptions(payload);
     const nativeSummary = await this.runNativeSummarizer(options);
     const usedFallback = !nativeSummary;
-    const summaryText = nativeSummary || this.buildExtractiveFallback(options.rawText);
+    const summaryText =
+      nativeSummary || this.buildExtractiveFallback(options.rawText, options.requestId);
 
     return this.buildSummarizedResult(
       summaryText,
@@ -199,11 +204,12 @@ export class OffscreenSummarizer extends Capability<SummarizerBody> {
     });
   }
 
-  private commitSummarizeError(message: string): void {
+  private commitSummarizeError(message: string, requestId?: string): void {
     this.updateDisposition({
       lastError: {
         operation: 'summarize',
         message,
+        ...(requestId ? { requestId } : {}),
       },
       errorEventId: (this.body?.errorEventId ?? 0) + 1,
     });
@@ -217,65 +223,66 @@ export class OffscreenSummarizer extends Capability<SummarizerBody> {
     sharedContext?: string;
   }): Promise<ChromeSummarizerInstance | null> {
     const existing = nativeSummarizers.get(this);
-    if (existing) {
-      return existing;
-    }
+    let instance: ChromeSummarizerInstance | null = existing ?? null;
 
-    const globalAny = globalThis as any;
-    const modernApi = globalAny.Summarizer;
-    const legacyApi = globalAny.ai?.summarizer ?? globalAny.self?.ai?.summarizer;
+    if (!existing) {
+      const globalAny = globalThis as any;
+      const modernApi = globalAny.Summarizer;
+      const legacyApi = globalAny.ai?.summarizer ?? globalAny.self?.ai?.summarizer;
 
-    let instance: ChromeSummarizerInstance | null = null;
+      if (modernApi && typeof modernApi.create === 'function') {
+        let availability = 'available';
+        if (typeof modernApi.availability === 'function') {
+          availability = await modernApi.availability({
+            type: options.type,
+            format: options.format,
+            length: options.length,
+            expectedInputLanguages: [options.language, 'en'],
+            outputLanguage: options.language,
+          });
+        }
+        if (availability === 'available' || availability === 'readily') {
+          instance = await modernApi.create({
+            type: options.type,
+            format: options.format,
+            length: options.length,
+            expectedInputLanguages: [options.language, 'en'],
+            outputLanguage: options.language,
+            ...(options.sharedContext ? { sharedContext: options.sharedContext } : {}),
+          });
+        }
+      } else if (legacyApi && typeof legacyApi.create === 'function') {
+        let available = 'readily';
+        if (typeof legacyApi.capabilities === 'function') {
+          const caps = await legacyApi.capabilities();
+          available = caps?.available ?? 'no';
+        }
+        if (available === 'readily' || available === 'available') {
+          instance = await legacyApi.create({
+            type: options.type,
+            format: options.format,
+            length: options.length,
+            ...(options.sharedContext ? { sharedContext: options.sharedContext } : {}),
+          });
+        }
+      }
 
-    if (modernApi && typeof modernApi.create === 'function') {
-      let availability = 'available';
-      if (typeof modernApi.availability === 'function') {
-        availability = await modernApi.availability({
-          type: options.type,
-          format: options.format,
-          length: options.length,
-          expectedInputLanguages: [options.language, 'en'],
-          outputLanguage: options.language,
-        });
+      if (instance) {
+        nativeSummarizers.set(this, instance);
       }
-      if (availability !== 'unavailable' && availability !== 'no') {
-        instance = await modernApi.create({
-          type: options.type,
-          format: options.format,
-          length: options.length,
-          expectedInputLanguages: [options.language, 'en'],
-          outputLanguage: options.language,
-          ...(options.sharedContext ? { sharedContext: options.sharedContext } : {}),
-        });
-      }
-    } else if (legacyApi && typeof legacyApi.create === 'function') {
-      let available = 'readily';
-      if (typeof legacyApi.capabilities === 'function') {
-        const caps = await legacyApi.capabilities();
-        available = caps?.available ?? 'no';
-      }
-      if (available !== 'no') {
-        instance = await legacyApi.create({
-          type: options.type,
-          format: options.format,
-          length: options.length,
-          ...(options.sharedContext ? { sharedContext: options.sharedContext } : {}),
-        });
-      }
-    }
-
-    if (instance) {
-      nativeSummarizers.set(this, instance);
     }
     return instance;
   }
 
-  private buildExtractiveFallback(text: string): string {
+  private buildExtractiveFallback(text: string, requestId?: string): string {
     const compact = text.replace(/\s+/g, ' ').trim();
+    const keepLeading = Boolean(requestId?.startsWith('dom-'));
     const result =
       compact.length <= DEFAULT_SUMMARIZER_MAX_FALLBACK_CHARS
         ? compact
-        : `${compact.slice(compact.length - DEFAULT_SUMMARIZER_MAX_FALLBACK_CHARS).trimStart()}`;
+        : keepLeading
+          ? `${compact.slice(0, DEFAULT_SUMMARIZER_MAX_FALLBACK_CHARS).trimEnd()}`
+          : `${compact.slice(compact.length - DEFAULT_SUMMARIZER_MAX_FALLBACK_CHARS).trimStart()}`;
     return result;
   }
 

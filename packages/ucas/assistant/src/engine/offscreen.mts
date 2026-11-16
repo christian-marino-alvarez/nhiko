@@ -21,7 +21,7 @@ import type {
 } from '@nhiko/uca-hearing/types';
 import { OffscreenVoiceUca } from '@nhiko/uca-voice/engine/offscreen';
 import { SignalType as VoiceSignalType } from '@nhiko/uca-voice/constants';
-import { OffscreenDom } from '@nhiko/capability-dom/engine/offscreen';
+import { OffscreenPageInteractionUca } from '@nhiko/uca-page-interaction/engine/offscreen';
 import { storage } from '@nhiko/capability-storage/facade';
 import { OffscreenSummarizer } from '@nhiko/capability-summarizer/engine/offscreen';
 import {
@@ -30,10 +30,18 @@ import {
 } from '@nhiko/capability-summarizer/constants';
 import type { SummarizerSummarizedResult } from '@nhiko/capability-summarizer/types';
 import type {
-  PageActionCatalog,
+  DomChangedPayload,
 } from '@nhiko/capability-dom/schema';
-import type { NavigationSession } from '@nhiko/uca-navigation/types';
+import {
+  type NavigationChangedPayload,
+  type NavigationSession,
+} from '@nhiko/uca-navigation/types';
 import { isConversationalNonNavigationIntent } from '@nhiko/uca-navigation/schema';
+import {
+  SignalType as ActionsSignalType,
+  type ActionExecutionResult,
+} from '@nhiko/uca-actions/types';
+import { classifyActionIntentDomains } from '@nhiko/uca-actions/schema';
 import { AssistantUca as BaseAssistantUca } from './index.mjs';
 import {
   SignalType,
@@ -42,6 +50,7 @@ import {
   DEFAULT_ASSISTANT_TOP_K,
   ASSISTANT_SESSION_STORAGE_KEY,
   DEFAULT_MAX_PERSISTED_TURNS,
+  PURE_STOP_COMMAND_REGEX,
 } from '../constants.mjs';
 import {
   assistantResponseSchema,
@@ -50,6 +59,7 @@ import {
   persistedAssistantMemorySchema,
 } from '../schema.mjs';
 import type {
+  AssistantBody,
   AssistantConfigurePayload,
   AssistantDownloadPayload,
   AssistantPreparePayload,
@@ -58,7 +68,6 @@ import type {
   AssistantSpeakPayload,
   AssistantCallResult,
   AssistantNavigationIntent,
-  NavigationPageReadyPayload,
 } from '../types.mjs';
 
 /**
@@ -241,7 +250,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       this.addToCatalog(OffscreenLlmUca, { source: `${this.id}:${OffscreenLlmUca.__ID__}` }),
       this.addToCatalog(OffscreenHearingUca, { source: `${this.id}:${OffscreenHearingUca.__ID__}` }),
       this.addToCatalog(OffscreenVoiceUca, { source: `${this.id}:${OffscreenVoiceUca.__ID__}` }),
-      this.addToCatalog(OffscreenDom, { source: `${this.id}:${OffscreenDom.__ID__}` }),
+      this.addToCatalog(OffscreenPageInteractionUca, { source: `${this.id}:${OffscreenPageInteractionUca.__ID__}` }),
       this.addToCatalog(OffscreenSummarizer, { source: `${this.id}:${OffscreenSummarizer.__ID__}` }),
     ];
   }
@@ -276,14 +285,18 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     }
   }
 
-  private recordConversationTurn(role: 'user' | 'assistant', rawText: string): void {
+  private buildRecordedTurnPatch(
+    role: 'user' | 'assistant',
+    rawText: string,
+  ): Partial<AssistantBody> {
     const text = rawText.trim();
+    let patch: Partial<AssistantBody> = {};
     if (text) {
       const existing = this.body?.conversationTurns ?? [];
       const nextTurns = [...existing, { role, text, timestamp: Date.now() }].slice(
         -DEFAULT_MAX_PERSISTED_TURNS,
       );
-      this.updateDisposition({ conversationTurns: nextTurns });
+      patch = { conversationTurns: nextTurns };
       void storage
         .set(ASSISTANT_SESSION_STORAGE_KEY, {
           ...(this.body?.sessionSummary ? { summary: this.body.sessionSummary } : {}),
@@ -293,6 +306,47 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         .catch(() => {
           // Ignorar errores puntuales de persistencia local
         });
+    }
+    return patch;
+  }
+
+  private recordConversationTurn(role: 'user' | 'assistant', rawText: string): void {
+    const patch = this.buildRecordedTurnPatch(role, rawText);
+    if (patch.conversationTurns) {
+      this.updateDisposition(patch);
+    }
+  }
+
+  private commitFinalizedUserTurn(userText: string): void {
+    const trimmed = userText.trim();
+    const turnPatch =
+      this.body?.isExploring && trimmed
+        ? this.buildRecordedTurnPatch('user', trimmed)
+        : {};
+    const needsFlagReset = Boolean(
+      this.body?.isFeedbackTurn ||
+        this.body?.awaitingNavigationResult ||
+        this.body?.pendingDomRequestPayload,
+    );
+
+    if (needsFlagReset || turnPatch.conversationTurns || trimmed || this.body?.pendingAbortedUserText) {
+      this.updateDisposition({
+        ...(needsFlagReset
+          ? {
+              isFeedbackTurn: false,
+              awaitingNavigationResult: false,
+              pendingDomRequestPayload: null,
+            }
+          : {}),
+        ...(trimmed
+          ? {
+              lastFinalizedUserText: trimmed,
+              pendingAbortedUserText: null,
+              abortNavigationEventId: (this.body?.abortNavigationEventId ?? 0) + 1,
+            }
+          : {}),
+        ...turnPatch,
+      });
     }
   }
 
@@ -304,8 +358,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     this.handleStorageListen(signal as any);
     this.handleStorageThink(signal as any);
     this.handleStorageSpeak(signal as any);
-    this.handleNavigationPageReadyChanged(signal as any);
-    this.handleNavigationSessionStorageChanged(signal as any);
+    this.handleNavigationSessionChanged(signal as any);
+    this.handleNavigationChanged(signal as any);
+    this.handleDomChanged(signal as any);
+    this.handleActionsResult(signal as any);
     this.handleNavigationExploringChanged(signal as any);
   }
 
@@ -375,11 +431,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   }
 
   private resolveContextualSystemInstruction(): string {
-    const isExploring = Boolean(this.body?.isExploring);
     const customInstruction = this.body?.systemInstruction?.trim();
-    const base = isExploring
-      ? (customInstruction || this.resolveSystemInstruction(this.body?.listenLanguage, { includeTools: true }))
-      : this.resolveSystemInstruction(this.body?.listenLanguage, { includeTools: false });
+    const base =
+      customInstruction || this.resolveSystemInstruction(this.body?.listenLanguage, { includeTools: true });
     return resolveContextualSystemInstruction({
       baseInstruction: base,
       hasIntroduced: this.body?.hasIntroduced,
@@ -408,22 +462,43 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       // Ramificar el stream: una rama hacia LLM y otra hacia la UI (Session Storage / PiP)
       const [llmRawStream, uiStream] = inspectedStream.tee();
 
-      // Transformador para el LLM: registra el turno del usuario sin inyectar directivas deterministas repetitivas
+      // Transformador para el LLM: registra el turno del usuario e inyecta responseConstraint vivo por turno
       const llmStream = llmRawStream.pipeThrough(
-        new TransformStream<TranscriptDelta, TranscriptDelta>({
+        new TransformStream<
+          TranscriptDelta,
+          TranscriptDelta & {
+            responseConstraint?: Record<string, unknown>;
+            systemInstruction?: string;
+            expectIntent?: boolean;
+          }
+        >({
           transform: (chunk, controller) => {
             if (chunk.isFinal) {
               const userText = chunk.accumulated || chunk.delta || '';
-              if (this.body?.isFeedbackTurn) {
-                this.updateDisposition({ isFeedbackTurn: false });
+              const trimmedUserText = userText.trim();
+              if (PURE_STOP_COMMAND_REGEX.test(trimmedUserText)) {
+                console.log(
+                  `[OffscreenAssistant] 🛑 Comando explícito de parada recibido ("${trimmedUserText}"). Deteniendo sin re-inferir.`,
+                );
+                if (this.body?.status === 'speaking' || this.body?.status === 'thinking') {
+                  this.interruptAssistantSpeech({ ...chunk, bargeIn: true });
+                } else {
+                  this.commitFinalizedUserTurn('');
+                }
+              } else {
+                const abortedPrefix = this.body?.pendingAbortedUserText?.trim();
+                const mergedUserText = abortedPrefix
+                  ? `${abortedPrefix} ${trimmedUserText}`.trim()
+                  : userText;
+                this.commitFinalizedUserTurn(mergedUserText);
+                controller.enqueue({
+                  ...chunk,
+                  accumulated: mergedUserText,
+                  responseConstraint: this.resolveResponseConstraint(this.body?.listenLanguage, false),
+                  systemInstruction: this.resolveContextualSystemInstruction(),
+                  expectIntent: Boolean(this.body?.isExploring),
+                });
               }
-              if (this.body?.isExploring && userText.trim()) {
-                this.recordConversationTurn('user', userText);
-              }
-              controller.enqueue({
-                ...chunk,
-                accumulated: userText,
-              });
             } else {
               controller.enqueue(chunk);
             }
@@ -468,12 +543,21 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
       // Cero variables de clase y cero pulsos directos en el handler: todo el estado se gestiona en disposition
       // y los decoradores reactivos (@onDispositionEqual) ejecutan el pulso correspondiente sin desincronizar el flujo.
+      const preservedUserText =
+        this.body?.status === 'thinking' ? this.body?.lastFinalizedUserText?.trim() || null : null;
+
       this.updateDisposition({
         status: 'listening',
         interrupted: true,
         isFeedbackTurn: false,
+        awaitingNavigationResult: false,
         activeStreamAbortController: null,
         pendingNavigationFeedback: null,
+        pendingDomFeedback: null,
+        pendingActionResultFeedback: null,
+        pendingDomRequestPayload: null,
+        lastFinalizedUserText: null,
+        ...(preservedUserText ? { pendingAbortedUserText: preservedUserText } : {}),
         abortNavigationEventId: (this.body?.abortNavigationEventId ?? 0) + 1,
       });
     }
@@ -543,6 +627,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     this.updateDisposition({
       status: 'speaking',
       speakingTimestamp: Date.now(),
+      lastFinalizedUserText: null,
+      pendingAbortedUserText: null,
     });
   }
 
@@ -568,9 +654,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   @onDispositionChanged<number>('abortNavigationEventId')
   private onAbortNavigationEventIdChanged(eventId?: number): void {
     if (eventId) {
-      console.log('[OffscreenAssistant] 🛑 Emitiendo navigation.abort hacia Navigation UCA...');
+      console.log('[OffscreenAssistant] 🛑 Emitiendo actions.abort hacia Actions UCA...');
       this.pulse(CommunicationSignalType.SET, {
-        event: 'navigation.abort',
+        event: ActionsSignalType.ABORT,
         value: { reason: 'barge-in', timestamp: Date.now() },
       });
     }
@@ -579,24 +665,49 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private handleOffscreenLlmIntent(signal: Signal): void {
     const payload = this.extractPayload<AssistantNavigationIntent>(signal.value);
     if (!this.body?.interrupted && payload?.intencion?.trim()) {
+      const serializedPayload = JSON.stringify(payload);
+      const domains = classifyActionIntentDomains(payload);
+      const isConversationalOnly =
+        !domains.includeUserData && isConversationalNonNavigationIntent(payload);
+
       if (this.body?.isFeedbackTurn) {
         console.warn(
-          '[OffscreenAssistant] 🛡️ Intent emitido durante turno de feedback page-ready bloqueado para evitar re-búsqueda automática:',
-          payload,
+          `[OffscreenAssistant] 🛡️ Intent emitido durante turno de feedback bloqueado: ${serializedPayload}`,
         );
-        return;
-      }
-      if (isConversationalNonNavigationIntent(payload)) {
+      } else if (isConversationalOnly) {
         console.warn(
-          '[OffscreenAssistant] 🛡️ Intent puramente conversacional descartado antes de despachar a Navigation:',
-          payload,
+          `[OffscreenAssistant] 🛡️ Intent puramente conversacional descartado antes de despachar a Actions: ${serializedPayload}`,
         );
-        return;
+      } else {
+        const expectsWebChange =
+          (domains.includeNavigation || domains.includePageInteraction) &&
+          !domains.isPureUserDataOrReport;
+        console.log(
+          `[OffscreenAssistant] 🧭 Intención delegada a Actions UCA: ${serializedPayload}`,
+        );
+        this.updateDisposition({
+          pendingNavigationIntent: payload,
+          awaitingNavigationResult: expectsWebChange,
+          awaitingNavigationSince: expectsWebChange ? Date.now() : undefined,
+          awaitingNavigationStartedUrl: expectsWebChange
+            ? (this.body?.lastNavigationChanged?.url ?? this.body?.navigationUrl ?? '')
+            : undefined,
+          navigationIntentEventId: (this.body?.navigationIntentEventId ?? 0) + 1,
+        });
       }
-      console.log('[OffscreenAssistant] 🧭 Intención recibida tras finalizar stream de Assistant:', payload);
-      this.updateDisposition({
-        pendingNavigationIntent: payload,
-        navigationIntentEventId: (this.body?.navigationIntentEventId ?? 0) + 1,
+    }
+  }
+
+  @onDispositionChanged<number>('domRequestEventId')
+  private onDomRequestEventIdChanged(eventId?: number): void {
+    const req = this.body?.pendingDomRequestPayload;
+    if (eventId && req) {
+      console.log(
+        `[OffscreenAssistant] 📡 Solicitando DOM bajo demanda a Actions UCA (actions.get-dom): ${JSON.stringify(req)}`,
+      );
+      this.pulse(CommunicationSignalType.SET, {
+        event: ActionsSignalType.GET_DOM,
+        value: req,
       });
     }
   }
@@ -605,9 +716,11 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private onNavigationIntentEventIdChanged(eventId?: number): void {
     const intent = this.body?.pendingNavigationIntent;
     if (eventId && intent) {
-      console.log('[OffscreenAssistant] 📡 Despachando navigation.intent hacia Navigation UCA:', intent);
+      console.log(
+        `[OffscreenAssistant] 📡 Despachando actions.intent hacia Actions UCA: ${JSON.stringify(intent)}`,
+      );
       this.pulse(CommunicationSignalType.SET, {
-        event: 'navigation.intent',
+        event: ActionsSignalType.INTENT,
         value: {
           ...intent,
           timestamp: Date.now(),
@@ -625,35 +738,56 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   }
 
   private handleVoiceSpoken(_signal: Signal): void {
-    const pendingFeedback = this.body?.pendingNavigationFeedback;
-    if (pendingFeedback && !this.body?.interrupted) {
-      console.log(
-        '[OffscreenAssistant] 🗣️ Locución finalizada con feedback de navegación pendiente. Iniciando turno descriptivo para:',
-        pendingFeedback.url,
-      );
-      const feedbackPrompt = this.buildNavigationFeedbackPrompt(pendingFeedback);
-      this.updateDisposition({
+    const pendingActionRes = this.body?.pendingActionResultFeedback;
+    const pendingDom = this.body?.pendingDomFeedback;
+    let patch: Partial<AssistantBody>;
+
+    if (pendingActionRes && !this.body?.interrupted) {
+      const feedbackPrompt = this.buildActionResultFeedbackPrompt(pendingActionRes);
+      patch = {
         status: 'thinking',
         hasIntroduced: true,
         interrupted: false,
         isFeedbackTurn: true,
         speechText: undefined,
+        pendingActionResultFeedback: null,
+        pendingDomFeedback: null,
         pendingNavigationFeedback: null,
         thoughtPrompt: feedbackPrompt,
         thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
         spokenTimestamp: Date.now(),
-      });
+      };
+    } else if (pendingDom && !this.body?.interrupted) {
+      console.log(
+        '[OffscreenAssistant] 🗣️ Locución finalizada con DOMChanged pendiente. Iniciando turno descriptivo para:',
+        pendingDom.url,
+      );
+      const feedbackPrompt = this.buildDomFeedbackPrompt(pendingDom);
+      patch = {
+        status: 'thinking',
+        hasIntroduced: true,
+        interrupted: false,
+        isFeedbackTurn: true,
+        speechText: undefined,
+        pendingDomFeedback: null,
+        pendingNavigationFeedback: null,
+        thoughtPrompt: feedbackPrompt,
+        thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+        spokenTimestamp: Date.now(),
+      };
     } else {
       console.log('[OffscreenAssistant] 🗣️ Locución completada por Voice UCA. Sincronizando disposition...');
-      this.updateDisposition({
+      patch = {
         status: 'listening',
         hasIntroduced: true,
         interrupted: false,
         isFeedbackTurn: false,
         speechText: undefined,
         spokenTimestamp: Date.now(),
-      });
+      };
     }
+
+    this.updateDisposition(patch);
   }
 
   private handleVoiceError(signal: Signal): void {
@@ -842,6 +976,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   private handleLlmQuota(signal: Signal): void {
     const payload = signal.value as LlmQuotaResult | undefined;
+    let patch: Partial<AssistantBody> | undefined;
+
     if (payload && (payload.overflow || payload.ratio >= 0.8)) {
       const turns = this.body?.conversationTurns ?? [];
       const priorSummary = this.body?.sessionSummary;
@@ -858,20 +994,24 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         console.warn(
           `[OffscreenAssistant] ⚠️ Cuota de Prompt API al ${Math.round(payload.ratio * 100)}% (overflow: ${payload.overflow}). Resumiendo diálogo con Summarizer antes de rotar...`,
         );
-        this.updateDisposition({
+        patch = {
           pendingQuotaRotate: true,
           pendingSummarizeText: transcriptToSummarize,
           summarizeRequestId: (this.body?.summarizeRequestId ?? 0) + 1,
-        });
+        };
       } else {
         console.warn(
           `[OffscreenAssistant] ⚠️ Cuota de Prompt API al ${Math.round(payload.ratio * 100)}% (overflow: ${payload.overflow}). Rotando sesión limpia vía clone()...`,
         );
-        this.updateDisposition({
+        patch = {
           sessionRecreateMode: 'clone',
           sessionRotateRequestId: (this.body?.sessionRotateRequestId ?? 0) + 1,
-        });
+        };
       }
+    }
+
+    if (patch) {
+      this.updateDisposition(patch);
     }
   }
 
@@ -886,53 +1026,59 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         format: 'plain-text',
         length: 'short',
         language: this.body?.listenLanguage ?? 'es',
+        requestId: 'assistant-session-memory',
       });
     }
   }
 
   private handleSummarizerSummarized(signal: Signal): void {
     const payload = signal.value as SummarizerSummarizedResult | undefined;
-    const summary = payload?.summary?.trim();
-    if (summary) {
-      console.log(
-        `[OffscreenAssistant] 📝 Resumen de sesión generado (${payload?.sourceLength ?? 0} -> ${summary.length} chars, fallback: ${Boolean(payload?.usedFallback)}).`,
-      );
-      void storage
-        .set(ASSISTANT_SESSION_STORAGE_KEY, {
-          summary,
-          turns: [],
-          updatedAt: Date.now(),
-        })
-        .catch(() => {
-          // Ignorar errores puntuales de persistencia local
-        });
+    if (!payload?.requestId || payload.requestId === 'assistant-session-memory') {
+      const summary = payload?.summary?.trim();
+      if (summary) {
+        console.log(
+          `[OffscreenAssistant] 📝 Resumen de sesión generado (${payload?.sourceLength ?? 0} -> ${summary.length} chars, fallback: ${Boolean(payload?.usedFallback)}).`,
+        );
+        void storage
+          .set(ASSISTANT_SESSION_STORAGE_KEY, {
+            summary,
+            turns: [],
+            updatedAt: Date.now(),
+          })
+          .catch(() => {
+            // Ignorar errores puntuales de persistencia local
+          });
+      }
+      const shouldRotate = Boolean(this.body?.pendingQuotaRotate);
+      this.updateDisposition({
+        ...(summary ? { sessionSummary: summary, conversationTurns: [], pendingSummaryInject: true } : {}),
+        pendingSummarizeText: undefined,
+        pendingQuotaRotate: false,
+        ...(shouldRotate
+          ? {
+              sessionRecreateMode: 'clone',
+              sessionRotateRequestId: (this.body?.sessionRotateRequestId ?? 0) + 1,
+            }
+          : {}),
+      });
     }
-    const shouldRotate = Boolean(this.body?.pendingQuotaRotate);
-    this.updateDisposition({
-      ...(summary ? { sessionSummary: summary, conversationTurns: [], pendingSummaryInject: true } : {}),
-      pendingSummarizeText: undefined,
-      pendingQuotaRotate: false,
-      ...(shouldRotate
-        ? {
-            sessionRecreateMode: 'clone',
-            sessionRotateRequestId: (this.body?.sessionRotateRequestId ?? 0) + 1,
-          }
-        : {}),
-    });
   }
 
-  private handleSummarizerError(_signal: Signal): void {
-    const shouldRotate = Boolean(this.body?.pendingQuotaRotate);
-    this.updateDisposition({
-      pendingSummarizeText: undefined,
-      pendingQuotaRotate: false,
-      ...(shouldRotate
-        ? {
-            sessionRecreateMode: 'clone',
-            sessionRotateRequestId: (this.body?.sessionRotateRequestId ?? 0) + 1,
-          }
-        : {}),
-    });
+  private handleSummarizerError(signal: Signal): void {
+    const errPayload = signal?.value as { requestId?: string } | undefined;
+    if (!errPayload?.requestId || errPayload.requestId === 'assistant-session-memory') {
+      const shouldRotate = Boolean(this.body?.pendingQuotaRotate);
+      this.updateDisposition({
+        pendingSummarizeText: undefined,
+        pendingQuotaRotate: false,
+        ...(shouldRotate
+          ? {
+              sessionRecreateMode: 'clone',
+              sessionRotateRequestId: (this.body?.sessionRotateRequestId ?? 0) + 1,
+            }
+          : {}),
+      });
+    }
   }
 
   @onStorageChanged<boolean | { exploring?: boolean }>('navigation.exploring')
@@ -940,21 +1086,27 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const wasExploring = Boolean(this.body?.isExploring);
     const raw = signal?.value;
     const isExploring = typeof raw === 'object' && raw !== null ? Boolean(raw.exploring) : Boolean(raw);
+    let patch: Partial<AssistantBody> | undefined;
+
     if (wasExploring !== isExploring) {
       console.log('[OffscreenAssistant] 🧭 Modo exploración actualizado desde Session Storage:', isExploring);
       if (!wasExploring && isExploring) {
         console.log(
-          '[OffscreenAssistant] 🔄 Transición Setup -> Exploración: destruyendo sesión de Setup y creando sesión limpia de Exploración...',
+          '[OffscreenAssistant] 🔄 Transición Setup -> Exploración: clonando sesión limpia desde baseSession precalentada...',
         );
-        this.updateDisposition({
+        patch = {
           isExploring,
           systemInstruction: this.resolveSystemInstruction(this.body?.listenLanguage, { includeTools: true }),
-          sessionRecreateMode: 'reset',
+          sessionRecreateMode: 'clone',
           sessionRotateRequestId: (this.body?.sessionRotateRequestId ?? 0) + 1,
-        });
+        };
       } else {
-        this.updateDisposition({ isExploring });
+        patch = { isExploring };
       }
+    }
+
+    if (patch) {
+      this.updateDisposition(patch);
     }
   }
 
@@ -970,7 +1122,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     return host;
   }
 
-  private buildNavigationFeedbackPrompt(payload: NavigationPageReadyPayload): string {
+  private buildDomFeedbackPrompt(payload: DomChangedPayload): string {
     const isSearchEngine = /https?:\/\/(?:www\.)?(?:google\.|bing\.|duckduckgo\.|search\.yahoo\.)/i.test(
       payload.url,
     );
@@ -978,12 +1130,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       `[RESULTADO DE NAVEGACIÓN COMPLETADO]: Se ha cargado la página "${payload.title || 'Sin título'}" (${payload.url}).`,
     ];
 
-    if (payload.intent?.intencion) {
-      sections.push(`Intención atendida: ${payload.intent.intencion} (Propósito: ${payload.intent.proposito}).`);
-    }
-
-    if (payload.texts && payload.texts.length > 0) {
-      sections.push(`Textos principales visibles:\n- ${payload.texts.slice(0, 5).join('\n- ')}`);
+    if (payload.context?.trim()) {
+      sections.push(`Contexto resumido de la página:\n${payload.context.trim()}`);
     }
 
     if (payload.forms && payload.forms.length > 0 && !isSearchEngine) {
@@ -999,10 +1147,13 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       const linksList = payload.links
         .slice(0, 8)
         .map((l) => {
-          const text = l.text?.trim();
-          if (!text) return '';
-          const host = this.formatLinkHost(l.href);
-          return host && isSearchEngine ? `${text} (${host})` : text;
+          const text = l.text?.trim() ?? '';
+          let formatted = '';
+          if (text) {
+            const host = this.formatLinkHost(l.href);
+            formatted = host && isSearchEngine ? `${text} (${host})` : text;
+          }
+          return formatted;
         })
         .filter(Boolean);
       if (linksList.length > 0) {
@@ -1014,13 +1165,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       }
     }
 
-    if (payload.clickable && payload.clickable.length > 0 && !isSearchEngine) {
-      const buttonsList = payload.clickable.slice(0, 6).filter(Boolean);
-      if (buttonsList.length > 0) {
-        sections.push(`Botones o controles interactivos: ${buttonsList.join(' | ')}`);
-      }
-    }
-
     if (payload.images && payload.images.length > 0 && !isSearchEngine) {
       const imagesList = payload.images.slice(0, 4).map((img) => img.alt).filter(Boolean);
       if (imagesList.length > 0) {
@@ -1028,64 +1172,192 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       }
     }
 
-    if (payload.listings && payload.listings.length > 0) {
-      const listingsList = payload.listings
-        .slice(0, 4)
-        .map((l, i) => `${i + 1}. ${l.title}${l.price ? ` (${l.price})` : ''}${l.details ? ` - ${l.details}` : ''}`);
-      sections.push(`Resultados o listados en pantalla:\n${listingsList.join('\n')}`);
-    }
-
     sections.push(
       isSearchEngine
-        ? 'INSTRUCCIÓN (ESTÁS EN RESULTADOS DE BUSCADOR, AÚN NO DENTRO DE UN PORTAL): Resume brevemente los resultados reales que aparecen arriba nombrando LITERALMENTE al menos dos portales o titulares visibles en la lista superior (ej. idealista.com, fotocasa.es, pisos.com), sin mencionar ninguno que no figure arriba. NO ofrezcas filtros de portal todavía porque sigues en el buscador: pregunta al usuario en cuál de esos resultados visibles quiere entrar ahora. En "chat", escribe siempre todas las cantidades y precios en dígitos (ej. 4 habitaciones, 350.000 €), nunca con letra, y deja "navigation_intent": null.'
-        : 'INSTRUCCIÓN: Explica brevemente al usuario qué acaba de cargarse y cita ÚNICAMENTE títulos, formularios, precios o cifras textuales visibles en esta pantalla (TERMINANTEMENTE PROHIBIDO inventar precios, importes o propiedades que no aparezcan arriba). Pregunta qué quiere revisar, filtrar o abrir aquí. En "chat", escribe siempre todas las cantidades y precios en dígitos (ej. 4 habitaciones, 350.000 €), nunca con letra, y deja "navigation_intent": null.',
+        ? 'INSTRUCCIÓN (ESTÁS EN RESULTADOS DE BUSCADOR, AÚN NO DENTRO DE UN PORTAL): Habla directo y sin saludos huecos; resume en 2 cláusulas los resultados reales de arriba nombrando al menos dos portales visibles (en "speech" di solo el nombre limpio de marca sin ".com" ni ".es", y cifras en palabras). NO ofrezcas filtros todavía porque sigues en el buscador: pregunta en cuál de esos resultados visibles entramos ahora para contrastar ofertas. En "chat", escribe cantidades y precios en dígitos en 1-2 líneas sin viñetas. Responde únicamente con "speech" y "chat".'
+        : 'INSTRUCCIÓN: Habla directo como consultor de confianza y sin muletillas; resume qué acaba de cargarse citando ÚNICAMENTE títulos, formularios, precios o cifras textuales visibles arriba (TERMINANTEMENTE PROHIBIDO inventar precios, plantas o datos). Si "Textos visibles" indica error, página no encontrada, bloqueo o sin resultados, dilo claramente sin fingir que hay anuncios ni repetir el título genérico de portada, y propón probar el buscador de la página o buscar otra web. Si hay anuncios o ficha de piso reales, anima a contrastar altura, estado de instalaciones o precio por metro cuadrado, y pregunta qué abrimos o filtramos. En "speech" usa 2-3 cláusulas con comas, cifras y unidades en palabras y portales sin ".com" ni ".es"; en "chat" escribe cantidades y precios en dígitos en 1-2 líneas sin viñetas. Responde únicamente con "speech" y "chat".',
     );
 
     return sections.join('\n\n');
   }
 
-  @onStorageChanged<NavigationPageReadyPayload>('navigation.page-ready')
-  private handleNavigationPageReadyChanged(signal: Signal<NavigationPageReadyPayload>): void {
-    const payload = signal?.value;
-    if (payload?.url && this.isHttpUrl(payload.url)) {
-      const signature = `${payload.url}|${payload.timestamp}|${payload.intent?.intencion ?? ''}`;
-      if (signature !== this.body?.lastNavigationPageReadySignature) {
-        const isSpeakingOrThinking =
-          this.body?.status === 'speaking' ||
-          this.body?.status === 'thinking';
-
-        if (isSpeakingOrThinking) {
-          console.log('[OffscreenAssistant] ⏳ navigation.page-ready encolado hasta que finalice el habla actual:', payload.url);
-          this.updateDisposition({
-            pendingNavigationFeedback: payload,
-            lastNavigationPageReadySignature: signature,
-          });
-        } else {
-          console.log('[OffscreenAssistant] 📣 navigation.page-ready recibido con asistente libre. Iniciando resumen hablado:', payload.url);
-          const feedbackPrompt = this.buildNavigationFeedbackPrompt(payload);
-          this.updateDisposition({
-            status: 'thinking',
-            isFeedbackTurn: true,
-            pendingNavigationFeedback: null,
-            lastNavigationPageReadySignature: signature,
-            thoughtPrompt: feedbackPrompt,
-            thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
-          });
-        }
+  @onStorageChanged<NavigationSession>('navigation.session')
+  private handleNavigationSessionChanged(signal: Signal<NavigationSession>): void {
+    const session = signal?.value;
+    if (session && typeof session === 'object') {
+      const hasWebPage =
+        Boolean(session.currentUrl && this.isHttpUrl(session.currentUrl)) &&
+        (session.openTabsCount ?? 0) > 0;
+      if (!hasWebPage && (this.body?.navigationUrl || this.body?.lastNavigationChanged)) {
+        this.updateDisposition({
+          navigationUrl: undefined,
+          lastNavigationChanged: undefined,
+          lastNavigationChangedSignature: undefined,
+          pageActionCatalog: undefined,
+          lastPageCatalogSignature: undefined,
+        });
       }
     }
   }
 
-  @onStorageChanged<NavigationSession>('navigation.session')
-  private handleNavigationSessionStorageChanged(signal: Signal<NavigationSession>): void {
-    const session = signal?.value;
-    const url = session?.currentUrl ?? '';
-    if (this.isHttpUrl(url)) {
-      const urlChanged = url !== (this.body?.navigationSession?.currentUrl ?? '');
-      this.updateDisposition({
-        navigationSession: session,
-        ...(urlChanged ? { pageActionCatalog: undefined, lastPageCatalogSignature: undefined } : {}),
-      });
+  @onStorageChanged<NavigationChangedPayload>('navigation.changed')
+  private handleNavigationChanged(signal: Signal<NavigationChangedPayload>): void {
+    const payload = signal?.value;
+    if (payload?.url && payload.status === 'complete' && this.isHttpUrl(payload.url)) {
+      const signature = `${payload.tabId}|${payload.url}|${payload.timestamp}`;
+      if (signature !== this.body?.lastNavigationChangedSignature) {
+        const prev = this.body?.lastNavigationChanged;
+        const urlOrTabChanged =
+          payload.url !== (prev?.url ?? '') || payload.tabId !== prev?.tabId;
+        const shouldAppend = Boolean(this.body?.isExploring) && urlOrTabChanged;
+        const elapsedSinceIntent = Date.now() - (this.body?.awaitingNavigationSince ?? 0);
+        const isAwaitingActive =
+          Boolean(this.body?.awaitingNavigationResult) && elapsedSinceIntent < 25000;
+        const startedUrl = this.body?.awaitingNavigationStartedUrl ?? '';
+        const progressedFromStart =
+          !startedUrl || payload.url !== startedUrl || elapsedSinceIntent > 800;
+        const alreadyRequestedForUrl =
+          payload.url === (this.body?.pendingDomRequestPayload?.url ?? '');
+        const shouldRequestDom =
+          isAwaitingActive && progressedFromStart && !alreadyRequestedForUrl;
+
+        console.log(
+          `[OffscreenAssistant] 🌐 navigationChanged recibido: ${JSON.stringify({
+            url: payload.url,
+            tabId: payload.tabId,
+            shouldAppend,
+            shouldRequestDom,
+          })}`,
+        );
+
+        this.updateDisposition({
+          navigationUrl: payload.url,
+          lastNavigationChanged: payload,
+          lastNavigationChangedSignature: signature,
+          ...(urlOrTabChanged
+            ? { pageActionCatalog: undefined, lastPageCatalogSignature: undefined }
+            : {}),
+          ...(shouldAppend
+            ? {
+                pendingAppendPayload: {
+                  content: `[CONTEXTO DE NAVEGACIÓN ACTIVO: url="${payload.url}" | title="${payload.title}" | tabId=${payload.tabId} | windowId=${payload.windowId} | status="complete"]`,
+                  role: 'user' as const,
+                },
+                appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
+              }
+            : {}),
+          ...(shouldRequestDom
+            ? {
+                pendingDomRequestPayload: {
+                  tabId: payload.tabId,
+                  url: payload.url,
+                  requestId: `dom_req_${Date.now()}`,
+                },
+                domRequestEventId: (this.body?.domRequestEventId ?? 0) + 1,
+              }
+            : {}),
+        });
+      }
+    }
+  }
+
+  @onStorageChanged<DomChangedPayload>('dom.changed')
+  private handleDomChanged(signal: Signal<DomChangedPayload>): void {
+    const payload = signal?.value;
+    let patch: Partial<AssistantBody> | undefined;
+
+    if (payload?.url && this.isHttpUrl(payload.url)) {
+      const signature = `${payload.url}|${payload.timestamp}|${payload.context?.length ?? 0}`;
+      if (signature !== this.body?.lastDomChangedSignature) {
+        const shouldInfer =
+          Boolean(this.body?.awaitingNavigationResult) ||
+          payload.source === 'assistant-request' ||
+          payload.source === 'dom-action';
+        const isSpeakingOrThinking =
+          this.body?.status === 'speaking' || this.body?.status === 'thinking';
+
+        if (shouldInfer && isSpeakingOrThinking) {
+          console.log(
+            '[OffscreenAssistant] ⏳ DOMChanged encolado hasta que finalice el habla actual:',
+            payload.url,
+          );
+          patch = {
+            lastDomChanged: payload,
+            lastDomChangedSignature: signature,
+            awaitingNavigationResult: false,
+            pendingDomRequestPayload: null,
+            pendingDomFeedback: payload,
+          };
+        } else if (shouldInfer) {
+          console.log(
+            '[OffscreenAssistant] 📣 DOMChanged recibido con asistente libre. Iniciando inferencia descriptiva:',
+            payload.url,
+          );
+          const feedbackPrompt = this.buildDomFeedbackPrompt(payload);
+          patch = {
+            status: 'thinking',
+            isFeedbackTurn: true,
+            lastDomChanged: payload,
+            lastDomChangedSignature: signature,
+            awaitingNavigationResult: false,
+            pendingDomRequestPayload: null,
+            pendingDomFeedback: null,
+            thoughtPrompt: feedbackPrompt,
+            thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+          };
+        } else {
+          patch = {
+            lastDomChanged: payload,
+            lastDomChangedSignature: signature,
+          };
+        }
+      }
+    }
+
+    if (patch) {
+      this.updateDisposition(patch);
+    }
+  }
+
+  private buildActionResultFeedbackPrompt(result: ActionExecutionResult): string {
+    return [
+      `[RESULTADO DE CONSULTA / INFORME DE DATOS DEL USUARIO (${result.operation})]:`,
+      result.summaryText,
+      'INSTRUCCIÓN: Comunica al usuario con tono directo, cercano y de tú a tú los datos exactos recuperados arriba sin inventar cifras ni elementos que no aparezcan en el bloque superior. En "speech" usa 2-3 cláusulas con comas (14-26 palabras), pronuncia todas las cifras, porcentajes y unidades en palabras (euros, euríbor, metro cuadrado, por ciento) y sin markdown ni siglas crudas; en "chat" escribe todas las cantidades, precios y porcentajes en dígitos en 1-2 líneas claras sin viñetas. Responde únicamente con "speech" y "chat".',
+    ].join('\n\n');
+  }
+
+  @onStorageChanged<ActionExecutionResult>(ActionsSignalType.RESULT)
+  private handleActionsResult(signal: Signal<ActionExecutionResult>): void {
+    const payload = signal?.value;
+    let patch: Partial<AssistantBody> | undefined;
+
+    if (payload?.summaryText && payload.requiresFeedback) {
+      const signature = `${payload.operation}|${payload.timestamp}`;
+      if (signature !== this.body?.lastActionResultSignature) {
+        const isSpeakingOrThinking =
+          this.body?.status === 'speaking' || this.body?.status === 'thinking';
+
+        if (isSpeakingOrThinking) {
+          patch = {
+            lastActionResultSignature: signature,
+            pendingActionResultFeedback: payload,
+          };
+        } else {
+          patch = {
+            status: 'thinking',
+            isFeedbackTurn: true,
+            lastActionResultSignature: signature,
+            pendingActionResultFeedback: null,
+            thoughtPrompt: this.buildActionResultFeedbackPrompt(payload),
+            thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+          };
+        }
+      }
+    }
+
+    if (patch) {
+      this.updateDisposition(patch);
     }
   }
 }

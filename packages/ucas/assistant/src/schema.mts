@@ -146,9 +146,17 @@ export const rulesSchema = z.object({
   role: z
     .string()
     .describe('Identidad y cometido ontológico fundamental del agente'),
+  attitude: z
+    .string()
+    .optional()
+    .describe('Actitud práctica, franqueza y criterio protector hacia el comprador'),
   tone: z
     .string()
     .describe('Postura vivencial, tesitura afectiva y grado de proximidad humana'),
+  style: z
+    .string()
+    .optional()
+    .describe('Estilo comunicativo y forma directa de analizar viviendas y ofertas'),
   rules: z
     .array(z.string())
     .describe('Principios cognitivos invariantes que rigen el discernimiento y la elocución'),
@@ -245,15 +253,19 @@ export const persistedAssistantMemorySchema = z.object({
 });
 
 export const assistantIntentSchema = z.object({
+  domain: z
+    .enum(['navigation', 'page_interaction', 'user_data', 'report', 'mixed'])
+    .optional()
+    .describe('Dominio principal de la acción delegada a Actions UCA'),
   proposito: z
     .string()
-    .describe('Objetivo general que persigue el usuario al navegar o interactuar con la página'),
+    .describe('Objetivo general que persigue el usuario (navegar, interactuar con la página, guardar datos, consultar RAG o pedir informe)'),
   intencion: z
     .string()
-    .describe('Acción operativa concreta deseada (abrir web, buscar, pulsar elemento, rellenar formulario, etc.)'),
+    .describe('Acción operativa concreta deseada (buscar, abrir web, hacer clic, guardar requisitos/piso/cita/favorito, consultar datos o generar informe)'),
   context: z
     .string()
-    .describe('Detalles, URL o sitio, consulta de búsqueda, elemento objetivo o valores indicados'),
+    .describe('Todos los detalles concretos: portales, URL, criterios del usuario, datos del piso o cita, o filtros de consulta'),
 });
 
 export const assistantActionItemSchema = z.object({
@@ -273,10 +285,11 @@ export const assistantResponseSchema = z.object({
     .describe(
       'Resumen visual cercano de una o dos frases claras con cifras normales, sin viñetas ni informes técnicos',
     ),
-  navigation_intent: assistantIntentSchema
+  action_intent: assistantIntentSchema
     .nullable()
     .default(null)
-    .describe('Intención explícita de navegación web, búsqueda online o interacción con la página para Navigation UCA, o null si no hay navegación'),
+    .describe('Intención delegada a Actions UCA (navigation, pageInteraction o userData/RAG/informes), o null si es pura charla'),
+  navigation_intent: assistantIntentSchema.nullable().optional(),
 });
 
 /**
@@ -292,7 +305,7 @@ export const ASSISTANT_ONBOARDING_JSON_SCHEMA: Record<string, unknown> = {
     },
     chat: {
       type: 'string',
-      description: 'Resumen visual conciso en Markdown',
+      description: 'Texto breve de 1-2 frases sin enlaces, sin imágenes ni repeticiones',
     },
   },
   required: ['speech', 'chat'],
@@ -306,7 +319,7 @@ export interface AssistantToolConstraintDescriptor {
 
 /**
  * Construye el JSON Schema estricto compatible con el compilador C++ GBNF de Chromium Prompt API
- * para la respuesta conversacional de Assistant (`speech`, `chat`, `navigation_intent`).
+ * para la respuesta conversacional de Assistant (`speech`, `chat`, `action_intent`).
  */
 export function buildAssistantResponseJsonSchema(
   _tools: readonly AssistantToolConstraintDescriptor[] = [],
@@ -316,16 +329,18 @@ export function buildAssistantResponseJsonSchema(
     properties: {
       proposito: {
         type: 'string',
-        description: 'Meta de navegación web o interacción en el navegador solicitada por el usuario',
+        description:
+          'Meta operativa solicitada (navegar, interactuar con el DOM, guardar requisitos/piso/cita/favorito, consultar datos en RAG o pedir informe)',
       },
       intencion: {
         type: 'string',
-        description: 'Acción operativa de navegación web concreta (ej: abrir web, buscar viviendas online, hacer clic, rellenar formulario)',
+        description:
+          'Acción operativa concreta delegada a Actions UCA según el propósito del turno',
       },
       context: {
         type: 'string',
         description:
-          'Todos los datos concretos conocidos de la petición y charla previa: nombres de portales o URLs mencionados (ej. Fotocasa, pisos.com, idealista), localidad, habitaciones, baños, superficie, presupuesto o texto de botón/campo, sin resumirlos en términos vagos',
+          'Todos los datos concretos mencionados: portales, localidad, habitaciones, baños, superficie, presupuesto, fechas/horas de cita, página favorita o criterios de consulta',
       },
     },
     required: ['proposito', 'intencion', 'context'],
@@ -338,18 +353,18 @@ export function buildAssistantResponseJsonSchema(
       speech: {
         type: 'string',
         description:
-          'Locución oral fluida en primera persona con duración mínima de tres segundos al hablar (dos frases, doce a veinticuatro palabras) sin markdown ni cifras',
+          'Locución oral directa y cercana en primera persona (14-26 palabras en 2-3 cláusulas con comas, sin saludos huecos ni markdown; cifras, plantas y porcentajes en palabras, siglas y unidades habladas)',
       },
       chat: {
         type: 'string',
         description:
-          'Reflejo visual breve en Markdown del mismo mensaje, intención y datos de speech, escribiendo todas las cantidades y precios en dígitos (ej. 4 habitaciones, 2 baños, 350.000 €) y nunca con letra, sin añadir criterios ni cambiar de persona',
+          'Reflejo visual breve en 1-2 líneas del mismo mensaje, intención y datos de speech, escribiendo todas las cantidades, precios, porcentajes y plantas en dígitos y nunca con letra, sin viñetas ni inventar datos',
       },
-      navigation_intent: {
+      action_intent: {
         anyOf: [{ type: 'null' }, intentObjectSchema],
       },
     },
-    required: ['speech', 'chat', 'navigation_intent'],
+    required: ['speech', 'chat', 'action_intent'],
     additionalProperties: false,
   };
 }
@@ -360,20 +375,21 @@ export function buildAssistantResponseJsonSchema(
 export const ASSISTANT_RESPONSE_JSON_SCHEMA: Record<string, unknown> =
   buildAssistantResponseJsonSchema([]);
 
+const { speech: feedbackSpeechProperty, chat: feedbackChatProperty } =
+  ASSISTANT_RESPONSE_JSON_SCHEMA.properties as Record<string, unknown>;
+
 /**
- * Esquema JSON estricto para turnos de resumen tras `navigation.page-ready`.
- * Mantiene la forma tripartita en caché KV pero fuerza físicamente `navigation_intent: null`
- * mediante la gramática GBNF para impedir bucles de re-búsqueda automática.
+ * Esquema JSON estricto para turnos descriptivos tras `dom.changed`.
+ * Omite físicamente `navigation_intent` (`additionalProperties: false`) en la gramática GBNF
+ * para impedir que Gemini Nano gaste latencia generando intenciones descartadas o contamine la KV-cache.
  */
 export const ASSISTANT_FEEDBACK_JSON_SCHEMA: Record<string, unknown> = {
   type: 'object',
   properties: {
-    ...(ASSISTANT_RESPONSE_JSON_SCHEMA.properties as Record<string, unknown>),
-    navigation_intent: {
-      type: 'null',
-    },
+    speech: feedbackSpeechProperty,
+    chat: feedbackChatProperty,
   },
-  required: ['speech', 'chat', 'navigation_intent'],
+  required: ['speech', 'chat'],
   additionalProperties: false,
 };
 

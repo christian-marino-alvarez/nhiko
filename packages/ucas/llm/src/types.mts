@@ -134,6 +134,7 @@ export interface LlmBody {
   activePromptApiStreamReader?: ReadableStreamDefaultReader<string> | null;
   responseConstraint?: Record<string, unknown>;
   omitResponseConstraintInput?: boolean;
+  expectIntent?: boolean;
 }
 
 // Payloads de Entrada
@@ -200,6 +201,7 @@ export interface LlmStreamPayload {
   maxTokens?: number;
   responseConstraint?: Record<string, unknown>;
   omitResponseConstraintInput?: boolean;
+  expectIntent?: boolean;
 }
 
 export interface LlmAppendPayload {

@@ -17,9 +17,12 @@
     "@nhiko/capability-dom": "*",
     "@nhiko/capability-storage": "*",
     "@nhiko/capability-summarizer": "*",
+    "@nhiko/uca-actions": "*",
     "@nhiko/uca-hearing": "*",
     "@nhiko/uca-llm": "*",
     "@nhiko/uca-navigation": "*",
+    "@nhiko/uca-page-interaction": "*",
+    "@nhiko/uca-user-data": "*",
     "@nhiko/uca-voice": "*",
     "zod": "*"
   }

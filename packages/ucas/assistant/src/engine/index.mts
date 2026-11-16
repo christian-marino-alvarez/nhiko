@@ -16,8 +16,8 @@ import {
   LlmUca,
 } from '@nhiko/uca-llm/engine';
 import {
-  EngineDom,
-} from '@nhiko/capability-dom/engine';
+  EnginePageInteractionUca,
+} from '@nhiko/uca-page-interaction/engine';
 import {
   EngineNavigationUca,
 } from '@nhiko/uca-navigation/engine';
@@ -131,7 +131,7 @@ export class AssistantUca extends Uca<AssistantBody> {
       this.addToCatalog(Communication, { source: `${this.id}:${Communication.__ID__}` }),
       this.addToCatalog(LlmUca, { source: `${this.id}:${LlmUca.__ID__}` }),
       this.addToCatalog(EngineNavigationUca, { source: `${this.id}:${EngineNavigationUca.__ID__}` }),
-      this.addToCatalog(EngineDom, { source: `${this.id}:${EngineDom.__ID__}` }),
+      this.addToCatalog(EnginePageInteractionUca, { source: `${this.id}:${EnginePageInteractionUca.__ID__}` }),
     ];
   }
 
@@ -579,12 +579,12 @@ export class AssistantUca extends Uca<AssistantBody> {
     _lang?: string,
     suppressNavigationIntent: boolean = false,
   ): Record<string, unknown> {
-    if (!this.body?.isExploring) {
-      return ASSISTANT_ONBOARDING_JSON_SCHEMA;
-    }
-    return suppressNavigationIntent
-      ? ASSISTANT_FEEDBACK_JSON_SCHEMA
-      : ASSISTANT_RESPONSE_JSON_SCHEMA;
+    const schema = !this.body?.isExploring
+      ? ASSISTANT_ONBOARDING_JSON_SCHEMA
+      : suppressNavigationIntent
+        ? ASSISTANT_FEEDBACK_JSON_SCHEMA
+        : ASSISTANT_RESPONSE_JSON_SCHEMA;
+    return schema;
   }
 
   protected resolveSystemInstruction(
@@ -604,13 +604,17 @@ export class AssistantUca extends Uca<AssistantBody> {
       .replace('{name}', rules.assistantName)
       .replace('{role}', rules.role);
 
-    return (
-      `${roleHeader}\n\n` +
-      `${headers.tone}\n${rules.tone}\n\n` +
-      `${headers.rules}\n${rules.rules.map((r, i) => `${i + 1}. ${r}`).join('\n')}\n\n` +
-      `${headers.limits}\n${rules.limits.map((l, i) => `${i + 1}. ${l}`).join('\n')}` +
-      `\n\n${formatInstruction.trim()}`
-    );
+    const sections = [
+      roleHeader,
+      ...(rules.attitude ? [`${headers.attitude}\n${rules.attitude}`] : []),
+      `${headers.tone}\n${rules.tone}`,
+      ...(rules.style ? [`${headers.style}\n${rules.style}`] : []),
+      `${headers.rules}\n${rules.rules.map((r, i) => `${i + 1}. ${r}`).join('\n')}`,
+      `${headers.limits}\n${rules.limits.map((l, i) => `${i + 1}. ${l}`).join('\n')}`,
+      formatInstruction.trim(),
+    ];
+
+    return sections.join('\n\n');
   }
 
   protected buildConfigureDispositionPatch(
@@ -618,9 +622,8 @@ export class AssistantUca extends Uca<AssistantBody> {
     forceVoiceReset: boolean = false,
   ): Partial<AssistantBody> {
     const effectiveLang = payload?.language ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
-    const includeTools = Boolean(this.body?.isExploring);
     const systemInstruction =
-      payload?.systemInstruction ?? this.resolveSystemInstruction(effectiveLang, { includeTools });
+      payload?.systemInstruction ?? this.resolveSystemInstruction(effectiveLang, { includeTools: true });
     const initialPrompts = this.resolveInitialPrompts(effectiveLang);
 
     return {
@@ -652,11 +655,10 @@ export class AssistantUca extends Uca<AssistantBody> {
   protected handlePrepare(signal: Signal): void {
     const payload = this.extractPayload<AssistantPreparePayload>(signal.value);
     const effectiveLang = payload?.language ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
-    const includeTools = Boolean(this.body?.isExploring);
     const systemInstruction =
       payload?.systemInstruction ??
       this.body?.systemInstruction ??
-      this.resolveSystemInstruction(effectiveLang, { includeTools });
+      this.resolveSystemInstruction(effectiveLang, { includeTools: true });
     const initialPrompts = this.body?.initialPrompts ?? this.resolveInitialPrompts(effectiveLang);
 
     this.updateDisposition({
@@ -701,9 +703,12 @@ export class AssistantUca extends Uca<AssistantBody> {
   protected handleThink(signal: Signal): void {
     const payload = this.extractPayload<AssistantThinkPayload>(signal.value);
     const promptText = payload?.prompt ?? '';
+    const isSystemOrFeedbackPrompt =
+      promptText.includes('ESTADO ACTUAL DE LOS PASOS:') ||
+      promptText.startsWith('[RESULTADO DE NAVEGACIÓN COMPLETADO]');
     this.updateDisposition({
       status: 'thinking',
-      isFeedbackTurn: false,
+      isFeedbackTurn: isSystemOrFeedbackPrompt,
       thoughtPrompt: promptText,
       thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
     });
@@ -787,7 +792,7 @@ export class AssistantUca extends Uca<AssistantBody> {
     };
     if (payload?.language && payload.language !== this.body?.listenLanguage) {
       updates.systemInstruction = this.resolveSystemInstruction(lang, {
-        includeTools: Boolean(this.body?.isExploring),
+        includeTools: true,
       });
       updates.initialPrompts = this.resolveInitialPrompts(lang);
     }
@@ -952,7 +957,9 @@ export class AssistantUca extends Uca<AssistantBody> {
       const promptText = this.body?.thoughtPrompt ?? '';
       const suppressNavigationIntent =
         Boolean(this.body?.isFeedbackTurn) ||
-        promptText.startsWith('[RESULTADO DE NAVEGACIÓN COMPLETADO]');
+        promptText.includes('ESTADO ACTUAL DE LOS PASOS:') ||
+        promptText.startsWith('[RESULTADO DE NAVEGACIÓN COMPLETADO]') ||
+        promptText.startsWith('[RESULTADO DE CONSULTA / INFORME DE DATOS DEL USUARIO]');
       const stream = new ReadableStream<{ isFinal: boolean; delta: string; accumulated?: string }>({
         start(controller) {
           controller.enqueue({
@@ -977,6 +984,7 @@ export class AssistantUca extends Uca<AssistantBody> {
           suppressNavigationIntent,
         ),
         omitResponseConstraintInput: true,
+        expectIntent: !suppressNavigationIntent,
       });
     }
   }
@@ -1132,55 +1140,67 @@ export class AssistantUca extends Uca<AssistantBody> {
   @onDispositionChanged<AssistantCallResult | undefined>('lastCall')
   private onLastCallChanged(call: AssistantCallResult | undefined): void {
     const tool = call?.name ?? call?.tool;
+    let outSignal: string | undefined;
+    let outPayload: Record<string, unknown> = {};
+
     if (tool && this.shouldDispatchDirectNavigation()) {
       const args = ((call?.args ?? call?.arguments) as Record<string, unknown>) || {};
       switch (tool) {
         case 'navigate': {
           const url = (args.url as string) || '';
           if (url) {
-            this.pulse(NavigationSignalType.NAVIGATE, { url });
+            outSignal = NavigationSignalType.NAVIGATE;
+            outPayload = { url };
           }
           break;
         }
         case 'search': {
           const query = (args.query as string) || '';
           if (query) {
-            this.pulse(NavigationSignalType.SEARCH, { query });
+            outSignal = NavigationSignalType.SEARCH;
+            outPayload = { query };
           }
           break;
         }
         case 'open_tab': {
           const url = (args.url as string) || '';
-          this.pulse(NavigationSignalType.OPEN, { url });
+          outSignal = NavigationSignalType.OPEN;
+          outPayload = { url };
           break;
         }
         case 'close_tab': {
           const tabId = args.tabId as number | undefined;
-          this.pulse(NavigationSignalType.CLOSE, { tabId });
+          outSignal = NavigationSignalType.CLOSE;
+          outPayload = { tabId };
           break;
         }
         case 'focus': {
           const tabId = args.tabId as number | undefined;
-          this.pulse(NavigationSignalType.FOCUS, { tabId });
+          outSignal = NavigationSignalType.FOCUS;
+          outPayload = { tabId };
           break;
         }
         case 'back': {
-          this.pulse(NavigationSignalType.BACK, {});
+          outSignal = NavigationSignalType.BACK;
           break;
         }
         case 'forward': {
-          this.pulse(NavigationSignalType.FORWARD, {});
+          outSignal = NavigationSignalType.FORWARD;
           break;
         }
         case 'reload': {
-          this.pulse(NavigationSignalType.RELOAD, {});
+          outSignal = NavigationSignalType.RELOAD;
           break;
         }
         case 'get_history': {
-          this.pulse(NavigationSignalType.GET_HISTORY, {});
+          outSignal = NavigationSignalType.GET_HISTORY;
           break;
         }
       }
+    }
+
+    if (outSignal) {
+      this.pulse(outSignal, outPayload);
     }
   }
 

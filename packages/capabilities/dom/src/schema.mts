@@ -36,6 +36,9 @@ export const filterInputSchema = z.object({
 export const inspectInputSchema = z.object({
   tabId: z.number().optional().describe('ID de la pestaña a inspeccionar'),
   maxLength: z.number().optional().describe('Longitud máxima del resumen'),
+  beforeUrl: z.string().optional(),
+  delayMs: z.number().optional(),
+  trigger: z.enum(['inspect', 'dom-action']).optional(),
 });
 
 export const scrollInputSchema = z.object({
@@ -49,17 +52,20 @@ export const clickResultSchema = z.object({
   success: z.boolean(),
   text: z.string().optional(),
   tag: z.string().optional(),
+  url: z.string().optional(),
 });
 
 export const fillResultSchema = z.object({
   success: z.boolean(),
   field: z.string().optional(),
   value: z.string(),
+  url: z.string().optional(),
 });
 
 export const selectResultSchema = z.object({
   success: z.boolean(),
   option: z.string().optional(),
+  url: z.string().optional(),
 });
 
 export const filterResultSchema = z.object({
@@ -169,10 +175,37 @@ export const pageActionCatalogSchema = z.object({
     })
   ).default([]).describe('Viviendas listadas en pantalla'),
   actions: z.array(pageActionItemSchema).default([]),
+  trigger: z.enum(['inspect', 'dom-action']).optional(),
   timestamp: z.number().default(() => Date.now()),
 });
 
 export type PageActionCatalog = z.infer<typeof pageActionCatalogSchema>;
+
+export const domChangedSchema = z.object({
+  url: z.string(),
+  title: z.string(),
+  tabId: z.number().int().optional(),
+  timestamp: z.number(),
+  forms: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        name: z.string().optional(),
+        type: z.string().optional(),
+        label: z.string().optional(),
+        placeholder: z.string().optional(),
+        value: z.string().optional(),
+        options: z.array(z.string()).optional(),
+      }),
+    )
+    .default([]),
+  links: z.array(pageLinkItemSchema).default([]),
+  images: z.array(pageImageItemSchema).default([]),
+  context: z.string(),
+  source: z.enum(['assistant-request', 'dom-action']).optional(),
+});
+
+export type DomChangedPayload = z.infer<typeof domChangedSchema>;
 
 export type DomCanonicalVerb = 'click' | 'fill' | 'select' | 'filter' | 'inspect' | 'scroll';
 
@@ -216,11 +249,24 @@ export function extractDomCatalogInPage(): PageActionCatalog {
       lower.includes('búsqueda por imágenes') ||
       lower.includes('saltar al contenido') ||
       lower.includes('skip to') ||
+      lower.includes('pon tu anuncio') ||
+      lower.includes('publicar anuncio') ||
+      lower.includes('descarga la app') ||
+      lower === 'propietarios' ||
+      lower === 'hipotecas' ||
+      lower === 'buscas casa' ||
+      lower === 'acceso usuarios' ||
+      lower === 'iniciar sesión' ||
+      lower === 'acceder' ||
+      lower === 'español' ||
+      lower === 'català' ||
+      lower === 'english' ||
+      lower === 'euskera' ||
+      lower === 'galego' ||
       lower === 'privacidad' ||
       lower === 'condiciones' ||
       lower === 'términos' ||
       lower === 'más' ||
-      lower === 'iniciar sesión' ||
       lowerHref.startsWith('https://accounts.google.com/') ||
       lowerHref.startsWith('https://support.google.com/') ||
       lowerHref.startsWith('https://policies.google.com/')
@@ -497,14 +543,25 @@ export function parseDomAssistantCall(rawPayload: unknown): ParsedDomAssistantCa
     const tool = String(payload.name || payload.tool || '').toLowerCase().trim();
     const args = ((payload.args || payload.arguments || payload.params || {}) as Record<string, unknown>);
     const callId = typeof payload.callId === 'string' && payload.callId.trim() ? payload.callId.trim() : undefined;
+    const tabId = typeof args.tabId === 'number' && args.tabId > 0 ? args.tabId : undefined;
+    const tabPatch = tabId ? { tabId } : {};
 
     if (tool === 'click_element' || tool === 'click' || tool === 'press') {
+      const rawSelector =
+        typeof args.selector === 'string'
+          ? args.selector
+          : typeof args.href === 'string'
+            ? args.href
+            : typeof args.url === 'string'
+              ? args.url
+              : undefined;
       result = {
         callId,
         toolName: tool,
         verb: 'click',
         payload: {
-          selector: typeof args.selector === 'string' ? args.selector : undefined,
+          ...tabPatch,
+          selector: rawSelector,
           text: typeof args.text === 'string' ? args.text : (typeof args.element === 'string' ? args.element : undefined),
           role: typeof args.role === 'string' ? args.role : undefined,
         },
@@ -515,6 +572,7 @@ export function parseDomAssistantCall(rawPayload: unknown): ParsedDomAssistantCa
         toolName: tool,
         verb: 'fill',
         payload: {
+          ...tabPatch,
           value: String(args.value || args.text || ''),
           selector: typeof args.selector === 'string' ? args.selector : undefined,
           placeholder: typeof args.placeholder === 'string' ? args.placeholder : undefined,
@@ -529,6 +587,7 @@ export function parseDomAssistantCall(rawPayload: unknown): ParsedDomAssistantCa
         toolName: tool,
         verb: 'select',
         payload: {
+          ...tabPatch,
           value: String(args.value || args.option || ''),
           selector: typeof args.selector === 'string' ? args.selector : undefined,
         },
@@ -539,6 +598,7 @@ export function parseDomAssistantCall(rawPayload: unknown): ParsedDomAssistantCa
         toolName: tool,
         verb: 'filter',
         payload: {
+          ...tabPatch,
           propertyType: typeof args.propertyType === 'string' ? args.propertyType : (typeof args.tipo === 'string' ? args.tipo : undefined),
           location: typeof args.location === 'string' ? args.location : (typeof args.zona === 'string' ? args.zona : undefined),
           maxPrice: typeof args.maxPrice === 'number' ? args.maxPrice : (typeof args.precioMaximo === 'number' ? args.precioMaximo : undefined),
@@ -550,7 +610,9 @@ export function parseDomAssistantCall(rawPayload: unknown): ParsedDomAssistantCa
         callId,
         toolName: tool,
         verb: 'inspect',
-        payload: {},
+        payload: {
+          ...tabPatch,
+        },
       };
     } else if (tool === 'scroll_page' || tool === 'scroll') {
       result = {
@@ -558,6 +620,7 @@ export function parseDomAssistantCall(rawPayload: unknown): ParsedDomAssistantCa
         toolName: tool,
         verb: 'scroll',
         payload: {
+          ...tabPatch,
           direction: args.direction === 'up' ? 'up' : 'down',
           amount: typeof args.amount === 'number' ? args.amount : 500,
         },

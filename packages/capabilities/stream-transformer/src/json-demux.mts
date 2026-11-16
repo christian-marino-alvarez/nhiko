@@ -9,6 +9,7 @@ export interface ParsedStreamAction {
 }
 
 export interface ParsedStreamIntent {
+  domain?: 'navigation' | 'page_interaction' | 'user_data' | 'report' | 'mixed';
   proposito: string;
   intencion: string;
   context: string;
@@ -18,13 +19,18 @@ function normalizeParsedIntent(raw: unknown): ParsedStreamIntent | null {
   let result: ParsedStreamIntent | null = null;
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     const rec = raw as Record<string, unknown>;
+    const rawDomain = String(rec.domain ?? '').trim().toLowerCase();
+    const validDomains = new Set(['navigation', 'page_interaction', 'user_data', 'report', 'mixed']);
     const proposito = String(rec.proposito ?? '').trim();
     const intencion = String(rec.intencion ?? rec.intention ?? '').trim();
     const context = String(rec.context ?? rec.contexto ?? '').trim();
     if (proposito.length > 0 || intencion.length > 0 || context.length > 0) {
       result = {
-        proposito: proposito || intencion || 'Operar en la navegación web',
-        intencion: intencion || proposito || 'Navegar según petición del usuario',
+        ...(validDomains.has(rawDomain)
+          ? { domain: rawDomain as ParsedStreamIntent['domain'] }
+          : {}),
+        proposito: proposito || intencion || 'Ejecutar acción del asistente',
+        intencion: intencion || proposito || 'Actuar según petición del usuario',
         context: context || '',
       };
     }
@@ -99,11 +105,19 @@ function hasInlineRepetitionLoop(tail: string): boolean {
  * Fallback automático: si los primeros caracteres no son JSON (no empiezan por '{'),
  * conmuta a modo passthrough enviando el texto íntegro a speechStream y chatStream.
  */
+export type JsonDemuxCancelReason = 'JSON_COMPLETE' | 'JSON_LOOP_ABORT';
+
+export interface JsonStreamDemuxOptions {
+  expectIntent?: boolean;
+}
+
 export function createJsonStreamDemux(
   sourceStream: ReadableStream<string>,
   signal?: AbortSignal,
-  onComplete?: () => void,
+  onComplete?: (reason: JsonDemuxCancelReason) => void,
+  options?: JsonStreamDemuxOptions,
 ): StreamDemuxResult {
+  const expectIntent = options?.expectIntent !== false;
   let speechController: ReadableStreamDefaultController<string> | null = null;
   let chatController: ReadableStreamDefaultController<string> | null = null;
   let speechClosed = false;
@@ -167,6 +181,7 @@ export function createJsonStreamDemux(
     let chatTail = '';
     let earlyCompleted = false;
     let earlyCompletionReason = '';
+    let earlyCancelKind: JsonDemuxCancelReason = 'JSON_COMPLETE';
     let actionsBuffer = '';
     let inActions = false;
     let actionsBracketDepth = 0;
@@ -260,8 +275,8 @@ export function createJsonStreamDemux(
             processJsonTokens(toProcess);
             if (earlyCompleted) {
               console.log(`[JsonDemux] 🛑 Cierre anticipado de lectura JSON (${earlyCompletionReason}).`);
-              onComplete?.();
-              await reader.cancel('JSON_COMPLETE').catch(() => {});
+              onComplete?.(earlyCancelKind);
+              await reader.cancel(earlyCancelKind).catch(() => {});
               break;
             }
           } else if (trimmed.startsWith('`') || trimmed.startsWith('json')) {
@@ -293,8 +308,8 @@ export function createJsonStreamDemux(
           processJsonTokens(chunk);
           if (earlyCompleted) {
             console.log(`[JsonDemux] 🛑 Cierre anticipado de lectura JSON (${earlyCompletionReason}).`);
-            onComplete?.();
-            await reader.cancel('JSON_COMPLETE').catch(() => {});
+            onComplete?.(earlyCancelKind);
+            await reader.cancel(earlyCancelKind).catch(() => {});
             break;
           }
         }
@@ -328,7 +343,7 @@ export function createJsonStreamDemux(
         resolveActions!([]);
       }
 
-      if (intentBuffer.trim().length > 0) {
+      if (expectIntent && intentBuffer.trim().length > 0) {
         try {
           const parsedIntent = JSON.parse(intentBuffer);
           const normalizedIntent = normalizeParsedIntent(parsedIntent);
@@ -364,6 +379,7 @@ export function createJsonStreamDemux(
             }
             closeSpeech();
             earlyCompleted = true;
+            earlyCancelKind = 'JSON_LOOP_ABORT';
             earlyCompletionReason =
               speechChars >= MAX_SPEECH_FIELD_CHARS
                 ? `límite de speech (${speechChars} chars)`
@@ -381,6 +397,7 @@ export function createJsonStreamDemux(
             }
             closeChat();
             earlyCompleted = true;
+            earlyCancelKind = 'JSON_LOOP_ABORT';
             earlyCompletionReason =
               chatChars >= MAX_CHAT_FIELD_CHARS
                 ? `límite de chat (${chatChars} chars)`
@@ -401,7 +418,12 @@ export function createJsonStreamDemux(
             if (normKey === 'speech' || normKey === 'speak') currentKey = 'speech';
             else if (normKey === 'chat') currentKey = 'chat';
             else if (normKey === 'actions') currentKey = 'actions';
-            else if (normKey === 'navigation_intent' || normKey === 'intent') currentKey = 'intent';
+            else if (
+              normKey === 'action_intent' ||
+              normKey === 'navigation_intent' ||
+              normKey === 'intent'
+            )
+              currentKey = 'intent';
             else currentKey = 'other';
             console.log(`[JsonDemux] 🔑 Clave JSON detectada: "${normKey}" (asignada a: ${currentKey})`);
             keyBuffer = '';
@@ -509,6 +531,11 @@ export function createJsonStreamDemux(
               }
               closeChat(); // 🎯 Cierre del stream de chat
               currentKey = null;
+              if (!expectIntent) {
+                earlyCompleted = true;
+                earlyCompletionReason = 'cierre tras chat (turno sin navigation_intent)';
+                break;
+              }
             }
             continue;
           }
@@ -583,6 +610,7 @@ export function createJsonStreamDemux(
             postChatWhitespaceCount++;
             if (postChatWhitespaceCount >= 32) {
               earlyCompleted = true;
+              earlyCancelKind = 'JSON_LOOP_ABORT';
               earlyCompletionReason = `bucle de espacios/saltos tras chat (${postChatWhitespaceCount} chars)`;
               break;
             }

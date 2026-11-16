@@ -961,6 +961,12 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
     try {
       this.assertActiveSession();
+      if (this.body?.isStreamingActive) {
+        await Promise.race([
+          this.waitUntilSessionCanAppend(),
+          new Promise<void>((resolve) => setTimeout(resolve, 1200)),
+        ]);
+      }
       abortController = this.abortPreviousController();
 
       console.log('[OffscreenPromptApi] 🚀 Despachando promptStreaming nativo con prompt:', payload.prompt);
@@ -970,85 +976,182 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       let activeReader = rawStream.getReader();
       let emittedChunks = 0;
       let cloneRetried = false;
-      const stream = new ReadableStream<string>({
-        pull: async (controller) => {
-          try {
-            const { done, value } = await activeReader.read();
-            if (done) {
-              this.notifyStreamIdle();
-              this.emitQuotaSnapshot(false);
-              controller.close();
-            } else {
-              emittedChunks++;
-              controller.enqueue(value);
-            }
-          } catch (err: any) {
-            const isOutputTruncated =
-              err?.name === 'QuotaExceededError' &&
-              emittedChunks > 0 &&
-              /output limits|truncated/i.test(String(err?.message ?? ''));
-            const canRetryViaClone =
-              !isOutputTruncated &&
-              emittedChunks === 0 &&
-              !cloneRetried &&
-              !abortController?.signal.aborted &&
-              err?.name !== 'AbortError' &&
-              typeof this.body?.baseSession?.clone === 'function';
+      let streamTerminated = false;
+      let nativeStreamDone = false;
 
-            if (isOutputTruncated) {
-              this.notifyStreamIdle();
-              console.warn(
-                '[OffscreenPromptApi] ⚠️ Respuesta truncada por límite de salida de Chrome tras emitir chunks. Cerrando stream limpiamente.',
-              );
-              this.emitQuotaSnapshot(true);
-              controller.close();
-            } else if (canRetryViaClone) {
-              cloneRetried = true;
-              console.warn(
-                `[OffscreenPromptApi] 🔄 Error transitorio sin salida (${err?.name ?? 'Error'}). Clonando baseSession y reintentando turno...`,
-              );
-              try {
-                const prevActive = this.body?.activeSession;
-                const base = this.body!.baseSession;
-                if (prevActive && prevActive !== base) {
-                  try {
-                    prevActive.destroy?.();
-                  } catch {
-                    // Ignorar error al destruir sesión previa dañada
+      const safeClose = (controller: ReadableStreamDefaultController<string>) => {
+        if (!streamTerminated) {
+          streamTerminated = true;
+          try {
+            controller.close();
+          } catch {
+            // Ignorar si ya fue cerrado o cancelado aguas abajo
+          }
+        }
+      };
+
+      const safeEnqueue = (
+        controller: ReadableStreamDefaultController<string>,
+        chunk: string,
+      ): boolean => {
+        let enqueued = false;
+        if (!streamTerminated) {
+          try {
+            controller.enqueue(chunk);
+            enqueued = true;
+          } catch {
+            streamTerminated = true;
+          }
+        }
+        return enqueued;
+      };
+
+      const safeError = (
+        controller: ReadableStreamDefaultController<string>,
+        err: unknown,
+      ) => {
+        if (!streamTerminated) {
+          streamTerminated = true;
+          try {
+            controller.error(err);
+          } catch {
+            // Ignorar si ya fue cerrado o cancelado aguas abajo
+          }
+        }
+      };
+
+      const drainRemainingTokensGracefully = async () => {
+        if (nativeStreamDone) {
+          this.emitQuotaSnapshot(false);
+          this.notifyStreamIdle();
+        } else {
+          let tailChars = 0;
+          const startedAt = Date.now();
+          let draining = true;
+          try {
+            while (draining && !abortController?.signal.aborted) {
+              const { done, value } = await activeReader.read();
+              if (done) {
+                nativeStreamDone = true;
+                draining = false;
+              } else {
+                tailChars += String(value ?? '').length;
+                if (tailChars > 320 || Date.now() - startedAt > 2200) {
+                  draining = false;
+                  await activeReader.cancel('TAIL_LIMIT').catch(() => {});
+                  if (!abortController?.signal.aborted) {
+                    abortController?.abort();
                   }
                 }
-                const clonedSession = await base.clone();
-                this.attachQuotaListener(clonedSession);
-                this.updateDisposition({ activeSession: clonedSession });
-                const retryRawStream = this.dispatchNativeStream(payload.prompt, options);
-                activeReader = retryRawStream.getReader();
-                const { done: retryDone, value: retryValue } = await activeReader.read();
-                if (retryDone) {
+              }
+            }
+          } catch {
+            // Ignorar cierre/aborto de drenaje residual
+          } finally {
+            console.log('[OffscreenPromptApi] 🏁 Stream nativo cerrado limpiamente tras JSON.');
+            this.emitQuotaSnapshot(false);
+            this.notifyStreamIdle();
+          }
+        }
+      };
+
+      const stream = new ReadableStream<string>({
+        pull: async (controller) => {
+          if (!streamTerminated) {
+            try {
+              const { done, value } = await activeReader.read();
+              if (done) {
+                nativeStreamDone = true;
+              }
+              if (!streamTerminated) {
+                if (done) {
                   this.notifyStreamIdle();
                   this.emitQuotaSnapshot(false);
-                  controller.close();
-                } else {
+                  safeClose(controller);
+                } else if (safeEnqueue(controller, value)) {
                   emittedChunks++;
-                  controller.enqueue(retryValue);
                 }
-              } catch (retryErr: any) {
-                this.notifyStreamIdle();
-                await this.handleStreamError(retryErr, payload.requestId, abortController?.signal);
-                controller.error(retryErr);
               }
-            } else {
-              this.notifyStreamIdle();
-              await this.handleStreamError(err, payload.requestId, abortController?.signal);
-              controller.error(err);
+            } catch (err: any) {
+              if (streamTerminated) {
+                this.notifyStreamIdle();
+              } else {
+                const isOutputTruncated =
+                  err?.name === 'QuotaExceededError' &&
+                  emittedChunks > 0 &&
+                  /output limits|truncated/i.test(String(err?.message ?? ''));
+                const canRetryViaClone =
+                  !isOutputTruncated &&
+                  emittedChunks === 0 &&
+                  !cloneRetried &&
+                  !abortController?.signal.aborted &&
+                  err?.name !== 'AbortError' &&
+                  typeof this.body?.baseSession?.clone === 'function';
+
+                if (isOutputTruncated) {
+                  nativeStreamDone = true;
+                  this.notifyStreamIdle();
+                  console.warn(
+                    '[OffscreenPromptApi] ⚠️ Respuesta truncada por límite de salida de Chrome tras emitir chunks. Cerrando stream limpiamente.',
+                  );
+                  this.emitQuotaSnapshot(true);
+                  safeClose(controller);
+                } else if (canRetryViaClone) {
+                  cloneRetried = true;
+                  console.warn(
+                    `[OffscreenPromptApi] 🔄 Error transitorio sin salida (${err?.name ?? 'Error'}). Clonando baseSession y reintentando turno...`,
+                  );
+                  try {
+                    const prevActive = this.body?.activeSession;
+                    const base = this.body!.baseSession;
+                    if (prevActive && prevActive !== base) {
+                      try {
+                        prevActive.destroy?.();
+                      } catch {
+                        // Ignorar error al destruir sesión previa dañada
+                      }
+                    }
+                    const clonedSession = await base.clone();
+                    this.attachQuotaListener(clonedSession);
+                    this.updateDisposition({ activeSession: clonedSession });
+                    const retryRawStream = this.dispatchNativeStream(payload.prompt, options);
+                    activeReader = retryRawStream.getReader();
+                    const { done: retryDone, value: retryValue } = await activeReader.read();
+                    if (retryDone) {
+                      nativeStreamDone = true;
+                    }
+                    if (!streamTerminated) {
+                      if (retryDone) {
+                        this.notifyStreamIdle();
+                        this.emitQuotaSnapshot(false);
+                        safeClose(controller);
+                      } else if (safeEnqueue(controller, retryValue)) {
+                        emittedChunks++;
+                      }
+                    }
+                  } catch (retryErr: any) {
+                    this.notifyStreamIdle();
+                    if (!streamTerminated) {
+                      await this.handleStreamError(retryErr, payload.requestId, abortController?.signal);
+                      safeError(controller, retryErr);
+                    }
+                  }
+                } else {
+                  this.notifyStreamIdle();
+                  await this.handleStreamError(err, payload.requestId, abortController?.signal);
+                  safeError(controller, err);
+                }
+              }
             }
           }
         },
         cancel: async (reason) => {
-          this.notifyStreamIdle();
-          await activeReader.cancel(reason).catch(() => {});
+          streamTerminated = true;
           if (reason === 'JSON_COMPLETE') {
-            console.log('[OffscreenPromptApi] 🏁 Stream nativo cerrado al completarse JSON.');
-            this.emitQuotaSnapshot(false);
+            void drainRemainingTokensGracefully();
+          } else {
+            this.notifyStreamIdle();
+            await activeReader.cancel(reason).catch(() => {});
             if (!abortController?.signal.aborted) {
               abortController?.abort();
             }

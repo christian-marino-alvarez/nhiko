@@ -1,5 +1,11 @@
 import { z } from 'zod';
 
+export const navigationPhaseSchema = z.enum([
+  'SIN_WEB',
+  'EN_BUSCADOR',
+  'EN_PORTAL',
+]);
+
 export const navigationHistoryEntrySchema = z.object({
   id: z.string().min(1),
   tabId: z.number().int(),
@@ -16,14 +22,19 @@ export const navigationTabSummarySchema = z.object({
   url: z.string(),
   title: z.string().optional(),
   active: z.boolean(),
+  pinned: z.boolean().optional(),
+  groupId: z.number().int().optional(),
   status: z.string().optional(),
 });
 
 export const navigationSessionSchema = z.object({
   activeTabId: z.number().int().optional(),
+  workingTabId: z.number().int().optional(),
   activeWindowId: z.number().int().optional(),
   currentUrl: z.string().optional(),
   currentTitle: z.string().optional(),
+  currentDomain: z.string().optional(),
+  phase: navigationPhaseSchema.optional(),
   status: z.enum(['loading', 'complete']).optional(),
   openTabsCount: z.number().int(),
   historyCount: z.number().int(),
@@ -41,20 +52,69 @@ export const navigationOpenedSchema = z.object({
   url: z.string().optional(),
 });
 
+export const navigationChangedSchema = z.object({
+  url: z.string().min(1),
+  title: z.string(),
+  timestamp: z.number(),
+  tabId: z.number().int(),
+  windowId: z.number().int(),
+  status: z.literal('complete'),
+});
+
+export const navigationGetDomSchema = z.object({
+  tabId: z.number().int().optional(),
+  url: z.string().optional(),
+  requestId: z.string().optional(),
+});
+
+export const navigationPendingCommandSchema = z.object({
+  signal: z.string().min(1),
+  payload: z.record(z.string(), z.unknown()),
+  sequenceId: z.number().int(),
+});
+
+export const navigationTabsResultSchema = z.object({
+  tabs: z.array(navigationTabSummarySchema),
+  total: z.number().int(),
+});
+
+export const navigationHistorySchema = z.object({
+  history: z.array(navigationHistoryEntrySchema),
+  total: z.number().int(),
+});
+
+export const navigationHistoryClearedSchema = z.object({
+  cleared: z.boolean(),
+  timestamp: z.number(),
+});
+
 export const navigationBodySchema = z.object({
   activeTabId: z.number().int().optional(),
   activeWindowId: z.number().int().optional(),
+  workingTabId: z.number().int().optional(),
   currentUrl: z.string().optional(),
   currentTitle: z.string().optional(),
+  currentDomain: z.string().optional(),
+  phase: navigationPhaseSchema.optional(),
   status: z.enum(['loading', 'complete']).optional(),
   history: z.array(navigationHistoryEntrySchema),
   openTabs: z.array(navigationTabSummarySchema),
   lastRecordedEntry: navigationHistoryEntrySchema.optional(),
   lastSessionSnapshot: navigationSessionSchema.optional(),
+  lastNavigationChanged: navigationChangedSchema.optional(),
+  lastNavigationChangedKey: z.string().optional(),
+  lastTabsResult: navigationTabsResultSchema.optional(),
+  tabsResultEventId: z.number().int().optional(),
+  lastHistoryResult: navigationHistorySchema.optional(),
+  historyResultEventId: z.number().int().optional(),
+  historyClearedEventId: z.number().int().optional(),
+  sessionResultEventId: z.number().int().optional(),
+  pendingEngineCommand: navigationPendingCommandSchema.optional(),
+  lastProcessedCallId: z.string().optional(),
   lastError: navigationErrorSchema.optional(),
   isExploring: z.boolean().optional(),
   windowLifecycleSyncAt: z.number().optional(),
-  workingTabId: z.number().int().optional(),
+  windowLifecycleSyncId: z.number().optional(),
   pendingCreatedUrl: z.string().optional(),
   lastOpenedTab: navigationOpenedSchema.optional(),
   pendingTabAction: z
@@ -63,69 +123,24 @@ export const navigationBodySchema = z.object({
       tabId: z.number().int().optional(),
       url: z.string(),
       active: z.boolean(),
+      pinned: z.boolean().optional(),
       sequenceId: z.number().int(),
     })
     .optional(),
-  windowLifecycleSyncId: z.number().optional(),
-  llmSessionReady: z.boolean().optional(),
-  llmCreateSessionId: z.number().optional(),
-  llmInferRequestId: z.number().optional(),
-  pendingInferPrompt: z.string().optional(),
-  pendingInferConstraint: z.record(z.string(), z.unknown()).optional(),
-  cancelLlmEventId: z.number().optional(),
-  activeIntent: z
-    .object({
-      proposito: z.string(),
-      intencion: z.string(),
-      context: z.string(),
-      timestamp: z.number().optional(),
-    })
-    .nullable()
-    .optional(),
-  queuedIntent: z
-    .object({
-      proposito: z.string(),
-      intencion: z.string(),
-      context: z.string(),
-      timestamp: z.number().optional(),
-    })
-    .nullable()
-    .optional(),
-  lastProcessedIntentSignature: z.string().optional(),
-  pageCatalog: z.record(z.string(), z.unknown()).nullable().optional(),
-  pendingActions: z
-    .array(
-      z.object({
-        callId: z.string(),
-        name: z.string(),
-        args: z.record(z.string(), z.unknown()),
-      }),
-    )
-    .optional(),
-  actionDispatchId: z.number().optional(),
-  awaitingPageFeedback: z.boolean().optional(),
-  actionStartedUrl: z.string().optional(),
-  requiresNavigationLoad: z.boolean().optional(),
-  expectedNavigationKind: z.enum(['search', 'navigate', 'back', 'any']).optional(),
-  expectedTargetHost: z.string().optional(),
-  dispatchedActionCount: z.number().optional(),
-  pageReadyEventId: z.number().optional(),
-  pendingPageReadyPayload: z.record(z.string(), z.unknown()).nullable().optional(),
-  lastFeedbackSignature: z.string().optional(),
-  allowNewTab: z.boolean().optional(),
-  needsDomRefresh: z.boolean().optional(),
-  domRefreshCallId: z.number().optional(),
-  pendingDomRefreshPayload: z.record(z.string(), z.unknown()).nullable().optional(),
 });
 
 export const navigationNavigateSchema = z.object({
   url: z.string().min(1),
+  portal: z.string().optional(),
   tabId: z.number().int().optional(),
   newTab: z.boolean().optional(),
+  active: z.boolean().optional(),
 });
 
 export const navigationSearchSchema = z.object({
   query: z.string().min(1),
+  location: z.string().optional(),
+  portal: z.string().optional(),
   engineUrl: z.string().url().optional(),
   newTab: z.boolean().optional(),
 });
@@ -146,10 +161,12 @@ export const navigationReloadSchema = z.object({
 export const navigationOpenSchema = z.object({
   url: z.string().optional(),
   active: z.boolean().optional(),
+  pinned: z.boolean().optional(),
 });
 
 export const navigationCloseSchema = z.object({
   tabId: z.number().int().optional(),
+  query: z.string().optional(),
 });
 
 export const navigationFocusSchema = z.object({
@@ -159,15 +176,53 @@ export const navigationFocusSchema = z.object({
   url: z.string().optional(),
 });
 
+export const navigationDuplicateSchema = z.object({
+  tabId: z.number().int().optional(),
+});
+
+export const navigationMoveSchema = z.object({
+  tabId: z.number().int().optional(),
+  index: z.number().int().default(-1),
+  windowId: z.number().int().optional(),
+});
+
+export const navigationGroupSchema = z.object({
+  tabIds: z.array(z.number().int()).optional(),
+  query: z.string().optional(),
+  groupId: z.number().int().optional(),
+});
+
+export const navigationUngroupSchema = z.object({
+  tabIds: z.array(z.number().int()).optional(),
+});
+
+export const navigationDiscardSchema = z.object({
+  tabId: z.number().int().optional(),
+});
+
 export const navigationGetSessionSchema = z
   .object({
     timestamp: z.number().optional(),
   })
   .optional();
 
+export const navigationGetTabsSchema = z
+  .object({
+    query: z.string().optional(),
+    domain: z.string().optional(),
+  })
+  .optional();
+
+export const navigationGetWindowsSchema = z
+  .object({
+    populate: z.boolean().optional(),
+  })
+  .optional();
+
 export const navigationGetHistorySchema = z
   .object({
     limit: z.number().int().positive().max(200).optional(),
+    query: z.string().optional(),
   })
   .optional();
 
@@ -191,16 +246,6 @@ export const navigationLoadedSchema = z.object({
 });
 
 export const navigationRecordedSchema = navigationHistoryEntrySchema;
-
-export const navigationHistorySchema = z.object({
-  history: z.array(navigationHistoryEntrySchema),
-  total: z.number().int(),
-});
-
-export const navigationHistoryClearedSchema = z.object({
-  cleared: z.boolean(),
-  timestamp: z.number(),
-});
 
 export const navigationClosedSchema = z.object({
   tabId: z.number().int(),
@@ -226,83 +271,30 @@ export const navigationToolDefinitionSchema = z.object({
   proposito: z.string().min(1),
 });
 
-export const navigationIntentPayloadSchema = z.object({
-  proposito: z.string(),
-  intencion: z.string(),
-  context: z.string(),
-  timestamp: z.number().optional(),
-});
-
-export interface NavigationToolConstraintDescriptor {
-  name: string;
-  inputSchema: Record<string, unknown>;
+export function inferNavigationPhaseFromUrl(url?: string): 'SIN_WEB' | 'EN_BUSCADOR' | 'EN_PORTAL' {
+  let phase: 'SIN_WEB' | 'EN_BUSCADOR' | 'EN_PORTAL' = 'SIN_WEB';
+  if (url && (url.startsWith('http://') || url.startsWith('https://'))) {
+    const isSearch = /https?:\/\/(?:www\.)?(?:google\.|bing\.|duckduckgo\.|search\.yahoo\.)/i.test(url);
+    phase = isSearch ? 'EN_BUSCADOR' : 'EN_PORTAL';
+  }
+  return phase;
 }
 
-/**
- * Construye el JSON Schema GBNF-compatible (`anyOf` discriminado sobre `{ name, args }`)
- * utilizado por `OffscreenNavigationUca` para traducir intenciones en acciones ejecutables.
- */
-export function buildNavigationActionsJsonSchema(
-  tools: readonly NavigationToolConstraintDescriptor[],
-  options?: { maxItems?: number },
-): Record<string, unknown> {
-  const anyOfBranches = tools.map((tool) => {
-    const requiredParams = (tool.inputSchema as { required?: unknown })?.required;
-    const hasRequiredArgs = Array.isArray(requiredParams) && requiredParams.length > 0;
-    return {
-      type: 'object',
-      properties: {
-        name: {
-          type: 'string',
-          enum: [tool.name],
-        },
-        args: tool.inputSchema,
-      },
-      required: hasRequiredArgs ? ['name', 'args'] : ['name'],
-      additionalProperties: false,
-    };
-  });
-
-  const actionsItemsSchema: Record<string, unknown> =
-    anyOfBranches.length > 0
-      ? { anyOf: anyOfBranches }
-      : {
-          type: 'object',
-          properties: {
-            name: { type: 'string' },
-            args: {
-              type: 'object',
-              properties: {
-                query: { type: 'string' },
-                url: { type: 'string' },
-              },
-              additionalProperties: false,
-            },
-          },
-          required: ['name', 'args'],
-          additionalProperties: false,
-        };
-
-  return {
-    type: 'object',
-    properties: {
-      actions: {
-        type: 'array',
-        maxItems: options?.maxItems ?? 3,
-        items: actionsItemsSchema,
-      },
-    },
-    required: ['actions'],
-    additionalProperties: false,
-  };
+export function extractDomainFromUrl(url?: string): string | undefined {
+  let domain: string | undefined;
+  if (url && (url.startsWith('http://') || url.startsWith('https://'))) {
+    try {
+      domain = new URL(url).hostname.replace(/^www\./i, '').toLowerCase();
+    } catch {
+      domain = undefined;
+    }
+  }
+  return domain;
 }
 
 const EXPLICIT_NEW_TAB_REGEX =
   /\b(?:nueva\s+pesta[ñn]a|otra\s+pesta[ñn]a|otro\s+tab|otra\s+ventana|new\s+tab|separate\s+tab)\b/i;
 
-/**
- * Detecta si la intención pide explícitamente abrir una pestaña o ventana adicional.
- */
 export function isExplicitNewTabRequest(intent?: {
   proposito?: string;
   intencion?: string;
@@ -313,15 +305,29 @@ export function isExplicitNewTabRequest(intent?: {
 }
 
 const CONVERSATIONAL_INTENT_REGEX =
-  /^(?:comunicar|conversar|saludar|dar\s+bienvenida|bienvenida|despedir(?:se)?|agradecer|charlar|greet|welcome)$/i;
+  /^(?:comunicar|conversar|saludar|dar\s+bienvenida|bienvenida|despedir(?:se)?|agradecer|charlar|asesorar|orientar|presentar(?:se)?|resultado[_ ]navegaci[oó]n|resumir|explicar|greet|welcome)$/i;
 
-/**
- * Determina si un objeto intent emitido por el LLM conversacional corresponde a
- * charla/bienvenida sin acción operativa real en el navegador o DOM.
- */
+const VAGUE_CONSULT_INTENT_REGEX =
+  /^(?:consulta|consultar|informaci[oó]n|informar|obtener[_ ]informaci[oó]n|ayuda|ayudar|explorar)$/i;
+
+const GENERIC_NON_TARGET_CONTEXT_REGEX =
+  /^(?:pisos(?:\s+y\s+viviendas)?|viviendas?(?:\s+y\s+pisos)?|inmuebles?|casas?|propiedades?|hogar|opciones|b[uú]squeda|navegar[_ ]internet|internet)?$/i;
+
 export function isConversationalNonNavigationIntent(intent?: {
+  proposito?: string;
   intencion?: string;
+  context?: string;
 } | null): boolean {
-  const normalized = intent?.intencion?.trim().toLowerCase() ?? '';
-  return !normalized || CONVERSATIONAL_INTENT_REGEX.test(normalized);
+  const normalizedIntent = intent?.intencion?.trim().toLowerCase() ?? '';
+  const normalizedContext = intent?.context?.trim().toLowerCase() ?? '';
+  const isWelcomeInternetEcho = normalizedContext === 'navegar_internet';
+  const isVagueConsultWithoutTarget =
+    VAGUE_CONSULT_INTENT_REGEX.test(normalizedIntent) &&
+    GENERIC_NON_TARGET_CONTEXT_REGEX.test(normalizedContext);
+  return (
+    !normalizedIntent ||
+    isWelcomeInternetEcho ||
+    CONVERSATIONAL_INTENT_REGEX.test(normalizedIntent) ||
+    isVagueConsultWithoutTarget
+  );
 }

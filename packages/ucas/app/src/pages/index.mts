@@ -1352,13 +1352,13 @@ export class PageAppUca extends Uca<PageBody> {
         }
         case 'pip_cerrado': {
           contextDesc =
-            'Comenta con serenidad que la ventana flotante se ha cerrado e indica con naturalidad que pulse en "Volver a explorar" cuando desee reanudar. Deja "navigation_intent": null.';
+            'Comenta con serenidad que la ventana flotante se ha cerrado e indica con naturalidad que pulse en "Volver a explorar" cuando desee reanudar.';
           thinkContext = { step: 'explore', event: 'pip_closed' };
           break;
         }
         case 'pip_abierto': {
           contextDesc =
-            'Dale una bienvenida cálida y cercana a la ventana flotante como su compañero y asesor inmobiliario (sin decir nunca "compañero humano"), explicando con naturalidad que ya puede pedirte consultar o buscar por internet los pisos y viviendas que necesite. Deja "navigation_intent": null.';
+            'Dale una bienvenida directa y cercana a la ventana flotante como Nhiko, su consultor inmobiliario de confianza (sin decir nunca "compañero humano"), explicando con naturalidad que ya puede pedirte buscar pisos, contrastar ofertas o consultar tasaciones e hipotecas.';
           thinkContext = { step: 'explore', event: 'pip_opened' };
           break;
         }

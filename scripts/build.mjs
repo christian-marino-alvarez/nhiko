@@ -143,6 +143,7 @@ const manifest = {
 
   permissions: [
     'storage',
+    'unlimitedStorage',
     'tabs',
     'scripting',
     ...(hasOffscreen ? ['offscreen'] : []),

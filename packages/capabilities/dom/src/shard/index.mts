@@ -3,7 +3,6 @@ import {
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
-import { onStorageChanged } from '@nhiko/capability-communication/decorators';
 import {
   SignalType as CommunicationSignalType,
   DataType as CommunicationDataType,
@@ -19,7 +18,6 @@ import {
   type FilterInput,
   type PageActionCatalog,
   type PageActionItem,
-  type DomPendingAssistantAction,
 } from '../types.mts';
 import {
   clickInputSchema,
@@ -30,14 +28,13 @@ import {
   scrollInputSchema,
   buildDomCatalogSignature,
   extractDomCatalogInPage,
-  parseDomAssistantCall,
 } from '../schema.mts';
 import { DEFAULT_DOM_BODY } from '../constants.mts';
 
 /**
  * Shard DOM Capability (`@nhiko/capability-dom/shard`).
- * Ejecuta acciones directamente sobre el DOM vivo de la página web desde el Content Script (shard)
- * y sincroniza el catálogo de acciones e interacciones vía Session Storage (Communication).
+ * Ejecuta acciones directamente sobre el DOM vivo de la página web cuando es invocada en el bus del Shard.
+ * Nota: La escucha de `assistant.call` en Session Storage reside exclusivamente en `EngineDom` para evitar doble ejecución.
  */
 export class ShardDom extends Dom {
   static override readonly __ID__: string = 'shard-dom';
@@ -56,15 +53,8 @@ export class ShardDom extends Dom {
       SignalType.FILTER,
       SignalType.INSPECT,
       SignalType.SCROLL,
-      CommunicationSignalType.CHANGED,
     ],
     inputs: [
-      {
-        signal: CommunicationSignalType.CHANGED,
-        type: CommunicationDataType.CHANGED_PAYLOAD,
-        description: 'Recibir llamadas de herramientas de asistente desde Session Storage',
-        handler: ShardDom.prototype.handleCommunicationChanged,
-      },
       {
         signal: SignalType.CLICK,
         type: DataType.CLICK,
@@ -118,6 +108,12 @@ export class ShardDom extends Dom {
       { signal: SignalType.ACTIONS, type: DataType.ACTIONS },
       { signal: SignalType.ERROR, type: DataType.ERROR },
       { signal: CommunicationSignalType.SET, type: CommunicationDataType.SET_PAYLOAD },
+      { signal: SignalType.CLICK, type: DataType.CLICK },
+      { signal: SignalType.FILL, type: DataType.FILL },
+      { signal: SignalType.SELECT, type: DataType.SELECT },
+      { signal: SignalType.FILTER, type: DataType.FILTER },
+      { signal: SignalType.INSPECT, type: DataType.INSPECT },
+      { signal: SignalType.SCROLL, type: DataType.SCROLL },
     ],
   };
 
@@ -127,89 +123,7 @@ export class ShardDom extends Dom {
 
   protected override async onInnervated(): Promise<void> {
     await super.onInnervated();
-    console.log('[ShardDom] 🧩 Capability ShardDom innervada en Content Script');
-    this.observeDomAndIndex();
-  }
-
-  private observeDomAndIndex(): void {
-    if (typeof window === 'undefined' || typeof document === 'undefined') return;
-
-    // Indexación diferida para dar tiempo a frameworks SPA a hidratar el DOM
-    const triggerIndex = () => {
-      setTimeout(() => {
-        this.extractAndPublishCatalog();
-      }, 1000);
-    };
-
-    if (document.readyState === 'complete') {
-      triggerIndex();
-    } else {
-      window.addEventListener('load', triggerIndex, { once: true });
-    }
-
-    // Observador de mutaciones para detectar cambios de vista en SPAs
-    let mutationTimer: ReturnType<typeof setTimeout> | undefined;
-    const observer = new MutationObserver(() => {
-      clearTimeout(mutationTimer);
-      mutationTimer = setTimeout(() => {
-        this.extractAndPublishCatalog();
-      }, 1500);
-    });
-
-    observer.observe(document.body || document.documentElement, {
-      childList: true,
-      subtree: true,
-    });
-  }
-
-  private handleCommunicationChanged(signal: Signal): void {
-    this.handleAssistantCallFromStorage(signal as any);
-  }
-
-  @onStorageChanged<Record<string, unknown>>('assistant.call')
-  private handleAssistantCallFromStorage(signal: Signal<Record<string, unknown>>): void {
-    const parsed = parseDomAssistantCall(signal?.value);
-    const isNewCall =
-      Boolean(parsed) &&
-      (!parsed?.callId || parsed.callId !== this.body?.lastProcessedCallId);
-
-    if (parsed && isNewCall) {
-      console.log('[ShardDom] 📥 Recibida llamada DOM en Content Script:', parsed.toolName, parsed.payload);
-      this.updateDisposition({
-        ...(parsed.callId ? { lastProcessedCallId: parsed.callId } : {}),
-        pendingAssistantAction: {
-          verb: parsed.verb,
-          payload: parsed.payload,
-          sequenceId: (this.body?.pendingAssistantAction?.sequenceId ?? 0) + 1,
-        },
-      });
-    }
-  }
-
-  @onDispositionChanged<DomPendingAssistantAction | undefined>('pendingAssistantAction')
-  private onPendingAssistantActionChanged(action: DomPendingAssistantAction | undefined): void {
-    if (action) {
-      if (action.verb === 'click') {
-        this.executeClick(action.payload as ClickInput);
-      } else if (action.verb === 'fill') {
-        this.executeFill(action.payload as FillInput);
-      } else if (action.verb === 'select') {
-        this.executeSelect(action.payload as SelectInput);
-      } else if (action.verb === 'filter') {
-        this.executeFilter(action.payload as FilterInput);
-      } else if (action.verb === 'inspect') {
-        this.executeInspect();
-      } else if (action.verb === 'scroll') {
-        const amount =
-          (typeof action.payload.amount === 'number' ? action.payload.amount : 400) *
-          (action.payload.direction === 'up' ? -1 : 1);
-        window.scrollBy({ top: amount, behavior: 'smooth' });
-        this.pulse(SignalType.SCROLLED, {
-          direction: action.payload.direction === 'up' ? 'up' : 'down',
-          amount: Math.abs(amount),
-        });
-      }
-    }
+    console.log('[ShardDom] 🧩 Capability ShardDom innervada en Content Script (modo bajo demanda)');
   }
 
   private handleClick(signal: Signal): void {
@@ -326,36 +240,40 @@ export class ShardDom extends Dom {
   }
 
   private executeSelect(input: SelectInput): void {
-    if (!input || !input.value) return;
+    if (input?.value) {
+      try {
+        const selectEl = input.selector
+          ? document.querySelector<HTMLSelectElement>(input.selector)
+          : document.querySelector<HTMLSelectElement>('select');
 
-    try {
-      const selectEl = input.selector
-        ? document.querySelector<HTMLSelectElement>(input.selector)
-        : document.querySelector<HTMLSelectElement>('select');
-
-      if (selectEl) {
-        selectEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        const valNorm = input.value.trim().toLowerCase();
-        for (let i = 0; i < selectEl.options.length; i++) {
-          const opt = selectEl.options[i];
-          if (
-            opt.value.toLowerCase() === valNorm ||
-            opt.text.toLowerCase().includes(valNorm)
-          ) {
-            selectEl.selectedIndex = i;
-            selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+        if (selectEl) {
+          selectEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          const valNorm = input.value.trim().toLowerCase();
+          let matchedOpt: HTMLOptionElement | undefined;
+          for (let i = 0; i < selectEl.options.length; i++) {
+            const opt = selectEl.options[i];
+            if (
+              opt.value.toLowerCase() === valNorm ||
+              opt.text.toLowerCase().includes(valNorm)
+            ) {
+              selectEl.selectedIndex = i;
+              selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+              matchedOpt = opt;
+              break;
+            }
+          }
+          if (matchedOpt) {
             this.pulse(SignalType.SELECTED, {
               success: true,
-              value: opt.value,
-              text: opt.text,
+              value: matchedOpt.value,
+              text: matchedOpt.text,
               timestamp: Date.now(),
             });
-            return;
           }
         }
+      } catch (err) {
+        console.error('[ShardDom] ❌ Error en select:', err);
       }
-    } catch (err) {
-      console.error('[ShardDom] ❌ Error en select:', err);
     }
   }
 
@@ -366,11 +284,37 @@ export class ShardDom extends Dom {
 
   private executeFilter(input: FilterInput): void {
     console.log('[ShardDom] 🎯 Aplicando filtros en página viva:', input);
-    if (input.location) {
-      this.executeFill({ value: input.location, placeholder: 'buscar' });
-    }
-    if (input.propertyType) {
-      this.executeClick({ text: input.propertyType });
+    const applied: Record<string, unknown> = {};
+    try {
+      if (input.location) {
+        const targetEl = document.querySelector<HTMLInputElement>(
+          'input[placeholder*="buscar" i], input[type="search"], input[type="text"]',
+        );
+        if (targetEl) {
+          targetEl.value = input.location;
+          targetEl.dispatchEvent(new Event('input', { bubbles: true }));
+          targetEl.dispatchEvent(new Event('change', { bubbles: true }));
+          applied.location = input.location;
+        }
+      }
+      if (input.propertyType) {
+        const typeNorm = input.propertyType.trim().toLowerCase();
+        const candidates = Array.from(
+          document.querySelectorAll<HTMLElement>('button, a, [role="button"], [role="tab"]'),
+        );
+        const btn = candidates.find((el) => (el.textContent || '').toLowerCase().includes(typeNorm));
+        if (btn) {
+          btn.click();
+          applied.propertyType = input.propertyType;
+        }
+      }
+      this.pulse(SignalType.FILTERED, {
+        success: Object.keys(applied).length > 0,
+        applied,
+        url: window.location.href,
+      });
+    } catch (err) {
+      console.error('[ShardDom] ❌ Error en filter:', err);
     }
   }
 

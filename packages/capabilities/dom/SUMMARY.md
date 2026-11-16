@@ -6,7 +6,7 @@
 - **Source Files**: `src/base.mts`, `src/schema.mts`, `src/types.mts`, `src/constants.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`, `src/shard/index.mts`
 - **Scopes**: Engine / Offscreen / Pages / Shard (`./engine`, `./engine/offscreen`, `./pages`, `./shard`, `./constants`, `./types`, `./schema`)
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.3`, `@nhiko/capability-communication@*`, `zod@*`
-- **AIM**: Proporcionar la capacidad de interactuar directamente con los elementos y contenido del DOM de la página web activa (clic, rellenar inputs, seleccionar opciones, filtrar e inspeccionar)
+- **AIM**: Capability terminal pura para interactuar directamente con los elementos y contenido del DOM de la página web activa (clic, rellenar inputs, seleccionar opciones, filtrar, scroll e inspeccionar), inervada y gobernada por `@nhiko/uca-page-interaction`
 
 ## Signal Contract (`SignalType`)
 ### Inputs:
@@ -16,7 +16,6 @@
 - `SignalType.FILTER` = `"dom.filter"` (aplicar filtros inmobiliarios en los controles del portal activo)
 - `SignalType.INSPECT` = `"dom.inspect"` (inspeccionar controles y tarjetas visibles en la página)
 - `SignalType.SCROLL` = `"dom.scroll"` (desplazar la página arriba o abajo)
-- `CommunicationSignalType.CHANGED` = `"communication.changed"` (recibe llamadas de herramientas de interacción en página sincronizadas a Session Storage)
 
 ### Outputs:
 - `SignalType.CLICKED` = `"dom.clicked"`
@@ -25,11 +24,11 @@
 - `SignalType.FILTERED` = `"dom.filtered"`
 - `SignalType.INSPECTED` = `"dom.inspected"`
 - `SignalType.SCROLLED` = `"dom.scrolled"`
-- `SignalType.ACTIONS` = `"dom.actions"` (catálogo estructurado de acciones disponibles en la página activa: `clickable`, `fillable`, `filters`, `listings`, `actions`)
+- `SignalType.ACTIONS` = `"dom.actions"` (catálogo estructurado de acciones disponibles en la página activa: `clickable`, `fillable`, `filters`, `listings`, `actions`, con `trigger?: 'inspect' | 'dom-action'`)
+- `SignalType.CHANGED` = `"dom.changed"` (objeto DOM consolidado `{ url, title, tabId, timestamp, forms, links, images, context, source }` con `context` resumido mediante `Summarizer` por `@nhiko/uca-actions`)
 - `SignalType.ERROR` = `"dom.error"`
-- `CommunicationSignalType.SET` = `"communication.set"` (sincroniza `dom.actions` y snapshots a Session Storage)
 
-## Catálogo de Acciones en Página (`PageActionCatalog` / `dom.actions`)
+## Catálogo de Acciones en Página (`PageActionCatalog` / `dom.actions` y `DomChangedPayload` / `dom.changed`)
 - Extraído de forma unificada mediante `extractDomCatalogInPage()` tanto en `EngineDom` como en `ShardDom`, estructurando en cada página web activa:
   - `clickable`: Botones, enlaces y chips pulsables (`click_element`).
   - `fillable`: Inputs y textareas para escribir (`fill_input`, con soporte de `<label for>`, `aria-label` y parámetro opcional `submit: boolean`).
@@ -40,7 +39,7 @@
   - `texts`: Encabezados (`h1–h3`) y bloques de texto visibles relevantes.
   - `listings`: Listados y tarjetas de viviendas visibles con título, precio, detalles y URL.
   - `actions`: Array estructurado de objetos `PageActionItem` listos para ejecución técnica.
-- **Extracción Automática y Limpieza en Carga de Página**: `EngineDom` reacciona a `navigation.session` (`status === 'complete'`, evitando duplicar URLs tanto ya completadas como en vuelo mediante `lastInspectedUrl` e `inFlightInspectUrl`). `extractDomCatalogInPage()` prioriza `main`/`[role="main"]`/`article` antes que cabeceras globales y filtra ruido de accesibilidad/cuentas de Google en `links` y `clickable`, emitiendo `dom.actions` hacia Session Storage para consumo de `OffscreenNavigationUca`.
+- **Extracción Estrictamente Bajo Demanda y Dominio DOM (`DOMParser`)**: `EngineDom` y `ShardDom` NO auto-inspeccionan en cada carga de página ni con `MutationObserver`. El parseo se ejecuta únicamente (1) ante petición explícita `dom.inspect` / `inspect_page` (`trigger: 'inspect'`), o (2) tras acciones del dominio DOM (`click`, `fill`, `select`, `filter`, `scroll`) que permanezcan en la misma URL con `tab.status === 'complete'` (`inspectSamePageAfterDomAction`, `trigger: 'dom-action'`); si la acción inició una navegación de pestaña, cede el control al dominio `Navigation` (`navigation.changed`).
 - Exporta `formatPageCatalogForPrompt(catalog)` para serializar controles, formularios, enlaces, imágenes, textos y listados en un bloque conciso para el LLM técnico de navegación.
 
 ## Tool Ownership & Canonical Tools Catalog (`DEFAULT_DOM_TOOLS`)
@@ -54,14 +53,13 @@
 - `ShardDom` deduplica las publicaciones de `dom.actions` usando `buildDomCatalogSignature` (`lastCatalogSignature`) para evitar emisiones repetidas tras mutaciones cosméticas sin cambios reales.
 
 ## Engine Implementation (`EngineDom`)
-- Ejecuta los scripts en el contexto de la página activa mediante `chrome.scripting.executeScript({ target: { tabId }, func: ... })`.
-- Resuelve automáticamente la pestaña activa si no se proporciona un `tabId` explícito.
+- Ejecuta los scripts en el contexto de la página activa mediante `chrome.scripting.executeScript({ target: { tabId }, func: ..., args: [...] })` con `args` estrictamente serializables en JSON (cero valores `undefined` en `click`, `fill`, `select`, `filter`, `scroll`).
+- `parseDomAssistantCall` preserva `tabId` (y `href`/`url` en `click_element`) en los 6 verbos DOM, y `resolveTargetTabId` filtra estrictamente pestañas `http(s)://` (ignorando ventanas flotantes `chrome-extension://` de Document PiP).
+- En `handleClick`, resuelve enlaces tanto por URL (`href` pasado en `selector`), selectores CSS protegidos con `try/catch`, selectores de etiqueta genérica (`a`, `button`) filtrados por texto visible y ascenso `.closest('a[href], button, [role="button"]')`, eliminando `target="_blank"` para conservar la pestaña única de trabajo.
 - Despacha eventos nativos (`input`, `change`, eventos de ratón) compatibles con frameworks SPA modernos (React, Angular, Vue).
 - Cableado reactivo al bus con `CommunicationSignalType.CHANGED` en `reactTo` e `inputs` para recibir `assistant.call` de forma autónoma.
 
 ## Shard Implementation (`ShardDom`)
-- Se ejecuta directamente en el contexto del Content Script (`app/shards/index.js`) inyectado en la página web.
-- Tiene acceso directo e instantáneo al DOM vivo (`window.document`), ejecutando clics, rellenos de input y filtros con eventos nativos sin serialización por IPC.
-- Observa mutaciones con `MutationObserver` y extrae el catálogo de acciones e inmuebles (`PageActionCatalog`), publicándolo inmediatamente a Session Storage (`dom.actions`) para consumo de `AssistantUca`.
-- Escucha `@onStorageChanged('assistant.call')` gracias a `TRUSTED_AND_UNTRUSTED_CONTEXTS` en `Communication`.
+- Se ejecuta directamente en el contexto del Content Script (`app/shards/index.js`) en modo bajo demanda cuando es invocado en el bus del Shard (`dom.click`, `dom.fill`, `dom.select`, `dom.filter`, `dom.inspect`, `dom.scroll`), sin `MutationObserver` automático y dejando a `EngineDom` como único receptor autoritativo de `assistant.call` en Session Storage para evitar doble ejecución.
+- `extractDomCatalogInPage()` filtra también cabeceras comerciales y selectores de idioma de portales (`Propietarios`, `Hipotecas`, `Buscas casa`, `Pon tu anuncio`, `Español`, etc.) para mantener limpio el catálogo operativo.
 

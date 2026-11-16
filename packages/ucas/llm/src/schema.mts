@@ -134,6 +134,7 @@ export const llmStreamPayloadSchema = z
     maxTokens: z.number().positive().optional(),
     responseConstraint: z.record(z.string(), z.unknown()).optional(),
     omitResponseConstraintInput: z.boolean().optional(),
+    expectIntent: z.boolean().optional(),
   })
   .refine((data) => Boolean(data.prompt?.trim() || data.stream), {
     message: 'Debe proporcionar prompt o stream',

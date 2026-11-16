@@ -13,6 +13,7 @@ export const streamTransformerPayloadSchema = z.object({
   done: z.boolean().optional(),
   streamId: z.string().optional(),
   expectToolCall: z.boolean().optional(),
+  expectIntent: z.boolean().optional(),
   stream: z.custom<ReadableStream<string> | AsyncIterable<string>>().optional(),
 });
 

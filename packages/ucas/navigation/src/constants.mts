@@ -7,16 +7,40 @@ export const DEFAULT_MAX_HISTORY_ENTRIES = 50;
 export const NAVIGATION_STORAGE_KEY = 'nhiko:navigation:history';
 export const NAVIGATION_SESSION_STORAGE_KEY = 'nhiko:navigation:session';
 
+export const KNOWN_REAL_ESTATE_PORTAL_URLS: Record<string, string> = {
+  idealista: 'https://www.idealista.com/',
+  fotocasa: 'https://www.fotocasa.es/',
+  pisos: 'https://www.pisos.com/',
+  'pisos.com': 'https://www.pisos.com/',
+  habitaclia: 'https://www.habitaclia.com/',
+  yaencontre: 'https://www.yaencontre.com/',
+  indomio: 'https://www.indomio.es/',
+  tucasa: 'https://www.tucasa.com/',
+};
+
 export const DEFAULT_NAVIGATION_BODY: NavigationBody = {
   activeTabId: undefined,
   activeWindowId: undefined,
+  workingTabId: undefined,
   currentUrl: undefined,
   currentTitle: undefined,
+  currentDomain: undefined,
+  phase: 'SIN_WEB',
   status: undefined,
   history: [],
   openTabs: [],
   lastRecordedEntry: undefined,
   lastSessionSnapshot: undefined,
+  lastNavigationChanged: undefined,
+  lastNavigationChangedKey: undefined,
+  lastTabsResult: undefined,
+  tabsResultEventId: 0,
+  lastHistoryResult: undefined,
+  historyResultEventId: 0,
+  historyClearedEventId: 0,
+  sessionResultEventId: 0,
+  pendingEngineCommand: undefined,
+  lastProcessedCallId: undefined,
   lastError: undefined,
   isExploring: false,
 };
@@ -25,104 +49,74 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
   es: [
     {
       name: 'navigate',
-      description: 'Cargar directamente una dirección web completa (URL) ya conocida en el navegador',
+      description: 'Cargar directamente una dirección web completa (URL) o portal inmobiliario conocido en la pestaña de trabajo',
       inputSchema: {
         type: 'object',
         properties: {
           url: { type: 'string' },
+          portal: { type: 'string' },
           newTab: { type: 'boolean' },
+          tabId: { type: 'number' },
         },
         required: ['url'],
         additionalProperties: false,
       },
       parameters: {
-        url: 'string (URL web completa del sitio o página solicitada)',
-        newTab: 'boolean (opcional, true solo para abrir en otra pestaña; por defecto reutiliza la pestaña web activa)',
+        url: 'string (URL completa o dominio web a abrir)',
+        portal: 'string (opcional, nombre de portal inmobiliario como idealista, fotocasa, pisos.com)',
+        newTab: 'boolean (opcional, false por defecto para reutilizar la pestaña de trabajo)',
       },
-      context: 'Ya se conoce o se ha indicado una dirección web o URL completa a la que ir directamente',
-      intention: 'El usuario pide abrir una URL o dirección web exacta ya conocida',
-      proposito: 'Cargar directamente el destino web cuando ya se dispone de su URL completa',
+      context: 'Se conoce la URL exacta o el portal web concreto al que se quiere ir',
+      intention: 'El usuario pide abrir una web, portal o enlace con dirección conocida',
+      proposito: 'Navegar directamente al destino web actualizando el objeto de sesión de navegación',
     },
     {
       name: 'search',
-      description: 'Buscar en el navegador con una consulta de texto cuando el usuario pide buscar viviendas o nombra un sitio/plataforma sin dar su URL completa',
+      description: 'Buscar viviendas o portales en el buscador web combinando consulta, localidad y portal si fueron indicados',
       inputSchema: {
         type: 'object',
         properties: {
           query: { type: 'string' },
+          location: { type: 'string' },
+          portal: { type: 'string' },
           newTab: { type: 'boolean' },
         },
         required: ['query'],
         additionalProperties: false,
       },
       parameters: {
-        query: 'string (criterios completos y nombre de plataforma si fue mencionado, combinados en texto)',
-        newTab: 'boolean (opcional, true solo para abrir en otra pestaña; por defecto reutiliza la pestaña web activa)',
+        query: 'string (criterios de búsqueda inmobiliaria en texto)',
+        location: 'string (opcional, barrio o ciudad para enriquecer la búsqueda)',
+        portal: 'string (opcional, portal objetivo para acotar la búsqueda)',
+        newTab: 'boolean (opcional, false por defecto)',
       },
-      context: 'El usuario pide buscar viviendas o nombra un portal o plataforma sin proporcionar su dirección URL completa',
-      intention: 'El usuario quiere buscar resultados en la web o localizar una plataforma nombrada sin URL exacta',
-      proposito: 'Consultar resultados web en el buscador para localizar el sitio o los listados solicitados',
+      context: 'El usuario pide buscar pisos online o ir a una zona/portal sin URL exacta',
+      intention: 'Ejecutar búsqueda web inmobiliaria en el navegador',
+      proposito: 'Localizar listados y portales acordes a los criterios solicitados',
     },
     {
       name: 'open_tab',
-      description: 'Abrir una pestaña con la URL indicada o enfocarla si ya está abierta',
+      description: 'Abrir una nueva pestaña adicional con la URL indicada o enfocarla si ya existe abierta',
       inputSchema: {
         type: 'object',
         properties: {
           url: { type: 'string' },
+          pinned: { type: 'boolean' },
         },
         required: ['url'],
         additionalProperties: false,
       },
       parameters: {
-        url: 'string (URL web a abrir o enfocar en el navegador)',
+        url: 'string (URL a abrir en pestaña independiente)',
+        pinned: 'boolean (opcional, fijar pestaña)',
       },
-      context: 'Navegador con pestañas abiertas donde se desea abrir o traer al frente una URL',
-      intention: 'El usuario pide abrir otra pestaña o cambiar a una página ya abierta',
-      proposito: 'Abrir una pestaña nueva o enfocar la existente si ya coincide con la URL',
+      context: 'El usuario solicita explícitamente abrir otra pestaña aparte sin perder la actual',
+      intention: 'Abrir una pestaña adicional o enfocar una coincidente',
+      proposito: 'Gestionar comparación en múltiples pestañas cuando el usuario lo pide',
     },
     {
       name: 'back',
-      description: 'Volver a la página o listado previo en el historial de navegación',
-      inputSchema: {
-        type: 'object',
-        properties: {},
-        additionalProperties: false,
-      },
-      parameters: {},
-      context: 'Historial con páginas anteriores',
-      intention: 'El usuario quiere regresar a la vista anterior o desestimar el anuncio actual',
-      proposito: 'Volver a la página o listado previo en el navegador',
-    },
-    {
-      name: 'forward',
-      description: 'Avanzar a la página siguiente en el historial de navegación',
-      inputSchema: {
-        type: 'object',
-        properties: {},
-        additionalProperties: false,
-      },
-      parameters: {},
-      context: 'Historial con páginas siguientes',
-      intention: 'El usuario quiere avanzar a la página posterior',
-      proposito: 'Avanzar a la página siguiente en el navegador',
-    },
-    {
-      name: 'reload',
-      description: 'Recargar la página web activa para actualizar datos o refrescar la vista',
-      inputSchema: {
-        type: 'object',
-        properties: {},
-        additionalProperties: false,
-      },
-      parameters: {},
-      context: 'Página activa con error de carga o datos desactualizados',
-      intention: 'El usuario pide refrescar o recargar la página',
-      proposito: 'Recargar la página web activa',
-    },
-    {
-      name: 'close_tab',
-      description: 'Cerrar una pestaña concreta del navegador o la pestaña activa si no se especifica tabId',
+      description: 'Retroceder a la página o listado anterior en el historial de la pestaña de trabajo',
       inputSchema: {
         type: 'object',
         properties: {
@@ -131,53 +125,166 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
         additionalProperties: false,
       },
       parameters: {
-        tabId: 'number (opcional, ID de la pestaña a cerrar)',
+        tabId: 'number (opcional)',
       },
-      context: 'Pestaña o portal que el usuario ya no desea tener abierto',
-      intention: 'El usuario pide cerrar la pestaña actual, una pestaña específica o salir',
-      proposito: 'Cerrar la pestaña indicada en el navegador',
+      context: 'El usuario está viendo un anuncio o subpágina y quiere volver atrás al listado',
+      intention: 'Volver a la página previa',
+      proposito: 'Retroceder en el historial de la pestaña',
+    },
+    {
+      name: 'forward',
+      description: 'Avanzar a la página siguiente en el historial de la pestaña de trabajo',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tabId: { type: 'number' },
+        },
+        additionalProperties: false,
+      },
+      parameters: {
+        tabId: 'number (opcional)',
+      },
+      context: 'El usuario retrocedió previamente y quiere volver hacia adelante',
+      intention: 'Avanzar a la página siguiente',
+      proposito: 'Avanzar en el historial de la pestaña',
+    },
+    {
+      name: 'reload',
+      description: 'Recargar la pestaña web activa para refrescar listados o resolver fallos de carga',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tabId: { type: 'number' },
+          bypassCache: { type: 'boolean' },
+        },
+        additionalProperties: false,
+      },
+      parameters: {
+        bypassCache: 'boolean (opcional, recarga limpia sin caché)',
+      },
+      context: 'Página bloqueada o con precios/anuncios por refrescar',
+      intention: 'Recargar la página actual',
+      proposito: 'Refrescar el contenido de la pestaña activa',
+    },
+    {
+      name: 'close_tab',
+      description: 'Cerrar una pestaña concreta por ID, por coincidencia de nombre/URL o la pestaña activa',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tabId: { type: 'number' },
+          query: { type: 'string' },
+        },
+        additionalProperties: false,
+      },
+      parameters: {
+        tabId: 'number (opcional, ID exacto de la pestaña)',
+        query: 'string (opcional, texto de portal o título de la pestaña a cerrar)',
+      },
+      context: 'El usuario pide cerrar la pestaña actual o una pestaña concreta',
+      intention: 'Cerrar pestaña del navegador',
+      proposito: 'Liberar y cerrar la pestaña indicada',
     },
     {
       name: 'focus',
-      description: 'Enfocar y traer al primer plano del sistema operativo una pestaña o ventana específica',
+      description: 'Cambiar el foco y traer al primer plano una pestaña o ventana abierta por ID, título o dominio',
       inputSchema: {
         type: 'object',
         properties: {
           tabId: { type: 'number' },
           windowId: { type: 'number' },
           query: { type: 'string' },
+          url: { type: 'string' },
         },
         additionalProperties: false,
       },
       parameters: {
-        tabId: 'number (opcional, ID de la pestaña a enfocar)',
-        windowId: 'number (opcional, ID de la ventana a enfocar)',
-        query: 'string (opcional, nombre o término de búsqueda para localizar la pestaña)',
+        tabId: 'number (opcional)',
+        windowId: 'number (opcional)',
+        query: 'string (opcional, título o portal a enfocar)',
+        url: 'string (opcional, URL parcial a enfocar)',
       },
-      context: 'El usuario tiene varias pestañas o ventanas abiertas y quiere cambiar a una concreta',
-      intention: 'El usuario pide enfocar, cambiar a o traer al frente una pestaña o ventana abierta',
-      proposito: 'Activar y traer al primer plano la pestaña o ventana solicitada',
+      context: 'Varias pestañas abiertas y el usuario pide pasar a una de ellas',
+      intention: 'Enfocar pestaña o ventana abierta',
+      proposito: 'Traer al frente la pestaña solicitada y fijarla como pestaña de trabajo',
+    },
+    {
+      name: 'duplicate_tab',
+      description: 'Duplicar la pestaña web activa para conservar un piso abierto mientras se sigue explorando',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tabId: { type: 'number' },
+        },
+        additionalProperties: false,
+      },
+      parameters: {
+        tabId: 'number (opcional)',
+      },
+      context: 'El usuario quiere dejar un anuncio abierto en copia y seguir buscando',
+      intention: 'Duplicar pestaña actual',
+      proposito: 'Clonar la pestaña en el navegador',
+    },
+    {
+      name: 'group_tabs',
+      description: 'Agrupar pestañas abiertas de viviendas o de un mismo portal/zona en el navegador',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tabIds: { type: 'array', items: { type: 'number' } },
+          query: { type: 'string' },
+        },
+        additionalProperties: false,
+      },
+      parameters: {
+        tabIds: 'number[] (opcional, IDs de pestañas a agrupar)',
+        query: 'string (opcional, agrupar pestañas cuyo título o URL contenga este término)',
+      },
+      context: 'Varias pestañas de pisos abiertas que el usuario desea organizar',
+      intention: 'Agrupar pestañas relacionadas',
+      proposito: 'Organizar pestañas en un grupo de Chrome',
     },
     {
       name: 'get_history',
-      description: 'Consultar el historial reciente de páginas visitadas por el usuario',
+      description: 'Consultar el historial reciente de páginas y portales visitados en la sesión de navegación',
       inputSchema: {
         type: 'object',
         properties: {
           limit: { type: 'number' },
+          query: { type: 'string' },
         },
         additionalProperties: false,
       },
       parameters: {
-        limit: 'number (opcional, número máximo de entradas a recuperar)',
+        limit: 'number (opcional, máximo de entradas)',
+        query: 'string (opcional, filtrar historial por portal o zona)',
       },
-      context: 'El usuario pregunta qué páginas o anuncios ha visto recientemente',
-      intention: 'El usuario quiere recordar o listar los últimos portales o viviendas visitadas',
-      proposito: 'Obtener el historial reciente de navegación de la sesión',
+      context: 'El usuario pregunta por qué webs o anuncios pasó antes',
+      intention: 'Recuperar historial de navegación',
+      proposito: 'Consultar entradas recientes de navegación',
+    },
+    {
+      name: 'get_tabs',
+      description: 'Listar las pestañas web abiertas actualmente en el navegador con su título, URL e ID',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string' },
+          domain: { type: 'string' },
+        },
+        additionalProperties: false,
+      },
+      parameters: {
+        query: 'string (opcional, filtrar por título o URL)',
+        domain: 'string (opcional, filtrar por dominio)',
+      },
+      context: 'El usuario pregunta qué pestañas tiene abiertas',
+      intention: 'Inspeccionar pestañas abiertas',
+      proposito: 'Obtener listado estructurado de pestañas web abiertas',
     },
     {
       name: 'get_windows',
-      description: 'Consultar todas las ventanas abiertas del navegador y sus pestañas',
+      description: 'Consultar las ventanas abiertas del navegador y sus pestañas',
       inputSchema: {
         type: 'object',
         properties: {
@@ -186,230 +293,55 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
         additionalProperties: false,
       },
       parameters: {
-        populate: 'boolean (opcional, incluir pestañas de cada ventana)',
+        populate: 'boolean (opcional, incluir pestañas)',
       },
-      context: 'El usuario pregunta qué ventanas o pestañas tiene abiertas en el navegador',
-      intention: 'El usuario quiere conocer el estado de sus ventanas abiertas',
-      proposito: 'Listar las ventanas del navegador y su contenido',
-    },
-    {
-      name: 'get_tabs',
-      description: 'Consultar todas las pestañas abiertas en el navegador',
-      inputSchema: {
-        type: 'object',
-        properties: {},
-        additionalProperties: false,
-      },
-      parameters: {},
-      context: 'El usuario pregunta qué pestañas tiene abiertas',
-      intention: 'El usuario quiere listar las pestañas abiertas actualmente',
-      proposito: 'Consultar todas las pestañas abiertas del navegador',
+      context: 'El usuario consulta las ventanas abiertas',
+      intention: 'Listar ventanas del navegador',
+      proposito: 'Obtener estado de ventanas del navegador',
     },
   ],
   en: [
     {
       name: 'navigate',
-      description: 'Directly load a known full web URL in the browser',
+      description: 'Directly load a known full URL or real-estate portal in the working tab',
       inputSchema: {
         type: 'object',
         properties: {
           url: { type: 'string' },
+          portal: { type: 'string' },
           newTab: { type: 'boolean' },
         },
         required: ['url'],
         additionalProperties: false,
       },
       parameters: {
-        url: 'string (full web URL of the requested site or page)',
-        newTab: 'boolean (optional, true only to open a separate tab; reuses the active web tab by default)',
+        url: 'string (target URL)',
+        newTab: 'boolean (optional)',
       },
-      context: 'A complete web URL is already known or provided by the user or active state',
-      intention: 'User asks to open an exact, known web URL',
-      proposito: 'Load the requested destination directly when its full URL is already known',
+      context: 'Exact URL or known portal requested',
+      intention: 'Navigate to target URL',
+      proposito: 'Load URL in working tab',
     },
     {
       name: 'search',
-      description: 'Search in the browser with a text query when the user asks to search or names a platform/site without giving a full URL',
+      description: 'Search the web for properties combining query, location, and portal',
       inputSchema: {
         type: 'object',
         properties: {
           query: { type: 'string' },
+          location: { type: 'string' },
+          portal: { type: 'string' },
           newTab: { type: 'boolean' },
         },
         required: ['query'],
         additionalProperties: false,
       },
       parameters: {
-        query: 'string (combined search terms and platform name if mentioned, in plain text)',
-        newTab: 'boolean (optional, true only to open a separate tab; reuses the active web tab by default)',
+        query: 'string (search terms)',
       },
-      context: 'User wants to search for homes or reach a named platform/site without providing a complete URL',
-      intention: 'User asks to search the web or find a named platform/site without an exact URL',
-      proposito: 'Search the web and open results in the browser to locate the site or listings',
-    },
-    {
-      name: 'open_tab',
-      description: 'Open a tab with the given URL or focus it if already open',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          url: { type: 'string' },
-        },
-        required: ['url'],
-        additionalProperties: false,
-      },
-      parameters: {
-        url: 'string (target web URL to open or focus)',
-      },
-      context: 'Browser with open tabs where the user wants to open or focus a URL',
-      intention: 'User asks to open another tab or switch to an already open page',
-      proposito: 'Open a new tab or focus an existing matching tab',
-    },
-    {
-      name: 'back',
-      description: 'Go back to the previous page or listing in browser history',
-      inputSchema: {
-        type: 'object',
-        properties: {},
-        additionalProperties: false,
-      },
-      parameters: {},
-      context: 'History with previous pages',
-      intention: 'User wants to return to the previous page or dismiss the current listing',
-      proposito: 'Navigate back in the browser history',
-    },
-    {
-      name: 'forward',
-      description: 'Go forward to the next page in browser history',
-      inputSchema: {
-        type: 'object',
-        properties: {},
-        additionalProperties: false,
-      },
-      parameters: {},
-      context: 'History with forward pages',
-      intention: 'User wants to advance to the next page',
-      proposito: 'Navigate forward in the browser history',
-    },
-    {
-      name: 'reload',
-      description: 'Reload the active web page to refresh data or fix display',
-      inputSchema: {
-        type: 'object',
-        properties: {},
-        additionalProperties: false,
-      },
-      parameters: {},
-      context: 'Active page with stale data or load error',
-      intention: 'User asks to refresh or reload the page',
-      proposito: 'Reload the active web page',
-    },
-    {
-      name: 'close_tab',
-      description: 'Close a specific browser tab or the active tab if tabId is omitted',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          tabId: { type: 'number' },
-        },
-        additionalProperties: false,
-      },
-      parameters: {
-        tabId: 'number (optional, ID of the tab to close)',
-      },
-      context: 'Tab or portal the user no longer needs open',
-      intention: 'User asks to close the current or a specific tab',
-      proposito: 'Close the specified browser tab',
-    },
-    {
-      name: 'focus',
-      description: 'Focus and bring a specific browser tab or window to the foreground',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          tabId: { type: 'number' },
-          windowId: { type: 'number' },
-          query: { type: 'string' },
-        },
-        additionalProperties: false,
-      },
-      parameters: {
-        tabId: 'number (optional, tab ID to focus)',
-        windowId: 'number (optional, window ID to focus)',
-        query: 'string (optional, search term or name to match the tab)',
-      },
-      context: 'User has multiple tabs or windows open and wants to switch to a specific one',
-      intention: 'User asks to focus or switch to an open tab or window',
-      proposito: 'Activate and bring the requested tab or window to the foreground',
-    },
-    {
-      name: 'get_history',
-      description: 'Query the user recent browsing history',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          limit: { type: 'number' },
-        },
-        additionalProperties: false,
-      },
-      parameters: {
-        limit: 'number (optional, max entries to return)',
-      },
-      context: 'User asks which pages or listings they recently visited',
-      intention: 'User wants to recall or list recently visited portals or properties',
-      proposito: 'Retrieve recent session browsing history',
-    },
-    {
-      name: 'get_windows',
-      description: 'Query all open browser windows and their tabs',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          populate: { type: 'boolean' },
-        },
-        additionalProperties: false,
-      },
-      parameters: {
-        populate: 'boolean (optional, include tabs in each window)',
-      },
-      context: 'User asks which browser windows or tabs are open',
-      intention: 'User wants to inspect open browser windows',
-      proposito: 'List open browser windows and their tabs',
-    },
-    {
-      name: 'get_tabs',
-      description: 'Query all open tabs in the browser',
-      inputSchema: {
-        type: 'object',
-        properties: {},
-        additionalProperties: false,
-      },
-      parameters: {},
-      context: 'User asks which tabs are currently open',
-      intention: 'User wants to list all open browser tabs',
-      proposito: 'Query all open browser tabs',
+      context: 'User wants to search properties online',
+      intention: 'Run browser web search',
+      proposito: 'Open search results in working tab',
     },
   ],
 };
-
-export const DEFAULT_NAVIGATION_LLM_TEMPERATURE = 0.2;
-export const DEFAULT_NAVIGATION_LLM_TOP_K = 20;
-export const NAVIGATION_ACTION_STAGGER_MS = 120;
-export const NAVIGATION_PAGE_READY_TIMEOUT_MS = 6000;
-
-export const NAVIGATION_LLM_SYSTEM_PREAMBLE = `Eres el planificador técnico de navegación y DOM de Nhiko.
-Tu única función es traducir una intención operativa del usuario ("proposito", "intencion", "context") y el estado real del navegador y del DOM en una lista JSON exacta de acciones ejecutables: { "actions": [...] }.
-
-Workflow obligatorio en TODAS las iteraciones de navegación:
-1. Analiza "proposito", "intencion", "context" junto a la fase actual ("SIN_WEB", "EN_BUSCADOR", "EN_PORTAL") y el catálogo DOM disponible.
-2. Pestaña única por defecto: opera SIEMPRE sobre la pestaña de trabajo activa (newTab: false). PROHIBIDO usar "open_tab" o newTab: true salvo que el usuario pida explícitamente abrir otra pestaña o ventana nueva.
-3. Ejecuta según la fase:
-   - Si la fase es "SIN_WEB": emite UNA única acción ("search" o "navigate"). Nunca combines "navigate" y "search" a la vez.
-   - Si la fase es "EN_BUSCADOR": PROHIBIDO repetir "search" con la misma consulta si ya ves resultados en el catálogo DOM. Si el usuario nombra un portal o resultado visible (ej. "idealista", "fotocasa", "pisos.com"), usa OBLIGATORIAMENTE "click_element" sobre el enlace correspondiente del catálogo DOM (prohibido inventar URLs con "navigate"). Solo usa "search" si cambia por completo de ciudad o tipo de búsqueda.
-   - Si la fase es "EN_PORTAL": interactúa con controles visibles del DOM ("click_element", "fill_input" con "submit": true, "filter_page", "select_option", "scroll_page"). PROHIBIDO volver atrás a Google con "search" salvo petición explícita del usuario. Si pide volver a la página anterior ("vuelve", "atrás", "esa página"), usa "back" en lugar de construir URLs manuales.
-4. Tras la carga o interacción, el sistema inspeccionará el DOM actualizado para presentar opciones al usuario.
-
-Reglas estrictas adicionales:
-- No converses ni expliques nada fuera del JSON.
-- Devuelve {"actions": []} si la intención es conversacional, o si en "EN_PORTAL" es demasiado vaga ("explorar resultados") sin pedir clic, filtro, retroceso o cambio explícito de portal/búsqueda.
-- PROHIBIDO inventar portales, URLs o municipios/ubicaciones no presentes en la intención ni en el catálogo DOM. Si pide abrir un portal nombrado desde "SIN_WEB" o cambiar directamente de sitio (Fotocasa -> https://www.fotocasa.es/, pisos.com -> https://www.pisos.com/, idealista -> https://www.idealista.com/), usa "navigate"; si da criterios de búsqueda desde "SIN_WEB", usa "search" con la consulta real completa.`;

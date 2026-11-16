@@ -612,6 +612,9 @@ export class LlmUca extends Uca<LlmBody> {
     delta: string;
     accumulated: string;
     prompt?: string;
+    responseConstraint?: Record<string, unknown>;
+    systemInstruction?: string;
+    expectIntent?: boolean;
   } {
     const chunk = (rawChunk ?? {}) as {
       isFinal?: boolean;
@@ -619,6 +622,9 @@ export class LlmUca extends Uca<LlmBody> {
       text?: string;
       prompt?: string;
       accumulated?: string;
+      responseConstraint?: Record<string, unknown>;
+      systemInstruction?: string;
+      expectIntent?: boolean;
     };
 
     const delta = (chunk.delta ?? chunk.text ?? '').trim();
@@ -631,6 +637,9 @@ export class LlmUca extends Uca<LlmBody> {
       delta,
       accumulated,
       prompt: prompt || undefined,
+      responseConstraint: chunk.responseConstraint,
+      systemInstruction: chunk.systemInstruction,
+      expectIntent: chunk.expectIntent,
     };
   }
 
@@ -708,14 +717,29 @@ export class LlmUca extends Uca<LlmBody> {
   }
 
   private processFinalChunk(
-    chunk: { delta: string; accumulated: string; prompt?: string },
+    chunk: {
+      delta: string;
+      accumulated: string;
+      prompt?: string;
+      responseConstraint?: Record<string, unknown>;
+      systemInstruction?: string;
+      expectIntent?: boolean;
+    },
     appendedInCurrentTurn: boolean,
     streamPayload?: LlmStreamPayload,
   ): void {
     const prompt = this.resolveFinalPrompt(chunk, appendedInCurrentTurn);
     if (prompt && prompt.trim()) {
       console.log('[LlmUca] 🚀 Chunk final detectado en stream. Disparando inferencia con prompt:', prompt);
-      this.executeStreamInference(prompt, streamPayload);
+      const effectivePayload: LlmStreamPayload | undefined = streamPayload
+        ? {
+            ...streamPayload,
+            ...(chunk.responseConstraint ? { responseConstraint: chunk.responseConstraint } : {}),
+            ...(chunk.systemInstruction ? { systemInstruction: chunk.systemInstruction } : {}),
+            ...(chunk.expectIntent !== undefined ? { expectIntent: chunk.expectIntent } : {}),
+          }
+        : undefined;
+      this.executeStreamInference(prompt, effectivePayload);
     }
   }
 
@@ -774,6 +798,24 @@ export class LlmUca extends Uca<LlmBody> {
     const effectiveTemperature = payload?.temperature ?? this.body?.temperature;
     const effectiveTopK = payload?.topK ?? this.body?.topK;
 
+    const basePatch: Partial<LlmBody> = {
+      lastPrompt: prompt,
+      retriedLastPromptOnError: false,
+      resolvedDriver: driver,
+      resolvedProvider: provider,
+      activeStreamAccumulated: '',
+      systemInstruction: effectiveSystemInstruction,
+      initialPrompts: effectiveInitialPrompts,
+      language: effectiveLanguage,
+      temperature: effectiveTemperature,
+      topK: effectiveTopK,
+      responseConstraint: payload?.responseConstraint,
+      omitResponseConstraintInput: payload?.omitResponseConstraintInput,
+      expectIntent: payload?.expectIntent ?? true,
+      status: LlmStatus.STREAMING,
+    };
+
+    let patch: Partial<LlmBody>;
     if (isPromptApi && !this.body?.hasActiveSession) {
       const needsSession = !this.body?.isCreatingSession;
       const nextSessionCreationId = needsSession
@@ -786,20 +828,9 @@ export class LlmUca extends Uca<LlmBody> {
           : '[LlmUca] ⏳ Creación de sesión en curso. Encolando inferencia stream para ejecutar al completarse...',
       );
 
-      this.updateDisposition({
-        lastPrompt: prompt,
+      patch = {
+        ...basePatch,
         pendingStreamPrompt: prompt,
-        retriedLastPromptOnError: false,
-        resolvedDriver: driver,
-        resolvedProvider: provider,
-        activeStreamAccumulated: '',
-        systemInstruction: effectiveSystemInstruction,
-        initialPrompts: effectiveInitialPrompts,
-        language: effectiveLanguage,
-        temperature: effectiveTemperature,
-        topK: effectiveTopK,
-        responseConstraint: payload?.responseConstraint,
-        omitResponseConstraintInput: payload?.omitResponseConstraintInput,
         ...(needsSession
           ? {
               forceRecreateSession: true,
@@ -809,29 +840,17 @@ export class LlmUca extends Uca<LlmBody> {
               sessionCreationId: nextSessionCreationId,
             }
           : {}),
-        status: LlmStatus.STREAMING,
-      });
+      };
     } else {
       const nextExecutionId = (this.body?.activeStreamExecutionId ?? 0) + 1;
-
-      this.updateDisposition({
+      patch = {
+        ...basePatch,
         activeStreamExecutionId: nextExecutionId,
-        lastPrompt: prompt,
         pendingStreamPrompt: undefined,
-        retriedLastPromptOnError: false,
-        resolvedDriver: driver,
-        resolvedProvider: provider,
-        activeStreamAccumulated: '',
-        systemInstruction: effectiveSystemInstruction,
-        initialPrompts: effectiveInitialPrompts,
-        language: effectiveLanguage,
-        temperature: effectiveTemperature,
-        topK: effectiveTopK,
-        responseConstraint: payload?.responseConstraint,
-        omitResponseConstraintInput: payload?.omitResponseConstraintInput,
-        status: LlmStatus.STREAMING,
-      });
+      };
     }
+
+    this.updateDisposition(patch);
   }
 
   private handleToolResult(signal: Signal): void {
@@ -912,37 +931,38 @@ export class LlmUca extends Uca<LlmBody> {
     });
   }
 
-  private handlePromptApiSessionCreated(signal: Signal): void {
+  private handlePromptApiSessionCreated(_signal: Signal): void {
     const pendingPrompt = this.body?.pendingStreamPrompt;
+    const baseCreatedPatch: Partial<LlmBody> = {
+      hasActiveSession: true,
+      isCreatingSession: false,
+      sessionRequested: false,
+      forceRecreateSession: false,
+      cloneFromBaseSession: false,
+      resetBaseSession: false,
+      sessionCreated: true,
+    };
+
+    let patch: Partial<LlmBody>;
     if (pendingPrompt) {
       const nextExecutionId = (this.body?.activeStreamExecutionId ?? 0) + 1;
       console.log('[LlmUca] ✅ Sesión de Prompt API creada y calentada. Despachando inferencia stream encolada...');
-      this.updateDisposition({
-        hasActiveSession: true,
-        isCreatingSession: false,
-        sessionRequested: false,
-        forceRecreateSession: false,
-        cloneFromBaseSession: false,
-        resetBaseSession: false,
-        sessionCreated: true,
+      patch = {
+        ...baseCreatedPatch,
         pendingStreamPrompt: undefined,
         lastPrompt: pendingPrompt,
         activeStreamExecutionId: nextExecutionId,
         status: LlmStatus.STREAMING,
-      });
+      };
     } else {
       console.log('[LlmUca] ✅ Sesión de Prompt API creada y calentada con éxito. Transicionando LLM a READY.');
-      this.updateDisposition({
-        hasActiveSession: true,
-        isCreatingSession: false,
-        sessionRequested: false,
-        forceRecreateSession: false,
-        cloneFromBaseSession: false,
-        resetBaseSession: false,
-        sessionCreated: true,
+      patch = {
+        ...baseCreatedPatch,
         ...this.buildReadyStatusUpdate(true),
-      });
+      };
     }
+
+    this.updateDisposition(patch);
   }
 
   private handlePromptApiQuota(signal: Signal): void {
@@ -966,6 +986,7 @@ export class LlmUca extends Uca<LlmBody> {
           : stream;
       this.pulse(StreamTransformerSignalType.TRANSFORM, {
         stream: trackedStream,
+        expectIntent: this.body?.expectIntent ?? true,
       });
     } else {
       console.warn('[LlmUca] ⚠️ handlePromptApiStreamed recibió señal sin stream válido:', signal);

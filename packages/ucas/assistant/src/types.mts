@@ -9,8 +9,13 @@ import type {
   assistantActionItemSchema,
   assistantResponseSchema,
 } from './schema.mjs';
-import type { PageActionCatalog } from '@nhiko/capability-dom/types';
-import type { NavigationSession } from '@nhiko/uca-navigation/types';
+import type { PageActionCatalog, DomChangedPayload } from '@nhiko/capability-dom/types';
+import type {
+  NavigationSession,
+  NavigationChangedPayload,
+  NavigationGetDomPayload,
+} from '@nhiko/uca-navigation/types';
+import type { ActionExecutionResult } from '@nhiko/uca-actions/types';
 
 export type AssistantStatus = AssistantStatusValue;
 
@@ -20,10 +25,13 @@ export interface AssistantInitialPromptMessage {
 }
 
 export interface AssistantNavigationIntent {
+  domain?: 'navigation' | 'page_interaction' | 'user_data' | 'report' | 'mixed';
   proposito: string;
   intencion: string;
   context: string;
 }
+
+export type AssistantActionIntent = AssistantNavigationIntent;
 
 export interface NavigationPageReadyPayload {
   url: string;
@@ -90,6 +98,8 @@ export interface AssistantBody {
   thoughtPrompt?: string;
   thoughtResult?: string;
   isFeedbackTurn?: boolean;
+  lastFinalizedUserText?: string | null;
+  pendingAbortedUserText?: string | null;
   typedText?: string;
   waitReason?: string;
   listenLanguage?: string;
@@ -121,6 +131,18 @@ export interface AssistantBody {
   lastCall?: AssistantCallResult;
   navigationSession?: NavigationSession;
   navigationUrl?: string;
+  lastNavigationChanged?: NavigationChangedPayload;
+  lastNavigationChangedSignature?: string;
+  lastDomChanged?: DomChangedPayload;
+  lastDomChangedSignature?: string;
+  awaitingNavigationResult?: boolean;
+  awaitingNavigationSince?: number;
+  awaitingNavigationStartedUrl?: string;
+  pendingDomRequestPayload?: NavigationGetDomPayload | null;
+  domRequestEventId?: number;
+  pendingDomFeedback?: DomChangedPayload | null;
+  pendingActionResultFeedback?: ActionExecutionResult | null;
+  lastActionResultSignature?: string;
   pendingNavigationIntent?: AssistantNavigationIntent | null;
   navigationIntentEventId?: number;
   pendingNavigationFeedback?: NavigationPageReadyPayload | null;
