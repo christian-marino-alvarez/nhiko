@@ -36,7 +36,6 @@ import {
 } from '@nhiko/capability-dom/types';
 import {
   pageActionCatalogSchema,
-  formatPageCatalogForPrompt,
 } from '@nhiko/capability-dom/schema';
 import {
   SignalType as LlmSignalType,
@@ -53,12 +52,6 @@ import type {
 import {
   llmStreamedResultSchema,
 } from '@nhiko/uca-llm/schema';
-import {
-  DEFAULT_NAVIGATION_TOOLS,
-} from '@nhiko/uca-navigation/constants';
-import {
-  DEFAULT_DOM_TOOLS,
-} from '@nhiko/capability-dom/constants';
 import {
   __ID__,
   SignalType,
@@ -77,7 +70,8 @@ import {
 import {
   assistantResponseSchema,
   ASSISTANT_ONBOARDING_JSON_SCHEMA,
-  buildAssistantResponseJsonSchema,
+  ASSISTANT_FEEDBACK_JSON_SCHEMA,
+  ASSISTANT_RESPONSE_JSON_SCHEMA,
 } from '../schema.mjs';
 import {
   assistantConfigurePayloadSchema,
@@ -581,55 +575,16 @@ export class AssistantUca extends Uca<AssistantBody> {
     return valid;
   }
 
-  protected resolveResponseConstraint(lang?: string): Record<string, unknown> {
-    let constraint: Record<string, unknown> = ASSISTANT_ONBOARDING_JSON_SCHEMA;
-    if (this.body?.isExploring) {
-      const normalized = (lang ?? DEFAULT_LANGUAGE).split('-')[0].toLowerCase();
-      const navTools = DEFAULT_NAVIGATION_TOOLS[normalized] ?? DEFAULT_NAVIGATION_TOOLS.es;
-      const hasActiveWebPage = this.isHttpUrl(this.body?.navigationSession?.currentUrl);
-      const domTools = hasActiveWebPage
-        ? (DEFAULT_DOM_TOOLS[normalized] ?? DEFAULT_DOM_TOOLS.es)
-        : [];
-      constraint = buildAssistantResponseJsonSchema([...navTools, ...domTools]);
+  protected resolveResponseConstraint(
+    _lang?: string,
+    suppressNavigationIntent: boolean = false,
+  ): Record<string, unknown> {
+    if (!this.body?.isExploring) {
+      return ASSISTANT_ONBOARDING_JSON_SCHEMA;
     }
-    return constraint;
-  }
-
-  private formatNavigationToolsForPrompt(lang: string = 'es'): string {
-    const normalized = (lang ?? 'es').split('-')[0].toLowerCase();
-    const isEn = normalized === 'en';
-    const header = isEn
-      ? 'OPERATIONAL NAVIGATION & BROWSER TOOLS (OWNED BY NAVIGATION UCA):'
-      : 'CAPACIDADES OPERATIVAS DE NAVEGACIÓN Y CONTROL DEL NAVEGADOR (SUMINISTRADAS POR NAVIGATION UCA):';
-
-    const tools = DEFAULT_NAVIGATION_TOOLS[normalized] ?? DEFAULT_NAVIGATION_TOOLS.es;
-    const purposeLabel = isEn ? 'Purpose' : 'Propósito';
-    const paramsLabel = isEn ? 'Args' : 'Args';
-    const contextLabel = isEn ? 'When to use' : 'Cuándo usarla';
-    const intentLabel = isEn ? 'Usage guide' : 'Manual de uso';
-
-    const items = tools.map((t) => {
-      const paramsStr = JSON.stringify(t.parameters);
-      return (
-        '- Tool: "' + t.name + '"\n' +
-        '  • ' + purposeLabel + ': ' + t.description + '\n' +
-        '  • ' + paramsLabel + ': ' + paramsStr +
-        (t.context ? '\n  • ' + contextLabel + ': ' + t.context : '') +
-        (t.intention ? '\n  • ' + intentLabel + ': ' + t.intention + ' -> {"name":"' + t.name + '","args":' + paramsStr + '}' : '')
-      );
-    });
-
-    return header + '\n' + items.join('\n\n');
-  }
-
-  private formatDomToolsForPrompt(lang: string = 'es'): string {
-    const normalized = lang.toLowerCase().startsWith('en') ? 'en' : 'es';
-    const tools = DEFAULT_DOM_TOOLS[normalized] || DEFAULT_DOM_TOOLS.es;
-    const lines = tools.map((t) => {
-      const paramsStr = JSON.stringify(t.parameters);
-      return `- "${t.name}": ${t.description} -> {"name":"${t.name}","args":${paramsStr}}`;
-    });
-    return lines.join('\n');
+    return suppressNavigationIntent
+      ? ASSISTANT_FEEDBACK_JSON_SCHEMA
+      : ASSISTANT_RESPONSE_JSON_SCHEMA;
   }
 
   protected resolveSystemInstruction(
@@ -640,13 +595,6 @@ export class AssistantUca extends Uca<AssistantBody> {
     const rules = DEFAULT_ASSISTANT_RULES[normalized] ?? DEFAULT_ASSISTANT_RULES.es;
     const headers = SYSTEM_PROMPT_HEADERS[normalized] ?? SYSTEM_PROMPT_HEADERS.es;
     const includeTools = options?.includeTools !== false;
-
-    const navToolsSection = includeTools
-      ? `\n\n${headers.tools} (Navegación, ventanas y pestañas)\n${this.formatNavigationToolsForPrompt(normalized)}`
-      : '';
-    const domToolsSection = includeTools
-      ? `\n\n${headers.tools} (Interacción y snapshot de la página activa)\n${this.formatDomToolsForPrompt(normalized)}`
-      : '';
 
     const formatInstruction = includeTools
       ? (DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS[normalized] ?? DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS.es)
@@ -661,8 +609,6 @@ export class AssistantUca extends Uca<AssistantBody> {
       `${headers.tone}\n${rules.tone}\n\n` +
       `${headers.rules}\n${rules.rules.map((r, i) => `${i + 1}. ${r}`).join('\n')}\n\n` +
       `${headers.limits}\n${rules.limits.map((l, i) => `${i + 1}. ${l}`).join('\n')}` +
-      navToolsSection +
-      domToolsSection +
       `\n\n${formatInstruction.trim()}`
     );
   }
@@ -672,8 +618,9 @@ export class AssistantUca extends Uca<AssistantBody> {
     forceVoiceReset: boolean = false,
   ): Partial<AssistantBody> {
     const effectiveLang = payload?.language ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
+    const includeTools = Boolean(this.body?.isExploring);
     const systemInstruction =
-      payload?.systemInstruction ?? this.resolveSystemInstruction(effectiveLang);
+      payload?.systemInstruction ?? this.resolveSystemInstruction(effectiveLang, { includeTools });
     const initialPrompts = this.resolveInitialPrompts(effectiveLang);
 
     return {
@@ -705,8 +652,11 @@ export class AssistantUca extends Uca<AssistantBody> {
   protected handlePrepare(signal: Signal): void {
     const payload = this.extractPayload<AssistantPreparePayload>(signal.value);
     const effectiveLang = payload?.language ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
+    const includeTools = Boolean(this.body?.isExploring);
     const systemInstruction =
-      payload?.systemInstruction ?? this.body?.systemInstruction ?? this.resolveSystemInstruction(effectiveLang);
+      payload?.systemInstruction ??
+      this.body?.systemInstruction ??
+      this.resolveSystemInstruction(effectiveLang, { includeTools });
     const initialPrompts = this.body?.initialPrompts ?? this.resolveInitialPrompts(effectiveLang);
 
     this.updateDisposition({
@@ -753,6 +703,7 @@ export class AssistantUca extends Uca<AssistantBody> {
     const promptText = payload?.prompt ?? '';
     this.updateDisposition({
       status: 'thinking',
+      isFeedbackTurn: false,
       thoughtPrompt: promptText,
       thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
     });
@@ -835,7 +786,9 @@ export class AssistantUca extends Uca<AssistantBody> {
       ...this.resolveVoiceSetupPatch(lang),
     };
     if (payload?.language && payload.language !== this.body?.listenLanguage) {
-      updates.systemInstruction = this.resolveSystemInstruction(lang);
+      updates.systemInstruction = this.resolveSystemInstruction(lang, {
+        includeTools: Boolean(this.body?.isExploring),
+      });
       updates.initialPrompts = this.resolveInitialPrompts(lang);
     }
     return updates;
@@ -997,6 +950,9 @@ export class AssistantUca extends Uca<AssistantBody> {
   private onThinkRequestIdChanged(requestId?: number): void {
     if (requestId) {
       const promptText = this.body?.thoughtPrompt ?? '';
+      const suppressNavigationIntent =
+        Boolean(this.body?.isFeedbackTurn) ||
+        promptText.startsWith('[RESULTADO DE NAVEGACIÓN COMPLETADO]');
       const stream = new ReadableStream<{ isFinal: boolean; delta: string; accumulated?: string }>({
         start(controller) {
           controller.enqueue({
@@ -1016,7 +972,10 @@ export class AssistantUca extends Uca<AssistantBody> {
         language: this.body?.listenLanguage,
         temperature: DEFAULT_ASSISTANT_TEMPERATURE,
         topK: DEFAULT_ASSISTANT_TOP_K,
-        responseConstraint: this.resolveResponseConstraint(this.body?.listenLanguage),
+        responseConstraint: this.resolveResponseConstraint(
+          this.body?.listenLanguage,
+          suppressNavigationIntent,
+        ),
         omitResponseConstraintInput: true,
       });
     }

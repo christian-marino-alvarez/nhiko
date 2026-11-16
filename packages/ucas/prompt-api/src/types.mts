@@ -39,6 +39,7 @@ export interface PromptApiBody {
   lastAppendKey?: string | null;
   isStreamingActive?: boolean;
   streamIdleResolvers?: readonly (() => void)[];
+  isolatedBridge?: boolean;
   lastError?: PromptApiErrorResult;
 }
 
@@ -65,6 +66,7 @@ export interface PromptApiCreateSessionPayload {
   force?: boolean;
   cloneFromBase?: boolean;
   resetBase?: boolean;
+  isolatedBridge?: boolean;
   requestId?: string;
 }
 
@@ -85,6 +87,7 @@ export interface PromptApiInferPayload {
   topK?: number;
   responseConstraint?: Record<string, unknown>;
   omitResponseConstraintInput?: boolean;
+  useFreshClone?: boolean;
   requestId?: string;
 }
 

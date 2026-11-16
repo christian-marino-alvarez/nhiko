@@ -69,12 +69,28 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
 
   private createTransformedStream(
     sourceStream: ReadableStream<string> | AsyncIterable<string>,
+    completionSignal?: AbortSignal,
   ): ReadableStream<string> {
+    let cancelUpstream: ((reason?: unknown) => Promise<void>) | null = null;
     return new ReadableStream<string>({
       start: async (controller) => {
+        let controllerClosed = false;
+        const safeClose = () => {
+          if (!controllerClosed) {
+            controllerClosed = true;
+            try {
+              controller.close();
+            } catch {
+              // Ignorar si ya estaba cerrado o cancelado
+            }
+          }
+        };
         try {
           if (Symbol.asyncIterator in sourceStream) {
             for await (const rawChunk of sourceStream as AsyncIterable<string>) {
+              if (completionSignal?.aborted) {
+                break;
+              }
               const delta = String(rawChunk ?? '');
               if (delta.length > 0) {
                 controller.enqueue(delta);
@@ -82,11 +98,18 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
             }
           } else {
             const reader = (sourceStream as ReadableStream<string>).getReader();
+            cancelUpstream = async (reason?: unknown) => {
+              await reader.cancel(reason).catch(() => {});
+            };
+            const onCompleteAbort = () => {
+              void cancelUpstream?.('JSON_COMPLETE');
+            };
+            completionSignal?.addEventListener('abort', onCompleteAbort, { once: true });
             try {
-              let reading = true;
+              let reading = !completionSignal?.aborted;
               while (reading) {
                 const { done, value } = await reader.read();
-                if (done) {
+                if (done || completionSignal?.aborted) {
                   reading = false;
                 } else {
                   const delta = String(value ?? '');
@@ -96,12 +119,23 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
                 }
               }
             } finally {
+              completionSignal?.removeEventListener('abort', onCompleteAbort);
+              cancelUpstream = null;
               reader.releaseLock();
             }
           }
-          controller.close();
+          safeClose();
         } catch (err) {
-          controller.error(err);
+          if (!completionSignal?.aborted) {
+            controller.error(err);
+          } else {
+            safeClose();
+          }
+        }
+      },
+      cancel: async (reason) => {
+        if (cancelUpstream) {
+          await cancelUpstream(reason);
         }
       },
     });
@@ -111,17 +145,26 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
     const payload = this.extractPayload<StreamTransformerPayload>(signal.value);
     if (payload?.stream) {
       const streamId = payload.streamId ?? this.body?.activeStreamId ?? 'default';
-      const transformedStream = this.createTransformedStream(payload.stream);
+      const completionController = new AbortController();
+      const transformedStream = this.createTransformedStream(
+        payload.stream,
+        completionController.signal,
+      );
 
-      // Descomponer incrementalmente el stream estructurado ({ speech, chat, actions })
+      // Descomponer incrementalmente el stream estructurado ({ speech, chat, actions, intent })
       const [streamForDemux, streamForPassthrough] = transformedStream.tee();
-      const demux = createJsonStreamDemux(streamForDemux);
+      const demux = createJsonStreamDemux(
+        streamForDemux,
+        undefined,
+        () => completionController.abort(),
+      );
 
       this.pulse(SignalType.TRANSFORMED, {
         stream: streamForPassthrough,
         speechStream: demux.speechStream,
         chatStream: demux.chatStream,
         actions: demux.actionsPromise,
+        intent: demux.intentPromise,
         streamId,
       });
     }

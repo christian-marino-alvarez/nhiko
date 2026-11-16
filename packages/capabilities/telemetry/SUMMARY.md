@@ -41,6 +41,7 @@
 
 ## Invariants & Defensas
 - **Deduplicación estática**: Emplea `WeakSet<Signal> loggedSignals` para evitar logs redundantes cuando múltiples nodos comparten el EventTarget.
+- **Filtrado con exclusiones (`!pattern`) y preservación de errores**: `isAllowedSignal` siempre deja pasar errores (`*.error` / `error`) y soporta prefijos `'!'` en `filter`; `DEFAULT_FILTER` suprime transporte repetitivo (`communication.changed`, `communication.set-completed`, `assistant.stream`, `speech-recognition.chunk`, `prompt-api.progress`, `assistant.progress`, `llm.status`).
 - **Aislamiento de recursión**: Descarta señales propias (`source === this.id`), señales `telemetry.*` y mutaciones internas `Disposition-*`.
 - **Formato CSS**: Aplica badges con paleta armónica de colores y emojis temáticos por dominio en `console.log`.
 

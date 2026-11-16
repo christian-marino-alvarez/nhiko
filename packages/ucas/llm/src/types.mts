@@ -106,6 +106,7 @@ export interface LlmBody {
   resetBaseSession?: boolean;
   sessionCreated?: boolean;
   pendingStreamPrompt?: string;
+  retriedLastPromptOnError?: boolean;
   pendingAppends?: string[];
   pendingAppendFlushText?: string;
   appendFlushId?: number;
@@ -116,12 +117,18 @@ export interface LlmBody {
   downloadTotal?: number;
   lastPrompt?: string;
   lastResponse?: string;
+  responseEventId?: number;
   activeStreamAccumulated?: string;
   activeToolCall?: LlmToolCall;
   tokenUsage?: LlmTokenUsage;
   lastError?: LlmErrorDetail;
   hasActiveSession?: boolean;
   isCreatingSession?: boolean;
+  isolatedBridge?: boolean;
+  activeInferExecutionId?: number;
+  pendingInferPayload?: LlmInferPayload | null;
+  pendingResolvedIntent?: LlmIntentResult | null;
+  resolvedIntentEventId?: number;
   activeStreamExecutionId?: number;
   cancelExecutionId?: number;
   activePromptApiStreamReader?: ReadableStreamDefaultReader<string> | null;
@@ -162,6 +169,7 @@ export interface LlmCreateSessionPayload {
   force?: boolean;
   cloneFromBase?: boolean;
   resetBase?: boolean;
+  isolatedBridge?: boolean;
 }
 
 export interface LlmInferPayload {
@@ -176,6 +184,7 @@ export interface LlmInferPayload {
   maxTokens?: number;
   responseConstraint?: Record<string, unknown>;
   omitResponseConstraintInput?: boolean;
+  useFreshClone?: boolean;
 }
 
 export interface LlmStreamPayload {
@@ -252,11 +261,18 @@ export interface LlmStreamResult {
   done: boolean;
 }
 
+export interface LlmIntentResult {
+  proposito: string;
+  intencion: string;
+  context: string;
+}
+
 export interface LlmStreamedResult {
   stream: ReadableStream<string>;
   speechStream?: ReadableStream<string>;
   chatStream?: ReadableStream<string>;
   actions?: Promise<any[]>;
+  intent?: Promise<LlmIntentResult | null>;
 }
 
 export interface LlmToolCallResult {

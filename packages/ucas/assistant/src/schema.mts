@@ -244,6 +244,18 @@ export const persistedAssistantMemorySchema = z.object({
   updatedAt: z.number(),
 });
 
+export const assistantIntentSchema = z.object({
+  proposito: z
+    .string()
+    .describe('Objetivo general que persigue el usuario al navegar o interactuar con la página'),
+  intencion: z
+    .string()
+    .describe('Acción operativa concreta deseada (abrir web, buscar, pulsar elemento, rellenar formulario, etc.)'),
+  context: z
+    .string()
+    .describe('Detalles, URL o sitio, consulta de búsqueda, elemento objetivo o valores indicados'),
+});
+
 export const assistantActionItemSchema = z.object({
   name: z.string().describe('Nombre canónico de la herramienta operativa a invocar'),
   args: z.record(z.string(), z.unknown()).default({}).describe('Argumentos estructurados conforme al inputSchema de la herramienta'),
@@ -261,10 +273,10 @@ export const assistantResponseSchema = z.object({
     .describe(
       'Resumen visual cercano de una o dos frases claras con cifras normales, sin viñetas ni informes técnicos',
     ),
-  actions: z
-    .array(assistantActionItemSchema)
-    .default([])
-    .describe('Acciones operativas WebMCP / Gemini function_call ({ name, args }) a ejecutar cuando proceda'),
+  navigation_intent: assistantIntentSchema
+    .nullable()
+    .default(null)
+    .describe('Intención explícita de navegación web, búsqueda online o interacción con la página para Navigation UCA, o null si no hay navegación'),
 });
 
 /**
@@ -293,69 +305,51 @@ export interface AssistantToolConstraintDescriptor {
 }
 
 /**
- * Construye el JSON Schema estricto (unión discriminada `anyOf` sobre `{ name, args }`)
- * compatible con el compilador C++ GBNF de Chromium Prompt API a partir de los descriptores
- * WebMCP / `LanguageModelTool` de las capacidades y UCAs catalogadas.
+ * Construye el JSON Schema estricto compatible con el compilador C++ GBNF de Chromium Prompt API
+ * para la respuesta conversacional de Assistant (`speech`, `chat`, `navigation_intent`).
  */
 export function buildAssistantResponseJsonSchema(
-  tools: readonly AssistantToolConstraintDescriptor[],
+  _tools: readonly AssistantToolConstraintDescriptor[] = [],
 ): Record<string, unknown> {
-  const anyOfBranches = tools.map((tool) => {
-    const requiredParams = (tool.inputSchema as { required?: unknown })?.required;
-    const hasRequiredArgs = Array.isArray(requiredParams) && requiredParams.length > 0;
-    return {
-      type: 'object',
-      properties: {
-        name: {
-          type: 'string',
-          enum: [tool.name],
-        },
-        args: tool.inputSchema,
+  const intentObjectSchema: Record<string, unknown> = {
+    type: 'object',
+    properties: {
+      proposito: {
+        type: 'string',
+        description: 'Meta de navegación web o interacción en el navegador solicitada por el usuario',
       },
-      required: hasRequiredArgs ? ['name', 'args'] : ['name'],
-      additionalProperties: false,
-    };
-  });
-
-  const actionsItemsSchema: Record<string, unknown> =
-    anyOfBranches.length > 0
-      ? { anyOf: anyOfBranches }
-      : {
-        type: 'object',
-        properties: {
-          name: { type: 'string' },
-          args: {
-            type: 'object',
-            properties: {
-              query: { type: 'string' },
-              url: { type: 'string' },
-            },
-            additionalProperties: false,
-          },
-        },
-        required: ['name', 'args'],
-        additionalProperties: false,
-      };
+      intencion: {
+        type: 'string',
+        description: 'Acción operativa de navegación web concreta (ej: abrir web, buscar viviendas online, hacer clic, rellenar formulario)',
+      },
+      context: {
+        type: 'string',
+        description:
+          'Todos los datos concretos conocidos de la petición y charla previa: nombres de portales o URLs mencionados (ej. Fotocasa, pisos.com, idealista), localidad, habitaciones, baños, superficie, presupuesto o texto de botón/campo, sin resumirlos en términos vagos',
+      },
+    },
+    required: ['proposito', 'intencion', 'context'],
+    additionalProperties: false,
+  };
 
   return {
     type: 'object',
     properties: {
       speech: {
         type: 'string',
-        description: 'Locución oral breve y directa en primera persona sin markdown ni cifras',
+        description:
+          'Locución oral fluida en primera persona con duración mínima de tres segundos al hablar (dos frases, doce a veinticuatro palabras) sin markdown ni cifras',
       },
       chat: {
         type: 'string',
         description:
-          'Reflejo visual breve en Markdown del mismo mensaje, intención y datos de speech, sin añadir criterios ni cambiar de persona',
+          'Reflejo visual breve en Markdown del mismo mensaje, intención y datos de speech, escribiendo todas las cantidades y precios en dígitos (ej. 4 habitaciones, 2 baños, 350.000 €) y nunca con letra, sin añadir criterios ni cambiar de persona',
       },
-      actions: {
-        type: 'array',
-        maxItems: 3,
-        items: actionsItemsSchema,
+      navigation_intent: {
+        anyOf: [{ type: 'null' }, intentObjectSchema],
       },
     },
-    required: ['speech', 'chat', 'actions'],
+    required: ['speech', 'chat', 'navigation_intent'],
     additionalProperties: false,
   };
 }
@@ -365,6 +359,23 @@ export function buildAssistantResponseJsonSchema(
  */
 export const ASSISTANT_RESPONSE_JSON_SCHEMA: Record<string, unknown> =
   buildAssistantResponseJsonSchema([]);
+
+/**
+ * Esquema JSON estricto para turnos de resumen tras `navigation.page-ready`.
+ * Mantiene la forma tripartita en caché KV pero fuerza físicamente `navigation_intent: null`
+ * mediante la gramática GBNF para impedir bucles de re-búsqueda automática.
+ */
+export const ASSISTANT_FEEDBACK_JSON_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  properties: {
+    ...(ASSISTANT_RESPONSE_JSON_SCHEMA.properties as Record<string, unknown>),
+    navigation_intent: {
+      type: 'null',
+    },
+  },
+  required: ['speech', 'chat', 'navigation_intent'],
+  additionalProperties: false,
+};
 
 export interface ResolveContextualSystemInstructionOptions {
   baseInstruction?: string;

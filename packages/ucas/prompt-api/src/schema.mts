@@ -25,6 +25,7 @@ export const promptApiCreateSessionPayloadSchema = z.object({
   force: z.boolean().optional(),
   cloneFromBase: z.boolean().optional(),
   resetBase: z.boolean().optional(),
+  isolatedBridge: z.boolean().optional(),
   requestId: z.string().optional(),
 });
 
@@ -37,6 +38,7 @@ export const promptApiInferPayloadSchema = z.object({
   topK: z.number().positive().optional(),
   responseConstraint: z.record(z.string(), z.unknown()).optional(),
   omitResponseConstraintInput: z.boolean().optional(),
+  useFreshClone: z.boolean().optional(),
   requestId: z.string().optional(),
 });
 

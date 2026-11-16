@@ -29,6 +29,7 @@ import {
   inspectInputSchema,
   scrollInputSchema,
   buildDomCatalogSignature,
+  extractDomCatalogInPage,
   parseDomAssistantCall,
 } from '../schema.mts';
 import { DEFAULT_DOM_BODY } from '../constants.mts';
@@ -393,71 +394,17 @@ export class ShardDom extends Dom {
       const url = window.location.href;
       if (!url.startsWith('http://') && !url.startsWith('https://')) return;
 
-      const title = document.title;
-      const clickable: string[] = [];
-      const fillable: string[] = [];
-      const actions: PageActionItem[] = [];
-
-      // Extraer botones y enlaces interactivos
-      const buttons = Array.from(
-        document.querySelectorAll<HTMLElement>('button, [role="button"], a.btn, a.chip')
-      ).slice(0, 15);
-      for (const b of buttons) {
-        const txt = (b.textContent || '').trim().replace(/\s+/g, ' ');
-        if (txt && txt.length > 1 && txt.length < 50 && !clickable.includes(txt)) {
-          clickable.push(txt);
-          actions.push({
-            tool: 'click_element',
-            label: `Hacer clic en botón "${txt}"`,
-            target: txt,
-            params: { text: txt },
-          });
-        }
-      }
-
-      // Extraer inputs
-      const inputs = Array.from(
-        document.querySelectorAll<HTMLInputElement>('input:not([type="hidden"]), textarea')
-      ).slice(0, 8);
-      for (const inp of inputs) {
-        const desc = inp.placeholder || inp.name || inp.id || 'campo de texto';
-        if (!fillable.includes(desc)) {
-          fillable.push(desc);
-        }
-      }
-
-      // Extraer tarjetas de inmuebles si existen
-      const listings: Array<{ title: string; price?: string }> = [];
-      const cards = Array.from(
-        document.querySelectorAll<HTMLElement>(
-          'article, [data-testid*="listing"], [class*="item-info"], [class*="card"]'
-        )
-      ).slice(0, 5);
-      for (const card of cards) {
-        const cardTitle = card.querySelector('h2, h3, a[title]')?.textContent?.trim();
-        const price = card.querySelector('[class*="price"], [class*="Price"]')?.textContent?.trim();
-        if (cardTitle) {
-          listings.push({ title: cardTitle.slice(0, 80), price: price?.slice(0, 30) });
-        }
-      }
-
-      const catalog: PageActionCatalog = {
-        url,
-        title,
-        clickable,
-        fillable,
-        filters: [],
-        listings: listings as any,
-        actions,
-        timestamp: Date.now(),
-      };
-
+      const catalog = extractDomCatalogInPage();
       const signature = buildDomCatalogSignature(catalog);
       if (signature !== this.body?.lastCatalogSignature) {
-        console.log(`[ShardDom] 📑 Catálogo de página extraído en vivo (${url}):`, {
-          clickable: clickable.length,
-          fillable: fillable.length,
-          listings: listings.length,
+        console.log(`[ShardDom] 📑 Catálogo enriquecido de página extraído en vivo (${url}):`, {
+          links: catalog.links.length,
+          forms: catalog.forms.length,
+          images: catalog.images.length,
+          texts: catalog.texts.length,
+          clickable: catalog.clickable.length,
+          fillable: catalog.fillable.length,
+          listings: catalog.listings.length,
         });
 
         this.updateDisposition({

@@ -18,6 +18,8 @@
     "@nhiko/capability-windows": "*",
     "@nhiko/capability-storage": "*",
     "@nhiko/capability-communication": "*",
+    "@nhiko/capability-dom": "*",
+    "@nhiko/uca-llm": "*",
     "zod": "*"
   },
   "devDependencies": {

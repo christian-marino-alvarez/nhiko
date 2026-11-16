@@ -82,6 +82,8 @@ export interface DomBody {
   lastInspection?: InspectResult;
   lastCatalog?: PageActionCatalog;
   lastCatalogSignature?: string;
+  lastInspectedUrl?: string;
+  inFlightInspectUrl?: string;
   lastProcessedCallId?: string;
   pendingAssistantAction?: DomPendingAssistantAction;
   lastError?: string;

@@ -50,7 +50,7 @@
 
 ## Helper Functions & Methods
 - `writeSignal(event: string, value: unknown, writerId?: string): Promise<void>`: Persiste directamente una señal con clave `signal::<event>` y envelope `{ event, key, value, writerId, timestamp }` en Session Storage utilizando el bridge multiplataforma.
-- `consumeStreamToStorage(event: string, stream: ReadableStream, writerId?: string): Promise<void>`: Drena asíncronamente un `ReadableStream` persistiendo chunks y acumulado hacia Session Storage mediante un `WritableStream` con throttling adaptativo (100ms o 20 caracteres para texto, inmediato para deltas de objetos), emitiendo `{ chunk, accumulated, done }` hacia `communication.changed`.
+- `consumeStreamToStorage(event: string, stream: ReadableStream, writerId?: string): Promise<void>`: Drena asíncronamente un `ReadableStream` persistiendo chunks y acumulado hacia Session Storage mediante un `WritableStream` con throttling adaptativo (250ms o 48 caracteres para texto, inmediato para deltas de objetos), emitiendo `{ chunk, accumulated, done }` hacia `communication.changed`.
 - `readSignal<T = unknown>(event: string): Promise<T | undefined>`: Lee de forma reactiva o en frío el valor persistido de una señal `signal::<event>`.
 - `Communication.addSignalListener<T = unknown>(event: string, callback: (value: T, envelope: StoredSignalEnvelope<T>) => void): () => void`: Suscripción directa y desacoplada a cambios en Session Storage por clave de evento, retornando función de desuscripción.
 - `Communication.prototype.set(event, value)` y `Communication.prototype.get(event)`: Métodos de instancia para interacción directa con storage.

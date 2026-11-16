@@ -307,14 +307,16 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   }
 
   private handleCommunicationChanged(signal: Signal): void {
-    this.handleStorageCheckAvailability(signal);
-    this.handleStorageDownload(signal);
-    this.handleStorageCreateSession(signal as any);
-    this.handleStorageInfer(signal as any);
-    this.handleStorageStream(signal as any);
-    this.handleStorageAppend(signal as any);
-    this.handleStorageAbort(signal);
-    this.handleStorageDestroy(signal);
+    if (!this.body?.isolatedBridge) {
+      this.handleStorageCheckAvailability(signal);
+      this.handleStorageDownload(signal);
+      this.handleStorageCreateSession(signal as any);
+      this.handleStorageInfer(signal as any);
+      this.handleStorageStream(signal as any);
+      this.handleStorageAppend(signal as any);
+      this.handleStorageAbort(signal);
+      this.handleStorageDestroy(signal);
+    }
   }
 
   @onStorageChanged(PROMPT_API_BRIDGE_EVENTS.REQ_AVAILABILITY)
@@ -579,6 +581,9 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     payload: PromptApiCreateSessionPayload,
     emitSignals: boolean = true,
   ): Promise<void> {
+    if (payload.isolatedBridge !== undefined) {
+      this.updateDisposition({ isolatedBridge: payload.isolatedBridge });
+    }
     const targetLang = this.resolveLanguage(payload.language);
     const incomingSignature = this.computeInitialPromptsSignature(payload.initialPrompts);
 
@@ -824,7 +829,6 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         chunkCount++;
         const str = String(chunk ?? '');
         totalChars += str.length;
-        console.log(`[OffscreenPromptApi] 📥 Chunk #${chunkCount} (${str.length} chars, acumulado: ${totalChars}): "${str.slice(0, 100)}"`);
         controller.enqueue(chunk);
       },
       flush() {
@@ -857,10 +861,29 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   }
 
   private async executePromptInfer(payload: PromptApiInferPayload): Promise<void> {
-    try {
-      this.assertActiveSession();
+    let abortController: AbortController | null = null;
+    let inferSession: any = null;
+    let ephemeralClone = false;
 
-      const options: any = {};
+    try {
+      abortController = this.abortPreviousController();
+      this.updateDisposition({ activeAbortController: abortController });
+
+      let cloneMs = 0;
+      if (payload.useFreshClone && typeof this.body?.baseSession?.clone === 'function') {
+        console.log('[OffscreenPromptApi] 🧬 Clonando sesión efímera desde baseSession para inferencia puntual...');
+        const cloneStart = performance.now();
+        inferSession = await this.body.baseSession.clone();
+        cloneMs = performance.now() - cloneStart;
+        ephemeralClone = true;
+      } else {
+        this.assertActiveSession();
+        inferSession = this.body!.activeSession;
+      }
+
+      const options: Record<string, unknown> = {
+        signal: abortController.signal,
+      };
       if (payload.responseConstraint) {
         options.responseConstraint = payload.responseConstraint;
         if (payload.omitResponseConstraintInput !== undefined) {
@@ -868,7 +891,13 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         }
       }
 
-      const responseText = await this.body!.activeSession.prompt(payload.prompt, options);
+      const promptStart = performance.now();
+      const responseText = await inferSession.prompt(payload.prompt, options);
+      const promptMs = performance.now() - promptStart;
+
+      console.log(
+        `[OffscreenPromptApi] ⏱️ Métricas inferencia puntual: cloneMs=${cloneMs.toFixed(1)}ms | promptMs=${promptMs.toFixed(1)}ms | totalMs=${(cloneMs + promptMs).toFixed(1)}ms | chars=${responseText.length} | text=${responseText.replace(/\s+/g, ' ').slice(0, 160)}`,
+      );
 
       const inferredRes: PromptApiInferredResult = {
         text: responseText,
@@ -880,13 +909,26 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         inferredEventId: (this.body?.inferredEventId ?? 0) + 1,
       });
     } catch (err: any) {
-      if (err?.name !== 'AbortError') {
+      if (err?.name === 'AbortError' || abortController?.signal?.aborted) {
+        console.log('[OffscreenPromptApi] ⏹️ Inferencia puntual abortada intencionadamente.');
+      } else {
         this.publishError({
           operation: 'infer',
           message: err?.message ?? 'Error ejecutando inferencia en Prompt API',
           code: 'INFER_FAILED',
           requestId: payload.requestId,
         });
+      }
+    } finally {
+      if (ephemeralClone && inferSession) {
+        try {
+          inferSession.destroy?.();
+        } catch {
+          // Ignorar error al destruir clon efímero
+        }
+      }
+      if (this.body?.activeAbortController === abortController) {
+        this.updateDisposition({ activeAbortController: null });
       }
     }
   }
@@ -925,27 +967,92 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       const options = this.resolveStreamingOptions(payload, abortController.signal);
       abortController.signal.addEventListener('abort', () => this.notifyStreamIdle(), { once: true });
       const rawStream = this.dispatchNativeStream(payload.prompt, options);
-      const reader = rawStream.getReader();
+      let activeReader = rawStream.getReader();
+      let emittedChunks = 0;
+      let cloneRetried = false;
       const stream = new ReadableStream<string>({
         pull: async (controller) => {
           try {
-            const { done, value } = await reader.read();
+            const { done, value } = await activeReader.read();
             if (done) {
               this.notifyStreamIdle();
               this.emitQuotaSnapshot(false);
               controller.close();
             } else {
+              emittedChunks++;
               controller.enqueue(value);
             }
           } catch (err: any) {
-            this.notifyStreamIdle();
-            await this.handleStreamError(err, payload.requestId, abortController?.signal);
-            controller.error(err);
+            const isOutputTruncated =
+              err?.name === 'QuotaExceededError' &&
+              emittedChunks > 0 &&
+              /output limits|truncated/i.test(String(err?.message ?? ''));
+            const canRetryViaClone =
+              !isOutputTruncated &&
+              emittedChunks === 0 &&
+              !cloneRetried &&
+              !abortController?.signal.aborted &&
+              err?.name !== 'AbortError' &&
+              typeof this.body?.baseSession?.clone === 'function';
+
+            if (isOutputTruncated) {
+              this.notifyStreamIdle();
+              console.warn(
+                '[OffscreenPromptApi] ⚠️ Respuesta truncada por límite de salida de Chrome tras emitir chunks. Cerrando stream limpiamente.',
+              );
+              this.emitQuotaSnapshot(true);
+              controller.close();
+            } else if (canRetryViaClone) {
+              cloneRetried = true;
+              console.warn(
+                `[OffscreenPromptApi] 🔄 Error transitorio sin salida (${err?.name ?? 'Error'}). Clonando baseSession y reintentando turno...`,
+              );
+              try {
+                const prevActive = this.body?.activeSession;
+                const base = this.body!.baseSession;
+                if (prevActive && prevActive !== base) {
+                  try {
+                    prevActive.destroy?.();
+                  } catch {
+                    // Ignorar error al destruir sesión previa dañada
+                  }
+                }
+                const clonedSession = await base.clone();
+                this.attachQuotaListener(clonedSession);
+                this.updateDisposition({ activeSession: clonedSession });
+                const retryRawStream = this.dispatchNativeStream(payload.prompt, options);
+                activeReader = retryRawStream.getReader();
+                const { done: retryDone, value: retryValue } = await activeReader.read();
+                if (retryDone) {
+                  this.notifyStreamIdle();
+                  this.emitQuotaSnapshot(false);
+                  controller.close();
+                } else {
+                  emittedChunks++;
+                  controller.enqueue(retryValue);
+                }
+              } catch (retryErr: any) {
+                this.notifyStreamIdle();
+                await this.handleStreamError(retryErr, payload.requestId, abortController?.signal);
+                controller.error(retryErr);
+              }
+            } else {
+              this.notifyStreamIdle();
+              await this.handleStreamError(err, payload.requestId, abortController?.signal);
+              controller.error(err);
+            }
           }
         },
         cancel: async (reason) => {
           this.notifyStreamIdle();
-          await reader.cancel(reason).catch(() => {});
+          await activeReader.cancel(reason).catch(() => {});
+          if (reason === 'JSON_COMPLETE') {
+            console.log('[OffscreenPromptApi] 🏁 Stream nativo cerrado al completarse JSON.');
+            this.emitQuotaSnapshot(false);
+            if (!abortController?.signal.aborted) {
+              abortController?.abort();
+            }
+          }
         },
       });
 
@@ -974,7 +1081,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
   @onDispositionChanged<number>('availabilityEventId')
   private onAvailabilitySync(eventId?: number): void {
-    if (eventId && this.body?.lastAvailabilityResult) {
+    if (!this.body?.isolatedBridge && eventId && this.body?.lastAvailabilityResult) {
       this.pulse(CommunicationSignalType.SET, {
         event: SignalType.AVAILABILITY,
         value: this.body.lastAvailabilityResult,
@@ -991,7 +1098,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
   @onDispositionChanged<number>('progressEventId')
   private onProgressSync(eventId?: number): void {
-    if (eventId && this.body?.lastProgressResult) {
+    if (!this.body?.isolatedBridge && eventId && this.body?.lastProgressResult) {
       this.pulse(CommunicationSignalType.SET, {
         event: SignalType.PROGRESS,
         value: this.body.lastProgressResult,
@@ -1008,7 +1115,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
   @onDispositionChanged<number>('sessionCreatedEventId')
   private onSessionCreatedSync(eventId?: number): void {
-    if (eventId && this.body?.lastSessionCreatedResult) {
+    if (!this.body?.isolatedBridge && eventId && this.body?.lastSessionCreatedResult) {
       this.pulse(CommunicationSignalType.SET, {
         event: SignalType.SESSION_CREATED,
         value: this.body.lastSessionCreatedResult,
@@ -1025,7 +1132,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
   @onDispositionChanged<number>('inferredEventId')
   private onInferredSync(eventId?: number): void {
-    if (eventId && this.body?.lastInferredResult) {
+    if (!this.body?.isolatedBridge && eventId && this.body?.lastInferredResult) {
       this.pulse(CommunicationSignalType.SET, {
         event: SignalType.INFERRED,
         value: this.body.lastInferredResult,
@@ -1049,7 +1156,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
   @onDispositionChanged<number>('quotaEventId')
   private onQuotaSync(eventId?: number): void {
-    if (eventId && this.body?.lastQuotaResult) {
+    if (!this.body?.isolatedBridge && eventId && this.body?.lastQuotaResult) {
       this.pulse(CommunicationSignalType.SET, {
         event: SignalType.QUOTA,
         value: this.body.lastQuotaResult,
@@ -1066,7 +1173,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
   @onDispositionChanged<number>('errorEventId')
   private onErrorSync(eventId?: number): void {
-    if (eventId && this.body?.lastError) {
+    if (!this.body?.isolatedBridge && eventId && this.body?.lastError) {
       this.pulse(CommunicationSignalType.SET, {
         event: SignalType.ERROR,
         value: this.body.lastError,

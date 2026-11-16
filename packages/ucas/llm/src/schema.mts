@@ -97,6 +97,7 @@ export const llmCreateSessionPayloadSchema = z.object({
   force: z.boolean().optional(),
   cloneFromBase: z.boolean().optional(),
   resetBase: z.boolean().optional(),
+  isolatedBridge: z.boolean().optional(),
 });
 
 export const llmInferPayloadSchema = z.object({
@@ -111,6 +112,7 @@ export const llmInferPayloadSchema = z.object({
   maxTokens: z.number().positive().optional(),
   responseConstraint: z.record(z.string(), z.unknown()).optional(),
   omitResponseConstraintInput: z.boolean().optional(),
+  useFreshClone: z.boolean().optional(),
 });
 
 export const llmStreamPayloadSchema = z
@@ -201,6 +203,13 @@ export const llmStreamedResultSchema = z.object({
   speechStream: z.custom<ReadableStream<string>>().optional(),
   chatStream: z.custom<ReadableStream<string>>().optional(),
   actions: z.custom<Promise<any[]>>().optional(),
+  intent: z.custom<Promise<any>>().optional(),
+});
+
+export const llmIntentResultSchema = z.object({
+  proposito: z.string(),
+  intencion: z.string(),
+  context: z.string(),
 });
 
 export const llmToolCallResultSchema = z.object({

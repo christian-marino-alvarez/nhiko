@@ -99,10 +99,25 @@ export abstract class BaseTelemetry extends Capability<Body> {
   }
 
   private isAllowedSignal(property: string): boolean {
-    const {
-      filter = DEFAULT_FILTER,
-    } = this.body ?? {};
-    return filter.some((pattern) => this.matchesPattern(property, pattern));
+    const isError = property.endsWith('.error') || property === 'error';
+    let allowed = isError;
+    if (!allowed) {
+      const {
+        filter = DEFAULT_FILTER,
+      } = this.body ?? {};
+      const positivePatterns = filter.filter((p) => !p.startsWith('!'));
+      const negativePatterns = filter
+        .filter((p) => p.startsWith('!'))
+        .map((p) => p.slice(1));
+      const matchesPositive =
+        positivePatterns.length === 0 ||
+        positivePatterns.some((pattern) => this.matchesPattern(property, pattern));
+      const matchesNegative = negativePatterns.some((pattern) =>
+        this.matchesPattern(property, pattern),
+      );
+      allowed = matchesPositive && !matchesNegative;
+    }
+    return allowed;
   }
 
   private matchesPattern(property: string, pattern: string): boolean {

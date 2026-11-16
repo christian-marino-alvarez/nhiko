@@ -37,6 +37,7 @@ import {
   inspectInputSchema,
   scrollInputSchema,
   pageActionCatalogSchema,
+  extractDomCatalogInPage,
   parseDomAssistantCall,
 } from '../schema.mts';
 import { DEFAULT_DOM_BODY } from '../constants.mts';
@@ -300,7 +301,7 @@ export class EngineDom extends Dom {
 
         const results = await api.scripting.executeScript({
           target: { tabId },
-          func: (val: string, sel?: string, ph?: string, lbl?: string, name?: string) => {
+          func: (val: string, sel?: string, ph?: string, lbl?: string, name?: string, submit?: boolean) => {
             let targetInput: HTMLInputElement | HTMLTextAreaElement | null = null;
 
             if (sel) {
@@ -309,16 +310,34 @@ export class EngineDom extends Dom {
 
             if (!targetInput && ph) {
               const normalizedPh = ph.trim().toLowerCase();
-              const inputs = Array.from(document.querySelectorAll<HTMLInputElement>('input, textarea'));
-              targetInput = inputs.find((i) => (i.placeholder || '').toLowerCase().includes(normalizedPh)) || null;
+              const inputs = Array.from(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea'));
+              targetInput =
+                inputs.find(
+                  (i) =>
+                    (i.placeholder || '').toLowerCase().includes(normalizedPh) ||
+                    (i.getAttribute('aria-label') || '').toLowerCase().includes(normalizedPh),
+                ) || null;
             }
 
             if (!targetInput && (name || lbl)) {
               const key = (name || lbl || '').trim().toLowerCase();
-              const inputs = Array.from(document.querySelectorAll<HTMLInputElement>('input, textarea'));
-              targetInput = inputs.find(
-                (i) => (i.name || '').toLowerCase() === key || (i.id || '').toLowerCase() === key
-              ) || null;
+              const inputs = Array.from(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea'));
+              targetInput =
+                inputs.find((i) => {
+                  if ((i.name || '').toLowerCase() === key || (i.id || '').toLowerCase() === key) {
+                    return true;
+                  }
+                  if ((i.getAttribute('aria-label') || '').toLowerCase().includes(key)) {
+                    return true;
+                  }
+                  if (i.id) {
+                    const assocLabel = document.querySelector(`label[for="${CSS.escape(i.id)}"]`);
+                    if (assocLabel && (assocLabel.textContent || '').toLowerCase().includes(key)) {
+                      return true;
+                    }
+                  }
+                  return false;
+                }) || null;
             }
 
             if (!targetInput) {
@@ -342,12 +361,20 @@ export class EngineDom extends Dom {
 
               targetInput.dispatchEvent(new Event('input', { bubbles: true }));
               targetInput.dispatchEvent(new Event('change', { bubbles: true }));
+              if (submit) {
+                targetInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+                targetInput.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+                const form = targetInput.closest('form');
+                if (form && typeof form.requestSubmit === 'function') {
+                  form.requestSubmit();
+                }
+              }
               return { success: true, field: targetInput.name || targetInput.placeholder || targetInput.id, value: val };
             }
 
             return { success: false, value: val };
           },
-          args: [input.value, input.selector, input.placeholder, input.label, input.name],
+          args: [input.value, input.selector, input.placeholder, input.label, input.name, input.submit],
         });
 
         const execResult = results?.[0]?.result as FillResult | undefined;
@@ -500,118 +527,26 @@ export class EngineDom extends Dom {
 
         const results = await api.scripting.executeScript({
           target: { tabId },
-          func: () => {
-            const url = window.location.href;
-            const title = document.title || '';
-
-            const clickableSet = new Set<string>();
-            const fillableSet = new Set<string>();
-            const filtersSet = new Set<string>();
-
-            // 1. Botones y controles interactivos
-            document.querySelectorAll<HTMLElement>(
-              'button, [role="button"], [role="tab"], input[type="button"], input[type="submit"], [class*="chip"], [class*="tag"], [class*="badge"], [data-testid*="filter"]'
-            ).forEach((el) => {
-              const text = (el.textContent || el.innerText || '').trim();
-              if (text && text.length >= 2 && text.length <= 40 && !text.includes('\n')) {
-                clickableSet.add(text);
-              }
-            });
-
-            // 2. Campos de formulario / inputs
-            document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea').forEach((el) => {
-              const ph = (el.placeholder || '').trim();
-              const name = (el.name || el.id || '').trim();
-              const label = ph || name;
-              if (label && label.length <= 40) {
-                fillableSet.add(label);
-              }
-            });
-
-            // 3. Filtros inmobiliarios detectados
-            for (const text of Array.from(clickableSet)) {
-              const lower = text.toLowerCase();
-              if (
-                lower.includes('chalet') ||
-                lower.includes('piso') ||
-                lower.includes('casa') ||
-                lower.includes('ático') ||
-                lower.includes('duplex') ||
-                lower.includes('habitaci') ||
-                lower.includes('dormitori') ||
-                lower.includes('precio') ||
-                lower.includes('filtro') ||
-                lower.includes('barat') ||
-                lower.includes('reciente')
-              ) {
-                filtersSet.add(text);
-              }
-            }
-
-            // 4. Tarjetas de viviendas
-            const listings: Array<{ title: string; price?: string; details?: string; url?: string }> = [];
-            document.querySelectorAll<HTMLElement>(
-              '[data-testid*="card"], article, [class*="item-card"], [class*="property-card"], [class*="list-item"]'
-            ).forEach((card) => {
-              if (listings.length >= 8) return;
-              const cardTitle = card.querySelector('h2, h3, [class*="title"], a[title]')?.textContent?.trim();
-              const price = card.querySelector('[class*="price"], span[class*="Price"]')?.textContent?.trim();
-              const details = card.querySelector('[class*="details"], [class*="features"], [class*="description"]')?.textContent?.trim();
-              const link = (card.querySelector('a[href]') as HTMLAnchorElement)?.href;
-              if (cardTitle || price) {
-                listings.push({
-                  title: (cardTitle || '').slice(0, 100),
-                  price: (price || '').slice(0, 50),
-                  details: (details || '').slice(0, 120),
-                  url: link,
-                });
-              }
-            });
-
-            const clickable = Array.from(clickableSet).slice(0, 15);
-            const fillable = Array.from(fillableSet).slice(0, 8);
-            const filters = Array.from(filtersSet).slice(0, 10);
-
-            const actions: Array<{ tool: 'click_element' | 'fill_input' | 'filter_page'; label: string; target: string; params: Record<string, unknown> }> = [];
-            clickable.slice(0, 8).forEach((btn) => {
-              actions.push({
-                tool: 'click_element',
-                label: `Pulsar "${btn}"`,
-                target: btn,
-                params: { text: btn },
-              });
-            });
-            fillable.slice(0, 4).forEach((field) => {
-              actions.push({
-                tool: 'fill_input',
-                label: `Escribir en "${field}"`,
-                target: field,
-                params: { placeholder: field, value: '' },
-              });
-            });
-
-            return {
-              url,
-              title,
-              clickable,
-              fillable,
-              filters,
-              listings,
-              actions,
-              timestamp: Date.now(),
-            };
-          },
+          func: extractDomCatalogInPage,
         });
 
         const catalog = results?.[0]?.result as PageActionCatalog | undefined;
         if (catalog) {
+          const enriched: PageActionCatalog = {
+            ...catalog,
+            tabId,
+          };
           this.updateDisposition({
-            lastCatalog: catalog,
+            lastCatalog: enriched,
+            lastInspectedUrl: enriched.url,
+            inFlightInspectUrl: undefined,
           });
         } else {
+          this.updateDisposition({ inFlightInspectUrl: undefined });
           this.fail('dom.inspect', 'No inspection catalog returned');
         }
       } catch (err) {
+        this.updateDisposition({ inFlightInspectUrl: undefined });
         this.fail('dom.inspect', err);
       }
     })();
@@ -644,6 +579,31 @@ export class EngineDom extends Dom {
 
   private handleCommunicationChanged(signal: Signal): void {
     this.handleAssistantCallFromStorage(signal as any);
+    this.handleNavigationSessionFromStorage(signal as any);
+  }
+
+  @onStorageChanged<{ currentUrl?: string; activeTabId?: number; status?: string }>('navigation.session')
+  private handleNavigationSessionFromStorage(
+    signal: Signal<{ currentUrl?: string; activeTabId?: number; status?: string }>,
+  ): void {
+    const session = signal?.value;
+    const url = session?.currentUrl ?? '';
+    const isWebUrl = url.startsWith('http://') || url.startsWith('https://');
+    if (
+      isWebUrl &&
+      session?.status === 'complete' &&
+      url !== this.body?.lastInspectedUrl &&
+      url !== this.body?.inFlightInspectUrl
+    ) {
+      this.updateDisposition({
+        inFlightInspectUrl: url,
+        pendingAssistantAction: {
+          verb: 'inspect',
+          payload: typeof session.activeTabId === 'number' ? { tabId: session.activeTabId } : {},
+          sequenceId: (this.body?.pendingAssistantAction?.sequenceId ?? 0) + 1,
+        },
+      });
+    }
   }
 
   /**

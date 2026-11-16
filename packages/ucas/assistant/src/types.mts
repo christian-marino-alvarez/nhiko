@@ -19,6 +19,45 @@ export interface AssistantInitialPromptMessage {
   content: string;
 }
 
+export interface AssistantNavigationIntent {
+  proposito: string;
+  intencion: string;
+  context: string;
+}
+
+export interface NavigationPageReadyPayload {
+  url: string;
+  title?: string;
+  intent?: AssistantNavigationIntent | null;
+  actionCount?: number;
+  forms?: Array<{
+    id?: string;
+    name?: string;
+    type?: string;
+    label?: string;
+    placeholder?: string;
+    value?: string;
+    options?: string[];
+  }>;
+  links?: Array<{
+    text: string;
+    href: string;
+  }>;
+  images?: Array<{
+    alt: string;
+    src?: string;
+  }>;
+  texts?: string[];
+  clickable?: string[];
+  listings?: Array<{
+    title: string;
+    price?: string;
+    details?: string;
+    href?: string;
+  }>;
+  timestamp: number;
+}
+
 export interface AssistantBody {
   status: AssistantStatus;
   systemInstruction?: string;
@@ -50,6 +89,7 @@ export interface AssistantBody {
   speechText?: string;
   thoughtPrompt?: string;
   thoughtResult?: string;
+  isFeedbackTurn?: boolean;
   typedText?: string;
   waitReason?: string;
   listenLanguage?: string;
@@ -81,6 +121,11 @@ export interface AssistantBody {
   lastCall?: AssistantCallResult;
   navigationSession?: NavigationSession;
   navigationUrl?: string;
+  pendingNavigationIntent?: AssistantNavigationIntent | null;
+  navigationIntentEventId?: number;
+  pendingNavigationFeedback?: NavigationPageReadyPayload | null;
+  lastNavigationPageReadySignature?: string;
+  abortNavigationEventId?: number;
 }
 
 export interface AssistantDownloadPayload {

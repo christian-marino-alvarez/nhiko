@@ -30,14 +30,18 @@
 - `CommunicationSignalType.SET` = `"communication.set"` (sincroniza `dom.actions` y snapshots a Session Storage)
 
 ## Catálogo de Acciones en Página (`PageActionCatalog` / `dom.actions`)
-- Descubre y estructura de forma autónoma en cada página activa:
+- Extraído de forma unificada mediante `extractDomCatalogInPage()` tanto en `EngineDom` como en `ShardDom`, estructurando en cada página web activa:
   - `clickable`: Botones, enlaces y chips pulsables (`click_element`).
-  - `fillable`: Inputs y textareas para escribir (`fill_input`).
+  - `fillable`: Inputs y textareas para escribir (`fill_input`, con soporte de `<label for>`, `aria-label` y parámetro opcional `submit: boolean`).
   - `filters`: Filtros de tipo de vivienda, precio y dormitorios disponibles (`filter_page`).
+  - `forms`: Campos y formularios visibles (`id`, `name`, `type`, `label`, `placeholder`, `value`, `options`).
+  - `links`: Enlaces visibles (`<a href>`) con su texto y `href`.
+  - `images`: Imágenes visibles con su `alt` y `src`.
+  - `texts`: Encabezados (`h1–h3`) y bloques de texto visibles relevantes.
   - `listings`: Listados y tarjetas de viviendas visibles con título, precio, detalles y URL.
-  - `actions`: Array estructurado de objetos `PageActionItem` listos para ejecución por el modelo.
-- **Extracción Automática en Carga de Página**: `EngineDom` reacciona a `navigation.session` (`status === 'ready'`). Al completarse la carga de una página web externa, extrae el catálogo y emite `dom.actions` hacia Session Storage para que `AssistantUca` mantenga al modelo 100% informado de lo que puede hacer.
-- Exporta `formatPageCatalogForPrompt(catalog)` para serializar el catálogo en un bloque conciso y situacional para el LLM.
+  - `actions`: Array estructurado de objetos `PageActionItem` listos para ejecución técnica.
+- **Extracción Automática y Limpieza en Carga de Página**: `EngineDom` reacciona a `navigation.session` (`status === 'complete'`, evitando duplicar URLs tanto ya completadas como en vuelo mediante `lastInspectedUrl` e `inFlightInspectUrl`). `extractDomCatalogInPage()` prioriza `main`/`[role="main"]`/`article` antes que cabeceras globales y filtra ruido de accesibilidad/cuentas de Google en `links` y `clickable`, emitiendo `dom.actions` hacia Session Storage para consumo de `OffscreenNavigationUca`.
+- Exporta `formatPageCatalogForPrompt(catalog)` para serializar controles, formularios, enlaces, imágenes, textos y listados en un bloque conciso para el LLM técnico de navegación.
 
 ## Tool Ownership & Canonical Tools Catalog (`DEFAULT_DOM_TOOLS`)
 - `Dom` es el OWNER único de las herramientas de interacción dentro de la página (`DEFAULT_DOM_TOOLS` en `constants.mts`, sin funciones ni lógica), definiendo cada descriptor con `{ name, description, inputSchema, parameters, context, intention, proposito }` conforme al estándar WebMCP / Chrome `LanguageModelTool` (`additionalProperties: false` en `inputSchema`):

@@ -257,11 +257,58 @@ export class EngineNavigationUca extends BaseNavigationUca {
   public handleTabCreatedResult(signal: Signal<any>): void {
     const tab = signal?.value?.tab ?? signal?.value;
     if (tab && typeof tab.id === 'number') {
-      this.pulse(SignalType.OPENED, {
+      const body = this.body ?? DEFAULT_NAVIGATION_BODY;
+      const resolvedUrl =
+        (typeof tab.url === 'string' && tab.url) ||
+        (typeof tab.pendingUrl === 'string' && tab.pendingUrl) ||
+        body.pendingCreatedUrl ||
+        '';
+
+      const summary: NavigationTabSummary = {
         tabId: tab.id,
-        windowId: tab.windowId,
-        url: tab.url ?? tab.pendingUrl,
+        windowId: typeof tab.windowId === 'number' ? tab.windowId : (body.activeWindowId ?? 0),
+        url: resolvedUrl,
+        title: tab.title,
+        active: Boolean(tab.active),
+        status: tab.status ?? 'loading',
+      };
+
+      const filteredTabs = body.openTabs
+        .filter((t: NavigationTabSummary) => t.tabId !== tab.id)
+        .map((t: NavigationTabSummary) => (summary.active ? { ...t, active: false } : t));
+
+      const isWorkingWeb = this.isWebTab({ url: resolvedUrl }) || Boolean(body.pendingCreatedUrl);
+      this.updateDisposition({
+        openTabs: [...filteredTabs, summary],
+        ...(summary.active ? { activeTabId: tab.id, activeWindowId: summary.windowId } : {}),
+        ...(isWorkingWeb ? { workingTabId: tab.id } : {}),
+        pendingCreatedUrl: undefined,
+        lastOpenedTab: {
+          tabId: tab.id,
+          windowId: tab.windowId,
+          url: tab.url ?? tab.pendingUrl,
+        },
       });
+    }
+  }
+
+  @onDispositionChanged('lastOpenedTab')
+  public handleLastOpenedTabChanged(opened?: { tabId: number; windowId?: number; url?: string }): void {
+    if (opened) {
+      this.pulse(SignalType.OPENED, opened);
+    }
+  }
+
+  @onDispositionChanged('pendingTabAction')
+  public handlePendingTabActionChanged(
+    action?: { mode: 'create' | 'update'; tabId?: number; url: string; active: boolean; sequenceId: number },
+  ): void {
+    if (action) {
+      if (action.mode === 'update' && typeof action.tabId === 'number') {
+        this.pulse('tabs.update', { tabId: action.tabId, url: action.url, active: action.active });
+      } else {
+        this.pulse('tabs.create', { url: action.url, active: action.active });
+      }
     }
   }
 
@@ -530,6 +577,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
       openTabs: tabsList,
       history: capped,
       status: 'complete',
+      workingTabId: tabId,
       currentUrl: sessionSnapshot.currentUrl,
       currentTitle: sessionSnapshot.currentTitle,
       lastRecordedEntry: entry,
@@ -551,7 +599,12 @@ export class EngineNavigationUca extends BaseNavigationUca {
     const body = this.body ?? DEFAULT_NAVIGATION_BODY;
     let result: number | undefined;
 
-    const activeWeb = body.openTabs.find((t: NavigationTabSummary) => t.active && this.isWebTab({ url: t.url }));
+    const workingWeb =
+      typeof body.workingTabId === 'number'
+        ? body.openTabs.find((t: NavigationTabSummary) => t.tabId === body.workingTabId && this.isWebTab({ url: t.url }))
+        : undefined;
+    const activeWeb =
+      workingWeb ?? body.openTabs.find((t: NavigationTabSummary) => t.active && this.isWebTab({ url: t.url }));
     if (activeWeb) {
       result = activeWeb.tabId;
     } else {
@@ -619,10 +672,27 @@ export class EngineNavigationUca extends BaseNavigationUca {
       targetTabId = this.getActiveWebTabId();
     }
 
+    const nextSequence = (this.body?.pendingTabAction?.sequenceId ?? 0) + 1;
     if (typeof targetTabId === 'number') {
-      this.pulse('tabs.update', { tabId: targetTabId, url, active: true });
+      this.updateDisposition({
+        pendingTabAction: {
+          mode: 'update',
+          tabId: targetTabId,
+          url,
+          active: true,
+          sequenceId: nextSequence,
+        },
+      });
     } else {
-      this.pulse('tabs.create', { url, active: true });
+      this.updateDisposition({
+        pendingCreatedUrl: url,
+        pendingTabAction: {
+          mode: 'create',
+          url,
+          active: true,
+          sequenceId: nextSequence,
+        },
+      });
     }
   }
 
@@ -878,6 +948,8 @@ export class EngineNavigationUca extends BaseNavigationUca {
       } else {
         const tool = resolvedTool;
         const params = payload?.args ?? payload?.arguments ?? payload?.params ?? {};
+        const tabRef = this.body?.workingTabId ?? this.body?.activeTabId ?? 'new';
+        console.log(`[NavWorkflow] 3. EXEC | tool=${tool} | tab=${tabRef} | args=${JSON.stringify(params)}`);
 
         const isTabOpening =
           tool === 'open_tab' ||

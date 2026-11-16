@@ -525,7 +525,7 @@ export class Communication extends Capability<Body> {
           pendingDelta += chunk;
 
           const now = Date.now();
-          if (now - lastFlushed >= 100 || pendingDelta.length >= 20) {
+          if (now - lastFlushed >= 250 || pendingDelta.length >= 48) {
             lastFlushed = now;
             const chunkToEmit = pendingDelta;
             pendingDelta = '';

@@ -29,12 +29,11 @@ import {
   DataType as SummarizerDataType,
 } from '@nhiko/capability-summarizer/constants';
 import type { SummarizerSummarizedResult } from '@nhiko/capability-summarizer/types';
-import {
-  buildDomCatalogSignature,
-  formatPageCatalogForPrompt,
-  type PageActionCatalog,
+import type {
+  PageActionCatalog,
 } from '@nhiko/capability-dom/schema';
 import type { NavigationSession } from '@nhiko/uca-navigation/types';
+import { isConversationalNonNavigationIntent } from '@nhiko/uca-navigation/schema';
 import { AssistantUca as BaseAssistantUca } from './index.mjs';
 import {
   SignalType,
@@ -58,6 +57,8 @@ import type {
   AssistantThinkPayload,
   AssistantSpeakPayload,
   AssistantCallResult,
+  AssistantNavigationIntent,
+  NavigationPageReadyPayload,
 } from '../types.mjs';
 
 /**
@@ -80,6 +81,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       HearingSignalType.STOPPED,
       HearingSignalType.ERROR,
       LlmSignalType.STREAMED,
+      LlmSignalType.INTENT,
       LlmSignalType.QUOTA,
       SummarizerSignalType.SUMMARIZED,
       SummarizerSignalType.ERROR,
@@ -126,6 +128,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         type: LlmDataType.STREAMED_RESULT,
         description: 'Recibir ReadableStream transformado desde LLM y ramificarlo a Voice UCA y PiP sin locks',
         handler: OffscreenAssistantUca.prototype.handleOffscreenLlmStreamed,
+      },
+      {
+        signal: LlmSignalType.INTENT,
+        type: LlmDataType.INTENT_RESULT,
+        description: 'Recibir intención estructurada tras finalizar el stream de respuesta para delegarla a Navigation UCA',
+        handler: OffscreenAssistantUca.prototype.handleOffscreenLlmIntent,
       },
       {
         signal: LlmSignalType.QUOTA,
@@ -296,8 +304,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     this.handleStorageListen(signal as any);
     this.handleStorageThink(signal as any);
     this.handleStorageSpeak(signal as any);
-    this.handleDomActionsChanged(signal as any);
-    this.handleDomSnapshotStorageChanged(signal as any);
+    this.handleNavigationPageReadyChanged(signal as any);
     this.handleNavigationSessionStorageChanged(signal as any);
     this.handleNavigationExploringChanged(signal as any);
   }
@@ -407,6 +414,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           transform: (chunk, controller) => {
             if (chunk.isFinal) {
               const userText = chunk.accumulated || chunk.delta || '';
+              if (this.body?.isFeedbackTurn) {
+                this.updateDisposition({ isFeedbackTurn: false });
+              }
               if (this.body?.isExploring && userText.trim()) {
                 this.recordConversationTurn('user', userText);
               }
@@ -461,7 +471,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       this.updateDisposition({
         status: 'listening',
         interrupted: true,
+        isFeedbackTurn: false,
         activeStreamAbortController: null,
+        pendingNavigationFeedback: null,
+        abortNavigationEventId: (this.body?.abortNavigationEventId ?? 0) + 1,
       });
     }
   }
@@ -552,6 +565,57 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     this.pulse(LlmSignalType.CANCEL, {});
   }
 
+  @onDispositionChanged<number>('abortNavigationEventId')
+  private onAbortNavigationEventIdChanged(eventId?: number): void {
+    if (eventId) {
+      console.log('[OffscreenAssistant] 🛑 Emitiendo navigation.abort hacia Navigation UCA...');
+      this.pulse(CommunicationSignalType.SET, {
+        event: 'navigation.abort',
+        value: { reason: 'barge-in', timestamp: Date.now() },
+      });
+    }
+  }
+
+  private handleOffscreenLlmIntent(signal: Signal): void {
+    const payload = this.extractPayload<AssistantNavigationIntent>(signal.value);
+    if (!this.body?.interrupted && payload?.intencion?.trim()) {
+      if (this.body?.isFeedbackTurn) {
+        console.warn(
+          '[OffscreenAssistant] 🛡️ Intent emitido durante turno de feedback page-ready bloqueado para evitar re-búsqueda automática:',
+          payload,
+        );
+        return;
+      }
+      if (isConversationalNonNavigationIntent(payload)) {
+        console.warn(
+          '[OffscreenAssistant] 🛡️ Intent puramente conversacional descartado antes de despachar a Navigation:',
+          payload,
+        );
+        return;
+      }
+      console.log('[OffscreenAssistant] 🧭 Intención recibida tras finalizar stream de Assistant:', payload);
+      this.updateDisposition({
+        pendingNavigationIntent: payload,
+        navigationIntentEventId: (this.body?.navigationIntentEventId ?? 0) + 1,
+      });
+    }
+  }
+
+  @onDispositionChanged<number>('navigationIntentEventId')
+  private onNavigationIntentEventIdChanged(eventId?: number): void {
+    const intent = this.body?.pendingNavigationIntent;
+    if (eventId && intent) {
+      console.log('[OffscreenAssistant] 📡 Despachando navigation.intent hacia Navigation UCA:', intent);
+      this.pulse(CommunicationSignalType.SET, {
+        event: 'navigation.intent',
+        value: {
+          ...intent,
+          timestamp: Date.now(),
+        },
+      });
+    }
+  }
+
   private handleVoiceStopped(_signal: Signal): void {
     console.log('[OffscreenAssistant] 🛑 Locución física detenida por Voice UCA (interrupción confirmada).');
     this.updateDisposition({
@@ -561,14 +625,35 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   }
 
   private handleVoiceSpoken(_signal: Signal): void {
-    console.log('[OffscreenAssistant] 🗣️ Locución completada por Voice UCA. Sincronizando disposition...');
-    this.updateDisposition({
-      status: 'listening',
-      hasIntroduced: true,
-      interrupted: false,
-      speechText: undefined,
-      spokenTimestamp: Date.now(),
-    });
+    const pendingFeedback = this.body?.pendingNavigationFeedback;
+    if (pendingFeedback && !this.body?.interrupted) {
+      console.log(
+        '[OffscreenAssistant] 🗣️ Locución finalizada con feedback de navegación pendiente. Iniciando turno descriptivo para:',
+        pendingFeedback.url,
+      );
+      const feedbackPrompt = this.buildNavigationFeedbackPrompt(pendingFeedback);
+      this.updateDisposition({
+        status: 'thinking',
+        hasIntroduced: true,
+        interrupted: false,
+        isFeedbackTurn: true,
+        speechText: undefined,
+        pendingNavigationFeedback: null,
+        thoughtPrompt: feedbackPrompt,
+        thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+        spokenTimestamp: Date.now(),
+      });
+    } else {
+      console.log('[OffscreenAssistant] 🗣️ Locución completada por Voice UCA. Sincronizando disposition...');
+      this.updateDisposition({
+        status: 'listening',
+        hasIntroduced: true,
+        interrupted: false,
+        isFeedbackTurn: false,
+        speechText: undefined,
+        spokenTimestamp: Date.now(),
+      });
+    }
   }
 
   private handleVoiceError(signal: Signal): void {
@@ -863,6 +948,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         );
         this.updateDisposition({
           isExploring,
+          systemInstruction: this.resolveSystemInstruction(this.body?.listenLanguage, { includeTools: true }),
           sessionRecreateMode: 'reset',
           sessionRotateRequestId: (this.body?.sessionRotateRequestId ?? 0) + 1,
         });
@@ -872,97 +958,121 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     }
   }
 
-  @onStorageChanged<PageActionCatalog>('dom.actions')
-  private handleDomActionsChanged(signal: Signal<PageActionCatalog>): void {
-    const catalog = signal?.value;
-    const isWebUrl = Boolean(
-      catalog?.url &&
-        (catalog.url.startsWith('http://') || catalog.url.startsWith('https://'))
-    );
-    const hasUsefulContent = Boolean(
-      catalog &&
-        ((catalog.clickable?.length ?? 0) > 0 ||
-          (catalog.fillable?.length ?? 0) > 0 ||
-          (catalog.filters?.length ?? 0) > 0 ||
-          (catalog.listings?.length ?? 0) > 0)
-    );
-
-    if (catalog && isWebUrl && hasUsefulContent) {
-      const signature = buildDomCatalogSignature(catalog);
-      if (signature !== this.body?.lastPageCatalogSignature) {
-        console.log('[OffscreenAssistant] 🎯 Catálogo de acciones de página recibido de Session Storage:', catalog.url, {
-          clickable: catalog.clickable?.length ?? 0,
-          fillable: catalog.fillable?.length ?? 0,
-          filters: catalog.filters?.length ?? 0,
-          listings: catalog.listings?.length ?? 0,
-        });
-        this.updateDisposition({
-          pageActionCatalog: catalog,
-          lastPageCatalogSignature: signature,
-        });
+  private formatLinkHost(href?: string): string {
+    let host = '';
+    if (href && this.isHttpUrl(href)) {
+      try {
+        host = new URL(href).hostname.replace(/^www\./i, '');
+      } catch {
+        host = '';
       }
     }
+    return host;
   }
 
-  @onDispositionChanged<PageActionCatalog | undefined>('pageActionCatalog')
-  private onOffscreenPageActionCatalogChanged(catalog: PageActionCatalog | undefined): void {
-    const canAppendCatalog =
-      this.body?.isExploring &&
-      (this.body?.status === 'ready' ||
-        this.body?.status === 'listening' ||
-        this.body?.status === 'speaking');
+  private buildNavigationFeedbackPrompt(payload: NavigationPageReadyPayload): string {
+    const isSearchEngine = /https?:\/\/(?:www\.)?(?:google\.|bing\.|duckduckgo\.|search\.yahoo\.)/i.test(
+      payload.url,
+    );
+    const sections: string[] = [
+      `[RESULTADO DE NAVEGACIÓN COMPLETADO]: Se ha cargado la página "${payload.title || 'Sin título'}" (${payload.url}).`,
+    ];
 
-    if (catalog?.url && canAppendCatalog) {
-      const formatted = `\n${formatPageCatalogForPrompt(catalog)}`;
-      console.log('[OffscreenAssistant] 🧩 Inyectando catálogo real de página al LLM (append):', catalog.url);
-      this.pulse(LlmSignalType.APPEND, {
-        content: formatted,
-        role: 'user',
-      });
+    if (payload.intent?.intencion) {
+      sections.push(`Intención atendida: ${payload.intent.intencion} (Propósito: ${payload.intent.proposito}).`);
     }
+
+    if (payload.texts && payload.texts.length > 0) {
+      sections.push(`Textos principales visibles:\n- ${payload.texts.slice(0, 5).join('\n- ')}`);
+    }
+
+    if (payload.forms && payload.forms.length > 0 && !isSearchEngine) {
+      const formsList = payload.forms.slice(0, 6).map((f) => {
+        const desc = f.label || f.placeholder || f.name || f.id || 'campo';
+        const opts = f.options && f.options.length > 0 ? ` [opciones: ${f.options.slice(0, 5).join(', ')}]` : '';
+        return `${desc} (${f.type ?? 'text'})${opts}`;
+      });
+      sections.push(`Formularios y campos disponibles:\n- ${formsList.join('\n- ')}`);
+    }
+
+    if (payload.links && payload.links.length > 0) {
+      const linksList = payload.links
+        .slice(0, 8)
+        .map((l) => {
+          const text = l.text?.trim();
+          if (!text) return '';
+          const host = this.formatLinkHost(l.href);
+          return host && isSearchEngine ? `${text} (${host})` : text;
+        })
+        .filter(Boolean);
+      if (linksList.length > 0) {
+        sections.push(
+          isSearchEngine
+            ? `Resultados reales visibles en el buscador:\n- ${linksList.join('\n- ')}`
+            : `Enlaces visibles destacados: ${linksList.join(' | ')}`,
+        );
+      }
+    }
+
+    if (payload.clickable && payload.clickable.length > 0 && !isSearchEngine) {
+      const buttonsList = payload.clickable.slice(0, 6).filter(Boolean);
+      if (buttonsList.length > 0) {
+        sections.push(`Botones o controles interactivos: ${buttonsList.join(' | ')}`);
+      }
+    }
+
+    if (payload.images && payload.images.length > 0 && !isSearchEngine) {
+      const imagesList = payload.images.slice(0, 4).map((img) => img.alt).filter(Boolean);
+      if (imagesList.length > 0) {
+        sections.push(`Imágenes visibles: ${imagesList.join(' | ')}`);
+      }
+    }
+
+    if (payload.listings && payload.listings.length > 0) {
+      const listingsList = payload.listings
+        .slice(0, 4)
+        .map((l, i) => `${i + 1}. ${l.title}${l.price ? ` (${l.price})` : ''}${l.details ? ` - ${l.details}` : ''}`);
+      sections.push(`Resultados o listados en pantalla:\n${listingsList.join('\n')}`);
+    }
+
+    sections.push(
+      isSearchEngine
+        ? 'INSTRUCCIÓN (ESTÁS EN RESULTADOS DE BUSCADOR, AÚN NO DENTRO DE UN PORTAL): Resume brevemente los resultados reales que aparecen arriba nombrando LITERALMENTE al menos dos portales o titulares visibles en la lista superior (ej. idealista.com, fotocasa.es, pisos.com), sin mencionar ninguno que no figure arriba. NO ofrezcas filtros de portal todavía porque sigues en el buscador: pregunta al usuario en cuál de esos resultados visibles quiere entrar ahora. En "chat", escribe siempre todas las cantidades y precios en dígitos (ej. 4 habitaciones, 350.000 €), nunca con letra, y deja "navigation_intent": null.'
+        : 'INSTRUCCIÓN: Explica brevemente al usuario qué acaba de cargarse y cita ÚNICAMENTE títulos, formularios, precios o cifras textuales visibles en esta pantalla (TERMINANTEMENTE PROHIBIDO inventar precios, importes o propiedades que no aparezcan arriba). Pregunta qué quiere revisar, filtrar o abrir aquí. En "chat", escribe siempre todas las cantidades y precios en dígitos (ej. 4 habitaciones, 350.000 €), nunca con letra, y deja "navigation_intent": null.',
+    );
+
+    return sections.join('\n\n');
   }
 
-  @onStorageChanged<{
-    url?: string;
-    title?: string;
-    controls?: Array<{ tag?: string; text?: string; type?: string; placeholder?: string; id?: string }>;
-    listings?: Array<{ title?: string; price?: string; details?: string; url?: string }>;
-    controlsCount?: number;
-    listingsCount?: number;
-  }>('dom.snapshot')
-  private handleDomSnapshotStorageChanged(
-    signal: Signal<{
-      url?: string;
-      title?: string;
-      controls?: Array<{ tag?: string; text?: string; type?: string; placeholder?: string; id?: string }>;
-      listings?: Array<{ title?: string; price?: string; details?: string; url?: string }>;
-      controlsCount?: number;
-      listingsCount?: number;
-    }>
-  ): void {
-    const snap = signal?.value;
-    const canAppend =
-      this.body?.isExploring &&
-      (this.body?.status === 'ready' ||
-        this.body?.status === 'listening' ||
-        this.body?.status === 'speaking');
-    if (snap?.url && canAppend) {
-      const controlsSummary = (snap.controls ?? [])
-        .map((c) => {
-          const desc = c.text || c.placeholder || c.id || '';
-          return `[${c.tag ?? 'el'}${c.type ? `:${c.type}` : ''}] "${desc}"`;
-        })
-        .filter((s) => !s.endsWith('""'))
-        .join(', ');
-      const listingsSummary = (snap.listings ?? [])
-        .map((l, i) => `${i + 1}. ${l.title ?? ''}${l.price ? ` (${l.price})` : ''}${l.details ? ` - ${l.details}` : ''}`)
-        .join(' | ');
-      const formatted = `\n[SNAPSHOT DE PÁGINA ACTIVA (${snap.url} | "${snap.title ?? ''}"): Controles (${snap.controlsCount ?? 0}): ${controlsSummary || 'ninguno'}. Listados (${snap.listingsCount ?? 0}): ${listingsSummary || 'ninguno'}.]`;
-      console.log('[OffscreenAssistant] 📸 Inyectando dom.snapshot al LLM (append):', snap.url);
-      this.pulse(LlmSignalType.APPEND, {
-        content: formatted,
-        role: 'user',
-      });
+  @onStorageChanged<NavigationPageReadyPayload>('navigation.page-ready')
+  private handleNavigationPageReadyChanged(signal: Signal<NavigationPageReadyPayload>): void {
+    const payload = signal?.value;
+    if (payload?.url && this.isHttpUrl(payload.url)) {
+      const signature = `${payload.url}|${payload.timestamp}|${payload.intent?.intencion ?? ''}`;
+      if (signature !== this.body?.lastNavigationPageReadySignature) {
+        const isSpeakingOrThinking =
+          this.body?.status === 'speaking' ||
+          this.body?.status === 'thinking';
+
+        if (isSpeakingOrThinking) {
+          console.log('[OffscreenAssistant] ⏳ navigation.page-ready encolado hasta que finalice el habla actual:', payload.url);
+          this.updateDisposition({
+            pendingNavigationFeedback: payload,
+            lastNavigationPageReadySignature: signature,
+          });
+        } else {
+          console.log('[OffscreenAssistant] 📣 navigation.page-ready recibido con asistente libre. Iniciando resumen hablado:', payload.url);
+          const feedbackPrompt = this.buildNavigationFeedbackPrompt(payload);
+          this.updateDisposition({
+            status: 'thinking',
+            isFeedbackTurn: true,
+            pendingNavigationFeedback: null,
+            lastNavigationPageReadySignature: signature,
+            thoughtPrompt: feedbackPrompt,
+            thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+          });
+        }
+      }
     }
   }
 
@@ -972,27 +1082,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const url = session?.currentUrl ?? '';
     if (this.isHttpUrl(url)) {
       const urlChanged = url !== (this.body?.navigationSession?.currentUrl ?? '');
-      console.log('[OffscreenAssistant] 🧭 Sesión de navegación recibida de Session Storage:', url);
       this.updateDisposition({
         navigationSession: session,
         ...(urlChanged ? { pageActionCatalog: undefined, lastPageCatalogSignature: undefined } : {}),
-      });
-    }
-  }
-
-  @onDispositionChanged<NavigationSession | undefined>('navigationSession')
-  private onOffscreenNavigationSessionChanged(session: NavigationSession | undefined): void {
-    const canAppendContext =
-      this.body?.status === 'ready' ||
-      this.body?.status === 'listening' ||
-      this.body?.status === 'speaking';
-    if (this.isHttpUrl(session?.currentUrl) && canAppendContext) {
-      const titlePart = session?.currentTitle ? ` | Título: "${session.currentTitle}"` : '';
-      const formatted = `\n[CONTEXTO DE NAVEGACIÓN ACTIVO: El usuario ha cambiado de página o pestaña activa. URL actual: "${session?.currentUrl ?? ''}"${titlePart}]`;
-      console.log('[OffscreenAssistant] 📝 Inyectando contexto de navegación al LLM (append):', formatted);
-      this.pulse(LlmSignalType.APPEND, {
-        content: formatted,
-        role: 'user',
       });
     }
   }

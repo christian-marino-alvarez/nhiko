@@ -74,6 +74,7 @@ import {
   llmStreamResultSchema,
   llmStreamedResultSchema,
   llmToolCallResultSchema,
+  llmIntentResultSchema,
   llmTokensResultSchema,
   llmQuotaResultSchema,
   llmErrorResultSchema,
@@ -86,6 +87,7 @@ import type {
   LlmCreateSessionPayload,
   LlmSessionCreatedResult,
   LlmStreamedResult,
+  LlmIntentResult,
   LlmInferPayload,
   LlmStreamPayload,
   LlmAppendPayload,
@@ -124,8 +126,13 @@ export class LlmUca extends Uca<LlmBody> {
         policy: LlmRoutingPolicy.AUTO,
         hasActiveSession: false,
         isCreatingSession: false,
+        isolatedBridge: false,
         sessionCreationId: 0,
         forceRecreateSession: false,
+        activeInferExecutionId: 0,
+        pendingInferPayload: null,
+        pendingResolvedIntent: null,
+        resolvedIntentEventId: 0,
         activeStreamExecutionId: 0,
         cancelExecutionId: 0,
         activePromptApiStreamReader: null,
@@ -335,6 +342,12 @@ export class LlmUca extends Uca<LlmBody> {
         description: 'Solicitud estructurada de invocación de herramienta para dispatching con decoradores',
       },
       {
+        signal: SignalType.INTENT,
+        type: DataType.INTENT_RESULT,
+        schema: llmIntentResultSchema,
+        description: 'Intención estructurada de navegación emitida al finalizar el stream del asistente',
+      },
+      {
         signal: SignalType.TOKENS,
         type: DataType.TOKENS_RESULT,
         schema: llmTokensResultSchema,
@@ -366,6 +379,11 @@ export class LlmUca extends Uca<LlmBody> {
         signal: PromptApiSignalType.STREAM,
         type: PromptApiDataType.STREAM_PAYLOAD,
         description: 'Solicitar inicio de streaming a Prompt API',
+      },
+      {
+        signal: PromptApiSignalType.INFER,
+        type: PromptApiDataType.INFER_PAYLOAD,
+        description: 'Solicitar inferencia puntual a Prompt API',
       },
       {
         signal: PromptApiSignalType.CREATE_SESSION,
@@ -543,6 +561,7 @@ export class LlmUca extends Uca<LlmBody> {
       forceRecreateSession: Boolean(payload?.force),
       cloneFromBaseSession: Boolean(payload?.cloneFromBase),
       resetBaseSession: Boolean(payload?.resetBase),
+      isolatedBridge: payload?.isolatedBridge ?? this.body?.isolatedBridge,
       ...(invalidatesActiveSession ? { hasActiveSession: false } : {}),
       sessionCreated: false,
       isCreatingSession: true,
@@ -563,6 +582,10 @@ export class LlmUca extends Uca<LlmBody> {
       resolvedProvider: provider,
       responseConstraint: payload?.responseConstraint,
       omitResponseConstraintInput: payload?.omitResponseConstraintInput,
+      pendingInferPayload: payload ?? null,
+      activeInferExecutionId: payload
+        ? (this.body?.activeInferExecutionId ?? 0) + 1
+        : (this.body?.activeInferExecutionId ?? 0),
       status: LlmStatus.INFERRING,
     });
   }
@@ -710,12 +733,7 @@ export class LlmUca extends Uca<LlmBody> {
 
         const chunk = this.parseStreamChunk(value);
 
-        if (!chunk.isFinal) {
-          const appended = this.processPartialChunk(chunk.delta);
-          if (appended) {
-            appendedInCurrentTurn = true;
-          }
-        } else {
+        if (chunk.isFinal) {
           this.processFinalChunk(chunk, appendedInCurrentTurn, streamPayload);
           appendedInCurrentTurn = false;
         }
@@ -771,6 +789,7 @@ export class LlmUca extends Uca<LlmBody> {
       this.updateDisposition({
         lastPrompt: prompt,
         pendingStreamPrompt: prompt,
+        retriedLastPromptOnError: false,
         resolvedDriver: driver,
         resolvedProvider: provider,
         activeStreamAccumulated: '',
@@ -799,6 +818,7 @@ export class LlmUca extends Uca<LlmBody> {
         activeStreamExecutionId: nextExecutionId,
         lastPrompt: prompt,
         pendingStreamPrompt: undefined,
+        retriedLastPromptOnError: false,
         resolvedDriver: driver,
         resolvedProvider: provider,
         activeStreamAccumulated: '',
@@ -887,6 +907,7 @@ export class LlmUca extends Uca<LlmBody> {
     const payload = this.extractPayload<PromptApiInferredResult>(signal.value);
     this.updateDisposition({
       lastResponse: payload?.text ?? '',
+      responseEventId: (this.body?.responseEventId ?? 0) + 1,
       status: LlmStatus.READY,
     });
   }
@@ -938,9 +959,10 @@ export class LlmUca extends Uca<LlmBody> {
       console.log('[LlmUca] 🌊 Stream recibido desde Prompt API. Canalizando hacia StreamTransformer...');
       // Trackear el stream nativo de PromptApi hasta su cierre en StreamTransformer
       // para devolver status a READY en cuanto termine la inferencia del modelo.
+      const executionId = this.body?.activeStreamExecutionId;
       const trackedStream =
         'pipeThrough' in stream && typeof stream.pipeThrough === 'function'
-          ? stream.pipeThrough(this.createStreamCompletionTracker())
+          ? stream.pipeThrough(this.createStreamCompletionTracker(executionId))
           : stream;
       this.pulse(StreamTransformerSignalType.TRANSFORM, {
         stream: trackedStream,
@@ -950,25 +972,36 @@ export class LlmUca extends Uca<LlmBody> {
     }
   }
 
-  private createStreamCompletionTracker(): TransformStream<string, string> {
+  private createStreamCompletionTracker(executionId?: number): TransformStream<string, string> {
+    let completed = false;
+    const finalize = () => {
+      if (!completed) {
+        completed = true;
+        const isCurrentStream =
+          executionId === undefined || this.body?.activeStreamExecutionId === executionId;
+        if (isCurrentStream && this.body?.status === LlmStatus.STREAMING) {
+          console.log('[LlmUca] ✅ Stream de Prompt API completado. Transicionando status a READY.');
+          this.updateDisposition(this.buildReadyStatusUpdate());
+        }
+      }
+    };
     return new TransformStream<string, string>({
       transform(chunk, controller) {
         controller.enqueue(chunk);
       },
-      flush: () => {
-        console.log('[LlmUca] ✅ Stream de Prompt API completado. Transicionando status a READY.');
-        this.updateDisposition(this.buildReadyStatusUpdate());
-      },
-    });
+      flush: finalize,
+      cancel: finalize,
+    } as Transformer<string, string>);
   }
 
   private handleStreamTransformerTransformed(signal: Signal): void {
     const payload = signal.value as StreamTransformerTransformedResult | undefined;
     if (payload?.stream) {
-      console.log('[LlmUca] ✨ Stream transformado por StreamTransformer. Actualizando disposition para llm.streamed y actions...', {
+      console.log('[LlmUca] ✨ Stream transformado por StreamTransformer. Actualizando disposition para llm.streamed, actions e intent...', {
         hasSpeechStream: Boolean(payload.speechStream),
         hasChatStream: Boolean(payload.chatStream),
         hasActionsPromise: Boolean(payload.actions),
+        hasIntentPromise: Boolean(payload.intent),
       });
 
       this.updateDisposition({
@@ -977,6 +1010,7 @@ export class LlmUca extends Uca<LlmBody> {
           speechStream: payload.speechStream,
           chatStream: payload.chatStream,
           actions: payload.actions,
+          intent: payload.intent,
         },
         streamedEventId: (this.body?.streamedEventId ?? 0) + 1,
       });
@@ -1014,9 +1048,36 @@ export class LlmUca extends Uca<LlmBody> {
     }
   }
 
+  private async dispatchResolvedIntent(intentPromise?: Promise<LlmIntentResult | null>): Promise<void> {
+    if (intentPromise) {
+      try {
+        const intent = await intentPromise;
+        if (intent && typeof intent === 'object' && intent.intencion?.trim()) {
+          console.log('[LlmUca] 🧭 Intención de navegación resuelta desde StreamTransformer:', intent);
+          this.updateDisposition({
+            pendingResolvedIntent: {
+              proposito: String(intent.proposito ?? '').trim(),
+              intencion: String(intent.intencion ?? '').trim(),
+              context: String(intent.context ?? '').trim(),
+            },
+            resolvedIntentEventId: (this.body?.resolvedIntentEventId ?? 0) + 1,
+          });
+        }
+      } catch (err) {
+        console.warn('[LlmUca] ⚠️ Error resolviendo promesa de intent:', err);
+      }
+    }
+  }
+
   private handlePromptApiError(signal: Signal): void {
     const payload = this.extractPayload<PromptApiErrorResult>(signal.value);
     const isCreateSessionFailure = payload?.operation === 'create-session';
+    const isStreamError = payload?.operation === 'stream';
+    const canRetryPending =
+      isStreamError &&
+      !this.body?.activeStreamAccumulated &&
+      Boolean(this.body?.lastPrompt?.trim()) &&
+      !this.body?.retriedLastPromptOnError;
     const nextSessionCreationId = isCreateSessionFailure
       ? this.body?.sessionCreationId
       : (this.body?.sessionCreationId ?? 0) + 1;
@@ -1024,7 +1085,9 @@ export class LlmUca extends Uca<LlmBody> {
     console.warn(
       isCreateSessionFailure
         ? '[LlmUca] ❌ Fallo al crear sesión en Prompt API. Deteniendo reintento en bucle:'
-        : '[LlmUca] ⚠️ Error en Prompt API recibido. Recreando sesión limpia para próximos turnos:',
+        : canRetryPending
+          ? '[LlmUca] ⚠️ Error en Prompt API sin salida. Recreando sesión y reintentando último turno automáticamente:'
+          : '[LlmUca] ⚠️ Error en Prompt API recibido. Recreando sesión limpia para próximos turnos:',
       payload,
     );
 
@@ -1034,7 +1097,8 @@ export class LlmUca extends Uca<LlmBody> {
       sessionRequested: !isCreateSessionFailure,
       forceRecreateSession: !isCreateSessionFailure,
       sessionCreated: false,
-      pendingStreamPrompt: undefined,
+      pendingStreamPrompt: canRetryPending ? this.body?.lastPrompt : undefined,
+      retriedLastPromptOnError: canRetryPending ? true : this.body?.retriedLastPromptOnError,
       ...(isCreateSessionFailure ? {} : { sessionCreationId: nextSessionCreationId }),
       lastError: {
         operation: payload?.operation ?? 'prompt-api',
@@ -1101,6 +1165,39 @@ export class LlmUca extends Uca<LlmBody> {
     }
   }
 
+  @onDispositionChanged<number>('streamedEventId')
+  private onStreamedIntentChanged(eventId?: number): void {
+    if (eventId && this.body?.pendingStreamedResult?.intent) {
+      void this.dispatchResolvedIntent(this.body.pendingStreamedResult.intent);
+    }
+  }
+
+  @onDispositionChanged<number>('resolvedIntentEventId')
+  private onResolvedIntentEventIdChanged(eventId?: number): void {
+    if (eventId && this.body?.pendingResolvedIntent) {
+      this.pulse(SignalType.INTENT, this.body.pendingResolvedIntent);
+    }
+  }
+
+  @onDispositionChanged<number>('activeInferExecutionId')
+  private onInferExecutionIdChanged(executionId?: number): void {
+    const payload = this.body?.pendingInferPayload;
+    if (executionId && payload && (this.body?.driver ?? LlmDriver.PROMPT_API) === LlmDriver.PROMPT_API) {
+      console.log(`[LlmUca] 🚀 Despachando inferencia puntual a Prompt API (executionId: ${executionId}, freshClone: ${Boolean(payload.useFreshClone)})...`);
+      this.pulse(PromptApiSignalType.INFER, {
+        prompt: payload.prompt,
+        systemInstruction: payload.systemInstruction ?? this.body?.systemInstruction,
+        initialPrompts: payload.initialPrompts ?? this.body?.initialPrompts,
+        language: payload.language ?? this.body?.language,
+        temperature: payload.temperature ?? this.body?.temperature,
+        topK: payload.topK ?? this.body?.topK,
+        responseConstraint: payload.responseConstraint,
+        omitResponseConstraintInput: payload.omitResponseConstraintInput,
+        useFreshClone: payload.useFreshClone,
+      });
+    }
+  }
+
   @onDispositionChanged<number>('activeStreamExecutionId')
   private onStreamExecutionIdChanged(executionId?: number): void {
     if (executionId && (this.body?.driver ?? LlmDriver.PROMPT_API) === LlmDriver.PROMPT_API) {
@@ -1131,6 +1228,7 @@ export class LlmUca extends Uca<LlmBody> {
         force: Boolean(this.body?.forceRecreateSession),
         cloneFromBase: Boolean(this.body?.cloneFromBaseSession),
         resetBase: Boolean(this.body?.resetBaseSession),
+        isolatedBridge: Boolean(this.body?.isolatedBridge),
       });
     }
   }
@@ -1179,13 +1277,15 @@ export class LlmUca extends Uca<LlmBody> {
     });
   }
 
-  @onDispositionPresent<string>('lastResponse')
-  private onLastResponse(text: string): void {
-    this.pulse(SignalType.RESPONSE, {
-      text,
-      status: 'complete',
-      usage: this.body?.tokenUsage,
-    });
+  @onDispositionChanged<number>('responseEventId')
+  private onLastResponse(eventId?: number): void {
+    if (eventId) {
+      this.pulse(SignalType.RESPONSE, {
+        text: this.body?.lastResponse ?? '',
+        status: 'complete',
+        usage: this.body?.tokenUsage,
+      });
+    }
   }
 
   @onDispositionPresent<string>('activeStreamAccumulated')
@@ -1230,15 +1330,17 @@ export class LlmUca extends Uca<LlmBody> {
 
   @onDispositionChanged<LlmStatusValue>('status')
   private onStatusChanged(status: LlmStatusValue): void {
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'llm.status',
-      value: {
-        status,
-        driver: this.body?.driver,
-        provider: this.body?.provider,
-        timestamp: Date.now(),
-      },
-    });
+    if (!this.body?.isolatedBridge) {
+      this.pulse(CommunicationSignalType.SET, {
+        event: 'llm.status',
+        value: {
+          status,
+          driver: this.body?.driver,
+          provider: this.body?.provider,
+          timestamp: Date.now(),
+        },
+      });
+    }
   }
 }
 

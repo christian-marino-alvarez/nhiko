@@ -113,3 +113,44 @@ export type NavigationClosedResult = z.infer<typeof navigationClosedSchema>;
 export type NavigationFocusedResult = z.infer<typeof navigationFocusedSchema>;
 export type NavigationReloadedResult = z.infer<typeof navigationReloadedSchema>;
 export type NavigationToolDefinition = z.infer<typeof navigationToolDefinitionSchema>;
+
+export interface NavigationIntentPayload {
+  proposito: string;
+  intencion: string;
+  context: string;
+  timestamp?: number;
+}
+
+export interface NavigationDispatchedAction {
+  callId: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export interface OffscreenNavigationBody extends NavigationBody {
+  llmSessionReady?: boolean;
+  llmCreateSessionId?: number;
+  llmInferRequestId?: number;
+  pendingInferPrompt?: string;
+  pendingInferConstraint?: Record<string, unknown>;
+  cancelLlmEventId?: number;
+  activeIntent?: NavigationIntentPayload | null;
+  queuedIntent?: NavigationIntentPayload | null;
+  lastProcessedIntentSignature?: string;
+  pageCatalog?: Record<string, unknown> | null;
+  pendingActions?: NavigationDispatchedAction[];
+  actionDispatchId?: number;
+  awaitingPageFeedback?: boolean;
+  actionStartedUrl?: string;
+  requiresNavigationLoad?: boolean;
+  expectedNavigationKind?: 'search' | 'navigate' | 'back' | 'any';
+  expectedTargetHost?: string;
+  dispatchedActionCount?: number;
+  pageReadyEventId?: number;
+  pendingPageReadyPayload?: Record<string, unknown> | null;
+  lastFeedbackSignature?: string;
+  allowNewTab?: boolean;
+  needsDomRefresh?: boolean;
+  domRefreshCallId?: number;
+  pendingDomRefreshPayload?: Record<string, unknown> | null;
+}

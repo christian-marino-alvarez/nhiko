@@ -21,6 +21,7 @@ export const streamTransformerTransformedResultSchema = z.object({
   speechStream: z.custom<ReadableStream<string>>().optional(),
   chatStream: z.custom<ReadableStream<string>>().optional(),
   actions: z.custom<Promise<any[]>>().optional(),
+  intent: z.custom<Promise<any>>().optional(),
   streamId: z.string().optional(),
 });
 

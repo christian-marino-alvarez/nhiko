@@ -8,6 +8,30 @@ export interface ParsedStreamAction {
   params?: Record<string, unknown>;
 }
 
+export interface ParsedStreamIntent {
+  proposito: string;
+  intencion: string;
+  context: string;
+}
+
+function normalizeParsedIntent(raw: unknown): ParsedStreamIntent | null {
+  let result: ParsedStreamIntent | null = null;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const rec = raw as Record<string, unknown>;
+    const proposito = String(rec.proposito ?? '').trim();
+    const intencion = String(rec.intencion ?? rec.intention ?? '').trim();
+    const context = String(rec.context ?? rec.contexto ?? '').trim();
+    if (proposito.length > 0 || intencion.length > 0 || context.length > 0) {
+      result = {
+        proposito: proposito || intencion || 'Operar en la navegación web',
+        intencion: intencion || proposito || 'Navegar según petición del usuario',
+        context: context || '',
+      };
+    }
+  }
+  return result;
+}
+
 function normalizeParsedActions(raw: unknown): ParsedStreamAction[] {
   const normalized: ParsedStreamAction[] = [];
   if (Array.isArray(raw)) {
@@ -41,7 +65,26 @@ export interface StreamDemuxResult {
   speechStream: ReadableStream<string>;
   chatStream: ReadableStream<string>;
   actionsPromise: Promise<ParsedStreamAction[]>;
+  intentPromise: Promise<ParsedStreamIntent | null>;
   fullRawTextPromise: Promise<string>;
+}
+
+const MAX_SPEECH_FIELD_CHARS = 900;
+const MAX_CHAT_FIELD_CHARS = 700;
+
+function hasInlineRepetitionLoop(tail: string): boolean {
+  let detected = false;
+  for (let len = 18; len <= 48 && !detected; len++) {
+    if (tail.length >= len * 3) {
+      const c = tail.slice(tail.length - len);
+      const b = tail.slice(tail.length - len * 2, tail.length - len);
+      const a = tail.slice(tail.length - len * 3, tail.length - len * 2);
+      if (a === b && b === c && c.trim().length > 0) {
+        detected = true;
+      }
+    }
+  }
+  return detected;
 }
 
 /**
@@ -59,6 +102,7 @@ export interface StreamDemuxResult {
 export function createJsonStreamDemux(
   sourceStream: ReadableStream<string>,
   signal?: AbortSignal,
+  onComplete?: () => void,
 ): StreamDemuxResult {
   let speechController: ReadableStreamDefaultController<string> | null = null;
   let chatController: ReadableStreamDefaultController<string> | null = null;
@@ -68,6 +112,11 @@ export function createJsonStreamDemux(
   let resolveActions: (actions: ParsedStreamAction[]) => void;
   const actionsPromise = new Promise<ParsedStreamAction[]>((resolve) => {
     resolveActions = resolve;
+  });
+
+  let resolveIntent: (intent: ParsedStreamIntent | null) => void;
+  const intentPromise = new Promise<ParsedStreamIntent | null>((resolve) => {
+    resolveIntent = resolve;
   });
 
   let resolveRaw: (raw: string) => void;
@@ -100,7 +149,7 @@ export function createJsonStreamDemux(
 
     // Estado del parser
     let mode: 'DETECTING' | 'PASSTHROUGH' | 'JSON' = 'DETECTING';
-    let currentKey: 'speech' | 'chat' | 'actions' | 'other' | null = null;
+    let currentKey: 'speech' | 'chat' | 'actions' | 'intent' | 'other' | null = null;
     let inString = false;
     let escapeActive = false;
     let unicodeBuffer = '';
@@ -109,9 +158,25 @@ export function createJsonStreamDemux(
     // Buffers para JSON
     let keyBuffer = '';
     let readingKey = false;
+    let rootBraceDepth = 0;
+    let rootBraceSeen = false;
+    let postChatWhitespaceCount = 0;
+    let speechChars = 0;
+    let chatChars = 0;
+    let speechTail = '';
+    let chatTail = '';
+    let earlyCompleted = false;
+    let earlyCompletionReason = '';
     let actionsBuffer = '';
     let inActions = false;
     let actionsBracketDepth = 0;
+    let actionsInString = false;
+    let actionsEscape = false;
+    let intentBuffer = '';
+    let inIntent = false;
+    let intentBraceDepth = 0;
+    let intentInString = false;
+    let intentEscape = false;
 
     const closeSpeech = () => {
       if (!speechClosed && speechController) {
@@ -144,7 +209,6 @@ export function createJsonStreamDemux(
       const sanitized = stripUnexpectedScripts(text);
       if (!speechClosed && speechController && sanitized.length > 0) {
         try {
-          console.log(`[JsonDemux] 🗣️ Speech encolado (${sanitized.length} chars): "${sanitized.slice(0, 80)}"`);
           speechController.enqueue(sanitized);
         } catch {
           speechClosed = true;
@@ -194,6 +258,12 @@ export function createJsonStreamDemux(
             // Procesamos todo el acumulado desde el inicio del JSON
             const toProcess = accumulatedRaw.slice(jsonStartIndex);
             processJsonTokens(toProcess);
+            if (earlyCompleted) {
+              console.log(`[JsonDemux] 🛑 Cierre anticipado de lectura JSON (${earlyCompletionReason}).`);
+              onComplete?.();
+              await reader.cancel('JSON_COMPLETE').catch(() => {});
+              break;
+            }
           } else if (trimmed.startsWith('`') || trimmed.startsWith('json')) {
             // Podría ser el inicio de un bloque ```json antes del {
             if (trimmed.length < 15) {
@@ -221,6 +291,12 @@ export function createJsonStreamDemux(
 
         if (mode === 'JSON') {
           processJsonTokens(chunk);
+          if (earlyCompleted) {
+            console.log(`[JsonDemux] 🛑 Cierre anticipado de lectura JSON (${earlyCompletionReason}).`);
+            onComplete?.();
+            await reader.cancel('JSON_COMPLETE').catch(() => {});
+            break;
+          }
         }
       }
     } catch (err: any) {
@@ -252,12 +328,68 @@ export function createJsonStreamDemux(
         resolveActions!([]);
       }
 
+      if (intentBuffer.trim().length > 0) {
+        try {
+          const parsedIntent = JSON.parse(intentBuffer);
+          const normalizedIntent = normalizeParsedIntent(parsedIntent);
+          if (normalizedIntent) {
+            console.log('[JsonDemux] 🧭 Intent parseado y normalizado:', normalizedIntent);
+          }
+          resolveIntent!(normalizedIntent);
+        } catch (intentErr) {
+          console.warn('[JsonDemux] ⚠️ Fallo al parsear intentBuffer JSON:', intentBuffer, intentErr);
+          resolveIntent!(null);
+        }
+      } else {
+        resolveIntent!(null);
+      }
+
       resolveRaw!(accumulatedRaw);
     }
 
     function processJsonTokens(tokens: string) {
       let speechPending = '';
       let chatPending = '';
+
+      const appendFieldChar = (valueChar: string): boolean => {
+        let stopped = false;
+        if (currentKey === 'speech') {
+          speechPending += valueChar;
+          speechChars += valueChar.length;
+          speechTail = (speechTail + valueChar).slice(-160);
+          if (speechChars >= MAX_SPEECH_FIELD_CHARS || hasInlineRepetitionLoop(speechTail)) {
+            if (speechPending.length > 0) {
+              enqueueSpeech(speechPending);
+              speechPending = '';
+            }
+            closeSpeech();
+            earlyCompleted = true;
+            earlyCompletionReason =
+              speechChars >= MAX_SPEECH_FIELD_CHARS
+                ? `límite de speech (${speechChars} chars)`
+                : 'bucle repetitivo en speech';
+            stopped = true;
+          }
+        } else if (currentKey === 'chat') {
+          chatPending += valueChar;
+          chatChars += valueChar.length;
+          chatTail = (chatTail + valueChar).slice(-160);
+          if (chatChars >= MAX_CHAT_FIELD_CHARS || hasInlineRepetitionLoop(chatTail)) {
+            if (chatPending.length > 0) {
+              enqueueChat(chatPending);
+              chatPending = '';
+            }
+            closeChat();
+            earlyCompleted = true;
+            earlyCompletionReason =
+              chatChars >= MAX_CHAT_FIELD_CHARS
+                ? `límite de chat (${chatChars} chars)`
+                : 'bucle repetitivo en chat';
+            stopped = true;
+          }
+        }
+        return stopped;
+      };
 
       for (let i = 0; i < tokens.length; i++) {
         const char = tokens[i];
@@ -269,6 +401,7 @@ export function createJsonStreamDemux(
             if (normKey === 'speech' || normKey === 'speak') currentKey = 'speech';
             else if (normKey === 'chat') currentKey = 'chat';
             else if (normKey === 'actions') currentKey = 'actions';
+            else if (normKey === 'navigation_intent' || normKey === 'intent') currentKey = 'intent';
             else currentKey = 'other';
             console.log(`[JsonDemux] 🔑 Clave JSON detectada: "${normKey}" (asignada a: ${currentKey})`);
             keyBuffer = '';
@@ -280,12 +413,40 @@ export function createJsonStreamDemux(
 
         if (inActions) {
           actionsBuffer += char;
-          if (char === '[') {
+          if (actionsEscape) {
+            actionsEscape = false;
+          } else if (actionsInString) {
+            if (char === '\\') actionsEscape = true;
+            else if (char === '"') actionsInString = false;
+          } else if (char === '"') {
+            actionsInString = true;
+          } else if (char === '[') {
             actionsBracketDepth++;
           } else if (char === ']') {
             actionsBracketDepth--;
             if (actionsBracketDepth <= 0) {
               inActions = false;
+              currentKey = null;
+            }
+          }
+          continue;
+        }
+
+        if (inIntent) {
+          intentBuffer += char;
+          if (intentEscape) {
+            intentEscape = false;
+          } else if (intentInString) {
+            if (char === '\\') intentEscape = true;
+            else if (char === '"') intentInString = false;
+          } else if (char === '"') {
+            intentInString = true;
+          } else if (char === '{') {
+            intentBraceDepth++;
+          } else if (char === '}') {
+            intentBraceDepth--;
+            if (intentBraceDepth <= 0) {
+              inIntent = false;
               currentKey = null;
             }
           }
@@ -299,11 +460,12 @@ export function createJsonStreamDemux(
               if (unicodeBuffer.length === 4) {
                 const code = parseInt(unicodeBuffer, 16);
                 const unescaped = isNaN(code) ? '' : String.fromCharCode(code);
-                if (currentKey === 'speech') speechPending += unescaped;
-                else if (currentKey === 'chat') chatPending += unescaped;
                 readingUnicode = false;
                 unicodeBuffer = '';
                 escapeActive = false;
+                if (appendFieldChar(unescaped)) {
+                  break;
+                }
               }
             } else if (char === 'u') {
               readingUnicode = true;
@@ -317,9 +479,10 @@ export function createJsonStreamDemux(
               else if (char === '\\') unescaped = '\\';
               else if (char === '/') unescaped = '/';
 
-              if (currentKey === 'speech') speechPending += unescaped;
-              else if (currentKey === 'chat') chatPending += unescaped;
               escapeActive = false;
+              if (appendFieldChar(unescaped)) {
+                break;
+              }
             }
             continue;
           }
@@ -351,10 +514,8 @@ export function createJsonStreamDemux(
           }
 
           // Carácter ordinario dentro del string
-          if (currentKey === 'speech') {
-            speechPending += char;
-          } else if (currentKey === 'chat') {
-            chatPending += char;
+          if (appendFieldChar(char)) {
+            break;
           }
           continue;
         }
@@ -375,8 +536,59 @@ export function createJsonStreamDemux(
         if (char === '[' && currentKey === 'actions') {
           inActions = true;
           actionsBracketDepth = 1;
+          actionsInString = false;
+          actionsEscape = false;
           actionsBuffer = '[';
           continue;
+        }
+
+        if (char === '{' && currentKey === 'intent') {
+          inIntent = true;
+          intentBraceDepth = 1;
+          intentInString = false;
+          intentEscape = false;
+          intentBuffer = '{';
+          postChatWhitespaceCount = 0;
+          continue;
+        }
+
+        if (char === 'n' && currentKey === 'intent') {
+          currentKey = null;
+          postChatWhitespaceCount = 0;
+          continue;
+        }
+
+        if (char === '{') {
+          rootBraceDepth++;
+          rootBraceSeen = true;
+          postChatWhitespaceCount = 0;
+          continue;
+        }
+
+        if (char === '}') {
+          postChatWhitespaceCount = 0;
+          if (rootBraceSeen) {
+            rootBraceDepth--;
+            if (rootBraceDepth <= 0) {
+              earlyCompleted = true;
+              earlyCompletionReason = 'cierre JSON raíz';
+              break;
+            }
+          }
+          continue;
+        }
+
+        if (chatClosed && rootBraceDepth === 1 && currentKey === null) {
+          if (/\s/.test(char)) {
+            postChatWhitespaceCount++;
+            if (postChatWhitespaceCount >= 32) {
+              earlyCompleted = true;
+              earlyCompletionReason = `bucle de espacios/saltos tras chat (${postChatWhitespaceCount} chars)`;
+              break;
+            }
+          } else {
+            postChatWhitespaceCount = 0;
+          }
         }
       }
 
@@ -393,6 +605,7 @@ export function createJsonStreamDemux(
     speechStream,
     chatStream,
     actionsPromise,
+    intentPromise,
     fullRawTextPromise,
   };
 }
