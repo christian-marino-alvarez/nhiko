@@ -3,6 +3,7 @@ import {
   actionIntentDomainSchema,
   actionIntentPayloadSchema,
   dispatchedActionSchema,
+  sessionActionSchema,
   actionExecutionResultSchema,
   actionsErrorSchema,
   actionsBodySchema,
@@ -35,6 +36,7 @@ export type ActionsDataType = (typeof DataType)[keyof typeof DataType];
 export type ActionIntentDomain = z.infer<typeof actionIntentDomainSchema>;
 export type ActionIntentPayload = z.infer<typeof actionIntentPayloadSchema>;
 export type DispatchedAction = z.infer<typeof dispatchedActionSchema>;
+export type SessionAction = z.infer<typeof sessionActionSchema>;
 export type ActionExecutionResult = z.infer<typeof actionExecutionResultSchema>;
 export type ActionsError = z.infer<typeof actionsErrorSchema>;
 export type ActionsBody = z.infer<typeof actionsBodySchema>;

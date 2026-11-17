@@ -50,6 +50,8 @@ export const pageInteractionBodySchema = z.object({
   status: z.enum(['idle', 'acting', 'error']),
   lastCatalog: pageActionCatalogSchema.optional(),
   catalogEventId: z.number().int(),
+  lastDomSession: z.record(z.string(), z.unknown()).nullable().optional(),
+  domSessionEventId: z.number().int().default(0),
   lastActionResult: pageInteractionResultSchema.optional(),
   resultEventId: z.number().int(),
   pendingDomCommand: pageInteractionPendingCommandSchema.optional(),

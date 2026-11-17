@@ -8,7 +8,7 @@
 - **Catalogs**:
   - En Engine: `EngineTabs` (`@nhiko/capability-tabs/engine`), `EngineWindows` (`@nhiko/capability-windows/engine`), `Communication` (`@nhiko/capability-communication/engine`), `EngineStorage` (`@nhiko/capability-storage/engine`)
   - En Offscreen: `Communication` (`@nhiko/capability-communication/engine/offscreen`) — espejo ligero sin LLM
-- **AIM**: Ejecutor determinista puro del dominio de navegación del navegador y custodio del objeto de sesión de navegación (`NavigationSession` con `workingTabId`, `currentUrl`, `currentDomain`, `phase`: `'SIN_WEB' | 'EN_BUSCADOR' | 'EN_PORTAL'`, `status`, `openTabsCount`, `historyCount`). Toda la planificación con LLM y resúmenes DOM reside ahora en `@nhiko/uca-actions`.
+- **AIM**: Ejecutor determinista puro del dominio de navegación del navegador y custodio del objeto de sesión de navegación (`NavigationSession` con `status`: `'idle' | 'onsearch' | 'onpage'`, `tabId`, `windowId`, `url`, `title`, `domSessionId`, `history: [{ url, title, timestamp }]`, `workingTabId`, persistido en `chrome.storage.local` bajo `'nhiko:navigation:session'`). Toda la planificación con LLM y resúmenes DOM reside ahora en `@nhiko/uca-actions`.
 
 ## Interfaz Rica de Navegación (`SignalType` & `DEFAULT_NAVIGATION_TOOLS`)
 1. `navigate` (`navigation.navigate`): Cargar URL o portal conocido (`KNOWN_REAL_ESTATE_PORTAL_URLS`) en la pestaña de trabajo o nueva pestaña.

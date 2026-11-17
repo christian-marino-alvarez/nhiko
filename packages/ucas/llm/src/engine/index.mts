@@ -1073,13 +1073,16 @@ export class LlmUca extends Uca<LlmBody> {
     if (intentPromise) {
       try {
         const intent = await intentPromise;
-        if (intent && typeof intent === 'object' && intent.intencion?.trim()) {
-          console.log('[LlmUca] 🧭 Intención de navegación resuelta desde StreamTransformer:', intent);
+        const resolvedPurpose = String(intent?.purpose ?? intent?.proposito ?? intent?.intencion ?? '').trim();
+        if (intent && typeof intent === 'object' && resolvedPurpose) {
+          console.log('[LlmUca] 🧭 Intención resuelta desde StreamTransformer:', intent);
           this.updateDisposition({
             pendingResolvedIntent: {
-              proposito: String(intent.proposito ?? '').trim(),
-              intencion: String(intent.intencion ?? '').trim(),
+              purpose: resolvedPurpose,
+              proposito: resolvedPurpose,
+              intencion: String(intent.intencion ?? resolvedPurpose).trim(),
               context: String(intent.context ?? '').trim(),
+              ...(intent.status ? { status: intent.status } : {}),
             },
             resolvedIntentEventId: (this.body?.resolvedIntentEventId ?? 0) + 1,
           });
@@ -1117,6 +1120,8 @@ export class LlmUca extends Uca<LlmBody> {
       isCreatingSession: !isCreateSessionFailure,
       sessionRequested: !isCreateSessionFailure,
       forceRecreateSession: !isCreateSessionFailure,
+      cloneFromBaseSession: false,
+      resetBaseSession: !isCreateSessionFailure,
       sessionCreated: false,
       pendingStreamPrompt: canRetryPending ? this.body?.lastPrompt : undefined,
       retriedLastPromptOnError: canRetryPending ? true : this.body?.retriedLastPromptOnError,

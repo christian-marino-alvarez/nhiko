@@ -14,6 +14,7 @@ export const openPayloadSchema = z.object({
   height: z.number().optional().default(480),
   title: z.string().optional(),
   assistantGreeting: z.string().optional(),
+  requirements: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const updatePayloadSchema = z.object({
@@ -23,6 +24,7 @@ export const updatePayloadSchema = z.object({
   }).optional(),
   assistantText: z.string().optional(),
   statusText: z.string().optional(),
+  requirements: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const closePayloadSchema = z.object({

@@ -15,6 +15,7 @@ export const exploreUpdatePayloadSchema = z.object({
   assistantText: z.string().optional(),
   statusText: z.string().optional(),
   transcriptChunk: z.unknown().optional(),
+  requirements: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const exploreBodySchema = z.object({

@@ -175,32 +175,27 @@ export const rulesSchema = z.object({
     .describe('Capacidades operativas WebMCP disponibles'),
 });
 
+export const assistantSessionStatusSchema = z.enum([
+  'onNavigation',
+  'onExplain',
+  'onAnalizing',
+  'onDOMAction',
+]);
+
+export const assistantTurnSchema = z.object({
+  role: z.enum(['user', 'assistant']),
+  text: z.string(),
+  timestamp: z.number(),
+});
+
 export const sessionSchema = z.object({
-  time: z
-    .string()
-    .describe('Momento cronológico de la interacción para anclaje situacional'),
-  lastDialog: z
-    .object({
-      user: z.string().describe('Manifestación receptada del interlocutor'),
-      assistant: z.string().describe('Respuesta expresada por el asistente'),
-    })
-    .nullable(),
-  summary: z
-    .string()
-    .describe('Comprensión acumulada de la realidad vital, anhelos y situación del interlocutor'),
-  goal: z
-    .string()
-    .describe('Propósito vivo orientativo de la interacción compartida'),
-  actionsDone: z
-    .array(
-      z.object({
-        action: z.string().describe('Determinación ejecutada'),
-        timestamp: z.string().describe('Instante de ocurrencia'),
-        result: z.string().optional().describe('Desenlace observado'),
-      }),
-    )
-    .default([])
-    .describe('Registro histórico de intervenciones para continuidad causal sin reiteraciones'),
+  id: z.string(),
+  goal: z.string(),
+  navigationSessionId: z.string().nullable().optional(),
+  status: assistantSessionStatusSchema,
+  timestamp: z.number(),
+  summary: z.string().optional(),
+  dialogs: z.array(assistantTurnSchema).default([]),
 });
 
 export const conversationalStateSchema = z
@@ -240,32 +235,30 @@ export function getContextualRule(rule: keyof typeof contextualRulesSchema.shape
   return contextualRulesSchema.shape[rule].description ?? '';
 }
 
-export const assistantTurnSchema = z.object({
-  role: z.enum(['user', 'assistant']),
-  text: z.string(),
-  timestamp: z.number(),
-});
-
 export const persistedAssistantMemorySchema = z.object({
+  id: z.string().optional(),
+  goal: z.string().optional(),
+  navigationSessionId: z.string().nullable().optional(),
+  status: assistantSessionStatusSchema.optional(),
+  timestamp: z.number().optional(),
   summary: z.string().optional(),
-  turns: z.array(assistantTurnSchema),
-  updatedAt: z.number(),
+  dialogs: z.array(assistantTurnSchema).optional(),
+  turns: z.array(assistantTurnSchema).optional(),
+  updatedAt: z.number().optional(),
 });
 
 export const assistantIntentSchema = z.object({
   domain: z
     .enum(['navigation', 'page_interaction', 'user_data', 'report', 'mixed'])
-    .optional()
-    .describe('Dominio principal de la acción delegada a Actions UCA'),
-  proposito: z
+    .optional(),
+  purpose: z
     .string()
-    .describe('Objetivo general que persigue el usuario (navegar, interactuar con la página, guardar datos, consultar RAG o pedir informe)'),
-  intencion: z
-    .string()
-    .describe('Acción operativa concreta deseada (buscar, abrir web, hacer clic, guardar requisitos/piso/cita/favorito, consultar datos o generar informe)'),
+    .describe('Propósito operativo o comunicativo concreto del turno (siempre presente)'),
   context: z
     .string()
-    .describe('Todos los detalles concretos: portales, URL, criterios del usuario, datos del piso o cita, o filtros de consulta'),
+    .describe('Contexto completo y detalles concretos asociados a ese propósito'),
+  proposito: z.string().optional(),
+  intencion: z.string().optional(),
 });
 
 export const assistantActionItemSchema = z.object({
@@ -274,7 +267,8 @@ export const assistantActionItemSchema = z.object({
 });
 
 export const assistantResponseSchema = z.object({
-  // ⚠️ CRÍTICO: speech en primer lugar para streaming instantáneo con Piper VITS
+  sessionId: z.string().describe('Identificador de la sesión activa del asistente'),
+  // ⚠️ CRÍTICO: speech antes de chat para streaming instantáneo con Piper VITS
   speech: z
     .string()
     .describe(
@@ -285,11 +279,13 @@ export const assistantResponseSchema = z.object({
     .describe(
       'Resumen visual cercano de una o dos frases claras con cifras normales, sin viñetas ni informes técnicos',
     ),
-  action_intent: assistantIntentSchema
-    .nullable()
-    .default(null)
-    .describe('Intención delegada a Actions UCA (navigation, pageInteraction o userData/RAG/informes), o null si es pura charla'),
-  navigation_intent: assistantIntentSchema.nullable().optional(),
+  status: assistantSessionStatusSchema.describe(
+    'Estado operativo del turno: onNavigation | onExplain | onAnalizing | onDOMAction',
+  ),
+  intent: assistantIntentSchema.describe(
+    'Propósito y contexto del turno (siempre presente)',
+  ),
+  timestamp: z.number().describe('Marca de tiempo Unix en milisegundos del turno'),
 });
 
 /**
@@ -327,29 +323,28 @@ export function buildAssistantResponseJsonSchema(
   const intentObjectSchema: Record<string, unknown> = {
     type: 'object',
     properties: {
-      proposito: {
+      purpose: {
         type: 'string',
         description:
-          'Meta operativa solicitada (navegar, interactuar con el DOM, guardar requisitos/piso/cita/favorito, consultar datos en RAG o pedir informe)',
-      },
-      intencion: {
-        type: 'string',
-        description:
-          'Acción operativa concreta delegada a Actions UCA según el propósito del turno',
+          'Propósito concreto del turno (siempre presente: p. ej. explicar zonas, buscar obra nueva en Bilbao, abrir Google Maps en nueva pestaña, consultar precios o guardar datos)',
       },
       context: {
         type: 'string',
         description:
-          'Todos los datos concretos mencionados: portales, localidad, habitaciones, baños, superficie, presupuesto, fechas/horas de cita, página favorita o criterios de consulta',
+          'Todos los detalles concretos asociados a ese propósito: portales, localidad, habitaciones, presupuesto, fechas/horas de cita, página favorita o criterios de consulta',
       },
     },
-    required: ['proposito', 'intencion', 'context'],
+    required: ['purpose', 'context'],
     additionalProperties: false,
   };
 
   return {
     type: 'object',
     properties: {
+      sessionId: {
+        type: 'string',
+        description: 'El mismo sessionId recibido en [SESIÓN DE ASISTENTE]',
+      },
       speech: {
         type: 'string',
         description:
@@ -358,13 +353,21 @@ export function buildAssistantResponseJsonSchema(
       chat: {
         type: 'string',
         description:
-          'Reflejo visual breve en 1-2 líneas del mismo mensaje, intención y datos de speech, escribiendo todas las cantidades, precios, porcentajes y plantas en dígitos y nunca con letra, sin viñetas ni inventar datos',
+          'Reflejo visual breve en 1-2 líneas del mismo mensaje, intención y datos de speech, escribiendo todas las cantidades, precios, porcentajes y plantas en dígitos y nunca con letra, sin viñetas, sin inventar datos y sin repetir claves JSON',
       },
-      action_intent: {
-        anyOf: [{ type: 'null' }, intentObjectSchema],
+      status: {
+        type: 'string',
+        enum: ['onNavigation', 'onExplain', 'onAnalizing', 'onDOMAction'],
+        description:
+          'onExplain si solo explicas o conversas con datos ya visibles; onNavigation si hay que abrir/buscar/cambiar web o pestaña; onDOMAction si hay que interactuar con la página actual; onAnalizing si hay que analizar página o consultar RAG/datos guardados',
+      },
+      intent: intentObjectSchema,
+      timestamp: {
+        type: 'number',
+        description: 'Marca de tiempo numérica del turno',
       },
     },
-    required: ['speech', 'chat', 'action_intent'],
+    required: ['sessionId', 'speech', 'chat', 'status', 'intent', 'timestamp'],
     additionalProperties: false,
   };
 }

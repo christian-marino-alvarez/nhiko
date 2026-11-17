@@ -16,6 +16,8 @@ import type {
   PageActionItem,
   PageActionCatalog,
   DomChangedPayload,
+  DomHistoryAction,
+  DomSession,
 } from './schema.mts';
 
 export enum SignalType {
@@ -35,6 +37,7 @@ export enum SignalType {
   ACTIONS = 'dom.actions',
   CHANGED = 'dom.changed',
   CATALOG = 'dom.catalog',
+  SESSION = 'dom.session',
   ERROR = 'dom.error',
 }
 
@@ -55,6 +58,7 @@ export enum DataType {
   ACTIONS = 'dom.actions.result',
   CHANGED = 'dom.changed.event',
   CATALOG = 'dom.catalog.result',
+  SESSION = 'dom.session.event',
   ERROR = 'dom.error.result',
 }
 
@@ -99,6 +103,8 @@ export interface DomBody {
   filteredEventId?: number;
   lastScrolled?: { success: boolean };
   scrolledEventId?: number;
+  lastDomSession?: DomSession;
+  domSessionEventId?: number;
   postActionInspectRequest?: {
     tabId: number;
     beforeUrl?: string;
@@ -107,5 +113,12 @@ export interface DomBody {
   lastError?: string;
 }
 
-export type { DomToolDefinition, PageActionItem, PageActionCatalog, DomChangedPayload };
+export type {
+  DomToolDefinition,
+  PageActionItem,
+  PageActionCatalog,
+  DomChangedPayload,
+  DomHistoryAction,
+  DomSession,
+};
 

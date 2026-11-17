@@ -56,6 +56,8 @@ export interface SetupBody {
   steps?: SetupStep[];
   activeStep?: number;
   micGranted?: boolean;
+  isStep2UiMounted?: boolean;
+  pendingReadyToRequestMic?: boolean;
   actionEventPending?: string;
   pipOpenedPending?: boolean;
   isPipActive?: boolean;

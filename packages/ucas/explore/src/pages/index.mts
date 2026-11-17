@@ -236,12 +236,7 @@ export class ExploreUca extends Uca<ExploreBody> {
     const payload = this.extractPayload<ExploreRenderPayload>(signal.value) ?? {};
     console.log('[ExploreUca] Solicitud de renderizado recibida:', payload);
     const isModelActive = payload.isModelActive !== false;
-    const isPipActive =
-      typeof window !== 'undefined' &&
-      Boolean(
-        (window as unknown as { documentPictureInPicture?: { window?: unknown } })
-          .documentPictureInPicture?.window
-      );
+    const isPipActive = Boolean(this.body?.isPipActive);
     const openPipImmediate = Boolean(payload.openPipImmediate);
 
     this.updateDisposition({
@@ -264,7 +259,8 @@ export class ExploreUca extends Uca<ExploreBody> {
     const hasPipUpdate =
       payload.assistantText !== undefined ||
       payload.statusText !== undefined ||
-      payload.transcriptChunk !== undefined;
+      payload.transcriptChunk !== undefined ||
+      (payload as any).requirements !== undefined;
 
     if (hasPipUpdate && this.body?.isPipActive) {
       this.updateDisposition({
@@ -272,6 +268,9 @@ export class ExploreUca extends Uca<ExploreBody> {
           ...(payload.assistantText !== undefined ? { assistantText: payload.assistantText } : {}),
           ...(payload.statusText !== undefined ? { statusText: payload.statusText } : {}),
           ...(payload.transcriptChunk !== undefined ? { transcriptChunk: payload.transcriptChunk as any } : {}),
+          ...((payload as any).requirements !== undefined
+            ? { requirements: (payload as any).requirements }
+            : {}),
         },
         pipUpdateEventId: ((this.body as any)?.pipUpdateEventId ?? 0) + 1,
       } as any);
@@ -295,7 +294,7 @@ export class ExploreUca extends Uca<ExploreBody> {
 
   @onDispositionEqual('status', ExploreStatus.RENDERING_CARD)
   private onRenderCard(): void {
-    if (this.body?.openPipImmediate && this.body?.isModelActive) {
+    if (this.body?.openPipImmediate) {
       console.log('[ExploreUca] 🚀 openPipImmediate activo en gesto de usuario: solicitando Document PiP...');
       this.pulse(DocumentPipSignalType.OPEN, {
         width: 380,

@@ -362,8 +362,33 @@ export class SetupUca extends Uca<SetupBody> {
     const payload = this.extractPayload<SetupUpdatePayload>(signal.value);
     console.log('[SetupUca] 📥 Actualización de estado recibida desde App:', payload);
     if (payload?.status) {
+      const currentStatus = this.body?.status ?? '';
+      const step2PreRenderStatuses = new Set<string>([
+        SetupStatus.MIC_STEPPER,
+        SetupStatus.MIC_HEADING,
+        SetupStatus.MIC_PARAGRAPH,
+        SetupStatus.RENDERING_DEVICE_SELECTOR,
+      ]);
+
+      const isStep2PreRender = step2PreRenderStatuses.has(currentStatus);
+      const isStep2UiMounted = Boolean(this.body?.isStep2UiMounted);
+
+      const isRedundantMicStepper =
+        payload.status === SetupStatus.MIC_STEPPER && (isStep2PreRender || isStep2UiMounted);
+      const shouldDeferReadyToRequestMic =
+        payload.status === SetupStatus.READY_TO_REQUEST_MIC_STEPPER && !isStep2UiMounted;
+
+      const resolvedStatus = isRedundantMicStepper
+        ? undefined
+        : shouldDeferReadyToRequestMic
+          ? isStep2PreRender
+            ? undefined
+            : SetupStatus.MIC_STEPPER
+          : payload.status;
+
       this.updateDisposition({
-        status: payload.status,
+        ...(resolvedStatus ? { status: resolvedStatus } : {}),
+        ...(shouldDeferReadyToRequestMic ? { pendingReadyToRequestMic: true } : {}),
         ...(payload.currentStepId ? { currentStepId: payload.currentStepId } : {}),
         ...(payload.activeStep ? { activeStep: payload.activeStep } : {}),
         ...(payload.message ? { message: payload.message } : {}),
@@ -709,6 +734,24 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
+  @onDispositionChanged('devices')
+  private onDevicesChanged(): void {
+    const currentStatus = this.body?.status ?? '';
+    const isStep2SelectorMounted =
+      currentStatus === SetupStatus.MIC_ACTION ||
+      currentStatus === SetupStatus.READY_TO_REQUEST_MIC_STEPPER ||
+      currentStatus === SetupStatus.READY_TO_REQUEST_MIC;
+    const devices = this.body?.devices ?? [];
+    if (isStep2SelectorMounted && devices.length > 0) {
+      const defaultDevice = devices.find((d) => d.isDefault) ?? devices[0];
+      const selectedDeviceId = this.body?.selectedDeviceId ?? defaultDevice?.deviceId;
+      this.pulse(DeviceSelectorSignalType.UPDATE, {
+        devices,
+        selectedDeviceId,
+      });
+    }
+  }
+
   @onDispositionEqual('status', SetupStatus.MIC_GRANTED_ACTION)
   private onMicGrantedAction(): void {
     console.log('[SetupUca] Configurando botón en carga tras conceder micrófono (bloqueado durante locución)...');
@@ -1045,8 +1088,15 @@ export class SetupUca extends Uca<SetupBody> {
 
   private handleDeviceSelectorRendered(): void {
     if (this.body?.status === SetupStatus.RENDERING_DEVICE_SELECTOR) {
+      const nextStatus = this.body?.pendingReadyToRequestMic
+        ? SetupStatus.READY_TO_REQUEST_MIC_STEPPER
+        : this.body?.micGranted
+          ? SetupStatus.MIC_GRANTED_ACTION
+          : SetupStatus.MIC_ACTION;
       this.updateDisposition({
-        status: this.body?.micGranted ? SetupStatus.MIC_GRANTED_ACTION : SetupStatus.MIC_ACTION,
+        isStep2UiMounted: true,
+        pendingReadyToRequestMic: false,
+        status: nextStatus,
       });
     }
   }
@@ -1062,6 +1112,7 @@ export class SetupUca extends Uca<SetupBody> {
   private handleDeviceSelectorRemoved(): void {
     console.log('[SetupUca] Selector de dispositivos removido. Transicionando a Step 3 (Explorar)...');
     this.updateDisposition({
+      isStep2UiMounted: false,
       currentStepId: 'explore',
       steps: this.updateStepState('explore', { done: false, status: 'waiting' }),
       status: SetupStatus.EXPLORE_STEPPER,

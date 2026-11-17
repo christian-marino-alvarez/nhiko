@@ -19,6 +19,7 @@ import {
   DataType as CommunicationDataType,
   setPayloadSchema,
 } from '@nhiko/capability-communication/pages';
+import { onStorageChanged } from '@nhiko/capability-communication/decorators';
 import { OnboardingUca } from '@nhiko/uca-onboarding/pages';
 import { SignalType as OnboardingSignalType } from '@nhiko/uca-onboarding/types';
 import { SetupUca } from '@nhiko/uca-setup/pages';
@@ -99,6 +100,7 @@ export interface PageBody {
   stepExploreError?: string;
   modelProgress?: number;
   isDownloadingModel?: boolean;
+  loadingSpeechId?: number;
   isModelDownloaded?: boolean;
   modelReady?: boolean;
   hasIntroduced?: boolean;
@@ -116,7 +118,9 @@ export interface PageBody {
     assistantText?: string;
     transcriptChunk?: unknown;
     statusText?: string;
+    requirements?: Record<string, unknown>;
   };
+  latestUserRequirements?: Record<string, unknown>;
   listeningUpdateId?: number;
   lastListeningMessage?: string;
 }
@@ -164,6 +168,7 @@ export class PageAppUca extends Uca<PageBody> {
       AssistantSignalType.ERROR,
       SpeechRecognitionSignalType.CHUNK,
       SpeechRecognitionSignalType.ERROR,
+      CommunicationSignalType.CHANGED,
     ],
     inputs: [
       {
@@ -250,6 +255,12 @@ export class PageAppUca extends Uca<PageBody> {
         type: PAGE_DATA_TYPE.EVENT,
         description: 'Capturar eventos de interacción emitidos por ExploreUca',
         handler: PageAppUca.prototype.handleExploreEvent,
+      },
+      {
+        signal: CommunicationSignalType.CHANGED,
+        type: CommunicationDataType.CHANGED_PAYLOAD,
+        description: 'Sincronizar snapshots de userData hacia Document PiP',
+        handler: PageAppUca.prototype.handleCommunicationChanged,
       },
       {
         signal: MediaSignalType.STATUS,
@@ -415,6 +426,11 @@ export class PageAppUca extends Uca<PageBody> {
         signal: AssistantSignalType.PREPARE,
         type: AssistantDataType.PREPARE_PAYLOAD,
         description: 'Precalentar modelo de IA',
+      },
+      {
+        signal: AssistantSignalType.SPEAK,
+        type: AssistantDataType.SPEAK_PAYLOAD,
+        description: 'Emitir locución directa en primera persona durante la carga del modelo',
       },
       {
         signal: AssistantSignalType.THINK,
@@ -669,9 +685,25 @@ export class PageAppUca extends Uca<PageBody> {
     );
     if (!isAlreadyInitiated) {
       console.log('[PageAppUca] Asistente disponible. Solicitando descarga de modelo...');
-      this.updateDisposition({ isDownloadingModel: true });
+      this.updateDisposition({
+        isDownloadingModel: true,
+        loadingSpeechId: (this.body?.loadingSpeechId ?? 0) + 1,
+      });
     } else {
       console.log('[PageAppUca] Asistente ya iniciado, descargado o listo. Ignorando assistant.available redundante.');
+    }
+  }
+
+  @onDispositionChanged<number>('loadingSpeechId')
+  private onLoadingSpeechTrigger(speechId?: number): void {
+    if (speechId) {
+      this.pulse(
+        AssistantSignalType.SPEAK,
+        {
+          text: 'Hola, soy Nhiko, tu asesor inmobiliario. Ahora mismo estoy cargando mi modelo en local dentro de tu navegador. Soy un asistente totalmente local y nunca comparto tu información con nadie, tu privacidad es mi máxima prioridad.',
+        },
+        `${this.id}:${PagesAssistantUca.__ID__}`,
+      );
     }
   }
 
@@ -797,17 +829,18 @@ export class PageAppUca extends Uca<PageBody> {
         },
         exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
       });
-    } else if (!this.body?.stepModelDone && this.body?.step === 'setup') {
+    } else if (Boolean(this.body?.modelReady) && !this.body?.stepModelDone && this.body?.step === 'setup') {
       console.log('[PageAppUca] ⚡ Nhiko comienza a hablar en Step 1: actualizando a "Nhiko ya está configurado" (MODEL_AVAILABLE)...');
       this.updateDisposition({
         ...stopVoicePatch,
         setupStatus: SetupStatus.MODEL_AVAILABLE,
       });
     } else if (
-      this.body?.setupStatus === SetupStatus.MIC_STEPPER ||
-      this.body?.setupStatus === SetupStatus.MIC_ACTION ||
-      this.body?.setupStatus === SetupStatus.MIC_HEADING ||
-      this.body?.setupStatus === SetupStatus.MIC_PARAGRAPH
+      Boolean(this.body?.modelReady) &&
+      (this.body?.setupStatus === SetupStatus.MIC_STEPPER ||
+        this.body?.setupStatus === SetupStatus.MIC_ACTION ||
+        this.body?.setupStatus === SetupStatus.MIC_HEADING ||
+        this.body?.setupStatus === SetupStatus.MIC_PARAGRAPH)
     ) {
       console.log('[PageAppUca] ⚡ Nhiko comienza a reproducir audio en Step 2: quitando loading (READY_TO_REQUEST_MIC_STEPPER)...');
       this.updateDisposition({
@@ -873,7 +906,7 @@ export class PageAppUca extends Uca<PageBody> {
           readySyncPhase: 'listen',
         });
       }
-    } else if (!this.body?.stepModelDone) {
+    } else if (Boolean(this.body?.modelReady) && !this.body?.stepModelDone) {
       console.log('[PageAppUca] ⚡ Locución de presentación completada: activando botón Continuar (MODEL_SPOKEN)');
       this.updateDisposition({
         stepModelDone: true,
@@ -881,7 +914,10 @@ export class PageAppUca extends Uca<PageBody> {
         hasIntroduced: true,
         pendingAssistantThink: undefined,
       });
-    } else if (this.body?.setupStatus !== SetupStatus.MODEL_READY_STEPPER) {
+    } else if (
+      Boolean(this.body?.modelReady) &&
+      this.body?.setupStatus !== SetupStatus.MODEL_READY_STEPPER
+    ) {
       let nextStatus: string = SetupStatus.READY_TO_EXPLORE;
       let startVoiceCheck = false;
 
@@ -1142,6 +1178,12 @@ export class PageAppUca extends Uca<PageBody> {
     this.updateDisposition({
       isSpeakingPipGreeting: true,
       pendingAssistantThink: 'pip_abierto',
+      ...(this.body?.latestUserRequirements
+        ? {
+            lastExploreUpdate: { requirements: this.body.latestUserRequirements },
+            exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
+          }
+        : {}),
     });
   }
 
@@ -1154,6 +1196,28 @@ export class PageAppUca extends Uca<PageBody> {
 
   private handleExploreEvent(signal: Signal): void {
     console.log('[PageAppUca] 📥 Evento de ExploreUca recibido:', signal.value);
+  }
+
+  private handleCommunicationChanged(signal: Signal): void {
+    this.handleUserDataSnapshotChanged(signal as any);
+  }
+
+  @onStorageChanged<{ requirements?: Record<string, unknown> }>('user-data.snapshot')
+  private handleUserDataSnapshotChanged(
+    signal: Signal<{ requirements?: Record<string, unknown> }>,
+  ): void {
+    const req = signal?.value?.requirements;
+    if (req) {
+      this.updateDisposition({
+        latestUserRequirements: req,
+        ...(this.body?.isExploring || this.body?.step === 'explore'
+          ? {
+              lastExploreUpdate: { requirements: req },
+              exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
+            }
+          : {}),
+      });
+    }
   }
 
   private handleAssistantError(signal: Signal): void {
@@ -1255,7 +1319,7 @@ export class PageAppUca extends Uca<PageBody> {
       switch (action) {
         case 'modelo_preparado': {
           contextDesc =
-            'Preséntate con calidez en primera persona como Nhiko, tu compañero y asesor inmobiliario (prohibido decir "tu compañero humano" o "compañero humano"). Explica que ya has terminado de preparar todo en el navegador con total privacidad local e indica al usuario que pulse en el botón "Continuar" para configurar el micrófono.';
+            'Ya te has presentado durante la carga, así que NO vuelvas a presentarte ni digas tu nombre otra vez. Confirma con cercanía y brevedad en primera persona que ya has terminado de cargar todo en local en el navegador con total privacidad, e indica al usuario que pulse en el botón "Continuar" para configurar el micrófono.';
           thinkContext = { step: 'model', ready: true };
           break;
         }
@@ -1357,9 +1421,11 @@ export class PageAppUca extends Uca<PageBody> {
           break;
         }
         case 'pip_abierto': {
-          contextDesc =
-            'Dale una bienvenida directa y cercana a la ventana flotante como Nhiko, su consultor inmobiliario de confianza (sin decir nunca "compañero humano"), explicando con naturalidad que ya puede pedirte buscar pisos, contrastar ofertas o consultar tasaciones e hipotecas.';
-          thinkContext = { step: 'explore', event: 'pip_opened' };
+          const cameFromSetup = Boolean(this.body?.stepModelDone);
+          contextDesc = cameFromSetup
+            ? 'Ya te has presentado y saludado durante la configuración: PROHIBIDO volver a decir "Hola", "Bienvenido" o "soy Nhiko". Entra directo al grano con naturalidad explicando brevemente que desde esta ventana flotante ya puede pedirte buscar pisos, contrastar ofertas o consultar tasaciones e hipotecas.'
+            : 'Dale una bienvenida directa y cercana a la ventana flotante como Nhiko, su consultor inmobiliario de confianza (sin decir nunca "compañero humano"), explicando con naturalidad que ya puede pedirte buscar pisos, contrastar ofertas o consultar tasaciones e hipotecas.';
+          thinkContext = { step: 'explore', event: 'pip_opened', cameFromSetup };
           break;
         }
         default:

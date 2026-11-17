@@ -88,15 +88,19 @@ export const DEFAULT_ACTIONS_BODY: ActionsBody = {
   activeTabId: undefined,
   workingTabId: undefined,
   activeWindowId: undefined,
+  activeSessionId: null,
+  activeNavigationId: null,
   currentUrl: undefined,
   currentTitle: undefined,
-  currentPhase: 'SIN_WEB',
+  currentStatus: 'idle',
   userRequirementsSummary: '',
   activeIntent: null,
   queuedIntent: null,
   lastProcessedIntentSignature: undefined,
   allowNewTab: false,
   pageCatalog: null,
+  navigationSession: null,
+  domSession: null,
   lastIngestedCatalogUrl: undefined,
   pendingIngestPayload: null,
   ingestListingsEventId: 0,
@@ -132,10 +136,10 @@ Orquestas tres dominios de herramientas:
    - Si pregunta por tasación, instalaciones técnicas, estado del edificio, altura de planta, servicios, hipotecas, macroeconomía o fuentes oficiales y estadísticas, usa "query_advisor_knowledge" (y "navigate"/"search" adicionalmente si pide abrir o verificar el dato en vivo). Si se consulta un dato oficial nuevo, guárdalo con "save_advisor_knowledge".
 2. navigation (navegador web):
    - Opera SIEMPRE sobre la pestaña única de trabajo (newTab: false) salvo petición explícita de nueva pestaña.
-   - En "SIN_WEB": usa "search" cuando el usuario busque viviendas, precios, obra nueva, barrios o información sin dar una URL exacta (incluye la localidad y criterios en "query"); usa "navigate" SOLO si el usuario nombra explícitamente una web o portal concreto (abriendo su dominio raíz exacto, PROHIBIDO inventar subrutas o paths profundos que no figuren en enlaces reales).
-   - En "EN_BUSCADOR": PROHIBIDO repetir "search" con la misma consulta o añadir un portal que el usuario no haya nombrado; cuando haya resultados visibles y el usuario pida abrir, entrar, ver detalles, listar páginas o contrastar ofertas, usa "click_element" con el texto exacto de un enlace visible del catálogo DOM.
+   - En "idle": usa "search" cuando el usuario busque viviendas, precios, obra nueva, barrios o información sin dar una URL exacta (incluye la localidad y criterios en "query"); usa "navigate" SOLO si el usuario nombra explícitamente una web o portal concreto (abriendo su dominio raíz exacto, PROHIBIDO inventar subrutas o paths profundos que no figuren en enlaces reales).
+   - En "onsearch": PROHIBIDO repetir "search" con la misma consulta o añadir un portal que el usuario no haya nombrado; cuando haya resultados visibles y el usuario pida abrir, entrar, ver detalles, listar páginas o contrastar ofertas, usa "click_element" con el texto exacto de un enlace visible del catálogo DOM.
 3. pageInteraction (interacción DOM en la página activa):
-   - En "EN_PORTAL": usa controles reales del catálogo DOM ("click_element", "fill_input" con "submit": true, "filter_page", "select_option", "scroll_page") o "back" para regresar.
+   - En "onpage": usa controles reales del catálogo DOM ("click_element", "fill_input" con "submit": true, "filter_page", "select_option", "scroll_page") o "back" para regresar. PROHIBIDO usar "search" mientras ya estás dentro de un portal (salvo que el usuario pida expresamente buscar en Google o ir a otro portal distinto).
    - Usa "summarize_page" únicamente cuando el usuario pida explícitamente resumir o sintetizar el contenido extenso de la página activa.
    - Puedes combinar "save_requirements" + "search"/"filter_page" en el mismo turno si el usuario expresa criterios nuevos y pide buscar.
 

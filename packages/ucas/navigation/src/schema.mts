@@ -1,10 +1,6 @@
 import { z } from 'zod';
 
-export const navigationPhaseSchema = z.enum([
-  'SIN_WEB',
-  'EN_BUSCADOR',
-  'EN_PORTAL',
-]);
+export const navigationSessionStatusSchema = z.enum(['idle', 'onsearch', 'onpage']);
 
 export const navigationHistoryEntrySchema = z.object({
   id: z.string().min(1),
@@ -27,15 +23,28 @@ export const navigationTabSummarySchema = z.object({
   status: z.string().optional(),
 });
 
+export const navigationSessionHistoryItemSchema = z.object({
+  url: z.string(),
+  title: z.string(),
+  timestamp: z.number(),
+});
+
 export const navigationSessionSchema = z.object({
+  sessionId: z.string().nullable().optional(),
+  status: navigationSessionStatusSchema,
+  tabId: z.number().int().nullable().optional(),
+  windowId: z.number().int().nullable().optional(),
+  url: z.string().optional(),
+  title: z.string().optional(),
+  domSessionId: z.string().nullable().optional(),
+  history: z.array(navigationSessionHistoryItemSchema).default([]),
   activeTabId: z.number().int().optional(),
   workingTabId: z.number().int().optional(),
   activeWindowId: z.number().int().optional(),
   currentUrl: z.string().optional(),
   currentTitle: z.string().optional(),
   currentDomain: z.string().optional(),
-  phase: navigationPhaseSchema.optional(),
-  status: z.enum(['loading', 'complete']).optional(),
+  tabStatus: z.enum(['loading', 'complete']).optional(),
   openTabsCount: z.number().int(),
   historyCount: z.number().int(),
   timestamp: z.number(),
@@ -53,12 +62,15 @@ export const navigationOpenedSchema = z.object({
 });
 
 export const navigationChangedSchema = z.object({
-  url: z.string().min(1),
+  url: z.string(),
   title: z.string(),
   timestamp: z.number(),
   tabId: z.number().int(),
   windowId: z.number().int(),
-  status: z.literal('complete'),
+  status: z.enum(['complete', 'left', 'closed']),
+  eventType: z.enum(['navigated', 'tab-switched', 'tab-left', 'tab-closed']).optional(),
+  previousTabId: z.number().int().optional(),
+  previousUrl: z.string().optional(),
 });
 
 export const navigationGetDomSchema = z.object({
@@ -89,13 +101,13 @@ export const navigationHistoryClearedSchema = z.object({
 });
 
 export const navigationBodySchema = z.object({
+  sessionId: z.string().nullable().optional(),
   activeTabId: z.number().int().optional(),
   activeWindowId: z.number().int().optional(),
   workingTabId: z.number().int().optional(),
   currentUrl: z.string().optional(),
   currentTitle: z.string().optional(),
   currentDomain: z.string().optional(),
-  phase: navigationPhaseSchema.optional(),
   status: z.enum(['loading', 'complete']).optional(),
   history: z.array(navigationHistoryEntrySchema),
   openTabs: z.array(navigationTabSummarySchema),
@@ -110,6 +122,12 @@ export const navigationBodySchema = z.object({
   historyClearedEventId: z.number().int().optional(),
   sessionResultEventId: z.number().int().optional(),
   pendingEngineCommand: navigationPendingCommandSchema.optional(),
+  pendingWindowFocus: z
+    .object({
+      windowId: z.number().int(),
+      sequenceId: z.number().int(),
+    })
+    .optional(),
   lastProcessedCallId: z.string().optional(),
   lastError: navigationErrorSchema.optional(),
   isExploring: z.boolean().optional(),
@@ -271,13 +289,13 @@ export const navigationToolDefinitionSchema = z.object({
   proposito: z.string().min(1),
 });
 
-export function inferNavigationPhaseFromUrl(url?: string): 'SIN_WEB' | 'EN_BUSCADOR' | 'EN_PORTAL' {
-  let phase: 'SIN_WEB' | 'EN_BUSCADOR' | 'EN_PORTAL' = 'SIN_WEB';
+export function inferNavigationStatusFromUrl(url?: string): 'idle' | 'onsearch' | 'onpage' {
+  let status: 'idle' | 'onsearch' | 'onpage' = 'idle';
   if (url && (url.startsWith('http://') || url.startsWith('https://'))) {
     const isSearch = /https?:\/\/(?:www\.)?(?:google\.|bing\.|duckduckgo\.|search\.yahoo\.)/i.test(url);
-    phase = isSearch ? 'EN_BUSCADOR' : 'EN_PORTAL';
+    status = isSearch ? 'onsearch' : 'onpage';
   }
-  return phase;
+  return status;
 }
 
 export function extractDomainFromUrl(url?: string): string | undefined {

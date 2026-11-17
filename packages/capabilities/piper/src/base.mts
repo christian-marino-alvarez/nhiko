@@ -93,6 +93,7 @@ export class Piper extends Capability<PiperBody> {
   private static phonemizeCallCount = 0;
   private static preloadPromise: Promise<void> | null = null;
   private static readonly voiceSessionCache: Map<string, CachedVoiceSession> = new Map();
+  private static readonly voiceSessionPending: Map<string, Promise<CachedVoiceSession>> = new Map();
   private static activeAudioContext: AudioContext | null = null;
   private static masterGainNode: GainNode | null = null;
   private static dspInputNode: GainNode | null = null;
@@ -372,32 +373,44 @@ export class Piper extends Capability<PiperBody> {
     const cached = Piper.voiceSessionCache.get(descriptor.id);
     if (cached) return cached;
 
-    console.log(`[Piper] 📥 Inicializando sesión ONNX para voz "${descriptor.name}" (${descriptor.id})...`);
+    const pending = Piper.voiceSessionPending.get(descriptor.id);
+    if (pending) return pending;
 
-    const [onnxBuffer, configBuffer] = await Promise.all([
-      Piper.fetchBundled(PIPER_ASSETS_PATH + descriptor.onnxFile),
-      Piper.fetchBundled(PIPER_ASSETS_PATH + descriptor.configFile),
-    ]);
+    const loadPromise = (async (): Promise<CachedVoiceSession> => {
+      console.log(`[Piper] 📥 Inicializando sesión ONNX para voz "${descriptor.name}" (${descriptor.id})...`);
 
-    const configText = new TextDecoder('utf-8').decode(configBuffer);
-    const config = JSON.parse(configText);
+      const [onnxBuffer, configBuffer] = await Promise.all([
+        Piper.fetchBundled(PIPER_ASSETS_PATH + descriptor.onnxFile),
+        Piper.fetchBundled(PIPER_ASSETS_PATH + descriptor.configFile),
+      ]);
 
-    ort.env.wasm.wasmPaths = Piper.assetUrl(ORT_WASM_PATH);
-    ort.env.wasm.numThreads = 1;
-    ort.env.wasm.proxy = false;
+      const configText = new TextDecoder('utf-8').decode(configBuffer);
+      const config = JSON.parse(configText);
 
-    const sessionOptions: any = {
-      executionProviders: ['wasm'],
-      graphOptimizationLevel: 'all',
-    };
+      ort.env.wasm.wasmPaths = Piper.assetUrl(ORT_WASM_PATH);
+      ort.env.wasm.numThreads = 1;
+      ort.env.wasm.proxy = false;
 
-    const session = await ort.InferenceSession.create(new Uint8Array(onnxBuffer), sessionOptions);
+      const sessionOptions: any = {
+        executionProviders: ['wasm'],
+        graphOptimizationLevel: 'all',
+      };
 
-    const punct = this.resolveModelPunctuation(config);
-    const voiceSession: CachedVoiceSession = { session, config, punct };
-    Piper.voiceSessionCache.set(descriptor.id, voiceSession);
-    console.log(`[Piper] ✅ Sesión ONNX lista para voz "${descriptor.name}".`);
-    return voiceSession;
+      const session = await ort.InferenceSession.create(new Uint8Array(onnxBuffer), sessionOptions);
+
+      const punct = this.resolveModelPunctuation(config);
+      const voiceSession: CachedVoiceSession = { session, config, punct };
+      Piper.voiceSessionCache.set(descriptor.id, voiceSession);
+      console.log(`[Piper] ✅ Sesión ONNX lista para voz "${descriptor.name}".`);
+      return voiceSession;
+    })();
+
+    Piper.voiceSessionPending.set(descriptor.id, loadPromise);
+    try {
+      return await loadPromise;
+    } finally {
+      Piper.voiceSessionPending.delete(descriptor.id);
+    }
   }
 
   private resolveModelPunctuation(config: any): ModelPunctuationTokens {

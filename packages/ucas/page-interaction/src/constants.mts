@@ -6,6 +6,8 @@ export const DEFAULT_PAGE_INTERACTION_BODY: PageInteractionBody = {
   status: 'idle',
   lastCatalog: undefined,
   catalogEventId: 0,
+  lastDomSession: null,
+  domSessionEventId: 0,
   lastActionResult: undefined,
   resultEventId: 0,
   pendingDomCommand: undefined,

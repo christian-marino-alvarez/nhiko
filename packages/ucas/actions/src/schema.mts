@@ -10,6 +10,9 @@ export const actionIntentDomainSchema = z.enum([
 
 export const actionIntentPayloadSchema = z.object({
   domain: actionIntentDomainSchema.optional(),
+  sessionId: z.string().nullable().optional(),
+  navigationId: z.string().nullable().optional(),
+  purpose: z.string().optional(),
   proposito: z.string(),
   intencion: z.string(),
   context: z.string(),
@@ -18,9 +21,15 @@ export const actionIntentPayloadSchema = z.object({
 
 export const dispatchedActionSchema = z.object({
   callId: z.string(),
+  sessionId: z.string().nullable().optional(),
+  navigationId: z.string().nullable().optional(),
   domain: z.enum(['navigation', 'page_interaction', 'user_data']),
   name: z.string(),
   args: z.record(z.string(), z.unknown()),
+});
+
+export const sessionActionSchema = dispatchedActionSchema.extend({
+  timestamp: z.number(),
 });
 
 export const actionExecutionResultSchema = z.object({
@@ -46,15 +55,19 @@ export const actionsBodySchema = z.object({
   activeTabId: z.number().int().optional(),
   workingTabId: z.number().int().optional(),
   activeWindowId: z.number().int().optional(),
+  activeSessionId: z.string().nullable().optional(),
+  activeNavigationId: z.string().nullable().optional(),
   currentUrl: z.string().optional(),
   currentTitle: z.string().optional(),
-  currentPhase: z.enum(['SIN_WEB', 'EN_BUSCADOR', 'EN_PORTAL']),
+  currentStatus: z.enum(['idle', 'onsearch', 'onpage']),
   userRequirementsSummary: z.string(),
   activeIntent: actionIntentPayloadSchema.nullable(),
   queuedIntent: actionIntentPayloadSchema.nullable(),
   lastProcessedIntentSignature: z.string().optional(),
   allowNewTab: z.boolean(),
   pageCatalog: z.record(z.string(), z.unknown()).nullable(),
+  navigationSession: z.record(z.string(), z.unknown()).nullable().optional(),
+  domSession: z.record(z.string(), z.unknown()).nullable().optional(),
   lastIngestedCatalogUrl: z.string().optional(),
   pendingIngestPayload: z.record(z.string(), z.unknown()).nullable(),
   ingestListingsEventId: z.number().int(),

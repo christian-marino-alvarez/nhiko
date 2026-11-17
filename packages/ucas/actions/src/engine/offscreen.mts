@@ -34,6 +34,7 @@ import type {
 import {
   SignalType as DomSignalType,
   type DomChangedPayload,
+  type DomSession,
 } from '@nhiko/capability-dom/types';
 import {
   formatPageCatalogForPrompt,
@@ -43,7 +44,7 @@ import { DEFAULT_NAVIGATION_TOOLS } from '@nhiko/uca-navigation/constants';
 import {
   isConversationalNonNavigationIntent,
   isExplicitNewTabRequest,
-  inferNavigationPhaseFromUrl,
+  inferNavigationStatusFromUrl,
 } from '@nhiko/uca-navigation/schema';
 import {
   SignalType as NavigationSignalType,
@@ -261,15 +262,15 @@ export class OffscreenActionsUca extends BaseActionsUca {
   }
 
   private resolvePhaseDescription(currentUrl?: string): string {
-    let phaseDesc: string;
+    let statusDesc: string;
     if (!this.isHttpUrl(currentUrl)) {
-      phaseDesc = 'SIN_WEB (abrir 1 pestaña única con navigate o search si aplica navegación)';
+      statusDesc = 'idle (abrir 1 pestaña única con navigate o search si aplica navegación)';
     } else if (this.isSearchEngineUrl(currentUrl)) {
-      phaseDesc = 'EN_BUSCADOR (usa click_element en resultado visible o search solo si cambia la consulta)';
+      statusDesc = 'onsearch (usa click_element en resultado visible o search solo si cambia la consulta)';
     } else {
-      phaseDesc = 'EN_PORTAL (usa pageInteraction sobre controles reales del DOM o back)';
+      statusDesc = 'onpage (usa pageInteraction sobre controles reales del DOM o back)';
     }
-    return phaseDesc;
+    return statusDesc;
   }
 
   private buildActionsInferConstraint(
@@ -322,6 +323,8 @@ export class OffscreenActionsUca extends BaseActionsUca {
     const catalog = rawUrl
       ? (this.body?.pageCatalog as PageActionCatalog | undefined)
       : undefined;
+    const navSession = this.body?.navigationSession as NavigationSession | null | undefined;
+    const domSession = this.body?.domSession as DomSession | null | undefined;
     const reqSummary = this.body?.userRequirementsSummary || 'Sin requisitos guardados aún';
 
     const lines: string[] = [
@@ -334,12 +337,38 @@ export class OffscreenActionsUca extends BaseActionsUca {
       `PERFIL / REQUISITOS ACTIVOS DEL USUARIO (userData):`,
       `- ${reqSummary}`,
       ``,
-      `SESIÓN DE NAVEGACIÓN:`,
-      `- Fase actual: ${phaseDesc}`,
-      `- Pestaña de trabajo: ${typeof workingTab === 'number' ? workingTab : 'se creará si navegas'}`,
+      `SESIÓN DE NAVEGACIÓN (RAG):`,
+      `- Estado: ${navSession?.status ?? (rawUrl ? (this.isSearchEngineUrl(rawUrl) ? 'onsearch' : 'onpage') : 'idle')} (${phaseDesc})`,
+      `- Pestaña de trabajo: ${typeof workingTab === 'number' ? workingTab : 'se creará si navegas'}${typeof navSession?.windowId === 'number' ? ` | Ventana: ${navSession.windowId}` : ''}`,
       `- URL activa: ${currentUrl}`,
       ...(currentTitle ? [`- Título activo: ${currentTitle}`] : []),
+      ...(navSession?.domSessionId ? [`- domSessionId: ${navSession.domSessionId}`] : []),
+      ...(navSession?.history && navSession.history.length > 0
+        ? [
+            `- Historial reciente: ${navSession.history
+              .slice(0, 5)
+              .map((h) => `"${h.title || h.url}" (${h.url})`)
+              .join(' -> ')}`,
+          ]
+        : []),
     ];
+
+    if (domSession && rawUrl && domSession.url === rawUrl) {
+      const menuTxt = (domSession.menu ?? [])
+        .slice(0, 8)
+        .map((m) => `"${m.text}"`)
+        .join(', ');
+      const historyTxt = (domSession.historyActions ?? [])
+        .slice(-5)
+        .map((a) => `${a.tool}(${JSON.stringify(a.args ?? {})})=${a.success ? 'ok' : 'fail'}`)
+        .join(' | ');
+      lines.push(
+        ``,
+        `SESIÓN DOM ACTIVA (RAG id=${domSession.id}):`,
+        ...(menuTxt ? [`- Menú de navegación: ${menuTxt}`] : []),
+        ...(historyTxt ? [`- Acciones ya ejecutadas en esta página (NO repetir): ${historyTxt}`] : []),
+      );
+    }
 
     if (catalog?.url && this.isHttpUrl(catalog.url)) {
       lines.push('', formatPageCatalogForPrompt(catalog));
@@ -453,6 +482,67 @@ export class OffscreenActionsUca extends BaseActionsUca {
             : action,
         );
       }
+
+      const currentHost = this.extractHost(currentUrl).replace(/^www\./, '');
+      const currentBrand = currentHost.split('.')[0] ?? '';
+      const wantsSearchEngine = /\b(google|buscador)\b/i.test(joinedIntent);
+
+      webActions = webActions.map((action) => {
+        if (action.name === 'search' && hasInteractiveCatalog && !wantsSearchEngine) {
+          const portalArg = String(action.args?.portal ?? '').trim().toLowerCase().replace(/^www\./, '');
+          const isSamePortalOrEmpty =
+            !portalArg ||
+            (currentBrand.length >= 3 && (portalArg.includes(currentBrand) || currentHost.includes(portalArg)));
+          if (isSamePortalOrEmpty) {
+            const clickableMatch = catalog?.clickable?.find((c) => {
+              const t = (c ?? '').trim().toLowerCase();
+              return (
+                t.length >= 3 &&
+                !/^(denegar|permitir|consentimiento|detalles|acerca|cookie|es|en)$/i.test(t) &&
+                /\b(ver viviendas|viviendas|promociones|buscar|pisos|ofertas|casas|hogares)\b/i.test(t)
+              );
+            });
+            const linkMatch = catalog?.links?.find((l) => {
+              const t = (l.text ?? '').trim();
+              const lower = t.toLowerCase();
+              return (
+                t.length >= 5 &&
+                !/^(cookie|es|en|corporate|noticias|contactar|aviso|privacidad)/i.test(lower) &&
+                (/\b(homes|promocion|vivienda|piso|obra nueva)\b/i.test(lower) ||
+                  (l.href && this.extractHost(l.href).includes(currentBrand)))
+              );
+            });
+            if (clickableMatch?.trim()) {
+              return {
+                callId: action.callId,
+                domain: 'page_interaction',
+                name: 'click_element',
+                args: {
+                  text: clickableMatch.trim(),
+                },
+              };
+            }
+            if (linkMatch?.text) {
+              return {
+                callId: action.callId,
+                domain: 'page_interaction',
+                name: 'click_element',
+                args: {
+                  text: linkMatch.text.trim(),
+                  ...(linkMatch.href ? { selector: linkMatch.href } : {}),
+                },
+              };
+            }
+            return {
+              callId: action.callId,
+              domain: 'page_interaction',
+              name: 'scroll_page',
+              args: { direction: 'down' },
+            };
+          }
+        }
+        return action;
+      });
 
       webActions = webActions.filter((action) => {
         let allowed = true;
@@ -655,6 +745,7 @@ export class OffscreenActionsUca extends BaseActionsUca {
     this.handleLegacyNavigationGetDomStorageChanged(signal as any);
     this.handlePageInteractionCatalogStorageChanged(signal as any);
     this.handleDomActionsStorageChanged(signal as any);
+    this.handleDomSessionStorageChanged(signal as any);
   }
 
   @onStorageChanged<boolean | { exploring?: boolean }>('navigation.exploring')
@@ -704,17 +795,33 @@ export class OffscreenActionsUca extends BaseActionsUca {
   }
 
   public override handleIntent(signal: Signal<ActionIntentPayload>): void {
-    const intent = this.extractPayload<ActionIntentPayload>(signal?.value);
+    const rawIntent = this.extractPayload<ActionIntentPayload>(signal?.value);
+    const resolvedPurpose = (rawIntent?.purpose ?? rawIntent?.proposito ?? rawIntent?.intencion ?? '').trim();
+    const intent: ActionIntentPayload | undefined = rawIntent
+      ? {
+          ...rawIntent,
+          purpose: resolvedPurpose,
+          proposito: rawIntent.proposito ?? resolvedPurpose,
+          intencion: rawIntent.intencion ?? resolvedPurpose,
+          context: rawIntent.context ?? '',
+        }
+      : undefined;
     let patch: Partial<ActionsBody> | undefined;
     let preInspectSig: string | undefined;
 
-    if (intent?.intencion?.trim()) {
+    if (intent && resolvedPurpose) {
       const domains = classifyActionIntentDomains(intent);
       const isConversationalOnly =
         !domains.includeUserData && isConversationalNonNavigationIntent(intent);
 
       if (!isConversationalOnly) {
-        const signature = `${intent.domain ?? ''}|${intent.proposito}|${intent.intencion}|${intent.context}|${intent.timestamp ?? 0}`;
+        const signature = `${intent.domain ?? ''}|${resolvedPurpose}|${intent.context}|${intent.timestamp ?? 0}`;
+        const resolvedSessionId = intent.sessionId ?? this.body?.activeSessionId ?? null;
+        const resolvedNavigationId =
+          intent.navigationId ??
+          (this.body?.navigationSession as { domSessionId?: string | null } | null)?.domSessionId ??
+          this.body?.activeNavigationId ??
+          null;
         if (signature !== this.body?.lastProcessedIntentSignature) {
           const allowNewTab = isExplicitNewTabRequest(intent);
           const currentUrl = this.body?.currentUrl ?? '';
@@ -727,7 +834,7 @@ export class OffscreenActionsUca extends BaseActionsUca {
 
           const workingTab = this.body?.workingTabId ?? this.body?.activeTabId ?? 'new';
           console.log(
-            `[ActionsWorkflow] 1. INTENT | fase=${this.body?.currentPhase ?? 'SIN_WEB'} | tab=${workingTab} | domains=${JSON.stringify(domains)} | intencion="${intent.intencion}"`,
+            `[ActionsWorkflow] 1. INTENT | status=${this.body?.currentStatus ?? 'idle'} | tab=${workingTab} | sessionId=${resolvedSessionId ?? 'none'} | navId=${resolvedNavigationId ?? 'none'} | purpose="${resolvedPurpose}"`,
           );
 
           if (needsInitialDomForPage) {
@@ -737,12 +844,16 @@ export class OffscreenActionsUca extends BaseActionsUca {
             patch = {
               lastProcessedIntentSignature: signature,
               activeIntent: intent,
+              activeSessionId: resolvedSessionId,
+              activeNavigationId: resolvedNavigationId,
               allowNewTab,
               preInferInspectPending: true,
               pendingInferConstraint: this.buildActionsInferConstraint(intent, allowNewTab),
               domRefreshCallId: nextRefreshId,
               pendingDomRefreshPayload: {
                 callId: `act_pre_inspect_${Date.now()}_${nextRefreshId}`,
+                sessionId: resolvedSessionId,
+                navigationId: resolvedNavigationId,
                 name: 'inspect_page',
                 args: typeof targetTabId === 'number' ? { tabId: targetTabId } : {},
                 tool: 'inspect_page',
@@ -756,6 +867,8 @@ export class OffscreenActionsUca extends BaseActionsUca {
             patch = {
               lastProcessedIntentSignature: signature,
               activeIntent: intent,
+              activeSessionId: resolvedSessionId,
+              activeNavigationId: resolvedNavigationId,
               allowNewTab,
               preInferInspectPending: false,
               queuedIntent: isReady ? null : intent,
@@ -797,7 +910,7 @@ export class OffscreenActionsUca extends BaseActionsUca {
         workingTabId: undefined,
         currentUrl: undefined,
         currentTitle: undefined,
-        currentPhase: 'SIN_WEB',
+        currentStatus: 'idle',
         pageCatalog: null,
         preInferInspectPending: false,
         queuedIntent: isReady ? null : activeIntent,
@@ -863,8 +976,10 @@ export class OffscreenActionsUca extends BaseActionsUca {
             workingTabId: undefined,
             currentUrl: undefined,
             currentTitle: undefined,
-            currentPhase: 'SIN_WEB',
+            currentStatus: 'idle',
             pageCatalog: null,
+            navigationSession: session as Record<string, unknown>,
+            domSession: null,
           };
         }
       } else if (!this.body?.currentUrl && session.currentUrl) {
@@ -874,8 +989,13 @@ export class OffscreenActionsUca extends BaseActionsUca {
           workingTabId: session.workingTabId ?? session.activeTabId,
           currentUrl: session.currentUrl,
           currentTitle: session.currentTitle,
-          currentPhase: session.phase ?? inferNavigationPhaseFromUrl(session.currentUrl),
+          currentStatus: session.status ?? inferNavigationStatusFromUrl(session.currentUrl),
+          navigationSession: session as Record<string, unknown>,
           pageCatalog: null,
+        };
+      } else {
+        patch = {
+          navigationSession: session as Record<string, unknown>,
         };
       }
     }
@@ -896,7 +1016,7 @@ export class OffscreenActionsUca extends BaseActionsUca {
         activeWindowId: changed.windowId,
         currentUrl: changed.url,
         currentTitle: changed.title,
-        currentPhase: inferNavigationPhaseFromUrl(changed.url),
+        currentStatus: inferNavigationStatusFromUrl(changed.url),
         ...(urlChanged ? { pageCatalog: null } : {}),
       });
     }
@@ -946,6 +1066,16 @@ export class OffscreenActionsUca extends BaseActionsUca {
     }
   }
 
+  @onStorageChanged<DomSession>(DomSignalType.SESSION)
+  private handleDomSessionStorageChanged(signal: Signal<DomSession>): void {
+    const session = signal?.value;
+    if (session && typeof session === 'object') {
+      this.updateDisposition({
+        domSession: session as Record<string, unknown>,
+      });
+    }
+  }
+
   @onStorageChanged<PageActionCatalog>(DomSignalType.ACTIONS)
   private handleDomActionsStorageChanged(signal: Signal<PageActionCatalog>): void {
     if (signal?.value) {
@@ -991,7 +1121,7 @@ export class OffscreenActionsUca extends BaseActionsUca {
           ...ingestPatch,
           currentUrl: catalog.url,
           currentTitle: catalog.title ?? this.body?.currentTitle,
-          currentPhase: inferNavigationPhaseFromUrl(catalog.url),
+          currentStatus: inferNavigationStatusFromUrl(catalog.url),
           ...(typeof catalog.tabId === 'number'
             ? { activeTabId: catalog.tabId, workingTabId: catalog.tabId }
             : {}),
@@ -1020,7 +1150,7 @@ export class OffscreenActionsUca extends BaseActionsUca {
           ...ingestPatch,
           currentUrl: catalog.url,
           currentTitle: catalog.title ?? this.body?.currentTitle,
-          currentPhase: inferNavigationPhaseFromUrl(catalog.url),
+          currentStatus: inferNavigationStatusFromUrl(catalog.url),
           pageCatalog: catalog as unknown as Record<string, unknown>,
           pendingDomRequest: null,
           pendingDomChangedPayload: domChanged as unknown as Record<string, unknown>,
@@ -1031,7 +1161,7 @@ export class OffscreenActionsUca extends BaseActionsUca {
           ...ingestPatch,
           currentUrl: catalog.url,
           currentTitle: catalog.title ?? this.body?.currentTitle,
-          currentPhase: inferNavigationPhaseFromUrl(catalog.url),
+          currentStatus: inferNavigationStatusFromUrl(catalog.url),
           pageCatalog: catalog as unknown as Record<string, unknown>,
         };
       }
@@ -1146,6 +1276,97 @@ export class OffscreenActionsUca extends BaseActionsUca {
     });
   }
 
+  private ensureRequirementsSaved(
+    actions: DispatchedAction[],
+    intent: ActionIntentPayload,
+  ): DispatchedAction[] {
+    let result = actions;
+    const alreadySaving = actions.some((a) => a.name === 'save_requirements');
+    if (!alreadySaving) {
+      const text = `${intent.intencion ?? ''} ${intent.context ?? ''}`;
+      const args: Record<string, unknown> = {};
+
+      if (/\b(alquiler|alquilar)\b/i.test(text)) {
+        args.operation = 'alquiler';
+      } else if (/\b(compra|comprar|venta)\b/i.test(text)) {
+        args.operation = 'compra';
+      }
+
+      const types: string[] = [];
+      if (/\bobra nueva\b/i.test(text)) types.push('Obra nueva');
+      if (/\bpisos?\b/i.test(text)) types.push('Piso');
+      if (/\b[aá]ticos?\b/i.test(text)) types.push('Ático');
+      if (/\bchalets?\b/i.test(text)) types.push('Chalet');
+      if (/\bcasas?\b/i.test(text)) types.push('Casa');
+      if (/\bestudios?\b/i.test(text)) types.push('Estudio');
+      if (types.length > 0) args.propertyTypes = types;
+
+      const parseNum = (raw: string): number => Number(raw.replace(/\./g, '').replace(/,/g, ''));
+      const rangeMatch = text.match(/(\d{2,3}(?:\.\d{3})+|\d{5,7})\s*(?:[-–a]|y)\s*(\d{2,3}(?:\.\d{3})+|\d{5,7})/i);
+      if (rangeMatch) {
+        args.minPrice = parseNum(rangeMatch[1]);
+        args.maxPrice = parseNum(rangeMatch[2]);
+      } else {
+        const maxMatch = text.match(/(?:hasta|m[aá]ximo|l[ií]mite|tope|menos de)\s*(?:de\s*)?(\d{2,3}(?:\.\d{3})+|\d{5,7})/i);
+        const minMatch = text.match(/(?:desde|m[ií]nimo|sobre|a partir de)\s*(?:de\s*)?(\d{2,3}(?:\.\d{3})+|\d{5,7})/i);
+        if (maxMatch) args.maxPrice = parseNum(maxMatch[1]);
+        if (minMatch) args.minPrice = parseNum(minMatch[1]);
+      }
+
+      const roomsMatch = text.match(/(\d+|dos|tres|cuatro|cinco)\s*(?:habitaciones|dormitorios|hab\.?)/i);
+      const wordToNum: Record<string, number> = { dos: 2, tres: 3, cuatro: 4, cinco: 5 };
+      if (roomsMatch) {
+        const val = wordToNum[roomsMatch[1].toLowerCase()] ?? Number(roomsMatch[1]);
+        if (val > 0) args.minRooms = val;
+      }
+
+      const bathMatch = text.match(/(\d+|un|uno|dos|tres|cuatro)\s*(?:ba[ñn]os?|aseos?)/i);
+      if (bathMatch) {
+        const val = wordToNum[bathMatch[1].toLowerCase()] ?? (bathMatch[1].toLowerCase().startsWith('un') ? 1 : Number(bathMatch[1]));
+        if (val > 0) args.minBathrooms = val;
+      }
+
+      const areaMatch = text.match(/(\d{2,4})\s*(?:m2|m²|metros)/i);
+      if (areaMatch) {
+        args.minAreaM2 = Number(areaMatch[1]);
+      }
+
+      const mustHave: string[] = [];
+      const extraChecks: Array<[RegExp, string]> = [
+        [/\bterraza\b/i, 'Terraza'],
+        [/\bgaraje|plaza de garaje\b/i, 'Garaje'],
+        [/\bascensor\b/i, 'Ascensor'],
+        [/\bpiscina\b/i, 'Piscina'],
+        [/\btrastero\b/i, 'Trastero'],
+        [/\bluminoso|vistas al sur|sur\b/i, 'Luminoso / Sur'],
+        [/\bpiso alto|sin bajos\b/i, 'Piso alto'],
+      ];
+      for (const [rx, label] of extraChecks) {
+        if (rx.test(text)) mustHave.push(label);
+      }
+      if (mustHave.length > 0) args.mustHave = mustHave;
+
+      const zoneTokens = (intent.context ?? '')
+        .split(/[,;]/)
+        .map((s) => s.trim())
+        .filter((s) => /^[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+(?:\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+)*$/.test(s));
+      if (zoneTokens.length > 0) args.zones = zoneTokens.slice(0, 5);
+
+      if (Object.keys(args).length > 0) {
+        result = [
+          {
+            callId: `act_req_${Date.now()}`,
+            domain: 'user_data',
+            name: 'save_requirements',
+            args,
+          },
+          ...actions,
+        ];
+      }
+    }
+    return result;
+  }
+
   private handleLlmResponse(signal: Signal): void {
     const payload = this.extractPayload<LlmResponseResult>(signal.value);
     const activeIntent = this.body?.activeIntent;
@@ -1156,7 +1377,8 @@ export class OffscreenActionsUca extends BaseActionsUca {
         payload.text,
         Boolean(this.body?.allowNewTab),
       );
-      const actions = this.guardActionsAgainstPhase(rawActions, activeIntent);
+      const guardedActions = this.guardActionsAgainstPhase(rawActions, activeIntent);
+      const actions = this.ensureRequirementsSaved(guardedActions, activeIntent);
       console.log(
         `[ActionsWorkflow] 2. PLAN | actions=${actions.map((a) => `${a.domain}:${a.name}(${JSON.stringify(a.args)})`).join(', ') || '[]'}`,
       );
@@ -1280,6 +1502,8 @@ export class OffscreenActionsUca extends BaseActionsUca {
         outSignal = UserDataSignalType.CALL;
         outPayload = {
           callId: action.callId,
+          sessionId: action.sessionId ?? this.body?.activeSessionId ?? null,
+          navigationId: action.navigationId ?? this.body?.activeNavigationId ?? null,
           name: action.name,
           args: enrichedArgs,
         };
@@ -1294,6 +1518,8 @@ export class OffscreenActionsUca extends BaseActionsUca {
           event: SignalType.CALL,
           value: {
             callId: action.callId,
+            sessionId: action.sessionId ?? this.body?.activeSessionId ?? null,
+            navigationId: action.navigationId ?? this.body?.activeNavigationId ?? null,
             domain: action.domain,
             name: action.name,
             args: effectiveArgs,

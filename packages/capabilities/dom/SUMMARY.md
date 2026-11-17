@@ -24,7 +24,8 @@
 - `SignalType.FILTERED` = `"dom.filtered"`
 - `SignalType.INSPECTED` = `"dom.inspected"`
 - `SignalType.SCROLLED` = `"dom.scrolled"`
-- `SignalType.ACTIONS` = `"dom.actions"` (catálogo estructurado de acciones disponibles en la página activa: `clickable`, `fillable`, `filters`, `listings`, `actions`, con `trigger?: 'inspect' | 'dom-action'`)
+- `SignalType.ACTIONS` = `"dom.actions"` (catálogo estructurado de acciones disponibles en la página activa: `clickable`, `fillable`, `filters`, `links`, `menu`, `listings`, `actions`, con `trigger?: 'inspect' | 'dom-action'`)
+- `SignalType.SESSION` = `"dom.session"` (sesión DOM persistida en `chrome.storage.local` bajo `'nhiko:dom:session'` con `{ id, tabId, url, title, links, menu, buttons, forms, filters, listings, historyActions, timestamp }`, enlazada con `NavigationSession.domSessionId`)
 - `SignalType.CHANGED` = `"dom.changed"` (objeto DOM consolidado `{ url, title, tabId, timestamp, forms, links, images, context, source }` con `context` resumido mediante `Summarizer` por `@nhiko/uca-actions`)
 - `SignalType.ERROR` = `"dom.error"`
 

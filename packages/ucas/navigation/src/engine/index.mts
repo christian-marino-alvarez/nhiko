@@ -18,6 +18,8 @@ import {
   NAVIGATION_STORAGE_KEY,
   KNOWN_REAL_ESTATE_PORTAL_URLS,
 } from '../constants.mts';
+
+const NAVIGATION_SESSION_STORAGE_KEY = 'nhiko:navigation:session';
 import {
   SignalType,
   type NavigationBody,
@@ -63,7 +65,7 @@ import {
   navigationGetWindowsSchema,
   navigationGetHistorySchema,
   extractDomainFromUrl,
-  inferNavigationPhaseFromUrl,
+  inferNavigationStatusFromUrl,
 } from '../schema.mts';
 
 export class EngineNavigationUca extends BaseNavigationUca {
@@ -180,13 +182,30 @@ export class EngineNavigationUca extends BaseNavigationUca {
   }
 
   protected override async onReady(): Promise<void> {
-    const savedHistory = await this.restorePersistedHistory();
-    const isExploring = await this.restoreExploringSessionFlag();
+    const [savedHistory, savedSession, isExploring] = await Promise.all([
+      this.restorePersistedHistory(),
+      this.restorePersistedSession(),
+      this.restoreExploringSessionFlag(),
+    ]);
     this.updateDisposition({
       ...(savedHistory ? { history: savedHistory } : {}),
+      ...(savedSession ? { lastSessionSnapshot: savedSession } : {}),
       ...(isExploring ? { isExploring: true } : {}),
       windowLifecycleSyncAt: Date.now(),
     });
+  }
+
+  private async restorePersistedSession(): Promise<NavigationSession | undefined> {
+    let restored: NavigationSession | undefined;
+    try {
+      const saved = await storage.get<NavigationSession>(NAVIGATION_SESSION_STORAGE_KEY);
+      if (saved && typeof saved === 'object' && typeof saved.status === 'string') {
+        restored = saved;
+      }
+    } catch {
+      restored = undefined;
+    }
+    return restored;
   }
 
   private async restorePersistedHistory(): Promise<NavigationHistoryEntry[] | undefined> {
@@ -214,21 +233,51 @@ export class EngineNavigationUca extends BaseNavigationUca {
     return isExploring;
   }
 
+  private computeDomSessionId(tabId?: number, url?: string): string | null {
+    if (!tabId || !url || !/^https?:\/\//i.test(url)) {
+      return null;
+    }
+    let hash = 0;
+    for (let i = 0; i < url.length; i++) {
+      hash = (hash * 31 + url.charCodeAt(i)) | 0;
+    }
+    return `dom-${tabId}-${(hash >>> 0).toString(36)}`;
+  }
+
   private buildSessionSnapshot(
-    overrides: Partial<NavigationSession>,
+    overrides: Partial<NavigationSession> & { tabStatus?: 'loading' | 'complete' },
     historyCount: number,
     timestamp: number,
   ): NavigationSession {
-    const url = overrides.currentUrl;
+    const url = overrides.url ?? overrides.currentUrl;
+    const title = overrides.title ?? overrides.currentTitle;
+    const tabId = overrides.tabId ?? overrides.activeTabId ?? overrides.workingTabId ?? null;
+    const windowId = overrides.windowId ?? overrides.activeWindowId ?? null;
+    const status: NavigationSession['status'] = inferNavigationStatusFromUrl(url);
+    const history = (this.body?.history ?? [])
+      .slice(0, 20)
+      .map((entry) => ({
+        url: entry.url,
+        title: entry.title ?? '',
+        timestamp: entry.timestamp,
+      }));
+
     return {
+      sessionId: this.body?.sessionId ?? this.body?.lastSessionSnapshot?.sessionId ?? null,
+      status,
+      tabId,
+      windowId,
+      url,
+      title,
+      domSessionId: this.computeDomSessionId(tabId ?? undefined, url),
+      history,
       activeTabId: overrides.activeTabId,
       workingTabId: overrides.workingTabId,
       activeWindowId: overrides.activeWindowId,
       currentUrl: url,
-      currentTitle: overrides.currentTitle,
+      currentTitle: title,
       currentDomain: extractDomainFromUrl(url),
-      phase: inferNavigationPhaseFromUrl(url),
-      status: overrides.status,
+      tabStatus: overrides.tabStatus,
       openTabsCount: overrides.openTabsCount ?? 0,
       historyCount,
       timestamp,
@@ -238,6 +287,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
   @onDispositionChanged('lastSessionSnapshot')
   public handleSessionSnapshotChanged(snapshot?: NavigationSession): void {
     if (snapshot) {
+      void storage.set(NAVIGATION_SESSION_STORAGE_KEY, snapshot);
       this.pulse('communication.set', {
         event: SignalType.SESSION,
         value: snapshot,
@@ -302,6 +352,15 @@ export class EngineNavigationUca extends BaseNavigationUca {
   ): void {
     if (cmd) {
       this.pulse(cmd.signal, cmd.payload);
+    }
+  }
+
+  @onDispositionChanged('pendingWindowFocus')
+  public handlePendingWindowFocusChanged(
+    focus?: { windowId: number; sequenceId: number },
+  ): void {
+    if (focus && typeof focus.windowId === 'number' && focus.windowId > 0) {
+      this.pulse('windows.update', { windowId: focus.windowId, focused: true });
     }
   }
 
@@ -384,6 +443,19 @@ export class EngineNavigationUca extends BaseNavigationUca {
     }
   }
 
+  private buildWindowFocusPatch(tabId?: number): Partial<NavigationBody> {
+    const body = this.body ?? DEFAULT_NAVIGATION_BODY;
+    const matchedTab =
+      typeof tabId === 'number'
+        ? body.openTabs.find((t: NavigationTabSummary) => t.tabId === tabId)
+        : undefined;
+    const windowId = matchedTab?.windowId ?? body.activeWindowId;
+    const nextSeq = (body.pendingWindowFocus?.sequenceId ?? 0) + 1;
+    return typeof windowId === 'number' && windowId > 0
+      ? { pendingWindowFocus: { windowId, sequenceId: nextSeq } }
+      : {};
+  }
+
   private queueEngineCommand(
     signalName: string,
     payload: Record<string, unknown>,
@@ -412,11 +484,16 @@ export class EngineNavigationUca extends BaseNavigationUca {
     url: string,
     title: string | undefined,
     timestamp: number,
+    extra?: {
+      eventType?: 'navigated' | 'tab-switched' | 'tab-left' | 'tab-closed';
+      previousTabId?: number;
+      previousUrl?: string;
+    },
   ): Partial<NavigationBody> {
     const body = this.body ?? DEFAULT_NAVIGATION_BODY;
     const resolvedWindowId = windowId ?? body.activeWindowId ?? 0;
     const resolvedTitle = title ?? '';
-    const key = `${tabId}|${url}|${resolvedTitle}`;
+    const key = `${tabId}|${url}|${resolvedTitle}|${extra?.eventType ?? 'navigated'}`;
     const lastTs = body.lastNavigationChanged?.timestamp ?? 0;
     const isDuplicate = key === body.lastNavigationChangedKey && timestamp - lastTs < 600;
 
@@ -431,6 +508,9 @@ export class EngineNavigationUca extends BaseNavigationUca {
             tabId,
             windowId: resolvedWindowId,
             status: 'complete',
+            ...(extra?.eventType ? { eventType: extra.eventType } : {}),
+            ...(typeof extra?.previousTabId === 'number' ? { previousTabId: extra.previousTabId } : {}),
+            ...(extra?.previousUrl ? { previousUrl: extra.previousUrl } : {}),
           },
         };
   }
@@ -484,7 +564,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
             activeWindowId: activeTab.windowId,
             currentUrl: activeTab.url,
             currentTitle: activeTab.title,
-            status: isTabComplete ? 'complete' : 'loading',
+            tabStatus: isTabComplete ? 'complete' : 'loading',
             openTabsCount: webTabs.length,
           },
           body.history.length,
@@ -508,7 +588,6 @@ export class EngineNavigationUca extends BaseNavigationUca {
           currentUrl: snapshot.currentUrl,
           currentTitle: snapshot.currentTitle,
           currentDomain: snapshot.currentDomain,
-          phase: snapshot.phase,
           lastSessionSnapshot: snapshot,
           ...changedPatch,
         };
@@ -528,7 +607,6 @@ export class EngineNavigationUca extends BaseNavigationUca {
           currentUrl: undefined,
           currentTitle: undefined,
           currentDomain: undefined,
-          phase: 'SIN_WEB',
           lastSessionSnapshot: emptySnapshot,
         };
       }
@@ -606,7 +684,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
             activeWindowId: resolvedWinId,
             currentUrl: matched.url,
             currentTitle: matched.title ?? body.currentTitle,
-            status: isTabComplete ? 'complete' : 'loading',
+            tabStatus: isTabComplete ? 'complete' : 'loading',
             openTabsCount: webCount,
           },
           body.history.length,
@@ -619,6 +697,11 @@ export class EngineNavigationUca extends BaseNavigationUca {
               matched.url,
               matched.title ?? body.currentTitle,
               now,
+              {
+                eventType: body.activeTabId !== tabId ? 'tab-switched' : 'navigated',
+                previousTabId: body.activeTabId,
+                previousUrl: body.currentUrl,
+              },
             )
           : {};
 
@@ -630,15 +713,52 @@ export class EngineNavigationUca extends BaseNavigationUca {
           currentUrl: snapshot.currentUrl,
           currentTitle: snapshot.currentTitle,
           currentDomain: snapshot.currentDomain,
-          phase: snapshot.phase,
           lastSessionSnapshot: snapshot,
           ...changedPatch,
         };
       } else {
+        const now = Date.now();
+        const resolvedWinId = windowId ?? matched?.windowId ?? body.activeWindowId ?? 0;
+        const leftActiveWebTab =
+          typeof body.activeTabId === 'number' &&
+          body.activeTabId !== tabId &&
+          Boolean(body.currentUrl && this.isWebTab({ url: body.currentUrl }));
+        const snapshot = this.buildSessionSnapshot(
+          {
+            activeTabId: tabId,
+            workingTabId: body.workingTabId,
+            activeWindowId: resolvedWinId,
+            currentUrl: body.currentUrl,
+            currentTitle: body.currentTitle,
+            tabStatus: undefined,
+            openTabsCount: updatedTabs.filter(
+              (t) => this.isWebTab({ url: t.url }) && !this.isInternalOrProtectedUrl(t.url),
+            ).length,
+          },
+          body.history.length,
+          now,
+        );
         patch = {
           openTabs: updatedTabs,
           activeTabId: tabId,
-          activeWindowId: windowId ?? matched?.windowId ?? body.activeWindowId,
+          activeWindowId: resolvedWinId,
+          lastSessionSnapshot: snapshot,
+          ...(leftActiveWebTab
+            ? {
+                lastNavigationChangedKey: `${tabId}|left|${now}`,
+                lastNavigationChanged: {
+                  url: matched?.url ?? '',
+                  title: matched?.title ?? '',
+                  timestamp: now,
+                  tabId,
+                  windowId: resolvedWinId,
+                  status: 'left' as const,
+                  eventType: 'tab-left' as const,
+                  previousTabId: body.activeTabId,
+                  previousUrl: body.currentUrl,
+                },
+              }
+            : {}),
         };
       }
       this.updateDisposition(patch);
@@ -807,7 +927,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
           activeWindowId: effectiveTab?.windowId ?? body.activeWindowId,
           currentUrl: effectiveTab?.url,
           currentTitle: effectiveTab?.title,
-          status: effectiveTab
+          tabStatus: effectiveTab
             ? effectiveTab.status === 'loading'
               ? 'loading'
               : 'complete'
@@ -818,6 +938,8 @@ export class EngineNavigationUca extends BaseNavigationUca {
         now,
       );
 
+      const closedWasActiveOrWorking = body.activeTabId === tabId || body.workingTabId === tabId;
+
       this.updateDisposition({
         openTabs: nextTabs,
         workingTabId: nextWorkingTabId,
@@ -825,8 +947,23 @@ export class EngineNavigationUca extends BaseNavigationUca {
         currentUrl: snapshot.currentUrl,
         currentTitle: snapshot.currentTitle,
         currentDomain: snapshot.currentDomain,
-        phase: snapshot.phase,
         lastSessionSnapshot: snapshot,
+        ...(closedWasActiveOrWorking
+          ? {
+              lastNavigationChangedKey: `${tabId}|closed|${now}`,
+              lastNavigationChanged: {
+                url: effectiveTab?.url ?? '',
+                title: effectiveTab?.title ?? '',
+                timestamp: now,
+                tabId: effectiveTab?.tabId ?? tabId,
+                windowId: effectiveTab?.windowId ?? body.activeWindowId ?? 0,
+                status: effectiveTab ? ('complete' as const) : ('closed' as const),
+                eventType: 'tab-closed' as const,
+                previousTabId: tabId,
+                previousUrl: body.currentUrl,
+              },
+            }
+          : {}),
       });
     }
   }
@@ -942,7 +1079,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
         activeWindowId: windowId ?? body.activeWindowId,
         currentUrl: effectiveCurrentUrl,
         currentTitle: isActiveTab ? title : body.currentTitle,
-        status: 'complete',
+        tabStatus: 'complete',
         openTabsCount: Math.max(1, webTabsCount),
       },
       capped.length,
@@ -965,7 +1102,6 @@ export class EngineNavigationUca extends BaseNavigationUca {
       currentUrl: sessionSnapshot.currentUrl,
       currentTitle: sessionSnapshot.currentTitle,
       currentDomain: sessionSnapshot.currentDomain,
-      phase: sessionSnapshot.phase,
       lastRecordedEntry: entry,
       lastSessionSnapshot: sessionSnapshot,
       ...changedPatch,
@@ -1066,10 +1202,12 @@ export class EngineNavigationUca extends BaseNavigationUca {
 
     const nextSequence = (this.body?.pendingTabAction?.sequenceId ?? 0) + 1;
     const isUpdate = typeof targetTabId === 'number';
+    const focusPatch = this.buildWindowFocusPatch(targetTabId);
     this.updateDisposition(
       isUpdate
         ? {
             ...extraPatch,
+            ...focusPatch,
             pendingTabAction: {
               mode: 'update',
               tabId: targetTabId,
@@ -1080,6 +1218,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
           }
         : {
             ...extraPatch,
+            ...focusPatch,
             pendingCreatedUrl: url,
             pendingTabAction: {
               mode: 'create',
@@ -1266,7 +1405,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
         this.queueEngineCommand(
           'tabs.update',
           { tabId: targetTabId, active: true },
-          { workingTabId: targetTabId },
+          { workingTabId: targetTabId, ...this.buildWindowFocusPatch(targetTabId) },
         );
       }
     } else {
@@ -1369,7 +1508,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
         activeWindowId: body.activeWindowId,
         currentUrl: body.currentUrl,
         currentTitle: body.currentTitle,
-        status: body.status,
+        tabStatus: body.status,
         openTabsCount: webCount,
       },
       body.history.length,
@@ -1494,6 +1633,8 @@ export class EngineNavigationUca extends BaseNavigationUca {
     const payload = signal?.value as
       | {
           callId?: string;
+          sessionId?: string | null;
+          navigationId?: string | null;
           name?: string;
           args?: Record<string, unknown>;
           tool?: string;
@@ -1551,7 +1692,10 @@ export class EngineNavigationUca extends BaseNavigationUca {
 
       if (isNavDomain) {
         const tabRef = this.body?.workingTabId ?? this.body?.activeTabId ?? 'new';
-        const callPatch: Partial<NavigationBody> = callId ? { lastProcessedCallId: callId } : {};
+        const callPatch: Partial<NavigationBody> = {
+          ...(callId ? { lastProcessedCallId: callId } : {}),
+          ...(payload?.sessionId !== undefined ? { sessionId: payload.sessionId } : {}),
+        };
         console.log(`[NavWorkflow] 3. EXEC | tool=${tool} | tab=${tabRef} | args=${JSON.stringify(params)}`);
 
         if (isTabOpening) {
@@ -1676,7 +1820,11 @@ export class EngineNavigationUca extends BaseNavigationUca {
             this.queueEngineCommand(
               'tabs.update',
               { tabId: targetTabId, active: true },
-              { ...callPatch, workingTabId: targetTabId },
+              {
+                ...callPatch,
+                workingTabId: targetTabId,
+                ...this.buildWindowFocusPatch(targetTabId),
+              },
             );
           }
         } else if (tool === 'duplicate_tab') {

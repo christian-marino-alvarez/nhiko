@@ -174,6 +174,7 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
         chatStream: demux.chatStream,
         actions: demux.actionsPromise,
         intent: demux.intentPromise,
+        status: demux.statusPromise,
         streamId,
       });
     }

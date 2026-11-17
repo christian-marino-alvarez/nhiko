@@ -50,6 +50,7 @@ export abstract class BasePageInteractionUca extends Uca<PageInteractionBody> {
       SignalType.INSPECT,
       SignalType.CALL,
       DomSignalType.ACTIONS,
+      DomSignalType.SESSION,
       DomSignalType.CLICKED,
       DomSignalType.FILLED,
       DomSignalType.SELECTED,
@@ -111,6 +112,12 @@ export abstract class BasePageInteractionUca extends Uca<PageInteractionBody> {
         type: 'dom.actions.result',
         handler: BasePageInteractionUca.prototype.handleDomActions as any,
         description: 'Recibir catálogo extraído por Capability Dom',
+      },
+      {
+        signal: DomSignalType.SESSION,
+        type: 'dom.session.event',
+        handler: BasePageInteractionUca.prototype.handleDomSession as any,
+        description: 'Recibir sesión DOM actualizada por Capability Dom',
       },
       {
         signal: DomSignalType.CLICKED,
@@ -269,6 +276,17 @@ export abstract class BasePageInteractionUca extends Uca<PageInteractionBody> {
     }
   }
 
+  @onDispositionChanged<number>('domSessionEventId')
+  protected onDomSessionSyncStorage(eventId?: number): void {
+    const session = this.body?.lastDomSession;
+    if (eventId && session) {
+      this.pulse('communication.set', {
+        event: DomSignalType.SESSION,
+        value: session,
+      });
+    }
+  }
+
   @onDispositionChanged<number>('resultEventId')
   protected onResultEventEmit(eventId?: number): void {
     const res = this.body?.lastActionResult;
@@ -334,6 +352,16 @@ export abstract class BasePageInteractionUca extends Uca<PageInteractionBody> {
         status: 'idle',
         lastCatalog: catalog,
         catalogEventId: (this.body?.catalogEventId ?? 0) + 1,
+      });
+    }
+  }
+
+  public handleDomSession(signal: Signal): void {
+    const session = this.extractPayload<Record<string, unknown>>(signal?.value);
+    if (session && typeof session === 'object') {
+      this.updateDisposition({
+        lastDomSession: session,
+        domSessionEventId: (this.body?.domSessionEventId ?? 0) + 1,
       });
     }
   }

@@ -7,7 +7,7 @@ import {
 import { onStorageChanged } from '@nhiko/capability-communication/decorators';
 import { BaseNavigationUca } from '../base.mts';
 import { DEFAULT_NAVIGATION_BODY } from '../constants.mts';
-import { extractDomainFromUrl, inferNavigationPhaseFromUrl } from '../schema.mts';
+import { extractDomainFromUrl } from '../schema.mts';
 import {
   SignalType,
   type NavigationNavigatePayload,
@@ -82,8 +82,7 @@ export class OffscreenNavigationUca extends BaseNavigationUca {
         currentUrl: session.currentUrl,
         currentTitle: session.currentTitle,
         currentDomain: session.currentDomain ?? extractDomainFromUrl(session.currentUrl),
-        phase: session.phase ?? inferNavigationPhaseFromUrl(session.currentUrl),
-        status: session.status,
+        status: session.tabStatus,
         lastSessionSnapshot: session,
       });
     }
@@ -100,7 +99,6 @@ export class OffscreenNavigationUca extends BaseNavigationUca {
         currentUrl: changed.url,
         currentTitle: changed.title,
         currentDomain: extractDomainFromUrl(changed.url),
-        phase: inferNavigationPhaseFromUrl(changed.url),
         status: 'complete',
         lastNavigationChanged: changed,
       });

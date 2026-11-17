@@ -44,6 +44,8 @@ export const setupBodySchema = z.object({
   steps: z.array(setupStepSchema).optional(),
   activeStep: z.number().optional(),
   micGranted: z.boolean().optional(),
+  isStep2UiMounted: z.boolean().optional(),
+  pendingReadyToRequestMic: z.boolean().optional(),
   actionEventPending: z.string().optional(),
   pipOpenedPending: z.boolean().optional(),
   isPipActive: z.boolean().optional(),

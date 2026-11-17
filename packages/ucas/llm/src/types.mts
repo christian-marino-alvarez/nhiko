@@ -264,9 +264,11 @@ export interface LlmStreamResult {
 }
 
 export interface LlmIntentResult {
-  proposito: string;
-  intencion: string;
+  purpose?: string;
+  proposito?: string;
+  intencion?: string;
   context: string;
+  status?: string;
 }
 
 export interface LlmStreamedResult {
@@ -275,6 +277,7 @@ export interface LlmStreamedResult {
   chatStream?: ReadableStream<string>;
   actions?: Promise<any[]>;
   intent?: Promise<LlmIntentResult | null>;
+  status?: Promise<string | null>;
 }
 
 export interface LlmToolCallResult {

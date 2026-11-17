@@ -22,7 +22,11 @@ import type {
 import { OffscreenVoiceUca } from '@nhiko/uca-voice/engine/offscreen';
 import { SignalType as VoiceSignalType } from '@nhiko/uca-voice/constants';
 import { OffscreenPageInteractionUca } from '@nhiko/uca-page-interaction/engine/offscreen';
-import { storage } from '@nhiko/capability-storage/facade';
+import { OffscreenStorage } from '@nhiko/capability-storage/engine/offscreen';
+import {
+  SignalType as StorageSignalType,
+  DataType as StorageDataType,
+} from '@nhiko/capability-storage/constants';
 import { OffscreenSummarizer } from '@nhiko/capability-summarizer/engine/offscreen';
 import {
   SignalType as SummarizerSignalType,
@@ -68,6 +72,8 @@ import type {
   AssistantSpeakPayload,
   AssistantCallResult,
   AssistantNavigationIntent,
+  AssistantSessionStatus,
+  ConversationSession,
 } from '../types.mjs';
 
 /**
@@ -98,6 +104,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       VoiceSignalType.SPOKEN,
       VoiceSignalType.STOPPED,
       VoiceSignalType.ERROR,
+      StorageSignalType.GOT,
     ],
     inputs: [
       ...((BaseAssistantUca.disposition.inputs as any[]).filter(
@@ -186,6 +193,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         description: 'Reaccionar a errores en Voice UCA',
         handler: OffscreenAssistantUca.prototype.handleVoiceError,
       },
+      {
+        signal: StorageSignalType.GOT,
+        type: StorageDataType.GOT,
+        description: 'Hidratar memoria de sesión de asistente desde OffscreenStorage',
+        handler: OffscreenAssistantUca.prototype.handleStorageGot,
+      },
     ],
     outputs: [
       ...((BaseAssistantUca.disposition.outputs as any[]) ?? []),
@@ -241,6 +254,16 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         signal: LlmSignalType.APPEND,
         description: 'Inyectar contexto o resumen en caliente en la sesión activa del LLM',
       },
+      {
+        signal: StorageSignalType.GET,
+        type: StorageDataType.GET,
+        description: 'Solicitar memoria de sesión persistida a OffscreenStorage',
+      },
+      {
+        signal: StorageSignalType.SET,
+        type: StorageDataType.SET,
+        description: 'Persistir memoria de sesión en OffscreenStorage',
+      },
     ],
   };
 
@@ -252,6 +275,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       this.addToCatalog(OffscreenVoiceUca, { source: `${this.id}:${OffscreenVoiceUca.__ID__}` }),
       this.addToCatalog(OffscreenPageInteractionUca, { source: `${this.id}:${OffscreenPageInteractionUca.__ID__}` }),
       this.addToCatalog(OffscreenSummarizer, { source: `${this.id}:${OffscreenSummarizer.__ID__}` }),
+      this.addToCatalog(OffscreenStorage),
     ];
   }
 
@@ -261,53 +285,164 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   protected override async onReady(): Promise<void> {
     await super.onReady?.();
-    await this.hydratePersistedSessionMemory();
+    this.pulse(StorageSignalType.GET, { key: ASSISTANT_SESSION_STORAGE_KEY });
+    queueMicrotask(() => {
+      void this.prewarmPromptApiOnReady();
+    });
   }
 
-  private async hydratePersistedSessionMemory(): Promise<void> {
+  private async prewarmPromptApiOnReady(): Promise<void> {
     try {
-      const raw = await storage.get<unknown>(ASSISTANT_SESSION_STORAGE_KEY);
-      const parsed = persistedAssistantMemorySchema.safeParse(raw);
+      const lm = (globalThis as any)?.LanguageModel ?? (globalThis as any)?.ai?.languageModel;
+      if (typeof lm?.availability === 'function' && !this.body?.sessionRequested) {
+        const lang = this.body?.listenLanguage ?? 'es';
+        const normLang = lang.split('-')[0] || 'es';
+        const availability = await lm.availability({
+          expectedInputs: [{ type: 'text', languages: [normLang] }],
+          expectedOutputs: [{ type: 'text', languages: [normLang] }],
+        }).catch(() => 'unknown');
+        if (
+          (availability === 'available' || availability === 'readily') &&
+          !this.body?.sessionRequested &&
+          this.body?.status !== 'preparing' &&
+          this.body?.status !== 'ready'
+        ) {
+          console.log('[OffscreenAssistant] ⚡ Precalentando LanguageModel en background al arrancar Offscreen...');
+          this.handlePrepare({
+            type: SignalType.PREPARE,
+            source: this.id,
+            property: 'prepare',
+            value: {
+              language: lang,
+              systemInstruction: this.resolveSystemInstruction(lang),
+            },
+          } as unknown as Signal<AssistantPreparePayload>);
+        }
+      }
+    } catch {
+      // Ignorar fallo en precalentamiento proactivo
+    }
+  }
+
+  private resolveUpdatedAssistantSession(updates: {
+    status?: AssistantSessionStatus;
+    goal?: string;
+    navigationSessionId?: string | null;
+    summary?: string;
+    dialogs?: Array<{ role: 'user' | 'assistant'; text: string; timestamp: number }>;
+  }): ConversationSession {
+    const prev = this.body?.assistantSession;
+    const now = Date.now();
+    return {
+      id: prev?.id ?? `assistant_${now}`,
+      goal: updates.goal ?? prev?.goal ?? '',
+      navigationSessionId:
+        updates.navigationSessionId !== undefined
+          ? updates.navigationSessionId
+          : (prev?.navigationSessionId ?? null),
+      status: updates.status ?? prev?.status ?? 'onExplain',
+      timestamp: now,
+      ...(updates.summary !== undefined
+        ? { summary: updates.summary }
+        : prev?.summary !== undefined
+          ? { summary: prev.summary }
+          : {}),
+      dialogs: updates.dialogs ?? prev?.dialogs ?? this.body?.conversationTurns ?? [],
+    };
+  }
+
+  private buildSessionContextBlock(
+    statusOverride?: AssistantSessionStatus,
+    goalOverride?: string,
+  ): string {
+    const session = this.resolveUpdatedAssistantSession({
+      ...(statusOverride ? { status: statusOverride } : {}),
+      ...(goalOverride !== undefined ? { goal: goalOverride } : {}),
+    });
+    const compact = {
+      sessionId: session.id,
+      goal: session.goal,
+      navigationSessionId: session.navigationSessionId ?? null,
+      status: session.status,
+      timestamp: session.timestamp,
+    };
+    return `[SESIÓN DE ASISTENTE]: ${JSON.stringify(compact)}`;
+  }
+
+  private handleStorageGot(signal: Signal<{ key?: string; value?: unknown }>): void {
+    const payload = this.extractPayload<{ key?: string; value?: unknown }>(signal?.value);
+    if (payload?.key === ASSISTANT_SESSION_STORAGE_KEY && payload.value !== undefined) {
+      const parsed = persistedAssistantMemorySchema.safeParse(payload.value);
       if (parsed.success) {
-        const { summary, turns } = parsed.data;
-        if (summary || turns.length > 0) {
+        const data = parsed.data;
+        const dialogs = (data.dialogs ?? data.turns ?? []).slice(-DEFAULT_MAX_PERSISTED_TURNS);
+        const summary = data.summary;
+        if (summary || dialogs.length > 0) {
+          const recoveredSession: ConversationSession = {
+            id: data.id ?? `assistant_${data.timestamp ?? Date.now()}`,
+            goal: data.goal ?? '',
+            navigationSessionId: data.navigationSessionId ?? null,
+            status: data.status ?? 'onExplain',
+            timestamp: data.timestamp ?? data.updatedAt ?? Date.now(),
+            ...(summary ? { summary } : {}),
+            dialogs,
+          };
+          const recoveredInitialPrompts = dialogs.slice(-3).map((d) => ({
+            role: d.role,
+            content: d.text,
+          }));
           console.log(
-            `[OffscreenAssistant] 💾 Memoria de sesión recuperada de Storage (resumen: ${summary?.length ?? 0} chars, turnos: ${turns.length})`,
+            `[OffscreenAssistant] 💾 Sesión recuperada de Storage (id=${recoveredSession.id}, dialogs=${dialogs.length}, seeded=${recoveredInitialPrompts.length}, summary=${summary?.length ?? 0} chars)`,
           );
           this.updateDisposition({
             ...(summary ? { sessionSummary: summary, pendingSummaryInject: true } : {}),
-            conversationTurns: turns,
+            assistantSession: recoveredSession,
+            conversationTurns: dialogs,
+            ...(recoveredInitialPrompts.length > 0
+              ? { initialPrompts: recoveredInitialPrompts }
+              : {}),
           });
         }
       }
-    } catch (err) {
-      console.warn('[OffscreenAssistant] ⚠️ No se pudo recuperar memoria de sesión de Storage:', err);
     }
   }
 
   private buildRecordedTurnPatch(
     role: 'user' | 'assistant',
     rawText: string,
+    sessionUpdates?: { status?: AssistantSessionStatus; goal?: string },
   ): Partial<AssistantBody> {
     const text = rawText.trim();
     let patch: Partial<AssistantBody> = {};
     if (text) {
-      const existing = this.body?.conversationTurns ?? [];
+      const existing = this.body?.assistantSession?.dialogs ?? this.body?.conversationTurns ?? [];
       const nextTurns = [...existing, { role, text, timestamp: Date.now() }].slice(
         -DEFAULT_MAX_PERSISTED_TURNS,
       );
-      patch = { conversationTurns: nextTurns };
-      void storage
-        .set(ASSISTANT_SESSION_STORAGE_KEY, {
-          ...(this.body?.sessionSummary ? { summary: this.body.sessionSummary } : {}),
-          turns: nextTurns,
-          updatedAt: Date.now(),
-        })
-        .catch(() => {
-          // Ignorar errores puntuales de persistencia local
-        });
+      patch = {
+        conversationTurns: nextTurns,
+        assistantSession: this.resolveUpdatedAssistantSession({
+          ...sessionUpdates,
+          dialogs: nextTurns,
+        }),
+      };
     }
     return patch;
+  }
+
+  @onDispositionChanged('conversationTurns')
+  private onConversationTurnsPersist(): void {
+    const dialogs = this.body?.assistantSession?.dialogs ?? this.body?.conversationTurns ?? [];
+    if (dialogs.length > 0 || this.body?.sessionSummary) {
+      const session = this.resolveUpdatedAssistantSession({
+        dialogs,
+        ...(this.body?.sessionSummary ? { summary: this.body.sessionSummary } : {}),
+      });
+      this.pulse(StorageSignalType.SET, {
+        key: ASSISTANT_SESSION_STORAGE_KEY,
+        value: session,
+      });
+    }
   }
 
   private recordConversationTurn(role: 'user' | 'assistant', rawText: string): void {
@@ -321,7 +456,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const trimmed = userText.trim();
     const turnPatch =
       this.body?.isExploring && trimmed
-        ? this.buildRecordedTurnPatch('user', trimmed)
+        ? this.buildRecordedTurnPatch('user', trimmed, {
+            status: 'onAnalizing',
+            goal: trimmed,
+          })
         : {};
     const needsFlagReset = Boolean(
       this.body?.isFeedbackTurn ||
@@ -491,9 +629,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
                   ? `${abortedPrefix} ${trimmedUserText}`.trim()
                   : userText;
                 this.commitFinalizedUserTurn(mergedUserText);
+                const turnPrompt = this.body?.isExploring
+                  ? `${this.buildSessionContextBlock('onAnalizing', mergedUserText)}\n\n${mergedUserText}`
+                  : mergedUserText;
                 controller.enqueue({
                   ...chunk,
-                  accumulated: mergedUserText,
+                  accumulated: turnPrompt,
                   responseConstraint: this.resolveResponseConstraint(this.body?.listenLanguage, false),
                   systemInstruction: this.resolveContextualSystemInstruction(),
                   expectIntent: Boolean(this.body?.isExploring),
@@ -629,6 +770,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       speakingTimestamp: Date.now(),
       lastFinalizedUserText: null,
       pendingAbortedUserText: null,
+      ...(this.body?.isExploring
+        ? { assistantSession: this.resolveUpdatedAssistantSession({ status: 'onExplain' }) }
+        : {}),
     });
   }
 
@@ -664,11 +808,30 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   private handleOffscreenLlmIntent(signal: Signal): void {
     const payload = this.extractPayload<AssistantNavigationIntent>(signal.value);
-    if (!this.body?.interrupted && payload?.intencion?.trim()) {
-      const serializedPayload = JSON.stringify(payload);
-      const domains = classifyActionIntentDomains(payload);
+    const resolvedPurpose = (payload?.purpose ?? payload?.proposito ?? payload?.intencion ?? '').trim();
+    if (!this.body?.interrupted && resolvedPurpose) {
+      const normalizedPayload: AssistantNavigationIntent = {
+        ...payload,
+        purpose: resolvedPurpose,
+        proposito: payload?.proposito ?? resolvedPurpose,
+        intencion: payload?.intencion ?? resolvedPurpose,
+        context: payload?.context ?? '',
+      };
+      const serializedPayload = JSON.stringify(normalizedPayload);
+      const domains = classifyActionIntentDomains(normalizedPayload);
+      const isExplainStatus = payload?.status === 'onExplain';
       const isConversationalOnly =
-        !domains.includeUserData && isConversationalNonNavigationIntent(payload);
+        isExplainStatus ||
+        (!domains.includeUserData && isConversationalNonNavigationIntent(normalizedPayload));
+
+      const validStatuses = new Set<AssistantSessionStatus>([
+        'onNavigation',
+        'onExplain',
+        'onAnalizing',
+        'onDOMAction',
+      ]);
+      const nextSessionStatus =
+        payload?.status && validStatuses.has(payload.status) ? payload.status : undefined;
 
       if (this.body?.isFeedbackTurn) {
         console.warn(
@@ -678,6 +841,11 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         console.warn(
           `[OffscreenAssistant] 🛡️ Intent puramente conversacional descartado antes de despachar a Actions: ${serializedPayload}`,
         );
+        if (nextSessionStatus) {
+          this.updateDisposition({
+            assistantSession: this.resolveUpdatedAssistantSession({ status: nextSessionStatus }),
+          });
+        }
       } else {
         const expectsWebChange =
           (domains.includeNavigation || domains.includePageInteraction) &&
@@ -686,7 +854,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           `[OffscreenAssistant] 🧭 Intención delegada a Actions UCA: ${serializedPayload}`,
         );
         this.updateDisposition({
-          pendingNavigationIntent: payload,
+          ...(nextSessionStatus
+            ? { assistantSession: this.resolveUpdatedAssistantSession({ status: nextSessionStatus }) }
+            : {}),
+          pendingNavigationIntent: normalizedPayload,
           awaitingNavigationResult: expectsWebChange,
           awaitingNavigationSince: expectsWebChange ? Date.now() : undefined,
           awaitingNavigationStartedUrl: expectsWebChange
@@ -723,6 +894,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         event: ActionsSignalType.INTENT,
         value: {
           ...intent,
+          sessionId: intent.sessionId ?? this.body?.assistantSession?.id ?? null,
+          navigationId: intent.navigationId ?? this.body?.assistantSession?.navigationSessionId ?? null,
           timestamp: Date.now(),
         },
       });
@@ -737,7 +910,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     });
   }
 
-  private handleVoiceSpoken(_signal: Signal): void {
+  private handleVoiceSpoken(signal: Signal): void {
+    const spokenText = (signal?.value as { text?: string } | undefined)?.text?.trim();
+    const spokenTurnPatch =
+      this.body?.isExploring && spokenText
+        ? this.buildRecordedTurnPatch('assistant', spokenText, { status: 'onExplain' })
+        : {};
     const pendingActionRes = this.body?.pendingActionResultFeedback;
     const pendingDom = this.body?.pendingDomFeedback;
     let patch: Partial<AssistantBody>;
@@ -745,6 +923,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     if (pendingActionRes && !this.body?.interrupted) {
       const feedbackPrompt = this.buildActionResultFeedbackPrompt(pendingActionRes);
       patch = {
+        ...spokenTurnPatch,
         status: 'thinking',
         hasIntroduced: true,
         interrupted: false,
@@ -764,6 +943,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       );
       const feedbackPrompt = this.buildDomFeedbackPrompt(pendingDom);
       patch = {
+        ...spokenTurnPatch,
         status: 'thinking',
         hasIntroduced: true,
         interrupted: false,
@@ -778,6 +958,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     } else {
       console.log('[OffscreenAssistant] 🗣️ Locución completada por Voice UCA. Sincronizando disposition...');
       patch = {
+        ...spokenTurnPatch,
         status: 'listening',
         hasIntroduced: true,
         interrupted: false,
@@ -1039,15 +1220,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         console.log(
           `[OffscreenAssistant] 📝 Resumen de sesión generado (${payload?.sourceLength ?? 0} -> ${summary.length} chars, fallback: ${Boolean(payload?.usedFallback)}).`,
         );
-        void storage
-          .set(ASSISTANT_SESSION_STORAGE_KEY, {
-            summary,
-            turns: [],
-            updatedAt: Date.now(),
-          })
-          .catch(() => {
-            // Ignorar errores puntuales de persistencia local
-          });
       }
       const shouldRotate = Boolean(this.body?.pendingQuotaRotate);
       this.updateDisposition({
@@ -1091,13 +1263,21 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     if (wasExploring !== isExploring) {
       console.log('[OffscreenAssistant] 🧭 Modo exploración actualizado desde Session Storage:', isExploring);
       if (!wasExploring && isExploring) {
+        const recoveredDialogs = (this.body?.assistantSession?.dialogs ?? this.body?.conversationTurns ?? []).slice(-3);
+        const seededInitialPrompts =
+          recoveredDialogs.length > 0
+            ? recoveredDialogs.map((d) => ({ role: d.role, content: d.text }))
+            : this.body?.initialPrompts;
+        const recreateMode = recoveredDialogs.length > 0 ? 'reset' : 'clone';
         console.log(
-          '[OffscreenAssistant] 🔄 Transición Setup -> Exploración: clonando sesión limpia desde baseSession precalentada...',
+          `[OffscreenAssistant] 🔄 Transición Setup -> Exploración (modo=${recreateMode}, dialogsSeeded=${recoveredDialogs.length})...`,
         );
         patch = {
           isExploring,
           systemInstruction: this.resolveSystemInstruction(this.body?.listenLanguage, { includeTools: true }),
-          sessionRecreateMode: 'clone',
+          initialPrompts: seededInitialPrompts,
+          assistantSession: this.resolveUpdatedAssistantSession({ status: 'onExplain' }),
+          sessionRecreateMode: recreateMode,
           sessionRotateRequestId: (this.body?.sessionRotateRequestId ?? 0) + 1,
         };
       } else {
@@ -1127,6 +1307,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       payload.url,
     );
     const sections: string[] = [
+      this.buildSessionContextBlock('onAnalizing'),
       `[RESULTADO DE NAVEGACIÓN COMPLETADO]: Se ha cargado la página "${payload.title || 'Sin título'}" (${payload.url}).`,
     ];
 
@@ -1188,22 +1369,55 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       const hasWebPage =
         Boolean(session.currentUrl && this.isHttpUrl(session.currentUrl)) &&
         (session.openTabsCount ?? 0) > 0;
-      if (!hasWebPage && (this.body?.navigationUrl || this.body?.lastNavigationChanged)) {
-        this.updateDisposition({
-          navigationUrl: undefined,
-          lastNavigationChanged: undefined,
-          lastNavigationChangedSignature: undefined,
-          pageActionCatalog: undefined,
-          lastPageCatalogSignature: undefined,
-        });
-      }
+      const navSessionId =
+        session.domSessionId ?? (typeof session.tabId === 'number' ? `nav-${session.tabId}` : null);
+      this.updateDisposition({
+        assistantSession: this.resolveUpdatedAssistantSession({
+          navigationSessionId: hasWebPage ? navSessionId : null,
+        }),
+        ...(!hasWebPage && (this.body?.navigationUrl || this.body?.lastNavigationChanged)
+          ? {
+              navigationUrl: undefined,
+              lastNavigationChanged: undefined,
+              lastNavigationChangedSignature: undefined,
+              pageActionCatalog: undefined,
+              lastPageCatalogSignature: undefined,
+            }
+          : {}),
+      });
     }
   }
 
   @onStorageChanged<NavigationChangedPayload>('navigation.changed')
   private handleNavigationChanged(signal: Signal<NavigationChangedPayload>): void {
     const payload = signal?.value;
-    if (payload?.url && payload.status === 'complete' && this.isHttpUrl(payload.url)) {
+    if (payload && (payload.status === 'left' || payload.status === 'closed') && !this.isHttpUrl(payload.url)) {
+      const signature = `${payload.tabId}|${payload.status}|${payload.timestamp}`;
+      if (signature !== this.body?.lastNavigationChangedSignature) {
+        const shouldAppend = Boolean(this.body?.isExploring);
+        const exitDesc =
+          payload.status === 'closed'
+            ? `[EVENTO DE NAVEGADOR: El usuario ha cerrado la pestaña web activa (${payload.previousUrl ?? 'sin URL'}) y no queda ninguna pestaña web activa.]`
+            : `[EVENTO DE NAVEGADOR: El usuario ha salido de la pestaña activa (${payload.previousUrl ?? 'web anterior'}) hacia otra pestaña del navegador (${payload.url || 'pestaña interna/nueva'}).]`;
+        console.log(`[OffscreenAssistant] 🚪 Cambio/salida de tab activo detectado: ${exitDesc}`);
+        this.updateDisposition({
+          ...(payload.status === 'closed' ? { navigationUrl: undefined } : {}),
+          lastNavigationChanged: payload,
+          lastNavigationChangedSignature: signature,
+          pageActionCatalog: undefined,
+          lastPageCatalogSignature: undefined,
+          ...(shouldAppend
+            ? {
+                pendingAppendPayload: {
+                  content: exitDesc,
+                  role: 'user' as const,
+                },
+                appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
+              }
+            : {}),
+        });
+      }
+    } else if (payload?.url && payload.status === 'complete' && this.isHttpUrl(payload.url)) {
       const signature = `${payload.tabId}|${payload.url}|${payload.timestamp}`;
       if (signature !== this.body?.lastNavigationChangedSignature) {
         const prev = this.body?.lastNavigationChanged;
@@ -1220,11 +1434,18 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           payload.url === (this.body?.pendingDomRequestPayload?.url ?? '');
         const shouldRequestDom =
           isAwaitingActive && progressedFromStart && !alreadyRequestedForUrl;
+        const switchPrefix =
+          payload.eventType === 'tab-switched'
+            ? 'El usuario ha cambiado manualmente a la pestaña: '
+            : payload.eventType === 'tab-closed'
+              ? 'El usuario cerró la pestaña anterior; ahora está activa la pestaña: '
+              : '';
 
         console.log(
           `[OffscreenAssistant] 🌐 navigationChanged recibido: ${JSON.stringify({
             url: payload.url,
             tabId: payload.tabId,
+            eventType: payload.eventType,
             shouldAppend,
             shouldRequestDom,
           })}`,
@@ -1240,7 +1461,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           ...(shouldAppend
             ? {
                 pendingAppendPayload: {
-                  content: `[CONTEXTO DE NAVEGACIÓN ACTIVO: url="${payload.url}" | title="${payload.title}" | tabId=${payload.tabId} | windowId=${payload.windowId} | status="complete"]`,
+                  content: `[CONTEXTO DE NAVEGACIÓN ACTIVO: ${switchPrefix}url="${payload.url}" | title="${payload.title}" | tabId=${payload.tabId} | windowId=${payload.windowId} | status="complete"]`,
                   role: 'user' as const,
                 },
                 appendRequestId: (this.body?.appendRequestId ?? 0) + 1,

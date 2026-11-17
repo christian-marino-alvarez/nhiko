@@ -4,6 +4,7 @@ import {
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
+import { GOOGLE_FONTS_STYLESHEET_URL } from '@nhiko/capability-css/constants';
 import {
   __ID__,
   DataType,
@@ -243,6 +244,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
   private pipCurrentInterim: string = '';
   private pipPreview: string = '';
   private pipAssistantText: string = '';
+  private pipRequirements: Record<string, unknown> | null = null;
 
   private transcriptInputController: ReadableStreamDefaultController<TranscriptDelta> | null = null;
   private transcriptInputStream: ReadableStream<TranscriptDelta> | null = null;
@@ -374,6 +376,9 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         payload?.assistantGreeting ??
         (this.pipAssistantText ||
           '¡Hola! Soy Nhiko. Preparando presentación...');
+      if (payload?.requirements) {
+        this.pipRequirements = payload.requirements;
+      }
       this.setupPipDom(existingWindow, title, greeting);
       this.updateDisposition({
         isOpen: true,
@@ -396,6 +401,9 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       payload?.assistantGreeting ??
       (this.pipAssistantText ||
         '¡Hola! Soy Nhiko. Preparando presentación...');
+    if (payload?.requirements) {
+      this.pipRequirements = payload.requirements;
+    }
 
     this.pipPreview = '';
     this.pipCurrentInterim = '';
@@ -541,12 +549,28 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       }
     }
 
+    if (payload?.requirements !== undefined) {
+      this.pipRequirements = payload.requirements;
+      this.renderRequirementsBar();
+    }
+
     if (payload?.statusText && this.activePipWindow && !this.activePipWindow.closed) {
       const statusTextEl = this.activePipWindow.document.getElementById(
         'status-text'
       );
       if (statusTextEl) {
         statusTextEl.textContent = payload.statusText;
+      }
+      const statusPillEl = this.activePipWindow.document.getElementById(
+        'status-pill'
+      );
+      if (statusPillEl) {
+        const normalizedStatus = payload.statusText.toLowerCase();
+        statusPillEl.dataset.state = normalizedStatus.includes('hablando')
+          ? 'speaking'
+          : normalizedStatus.includes('preparando') || normalizedStatus.includes('pensando')
+            ? 'loading'
+            : 'listening';
       }
     }
 
@@ -620,6 +644,15 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     favicon.type = 'image/svg+xml';
     favicon.href = NHIKO_LOGO_DATA_URI;
 
+    let fontsLink = doc.querySelector('link[data-nhiko-fonts="true"]') as HTMLLinkElement | null;
+    if (!fontsLink) {
+      fontsLink = doc.createElement('link');
+      fontsLink.rel = 'stylesheet';
+      fontsLink.href = GOOGLE_FONTS_STYLESHEET_URL;
+      fontsLink.setAttribute('data-nhiko-fonts', 'true');
+      doc.head.appendChild(fontsLink);
+    }
+
     const styleEl = doc.createElement('style');
     styleEl.textContent = `
       * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -666,17 +699,101 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         border-radius: 9999px;
         background: #e8f5e9;
         color: #2e7d32;
+        transition: background-color 0.2s ease, color 0.2s ease;
+      }
+      .status-pill[data-state="loading"] {
+        background: #fdf6ec;
+        color: #9a6b24;
+      }
+      .status-pill[data-state="speaking"] {
+        background: #eef2ff;
+        color: #14213d;
       }
       .status-dot {
         width: 6px;
         height: 6px;
         border-radius: 50%;
-        background: #2e7d32;
+        background: currentColor;
         animation: pulse 1.5s infinite ease-in-out;
       }
       @keyframes pulse {
         0%, 100% { opacity: 1; transform: scale(1); }
         50% { opacity: 0.4; transform: scale(1.2); }
+      }
+      .assistant-loading {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        color: rgba(20, 33, 61, 0.72);
+      }
+      .loading-dots {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+      }
+      .loading-dots span {
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: #c89b5e;
+        animation: dotBounce 1.2s infinite ease-in-out;
+      }
+      .loading-dots span:nth-child(2) { animation-delay: 0.15s; }
+      .loading-dots span:nth-child(3) { animation-delay: 0.3s; }
+      @keyframes dotBounce {
+        0%, 80%, 100% { opacity: 0.35; transform: scale(0.8); }
+        40% { opacity: 1; transform: scale(1.15); }
+      }
+      .requirements-bar {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 8px 14px;
+        background: rgba(255, 255, 255, 0.72);
+        border-bottom: 1px solid rgba(20, 33, 61, 0.08);
+        max-height: 108px;
+        overflow-y: auto;
+      }
+      .requirements-bar[hidden] {
+        display: none;
+      }
+      .req-header {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 10px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: rgba(20, 33, 61, 0.62);
+      }
+      .req-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+      }
+      .req-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 3px 8px;
+        border-radius: 9999px;
+        background: #ffffff;
+        border: 1px solid rgba(20, 33, 61, 0.12);
+        color: #14213d;
+        font-size: 11px;
+        font-weight: 500;
+        line-height: 1.25;
+        box-shadow: 0 1px 2px rgba(20, 33, 61, 0.04);
+      }
+      .req-chip .material-symbols-outlined,
+      .req-header .material-symbols-outlined {
+        font-family: "Material Symbols Outlined", sans-serif;
+        font-variation-settings: "FILL" 0, "wght" 500, "GRAD" 0, "opsz" 20;
+        font-size: 14px;
+        line-height: 1;
+        color: #c89b5e;
+        flex-shrink: 0;
       }
       .dialog-container {
         flex: 1;
@@ -772,20 +889,28 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     `;
     doc.head.appendChild(styleEl);
 
+    const isInitiallyReady = Boolean(this.pipAssistantText);
+    const initialStatusState = isInitiallyReady ? 'listening' : 'loading';
+    const initialStatusText = isInitiallyReady ? 'Escuchando...' : 'Preparando...';
+    const initialBubbleHtml = isInitiallyReady
+      ? this.escapeHtml(greeting)
+      : `<span class="assistant-loading"><span class="loading-dots" aria-hidden="true"><span></span><span></span><span></span></span><span>${this.escapeHtml(greeting)}</span></span>`;
+
     doc.body.innerHTML = `
       <header>
         <div class="brand">
           <img src="${NHIKO_LOGO_DATA_URI}" alt="Nhiko" />
           <span class="brand-name">${title}</span>
         </div>
-        <div class="status-pill">
+        <div class="status-pill" id="status-pill" data-state="${initialStatusState}">
           <span class="status-dot"></span>
-          <span id="status-text">Escuchando...</span>
+          <span id="status-text">${initialStatusText}</span>
         </div>
       </header>
+      <section class="requirements-bar" id="requirements-bar" hidden></section>
       <div class="dialog-container">
         <div class="bubble-assistant" id="assistant-message-bubble">
-          ${greeting}
+          ${initialBubbleHtml}
         </div>
         <div class="user-container">
           <span class="user-label">Tú</span>
@@ -798,6 +923,89 @@ export class DocumentPip extends Capability<DocumentPipBody> {
 
     this.initTranscriptPipeline();
     this.renderTranscriptView();
+    this.renderRequirementsBar();
+  }
+
+  private renderRequirementsBar(): void {
+    if (!this.activePipWindow || this.activePipWindow.closed) return;
+    const bar = this.activePipWindow.document.getElementById('requirements-bar');
+    if (!bar) return;
+
+    const req = this.pipRequirements;
+    if (!req || typeof req !== 'object') {
+      bar.hidden = true;
+      bar.innerHTML = '';
+      return;
+    }
+
+    const chips: Array<{ icon: string; label: string }> = [];
+    const op = typeof req.operation === 'string' ? req.operation.trim() : '';
+    const types = Array.isArray(req.propertyTypes)
+      ? req.propertyTypes.map((t) => String(t).trim()).filter(Boolean)
+      : [];
+    if (op || types.length > 0) {
+      const label = [op, types.join(', ')].filter(Boolean).join(' · ');
+      chips.push({ icon: 'home_work', label });
+    }
+
+    const zones = Array.isArray(req.zones)
+      ? req.zones.map((z) => String(z).trim()).filter(Boolean)
+      : [];
+    if (zones.length > 0) {
+      chips.push({ icon: 'location_on', label: zones.slice(0, 3).join(', ') });
+    }
+
+    const minPrice = typeof req.minPrice === 'number' ? req.minPrice : undefined;
+    const maxPrice = typeof req.maxPrice === 'number' ? req.maxPrice : undefined;
+    if (minPrice !== undefined || maxPrice !== undefined) {
+      const fmt = (n: number) => `${n.toLocaleString('es-ES')} €`;
+      const label =
+        minPrice !== undefined && maxPrice !== undefined
+          ? `${fmt(minPrice)} – ${fmt(maxPrice)}`
+          : maxPrice !== undefined
+            ? `Hasta ${fmt(maxPrice)}`
+            : `Desde ${fmt(minPrice!)}`;
+      chips.push({ icon: 'euro', label });
+    }
+
+    if (typeof req.minRooms === 'number' && req.minRooms > 0) {
+      chips.push({ icon: 'bed', label: `${req.minRooms}+ hab.` });
+    }
+    if (typeof req.minBathrooms === 'number' && req.minBathrooms > 0) {
+      chips.push({ icon: 'bathtub', label: `${req.minBathrooms}+ baños` });
+    }
+    if (typeof req.minAreaM2 === 'number' && req.minAreaM2 > 0) {
+      chips.push({ icon: 'straighten', label: `${req.minAreaM2}+ m²` });
+    }
+
+    const mustHave = Array.isArray(req.mustHave)
+      ? req.mustHave.map((m) => String(m).trim()).filter(Boolean)
+      : [];
+    for (const extra of mustHave.slice(0, 4)) {
+      chips.push({ icon: 'check_circle', label: extra });
+    }
+
+    if (chips.length === 0) {
+      bar.hidden = true;
+      bar.innerHTML = '';
+      return;
+    }
+
+    bar.hidden = false;
+    bar.innerHTML = `
+      <div class="req-header">
+        <span class="material-symbols-outlined">tune</span>
+        <span>Requisitos de búsqueda</span>
+      </div>
+      <div class="req-chips">
+        ${chips
+          .map(
+            (c) =>
+              `<span class="req-chip"><span class="material-symbols-outlined">${this.escapeHtml(c.icon)}</span><span>${this.escapeHtml(c.label)}</span></span>`,
+          )
+          .join('')}
+      </div>
+    `;
   }
 
   private renderTranscriptView(): void {

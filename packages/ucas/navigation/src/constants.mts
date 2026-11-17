@@ -25,7 +25,6 @@ export const DEFAULT_NAVIGATION_BODY: NavigationBody = {
   currentUrl: undefined,
   currentTitle: undefined,
   currentDomain: undefined,
-  phase: 'SIN_WEB',
   status: undefined,
   history: [],
   openTabs: [],

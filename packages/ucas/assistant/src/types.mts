@@ -1,6 +1,7 @@
 import type { AssistantStatusValue } from './constants.mjs';
 import type { z } from 'zod';
 import type {
+  assistantSessionStatusSchema,
   rulesSchema,
   sessionSchema,
   ContextualRules,
@@ -26,9 +27,13 @@ export interface AssistantInitialPromptMessage {
 
 export interface AssistantNavigationIntent {
   domain?: 'navigation' | 'page_interaction' | 'user_data' | 'report' | 'mixed';
-  proposito: string;
-  intencion: string;
+  purpose?: string;
   context: string;
+  status?: AssistantSessionStatus;
+  sessionId?: string | null;
+  navigationId?: string | null;
+  proposito?: string;
+  intencion?: string;
 }
 
 export type AssistantActionIntent = AssistantNavigationIntent;
@@ -80,6 +85,7 @@ export interface AssistantBody {
   sessionRequestId?: number;
   sessionRotateRequestId?: number;
   sessionRecreateMode?: 'clone' | 'reset';
+  assistantSession?: ConversationSession;
   conversationTurns?: Array<{ role: 'user' | 'assistant'; text: string; timestamp: number }>;
   sessionSummary?: string;
   summarizeRequestId?: number;
@@ -275,6 +281,7 @@ export interface AssistantResponseResult {
 }
 
 export type RulesConfig = z.infer<typeof rulesSchema>;
+export type AssistantSessionStatus = z.infer<typeof assistantSessionStatusSchema>;
 export type ConversationSession = z.infer<typeof sessionSchema>;
 export type {
   ContextualRules,

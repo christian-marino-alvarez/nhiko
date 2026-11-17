@@ -4,6 +4,7 @@ import {
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
 import { Dom } from '../base.mts';
+import { storage } from '@nhiko/capability-storage/facade';
 import {
   SignalType,
   DataType,
@@ -14,6 +15,8 @@ import {
   type FilterResult,
   type DomError,
   type PageActionCatalog,
+  type DomHistoryAction,
+  type DomSession,
 } from '../types.mts';
 import {
   clickInputSchema,
@@ -25,6 +28,19 @@ import {
   extractDomCatalogInPage,
 } from '../schema.mts';
 import { DEFAULT_DOM_BODY } from '../constants.mts';
+
+const DOM_SESSION_STORAGE_KEY = 'nhiko:dom:session';
+
+function computeDomSessionId(tabId?: number, url?: string): string {
+  if (!tabId || !url || !/^https?:\/\//i.test(url)) {
+    return 'dom-idle';
+  }
+  let hash = 0;
+  for (let i = 0; i < url.length; i++) {
+    hash = (hash * 31 + url.charCodeAt(i)) | 0;
+  }
+  return `dom-${tabId}-${(hash >>> 0).toString(36)}`;
+}
 
 function extensionApi(): typeof chrome {
   if (typeof chrome !== 'undefined' && chrome.runtime) {
@@ -128,6 +144,10 @@ export class EngineDom extends Dom {
       {
         signal: SignalType.ACTIONS,
         type: DataType.ACTIONS,
+      },
+      {
+        signal: SignalType.SESSION,
+        type: DataType.SESSION,
       },
       {
         signal: SignalType.ERROR,
@@ -416,6 +436,13 @@ export class EngineDom extends Dom {
             status: 'idle',
             lastClicked: execResult ?? { success: false, text: input.text },
             clickedEventId: (this.body?.clickedEventId ?? 0) + 1,
+            ...this.buildSessionActionPatch(
+              'click_element',
+              { text: input.text, selector: input.selector },
+              Boolean(execResult?.success),
+              tabId,
+              execResult?.url ?? beforeUrl,
+            ),
             postActionInspectRequest: {
               tabId,
               beforeUrl,
@@ -533,6 +560,13 @@ export class EngineDom extends Dom {
             status: 'idle',
             lastFilled: execResult ?? { success: false, value: input.value },
             filledEventId: (this.body?.filledEventId ?? 0) + 1,
+            ...this.buildSessionActionPatch(
+              'fill_input',
+              { value: input.value, label: input.label, placeholder: input.placeholder },
+              Boolean(execResult?.success),
+              tabId,
+              execResult?.url ?? beforeUrl,
+            ),
             postActionInspectRequest: {
               tabId,
               beforeUrl,
@@ -596,6 +630,13 @@ export class EngineDom extends Dom {
             status: 'idle',
             lastSelected: execResult ?? { success: false },
             selectedEventId: (this.body?.selectedEventId ?? 0) + 1,
+            ...this.buildSessionActionPatch(
+              'select_option',
+              { value: input.value, label: input.label },
+              Boolean(execResult?.success),
+              tabId,
+              execResult?.url ?? beforeUrl,
+            ),
             postActionInspectRequest: {
               tabId,
               beforeUrl,
@@ -696,6 +737,19 @@ export class EngineDom extends Dom {
             status: 'idle',
             lastFiltered: execResult ?? { success: false, applied: {} },
             filteredEventId: (this.body?.filteredEventId ?? 0) + 1,
+            ...this.buildSessionActionPatch(
+              'filter_page',
+              {
+                location: input.location,
+                propertyType: input.propertyType,
+                minPrice: input.minPrice,
+                maxPrice: input.maxPrice,
+                minRooms: input.minRooms,
+              },
+              Boolean(execResult?.success),
+              tabId,
+              execResult?.url ?? beforeUrl,
+            ),
             postActionInspectRequest: {
               tabId,
               beforeUrl,
@@ -750,6 +804,7 @@ export class EngineDom extends Dom {
               },
               lastInspectedUrl: catalog.url,
               inFlightInspectUrl: undefined,
+              ...this.buildSessionFromCatalogPatch(catalog, tabId),
             };
           } else if (input.trigger !== 'dom-action') {
             patch = this.buildErrorPatch('dom.inspect', 'No inspection catalog returned');
@@ -790,6 +845,13 @@ export class EngineDom extends Dom {
           status: 'idle',
           lastScrolled: { success: true },
           scrolledEventId: (this.body?.scrolledEventId ?? 0) + 1,
+          ...this.buildSessionActionPatch(
+            'scroll_page',
+            { direction: input.direction, amount: input.amount },
+            true,
+            tabId,
+            beforeUrl,
+          ),
           postActionInspectRequest: {
             tabId,
             beforeUrl,
@@ -801,6 +863,80 @@ export class EngineDom extends Dom {
       }
       this.updateDisposition(patch);
     })();
+  }
+
+  private buildSessionActionPatch(
+    tool: string,
+    args: Record<string, unknown>,
+    success: boolean,
+    tabId?: number,
+    url?: string,
+  ): Partial<DomBody> {
+    const prev = this.body?.lastDomSession;
+    const effectiveUrl = url || prev?.url || '';
+    const sessionId = computeDomSessionId(tabId ?? prev?.tabId ?? undefined, effectiveUrl);
+    const sameSession = prev?.id === sessionId;
+    const entry: DomHistoryAction = {
+      tool,
+      args,
+      success,
+      url: effectiveUrl || undefined,
+      timestamp: Date.now(),
+    };
+    const nextHistory = [...(sameSession ? prev?.historyActions ?? [] : []), entry].slice(-30);
+    const nextSession: DomSession = {
+      id: sessionId,
+      tabId: tabId ?? prev?.tabId ?? null,
+      url: effectiveUrl,
+      title: prev?.title ?? '',
+      links: prev?.links ?? [],
+      menu: prev?.menu ?? [],
+      buttons: prev?.buttons ?? [],
+      forms: prev?.forms ?? [],
+      filters: prev?.filters ?? [],
+      listings: prev?.listings ?? [],
+      historyActions: nextHistory,
+      timestamp: Date.now(),
+    };
+    return {
+      lastDomSession: nextSession,
+      domSessionEventId: (this.body?.domSessionEventId ?? 0) + 1,
+    };
+  }
+
+  private buildSessionFromCatalogPatch(
+    catalog: PageActionCatalog,
+    tabId?: number,
+  ): Partial<DomBody> {
+    const prev = this.body?.lastDomSession;
+    const sessionId = computeDomSessionId(tabId ?? catalog.tabId, catalog.url);
+    const sameSession = prev?.id === sessionId;
+    const nextSession: DomSession = {
+      id: sessionId,
+      tabId: tabId ?? catalog.tabId ?? null,
+      url: catalog.url,
+      title: catalog.title,
+      links: catalog.links ?? [],
+      menu: catalog.menu ?? [],
+      buttons: catalog.clickable ?? [],
+      forms: catalog.forms ?? [],
+      filters: catalog.filters ?? [],
+      listings: catalog.listings ?? [],
+      historyActions: sameSession ? prev?.historyActions ?? [] : [],
+      timestamp: Date.now(),
+    };
+    return {
+      lastDomSession: nextSession,
+      domSessionEventId: (this.body?.domSessionEventId ?? 0) + 1,
+    };
+  }
+
+  @onDispositionChanged<number | undefined>('domSessionEventId')
+  private onDomSessionEmit(eventId: number | undefined): void {
+    if (eventId && this.body?.lastDomSession) {
+      void storage.set(DOM_SESSION_STORAGE_KEY, this.body.lastDomSession);
+      this.pulse(SignalType.SESSION, this.body.lastDomSession);
+    }
   }
 
   @onDispositionChanged<PageActionCatalog | undefined>('lastCatalog')

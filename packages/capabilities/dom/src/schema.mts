@@ -163,6 +163,7 @@ export const pageActionCatalogSchema = z.object({
   fillable: z.array(z.string()).default([]).describe('Campos de texto o búsqueda disponibles para rellenar'),
   filters: z.array(z.string()).default([]).describe('Filtros inmobiliarios detectados en la página'),
   links: z.array(pageLinkItemSchema).default([]).describe('Enlaces navegables visibles con su URL destino'),
+  menu: z.array(pageLinkItemSchema).default([]).describe('Elementos de menú de navegación visibles'),
   forms: z.array(pageFormItemSchema).default([]).describe('Formularios y sus campos visibles'),
   images: z.array(pageImageItemSchema).default([]).describe('Imágenes visibles relevantes con descripción'),
   texts: z.array(z.string()).default([]).describe('Encabezados y textos visibles principales en la página'),
@@ -180,6 +181,42 @@ export const pageActionCatalogSchema = z.object({
 });
 
 export type PageActionCatalog = z.infer<typeof pageActionCatalogSchema>;
+
+export const domHistoryActionSchema = z.object({
+  callId: z.string().optional(),
+  tool: z.string(),
+  args: z.record(z.string(), z.unknown()).optional(),
+  success: z.boolean(),
+  url: z.string().optional(),
+  timestamp: z.number(),
+});
+
+export const domSessionSchema = z.object({
+  id: z.string(),
+  tabId: z.number().int().nullable().optional(),
+  url: z.string(),
+  title: z.string(),
+  links: z.array(pageLinkItemSchema).default([]),
+  menu: z.array(pageLinkItemSchema).default([]),
+  buttons: z.array(z.string()).default([]),
+  forms: z.array(pageFormItemSchema).default([]),
+  filters: z.array(z.string()).default([]),
+  listings: z
+    .array(
+      z.object({
+        title: z.string(),
+        price: z.string().optional(),
+        details: z.string().optional(),
+        url: z.string().optional(),
+      }),
+    )
+    .default([]),
+  historyActions: z.array(domHistoryActionSchema).default([]),
+  timestamp: z.number(),
+});
+
+export type DomHistoryAction = z.infer<typeof domHistoryActionSchema>;
+export type DomSession = z.infer<typeof domSessionSchema>;
 
 export const domChangedSchema = z.object({
   url: z.string(),
@@ -487,6 +524,25 @@ export function extractDomCatalogInPage(): PageActionCatalog {
     });
   });
 
+  const menu: Array<{ text: string; href: string }> = [];
+  const menuSeen = new Set<string>();
+  document
+    .querySelectorAll<HTMLElement>(
+      'nav a[href], header a[href], [role="navigation"] a[href], [role="menubar"] a[href], [role="menuitem"]',
+    )
+    .forEach((el) => {
+      if (menu.length >= 12 || !isVisible(el)) return;
+      const text = cleanText(el.textContent || el.getAttribute('aria-label'), 60);
+      const href = el instanceof HTMLAnchorElement ? el.href : el.getAttribute('href') || '';
+      if (text && !isChromeNoiseLabel(text, href)) {
+        const key = `${text}|${href}`;
+        if (!menuSeen.has(key)) {
+          menuSeen.add(key);
+          menu.push({ text, href });
+        }
+      }
+    });
+
   return {
     url,
     title,
@@ -494,6 +550,7 @@ export function extractDomCatalogInPage(): PageActionCatalog {
     fillable,
     filters,
     links,
+    menu,
     forms,
     images,
     texts,
