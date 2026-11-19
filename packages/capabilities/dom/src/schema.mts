@@ -167,6 +167,10 @@ export const pageActionCatalogSchema = z.object({
   forms: z.array(pageFormItemSchema).default([]).describe('Formularios y sus campos visibles'),
   images: z.array(pageImageItemSchema).default([]).describe('Imágenes visibles relevantes con descripción'),
   texts: z.array(z.string()).default([]).describe('Encabezados y textos visibles principales en la página'),
+  specs: z
+    .array(z.string())
+    .optional()
+    .describe('Características técnicas, precios, superficies, dormitorios y calidades estructuradas detectadas en la página'),
   listings: z.array(
     z.object({
       title: z.string(),
@@ -310,29 +314,44 @@ export function extractDomCatalogInPage(): PageActionCatalog {
     );
   };
 
+  const isScrolled = window.scrollY > 120;
+  const isNearViewport = (el: HTMLElement): boolean => {
+    const rect = el.getBoundingClientRect();
+    return rect.bottom >= -80 && rect.top <= window.innerHeight + 350;
+  };
+  const prioritizeViewport = <T extends HTMLElement>(nodes: T[]): T[] => {
+    if (!isScrolled) return nodes;
+    const near: T[] = [];
+    const far: T[] = [];
+    nodes.forEach((n) => (isNearViewport(n) ? near : far).push(n));
+    return [...near, ...far];
+  };
+
   // 1. Botones y controles pulsables
   const clickableSet = new Set<string>();
-  document
-    .querySelectorAll<HTMLElement>(
-      'button, [role="button"], [role="tab"], input[type="button"], input[type="submit"], a.btn, a.chip, [class*="chip"], [class*="tag"], [data-testid*="filter"]',
-    )
-    .forEach((el) => {
-      if (!isVisible(el)) return;
-      const rawText =
-        el instanceof HTMLInputElement
-          ? el.value || el.getAttribute('aria-label') || ''
-          : el.innerText || el.textContent || el.getAttribute('aria-label') || '';
-      const txt = cleanText(rawText, 50);
-      if (txt.length >= 2 && !isChromeNoiseLabel(txt) && !clickableSet.has(txt)) {
-        clickableSet.add(txt);
-      }
-    });
+  prioritizeViewport(
+    Array.from(
+      document.querySelectorAll<HTMLElement>(
+        'button, [role="button"], [role="tab"], input[type="button"], input[type="submit"], details > summary, [aria-expanded], a.btn, a.chip, [class*="chip"], [class*="tag"], [data-testid*="filter"]',
+      ),
+    ),
+  ).forEach((el) => {
+    if (!isVisible(el)) return;
+    const rawText =
+      el instanceof HTMLInputElement
+        ? el.value || el.getAttribute('aria-label') || ''
+        : el.innerText || el.textContent || el.getAttribute('aria-label') || '';
+    const txt = cleanText(rawText, 50);
+    if (txt.length >= 2 && !isChromeNoiseLabel(txt) && !clickableSet.has(txt)) {
+      clickableSet.add(txt);
+    }
+  });
 
   // 2. Enlaces visibles reales (<a href>) priorizando contenido principal antes que cabeceras/menús
   const links: Array<{ text: string; href: string }> = [];
   const seenHrefs = new Set<string>();
   const collectLinksFromSelector = (selector: string) => {
-    document.querySelectorAll<HTMLAnchorElement>(selector).forEach((a) => {
+    prioritizeViewport(Array.from(document.querySelectorAll<HTMLAnchorElement>(selector))).forEach((a) => {
       if (links.length >= 15 || !isVisible(a)) return;
       const href = a.href || '';
       if (!href.startsWith('http://') && !href.startsWith('https://')) return;
@@ -447,13 +466,19 @@ export function extractDomCatalogInPage(): PageActionCatalog {
     }
   });
 
-  // 5. Textos y encabezados visibles principales
+  // 5. Textos y encabezados visibles principales (manteniendo h1 primero, priorizando viewport al hacer scroll)
   const texts: string[] = [];
   const seenTexts = new Set<string>();
-  document.querySelectorAll<HTMLElement>('h1, h2, h3, main p, article p, [role="main"] p, p').forEach((el) => {
-    if (texts.length >= 10 || !isVisible(el)) return;
+  const h1Nodes = Array.from(document.querySelectorAll<HTMLElement>('h1'));
+  const bodyTextNodes = prioritizeViewport(
+    Array.from(
+      document.querySelectorAll<HTMLElement>('h2, h3, main p, article p, [role="main"] p, p'),
+    ),
+  );
+  [...h1Nodes, ...bodyTextNodes].forEach((el) => {
+    if (texts.length >= 12 || !isVisible(el)) return;
     const txt = cleanText(el.innerText || el.textContent, 160);
-    if (txt.length >= 8 && !seenTexts.has(txt)) {
+    if (txt.length >= 8 && !isChromeNoiseLabel(txt) && !seenTexts.has(txt)) {
       seenTexts.add(txt);
       texts.push(txt);
     }
@@ -483,27 +508,103 @@ export function extractDomCatalogInPage(): PageActionCatalog {
     }
   }
 
-  // 7. Tarjetas de viviendas si existen
+  // 7. Tarjetas de viviendas y promociones/tipologías visibles
   const listings: Array<{ title: string; price?: string; details?: string; url?: string }> = [];
-  document
-    .querySelectorAll<HTMLElement>(
-      '[data-testid*="card"], [data-testid*="listing"], article, [class*="item-card"], [class*="item-info"], [class*="property-card"], [class*="list-item"]',
-    )
-    .forEach((card) => {
-      if (listings.length >= 8 || !isVisible(card)) return;
-      const cardTitle = cleanText(
-        card.querySelector('h2, h3, [class*="title"], a[title], a.item-link')?.textContent,
-        100,
-      );
-      const price = cleanText(card.querySelector('[class*="price"], [class*="Price"]')?.textContent, 40) || undefined;
-      const details =
-        cleanText(card.querySelector('[class*="details"], [class*="features"], [class*="description"]')?.textContent, 120) ||
-        undefined;
-      const link = (card.querySelector('a[href]') as HTMLAnchorElement | null)?.href;
-      if (cardTitle || price) {
-        listings.push({ title: cardTitle || 'Inmueble', price, details, url: link });
+  const seenListings = new Set<string>();
+  prioritizeViewport(
+    Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[data-testid*="card"], [data-testid*="listing"], article, [class*="item-card"], [class*="item-info"], [class*="property-card"], [class*="list-item"], [class*="promocion"], [class*="promotion"], [class*="vivienda"], [class*="typolog"], [class*="tipolog"], [class*="inmueble"], [class*="estate"], table tbody tr',
+      ),
+    ),
+  ).forEach((card) => {
+    if (listings.length >= 8 || !isVisible(card)) return;
+    const isTableRow = card.tagName === 'TR';
+    const rawRowText = cleanText(card.innerText || card.textContent, 140);
+    if (isTableRow && !/(?:€|\bm²|\bm2|\bdorm|\bhab)/i.test(rawRowText)) return;
+    const cardTitle = cleanText(
+      card.querySelector('h2, h3, [class*="title"], a[title], a.item-link, td')?.textContent,
+      100,
+    );
+    const price = cleanText(card.querySelector('[class*="price"], [class*="Price"]')?.textContent, 40) || undefined;
+    const details =
+      cleanText(
+        card.querySelector('[class*="details"], [class*="features"], [class*="description"]')?.textContent ||
+          (isTableRow ? rawRowText : ''),
+        120,
+      ) || undefined;
+    const link = (card.querySelector('a[href]') as HTMLAnchorElement | null)?.href;
+    const resolvedTitle = cardTitle || (isTableRow ? rawRowText.slice(0, 80) : '');
+    if (resolvedTitle || price) {
+      const dedupeKey = `${resolvedTitle.toLowerCase()}|${(price ?? '').toLowerCase()}|${link ?? ''}`;
+      if (!seenListings.has(dedupeKey)) {
+        seenListings.add(dedupeKey);
+        listings.push({ title: resolvedTitle || 'Inmueble', price, details, url: link });
+      }
+    }
+  });
+
+  // 8. Especificaciones técnicas y calidades inmobiliarias (dt/dd, listas de calidades y resúmenes)
+  const specs: string[] = [];
+  const seenSpecs = new Set<string>();
+  const REAL_ESTATE_SPEC_REGEX =
+    /(?:€|m²|m2|\bdorm|\bhab|\bba[ñn]|\bplanta|\bgaraje|\btrastero|\bterraza|\bascensor|\bcalef|\bradiante|\baerotermia|\benerg|\bentrega|\bfinanci|\bhipoteca|\bpiscina)/i;
+  const pushSpec = (rawSpec: string) => {
+    if (specs.length >= 12) return;
+    const cleaned = cleanText(rawSpec, 140);
+    if (cleaned.length >= 10 && !isChromeNoiseLabel(cleaned) && !seenSpecs.has(cleaned.toLowerCase())) {
+      seenSpecs.add(cleaned.toLowerCase());
+      specs.push(cleaned);
+    }
+  };
+
+  prioritizeViewport(Array.from(document.querySelectorAll<HTMLElement>('dl'))).forEach((dl) => {
+    if (specs.length >= 12 || !isVisible(dl)) return;
+    dl.querySelectorAll<HTMLElement>('dt').forEach((dt) => {
+      if (specs.length >= 12 || !isVisible(dt)) return;
+      const dd = dt.nextElementSibling;
+      const k = cleanText(dt.textContent, 45);
+      const v = dd && dd.tagName === 'DD' ? cleanText(dd.textContent, 85) : '';
+      if (k && v) {
+        pushSpec(`${k}: ${v}`);
       }
     });
+  });
+
+  prioritizeViewport(
+    Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[class*="feature"] li, [class*="detail"] li, [class*="spec"] li, [class*="calidad"] li, [class*="equip"] li, [class*="charact"] li',
+      ),
+    ),
+  ).forEach((li) => {
+    if (specs.length >= 12 || !isVisible(li)) return;
+    pushSpec(li.innerText || li.textContent || '');
+  });
+
+  prioritizeViewport(
+    Array.from(document.querySelectorAll<HTMLElement>('main ul li, article ul li')),
+  ).forEach((li) => {
+    if (specs.length >= 12 || !isVisible(li)) return;
+    const raw = cleanText(li.innerText || li.textContent, 140);
+    if (REAL_ESTATE_SPEC_REGEX.test(raw)) {
+      pushSpec(raw);
+    }
+  });
+
+  prioritizeViewport(
+    Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[class*="summary"], [class*="highlight"], [class*="price"], [class*="Price"], [class*="feat"], [class*="data"]',
+      ),
+    ),
+  ).forEach((block) => {
+    if (specs.length >= 12 || !isVisible(block)) return;
+    const raw = cleanText(block.innerText || block.textContent, 140);
+    if (raw.length <= 140 && REAL_ESTATE_SPEC_REGEX.test(raw)) {
+      pushSpec(raw);
+    }
+  });
 
   const fillable = Array.from(fillableSet).slice(0, 8);
   const actions: PageActionItem[] = [];
@@ -554,6 +655,7 @@ export function extractDomCatalogInPage(): PageActionCatalog {
     forms,
     images,
     texts,
+    specs,
     listings,
     actions,
     timestamp: Date.now(),
@@ -574,6 +676,7 @@ export function buildDomCatalogSignature(catalog: PageActionCatalog): string {
     .map((l) => `${l.text}|${l.href}`)
     .join(';');
   const textsKey = (catalog.texts ?? []).slice(0, 4).join('|');
+  const specsKey = (catalog.specs ?? []).slice(0, 4).join('|');
   return [
     catalog.url,
     catalog.title,
@@ -582,6 +685,7 @@ export function buildDomCatalogSignature(catalog: PageActionCatalog): string {
     (catalog.filters ?? []).slice(0, 10).join(','),
     linksKey,
     textsKey,
+    specsKey,
     String(catalog.forms?.length ?? 0),
     String(catalog.images?.length ?? 0),
     listingsKey,
@@ -658,6 +762,7 @@ export function parseDomAssistantCall(rawPayload: unknown): ParsedDomAssistantCa
           ...tabPatch,
           propertyType: typeof args.propertyType === 'string' ? args.propertyType : (typeof args.tipo === 'string' ? args.tipo : undefined),
           location: typeof args.location === 'string' ? args.location : (typeof args.zona === 'string' ? args.zona : undefined),
+          minPrice: typeof args.minPrice === 'number' ? args.minPrice : (typeof args.precioMinimo === 'number' ? args.precioMinimo : undefined),
           maxPrice: typeof args.maxPrice === 'number' ? args.maxPrice : (typeof args.precioMaximo === 'number' ? args.precioMaximo : undefined),
           minRooms: typeof args.minRooms === 'number' ? args.minRooms : (typeof args.habitaciones === 'number' ? args.habitaciones : undefined),
         },
@@ -698,6 +803,9 @@ export function formatPageCatalogForPrompt(catalog: PageActionCatalog): string {
   ];
   if (catalog.texts && catalog.texts.length > 0) {
     parts.push(`- Textos visibles: ${catalog.texts.slice(0, 6).map((t) => `"${t}"`).join(' | ')}`);
+  }
+  if (catalog.specs && catalog.specs.length > 0) {
+    parts.push(`- Datos técnicos y calidades visibles: ${catalog.specs.slice(0, 10).join(' | ')}`);
   }
   if (catalog.forms && catalog.forms.length > 0) {
     const formDesc = catalog.forms

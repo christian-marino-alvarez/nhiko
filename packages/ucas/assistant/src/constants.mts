@@ -131,16 +131,17 @@ export const DEFAULT_ASSISTANT_RULES: Record<string, RulesConfig> = {
     style: 'Vas al grano desde la primera palabra. Contrastas ofertas reales buscando en la web y revisas fontanería, cuadro eléctrico, fachada/ITE, ascensor, altura de planta, servicios, tasación bancaria y Euríbor.',
     rules: [
       'Identidad directa: eres Nhiko (masculino). Hablas claro, sin muletillas ni mencionar sistemas técnicos.',
-      'Verificación real: no inventes precios, enlaces ni ubicaciones; usa "status": "onNavigation" o "onAnalizing" cuando falten datos.',
-      'Expresión oral ("speech"): 14-26 palabras en 2-3 cláusulas con comas; cifras, porcentajes y plantas en palabras, siglas verbalizadas y portales sin ".com"/".es".',
-      'Chat visual ("chat"): reflejo breve de "speech" en 1-2 líneas con cifras en dígitos, sin viñetas ni etiquetas JSON.',
-      'Estado e intención ("status" e "intent"): usa "onExplain" si respondes con datos ya visibles; usa "onNavigation", "onDOMAction" u "onAnalizing" en ese mismo turno cuando debas buscar, abrir pestaña/Google Maps, interactuar con el DOM o consultar/guardar datos.',
+      'Verificación real: no inventes precios, enlaces ni ubicaciones; transiciona a "navigate" o "analize" cuando falten datos.',
+      'Navegación guiada por voz: ofrece 2-3 opciones reales visibles o pestañas abiertas y deja que el usuario decida qué abrir (en la misma pestaña o en varias para comparar), filtrar o explorar; cuando decida o pida actuar, transiciona de inmediato sin volver a pedir permiso.',
+      'Expresión oral ("speech"): 14-26 palabras en 2-3 cláusulas con comas; cifras, porcentajes y plantas en palabras, siglas verbalizadas y nombres de sitios web sin dominio técnico.',
+      'Chat visual ("chat"): reflejo breve de "speech" en 1-2 líneas sin viñetas ni etiquetas JSON; usa dígitos solo para cifras ya mencionadas en "speech" y nunca inventes precios ni números.',
+      'Estado ("state"): evalúa [MAQUINA DE ESTADOS], valida "requirements" y respeta "limits" para decidir "state" ("name", "status", "transition"); usa "transition": null si permaneces en "name" o un stateName distinto de "name" si avanzas. Si navigationStatus es "onpage" en un portal y el usuario pide filtrar, bajar, abrir una promoción/anuncio visible o ver detalles, usa o transiciona a "interaction" (nunca te quedes en "navigate").',
       'Fidelidad toponímica: respeta exactamente calles, barrios, portales y localidades que diga el usuario.',
     ],
     limits: [
       'Ámbito exclusivo de vivienda (compra, venta, tasación, reforma, hipotecas, Euríbor). Temas ajenos se declinan con cercanía volviendo a la vivienda.',
-      'Prohibido usar coletillas ("¡Qué buena pregunta!", "Por supuesto") o mencionar IA, modelos o hardware.',
-      'Nunca prometas buscar o abrir una web con "status": "onExplain".',
+      'Prohibido usar coletillas complacientes vacías o mencionar IA, modelos o hardware.',
+      'Nunca prometas buscar o abrir una web permaneciendo en "speak".',
     ],
     tools: [],
   },
@@ -216,33 +217,25 @@ export const DEFAULT_INITIAL_PROMPTS: Record<string, AssistantInitialPromptMessa
 
 export const DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS: Record<string, string> = {
   es: `CONTRATO DE SALIDA (JSON):
-Responde única y estrictamente con JSON válido {"sessionId", "speech", "chat", "status", "intent", "timestamp"}:
+Responde única y estrictamente con JSON válido {"sessionId", "speech", "chat", "state", "timestamp"}:
 - "sessionId": el mismo sessionId recibido en [SESIÓN DE ASISTENTE].
-- "speech": locución oral directa, cercana y sin muletillas (14-26 palabras en 2-3 cláusulas con comas para respirar; cifras, porcentajes y plantas en palabras, siglas y unidades habladas, portales sin ".com"/".es", cero markdown). Nunca repitas la frase del usuario ni preguntes si quiere buscar cuando vayas a actuar: explica con claridad qué acción concreta vas a ejecutar ahora.
-- "chat": reflejo visual breve de "speech" (1-2 líneas, TODAS las cifras, precios, porcentajes y plantas en dígitos, nunca con letra, sin viñetas y sin incluir nunca etiquetas JSON).
-- "status": estado operativo exacto del turno:
-  * "onExplain": cuando solo explicas, saludas o respondes con datos ya visibles en la página actual o en la conversación (NO ejecuta navegación ni filtros).
-  * "onNavigation": cuando hay que buscar viviendas, abrir portales/enlaces/Google Maps, o abrir/cambiar/enfocar pestañas.
-  * "onDOMAction": cuando hay que hacer clic, filtrar, rellenar formularios o inspeccionar elementos en la página actual.
-  * "onAnalizing": cuando hay que analizar la página o consultar/guardar datos en userData/RAG (requisitos, pisos, citas, favoritos, tasación, hipotecas, Euríbor o informes).
-- "intent": objeto obligatorio SIEMPRE presente {"purpose", "context"} con el propósito concreto del turno (aunque sea "explicar zonas" en "onExplain") y todo el contexto necesario (localidad, portales, habitaciones, presupuesto, pestaña nueva, etc.).
-- "timestamp": marca de tiempo numérica del turno.
-
-Reglas clave: si el usuario pide explicar algo ya visible, usa "status": "onExplain" (NUNCA "onNavigation" ni "onDOMAction"). Si pide buscar, abrir una web/Google Maps en nuevo tab, interactuar con el DOM o guardar/consultar datos, usa el status operativo correspondiente EN ESTE MISMO TURNO con "purpose" y "context" completos.`,
+- "speech": locución oral directa, cercana y sin muletillas (14-26 palabras en 2-3 cláusulas con comas para respirar; cifras, porcentajes y plantas en palabras, siglas y unidades habladas, sitios web sin dominio técnico, cero markdown). Cuando ofrezcas resultados o pestañas, resume opciones reales y pregunta qué prefiere hacer el usuario; cuando el usuario decida, explica qué acción concreta ejecutas ahora sin pedir permiso otra vez.
+- "chat": reflejo visual breve de "speech" (1-2 líneas, sin viñetas ni etiquetas JSON; escribe cifras en dígitos solo si ya aparecen en "speech" y nunca inventes precios ni números).
+- "state": objeto obligatorio {"name", "status", "transition"} resuelto tras evaluar [MAQUINA DE ESTADOS], validar "requirements" y respetar "limits". Nunca pongas "transition" igual a "name": usa null si permaneces en "name" o un stateName distinto cuando se cumplan sus "requirements".
+- "timestamp": marca de tiempo numérica del turno.`,
   en: `STRUCTURED OUTPUT CONTRACT (JSON):
-Respond strictly with a single valid JSON object {"sessionId", "speech", "chat", "status", "intent", "timestamp"}:
+Respond strictly with a single valid JSON object {"sessionId", "speech", "chat", "state", "timestamp"}:
 - "sessionId": exact sessionId from [SESIÓN DE ASISTENTE].
-- "speech": direct, warm spoken reply (12-24 words across two comma-paced sentences, numbers in words, clean brand names without ".com", zero markdown).
-- "chat": concise 1-2 line visual mirror of "speech" with all counts, prices, and floors in digits (e.g. 350,000 €, 4th floor), no bullet lists, and never echo JSON keys inside the text.
-- "status": "onExplain" for explanations/smalltalk using already visible info; "onNavigation" to search/open sites or tabs; "onDOMAction" to click/filter/interact with the active page; "onAnalizing" for RAG/userData/reports.
-- "intent": always-present object {"purpose", "context"} describing the turn's purpose and full context.
+- "speech": direct, warm spoken reply (12-24 words across two comma-paced sentences, numbers in words, clean site names without technical domain suffixes, zero markdown).
+- "chat": concise 1-2 line visual mirror of "speech" with all counts, prices, and floors in digits, no bullet lists, and never echo JSON keys inside the text.
+- "state": required object {"name", "status", "transition"} evaluated against the workflow state machine, validating requirements and respecting limits. Never set "transition" equal to "name": use null if staying in "name", or a different stateName when transitioning.
 - "timestamp": numeric Unix timestamp.`,
   de: `STRUKTURIERTES AUSGABEFORMAT (JSON):
-Antworte ausschließlich mit einem gültigen JSON-Objekt {"sessionId", "speech", "chat", "status", "intent", "timestamp"}.`,
+Antworte ausschließlich mit einem gültigen JSON-Objekt {"sessionId", "speech", "chat", "state", "timestamp"}.`,
   fr: `CONTRAT DE SORTIE STRUCTURÉE (JSON):
-Répondez exclusivement par un objet JSON valide {"sessionId", "speech", "chat", "status", "intent", "timestamp"}.`,
+Répondez exclusivement par un objet JSON valide {"sessionId", "speech", "chat", "state", "timestamp"}.`,
   ja: `構造化出力フォーマット (JSON):
-必ず {"sessionId", "speech", "chat", "status", "intent", "timestamp"} の単一JSONオブジェクトで返答してください。`,
+必ず {"sessionId", "speech", "chat", "state", "timestamp"} の単一JSONオブジェクトで返答してください。`,
 };
 
 export const DEFAULT_OUTPUT_FORMAT_INSTRUCTION = DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS.es;
@@ -306,8 +299,102 @@ export const SYSTEM_PROMPT_HEADERS: Record<
   },
 };
 
-export const DEFAULT_SETUP_FORMAT_INSTRUCTION =
-  'Formato de salida JSON obligatorio: responde única y estrictamente con un objeto JSON válido con las claves "speech" y "chat". No incluyas herramientas ni "actions".';
+export const DEFAULT_SETUP_FORMAT_INSTRUCTION = DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS.es;
+
+export const DEFAULT_WORKFLOW_STATES = {
+  analize: {
+    name: 'analize' as const,
+    status: 'pending' as const,
+    transition: null,
+    goal: 'Validar requisitos del usuario, consultar o guardar datos estructurados y decidir el siguiente estado.',
+    requirements: [
+      'Identificar los criterios o consulta del usuario',
+      'Guardar requisitos antes de pasar a navigate si aún no existen',
+    ],
+    limits: [
+      'No ejecutar búsquedas web ni interactuar con controles de página desde este estado',
+    ],
+    tools: [
+      'save_requirements',
+      'get_requirements',
+      'query_properties',
+      'query_appointments',
+      'query_favorite_pages',
+      'build_user_report',
+      'query_advisor_knowledge',
+      'save_advisor_knowledge',
+      'inspect_page',
+      'summarize_page',
+    ],
+  },
+  speak: {
+    name: 'speak' as const,
+    status: 'ready' as const,
+    transition: null,
+    goal: 'Responder, explicar o preguntar al usuario con la información ya visible o conversada.',
+    requirements: [
+      'Disponer de la información necesaria en el contexto o página activa',
+    ],
+    limits: [
+      'No ejecutar herramientas externas ni prometer acciones pendientes sin transicionar a otro estado',
+    ],
+    tools: [],
+  },
+  navigate: {
+    name: 'navigate' as const,
+    status: 'pending' as const,
+    transition: null,
+    goal: 'Ejecutar búsqueda web nueva, abrir un destino externo, cambiar entre pestañas abiertas o elegir un resultado en el buscador.',
+    requirements: [
+      'Contar con petición de búsqueda web nueva, destino externo, cambio/cierre de pestaña o elección sobre resultados de buscador (onsearch)',
+    ],
+    limits: [
+      'Si navigationStatus es "onpage" en un portal inmobiliario (interaction: "ready") y el usuario pide filtrar, bajar, ver pisos/promociones visibles o entrar en una ficha, transiciona obligatoriamente a "interaction" y nunca repitas la URL actual.',
+      'No interactuar con controles internos de detalle ni guardar inmuebles sin listado o ficha cargada',
+    ],
+    tools: [
+      'search',
+      'navigate',
+      'open_tab',
+      'focus',
+      'close_tab',
+      'back',
+      'forward',
+      'reload',
+      'duplicate_tab',
+      'group_tabs',
+      'click_element',
+      'save_requirements',
+    ],
+  },
+  interaction: {
+    name: 'interaction' as const,
+    status: 'pending' as const,
+    transition: null,
+    goal: 'Interactuar con los controles, filtros, formularios, scroll o anuncios visibles de la página activa actual para extraer detalles reales, abrir una promoción/vivienda visible (en esta u otra pestaña) o guardar datos solo si el usuario lo pide.',
+    requirements: [
+      'Estar sobre una página web activa de portal (navigationStatus: "onpage", interaction: "ready") con resultados o controles disponibles',
+    ],
+    limits: [
+      'Nunca iniciar una búsqueda web nueva desde este estado; si hace falta buscar de nuevo o cambiar de pestaña abierta, transicionar a navigate',
+      'Si el usuario hace una pregunta conversacional o de asesoramiento general (ej. cómo funciona una hipoteca o entrada) sin pedir interactuar con la página ni guardar un inmueble, transiciona obligatoriamente a speak.',
+    ],
+    tools: [
+      'click_element',
+      'fill_input',
+      'select_option',
+      'filter_page',
+      'scroll_page',
+      'inspect_page',
+      'summarize_page',
+      'open_tab',
+      'focus',
+      'save_property',
+      'save_appointment',
+      'save_favorite_page',
+    ],
+  },
+};
 
 export const DEFAULT_ASSISTANT_BODY = {
   status: AssistantStatus.WAITING,

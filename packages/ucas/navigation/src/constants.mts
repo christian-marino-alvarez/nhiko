@@ -95,11 +95,12 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
     },
     {
       name: 'open_tab',
-      description: 'Abrir una nueva pestaña adicional con la URL indicada o enfocarla si ya existe abierta',
+      description: 'Abrir 1 o N pestañas adicionales de comparación con la URL indicada (en primer plano o segundo plano) o enfocarla si ya existe abierta',
       inputSchema: {
         type: 'object',
         properties: {
           url: { type: 'string' },
+          active: { type: 'boolean' },
           pinned: { type: 'boolean' },
         },
         required: ['url'],
@@ -107,11 +108,12 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
       },
       parameters: {
         url: 'string (URL a abrir en pestaña independiente)',
+        active: 'boolean (opcional, true por defecto; false para abrir pestañas adicionales de comparación en segundo plano)',
         pinned: 'boolean (opcional, fijar pestaña)',
       },
-      context: 'El usuario solicita explícitamente abrir otra pestaña aparte sin perder la actual',
-      intention: 'Abrir una pestaña adicional o enfocar una coincidente',
-      proposito: 'Gestionar comparación en múltiples pestañas cuando el usuario lo pide',
+      context: 'El usuario desea abrir una o varias opciones en pestañas separadas para compararlas sin perder la pestaña actual',
+      intention: 'Abrir una o N pestañas adicionales o enfocar una coincidente',
+      proposito: 'Gestionar comparación en múltiples pestañas cuando el usuario lo decide',
     },
     {
       name: 'back',

@@ -34,7 +34,7 @@
 - `SignalType.STREAM_CHUNK` = `"llm.stream-chunk"`
 - `SignalType.STREAMED` = `"llm.streamed"` (ReadableStream continuo transformado hacia AssistantUca, conteniendo `stream`, `speechStream`, `chatStream`, `actions` e `intent` resueltos por StreamTransformer)
 - `SignalType.CALL` = `"llm.call"`
-- `SignalType.INTENT` = `"llm.intent"` (intención estructurada `{ proposito, intencion, context }` resuelta y emitida al finalizar el stream del asistente)
+- `SignalType.INTENT` = `"llm.intent"` (intención estructurada `{ purpose, context, workflowState?, state? }` resuelta y emitida al finalizar el stream del asistente)
 - `SignalType.TOKENS` = `"llm.tokens"`
 - `SignalType.QUOTA` = `"llm.quota"` (estado de cuota de contexto propagado desde `prompt-api.quota`)
 - `SignalType.ERROR` = `"llm.error"`

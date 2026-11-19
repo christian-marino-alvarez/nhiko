@@ -8,44 +8,62 @@ export interface ParsedStreamAction {
   params?: Record<string, unknown>;
 }
 
+export type WorkflowStateName = 'analize' | 'speak' | 'navigate' | 'interaction';
+export type WorkflowStateStatus = 'pending' | 'ready' | 'done' | 'blocked';
+
+export interface ParsedWorkflowState {
+  name: WorkflowStateName;
+  status: WorkflowStateStatus;
+  transition: WorkflowStateName | null;
+}
+
 export interface ParsedStreamIntent {
   domain?: 'navigation' | 'page_interaction' | 'user_data' | 'report' | 'mixed';
   purpose: string;
   context: string;
-  status?: string;
-  /** @deprecated Alias de compatibilidad */
-  proposito?: string;
-  /** @deprecated Alias de compatibilidad */
-  intencion?: string;
+  workflowState: WorkflowStateName;
+  state: ParsedWorkflowState;
 }
 
-function normalizeParsedIntent(raw: unknown, resolvedStatus?: string | null): ParsedStreamIntent | null {
-  let result: ParsedStreamIntent | null = null;
-  if (resolvedStatus !== 'onExplain' && raw && typeof raw === 'object' && !Array.isArray(raw)) {
+function normalizeParsedState(raw: unknown): ParsedWorkflowState | null {
+  let result: ParsedWorkflowState | null = null;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     const rec = raw as Record<string, unknown>;
-    const rawExecute = rec.execute;
-    const isDisabled =
-      rawExecute === false ||
-      (typeof rawExecute === 'string' && rawExecute.trim().toLowerCase() === 'false');
-    if (!isDisabled) {
-      const rawDomain = String(rec.domain ?? '').trim().toLowerCase();
-      const validDomains = new Set(['navigation', 'page_interaction', 'user_data', 'report', 'mixed']);
-      const purpose = String(rec.purpose ?? rec.proposito ?? '').trim();
-      const intencion = String(rec.intencion ?? rec.intention ?? purpose).trim();
-      const context = String(rec.context ?? rec.contexto ?? '').trim();
-      if (purpose.length > 0 || intencion.length > 0 || context.length > 0) {
-        const resolvedPurpose = purpose || intencion || 'Ejecutar acción del asistente';
-        result = {
-          ...(validDomains.has(rawDomain)
-            ? { domain: rawDomain as ParsedStreamIntent['domain'] }
-            : {}),
-          purpose: resolvedPurpose,
-          context: context || '',
-          ...(resolvedStatus ? { status: resolvedStatus } : {}),
-          proposito: resolvedPurpose,
-          intencion: intencion || resolvedPurpose,
-        };
-      }
+    const validNames = new Set<WorkflowStateName>(['analize', 'speak', 'navigate', 'interaction']);
+    const validStatuses = new Set<WorkflowStateStatus>(['pending', 'ready', 'done', 'blocked']);
+    const name = String(rec.name ?? '').trim() as WorkflowStateName;
+    const status = String(rec.status ?? '').trim() as WorkflowStateStatus;
+    const rawTransition = rec.transition === null || rec.transition === undefined
+      ? null
+      : (String(rec.transition).trim() as WorkflowStateName);
+    const validTransition =
+      rawTransition && validNames.has(rawTransition) && rawTransition !== name
+        ? rawTransition
+        : null;
+    if (validNames.has(name)) {
+      result = {
+        name,
+        status: validStatuses.has(status) ? status : 'pending',
+        transition: validTransition,
+      };
+    }
+  }
+  return result;
+}
+
+function normalizeParsedIntent(
+  parsedState: ParsedWorkflowState | null,
+): ParsedStreamIntent | null {
+  let result: ParsedStreamIntent | null = null;
+  if (parsedState) {
+    const effectiveState: WorkflowStateName = parsedState.transition ?? parsedState.name;
+    if (effectiveState !== 'speak') {
+      result = {
+        purpose: effectiveState,
+        context: '',
+        workflowState: effectiveState,
+        state: parsedState,
+      };
     }
   }
   return result;
@@ -182,7 +200,7 @@ export function createJsonStreamDemux(
 
     // Estado del parser
     let mode: 'DETECTING' | 'PASSTHROUGH' | 'JSON' = 'DETECTING';
-    let currentKey: 'speech' | 'chat' | 'status' | 'actions' | 'intent' | 'other' | null = null;
+    let currentKey: 'speech' | 'chat' | 'state' | 'actions' | 'other' | null = null;
     let inString = false;
     let escapeActive = false;
     let unicodeBuffer = '';
@@ -206,12 +224,11 @@ export function createJsonStreamDemux(
     let actionsBracketDepth = 0;
     let actionsInString = false;
     let actionsEscape = false;
-    let intentBuffer = '';
-    let inIntent = false;
-    let intentBraceDepth = 0;
-    let intentInString = false;
-    let intentEscape = false;
-    let statusBuffer = '';
+    let stateBuffer = '';
+    let inState = false;
+    let stateBraceDepth = 0;
+    let stateInString = false;
+    let stateEscape = false;
 
     const closeSpeech = () => {
       if (!speechClosed && speechController) {
@@ -363,21 +380,22 @@ export function createJsonStreamDemux(
         resolveActions!([]);
       }
 
-      const resolvedStatus = statusBuffer.trim() || null;
-      resolveStatus!(resolvedStatus);
-
-      if (expectIntent && intentBuffer.trim().length > 0) {
+      let parsedState: ParsedWorkflowState | null = null;
+      if (stateBuffer.trim().length > 0) {
         try {
-          const parsedIntent = JSON.parse(intentBuffer);
-          const normalizedIntent = normalizeParsedIntent(parsedIntent, resolvedStatus);
-          if (normalizedIntent) {
-            console.log('[JsonDemux] 🧭 Intent parseado y normalizado:', normalizedIntent);
-          }
-          resolveIntent!(normalizedIntent);
-        } catch (intentErr) {
-          console.warn('[JsonDemux] ⚠️ Fallo al parsear intentBuffer JSON:', intentBuffer, intentErr);
-          resolveIntent!(null);
+          parsedState = normalizeParsedState(JSON.parse(stateBuffer));
+        } catch {
+          parsedState = null;
         }
+      }
+      resolveStatus!(parsedState ? (parsedState.transition ?? parsedState.name) : null);
+
+      if (expectIntent && parsedState) {
+        const normalizedIntent = normalizeParsedIntent(parsedState);
+        if (normalizedIntent) {
+          console.log('[JsonDemux] 🧭 Estado operativo resuelto:', normalizedIntent);
+        }
+        resolveIntent!(normalizedIntent);
       } else {
         resolveIntent!(null);
       }
@@ -440,14 +458,8 @@ export function createJsonStreamDemux(
             const normKey = keyBuffer.trim().toLowerCase();
             if (normKey === 'speech' || normKey === 'speak') currentKey = 'speech';
             else if (normKey === 'chat') currentKey = 'chat';
-            else if (normKey === 'status') currentKey = 'status';
+            else if (normKey === 'state') currentKey = 'state';
             else if (normKey === 'actions') currentKey = 'actions';
-            else if (
-              normKey === 'action_intent' ||
-              normKey === 'navigation_intent' ||
-              normKey === 'intent'
-            )
-              currentKey = 'intent';
             else currentKey = 'other';
             console.log(`[JsonDemux] 🔑 Clave JSON detectada: "${normKey}" (asignada a: ${currentKey})`);
             keyBuffer = '';
@@ -478,21 +490,21 @@ export function createJsonStreamDemux(
           continue;
         }
 
-        if (inIntent) {
-          intentBuffer += char;
-          if (intentEscape) {
-            intentEscape = false;
-          } else if (intentInString) {
-            if (char === '\\') intentEscape = true;
-            else if (char === '"') intentInString = false;
+        if (inState) {
+          stateBuffer += char;
+          if (stateEscape) {
+            stateEscape = false;
+          } else if (stateInString) {
+            if (char === '\\') stateEscape = true;
+            else if (char === '"') stateInString = false;
           } else if (char === '"') {
-            intentInString = true;
+            stateInString = true;
           } else if (char === '{') {
-            intentBraceDepth++;
+            stateBraceDepth++;
           } else if (char === '}') {
-            intentBraceDepth--;
-            if (intentBraceDepth <= 0) {
-              inIntent = false;
+            stateBraceDepth--;
+            if (stateBraceDepth <= 0) {
+              inState = false;
               currentKey = null;
             }
           }
@@ -557,17 +569,10 @@ export function createJsonStreamDemux(
               currentKey = null;
               if (!expectIntent) {
                 earlyCompleted = true;
-                earlyCompletionReason = 'cierre tras chat (turno sin navigation_intent)';
+                earlyCompletionReason = 'cierre tras chat (turno sin estado operativo)';
                 break;
               }
-            } else if (currentKey === 'status') {
-              currentKey = null;
             }
-            continue;
-          }
-
-          if (currentKey === 'status') {
-            statusBuffer += char;
             continue;
           }
 
@@ -580,7 +585,7 @@ export function createJsonStreamDemux(
 
         // Fuera de strings
         if (char === '"') {
-          if (currentKey === 'speech' || currentKey === 'chat' || currentKey === 'status') {
+          if (currentKey === 'speech' || currentKey === 'chat') {
             // Inicio del valor string del campo
             inString = true;
           } else {
@@ -600,18 +605,12 @@ export function createJsonStreamDemux(
           continue;
         }
 
-        if (char === '{' && currentKey === 'intent') {
-          inIntent = true;
-          intentBraceDepth = 1;
-          intentInString = false;
-          intentEscape = false;
-          intentBuffer = '{';
-          postChatWhitespaceCount = 0;
-          continue;
-        }
-
-        if (char === 'n' && currentKey === 'intent') {
-          currentKey = null;
+        if (char === '{' && currentKey === 'state') {
+          inState = true;
+          stateBraceDepth = 1;
+          stateInString = false;
+          stateEscape = false;
+          stateBuffer = '{';
           postChatWhitespaceCount = 0;
           continue;
         }

@@ -25,6 +25,7 @@ import {
   NEURAL_VOICE_BY_SUBTAG,
   TRAINED_SPANISH_PHONEME_IDS,
   SPANISH_ALLOPHONE_ID_MAP,
+  SPANISH_CLUSTER_OBSTRUENT_IDS,
   type ModelPunctuationTokens,
   type NeuralVoiceDescriptor,
 } from './constants.mjs';
@@ -681,7 +682,43 @@ export class Piper extends Capability<PiperBody> {
       }
       sinalefaCleaned.push(curr);
     }
-    return sinalefaCleaned;
+
+    // 3. Refuerzo sin blank (no-blank gemination) para vibrantes ɾ(92)/r(30) y lateral tónica en grupo l(24):
+    //    Duplica el token fonético sin intercalar pad 0 ([92, 92, 0] / [30, 30, 0] / [24, 24, 0]), evitando
+    //    la elisión de ɾ/l por MAS/SDP ("micrófono"->"micófono", "planta"->"panta") y el debilitamiento
+    //    de la vibrante múltiple ("perro"->"pero"), sin introducir vocal epentética ni desplazar ˈ(120).
+    const reinforced: number[] = [];
+    for (let i = 0; i < sinalefaCleaned.length; i += 1) {
+      const curr = sinalefaCleaned[i];
+      const next = sinalefaCleaned[i + 1];
+      const next2 = sinalefaCleaned[i + 2];
+      const prev1 = i >= 1 ? sinalefaCleaned[i - 1] : -1;
+      const prev2 = i >= 2 ? sinalefaCleaned[i - 2] : -1;
+      const isClusterTap =
+        curr === 92 && next === 0 && prev1 === 0 && SPANISH_CLUSTER_OBSTRUENT_IDS.has(prev2);
+      const isStressedTap = curr === 92 && next === 0 && next2 === 120;
+      const isStressedClusterLateral =
+        curr === 24 &&
+        next === 0 &&
+        prev1 === 0 &&
+        SPANISH_CLUSTER_OBSTRUENT_IDS.has(prev2) &&
+        next2 === 120;
+      const isTrill = curr === 30 && next === 0;
+
+      if (isClusterTap || isStressedTap) {
+        reinforced.push(92, 92, 0);
+        i += 1;
+      } else if (isStressedClusterLateral) {
+        reinforced.push(24, 24, 0);
+        i += 1;
+      } else if (isTrill) {
+        reinforced.push(30, 30, 0);
+        i += 1;
+      } else {
+        reinforced.push(curr);
+      }
+    }
+    return reinforced;
   }
 
   private static runSinglePhonemizeCall(
@@ -1391,12 +1428,12 @@ export class Piper extends Capability<PiperBody> {
       deScanner.Q.value = 2.0;
       deScanner.gain.value = -2.0;
 
-      // 5. Atenuación quirúrgica de aspereza alta (~3.35 kHz, -1.8 dB)
+      // 5. Atenuación suave de aspereza alta (~3.35 kHz, -0.5 dB) preservando ataque de vibrantes (ɾ/r) y grupos kɾ
       const deHarsh = audioCtx.createBiquadFilter();
       deHarsh.type = 'peaking';
       deHarsh.frequency.value = 3350;
       deHarsh.Q.value = 1.5;
-      deHarsh.gain.value = -1.8;
+      deHarsh.gain.value = -0.5;
 
       // 6. Filtro anti-aliasing / anti-escáner en agudos (corte limpio a 7.9 kHz antes de resamplear a 48 kHz)
       const lowpass = audioCtx.createBiquadFilter();

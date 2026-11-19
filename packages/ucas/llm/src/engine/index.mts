@@ -1073,16 +1073,15 @@ export class LlmUca extends Uca<LlmBody> {
     if (intentPromise) {
       try {
         const intent = await intentPromise;
-        const resolvedPurpose = String(intent?.purpose ?? intent?.proposito ?? intent?.intencion ?? '').trim();
+        const resolvedPurpose = String(intent?.purpose ?? '').trim();
         if (intent && typeof intent === 'object' && resolvedPurpose) {
           console.log('[LlmUca] 🧭 Intención resuelta desde StreamTransformer:', intent);
           this.updateDisposition({
             pendingResolvedIntent: {
               purpose: resolvedPurpose,
-              proposito: resolvedPurpose,
-              intencion: String(intent.intencion ?? resolvedPurpose).trim(),
               context: String(intent.context ?? '').trim(),
-              ...(intent.status ? { status: intent.status } : {}),
+              ...(intent.workflowState ? { workflowState: intent.workflowState } : {}),
+              ...(intent.state ? { state: intent.state } : {}),
             },
             resolvedIntentEventId: (this.body?.resolvedIntentEventId ?? 0) + 1,
           });

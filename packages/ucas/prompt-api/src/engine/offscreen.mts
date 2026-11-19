@@ -321,12 +321,12 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
   @onStorageChanged(PROMPT_API_BRIDGE_EVENTS.REQ_AVAILABILITY)
   private handleStorageCheckAvailability(_signal: Signal): void {
-    void this.checkAndPublishAvailability();
+    void this.executeCheckAvailability();
   }
 
   @onStorageChanged(PROMPT_API_BRIDGE_EVENTS.REQ_DOWNLOAD)
   private handleStorageDownload(_signal: Signal): void {
-    void this.startDownloadAndMonitor();
+    void this.executeDownload();
   }
 
   @onStorageChanged<PromptApiCreateSessionPayload>(PROMPT_API_BRIDGE_EVENTS.REQ_CREATE_SESSION)
@@ -367,12 +367,12 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
   // --- Handlers de entrada directos ---
 
-  private handleCheckAvailability(signal: Signal): void {
-    void this.checkAndPublishAvailability();
+  private handleCheckAvailability(_signal: Signal): void {
+    void this.executeCheckAvailability();
   }
 
-  private handleDownload(signal: Signal): void {
-    void this.startDownloadAndMonitor();
+  private handleDownload(_signal: Signal): void {
+    void this.executeDownload();
   }
 
   private handleCreateSession(signal: Signal): void {
@@ -445,55 +445,64 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     return supported.includes(primary) ? primary : 'es';
   }
 
-  private async checkAndPublishAvailability(): Promise<void> {
-    try {
-      const lmApi = this.getLanguageModelApi();
-      let availability: PromptApiAvailability = PromptApiAvailability.NO;
+  private mapAvailabilityStatus(raw?: string): PromptApiAvailability {
+    let availability: PromptApiAvailability = PromptApiAvailability.NO;
+    if (raw === 'readily' || raw === 'available') {
+      availability = PromptApiAvailability.READILY;
+    } else if (
+      raw === 'after-download' ||
+      raw === 'downloadable' ||
+      raw === 'downloading'
+    ) {
+      availability = PromptApiAvailability.AFTER_DOWNLOAD;
+    }
+    return availability;
+  }
 
-      const targetLang = this.resolveLanguage();
-      const expectedOptions = {
-        expectedInputs: [{ type: 'text', languages: [targetLang] }],
-        expectedOutputs: [{ type: 'text', languages: [targetLang] }],
-      };
+  private async checkAvailability(): Promise<PromptApiAvailability> {
+    const lmApi = this.getLanguageModelApi();
+    let availability: PromptApiAvailability = PromptApiAvailability.NO;
 
-      if (lmApi?.availability) {
-        let result: string;
-        try {
-          result = await lmApi.availability(expectedOptions);
-        } catch {
-          result = await lmApi.availability();
-        }
+    const targetLang = this.resolveLanguage();
+    const expectedOptions = {
+      expectedInputs: [{ type: 'text', languages: [targetLang] }],
+      expectedOutputs: [{ type: 'text', languages: [targetLang] }],
+    };
 
-        if (result === 'readily' || result === 'available') {
-          availability = PromptApiAvailability.READILY;
-        } else if (result === 'after-download' || result === 'downloadable' || result === 'downloading') {
-          availability = PromptApiAvailability.AFTER_DOWNLOAD;
-        } else {
-          availability = PromptApiAvailability.NO;
-        }
-      } else if (lmApi?.capabilities) {
-        const caps = await lmApi.capabilities();
-        const avail = caps?.available;
-        if (avail === 'readily' || avail === 'available') {
-          availability = PromptApiAvailability.READILY;
-        } else if (avail === 'after-download' || avail === 'downloadable' || avail === 'downloading') {
-          availability = PromptApiAvailability.AFTER_DOWNLOAD;
-        } else {
-          availability = PromptApiAvailability.NO;
-        }
+    if (lmApi?.availability) {
+      let result: string;
+      try {
+        result = await lmApi.availability(expectedOptions);
+      } catch {
+        result = await lmApi.availability();
       }
+      availability = this.mapAvailabilityStatus(result);
+    } else if (lmApi?.capabilities) {
+      const caps = await lmApi.capabilities();
+      availability = this.mapAvailabilityStatus(caps?.available);
+    }
 
-      const res: PromptApiAvailabilityResult = {
-        availability,
-        supported: availability !== PromptApiAvailability.NO,
-        timestamp: Date.now(),
-      };
+    return availability;
+  }
 
-      this.updateDisposition({
-        availability,
-        lastAvailabilityResult: res,
-        availabilityEventId: (this.body?.availabilityEventId ?? 0) + 1,
-      });
+  private publishAvailability(availability: PromptApiAvailability): void {
+    const res: PromptApiAvailabilityResult = {
+      availability,
+      supported: availability !== PromptApiAvailability.NO,
+      timestamp: Date.now(),
+    };
+
+    this.updateDisposition({
+      availability,
+      lastAvailabilityResult: res,
+      availabilityEventId: (this.body?.availabilityEventId ?? 0) + 1,
+    });
+  }
+
+  private async executeCheckAvailability(): Promise<void> {
+    try {
+      const availability = await this.checkAvailability();
+      this.publishAvailability(availability);
     } catch (err: any) {
       this.publishError({
         operation: 'check-availability',
@@ -503,62 +512,63 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     }
   }
 
-  private async startDownloadAndMonitor(): Promise<void> {
+  private publishDownloadProgress(
+    loaded: number,
+    total: number,
+    percentage: number,
+    clearSession: boolean = false,
+  ): void {
+    const progressRes = { loaded, total, percentage };
+    this.updateDisposition({
+      ...(clearSession
+        ? {
+            activeSession: null,
+            systemInstruction: undefined,
+            initialPromptsSignature: undefined,
+            sessionLanguage: undefined,
+          }
+        : {}),
+      downloadProgress: percentage,
+      lastProgressResult: progressRes,
+      progressEventId: (this.body?.progressEventId ?? 0) + 1,
+    });
+  }
+
+  private async downloadModel(lmApi: any, targetLang: string): Promise<void> {
+    const probeSession = await lmApi.create({
+      expectedInputs: [{ type: 'text', languages: [targetLang] }],
+      expectedOutputs: [{ type: 'text', languages: [targetLang] }],
+      monitor: (m: any) => {
+        m.addEventListener('downloadprogress', (e: any) => {
+          const loaded = Number(e.loaded ?? 0);
+          const total = Number(e.total ?? 1);
+          const percentage =
+            total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+          this.publishDownloadProgress(loaded, total, percentage);
+        });
+      },
+    });
+
+    try {
+      probeSession.destroy?.();
+    } catch {
+      // Ignorar
+    }
+  }
+
+  private async executeDownload(): Promise<void> {
     try {
       const lmApi = this.getLanguageModelApi();
       if (!lmApi?.create) {
         throw new Error('Chrome Built-in AI LanguageModel no está disponible en este entorno');
       }
 
-      const targetLang = this.resolveLanguage();
-      const rawAvailability = typeof lmApi.availability === 'function'
-        ? await lmApi.availability({
-            expectedInputs: [{ type: 'text', languages: [targetLang] }],
-            expectedOutputs: [{ type: 'text', languages: [targetLang] }],
-          }).catch(() => 'unknown')
-        : 'unknown';
-
-      if (rawAvailability === 'available' || rawAvailability === 'readily') {
-        const readyRes = { loaded: 100, total: 100, percentage: 100 };
-        this.updateDisposition({
-          downloadProgress: 100,
-          lastProgressResult: readyRes,
-          progressEventId: (this.body?.progressEventId ?? 0) + 1,
-        });
+      const availability = await this.checkAvailability();
+      if (availability === PromptApiAvailability.READILY) {
+        this.publishDownloadProgress(100, 100, 100);
       } else {
-        const probeSession = await lmApi.create({
-          expectedInputs: [{ type: 'text', languages: [targetLang] }],
-          expectedOutputs: [{ type: 'text', languages: [targetLang] }],
-          monitor: (m: any) => {
-            m.addEventListener('downloadprogress', (e: any) => {
-              const loaded = Number(e.loaded ?? 0);
-              const total = Number(e.total ?? 1);
-              const percentage = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
-              const progressRes = { loaded, total, percentage };
-              this.updateDisposition({
-                downloadProgress: percentage,
-                lastProgressResult: progressRes,
-                progressEventId: (this.body?.progressEventId ?? 0) + 1,
-              });
-            });
-          },
-        });
-
-        try {
-          probeSession.destroy?.();
-        } catch {
-          // Ignorar
-        }
-        const readyRes = { loaded: 100, total: 100, percentage: 100 };
-        this.updateDisposition({
-          activeSession: null,
-          systemInstruction: undefined,
-          initialPromptsSignature: undefined,
-          sessionLanguage: undefined,
-          downloadProgress: 100,
-          lastProgressResult: readyRes,
-          progressEventId: (this.body?.progressEventId ?? 0) + 1,
-        });
+        await this.downloadModel(lmApi, this.resolveLanguage());
+        this.publishDownloadProgress(100, 100, 100, true);
       }
     } catch (err: any) {
       this.emitDownloadError(err);
@@ -1025,6 +1035,62 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     }
   }
 
+  private async recoverStreamReaderAfterFailure(
+    prompt: string,
+    options: Record<string, unknown>,
+    preferFullRecreate: boolean,
+  ): Promise<{
+    reader: ReadableStreamDefaultReader<string>;
+    firstRead: ReadableStreamReadResult<string>;
+  }> {
+    let result: {
+      reader: ReadableStreamDefaultReader<string>;
+      firstRead: ReadableStreamReadResult<string>;
+    } | null = null;
+
+    if (!preferFullRecreate && typeof this.body?.baseSession?.clone === 'function') {
+      try {
+        const prevActive = this.body?.activeSession;
+        const base = this.body.baseSession;
+        if (prevActive && prevActive !== base) {
+          try {
+            prevActive.destroy?.();
+          } catch {
+            // Ignorar error al destruir sesión previa dañada
+          }
+        }
+        const clonedSession = await base.clone();
+        this.attachQuotaListener(clonedSession);
+        this.updateDisposition({ activeSession: clonedSession });
+        const cloneReader = this.dispatchNativeStream(prompt, options).getReader();
+        const firstRead = await cloneReader.read();
+        result = { reader: cloneReader, firstRead };
+      } catch {
+        result = null;
+      }
+    }
+
+    if (!result) {
+      console.warn(
+        '[OffscreenPromptApi] 🛠️ Recreando baseSession completa en caliente para recuperar el turno...',
+      );
+      await this.createSession(
+        {
+          systemInstruction: this.body?.systemInstruction,
+          language: this.body?.sessionLanguage,
+          force: true,
+          resetBase: true,
+        },
+        false,
+      );
+      const freshReader = this.dispatchNativeStream(prompt, options).getReader();
+      const firstRead = await freshReader.read();
+      result = { reader: freshReader, firstRead };
+    }
+
+    return result;
+  }
+
   private async executePromptStream(payload: PromptApiStreamPayload): Promise<void> {
     let abortController: AbortController | null = null;
 
@@ -1040,38 +1106,43 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
       console.log('[OffscreenPromptApi] 🚀 Despachando promptStreaming nativo con prompt:', payload.prompt);
       const options = this.resolveStreamingOptions(payload, abortController.signal);
+      console.log(
+        '[OffscreenPromptApi] 📋 responseConstraint keys:',
+        Object.keys((options.responseConstraint as { properties?: Record<string, unknown> })?.properties ?? {}),
+      );
       abortController.signal.addEventListener('abort', () => this.notifyStreamIdle(), { once: true });
       let cloneRetried = false;
-      let rawStream: ReadableStream<string>;
+      let preRecoveredRead: ReadableStreamReadResult<string> | null = null;
+      let activeReader: ReadableStreamDefaultReader<string>;
       try {
-        rawStream = this.dispatchNativeStream(payload.prompt, options);
+        const rawStream = this.dispatchNativeStream(payload.prompt, options);
+        activeReader = rawStream.getReader();
       } catch (openErr: any) {
-        const canRecoverViaClone =
-          !abortController.signal.aborted &&
-          openErr?.name !== 'AbortError' &&
-          typeof this.body?.baseSession?.clone === 'function';
-        if (!canRecoverViaClone) {
+        const canRecover =
+          !abortController.signal.aborted && openErr?.name !== 'AbortError';
+        if (!canRecover) {
           throw openErr;
         }
         cloneRetried = true;
         console.warn(
-          `[OffscreenPromptApi] 🔄 Sesión destruida o inválida al abrir promptStreaming (${openErr?.name ?? 'Error'}). Clonando baseSession y reintentando...`,
+          `[OffscreenPromptApi] 🔄 Sesión destruida o inválida al abrir promptStreaming (${openErr?.name ?? 'Error'}). Recuperando sesión y reintentando...`,
         );
-        let clonedSession: any;
         try {
-          clonedSession = await this.body!.baseSession.clone();
-        } catch (cloneErr) {
+          const recovered = await this.recoverStreamReaderAfterFailure(
+            payload.prompt,
+            options,
+            openErr?.name === 'InvalidStateError',
+          );
+          activeReader = recovered.reader;
+          preRecoveredRead = recovered.firstRead;
+        } catch (recoverErr) {
           this.updateDisposition({
             activeSession: null,
             baseSession: null,
           });
-          throw cloneErr;
+          throw recoverErr;
         }
-        this.attachQuotaListener(clonedSession);
-        this.updateDisposition({ activeSession: clonedSession });
-        rawStream = this.dispatchNativeStream(payload.prompt, options);
       }
-      let activeReader = rawStream.getReader();
       let emittedChunks = 0;
       let streamTerminated = false;
       let nativeStreamDone = false;
@@ -1156,7 +1227,9 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         pull: async (controller) => {
           if (!streamTerminated) {
             try {
-              const { done, value } = await activeReader.read();
+              const readResult = preRecoveredRead ?? (await activeReader.read());
+              preRecoveredRead = null;
+              const { done, value } = readResult;
               if (done) {
                 nativeStreamDone = true;
               }
@@ -1177,13 +1250,12 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
                   err?.name === 'QuotaExceededError' &&
                   emittedChunks > 0 &&
                   /output limits|truncated/i.test(String(err?.message ?? ''));
-                const canRetryViaClone =
+                const canRetryViaRecovery =
                   !isOutputTruncated &&
                   emittedChunks === 0 &&
                   !cloneRetried &&
                   !abortController?.signal.aborted &&
-                  err?.name !== 'AbortError' &&
-                  typeof this.body?.baseSession?.clone === 'function';
+                  err?.name !== 'AbortError';
 
                 if (isOutputTruncated) {
                   nativeStreamDone = true;
@@ -1193,27 +1265,20 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
                   );
                   this.emitQuotaSnapshot(true);
                   safeClose(controller);
-                } else if (canRetryViaClone) {
+                } else if (canRetryViaRecovery) {
                   cloneRetried = true;
+                  const preferFullRecreate = err?.name === 'InvalidStateError';
                   console.warn(
-                    `[OffscreenPromptApi] 🔄 Error transitorio sin salida (${err?.name ?? 'Error'}). Clonando baseSession y reintentando turno...`,
+                    `[OffscreenPromptApi] 🔄 Error transitorio sin salida (${err?.name ?? 'Error'}). ${preferFullRecreate ? 'Recreando baseSession' : 'Clonando baseSession / recreando'} y reintentando turno...`,
                   );
                   try {
-                    const prevActive = this.body?.activeSession;
-                    const base = this.body!.baseSession;
-                    if (prevActive && prevActive !== base) {
-                      try {
-                        prevActive.destroy?.();
-                      } catch {
-                        // Ignorar error al destruir sesión previa dañada
-                      }
-                    }
-                    const clonedSession = await base.clone();
-                    this.attachQuotaListener(clonedSession);
-                    this.updateDisposition({ activeSession: clonedSession });
-                    const retryRawStream = this.dispatchNativeStream(payload.prompt, options);
-                    activeReader = retryRawStream.getReader();
-                    const { done: retryDone, value: retryValue } = await activeReader.read();
+                    const recovered = await this.recoverStreamReaderAfterFailure(
+                      payload.prompt,
+                      options,
+                      preferFullRecreate,
+                    );
+                    activeReader = recovered.reader;
+                    const { done: retryDone, value: retryValue } = recovered.firstRead;
                     if (retryDone) {
                       nativeStreamDone = true;
                     }

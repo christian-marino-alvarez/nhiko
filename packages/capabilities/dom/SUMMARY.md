@@ -30,15 +30,16 @@
 - `SignalType.ERROR` = `"dom.error"`
 
 ## Catálogo de Acciones en Página (`PageActionCatalog` / `dom.actions` y `DomChangedPayload` / `dom.changed`)
-- Extraído de forma unificada mediante `extractDomCatalogInPage()` tanto en `EngineDom` como en `ShardDom`, estructurando en cada página web activa:
-  - `clickable`: Botones, enlaces y chips pulsables (`click_element`).
+- Extraído de forma unificada mediante `extractDomCatalogInPage()` tanto en `EngineDom` como en `ShardDom` (con priorización espacial por viewport al hacer scroll `window.scrollY > 120`, manteniendo siempre `h1` en cabeza y excluyendo ruido de navegación chrome), estructurando en cada página web activa:
+  - `clickable`: Botones, enlaces, chips y acordeones/tabs (`details > summary`, `[aria-expanded]`, `[role="tab"]`) pulsables (`click_element`).
   - `fillable`: Inputs y textareas para escribir (`fill_input`, con soporte de `<label for>`, `aria-label` y parámetro opcional `submit: boolean`).
-  - `filters`: Filtros de tipo de vivienda, precio y dormitorios disponibles (`filter_page`).
+  - `filters`: Filtros de tipo de vivienda, precio y dormitorios disponibles (`filter_page`, incluyendo `location`, `minPrice`, `maxPrice` y setters nativos compatibles con React/Vue/Angular).
   - `forms`: Campos y formularios visibles (`id`, `name`, `type`, `label`, `placeholder`, `value`, `options`).
   - `links`: Enlaces visibles (`<a href>`) con su texto y `href`.
   - `images`: Imágenes visibles con su `alt` y `src`.
-  - `texts`: Encabezados (`h1–h3`) y bloques de texto visibles relevantes.
-  - `listings`: Listados y tarjetas de viviendas visibles con título, precio, detalles y URL.
+  - `texts`: Encabezados (`h1–h3`) y bloques de texto visibles relevantes (hasta 12 ítems deduplicados).
+  - `specs`: Características técnicas, precios, superficies, dormitorios y calidades inmobiliarias (`dl/dt/dd`, listas de características/calidades y resúmenes con cifras reales, incluido en `buildDomCatalogSignature` y `formatPageCatalogForPrompt`).
+  - `listings`: Listados, filas tabulares y tarjetas de viviendas/tipologías visibles deduplicadas con título, precio, detalles y URL.
   - `actions`: Array estructurado de objetos `PageActionItem` listos para ejecución técnica.
 - **Extracción Estrictamente Bajo Demanda y Dominio DOM (`DOMParser`)**: `EngineDom` y `ShardDom` NO auto-inspeccionan en cada carga de página ni con `MutationObserver`. El parseo se ejecuta únicamente (1) ante petición explícita `dom.inspect` / `inspect_page` (`trigger: 'inspect'`), o (2) tras acciones del dominio DOM (`click`, `fill`, `select`, `filter`, `scroll`) que permanezcan en la misma URL con `tab.status === 'complete'` (`inspectSamePageAfterDomAction`, `trigger: 'dom-action'`); si la acción inició una navegación de pestaña, cede el control al dominio `Navigation` (`navigation.changed`).
 - Exporta `formatPageCatalogForPrompt(catalog)` para serializar controles, formularios, enlaces, imágenes, textos y listados en un bloque conciso para el LLM técnico de navegación.
@@ -56,7 +57,7 @@
 ## Engine Implementation (`EngineDom`)
 - Ejecuta los scripts en el contexto de la página activa mediante `chrome.scripting.executeScript({ target: { tabId }, func: ..., args: [...] })` con `args` estrictamente serializables en JSON (cero valores `undefined` en `click`, `fill`, `select`, `filter`, `scroll`).
 - `parseDomAssistantCall` preserva `tabId` (y `href`/`url` en `click_element`) en los 6 verbos DOM, y `resolveTargetTabId` filtra estrictamente pestañas `http(s)://` (ignorando ventanas flotantes `chrome-extension://` de Document PiP).
-- En `handleClick`, resuelve enlaces tanto por URL (`href` pasado en `selector`), selectores CSS protegidos con `try/catch`, selectores de etiqueta genérica (`a`, `button`) filtrados por texto visible y ascenso `.closest('a[href], button, [role="button"]')`, eliminando `target="_blank"` para conservar la pestaña única de trabajo.
+- En `handleClick`, resuelve enlaces tanto por URL (`href` pasado en `selector`), selectores CSS protegidos con `try/catch`, selectores de etiqueta genérica (`a`, `button`, `summary`) filtrados por texto normalizado sin diacríticos y ascenso `.closest('a[href], button, summary, [aria-expanded], [role="button"], [role="tab"]')`, eliminando `target="_blank"` para conservar la pestaña activa o la elegida. Re-inspecciona tras `650 ms` (`postActionInspectRequest`) y registra `[NavWorkflow] 5. DOM_EXTRACTED` en `handleInspect`, mientras `handleScroll` avanza por defecto el `80%` del viewport cuando `amount === 500`.
 - Despacha eventos nativos (`input`, `change`, eventos de ratón) compatibles con frameworks SPA modernos (React, Angular, Vue).
 - Cableado reactivo al bus con `CommunicationSignalType.CHANGED` en `reactTo` e `inputs` para recibir `assistant.call` de forma autónoma.
 

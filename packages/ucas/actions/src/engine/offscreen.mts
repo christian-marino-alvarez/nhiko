@@ -40,7 +40,10 @@ import {
   formatPageCatalogForPrompt,
   type PageActionCatalog,
 } from '@nhiko/capability-dom/schema';
-import { DEFAULT_NAVIGATION_TOOLS } from '@nhiko/uca-navigation/constants';
+import {
+  DEFAULT_NAVIGATION_TOOLS,
+  KNOWN_REAL_ESTATE_PORTAL_URLS,
+} from '@nhiko/uca-navigation/constants';
 import {
   isConversationalNonNavigationIntent,
   isExplicitNewTabRequest,
@@ -79,6 +82,7 @@ import {
 import {
   buildActionsJsonSchema,
   classifyActionIntentDomains,
+  USER_EXPLICIT_SAVE_REGEX,
 } from '../schema.mts';
 import {
   SignalType,
@@ -264,11 +268,13 @@ export class OffscreenActionsUca extends BaseActionsUca {
   private resolvePhaseDescription(currentUrl?: string): string {
     let statusDesc: string;
     if (!this.isHttpUrl(currentUrl)) {
-      statusDesc = 'idle (abrir 1 pestaña única con navigate o search si aplica navegación)';
+      statusDesc = 'idle (usa navigate, search u open_tab para abrir 1 o N pestañas web si aplica navegación)';
     } else if (this.isSearchEngineUrl(currentUrl)) {
-      statusDesc = 'onsearch (usa click_element en resultado visible o search solo si cambia la consulta)';
+      statusDesc =
+        'onsearch (usa click_element en un resultado visible, open_tab para abrir 1 o varias opciones en pestañas de comparación, focus para cambiar de pestaña, o search solo si cambia la consulta)';
     } else {
-      statusDesc = 'onpage (usa pageInteraction sobre controles reales del DOM o back)';
+      statusDesc =
+        'onpage (usa pageInteraction sobre controles reales del DOM, open_tab para comparar en nueva pestaña, focus para volver a otra pestaña abierta o back)';
     }
     return statusDesc;
   }
@@ -280,6 +286,8 @@ export class OffscreenActionsUca extends BaseActionsUca {
     hasCatalogOverride?: boolean,
   ): Record<string, unknown> {
     const domains = classifyActionIntentDomains(intent);
+    const userPurposeOnly = intent.purpose ?? '';
+    const wantsExplicitSave = USER_EXPLICIT_SAVE_REGEX.test(userPurposeOnly);
     const resolvedUrl =
       effectiveUrlOverride !== undefined ? effectiveUrlOverride : this.body?.currentUrl;
     const hasWebPage = this.isHttpUrl(resolvedUrl);
@@ -289,21 +297,85 @@ export class OffscreenActionsUca extends BaseActionsUca {
         : Boolean((this.body?.pageCatalog as PageActionCatalog | undefined)?.url);
 
     const rawNavTools = DEFAULT_NAVIGATION_TOOLS.es ?? [];
-    const navTools = domains.includeNavigation
-      ? allowNewTab
-        ? rawNavTools
-        : rawNavTools.filter((t) => t.name !== 'open_tab')
-      : [];
+    const rawDomTools = DEFAULT_PAGE_INTERACTION_TOOLS.es ?? [];
+    const rawUserTools = DEFAULT_USER_DATA_TOOLS.es ?? [];
+    const safeUserTools = wantsExplicitSave
+      ? rawUserTools
+      : rawUserTools.filter(
+          (t) =>
+            t.name !== 'save_property' &&
+            t.name !== 'save_appointment' &&
+            t.name !== 'save_favorite_page',
+        );
 
-    const domTools =
-      domains.includePageInteraction && hasWebPage && hasCatalog
-        ? [...(DEFAULT_PAGE_INTERACTION_TOOLS.es ?? []), SUMMARIZE_PAGE_TOOL_DESCRIPTOR]
+    let selectedTools: Array<{ name: string; inputSchema: Record<string, unknown> }> = [];
+    let maxItems = allowNewTab ? 3 : 2;
+
+    if (intent.workflowState === 'analize') {
+      const domAnalyzeTools =
+        hasWebPage && hasCatalog
+          ? [
+              ...rawDomTools.filter((t) => t.name === 'inspect_page'),
+              SUMMARIZE_PAGE_TOOL_DESCRIPTOR,
+            ]
+          : [];
+      selectedTools = [...safeUserTools, ...domAnalyzeTools];
+      maxItems = 2;
+    } else if (intent.workflowState === 'navigate') {
+      const portalTools =
+        hasWebPage && hasCatalog
+          ? rawDomTools.filter((t) => t.name === 'click_element' || t.name === 'filter_page')
+          : [];
+      const criteriaHint = /\b(compr|alquil|piso|vivienda|obra nueva|euro|precio|habitac|dorm|zona)\b/i.test(
+        `${intent.purpose ?? ''} ${(intent.context ?? '').split('| Oferta previa')[0] ?? ''}`,
+      );
+      const reqTools =
+        domains.includeUserData || criteriaHint
+          ? rawUserTools.filter((t) => t.name === 'save_requirements')
+          : [];
+      selectedTools = [...rawNavTools, ...portalTools, ...reqTools];
+      maxItems = allowNewTab ? 3 : 2;
+    } else if (intent.workflowState === 'interaction') {
+      const domInteractionTools =
+        hasWebPage && hasCatalog
+          ? [...rawDomTools, SUMMARIZE_PAGE_TOOL_DESCRIPTOR]
+          : [];
+      const tabTools = rawNavTools.filter(
+        (t) =>
+          t.name === 'open_tab' ||
+          t.name === 'focus' ||
+          t.name === 'back' ||
+          t.name === 'close_tab',
+      );
+      const saveTools = wantsExplicitSave
+        ? rawUserTools.filter(
+            (t) =>
+              t.name === 'save_property' ||
+              t.name === 'save_appointment' ||
+              t.name === 'save_favorite_page',
+          )
         : [];
+      selectedTools = [...domInteractionTools, ...tabTools, ...saveTools];
+      maxItems = allowNewTab ? 3 : 2;
+    } else {
+      const navTools = domains.includeNavigation ? rawNavTools : [];
+      const domTools =
+        domains.includePageInteraction && hasWebPage && hasCatalog
+          ? [...rawDomTools, SUMMARIZE_PAGE_TOOL_DESCRIPTOR]
+          : [];
+      const userTools = domains.includeUserData ? safeUserTools : [];
+      selectedTools = [...userTools, ...navTools, ...domTools];
+      maxItems = allowNewTab
+        ? 3
+        : domains.isPureUserDataOrReport
+          ? 2
+          : !hasWebPage && !domains.includeUserData
+            ? 1
+            : 2;
+    }
 
-    const userTools = domains.includeUserData ? (DEFAULT_USER_DATA_TOOLS.es ?? []) : [];
-    const combined = [...userTools, ...navTools, ...domTools];
-    const fallbackTools = combined.length > 0 ? combined : [...(DEFAULT_USER_DATA_TOOLS.es ?? []), ...rawNavTools];
-    const maxItems = domains.isPureUserDataOrReport ? 2 : !hasWebPage && !allowNewTab && !domains.includeUserData ? 1 : 3;
+    const fallbackTools =
+      selectedTools.length > 0 ? selectedTools : [...safeUserTools, ...rawNavTools];
 
     return buildActionsJsonSchema(fallbackTools, { maxItems });
   }
@@ -324,14 +396,16 @@ export class OffscreenActionsUca extends BaseActionsUca {
       ? (this.body?.pageCatalog as PageActionCatalog | undefined)
       : undefined;
     const navSession = this.body?.navigationSession as NavigationSession | null | undefined;
+    const openTabs = Array.isArray(navSession?.openTabs) ? navSession.openTabs : [];
     const domSession = this.body?.domSession as DomSession | null | undefined;
     const reqSummary = this.body?.userRequirementsSummary || 'Sin requisitos guardados aún';
 
     const lines: string[] = [
       `INTENCIÓN RECIBIDA DE ASSISTANT:`,
+      ...(intent.workflowState ? [`- Estado del workflow (Assistant): ${intent.workflowState}`] : []),
       ...(intent.domain ? [`- Dominio sugerido: ${intent.domain}`] : []),
-      `- Propósito: ${intent.proposito}`,
-      `- Intención: ${intent.intencion}`,
+      `- Propósito: ${intent.purpose}`,
+      ...(intent.assistantOffer ? [`- Oferta previa de Assistant: ${intent.assistantOffer}`] : []),
       `- Contexto: ${intent.context}`,
       ``,
       `PERFIL / REQUISITOS ACTIVOS DEL USUARIO (userData):`,
@@ -342,6 +416,17 @@ export class OffscreenActionsUca extends BaseActionsUca {
       `- Pestaña de trabajo: ${typeof workingTab === 'number' ? workingTab : 'se creará si navegas'}${typeof navSession?.windowId === 'number' ? ` | Ventana: ${navSession.windowId}` : ''}`,
       `- URL activa: ${currentUrl}`,
       ...(currentTitle ? [`- Título activo: ${currentTitle}`] : []),
+      ...(openTabs.length > 0
+        ? [
+            `- Pestañas web abiertas (${openTabs.length}): ${openTabs
+              .slice(0, 8)
+              .map(
+                (t) =>
+                  `[tabId=${t.tabId}]${t.active ? ' [ACTIVA]' : ''} "${t.title || t.url}" (${t.url})`,
+              )
+              .join(' | ')}`,
+          ]
+        : []),
       ...(navSession?.domSessionId ? [`- domSessionId: ${navSession.domSessionId}`] : []),
       ...(navSession?.history && navSession.history.length > 0
         ? [
@@ -378,6 +463,143 @@ export class OffscreenActionsUca extends BaseActionsUca {
     return lines.join('\n');
   }
 
+  private normalizeMatchText(value?: string): string {
+    return (value ?? '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  private isSearchResultLink(href?: string, text?: string): boolean {
+    const h = this.extractHost(href);
+    const t = (text ?? '').trim();
+    return (
+      Boolean(h) &&
+      !h.includes('google.') &&
+      !h.includes('bing.') &&
+      !h.includes('duckduckgo.') &&
+      t.length >= 6
+    );
+  }
+
+  private collectCatalogTargets(catalog?: PageActionCatalog): Array<{ text: string; href: string }> {
+    const seen = new Set<string>();
+    const targets: Array<{ text: string; href: string }> = [];
+    const currentUrl = catalog?.url ?? this.body?.currentUrl ?? '';
+    const isSerp = this.isSearchEngineUrl(currentUrl);
+    const pushTarget = (text?: string, href?: string) => {
+      const cleanHref = (href ?? '').trim();
+      const cleanText = (text ?? '').trim();
+      const validLink = isSerp
+        ? this.isSearchResultLink(cleanHref, cleanText)
+        : this.isHttpUrl(cleanHref) && cleanText.length >= 3;
+      if (validLink && !seen.has(cleanHref)) {
+        seen.add(cleanHref);
+        targets.push({ text: cleanText, href: cleanHref });
+      }
+    };
+    for (const l of catalog?.links ?? []) {
+      pushTarget(l.text, l.href);
+    }
+    for (const item of catalog?.listings ?? []) {
+      pushTarget(item.title, item.url);
+    }
+    return targets;
+  }
+
+  private findMatchedCatalogTarget(
+    phrase: string,
+    targets: Array<{ text: string; href: string }>,
+  ): { text: string; href: string } | undefined {
+    const normPhrase = this.normalizeMatchText(phrase);
+    let matched: { text: string; href: string } | undefined;
+    if (normPhrase && targets.length > 0) {
+      matched = targets.find((t) => {
+        const host = this.extractHost(t.href).replace(/^www\./, '');
+        const brand = host.split('.')[0] ?? '';
+        const textNorm = this.normalizeMatchText(t.text);
+        return (
+          (brand.length >= 3 && normPhrase.includes(brand)) ||
+          textNorm.includes(normPhrase) ||
+          (normPhrase.length >= 4 && textNorm.length >= 4 && normPhrase.includes(textNorm))
+        );
+      });
+      if (!matched) {
+        const phraseWords = normPhrase
+          .split(/[^a-z0-9]+/)
+          .filter((w) => w.length >= 4 && !/^(otra|pestana|abrir|abre|entra|entrar|primera|segunda|portal|pisos|obra|nueva|vivienda|viviendas)$/.test(w));
+        if (phraseWords.length > 0) {
+          matched = targets.find((t) => {
+            const targetHaystack = `${this.normalizeMatchText(t.text)} ${this.extractHost(t.href)}`;
+            return phraseWords.some((w) => targetHaystack.includes(w));
+          });
+        }
+      }
+    }
+    return matched;
+  }
+
+  private resolveChoiceTargetsFromIntent(
+    intent: ActionIntentPayload,
+    targets: Array<{ text: string; href: string }>,
+    allowSearchFallback: boolean,
+  ): Array<{ text: string; href: string }> {
+    const resolved: Array<{ text: string; href: string }> = [];
+    if (targets.length > 0) {
+      const purposeNorm = this.normalizeMatchText(intent.purpose);
+      const offerNorm = this.normalizeMatchText(intent.assistantOffer);
+      const wantsMultiple = /\b(ambas|ambos|las\s+dos|los\s+dos|esas\s+dos|esos\s+dos|las\s+tres|varias|todas)\b/i.test(
+        purposeNorm,
+      );
+
+      if (wantsMultiple) {
+        const offerMatches = targets.filter((t) => {
+          const brand = this.extractHost(t.href).replace(/^www\./, '').split('.')[0] ?? '';
+          const tNorm = this.normalizeMatchText(t.text);
+          return (
+            Boolean(offerNorm) &&
+            ((brand.length >= 3 && offerNorm.includes(brand)) ||
+              (tNorm.length >= 5 && offerNorm.includes(tNorm.slice(0, 18))))
+          );
+        });
+        resolved.push(...(offerMatches.length >= 2 ? offerMatches : targets).slice(0, 2));
+      } else {
+        const directMatch = this.findMatchedCatalogTarget(purposeNorm, targets);
+        if (directMatch) {
+          resolved.push(directMatch);
+        } else {
+          const ordinalIdx = /\b(tercera?|tercero|numero\s+3|la\s+3|el\s+3)\b/i.test(purposeNorm)
+            ? 2
+            : /\b(segunda?|segundo|numero\s+2|la\s+2|el\s+2)\b/i.test(purposeNorm)
+              ? 1
+              : /\b(primera?|primero|numero\s+1|la\s+1|el\s+1)\b/i.test(purposeNorm)
+                ? 0
+                : -1;
+          if (ordinalIdx >= 0 && targets[ordinalIdx]) {
+            resolved.push(targets[ordinalIdx]);
+          } else {
+            const isShortConfirmation =
+              /^(?:si|asi|vale|venga|dale|esa|ese|esta|este|abre|abrel[ao]s?|entra(?:mos)?|vamos|ok|claro|por\s+supuesto|adelante|quiero|perfecto)(?:\s+(?:en\s+otra\s+pestana|por\s+favor|venga|ahora|si))*$/i.test(
+                purposeNorm,
+              ) ||
+              /\b(?:abrel[ao]|entramos|entra\s+ahi|en\s+otra\s+pestana)\b/i.test(purposeNorm);
+            if (isShortConfirmation) {
+              const offerMatch = offerNorm ? this.findMatchedCatalogTarget(offerNorm, targets) : undefined;
+              if (offerMatch) {
+                resolved.push(offerMatch);
+              } else if (allowSearchFallback) {
+                resolved.push(targets[0]);
+              }
+            }
+          }
+        }
+      }
+    }
+    return resolved;
+  }
+
   private parseInferredActions(
     rawText: string,
     allowNewTab: boolean,
@@ -391,7 +613,9 @@ export class OffscreenActionsUca extends BaseActionsUca {
         .trim();
       const parsed = JSON.parse(cleaned) as { actions?: Array<{ name?: unknown; args?: unknown }> };
       const list = Array.isArray(parsed?.actions) ? parsed.actions.slice(0, 3) : [];
+      const seenUrls = new Set<string>();
       let fullLoadCount = 0;
+      let openTabCount = 0;
       let clickCount = 0;
 
       parsedActions = list
@@ -417,21 +641,36 @@ export class OffscreenActionsUca extends BaseActionsUca {
             let skip = name === 'click_element' && clickCount > 1;
             const domain = this.resolveToolDomain(name);
 
-            if (!skip && domain === 'navigation' && !allowNewTab) {
-              if (name === 'open_tab' || name === 'new_tab' || name === 'open') {
-                if (typeof rawArgs.url === 'string' && rawArgs.url.trim()) {
+            if (!skip && domain === 'navigation') {
+              const isTabOpenTool = name === 'open_tab' || name === 'new_tab' || name === 'open';
+              if (isTabOpenTool && !allowNewTab) {
+                if (typeof rawArgs.url === 'string' && rawArgs.url.trim() && fullLoadCount === 0) {
                   name = 'navigate';
                 } else {
                   skip = true;
                 }
               }
-              if ('newTab' in rawArgs) {
+              if (!allowNewTab && 'newTab' in rawArgs) {
                 rawArgs.newTab = false;
               }
-              if (FULL_LOAD_NAVIGATION_TOOLS.includes(name)) {
+              if (name === 'open_tab') {
+                openTabCount += 1;
+                if (typeof rawArgs.active !== 'boolean') {
+                  rawArgs.active = openTabCount === 1;
+                }
+              }
+              if (!allowNewTab && FULL_LOAD_NAVIGATION_TOOLS.includes(name)) {
                 fullLoadCount += 1;
                 if (fullLoadCount > 1) {
                   skip = true;
+                }
+              }
+              if ((name === 'open_tab' || name === 'navigate') && typeof rawArgs.url === 'string') {
+                const normUrl = rawArgs.url.trim().replace(/\/+$/, '').toLowerCase();
+                if (normUrl && seenUrls.has(normUrl)) {
+                  skip = true;
+                } else if (normUrl) {
+                  seenUrls.add(normUrl);
                 }
               }
             }
@@ -458,20 +697,101 @@ export class OffscreenActionsUca extends BaseActionsUca {
     actions: DispatchedAction[],
     intent: ActionIntentPayload,
   ): DispatchedAction[] {
-    const userDataActions = actions.filter((a) => a.domain === 'user_data');
+    const userPurpose = intent.purpose ?? '';
+    const allowExplicitSave = USER_EXPLICIT_SAVE_REGEX.test(userPurpose);
+    const userDataActions = actions.filter(
+      (a) =>
+        a.domain === 'user_data' &&
+        (allowExplicitSave ||
+          (a.name !== 'save_property' &&
+            a.name !== 'save_favorite_page' &&
+            a.name !== 'save_appointment')),
+    );
     let webActions = actions.filter((a) => a.domain !== 'user_data');
     const currentUrl = this.body?.currentUrl ?? '';
-    const joinedIntent = `${intent.proposito ?? ''} ${intent.intencion ?? ''} ${intent.context ?? ''}`;
+    const allowNewTab = Boolean(this.body?.allowNewTab) || isExplicitNewTabRequest(intent);
+    const joinedIntent = `${userPurpose} ${intent.context ?? ''}`;
     const isInSearchEngine = this.isSearchEngineUrl(currentUrl);
     const isInPortal = this.isHttpUrl(currentUrl) && !isInSearchEngine;
+    const catalog = this.body?.pageCatalog as PageActionCatalog | undefined;
+    const targets = this.collectCatalogTargets(catalog);
+    const navSession = this.body?.navigationSession as NavigationSession | null | undefined;
+    const openTabs = Array.isArray(navSession?.openTabs) ? navSession.openTabs : [];
 
-    if (isInPortal && webActions.length > 0) {
-      const catalog = this.body?.pageCatalog as PageActionCatalog | undefined;
+    // Guard 2: Reutilización inteligente de pestañas abiertas mediante `focus`
+    const wantsTabSwitch =
+      /\b(pesta[ñn]a|tab|vuelve\s+a|volver\s+a|cambia(?:r)?\s+a|pasa(?:r)?\s+a|mu[eé]strame\s+la\s+de|regresa(?:r)?\s+a)\b/i.test(
+        userPurpose,
+      ) && !allowNewTab;
+    let handledByTabFocus = false;
+    if (wantsTabSwitch && openTabs.length > 0) {
+      const purposeNorm = this.normalizeMatchText(userPurpose);
+      const currentTabId = this.body?.workingTabId ?? this.body?.activeTabId;
+      const tokens = purposeNorm
+        .split(/[^a-z0-9]+/)
+        .filter(
+          (w) =>
+            w.length >= 4 &&
+            !/^(vuelve|volver|cambia|cambiar|pasa|pasar|regresa|regresar|pestana|pestanas|tab|tabs|mostrar|muestrame|pagina|portal|ahora|otra|abrir|abre)$/.test(
+              w,
+            ),
+        );
+      const candidateTabs = openTabs.filter((t) => {
+        const haystack = `${this.normalizeMatchText(t.title)} ${this.normalizeMatchText(t.url)}`;
+        return tokens.some((tok) => haystack.includes(tok));
+      });
+      const matchedTab =
+        candidateTabs.find((t) => t.tabId !== currentTabId) ?? candidateTabs[0];
+      if (
+        matchedTab &&
+        (webActions.length === 0 ||
+          webActions.some((a) => a.name === 'navigate' || a.name === 'search' || a.name === 'open_tab'))
+      ) {
+        webActions = [
+          {
+            callId: webActions[0]?.callId ?? `act_${Date.now()}_focus`,
+            domain: 'navigation',
+            name: 'focus',
+            args: { tabId: matchedTab.tabId },
+          },
+        ];
+        handledByTabFocus = true;
+      }
+    }
+
+    // Guard 4: Enriquecimiento de `open_tab` cuando falta una URL completa
+    if (!handledByTabFocus && webActions.some((a) => a.name === 'open_tab')) {
+      webActions = webActions
+        .map((action) => {
+          let nextAction: DispatchedAction | null = action;
+          if (action.name === 'open_tab') {
+            const rawUrl = String(action.args?.url ?? '').trim();
+            if (!this.isHttpUrl(rawUrl)) {
+              const portalUrl = KNOWN_REAL_ESTATE_PORTAL_URLS[rawUrl.toLowerCase()];
+              const catalogMatch = portalUrl ? undefined : this.findMatchedCatalogTarget(rawUrl, targets);
+              const resolvedUrl = portalUrl ?? catalogMatch?.href;
+              if (resolvedUrl) {
+                nextAction = {
+                  ...action,
+                  args: { ...action.args, url: resolvedUrl },
+                };
+              } else if (!rawUrl.includes('.')) {
+                nextAction = null;
+              }
+            }
+          }
+          return nextAction;
+        })
+        .filter((a): a is DispatchedAction => a !== null);
+    }
+
+    if (!handledByTabFocus && isInPortal) {
       const hasInteractiveCatalog = Boolean(
         catalog &&
           ((catalog.clickable?.length ?? 0) > 0 ||
             (catalog.links?.length ?? 0) > 0 ||
-            (catalog.actions?.length ?? 0) > 0),
+            (catalog.actions?.length ?? 0) > 0 ||
+            (catalog.listings?.length ?? 0) > 0),
       );
       const wantsBack = /\b(volver|vuelve|atrás|anterior|regresar)\b/i.test(joinedIntent);
       const hasExplicitUrlOrDomain = /(?:https?:\/\/|\.(?:es|com|org|net)\b)/i.test(intent.context ?? '');
@@ -485,7 +805,7 @@ export class OffscreenActionsUca extends BaseActionsUca {
 
       const currentHost = this.extractHost(currentUrl).replace(/^www\./, '');
       const currentBrand = currentHost.split('.')[0] ?? '';
-      const wantsSearchEngine = /\b(google|buscador)\b/i.test(joinedIntent);
+      const wantsSearchEngine = /\b(google|buscador)\b/i.test(userPurpose);
 
       webActions = webActions.map((action) => {
         if (action.name === 'search' && hasInteractiveCatalog && !wantsSearchEngine) {
@@ -544,112 +864,152 @@ export class OffscreenActionsUca extends BaseActionsUca {
         return action;
       });
 
-      webActions = webActions.filter((action) => {
-        let allowed = true;
-        if (action.name === 'click_element') {
-          const targetTxt = String(action.args?.text ?? '').trim().toLowerCase();
-          const isCommercialHeader =
-            targetTxt === 'propietarios' ||
-            targetTxt === 'hipotecas' ||
-            targetTxt === 'buscas casa' ||
-            targetTxt === 'pon tu anuncio';
-          if (
-            !hasInteractiveCatalog ||
-            !targetTxt ||
-            (isCommercialHeader && !joinedIntent.toLowerCase().includes(targetTxt))
-          ) {
-            allowed = false;
-          }
-        }
-        return allowed;
-      });
-    } else if (isInSearchEngine) {
-      const catalog = this.body?.pageCatalog as PageActionCatalog | undefined;
-      const lowerIntent = joinedIntent.toLowerCase();
-      const wantsOpenVisibleResult =
-        /\b(abrir|abre|ábrelo|ábrela|entrar|entra|mostrar|muestra|enseñar|enséñame|ver|clic|pulsar|primero|primera|alguna|alguno|dale|listar|páginas|paginas|enlace|acceder|profundizar|ofertas|promociones|servicios)\b/i.test(
-          joinedIntent,
-        );
-      const hasSearchOrEmpty =
-        (webActions.length === 0 && wantsOpenVisibleResult) ||
-        webActions.some((a) => a.name === 'search' || a.name === 'navigate');
-
-      if (catalog?.links?.length) {
-        const isSearchResultLink = (href?: string, text?: string): boolean => {
-          const h = this.extractHost(href);
-          const t = (text ?? '').trim();
-          return (
-            Boolean(h) &&
-            !h.includes('google.') &&
-            !h.includes('bing.') &&
-            !h.includes('duckduckgo.') &&
-            t.length >= 6
-          );
-        };
-        const matchedHostLink = catalog.links.find((l) => {
-          const h = this.extractHost(l.href).replace(/^www\./, '');
-          const brand = h.split('.')[0] ?? '';
-          return (
-            isSearchResultLink(l.href, l.text) &&
-            brand.length >= 3 &&
-            lowerIntent.includes(brand)
-          );
-        });
-        const findMatchingLink = (hint?: string) => {
-          const normHint = (hint ?? '').trim().toLowerCase();
-          return matchedHostLink
-            ? matchedHostLink
-            : normHint
-              ? catalog.links!.find((l) => {
-                  const t = (l.text ?? '').toLowerCase();
-                  return (
-                    isSearchResultLink(l.href, l.text) &&
-                    (t.includes(normHint) || (normHint.length > 4 && t.length > 4 && normHint.includes(t)))
-                  );
-                })
-              : catalog.links!.find((l) => isSearchResultLink(l.href, l.text));
-        };
-
-        if (hasSearchOrEmpty) {
-          const visibleLink = findMatchingLink();
-          const clickText = visibleLink?.text?.trim() ?? '';
-          if (clickText) {
-            webActions = [
-              {
-                callId: webActions[0]?.callId ?? `act_${Date.now()}_click`,
-                domain: 'page_interaction',
-                name: 'click_element',
-                args: {
-                  text: clickText,
-                  ...(visibleLink?.href ? { selector: visibleLink.href } : {}),
-                },
-              },
-            ];
-          }
-        } else {
-          webActions = webActions.map((action) => {
-            let nextAction = action;
-            if (action.name === 'click_element') {
-              const rawTextArg = typeof action.args?.text === 'string' ? action.args.text : '';
-              const matchedLink = findMatchingLink(rawTextArg);
-              if (matchedLink?.href) {
-                nextAction = {
-                  ...action,
-                  args: {
-                    ...action.args,
-                    text: matchedLink.text?.trim() || rawTextArg,
-                    selector: matchedLink.href,
-                  },
-                };
-              }
+      webActions = webActions
+        .filter((action) => {
+          let allowed = true;
+          if (action.name === 'click_element') {
+            const targetTxt = String(action.args?.text ?? '').trim().toLowerCase();
+            const isCommercialHeader =
+              targetTxt === 'propietarios' ||
+              targetTxt === 'hipotecas' ||
+              targetTxt === 'buscas casa' ||
+              targetTxt === 'pon tu anuncio';
+            if (
+              !hasInteractiveCatalog ||
+              !targetTxt ||
+              (isCommercialHeader && !joinedIntent.toLowerCase().includes(targetTxt))
+            ) {
+              allowed = false;
             }
-            return nextAction;
-          });
+          }
+          return allowed;
+        })
+        .map((action) => {
+          let nextAction = action;
+          if (action.name === 'click_element' && !action.args?.selector && targets.length > 0) {
+            const matched = this.findMatchedCatalogTarget(String(action.args?.text ?? ''), targets);
+            if (matched?.href) {
+              nextAction = {
+                ...action,
+                args: { ...action.args, selector: matched.href },
+              };
+            }
+          }
+          return nextAction;
+        });
+
+      // Guard 3 & 5 en portal: resolver apertura en otra pestaña o petición de bajar / calidades / más detalles
+      if (webActions.length === 0) {
+        const chosenPortalTargets = this.resolveChoiceTargetsFromIntent(intent, targets, false);
+        if (allowNewTab && chosenPortalTargets.length > 0) {
+          webActions = chosenPortalTargets.slice(0, 2).map((target, idx) => ({
+            callId: `act_${Date.now()}_portal_open_${idx}`,
+            domain: 'navigation',
+            name: 'open_tab',
+            args: { url: target.href, active: idx === 0 },
+          }));
+        } else if (
+          /\b(baja|bajar|abajo|scroll|m[aá]s\s+(?:abajo|ofertas|pisos|info|detalles|informaci[oó]n|promociones|viviendas)|sigue\s+bajando|calidades|caracter[ií]sticas)\b/i.test(
+            userPurpose,
+          ) &&
+          hasInteractiveCatalog
+        ) {
+          webActions = [
+            {
+              callId: `act_${Date.now()}_scroll`,
+              domain: 'page_interaction',
+              name: 'scroll_page',
+              args: { direction: 'down' },
+            },
+          ];
         }
+      }
+    } else if (!handledByTabFocus && isInSearchEngine && targets.length > 0) {
+      const chosenTargets = this.resolveChoiceTargetsFromIntent(intent, targets, true);
+      const hasExplicitNewQuerySearch =
+        webActions.some((a) => a.name === 'search') &&
+        /\b(busca(?:r)?\s+(?:en\s+google|otros?|ahora|otra\s+cosa)|cambia\s+la\s+b[uú]squeda)\b/i.test(
+          userPurpose,
+        );
+      const shouldResolveChoice =
+        chosenTargets.length > 0 &&
+        !hasExplicitNewQuerySearch &&
+        (webActions.length === 0 ||
+          webActions.some(
+            (a) => a.name === 'search' || a.name === 'navigate' || a.name === 'filter_page',
+          ));
+
+      if (shouldResolveChoice) {
+        if (allowNewTab || chosenTargets.length > 1) {
+          webActions = chosenTargets.slice(0, 2).map((target, idx) => ({
+            callId: `act_${Date.now()}_open_${idx}`,
+            domain: 'navigation',
+            name: 'open_tab',
+            args: {
+              url: target.href,
+              active: idx === 0,
+            },
+          }));
+        } else {
+          webActions = [
+            {
+              callId: webActions[0]?.callId ?? `act_${Date.now()}_click`,
+              domain: 'page_interaction',
+              name: 'click_element',
+              args: {
+                text: chosenTargets[0].text,
+                selector: chosenTargets[0].href,
+              },
+            },
+          ];
+        }
+      } else {
+        webActions = webActions.map((action) => {
+          let nextAction = action;
+          if (action.name === 'click_element') {
+            const rawTextArg = typeof action.args?.text === 'string' ? action.args.text : '';
+            const matchedLink =
+              (rawTextArg ? this.findMatchedCatalogTarget(rawTextArg, targets) : undefined) ??
+              chosenTargets[0] ??
+              targets[0];
+            if (matchedLink?.href) {
+              nextAction = {
+                ...action,
+                args: {
+                  ...action.args,
+                  text: matchedLink.text || rawTextArg,
+                  selector: matchedLink.href,
+                },
+              };
+            }
+          }
+          return nextAction;
+        });
       }
     }
 
     return [...userDataActions, ...webActions];
+  }
+
+  private dedupeListingLines(
+    listings: PageActionCatalog['listings'],
+    maxCount: number,
+  ): string[] {
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const l of listings ?? []) {
+      const key = `${l.title ?? ''}|${l.price ?? ''}|${l.details ?? ''}`.trim().toLowerCase();
+      if (key && !seen.has(key)) {
+        seen.add(key);
+        result.push(
+          `${result.length + 1}. ${l.title}${l.price ? ` (${l.price})` : ''}${l.details ? ` - ${l.details}` : ''}`,
+        );
+        if (result.length >= maxCount) {
+          break;
+        }
+      }
+    }
+    return result;
   }
 
   private buildRawDomTextForSummarizer(catalog: PageActionCatalog): string {
@@ -660,13 +1020,16 @@ export class OffscreenActionsUca extends BaseActionsUca {
     if (catalog.texts?.length) {
       parts.push(`Textos visibles: ${catalog.texts.slice(0, 8).join(' | ')}`);
     }
-    if (catalog.listings?.length) {
-      const listingLines = catalog.listings
-        .slice(0, 6)
-        .map(
-          (l, i) =>
-            `${i + 1}. ${l.title}${l.price ? ` (${l.price})` : ''}${l.details ? ` - ${l.details}` : ''}`,
-        );
+    if (catalog.specs?.length) {
+      parts.push(
+        `Especificaciones y calidades:\n${catalog.specs
+          .slice(0, 10)
+          .map((s) => `- ${s}`)
+          .join('\n')}`,
+      );
+    }
+    const listingLines = this.dedupeListingLines(catalog.listings, 6);
+    if (listingLines.length > 0) {
       parts.push(`Anuncios destacados:\n${listingLines.join('\n')}`);
     }
     if (catalog.filters?.length) {
@@ -680,19 +1043,27 @@ export class OffscreenActionsUca extends BaseActionsUca {
 
   private buildFinalDomContext(catalog: PageActionCatalog, summarizedText?: string): string {
     const cleanSummary = (summarizedText ?? '').trim();
-    const preservedListings = (catalog.listings ?? [])
-      .slice(0, 5)
-      .map(
-        (l, i) =>
-          `${i + 1}. ${l.title}${l.price ? ` (${l.price})` : ''}${l.details ? ` - ${l.details}` : ''}`,
-      );
+    const hasListingsInSummary = /Anuncios destacados:/i.test(cleanSummary);
+    const hasControlsInSummary = /Controles interactivos:/i.test(cleanSummary);
+    const hasSpecsInSummary = /Especificaciones y calidades:/i.test(cleanSummary);
+    const preservedListings = hasListingsInSummary
+      ? []
+      : this.dedupeListingLines(catalog.listings, 5);
+    const specsNote =
+      !hasSpecsInSummary && catalog.specs && catalog.specs.length > 0
+        ? `Datos técnicos extraídos:\n${catalog.specs
+            .slice(0, 10)
+            .map((s) => `- ${s}`)
+            .join('\n')}`
+        : '';
     const controlsNote =
-      catalog.clickable && catalog.clickable.length > 0
+      !hasControlsInSummary && catalog.clickable && catalog.clickable.length > 0
         ? `Controles disponibles: ${catalog.clickable.slice(0, 6).join(' | ')}`
         : '';
 
     const blocks = [
       cleanSummary || (catalog.texts ?? []).slice(0, 4).join(' | ') || catalog.title || '',
+      ...(specsNote ? [specsNote] : []),
       ...(preservedListings.length > 0
         ? [`Listados exactos en pantalla:\n${preservedListings.join('\n')}`]
         : []),
@@ -794,23 +1165,61 @@ export class OffscreenActionsUca extends BaseActionsUca {
     }
   }
 
+  private resolveWorkflowStatus(
+    intent: ActionIntentPayload,
+    domains: ReturnType<typeof classifyActionIntentDomains>,
+  ): ActionIntentPayload['workflowState'] {
+    let resolved = intent.workflowState;
+    if (resolved === 'analize') {
+      const text = `${intent.purpose ?? ''} ${intent.context ?? ''}`;
+      const isOnPortalPage = this.body?.currentStatus === 'onpage';
+      const asksForBroadSearch = /\b(busc\w*|encontr\w*)\s+(pisos|viviendas|promociones|obra nueva|casas)\b/i.test(
+        text,
+      );
+      const asksForVisibleItemDetails =
+        /\b(detalle|habitaciones|ba[ñn]os|metros|superficie|m[aá]s\s+info|informaci[oó]n|oferta|promoci[oó]n|propiedad|anuncio|ficha|abrir|ver|confirmar|mapa|ubicaci[oó]n|property_details|confirm_property)\b/i.test(
+          text,
+        );
+
+      if (isOnPortalPage && asksForVisibleItemDetails && !asksForBroadSearch) {
+        resolved = 'interaction';
+      } else {
+        const asksToSearchHousing =
+          domains.includeNavigation ||
+          /\b(busc\w*|encontr\w*|ver|mostr\w*|abr\w*)\b.*\b(piso|pisos|vivienda|viviendas|casa|casas|chalet|[aá]tico|obra nueva|alquiler|compra|portal|idealista|fotocasa|habitaclia|web|mapa|google maps)\b/i.test(
+            text,
+          );
+        if (asksToSearchHousing) {
+          resolved = 'navigate';
+        }
+      }
+    }
+    return resolved;
+  }
+
   public override handleIntent(signal: Signal<ActionIntentPayload>): void {
     const rawIntent = this.extractPayload<ActionIntentPayload>(signal?.value);
-    const resolvedPurpose = (rawIntent?.purpose ?? rawIntent?.proposito ?? rawIntent?.intencion ?? '').trim();
-    const intent: ActionIntentPayload | undefined = rawIntent
+    const resolvedPurpose = (rawIntent?.purpose ?? '').trim();
+    const baseIntent: ActionIntentPayload | undefined = rawIntent
       ? {
           ...rawIntent,
           purpose: resolvedPurpose,
-          proposito: rawIntent.proposito ?? resolvedPurpose,
-          intencion: rawIntent.intencion ?? resolvedPurpose,
           context: rawIntent.context ?? '',
         }
       : undefined;
     let patch: Partial<ActionsBody> | undefined;
     let preInspectSig: string | undefined;
 
-    if (intent && resolvedPurpose) {
-      const domains = classifyActionIntentDomains(intent);
+    if (baseIntent && resolvedPurpose) {
+      const domains = classifyActionIntentDomains(baseIntent);
+      const effectiveState = this.resolveWorkflowStatus(baseIntent, domains);
+      const intent: ActionIntentPayload = {
+        ...baseIntent,
+        ...(effectiveState ? { workflowState: effectiveState } : {}),
+      };
+      if (rawIntent?.workflowState === 'analize' && effectiveState && effectiveState !== 'analize') {
+        console.log(`[ActionsWorkflow] 🔄 Transición automática analize -> ${effectiveState}.`);
+      }
       const isConversationalOnly =
         !domains.includeUserData && isConversationalNonNavigationIntent(intent);
 
@@ -827,14 +1236,16 @@ export class OffscreenActionsUca extends BaseActionsUca {
           const currentUrl = this.body?.currentUrl ?? '';
           const cachedCatalog = this.body?.pageCatalog as PageActionCatalog | undefined;
           const needsInitialDomForPage =
-            domains.includePageInteraction &&
-            !domains.isPureUserDataOrReport &&
+            (intent.workflowState === 'interaction' ||
+              (domains.includePageInteraction && !domains.isPureUserDataOrReport)) &&
             this.isHttpUrl(currentUrl) &&
             (!cachedCatalog || cachedCatalog.url !== currentUrl);
 
           const workingTab = this.body?.workingTabId ?? this.body?.activeTabId ?? 'new';
+          const navSess = this.body?.navigationSession as NavigationSession | null | undefined;
+          const openTabsCount = Array.isArray(navSess?.openTabs) ? navSess.openTabs.length : 0;
           console.log(
-            `[ActionsWorkflow] 1. INTENT | status=${this.body?.currentStatus ?? 'idle'} | tab=${workingTab} | sessionId=${resolvedSessionId ?? 'none'} | navId=${resolvedNavigationId ?? 'none'} | purpose="${resolvedPurpose}"`,
+            `[ActionsWorkflow] 1. INTENT | status=${this.body?.currentStatus ?? 'idle'} | state=${intent.workflowState ?? 'none'} | tab=${workingTab} | openTabs=${openTabsCount} | allowNewTab=${allowNewTab} | sessionId=${resolvedSessionId ?? 'none'} | navId=${resolvedNavigationId ?? 'none'} | purpose="${resolvedPurpose}" | offer="${(intent.assistantOffer ?? '').slice(0, 70)}"`,
           );
 
           if (needsInitialDomForPage) {
@@ -1248,19 +1659,53 @@ export class OffscreenActionsUca extends BaseActionsUca {
   private handleUserDataResult(signal: Signal): void {
     const result = this.extractPayload<UserDataResult>(signal?.value);
     if (result) {
-      const isReport = result.operation === 'build_user_report';
-      const executionResult: ActionExecutionResult = {
-        operation: result.operation,
-        domain: isReport ? 'report' : 'user_data',
-        requiresFeedback: result.isQuery,
-        summaryText: result.summaryText,
-        data: result.data,
-        timestamp: result.timestamp,
-      };
-      this.updateDisposition({
-        pendingActionResult: executionResult,
-        actionResultEventId: (this.body?.actionResultEventId ?? 0) + 1,
-      });
+      const activeIntent = this.body?.activeIntent;
+      const shouldTransitionToNavigation =
+        result.operation === 'save_requirements' &&
+        activeIntent?.workflowState === 'analize' &&
+        (this.body?.pendingActions?.length ?? 0) === 0 &&
+        Boolean(result.summaryText?.trim());
+
+      if (shouldTransitionToNavigation && activeIntent) {
+        const nextIntent: ActionIntentPayload = {
+          ...activeIntent,
+          workflowState: 'navigate',
+          purpose: 'buscar vivienda según requisitos',
+          context: `${activeIntent.context} | Requisitos definidos: ${result.summaryText}`.trim(),
+        };
+        const allowNewTab = isExplicitNewTabRequest(nextIntent);
+        const prompt = this.buildActionsInferPrompt(nextIntent);
+        const constraint = this.buildActionsInferConstraint(nextIntent, allowNewTab);
+        const isReady = Boolean(this.body?.llmSessionReady);
+        console.log(
+          '[ActionsWorkflow] 🔄 Requisitos guardados en analize -> pasando a navigate para buscar resultados...',
+        );
+        this.updateDisposition({
+          userRequirementsSummary: result.summaryText,
+          activeIntent: nextIntent,
+          allowNewTab,
+          queuedIntent: isReady ? null : nextIntent,
+          pendingInferPrompt: prompt,
+          pendingInferConstraint: constraint,
+          ...(isReady
+            ? { llmInferRequestId: (this.body?.llmInferRequestId ?? 0) + 1 }
+            : { llmCreateSessionId: (this.body?.llmCreateSessionId ?? 0) + 1 }),
+        });
+      } else {
+        const isReport = result.operation === 'build_user_report';
+        const executionResult: ActionExecutionResult = {
+          operation: result.operation,
+          domain: isReport ? 'report' : 'user_data',
+          requiresFeedback: result.isQuery,
+          summaryText: result.summaryText,
+          data: result.data,
+          timestamp: result.timestamp,
+        };
+        this.updateDisposition({
+          pendingActionResult: executionResult,
+          actionResultEventId: (this.body?.actionResultEventId ?? 0) + 1,
+        });
+      }
     }
   }
 
@@ -1283,7 +1728,10 @@ export class OffscreenActionsUca extends BaseActionsUca {
     let result = actions;
     const alreadySaving = actions.some((a) => a.name === 'save_requirements');
     if (!alreadySaving) {
-      const text = `${intent.intencion ?? ''} ${intent.context ?? ''}`;
+      const userContextPart = (intent.context ?? '')
+        .split('| Oferta previa')[0]
+        ?.replace(/^Decisi[oó]n del usuario:\s*/i, '') ?? '';
+      const text = `${intent.purpose ?? ''} ${userContextPart}`;
       const args: Record<string, unknown> = {};
 
       if (/\b(alquiler|alquilar)\b/i.test(text)) {
@@ -1346,7 +1794,7 @@ export class OffscreenActionsUca extends BaseActionsUca {
       }
       if (mustHave.length > 0) args.mustHave = mustHave;
 
-      const zoneTokens = (intent.context ?? '')
+      const zoneTokens = userContextPart
         .split(/[,;]/)
         .map((s) => s.trim())
         .filter((s) => /^[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+(?:\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+)*$/.test(s));
@@ -1380,7 +1828,7 @@ export class OffscreenActionsUca extends BaseActionsUca {
       const guardedActions = this.guardActionsAgainstPhase(rawActions, activeIntent);
       const actions = this.ensureRequirementsSaved(guardedActions, activeIntent);
       console.log(
-        `[ActionsWorkflow] 2. PLAN | actions=${actions.map((a) => `${a.domain}:${a.name}(${JSON.stringify(a.args)})`).join(', ') || '[]'}`,
+        `[ActionsWorkflow] 2. PLAN | allowNewTab=${Boolean(this.body?.allowNewTab)} | actions=${actions.map((a) => `${a.domain}:${a.name}(${JSON.stringify(a.args)})`).join(', ') || '[]'}`,
       );
 
       if (actions.length > 0) {
@@ -1508,11 +1956,27 @@ export class OffscreenActionsUca extends BaseActionsUca {
           args: enrichedArgs,
         };
       } else {
+        const tabScopedTools = new Set([
+          'click_element',
+          'fill_input',
+          'select_option',
+          'filter_page',
+          'scroll_page',
+          'inspect_page',
+          'back',
+          'forward',
+          'reload',
+          'duplicate_tab',
+          'move_tab',
+        ]);
         const targetTabId = this.body?.workingTabId ?? this.body?.activeTabId;
-        const effectiveArgs =
-          typeof targetTabId === 'number' && typeof action.args?.tabId !== 'number'
-            ? { ...action.args, tabId: targetTabId }
-            : action.args;
+        const shouldInjectTabId =
+          tabScopedTools.has(action.name) &&
+          typeof targetTabId === 'number' &&
+          typeof action.args?.tabId !== 'number';
+        const effectiveArgs = shouldInjectTabId
+          ? { ...action.args, tabId: targetTabId }
+          : action.args;
         outSignal = CommunicationSignalType.SET;
         outPayload = {
           event: SignalType.CALL,

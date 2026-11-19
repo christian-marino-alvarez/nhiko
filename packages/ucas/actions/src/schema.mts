@@ -8,13 +8,15 @@ export const actionIntentDomainSchema = z.enum([
   'mixed',
 ]);
 
+export const actionWorkflowStateSchema = z.enum(['analize', 'speak', 'navigate', 'interaction']);
+
 export const actionIntentPayloadSchema = z.object({
   domain: actionIntentDomainSchema.optional(),
+  workflowState: actionWorkflowStateSchema.optional(),
+  assistantOffer: z.string().optional(),
   sessionId: z.string().nullable().optional(),
   navigationId: z.string().nullable().optional(),
-  purpose: z.string().optional(),
-  proposito: z.string(),
-  intencion: z.string(),
+  purpose: z.string(),
   context: z.string(),
   timestamp: z.number().optional(),
 });
@@ -164,13 +166,15 @@ const USER_DATA_INTENT_REGEX =
 const PURE_USER_DATA_QUERY_REGEX =
   /\b(?:qu[eé]\s+(?:pisos|citas|visitas|requisitos|favoritos|p[aá]ginas|fuentes)|cu[aá]les?\s+son\s+(?:mis|las\s+fuentes)|haz(?:me)?\s+un\s+informe|dame\s+un\s+informe|comparativa\s+de\s+pisos|consultar?\s+(?:mis\s+)?(?:pisos|citas|requisitos|favoritos|tasaci[oó]n|hipoteca|eur[ií]bor|fuentes|reforma)|revisar?\s+(?:mis\s+)?(?:pisos|citas|favoritos)|c[oó]mo\s+(?:afecta|funciona|se\s+calcula)\s+(?:la\s+)?(?:tasaci[oó]n|hipoteca|eur[ií]bor)|cu[aá]nto\s+cuesta\s+(?:una\s+)?reforma|qu[eé]\s+(?:revisar|mirar)\s+en\s+(?:fontaner[ií]a|electricidad|fachada))\b/i;
 
+export const USER_EXPLICIT_SAVE_REGEX =
+  /\b(?:guarda(?:r|me|lo|la)?|apunta(?:r|me)?|anota(?:r|me)?|registra(?:r)?|favorit[oa]s?|marcador(?:es)?|descarta(?:r|do|la|lo)?|cita|citas|visita|visitas|agenda(?:r)?)\b/i;
+
 const NAVIGATION_OR_DOM_INTENT_REGEX =
-  /\b(?:navega(?:r)?|busca(?:r)?|abrir|abre|entrar|entra|portal|idealista|fotocasa|pisos\.com|habitaclia|yaencontre|google|web|enlace|link|clic|pulsa(?:r)?|filtra(?:r)?|rellena(?:r)?|escribe|selecciona(?:r)?|scroll|baja(?:r)?|sube|atrás|volver|recarga(?:r)?|pesta[ñn]a|ventana|ens[eé][ñn]ame|mu[eé]strame|dale|resum(?:ir|en)|sintetiz(?:ar))\b/i;
+  /\b(?:navega(?:r)?|busca(?:r)?|abrir|abre|entrar|entra|portal|idealista|fotocasa|pisos\.com|habitaclia|yaencontre|google|web|enlace|link|clic|pulsa(?:r)?|filtra(?:r)?|rellena(?:r)?|escribe|selecciona(?:r)?|scroll|baja(?:r)?|sube|atrás|volver|recarga(?:r)?|pesta[ñn]a|ventana|ens[eé][ñn]ame|mu[eé]strame|dale|resum(?:ir|en)|sintetiz(?:ar)|calidades|planos|tipolog[ií]as|detalles|caracter[ií]sticas|m[aá]s\s+info|otra\s+pesta[ñn]a|pesta[ñn]as|cambia(?:r)?\s+a|compara(?:r)?|primer[ao]?|segund[ao]?|tercer[ao]?|s[ií]|vale|venga|esa|ese)\b/i;
 
 export function classifyActionIntentDomains(intent: {
   domain?: string;
-  proposito?: string;
-  intencion?: string;
+  purpose?: string;
   context?: string;
 }): {
   includeNavigation: boolean;
@@ -178,7 +182,7 @@ export function classifyActionIntentDomains(intent: {
   includeUserData: boolean;
   isPureUserDataOrReport: boolean;
 } {
-  const joined = `${intent.domain ?? ''} ${intent.proposito ?? ''} ${intent.intencion ?? ''} ${intent.context ?? ''}`;
+  const joined = `${intent.domain ?? ''} ${intent.purpose ?? ''} ${intent.context ?? ''}`;
   const mentionsUserData =
     intent.domain === 'user_data' ||
     intent.domain === 'report' ||

@@ -208,9 +208,16 @@ export const llmStreamedResultSchema = z.object({
 });
 
 export const llmIntentResultSchema = z.object({
-  proposito: z.string(),
-  intencion: z.string(),
+  purpose: z.string(),
   context: z.string(),
+  workflowState: z.enum(['analize', 'speak', 'navigate', 'interaction']).optional(),
+  state: z
+    .object({
+      name: z.enum(['analize', 'speak', 'navigate', 'interaction']),
+      status: z.enum(['pending', 'ready', 'done', 'blocked']),
+      transition: z.enum(['analize', 'speak', 'navigate', 'interaction']).nullable(),
+    })
+    .optional(),
 });
 
 export const llmToolCallResultSchema = z.object({

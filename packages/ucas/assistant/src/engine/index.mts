@@ -64,14 +64,14 @@ import {
   DEFAULT_INITIAL_PROMPTS,
   DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS,
   DEFAULT_SETUP_FORMAT_INSTRUCTION,
+  DEFAULT_WORKFLOW_STATES,
   SYSTEM_PROMPT_HEADERS,
   type AssistantStatusValue,
 } from '../constants.mjs';
 import {
   assistantResponseSchema,
-  ASSISTANT_ONBOARDING_JSON_SCHEMA,
-  ASSISTANT_FEEDBACK_JSON_SCHEMA,
   ASSISTANT_RESPONSE_JSON_SCHEMA,
+  formatWorkflowSchemaForSystemPrompt,
 } from '../schema.mjs';
 import {
   assistantConfigurePayloadSchema,
@@ -528,7 +528,7 @@ export class AssistantUca extends Uca<AssistantBody> {
         : 8;
     const promptApiStatus: string =
       typeof (globalThis as any).LanguageModel?.availability === 'function' ||
-      typeof (globalThis as any).ai?.languageModel?.availability === 'function'
+        typeof (globalThis as any).ai?.languageModel?.availability === 'function'
         ? 'readily'
         : 'after-download';
     const isLocalFeasible = promptApiStatus !== 'no' && (ramGb >= 4 || hasWebGpu);
@@ -558,9 +558,9 @@ export class AssistantUca extends Uca<AssistantBody> {
     const needsSetup = forceReset || this.body?.configuredVoiceLanguage !== targetLang;
     return needsSetup
       ? {
-          configuredVoiceLanguage: targetLang,
-          voiceSetupRequestId: (this.body?.voiceSetupRequestId ?? 0) + 1,
-        }
+        configuredVoiceLanguage: targetLang,
+        voiceSetupRequestId: (this.body?.voiceSetupRequestId ?? 0) + 1,
+      }
       : {};
   }
 
@@ -577,14 +577,9 @@ export class AssistantUca extends Uca<AssistantBody> {
 
   protected resolveResponseConstraint(
     _lang?: string,
-    suppressNavigationIntent: boolean = false,
+    _suppressNavigationIntent: boolean = false,
   ): Record<string, unknown> {
-    const schema = !this.body?.isExploring
-      ? ASSISTANT_ONBOARDING_JSON_SCHEMA
-      : suppressNavigationIntent
-        ? ASSISTANT_FEEDBACK_JSON_SCHEMA
-        : ASSISTANT_RESPONSE_JSON_SCHEMA;
-    return schema;
+    return ASSISTANT_RESPONSE_JSON_SCHEMA;
   }
 
   protected resolveSystemInstruction(
@@ -596,9 +591,8 @@ export class AssistantUca extends Uca<AssistantBody> {
     const headers = SYSTEM_PROMPT_HEADERS[normalized] ?? SYSTEM_PROMPT_HEADERS.es;
     const includeTools = options?.includeTools !== false;
 
-    const formatInstruction = includeTools
-      ? (DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS[normalized] ?? DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS.es)
-      : DEFAULT_SETUP_FORMAT_INSTRUCTION;
+    const formatInstruction =
+      DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS[normalized] ?? DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS.es;
 
     const roleHeader = headers.roleTemplate
       .replace('{name}', rules.assistantName)
@@ -611,6 +605,7 @@ export class AssistantUca extends Uca<AssistantBody> {
       ...(rules.style ? [`${headers.style}\n${rules.style}`] : []),
       `${headers.rules}\n${rules.rules.map((r, i) => `${i + 1}. ${r}`).join('\n')}`,
       `${headers.limits}\n${rules.limits.map((l, i) => `${i + 1}. ${l}`).join('\n')}`,
+      formatWorkflowSchemaForSystemPrompt(DEFAULT_WORKFLOW_STATES),
       formatInstruction.trim(),
     ];
 

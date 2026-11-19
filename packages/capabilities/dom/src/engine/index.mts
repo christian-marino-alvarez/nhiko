@@ -309,7 +309,7 @@ export class EngineDom extends Dom {
       this.pulse(SignalType.INSPECT, {
         tabId: req.tabId,
         beforeUrl: req.beforeUrl,
-        delayMs: 500,
+        delayMs: 650,
         trigger: 'dom-action',
       });
     }
@@ -338,14 +338,21 @@ export class EngineDom extends Dom {
           const results = await api.scripting.executeScript({
             target: { tabId },
             func: (sel: string, txt: string, role: string) => {
+              const norm = (s: string) =>
+                (s || '')
+                  .normalize('NFD')
+                  .replace(/[\u0300-\u036f]/g, '')
+                  .replace(/\s+/g, ' ')
+                  .trim()
+                  .toLowerCase();
               const normalizedSel = (sel || '').trim();
-              const normalizedTarget = (txt || '').trim().toLowerCase();
-              const normalizedRole = (role || '').trim().toLowerCase();
+              const normalizedTarget = norm(txt);
+              const normalizedRole = norm(role);
               let matchedEl: HTMLElement | null = null;
 
               const isHttpSelector =
                 normalizedSel.startsWith('http://') || normalizedSel.startsWith('https://');
-              const isGenericTagSelector = /^(?:a|button|div|span|li|h[1-6]|input|\[role=['"]?\w+['"]?\])$/i.test(
+              const isGenericTagSelector = /^(?:a|button|div|span|li|h[1-6]|input|summary|\[role=['"]?\w+['"]?\])$/i.test(
                 normalizedSel,
               );
 
@@ -368,7 +375,7 @@ export class EngineDom extends Dom {
 
               if (!matchedEl) {
                 let candidateSelector =
-                  'button, a[href], a, [role="button"], [role="link"], [role="tab"], input[type="button"], input[type="submit"], [data-testid*="filter"], [class*="chip"], [class*="badge"], [class*="tag"]';
+                  'button, a[href], a, summary, [aria-expanded], [role="button"], [role="link"], [role="tab"], input[type="button"], input[type="submit"], [data-testid*="filter"], [class*="chip"], [class*="badge"], [class*="tag"]';
                 if (normalizedSel && isGenericTagSelector) {
                   candidateSelector = normalizedSel;
                 }
@@ -381,7 +388,7 @@ export class EngineDom extends Dom {
 
                 if (normalizedRole) {
                   const roleFiltered = candidates.filter(
-                    (c) => (c.getAttribute('role') || '').toLowerCase() === normalizedRole,
+                    (c) => norm(c.getAttribute('role') || '') === normalizedRole,
                   );
                   if (roleFiltered.length > 0) {
                     candidates = roleFiltered;
@@ -389,13 +396,18 @@ export class EngineDom extends Dom {
                 }
 
                 if (normalizedTarget) {
+                  const getCandidateLabel = (el: HTMLElement): string =>
+                    norm(
+                      el.innerText ||
+                        el.textContent ||
+                        el.getAttribute('aria-label') ||
+                        el.getAttribute('title') ||
+                        '',
+                    );
                   matchedEl =
+                    candidates.find((el) => getCandidateLabel(el) === normalizedTarget) ??
                     candidates.find((el) => {
-                      const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
-                      return text === normalizedTarget;
-                    }) ??
-                    candidates.find((el) => {
-                      const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                      const text = getCandidateLabel(el);
                       return (
                         text.includes(normalizedTarget) ||
                         (normalizedTarget.length > 4 && text.length > 4 && normalizedTarget.includes(text))
@@ -408,7 +420,7 @@ export class EngineDom extends Dom {
               let clickOutcome: { success: boolean; text?: string; tag?: string; url?: string };
               if (matchedEl) {
                 const actionable =
-                  (matchedEl.closest('a[href], button, [role="button"]') as HTMLElement | null) ??
+                  (matchedEl.closest('a[href], button, summary, [aria-expanded], [role="button"], [role="tab"]') as HTMLElement | null) ??
                   matchedEl;
                 actionable.scrollIntoView({ behavior: 'smooth', block: 'center' });
                 if (actionable instanceof HTMLAnchorElement && actionable.target === '_blank') {
@@ -674,6 +686,29 @@ export class EngineDom extends Dom {
               minRooms: number | null;
             }) => {
               const applied: Record<string, unknown> = {};
+              const setNativeValue = (el: HTMLInputElement, val: string) => {
+                el.focus();
+                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+                if (setter) {
+                  setter.call(el, val);
+                } else {
+                  el.value = val;
+                }
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+              };
+
+              if (filterData.location) {
+                const locInputs = Array.from(
+                  document.querySelectorAll<HTMLInputElement>(
+                    'input[placeholder*="ubicaci" i], input[placeholder*="zona" i], input[placeholder*="ciudad" i], input[placeholder*="localidad" i], input[placeholder*="municipio" i], input[placeholder*="buscar" i], input[name*="location" i], input[name*="query" i], input[type="search"]',
+                  ),
+                );
+                if (locInputs.length > 0) {
+                  setNativeValue(locInputs[0], filterData.location);
+                  applied.location = filterData.location;
+                }
+              }
 
               if (filterData.propertyType) {
                 const typeTarget = filterData.propertyType.trim().toLowerCase();
@@ -689,25 +724,41 @@ export class EngineDom extends Dom {
                 }
               }
 
-              if (typeof filterData.maxPrice === 'number') {
-                const priceInputs = Array.from(
-                  document.querySelectorAll<HTMLInputElement>('input[placeholder*="precio" i], input[name*="price" i], input[id*="price" i], input[placeholder*="hasta" i]')
-                );
-                if (priceInputs.length > 0) {
-                  const inputEl = priceInputs[priceInputs.length - 1];
-                  inputEl.focus();
-                  inputEl.value = String(filterData.maxPrice);
-                  inputEl.dispatchEvent(new Event('input', { bubbles: true }));
-                  inputEl.dispatchEvent(new Event('change', { bubbles: true }));
-                  applied.maxPrice = filterData.maxPrice;
-                }
+              const priceInputs = Array.from(
+                document.querySelectorAll<HTMLInputElement>(
+                  'input[placeholder*="precio" i], input[name*="price" i], input[id*="price" i], input[placeholder*="desde" i], input[placeholder*="hasta" i], input[placeholder*="mín" i], input[placeholder*="máx" i]',
+                ),
+              );
+
+              if (typeof filterData.minPrice === 'number' && priceInputs.length > 0) {
+                const minInput =
+                  priceInputs.find((i) => /min|desde|from|mín/i.test(`${i.placeholder} ${i.name} ${i.id}`)) ??
+                  priceInputs[0];
+                setNativeValue(minInput, String(filterData.minPrice));
+                applied.minPrice = filterData.minPrice;
+              }
+
+              if (typeof filterData.maxPrice === 'number' && priceInputs.length > 0) {
+                const maxInput =
+                  priceInputs.find((i) => /max|hasta|to|máx/i.test(`${i.placeholder} ${i.name} ${i.id}`)) ??
+                  priceInputs[priceInputs.length - 1];
+                setNativeValue(maxInput, String(filterData.maxPrice));
+                applied.maxPrice = filterData.maxPrice;
               }
 
               if (typeof filterData.minRooms === 'number') {
                 const roomButtons = Array.from(
                   document.querySelectorAll<HTMLElement>('button, [role="button"], [class*="chip"]')
                 );
-                const roomBtn = roomButtons.find((b) => (b.textContent || '').includes(`${filterData.minRooms}+`) || (b.textContent || '').includes(`${filterData.minRooms} hab`));
+                const roomBtn = roomButtons.find((b) => {
+                  const txt = (b.textContent || '').toLowerCase();
+                  return (
+                    txt.includes(`${filterData.minRooms}+`) ||
+                    txt.includes(`${filterData.minRooms} hab`) ||
+                    txt.includes(`${filterData.minRooms} dorm`) ||
+                    txt.includes(`${filterData.minRooms} o más`)
+                  );
+                });
                 if (roomBtn) {
                   roomBtn.click();
                   applied.minRooms = filterData.minRooms;
@@ -795,6 +846,9 @@ export class EngineDom extends Dom {
           });
           const catalog = results?.[0]?.result as PageActionCatalog | undefined;
           if (catalog) {
+            console.log(
+              `[NavWorkflow] 5. DOM_EXTRACTED | tab=${tabId} | trigger=${input.trigger ?? 'inspect'} | listings=${catalog.listings?.length ?? 0} | links=${catalog.links?.length ?? 0} | controls=${catalog.clickable?.length ?? 0} | specs=${catalog.specs?.length ?? 0} | url=${catalog.url}`,
+            );
             patch = {
               lastCatalog: {
                 ...catalog,
@@ -836,7 +890,8 @@ export class EngineDom extends Dom {
           target: { tabId },
           func: (dir: 'up' | 'down', amt: number) => {
             const factor = dir === 'up' ? -1 : 1;
-            window.scrollBy({ top: amt * factor, behavior: 'smooth' });
+            const step = amt === 500 ? Math.max(amt, Math.round(window.innerHeight * 0.8)) : amt;
+            window.scrollBy({ top: step * factor, behavior: 'smooth' });
           },
           args: [input.direction, input.amount],
         });

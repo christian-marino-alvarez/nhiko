@@ -101,6 +101,8 @@ export interface PageBody {
   modelProgress?: number;
   isDownloadingModel?: boolean;
   loadingSpeechId?: number;
+  isSpeakingInitialIntro?: boolean;
+  queuedInitialThink?: string;
   isModelDownloaded?: boolean;
   modelReady?: boolean;
   hasIntroduced?: boolean;
@@ -687,6 +689,7 @@ export class PageAppUca extends Uca<PageBody> {
       console.log('[PageAppUca] Asistente disponible. Solicitando descarga de modelo...');
       this.updateDisposition({
         isDownloadingModel: true,
+        isSpeakingInitialIntro: true,
         loadingSpeechId: (this.body?.loadingSpeechId ?? 0) + 1,
       });
     } else {
@@ -750,14 +753,22 @@ export class PageAppUca extends Uca<PageBody> {
         : this.body?.resumeFromMicStep
           ? 'continuar_paso2'
           : 'modelo_preparado';
+      const shouldDeferForInitialIntro =
+        !isExploreStep && !this.body?.resumeFromMicStep && Boolean(this.body?.isSpeakingInitialIntro);
       console.log(
         isExploreStep
           ? '[PageAppUca] Modelo listo y precalentado en modo exploración.'
-          : `[PageAppUca] Modelo listo y precalentado en Assistant. Iniciando ${nextThink}...`,
+          : shouldDeferForInitialIntro
+            ? '[PageAppUca] Modelo listo y precalentado; esperando a que termine la locución inicial antes de lanzar modelo_preparado...'
+            : `[PageAppUca] Modelo listo y precalentado en Assistant. Iniciando ${nextThink}...`,
       );
       this.updateDisposition({
         modelReady: true,
-        ...(isExploreStep ? { hasIntroduced: true } : { pendingAssistantThink: nextThink }),
+        ...(isExploreStep
+          ? { hasIntroduced: true }
+          : shouldDeferForInitialIntro
+            ? { queuedInitialThink: nextThink }
+            : { pendingAssistantThink: nextThink }),
         ...(this.body?.resumeFromMicStep ? { resumeFromMicStep: false } : {}),
       });
     } else {
@@ -829,7 +840,12 @@ export class PageAppUca extends Uca<PageBody> {
         },
         exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
       });
-    } else if (Boolean(this.body?.modelReady) && !this.body?.stepModelDone && this.body?.step === 'setup') {
+    } else if (
+      Boolean(this.body?.modelReady) &&
+      !this.body?.stepModelDone &&
+      !this.body?.isSpeakingInitialIntro &&
+      this.body?.step === 'setup'
+    ) {
       console.log('[PageAppUca] ⚡ Nhiko comienza a hablar en Step 1: actualizando a "Nhiko ya está configurado" (MODEL_AVAILABLE)...');
       this.updateDisposition({
         ...stopVoicePatch,
@@ -906,6 +922,18 @@ export class PageAppUca extends Uca<PageBody> {
           readySyncPhase: 'listen',
         });
       }
+    } else if (Boolean(this.body?.isSpeakingInitialIntro) && !this.body?.stepModelDone) {
+      const deferredThink = this.body?.queuedInitialThink ?? (this.body?.modelReady ? 'modelo_preparado' : undefined);
+      console.log(
+        deferredThink
+          ? `[PageAppUca] ⚡ Locución inicial completada: lanzando ${deferredThink}...`
+          : '[PageAppUca] ⚡ Locución inicial completada: esperando a que termine de cargar el modelo...',
+      );
+      this.updateDisposition({
+        isSpeakingInitialIntro: false,
+        queuedInitialThink: undefined,
+        ...(deferredThink ? { pendingAssistantThink: deferredThink } : {}),
+      });
     } else if (Boolean(this.body?.modelReady) && !this.body?.stepModelDone) {
       console.log('[PageAppUca] ⚡ Locución de presentación completada: activando botón Continuar (MODEL_SPOKEN)');
       this.updateDisposition({

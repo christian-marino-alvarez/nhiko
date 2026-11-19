@@ -252,11 +252,11 @@ export const NEURAL_VOICE_BY_SUBTAG: Readonly<
     applyAllophoneMap: true,
     noiseScale: 0.46,
     lengthScale: 1.03,
-    noiseW: 0.46,
+    noiseW: 0.58,
     shortPhonemeThreshold: 42,
     shortNoiseScale: 0.44,
     shortLengthScale: 1.28,
-    shortNoiseW: 0.36,
+    shortNoiseW: 0.48,
   },
 } as const;
 
@@ -306,6 +306,23 @@ export const TRAINED_SPANISH_PHONEME_IDS: ReadonlySet<number> = new Set<number>(
   121, // ˌ (acento secundario)
   125, // β
   126, // θ
+]);
+
+/**
+ * Oclusivas y fricativas que forman grupos consonánticos tautosilábicos con líquidas en español
+ * (p, b, t, d, k, ɡ, f, β, ð, ɣ) donde VITS comprime ɾ(92)/l(24) si no se refuerza sin blank.
+ */
+export const SPANISH_CLUSTER_OBSTRUENT_IDS: ReadonlySet<number> = new Set<number>([
+  15,  // b
+  17,  // d
+  19,  // f
+  23,  // k
+  28,  // p
+  32,  // t
+  41,  // ð
+  66,  // ɡ
+  68,  // ɣ
+  125, // β
 ]);
 
 export const SPANISH_ALLOPHONE_ID_MAP: ReadonlyMap<number, number> = new Map<

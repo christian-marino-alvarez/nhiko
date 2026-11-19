@@ -595,8 +595,11 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.MODEL_SPOKEN)
   private onModelSpoken(): void {
-    console.log('[SetupUca] Nhiko ha finalizado su presentación (MODEL_SPOKEN): habilitando botón Continuar...');
-    this.pulse(ActionSignalType.UPDATE, this.resolveReadyActionPayload());
+    console.log('[SetupUca] Nhiko ha finalizado su presentación (MODEL_SPOKEN): marcando paso 1 como completado y habilitando botón Continuar...');
+    this.pulse(StepperSignalType.UPDATE, {
+      stepId: 'model',
+      state: 'completed',
+    });
   }
 
   @onDispositionEqual('status', SetupStatus.READY_MODEL)

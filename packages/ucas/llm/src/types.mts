@@ -264,11 +264,14 @@ export interface LlmStreamResult {
 }
 
 export interface LlmIntentResult {
-  purpose?: string;
-  proposito?: string;
-  intencion?: string;
+  purpose: string;
   context: string;
-  status?: string;
+  workflowState?: 'analize' | 'speak' | 'navigate' | 'interaction';
+  state?: {
+    name: 'analize' | 'speak' | 'navigate' | 'interaction';
+    status: 'pending' | 'ready' | 'done' | 'blocked';
+    transition: 'analize' | 'speak' | 'navigate' | 'interaction';
+  };
 }
 
 export interface LlmStreamedResult {

@@ -175,12 +175,135 @@ export const rulesSchema = z.object({
     .describe('Capacidades operativas WebMCP disponibles'),
 });
 
-export const assistantSessionStatusSchema = z.enum([
-  'onNavigation',
-  'onExplain',
-  'onAnalizing',
-  'onDOMAction',
-]);
+export const workflowStateNameDescriptionsSchema = z.object({
+  analize: z
+    .string()
+    .describe(
+      'Evaluar la petición, recoger o consultar requisitos y datos estructurados del usuario sin navegar ni interactuar con controles de página',
+    ),
+  speak: z
+    .string()
+    .describe(
+      'Comunicar, explicar o responder al usuario con la información ya disponible en el contexto o página visible sin ejecutar herramientas',
+    ),
+  navigate: z
+    .string()
+    .describe(
+      'Iniciar o refinar una búsqueda web, abrir un destino externo o gestionar pestañas del navegador usando los requisitos validados',
+    ),
+  interaction: z
+    .string()
+    .describe(
+      'Interactuar con los elementos de la página activa actual o abrir y consultar el detalle de un resultado concreto ya visible en ella',
+    ),
+});
+
+export const workflowStateNameSchema = z
+  .enum(['analize', 'speak', 'navigate', 'interaction'])
+  .describe('Nombre canónico de estado del workflow: analize | speak | navigate | interaction');
+
+export const workflowStateStatusSchema = z
+  .enum(['pending', 'ready', 'done', 'blocked'])
+  .describe('Estado de validación de requirements y cumplimiento de goal: pending | ready | done | blocked');
+
+export const workflowStateSchema = z
+  .object({
+    name: workflowStateNameSchema.describe(
+      'Nombre del estado actual dentro de stateName (analize | speak | navigate | interaction)',
+    ),
+    status: workflowStateStatusSchema,
+    transition: workflowStateNameSchema
+      .nullable()
+      .describe(
+        'stateName destino diferente de name para el siguiente paso tras validar requirements y respetar limits; null si permanece en name',
+      ),
+    goal: z
+      .string()
+      .describe('Objetivo que debe cumplirse en el estado definido en name'),
+    requirements: z
+      .array(z.string())
+      .describe(
+        'Lista obligatoria de ítems que deben cumplirse para conseguir goal; no puede cumplirse goal sin validar que requirements se han cumplido',
+      ),
+    limits: z
+      .array(z.string())
+      .describe(
+        'Límites de actuación en name; determina las restricciones del estado para cumplir goal',
+      ),
+    tools: z
+      .array(z.string())
+      .describe('Lista de herramientas autorizadas dentro de limits para cumplir goal'),
+  })
+  .refine((s) => s.transition === null || s.transition !== s.name, {
+    message: 'transition no puede ser igual a name; usa null si permanece en el estado actual',
+  });
+
+export const workflowStateTurnSchema = z
+  .object({
+    name: workflowStateNameSchema.describe(
+      'Nombre del estado actual dentro de stateName (analize | speak | navigate | interaction)',
+    ),
+    status: workflowStateStatusSchema,
+    transition: workflowStateNameSchema
+      .nullable()
+      .describe(
+        'stateName destino diferente de name para el siguiente paso tras validar requirements y respetar limits; null si permanece en name',
+      ),
+  })
+  .refine((s) => s.transition === null || s.transition !== s.name, {
+    message: 'transition no puede ser igual a name; usa null si permanece en el estado actual',
+  });
+
+export const workflowStateMachineSchema = z.object({
+  current: workflowStateNameSchema,
+  states: z.object({
+    analize: workflowStateSchema,
+    speak: workflowStateSchema,
+    navigate: workflowStateSchema,
+    interaction: workflowStateSchema,
+  }),
+});
+
+export type WorkflowStateName = z.infer<typeof workflowStateNameSchema>;
+export type WorkflowStateStatus = z.infer<typeof workflowStateStatusSchema>;
+export type WorkflowState = z.infer<typeof workflowStateSchema>;
+export type WorkflowStateTurn = z.infer<typeof workflowStateTurnSchema>;
+export type WorkflowStateMachine = z.infer<typeof workflowStateMachineSchema>;
+
+/**
+ * Compila la definición del schema y estados estáticos de la máquina de estados para SystemPrompt
+ * leyendo exclusivamente los `.describe()` de Zod sin duplicar descripciones.
+ */
+export function formatWorkflowSchemaForSystemPrompt(
+  states?: WorkflowStateMachine['states'],
+): string {
+  const nameShapes = workflowStateNameDescriptionsSchema.shape;
+  const stateShapes = workflowStateSchema.shape;
+  const stateNamesList = (Object.keys(nameShapes) as Array<keyof typeof nameShapes>)
+    .map((key) => `  - ${key}: ${nameShapes[key].description ?? ''}`)
+    .join('\n');
+  const fieldsList = (Object.keys(stateShapes) as Array<keyof typeof stateShapes>)
+    .map((key) => `  - ${key}: ${stateShapes[key].description ?? ''}`)
+    .join('\n');
+
+  const lines = [
+    '[SCHEMA DE MÁQUINA DE ESTADOS DEL WORKFLOW]:',
+    '- stateName (valores válidos):',
+    stateNamesList,
+    '- Campos obligatorios de cada estado:',
+    fieldsList,
+  ];
+
+  if (states) {
+    const stateDefs = (Object.keys(states) as WorkflowStateName[]).map((key) => {
+      const def = states[key];
+      return `  - ${def.name}: goal="${def.goal}" | requirements=${JSON.stringify(def.requirements)} | limits=${JSON.stringify(def.limits)} | tools=${JSON.stringify(def.tools)}`;
+    });
+    lines.push('[DEFINICIÓN DE ESTADOS DEL WORKFLOW]:', ...stateDefs);
+  }
+
+  return lines.join('\n');
+}
 
 export const assistantTurnSchema = z.object({
   role: z.enum(['user', 'assistant']),
@@ -192,7 +315,7 @@ export const sessionSchema = z.object({
   id: z.string(),
   goal: z.string(),
   navigationSessionId: z.string().nullable().optional(),
-  status: assistantSessionStatusSchema,
+  status: workflowStateNameSchema,
   timestamp: z.number(),
   summary: z.string().optional(),
   dialogs: z.array(assistantTurnSchema).default([]),
@@ -239,7 +362,7 @@ export const persistedAssistantMemorySchema = z.object({
   id: z.string().optional(),
   goal: z.string().optional(),
   navigationSessionId: z.string().nullable().optional(),
-  status: assistantSessionStatusSchema.optional(),
+  status: workflowStateNameSchema.optional(),
   timestamp: z.number().optional(),
   summary: z.string().optional(),
   dialogs: z.array(assistantTurnSchema).optional(),
@@ -257,8 +380,6 @@ export const assistantIntentSchema = z.object({
   context: z
     .string()
     .describe('Contexto completo y detalles concretos asociados a ese propósito'),
-  proposito: z.string().optional(),
-  intencion: z.string().optional(),
 });
 
 export const assistantActionItemSchema = z.object({
@@ -279,34 +400,11 @@ export const assistantResponseSchema = z.object({
     .describe(
       'Resumen visual cercano de una o dos frases claras con cifras normales, sin viñetas ni informes técnicos',
     ),
-  status: assistantSessionStatusSchema.describe(
-    'Estado operativo del turno: onNavigation | onExplain | onAnalizing | onDOMAction',
-  ),
-  intent: assistantIntentSchema.describe(
-    'Propósito y contexto del turno (siempre presente)',
+  state: workflowStateTurnSchema.describe(
+    'Estado seleccionado tras evaluar [MAQUINA DE ESTADOS], validar requirements y respetar limits',
   ),
   timestamp: z.number().describe('Marca de tiempo Unix en milisegundos del turno'),
 });
-
-/**
- * Esquema JSON canónico para fases previas al modo exploración (onboarding / setup).
- * Restringe la salida exclusivamente a `speech` y `chat` sin habilitar `actions` / tools.
- */
-export const ASSISTANT_ONBOARDING_JSON_SCHEMA: Record<string, unknown> = {
-  type: 'object',
-  properties: {
-    speech: {
-      type: 'string',
-      description: 'Habla oral limpia sin markdown ni cifras',
-    },
-    chat: {
-      type: 'string',
-      description: 'Texto breve de 1-2 frases sin enlaces, sin imágenes ni repeticiones',
-    },
-  },
-  required: ['speech', 'chat'],
-  additionalProperties: false,
-};
 
 export interface AssistantToolConstraintDescriptor {
   name: string;
@@ -315,26 +413,37 @@ export interface AssistantToolConstraintDescriptor {
 
 /**
  * Construye el JSON Schema estricto compatible con el compilador C++ GBNF de Chromium Prompt API
- * para la respuesta conversacional de Assistant (`speech`, `chat`, `action_intent`).
+ * para la respuesta conversacional de Assistant (`sessionId`, `speech`, `chat`, `state`, `timestamp`).
  */
 export function buildAssistantResponseJsonSchema(
   _tools: readonly AssistantToolConstraintDescriptor[] = [],
 ): Record<string, unknown> {
-  const intentObjectSchema: Record<string, unknown> = {
+  const stateShapes = workflowStateSchema.shape;
+  const stateObjectSchema: Record<string, unknown> = {
     type: 'object',
     properties: {
-      purpose: {
+      name: {
         type: 'string',
-        description:
-          'Propósito concreto del turno (siempre presente: p. ej. explicar zonas, buscar obra nueva en Bilbao, abrir Google Maps en nueva pestaña, consultar precios o guardar datos)',
+        enum: ['analize', 'speak', 'navigate', 'interaction'],
+        description: stateShapes.name.description,
       },
-      context: {
+      status: {
         type: 'string',
-        description:
-          'Todos los detalles concretos asociados a ese propósito: portales, localidad, habitaciones, presupuesto, fechas/horas de cita, página favorita o criterios de consulta',
+        enum: ['pending', 'ready', 'done', 'blocked'],
+        description: stateShapes.status.description,
+      },
+      transition: {
+        anyOf: [
+          {
+            type: 'string',
+            enum: ['analize', 'speak', 'navigate', 'interaction'],
+          },
+          { type: 'null' },
+        ],
+        description: stateShapes.transition.description,
       },
     },
-    required: ['purpose', 'context'],
+    required: ['name', 'status', 'transition'],
     additionalProperties: false,
   };
 
@@ -353,48 +462,24 @@ export function buildAssistantResponseJsonSchema(
       chat: {
         type: 'string',
         description:
-          'Reflejo visual breve en 1-2 líneas del mismo mensaje, intención y datos de speech, escribiendo todas las cantidades, precios, porcentajes y plantas en dígitos y nunca con letra, sin viñetas, sin inventar datos y sin repetir claves JSON',
+          'Reflejo visual breve en 1-2 líneas del mismo mensaje de speech, sin viñetas ni claves JSON; escribe cifras en dígitos solo si ya aparecen en speech y nunca inventes precios ni números',
       },
-      status: {
-        type: 'string',
-        enum: ['onNavigation', 'onExplain', 'onAnalizing', 'onDOMAction'],
-        description:
-          'onExplain si solo explicas o conversas con datos ya visibles; onNavigation si hay que abrir/buscar/cambiar web o pestaña; onDOMAction si hay que interactuar con la página actual; onAnalizing si hay que analizar página o consultar RAG/datos guardados',
-      },
-      intent: intentObjectSchema,
+      state: stateObjectSchema,
       timestamp: {
         type: 'number',
         description: 'Marca de tiempo numérica del turno',
       },
     },
-    required: ['sessionId', 'speech', 'chat', 'status', 'intent', 'timestamp'],
+    required: ['sessionId', 'speech', 'chat', 'state', 'timestamp'],
     additionalProperties: false,
   };
 }
 
 /**
- * Esquema JSON base de respaldo para `responseConstraint` en modo exploración.
+ * Esquema JSON único de respuesta estructurada de Assistant (`responseConstraint`).
  */
 export const ASSISTANT_RESPONSE_JSON_SCHEMA: Record<string, unknown> =
   buildAssistantResponseJsonSchema([]);
-
-const { speech: feedbackSpeechProperty, chat: feedbackChatProperty } =
-  ASSISTANT_RESPONSE_JSON_SCHEMA.properties as Record<string, unknown>;
-
-/**
- * Esquema JSON estricto para turnos descriptivos tras `dom.changed`.
- * Omite físicamente `navigation_intent` (`additionalProperties: false`) en la gramática GBNF
- * para impedir que Gemini Nano gaste latencia generando intenciones descartadas o contamine la KV-cache.
- */
-export const ASSISTANT_FEEDBACK_JSON_SCHEMA: Record<string, unknown> = {
-  type: 'object',
-  properties: {
-    speech: feedbackSpeechProperty,
-    chat: feedbackChatProperty,
-  },
-  required: ['speech', 'chat'],
-  additionalProperties: false,
-};
 
 export interface ResolveContextualSystemInstructionOptions {
   baseInstruction?: string;

@@ -38,6 +38,7 @@ export const navigationSessionSchema = z.object({
   title: z.string().optional(),
   domSessionId: z.string().nullable().optional(),
   history: z.array(navigationSessionHistoryItemSchema).default([]),
+  openTabs: z.array(navigationTabSummarySchema).optional(),
   activeTabId: z.number().int().optional(),
   workingTabId: z.number().int().optional(),
   activeWindowId: z.number().int().optional(),
@@ -139,7 +140,7 @@ export const navigationBodySchema = z.object({
     .object({
       mode: z.enum(['create', 'update']),
       tabId: z.number().int().optional(),
-      url: z.string(),
+      url: z.string().optional(),
       active: z.boolean(),
       pinned: z.boolean().optional(),
       sequenceId: z.number().int(),
@@ -311,14 +312,17 @@ export function extractDomainFromUrl(url?: string): string | undefined {
 }
 
 const EXPLICIT_NEW_TAB_REGEX =
-  /\b(?:nueva\s+pesta[ñn]a|otra\s+pesta[ñn]a|otro\s+tab|otra\s+ventana|new\s+tab|separate\s+tab)\b/i;
+  /\b(?:nueva\s+pesta[ñn]a|otra\s+pesta[ñn]a|otras\s+pesta[ñn]as|varias\s+pesta[ñn]as|en\s+pesta[ñn]as|dos\s+pesta[ñn]as|tres\s+pesta[ñn]as|otro\s+tab|otra\s+ventana|en\s+paralelo|sin\s+cerrar\s+esta|sin\s+perder\s+(?:esta|el\s+listado|los\s+resultados)|mant[eé]n\s+esta|deja\s+esta\s+abierta|abr(?:e|ir)\s+(?:ambas|las\s+dos|los\s+dos|varias|todas)|new\s+tab|separate\s+tab)\b/i;
 
 export function isExplicitNewTabRequest(intent?: {
+  purpose?: string;
   proposito?: string;
   intencion?: string;
   context?: string;
+  assistantOffer?: string;
 } | null): boolean {
-  const joined = `${intent?.proposito ?? ''} ${intent?.intencion ?? ''} ${intent?.context ?? ''}`.trim();
+  const userContextOnly = (intent?.context ?? '').split('| Oferta previa')[0] ?? '';
+  const joined = `${intent?.purpose ?? ''} ${intent?.proposito ?? ''} ${intent?.intencion ?? ''} ${userContextOnly}`.trim();
   return Boolean(joined) && EXPLICIT_NEW_TAB_REGEX.test(joined);
 }
 
@@ -332,12 +336,13 @@ const GENERIC_NON_TARGET_CONTEXT_REGEX =
   /^(?:pisos(?:\s+y\s+viviendas)?|viviendas?(?:\s+y\s+pisos)?|inmuebles?|casas?|propiedades?|hogar|opciones|b[uú]squeda|navegar[_ ]internet|internet)?$/i;
 
 export function isConversationalNonNavigationIntent(intent?: {
+  purpose?: string;
   proposito?: string;
   intencion?: string;
   context?: string;
 } | null): boolean {
-  const normalizedIntent = intent?.intencion?.trim().toLowerCase() ?? '';
-  const normalizedContext = intent?.context?.trim().toLowerCase() ?? '';
+  const normalizedIntent = (intent?.intencion ?? intent?.purpose ?? '').trim().toLowerCase();
+  const normalizedContext = (intent?.context ?? '').trim().toLowerCase();
   const isWelcomeInternetEcho = normalizedContext === 'navegar_internet';
   const isVagueConsultWithoutTarget =
     VAGUE_CONSULT_INTENT_REGEX.test(normalizedIntent) &&
