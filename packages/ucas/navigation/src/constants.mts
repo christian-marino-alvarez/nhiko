@@ -62,7 +62,7 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
       },
       parameters: {
         url: 'string (URL completa o dominio web a abrir)',
-        portal: 'string (opcional, nombre de portal inmobiliario como idealista, fotocasa, pisos.com)',
+        portal: 'string (opcional, nombre de portal inmobiliario solo si el usuario lo indicó explícitamente)',
         newTab: 'boolean (opcional, false por defecto para reutilizar la pestaña de trabajo)',
       },
       context: 'Se conoce la URL exacta o el portal web concreto al que se quiere ir',

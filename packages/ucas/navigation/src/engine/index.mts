@@ -505,6 +505,15 @@ export class EngineNavigationUca extends BaseNavigationUca {
     });
   }
 
+  private isRecentProgrammaticTabAction(tabId: number, now: number): boolean {
+    const body = this.body ?? DEFAULT_NAVIGATION_BODY;
+    return (
+      typeof body.lastProgrammaticTabActionAt === 'number' &&
+      now - body.lastProgrammaticTabActionAt < 2500 &&
+      (typeof body.lastProgrammaticTabId !== 'number' || body.lastProgrammaticTabId === tabId)
+    );
+  }
+
   private buildCompletedChangedPatch(
     tabId: number,
     windowId: number | undefined,
@@ -515,6 +524,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
       eventType?: 'navigated' | 'tab-switched' | 'tab-left' | 'tab-closed';
       previousTabId?: number;
       previousUrl?: string;
+      programmatic?: boolean;
     },
   ): Partial<NavigationBody> {
     const body = this.body ?? DEFAULT_NAVIGATION_BODY;
@@ -538,6 +548,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
             ...(extra?.eventType ? { eventType: extra.eventType } : {}),
             ...(typeof extra?.previousTabId === 'number' ? { previousTabId: extra.previousTabId } : {}),
             ...(extra?.previousUrl ? { previousUrl: extra.previousUrl } : {}),
+            ...(extra?.programmatic ? { programmatic: true } : {}),
           },
         };
   }
@@ -722,6 +733,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
           body.history.length,
           now,
         );
+        const programmatic = this.isRecentProgrammaticTabAction(tabId, now);
         const changedPatch = isTabComplete
           ? this.buildCompletedChangedPatch(
               tabId,
@@ -733,6 +745,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
                 eventType: body.activeTabId !== tabId ? 'tab-switched' : 'navigated',
                 previousTabId: body.activeTabId,
                 previousUrl: body.currentUrl,
+                programmatic,
               },
             )
           : {};
@@ -789,6 +802,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
                   eventType: 'tab-left' as const,
                   previousTabId: body.activeTabId,
                   previousUrl: body.currentUrl,
+                  ...(this.isRecentProgrammaticTabAction(tabId, now) ? { programmatic: true } : {}),
                 },
               }
             : {}),
@@ -1245,11 +1259,14 @@ export class EngineNavigationUca extends BaseNavigationUca {
     const nextSequence = (this.body?.pendingTabAction?.sequenceId ?? 0) + 1;
     const isUpdate = typeof targetTabId === 'number';
     const focusPatch = this.buildWindowFocusPatch(targetTabId);
+    const now = Date.now();
     this.updateDisposition(
       isUpdate
         ? {
             ...extraPatch,
             ...focusPatch,
+            lastProgrammaticTabActionAt: now,
+            lastProgrammaticTabId: targetTabId,
             pendingTabAction: {
               mode: 'update',
               tabId: targetTabId,
@@ -1261,6 +1278,8 @@ export class EngineNavigationUca extends BaseNavigationUca {
         : {
             ...extraPatch,
             ...focusPatch,
+            lastProgrammaticTabActionAt: now,
+            lastProgrammaticTabId: undefined,
             pendingCreatedUrl: url,
             pendingTabAction: {
               mode: 'create',
@@ -1428,13 +1447,20 @@ export class EngineNavigationUca extends BaseNavigationUca {
                 eventType: 'tab-switched',
                 previousTabId: body.activeTabId,
                 previousUrl: body.currentUrl,
+                programmatic: true,
               },
             )
           : {};
       patch = {
         ...extraPatch,
         ...(active ? this.buildWindowFocusPatch(existingTabId) : {}),
-        ...(active ? { workingTabId: existingTabId } : {}),
+        ...(active
+          ? {
+              workingTabId: existingTabId,
+              lastProgrammaticTabActionAt: Date.now(),
+              lastProgrammaticTabId: existingTabId,
+            }
+          : {}),
         ...switchFeedbackPatch,
         pendingTabAction: {
           mode: 'update',
@@ -1447,7 +1473,13 @@ export class EngineNavigationUca extends BaseNavigationUca {
     } else {
       patch = {
         ...extraPatch,
-        ...(active ? this.buildWindowFocusPatch() : {}),
+        ...(active
+          ? {
+              ...this.buildWindowFocusPatch(),
+              lastProgrammaticTabActionAt: Date.now(),
+              lastProgrammaticTabId: undefined,
+            }
+          : {}),
         pendingCreatedUrl: normalizedUrl,
         pendingTabAction: {
           mode: 'create',
@@ -1493,6 +1525,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
                 eventType: 'tab-switched',
                 previousTabId: body.activeTabId,
                 previousUrl: body.currentUrl,
+                programmatic: true,
               },
             )
           : {};
@@ -1501,6 +1534,8 @@ export class EngineNavigationUca extends BaseNavigationUca {
         patch: {
           ...extraPatch,
           workingTabId: targetTabId,
+          lastProgrammaticTabActionAt: Date.now(),
+          lastProgrammaticTabId: targetTabId,
           ...this.buildWindowFocusPatch(targetTabId),
           ...switchFeedbackPatch,
         },

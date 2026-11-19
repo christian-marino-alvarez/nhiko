@@ -739,8 +739,21 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       // detecta interrupciones vocales inmediatas (bargeIn: true) y activa la detención física del TTS
       const bargeInInspector = new TransformStream<TranscriptDelta, TranscriptDelta>({
         transform: (chunk, controller) => {
+          const hasChunkSpeech = Boolean(
+            (chunk.preview || chunk.delta || chunk.accumulated || '').trim(),
+          );
           if (chunk.bargeIn) {
             this.interruptAssistantSpeech(chunk);
+          } else if (!chunk.isFinal && hasChunkSpeech && !this.body?.isUserSpeaking) {
+            this.updateDisposition({
+              isUserSpeaking: true,
+              lastUserVoiceAt: Date.now(),
+              pendingDomFeedback: null,
+              pendingTabEventPrompt: null,
+              pendingActionResultFeedback: null,
+            });
+          } else if (chunk.isFinal && this.body?.isUserSpeaking) {
+            this.updateDisposition({ isUserSpeaking: false });
           }
           controller.enqueue(chunk);
         },
@@ -817,7 +830,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const currentStatus = this.body?.status ?? '';
     const isInterruptible =
       currentStatus === 'speaking' ||
-      (hasLexicalBargeIn && ['thinking', 'ready'].includes(currentStatus));
+      currentStatus === 'thinking' ||
+      (hasLexicalBargeIn && currentStatus === 'ready');
 
     if (isInterruptible) {
       console.log(
@@ -1057,7 +1071,23 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       };
       const serializedPayload = JSON.stringify(normalizedPayload);
       const domains = classifyActionIntentDomains(normalizedPayload);
-      const isConversationalOnly = nextState === 'speak';
+      const hasActionableDomains =
+        domains.includeUserData ||
+        domains.includePageInteraction ||
+        domains.includeNavigation;
+      const isConversationalOnly = nextState === 'speak' && !hasActionableDomains;
+      const effectiveWorkflowState =
+        nextState === 'speak' && hasActionableDomains
+          ? domains.includePageInteraction && this.isHttpUrl(this.body?.navigationUrl)
+            ? 'interaction'
+            : domains.includeNavigation
+              ? 'navigate'
+              : 'analize'
+          : nextState;
+      const effectivePayload: AssistantNavigationIntent =
+        effectiveWorkflowState === normalizedPayload.workflowState
+          ? normalizedPayload
+          : { ...normalizedPayload, workflowState: effectiveWorkflowState };
 
       const updatedMachine: WorkflowStateMachine = {
         current: nextState,
@@ -1091,7 +1121,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           (domains.includeNavigation || domains.includePageInteraction) &&
           !domains.isPureUserDataOrReport;
         console.log(
-          `[OffscreenAssistant] 🧭 Intención delegada a Actions UCA | state=${nextState} | offer="${previousOffer.slice(0, 70)}": ${serializedPayload}`,
+          `[OffscreenAssistant] 🧭 Intención delegada a Actions UCA | state=${effectiveWorkflowState} | offer="${previousOffer.slice(0, 70)}": ${JSON.stringify(effectivePayload)}`,
         );
         this.updateDisposition({
           workflowStateMachine: updatedMachine,
@@ -1099,7 +1129,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
             status: nextState,
             workflow: updatedMachine,
           }),
-          pendingNavigationIntent: normalizedPayload,
+          pendingNavigationIntent: effectivePayload,
           awaitingNavigationResult: expectsWebChange,
           awaitingNavigationSince: expectsWebChange ? Date.now() : undefined,
           awaitingNavigationStartedUrl: expectsWebChange
@@ -1161,9 +1191,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const pendingActionRes = this.body?.pendingActionResultFeedback;
     const pendingDom = this.body?.pendingDomFeedback;
     const pendingTabPrompt = this.body?.pendingTabEventPrompt;
+    const userIsActive =
+      Boolean(this.body?.isUserSpeaking) ||
+      Date.now() - (this.body?.lastUserVoiceAt ?? 0) < 1500;
     let patch: Partial<AssistantBody>;
 
-    if (pendingActionRes && !this.body?.interrupted) {
+    if (pendingActionRes && !this.body?.interrupted && !userIsActive) {
       const feedbackPrompt = this.buildActionResultFeedbackPrompt(pendingActionRes);
       patch = {
         ...spokenTurnPatch,
@@ -1180,7 +1213,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
         spokenTimestamp: Date.now(),
       };
-    } else if (pendingDom && !this.body?.interrupted) {
+    } else if (pendingDom && !this.body?.interrupted && !userIsActive) {
       console.log(
         '[OffscreenAssistant] 🗣️ Locución finalizada con DOMChanged pendiente. Iniciando turno descriptivo para:',
         pendingDom.url,
@@ -1200,7 +1233,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
         spokenTimestamp: Date.now(),
       };
-    } else if (pendingTabPrompt && !this.body?.interrupted) {
+    } else if (pendingTabPrompt && !this.body?.interrupted && !userIsActive) {
       console.log('[OffscreenAssistant] 🗣️ Locución finalizada con evento de pestaña pendiente. Avisando al usuario...');
       patch = {
         ...spokenTurnPatch,
@@ -1630,10 +1663,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
     const isActionResultDom = payload.source === 'dom-action';
     const pageInstruction = isSearchEngine
-      ? 'INSTRUCCIÓN (ESTÁS EN RESULTADOS DE BUSCADOR, NAVEGACIÓN GUIADA POR VOZ): Habla directo y sin saludos huecos; nombra 2 o 3 resultados/portales reales de arriba (en "speech" di solo el nombre limpio de marca sin ".com" ni ".es", y cifras en palabras) resumiendo qué ofrece cada uno según el texto visible. Deja decidir al usuario: pregunta en cuál prefiere entrar o si quiere abrir varios en pestañas distintas para compararlos. NO ofrezcas filtros todavía ni inventes datos. En "chat", resume en 1-2 líneas sin viñetas usando dígitos solo si hay cifras reales arriba. Responde únicamente con "speech" y "chat".'
+      ? 'INSTRUCCIÓN (ESTÁS EN RESULTADOS DE BUSCADOR, NAVEGACIÓN GUIADA POR VOZ): Habla como una persona que asesora de tú a tú, NUNCA como un lector automático de páginas web que recita enlaces o títulos seguidos; explica en 2 frases naturales qué 2 o 3 opciones destacan arriba (en "speech" di solo el nombre limpio de marca sin ".com" ni ".es", y cifras en palabras) y pregunta en cuál quiere entrar o si prefiere abrir varios para comparar. NO ofrezcas filtros todavía ni inventes datos. En "chat", resume en 1-2 líneas sin viñetas usando dígitos solo si hay cifras reales arriba. Responde únicamente con "speech" y "chat".'
       : isActionResultDom
-        ? `INSTRUCCIÓN (ACCIÓN 3 - PRESENTACIÓN DE RESULTADO TRAS ACCIÓN): Habla directo como consultor de confianza y sin muletillas; presenta qué cambió o se obtuvo tras la acción ejecutada, resumiendo de forma atómica cada entidad/anuncio del bloque superior sin mezclar precios ni atributos de distintas tarjetas (TERMINANTEMENTE PROHIBIDO inventar precios, plantas o datos). Si indica error, bloqueo o sin resultados, dilo claramente y propón alternativa. Propón el siguiente paso concreto (entrar en una ficha, abrirla en otra pestaña, ajustar filtros o seguir explorando).${multiTabHint} En "speech" usa 2-3 cláusulas con comas, escribe SIEMPRE precios, metros, plantas y cifras en palabras sin dígitos ni símbolos (€, m², ª), y portales sin ".com" ni ".es"; en "chat", resume en 1-2 líneas sin viñetas usando dígitos solo para cifras reales de arriba. Responde únicamente con "speech" y "chat".`
-        : `INSTRUCCIÓN (ACCIÓN 1 - ORIENTACIÓN INICIAL HTML5, SIN PROFUNDIZAR): Habla directo como consultor de confianza y sin muletillas; indica brevemente en qué página estamos y su tipo (listado/catálogo, resultados o ficha de producto/vivienda), menciona si hay filtros o formularios disponibles y destaca 2 o 3 elementos agrupados reales sin mezclar datos entre tarjetas (TERMINANTEMENTE PROHIBIDO inventar precios, plantas o datos). Si "Textos visibles" indica error, página no encontrada, bloqueo o sin resultados, dilo claramente sin fingir que hay anuncios ni repetir el título genérico de portada, y propón probar el buscador de la página o buscar otra web. Pregunta al usuario qué prefiere hacer antes de profundizar, scrollear o filtrar.${multiTabHint} En "speech" usa 2-3 cláusulas con comas, escribe SIEMPRE precios, metros, plantas y cifras en palabras sin dígitos ni símbolos (€, m², ª), y portales sin ".com" ni ".es"; en "chat", resume en 1-2 líneas sin viñetas usando dígitos solo para cifras reales de arriba. Responde únicamente con "speech" y "chat".`;
+        ? `INSTRUCCIÓN (ACCIÓN 3 - PRESENTACIÓN DE RESULTADO TRAS ACCIÓN): Habla como una persona que asesora cara a cara, NUNCA como un lector automático de listas o menús; explica de forma natural qué ha cambiado tras la acción y qué opciones reales encajan mejor, manteniendo cada vivienda/entidad agrupada sin mezclar precios ni datos entre tarjetas (TERMINANTEMENTE PROHIBIDO inventar precios, plantas o datos). Si indica error, bloqueo o sin resultados, dilo claramente y propón alternativa. Propón el siguiente paso concreto (entrar en una ficha, abrirla en otra pestaña, ajustar filtros o seguir explorando).${multiTabHint} En "speech" usa 2-3 cláusulas fluidas con comas, escribe SIEMPRE precios, metros, plantas y cifras en palabras sin dígitos ni símbolos (€, m², ª), y portales sin ".com" ni ".es"; en "chat", resume en 1-2 líneas sin viñetas usando dígitos solo para cifras reales de arriba. Responde únicamente con "speech" y "chat".`
+        : `INSTRUCCIÓN (ACCIÓN 1 - ORIENTACIÓN INICIAL HTML5, SIN PROFUNDIZAR): Habla como una persona que asesora de tú a tú, NUNCA como un lector automático que recita enlaces o menús de la web; explica con naturalidad en qué tipo de página estamos (listado, resultados o ficha), comenta si hay filtros o formularios útiles y destaca lo más interesante de 2 o 3 opciones reales sin mezclar datos entre tarjetas (TERMINANTEMENTE PROHIBIDO inventar precios, plantas o datos). Si "Textos visibles" indica error, página no encontrada, bloqueo o sin resultados, dilo claramente sin fingir que hay anuncios ni repetir el título genérico de portada, y propón probar el buscador de la página o buscar otra web. Pregunta al usuario qué prefiere hacer antes de profundizar, scrollear o filtrar.${multiTabHint} En "speech" usa 2-3 cláusulas fluidas con comas, escribe SIEMPRE precios, metros, plantas y cifras en palabras sin dígitos ni símbolos (€, m², ª), y portales sin ".com" ni ".es"; en "chat", resume en 1-2 líneas sin viñetas usando dígitos solo para cifras reales de arriba. Responde únicamente con "speech" y "chat".`;
     sections.push(pageInstruction);
 
     return sections.join('\n\n');
@@ -1697,16 +1730,20 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const payload = signal?.value;
     const isSpeakingOrThinking =
       this.body?.status === 'speaking' || this.body?.status === 'thinking';
+    const userIsActive =
+      Boolean(this.body?.isUserSpeaking) ||
+      Date.now() - (this.body?.lastUserVoiceAt ?? 0) < 1500;
 
     if (payload && (payload.status === 'left' || payload.status === 'closed') && !this.isHttpUrl(payload.url)) {
       const signature = `${payload.tabId}|${payload.status}|${payload.timestamp}`;
       if (signature !== this.body?.lastNavigationChangedSignature) {
-        const shouldNotifyTabEvent = Boolean(this.body?.isExploring);
+        const shouldNotifyTabEvent = Boolean(this.body?.isExploring) && !payload.programmatic;
         const exitDesc =
           payload.status === 'closed'
             ? `[EVENTO DE NAVEGADOR: El usuario ha cerrado la pestaña web activa (${payload.previousUrl ?? 'sin URL'}) y no queda ninguna pestaña web activa.]`
             : `[EVENTO DE NAVEGADOR: El usuario ha salido de la pestaña activa (${payload.previousUrl ?? 'web anterior'}) hacia otra pestaña del navegador (${payload.url || 'pestaña interna/nueva'}).]`;
-        const tabPrompt = shouldNotifyTabEvent ? this.buildTabFocusOrClosePrompt(payload) : null;
+        const tabPrompt =
+          shouldNotifyTabEvent && !userIsActive ? this.buildTabFocusOrClosePrompt(payload) : null;
         console.log(`[OffscreenAssistant] 🚪 Cambio/salida de tab activo detectado: ${exitDesc}`);
         this.updateDisposition({
           ...(payload.status === 'closed' ? { navigationUrl: undefined } : {}),
@@ -1760,8 +1797,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         const isManualFocusOrClose =
           Boolean(this.body?.isExploring) &&
           !shouldRequestDom &&
+          !payload.programmatic &&
           (payload.eventType === 'tab-switched' || payload.eventType === 'tab-closed');
-        const tabPrompt = isManualFocusOrClose ? this.buildTabFocusOrClosePrompt(payload) : null;
+        const tabPrompt =
+          isManualFocusOrClose && !userIsActive ? this.buildTabFocusOrClosePrompt(payload) : null;
         const switchPrefix =
           payload.eventType === 'tab-switched'
             ? 'El usuario ha cambiado manualmente a la pestaña: '
@@ -1829,19 +1868,50 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
     if (payload?.url && this.isHttpUrl(payload.url)) {
       const signature = `${payload.url}|${payload.timestamp}|${payload.context?.length ?? 0}`;
-      if (signature !== this.body?.lastDomChangedSignature) {
+      const contentKey = `${payload.url}|${payload.context ?? ''}`;
+      const now = Date.now();
+      const isRecentDuplicateContent =
+        contentKey === this.body?.lastDomChangedContentKey &&
+        now - (this.body?.lastDomChangedAt ?? 0) < 3500;
+
+      if (signature !== this.body?.lastDomChangedSignature && !isRecentDuplicateContent) {
         const shouldInfer =
           Boolean(this.body?.awaitingNavigationResult) ||
           payload.source === 'assistant-request' ||
           payload.source === 'dom-action';
         const isSpeakingOrThinking =
           this.body?.status === 'speaking' || this.body?.status === 'thinking';
+        const userIsActive =
+          Boolean(this.body?.isUserSpeaking) ||
+          now - (this.body?.lastUserVoiceAt ?? 0) < 1500;
 
         const syncedMachine = this.syncWorkflowMachineWithNavigation(payload.url, {
           markNavigateDone: true,
         });
 
-        if (shouldInfer && isSpeakingOrThinking) {
+        if (shouldInfer && userIsActive) {
+          console.log(
+            '[OffscreenAssistant] 🎙️ Usuario hablando: priorizando al usuario e inyectando nuevos datos en contexto:',
+            payload.url,
+          );
+          const compactContext = (payload.context || payload.title || payload.url).slice(0, 800);
+          patch = {
+            workflowStateMachine: syncedMachine,
+            assistantSession: this.resolveUpdatedAssistantSession({ status: syncedMachine.current }),
+            lastDomChanged: payload,
+            lastDomChangedSignature: signature,
+            lastDomChangedContentKey: contentKey,
+            lastDomChangedAt: now,
+            awaitingNavigationResult: false,
+            pendingDomRequestPayload: null,
+            pendingDomFeedback: null,
+            pendingAppendPayload: {
+              content: `[NUEVOS DATOS EN PÁGINA (${payload.url})]: ${compactContext}`,
+              role: 'user' as const,
+            },
+            appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
+          };
+        } else if (shouldInfer && isSpeakingOrThinking) {
           console.log(
             '[OffscreenAssistant] ⏳ DOMChanged encolado hasta que finalice el habla actual:',
             payload.url,
@@ -1851,6 +1921,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
             assistantSession: this.resolveUpdatedAssistantSession({ status: syncedMachine.current }),
             lastDomChanged: payload,
             lastDomChangedSignature: signature,
+            lastDomChangedContentKey: contentKey,
+            lastDomChangedAt: now,
             awaitingNavigationResult: false,
             pendingDomRequestPayload: null,
             pendingDomFeedback: payload,
@@ -1868,6 +1940,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
             assistantSession: this.resolveUpdatedAssistantSession({ status: syncedMachine.current }),
             lastDomChanged: payload,
             lastDomChangedSignature: signature,
+            lastDomChangedContentKey: contentKey,
+            lastDomChangedAt: now,
             awaitingNavigationResult: false,
             pendingDomRequestPayload: null,
             pendingDomFeedback: null,
@@ -1880,6 +1954,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
             assistantSession: this.resolveUpdatedAssistantSession({ status: syncedMachine.current }),
             lastDomChanged: payload,
             lastDomChangedSignature: signature,
+            lastDomChangedContentKey: contentKey,
+            lastDomChangedAt: now,
           };
         }
       }

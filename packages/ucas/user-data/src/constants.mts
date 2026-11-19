@@ -375,7 +375,7 @@ export const DEFAULT_USER_DATA_TOOLS: Record<string, readonly UserDataToolDefini
       parameters: {
         title: 'string (título o dirección del piso)',
         url: 'string (URL del anuncio, opcional)',
-        portal: 'string (Idealista, Fotocasa, Pisos...)',
+        portal: 'string (nombre del portal de origen si consta en la URL, opcional)',
         zone: 'string (barrio o municipio)',
         price: 'number (precio en euros)',
         rooms: 'number (habitaciones)',

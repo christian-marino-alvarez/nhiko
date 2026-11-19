@@ -72,6 +72,7 @@ export const navigationChangedSchema = z.object({
   eventType: z.enum(['navigated', 'tab-switched', 'tab-left', 'tab-closed']).optional(),
   previousTabId: z.number().int().optional(),
   previousUrl: z.string().optional(),
+  programmatic: z.boolean().optional(),
 });
 
 export const navigationGetDomSchema = z.object({
@@ -133,6 +134,8 @@ export const navigationBodySchema = z.object({
   lastError: navigationErrorSchema.optional(),
   visualCaptureEventId: z.number().int().optional(),
   pendingVisualCapture: z.record(z.string(), z.unknown()).nullable().optional(),
+  lastProgrammaticTabActionAt: z.number().optional(),
+  lastProgrammaticTabId: z.number().int().optional(),
   isExploring: z.boolean().optional(),
   windowLifecycleSyncAt: z.number().optional(),
   windowLifecycleSyncId: z.number().optional(),

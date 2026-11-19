@@ -145,6 +145,10 @@ export interface AssistantBody {
   lastNavigationChangedSignature?: string;
   lastDomChanged?: DomChangedPayload;
   lastDomChangedSignature?: string;
+  lastDomChangedContentKey?: string;
+  lastDomChangedAt?: number;
+  isUserSpeaking?: boolean;
+  lastUserVoiceAt?: number;
   awaitingNavigationResult?: boolean;
   awaitingNavigationSince?: number;
   awaitingNavigationStartedUrl?: string;

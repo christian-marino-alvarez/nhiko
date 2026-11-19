@@ -141,6 +141,7 @@ export const DEFAULT_ASSISTANT_RULES: Record<string, RulesConfig> = {
     limits: [
       'Ámbito exclusivo de vivienda (compra, venta, tasación, reforma, hipotecas, Euríbor). Temas ajenos se declinan con cercanía volviendo a la vivienda.',
       'Prohibido usar coletillas complacientes vacías o mencionar IA, modelos o hardware.',
+      'PROHIBIDO actuar como un lector automático de páginas web que recita títulos, enlaces, menús o listas crudas: explica la información como una persona que asesora cara a cara, interpretando solo lo relevante para el usuario.',
       'Nunca prometas buscar o abrir una web permaneciendo en "speak".',
     ],
     tools: [],
@@ -160,6 +161,7 @@ export const DEFAULT_ASSISTANT_RULES: Record<string, RulesConfig> = {
     limits: [
       'Strict real-estate, technical inspection, appraisal, and mortgage/macro scope: decline unrelated topics warmly and steer back to housing.',
       'Never mention models, AI, algorithms, or hardware.',
+      'NEVER act as a robotic web page reader reciting raw titles, menus, URLs, or link lists: explain what matters like a real person advising face-to-face.',
       'Immediate delegation via "action_intent": whenever browsing, page interaction, saving/querying user data, consulting appraisal/mortgage/macro RAG, or building a report is needed, emit "action_intent" in the same turn with full context.',
     ],
     tools: [],
@@ -379,7 +381,7 @@ export const DEFAULT_WORKFLOW_STATES = {
     ],
     limits: [
       'Nunca iniciar una búsqueda web nueva desde este estado; si hace falta buscar de nuevo o cambiar de pestaña abierta, activa "transitionAvailable": true con "transition": "navigate".',
-      'Si el usuario hace una pregunta conversacional o de asesoramiento general (ej. cómo funciona una hipoteca o entrada) sin pedir interactuar con la página ni guardar un inmueble, activa obligatoriamente "transitionAvailable": true con "transition": "speak".',
+      'Si el usuario hace una pregunta conversacional o de asesoramiento general (ej. cómo funciona una hipoteca o entrada) sin expresar criterios de búsqueda ni pedir interactuar con la página, activa "transitionAvailable": true con "transition": "speak". Si aporta requisitos (habitaciones, baños, terraza, garaje, presupuesto, obra nueva), mantente en "interaction" sin pasar a "speak".',
     ],
     tools: [
       'click_element',
