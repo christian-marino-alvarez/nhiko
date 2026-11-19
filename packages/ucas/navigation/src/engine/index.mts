@@ -6,7 +6,12 @@ import {
 } from '@christian-marino-alvarez/uca-core';
 import { EngineTabs } from '@nhiko/capability-tabs/engine';
 import { EngineWindows } from '@nhiko/capability-windows/engine';
-import { Communication, onStorageChanged, readSignal } from '@nhiko/capability-communication/engine';
+import {
+  Communication,
+  SignalType as CommunicationSignalType,
+  onStorageChanged,
+  readSignal,
+} from '@nhiko/capability-communication/engine';
 import { EngineStorage } from '@nhiko/capability-storage/engine';
 import { storage } from '@nhiko/capability-storage/facade';
 import { BaseNavigationUca } from '../base.mts';
@@ -451,6 +456,17 @@ export class EngineNavigationUca extends BaseNavigationUca {
   public handleLastErrorChanged(err?: NavigationError): void {
     if (err) {
       this.pulse(SignalType.ERROR, err);
+    }
+  }
+
+  @onDispositionChanged<number>('visualCaptureEventId')
+  public handleVisualCaptureEventIdChanged(eventId?: number): void {
+    const capture = this.body?.pendingVisualCapture;
+    if (eventId && capture) {
+      this.pulse(CommunicationSignalType.SET, {
+        event: 'navigation.visual-capture',
+        value: capture,
+      });
     }
   }
 
@@ -1751,12 +1767,59 @@ export class EngineNavigationUca extends BaseNavigationUca {
     void this.handleToolCall(signal);
   }
 
+  @onStorageChanged<Record<string, unknown>>('navigation.capture-tab')
+  public handleCaptureTabStorageChanged(signal: Signal<any>): void {
+    const req = signal?.value as
+      | { tabId?: number; windowId?: number; url?: string; requestId?: string }
+      | undefined;
+    if (req?.requestId) {
+      void this.captureVisibleTabForContext(req);
+    }
+  }
+
+  private async captureVisibleTabForContext(req: {
+    tabId?: number;
+    windowId?: number;
+    url?: string;
+    requestId?: string;
+  }): Promise<void> {
+    const targetWindowId =
+      typeof req.windowId === 'number' && req.windowId > 0
+        ? req.windowId
+        : this.body?.activeWindowId;
+    try {
+      const dataUrl =
+        typeof targetWindowId === 'number' && targetWindowId > 0
+          ? await chrome.tabs.captureVisibleTab(targetWindowId, {
+              format: 'jpeg',
+              quality: 65,
+            })
+          : await chrome.tabs.captureVisibleTab({ format: 'jpeg', quality: 65 });
+      if (dataUrl) {
+        this.updateDisposition({
+          pendingVisualCapture: {
+            tabId: req.tabId ?? this.body?.workingTabId ?? this.body?.activeTabId,
+            windowId: targetWindowId,
+            url: req.url ?? this.body?.currentUrl ?? '',
+            requestId: req.requestId,
+            dataUrl,
+            timestamp: Date.now(),
+          },
+          visualCaptureEventId: (this.body?.visualCaptureEventId ?? 0) + 1,
+        });
+      }
+    } catch (err) {
+      console.warn('[NavWorkflow] ⚠️ No se pudo capturar pestaña visible:', err);
+    }
+  }
+
   public handleCommunicationChanged(signal: Signal): void {
     this.handleExploringStorageChanged(signal);
     this.handleSetupCompletedStorageChanged(signal);
     this.handleNavigationCallStorageChanged(signal);
     this.handleActionsCallStorageChanged(signal);
     this.handleAssistantCallStorageChanged(signal);
+    this.handleCaptureTabStorageChanged(signal);
   }
 
   public override async handleToolCall(signal: Signal): Promise<void> {

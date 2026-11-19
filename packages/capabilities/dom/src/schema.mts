@@ -798,14 +798,23 @@ export function parseDomAssistantCall(rawPayload: unknown): ParsedDomAssistantCa
  * para inyectarlo en el contexto del navegador autónomo y del asistente.
  */
 export function formatPageCatalogForPrompt(catalog: PageActionCatalog): string {
+  const isSearchEngine =
+    /(?:^|\.)(?:google|bing|duckduckgo)\./i.test(catalog.url) &&
+    /[?&]q=/i.test(catalog.url);
+  const pageKind = isSearchEngine
+    ? 'search-results (buscador)'
+    : catalog.listings.length >= 2
+      ? 'listing-grid (listado de resultados)'
+      : (catalog.specs?.length ?? 0) > 0
+        ? 'property-detail (ficha o detalle)'
+        : 'generic (página general)';
+
   const parts: string[] = [
     `[Página web activa: "${catalog.title}" (${catalog.url})]`,
+    `- Tipo de página HTML5: ${pageKind}`,
   ];
-  if (catalog.texts && catalog.texts.length > 0) {
-    parts.push(`- Textos visibles: ${catalog.texts.slice(0, 6).map((t) => `"${t}"`).join(' | ')}`);
-  }
-  if (catalog.specs && catalog.specs.length > 0) {
-    parts.push(`- Datos técnicos y calidades visibles: ${catalog.specs.slice(0, 10).join(' | ')}`);
+  if (catalog.filters.length > 0) {
+    parts.push(`- Filtros disponibles (filter_page): ${catalog.filters.join(', ')}`);
   }
   if (catalog.forms && catalog.forms.length > 0) {
     const formDesc = catalog.forms
@@ -824,34 +833,40 @@ export function formatPageCatalogForPrompt(catalog: PageActionCatalog): string {
       .join(' ; ');
     parts.push(`- Formularios (fill_input / select_option): ${formDesc}`);
   }
-  if (catalog.links && catalog.links.length > 0) {
-    const linkList = catalog.links
-      .slice(0, 10)
+  if (catalog.listings.length > 0) {
+    const listSummary = catalog.listings
+      .slice(0, 6)
+      .map(
+        (l, i) =>
+          `#${i + 1}. ${l.title}${l.price ? ` | Precio: ${l.price}` : ''}${l.details ? ` | Detalles: ${l.details}` : ''}${l.url ? ` | URL: ${l.url}` : ''}`,
+      )
+      .join('\n  • ');
+    parts.push(`- Entidades agrupadas (NO mezclar atributos entre números):\n  • ${listSummary}`);
+  }
+  if (catalog.texts && catalog.texts.length > 0) {
+    parts.push(`- Encabezados y textos visibles: ${catalog.texts.slice(0, 5).map((t) => `"${t}"`).join(' | ')}`);
+  }
+  if (catalog.specs && catalog.specs.length > 0 && catalog.listings.length < 2) {
+    parts.push(`- Datos técnicos y calidades visibles: ${catalog.specs.slice(0, 10).join(' | ')}`);
+  }
+  const listingUrls = new Set(
+    catalog.listings.map((l) => l.url).filter((u): u is string => Boolean(u)),
+  );
+  const extraLinks = (catalog.links ?? []).filter((l) => !listingUrls.has(l.href));
+  if (extraLinks.length > 0) {
+    const linkList = extraLinks
+      .slice(0, 8)
       .map((l) => `"${l.text}" -> ${l.href}`)
       .join(' | ');
-    parts.push(`- Enlaces visibles (click_element / navigate): ${linkList}`);
+    parts.push(`- Otros enlaces visibles (click_element / navigate): ${linkList}`);
   }
   if (catalog.clickable.length > 0) {
-    const clickList = catalog.clickable.slice(0, 12).map((c) => `"${c}"`).join(', ');
+    const clickList = catalog.clickable.slice(0, 10).map((c) => `"${c}"`).join(', ');
     parts.push(`- Botones y controles pulsables (click_element): ${clickList}`);
   }
   if (catalog.fillable.length > 0) {
     const fillList = catalog.fillable.slice(0, 6).map((f) => `"${f}"`).join(', ');
     parts.push(`- Campos de entrada rápida (fill_input): ${fillList}`);
-  }
-  if (catalog.images && catalog.images.length > 0) {
-    const imgList = catalog.images.slice(0, 5).map((img) => `"${img.alt}"`).join(', ');
-    parts.push(`- Imágenes visibles: ${imgList}`);
-  }
-  if (catalog.filters.length > 0) {
-    parts.push(`- Filtros disponibles (filter_page): ${catalog.filters.join(', ')}`);
-  }
-  if (catalog.listings.length > 0) {
-    const listSummary = catalog.listings
-      .slice(0, 5)
-      .map((l, i) => `${i + 1}. ${l.title}${l.price ? ` - ${l.price}` : ''}${l.details ? ` (${l.details})` : ''}${l.url ? ` [${l.url}]` : ''}`)
-      .join('\n  • ');
-    parts.push(`- Viviendas visibles en pantalla:\n  • ${listSummary}`);
   }
   return parts.join('\n');
 }

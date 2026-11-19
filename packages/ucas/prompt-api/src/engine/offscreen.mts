@@ -949,7 +949,28 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       this.updateDisposition({ activeAbortController: abortController });
 
       let cloneMs = 0;
-      if (payload.useFreshClone && typeof this.body?.baseSession?.clone === 'function') {
+      const isMultimodalImage = Boolean(payload.imageDataUrl);
+      if (isMultimodalImage) {
+        const lmApi = this.getLanguageModelApi();
+        if (!lmApi?.create) {
+          throw new Error('Chrome Built-in AI LanguageModel no está disponible para visión');
+        }
+        const targetLang = (payload.language ?? this.body?.sessionLanguage ?? 'es')
+          .split('-')[0]
+          .toLowerCase();
+        const createStart = performance.now();
+        inferSession = await lmApi.create({
+          expectedInputs: [{ type: 'text', languages: [targetLang] }, { type: 'image' }],
+          expectedOutputs: [{ type: 'text', languages: [targetLang] }],
+          temperature: payload.temperature ?? 0.2,
+          topK: payload.topK ?? 10,
+          ...(payload.systemInstruction
+            ? { initialPrompts: [{ role: 'system', content: payload.systemInstruction }] }
+            : {}),
+        });
+        cloneMs = performance.now() - createStart;
+        ephemeralClone = true;
+      } else if (payload.useFreshClone && typeof this.body?.baseSession?.clone === 'function') {
         console.log('[OffscreenPromptApi] 🧬 Clonando sesión efímera desde baseSession para inferencia puntual...');
         const cloneStart = performance.now();
         inferSession = await this.body.baseSession.clone();
@@ -971,7 +992,24 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       }
 
       const promptStart = performance.now();
-      const responseText = await inferSession.prompt(payload.prompt, options);
+      let responseText: string;
+      if (isMultimodalImage && payload.imageDataUrl) {
+        const imageBlob = await (await fetch(payload.imageDataUrl)).blob();
+        responseText = await inferSession.prompt(
+          [
+            {
+              role: 'user',
+              content: [
+                { type: 'text', value: payload.prompt },
+                { type: 'image', value: imageBlob },
+              ],
+            },
+          ],
+          options,
+        );
+      } else {
+        responseText = await inferSession.prompt(payload.prompt, options);
+      }
       const promptMs = performance.now() - promptStart;
 
       console.log(

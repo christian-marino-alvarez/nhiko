@@ -25,5 +25,5 @@
   - `speechStream`: contenido oral limpio (desescapado y libre de CJK/Hangul) emitido inmediatamente a Piper VITS, cerrándose en cuanto finaliza el campo `"speech"` sin esperar al resto del stream.
   - `chatStream`: contenido visual en Markdown emitido hacia Document PiP / UI.
   - `actionsPromise`: array estructurado `ParsedStreamAction[]` resuelto y normalizado al formato nativo Gemini / WebMCP `{ name, args, callId?, tool, params }` al completarse `"actions"`.
-  - `intentPromise`: objeto estructurado `ParsedStreamIntent | null` resuelto directamente desde `"state"` (`{ name, status, transition }`, donde `transition` es `stateName | null` distinto de `name`), devolviendo `null` si el estado efectivo (`transition ?? name`) es `'speak'`.
+  - `intentPromise`: objeto estructurado `ParsedStreamIntent | null` resuelto directamente desde `"state"` (`{ name, status, transition }`, donde `transition` es `stateName | null` distinto de `name`), incluyendo `'speak'` para que `Assistant` actualice su máquina de estados antes de filtrar la delegación a `Actions`.
   - Modo passthrough automático si los primeros caracteres no corresponden a sintaxis JSON.

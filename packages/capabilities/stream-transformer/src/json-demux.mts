@@ -14,6 +14,7 @@ export type WorkflowStateStatus = 'pending' | 'ready' | 'done' | 'blocked';
 export interface ParsedWorkflowState {
   name: WorkflowStateName;
   status: WorkflowStateStatus;
+  transitionAvailable: boolean;
   transition: WorkflowStateName | null;
 }
 
@@ -36,14 +37,19 @@ function normalizeParsedState(raw: unknown): ParsedWorkflowState | null {
     const rawTransition = rec.transition === null || rec.transition === undefined
       ? null
       : (String(rec.transition).trim() as WorkflowStateName);
+    const hasValidTarget =
+      Boolean(rawTransition && validNames.has(rawTransition) && rawTransition !== name);
+    const transitionAvailable =
+      typeof rec.transitionAvailable === 'boolean'
+        ? rec.transitionAvailable
+        : hasValidTarget;
     const validTransition =
-      rawTransition && validNames.has(rawTransition) && rawTransition !== name
-        ? rawTransition
-        : null;
+      transitionAvailable && hasValidTarget ? rawTransition : null;
     if (validNames.has(name)) {
       result = {
         name,
         status: validStatuses.has(status) ? status : 'pending',
+        transitionAvailable,
         transition: validTransition,
       };
     }
@@ -57,14 +63,12 @@ function normalizeParsedIntent(
   let result: ParsedStreamIntent | null = null;
   if (parsedState) {
     const effectiveState: WorkflowStateName = parsedState.transition ?? parsedState.name;
-    if (effectiveState !== 'speak') {
-      result = {
-        purpose: effectiveState,
-        context: '',
-        workflowState: effectiveState,
-        state: parsedState,
-      };
-    }
+    result = {
+      purpose: effectiveState,
+      context: '',
+      workflowState: effectiveState,
+      state: parsedState,
+    };
   }
   return result;
 }

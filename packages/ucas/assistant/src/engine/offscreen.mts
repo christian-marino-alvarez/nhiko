@@ -385,10 +385,13 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     status?: WorkflowStateName;
     goal?: string;
     navigationSessionId?: string | null;
+    workflow?: WorkflowStateMachine;
     summary?: string;
     dialogs?: Array<{ role: 'user' | 'assistant'; text: string; timestamp: number }>;
   }): ConversationSession {
     const prev = this.body?.assistantSession;
+    const resolvedWorkflow =
+      updates.workflow ?? prev?.workflow ?? this.body?.workflowStateMachine;
     const now = Date.now();
     return {
       id: prev?.id ?? `assistant_${now}`,
@@ -397,7 +400,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         updates.navigationSessionId !== undefined
           ? updates.navigationSessionId
           : (prev?.navigationSessionId ?? null),
-      status: updates.status ?? prev?.status ?? 'speak',
+      status: updates.status ?? resolvedWorkflow?.current ?? prev?.status ?? 'analize',
+      ...(resolvedWorkflow ? { workflow: resolvedWorkflow } : {}),
       timestamp: now,
       ...(updates.summary !== undefined
         ? { summary: updates.summary }
@@ -439,14 +443,16 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     statusOverride?: WorkflowStateName,
     goalOverride?: string,
   ): string {
+    const workflowMachine = this.resolveWorkflowStateMachine(statusOverride);
     const session = this.resolveUpdatedAssistantSession({
-      ...(statusOverride ? { status: statusOverride } : {}),
+      status: workflowMachine.current,
+      workflow: workflowMachine,
       ...(goalOverride !== undefined ? { goal: goalOverride } : {}),
     });
     const navUrl = this.body?.navigationUrl ?? this.body?.lastNavigationChanged?.url ?? '';
     const navigationStatus = !navUrl
       ? 'idle'
-      : /google\.[^/]+\/search/i.test(navUrl)
+      : this.isSearchEngineUrl(navUrl)
         ? 'onsearch'
         : 'onpage';
     const compact = {
@@ -456,21 +462,44 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       status: session.status,
       timestamp: session.timestamp,
     };
-    const workflowMachine = this.resolveWorkflowStateMachine(statusOverride);
+    const activeDef = workflowMachine.states[workflowMachine.current];
     const compactWorkflowState = {
       current: workflowMachine.current,
+      canTransition: (['analize', 'speak', 'navigate', 'interaction'] as const).filter(
+        (s) => s !== workflowMachine.current,
+      ),
       statuses: {
         analize: workflowMachine.states.analize.status,
         speak: workflowMachine.states.speak.status,
         navigate: workflowMachine.states.navigate.status,
         interaction: workflowMachine.states.interaction.status,
       },
+      active: {
+        goal: activeDef.goal,
+        requirements: activeDef.requirements,
+        limits: activeDef.limits,
+      },
     };
     const tabsSummary = this.formatOpenTabsSummary();
+    const lastDom = this.body?.lastDomChanged;
+    const activePageLinks =
+      lastDom?.url && navUrl && lastDom.url === navUrl
+        ? (lastDom.links ?? [])
+            .map((l) => (l.text ?? '').replace(/\s+/g, ' ').trim())
+            .filter(Boolean)
+            .slice(0, 6)
+        : [];
+    const activePageSummary =
+      lastDom?.url && navUrl && lastDom.url === navUrl && (lastDom.title || activePageLinks.length > 0)
+        ? `[PÁGINA ACTIVA]: "${(lastDom.title || navUrl).replace(/\s+/g, ' ').trim().slice(0, 64)}"${
+            activePageLinks.length > 0 ? ` | Enlaces visibles: ${activePageLinks.join(' | ')}` : ''
+          }`
+        : '';
     return [
       `[SESIÓN DE ASISTENTE]: ${JSON.stringify(compact)}`,
       `[MAQUINA DE ESTADOS]: ${JSON.stringify(compactWorkflowState)}`,
       ...(tabsSummary ? [tabsSummary] : []),
+      ...(activePageSummary ? [activePageSummary] : []),
     ].join('\n');
   }
 
@@ -482,12 +511,14 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         const data = parsed.data;
         const dialogs = (data.dialogs ?? data.turns ?? []).slice(-DEFAULT_MAX_PERSISTED_TURNS);
         const summary = data.summary;
-        if (summary || dialogs.length > 0) {
+        const recoveredWorkflow = data.workflow;
+        if (summary || dialogs.length > 0 || recoveredWorkflow) {
           const recoveredSession: ConversationSession = {
             id: data.id ?? `assistant_${data.timestamp ?? Date.now()}`,
             goal: data.goal ?? '',
             navigationSessionId: data.navigationSessionId ?? null,
-            status: data.status ?? 'speak',
+            status: recoveredWorkflow?.current ?? data.status ?? 'analize',
+            ...(recoveredWorkflow ? { workflow: recoveredWorkflow } : {}),
             timestamp: data.timestamp ?? data.updatedAt ?? Date.now(),
             ...(summary ? { summary } : {}),
             dialogs,
@@ -497,10 +528,11 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
             content: d.text,
           }));
           console.log(
-            `[OffscreenAssistant] 💾 Sesión recuperada de Storage (id=${recoveredSession.id}, dialogs=${dialogs.length}, seeded=${recoveredInitialPrompts.length}, summary=${summary?.length ?? 0} chars)`,
+            `[OffscreenAssistant] 💾 Sesión recuperada de Storage (id=${recoveredSession.id}, state=${recoveredSession.status}, dialogs=${dialogs.length}, seeded=${recoveredInitialPrompts.length}, summary=${summary?.length ?? 0} chars)`,
           );
           this.updateDisposition({
             ...(summary ? { sessionSummary: summary, pendingSummaryInject: true } : {}),
+            ...(recoveredWorkflow ? { workflowStateMachine: recoveredWorkflow } : {}),
             assistantSession: recoveredSession,
             conversationTurns: dialogs,
             ...(recoveredInitialPrompts.length > 0
@@ -539,12 +571,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     return patch;
   }
 
-  @onDispositionChanged('conversationTurns')
-  private onConversationTurnsPersist(): void {
+  private persistAssistantSessionToStorage(): void {
     const dialogs = this.body?.assistantSession?.dialogs ?? this.body?.conversationTurns ?? [];
-    if (dialogs.length > 0 || this.body?.sessionSummary) {
+    if (dialogs.length > 0 || this.body?.sessionSummary || this.body?.workflowStateMachine) {
       const session = this.resolveUpdatedAssistantSession({
         dialogs,
+        ...(this.body?.workflowStateMachine ? { workflow: this.body.workflowStateMachine } : {}),
         ...(this.body?.sessionSummary ? { summary: this.body.sessionSummary } : {}),
       });
       this.pulse(StorageSignalType.SET, {
@@ -552,6 +584,16 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         value: session,
       });
     }
+  }
+
+  @onDispositionChanged('conversationTurns')
+  private onConversationTurnsPersist(): void {
+    this.persistAssistantSessionToStorage();
+  }
+
+  @onDispositionChanged('workflowStateMachine')
+  private onWorkflowStateMachinePersist(): void {
+    this.persistAssistantSessionToStorage();
   }
 
   private recordConversationTurn(role: 'user' | 'assistant', rawText: string): void {
@@ -608,6 +650,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     this.handleNavigationChanged(signal as any);
     this.handleDomChanged(signal as any);
     this.handleActionsResult(signal as any);
+    this.handleActionsVisualContext(signal as any);
     this.handleNavigationExploringChanged(signal as any);
   }
 
@@ -768,10 +811,13 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
    * actualiza disposition para que los decoradores reactivos detengan la locución física.
    */
   private interruptAssistantSpeech(chunk: TranscriptDelta): void {
+    const hasLexicalBargeIn = Boolean(
+      (chunk.preview || chunk.delta || chunk.accumulated || '').trim(),
+    );
+    const currentStatus = this.body?.status ?? '';
     const isInterruptible =
-      this.body?.status === 'speaking' ||
-      this.body?.status === 'thinking' ||
-      this.body?.status === 'ready';
+      currentStatus === 'speaking' ||
+      (hasLexicalBargeIn && ['thinking', 'ready'].includes(currentStatus));
 
     if (isInterruptible) {
       console.log(
@@ -803,6 +849,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         activeStreamAbortController: null,
         pendingNavigationFeedback: null,
         pendingDomFeedback: null,
+        pendingTabEventPrompt: null,
         pendingActionResultFeedback: null,
         pendingDomRequestPayload: null,
         lastFinalizedUserText: null,
@@ -962,9 +1009,29 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       'interaction',
     ]);
     const incomingState = payload?.state ?? payload?.stateTurn;
-    const rawTarget = incomingState?.transition ?? incomingState?.name ?? payload?.workflowState;
+    const prevMachine = this.resolveWorkflowStateMachine();
+    const activeName: WorkflowStateName =
+      incomingState?.name && validWorkflowStates.has(incomingState.name)
+        ? incomingState.name
+        : prevMachine.current;
+    const transitionAvailable =
+      incomingState?.transitionAvailable === true ||
+      (incomingState?.transitionAvailable === undefined &&
+        Boolean(incomingState?.transition && incomingState.transition !== activeName));
+    const resolvedTransition =
+      transitionAvailable &&
+      incomingState?.transition &&
+      incomingState.transition !== activeName &&
+      validWorkflowStates.has(incomingState.transition)
+        ? incomingState.transition
+        : null;
     const nextState: WorkflowStateName =
-      rawTarget && validWorkflowStates.has(rawTarget) ? rawTarget : 'analize';
+      resolvedTransition ??
+      (incomingState?.name && validWorkflowStates.has(incomingState.name)
+        ? incomingState.name
+        : payload?.workflowState && validWorkflowStates.has(payload.workflowState)
+          ? payload.workflowState
+          : activeName);
     const userUtterance = this.resolveLatestUserUtterance();
     const resolvedPurpose = userUtterance || (payload?.purpose ?? '').trim() || nextState;
     const previousOffer = this.resolvePreviousAssistantOffer();
@@ -973,15 +1040,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       : resolvedPurpose || (payload?.context ?? '').trim();
 
     if (!this.body?.interrupted && resolvedPurpose) {
-      const prevMachine = this.resolveWorkflowStateMachine();
-      const activeName = incomingState?.name ?? prevMachine.current;
-      const resolvedTransition =
-        incomingState?.transition && incomingState.transition !== activeName
-          ? incomingState.transition
-          : null;
       const resolvedStateTurn = {
         name: activeName,
         status: incomingState?.status ?? ('done' as const),
+        transitionAvailable,
         transition: resolvedTransition,
       };
       const normalizedPayload: AssistantNavigationIntent = {
@@ -1019,7 +1081,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         );
         this.updateDisposition({
           workflowStateMachine: updatedMachine,
-          assistantSession: this.resolveUpdatedAssistantSession({ status: nextState }),
+          assistantSession: this.resolveUpdatedAssistantSession({
+            status: nextState,
+            workflow: updatedMachine,
+          }),
         });
       } else {
         const expectsWebChange =
@@ -1030,7 +1095,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         );
         this.updateDisposition({
           workflowStateMachine: updatedMachine,
-          assistantSession: this.resolveUpdatedAssistantSession({ status: nextState }),
+          assistantSession: this.resolveUpdatedAssistantSession({
+            status: nextState,
+            workflow: updatedMachine,
+          }),
           pendingNavigationIntent: normalizedPayload,
           awaitingNavigationResult: expectsWebChange,
           awaitingNavigationSince: expectsWebChange ? Date.now() : undefined,
@@ -1092,6 +1160,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         : {};
     const pendingActionRes = this.body?.pendingActionResultFeedback;
     const pendingDom = this.body?.pendingDomFeedback;
+    const pendingTabPrompt = this.body?.pendingTabEventPrompt;
     let patch: Partial<AssistantBody>;
 
     if (pendingActionRes && !this.body?.interrupted) {
@@ -1105,6 +1174,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         speechText: undefined,
         pendingActionResultFeedback: null,
         pendingDomFeedback: null,
+        pendingTabEventPrompt: null,
         pendingNavigationFeedback: null,
         thoughtPrompt: feedbackPrompt,
         thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
@@ -1124,8 +1194,24 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         isFeedbackTurn: true,
         speechText: undefined,
         pendingDomFeedback: null,
+        pendingTabEventPrompt: null,
         pendingNavigationFeedback: null,
         thoughtPrompt: feedbackPrompt,
+        thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+        spokenTimestamp: Date.now(),
+      };
+    } else if (pendingTabPrompt && !this.body?.interrupted) {
+      console.log('[OffscreenAssistant] 🗣️ Locución finalizada con evento de pestaña pendiente. Avisando al usuario...');
+      patch = {
+        ...spokenTurnPatch,
+        status: 'thinking',
+        hasIntroduced: true,
+        interrupted: false,
+        isFeedbackTurn: true,
+        speechText: undefined,
+        pendingTabEventPrompt: null,
+        pendingNavigationFeedback: null,
+        thoughtPrompt: pendingTabPrompt,
         thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
         spokenTimestamp: Date.now(),
       };
@@ -1298,9 +1384,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   protected override handleLlmSessionCreated(signal: Signal): void {
     const isConversationalActive =
-      this.body?.status === 'speaking' ||
-      this.body?.status === 'listening' ||
-      this.body?.status === 'thinking';
+      Boolean(this.body?.isExploring) &&
+      (this.body?.status === 'speaking' ||
+        this.body?.status === 'listening' ||
+        this.body?.status === 'thinking');
     const shouldInjectSummary =
       Boolean(this.body?.isExploring) &&
       Boolean(this.body?.sessionSummary) &&
@@ -1506,7 +1593,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       sections.push(`Formularios y campos disponibles:\n- ${formsList.join('\n- ')}`);
     }
 
-    if (payload.links && payload.links.length > 0) {
+    const hasGroupedListings = Boolean(payload.context?.includes('Anuncios destacados:'));
+    if (payload.links && payload.links.length > 0 && (isSearchEngine || !hasGroupedListings)) {
       const linksList = payload.links
         .slice(0, 8)
         .map((l) => {
@@ -1540,11 +1628,13 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         ? ` Tienes ${openTabsCount} pestañas abiertas en [PESTAÑAS ABIERTAS]; si aporta valor comparar, recuérdalo brevemente o propón cambiar de pestaña.`
         : '';
 
-    sections.push(
-      isSearchEngine
-        ? 'INSTRUCCIÓN (ESTÁS EN RESULTADOS DE BUSCADOR, NAVEGACIÓN GUIADA POR VOZ): Habla directo y sin saludos huecos; nombra 2 o 3 resultados/portales reales de arriba (en "speech" di solo el nombre limpio de marca sin ".com" ni ".es", y cifras en palabras) resumiendo qué ofrece cada uno según el texto visible. Deja decidir al usuario: pregunta en cuál prefiere entrar o si quiere abrir varios en pestañas distintas para compararlos. NO ofrezcas filtros todavía ni inventes datos. En "chat", resume en 1-2 líneas sin viñetas usando dígitos solo si hay cifras reales arriba. Responde únicamente con "speech" y "chat".'
-        : `INSTRUCCIÓN (NAVEGACIÓN GUIADA POR VOZ EN PÁGINA): Habla directo como consultor de confianza y sin muletillas; resume los mejores datos reales extraídos arriba (precios, dormitorios, m², calidades o secciones visibles como planos/calidades/financiación; TERMINANTEMENTE PROHIBIDO inventar precios, plantas o datos). Si "Textos visibles" indica error, página no encontrada, bloqueo o sin resultados, dilo claramente sin fingir que hay anuncios ni repetir el título genérico de portada, y propón probar el buscador de la página o buscar otra web. Si hay anuncios, tipologías o ficha de piso reales, destaca lo más útil y propón al usuario el siguiente paso concreto (entrar en una vivienda, abrirla en otra pestaña sin perder el listado, filtrar, bajar para extraer más detalles o revisar otra pestaña).${multiTabHint} En "speech" usa 2-3 cláusulas con comas, cifras y unidades en palabras y portales sin ".com" ni ".es"; en "chat", resume en 1-2 líneas sin viñetas usando dígitos solo para cifras reales de arriba. Responde únicamente con "speech" y "chat".`,
-    );
+    const isActionResultDom = payload.source === 'dom-action';
+    const pageInstruction = isSearchEngine
+      ? 'INSTRUCCIÓN (ESTÁS EN RESULTADOS DE BUSCADOR, NAVEGACIÓN GUIADA POR VOZ): Habla directo y sin saludos huecos; nombra 2 o 3 resultados/portales reales de arriba (en "speech" di solo el nombre limpio de marca sin ".com" ni ".es", y cifras en palabras) resumiendo qué ofrece cada uno según el texto visible. Deja decidir al usuario: pregunta en cuál prefiere entrar o si quiere abrir varios en pestañas distintas para compararlos. NO ofrezcas filtros todavía ni inventes datos. En "chat", resume en 1-2 líneas sin viñetas usando dígitos solo si hay cifras reales arriba. Responde únicamente con "speech" y "chat".'
+      : isActionResultDom
+        ? `INSTRUCCIÓN (ACCIÓN 3 - PRESENTACIÓN DE RESULTADO TRAS ACCIÓN): Habla directo como consultor de confianza y sin muletillas; presenta qué cambió o se obtuvo tras la acción ejecutada, resumiendo de forma atómica cada entidad/anuncio del bloque superior sin mezclar precios ni atributos de distintas tarjetas (TERMINANTEMENTE PROHIBIDO inventar precios, plantas o datos). Si indica error, bloqueo o sin resultados, dilo claramente y propón alternativa. Propón el siguiente paso concreto (entrar en una ficha, abrirla en otra pestaña, ajustar filtros o seguir explorando).${multiTabHint} En "speech" usa 2-3 cláusulas con comas, escribe SIEMPRE precios, metros, plantas y cifras en palabras sin dígitos ni símbolos (€, m², ª), y portales sin ".com" ni ".es"; en "chat", resume en 1-2 líneas sin viñetas usando dígitos solo para cifras reales de arriba. Responde únicamente con "speech" y "chat".`
+        : `INSTRUCCIÓN (ACCIÓN 1 - ORIENTACIÓN INICIAL HTML5, SIN PROFUNDIZAR): Habla directo como consultor de confianza y sin muletillas; indica brevemente en qué página estamos y su tipo (listado/catálogo, resultados o ficha de producto/vivienda), menciona si hay filtros o formularios disponibles y destaca 2 o 3 elementos agrupados reales sin mezclar datos entre tarjetas (TERMINANTEMENTE PROHIBIDO inventar precios, plantas o datos). Si "Textos visibles" indica error, página no encontrada, bloqueo o sin resultados, dilo claramente sin fingir que hay anuncios ni repetir el título genérico de portada, y propón probar el buscador de la página o buscar otra web. Pregunta al usuario qué prefiere hacer antes de profundizar, scrollear o filtrar.${multiTabHint} En "speech" usa 2-3 cláusulas con comas, escribe SIEMPRE precios, metros, plantas y cifras en palabras sin dígitos ni símbolos (€, m², ª), y portales sin ".com" ni ".es"; en "chat", resume en 1-2 líneas sin viñetas usando dígitos solo para cifras reales de arriba. Responde únicamente con "speech" y "chat".`;
+    sections.push(pageInstruction);
 
     return sections.join('\n\n');
   }
@@ -1581,17 +1671,42 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     }
   }
 
+  private buildTabFocusOrClosePrompt(payload: NavigationChangedPayload): string {
+    const prevLabel = payload.previousUrl || 'la pestaña anterior';
+    const nextLabel = payload.title?.trim() || payload.url || 'otra pestaña del navegador';
+    let situation = '';
+
+    if (payload.status === 'closed') {
+      situation = `El usuario acaba de cerrar la pestaña activa (${prevLabel}) y no queda ninguna página web abierta.`;
+    } else if (payload.eventType === 'tab-closed') {
+      situation = `El usuario acaba de cerrar la pestaña anterior (${prevLabel}) y el foco ha pasado a "${nextLabel}" (${payload.url}).`;
+    } else if (payload.status === 'left') {
+      situation = `El usuario ha salido de la pestaña activa (${prevLabel}) hacia otra pestaña (${payload.url || 'pestaña interna o nueva'}).`;
+    } else {
+      situation = `El usuario ha cambiado manualmente el foco desde (${prevLabel}) a la pestaña "${nextLabel}" (${payload.url}).`;
+    }
+
+    return [
+      `[EVENTO DE NAVEGADOR EN TIEMPO REAL]: ${situation}`,
+      'INSTRUCCIÓN (AVISO POR CIERRE O CAMBIO DE FOCO DE PESTAÑA): Habla directo, cercano y sin saludos huecos; avisa brevemente al usuario de que has detectado el cierre o cambio de pestaña y pregúntale por qué ha querido cambiar el foco o cerrar esa página (si busca otra cosa, quiere comparar o retomar la búsqueda). No inventes datos de páginas no leídas. En "speech" usa 2 cláusulas breves separadas por coma sin dígitos ni símbolos; en "chat", 1 línea clara. Responde únicamente con "speech" y "chat".',
+    ].join('\n\n');
+  }
+
   @onStorageChanged<NavigationChangedPayload>('navigation.changed')
   private handleNavigationChanged(signal: Signal<NavigationChangedPayload>): void {
     const payload = signal?.value;
+    const isSpeakingOrThinking =
+      this.body?.status === 'speaking' || this.body?.status === 'thinking';
+
     if (payload && (payload.status === 'left' || payload.status === 'closed') && !this.isHttpUrl(payload.url)) {
       const signature = `${payload.tabId}|${payload.status}|${payload.timestamp}`;
       if (signature !== this.body?.lastNavigationChangedSignature) {
-        const shouldAppend = Boolean(this.body?.isExploring);
+        const shouldNotifyTabEvent = Boolean(this.body?.isExploring);
         const exitDesc =
           payload.status === 'closed'
             ? `[EVENTO DE NAVEGADOR: El usuario ha cerrado la pestaña web activa (${payload.previousUrl ?? 'sin URL'}) y no queda ninguna pestaña web activa.]`
             : `[EVENTO DE NAVEGADOR: El usuario ha salido de la pestaña activa (${payload.previousUrl ?? 'web anterior'}) hacia otra pestaña del navegador (${payload.url || 'pestaña interna/nueva'}).]`;
+        const tabPrompt = shouldNotifyTabEvent ? this.buildTabFocusOrClosePrompt(payload) : null;
         console.log(`[OffscreenAssistant] 🚪 Cambio/salida de tab activo detectado: ${exitDesc}`);
         this.updateDisposition({
           ...(payload.status === 'closed' ? { navigationUrl: undefined } : {}),
@@ -1599,7 +1714,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           lastNavigationChangedSignature: signature,
           pageActionCatalog: undefined,
           lastPageCatalogSignature: undefined,
-          ...(shouldAppend
+          ...(shouldNotifyTabEvent
             ? {
               pendingAppendPayload: {
                 content: exitDesc,
@@ -1608,6 +1723,17 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
               appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
             }
             : {}),
+          ...(tabPrompt && isSpeakingOrThinking
+            ? { pendingTabEventPrompt: tabPrompt }
+            : tabPrompt
+              ? {
+                  status: 'thinking',
+                  isFeedbackTurn: true,
+                  pendingTabEventPrompt: null,
+                  thoughtPrompt: tabPrompt,
+                  thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+                }
+              : {}),
         });
       }
     } else if (payload?.url && payload.status === 'complete' && this.isHttpUrl(payload.url)) {
@@ -1631,6 +1757,11 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           isAwaitingActive && progressedFromStart && !alreadyRequestedForUrl;
         const shouldAppend =
           Boolean(this.body?.isExploring) && urlOrTabChanged && !shouldRequestDom;
+        const isManualFocusOrClose =
+          Boolean(this.body?.isExploring) &&
+          !shouldRequestDom &&
+          (payload.eventType === 'tab-switched' || payload.eventType === 'tab-closed');
+        const tabPrompt = isManualFocusOrClose ? this.buildTabFocusOrClosePrompt(payload) : null;
         const switchPrefix =
           payload.eventType === 'tab-switched'
             ? 'El usuario ha cambiado manualmente a la pestaña: '
@@ -1645,6 +1776,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
             eventType: payload.eventType,
             shouldAppend,
             shouldRequestDom,
+            isManualFocusOrClose,
           })}`,
         );
 
@@ -1674,6 +1806,17 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
               domRequestEventId: (this.body?.domRequestEventId ?? 0) + 1,
             }
             : {}),
+          ...(tabPrompt && isSpeakingOrThinking
+            ? { pendingTabEventPrompt: tabPrompt }
+            : tabPrompt
+              ? {
+                  status: 'thinking',
+                  isFeedbackTurn: true,
+                  pendingTabEventPrompt: null,
+                  thoughtPrompt: tabPrompt,
+                  thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+                }
+              : {}),
         });
       }
     }
@@ -1786,6 +1929,29 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
     if (patch) {
       this.updateDisposition(patch);
+    }
+  }
+
+  @onStorageChanged<{ url?: string; summary?: string; timestamp?: number }>('actions.visual-context')
+  private handleActionsVisualContext(
+    signal: Signal<{ url?: string; summary?: string; timestamp?: number }>,
+  ): void {
+    const payload = signal?.value;
+    const summary = payload?.summary?.trim();
+
+    if (summary) {
+      const urlLabel = payload?.url?.trim() || 'página activa';
+      const signature = `${urlLabel}|${payload?.timestamp ?? ''}|${summary.length}`;
+      if (signature !== this.body?.lastVisualContextSignature) {
+        this.updateDisposition({
+          lastVisualContextSignature: signature,
+          pendingAppendPayload: {
+            content: `[CONTEXTO VISUAL EXTRAÍDO DE CAPTURA (${urlLabel})]: ${summary}`,
+            role: 'user' as const,
+          },
+          appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
+        });
+      }
     }
   }
 }

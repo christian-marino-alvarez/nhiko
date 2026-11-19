@@ -979,7 +979,6 @@ export class HearingUca extends Uca<HearingBody> {
 
     if (stream) {
       this.clearResumeTimer();
-      this.echoCancel.beginAssistantSpeech();
       this.turnAccumulator?.resetAccumulated();
 
       void (async () => {
@@ -998,11 +997,6 @@ export class HearingUca extends Uca<HearingBody> {
           }
         }
       })();
-
-      if (this.isVadActive && !this.currentVadTtsMode) {
-        this.currentVadTtsMode = true;
-        this.pulse(SileroVadSignalType.SET_MODE, { ttsActive: true });
-      }
     }
   }
 

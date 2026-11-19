@@ -131,6 +131,8 @@ export const navigationBodySchema = z.object({
     .optional(),
   lastProcessedCallId: z.string().optional(),
   lastError: navigationErrorSchema.optional(),
+  visualCaptureEventId: z.number().int().optional(),
+  pendingVisualCapture: z.record(z.string(), z.unknown()).nullable().optional(),
   isExploring: z.boolean().optional(),
   windowLifecycleSyncAt: z.number().optional(),
   windowLifecycleSyncId: z.number().optional(),

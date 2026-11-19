@@ -151,8 +151,10 @@ export interface AssistantBody {
   pendingDomRequestPayload?: NavigationGetDomPayload | null;
   domRequestEventId?: number;
   pendingDomFeedback?: DomChangedPayload | null;
+  pendingTabEventPrompt?: string | null;
   pendingActionResultFeedback?: ActionExecutionResult | null;
   lastActionResultSignature?: string;
+  lastVisualContextSignature?: string;
   pendingNavigationIntent?: AssistantNavigationIntent | null;
   navigationIntentEventId?: number;
   pendingNavigationFeedback?: NavigationPageReadyPayload | null;

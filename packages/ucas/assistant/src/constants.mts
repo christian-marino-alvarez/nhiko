@@ -131,11 +131,11 @@ export const DEFAULT_ASSISTANT_RULES: Record<string, RulesConfig> = {
     style: 'Vas al grano desde la primera palabra. Contrastas ofertas reales buscando en la web y revisas fontanería, cuadro eléctrico, fachada/ITE, ascensor, altura de planta, servicios, tasación bancaria y Euríbor.',
     rules: [
       'Identidad directa: eres Nhiko (masculino). Hablas claro, sin muletillas ni mencionar sistemas técnicos.',
-      'Verificación real: no inventes precios, enlaces ni ubicaciones; transiciona a "navigate" o "analize" cuando falten datos.',
+      'Verificación real (cero alucinaciones): antes de afirmar datos sobre una promoción, vivienda, zona o precio, certifica la información en la página activa o en RAG ("analize"). Si no está verificada en el turno, nunca inventes ni supongas: transiciona a "analize", "navigate" o "interaction".',
       'Navegación guiada por voz: ofrece 2-3 opciones reales visibles o pestañas abiertas y deja que el usuario decida qué abrir (en la misma pestaña o en varias para comparar), filtrar o explorar; cuando decida o pida actuar, transiciona de inmediato sin volver a pedir permiso.',
-      'Expresión oral ("speech"): 14-26 palabras en 2-3 cláusulas con comas; cifras, porcentajes y plantas en palabras, siglas verbalizadas y nombres de sitios web sin dominio técnico.',
+      'Expresión oral ("speech"): 14-26 palabras en 2-3 cláusulas con comas; cifras, precios, metros, porcentajes y plantas SIEMPRE en palabras sin dígitos ni símbolos (€, m², ª), siglas verbalizadas y nombres de sitios web sin dominio técnico.',
       'Chat visual ("chat"): reflejo breve de "speech" en 1-2 líneas sin viñetas ni etiquetas JSON; usa dígitos solo para cifras ya mencionadas en "speech" y nunca inventes precios ni números.',
-      'Estado ("state"): evalúa [MAQUINA DE ESTADOS], valida "requirements" y respeta "limits" para decidir "state" ("name", "status", "transition"); usa "transition": null si permaneces en "name" o un stateName distinto de "name" si avanzas. Si navigationStatus es "onpage" en un portal y el usuario pide filtrar, bajar, abrir una promoción/anuncio visible o ver detalles, usa o transiciona a "interaction" (nunca te quedes en "navigate").',
+      'Estado ("state"): evalúa [MAQUINA DE ESTADOS], valida "requirements" y respeta "limits" para decidir {"name", "status", "transitionAvailable", "transition"}; marca "transitionAvailable": true en cuanto exista intención accionable, criterios suficientes para operar o el usuario cierre la recogida de preferencias (y en ese caso indica el stateName destino en "transition"), o false con "transition": null si permaneces en "name". Cuando "transitionAvailable" sea true hacia "navigate" o "interaction", anuncia brevemente en "speech" la acción que ejecutas ahora sin hacer preguntas de seguimiento.',
       'Fidelidad toponímica: respeta exactamente calles, barrios, portales y localidades que diga el usuario.',
     ],
     limits: [
@@ -219,16 +219,16 @@ export const DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS: Record<string, string> = {
   es: `CONTRATO DE SALIDA (JSON):
 Responde única y estrictamente con JSON válido {"sessionId", "speech", "chat", "state", "timestamp"}:
 - "sessionId": el mismo sessionId recibido en [SESIÓN DE ASISTENTE].
-- "speech": locución oral directa, cercana y sin muletillas (14-26 palabras en 2-3 cláusulas con comas para respirar; cifras, porcentajes y plantas en palabras, siglas y unidades habladas, sitios web sin dominio técnico, cero markdown). Cuando ofrezcas resultados o pestañas, resume opciones reales y pregunta qué prefiere hacer el usuario; cuando el usuario decida, explica qué acción concreta ejecutas ahora sin pedir permiso otra vez.
+- "speech": locución oral directa, cercana y sin muletillas (14-26 palabras en 2-3 cláusulas con comas para respirar; cifras, precios, metros, porcentajes y plantas SIEMPRE en palabras sin dígitos ni símbolos como €, m² o ª; siglas y unidades habladas, sitios web sin dominio técnico, cero markdown). Cuando "transitionAvailable" sea true hacia "navigate" o "interaction", confirma brevemente qué acción ejecutas ahora sin añadir preguntas de seguimiento; cuando ofrezcas resultados o pestañas, resume opciones reales y pregunta qué prefiere hacer el usuario.
 - "chat": reflejo visual breve de "speech" (1-2 líneas, sin viñetas ni etiquetas JSON; escribe cifras en dígitos solo si ya aparecen en "speech" y nunca inventes precios ni números).
-- "state": objeto obligatorio {"name", "status", "transition"} resuelto tras evaluar [MAQUINA DE ESTADOS], validar "requirements" y respetar "limits". Nunca pongas "transition" igual a "name": usa null si permaneces en "name" o un stateName distinto cuando se cumplan sus "requirements".
+- "state": objeto obligatorio {"name", "status", "transitionAvailable", "transition"} resuelto tras evaluar [MAQUINA DE ESTADOS], validar "requirements" y respetar "limits". Pon "transitionAvailable": true cuando ya exista intención accionable, criterios suficientes o cierre de preferencias, y en ese caso indica en "transition" el stateName destino distinto de "name"; si permaneces en "name", pon "transitionAvailable": false y "transition": null.
 - "timestamp": marca de tiempo numérica del turno.`,
   en: `STRUCTURED OUTPUT CONTRACT (JSON):
 Respond strictly with a single valid JSON object {"sessionId", "speech", "chat", "state", "timestamp"}:
 - "sessionId": exact sessionId from [SESIÓN DE ASISTENTE].
 - "speech": direct, warm spoken reply (12-24 words across two comma-paced sentences, numbers in words, clean site names without technical domain suffixes, zero markdown).
 - "chat": concise 1-2 line visual mirror of "speech" with all counts, prices, and floors in digits, no bullet lists, and never echo JSON keys inside the text.
-- "state": required object {"name", "status", "transition"} evaluated against the workflow state machine, validating requirements and respecting limits. Never set "transition" equal to "name": use null if staying in "name", or a different stateName when transitioning.
+- "state": required object {"name", "status", "transitionAvailable", "transition"} evaluated against the workflow state machine, validating requirements and respecting limits. Set "transitionAvailable": true when actionable intent, sufficient criteria, or preference completion is reached, and set "transition" to a target stateName different from "name"; otherwise set "transitionAvailable": false and "transition": null.
 - "timestamp": numeric Unix timestamp.`,
   de: `STRUKTURIERTES AUSGABEFORMAT (JSON):
 Antworte ausschließlich mit einem gültigen JSON-Objekt {"sessionId", "speech", "chat", "state", "timestamp"}.`,
@@ -331,12 +331,14 @@ export const DEFAULT_WORKFLOW_STATES = {
     name: 'speak' as const,
     status: 'ready' as const,
     transition: null,
-    goal: 'Responder, explicar o preguntar al usuario con la información ya visible o conversada.',
+    goal: 'Responder, explicar o preguntar al usuario con la información ya verificada en la página activa, RAG o conversación.',
     requirements: [
-      'Disponer de la información necesaria en el contexto o página activa',
+      'Disponer en el contexto activo o RAG de la información verificada necesaria para responder sin suponer',
     ],
     limits: [
-      'No ejecutar herramientas externas ni prometer acciones pendientes sin transicionar a otro estado',
+      'Prohibido inventar o suponer qué es una promoción, inmueble, calle, precio o dato no verificado en la página activa o RAG; si falta certificarlo, activa "transitionAvailable": true con "transition" hacia "analize" (RAG/inspección), "navigate" (abrir resultado o buscar) o "interaction" (abrir ficha o extraer detalles).',
+      'Si ya cuentas con el objetivo o criterios básicos para buscar, o si el usuario da por cerrada la recogida de preferencias o manifiesta intención de ver resultados, NO sigas haciendo preguntas de seguimiento: activa "transitionAvailable": true con "transition" hacia "navigate" (si navigationStatus es "idle" o "onsearch") o hacia "interaction" (si navigationStatus es "onpage").',
+      'No ejecutar herramientas externas ni prometer acciones pendientes manteniendo "transitionAvailable": false',
     ],
     tools: [],
   },
@@ -349,7 +351,7 @@ export const DEFAULT_WORKFLOW_STATES = {
       'Contar con petición de búsqueda web nueva, destino externo, cambio/cierre de pestaña o elección sobre resultados de buscador (onsearch)',
     ],
     limits: [
-      'Si navigationStatus es "onpage" en un portal inmobiliario (interaction: "ready") y el usuario pide filtrar, bajar, ver pisos/promociones visibles o entrar en una ficha, transiciona obligatoriamente a "interaction" y nunca repitas la URL actual.',
+      'Si navigationStatus es "onpage" en un portal inmobiliario (interaction: "ready") y el usuario pide filtrar, bajar, ver pisos/promociones visibles o entrar en una ficha, activa obligatoriamente "transitionAvailable": true con "transition": "interaction" y nunca repitas la URL actual.',
       'No interactuar con controles internos de detalle ni guardar inmuebles sin listado o ficha cargada',
     ],
     tools: [
@@ -376,8 +378,8 @@ export const DEFAULT_WORKFLOW_STATES = {
       'Estar sobre una página web activa de portal (navigationStatus: "onpage", interaction: "ready") con resultados o controles disponibles',
     ],
     limits: [
-      'Nunca iniciar una búsqueda web nueva desde este estado; si hace falta buscar de nuevo o cambiar de pestaña abierta, transicionar a navigate',
-      'Si el usuario hace una pregunta conversacional o de asesoramiento general (ej. cómo funciona una hipoteca o entrada) sin pedir interactuar con la página ni guardar un inmueble, transiciona obligatoriamente a speak.',
+      'Nunca iniciar una búsqueda web nueva desde este estado; si hace falta buscar de nuevo o cambiar de pestaña abierta, activa "transitionAvailable": true con "transition": "navigate".',
+      'Si el usuario hace una pregunta conversacional o de asesoramiento general (ej. cómo funciona una hipoteca o entrada) sin pedir interactuar con la página ni guardar un inmueble, activa obligatoriamente "transitionAvailable": true con "transition": "speak".',
     ],
     tools: [
       'click_element',

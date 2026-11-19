@@ -78,6 +78,8 @@ import {
   USER_DATA_TOOL_NAMES,
   FULL_LOAD_NAVIGATION_TOOLS,
   ACTIONS_LLM_SYSTEM_PREAMBLE,
+  VISUAL_EXTRACTION_SYSTEM_PROMPT,
+  VISUAL_EXTRACTION_USER_PROMPT,
 } from '../constants.mts';
 import {
   buildActionsJsonSchema,
@@ -412,7 +414,7 @@ export class OffscreenActionsUca extends BaseActionsUca {
       `- ${reqSummary}`,
       ``,
       `SESIÓN DE NAVEGACIÓN (RAG):`,
-      `- Estado: ${navSession?.status ?? (rawUrl ? (this.isSearchEngineUrl(rawUrl) ? 'onsearch' : 'onpage') : 'idle')} (${phaseDesc})`,
+      `- Estado: ${navSession?.status ?? (rawUrl ? (this.isSearchEngineUrl(rawUrl) ? 'onsearch' : 'onpage') : 'idle')} (${phaseDesc}) | Fase de escaneo: ${this.body?.scanPhase ?? 'orient'}`,
       `- Pestaña de trabajo: ${typeof workingTab === 'number' ? workingTab : 'se creará si navegas'}${typeof navSession?.windowId === 'number' ? ` | Ventana: ${navSession.windowId}` : ''}`,
       `- URL activa: ${currentUrl}`,
       ...(currentTitle ? [`- Título activo: ${currentTitle}`] : []),
@@ -1017,10 +1019,14 @@ export class OffscreenActionsUca extends BaseActionsUca {
     if (catalog.title) {
       parts.push(`Título: ${catalog.title}`);
     }
-    if (catalog.texts?.length) {
-      parts.push(`Textos visibles: ${catalog.texts.slice(0, 8).join(' | ')}`);
+    const listingLines = this.dedupeListingLines(catalog.listings, 6);
+    if (listingLines.length > 0) {
+      parts.push(`Anuncios destacados:\n${listingLines.join('\n')}`);
     }
-    if (catalog.specs?.length) {
+    if (catalog.filters?.length) {
+      parts.push(`Filtros disponibles: ${catalog.filters.slice(0, 8).join(', ')}`);
+    }
+    if (catalog.specs?.length && catalog.listings.length < 2) {
       parts.push(
         `Especificaciones y calidades:\n${catalog.specs
           .slice(0, 10)
@@ -1028,12 +1034,8 @@ export class OffscreenActionsUca extends BaseActionsUca {
           .join('\n')}`,
       );
     }
-    const listingLines = this.dedupeListingLines(catalog.listings, 6);
-    if (listingLines.length > 0) {
-      parts.push(`Anuncios destacados:\n${listingLines.join('\n')}`);
-    }
-    if (catalog.filters?.length) {
-      parts.push(`Filtros disponibles: ${catalog.filters.slice(0, 8).join(', ')}`);
+    if (catalog.texts?.length) {
+      parts.push(`Textos visibles: ${catalog.texts.slice(0, 6).join(' | ')}`);
     }
     if (catalog.clickable?.length) {
       parts.push(`Controles interactivos: ${catalog.clickable.slice(0, 8).join(' | ')}`);
@@ -1117,6 +1119,42 @@ export class OffscreenActionsUca extends BaseActionsUca {
     this.handlePageInteractionCatalogStorageChanged(signal as any);
     this.handleDomActionsStorageChanged(signal as any);
     this.handleDomSessionStorageChanged(signal as any);
+    this.handleNavigationVisualCaptureStorageChanged(signal as any);
+  }
+
+  @onStorageChanged<{
+    tabId?: number;
+    windowId?: number;
+    url?: string;
+    requestId?: string;
+    dataUrl?: string;
+  }>('navigation.visual-capture')
+  private handleNavigationVisualCaptureStorageChanged(
+    signal: Signal<{
+      tabId?: number;
+      windowId?: number;
+      url?: string;
+      requestId?: string;
+      dataUrl?: string;
+    }>,
+  ): void {
+    const payload = signal?.value;
+    if (payload?.dataUrl && payload?.requestId) {
+      const targetUrl = payload.url ?? this.body?.currentUrl ?? '';
+      this.updateDisposition({
+        pendingVisualRequestId: payload.requestId,
+        pendingVisualUrl: targetUrl,
+        pendingVisualInferPayload: {
+          prompt: VISUAL_EXTRACTION_USER_PROMPT.replace('{url}', targetUrl),
+          systemInstruction: VISUAL_EXTRACTION_SYSTEM_PROMPT,
+          imageDataUrl: payload.dataUrl,
+          language: 'es',
+          temperature: 0.2,
+          topK: 10,
+        },
+        visualExtractRequestId: (this.body?.visualExtractRequestId ?? 0) + 1,
+      });
+    }
   }
 
   @onStorageChanged<boolean | { exploring?: boolean }>('navigation.exploring')
@@ -1557,8 +1595,14 @@ export class OffscreenActionsUca extends BaseActionsUca {
         const rawText = this.buildRawDomTextForSummarizer(catalog).trim();
         const directContext = this.buildFinalDomContext(catalog, rawText.slice(0, 1200));
         const domChanged = this.buildDomChangedPayload(catalog, directContext, source);
+        const shouldCaptureVisualFallback =
+          !this.isSearchEngineUrl(catalog.url) &&
+          catalog.listings.length === 0 &&
+          (catalog.texts?.length ?? 0) <= 1 &&
+          (catalog.specs?.length ?? 0) === 0;
         patch = {
           ...ingestPatch,
+          scanPhase: source === 'dom-action' ? 'present' : 'orient',
           currentUrl: catalog.url,
           currentTitle: catalog.title ?? this.body?.currentTitle,
           currentStatus: inferNavigationStatusFromUrl(catalog.url),
@@ -1566,6 +1610,17 @@ export class OffscreenActionsUca extends BaseActionsUca {
           pendingDomRequest: null,
           pendingDomChangedPayload: domChanged as unknown as Record<string, unknown>,
           domChangedEventId: (this.body?.domChangedEventId ?? 0) + 1,
+          ...(shouldCaptureVisualFallback
+            ? {
+                pendingVisualCaptureRequest: {
+                  tabId: catalog.tabId ?? this.body?.workingTabId ?? this.body?.activeTabId,
+                  windowId: this.body?.activeWindowId,
+                  url: catalog.url,
+                  requestId: `vis_${Date.now()}`,
+                },
+                visualCaptureRequestId: (this.body?.visualCaptureRequestId ?? 0) + 1,
+              }
+            : {}),
         };
       } else {
         patch = {
@@ -1818,9 +1873,22 @@ export class OffscreenActionsUca extends BaseActionsUca {
   private handleLlmResponse(signal: Signal): void {
     const payload = this.extractPayload<LlmResponseResult>(signal.value);
     const activeIntent = this.body?.activeIntent;
+    const pendingVisualId = this.body?.pendingVisualRequestId;
     let patch: Partial<ActionsBody> | undefined;
 
-    if (activeIntent && payload?.text) {
+    const looksLikeActionPlan = /^\s*\{[\s\S]*"actions"\s*:/.test(payload?.text ?? '');
+    if (pendingVisualId && payload?.text && (!activeIntent || !looksLikeActionPlan)) {
+      patch = {
+        pendingVisualRequestId: null,
+        pendingVisualInferPayload: null,
+        pendingVisualContextPayload: {
+          url: this.body?.pendingVisualUrl ?? this.body?.currentUrl ?? '',
+          summary: payload.text.trim(),
+          timestamp: Date.now(),
+        },
+        visualContextEventId: (this.body?.visualContextEventId ?? 0) + 1,
+      };
+    } else if (activeIntent && payload?.text) {
       const rawActions = this.parseInferredActions(
         payload.text,
         Boolean(this.body?.allowNewTab),
@@ -1833,8 +1901,10 @@ export class OffscreenActionsUca extends BaseActionsUca {
 
       if (actions.length > 0) {
         const hasExplicitInspect = actions.some((a) => a.name === 'inspect_page');
+        const hasPageInteraction = actions.some((a) => a.domain === 'page_interaction');
         patch = {
           activeIntent: null,
+          ...(hasPageInteraction ? { scanPhase: 'focus' as const } : {}),
           currentDispatchedAction: actions[0],
           pendingActions: actions.slice(1),
           actionDispatchId: (this.body?.actionDispatchId ?? 0) + 1,
@@ -2076,6 +2146,36 @@ export class OffscreenActionsUca extends BaseActionsUca {
     const err = this.body?.lastError;
     if (eventId && err) {
       this.pulse(SignalType.ERROR, err);
+    }
+  }
+
+  @onDispositionChanged<number>('visualCaptureRequestId')
+  private onVisualCaptureRequestIdChanged(reqId?: number): void {
+    const payload = this.body?.pendingVisualCaptureRequest;
+    if (reqId && payload) {
+      this.pulse(CommunicationSignalType.SET, {
+        event: 'navigation.capture-tab',
+        value: payload,
+      });
+    }
+  }
+
+  @onDispositionChanged<number>('visualExtractRequestId')
+  private onVisualExtractRequestIdChanged(reqId?: number): void {
+    const payload = this.body?.pendingVisualInferPayload;
+    if (reqId && payload) {
+      this.pulse(LlmSignalType.INFER, payload as any);
+    }
+  }
+
+  @onDispositionChanged<number>('visualContextEventId')
+  private onVisualContextEventIdChanged(eventId?: number): void {
+    const payload = this.body?.pendingVisualContextPayload;
+    if (eventId && payload) {
+      this.pulse(CommunicationSignalType.SET, {
+        event: 'actions.visual-context',
+        value: payload,
+      });
     }
   }
 }

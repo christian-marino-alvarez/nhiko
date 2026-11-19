@@ -16,8 +16,8 @@
 - **`hearing.start`** (`handleStart`): Arranca `silero-vad.start` y tras `silero-vad.started` (o fallback en `silero-vad.error`) inicia `speech-recognition.start`.
 - **`hearing.stop`** (`handleStop`): Detiene en cadena `silero-vad.stop` → `speech-recognition.stop` → `hearing.stopped`.
 - **`hearing.abort`** (`handleAbort`): Aborta en cadena `silero-vad.stop` → `speech-recognition.abort` → `hearing.stopped`.
-- **`hearing.feed-stream`** (`handleFeedStream`): Recibe el `ReadableStream<string>` de locución del asistente, activa el estado TTS y comanda `silero-vad.set-mode({ ttsActive: true })`, lo que encadena `speech-recognition.suspend` (puerta Half-Duplex: cero transcripción de altavoces).
-- **`hearing.feed-spoken`** (`handleFeedSpoken`): Registra frases habladas y al recibir `{ isSpeaking: false }` comanda `silero-vad.set-mode({ ttsActive: false })`, reanudando `speech-recognition.resume` tras 140 ms de extinción de reverberación.
+- **`hearing.feed-stream`** (`handleFeedStream`): Recibe el `ReadableStream<string>` de locución del asistente para alimentar el filtro léxico de eco sin activar aún `ttsActive: true` durante `thinking` (evitando falsos barge-ins antes de que haya audio físico).
+- **`hearing.feed-spoken`** (`handleFeedSpoken`): Registra frases habladas; al recibir `{ isSpeaking: true }` (inicio físico en Piper) activa la puerta Half-Duplex (`silero-vad.set-mode({ ttsActive: true })` → `speech-recognition.suspend`), y al recibir `{ isSpeaking: false }` comanda `silero-vad.set-mode({ ttsActive: false })`, reanudando `speech-recognition.resume` tras 140 ms de extinción de reverberación.
 
 ### Outputs (Hacia Assistant)
 - **`hearing.stream`**: Emite `{ stream: ReadableStream<TranscriptDelta>, lang }` con `bargeIn: true` en el instante en que `silero-vad.barge-in` detecta voz humana sobre el canal filtrado con AEC3.

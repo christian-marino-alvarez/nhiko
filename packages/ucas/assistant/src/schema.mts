@@ -244,10 +244,15 @@ export const workflowStateTurnSchema = z
       'Nombre del estado actual dentro de stateName (analize | speak | navigate | interaction)',
     ),
     status: workflowStateStatusSchema,
+    transitionAvailable: z
+      .boolean()
+      .describe(
+        'true cuando ya exista intención accionable, criterios suficientes para operar o el usuario cierre la recogida de preferencias o pida avanzar; false solo si falta un dato imprescindible y debes permanecer en name',
+      ),
     transition: workflowStateNameSchema
       .nullable()
       .describe(
-        'stateName destino diferente de name para el siguiente paso tras validar requirements y respetar limits; null si permanece en name',
+        'stateName destino diferente de name cuando transitionAvailable es true; null cuando transitionAvailable es false',
       ),
   })
   .refine((s) => s.transition === null || s.transition !== s.name, {
@@ -297,7 +302,7 @@ export function formatWorkflowSchemaForSystemPrompt(
   if (states) {
     const stateDefs = (Object.keys(states) as WorkflowStateName[]).map((key) => {
       const def = states[key];
-      return `  - ${def.name}: goal="${def.goal}" | requirements=${JSON.stringify(def.requirements)} | limits=${JSON.stringify(def.limits)} | tools=${JSON.stringify(def.tools)}`;
+      return `  - ${def.name}: goal="${def.goal}" | requirements=${JSON.stringify(def.requirements)} | limits=${JSON.stringify(def.limits)}`;
     });
     lines.push('[DEFINICIÓN DE ESTADOS DEL WORKFLOW]:', ...stateDefs);
   }
@@ -316,6 +321,7 @@ export const sessionSchema = z.object({
   goal: z.string(),
   navigationSessionId: z.string().nullable().optional(),
   status: workflowStateNameSchema,
+  workflow: workflowStateMachineSchema.optional(),
   timestamp: z.number(),
   summary: z.string().optional(),
   dialogs: z.array(assistantTurnSchema).default([]),
@@ -363,6 +369,7 @@ export const persistedAssistantMemorySchema = z.object({
   goal: z.string().optional(),
   navigationSessionId: z.string().nullable().optional(),
   status: workflowStateNameSchema.optional(),
+  workflow: workflowStateMachineSchema.optional(),
   timestamp: z.number().optional(),
   summary: z.string().optional(),
   dialogs: z.array(assistantTurnSchema).optional(),
@@ -419,6 +426,7 @@ export function buildAssistantResponseJsonSchema(
   _tools: readonly AssistantToolConstraintDescriptor[] = [],
 ): Record<string, unknown> {
   const stateShapes = workflowStateSchema.shape;
+  const turnShapes = workflowStateTurnSchema.shape;
   const stateObjectSchema: Record<string, unknown> = {
     type: 'object',
     properties: {
@@ -432,6 +440,10 @@ export function buildAssistantResponseJsonSchema(
         enum: ['pending', 'ready', 'done', 'blocked'],
         description: stateShapes.status.description,
       },
+      transitionAvailable: {
+        type: 'boolean',
+        description: turnShapes.transitionAvailable.description,
+      },
       transition: {
         anyOf: [
           {
@@ -440,10 +452,10 @@ export function buildAssistantResponseJsonSchema(
           },
           { type: 'null' },
         ],
-        description: stateShapes.transition.description,
+        description: turnShapes.transition.description,
       },
     },
-    required: ['name', 'status', 'transition'],
+    required: ['name', 'status', 'transitionAvailable', 'transition'],
     additionalProperties: false,
   };
 

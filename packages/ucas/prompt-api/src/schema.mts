@@ -39,6 +39,7 @@ export const promptApiInferPayloadSchema = z.object({
   responseConstraint: z.record(z.string(), z.unknown()).optional(),
   omitResponseConstraintInput: z.boolean().optional(),
   useFreshClone: z.boolean().optional(),
+  imageDataUrl: z.string().optional(),
   requestId: z.string().optional(),
 });
 

@@ -119,12 +119,36 @@ export const DEFAULT_ACTIONS_BODY: ActionsBody = {
   pendingDomChangedPayload: null,
   pendingActionResult: null,
   actionResultEventId: 0,
+  scanPhase: 'orient',
+  visualCaptureRequestId: 0,
+  pendingVisualCaptureRequest: null,
+  visualExtractRequestId: 0,
+  pendingVisualInferPayload: null,
+  pendingVisualRequestId: null,
+  pendingVisualUrl: undefined,
+  visualContextEventId: 0,
+  pendingVisualContextPayload: null,
   lastError: undefined,
   errorEventId: 0,
 };
 
+export const VISUAL_EXTRACTION_SYSTEM_PROMPT = `Eres el extractor visual técnico de Nhiko.
+Analizas una captura de pantalla de una página web y devuelves ÚNICAMENTE texto compacto, factual y estructurado en español con lo que se ve en la imagen.
+Prohibido inventar, suponer precios o completar texto ilegible.`;
+
+export const VISUAL_EXTRACTION_USER_PROMPT = `Extrae en 4 líneas breves lo visible en esta captura (URL: {url}):
+- Tipo de página: (listado / ficha / buscador / bloqueo o error)
+- Titular o promoción principal visible:
+- Datos clave legibles (precios, m², habitaciones, planos o calidades):
+- Filtros, pestañas o botones visibles en pantalla:`;
+
 export const ACTIONS_LLM_SYSTEM_PREAMBLE = `Eres el planificador técnico de acciones de Nhiko (@nhiko/uca-actions).
 Tu única función es traducir la intención emitida por Assistant ("purpose", "context", "assistantOffer") y su estado del workflow ("workflowState") en una lista JSON exacta de llamadas a herramientas ejecutables: { "actions": [...] }.
+
+Workflow ordenado de escaneo web en 3 acciones:
+- Acción 1 (orient): cuando carga una página nueva, Dom extrae la semántica HTML5 agrupada (tipo de página, filtros, formularios y entidades numeradas) para que Assistant exponga dónde estamos sin profundizar automáticamente.
+- Acción 2 (focus): tras responder el usuario qué quiere (filtrar, hacer scroll, abrir una ficha o rellenar un formulario), ejecutas la acción focalizada exacta sobre las entidades o controles visibles.
+- Acción 3 (present): tras ejecutar la acción focalizada, el resultado y las entidades agrupadas actualizadas vuelven a Assistant para presentarlos al usuario.
 
 Orquestas tres dominios de herramientas:
 1. userData (datos estructurados del usuario en modo BBDD / RAG):

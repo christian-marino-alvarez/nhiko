@@ -186,6 +186,7 @@ export interface LlmInferPayload {
   responseConstraint?: Record<string, unknown>;
   omitResponseConstraintInput?: boolean;
   useFreshClone?: boolean;
+  imageDataUrl?: string;
 }
 
 export interface LlmStreamPayload {

@@ -22,6 +22,6 @@
 9. Helpers de intención en `schema.mts`: `isExplicitNewTabRequest` (excluyendo ofertas previas del asistente para evitar falsos positivos) e `isConversationalNonNavigationIntent` (leyendo `intencion ?? purpose` para no descartar intenciones puras sin campo `intencion`).
 
 ## Ejecución Reactiva e Invariantes
-- Escucha llamadas despachadas por `@nhiko/uca-actions` en Session Storage (`actions.call`, `navigation.call` y alias retrocompatible `assistant.call`) deduplicadas por `callId`.
+- Escucha llamadas despachadas por `@nhiko/uca-actions` en Session Storage (`actions.call`, `navigation.call` y alias retrocompatible `assistant.call`) deduplicadas por `callId`, además de `navigation.capture-tab` para capturar la pestaña visible vía `chrome.tabs.captureVisibleTab` y publicar `navigation.visual-capture`.
 - Emite `navigation.session` y el evento ligero `navigation.changed` (`status === 'complete'`) hacia Session Storage.
 - Cero variables de clase, Single Return, 1 Handler = 1 Pulso estricto (`pendingEngineCommand`, `pendingTabAction`, `sessionResultEventId`, `tabsResultEventId`, `historyResultEventId`) y `constants.mts` libre de funciones.

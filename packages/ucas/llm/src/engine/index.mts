@@ -1219,6 +1219,7 @@ export class LlmUca extends Uca<LlmBody> {
         responseConstraint: payload.responseConstraint,
         omitResponseConstraintInput: payload.omitResponseConstraintInput,
         useFreshClone: payload.useFreshClone,
+        ...(payload.imageDataUrl ? { imageDataUrl: payload.imageDataUrl } : {}),
       });
     }
   }

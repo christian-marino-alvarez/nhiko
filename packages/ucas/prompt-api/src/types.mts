@@ -88,6 +88,7 @@ export interface PromptApiInferPayload {
   responseConstraint?: Record<string, unknown>;
   omitResponseConstraintInput?: boolean;
   useFreshClone?: boolean;
+  imageDataUrl?: string;
   requestId?: string;
 }
 
