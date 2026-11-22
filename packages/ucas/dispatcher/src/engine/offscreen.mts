@@ -16,6 +16,7 @@ import {
 import {
   DISPATCHER_DEFAULT_FALLBACK_QUERY,
   DISPATCHER_DOMAIN_INSTRUCTIONS,
+  DISPATCHER_INVALID_PORTAL_PLACEHOLDERS,
   DISPATCHER_PROMPT_CONTEXT_PREFIX,
   DISPATCHER_PROMPT_OUTPUT_RULE,
   DISPATCHER_STORAGE_KEYS,
@@ -212,6 +213,7 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
       requirements?: Record<string, unknown>;
       workflowState?: string;
       tools?: DispatcherToolDescriptor[];
+      visibleLinks?: Array<{ text?: string; url: string }>;
     },
   ): void {
     const nextInference: PendingDispatcherInference = {
@@ -224,6 +226,7 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
       requirements: payload.requirements,
       workflowState: payload.workflowState,
       tools: payload.tools,
+      visibleLinks: payload.visibleLinks,
     };
     const needsSession = !this.body?.hasLlmSession && !this.body?.isCreatingSession;
     this.updateDisposition({
@@ -359,8 +362,28 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
     inference?: PendingDispatcherInference | null,
   ): { tool: string; args: Record<string, unknown> } {
     let resolved = decision;
+    const visibleLinks = inference?.visibleLinks ?? [];
+    const groundingText = [
+      inference?.userText ?? '',
+      inference?.goal ?? '',
+      inference?.context ?? '',
+      ...visibleLinks.map((link) => `${link.text ?? ''} ${link.url}`),
+    ]
+      .join(' ')
+      .toLowerCase();
 
-    if (
+    if (inference?.domain === 'navigate' && decision.tool === 'search') {
+      const rawPortal = typeof decision.args.portal === 'string' ? decision.args.portal.trim() : '';
+      const lowerPortal = rawPortal.toLowerCase();
+      const isValidPortal =
+        rawPortal.length >= 2 &&
+        !DISPATCHER_INVALID_PORTAL_PLACEHOLDERS.includes(lowerPortal) &&
+        groundingText.includes(lowerPortal);
+      if ('portal' in decision.args && !isValidPortal) {
+        const { portal: _droppedPortal, ...cleanArgs } = decision.args;
+        resolved = { tool: 'search', args: cleanArgs };
+      }
+    } else if (
       inference?.domain === 'navigate' &&
       (decision.tool === 'navigate' || decision.tool === 'open_tab')
     ) {
@@ -373,13 +396,6 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
           decision.args.portal ??
           '',
       ).trim();
-      const groundingText = [
-        inference.userText ?? '',
-        inference.goal ?? '',
-        inference.context ?? '',
-      ]
-        .join(' ')
-        .toLowerCase();
 
       if (candidateRaw) {
         let parsedHost = '';
@@ -434,9 +450,38 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
             tool: 'search',
             args: {
               query: fallbackQuery,
-              ...(parsedBrand.length >= 3 ? { portal: parsedBrand } : {}),
+              ...(parsedBrand.length >= 3 &&
+              !DISPATCHER_INVALID_PORTAL_PLACEHOLDERS.includes(parsedBrand)
+                ? { portal: parsedBrand }
+                : {}),
             },
           };
+        } else if (!parsedPath && parsedBrand.length >= 3 && visibleLinks.length > 0) {
+          const exactRootMatched = visibleLinks.some(
+            (link) => link.url.replace(/\/+$/, '').toLowerCase() === parsedOrigin.toLowerCase(),
+          );
+          const deepMatch = visibleLinks.find((link) => {
+            let matchesBrand = false;
+            try {
+              const linkUrl = new URL(link.url);
+              const linkHost = linkUrl.hostname.replace(/^www\./i, '').toLowerCase();
+              matchesBrand =
+                linkHost.includes(parsedBrand) &&
+                Boolean(linkUrl.pathname && linkUrl.pathname !== '/');
+            } catch {
+              matchesBrand = false;
+            }
+            return matchesBrand;
+          });
+          if (!exactRootMatched && deepMatch) {
+            console.log(
+              `[OffscreenDispatcher] 🔗 Enlace SERP profundo aplicado (${candidateRaw} -> ${deepMatch.url})`,
+            );
+            resolved = {
+              tool: decision.tool,
+              args: { ...decision.args, url: deepMatch.url },
+            };
+          }
         }
       } else {
         const fallbackQuery = this.buildFallbackSearchQuery(inference);

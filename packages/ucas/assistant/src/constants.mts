@@ -330,3 +330,66 @@ export const ASSISTANT_PIP_SELECTED_FEEDBACK_INSTRUCTION =
 
 export const ASSISTANT_ACTION_RESULT_FEEDBACK_INSTRUCTION =
   'INSTRUCCIÓN: Comunica al usuario con tono directo, cercano y de tú a tú los datos exactos recuperados arriba sin inventar cifras ni elementos que no aparezcan en el bloque superior. En "speech" usa 2-3 cláusulas con comas (14-26 palabras), pronuncia todas las cifras, porcentajes y unidades en palabras (euros, euríbor, metro cuadrado, por ciento) y sin markdown ni siglas crudas; en "chat" escribe todas las cantidades, precios y porcentajes en dígitos en 1-2 líneas claras sin viñetas. Responde únicamente con "speech" y "chat".';
+
+export const EXPLICIT_EXTERNAL_NAVIGATE_KEYWORDS: readonly string[] = [
+  'google',
+  'buscador',
+  'volver',
+  'atrás',
+  'atras',
+  'página anterior',
+  'pagina anterior',
+  'otro portal',
+  'otra web',
+  'otra página',
+  'otra pagina',
+  'cambia de pestaña',
+  'cambiar de pestaña',
+  'cierra pestaña',
+  'cerrar pestaña',
+  'cerrar la pestaña',
+];
+
+export const ASSISTANT_KNOWN_PORTAL_BRANDS: readonly string[] = [
+  'idealista',
+  'fotocasa',
+  'pisos.com',
+  'habitaclia',
+  'yaencontre',
+  'milanuncios',
+  'neinor',
+  'aedas',
+];
+
+export const ASSISTANT_REQUIREMENT_TERM_NORMALIZATION_ES: Record<string, string> = {
+  apartment: 'piso',
+  apartments: 'piso',
+  flat: 'piso',
+  flats: 'piso',
+  house: 'casa',
+  houses: 'casa',
+  penthouse: 'ático',
+  duplex: 'dúplex',
+  garage: 'garaje',
+  parking: 'garaje',
+  terrace: 'terraza',
+  elevator: 'ascensor',
+  lift: 'ascensor',
+  bright: 'luminoso',
+  pool: 'piscina',
+  garden: 'jardín',
+  storage: 'trastero',
+  store_room: 'trastero',
+};
+
+export const DEFAULT_EXPLORE_RETAINED_TURNS = 4;
+
+export const ASSISTANT_SETUP_COMPLETION_SUMMARY: Record<string, string> = {
+  es: '[RESUMEN DE SETUP COMPLETADO]: Configuración inicial superada con éxito. Modelo local preparado, micrófono autorizado y prueba de voz verificada. Esta es una nueva sesión de exploración desde cero; atiende directamente al usuario con su búsqueda o consulta de vivienda sin repetir el setup ni volver a presentarte.',
+  en: '[SETUP COMPLETION SUMMARY]: Initial setup completed successfully. Local model ready, microphone authorized, and voice check verified. This is a fresh exploration session from scratch; help the user directly with housing search or advice without repeating setup or re-introducing yourself.',
+};
+
+export const ASSISTANT_EXPLORE_SEED_ACK: Record<string, string> = {
+  es: 'Entendido, inicio esta sesión de exploración con el contexto de setup superado y continúo directamente.',
+  en: 'Understood, starting this exploration session with setup completed context and continuing directly.',
+};

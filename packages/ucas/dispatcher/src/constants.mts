@@ -82,12 +82,27 @@ export const DISPATCHER_BUILTIN_STORAGE_TOOLS = {
   ],
 };
 
+export const DISPATCHER_INVALID_PORTAL_PLACEHOLDERS: readonly string[] = [
+  'portal',
+  'web',
+  'site',
+  'website',
+  'internet',
+  'buscador',
+  'search',
+  'google',
+  'ninguno',
+  'none',
+  'cualquiera',
+  'any',
+];
+
 export const DISPATCHER_DOMAIN_INSTRUCTIONS: Record<
   'navigate' | 'interact' | 'analyze' | 'store',
   string
 > = {
   navigate:
-    'Domain NAVIGATE: Choose "search" by default whenever no exact HTTP URL or explicitly named domain/portal appears verbatim in the turn context (combine accumulated user requirements into a clean search query in the user session language without filler words). Choose "navigate" or "open_tab" ONLY when a literal HTTP URL or exact domain/site explicitly requested by the user is present in userText, goal, or context (NEVER fabricate URLs, subpaths, or unrequested portals). Choose "focus" or "close_tab" only to switch or close an existing open tab.',
+    'Domain NAVIGATE: If TURN CONTEXT includes visibleLinks matching the portal or result requested by the user, choose "navigate" (or "open_tab" when user wants to compare options or open in another tab) using that EXACT full url from visibleLinks without truncating its path to homepage. Choose "search" ONLY when no literal HTTP URL or matching url in visibleLinks/context fits, combining requirements cleanly without filler words or generic portal placeholders like "portal". Choose "focus" or "close_tab" to switch or close an existing open tab.',
   interact:
     'Domain INTERACT: Choose one of click_element (click a visible link, button, or listing), fill_input (type into a visible field), select_option (pick an option), filter_page (apply property filters), scroll_page (scroll up/down), or inspect_page.',
   analyze:

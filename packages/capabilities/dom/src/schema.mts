@@ -804,13 +804,25 @@ export function formatPageCatalogForPrompt(catalog: PageActionCatalog): string {
   const isSearchEngine =
     /(?:^|\.)(?:google|bing|duckduckgo)\./i.test(catalog.url) &&
     /[?&]q=/i.test(catalog.url);
+  let isRootHome = false;
+  try {
+    const parsedCatalogUrl = new URL(catalog.url);
+    isRootHome = !parsedCatalogUrl.pathname || parsedCatalogUrl.pathname === '/';
+  } catch {
+    isRootHome = false;
+  }
+  const hasPricedListing = catalog.listings.some(
+    (item) => Boolean(item.price && /\d/.test(item.price)),
+  );
   const pageKind = isSearchEngine
     ? 'search-results (buscador)'
-    : catalog.listings.length >= 2
-      ? 'listing-grid (listado de resultados)'
-      : (catalog.specs?.length ?? 0) > 0
-        ? 'property-detail (ficha o detalle)'
-        : 'generic (página general)';
+    : isRootHome && !hasPricedListing
+      ? 'portal-home (portada con buscador y filtros, aún sin listado de viviendas)'
+      : catalog.listings.length >= 2
+        ? 'listing-grid (listado de resultados)'
+        : (catalog.specs?.length ?? 0) > 0
+          ? 'property-detail (ficha o detalle)'
+          : 'generic (página general)';
 
   const parts: string[] = [
     `[Página web activa: "${catalog.title}" (${catalog.url})]`,

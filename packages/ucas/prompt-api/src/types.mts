@@ -22,6 +22,7 @@ export interface PromptApiBody {
   baseSession?: any;
   systemInstruction?: string;
   initialPromptsSignature?: string;
+  lastSeedPrompts?: PromptApiInitialMessage[];
   sessionLanguage?: string;
   sessionCreatedEventId?: number;
   lastSessionCreatedResult?: PromptApiSessionCreatedResult;
@@ -67,6 +68,7 @@ export interface PromptApiCreateSessionPayload {
   force?: boolean;
   cloneFromBase?: boolean;
   resetBase?: boolean;
+  seedPrompts?: PromptApiInitialMessage[];
   isolatedBridge?: boolean;
   requestId?: string;
 }

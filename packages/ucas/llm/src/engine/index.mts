@@ -584,6 +584,7 @@ export class LlmUca extends Uca<LlmBody> {
     this.updateDisposition({
       systemInstruction: payload?.systemInstruction ?? this.body?.systemInstruction,
       initialPrompts: payload?.initialPrompts ?? this.body?.initialPrompts,
+      seedPrompts: payload?.seedPrompts ?? [],
       language: payload?.language ?? this.body?.language,
       temperature: payload?.temperature ?? this.body?.temperature,
       topK: payload?.topK ?? this.body?.topK,
@@ -1292,6 +1293,7 @@ export class LlmUca extends Uca<LlmBody> {
       this.pulse(PromptApiSignalType.CREATE_SESSION, {
         systemInstruction: this.body?.systemInstruction,
         initialPrompts: this.body?.initialPrompts,
+        ...(this.body?.seedPrompts?.length ? { seedPrompts: this.body.seedPrompts } : {}),
         language: this.body?.language,
         temperature: this.body?.temperature,
         topK: this.body?.topK,

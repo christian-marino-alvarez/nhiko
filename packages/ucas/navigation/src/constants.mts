@@ -400,3 +400,18 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
     },
   ],
 };
+
+export const INVALID_SEARCH_PORTAL_PLACEHOLDERS: readonly string[] = [
+  'portal',
+  'web',
+  'site',
+  'website',
+  'internet',
+  'buscador',
+  'search',
+  'google',
+  'ninguno',
+  'none',
+  'cualquiera',
+  'any',
+];

@@ -962,6 +962,9 @@ export class AssistantUca extends Uca<AssistantBody> {
       this.pulse(LlmSignalType.CREATE_SESSION, {
         systemInstruction: this.resolveEffectiveSystemInstruction(),
         initialPrompts: this.body?.initialPrompts,
+        ...(this.body?.pendingSeedPrompts?.length
+          ? { seedPrompts: this.body.pendingSeedPrompts }
+          : {}),
         language: this.body?.listenLanguage,
         force: true,
         cloneFromBase: mode === 'clone',

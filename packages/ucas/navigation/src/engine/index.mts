@@ -22,6 +22,7 @@ import {
   DEFAULT_SEARCH_ENGINE_URL,
   NAVIGATION_STORAGE_KEY,
   KNOWN_REAL_ESTATE_PORTAL_URLS,
+  INVALID_SEARCH_PORTAL_PLACEHOLDERS,
 } from '../constants.mts';
 
 const NAVIGATION_SESSION_STORAGE_KEY = 'nhiko:navigation:session';
@@ -1543,7 +1544,12 @@ export class EngineNavigationUca extends BaseNavigationUca {
   private buildDeduplicatedSearchQuery(query: string, location?: string, portal?: string): string {
     const base = query.trim();
     const lowerBase = base.toLowerCase();
-    const extras = [location?.trim(), portal?.trim()].filter(
+    const rawPortal = portal?.trim() ?? '';
+    const sanitizedPortal =
+      rawPortal && !INVALID_SEARCH_PORTAL_PLACEHOLDERS.includes(rawPortal.toLowerCase())
+        ? rawPortal
+        : '';
+    const extras = [location?.trim(), sanitizedPortal].filter(
       (token): token is string => Boolean(token) && !lowerBase.includes(token!.toLowerCase()),
     );
     return [base, ...extras].filter(Boolean).join(' ');

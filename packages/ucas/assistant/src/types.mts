@@ -94,6 +94,8 @@ export interface AssistantBody {
   sessionRequestId?: number;
   sessionRotateRequestId?: number;
   sessionRecreateMode?: 'clone' | 'reset';
+  hasInitializedExploreSession?: boolean;
+  pendingSeedPrompts?: AssistantInitialPromptMessage[];
   assistantSession?: ConversationSession;
   workflowStateMachine?: WorkflowStateMachine;
   conversationTurns?: Array<{ role: 'user' | 'assistant'; text: string; timestamp: number }>;

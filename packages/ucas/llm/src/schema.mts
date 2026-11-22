@@ -91,6 +91,7 @@ export const llmDownloadPayloadSchema = z.object({
 export const llmCreateSessionPayloadSchema = z.object({
   systemInstruction: z.string().optional(),
   initialPrompts: z.array(llmInitialMessageSchema).optional(),
+  seedPrompts: z.array(llmInitialMessageSchema).optional(),
   language: z.string().optional(),
   temperature: z.number().min(0).max(2).optional(),
   topK: z.number().positive().optional(),

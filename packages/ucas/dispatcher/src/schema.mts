@@ -43,6 +43,14 @@ export const dispatcherNavigatePayloadSchema = z.object({
       }),
     )
     .optional(),
+  visibleLinks: z
+    .array(
+      z.object({
+        text: z.string().optional(),
+        url: z.string(),
+      }),
+    )
+    .optional(),
 });
 
 export const dispatcherInteractPayloadSchema = z.object({

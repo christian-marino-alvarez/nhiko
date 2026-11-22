@@ -28,6 +28,7 @@ export interface PendingDispatcherInference {
   requirements?: Record<string, unknown>;
   workflowState?: string;
   tools?: DispatcherToolDescriptor[];
+  visibleLinks?: Array<{ text?: string; url: string }>;
 }
 
 export interface DispatcherDispatchedResult {

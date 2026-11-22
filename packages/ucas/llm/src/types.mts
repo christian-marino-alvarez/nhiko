@@ -96,6 +96,7 @@ export interface LlmBody {
   endpoint?: string;
   systemInstruction?: string;
   initialPrompts?: LlmInitialMessage[];
+  seedPrompts?: LlmInitialMessage[];
   language?: string;
   temperature?: number;
   topK?: number;
@@ -151,6 +152,7 @@ export interface LlmConfigurePayload {
   endpoint?: string;
   systemInstruction?: string;
   initialPrompts?: LlmInitialMessage[];
+  seedPrompts?: LlmInitialMessage[];
   language?: string;
   temperature?: number;
   topK?: number;
@@ -168,6 +170,7 @@ export interface LlmDownloadPayload {
 export interface LlmCreateSessionPayload {
   systemInstruction?: string;
   initialPrompts?: LlmInitialMessage[];
+  seedPrompts?: LlmInitialMessage[];
   language?: string;
   temperature?: number;
   topK?: number;
@@ -182,6 +185,7 @@ export interface LlmInferPayload {
   intent?: LlmIntentValue;
   systemInstruction?: string;
   initialPrompts?: LlmInitialMessage[];
+  seedPrompts?: LlmInitialMessage[];
   language?: string;
   tools?: LlmToolDefinition[];
   temperature?: number;
@@ -199,6 +203,7 @@ export interface LlmStreamPayload {
   intent?: LlmIntentValue;
   systemInstruction?: string;
   initialPrompts?: LlmInitialMessage[];
+  seedPrompts?: LlmInitialMessage[];
   language?: string;
   tools?: LlmToolDefinition[];
   temperature?: number;

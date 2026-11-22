@@ -25,6 +25,7 @@ export const promptApiCreateSessionPayloadSchema = z.object({
   force: z.boolean().optional(),
   cloneFromBase: z.boolean().optional(),
   resetBase: z.boolean().optional(),
+  seedPrompts: z.array(promptApiInitialMessageSchema).optional(),
   isolatedBridge: z.boolean().optional(),
   requestId: z.string().optional(),
 });
@@ -130,6 +131,7 @@ export const promptApiBodySchema = z.object({
   baseSession: z.any().optional(),
   systemInstruction: z.string().optional(),
   initialPromptsSignature: z.string().optional(),
+  lastSeedPrompts: z.array(promptApiInitialMessageSchema).optional(),
   sessionLanguage: z.string().optional(),
   sessionCreatedEventId: z.number().optional(),
   lastSessionCreatedResult: promptApiSessionCreatedResultSchema.optional(),

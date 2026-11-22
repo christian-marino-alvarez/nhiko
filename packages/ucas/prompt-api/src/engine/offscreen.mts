@@ -38,6 +38,7 @@ import {
 } from '../schema.mjs';
 import type {
   PromptApiBody,
+  PromptApiInitialMessage,
   PromptApiCreateSessionPayload,
   PromptApiInferPayload,
   PromptApiStreamPayload,
@@ -600,6 +601,24 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     return signature;
   }
 
+  private async appendSeedPromptsToSession(
+    sessionInstance: any,
+    seedPrompts?: PromptApiInitialMessage[],
+  ): Promise<void> {
+    const validSeeds = (seedPrompts ?? []).filter(
+      (m) => m && (m.role === 'user' || m.role === 'assistant') && m.content.trim().length > 0,
+    );
+    if (validSeeds.length > 0 && typeof sessionInstance?.append === 'function') {
+      try {
+        await sessionInstance.append(
+          validSeeds.map((m) => ({ role: m.role, content: m.content })),
+        );
+      } catch (seedErr) {
+        console.warn('[OffscreenPromptApi] ⚠️ No se pudo hidratar seedPrompts en sesión:', seedErr);
+      }
+    }
+  }
+
   private async createSession(
     payload: PromptApiCreateSessionPayload,
     emitSignals: boolean = true,
@@ -633,6 +652,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       console.log('[OffscreenPromptApi] 🧬 Clonando sesión limpia desde baseSession inmaculada...');
       try {
         const clonedSession = await base.clone();
+        await this.appendSeedPromptsToSession(clonedSession, payload.seedPrompts);
         this.attachQuotaListener(clonedSession);
 
         if (prevActive && prevActive !== base) {
@@ -653,6 +673,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
         this.updateDisposition({
           activeSession: clonedSession,
+          lastSeedPrompts: payload.seedPrompts ?? [],
           lastAppendKey: null,
           ...(sessionCreatedRes
             ? {
@@ -764,6 +785,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
       const sessionInstance =
         typeof baseSession.clone === 'function' ? await baseSession.clone() : baseSession;
+      await this.appendSeedPromptsToSession(sessionInstance, payload.seedPrompts);
       this.attachQuotaListener(sessionInstance);
 
       // Warmup aislado sobre un clon desechable para precalentar GPU/Metal y KV-Cache
@@ -802,6 +824,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         baseSession,
         systemInstruction: payload.systemInstruction,
         initialPromptsSignature: incomingSignature,
+        lastSeedPrompts: payload.seedPrompts ?? [],
         sessionLanguage: targetLang,
         ...(sessionCreatedRes
           ? {
@@ -821,7 +844,8 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   private buildCreateKey(payload: PromptApiCreateSessionPayload): string {
     const targetLang = this.resolveLanguage(payload.language);
     const incomingSignature = this.computeInitialPromptsSignature(payload.initialPrompts);
-    return `${targetLang}|${payload.systemInstruction ?? ''}|${incomingSignature ?? ''}|${Boolean(payload.cloneFromBase)}|${Boolean(payload.resetBase)}`;
+    const seedSignature = this.computeInitialPromptsSignature(payload.seedPrompts);
+    return `${targetLang}|${payload.systemInstruction ?? ''}|${incomingSignature ?? ''}|${seedSignature ?? ''}|${Boolean(payload.cloneFromBase)}|${Boolean(payload.resetBase)}`;
   }
 
   private async runTrackedCreateSession(
@@ -1152,6 +1176,15 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
           }
           throw new DOMException('Aborted', 'AbortError');
         }
+        await this.appendSeedPromptsToSession(clonedSession, this.body?.lastSeedPrompts);
+        if (abortSignal?.aborted) {
+          try {
+            clonedSession.destroy?.();
+          } catch {
+            // Ignore cleanup errors on aborted clone
+          }
+          throw new DOMException('Aborted', 'AbortError');
+        }
         this.attachQuotaListener(clonedSession);
         this.updateDisposition({ activeSession: clonedSession });
         const cloneReader = this.dispatchNativeStream(prompt, options).getReader();
@@ -1179,6 +1212,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
           language: this.body?.sessionLanguage,
           force: true,
           resetBase: true,
+          ...(this.body?.lastSeedPrompts?.length ? { seedPrompts: this.body.lastSeedPrompts } : {}),
         },
         false,
       );

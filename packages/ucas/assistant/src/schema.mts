@@ -424,13 +424,13 @@ export function buildAssistantResponseJsonSchema(
               { type: 'string', enum: ['new_build', 'resale', 'indifferent'] },
             ],
             description:
-              'Canonical market type code: "new_build", "resale", "indifferent", or null if unspecified',
+              'Canonical code ONLY: "new_build" if user asks for obra nueva / promoción / a estrenar, "resale" ONLY if segunda mano / a reformar, "indifferent" if explicit, otherwise null. NEVER emit "resale" when operation is "new_build".',
           },
           propertyTypes: {
             type: 'array',
             items: { type: 'string' },
             description:
-              'Tipos de inmueble explícitos en el idioma de la sesión (ej. si dice "piso" incluye "piso", "ático", "chalet"; NUNCA lo dejes [] si mencionó piso/vivienda/casa, y NUNCA en inglés como apartments si la sesión es español)',
+              'Tipos de inmueble explícitos en el idioma de la sesión ("piso", "ático", "dúplex", "casa", "chalet"); NUNCA pongas "parcela" o "parcel" por "parcela de garaje" (eso es "garaje" en mustHave), NUNCA lo dejes [] si mencionó piso/vivienda/casa y NUNCA uses inglés ("apartment", "house", "parcel") si la sesión es español',
           },
           zones: {
             type: 'array',
@@ -467,7 +467,7 @@ export function buildAssistantResponseJsonSchema(
             type: 'array',
             items: { type: 'string' },
             description:
-              'Requisitos imprescindibles en el idioma de la sesión (p. ej. ascensor, garaje, terraza, luminoso; nunca traducidos al inglés), o [] si no se mencionan',
+              'Requisitos imprescindibles en el idioma de la sesión ("garaje", "terraza", "ascensor", "luminoso"; nunca uses inglés como "garage", "terrace" o "parcel"), o [] si no se mencionan',
           },
           dealBreakers: {
             type: 'array',

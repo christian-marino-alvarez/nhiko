@@ -106,7 +106,7 @@ export const DEFAULT_WORKFLOW_STATES = {
       'Estar sobre una página web activa de portal (navigationStatus: "onpage", interaction: "ready") con resultados o controles disponibles',
     ],
     limits: [
-      'Nunca iniciar una búsqueda web nueva desde este estado; cualquier petición de retroceder o recuperar una página/lista previa del historial, abrir un destino externo, cambiar de pestaña o iniciar otra búsqueda pertenece a navegación: activa "transitionAvailable": true con "transition": "navigate".',
+      'Nunca iniciar una búsqueda web en Google desde este estado; si el usuario aporta requisitos (habitaciones, baños, precio, obra nueva, garaje, terraza) o pide filtrar, rellenar el buscador o ver promociones DENTRO del portal activo (navigationStatus: "onpage"), MANTENTE OBLIGATORIAMENTE en "name": "interaction", "transitionAvailable": false, "transition": null (PROHIBIDO pasar a "navigate"). Solo activa "transitionAvailable": true con "transition": "navigate" si pide explícitamente ir a otro portal web distinto, buscar en Google, volver atrás, cambiar de pestaña o cerrar pestaña.',
       'Si el usuario hace una pregunta conversacional o de asesoramiento general (ej. cómo funciona una hipoteca o entrada) sin expresar criterios de búsqueda ni pedir interactuar con la página, activa "transitionAvailable": true con "transition": "speak". Si aporta requisitos (habitaciones, baños, terraza, garaje, presupuesto, obra nueva), mantente en "interaction" sin pasar a "speak".',
     ],
     tools: [
