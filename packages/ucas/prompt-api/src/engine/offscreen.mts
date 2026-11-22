@@ -675,6 +675,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
           activeSession: clonedSession,
           lastSeedPrompts: payload.seedPrompts ?? [],
           lastAppendKey: null,
+          lastQuotaResult: undefined,
           ...(sessionCreatedRes
             ? {
                 lastSessionCreatedResult: sessionCreatedRes,
@@ -826,6 +827,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         initialPromptsSignature: incomingSignature,
         lastSeedPrompts: payload.seedPrompts ?? [],
         sessionLanguage: targetLang,
+        lastQuotaResult: undefined,
         ...(sessionCreatedRes
           ? {
               lastSessionCreatedResult: sessionCreatedRes,
@@ -1186,7 +1188,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
           throw new DOMException('Aborted', 'AbortError');
         }
         this.attachQuotaListener(clonedSession);
-        this.updateDisposition({ activeSession: clonedSession });
+        this.updateDisposition({ activeSession: clonedSession, lastQuotaResult: undefined });
         const cloneReader = this.dispatchNativeStream(prompt, options).getReader();
         const firstRead = await cloneReader.read();
         result = { reader: cloneReader, firstRead };
@@ -1605,7 +1607,6 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   private attachQuotaListener(session: any): void {
     if (typeof session?.addEventListener === 'function') {
       const onOverflow = () => {
-        console.warn('[OffscreenPromptApi] ⚠️ Evento quotaoverflow/contextoverflow detectado en LanguageModel');
         this.emitQuotaSnapshot(true, session);
       };
       session.addEventListener('quotaoverflow', onOverflow);
@@ -1615,24 +1616,48 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
   private emitQuotaSnapshot(overflow: boolean, targetSession?: any): void {
     const session = targetSession ?? this.body?.activeSession;
-    if (session) {
+    const isCurrentSession = Boolean(
+      session && (!targetSession || !this.body?.activeSession || targetSession === this.body.activeSession),
+    );
+    if (session && isCurrentSession) {
       const inputUsage = Number(session.inputUsage ?? session.contextUsage ?? session.tokensSoFar ?? 0);
       const inputQuota = Number(session.inputQuota ?? session.contextWindow ?? session.maxTokens ?? 0);
       const ratio = inputQuota > 0 ? inputUsage / inputQuota : 0;
+      const now = Date.now();
+      const prevQuota = this.body?.lastQuotaResult;
+      const isDuplicateOverflow = Boolean(
+        overflow && prevQuota?.overflow && now - prevQuota.timestamp < 10000,
+      );
+      const isDuplicateRatio = Boolean(
+        !overflow &&
+          prevQuota &&
+          !prevQuota.overflow &&
+          prevQuota.inputUsage === inputUsage &&
+          now - prevQuota.timestamp < 5000,
+      );
 
-      if (inputQuota > 0) {
+      if (overflow && !isDuplicateOverflow) {
+        console.warn(
+          '[OffscreenPromptApi] ⚠️ Evento quotaoverflow/contextoverflow detectado en LanguageModel',
+        );
+      }
+      if (inputQuota > 0 && !isDuplicateOverflow && !isDuplicateRatio) {
         console.log(
           `[OffscreenPromptApi] 📊 Cuota de sesión: ${inputUsage} / ${inputQuota} tokens (${Math.round(ratio * 100)}%)`,
         );
       }
 
-      if (overflow || (inputQuota > 0 && ratio >= 0.8)) {
+      if (
+        !isDuplicateOverflow &&
+        !isDuplicateRatio &&
+        (overflow || (inputQuota > 0 && ratio >= 0.8))
+      ) {
         const quotaRes: PromptApiQuotaResult = {
           inputUsage,
           inputQuota,
           ratio,
           overflow,
-          timestamp: Date.now(),
+          timestamp: now,
         };
         this.updateDisposition({
           lastQuotaResult: quotaRes,

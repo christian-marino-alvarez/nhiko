@@ -104,7 +104,7 @@ export const DISPATCHER_DOMAIN_INSTRUCTIONS: Record<
   navigate:
     'Domain NAVIGATE: If TURN CONTEXT includes visibleLinks matching the portal or result requested by the user, choose "navigate" (or "open_tab" when user wants to compare options or open in another tab) using that EXACT full url from visibleLinks without truncating its path to homepage. Choose "search" ONLY when no literal HTTP URL or matching url in visibleLinks/context fits, combining requirements cleanly without filler words or generic portal placeholders like "portal". Choose "focus" or "close_tab" to switch or close an existing open tab.',
   interact:
-    'Domain INTERACT: Choose one of click_element (click a visible link, button, or listing), fill_input (type into a visible field), select_option (pick an option), filter_page (apply property filters), scroll_page (scroll up/down), or inspect_page.',
+    'Domain INTERACT: Choose one of click_element (click a visible link, button, or listing), fill_input (type into a visible field), select_option (pick an option), filter_page (apply property filters: ONLY pass minPrice when user explicitly requested a minimum > 0, NEVER duplicate maxPrice into minPrice as an equal pair, and keep operation aligned with requirements or "buy" for purchase budgets), scroll_page (scroll up/down), or inspect_page.',
   analyze:
     'Domain ANALYZE: Choose one of save_requirements (persist property search requirements), save_user_data (persist personal profile/contact/notes), get_requirements (read saved requirements), query_properties (query saved listings), query_advisor_knowledge (query appraisal, mortgage, or Euribor knowledge), or build_user_report.',
   store:

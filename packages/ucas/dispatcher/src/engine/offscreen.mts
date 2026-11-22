@@ -492,6 +492,56 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
     return resolved;
   }
 
+  private sanitizeInteractDecision(
+    decision: { tool: string; args: Record<string, unknown> },
+    inference?: PendingDispatcherInference | null,
+  ): { tool: string; args: Record<string, unknown> } {
+    let resolved = decision;
+    if (inference?.domain === 'interact' && decision.tool === 'filter_page') {
+      const cleanedArgs: Record<string, unknown> = { ...decision.args };
+      const req = (inference.requirements ?? {}) as Record<string, unknown>;
+      const positiveKeys = [
+        'minPrice',
+        'maxPrice',
+        'minRooms',
+        'minBathrooms',
+        'minAreaM2',
+        'minFloor',
+      ];
+      for (const key of positiveKeys) {
+        const rawVal = cleanedArgs[key];
+        if (
+          rawVal === null ||
+          (typeof rawVal === 'number' && (!Number.isFinite(rawVal) || rawVal <= 0))
+        ) {
+          delete cleanedArgs[key];
+        }
+      }
+
+      const argMin = typeof cleanedArgs.minPrice === 'number' ? cleanedArgs.minPrice : NaN;
+      const argMax = typeof cleanedArgs.maxPrice === 'number' ? cleanedArgs.maxPrice : NaN;
+      const reqMin = typeof req.minPrice === 'number' && req.minPrice > 0 ? req.minPrice : 0;
+      if (Number.isFinite(argMin) && Number.isFinite(argMax) && argMin >= argMax) {
+        if (!(reqMin > 0 && reqMin === argMin)) {
+          delete cleanedArgs.minPrice;
+        }
+      }
+
+      const reqMax = typeof req.maxPrice === 'number' && req.maxPrice > 0 ? req.maxPrice : 0;
+      const effectiveMax = Number.isFinite(argMax) && argMax > 0 ? argMax : reqMax;
+      if (cleanedArgs.operation === 'rent' && req.operation !== 'rent') {
+        if (req.operation === 'buy' || effectiveMax >= 50000) {
+          cleanedArgs.operation = 'buy';
+        } else {
+          delete cleanedArgs.operation;
+        }
+      }
+
+      resolved = { tool: decision.tool, args: cleanedArgs };
+    }
+    return resolved;
+  }
+
   private pruneToolArgs(
     args: Record<string, unknown>,
     selectedTool?: DispatcherToolDescriptor,
@@ -522,7 +572,8 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
         const jsonObj = JSON.parse(rawText);
         const validated = dispatcherDecisionSchema.safeParse(jsonObj);
         if (validated.success) {
-          parsedDecision = this.sanitizeNavigateDecision(validated.data, pendingInference);
+          const navSanitized = this.sanitizeNavigateDecision(validated.data, pendingInference);
+          parsedDecision = this.sanitizeInteractDecision(navSanitized, pendingInference);
         }
       } catch {
         parsedDecision = null;

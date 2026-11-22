@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   navigationSessionStatusSchema,
+  navigationPendingLoadSchema,
   navigationBodySchema,
   navigationHistoryEntrySchema,
   navigationTabSummarySchema,
@@ -121,6 +122,7 @@ export const DataType = {
 export type NavigationDataType = (typeof DataType)[keyof typeof DataType];
 
 export type NavigationSessionStatus = z.infer<typeof navigationSessionStatusSchema>;
+export type NavigationPendingLoad = z.infer<typeof navigationPendingLoadSchema>;
 export type NavigationBody = z.infer<typeof navigationBodySchema>;
 export type NavigationHistoryEntry = z.infer<typeof navigationHistoryEntrySchema>;
 export type NavigationTabSummary = z.infer<typeof navigationTabSummarySchema>;

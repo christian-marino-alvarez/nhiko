@@ -42,6 +42,7 @@ export const DEFAULT_NAVIGATION_BODY: NavigationBody = {
   lastProcessedCallId: undefined,
   lastError: undefined,
   isExploring: false,
+  pendingNavigation: undefined,
 };
 
 export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDefinition[]> = {

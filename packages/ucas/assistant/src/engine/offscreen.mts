@@ -83,7 +83,10 @@ import {
   ASSISTANT_DOM_ORIENT_FEEDBACK_INSTRUCTION,
   ASSISTANT_TAB_EVENT_FEEDBACK_INSTRUCTION,
   ASSISTANT_PIP_SELECTED_FEEDBACK_INSTRUCTION,
+  ASSISTANT_PENDING_NAVIGATION_WAIT_INSTRUCTION,
   EXPLICIT_EXTERNAL_NAVIGATE_KEYWORDS,
+  EXPLICIT_ANALIZE_INTENT_KEYWORDS,
+  ACTIONABLE_HOUSING_TURN_KEYWORDS,
   ASSISTANT_KNOWN_PORTAL_BRANDS,
   ASSISTANT_REQUIREMENT_TERM_NORMALIZATION_ES,
   DEFAULT_EXPLORE_RETAINED_TURNS,
@@ -93,6 +96,7 @@ import {
 import {
   ASSISTANT_RESPONSE_JSON_SCHEMA,
   ASSISTANT_FEEDBACK_JSON_SCHEMA,
+  ASSISTANT_PENDING_NAVIGATION_JSON_SCHEMA,
   assistantResponseSchema,
   assistantSpeakPayloadSchema,
   buildAssistantResponseJsonSchema,
@@ -482,6 +486,60 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     return summary;
   }
 
+  private isWaitingForNavigationLoad(): {
+    waiting: boolean;
+    targetLabel: string;
+    url?: string;
+  } {
+    const now = Date.now();
+    const pendingNav = this.body?.navigationSession?.pendingNavigation;
+    const navPendingActive = Boolean(
+      pendingNav?.active && now - (pendingNav.startedAt ?? 0) < 25000,
+    );
+    const assistantAwaiting = Boolean(
+      this.body?.awaitingNavigationResult &&
+        now - (this.body?.awaitingNavigationSince ?? 0) < 25000,
+    );
+    const rawUrl = pendingNav?.url ?? this.body?.navigationUrl ?? '';
+    let targetLabel = 'la página';
+    if (rawUrl) {
+      try {
+        const parsed = new URL(rawUrl);
+        targetLabel = this.isSearchEngineUrl(rawUrl)
+          ? 'los resultados de búsqueda'
+          : parsed.hostname.replace(/^www\./i, '') || 'la página';
+      } catch {
+        targetLabel = 'la página';
+      }
+    }
+    return {
+      waiting: navPendingActive || assistantAwaiting,
+      targetLabel,
+      ...(rawUrl ? { url: rawUrl } : {}),
+    };
+  }
+
+  private buildPendingNavigationWaitPrompt(
+    userText: string,
+    waitInfo: { targetLabel: string; url?: string },
+  ): string {
+    const sessionId = this.body?.assistantSession?.id ?? `assistant_${Date.now()}`;
+    const trimmed = userText.trim();
+    const instruction = ASSISTANT_PENDING_NAVIGATION_WAIT_INSTRUCTION
+      .replace('{target}', waitInfo.targetLabel)
+      .replace('{userText}', trimmed || 'intervención breve');
+    return [
+      `[ESPERA ACTIVA]: ${JSON.stringify({
+        sessionId,
+        waitingFor: waitInfo.targetLabel,
+        ...(waitInfo.url ? { targetUrl: waitInfo.url } : {}),
+        timestamp: Date.now(),
+      })}`,
+      `[ENTRADA DEL USUARIO DURANTE ESPERA DE CARGA]: ${trimmed}`,
+      instruction,
+    ].join('\n\n');
+  }
+
   private buildWorkflowTurnPayload(
     userText: string,
     statusOverride?: WorkflowStateName,
@@ -676,25 +734,38 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   private commitFinalizedUserTurn(userText: string): void {
     const trimmed = userText.trim();
+    const waitInfo = this.isWaitingForNavigationLoad();
+    const isWaitAppendTurn = Boolean(this.body?.isExploring && trimmed && waitInfo.waiting);
     const turnPatch =
       this.body?.isExploring && trimmed
         ? this.buildRecordedTurnPatch('user', trimmed, {
           goal: trimmed,
         })
         : {};
-    const needsFlagReset = Boolean(
-      this.body?.isFeedbackTurn ||
-      this.body?.awaitingNavigationResult ||
-      this.body?.pendingDomRequestPayload,
-    );
+    const needsFeedbackReset = Boolean(this.body?.isFeedbackTurn);
+    const nextNotes = isWaitAppendTurn
+      ? [...(this.body?.pendingNavigationNotes ?? []), trimmed].slice(-4)
+      : undefined;
 
-    if (needsFlagReset || turnPatch.conversationTurns || trimmed || this.body?.pendingAbortedUserText) {
+    if (
+      needsFeedbackReset ||
+      isWaitAppendTurn ||
+      turnPatch.conversationTurns ||
+      trimmed ||
+      this.body?.pendingAbortedUserText ||
+      this.body?.isPendingNavigationTurn
+    ) {
       this.updateDisposition({
-        ...(needsFlagReset
+        ...(needsFeedbackReset ? { isFeedbackTurn: false } : {}),
+        isPendingNavigationTurn: isWaitAppendTurn,
+        ...(isWaitAppendTurn
           ? {
-            isFeedbackTurn: false,
-            awaitingNavigationResult: false,
-            pendingDomRequestPayload: null,
+            pendingNavigationNotes: nextNotes,
+            pendingAppendPayload: {
+              content: `[CONTEXTO SECUNDARIO DEL USUARIO MIENTRAS CARGA (${waitInfo.targetLabel})]: "${trimmed}". Contexto principal activo: seguimos esperando la carga de ${waitInfo.targetLabel}.`,
+              role: 'user' as const,
+            },
+            appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
           }
           : {}),
         ...(trimmed
@@ -904,14 +975,13 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         status: 'listening',
         interrupted: true,
         isFeedbackTurn: false,
+        isPendingNavigationTurn: false,
         isTurnIntentPending: false,
         turnOriginWorkflowState: null,
-        awaitingNavigationResult: false,
         activeStreamAbortController: null,
         pendingNavigationFeedback: null,
         pendingDomFeedback: null,
         pendingTabEventPrompt: null,
-        pendingDomRequestPayload: null,
         lastFinalizedUserText: null,
         ...(preservedUserText ? { pendingAbortedUserText: preservedUserText } : {}),
       });
@@ -1041,6 +1111,32 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     return offer;
   }
 
+  private matchesNormalizedKeyword(utterance: string, keywords: readonly string[]): boolean {
+    const normalizedText = utterance
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+    return keywords.some((kw) => {
+      const normalizedKw = kw
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+      return normalizedText.includes(normalizedKw);
+    });
+  }
+
+  private hasExplicitAnalyzeIntent(utterance: string): boolean {
+    return Boolean(
+      utterance.trim() && this.matchesNormalizedKeyword(utterance, EXPLICIT_ANALIZE_INTENT_KEYWORDS),
+    );
+  }
+
+  private hasActionableHousingIntent(utterance: string): boolean {
+    return Boolean(
+      utterance.trim() && this.matchesNormalizedKeyword(utterance, ACTIONABLE_HOUSING_TURN_KEYWORDS),
+    );
+  }
+
   private hasExplicitExternalNavigationIntent(utterance: string, currentUrl: string): boolean {
     const normalizedText = utterance.toLowerCase();
     let currentHost = '';
@@ -1049,9 +1145,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     } catch {
       currentHost = '';
     }
-    const matchesKeyword = EXPLICIT_EXTERNAL_NAVIGATE_KEYWORDS.some((kw) =>
-      normalizedText.includes(kw),
-    );
+    const matchesKeyword = this.matchesNormalizedKeyword(utterance, EXPLICIT_EXTERNAL_NAVIGATE_KEYWORDS);
     const matchesOtherPortal = ASSISTANT_KNOWN_PORTAL_BRANDS.some((brand) => {
       const cleanBrand = brand.replace(/\.(?:com|es)$/i, '');
       return (
@@ -1130,15 +1224,38 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           : activeName);
     }
 
-    const shouldKeepOnPageInteraction =
-      originState === 'interaction' &&
+    const utteranceText = userUtterance ?? '';
+    const hasExplicitAnalyze = this.hasExplicitAnalyzeIntent(utteranceText);
+    const hasActionable = this.hasActionableHousingIntent(utteranceText);
+    if (nextState === 'analize' && !hasExplicitAnalyze) {
+      const redirectedState: WorkflowStateName =
+        navigationStatus === 'onpage'
+          ? hasActionable ||
+            originState === 'interaction' ||
+            originState === 'navigate' ||
+            transitionAvailable
+            ? 'interaction'
+            : 'speak'
+          : originState === 'navigate' || hasActionable || transitionAvailable
+            ? 'navigate'
+            : 'speak';
+      console.log(
+        `[OffscreenAssistant] 🛡️ Bloqueado salto falso a "analize" (${originState} -> analize) con navigationStatus="${navigationStatus ?? 'idle'}". Redirigiendo a "${redirectedState}".`,
+      );
+      activeName = currentMachineState;
+      transitionAvailable = activeName !== redirectedState;
+      resolvedTransition = transitionAvailable ? redirectedState : null;
+      nextState = redirectedState;
+    }
+
+    const shouldRedirectToOnPageInteraction =
       navigationStatus === 'onpage' &&
       nextState === 'navigate' &&
-      !this.hasExplicitExternalNavigationIntent(userUtterance ?? '', currentUrl ?? '');
-    if (shouldKeepOnPageInteraction) {
-      activeName = 'interaction';
-      transitionAvailable = false;
-      resolvedTransition = null;
+      !this.hasExplicitExternalNavigationIntent(utteranceText, currentUrl ?? '');
+    if (shouldRedirectToOnPageInteraction) {
+      activeName = currentMachineState;
+      transitionAvailable = activeName !== 'interaction';
+      resolvedTransition = transitionAvailable ? 'interaction' : null;
       nextState = 'interaction';
     }
 
@@ -1180,13 +1297,32 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         transitionAvailable,
         transition: resolvedTransition,
       };
+      const prevRequirements = this.body?.latestRequirements;
       const compactRequirements = payload?.requirements
         ? this.compactRequirementsRecord(payload.requirements)
         : {};
-      const hasNewRequirements = Object.keys(compactRequirements).length > 0;
-      const mergedRequirements = hasNewRequirements
-        ? { ...(this.body?.latestRequirements ?? {}), ...compactRequirements }
-        : this.body?.latestRequirements;
+      const reconciledIncoming = this.reconcileRequirementsCoherence(
+        compactRequirements,
+        prevRequirements,
+      );
+      const hasNewRequirements = Object.keys(reconciledIncoming).length > 0;
+      const shouldReconcilePrev = Boolean(
+        prevRequirements &&
+          prevRequirements.operation === 'rent' &&
+          !this.hasExplicitRentIntentInSession(),
+      );
+      const mergedRequirements =
+        hasNewRequirements || shouldReconcilePrev
+          ? this.reconcileRequirementsCoherence(
+              { ...(prevRequirements ?? {}), ...reconciledIncoming },
+              prevRequirements,
+            )
+          : prevRequirements;
+      const requirementsUpdated = Boolean(
+        mergedRequirements &&
+          (hasNewRequirements ||
+            (shouldReconcilePrev && mergedRequirements.operation !== prevRequirements?.operation)),
+      );
       const normalizedPayload: AssistantNavigationIntent = {
         ...payload,
         purpose: resolvedPurpose,
@@ -1200,40 +1336,105 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           : {}),
       };
       if (this.body?.isExploring && !this.body?.isFeedbackTurn) {
-        const shouldQueueOperationalIntent =
-          nextState === 'navigate' || nextState === 'interaction' || nextState === 'analize';
-        this.updateDisposition({
-          isTurnIntentPending: false,
-          turnOriginWorkflowState: null,
-          ...(hasNewRequirements && mergedRequirements
-            ? {
-              latestRequirements: mergedRequirements,
-              pendingStoreDispatch: {
-                signal: DispatcherSignalType.STORE,
-                payload: {
-                  userText: resolvedPurpose,
-                  goal: previousOffer ?? resolvedPurpose,
-                  context: resolvedContext,
-                  requirements: mergedRequirements,
+        const wasPendingNavTurn = Boolean(this.body?.isPendingNavigationTurn);
+        const isCancellationSignal =
+          wasPendingNavTurn &&
+          (incomingState?.status === 'blocked' ||
+            incomingState?.transition === 'speak' ||
+            (incomingState?.transitionAvailable === true &&
+              incomingState?.transition !== 'navigate'));
+
+        if (wasPendingNavTurn && isCancellationSignal) {
+          const now = Date.now();
+          console.log(
+            '[OffscreenAssistant] 🛑 Cancelación detectada durante espera de carga. Abortando navegación en curso...',
+          );
+          this.updateDisposition({
+            isPendingNavigationTurn: false,
+            isTurnIntentPending: false,
+            turnOriginWorkflowState: null,
+            awaitingNavigationResult: false,
+            awaitingNavigationSince: undefined,
+            awaitingNavigationStartedUrl: undefined,
+            pendingDomRequestPayload: null,
+            pendingDomFeedback: null,
+            pendingTransitionIntent: null,
+            pendingActionDispatch: null,
+            pendingNavigationNotes: [],
+            lastCancelledNavigationAt: now,
+            pendingWorkflowTransitionPayload: {
+              activeName: currentMachineState,
+              nextState: 'speak',
+              status: 'ready',
+              transition: currentMachineState === 'speak' ? null : 'speak',
+              navigationStatus,
+            },
+            workflowTransitionEventId: (this.body?.workflowTransitionEventId ?? 0) + 1,
+            pendingNavigationCancelPayload: {
+              callId: `cancel_nav_${now}`,
+              name: 'cancel_navigation',
+              tool: 'cancel_navigation',
+              args: {},
+              arguments: {},
+              supported: true,
+            },
+            navigationCancelEventId: (this.body?.navigationCancelEventId ?? 0) + 1,
+          });
+        } else if (wasPendingNavTurn) {
+          this.updateDisposition({
+            isPendingNavigationTurn: false,
+            isTurnIntentPending: false,
+            turnOriginWorkflowState: null,
+            pendingTransitionIntent: null,
+            ...(requirementsUpdated && mergedRequirements
+              ? {
+                latestRequirements: mergedRequirements,
+                pendingStoreDispatch: {
+                  signal: DispatcherSignalType.STORE,
+                  payload: {
+                    userText: resolvedPurpose,
+                    goal: previousOffer ?? resolvedPurpose,
+                    context: resolvedContext,
+                    requirements: mergedRequirements,
+                  },
                 },
-              },
-              storeDispatchEventId: (this.body?.storeDispatchEventId ?? 0) + 1,
-            }
-            : {}),
-          pendingTransitionIntent: shouldQueueOperationalIntent ? normalizedPayload : null,
-          pendingWorkflowTransitionPayload: {
-            activeName,
-            nextState,
-            status: resolvedStateTurn.status,
-            transition: resolvedTransition,
-            navigationStatus,
-          },
-          workflowTransitionEventId: (this.body?.workflowTransitionEventId ?? 0) + 1,
-          awaitingNavigationResult: false,
-          awaitingNavigationSince: undefined,
-          awaitingNavigationStartedUrl: undefined,
-          pendingDomRequestPayload: null,
-        });
+                storeDispatchEventId: (this.body?.storeDispatchEventId ?? 0) + 1,
+              }
+              : {}),
+          });
+        } else {
+          const shouldQueueOperationalIntent =
+            nextState === 'navigate' || nextState === 'interaction' || nextState === 'analize';
+          this.updateDisposition({
+            isPendingNavigationTurn: false,
+            isTurnIntentPending: false,
+            turnOriginWorkflowState: null,
+            ...(requirementsUpdated && mergedRequirements
+              ? {
+                latestRequirements: mergedRequirements,
+                pendingStoreDispatch: {
+                  signal: DispatcherSignalType.STORE,
+                  payload: {
+                    userText: resolvedPurpose,
+                    goal: previousOffer ?? resolvedPurpose,
+                    context: resolvedContext,
+                    requirements: mergedRequirements,
+                  },
+                },
+                storeDispatchEventId: (this.body?.storeDispatchEventId ?? 0) + 1,
+              }
+              : {}),
+            pendingTransitionIntent: shouldQueueOperationalIntent ? normalizedPayload : null,
+            pendingWorkflowTransitionPayload: {
+              activeName,
+              nextState,
+              status: resolvedStateTurn.status,
+              transition: resolvedTransition,
+              navigationStatus,
+            },
+            workflowTransitionEventId: (this.body?.workflowTransitionEventId ?? 0) + 1,
+          });
+        }
       }
     }
   }
@@ -1275,6 +1476,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         pendingDomFeedback: null,
         pendingTabEventPrompt: null,
         pendingNavigationFeedback: null,
+        pendingNavigationNotes: [],
         thoughtPrompt: feedbackPrompt,
         thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
         spokenTimestamp: Date.now(),
@@ -1300,7 +1502,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       const shouldReturnToSpeak =
         Boolean(this.body?.isExploring) &&
         Boolean(currentWorkflowState && currentWorkflowState !== 'speak') &&
-        !this.body?.awaitingNavigationResult &&
+        !this.isWaitingForNavigationLoad().waiting &&
         !this.body?.isTurnIntentPending;
       const navUrl = this.body?.navigationUrl ?? this.body?.lastNavigationChanged?.url ?? '';
       patch = {
@@ -1361,6 +1563,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
     if (isFeedbackOnly) {
       constraint = ASSISTANT_FEEDBACK_JSON_SCHEMA;
+    } else if (this.body?.isPendingNavigationTurn) {
+      constraint = ASSISTANT_PENDING_NAVIGATION_JSON_SCHEMA;
     } else if (this.body?.isExploring && machine) {
       const allowedStates = (
         Object.entries(machine.states) as Array<[WorkflowStateName, { status: string }]>
@@ -1594,6 +1798,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     this.updateDisposition({
       ...(isConversationalActive ? {} : { status: 'ready', ...this.resolveVoiceSetupPatch() }),
       sessionRequested: false,
+      pendingQuotaRotate: false,
+      lastQuotaRotateAt: undefined,
       pendingSeedPrompts: undefined,
       ...(shouldInjectSummary
         ? {
@@ -1617,9 +1823,14 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   private handleLlmQuota(signal: Signal): void {
     const payload = signal.value as LlmQuotaResult | undefined;
+    const now = Date.now();
+    const isRotationInFlight =
+      Boolean(this.body?.pendingQuotaRotate) ||
+      Boolean(this.body?.pendingSummarizeText) ||
+      Boolean(this.body?.lastQuotaRotateAt && now - this.body.lastQuotaRotateAt < 15000);
     let patch: Partial<AssistantBody> | undefined;
 
-    if (payload && (payload.overflow || payload.ratio >= 0.8)) {
+    if (payload && !isRotationInFlight && (payload.overflow || payload.ratio >= 0.8)) {
       const turns = this.body?.conversationTurns ?? this.body?.assistantSession?.dialogs ?? [];
       const priorSummary = this.body?.sessionSummary;
       const lines: string[] = [];
@@ -1637,6 +1848,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         );
         patch = {
           pendingQuotaRotate: true,
+          lastQuotaRotateAt: now,
           pendingSummarizeText: transcriptToSummarize,
           summarizeRequestId: (this.body?.summarizeRequestId ?? 0) + 1,
         };
@@ -1647,6 +1859,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           `[OffscreenAssistant] ⚠️ Cuota de Prompt API al ${Math.round(payload.ratio * 100)}% (overflow: ${payload.overflow}). Rotando sesión limpia vía clone() con resumen...`,
         );
         patch = {
+          lastQuotaRotateAt: now,
           sessionSummary: fallbackSummary,
           pendingSummaryInject: false,
           pendingSeedPrompts: this.buildExploreRotationSeedPrompts(fallbackSummary, []),
@@ -1809,6 +2022,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           isExploring: false,
           isPipClosed: true,
           awaitingNavigationResult: false,
+          isPendingNavigationTurn: false,
           isTurnIntentPending: false,
           turnOriginWorkflowState: null,
           pendingTransitionIntent: null,
@@ -1816,6 +2030,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           pendingTabEventPrompt: null,
           pendingNavigationFeedback: null,
           pendingDomRequestPayload: null,
+          pendingNavigationNotes: [],
+          pendingNavigationCancelPayload: null,
+          pendingQuotaRotate: false,
+          lastQuotaRotateAt: undefined,
         };
       }
     }
@@ -1909,6 +2127,13 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       if (imagesList.length > 0) {
         sections.push(`Imágenes visibles: ${imagesList.join(' | ')}`);
       }
+    }
+
+    const waitNotes = this.body?.pendingNavigationNotes ?? [];
+    if (waitNotes.length > 0) {
+      sections.push(
+        `[NOTAS DEL USUARIO ANOTADAS DURANTE LA CARGA]: ${waitNotes.join(' | ')}`,
+      );
     }
 
     const multiTabHint =
@@ -2190,6 +2415,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
             awaitingNavigationResult: false,
             pendingDomRequestPayload: null,
             pendingDomFeedback: null,
+            pendingNavigationNotes: [],
             pendingAppendPayload: {
               content: `[NUEVOS DATOS EN PÁGINA (${payload.url})]: ${compactContext}`,
               role: 'user' as const,
@@ -2220,6 +2446,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
             awaitingNavigationResult: false,
             pendingDomRequestPayload: null,
             pendingDomFeedback: null,
+            pendingNavigationNotes: [],
             thoughtPrompt: feedbackPrompt,
             thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
           };
@@ -2327,7 +2554,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
             role: 'user' as const,
           },
           appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
-          ...(currentWorkflowState === 'analize' && !this.body?.awaitingNavigationResult
+          ...(currentWorkflowState === 'analize' && !this.isWaitingForNavigationLoad().waiting
             ? {
               pendingWorkflowTransitionPayload: {
                 activeName: 'analize',
@@ -2342,6 +2569,131 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         });
       }
     }
+  }
+
+  private collectSessionUserText(): string {
+    const dialogs =
+      this.body?.assistantSession?.dialogs ?? this.body?.conversationTurns ?? [];
+    const parts: string[] = [];
+    for (const entry of dialogs) {
+      if (entry?.role === 'user' && entry.text?.trim()) {
+        parts.push(entry.text.trim());
+      }
+    }
+    const latest = this.resolveLatestUserUtterance();
+    if (latest) {
+      parts.push(latest);
+    }
+    return parts.join(' ').toLowerCase();
+  }
+
+  private hasExplicitRentIntentInSession(sessionUserText?: string): boolean {
+    const text = sessionUserText ?? this.collectSessionUserText();
+    return /\b(alquil\w*|arrend\w*|rentar?|renting|rent|lease|mensual(?:es)?|al\s+mes)\b/i.test(
+      text,
+    );
+  }
+
+  private hasExplicitFloorIntentInSession(sessionUserText?: string): boolean {
+    const text = sessionUserText ?? this.collectSessionUserText();
+    return /\b(planta|altura|entresuelo|floor|piso\s+alto)\b|\b(?:primer[oa]?|segund[oa]|tercer[oa]|cuart[oa]|quint[oa]|sext[oa]|s[ée]ptim[oa]|octav[oa])\s+piso\b|\b(?:en\s+(?:un|una|el|la)\s+|a\s+partir\s+de\s+(?:un\s+)?|desde\s+(?:un\s+)?)(?:primer[oa]?|segund[oa]|tercer[oa]|cuart[oa]|quint[oa]|sext[oa]|s[ée]ptim[oa]|octav[oa]|noven[oa]|d[ée]cim[oa])\b|\d+\s*[ºª]\b/i.test(
+      text,
+    );
+  }
+
+  private resolveNonNegatedMaxPrice(
+    rawMaxPrice: number,
+    latestUtteranceLower: string,
+    prevMaxPrice?: unknown,
+  ): number | undefined {
+    let resolved: number | undefined = rawMaxPrice;
+    const isNegatedMillion =
+      rawMaxPrice >= 1000000 &&
+      (/\b(?:no|ni|tampoco|nunca)\b[^.?!]{0,25}\b(?:un|1)\s*mill[oó]n\b/i.test(
+        latestUtteranceLower,
+      ) ||
+        /\b(?:no|ni)\b[^.?!]{0,20}\b1[.,]?000[.,]?000\b/i.test(latestUtteranceLower));
+
+    if (isNegatedMillion) {
+      const thousandMatch = latestUtteranceLower.match(
+        /(?:^|[^a-záéíóúñ])(\d{2,3})\s*mil\b/i,
+      );
+      const parsedAlt = thousandMatch ? Number(thousandMatch[1]) * 1000 : 0;
+      if (parsedAlt > 0 && parsedAlt < rawMaxPrice) {
+        resolved = parsedAlt;
+      } else if (
+        typeof prevMaxPrice === 'number' &&
+        prevMaxPrice > 0 &&
+        prevMaxPrice < rawMaxPrice
+      ) {
+        resolved = prevMaxPrice;
+      } else {
+        resolved = undefined;
+      }
+    }
+
+    return resolved;
+  }
+
+  private reconcileRequirementsCoherence(
+    record: Record<string, unknown>,
+    prevRecord?: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const reconciled: Record<string, unknown> = { ...record };
+    const sessionUserText = this.collectSessionUserText();
+    const latestUtteranceLower = this.resolveLatestUserUtterance().toLowerCase();
+
+    if (typeof reconciled.maxPrice === 'number') {
+      const resolvedMax = this.resolveNonNegatedMaxPrice(
+        reconciled.maxPrice,
+        latestUtteranceLower,
+        prevRecord?.maxPrice,
+      );
+      if (resolvedMax === undefined) {
+        delete reconciled.maxPrice;
+      } else {
+        reconciled.maxPrice = resolvedMax;
+      }
+    }
+
+    if (reconciled.operation === 'new_build' && reconciled.buildingType !== 'new_build') {
+      reconciled.buildingType = 'new_build';
+    }
+
+    const explicitRent = this.hasExplicitRentIntentInSession(sessionUserText);
+    const maxP = typeof reconciled.maxPrice === 'number' ? reconciled.maxPrice : 0;
+    const minP = typeof reconciled.minPrice === 'number' ? reconciled.minPrice : 0;
+    const explicitBuy = /\b(compr\w*|venta|hipotec\w*|adquir\w*)\b/i.test(sessionUserText);
+    if (reconciled.operation === 'rent' && !explicitRent) {
+      if (maxP >= 50000 || minP >= 50000 || explicitBuy) {
+        reconciled.operation = 'buy';
+      } else if (reconciled.buildingType === 'new_build') {
+        delete reconciled.operation;
+      }
+    }
+
+    if (typeof reconciled.minPrice === 'number' && typeof reconciled.maxPrice === 'number') {
+      if (reconciled.minPrice > reconciled.maxPrice) {
+        delete reconciled.minPrice;
+      } else if (reconciled.minPrice === reconciled.maxPrice) {
+        const hasExplicitExactOrRange = /\b(m[ií]nim[oa]|desde|al\s+menos|entre|exact\w*)\b/i.test(
+          sessionUserText,
+        );
+        if (!hasExplicitExactOrRange) {
+          delete reconciled.minPrice;
+        }
+      }
+    }
+
+    if (
+      typeof reconciled.minFloor === 'number' &&
+      reconciled.minFloor > 0 &&
+      !this.hasExplicitFloorIntentInSession(sessionUserText)
+    ) {
+      delete reconciled.minFloor;
+    }
+
+    return reconciled;
   }
 
   private normalizeRequirementTerm(key: string, term: string): string {
@@ -2373,9 +2725,15 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       'minRooms',
       'minBathrooms',
       'minAreaM2',
+      'minFloor',
       'maxRenovationBudget',
     ]);
-    const localizedListKeys = new Set(['propertyTypes', 'mustHave', 'dealBreakers']);
+    const localizedListKeys = new Set([
+      'propertyTypes',
+      'mustHave',
+      'dealBreakers',
+      'commonAmenities',
+    ]);
 
     for (const [key, value] of Object.entries(record)) {
       if (value !== null && value !== undefined) {
@@ -2406,8 +2764,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
             compacted[key] = cleaned;
           }
         } else if (typeof value === 'string') {
-          if (value.trim().length > 0) {
-            compacted[key] = value.trim();
+          const trimmedVal =
+            key === 'orientation' ? this.normalizeRequirementTerm(key, value) : value.trim();
+          if (trimmedVal.length > 0) {
+            compacted[key] = trimmedVal;
           }
         } else if (typeof value === 'number') {
           if (!positiveOnlyNumericKeys.has(key) || value > 0) {
@@ -2665,18 +3025,56 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private handleDispatcherDispatched(signal: Signal<DispatcherDispatchedResult>): void {
     const dispatched = signal?.value;
     if (dispatched?.targetEvent && dispatched?.tool) {
-      this.updateDisposition({
-        pendingDispatcherCall: {
-          targetEvent: dispatched.targetEvent,
-          name: dispatched.name,
-          tool: dispatched.tool,
-          args: dispatched.args,
-          arguments: dispatched.arguments,
-          supported: dispatched.supported,
-          callId: dispatched.callId,
-        },
-        dispatcherCallEventId: (this.body?.dispatcherCallEventId ?? 0) + 1,
-      });
+      const recentlyCancelled = Boolean(
+        this.body?.lastCancelledNavigationAt &&
+          Date.now() - this.body.lastCancelledNavigationAt < 10000,
+      );
+      if (
+        recentlyCancelled &&
+        (dispatched.domain === 'navigate' || dispatched.targetEvent === 'navigation.call')
+      ) {
+        console.log(
+          `[OffscreenAssistant] 🛑 Despacho "${dispatched.tool}" descartado tras cancelación reciente del usuario.`,
+        );
+        this.updateDisposition({
+          awaitingNavigationResult: false,
+          awaitingNavigationStartedUrl: undefined,
+        });
+      } else {
+        const pageLoadingTools = new Set([
+          'search',
+          'navigate',
+          'open_tab',
+          'back',
+          'forward',
+          'reload',
+          'click_element',
+        ]);
+        const startsPageLoad = pageLoadingTools.has(dispatched.tool);
+        this.updateDisposition({
+          pendingDispatcherCall: {
+            targetEvent: dispatched.targetEvent,
+            name: dispatched.name,
+            tool: dispatched.tool,
+            args: dispatched.args,
+            arguments: dispatched.arguments,
+            supported: dispatched.supported,
+            callId: dispatched.callId,
+          },
+          dispatcherCallEventId: (this.body?.dispatcherCallEventId ?? 0) + 1,
+          ...(startsPageLoad
+            ? {
+                awaitingNavigationResult: true,
+                awaitingNavigationSince: Date.now(),
+                awaitingNavigationStartedUrl:
+                  this.body?.navigationUrl ?? this.body?.lastNavigationChanged?.url,
+              }
+            : {
+                awaitingNavigationResult: false,
+                awaitingNavigationStartedUrl: undefined,
+              }),
+        });
+      }
     }
   }
 
@@ -2687,6 +3085,22 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         `[OffscreenAssistant] ⚠️ Error en Dispatcher (${err.operation ?? 'unknown'}):`,
         err.message,
       );
+      this.updateDisposition({
+        awaitingNavigationResult: false,
+        awaitingNavigationStartedUrl: undefined,
+      });
+    }
+  }
+
+  @onDispositionChanged<number>('navigationCancelEventId')
+  private onNavigationCancelEventIdChanged(eventId?: number): void {
+    const payload = this.body?.pendingNavigationCancelPayload;
+    if (eventId && payload) {
+      console.log('[OffscreenAssistant] 🛑 Enviando cancel_navigation hacia Navigation UCA...');
+      this.pulse(CommunicationSignalType.SET, {
+        event: 'navigation.call',
+        value: payload,
+      });
     }
   }
 
@@ -2711,6 +3125,11 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private handleWorkflowTurnReady(signal: Signal<WorkflowTurnReadyResult>): void {
     const result = signal?.value;
     if (result?.prompt) {
+      const waitInfo = this.isWaitingForNavigationLoad();
+      const useWaitPrompt = Boolean(this.body?.isPendingNavigationTurn && waitInfo.waiting);
+      const resolvedPrompt = useWaitPrompt
+        ? this.buildPendingNavigationWaitPrompt(result.userText ?? '', waitInfo)
+        : result.prompt;
       this.updateDisposition({
         workflowStateMachine: result.machine,
         assistantSession: this.resolveUpdatedAssistantSession({
@@ -2722,7 +3141,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         isFeedbackTurn: false,
         isTurnIntentPending: true,
         turnOriginWorkflowState: result.machine.current,
-        thoughtPrompt: result.prompt,
+        thoughtPrompt: resolvedPrompt,
         thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
       });
     }

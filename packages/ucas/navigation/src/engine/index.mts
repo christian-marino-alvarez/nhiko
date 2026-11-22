@@ -29,6 +29,7 @@ const NAVIGATION_SESSION_STORAGE_KEY = 'nhiko:navigation:session';
 import {
   SignalType,
   type NavigationBody,
+  type NavigationPendingLoad,
   type NavigationHistoryEntry,
   type NavigationTabSummary,
   type NavigationSession,
@@ -292,6 +293,10 @@ export class EngineNavigationUca extends BaseNavigationUca {
         title: entry.title ?? '',
         timestamp: entry.timestamp,
       }));
+    const pendingNavigation =
+      overrides.pendingNavigation !== undefined
+        ? overrides.pendingNavigation
+        : this.body?.pendingNavigation;
 
     return {
       sessionId: this.body?.sessionId ?? this.body?.lastSessionSnapshot?.sessionId ?? null,
@@ -310,9 +315,130 @@ export class EngineNavigationUca extends BaseNavigationUca {
       currentTitle: title,
       currentDomain: extractDomainFromUrl(url),
       tabStatus: overrides.tabStatus,
+      ...(pendingNavigation ? { pendingNavigation } : {}),
       openTabsCount: overrides.openTabsCount ?? openTabs.length,
       historyCount,
       timestamp,
+    };
+  }
+
+  private buildPendingNavigationStartPatch(params: {
+    tabId?: number;
+    url?: string;
+    tool: string;
+    createdNewTab?: boolean;
+  }): Partial<NavigationBody> {
+    const body = this.body ?? DEFAULT_NAVIGATION_BODY;
+    const now = Date.now();
+    const pendingNavigation: NavigationPendingLoad = {
+      active: true,
+      ...(typeof params.tabId === 'number' ? { tabId: params.tabId } : {}),
+      ...(params.url ? { url: params.url } : {}),
+      ...(body.currentUrl ? { previousUrl: body.currentUrl } : {}),
+      tool: params.tool,
+      ...(params.createdNewTab !== undefined ? { createdNewTab: params.createdNewTab } : {}),
+      startedAt: now,
+    };
+    const snapshot = this.buildSessionSnapshot(
+      {
+        activeTabId: params.tabId ?? body.activeTabId,
+        workingTabId: params.tabId ?? body.workingTabId ?? body.activeTabId,
+        activeWindowId: body.activeWindowId,
+        currentUrl: body.currentUrl,
+        currentTitle: body.currentTitle,
+        tabStatus: 'loading',
+        pendingNavigation,
+      },
+      body.history.length,
+      now,
+    );
+    return {
+      status: 'loading',
+      pendingNavigation,
+      cancelledNavigationAt: undefined,
+      cancelledTabId: undefined,
+      cancelledUrl: undefined,
+      lastSessionSnapshot: snapshot,
+    };
+  }
+
+  private buildCancelNavigationPatch(
+    extraPatch?: Partial<NavigationBody>,
+  ): Partial<NavigationBody> {
+    const body = this.body ?? DEFAULT_NAVIGATION_BODY;
+    const now = Date.now();
+    const pending = body.pendingNavigation;
+    const targetTabId =
+      pending?.tabId ?? this.getActiveWebTabId() ?? body.workingTabId ?? body.activeTabId;
+    const clearedPending: NavigationPendingLoad = {
+      active: false,
+      ...(typeof targetTabId === 'number' ? { tabId: targetTabId } : {}),
+      startedAt: now,
+    };
+    const nextTabs = body.openTabs.map((t: NavigationTabSummary) =>
+      typeof targetTabId === 'number' && t.tabId === targetTabId && t.status === 'loading'
+        ? { ...t, status: 'complete' }
+        : t,
+    );
+    const snapshot = this.buildSessionSnapshot(
+      {
+        activeTabId: body.activeTabId,
+        workingTabId: body.workingTabId ?? body.activeTabId,
+        activeWindowId: body.activeWindowId,
+        currentUrl: body.currentUrl,
+        currentTitle: body.currentTitle,
+        tabStatus: 'complete',
+        openTabs: this.getOpenWebTabs(nextTabs),
+        pendingNavigation: clearedPending,
+      },
+      body.history.length,
+      now,
+    );
+    const shouldCloseNewTab = Boolean(
+      pending?.active && pending?.createdNewTab && typeof pending?.tabId === 'number',
+    );
+    const shouldRevertExistingTab =
+      !shouldCloseNewTab &&
+      Boolean(pending?.active && typeof targetTabId === 'number') &&
+      Boolean(pending?.previousUrl && body.currentUrl && pending.previousUrl !== body.currentUrl) &&
+      pending?.tool !== 'back' &&
+      pending?.tool !== 'forward';
+    const nextSeq = (body.pendingEngineCommand?.sequenceId ?? 0) + 1;
+    const commandPatch: Partial<NavigationBody> =
+      shouldCloseNewTab && typeof pending?.tabId === 'number'
+        ? {
+            pendingEngineCommand: {
+              signal: 'tabs.remove',
+              payload: { tabIds: [pending.tabId] },
+              sequenceId: nextSeq,
+            },
+          }
+        : shouldRevertExistingTab && typeof targetTabId === 'number'
+          ? {
+              pendingEngineCommand: {
+                signal: 'tabs.go-back',
+                payload: { tabId: targetTabId },
+                sequenceId: nextSeq,
+              },
+            }
+          : {};
+
+    console.log(
+      `[NavWorkflow] 🛑 Cancelación de navegación ejecutada (tab=${targetTabId ?? 'none'}, closeNew=${shouldCloseNewTab}, goBack=${shouldRevertExistingTab}).`,
+    );
+
+    return {
+      ...extraPatch,
+      ...commandPatch,
+      openTabs: nextTabs,
+      status: 'complete',
+      pendingCreatedUrl: undefined,
+      pendingTabAction: undefined,
+      pendingNavigation: clearedPending,
+      cancelledNavigationAt: now,
+      cancelledTabId: targetTabId,
+      cancelledUrl: pending?.url ?? body.currentUrl,
+      lastSessionSnapshot: snapshot,
     };
   }
 
@@ -758,6 +884,14 @@ export class EngineNavigationUca extends BaseNavigationUca {
         (this.isWebTab({ url: resolvedUrl }) || Boolean(body.pendingCreatedUrl)) &&
         (summary.active || typeof body.workingTabId !== 'number');
       const safeWinId = this.resolvePreferredBrowserWindowId(summary.windowId, body);
+      const nextPendingNav =
+        body.pendingNavigation?.active && (summary.active || isWorkingWeb)
+          ? {
+              ...body.pendingNavigation,
+              tabId: tab.id,
+              ...(resolvedUrl && resolvedUrl !== 'about:blank' ? { url: resolvedUrl } : {}),
+            }
+          : body.pendingNavigation;
       this.updateDisposition({
         openTabs: [...filteredTabs, summary],
         ...(summary.active
@@ -769,6 +903,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
             }
           : {}),
         ...(isWorkingWeb ? { workingTabId: tab.id } : {}),
+        ...(nextPendingNav !== body.pendingNavigation ? { pendingNavigation: nextPendingNav } : {}),
         pendingCreatedUrl: undefined,
         lastOpenedTab: {
           tabId: tab.id,
@@ -1003,13 +1138,31 @@ export class EngineNavigationUca extends BaseNavigationUca {
             ]
           : body.openTabs;
 
+      const now = Date.now();
       const isComplete = resolvedStatus === 'complete';
       const fallbackTab = nextTabs.find((t: NavigationTabSummary) => t.tabId === tabId);
       const effectiveUrl = resolvedUrl ?? fallbackTab?.url;
       const effectiveTitle = resolvedTitle ?? fallbackTab?.title;
       const effectiveWinId = tab?.windowId ?? fallbackTab?.windowId ?? body.activeWindowId;
+      const isActiveOrWorkingTab =
+        tabId === body.workingTabId || tabId === body.activeTabId || Boolean(tab?.active);
+      const isWebOrPending =
+        !effectiveUrl ||
+        (!this.isInternalOrProtectedUrl(effectiveUrl) && this.isWebTab({ url: effectiveUrl }));
+      const isRecentCancellation = Boolean(
+        body.cancelledNavigationAt && now - body.cancelledNavigationAt < 1500,
+      );
+      const wasCancelledComplete =
+        isComplete &&
+        Boolean(
+          body.cancelledNavigationAt &&
+            now - body.cancelledNavigationAt < 8000 &&
+            (body.cancelledTabId === tabId ||
+              (body.cancelledUrl && effectiveUrl === body.cancelledUrl)),
+        );
       const isValidWebComplete =
         isComplete &&
+        !wasCancelledComplete &&
         Boolean(effectiveUrl) &&
         !this.isInternalOrProtectedUrl(effectiveUrl) &&
         this.isWebTab({ url: effectiveUrl });
@@ -1026,6 +1179,51 @@ export class EngineNavigationUca extends BaseNavigationUca {
           nextTabs,
         );
       } else {
+        const loadingPending: NavigationPendingLoad | undefined =
+          resolvedStatus === 'loading' &&
+          isActiveOrWorkingTab &&
+          isWebOrPending &&
+          !isRecentCancellation
+            ? {
+                active: true,
+                tabId,
+                ...(effectiveUrl ? { url: effectiveUrl } : {}),
+                ...(body.pendingNavigation?.previousUrl || body.currentUrl
+                  ? { previousUrl: body.pendingNavigation?.previousUrl ?? body.currentUrl }
+                  : {}),
+                tool: body.pendingNavigation?.tool ?? 'navigation',
+                createdNewTab: body.pendingNavigation?.createdNewTab ?? false,
+                startedAt: body.pendingNavigation?.startedAt ?? now,
+              }
+            : undefined;
+        const shouldClearPending =
+          isComplete &&
+          Boolean(body.pendingNavigation?.active) &&
+          (body.pendingNavigation?.tabId === tabId ||
+            !body.pendingNavigation?.tabId ||
+            isActiveOrWorkingTab);
+        const clearedPending: NavigationPendingLoad | undefined = shouldClearPending
+          ? { active: false, tabId, startedAt: now }
+          : undefined;
+        const nextPending = loadingPending ?? clearedPending;
+        const snapshotOverride = nextPending
+          ? {
+              lastSessionSnapshot: this.buildSessionSnapshot(
+                {
+                  activeTabId: body.activeTabId,
+                  workingTabId: body.workingTabId ?? body.activeTabId,
+                  activeWindowId: body.activeWindowId,
+                  currentUrl: body.currentUrl,
+                  currentTitle: body.currentTitle,
+                  tabStatus: loadingPending ? 'loading' : 'complete',
+                  openTabs: this.getOpenWebTabs(nextTabs),
+                  pendingNavigation: nextPending,
+                },
+                body.history.length,
+                now,
+              ),
+            }
+          : {};
         const changedPatch =
           isValidWebComplete && effectiveUrl
             ? this.buildCompletedChangedPatch(
@@ -1033,7 +1231,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
                 effectiveWinId,
                 effectiveUrl,
                 effectiveTitle,
-                Date.now(),
+                now,
               )
             : {};
         const clearedMisclassifiedPip =
@@ -1043,6 +1241,8 @@ export class EngineNavigationUca extends BaseNavigationUca {
         this.updateDisposition({
           openTabs: nextTabs,
           status: resolvedStatus === 'loading' ? 'loading' : isComplete ? 'complete' : body.status,
+          ...(nextPending ? { pendingNavigation: nextPending } : {}),
+          ...snapshotOverride,
           ...(clearedMisclassifiedPip
             ? { pipWindowId: undefined, pipTabId: undefined, lastNormalWindowId: effectiveWinId }
             : {}),
@@ -1082,6 +1282,12 @@ export class EngineNavigationUca extends BaseNavigationUca {
           (t: NavigationTabSummary) => t.tabId === (nextWorkingTabId ?? nextActiveTabId),
         ) ?? fallbackWebTab;
       const now = Date.now();
+      const closedWasActiveOrWorking = body.activeTabId === tabId || body.workingTabId === tabId;
+      const clearedPending =
+        body.pendingNavigation?.active &&
+        (body.pendingNavigation.tabId === tabId || closedWasActiveOrWorking || webTabs.length === 0)
+          ? { active: false, tabId, startedAt: now }
+          : undefined;
       const snapshot = this.buildSessionSnapshot(
         {
           activeTabId: effectiveTab?.tabId,
@@ -1096,12 +1302,11 @@ export class EngineNavigationUca extends BaseNavigationUca {
             : undefined,
           openTabs: this.getOpenWebTabs(nextTabs),
           openTabsCount: webTabs.length,
+          ...(clearedPending ? { pendingNavigation: clearedPending } : {}),
         },
         body.history.length,
         now,
       );
-
-      const closedWasActiveOrWorking = body.activeTabId === tabId || body.workingTabId === tabId;
 
       this.updateDisposition({
         openTabs: nextTabs,
@@ -1110,6 +1315,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
         currentUrl: snapshot.currentUrl,
         currentTitle: snapshot.currentTitle,
         currentDomain: snapshot.currentDomain,
+        ...(clearedPending ? { pendingNavigation: clearedPending } : {}),
         lastSessionSnapshot: snapshot,
         ...(closedWasActiveOrWorking
           ? {
@@ -1346,6 +1552,15 @@ export class EngineNavigationUca extends BaseNavigationUca {
     const resolvedActiveTabId = isActiveTab ? tabId : body.activeTabId;
     const effectiveCurrentUrl = isActiveTab ? url : body.currentUrl;
     const effectiveCurrentTitle = isActiveTab ? title : body.currentTitle;
+    const shouldClearPending =
+      Boolean(body.pendingNavigation?.active) &&
+      (isActiveTab ||
+        !body.pendingNavigation?.tabId ||
+        body.pendingNavigation?.tabId === tabId ||
+        body.pendingNavigation?.url === url);
+    const clearedPending: NavigationPendingLoad | undefined = shouldClearPending
+      ? { active: false, tabId, startedAt: now }
+      : undefined;
     const sessionSnapshot = this.buildSessionSnapshot(
       {
         activeTabId: resolvedActiveTabId,
@@ -1356,6 +1571,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
         tabStatus: 'complete',
         openTabs: webTabs,
         openTabsCount: Math.max(1, webTabs.length),
+        ...(clearedPending ? { pendingNavigation: clearedPending } : {}),
       },
       capped.length,
       now,
@@ -1375,6 +1591,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
       openTabs: tabsList,
       history: capped,
       status: 'complete',
+      ...(clearedPending ? { pendingNavigation: clearedPending } : {}),
       ...(typeof resolvedWorkingTabId === 'number' ? { workingTabId: resolvedWorkingTabId } : {}),
       ...(typeof resolvedActiveTabId === 'number' ? { activeTabId: resolvedActiveTabId } : {}),
       currentUrl: sessionSnapshot.currentUrl,
@@ -1468,6 +1685,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
     explicitTabId?: number,
     newTab?: boolean,
     extraPatch?: Partial<NavigationBody>,
+    toolName: string = 'navigate',
   ): void {
     let targetTabId: number | undefined;
     if (typeof explicitTabId === 'number') {
@@ -1481,12 +1699,19 @@ export class EngineNavigationUca extends BaseNavigationUca {
     const nextSequence = (this.body?.pendingTabAction?.sequenceId ?? 0) + 1;
     const isUpdate = typeof targetTabId === 'number';
     const focusPatch = this.buildWindowFocusPatch(targetTabId);
+    const pendingPatch = this.buildPendingNavigationStartPatch({
+      tabId: targetTabId,
+      url,
+      tool: toolName,
+      createdNewTab: !isUpdate,
+    });
     const now = Date.now();
     this.updateDisposition(
       isUpdate
         ? {
             ...extraPatch,
             ...focusPatch,
+            ...pendingPatch,
             lastProgrammaticTabActionAt: now,
             lastProgrammaticTabId: targetTabId,
             pendingTabAction: {
@@ -1500,6 +1725,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
         : {
             ...extraPatch,
             ...focusPatch,
+            ...pendingPatch,
             lastProgrammaticTabActionAt: now,
             lastProgrammaticTabId: undefined,
             pendingCreatedUrl: url,
@@ -1562,7 +1788,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
       const fullQuery = this.buildDeduplicatedSearchQuery(query, location, portal);
       const baseEngine = engineUrl ?? DEFAULT_SEARCH_ENGINE_URL;
       const searchUrl = `${baseEngine}${encodeURIComponent(fullQuery)}`;
-      this.navigateOrCreateTab(searchUrl, undefined, newTab);
+      this.navigateOrCreateTab(searchUrl, undefined, newTab, undefined, 'search');
     } else {
       this.reportError('search', parsed.error.message);
     }
@@ -1573,7 +1799,11 @@ export class EngineNavigationUca extends BaseNavigationUca {
     if (parsed.success) {
       const tabId = this.resolveTargetWebTabId(parsed.data.tabId);
       if (typeof tabId === 'number') {
-        this.queueEngineCommand('tabs.go-back', { tabId });
+        this.queueEngineCommand(
+          'tabs.go-back',
+          { tabId },
+          this.buildPendingNavigationStartPatch({ tabId, tool: 'back', createdNewTab: false }),
+        );
       }
     } else {
       this.reportError('back', parsed.error.message);
@@ -1585,7 +1815,11 @@ export class EngineNavigationUca extends BaseNavigationUca {
     if (parsed.success) {
       const tabId = this.resolveTargetWebTabId(parsed.data.tabId);
       if (typeof tabId === 'number') {
-        this.queueEngineCommand('tabs.go-forward', { tabId });
+        this.queueEngineCommand(
+          'tabs.go-forward',
+          { tabId },
+          this.buildPendingNavigationStartPatch({ tabId, tool: 'forward', createdNewTab: false }),
+        );
       }
     } else {
       this.reportError('forward', parsed.error.message);
@@ -1597,12 +1831,16 @@ export class EngineNavigationUca extends BaseNavigationUca {
     if (parsed.success) {
       const tabId = this.resolveTargetWebTabId(parsed.data.tabId);
       if (typeof tabId === 'number') {
-        this.queueEngineCommand('tabs.reload', {
-          tabId,
-          ...(typeof parsed.data.bypassCache === 'boolean'
-            ? { bypassCache: parsed.data.bypassCache }
-            : {}),
-        });
+        this.queueEngineCommand(
+          'tabs.reload',
+          {
+            tabId,
+            ...(typeof parsed.data.bypassCache === 'boolean'
+              ? { bypassCache: parsed.data.bypassCache }
+              : {}),
+          },
+          this.buildPendingNavigationStartPatch({ tabId, tool: 'reload', createdNewTab: false }),
+        );
       }
     } else {
       this.reportError('reload', parsed.error.message);
@@ -1700,6 +1938,13 @@ export class EngineNavigationUca extends BaseNavigationUca {
     } else {
       patch = {
         ...extraPatch,
+        ...(active && normalizedUrl
+          ? this.buildPendingNavigationStartPatch({
+              url: normalizedUrl,
+              tool: 'open_tab',
+              createdNewTab: true,
+            })
+          : {}),
         ...(active
           ? {
               ...this.buildWindowFocusPatch(),
@@ -2130,6 +2375,8 @@ export class EngineNavigationUca extends BaseNavigationUca {
         tool === 'reload' ||
         tool === 'close_tab' ||
         tool === 'close' ||
+        tool === 'cancel_navigation' ||
+        tool === 'cancel' ||
         tool === 'focus' ||
         tool === 'duplicate_tab' ||
         tool === 'move_tab' ||
@@ -2172,6 +2419,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
               params.tabId as number | undefined,
               params.newTab as boolean | undefined,
               callPatch,
+              tool,
             );
           } else {
             this.updateDisposition({
@@ -2193,6 +2441,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
               undefined,
               params.newTab as boolean | undefined,
               callPatch,
+              'search',
             );
           } else {
             this.updateDisposition({
@@ -2200,15 +2449,23 @@ export class EngineNavigationUca extends BaseNavigationUca {
               lastError: { operation: 'search', message: 'Se requiere un texto de búsqueda en query.' },
             });
           }
+        } else if (tool === 'cancel_navigation' || tool === 'cancel') {
+          this.updateDisposition(this.buildCancelNavigationPatch(callPatch));
         } else if (tool === 'back') {
           const tabId = this.resolveTargetWebTabId(params.tabId as number | undefined);
           if (typeof tabId === 'number') {
-            this.queueEngineCommand('tabs.go-back', { tabId }, callPatch);
+            this.queueEngineCommand('tabs.go-back', { tabId }, {
+              ...callPatch,
+              ...this.buildPendingNavigationStartPatch({ tabId, tool: 'back', createdNewTab: false }),
+            });
           }
         } else if (tool === 'forward') {
           const tabId = this.resolveTargetWebTabId(params.tabId as number | undefined);
           if (typeof tabId === 'number') {
-            this.queueEngineCommand('tabs.go-forward', { tabId }, callPatch);
+            this.queueEngineCommand('tabs.go-forward', { tabId }, {
+              ...callPatch,
+              ...this.buildPendingNavigationStartPatch({ tabId, tool: 'forward', createdNewTab: false }),
+            });
           }
         } else if (tool === 'reload') {
           const tabId = this.resolveTargetWebTabId(params.tabId as number | undefined);
@@ -2219,7 +2476,10 @@ export class EngineNavigationUca extends BaseNavigationUca {
                 tabId,
                 ...(typeof params.bypassCache === 'boolean' ? { bypassCache: params.bypassCache } : {}),
               },
-              callPatch,
+              {
+                ...callPatch,
+                ...this.buildPendingNavigationStartPatch({ tabId, tool: 'reload', createdNewTab: false }),
+              },
             );
           }
         } else if (tool === 'close_tab' || tool === 'close') {

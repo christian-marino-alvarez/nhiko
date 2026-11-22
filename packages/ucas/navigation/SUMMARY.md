@@ -8,10 +8,10 @@
 - **Catalogs**:
   - En Engine: `EngineTabs` (`@nhiko/capability-tabs/engine`), `EngineWindows` (`@nhiko/capability-windows/engine`), `Communication` (`@nhiko/capability-communication/engine`), `EngineStorage` (`@nhiko/capability-storage/engine`)
   - En Offscreen: `Communication` (`@nhiko/capability-communication/engine/offscreen`) — espejo ligero sin LLM
-- **AIM**: Ejecutor determinista puro del dominio de navegación web multi-pestaña (1 o N pestañas) y custodio del objeto de sesión de navegación (`NavigationSession` con `status`: `'idle' | 'onsearch' | 'onpage'`, `tabId`, `windowId`, `url`, `title`, `domSessionId`, `openTabs?: NavigationTabSummary[]`, `history: [{ url, title, timestamp }]`, `workingTabId`, persistido en `chrome.storage.local` bajo `'nhiko:navigation:session'`).
+- **AIM**: Ejecutor determinista puro del dominio de navegación web multi-pestaña (1 o N pestañas) y custodio del objeto de sesión de navegación (`NavigationSession` con `status`: `'idle' | 'onsearch' | 'onpage'`, `tabId`, `windowId`, `url`, `title`, `domSessionId`, `pendingNavigation?: NavigationPendingLoad`, `openTabs?: NavigationTabSummary[]`, `history: [{ url, title, timestamp }]`, `workingTabId`, persistido en `chrome.storage.local` bajo `'nhiko:navigation:session'`).
 
 ## Interfaz Rica de Navegación (`SignalType` & `DEFAULT_NAVIGATION_TOOLS`)
-Catálogo estándar WebMCP `{ name, description, inputSchema, annotations }` (13 herramientas en `es` / `en`):
+Catálogo estándar WebMCP `{ name, description, inputSchema, annotations }` (13 herramientas en `es` / `en`) más comando interno de cancelación de espera (`cancel_navigation` vía `navigation.call`):
 1. `navigate` (`navigation.navigate`): Cargar URL o portal conocido (`KNOWN_REAL_ESTATE_PORTAL_URLS`) en la pestaña de trabajo o nueva pestaña.
 2. `search` (`navigation.search`): Buscar en la web combinando `query`, `location` y `portal`.
 3. `open_tab` (`navigation.open`): Abrir 1 o N pestañas independientes (`active: boolean`, `true` por defecto o `false` para pestañas secundarias de comparación sin secuestrar `workingTabId` ni emitir `navigation.changed` en segundo plano) o enfocar existente sin recargar su URL.

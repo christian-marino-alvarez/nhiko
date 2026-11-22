@@ -103,6 +103,7 @@ export interface AssistantBody {
   summarizeRequestId?: number;
   pendingSummarizeText?: string;
   pendingQuotaRotate?: boolean;
+  lastQuotaRotateAt?: number;
   summaryInjectRequestId?: number;
   pendingSummaryInject?: boolean;
   thinkRequestId?: number;
@@ -117,6 +118,11 @@ export interface AssistantBody {
   thoughtPrompt?: string;
   thoughtResult?: string;
   isFeedbackTurn?: boolean;
+  isPendingNavigationTurn?: boolean;
+  pendingNavigationNotes?: string[];
+  pendingNavigationCancelPayload?: Record<string, unknown> | null;
+  navigationCancelEventId?: number;
+  lastCancelledNavigationAt?: number;
   lastFinalizedUserText?: string | null;
   pendingAbortedUserText?: string | null;
   typedText?: string;

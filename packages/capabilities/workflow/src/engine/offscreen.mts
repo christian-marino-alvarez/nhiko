@@ -118,7 +118,7 @@ export class OffscreenWorkflow extends Capability<WorkflowBody> {
   private resolveCurrentMachine(): WorkflowStateMachine {
     return (
       this.body?.machine ?? {
-        current: 'analize',
+        current: 'speak',
         states: DEFAULT_WORKFLOW_STATES,
       }
     );

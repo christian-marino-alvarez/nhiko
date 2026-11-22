@@ -29,6 +29,16 @@ export const navigationSessionHistoryItemSchema = z.object({
   timestamp: z.number(),
 });
 
+export const navigationPendingLoadSchema = z.object({
+  active: z.boolean(),
+  tabId: z.number().int().optional(),
+  url: z.string().optional(),
+  previousUrl: z.string().optional(),
+  tool: z.string().optional(),
+  createdNewTab: z.boolean().optional(),
+  startedAt: z.number(),
+});
+
 export const navigationSessionSchema = z.object({
   sessionId: z.string().nullable().optional(),
   status: navigationSessionStatusSchema,
@@ -46,6 +56,7 @@ export const navigationSessionSchema = z.object({
   currentTitle: z.string().optional(),
   currentDomain: z.string().optional(),
   tabStatus: z.enum(['loading', 'complete']).optional(),
+  pendingNavigation: navigationPendingLoadSchema.optional(),
   openTabsCount: z.number().int(),
   historyCount: z.number().int(),
   timestamp: z.number(),
@@ -147,6 +158,10 @@ export const navigationBodySchema = z.object({
   windowLifecycleSyncAt: z.number().optional(),
   windowLifecycleSyncId: z.number().optional(),
   pendingCreatedUrl: z.string().optional(),
+  pendingNavigation: navigationPendingLoadSchema.optional(),
+  cancelledNavigationAt: z.number().optional(),
+  cancelledTabId: z.number().int().optional(),
+  cancelledUrl: z.string().optional(),
   lastOpenedTab: navigationOpenedSchema.optional(),
   pendingTabAction: z
     .object({

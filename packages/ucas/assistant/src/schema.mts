@@ -402,7 +402,7 @@ export function buildAssistantResponseJsonSchema(
       chat: {
         type: 'string',
         description:
-          'Reflejo visual breve en 1-2 líneas del mismo mensaje de speech, sin viñetas ni claves JSON; escribe cifras en dígitos solo si ya aparecen en speech y nunca inventes precios ni números',
+          'Texto visual breve en español en 1-2 frases alineado con speech para mostrar en pantalla (siempre palabras reales, nunca "0" ni números sueltos)',
       },
       state: stateObjectSchema,
       requirements: {
@@ -416,7 +416,7 @@ export function buildAssistantResponseJsonSchema(
               { type: 'string', enum: ['buy', 'rent', 'new_build', 'investment'] },
             ],
             description:
-              'Use null unless explicitly stated. ONLY use "rent" if the user explicitly mentions renting (alquiler/alquilar); NEVER default to "rent". Use "buy" for purchasing (compra/comprar or high purchase budget), "new_build" only for explicit new-build operation, "investment" for investing.',
+              'Use null unless explicitly stated. ONLY use "rent" if the user explicitly mentions renting (alquiler/alquilar); NEVER default to "rent" on purchases or new_build. Use "buy" for purchasing (compra/comprar or purchase budget), "new_build" only for explicit new-build operation, "investment" for investing.',
           },
           buildingType: {
             anyOf: [
@@ -445,7 +445,8 @@ export function buildAssistantResponseJsonSchema(
           },
           maxPrice: {
             anyOf: [{ type: 'null' }, { type: 'number' }],
-            description: 'Presupuesto máximo en euros solo si lo menciona, o null si no se menciona',
+            description:
+              'Presupuesto máximo en euros elegido por el usuario (> 0), o null si no lo menciona; NUNCA pongas importes negados o descartados (p. ej. "no de un millón")',
           },
           minRooms: {
             anyOf: [{ type: 'null' }, { type: 'number' }],
@@ -461,7 +462,8 @@ export function buildAssistantResponseJsonSchema(
           },
           minFloor: {
             anyOf: [{ type: 'null' }, { type: 'number' }],
-            description: 'Altura mínima de planta, o null si no se menciona',
+            description:
+              'Altura mínima de planta entera (>= 1) SOLO si el usuario pide altura de planta; si no pide altura usa null sin inventar número',
           },
           mustHave: {
             type: 'array',
@@ -644,6 +646,61 @@ export const ASSISTANT_FEEDBACK_JSON_SCHEMA: Record<string, unknown> = {
     },
   },
   required: ['sessionId', 'speech', 'chat', 'timestamp'],
+  additionalProperties: false,
+};
+
+/**
+ * Compact structured response schema when user speaks while Navigation has a page load pending.
+ * Keeps `state` minimal (`pending` to keep waiting vs `blocked` + `transition: 'speak'` to cancel wait).
+ */
+export const ASSISTANT_PENDING_NAVIGATION_JSON_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  properties: {
+    sessionId: {
+      type: 'string',
+      description: 'El mismo sessionId recibido en [ESPERA ACTIVA]',
+    },
+    speech: {
+      type: 'string',
+      description:
+        'Locución breve pidiendo esperar un momento mientras carga la página, o confirmando cancelación si la pidió el usuario',
+    },
+    chat: {
+      type: 'string',
+      description:
+        'Texto breve en español alineado con speech para mostrar en pantalla (siempre palabras reales, nunca "0")',
+    },
+    state: {
+      type: 'object',
+      properties: {
+        name: {
+          type: 'string',
+          enum: ['navigate'],
+          description: 'Estado actual durante la espera de navegación',
+        },
+        status: {
+          type: 'string',
+          enum: ['pending', 'blocked'],
+          description: '"pending" para seguir esperando carga; "blocked" ÚNICAMENTE si el usuario pide cancelar o anular la búsqueda/carga',
+        },
+        transitionAvailable: {
+          type: 'boolean',
+          description: 'false mientras seguimos esperando carga; true ÚNICAMENTE si el usuario pide cancelar o anular',
+        },
+        transition: {
+          anyOf: [{ type: 'string', enum: ['speak'] }, { type: 'null' }],
+          description: 'null para seguir esperando; "speak" ÚNICAMENTE si el usuario pide cancelar o anular la búsqueda/carga',
+        },
+      },
+      required: ['name', 'status', 'transitionAvailable', 'transition'],
+      additionalProperties: false,
+    },
+    timestamp: {
+      type: 'number',
+      description: 'Marca de tiempo numérica del turno',
+    },
+  },
+  required: ['sessionId', 'speech', 'chat', 'state', 'timestamp'],
   additionalProperties: false,
 };
 
