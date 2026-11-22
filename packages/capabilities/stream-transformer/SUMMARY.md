@@ -17,7 +17,9 @@
 - `SignalType.TRANSFORM` = `"stream-transformer.transform"`: Procesa y normaliza un `ReadableStream<string>` completo.
 
 ### Outputs:
-- `SignalType.TRANSFORMED` = `"stream-transformer.transformed"`: Emite estrictamente 1 pulso (`1 Handler = 1 Pulso`, sin `updateDisposition` dual) con el `ReadableStream<string>` continuo de deltas directos leídos del stream nativo del LLM (sin heurísticos de `startsWith` ni cortes por `hasRepetitionLoop`), junto con la demultiplexación incremental `{ stream, speechStream, chatStream, actions, intent, streamId }`.
+- `SignalType.TRANSFORMED` = `"stream-transformer.transformed"`: Emite estrictamente 1 pulso vía `@onDispositionChanged('transformedEventId')` con `{ stream, speechStream, chatStream, streamId }` (sin promesas ni heurísticos de corte).
+- `SignalType.INTENT` = `"stream-transformer.intent"`: Pulso emitido reactivamente al resolverse internamente `demux.intentPromise` (`{ purpose, context, workflowState?, state?, requirements? }`).
+- `SignalType.ACTIONS` = `"stream-transformer.actions"`: Pulso emitido reactivamente al resolverse internamente `demux.actionsPromise` (`{ actions, streamId }`).
 - `SignalType.ERROR` = `"stream-transformer.error"`: Notifica errores en el procesamiento del stream.
 
 ## Helper Functions & Web Streams

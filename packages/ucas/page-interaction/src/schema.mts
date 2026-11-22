@@ -36,14 +36,17 @@ export const pageInteractionErrorSchema = z.object({
   message: z.string(),
 });
 
+export const webMcpToolAnnotationsSchema = z.object({
+  readOnlyHint: z.boolean().optional(),
+  consequentialHint: z.boolean().optional(),
+  untrustedContentHint: z.boolean().optional(),
+});
+
 export const pageInteractionToolDefinitionSchema = z.object({
-  name: z.string().min(1),
-  description: z.string().min(1),
-  inputSchema: z.record(z.string(), z.unknown()),
-  parameters: z.record(z.string(), z.string()),
-  context: z.string().min(1),
-  intention: z.string().min(1),
-  proposito: z.string().min(1),
+  name: z.string().min(1).describe('WebMCP tool identifier in snake_case'),
+  description: z.string().min(1).describe('Concise operational description for the agent'),
+  inputSchema: z.record(z.string(), z.unknown()).describe('Strict JSON Schema of input parameters (WebMCP)'),
+  annotations: webMcpToolAnnotationsSchema.describe('WebMCP safety and side-effect hints'),
 });
 
 export const pageInteractionBodySchema = z.object({

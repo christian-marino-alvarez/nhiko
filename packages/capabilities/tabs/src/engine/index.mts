@@ -21,6 +21,7 @@ import {
   type DiscardTab,
   type GroupTab,
   type UngroupTab,
+  type CaptureVisibleTab,
   type TabsError,
 } from '../types.mts';
 import {
@@ -39,6 +40,7 @@ import {
   discardTabSchema,
   groupTabSchema,
   ungroupTabSchema,
+  captureVisibleTabSchema,
   tabSchema,
   tabRemovedResultSchema,
   tabReloadedResultSchema,
@@ -46,6 +48,7 @@ import {
   tabHighlightedResultSchema,
   tabGroupedResultSchema,
   tabUngroupedResultSchema,
+  capturedVisibleTabResultSchema,
   tabsErrorSchema,
   tabOnUpdatedEventSchema,
   tabOnMovedEventSchema,
@@ -92,6 +95,7 @@ export class EngineTabs extends Tabs {
       SignalType.DISCARD,
       SignalType.GROUP,
       SignalType.UNGROUP,
+      SignalType.CAPTURE_VISIBLE,
     ],
     inputs: [
       {
@@ -199,6 +203,13 @@ export class EngineTabs extends Tabs {
         description: 'Desagrupar una o varias pestañas',
         handler: EngineTabs.prototype.handleUngroup,
       },
+      {
+        signal: SignalType.CAPTURE_VISIBLE,
+        type: DataType.CAPTURE_VISIBLE_PAYLOAD,
+        schema: captureVisibleTabSchema,
+        description: 'Capturar área visible de pestaña activa (chrome.tabs.captureVisibleTab)',
+        handler: EngineTabs.prototype.handleCaptureVisible,
+      },
     ],
     outputs: [
       {
@@ -288,6 +299,12 @@ export class EngineTabs extends Tabs {
         type: DataType.UNGROUPED_RESULT,
         schema: tabUngroupedResultSchema,
         description: 'Confirmación de pestañas desagrupadas',
+      },
+      {
+        signal: SignalType.CAPTURED_VISIBLE,
+        type: DataType.CAPTURED_VISIBLE_RESULT,
+        schema: capturedVisibleTabResultSchema,
+        description: 'Captura visual en data URL de pestaña visible',
       },
       {
         signal: SignalType.ERROR,
@@ -718,6 +735,30 @@ export class EngineTabs extends Tabs {
       } catch (err) {
         this.pulseError('ungroup', err);
       }
+    }
+  }
+
+  private async handleCaptureVisible(signal: Signal): Promise<void> {
+    const payload = this.extractPayload<CaptureVisibleTab>(signal.value) ?? {};
+    try {
+      const api = extensionApi();
+      const captureOptions = {
+        format: payload.format ?? ('jpeg' as const),
+        ...(typeof payload.quality === 'number' ? { quality: payload.quality } : {}),
+      };
+      const dataUrl =
+        typeof payload.windowId === 'number' && payload.windowId > 0
+          ? await api.tabs.captureVisibleTab(payload.windowId, captureOptions)
+          : await api.tabs.captureVisibleTab(captureOptions);
+      this.pulse(SignalType.CAPTURED_VISIBLE, {
+        dataUrl,
+        ...(typeof payload.windowId === 'number' ? { windowId: payload.windowId } : {}),
+        ...(typeof payload.tabId === 'number' ? { tabId: payload.tabId } : {}),
+        ...(payload.url ? { url: payload.url } : {}),
+        ...(payload.requestId ? { requestId: payload.requestId } : {}),
+      });
+    } catch (err) {
+      this.pulseError('captureVisible', err, payload.tabId);
     }
   }
 }

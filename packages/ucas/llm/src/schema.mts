@@ -204,8 +204,6 @@ export const llmStreamedResultSchema = z.object({
   stream: z.custom<ReadableStream<string>>(),
   speechStream: z.custom<ReadableStream<string>>().optional(),
   chatStream: z.custom<ReadableStream<string>>().optional(),
-  actions: z.custom<Promise<any[]>>().optional(),
-  intent: z.custom<Promise<any>>().optional(),
 });
 
 export const llmIntentResultSchema = z.object({
@@ -219,6 +217,7 @@ export const llmIntentResultSchema = z.object({
       transition: z.enum(['analize', 'speak', 'navigate', 'interaction']).nullable(),
     })
     .optional(),
+  requirements: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const llmToolCallResultSchema = z.object({

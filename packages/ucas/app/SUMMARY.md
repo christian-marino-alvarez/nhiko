@@ -79,6 +79,7 @@
 - `RuntimeSignalType.OPEN_PAGE` (`"runtime.open-page"`): Opens `app/pages/index.html` on first install / icon click
 - `CommunicationSignalType.GET` (`"communication.get"`): Emitted in `onReady()` by Engine to request current persisted `browser.online` state
 - `CommunicationSignalType.SET` (`"communication.set"`): Emitted by Engine/Page to persist `browser.online` state across execution scopes via Session Storage bridge
+- `CommunicationSignalType.GET` (`"communication.get"`): Emitted in `PageAppUca` (`@onDispositionPresent('browser')`) to hydrate cached `'user-data.snapshot'` on page initialization
 - `BrowserSignalType.DETECT` (`"browser.detect"`): Requests immediate browser snapshot in `onReady()`
 - `onboarding.render`: Pulso para renderizar la bienvenida
 - `setup.render`: Pulso para renderizar la configuración

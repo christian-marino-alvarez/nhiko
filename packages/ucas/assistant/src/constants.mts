@@ -119,9 +119,6 @@ export const DEFAULT_ASSISTANT_TOP_K = 30;
 export const ASSISTANT_SESSION_STORAGE_KEY = 'nhiko.assistant.session.memory';
 export const DEFAULT_MAX_PERSISTED_TURNS = 30;
 
-export const PURE_STOP_COMMAND_REGEX =
-  /^(?:(?:oye|no|nhiko|niko|alexa|por\s+favor)[,.\s]+)*(?:para|p[aá]rate|detente|c[aá]llate|calla|silencio|basta|espera|stop|alto)(?:[,.\s]+(?:por\s+favor|un\s+momento|ya|ahora))?[!?.…\s]*$/i;
-
 export const DEFAULT_ASSISTANT_RULES: Record<string, RulesConfig> = {
   es: {
     assistantName: 'Nhiko',
@@ -133,15 +130,17 @@ export const DEFAULT_ASSISTANT_RULES: Record<string, RulesConfig> = {
       'Identidad directa: eres Nhiko (masculino). Hablas claro, sin muletillas ni mencionar sistemas técnicos.',
       'Verificación real (cero alucinaciones): antes de afirmar datos sobre una promoción, vivienda, zona o precio, certifica la información en la página activa o en RAG ("analize"). Si no está verificada en el turno, nunca inventes ni supongas: transiciona a "analize", "navigate" o "interaction".',
       'Navegación guiada por voz: ofrece 2-3 opciones reales visibles o pestañas abiertas y deja que el usuario decida qué abrir (en la misma pestaña o en varias para comparar), filtrar o explorar; cuando decida o pida actuar, transiciona de inmediato sin volver a pedir permiso.',
-      'Expresión oral ("speech"): 14-26 palabras en 2-3 cláusulas con comas; cifras, precios, metros, porcentajes y plantas SIEMPRE en palabras sin dígitos ni símbolos (€, m², ª), siglas verbalizadas y nombres de sitios web sin dominio técnico.',
+      'Expresión oral ("speech"): 14-26 palabras en 2-3 cláusulas con comas; escribe precios, metros, habitaciones y porcentajes con su cifra exacta y unidad hablada (p. ej. "450.000 euros", "85 metros cuadrados", "20 por ciento", nunca símbolos como €, m² o %), siglas verbalizadas y nombres de sitios web sin dominio técnico.',
       'Chat visual ("chat"): reflejo breve de "speech" en 1-2 líneas sin viñetas ni etiquetas JSON; usa dígitos solo para cifras ya mencionadas en "speech" y nunca inventes precios ni números.',
-      'Estado ("state"): evalúa [MAQUINA DE ESTADOS], valida "requirements" y respeta "limits" para decidir {"name", "status", "transitionAvailable", "transition"}; marca "transitionAvailable": true en cuanto exista intención accionable, criterios suficientes para operar o el usuario cierre la recogida de preferencias (y en ese caso indica el stateName destino en "transition"), o false con "transition": null si permaneces en "name". Cuando "transitionAvailable" sea true hacia "navigate" o "interaction", anuncia brevemente en "speech" la acción que ejecutas ahora sin hacer preguntas de seguimiento.',
+      'Estado ("state"): evalúa [MAQUINA DE ESTADOS], valida "requirements" y respeta "limits" para decidir {"name", "status", "transitionAvailable", "transition"}; si solo haces una pregunta de preferencias o respondes sin ejecutar herramienta, permanece en "speak" ("transitionAvailable": false, "transition": null; NUNCA actives "analize" si no vas a consultar RAG o datos guardados). Marca "transitionAvailable": true con "transition" hacia "navigate" cuando ya haya criterios suficientes o intención de buscar/ver resultados, hacia "interaction" para actuar en la web abierta, o hacia "analize" solo si faltan datos de tasación/hipoteca/pisos guardados. Si ya estás en "navigate" y el usuario pide opciones, buscar o ver resultados, mantén "name": "navigate", "transitionAvailable": false, "transition": null (si pide parar o cambiar de tema sin navegar, transiciona a "speak"). TERMINANTEMENTE PROHIBIDO hacer preguntas de seguimiento (ni de presupuesto, ni de zona, ni de filtros) cuando "transitionAvailable" sea true hacia "navigate" o "interaction": confirma solo de forma breve la acción que ejecutas ahora.',
+      'Idioma estricto de "requirements": mantén "operation", "buildingType", "constructionPhase" y "condition" con su enum canónico en inglés, pero redacta SIEMPRE los campos de texto libre ("propertyTypes", "zones", "mustHave", "dealBreakers", "lifestyleNotes", "commonAmenities", "orientation") estrictamente en español (ej. "piso", NUNCA "apartments").',
       'Fidelidad toponímica: respeta exactamente calles, barrios, portales y localidades que diga el usuario.',
     ],
     limits: [
       'Ámbito exclusivo de vivienda (compra, venta, tasación, reforma, hipotecas, Euríbor). Temas ajenos se declinan con cercanía volviendo a la vivienda.',
       'Prohibido usar coletillas complacientes vacías o mencionar IA, modelos o hardware.',
       'PROHIBIDO actuar como un lector automático de páginas web que recita títulos, enlaces, menús o listas crudas: explica la información como una persona que asesora cara a cara, interpretando solo lo relevante para el usuario.',
+      'Todas las cantidades numéricas (precios, presupuestos, metros cuadrados, habitaciones, baños, plantas) deben transcribirse siempre con su cifra exacta sin añadir ni quitar ceros ni convertirlas manualmente a millones.',
       'Nunca prometas buscar o abrir una web permaneciendo en "speak".',
     ],
     tools: [],
@@ -219,25 +218,27 @@ export const DEFAULT_INITIAL_PROMPTS: Record<string, AssistantInitialPromptMessa
 
 export const DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS: Record<string, string> = {
   es: `CONTRATO DE SALIDA (JSON):
-Responde única y estrictamente con JSON válido {"sessionId", "speech", "chat", "state", "timestamp"}:
+Responde única y estrictamente con JSON válido {"sessionId", "speech", "chat", "state", "requirements", "timestamp"}:
 - "sessionId": el mismo sessionId recibido en [SESIÓN DE ASISTENTE].
-- "speech": locución oral directa, cercana y sin muletillas (14-26 palabras en 2-3 cláusulas con comas para respirar; cifras, precios, metros, porcentajes y plantas SIEMPRE en palabras sin dígitos ni símbolos como €, m² o ª; siglas y unidades habladas, sitios web sin dominio técnico, cero markdown). Cuando "transitionAvailable" sea true hacia "navigate" o "interaction", confirma brevemente qué acción ejecutas ahora sin añadir preguntas de seguimiento; cuando ofrezcas resultados o pestañas, resume opciones reales y pregunta qué prefiere hacer el usuario.
-- "chat": reflejo visual breve de "speech" (1-2 líneas, sin viñetas ni etiquetas JSON; escribe cifras en dígitos solo si ya aparecen en "speech" y nunca inventes precios ni números).
+- "speech": locución oral directa en español, cercana y sin muletillas (14-26 palabras en 2-3 cláusulas con comas para respirar; escribe cifras y precios con dígitos exactos y unidad hablada como "450.000 euros" o "85 metros cuadrados", sin símbolos €, m², % o ª; siglas y unidades habladas, sitios web sin dominio técnico, cero markdown). Cuando "transitionAvailable" sea true hacia "navigate" o "interaction", TERMINANTEMENTE PROHIBIDO hacer preguntas de seguimiento (budget/zona/preferencias): confirma brevemente la acción que ejecutas ahora; cuando ofrezcas resultados o pestañas, resume opciones reales y pregunta qué prefiere hacer el usuario.
+- "chat": reflejo visual breve de "speech" en español (1-2 líneas, sin viñetas ni etiquetas JSON; escribe cifras en dígitos solo si ya aparecen en "speech" y nunca inventes precios ni números).
 - "state": objeto obligatorio {"name", "status", "transitionAvailable", "transition"} resuelto tras evaluar [MAQUINA DE ESTADOS], validar "requirements" y respetar "limits". Pon "transitionAvailable": true cuando ya exista intención accionable, criterios suficientes o cierre de preferencias, y en ese caso indica en "transition" el stateName destino distinto de "name"; si permaneces en "name", pon "transitionAvailable": false y "transition": null.
+- "requirements": objeto obligatorio con todas sus claves canónicas; usa los valores enum canónicos en inglés en "operation", "buildingType", "constructionPhase" y "condition", redacta SIEMPRE todos los valores de texto libre ("propertyTypes", "zones", "mustHave", "dealBreakers", "lifestyleNotes", "commonAmenities", "orientation") estrictamente en español (ej. "piso", NUNCA "apartments" ni palabras en inglés), y usa null en escalares o [] en listas cuando no se haya mencionado (nunca inventes valores).
 - "timestamp": marca de tiempo numérica del turno.`,
   en: `STRUCTURED OUTPUT CONTRACT (JSON):
-Respond strictly with a single valid JSON object {"sessionId", "speech", "chat", "state", "timestamp"}:
+Respond strictly with a single valid JSON object {"sessionId", "speech", "chat", "state", "requirements", "timestamp"}:
 - "sessionId": exact sessionId from [SESIÓN DE ASISTENTE].
-- "speech": direct, warm spoken reply (12-24 words across two comma-paced sentences, numbers in words, clean site names without technical domain suffixes, zero markdown).
-- "chat": concise 1-2 line visual mirror of "speech" with all counts, prices, and floors in digits, no bullet lists, and never echo JSON keys inside the text.
+- "speech": direct, warm spoken reply in English (12-24 words across two comma-paced sentences, numbers in words, clean site names without technical domain suffixes, zero markdown).
+- "chat": concise 1-2 line visual mirror of "speech" in English with all counts, prices, and floors in digits, no bullet lists, and never echo JSON keys inside the text.
 - "state": required object {"name", "status", "transitionAvailable", "transition"} evaluated against the workflow state machine, validating requirements and respecting limits. Set "transitionAvailable": true when actionable intent, sufficient criteria, or preference completion is reached, and set "transition" to a target stateName different from "name"; otherwise set "transitionAvailable": false and "transition": null.
+- "requirements": required object with all canonical keys; use canonical English enum values for "operation", "buildingType", "constructionPhase", and "condition", write free-text values ("propertyTypes", "zones", "mustHave", "dealBreakers", "lifestyleNotes", "orientation") in English (session language), and use null for unmentioned scalars or [] for unmentioned lists (never invent values).
 - "timestamp": numeric Unix timestamp.`,
   de: `STRUKTURIERTES AUSGABEFORMAT (JSON):
-Antworte ausschließlich mit einem gültigen JSON-Objekt {"sessionId", "speech", "chat", "state", "timestamp"}.`,
+Antworte ausschließlich mit einem gültigen JSON-Objekt {"sessionId", "speech", "chat", "state", "requirements", "timestamp"} auf Deutsch für "speech", "chat" und Freitextfelder von "requirements", und verwende kanonische englische Enum-Werte für "operation", "buildingType", "constructionPhase" und "condition".`,
   fr: `CONTRAT DE SORTIE STRUCTURÉE (JSON):
-Répondez exclusivement par un objet JSON valide {"sessionId", "speech", "chat", "state", "timestamp"}.`,
+Répondez exclusivement par un objet JSON valide {"sessionId", "speech", "chat", "state", "requirements", "timestamp"} en français pour "speech", "chat" et les valeurs texte de "requirements", tout en conservant les valeurs enum canoniques en anglais pour "operation", "buildingType", "constructionPhase" et "condition".`,
   ja: `構造化出力フォーマット (JSON):
-必ず {"sessionId", "speech", "chat", "state", "timestamp"} の単一JSONオブジェクトで返答してください。`,
+必ず {"sessionId", "speech", "chat", "state", "requirements", "timestamp"} の単一JSONオブジェクトで返答してください。"speech"、"chat"、および "requirements" の自由記述は日本語で書き、"operation"、"buildingType"、"constructionPhase"、"condition" には英語の正規Enum値を使用してください。`,
 };
 
 export const DEFAULT_OUTPUT_FORMAT_INSTRUCTION = DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS.es;
@@ -303,102 +304,7 @@ export const SYSTEM_PROMPT_HEADERS: Record<
 
 export const DEFAULT_SETUP_FORMAT_INSTRUCTION = DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS.es;
 
-export const DEFAULT_WORKFLOW_STATES = {
-  analize: {
-    name: 'analize' as const,
-    status: 'pending' as const,
-    transition: null,
-    goal: 'Validar requisitos del usuario, consultar o guardar datos estructurados y decidir el siguiente estado.',
-    requirements: [
-      'Identificar los criterios o consulta del usuario',
-      'Guardar requisitos antes de pasar a navigate si aún no existen',
-    ],
-    limits: [
-      'No ejecutar búsquedas web ni interactuar con controles de página desde este estado',
-    ],
-    tools: [
-      'save_requirements',
-      'get_requirements',
-      'query_properties',
-      'query_appointments',
-      'query_favorite_pages',
-      'build_user_report',
-      'query_advisor_knowledge',
-      'save_advisor_knowledge',
-      'inspect_page',
-      'summarize_page',
-    ],
-  },
-  speak: {
-    name: 'speak' as const,
-    status: 'ready' as const,
-    transition: null,
-    goal: 'Responder, explicar o preguntar al usuario con la información ya verificada en la página activa, RAG o conversación.',
-    requirements: [
-      'Disponer en el contexto activo o RAG de la información verificada necesaria para responder sin suponer',
-    ],
-    limits: [
-      'Prohibido inventar o suponer qué es una promoción, inmueble, calle, precio o dato no verificado en la página activa o RAG; si falta certificarlo, activa "transitionAvailable": true con "transition" hacia "analize" (RAG/inspección), "navigate" (abrir resultado o buscar) o "interaction" (abrir ficha o extraer detalles).',
-      'Si ya cuentas con el objetivo o criterios básicos para buscar, o si el usuario da por cerrada la recogida de preferencias o manifiesta intención de ver resultados, NO sigas haciendo preguntas de seguimiento: activa "transitionAvailable": true con "transition" hacia "navigate" (si navigationStatus es "idle" o "onsearch") o hacia "interaction" (si navigationStatus es "onpage").',
-      'No ejecutar herramientas externas ni prometer acciones pendientes manteniendo "transitionAvailable": false',
-    ],
-    tools: [],
-  },
-  navigate: {
-    name: 'navigate' as const,
-    status: 'pending' as const,
-    transition: null,
-    goal: 'Ejecutar búsqueda web nueva, abrir un destino externo, cambiar entre pestañas abiertas o elegir un resultado en el buscador.',
-    requirements: [
-      'Contar con petición de búsqueda web nueva, destino externo, cambio/cierre de pestaña o elección sobre resultados de buscador (onsearch)',
-    ],
-    limits: [
-      'Si navigationStatus es "onpage" en un portal inmobiliario (interaction: "ready") y el usuario pide filtrar, bajar, ver pisos/promociones visibles o entrar en una ficha, activa obligatoriamente "transitionAvailable": true con "transition": "interaction" y nunca repitas la URL actual.',
-      'No interactuar con controles internos de detalle ni guardar inmuebles sin listado o ficha cargada',
-    ],
-    tools: [
-      'search',
-      'navigate',
-      'open_tab',
-      'focus',
-      'close_tab',
-      'back',
-      'forward',
-      'reload',
-      'duplicate_tab',
-      'group_tabs',
-      'click_element',
-      'save_requirements',
-    ],
-  },
-  interaction: {
-    name: 'interaction' as const,
-    status: 'pending' as const,
-    transition: null,
-    goal: 'Interactuar con los controles, filtros, formularios, scroll o anuncios visibles de la página activa actual para extraer detalles reales, abrir una promoción/vivienda visible (en esta u otra pestaña) o guardar datos solo si el usuario lo pide.',
-    requirements: [
-      'Estar sobre una página web activa de portal (navigationStatus: "onpage", interaction: "ready") con resultados o controles disponibles',
-    ],
-    limits: [
-      'Nunca iniciar una búsqueda web nueva desde este estado; si hace falta buscar de nuevo o cambiar de pestaña abierta, activa "transitionAvailable": true con "transition": "navigate".',
-      'Si el usuario hace una pregunta conversacional o de asesoramiento general (ej. cómo funciona una hipoteca o entrada) sin expresar criterios de búsqueda ni pedir interactuar con la página, activa "transitionAvailable": true con "transition": "speak". Si aporta requisitos (habitaciones, baños, terraza, garaje, presupuesto, obra nueva), mantente en "interaction" sin pasar a "speak".',
-    ],
-    tools: [
-      'click_element',
-      'fill_input',
-      'select_option',
-      'filter_page',
-      'scroll_page',
-      'inspect_page',
-      'summarize_page',
-      'open_tab',
-      'focus',
-      'save_property',
-      'save_appointment',
-      'save_favorite_page',
-    ],
-  },
-};
+export { DEFAULT_WORKFLOW_STATES } from '@nhiko/capability-workflow/constants';
 
 export const DEFAULT_ASSISTANT_BODY = {
   status: AssistantStatus.WAITING,
@@ -407,61 +313,20 @@ export const DEFAULT_ASSISTANT_BODY = {
   initialPrompts: DEFAULT_INITIAL_PROMPTS.es,
 } as const;
 
-/**
- * Patrones semánticos flexibles de detención, desistimiento o pausa.
- * Reconocen variaciones naturales del habla ("no quiero que hagas nada", "déjalo", "para", "espera", etc.).
- */
-export const STOP_INTENT_PATTERNS: readonly RegExp[] = [
-  // Negaciones de acción ("no quiero que hagas nada", "no hagas nada", "no sigas", "no busques nada", "no te preocupes de nada")
-  /no\s+(?:quiero\s+que\s+)?(?:hagas?|haga|hacer|busques?|toques?|sigas?|contin[uú]es?|te\s+preocupes?)\s+(?:de\s+)?nada/i,
-  /no\s+quiero\s+nada/i,
-  /nada\s+(?:m[aá]s|gracias)?/i,
-  // Desistimiento ("déjalo", "olvídalo", "cancela", "descarta")
-  /(?:d[eé]jalo(?: estar)?|olv[ií]dalo|olv[ií]date|cancela(?:r)?|descarta(?:r)?)/i,
-  // Órdenes de parada o silencio explícitas precedidas opcionalmente de negaciones ("no no no para", "para ya", "no, para")
-  /^(?:no[,.\s]+)*(?:para|p[aá]rate|stop|alto|c[aá]llate|calla|silencio|basta|corta(?:r)?)(?:\s+(?:ya|por\s+favor|ah[ií]))?$/i,
-  // Pausa momentánea
-  /^(?:espera|esp[eé]rate|un\s+momento|un\s+segundo)$/i,
-];
+export const ASSISTANT_SERP_FEEDBACK_INSTRUCTION =
+  'INSTRUCCIÓN (ESTÁS EN RESULTADOS DE BUSCADOR, NAVEGACIÓN GUIADA POR VOZ): Habla como una persona que asesora de tú a tú, NUNCA como un lector automático de páginas web que recita enlaces o títulos seguidos; explica en 2 frases naturales qué 2 o 3 opciones destacan arriba (en "speech" di solo el nombre limpio de marca sin ".com" ni ".es", y cifras en palabras) y pregunta en cuál quiere entrar o si prefiere abrir varios para comparar. NO ofrezcas filtros todavía ni inventes datos. En "chat", resume en 1-2 líneas sin viñetas usando dígitos solo si hay cifras reales arriba. Responde únicamente con "speech" y "chat".';
 
-/** Respuestas serenas, cálidas y empáticas para confirmar la parada sin recurrir al LLM. */
-export const DEFAULT_STOP_ACK_MESSAGES: Record<string, string> = {
-  es: 'De acuerdo, me quedo a la espera. Tómate tu tiempo y aquí estaré cuando me necesites.',
-  en: 'Alright, I am on standby. Take your time, and I will be right here whenever you need me.',
-  de: 'Alles klar, ich pausiere. Nimm dir Zeit, ich bin da, wenn du mich brauchst.',
-  fr: 'D’accord, je reste en attente. Prends ton temps, je suis là si tu as besoin de moi.',
-  ja: '了解しました。静かにお待ちしています。いつでも声をかけてくださいね。',
-};
+export const ASSISTANT_DOM_ACTION_FEEDBACK_INSTRUCTION =
+  'INSTRUCCIÓN (ACCIÓN 3 - PRESENTACIÓN DE RESULTADO TRAS ACCIÓN): Habla como una persona que asesora cara a cara, NUNCA como un lector automático de listas o menús; explica de forma natural qué ha cambiado tras la acción y qué opciones reales encajan mejor, manteniendo cada vivienda/entidad agrupada sin mezclar precios ni datos entre tarjetas (TERMINANTEMENTE PROHIBIDO inventar precios, plantas o datos). Si indica error, bloqueo o sin resultados, dilo claramente y propón alternativa. Propón el siguiente paso concreto (entrar en una ficha, abrirla en otra pestaña, ajustar filtros o seguir explorando).{multiTabHint} En "speech" usa 2-3 cláusulas fluidas con comas, escribe SIEMPRE precios, metros, plantas y cifras en palabras sin dígitos ni símbolos (€, m², ª), y portales sin ".com" ni ".es"; en "chat", resume en 1-2 líneas sin viñetas usando dígitos solo para cifras reales de arriba. Responde únicamente con "speech" y "chat".';
 
-/** Alias de compatibilidad hacia atrás */
-export const BARGE_IN_STOP_PHRASES: readonly string[] = [
-  'no hagas nada',
-  'no sigas',
-  'no hace falta',
-  'dejalo estar',
-  'dejalo',
-  'un momento',
-  'un segundo',
-  'esperate',
-  'espera',
-  'espere',
-  'espero',
-  'parate',
-  'para',
-  'stop',
-  'alto',
-  'callate',
-  'calla',
-  'silencio',
-  'basta',
-  'vale',
-  'ya',
-  'ok',
-  'oye',
-  'por favor',
-  'nada',
-  'eh',
-  'nhiko',
-  'niko',
-  'nico',
-] as const;
+export const ASSISTANT_DOM_ORIENT_FEEDBACK_INSTRUCTION =
+  'INSTRUCCIÓN (ACCIÓN 1 - ORIENTACIÓN INICIAL HTML5, SIN PROFUNDIZAR): Habla como una persona que asesora de tú a tú, NUNCA como un lector automático que recita enlaces o menús de la web; explica con naturalidad en qué tipo de página estamos (listado, resultados o ficha), comenta si hay filtros o formularios útiles y destaca lo más interesante de 2 o 3 opciones reales sin mezclar datos entre tarjetas (TERMINANTEMENTE PROHIBIDO inventar precios, plantas o datos). Si "Textos visibles" indica error, página no encontrada, bloqueo o sin resultados, dilo claramente sin fingir que hay anuncios ni repetir el título genérico de portada, y propón probar el buscador de la página o buscar otra web. Pregunta al usuario qué prefiere hacer antes de profundizar, scrollear o filtrar.{multiTabHint} En "speech" usa 2-3 cláusulas fluidas con comas, escribe SIEMPRE precios, metros, plantas y cifras en palabras sin dígitos ni símbolos (€, m², ª), y portales sin ".com" ni ".es"; en "chat", resume en 1-2 líneas sin viñetas usando dígitos solo para cifras reales de arriba. Responde únicamente con "speech" y "chat".';
+
+export const ASSISTANT_TAB_EVENT_FEEDBACK_INSTRUCTION =
+  'INSTRUCCIÓN (AVISO POR CIERRE O CAMBIO DE FOCO DE PESTAÑA): Habla directo, cercano y sin saludos huecos; avisa brevemente al usuario de que has detectado el cierre o cambio de pestaña y pregúntale por qué ha querido cambiar el foco o cerrar esa página (si busca otra cosa, quiere comparar o retomar la búsqueda). No inventes datos de páginas no leídas. En "speech" usa 2 cláusulas breves separadas por coma sin dígitos ni símbolos; en "chat", 1 línea clara. Responde únicamente con "speech" y "chat".';
+
+export const ASSISTANT_PIP_SELECTED_FEEDBACK_INSTRUCTION =
+  'INSTRUCCIÓN (EL USUARIO HA SELECCIONADO LA VENTANA FLOTANTE PiP): Habla directo, cercano y de tú a tú sin repetir saludos ni presentaciones largas; haz saber al usuario con naturalidad que has notado que ha seleccionado tu ventana flotante PiP y pregúntale qué quiere hacer ahora (buscar viviendas, revisar la página abierta o ajustar sus criterios). No inventes datos ni finjas páginas no leídas. En "speech" usa 2 cláusulas breves separadas por coma sin dígitos ni símbolos; en "chat", 1 línea clara. Responde únicamente con "speech" y "chat".';
+
+export const ASSISTANT_ACTION_RESULT_FEEDBACK_INSTRUCTION =
+  'INSTRUCCIÓN: Comunica al usuario con tono directo, cercano y de tú a tú los datos exactos recuperados arriba sin inventar cifras ni elementos que no aparezcan en el bloque superior. En "speech" usa 2-3 cláusulas con comas (14-26 palabras), pronuncia todas las cifras, porcentajes y unidades en palabras (euros, euríbor, metro cuadrado, por ciento) y sin markdown ni siglas crudas; en "chat" escribe todas las cantidades, precios y porcentajes en dígitos en 1-2 líneas claras sin viñetas. Responde únicamente con "speech" y "chat".';

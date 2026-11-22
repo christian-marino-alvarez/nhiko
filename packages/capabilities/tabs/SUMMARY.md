@@ -25,6 +25,7 @@
 - `SignalType.DISCARD` = `"tabs.discard"`: Descartar pestaña para liberar RAM (`chrome.tabs.discard`)
 - `SignalType.GROUP` = `"tabs.group"`: Agrupar pestañas (`chrome.tabs.group`)
 - `SignalType.UNGROUP` = `"tabs.ungroup"`: Desagrupar pestañas (`chrome.tabs.ungroup`)
+- `SignalType.CAPTURE_VISIBLE` = `"tabs.capture-visible"`: Capturar pestaña visible (`chrome.tabs.captureVisibleTab`)
 
 ### Respuestas a Comandos (Outputs):
 - `SignalType.CREATED` = `"tabs.created"`: Pestaña creada (`tabSchema`)
@@ -42,6 +43,7 @@
 - `SignalType.DISCARDED` = `"tabs.discarded"`: Confirmación de descarte (`tabSchema.nullable()`)
 - `SignalType.GROUPED` = `"tabs.grouped"`: Confirmación de agrupación (`tabGroupedResultSchema`)
 - `SignalType.UNGROUPED` = `"tabs.ungrouped"`: Confirmación de desagrupación (`tabUngroupedResultSchema`)
+- `SignalType.CAPTURED_VISIBLE` = `"tabs.captured-visible"`: Captura visual de pestaña visible (`capturedVisibleTabResultSchema`)
 - `SignalType.ERROR` = `"tabs.error"`: Error en operación (`tabsErrorSchema`)
 
 ### Eventos Nativos del Navegador (Outputs):
@@ -73,6 +75,7 @@
 | `SignalType.DISCARD` | `handleDiscard` | `DataType.DISCARD_PAYLOAD` | `discardTabSchema` | Descartar pestaña (`chrome.tabs.discard`) |
 | `SignalType.GROUP` | `handleGroup` | `DataType.GROUP_PAYLOAD` | `groupTabSchema` | Agrupar pestañas (`chrome.tabs.group`) |
 | `SignalType.UNGROUP` | `handleUngroup` | `DataType.UNGROUP_PAYLOAD` | `ungroupTabSchema` | Desagrupar pestañas (`chrome.tabs.ungroup`) |
+| `SignalType.CAPTURE_VISIBLE` | `handleCaptureVisible` | `DataType.CAPTURE_VISIBLE_PAYLOAD` | `captureVisibleTabSchema` | Capturar área visible de pestaña (`chrome.tabs.captureVisibleTab`) |
 
 ## Body Schema (`TabsBody`)
 - `Body`: `Record<string, never>` (`{}`) (Pure stateless facade capability)

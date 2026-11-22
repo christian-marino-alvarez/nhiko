@@ -37,19 +37,11 @@ export class EnginePageInteractionUca extends BasePageInteractionUca {
 
   private handleCommunicationChanged(signal: Signal): void {
     this.handlePageInteractionCallStorage(signal as any);
-    this.handleActionsCallStorage(signal as any);
     this.handleLegacyAssistantCallStorage(signal as any);
   }
 
   @onStorageChanged<Record<string, unknown>>(SignalType.CALL)
   private handlePageInteractionCallStorage(signal: Signal<Record<string, unknown>>): void {
-    if (signal?.value) {
-      this.handleToolCall(signal as any);
-    }
-  }
-
-  @onStorageChanged<Record<string, unknown>>('actions.call')
-  private handleActionsCallStorage(signal: Signal<Record<string, unknown>>): void {
     if (signal?.value) {
       this.handleToolCall(signal as any);
     }

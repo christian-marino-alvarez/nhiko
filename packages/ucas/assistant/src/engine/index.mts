@@ -71,6 +71,7 @@ import {
 import {
   assistantResponseSchema,
   ASSISTANT_RESPONSE_JSON_SCHEMA,
+  ASSISTANT_FEEDBACK_JSON_SCHEMA,
   formatWorkflowSchemaForSystemPrompt,
 } from '../schema.mjs';
 import {
@@ -526,10 +527,10 @@ export class AssistantUca extends Uca<AssistantBody> {
       typeof navigator !== 'undefined' && 'deviceMemory' in navigator
         ? Number((navigator as any).deviceMemory)
         : 8;
+    const reportedStatus = String(this.body?.availableResult?.status ?? '').toLowerCase();
     const promptApiStatus: string =
-      typeof (globalThis as any).LanguageModel?.availability === 'function' ||
-        typeof (globalThis as any).ai?.languageModel?.availability === 'function'
-        ? 'readily'
+      reportedStatus === 'readily' || reportedStatus === 'available' || reportedStatus === 'after-download'
+        ? reportedStatus
         : 'after-download';
     const isLocalFeasible = promptApiStatus !== 'no' && (ramGb >= 4 || hasWebGpu);
     const score = isLocalFeasible ? 'ideal' : 'adequate';
@@ -577,9 +578,9 @@ export class AssistantUca extends Uca<AssistantBody> {
 
   protected resolveResponseConstraint(
     _lang?: string,
-    _suppressNavigationIntent: boolean = false,
+    suppressNavigationIntent: boolean = false,
   ): Record<string, unknown> {
-    return ASSISTANT_RESPONSE_JSON_SCHEMA;
+    return suppressNavigationIntent ? ASSISTANT_FEEDBACK_JSON_SCHEMA : ASSISTANT_RESPONSE_JSON_SCHEMA;
   }
 
   protected resolveSystemInstruction(
@@ -701,11 +702,32 @@ export class AssistantUca extends Uca<AssistantBody> {
     const isSystemOrFeedbackPrompt =
       promptText.includes('ESTADO ACTUAL DE LOS PASOS:') ||
       promptText.startsWith('[RESULTADO DE NAVEGACIÓN COMPLETADO]');
+    const isPipClosedPrompt = promptText.includes('"action": "pip_cerrado"');
+    const isPipOpenedPrompt = promptText.includes('"action": "pip_abierto"');
+
     this.updateDisposition({
       status: 'thinking',
       isFeedbackTurn: isSystemOrFeedbackPrompt,
       thoughtPrompt: promptText,
       thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+      ...(isPipClosedPrompt
+        ? {
+            isPipClosed: true,
+            isTurnIntentPending: false,
+            turnOriginWorkflowState: null,
+            awaitingNavigationResult: false,
+            pendingTransitionIntent: null,
+            pendingTabEventPrompt: null,
+            pendingDomFeedback: null,
+            pendingNavigationFeedback: null,
+          }
+        : isPipOpenedPrompt
+          ? {
+              isPipClosed: false,
+              pendingTabEventPrompt: null,
+              pendingDomFeedback: null,
+            }
+          : {}),
     });
   }
 
@@ -801,7 +823,7 @@ export class AssistantUca extends Uca<AssistantBody> {
 
   // --- Reacciones al LLM inervado ---
 
-  private handleLlmStatus(signal: Signal): void {
+  protected handleLlmStatus(signal: Signal): void {
     const payload = signal.value as { status?: string; suitability?: { isLocalFeasible?: boolean } } | undefined;
     const isReady = payload?.status === 'ready';
     const isAvailable = payload?.status === 'available' || isReady;
@@ -888,6 +910,8 @@ export class AssistantUca extends Uca<AssistantBody> {
     this.updateDisposition({
       status: 'waiting',
       sessionRequested: false,
+      isTurnIntentPending: false,
+      turnOriginWorkflowState: null,
       lastError: {
         operation: payload?.operation ?? 'llm',
         message: payload?.message ?? 'Error reportado por el LLM',

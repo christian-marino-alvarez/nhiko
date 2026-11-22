@@ -17,7 +17,7 @@
 - `nhiko:user-data:advisor-knowledge`: Base RAG técnica, tasación, hipotecas, Euríbor, macroeconomía y fuentes oficiales (`DEFAULT_ADVISOR_KNOWLEDGE`: Banco de España, INE, Catastro, Registradores, checklist de fontanería/electricidad/fachada/ITE/ascensor/altura/servicios y reglas de tasación ECO/805/2003).
 
 ## Catálogo Canónico de Herramientas (`DEFAULT_USER_DATA_TOOLS`)
-OWNER único de las herramientas del dominio `userData` consumidas por `@nhiko/uca-actions`:
+OWNER único de las herramientas del dominio `userData` con descriptores estándar WebMCP `{ name, description, inputSchema, annotations }` (11 herramientas en `es` / `en`):
 1. `save_requirements` / `get_requirements`
 2. `save_property` / `query_properties` (además de `user-data.ingest-listings` para indexar listados visibles en `0 ms` de GPU)
 3. `save_appointment` / `query_appointments`
@@ -28,4 +28,4 @@ OWNER único de las herramientas del dominio `userData` consumidas por `@nhiko/u
 ## Signal Contract (`SignalType`)
 - **Inputs**: `user-data.save-requirements`, `user-data.get-requirements`, `user-data.save-property`, `user-data.ingest-listings`, `user-data.query-properties`, `user-data.save-appointment`, `user-data.query-appointments`, `user-data.save-favorite-page`, `user-data.query-favorite-pages`, `user-data.build-report`, `user-data.query-advisor-knowledge`, `user-data.save-advisor-knowledge`, `user-data.call`, `communication.changed`
 - **Outputs**: `user-data.result`, `user-data.snapshot`, `user-data.error`, `communication.set`
-- **Invariants**: Cero variables de clase, Single Return, 1 Handler = 1 Pulso estricto (`resultEventId`, `snapshotEventId`, `errorEventId`) y `constants.mts` 100% libre de funciones.
+- **Invariants**: Código y enums canónicos 100% en inglés (`operation`: `'buy' | 'rent' | 'new_build' | 'investment'`, `buildingType`: `'new_build' | 'resale' | 'indifferent'`, `constructionPhase`: `'off_plan' | 'under_construction' | 'key_ready'`, `condition`: `'renovated' | 'good' | 'needs_renovation'`), resúmenes de usuario localizados al idioma de la sesión (`formatRequirementsSummary(req, language)` vía tabla pura `USER_REQUIREMENTS_LABELS_BY_LANGUAGE`), cero variables de clase, Single Return, 1 Handler = 1 Pulso estricto (`resultEventId`, `snapshotEventId`, `errorEventId`) y `constants.mts` 100% libre de funciones.

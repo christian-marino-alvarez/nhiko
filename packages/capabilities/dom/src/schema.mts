@@ -101,14 +101,17 @@ export const domErrorSchema = z.object({
   message: z.string(),
 });
 
+export const domToolAnnotationsSchema = z.object({
+  readOnlyHint: z.boolean().optional(),
+  consequentialHint: z.boolean().optional(),
+  untrustedContentHint: z.boolean().optional(),
+});
+
 export const domToolDefinitionSchema = z.object({
-  name: z.string().describe('Identificador de la acción DOM'),
-  description: z.string().describe('Descripción del propósito operativo'),
-  inputSchema: z.record(z.string(), z.unknown()).describe('Esquema JSON estricto de parámetros de entrada (WebMCP / Prompt API)'),
-  parameters: z.record(z.string(), z.unknown()).describe('Parámetros esperados'),
-  context: z.string().optional().describe('Contexto de la página donde aplica'),
-  intention: z.string().optional().describe('Intención del usuario'),
-  proposito: z.string().optional().describe('Propósito de la interacción en la página'),
+  name: z.string().min(1).describe('WebMCP tool identifier in snake_case'),
+  description: z.string().min(1).describe('Concise operational description for the agent'),
+  inputSchema: z.record(z.string(), z.unknown()).describe('Strict JSON Schema of input parameters (WebMCP)'),
+  annotations: domToolAnnotationsSchema.describe('WebMCP safety and side-effect hints'),
 });
 
 export type DomToolDefinition = z.infer<typeof domToolDefinitionSchema>;

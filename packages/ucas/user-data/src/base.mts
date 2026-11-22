@@ -336,8 +336,39 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
     } else {
       const input = parsed.data;
       const prev = input.replace ? null : (this.body?.requirements ?? null);
+      const prevNewBuild = input.replace ? undefined : prev?.newBuild;
+      const mergedNewBuild =
+        input.newBuild || prevNewBuild
+          ? {
+              constructionPhase: input.newBuild?.constructionPhase ?? prevNewBuild?.constructionPhase,
+              maxDeliveryYear: input.newBuild?.maxDeliveryYear ?? prevNewBuild?.maxDeliveryYear,
+              energyRating: input.newBuild?.energyRating ?? prevNewBuild?.energyRating,
+              includesGarageAndStorage:
+                input.newBuild?.includesGarageAndStorage ?? prevNewBuild?.includesGarageAndStorage,
+              commonAmenities: mergeUniqueStrings(
+                prevNewBuild?.commonAmenities ?? [],
+                input.newBuild?.commonAmenities,
+                input.replace,
+              ),
+            }
+          : undefined;
+      const prevResale = input.replace ? undefined : prev?.resale;
+      const mergedResale =
+        input.resale || prevResale
+          ? {
+              condition: input.resale?.condition ?? prevResale?.condition,
+              maxRenovationBudget:
+                input.resale?.maxRenovationBudget ?? prevResale?.maxRenovationBudget,
+              minYearBuilt: input.resale?.minYearBuilt ?? prevResale?.minYearBuilt,
+              requiresElevator: input.resale?.requiresElevator ?? prevResale?.requiresElevator,
+              iteAndDerramasClean:
+                input.resale?.iteAndDerramasClean ?? prevResale?.iteAndDerramasClean,
+              orientation: input.resale?.orientation ?? prevResale?.orientation,
+            }
+          : undefined;
       const nextReq: UserRequirements = {
         operation: input.operation ?? prev?.operation,
+        buildingType: input.buildingType ?? prev?.buildingType,
         propertyTypes: mergeUniqueStrings(prev?.propertyTypes ?? [], input.propertyTypes, input.replace),
         zones: mergeUniqueStrings(prev?.zones ?? [], input.zones, input.replace),
         minPrice: input.minPrice ?? (input.replace ? undefined : prev?.minPrice),
@@ -345,12 +376,15 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
         minRooms: input.minRooms ?? (input.replace ? undefined : prev?.minRooms),
         minBathrooms: input.minBathrooms ?? (input.replace ? undefined : prev?.minBathrooms),
         minAreaM2: input.minAreaM2 ?? (input.replace ? undefined : prev?.minAreaM2),
+        minFloor: input.minFloor ?? (input.replace ? undefined : prev?.minFloor),
         mustHave: mergeUniqueStrings(prev?.mustHave ?? [], input.mustHave, input.replace),
         dealBreakers: mergeUniqueStrings(prev?.dealBreakers ?? [], input.dealBreakers, input.replace),
         lifestyleNotes: input.lifestyleNotes ?? prev?.lifestyleNotes,
+        ...(mergedNewBuild ? { newBuild: mergedNewBuild } : {}),
+        ...(mergedResale ? { resale: mergedResale } : {}),
         updatedAt: Date.now(),
       };
-      const summaryText = formatRequirementsSummary(nextReq);
+      const summaryText = formatRequirementsSummary(nextReq, input.language);
       const result: UserDataResult = {
         operation: 'save_requirements',
         callId: input.callId,

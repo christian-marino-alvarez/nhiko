@@ -48,7 +48,7 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
   es: [
     {
       name: 'navigate',
-      description: 'Cargar directamente una dirección web completa (URL) o portal inmobiliario conocido en la pestaña de trabajo',
+      description: 'Cargar una dirección web completa (URL literal o dominio explícito) en la pestaña de trabajo',
       inputSchema: {
         type: 'object',
         properties: {
@@ -60,18 +60,11 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
         required: ['url'],
         additionalProperties: false,
       },
-      parameters: {
-        url: 'string (URL completa o dominio web a abrir)',
-        portal: 'string (opcional, nombre de portal inmobiliario solo si el usuario lo indicó explícitamente)',
-        newTab: 'boolean (opcional, false por defecto para reutilizar la pestaña de trabajo)',
-      },
-      context: 'Se conoce la URL exacta o el portal web concreto al que se quiere ir',
-      intention: 'El usuario pide abrir una web, portal o enlace con dirección conocida',
-      proposito: 'Navegar directamente al destino web actualizando el objeto de sesión de navegación',
+      annotations: { readOnlyHint: false, untrustedContentHint: true },
     },
     {
       name: 'search',
-      description: 'Buscar viviendas o portales en el buscador web combinando consulta, localidad y portal si fueron indicados',
+      description: 'Buscar viviendas o información en el buscador web combinando consulta, localidad y portal si se indicó',
       inputSchema: {
         type: 'object',
         properties: {
@@ -83,19 +76,11 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
         required: ['query'],
         additionalProperties: false,
       },
-      parameters: {
-        query: 'string (criterios de búsqueda inmobiliaria en texto)',
-        location: 'string (opcional, barrio o ciudad para enriquecer la búsqueda)',
-        portal: 'string (opcional, portal objetivo para acotar la búsqueda)',
-        newTab: 'boolean (opcional, false por defecto)',
-      },
-      context: 'El usuario pide buscar pisos online o ir a una zona/portal sin URL exacta',
-      intention: 'Ejecutar búsqueda web inmobiliaria en el navegador',
-      proposito: 'Localizar listados y portales acordes a los criterios solicitados',
+      annotations: { readOnlyHint: false, untrustedContentHint: true },
     },
     {
       name: 'open_tab',
-      description: 'Abrir 1 o N pestañas adicionales de comparación con la URL indicada (en primer plano o segundo plano) o enfocarla si ya existe abierta',
+      description: 'Abrir una pestaña adicional con una URL explícita (en primer plano o segundo plano para comparar) o enfocar si ya existe',
       inputSchema: {
         type: 'object',
         properties: {
@@ -106,14 +91,7 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
         required: ['url'],
         additionalProperties: false,
       },
-      parameters: {
-        url: 'string (URL a abrir en pestaña independiente)',
-        active: 'boolean (opcional, true por defecto; false para abrir pestañas adicionales de comparación en segundo plano)',
-        pinned: 'boolean (opcional, fijar pestaña)',
-      },
-      context: 'El usuario desea abrir una o varias opciones en pestañas separadas para compararlas sin perder la pestaña actual',
-      intention: 'Abrir una o N pestañas adicionales o enfocar una coincidente',
-      proposito: 'Gestionar comparación en múltiples pestañas cuando el usuario lo decide',
+      annotations: { readOnlyHint: false, untrustedContentHint: true },
     },
     {
       name: 'back',
@@ -125,12 +103,7 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
         },
         additionalProperties: false,
       },
-      parameters: {
-        tabId: 'number (opcional)',
-      },
-      context: 'El usuario está viendo un anuncio o subpágina y quiere volver atrás al listado',
-      intention: 'Volver a la página previa',
-      proposito: 'Retroceder en el historial de la pestaña',
+      annotations: { readOnlyHint: false },
     },
     {
       name: 'forward',
@@ -142,12 +115,7 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
         },
         additionalProperties: false,
       },
-      parameters: {
-        tabId: 'number (opcional)',
-      },
-      context: 'El usuario retrocedió previamente y quiere volver hacia adelante',
-      intention: 'Avanzar a la página siguiente',
-      proposito: 'Avanzar en el historial de la pestaña',
+      annotations: { readOnlyHint: false },
     },
     {
       name: 'reload',
@@ -160,16 +128,11 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
         },
         additionalProperties: false,
       },
-      parameters: {
-        bypassCache: 'boolean (opcional, recarga limpia sin caché)',
-      },
-      context: 'Página bloqueada o con precios/anuncios por refrescar',
-      intention: 'Recargar la página actual',
-      proposito: 'Refrescar el contenido de la pestaña activa',
+      annotations: { readOnlyHint: false },
     },
     {
       name: 'close_tab',
-      description: 'Cerrar una pestaña concreta por ID, por coincidencia de nombre/URL o la pestaña activa',
+      description: 'Cerrar una pestaña concreta por ID, coincidencia de título/URL o la pestaña activa',
       inputSchema: {
         type: 'object',
         properties: {
@@ -178,13 +141,7 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
         },
         additionalProperties: false,
       },
-      parameters: {
-        tabId: 'number (opcional, ID exacto de la pestaña)',
-        query: 'string (opcional, texto de portal o título de la pestaña a cerrar)',
-      },
-      context: 'El usuario pide cerrar la pestaña actual o una pestaña concreta',
-      intention: 'Cerrar pestaña del navegador',
-      proposito: 'Liberar y cerrar la pestaña indicada',
+      annotations: { readOnlyHint: false, consequentialHint: true },
     },
     {
       name: 'focus',
@@ -199,19 +156,11 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
         },
         additionalProperties: false,
       },
-      parameters: {
-        tabId: 'number (opcional)',
-        windowId: 'number (opcional)',
-        query: 'string (opcional, título o portal a enfocar)',
-        url: 'string (opcional, URL parcial a enfocar)',
-      },
-      context: 'Varias pestañas abiertas y el usuario pide pasar a una de ellas',
-      intention: 'Enfocar pestaña o ventana abierta',
-      proposito: 'Traer al frente la pestaña solicitada y fijarla como pestaña de trabajo',
+      annotations: { readOnlyHint: false },
     },
     {
       name: 'duplicate_tab',
-      description: 'Duplicar la pestaña web activa para conservar un piso abierto mientras se sigue explorando',
+      description: 'Duplicar la pestaña web activa para conservar un anuncio abierto mientras se sigue explorando',
       inputSchema: {
         type: 'object',
         properties: {
@@ -219,12 +168,7 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
         },
         additionalProperties: false,
       },
-      parameters: {
-        tabId: 'number (opcional)',
-      },
-      context: 'El usuario quiere dejar un anuncio abierto en copia y seguir buscando',
-      intention: 'Duplicar pestaña actual',
-      proposito: 'Clonar la pestaña en el navegador',
+      annotations: { readOnlyHint: false },
     },
     {
       name: 'group_tabs',
@@ -237,13 +181,7 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
         },
         additionalProperties: false,
       },
-      parameters: {
-        tabIds: 'number[] (opcional, IDs de pestañas a agrupar)',
-        query: 'string (opcional, agrupar pestañas cuyo título o URL contenga este término)',
-      },
-      context: 'Varias pestañas de pisos abiertas que el usuario desea organizar',
-      intention: 'Agrupar pestañas relacionadas',
-      proposito: 'Organizar pestañas en un grupo de Chrome',
+      annotations: { readOnlyHint: false },
     },
     {
       name: 'get_history',
@@ -256,13 +194,7 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
         },
         additionalProperties: false,
       },
-      parameters: {
-        limit: 'number (opcional, máximo de entradas)',
-        query: 'string (opcional, filtrar historial por portal o zona)',
-      },
-      context: 'El usuario pregunta por qué webs o anuncios pasó antes',
-      intention: 'Recuperar historial de navegación',
-      proposito: 'Consultar entradas recientes de navegación',
+      annotations: { readOnlyHint: true },
     },
     {
       name: 'get_tabs',
@@ -275,13 +207,7 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
         },
         additionalProperties: false,
       },
-      parameters: {
-        query: 'string (opcional, filtrar por título o URL)',
-        domain: 'string (opcional, filtrar por dominio)',
-      },
-      context: 'El usuario pregunta qué pestañas tiene abiertas',
-      intention: 'Inspeccionar pestañas abiertas',
-      proposito: 'Obtener listado estructurado de pestañas web abiertas',
+      annotations: { readOnlyHint: true },
     },
     {
       name: 'get_windows',
@@ -293,39 +219,29 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
         },
         additionalProperties: false,
       },
-      parameters: {
-        populate: 'boolean (opcional, incluir pestañas)',
-      },
-      context: 'El usuario consulta las ventanas abiertas',
-      intention: 'Listar ventanas del navegador',
-      proposito: 'Obtener estado de ventanas del navegador',
+      annotations: { readOnlyHint: true },
     },
   ],
   en: [
     {
       name: 'navigate',
-      description: 'Directly load a known full URL or real-estate portal in the working tab',
+      description: 'Load an explicit full URL or requested domain in the working tab',
       inputSchema: {
         type: 'object',
         properties: {
           url: { type: 'string' },
           portal: { type: 'string' },
           newTab: { type: 'boolean' },
+          tabId: { type: 'number' },
         },
         required: ['url'],
         additionalProperties: false,
       },
-      parameters: {
-        url: 'string (target URL)',
-        newTab: 'boolean (optional)',
-      },
-      context: 'Exact URL or known portal requested',
-      intention: 'Navigate to target URL',
-      proposito: 'Load URL in working tab',
+      annotations: { readOnlyHint: false, untrustedContentHint: true },
     },
     {
       name: 'search',
-      description: 'Search the web for properties combining query, location, and portal',
+      description: 'Search the web for properties combining query, location, and explicitly requested portal',
       inputSchema: {
         type: 'object',
         properties: {
@@ -337,12 +253,150 @@ export const DEFAULT_NAVIGATION_TOOLS: Record<string, readonly NavigationToolDef
         required: ['query'],
         additionalProperties: false,
       },
-      parameters: {
-        query: 'string (search terms)',
+      annotations: { readOnlyHint: false, untrustedContentHint: true },
+    },
+    {
+      name: 'open_tab',
+      description: 'Open an extra tab with an explicit URL (foreground or background comparison) or focus an existing matching tab',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          url: { type: 'string' },
+          active: { type: 'boolean' },
+          pinned: { type: 'boolean' },
+        },
+        required: ['url'],
+        additionalProperties: false,
       },
-      context: 'User wants to search properties online',
-      intention: 'Run browser web search',
-      proposito: 'Open search results in working tab',
+      annotations: { readOnlyHint: false, untrustedContentHint: true },
+    },
+    {
+      name: 'back',
+      description: 'Navigate back to the previous page in the working tab history',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tabId: { type: 'number' },
+        },
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false },
+    },
+    {
+      name: 'forward',
+      description: 'Navigate forward in the working tab history',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tabId: { type: 'number' },
+        },
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false },
+    },
+    {
+      name: 'reload',
+      description: 'Reload the active web tab',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tabId: { type: 'number' },
+          bypassCache: { type: 'boolean' },
+        },
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false },
+    },
+    {
+      name: 'close_tab',
+      description: 'Close a tab by ID, title/URL query, or the active working tab',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tabId: { type: 'number' },
+          query: { type: 'string' },
+        },
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, consequentialHint: true },
+    },
+    {
+      name: 'focus',
+      description: 'Focus an open tab or browser window by tabId, windowId, query, or URL',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tabId: { type: 'number' },
+          windowId: { type: 'number' },
+          query: { type: 'string' },
+          url: { type: 'string' },
+        },
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false },
+    },
+    {
+      name: 'duplicate_tab',
+      description: 'Duplicate the active web tab to preserve a listing',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tabId: { type: 'number' },
+        },
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false },
+    },
+    {
+      name: 'group_tabs',
+      description: 'Group open browser tabs matching IDs or query',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tabIds: { type: 'array', items: { type: 'number' } },
+          query: { type: 'string' },
+        },
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false },
+    },
+    {
+      name: 'get_history',
+      description: 'Read recent navigation session history entries',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          limit: { type: 'number' },
+          query: { type: 'string' },
+        },
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: true },
+    },
+    {
+      name: 'get_tabs',
+      description: 'List currently open web tabs',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string' },
+          domain: { type: 'string' },
+        },
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: true },
+    },
+    {
+      name: 'get_windows',
+      description: 'Inspect open browser windows and their tabs',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          populate: { type: 'boolean' },
+        },
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: true },
     },
   ],
 };

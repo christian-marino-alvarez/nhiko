@@ -82,6 +82,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
       'communication.changed',
       'tabs.queried',
       'tabs.created',
+      'tabs.captured-visible',
       'tabs.on-activated',
       'tabs.on-updated',
       'tabs.on-created',
@@ -89,6 +90,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
       'windows.all',
       'windows.on-created',
       'windows.on-removed',
+      'windows.on-focus-changed',
     ],
     inputs: [
       ...(BaseNavigationUca.disposition.inputs ?? []),
@@ -96,7 +98,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
         signal: 'communication.changed',
         type: 'communication.changed.event',
         handler: EngineNavigationUca.prototype.handleCommunicationChanged as any,
-        description: 'Recepción de llamadas de navegación (actions.call, navigation.call, assistant.call) y ciclo de exploración',
+        description: 'Recepción de llamadas de navegación (navigation.call, assistant.call) y ciclo de exploración',
       },
       {
         signal: 'tabs.queried',
@@ -109,6 +111,12 @@ export class EngineNavigationUca extends BaseNavigationUca {
         type: 'tabs.created.result',
         handler: EngineNavigationUca.prototype.handleTabCreatedResult as any,
         description: 'Confirmación de pestaña creada desde EngineTabs',
+      },
+      {
+        signal: 'tabs.captured-visible',
+        type: 'tabs.captured-visible.result',
+        handler: EngineNavigationUca.prototype.handleTabsCapturedVisible as any,
+        description: 'Captura visual visible completada desde EngineTabs',
       },
       {
         signal: 'tabs.on-activated',
@@ -151,6 +159,12 @@ export class EngineNavigationUca extends BaseNavigationUca {
         type: 'windows.on-removed.event',
         handler: EngineNavigationUca.prototype.handleWindowLifecycleChanged as any,
         description: 'Ventana cerrada en Chrome',
+      },
+      {
+        signal: 'windows.on-focus-changed',
+        type: 'windows.on-focus-changed.event',
+        handler: EngineNavigationUca.prototype.handleWindowFocusChanged as any,
+        description: 'Cambio de foco entre ventanas en Chrome (detecta selección de PiP)',
       },
     ],
     outputs: [
@@ -239,14 +253,15 @@ export class EngineNavigationUca extends BaseNavigationUca {
   }
 
   private computeDomSessionId(tabId?: number, url?: string): string | null {
-    if (!tabId || !url || !/^https?:\/\//i.test(url)) {
-      return null;
+    let sessionId: string | null = null;
+    if (tabId && url && /^https?:\/\//i.test(url)) {
+      let hash = 0;
+      for (let i = 0; i < url.length; i++) {
+        hash = (hash * 31 + url.charCodeAt(i)) | 0;
+      }
+      sessionId = `dom-${tabId}-${(hash >>> 0).toString(36)}`;
     }
-    let hash = 0;
-    for (let i = 0; i < url.length; i++) {
-      hash = (hash * 31 + url.charCodeAt(i)) | 0;
-    }
-    return `dom-${tabId}-${(hash >>> 0).toString(36)}`;
+    return sessionId;
   }
 
   private getOpenWebTabs(tabs?: NavigationTabSummary[]): NavigationTabSummary[] {
@@ -434,6 +449,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
   ): void {
     if (action) {
       const isUpdate = action.mode === 'update' && typeof action.tabId === 'number';
+      const targetBrowserWindowId = this.resolvePreferredBrowserWindowId(undefined, this.body);
       this.pulse(
         isUpdate ? 'tabs.update' : 'tabs.create',
         isUpdate
@@ -446,6 +462,9 @@ export class EngineNavigationUca extends BaseNavigationUca {
           : {
               url: action.url ?? 'about:blank',
               active: action.active,
+              ...(typeof targetBrowserWindowId === 'number'
+                ? { windowId: targetBrowserWindowId }
+                : {}),
               ...(typeof action.pinned === 'boolean' ? { pinned: action.pinned } : {}),
             },
       );
@@ -470,13 +489,59 @@ export class EngineNavigationUca extends BaseNavigationUca {
     }
   }
 
+  private isPipWindowDescriptor(
+    win?: {
+      id?: number;
+      type?: string;
+      alwaysOnTop?: boolean;
+      width?: number;
+      focused?: boolean;
+      tabs?: Array<{ url?: string; pendingUrl?: string }>;
+    },
+    bodyArg?: NavigationBody,
+  ): boolean {
+    const body = bodyArg ?? this.body ?? DEFAULT_NAVIGATION_BODY;
+    const hasHttpTab = Boolean(
+      win?.tabs?.some((t) => this.isWebTab({ url: t?.url ?? t?.pendingUrl })),
+    );
+    const isPipType = (win?.type as string | undefined) === 'picture-in-picture';
+    const isSmallExploringPopup =
+      win?.type === 'popup' &&
+      typeof win?.width === 'number' &&
+      win.width <= 480 &&
+      (Boolean(body.isExploring) || win.focused === false);
+
+    return (
+      typeof win?.id === 'number' &&
+      !hasHttpTab &&
+      (isPipType || Boolean(win?.alwaysOnTop) || isSmallExploringPopup)
+    );
+  }
+
+  private resolvePreferredBrowserWindowId(
+    candidateWinId?: number,
+    bodyArg?: NavigationBody,
+  ): number | undefined {
+    const body = bodyArg ?? this.body ?? DEFAULT_NAVIGATION_BODY;
+    const pipWinId = body.pipWindowId;
+    const candidates = [
+      candidateWinId,
+      body.lastNormalWindowId,
+      body.activeWindowId,
+      ...this.getOpenWebTabs(body.openTabs).map((t) => t.windowId),
+    ];
+    return candidates.find(
+      (id): id is number => typeof id === 'number' && id > 0 && id !== pipWinId,
+    );
+  }
+
   private buildWindowFocusPatch(tabId?: number): Partial<NavigationBody> {
     const body = this.body ?? DEFAULT_NAVIGATION_BODY;
     const matchedTab =
       typeof tabId === 'number'
         ? body.openTabs.find((t: NavigationTabSummary) => t.tabId === tabId)
         : undefined;
-    const windowId = matchedTab?.windowId ?? body.activeWindowId;
+    const windowId = this.resolvePreferredBrowserWindowId(matchedTab?.windowId, body);
     const nextSeq = (body.pendingWindowFocus?.sequenceId ?? 0) + 1;
     return typeof windowId === 'number' && windowId > 0
       ? { pendingWindowFocus: { windowId, sequenceId: nextSeq } }
@@ -595,11 +660,12 @@ export class EngineNavigationUca extends BaseNavigationUca {
           webTabs.some((t) => t.tabId === body.workingTabId)
             ? body.workingTabId
             : activeTab.tabId;
+        const safeWinId = this.resolvePreferredBrowserWindowId(activeTab.windowId, body);
         const snapshot = this.buildSessionSnapshot(
           {
             activeTabId: activeTab.tabId,
             workingTabId: resolvedWorkingTabId,
-            activeWindowId: activeTab.windowId,
+            activeWindowId: safeWinId,
             currentUrl: activeTab.url,
             currentTitle: activeTab.title,
             tabStatus: isTabComplete ? 'complete' : 'loading',
@@ -612,7 +678,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
         const changedPatch = isTabComplete
           ? this.buildCompletedChangedPatch(
               activeTab.tabId,
-              activeTab.windowId,
+              safeWinId ?? activeTab.windowId,
               activeTab.url,
               activeTab.title,
               now,
@@ -623,6 +689,7 @@ export class EngineNavigationUca extends BaseNavigationUca {
           openTabs: summaries,
           activeTabId: snapshot.activeTabId,
           activeWindowId: snapshot.activeWindowId,
+          ...(typeof safeWinId === 'number' ? { lastNormalWindowId: safeWinId } : {}),
           workingTabId: resolvedWorkingTabId,
           currentUrl: snapshot.currentUrl,
           currentTitle: snapshot.currentTitle,
@@ -631,9 +698,13 @@ export class EngineNavigationUca extends BaseNavigationUca {
           ...changedPatch,
         };
       } else {
+        const safeWinId = this.resolvePreferredBrowserWindowId(
+          summaries.find((t) => t.windowId !== body.pipWindowId && !t.url.startsWith('about:'))?.windowId,
+          body,
+        );
         const emptySnapshot = this.buildSessionSnapshot(
           {
-            activeWindowId: body.activeWindowId,
+            activeWindowId: safeWinId,
             openTabs: [],
             openTabsCount: 0,
           },
@@ -642,6 +713,9 @@ export class EngineNavigationUca extends BaseNavigationUca {
         );
         patch = {
           openTabs: summaries,
+          ...(typeof safeWinId === 'number'
+            ? { activeWindowId: safeWinId, lastNormalWindowId: safeWinId }
+            : {}),
           activeTabId: undefined,
           workingTabId: undefined,
           currentUrl: undefined,
@@ -682,9 +756,17 @@ export class EngineNavigationUca extends BaseNavigationUca {
       const isWorkingWeb =
         (this.isWebTab({ url: resolvedUrl }) || Boolean(body.pendingCreatedUrl)) &&
         (summary.active || typeof body.workingTabId !== 'number');
+      const safeWinId = this.resolvePreferredBrowserWindowId(summary.windowId, body);
       this.updateDisposition({
         openTabs: [...filteredTabs, summary],
-        ...(summary.active ? { activeTabId: tab.id, activeWindowId: summary.windowId } : {}),
+        ...(summary.active
+          ? {
+              activeTabId: tab.id,
+              ...(typeof safeWinId === 'number'
+                ? { activeWindowId: safeWinId, lastNormalWindowId: safeWinId }
+                : {}),
+            }
+          : {}),
         ...(isWorkingWeb ? { workingTabId: tab.id } : {}),
         pendingCreatedUrl: undefined,
         lastOpenedTab: {
@@ -715,7 +797,10 @@ export class EngineNavigationUca extends BaseNavigationUca {
       if (isWebUrl && matched?.url) {
         const now = Date.now();
         const isTabComplete = matched.status !== 'loading';
-        const resolvedWinId = windowId ?? matched.windowId ?? body.activeWindowId;
+        const resolvedWinId = this.resolvePreferredBrowserWindowId(
+          windowId ?? matched.windowId,
+          body,
+        );
         const webCount = updatedTabs.filter(
           (t) => this.isWebTab({ url: t.url }) && !this.isInternalOrProtectedUrl(t.url),
         ).length;
@@ -755,6 +840,12 @@ export class EngineNavigationUca extends BaseNavigationUca {
           activeTabId: tabId,
           workingTabId: tabId,
           activeWindowId: snapshot.activeWindowId,
+          ...(typeof resolvedWinId === 'number'
+            ? {
+                lastNormalWindowId: resolvedWinId,
+                lastFocusedWindowId: resolvedWinId,
+              }
+            : {}),
           currentUrl: snapshot.currentUrl,
           currentTitle: snapshot.currentTitle,
           currentDomain: snapshot.currentDomain,
@@ -763,50 +854,66 @@ export class EngineNavigationUca extends BaseNavigationUca {
         };
       } else {
         const now = Date.now();
-        const resolvedWinId = windowId ?? matched?.windowId ?? body.activeWindowId ?? 0;
-        const leftActiveWebTab =
-          typeof body.activeTabId === 'number' &&
-          body.activeTabId !== tabId &&
-          Boolean(body.currentUrl && this.isWebTab({ url: body.currentUrl }));
-        const snapshot = this.buildSessionSnapshot(
-          {
+        const rawWinId = windowId ?? matched?.windowId;
+        const isPipActivation =
+          typeof body.pipWindowId === 'number' &&
+          (rawWinId === body.pipWindowId || tabId === body.pipTabId);
+        const resolvedWinId = this.resolvePreferredBrowserWindowId(
+          isPipActivation ? undefined : rawWinId,
+          body,
+        ) ?? 0;
+
+        if (isPipActivation) {
+          patch = {
+            openTabs: updatedTabs,
+            pipTabId: tabId,
+            ...(resolvedWinId > 0 ? { activeWindowId: resolvedWinId } : {}),
+          };
+        } else {
+          const leftActiveWebTab =
+            typeof body.activeTabId === 'number' &&
+            body.activeTabId !== tabId &&
+            Boolean(body.currentUrl && this.isWebTab({ url: body.currentUrl }));
+          const snapshot = this.buildSessionSnapshot(
+            {
+              activeTabId: tabId,
+              workingTabId: body.workingTabId,
+              activeWindowId: resolvedWinId || undefined,
+              currentUrl: body.currentUrl,
+              currentTitle: body.currentTitle,
+              tabStatus: undefined,
+              openTabs: this.getOpenWebTabs(updatedTabs),
+              openTabsCount: updatedTabs.filter(
+                (t) => this.isWebTab({ url: t.url }) && !this.isInternalOrProtectedUrl(t.url),
+              ).length,
+            },
+            body.history.length,
+            now,
+          );
+          patch = {
+            openTabs: updatedTabs,
             activeTabId: tabId,
-            workingTabId: body.workingTabId,
-            activeWindowId: resolvedWinId,
-            currentUrl: body.currentUrl,
-            currentTitle: body.currentTitle,
-            tabStatus: undefined,
-            openTabs: this.getOpenWebTabs(updatedTabs),
-            openTabsCount: updatedTabs.filter(
-              (t) => this.isWebTab({ url: t.url }) && !this.isInternalOrProtectedUrl(t.url),
-            ).length,
-          },
-          body.history.length,
-          now,
-        );
-        patch = {
-          openTabs: updatedTabs,
-          activeTabId: tabId,
-          activeWindowId: resolvedWinId,
-          lastSessionSnapshot: snapshot,
-          ...(leftActiveWebTab
-            ? {
-                lastNavigationChangedKey: `${tabId}|left|${now}`,
-                lastNavigationChanged: {
-                  url: matched?.url ?? '',
-                  title: matched?.title ?? '',
-                  timestamp: now,
-                  tabId,
-                  windowId: resolvedWinId,
-                  status: 'left' as const,
-                  eventType: 'tab-left' as const,
-                  previousTabId: body.activeTabId,
-                  previousUrl: body.currentUrl,
-                  ...(this.isRecentProgrammaticTabAction(tabId, now) ? { programmatic: true } : {}),
-                },
-              }
-            : {}),
-        };
+            ...(resolvedWinId > 0 ? { activeWindowId: resolvedWinId } : {}),
+            lastSessionSnapshot: snapshot,
+            ...(leftActiveWebTab
+              ? {
+                  lastNavigationChangedKey: `${tabId}|left|${now}`,
+                  lastNavigationChanged: {
+                    url: matched?.url ?? '',
+                    title: matched?.title ?? '',
+                    timestamp: now,
+                    tabId,
+                    windowId: resolvedWinId,
+                    status: 'left' as const,
+                    eventType: 'tab-left' as const,
+                    previousTabId: body.activeTabId,
+                    previousUrl: body.currentUrl,
+                    ...(this.isRecentProgrammaticTabAction(tabId, now) ? { programmatic: true } : {}),
+                  },
+                }
+              : {}),
+          };
+        }
       }
       this.updateDisposition(patch);
     }
@@ -928,9 +1035,16 @@ export class EngineNavigationUca extends BaseNavigationUca {
                 Date.now(),
               )
             : {};
+        const clearedMisclassifiedPip =
+          isValidWebComplete &&
+          typeof effectiveWinId === 'number' &&
+          effectiveWinId === body.pipWindowId;
         this.updateDisposition({
           openTabs: nextTabs,
           status: resolvedStatus === 'loading' ? 'loading' : isComplete ? 'complete' : body.status,
+          ...(clearedMisclassifiedPip
+            ? { pipWindowId: undefined, pipTabId: undefined, lastNormalWindowId: effectiveWinId }
+            : {}),
           ...changedPatch,
         });
       }
@@ -1020,10 +1134,14 @@ export class EngineNavigationUca extends BaseNavigationUca {
     const windows = (signal?.value?.windows ?? signal?.value ?? []) as Array<{
       id?: number;
       focused?: boolean;
+      type?: string;
+      alwaysOnTop?: boolean;
+      width?: number;
       tabs?: Array<{
         id?: number;
         windowId?: number;
         url?: string;
+        pendingUrl?: string;
         title?: string;
         active?: boolean;
         pinned?: boolean;
@@ -1033,6 +1151,11 @@ export class EngineNavigationUca extends BaseNavigationUca {
     }>;
 
     if (Array.isArray(windows)) {
+      const body = this.body ?? DEFAULT_NAVIGATION_BODY;
+      const pipWin = windows.find((w) => this.isPipWindowDescriptor(w, body));
+      const normalWin =
+        windows.find((w) => typeof w.id === 'number' && w.type === 'normal' && w.focused) ??
+        windows.find((w) => typeof w.id === 'number' && w.type === 'normal');
       const summaries: NavigationTabSummary[] = windows.flatMap((w) =>
         (w.tabs ?? [])
           .filter((t) => typeof t.id === 'number')
@@ -1048,16 +1171,114 @@ export class EngineNavigationUca extends BaseNavigationUca {
           })),
       );
 
-      this.updateDisposition({ openTabs: summaries });
+      this.updateDisposition({
+        openTabs: summaries,
+        ...(typeof pipWin?.id === 'number' ? { pipWindowId: pipWin.id } : {}),
+        ...(typeof normalWin?.id === 'number' ? { lastNormalWindowId: normalWin.id } : {}),
+      });
     }
   }
 
   public handleWindowLifecycleChanged(signal: Signal<any>): void {
-    const windowId = (signal?.value?.windowId ?? signal?.value?.window?.id) as number | undefined;
+    const raw = (signal?.value ?? {}) as {
+      windowId?: number;
+      id?: number;
+      type?: string;
+      alwaysOnTop?: boolean;
+      width?: number;
+      focused?: boolean;
+      tabs?: Array<{ id?: number; url?: string; pendingUrl?: string }>;
+      window?: {
+        id?: number;
+        type?: string;
+        alwaysOnTop?: boolean;
+        width?: number;
+        focused?: boolean;
+        tabs?: Array<{ id?: number; url?: string; pendingUrl?: string }>;
+      };
+    };
+    const body = this.body ?? DEFAULT_NAVIGATION_BODY;
+    const removedWindowId = typeof raw.windowId === 'number' ? raw.windowId : undefined;
+    const createdWin = raw.window ?? (typeof raw.id === 'number' ? raw : undefined);
+    const createdWindowId = typeof createdWin?.id === 'number' ? createdWin.id : undefined;
+    const now = Date.now();
+
+    let pipPatch: Partial<NavigationBody> = {};
+    if (typeof removedWindowId === 'number') {
+      pipPatch = {
+        ...(removedWindowId === body.pipWindowId
+          ? { pipWindowId: undefined, pipTabId: undefined, pipWindowCreatedAt: undefined }
+          : {}),
+        ...(removedWindowId === body.lastNormalWindowId ? { lastNormalWindowId: undefined } : {}),
+      };
+    } else if (typeof createdWindowId === 'number') {
+      if (this.isPipWindowDescriptor(createdWin, body)) {
+        pipPatch = {
+          pipWindowId: createdWindowId,
+          pipTabId: createdWin?.tabs?.[0]?.id,
+          pipWindowCreatedAt: now,
+        };
+      } else if (createdWin?.type === 'normal') {
+        pipPatch = {
+          lastNormalWindowId: createdWindowId,
+          ...(!body.activeWindowId || body.activeWindowId === body.pipWindowId
+            ? { activeWindowId: createdWindowId }
+            : {}),
+        };
+      }
+    }
+
     this.updateDisposition({
-      windowLifecycleSyncAt: Date.now(),
-      windowLifecycleSyncId: windowId,
+      ...pipPatch,
+      windowLifecycleSyncAt: now,
+      windowLifecycleSyncId: createdWindowId ?? removedWindowId,
     });
+  }
+
+  public handleWindowFocusChanged(signal: Signal<{ windowId?: number }>): void {
+    const windowId = signal?.value?.windowId;
+    if (typeof windowId === 'number' && windowId > 0) {
+      const body = this.body ?? DEFAULT_NAVIGATION_BODY;
+      const isPipWindow = typeof body.pipWindowId === 'number' && windowId === body.pipWindowId;
+      const now = Date.now();
+
+      if (isPipWindow) {
+        const pastCreationGrace =
+          typeof body.pipWindowCreatedAt === 'number' ? now - body.pipWindowCreatedAt > 2500 : true;
+        const shouldEmitPipSelected =
+          Boolean(body.isExploring) && pastCreationGrace && body.lastFocusedWindowId !== windowId;
+        const safeBrowserWinId = this.resolvePreferredBrowserWindowId(undefined, body);
+
+        this.updateDisposition({
+          lastFocusedWindowId: windowId,
+          ...(typeof safeBrowserWinId === 'number' ? { activeWindowId: safeBrowserWinId } : {}),
+          ...(shouldEmitPipSelected
+            ? {
+                lastNavigationChangedKey: `${windowId}|pip-selected|${now}`,
+                lastNavigationChanged: {
+                  url: 'nhiko://pip',
+                  title: 'Ventana flotante PiP de Nhiko',
+                  timestamp: now,
+                  tabId: body.workingTabId ?? body.activeTabId ?? body.pipTabId ?? 0,
+                  windowId,
+                  status: 'left' as const,
+                  eventType: 'pip-selected' as const,
+                  ...(typeof body.activeTabId === 'number'
+                    ? { previousTabId: body.activeTabId }
+                    : {}),
+                  ...(body.currentUrl ? { previousUrl: body.currentUrl } : {}),
+                },
+              }
+            : {}),
+        });
+      } else {
+        this.updateDisposition({
+          lastFocusedWindowId: windowId,
+          lastNormalWindowId: windowId,
+          activeWindowId: windowId,
+        });
+      }
+    }
   }
 
   private isInternalOrProtectedUrl(url?: string): boolean {
@@ -1792,11 +2013,6 @@ export class EngineNavigationUca extends BaseNavigationUca {
     void this.handleToolCall(signal);
   }
 
-  @onStorageChanged<Record<string, unknown>>('actions.call')
-  public handleActionsCallStorageChanged(signal: Signal<any>): void {
-    void this.handleToolCall(signal);
-  }
-
   @onStorageChanged<Record<string, unknown>>('assistant.call')
   public handleAssistantCallStorageChanged(signal: Signal<any>): void {
     void this.handleToolCall(signal);
@@ -1808,43 +2024,49 @@ export class EngineNavigationUca extends BaseNavigationUca {
       | { tabId?: number; windowId?: number; url?: string; requestId?: string }
       | undefined;
     if (req?.requestId) {
-      void this.captureVisibleTabForContext(req);
+      const targetWindowId =
+        typeof req.windowId === 'number' && req.windowId > 0
+          ? req.windowId
+          : this.body?.activeWindowId;
+      this.updateDisposition({
+        pendingEngineCommand: {
+          signal: 'tabs.capture-visible',
+          payload: {
+            ...(typeof targetWindowId === 'number' && targetWindowId > 0
+              ? { windowId: targetWindowId }
+              : {}),
+            format: 'jpeg',
+            quality: 65,
+            tabId: req.tabId ?? this.body?.workingTabId ?? this.body?.activeTabId,
+            url: req.url ?? this.body?.currentUrl ?? '',
+            requestId: req.requestId,
+          },
+          sequenceId: (this.body?.pendingEngineCommand?.sequenceId ?? 0) + 1,
+        },
+      });
     }
   }
 
-  private async captureVisibleTabForContext(req: {
-    tabId?: number;
-    windowId?: number;
-    url?: string;
-    requestId?: string;
-  }): Promise<void> {
-    const targetWindowId =
-      typeof req.windowId === 'number' && req.windowId > 0
-        ? req.windowId
-        : this.body?.activeWindowId;
-    try {
-      const dataUrl =
-        typeof targetWindowId === 'number' && targetWindowId > 0
-          ? await chrome.tabs.captureVisibleTab(targetWindowId, {
-              format: 'jpeg',
-              quality: 65,
-            })
-          : await chrome.tabs.captureVisibleTab({ format: 'jpeg', quality: 65 });
-      if (dataUrl) {
-        this.updateDisposition({
-          pendingVisualCapture: {
-            tabId: req.tabId ?? this.body?.workingTabId ?? this.body?.activeTabId,
-            windowId: targetWindowId,
-            url: req.url ?? this.body?.currentUrl ?? '',
-            requestId: req.requestId,
-            dataUrl,
-            timestamp: Date.now(),
-          },
-          visualCaptureEventId: (this.body?.visualCaptureEventId ?? 0) + 1,
-        });
-      }
-    } catch (err) {
-      console.warn('[NavWorkflow] ⚠️ No se pudo capturar pestaña visible:', err);
+  public handleTabsCapturedVisible(signal: Signal): void {
+    const payload = this.extractPayload<{
+      dataUrl?: string;
+      tabId?: number;
+      windowId?: number;
+      url?: string;
+      requestId?: string;
+    }>(signal?.value);
+    if (payload?.dataUrl && payload?.requestId) {
+      this.updateDisposition({
+        pendingVisualCapture: {
+          tabId: payload.tabId ?? this.body?.workingTabId ?? this.body?.activeTabId,
+          windowId: payload.windowId ?? this.body?.activeWindowId,
+          url: payload.url ?? this.body?.currentUrl ?? '',
+          requestId: payload.requestId,
+          dataUrl: payload.dataUrl,
+          timestamp: Date.now(),
+        },
+        visualCaptureEventId: (this.body?.visualCaptureEventId ?? 0) + 1,
+      });
     }
   }
 
@@ -1852,7 +2074,6 @@ export class EngineNavigationUca extends BaseNavigationUca {
     this.handleExploringStorageChanged(signal);
     this.handleSetupCompletedStorageChanged(signal);
     this.handleNavigationCallStorageChanged(signal);
-    this.handleActionsCallStorageChanged(signal);
     this.handleAssistantCallStorageChanged(signal);
     this.handleCaptureTabStorageChanged(signal);
   }

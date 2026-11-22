@@ -26,7 +26,7 @@
 - `SignalType.SCROLLED` = `"dom.scrolled"`
 - `SignalType.ACTIONS` = `"dom.actions"` (catálogo estructurado de acciones disponibles en la página activa: `clickable`, `fillable`, `filters`, `links`, `menu`, `listings`, `actions`, con `trigger?: 'inspect' | 'dom-action'`)
 - `SignalType.SESSION` = `"dom.session"` (sesión DOM persistida en `chrome.storage.local` bajo `'nhiko:dom:session'` con `{ id, tabId, url, title, links, menu, buttons, forms, filters, listings, historyActions, timestamp }`, enlazada con `NavigationSession.domSessionId`)
-- `SignalType.CHANGED` = `"dom.changed"` (objeto DOM consolidado `{ url, title, tabId, timestamp, forms, links, images, context, source }` con `context` resumido mediante `Summarizer` por `@nhiko/uca-actions`)
+- `SignalType.CHANGED` = `"dom.changed"` (objeto DOM consolidado `{ url, title, tabId, timestamp, forms, links, images, context, source }`)
 - `SignalType.ERROR` = `"dom.error"`
 
 ## Catálogo de Acciones en Página (`PageActionCatalog` / `dom.actions` y `DomChangedPayload` / `dom.changed`)
@@ -45,7 +45,7 @@
 - Exporta `formatPageCatalogForPrompt(catalog)` para serializar controles, formularios, enlaces, imágenes, textos y listados en un bloque conciso para el LLM técnico de navegación, clasificando `pageKind` (`search-results | listing-grid | property-detail | generic`), priorizando `Filtros`, `Formularios` y `Entidades agrupadas` (`#1..#6` atómicas con título, precio, detalles y URL), omitiendo `specs` sueltos cuando hay `>= 2` listados agrupados y excluyendo `links` duplicados de `listings`.
 
 ## Tool Ownership & Canonical Tools Catalog (`DEFAULT_DOM_TOOLS`)
-- `Dom` es el OWNER único de las herramientas de interacción dentro de la página (`DEFAULT_DOM_TOOLS` en `constants.mts`, sin funciones ni lógica), definiendo cada descriptor con `{ name, description, inputSchema, parameters, context, intention, proposito }` conforme al estándar WebMCP / Chrome `LanguageModelTool` (`additionalProperties: false` en `inputSchema`):
+- `Dom` es el OWNER único de las herramientas de interacción dentro de la página (`DEFAULT_DOM_TOOLS` en `constants.mts`, sin funciones ni lógica), definiendo cada descriptor estrictamente conforme al estándar WebMCP `{ name, description, inputSchema, annotations }` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`, `consequentialHint`, con `additionalProperties: false` en `inputSchema`):
   1. `click_element`: Hacer clic en botones, enlaces o chips por texto visible o selector (`inputSchema` requiere `text`).
   2. `fill_input`: Rellenar campos de texto como localidad, precio o habitaciones (`inputSchema` requiere `value`).
   3. `select_option`: Elegir opciones en menús desplegables (`inputSchema` requiere `value`).

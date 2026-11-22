@@ -8,15 +8,27 @@ const TARGET_ROOTS = [
   path.join(ROOT_DIR, 'packages', 'capabilities'),
 ];
 
+const STRICT_RULES = new Set([
+  'CONSTANTS_NO_LOGIC',
+  'NO_MIX_UPDATE_AND_PULSE',
+  'ON_DISPOSITION_UPDATE',
+  'UCA_NO_HANDLE_INNERVATED',
+  'UCA_NO_DIRECT_CHROME_API',
+  'MISSING_SUMMARY_MD',
+  'MISSING_IN_MASTER_SUMMARIES',
+]);
+
 function collectMtsFiles(dir, acc = []) {
-  if (!fs.existsSync(dir)) return acc;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === 'node_modules' || entry.name === 'dist') continue;
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      collectMtsFiles(full, acc);
-    } else if (entry.isFile() && entry.name.endsWith('.mts')) {
-      acc.push(full);
+  if (fs.existsSync(dir)) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name !== 'node_modules' && entry.name !== 'dist') {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          collectMtsFiles(full, acc);
+        } else if (entry.isFile() && entry.name.endsWith('.mts')) {
+          acc.push(full);
+        }
+      }
     }
   }
   return acc;
@@ -24,6 +36,122 @@ function collectMtsFiles(dir, acc = []) {
 
 function getLine(sourceFile, node) {
   return sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
+}
+
+function mergeTuples(tuples) {
+  const seen = new Set();
+  const out = [];
+  for (const tuple of tuples) {
+    const p = Math.min(tuple.p, 3);
+    const u = Math.min(tuple.u, 3);
+    const key = `${p},${u}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push({ p, u });
+    }
+  }
+  return out;
+}
+
+function combineSeq(a, b) {
+  const out = [];
+  for (const ta of a) {
+    for (const tb of b) {
+      out.push({ p: ta.p + tb.p, u: ta.u + tb.u });
+    }
+  }
+  return mergeTuples(out);
+}
+
+function analyzeMethodPaths(node, helperMap, visited = new Set()) {
+  let result = [{ p: 0, u: 0 }];
+
+  const runSeq = (items) => {
+    let paths = [{ p: 0, u: 0 }];
+    for (const item of items) {
+      paths = combineSeq(paths, analyzeMethodPaths(item, helperMap, visited));
+    }
+    return paths;
+  };
+
+  if (node) {
+    if (ts.isBlock(node)) {
+      result = runSeq(node.statements);
+    } else if (ts.isIfStatement(node)) {
+      const cond = analyzeMethodPaths(node.expression, helperMap, visited);
+      const thenP = analyzeMethodPaths(node.thenStatement, helperMap, visited);
+      const elseP = node.elseStatement
+        ? analyzeMethodPaths(node.elseStatement, helperMap, visited)
+        : [{ p: 0, u: 0 }];
+      result = combineSeq(cond, mergeTuples([...thenP, ...elseP]));
+    } else if (ts.isSwitchStatement(node)) {
+      const expr = analyzeMethodPaths(node.expression, helperMap, visited);
+      const branchPaths = [];
+      let hasDefault = false;
+      for (const clause of node.caseBlock.clauses) {
+        if (ts.isDefaultClause(clause)) {
+          hasDefault = true;
+        }
+        branchPaths.push(...runSeq(clause.statements));
+      }
+      if (!hasDefault) {
+        branchPaths.push({ p: 0, u: 0 });
+      }
+      result = combineSeq(expr, mergeTuples(branchPaths));
+    } else if (ts.isTryStatement(node)) {
+      const tryP = analyzeMethodPaths(node.tryBlock, helperMap, visited);
+      const catchP = node.catchClause ? analyzeMethodPaths(node.catchClause.block, helperMap, visited) : [];
+      const finallyP = node.finallyBlock ? analyzeMethodPaths(node.finallyBlock, helperMap, visited) : [{ p: 0, u: 0 }];
+      result = combineSeq(mergeTuples([...tryP, ...catchP]), finallyP);
+    } else if (
+      ts.isForStatement(node) ||
+      ts.isForOfStatement(node) ||
+      ts.isForInStatement(node) ||
+      ts.isWhileStatement(node) ||
+      ts.isDoStatement(node)
+    ) {
+      const inner = analyzeMethodPaths(node.statement, helperMap, visited);
+      result = mergeTuples(
+        inner.map((t) => ({
+          p: t.p > 0 ? Math.max(t.p, 2) : 0,
+          u: t.u > 0 ? Math.max(t.u, 2) : 0,
+        })),
+      );
+    } else if (!ts.isFunctionLike(node)) {
+      if (
+        ts.isCallExpression(node) &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.expression.kind === ts.SyntaxKind.ThisKeyword
+      ) {
+        const methodName = node.expression.name.text;
+        const argsPaths = runSeq(node.arguments);
+        if (methodName === 'pulse') {
+          result = combineSeq(argsPaths, [{ p: 1, u: 0 }]);
+        } else if (methodName === 'updateDisposition' || methodName === 'updateDispositionBody') {
+          result = combineSeq(argsPaths, [{ p: 0, u: 1 }]);
+        } else if (helperMap.has(methodName) && !visited.has(methodName)) {
+          const nextVisited = new Set(visited);
+          nextVisited.add(methodName);
+          const helperMeta = helperMap.get(methodName);
+          let helperPaths = analyzeMethodPaths(helperMeta.node.body, helperMap, nextVisited);
+          if (helperMeta.isOnStorage) {
+            helperPaths = mergeTuples([{ p: 0, u: 0 }, ...helperPaths]);
+          }
+          result = combineSeq(argsPaths, helperPaths);
+        } else {
+          result = argsPaths;
+        }
+      } else {
+        const children = [];
+        ts.forEachChild(node, (ch) => {
+          children.push(ch);
+        });
+        result = runSeq(children);
+      }
+    }
+  }
+
+  return result;
 }
 
 function checkConstantsFile(filePath, sourceFile) {
@@ -47,60 +175,172 @@ function checkConstantsFile(filePath, sourceFile) {
   return issues;
 }
 
-function isThisCall(node, methodName) {
-  return (
-    ts.isCallExpression(node) &&
-    ts.isPropertyAccessExpression(node.expression) &&
-    node.expression.expression.kind === ts.SyntaxKind.ThisKeyword &&
-    node.expression.name.text === methodName
-  );
-}
-
-function checkMethodBody(filePath, sourceFile, className, methodNode) {
-  const issues = [];
-  const methodName = methodNode.name ? methodNode.name.getText(sourceFile) : '<anonymous>';
-  let pulseCount = 0;
-  let updateDispositionCount = 0;
-
-  function visit(node) {
-    if (isThisCall(node, 'pulse')) {
-      pulseCount += 1;
-    } else if (isThisCall(node, 'updateDisposition')) {
-      updateDispositionCount += 1;
+function countDirectReturns(body) {
+  let count = 0;
+  function walk(node) {
+    if (node === body || (!ts.isFunctionLike(node) && !ts.isClassLike(node))) {
+      if (ts.isReturnStatement(node)) {
+        count += 1;
+      }
+      ts.forEachChild(node, walk);
     }
-    ts.forEachChild(node, visit);
   }
-
-  if (methodNode.body) {
-    visit(methodNode.body);
-  }
-
-  if (pulseCount > 0 && updateDispositionCount > 0) {
-    issues.push({
-      file: path.relative(ROOT_DIR, filePath),
-      line: getLine(sourceFile, methodNode),
-      rule: 'NO_MIX_UPDATE_AND_PULSE',
-      message: `${className}.${methodName}() mezcla updateDisposition() (${updateDispositionCount}) y pulse() (${pulseCount}).`,
-    });
-  }
-
-  return issues;
+  walk(body);
+  return count;
 }
 
-function checkClassMethods(filePath, sourceFile) {
+function checkNonConstantsFile(filePath, sourceFile) {
   const issues = [];
+  const rel = path.relative(ROOT_DIR, filePath);
+  const isTransform = rel.includes('/transforms/') || rel.includes('demux') || rel.includes('phrase-stream');
+  const isUcaSource = rel.startsWith('packages/ucas/') && !isTransform;
+
   function visit(node) {
+    if (isUcaSource && ts.isPropertyAccessExpression(node)) {
+      const exprText = node.getText(sourceFile);
+      if (/^(globalThis\.|self\.|window\.)?(chrome|browser)\./.test(exprText)) {
+        issues.push({
+          file: rel,
+          line: getLine(sourceFile, node),
+          rule: 'UCA_NO_DIRECT_CHROME_API',
+          message: `Acceso directo a API de navegador (${exprText}) dentro de UCA; delegar en Capability.`,
+        });
+      }
+    }
+
+    if ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) && node.body) {
+      const returns = countDirectReturns(node.body);
+      if (returns > 1) {
+        const fnName = node.name ? node.name.getText(sourceFile) : '<anonymous>';
+        issues.push({
+          file: rel,
+          line: getLine(sourceFile, node),
+          rule: 'SINGLE_RETURN',
+          message: `${fnName}() tiene ${returns} sentencias return (regla Single Return).`,
+        });
+      }
+    }
+
     if (ts.isClassDeclaration(node) && node.name) {
       const className = node.name.text;
+      const heritage = node.heritageClauses?.map((h) => h.getText(sourceFile)).join(' ') ?? '';
+      const isUcaClass =
+        isUcaSource &&
+        (/\bUca\b|BasePageInteractionUca|BaseNavigationUca|BaseUserDataUca|AssistantUca/.test(heritage) ||
+          heritage.includes('extends'));
+
+      const helperMap = new Map();
       for (const member of node.members) {
+        if (ts.isMethodDeclaration(member) && member.body && member.name) {
+          const decorators = ts.canHaveDecorators(member) ? ts.getDecorators(member) ?? [] : [];
+          const decNames = decorators.map((d) =>
+            ts.isCallExpression(d.expression)
+              ? d.expression.expression.getText(sourceFile)
+              : d.expression.getText(sourceFile),
+          );
+          helperMap.set(member.name.getText(sourceFile), {
+            node: member,
+            isOnStorage: decNames.some((dn) => dn.includes('onStorageChanged')),
+            isOnDisposition: decNames.some((dn) => dn.startsWith('onDisposition')),
+          });
+        }
+      }
+
+      for (const member of node.members) {
+        if (
+          isUcaClass &&
+          ts.isPropertyDeclaration(member) &&
+          !member.modifiers?.some((mod) => mod.kind === ts.SyntaxKind.StaticKeyword)
+        ) {
+          const propName = member.name ? member.name.getText(sourceFile) : '<prop>';
+          issues.push({
+            file: rel,
+            line: getLine(sourceFile, member),
+            rule: 'UCA_NO_INSTANCE_FIELDS',
+            message: `${className}.${propName} usa campo de instancia en UCA (usar disposition.aim.body).`,
+          });
+        }
+
         if (ts.isMethodDeclaration(member) && member.body) {
-          issues.push(...checkMethodBody(filePath, sourceFile, className, member));
+          const methodName = member.name ? member.name.getText(sourceFile) : '<anonymous>';
+          const meta = helperMap.get(methodName);
+          if (isUcaClass && methodName === 'handleInnervated') {
+            issues.push({
+              file: rel,
+              line: getLine(sourceFile, member),
+              rule: 'UCA_NO_HANDLE_INNERVATED',
+              message: `${className}.handleInnervated() está prohibido en UCAs.`,
+            });
+          }
+
+          const paths = analyzeMethodPaths(member.body, helperMap);
+          if (paths.some((t) => t.p > 0 && t.u > 0)) {
+            issues.push({
+              file: rel,
+              line: getLine(sourceFile, member),
+              rule: 'NO_MIX_UPDATE_AND_PULSE',
+              message: `${className}.${methodName}() mezcla updateDisposition() y pulse() en la misma ruta.`,
+            });
+          }
+          if (paths.some((t) => t.p > 1)) {
+            issues.push({
+              file: rel,
+              line: getLine(sourceFile, member),
+              rule: 'MULTI_PULSE',
+              message: `${className}.${methodName}() emite múltiples pulse() en la misma ruta.`,
+            });
+          }
+          if (meta?.isOnDisposition && paths.some((t) => t.u > 0)) {
+            issues.push({
+              file: rel,
+              line: getLine(sourceFile, member),
+              rule: 'ON_DISPOSITION_UPDATE',
+              message: `${className}.${methodName}() muta disposition dentro de @onDisposition*.`,
+            });
+          }
         }
       }
     }
+
     ts.forEachChild(node, visit);
   }
+
   visit(sourceFile);
+  return issues;
+}
+
+function checkSummaryCoverage() {
+  const issues = [];
+  const masterPath = path.join(ROOT_DIR, 'SUMMARIES.md');
+  const masterText = fs.existsSync(masterPath) ? fs.readFileSync(masterPath, 'utf8') : '';
+
+  for (const kind of ['capabilities', 'ucas']) {
+    const kindDir = path.join(ROOT_DIR, 'packages', kind);
+    if (fs.existsSync(kindDir)) {
+      for (const entry of fs.readdirSync(kindDir, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          const relDir = `packages/${kind}/${entry.name}`;
+          const summaryFile = path.join(kindDir, entry.name, 'SUMMARY.md');
+          if (!fs.existsSync(summaryFile)) {
+            issues.push({
+              file: relDir,
+              line: 1,
+              rule: 'MISSING_SUMMARY_MD',
+              message: `Falta ${relDir}/SUMMARY.md.`,
+            });
+          }
+          if (!masterText.includes(relDir)) {
+            issues.push({
+              file: 'SUMMARIES.md',
+              line: 1,
+              rule: 'MISSING_IN_MASTER_SUMMARIES',
+              message: `${relDir} no está enlazado en SUMMARIES.md.`,
+            });
+          }
+        }
+      }
+    }
+  }
   return issues;
 }
 
@@ -113,18 +353,37 @@ for (const filePath of files) {
   if (path.basename(filePath) === 'constants.mts') {
     allIssues.push(...checkConstantsFile(filePath, sourceFile));
   } else {
-    allIssues.push(...checkClassMethods(filePath, sourceFile));
+    allIssues.push(...checkNonConstantsFile(filePath, sourceFile));
+  }
+}
+allIssues.push(...checkSummaryCoverage());
+
+const strictIssues = allIssues.filter((issue) => STRICT_RULES.has(issue.rule));
+const advisoryIssues = allIssues.filter((issue) => !STRICT_RULES.has(issue.rule));
+const strictMode = process.argv.includes('--strict');
+const strictAllMode = process.argv.includes('--strict-all');
+const auditMode = process.argv.includes('--audit');
+
+if (strictIssues.length === 0) {
+  console.log(
+    `✅ UCA Check: ${files.length} archivos .mts validados sin infracciones estrictas (avisos deuda previa: ${advisoryIssues.length}).`,
+  );
+} else {
+  console.log(`❌ UCA Check: ${strictIssues.length} infracción(es) estrictas en ${files.length} archivos .mts:\n`);
+  for (const issue of strictIssues) {
+    console.log(`- [${issue.rule}] ${issue.file}:${issue.line} -> ${issue.message}`);
+  }
+  if (strictMode || strictAllMode) {
+    process.exitCode = 1;
   }
 }
 
-if (allIssues.length === 0) {
-  console.log(`✅ UCA Check: ${files.length} archivos .mts validados sin infracciones.`);
-} else {
-  console.log(`⚠️ UCA Check: ${allIssues.length} hallazgo(s) en ${files.length} archivos .mts:\n`);
-  for (const issue of allIssues) {
+if ((auditMode || strictAllMode) && advisoryIssues.length > 0) {
+  console.log(`\n⚠️ UCA Audit Warnings (${advisoryIssues.length}):`);
+  for (const issue of advisoryIssues) {
     console.log(`- [${issue.rule}] ${issue.file}:${issue.line} -> ${issue.message}`);
   }
-  if (process.argv.includes('--strict')) {
+  if (strictAllMode) {
     process.exitCode = 1;
   }
 }

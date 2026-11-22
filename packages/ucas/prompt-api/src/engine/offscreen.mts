@@ -818,29 +818,44 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     { key: string; promise: Promise<void> }
   >();
 
-  private async executeCreateSession(payload: PromptApiCreateSessionPayload): Promise<void> {
-    try {
-      const targetLang = this.resolveLanguage(payload.language);
-      const incomingSignature = this.computeInitialPromptsSignature(payload.initialPrompts);
-      const createKey = `${targetLang}|${payload.systemInstruction ?? ''}|${incomingSignature ?? ''}|${Boolean(payload.cloneFromBase)}|${Boolean(payload.resetBase)}`;
-      const inFlight = OffscreenPromptApiUca.inFlightCreateSessions.get(this);
+  private buildCreateKey(payload: PromptApiCreateSessionPayload): string {
+    const targetLang = this.resolveLanguage(payload.language);
+    const incomingSignature = this.computeInitialPromptsSignature(payload.initialPrompts);
+    return `${targetLang}|${payload.systemInstruction ?? ''}|${incomingSignature ?? ''}|${Boolean(payload.cloneFromBase)}|${Boolean(payload.resetBase)}`;
+  }
 
-      if (inFlight && inFlight.key === createKey) {
-        console.log('[OffscreenPromptApi] ⏳ Sesión ya creándose en vuelo con las mismas directivas. Reutilizando promesa...');
-        await inFlight.promise;
-        if (this.body?.activeSession) {
-          const res: PromptApiSessionCreatedResult = {
-            created: true,
-            timestamp: Date.now(),
-            requestId: payload.requestId,
-          };
-          this.updateDisposition({
-            lastSessionCreatedResult: res,
-            sessionCreatedEventId: (this.body?.sessionCreatedEventId ?? 0) + 1,
-          });
-        }
+  private async runTrackedCreateSession(
+    payload: PromptApiCreateSessionPayload,
+    emitSignals: boolean,
+  ): Promise<void> {
+    const createKey = this.buildCreateKey(payload);
+    const existing = OffscreenPromptApiUca.inFlightCreateSessions.get(this);
+    let waitedMatching = false;
+
+    if (existing) {
+      if (existing.key === createKey) {
+        console.log(
+          '[OffscreenPromptApi] ⏳ Sesión ya creándose en vuelo con las mismas directivas. Reutilizando promesa...',
+        );
+        await existing.promise;
+        waitedMatching = true;
       } else {
-        const createPromise = this.createSession(payload, true).finally(() => {
+        console.log(
+          '[OffscreenPromptApi] ⏳ Esperando a que finalice creación de sesión en curso antes de recrear...',
+        );
+        await existing.promise.catch(() => {});
+      }
+    }
+
+    if (!waitedMatching || !this.body?.activeSession) {
+      const concurrent = OffscreenPromptApiUca.inFlightCreateSessions.get(this);
+      if (concurrent) {
+        await concurrent.promise.catch(() => {});
+      }
+      if (!waitedMatching || !this.body?.activeSession) {
+        this.updateDisposition({ isCreatingSession: true });
+        const createPromise = this.createSession(payload, emitSignals).finally(() => {
+          this.updateDisposition({ isCreatingSession: false });
           const current = OffscreenPromptApiUca.inFlightCreateSessions.get(this);
           if (current?.promise === createPromise) {
             OffscreenPromptApiUca.inFlightCreateSessions.delete(this);
@@ -851,6 +866,24 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
           promise: createPromise,
         });
         await createPromise;
+      }
+    }
+  }
+
+  private async executeCreateSession(payload: PromptApiCreateSessionPayload): Promise<void> {
+    try {
+      const hadInFlight = Boolean(OffscreenPromptApiUca.inFlightCreateSessions.get(this));
+      await this.runTrackedCreateSession(payload, true);
+      if (hadInFlight && this.body?.activeSession && !this.body?.sessionCreatedEventId) {
+        const res: PromptApiSessionCreatedResult = {
+          created: true,
+          timestamp: Date.now(),
+          requestId: payload.requestId,
+        };
+        this.updateDisposition({
+          lastSessionCreatedResult: res,
+          sessionCreatedEventId: (this.body?.sessionCreatedEventId ?? 0) + 1,
+        });
       }
     } catch (err: any) {
       this.publishError({
@@ -1077,6 +1110,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     prompt: string,
     options: Record<string, unknown>,
     preferFullRecreate: boolean,
+    abortSignal?: AbortSignal,
   ): Promise<{
     reader: ReadableStreamDefaultReader<string>;
     firstRead: ReadableStreamReadResult<string>;
@@ -1086,6 +1120,18 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       firstRead: ReadableStreamReadResult<string>;
     } | null = null;
 
+    if (abortSignal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    const inFlightCreate = OffscreenPromptApiUca.inFlightCreateSessions.get(this);
+    if (inFlightCreate) {
+      await inFlightCreate.promise.catch(() => {});
+      if (abortSignal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+    }
+
     if (!preferFullRecreate && typeof this.body?.baseSession?.clone === 'function') {
       try {
         const prevActive = this.body?.activeSession;
@@ -1094,25 +1140,40 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
           try {
             prevActive.destroy?.();
           } catch {
-            // Ignorar error al destruir sesión previa dañada
+            // Ignore cleanup errors on damaged session
           }
         }
         const clonedSession = await base.clone();
+        if (abortSignal?.aborted) {
+          try {
+            clonedSession.destroy?.();
+          } catch {
+            // Ignore cleanup errors on aborted clone
+          }
+          throw new DOMException('Aborted', 'AbortError');
+        }
         this.attachQuotaListener(clonedSession);
         this.updateDisposition({ activeSession: clonedSession });
         const cloneReader = this.dispatchNativeStream(prompt, options).getReader();
         const firstRead = await cloneReader.read();
         result = { reader: cloneReader, firstRead };
-      } catch {
+      } catch (cloneErr: any) {
+        if (abortSignal?.aborted || cloneErr?.name === 'AbortError') {
+          throw cloneErr;
+        }
+        console.warn('[OffscreenPromptApi] ⚠️ clone() falló durante recuperación de stream:', cloneErr);
         result = null;
       }
     }
 
     if (!result) {
+      if (abortSignal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
       console.warn(
         '[OffscreenPromptApi] 🛠️ Recreando baseSession completa en caliente para recuperar el turno...',
       );
-      await this.createSession(
+      await this.runTrackedCreateSession(
         {
           systemInstruction: this.body?.systemInstruction,
           language: this.body?.sessionLanguage,
@@ -1121,6 +1182,9 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         },
         false,
       );
+      if (abortSignal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
       const freshReader = this.dispatchNativeStream(prompt, options).getReader();
       const firstRead = await freshReader.read();
       result = { reader: freshReader, firstRead };
@@ -1133,7 +1197,6 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     let abortController: AbortController | null = null;
 
     try {
-      this.assertActiveSession();
       if (this.body?.isStreamingActive) {
         await Promise.race([
           this.waitUntilSessionCanAppend(),
@@ -1141,6 +1204,14 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         ]);
       }
       abortController = this.abortPreviousController();
+      const pendingCreate = OffscreenPromptApiUca.inFlightCreateSessions.get(this);
+      if (pendingCreate) {
+        await pendingCreate.promise.catch(() => {});
+      }
+      if (abortController.signal.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      this.assertActiveSession();
 
       console.log('[OffscreenPromptApi] 🚀 Despachando promptStreaming nativo con prompt:', payload.prompt);
       const options = this.resolveStreamingOptions(payload, abortController.signal);
@@ -1170,14 +1241,17 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
             payload.prompt,
             options,
             openErr?.name === 'InvalidStateError',
+            abortController.signal,
           );
           activeReader = recovered.reader;
           preRecoveredRead = recovered.firstRead;
-        } catch (recoverErr) {
-          this.updateDisposition({
-            activeSession: null,
-            baseSession: null,
-          });
+        } catch (recoverErr: any) {
+          if (!abortController.signal.aborted && recoverErr?.name !== 'AbortError') {
+            this.updateDisposition({
+              activeSession: null,
+              baseSession: null,
+            });
+          }
           throw recoverErr;
         }
       }
@@ -1314,6 +1388,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
                       payload.prompt,
                       options,
                       preferFullRecreate,
+                      abortController?.signal,
                     );
                     activeReader = recovered.reader;
                     const { done: retryDone, value: retryValue } = recovered.firstRead;
@@ -1330,7 +1405,10 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
                       }
                     }
                   } catch (retryErr: any) {
-                    if (retryErr?.name === 'InvalidStateError') {
+                    if (
+                      retryErr?.name === 'InvalidStateError' &&
+                      !abortController?.signal.aborted
+                    ) {
                       this.updateDisposition({
                         activeSession: null,
                         baseSession: null,

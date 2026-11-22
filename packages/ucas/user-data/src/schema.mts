@@ -1,7 +1,26 @@
 import { z } from 'zod';
+import { USER_REQUIREMENTS_LABELS_BY_LANGUAGE } from './constants.mts';
+
+export const newBuildRequirementsSchema = z.object({
+  constructionPhase: z.enum(['off_plan', 'under_construction', 'key_ready']).optional(),
+  maxDeliveryYear: z.number().int().nonnegative().optional(),
+  energyRating: z.string().optional(),
+  includesGarageAndStorage: z.boolean().optional(),
+  commonAmenities: z.array(z.string()).default([]),
+});
+
+export const resaleRequirementsSchema = z.object({
+  condition: z.enum(['renovated', 'good', 'needs_renovation']).optional(),
+  maxRenovationBudget: z.number().nonnegative().optional(),
+  minYearBuilt: z.number().int().nonnegative().optional(),
+  requiresElevator: z.boolean().optional(),
+  iteAndDerramasClean: z.boolean().optional(),
+  orientation: z.string().optional(),
+});
 
 export const userRequirementsSchema = z.object({
-  operation: z.enum(['buy', 'rent']).optional(),
+  operation: z.enum(['buy', 'rent', 'new_build', 'investment']).optional(),
+  buildingType: z.enum(['new_build', 'resale', 'indifferent']).optional(),
   propertyTypes: z.array(z.string()).default([]),
   zones: z.array(z.string()).default([]),
   minPrice: z.number().nonnegative().optional(),
@@ -9,14 +28,18 @@ export const userRequirementsSchema = z.object({
   minRooms: z.number().int().nonnegative().optional(),
   minBathrooms: z.number().int().nonnegative().optional(),
   minAreaM2: z.number().nonnegative().optional(),
+  minFloor: z.number().int().optional(),
   mustHave: z.array(z.string()).default([]),
   dealBreakers: z.array(z.string()).default([]),
   lifestyleNotes: z.string().optional(),
+  newBuild: newBuildRequirementsSchema.optional(),
+  resale: resaleRequirementsSchema.optional(),
   updatedAt: z.number(),
 });
 
 export const saveRequirementsInputSchema = z.object({
-  operation: z.enum(['buy', 'rent']).optional(),
+  operation: z.enum(['buy', 'rent', 'new_build', 'investment']).optional(),
+  buildingType: z.enum(['new_build', 'resale', 'indifferent']).optional(),
   propertyTypes: z.array(z.string()).optional(),
   zones: z.array(z.string()).optional(),
   minPrice: z.number().nonnegative().optional(),
@@ -24,10 +47,14 @@ export const saveRequirementsInputSchema = z.object({
   minRooms: z.number().int().nonnegative().optional(),
   minBathrooms: z.number().int().nonnegative().optional(),
   minAreaM2: z.number().nonnegative().optional(),
+  minFloor: z.number().int().optional(),
   mustHave: z.array(z.string()).optional(),
   dealBreakers: z.array(z.string()).optional(),
   lifestyleNotes: z.string().optional(),
+  newBuild: newBuildRequirementsSchema.partial().optional(),
+  resale: resaleRequirementsSchema.partial().optional(),
   replace: z.boolean().optional(),
+  language: z.string().optional(),
   callId: z.string().optional(),
 });
 
@@ -275,14 +302,17 @@ export const userDataErrorSchema = z.object({
   message: z.string(),
 });
 
+export const webMcpToolAnnotationsSchema = z.object({
+  readOnlyHint: z.boolean().optional(),
+  consequentialHint: z.boolean().optional(),
+  untrustedContentHint: z.boolean().optional(),
+});
+
 export const userDataToolDefinitionSchema = z.object({
-  name: z.string().min(1),
-  description: z.string().min(1),
-  inputSchema: z.record(z.string(), z.unknown()),
-  parameters: z.record(z.string(), z.string()),
-  context: z.string().min(1),
-  intention: z.string().min(1),
-  proposito: z.string().min(1),
+  name: z.string().min(1).describe('WebMCP tool identifier in snake_case'),
+  description: z.string().min(1).describe('Concise operational description for the agent'),
+  inputSchema: z.record(z.string(), z.unknown()).describe('Strict JSON Schema of input parameters (WebMCP)'),
+  annotations: webMcpToolAnnotationsSchema.describe('WebMCP safety and side-effect hints'),
 });
 
 export const userDataBodySchema = z.object({
@@ -406,36 +436,51 @@ export function mergeUniqueStrings(
 
 export function formatRequirementsSummary(
   req: z.infer<typeof userRequirementsSchema> | null | undefined,
+  language = 'es',
 ): string {
-  let text = 'Sin requisitos registrados todavía.';
+  const normalizedLang = (language || 'es').split('-')[0].toLowerCase();
+  const labels =
+    USER_REQUIREMENTS_LABELS_BY_LANGUAGE[normalizedLang] ??
+    USER_REQUIREMENTS_LABELS_BY_LANGUAGE.es;
+  let text = labels.empty;
   if (req) {
     const parts: string[] = [];
     if (req.operation) {
-      parts.push(`Operación: ${req.operation === 'rent' ? 'alquiler' : 'compra'}`);
+      const opLabel = labels.operations[req.operation] ?? req.operation;
+      parts.push(`${labels.operationLabel}: ${opLabel}`);
+    }
+    if (req.buildingType) {
+      const buildingLabel = labels.buildingTypes[req.buildingType] ?? req.buildingType;
+      parts.push(`${labels.buildingTypeLabel}: ${buildingLabel}`);
     }
     if (req.propertyTypes.length > 0) {
-      parts.push(`Tipo: ${req.propertyTypes.join(', ')}`);
+      parts.push(`${labels.propertyTypesLabel}: ${req.propertyTypes.join(', ')}`);
     }
     if (req.zones.length > 0) {
-      parts.push(`Zonas: ${req.zones.join(', ')}`);
+      parts.push(`${labels.zonesLabel}: ${req.zones.join(', ')}`);
     }
     if (typeof req.maxPrice === 'number') {
-      parts.push(`Presupuesto máx: ${req.maxPrice.toLocaleString('es-ES')} €`);
+      parts.push(
+        `${labels.maxBudgetLabel}: ${req.maxPrice.toLocaleString(labels.locale)} ${labels.currency}`,
+      );
     }
     if (typeof req.minRooms === 'number') {
-      parts.push(`Habitaciones mín: ${req.minRooms}`);
+      parts.push(`${labels.minRoomsLabel}: ${req.minRooms}`);
     }
     if (typeof req.minAreaM2 === 'number') {
-      parts.push(`Superficie mín: ${req.minAreaM2} m²`);
+      parts.push(`${labels.minAreaLabel}: ${req.minAreaM2} ${labels.areaUnit}`);
+    }
+    if (typeof req.minFloor === 'number') {
+      parts.push(`${labels.minFloorLabel}: ${req.minFloor}`);
     }
     if (req.mustHave.length > 0) {
-      parts.push(`Imprescindibles: ${req.mustHave.join(', ')}`);
+      parts.push(`${labels.mustHaveLabel}: ${req.mustHave.join(', ')}`);
     }
     if (req.dealBreakers.length > 0) {
-      parts.push(`Descartes: ${req.dealBreakers.join(', ')}`);
+      parts.push(`${labels.dealBreakersLabel}: ${req.dealBreakers.join(', ')}`);
     }
     if (req.lifestyleNotes) {
-      parts.push(`Notas vitales: ${req.lifestyleNotes}`);
+      parts.push(`${labels.lifestyleNotesLabel}: ${req.lifestyleNotes}`);
     }
     if (parts.length > 0) {
       text = parts.join(' | ');

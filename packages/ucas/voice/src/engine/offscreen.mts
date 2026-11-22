@@ -190,25 +190,27 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
 
   public handleSetup(signal: Signal): void {
     const payload = this.extractPayload<VoiceSetupPayload>(signal.value) ?? {};
-    if (this.usesPiper) {
-      this.pulse(PiperSignalType.PREPARE, { lang: payload.lang ?? this.body?.lang ?? DEFAULT_LANG });
-    } else {
-      this.pulse(WebSpeechSignalType.SETUP, this.webSpeechConfig(payload));
-    }
+    const targetSignal = this.usesPiper ? PiperSignalType.PREPARE : WebSpeechSignalType.SETUP;
+    const targetPayload = this.usesPiper
+      ? { lang: payload.lang ?? this.body?.lang ?? DEFAULT_LANG }
+      : this.webSpeechConfig(payload);
+    this.pulse(targetSignal, targetPayload);
   }
 
   public handleStream(signal: Signal): void {
     const payload = this.extractPayload<VoiceStreamPayload | ReadableStream<string>>(signal.value);
-    if (this.usesPiper) {
-      const stream = payload instanceof ReadableStream ? payload : payload?.stream;
-      this.pulse(PiperSignalType.STREAM, { stream, lang: this.body?.lang ?? DEFAULT_LANG });
-    } else {
-      this.pulse(WebSpeechSignalType.STREAM, payload);
-    }
+    const targetSignal = this.usesPiper ? PiperSignalType.STREAM : WebSpeechSignalType.STREAM;
+    const stream = payload instanceof ReadableStream ? payload : payload?.stream;
+    const targetPayload = this.usesPiper
+      ? { stream, lang: this.body?.lang ?? DEFAULT_LANG }
+      : payload;
+    this.pulse(targetSignal, targetPayload);
   }
 
   public handleSpeak(signal: Signal): void {
     const payload = this.extractPayload<VoiceSpeakPayload>(signal.value);
+    let targetSignal: string = WebSpeechSignalType.SPEAK;
+    let targetPayload: unknown = payload;
     if (this.usesPiper) {
       const text = payload?.text ?? '';
       const stream = new ReadableStream<string>({
@@ -217,10 +219,10 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
           controller.close();
         },
       });
-      this.pulse(PiperSignalType.STREAM, { stream, lang: payload?.lang ?? this.body?.lang ?? DEFAULT_LANG });
-    } else {
-      this.pulse(WebSpeechSignalType.SPEAK, payload);
+      targetSignal = PiperSignalType.STREAM;
+      targetPayload = { stream, lang: payload?.lang ?? this.body?.lang ?? DEFAULT_LANG };
     }
+    this.pulse(targetSignal, targetPayload);
   }
 
   public handleStop(_signal: Signal): void {
@@ -236,11 +238,13 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
   }
 
   public handleCheckSuitability(_signal: Signal): void {
-    if (this.usesPiper) {
-      this.pulse(PiperSignalType.CHECK_SUITABILITY, { lang: this.body?.lang ?? DEFAULT_LANG });
-    } else {
-      this.pulse(WebSpeechSignalType.CHECK_SUITABILITY, {});
-    }
+    const targetSignal = this.usesPiper
+      ? PiperSignalType.CHECK_SUITABILITY
+      : WebSpeechSignalType.CHECK_SUITABILITY;
+    const targetPayload = this.usesPiper
+      ? { lang: this.body?.lang ?? DEFAULT_LANG }
+      : {};
+    this.pulse(targetSignal, targetPayload);
   }
 
   // --------------------------------------------------
@@ -385,12 +389,18 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
 
   public handlePiperSpeaking(_signal: Signal): void {
     console.log('[OffscreenVoiceUca] 🔊 Inicio de reproducción física de audio detectado en Piper.');
-    this.updateDisposition({ speaking: true });
+    this.updateDisposition({
+      speaking: true,
+      paused: false,
+      speakingEventId: (this.body?.speakingEventId ?? 0) + 1,
+    });
   }
 
-  @onDispositionEqual('speaking', true)
-  private onSpeakingStarted(): void {
-    this.pulse(SignalType.SPEAKING, { timestamp: Date.now() });
+  @onDispositionChanged<number>('speakingEventId')
+  private onSpeakingStarted(eventId?: number): void {
+    if (eventId) {
+      this.pulse(SignalType.SPEAKING, { timestamp: Date.now() });
+    }
   }
 
   public handlePiperSpoken(signal: Signal): void {

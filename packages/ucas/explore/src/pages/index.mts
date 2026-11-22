@@ -238,11 +238,18 @@ export class ExploreUca extends Uca<ExploreBody> {
     const isModelActive = payload.isModelActive !== false;
     const isPipActive = Boolean(this.body?.isPipActive);
     const openPipImmediate = Boolean(payload.openPipImmediate);
+    const language = payload.language ?? this.body?.language ?? 'es';
+    const requirements =
+      payload.requirements !== undefined
+        ? payload.requirements
+        : (this.body?.requirements ?? null);
 
     this.updateDisposition({
       parentTo: payload.parentTo ?? DEFAULT_PARENT_TO,
       title: payload.title ?? DEFAULT_TITLE,
       message: DEFAULT_MESSAGE,
+      language,
+      requirements,
       isModelActive,
       isPipActive: isPipActive || openPipImmediate,
       openPipImmediate,
@@ -255,33 +262,37 @@ export class ExploreUca extends Uca<ExploreBody> {
   private handleUpdate(signal: Signal): void {
     const payload = this.extractPayload<ExploreUpdatePayload>(signal.value) ?? {};
     console.log('[ExploreUca] Actualización recibida:', payload);
+    const incomingRequirements = (payload as { requirements?: Record<string, unknown> }).requirements;
 
     const hasPipUpdate =
       payload.assistantText !== undefined ||
       payload.statusText !== undefined ||
       payload.transcriptChunk !== undefined ||
-      (payload as any).requirements !== undefined;
+      payload.language !== undefined ||
+      incomingRequirements !== undefined;
 
     if (hasPipUpdate && this.body?.isPipActive) {
       this.updateDisposition({
+        ...(payload.language ? { language: payload.language } : {}),
+        ...(incomingRequirements !== undefined ? { requirements: incomingRequirements } : {}),
         pendingPipUpdate: {
           ...(payload.assistantText !== undefined ? { assistantText: payload.assistantText } : {}),
           ...(payload.statusText !== undefined ? { statusText: payload.statusText } : {}),
           ...(payload.transcriptChunk !== undefined ? { transcriptChunk: payload.transcriptChunk as any } : {}),
-          ...((payload as any).requirements !== undefined
-            ? { requirements: (payload as any).requirements }
-            : {}),
+          ...(payload.language !== undefined ? { language: payload.language } : {}),
+          ...(incomingRequirements !== undefined ? { requirements: incomingRequirements } : {}),
         },
         pipUpdateEventId: ((this.body as any)?.pipUpdateEventId ?? 0) + 1,
       } as any);
-      return;
+    } else {
+      this.updateDisposition({
+        ...(payload.language ? { language: payload.language } : {}),
+        ...(incomingRequirements !== undefined ? { requirements: incomingRequirements } : {}),
+        ...(payload.isModelActive !== undefined ? { isModelActive: payload.isModelActive } : {}),
+        ...(payload.message ? { message: payload.message } : {}),
+        ...(payload.status ? { status: payload.status } : {}),
+      });
     }
-
-    this.updateDisposition({
-      ...(payload.isModelActive !== undefined ? { isModelActive: payload.isModelActive } : {}),
-      ...(payload.message ? { message: payload.message } : {}),
-      ...(payload.status ? { status: payload.status } : {}),
-    });
   }
 
   @onDispositionChanged<number>('pipUpdateEventId' as any)
@@ -293,14 +304,20 @@ export class ExploreUca extends Uca<ExploreBody> {
   }
 
   @onDispositionEqual('status', ExploreStatus.RENDERING_CARD)
-  private onRenderCard(): void {
+  private onRenderCardPipOpen(): void {
     if (this.body?.openPipImmediate) {
       console.log('[ExploreUca] 🚀 openPipImmediate activo en gesto de usuario: solicitando Document PiP...');
       this.pulse(DocumentPipSignalType.OPEN, {
         width: 380,
         height: 480,
+        ...(this.body?.language ? { language: this.body.language } : {}),
+        ...(this.body?.requirements ? { requirements: this.body.requirements } : {}),
       });
     }
+  }
+
+  @onDispositionEqual('status', ExploreStatus.RENDERING_CARD)
+  private onRenderCardMount(): void {
     const parentTo = this.body?.parentTo ?? DEFAULT_PARENT_TO;
     console.log('[ExploreUca] Renderizando tarjeta de exploración en:', parentTo);
     this.pulse(
@@ -615,6 +632,8 @@ export class ExploreUca extends Uca<ExploreBody> {
     this.pulse(DocumentPipSignalType.OPEN, {
       width: 380,
       height: 480,
+      ...(this.body?.language ? { language: this.body.language } : {}),
+      ...(this.body?.requirements ? { requirements: this.body.requirements } : {}),
     });
   }
 }

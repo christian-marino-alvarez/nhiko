@@ -90,6 +90,8 @@ export interface VoiceBody {
   volume: number;
   speaking: boolean;
   paused: boolean;
+  /** Contador monotónico de inicio de locución física en DAC; garantiza emitir voice.speaking incluso tras solapamientos sin spoken/stopped. */
+  speakingEventId?: number;
   /** Último resultado de locución completada; su cambio emite voice.spoken tras resetear speaking. */
   lastSpoken?: VoiceSpokenPayload;
   /** Último resultado de detención física; su cambio emite voice.stopped tras resetear speaking. */

@@ -18,6 +18,8 @@ import {
   DataType as StreamTransformerDataType,
 } from '@nhiko/capability-stream-transformer/engine';
 import type {
+  StreamTransformerActionsResult,
+  StreamTransformerIntentResult,
   StreamTransformerTransformedResult,
 } from '@nhiko/capability-stream-transformer/types';
 import {
@@ -93,6 +95,7 @@ import type {
   LlmAppendPayload,
   LlmToolResultPayload,
   LlmToolCall,
+  LlmToolCallResult,
   LlmTokenUsage,
   LlmErrorDetail,
   LlmSuitability,
@@ -133,6 +136,10 @@ export class LlmUca extends Uca<LlmBody> {
         pendingInferPayload: null,
         pendingResolvedIntent: null,
         resolvedIntentEventId: 0,
+        pendingToolCall: null,
+        pendingToolCalls: [],
+        toolCallEventId: 0,
+        availabilityCheckId: 0,
         activeStreamExecutionId: 0,
         cancelExecutionId: 0,
         activePromptApiStreamReader: null,
@@ -162,7 +169,10 @@ export class LlmUca extends Uca<LlmBody> {
       PromptApiSignalType.STREAMED,
       PromptApiSignalType.QUOTA,
       PromptApiSignalType.ERROR,
+      CommunicationSignalType.SET_COMPLETED,
       StreamTransformerSignalType.TRANSFORMED,
+      StreamTransformerSignalType.INTENT,
+      StreamTransformerSignalType.ACTIONS,
     ],
     inputs: [
       {
@@ -292,6 +302,18 @@ export class LlmUca extends Uca<LlmBody> {
         description: 'Reacción al stream transformado por StreamTransformer',
         handler: LlmUca.prototype.handleStreamTransformerTransformed,
       },
+      {
+        signal: StreamTransformerSignalType.INTENT,
+        type: StreamTransformerDataType.INTENT_RESULT,
+        description: 'Reacción al pulso de intención y requisitos resuelto por StreamTransformer',
+        handler: LlmUca.prototype.handleStreamTransformerIntent,
+      },
+      {
+        signal: StreamTransformerSignalType.ACTIONS,
+        type: StreamTransformerDataType.ACTIONS_RESULT,
+        description: 'Reacción al pulso de acciones WebMCP resueltas por StreamTransformer',
+        handler: LlmUca.prototype.handleStreamTransformerActions,
+      },
     ],
     outputs: [
       {
@@ -371,6 +393,11 @@ export class LlmUca extends Uca<LlmBody> {
         description: 'Persistir estado del LLM en Session Storage',
       },
       {
+        signal: PromptApiSignalType.CHECK_AVAILABILITY,
+        type: PromptApiDataType.CHECK_AVAILABILITY_PAYLOAD,
+        description: 'Consultar disponibilidad de Prompt API sin acceder directamente desde LLM UCA',
+      },
+      {
         signal: PromptApiSignalType.DOWNLOAD,
         type: PromptApiDataType.DOWNLOAD_PAYLOAD,
         description: 'Solicitar descarga o inicialización del modelo a Prompt API',
@@ -409,17 +436,18 @@ export class LlmUca extends Uca<LlmBody> {
 
   // --- Métodos de Enrutamiento e Idoneidad de Hardware ---
 
-  private assessHardwareSuitability(): LlmSuitability {
+  private assessHardwareSuitability(
+    reportedPromptApiStatus?: LlmSuitability['promptApiStatus'],
+  ): LlmSuitability {
     const hasWebGpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
     const ramGb =
       typeof navigator !== 'undefined' && 'deviceMemory' in navigator
         ? Number((navigator as any).deviceMemory)
         : 8;
     const promptApiStatus =
-      typeof (globalThis as any).LanguageModel?.availability === 'function' ||
-        typeof (globalThis as any).ai?.languageModel?.availability === 'function'
-        ? 'readily'
-        : 'after-download';
+      reportedPromptApiStatus ??
+      this.body?.suitability?.promptApiStatus ??
+      'after-download';
     const freeStorageMb = 10240; // 10 GB estimados por defecto
 
     const isLocalFeasible = ramGb >= 8 || hasWebGpu;
@@ -527,6 +555,7 @@ export class LlmUca extends Uca<LlmBody> {
     this.updateDisposition({
       driver: payload?.driver ?? this.body?.driver ?? LlmDriver.PROMPT_API,
       suitability,
+      availabilityCheckId: (this.body?.availabilityCheckId ?? 0) + 1,
       status: LlmStatus.AVAILABLE,
     });
   }
@@ -853,10 +882,21 @@ export class LlmUca extends Uca<LlmBody> {
     this.updateDisposition(patch);
   }
 
-  private handleToolResult(signal: Signal): void {
-    const payload = this.extractPayload<LlmToolResultPayload>(signal.value);
+  private handleToolResult(_signal: Signal): void {
+    const remaining = this.body?.pendingToolCalls ?? [];
+    const [nextCall, ...restCalls] = remaining;
     this.updateDisposition({
       activeToolCall: undefined,
+      ...(nextCall
+        ? {
+            pendingToolCall: nextCall,
+            pendingToolCalls: restCalls,
+            toolCallEventId: (this.body?.toolCallEventId ?? 0) + 1,
+          }
+        : {
+            pendingToolCall: null,
+            pendingToolCalls: [],
+          }),
       status: LlmStatus.INFERRING,
     });
   }
@@ -902,9 +942,15 @@ export class LlmUca extends Uca<LlmBody> {
 
   private handlePromptApiAvailability(signal: Signal): void {
     const payload = this.extractPayload<PromptApiAvailabilityResult>(signal.value);
-    const isAvailable = payload?.availability === 'readily' || payload?.availability === 'after-download';
-    const isReadily = payload?.availability === 'readily';
+    const availability = payload?.availability;
+    const isAvailable = availability === 'readily' || availability === 'after-download';
+    const isReadily = availability === 'readily';
+    const promptApiStatus: LlmSuitability['promptApiStatus'] =
+      availability === 'readily' || availability === 'after-download' || availability === 'no'
+        ? availability
+        : (this.body?.suitability?.promptApiStatus ?? 'after-download');
     this.updateDisposition({
+      suitability: this.assessHardwareSuitability(promptApiStatus),
       status: isAvailable ? (isReadily && this.body?.hasActiveSession ? LlmStatus.READY : LlmStatus.AVAILABLE) : LlmStatus.NOT_AVAILABLE,
     });
   }
@@ -1018,11 +1064,9 @@ export class LlmUca extends Uca<LlmBody> {
   private handleStreamTransformerTransformed(signal: Signal): void {
     const payload = signal.value as StreamTransformerTransformedResult | undefined;
     if (payload?.stream) {
-      console.log('[LlmUca] ✨ Stream transformado por StreamTransformer. Actualizando disposition para llm.streamed, actions e intent...', {
+      console.log('[LlmUca] ✨ Stream transformado por StreamTransformer. Actualizando disposition para llm.streamed...', {
         hasSpeechStream: Boolean(payload.speechStream),
         hasChatStream: Boolean(payload.chatStream),
-        hasActionsPromise: Boolean(payload.actions),
-        hasIntentPromise: Boolean(payload.intent),
       });
 
       this.updateDisposition({
@@ -1030,65 +1074,61 @@ export class LlmUca extends Uca<LlmBody> {
           stream: payload.stream,
           speechStream: payload.speechStream,
           chatStream: payload.chatStream,
-          actions: payload.actions,
-          intent: payload.intent,
         },
         streamedEventId: (this.body?.streamedEventId ?? 0) + 1,
       });
     }
   }
 
-  private async dispatchResolvedActions(actionsPromise?: Promise<any[]>): Promise<void> {
-    if (actionsPromise) {
-      try {
-        const actions = await actionsPromise;
-        if (Array.isArray(actions) && actions.length > 0) {
-          for (const action of actions) {
-            const toolName = String(action?.name ?? action?.tool ?? '').trim();
-            if (toolName) {
-              const toolArgs = (action?.args ?? action?.params ?? action?.arguments ?? {}) as Record<string, unknown>;
-              const callId =
-                typeof action?.callId === 'string' && action.callId.trim().length > 0
-                  ? action.callId
-                  : `call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-              console.log('[LlmUca] 🎯 Acción WebMCP resuelta desde StreamTransformer:', toolName, toolArgs);
-              this.pulse(SignalType.CALL, {
-                callId,
-                name: toolName,
-                args: toolArgs,
-                tool: toolName,
-                arguments: toolArgs,
-                supported: true,
-              });
-            }
-          }
+  private handleStreamTransformerActions(signal: Signal): void {
+    const payload = this.extractPayload<StreamTransformerActionsResult>(signal.value);
+    const actions = payload?.actions;
+    if (Array.isArray(actions) && actions.length > 0) {
+      const normalizedCalls: LlmToolCallResult[] = [];
+      for (const action of actions) {
+        const toolName = String(action?.name ?? action?.tool ?? '').trim();
+        if (toolName) {
+          const toolArgs = (action?.args ?? action?.params ?? action?.arguments ?? {}) as Record<string, unknown>;
+          const callId =
+            typeof action?.callId === 'string' && action.callId.trim().length > 0
+              ? action.callId
+              : `call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          console.log('[LlmUca] 🎯 Acción WebMCP recibida por pulso desde StreamTransformer:', toolName, toolArgs);
+          normalizedCalls.push({
+            callId,
+            name: toolName,
+            args: toolArgs,
+            tool: toolName,
+            arguments: toolArgs,
+          });
         }
-      } catch (err) {
-        console.warn('[LlmUca] ⚠️ Error resolviendo promesa de actions:', err);
+      }
+      if (normalizedCalls.length > 0) {
+        const [firstCall, ...restCalls] = normalizedCalls;
+        this.updateDisposition({
+          pendingToolCall: firstCall,
+          pendingToolCalls: restCalls,
+          toolCallEventId: (this.body?.toolCallEventId ?? 0) + 1,
+        });
       }
     }
   }
 
-  private async dispatchResolvedIntent(intentPromise?: Promise<LlmIntentResult | null>): Promise<void> {
-    if (intentPromise) {
-      try {
-        const intent = await intentPromise;
-        const resolvedPurpose = String(intent?.purpose ?? '').trim();
-        if (intent && typeof intent === 'object' && resolvedPurpose) {
-          console.log('[LlmUca] 🧭 Intención resuelta desde StreamTransformer:', intent);
-          this.updateDisposition({
-            pendingResolvedIntent: {
-              purpose: resolvedPurpose,
-              context: String(intent.context ?? '').trim(),
-              ...(intent.workflowState ? { workflowState: intent.workflowState } : {}),
-              ...(intent.state ? { state: intent.state } : {}),
-            },
-            resolvedIntentEventId: (this.body?.resolvedIntentEventId ?? 0) + 1,
-          });
-        }
-      } catch (err) {
-        console.warn('[LlmUca] ⚠️ Error resolviendo promesa de intent:', err);
-      }
+  private handleStreamTransformerIntent(signal: Signal): void {
+    const intent = this.extractPayload<StreamTransformerIntentResult>(signal.value);
+    const resolvedPurpose = String(intent?.purpose ?? '').trim();
+    if (intent && typeof intent === 'object' && resolvedPurpose) {
+      console.log('[LlmUca] 🧭 Intención recibida por pulso desde StreamTransformer:', intent);
+      this.updateDisposition({
+        pendingResolvedIntent: {
+          purpose: resolvedPurpose,
+          context: String(intent.context ?? '').trim(),
+          ...(intent.workflowState ? { workflowState: intent.workflowState } : {}),
+          ...(intent.state ? { state: intent.state } : {}),
+          ...(intent.requirements ? { requirements: intent.requirements } : {}),
+        },
+        resolvedIntentEventId: (this.body?.resolvedIntentEventId ?? 0) + 1,
+      });
     }
   }
 
@@ -1183,17 +1223,21 @@ export class LlmUca extends Uca<LlmBody> {
     }
   }
 
-  @onDispositionChanged<number>('streamedEventId')
-  private onStreamedActionsChanged(eventId?: number): void {
-    if (eventId && this.body?.pendingStreamedResult?.actions) {
-      void this.dispatchResolvedActions(this.body.pendingStreamedResult.actions);
+  @onDispositionChanged<number>('availabilityCheckId')
+  private onAvailabilityCheckIdChanged(checkId?: number): void {
+    if (checkId) {
+      this.pulse(PromptApiSignalType.CHECK_AVAILABILITY, {});
     }
   }
 
-  @onDispositionChanged<number>('streamedEventId')
-  private onStreamedIntentChanged(eventId?: number): void {
-    if (eventId && this.body?.pendingStreamedResult?.intent) {
-      void this.dispatchResolvedIntent(this.body.pendingStreamedResult.intent);
+  @onDispositionChanged<number>('toolCallEventId')
+  private onToolCallEventIdChanged(eventId?: number): void {
+    const call = this.body?.pendingToolCall;
+    if (eventId && call) {
+      this.pulse(SignalType.CALL, {
+        ...call,
+        supported: true,
+      });
     }
   }
 

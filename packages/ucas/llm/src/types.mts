@@ -129,6 +129,10 @@ export interface LlmBody {
   pendingInferPayload?: LlmInferPayload | null;
   pendingResolvedIntent?: LlmIntentResult | null;
   resolvedIntentEventId?: number;
+  pendingToolCall?: LlmToolCallResult | null;
+  pendingToolCalls?: LlmToolCallResult[];
+  toolCallEventId?: number;
+  availabilityCheckId?: number;
   activeStreamExecutionId?: number;
   cancelExecutionId?: number;
   activePromptApiStreamReader?: ReadableStreamDefaultReader<string> | null;
@@ -271,17 +275,15 @@ export interface LlmIntentResult {
   state?: {
     name: 'analize' | 'speak' | 'navigate' | 'interaction';
     status: 'pending' | 'ready' | 'done' | 'blocked';
-    transition: 'analize' | 'speak' | 'navigate' | 'interaction';
+    transition: 'analize' | 'speak' | 'navigate' | 'interaction' | null;
   };
+  requirements?: Record<string, unknown>;
 }
 
 export interface LlmStreamedResult {
   stream: ReadableStream<string>;
   speechStream?: ReadableStream<string>;
   chatStream?: ReadableStream<string>;
-  actions?: Promise<any[]>;
-  intent?: Promise<LlmIntentResult | null>;
-  status?: Promise<string | null>;
 }
 
 export interface LlmToolCallResult {

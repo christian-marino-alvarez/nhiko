@@ -1,0 +1,18 @@
+{
+  "name": "@nhiko/uca-dispatcher",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./engine/offscreen": "./src/engine/offscreen.mts",
+    "./constants": "./src/constants.mts",
+    "./types": "./src/types.mts",
+    "./schema": "./src/schema.mts"
+  },
+  "peerDependencies": {
+    "@christian-marino-alvarez/uca-core": "*",
+    "@nhiko/capability-storage": "*",
+    "@nhiko/uca-llm": "*",
+    "zod": "*"
+  }
+}

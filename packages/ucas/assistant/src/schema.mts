@@ -1,5 +1,38 @@
 import { z } from 'zod';
 import { ALL_ASSISTANT_STATUSES } from './constants.mjs';
+import {
+  workflowStateNameDescriptionsSchema,
+  workflowStateNameSchema,
+  workflowStateStatusSchema,
+  workflowStateSchema,
+  workflowStateTurnSchema,
+  workflowStateMachineSchema,
+  formatWorkflowSchemaForSystemPrompt,
+} from '@nhiko/capability-workflow/schema';
+import type {
+  WorkflowStateName,
+  WorkflowStateStatus,
+  WorkflowState,
+  WorkflowStateTurn,
+  WorkflowStateMachine,
+} from '@nhiko/capability-workflow/types';
+
+export {
+  workflowStateNameDescriptionsSchema,
+  workflowStateNameSchema,
+  workflowStateStatusSchema,
+  workflowStateSchema,
+  workflowStateTurnSchema,
+  workflowStateMachineSchema,
+  formatWorkflowSchemaForSystemPrompt,
+};
+export type {
+  WorkflowStateName,
+  WorkflowStateStatus,
+  WorkflowState,
+  WorkflowStateTurn,
+  WorkflowStateMachine,
+};
 
 export const assistantStatusSchema = z.enum(
   ALL_ASSISTANT_STATUSES as [string, ...string[]],
@@ -175,141 +208,6 @@ export const rulesSchema = z.object({
     .describe('Capacidades operativas WebMCP disponibles'),
 });
 
-export const workflowStateNameDescriptionsSchema = z.object({
-  analize: z
-    .string()
-    .describe(
-      'Evaluar la petición, recoger o consultar requisitos y datos estructurados del usuario sin navegar ni interactuar con controles de página',
-    ),
-  speak: z
-    .string()
-    .describe(
-      'Comunicar, explicar o responder al usuario con la información ya disponible en el contexto o página visible sin ejecutar herramientas',
-    ),
-  navigate: z
-    .string()
-    .describe(
-      'Iniciar o refinar una búsqueda web, abrir un destino externo o gestionar pestañas del navegador usando los requisitos validados',
-    ),
-  interaction: z
-    .string()
-    .describe(
-      'Interactuar con los elementos de la página activa actual o abrir y consultar el detalle de un resultado concreto ya visible en ella',
-    ),
-});
-
-export const workflowStateNameSchema = z
-  .enum(['analize', 'speak', 'navigate', 'interaction'])
-  .describe('Nombre canónico de estado del workflow: analize | speak | navigate | interaction');
-
-export const workflowStateStatusSchema = z
-  .enum(['pending', 'ready', 'done', 'blocked'])
-  .describe('Estado de validación de requirements y cumplimiento de goal: pending | ready | done | blocked');
-
-export const workflowStateSchema = z
-  .object({
-    name: workflowStateNameSchema.describe(
-      'Nombre del estado actual dentro de stateName (analize | speak | navigate | interaction)',
-    ),
-    status: workflowStateStatusSchema,
-    transition: workflowStateNameSchema
-      .nullable()
-      .describe(
-        'stateName destino diferente de name para el siguiente paso tras validar requirements y respetar limits; null si permanece en name',
-      ),
-    goal: z
-      .string()
-      .describe('Objetivo que debe cumplirse en el estado definido en name'),
-    requirements: z
-      .array(z.string())
-      .describe(
-        'Lista obligatoria de ítems que deben cumplirse para conseguir goal; no puede cumplirse goal sin validar que requirements se han cumplido',
-      ),
-    limits: z
-      .array(z.string())
-      .describe(
-        'Límites de actuación en name; determina las restricciones del estado para cumplir goal',
-      ),
-    tools: z
-      .array(z.string())
-      .describe('Lista de herramientas autorizadas dentro de limits para cumplir goal'),
-  })
-  .refine((s) => s.transition === null || s.transition !== s.name, {
-    message: 'transition no puede ser igual a name; usa null si permanece en el estado actual',
-  });
-
-export const workflowStateTurnSchema = z
-  .object({
-    name: workflowStateNameSchema.describe(
-      'Nombre del estado actual dentro de stateName (analize | speak | navigate | interaction)',
-    ),
-    status: workflowStateStatusSchema,
-    transitionAvailable: z
-      .boolean()
-      .describe(
-        'true cuando ya exista intención accionable, criterios suficientes para operar o el usuario cierre la recogida de preferencias o pida avanzar; false solo si falta un dato imprescindible y debes permanecer en name',
-      ),
-    transition: workflowStateNameSchema
-      .nullable()
-      .describe(
-        'stateName destino diferente de name cuando transitionAvailable es true; null cuando transitionAvailable es false',
-      ),
-  })
-  .refine((s) => s.transition === null || s.transition !== s.name, {
-    message: 'transition no puede ser igual a name; usa null si permanece en el estado actual',
-  });
-
-export const workflowStateMachineSchema = z.object({
-  current: workflowStateNameSchema,
-  states: z.object({
-    analize: workflowStateSchema,
-    speak: workflowStateSchema,
-    navigate: workflowStateSchema,
-    interaction: workflowStateSchema,
-  }),
-});
-
-export type WorkflowStateName = z.infer<typeof workflowStateNameSchema>;
-export type WorkflowStateStatus = z.infer<typeof workflowStateStatusSchema>;
-export type WorkflowState = z.infer<typeof workflowStateSchema>;
-export type WorkflowStateTurn = z.infer<typeof workflowStateTurnSchema>;
-export type WorkflowStateMachine = z.infer<typeof workflowStateMachineSchema>;
-
-/**
- * Compila la definición del schema y estados estáticos de la máquina de estados para SystemPrompt
- * leyendo exclusivamente los `.describe()` de Zod sin duplicar descripciones.
- */
-export function formatWorkflowSchemaForSystemPrompt(
-  states?: WorkflowStateMachine['states'],
-): string {
-  const nameShapes = workflowStateNameDescriptionsSchema.shape;
-  const stateShapes = workflowStateSchema.shape;
-  const stateNamesList = (Object.keys(nameShapes) as Array<keyof typeof nameShapes>)
-    .map((key) => `  - ${key}: ${nameShapes[key].description ?? ''}`)
-    .join('\n');
-  const fieldsList = (Object.keys(stateShapes) as Array<keyof typeof stateShapes>)
-    .map((key) => `  - ${key}: ${stateShapes[key].description ?? ''}`)
-    .join('\n');
-
-  const lines = [
-    '[SCHEMA DE MÁQUINA DE ESTADOS DEL WORKFLOW]:',
-    '- stateName (valores válidos):',
-    stateNamesList,
-    '- Campos obligatorios de cada estado:',
-    fieldsList,
-  ];
-
-  if (states) {
-    const stateDefs = (Object.keys(states) as WorkflowStateName[]).map((key) => {
-      const def = states[key];
-      return `  - ${def.name}: goal="${def.goal}" | requirements=${JSON.stringify(def.requirements)} | limits=${JSON.stringify(def.limits)}`;
-    });
-    lines.push('[DEFINICIÓN DE ESTADOS DEL WORKFLOW]:', ...stateDefs);
-  }
-
-  return lines.join('\n');
-}
-
 export const assistantTurnSchema = z.object({
   role: z.enum(['user', 'assistant']),
   text: z.string(),
@@ -365,33 +263,14 @@ export function getContextualRule(rule: keyof typeof contextualRulesSchema.shape
 }
 
 export const persistedAssistantMemorySchema = z.object({
-  id: z.string().optional(),
-  goal: z.string().optional(),
-  navigationSessionId: z.string().nullable().optional(),
-  status: workflowStateNameSchema.optional(),
-  workflow: workflowStateMachineSchema.optional(),
-  timestamp: z.number().optional(),
-  summary: z.string().optional(),
-  dialogs: z.array(assistantTurnSchema).optional(),
-  turns: z.array(assistantTurnSchema).optional(),
-  updatedAt: z.number().optional(),
-});
-
-export const assistantIntentSchema = z.object({
-  domain: z
-    .enum(['navigation', 'page_interaction', 'user_data', 'report', 'mixed'])
-    .optional(),
-  purpose: z
-    .string()
-    .describe('Propósito operativo o comunicativo concreto del turno (siempre presente)'),
-  context: z
-    .string()
-    .describe('Contexto completo y detalles concretos asociados a ese propósito'),
-});
-
-export const assistantActionItemSchema = z.object({
-  name: z.string().describe('Nombre canónico de la herramienta operativa a invocar'),
-  args: z.record(z.string(), z.unknown()).default({}).describe('Argumentos estructurados conforme al inputSchema de la herramienta'),
+  id: z.string(),
+  goal: z.string(),
+  navigationSessionId: z.string().nullable(),
+  status: workflowStateNameSchema,
+  workflow: workflowStateMachineSchema.nullable().default(null),
+  timestamp: z.number(),
+  summary: z.string().nullable().default(null),
+  dialogs: z.array(assistantTurnSchema),
 });
 
 export const assistantResponseSchema = z.object({
@@ -410,6 +289,46 @@ export const assistantResponseSchema = z.object({
   state: workflowStateTurnSchema.describe(
     'Estado seleccionado tras evaluar [MAQUINA DE ESTADOS], validar requirements y respetar limits',
   ),
+  requirements: z
+    .object({
+      operation: z.enum(['buy', 'rent', 'new_build', 'investment']).nullable(),
+      buildingType: z.enum(['new_build', 'resale', 'indifferent']).nullable(),
+      propertyTypes: z.array(z.string()),
+      zones: z.array(z.string()),
+      minPrice: z.number().nullable(),
+      maxPrice: z.number().nullable(),
+      minRooms: z.number().nullable(),
+      minBathrooms: z.number().nullable(),
+      minAreaM2: z.number().nullable(),
+      minFloor: z.number().nullable(),
+      mustHave: z.array(z.string()),
+      dealBreakers: z.array(z.string()),
+      lifestyleNotes: z.string().nullable(),
+      newBuild: z
+        .object({
+          constructionPhase: z
+            .enum(['off_plan', 'under_construction', 'key_ready'])
+            .nullable(),
+          maxDeliveryYear: z.number().nullable(),
+          energyRating: z.string().nullable(),
+          includesGarageAndStorage: z.boolean().nullable(),
+          commonAmenities: z.array(z.string()),
+        })
+        .nullable(),
+      resale: z
+        .object({
+          condition: z.enum(['renovated', 'good', 'needs_renovation']).nullable(),
+          maxRenovationBudget: z.number().nullable(),
+          minYearBuilt: z.number().nullable(),
+          requiresElevator: z.boolean().nullable(),
+          iteAndDerramasClean: z.boolean().nullable(),
+          orientation: z.string().nullable(),
+        })
+        .nullable(),
+    })
+    .describe(
+      'Requisitos inmobiliarios inferidos desde la petición del usuario (todos los campos obligatorios; null en escalares y [] en listas si no se mencionan; newBuild o resale en null si no aplican)',
+    ),
   timestamp: z.number().describe('Marca de tiempo Unix en milisegundos del turno'),
 });
 
@@ -418,13 +337,22 @@ export interface AssistantToolConstraintDescriptor {
   inputSchema: Record<string, unknown>;
 }
 
+export interface BuildAssistantResponseSchemaOptions {
+  allowedStates?: readonly WorkflowStateName[];
+}
+
 /**
  * Construye el JSON Schema estricto compatible con el compilador C++ GBNF de Chromium Prompt API
  * para la respuesta conversacional de Assistant (`sessionId`, `speech`, `chat`, `state`, `timestamp`).
  */
 export function buildAssistantResponseJsonSchema(
   _tools: readonly AssistantToolConstraintDescriptor[] = [],
+  options: BuildAssistantResponseSchemaOptions = {},
 ): Record<string, unknown> {
+  const allowedStateNames: string[] =
+    options.allowedStates && options.allowedStates.length > 0
+      ? [...options.allowedStates]
+      : ['analize', 'speak', 'navigate', 'interaction'];
   const stateShapes = workflowStateSchema.shape;
   const turnShapes = workflowStateTurnSchema.shape;
   const stateObjectSchema: Record<string, unknown> = {
@@ -432,7 +360,7 @@ export function buildAssistantResponseJsonSchema(
     properties: {
       name: {
         type: 'string',
-        enum: ['analize', 'speak', 'navigate', 'interaction'],
+        enum: allowedStateNames,
         description: stateShapes.name.description,
       },
       status: {
@@ -448,7 +376,7 @@ export function buildAssistantResponseJsonSchema(
         anyOf: [
           {
             type: 'string',
-            enum: ['analize', 'speak', 'navigate', 'interaction'],
+            enum: allowedStateNames,
           },
           { type: 'null' },
         ],
@@ -469,7 +397,7 @@ export function buildAssistantResponseJsonSchema(
       speech: {
         type: 'string',
         description:
-          'Locución oral directa y cercana en primera persona (14-26 palabras en 2-3 cláusulas con comas, sin saludos huecos ni markdown; cifras, plantas y porcentajes en palabras, siglas y unidades habladas)',
+          'Locución oral directa y cercana en primera persona (14-26 palabras en 2-3 cláusulas con comas, sin saludos huecos ni markdown; escribe precios y medidas con dígitos exactos y unidad hablada como "450.000 euros", sin símbolos €, m² ni %)',
       },
       chat: {
         type: 'string',
@@ -477,12 +405,209 @@ export function buildAssistantResponseJsonSchema(
           'Reflejo visual breve en 1-2 líneas del mismo mensaje de speech, sin viñetas ni claves JSON; escribe cifras en dígitos solo si ya aparecen en speech y nunca inventes precios ni números',
       },
       state: stateObjectSchema,
+      requirements: {
+        type: 'object',
+        description:
+          'Requisitos inmobiliarios inferidos de la petición del usuario (todos los campos obligatorios; usa null en escalares, [] en listas, y deja newBuild o resale en null si no aplica)',
+        properties: {
+          operation: {
+            anyOf: [
+              { type: 'null' },
+              { type: 'string', enum: ['buy', 'rent', 'new_build', 'investment'] },
+            ],
+            description:
+              'Use null unless explicitly stated. ONLY use "rent" if the user explicitly mentions renting (alquiler/alquilar); NEVER default to "rent". Use "buy" for purchasing (compra/comprar or high purchase budget), "new_build" only for explicit new-build operation, "investment" for investing.',
+          },
+          buildingType: {
+            anyOf: [
+              { type: 'null' },
+              { type: 'string', enum: ['new_build', 'resale', 'indifferent'] },
+            ],
+            description:
+              'Canonical market type code: "new_build", "resale", "indifferent", or null if unspecified',
+          },
+          propertyTypes: {
+            type: 'array',
+            items: { type: 'string' },
+            description:
+              'Tipos de inmueble explícitos en el idioma de la sesión (ej. si dice "piso" incluye "piso", "ático", "chalet"; NUNCA lo dejes [] si mencionó piso/vivienda/casa, y NUNCA en inglés como apartments si la sesión es español)',
+          },
+          zones: {
+            type: 'array',
+            items: { type: 'string' },
+            description:
+              'Ciudades, barrios o zonas concretas sin duplicados ni términos genéricos vacíos como "Alrededores", en el idioma de la sesión, o [] si no se mencionan',
+          },
+          minPrice: {
+            anyOf: [{ type: 'null' }, { type: 'number' }],
+            description:
+              'Presupuesto mínimo estricto (> 0) en euros solo si indica mínimo explícito; NUNCA pongas 0 y usa null si solo indica máximo o no menciona mínimo',
+          },
+          maxPrice: {
+            anyOf: [{ type: 'null' }, { type: 'number' }],
+            description: 'Presupuesto máximo en euros solo si lo menciona, o null si no se menciona',
+          },
+          minRooms: {
+            anyOf: [{ type: 'null' }, { type: 'number' }],
+            description: 'Número mínimo de habitaciones (> 0), o null si no se menciona',
+          },
+          minBathrooms: {
+            anyOf: [{ type: 'null' }, { type: 'number' }],
+            description: 'Número mínimo de baños (> 0), o null si no se menciona',
+          },
+          minAreaM2: {
+            anyOf: [{ type: 'null' }, { type: 'number' }],
+            description: 'Superficie mínima en metros cuadrados (> 0), o null si no se menciona',
+          },
+          minFloor: {
+            anyOf: [{ type: 'null' }, { type: 'number' }],
+            description: 'Altura mínima de planta, o null si no se menciona',
+          },
+          mustHave: {
+            type: 'array',
+            items: { type: 'string' },
+            description:
+              'Requisitos imprescindibles en el idioma de la sesión (p. ej. ascensor, garaje, terraza, luminoso; nunca traducidos al inglés), o [] si no se mencionan',
+          },
+          dealBreakers: {
+            type: 'array',
+            items: { type: 'string' },
+            description:
+              'Elementos descartados o prohibidos en el idioma de la sesión (p. ej. sin ascensor, bajo), o [] si no se mencionan',
+          },
+          lifestyleNotes: {
+            anyOf: [{ type: 'string' }, { type: 'null' }],
+            description:
+              'Notas sobre estilo de vida o contexto familiar en el idioma de la sesión, o null si no se mencionan',
+          },
+          newBuild: {
+            anyOf: [
+              {
+                type: 'object',
+                properties: {
+                  constructionPhase: {
+                    anyOf: [
+                      { type: 'null' },
+                      {
+                        type: 'string',
+                        enum: ['off_plan', 'under_construction', 'key_ready'],
+                      },
+                    ],
+                    description:
+                      'ONLY use "off_plan", "under_construction", or "key_ready" when the phase is explicitly mentioned by the user; otherwise null (never guess "under_construction" just from "obra nueva")',
+                  },
+                  maxDeliveryYear: {
+                    anyOf: [{ type: 'number' }, { type: 'null' }],
+                    description: 'Año máximo de entrega o null si no se menciona',
+                  },
+                  energyRating: {
+                    anyOf: [{ type: 'string' }, { type: 'null' }],
+                    description: 'Calificación energética o aerotermia, o null si no se menciona',
+                  },
+                  includesGarageAndStorage: {
+                    anyOf: [{ type: 'boolean' }, { type: 'null' }],
+                    description: 'Si exige garaje/trastero incluidos, o null si no se menciona',
+                  },
+                  commonAmenities: {
+                    type: 'array',
+                    items: { type: 'string' },
+                    description:
+                      'Zonas comunes en el idioma de la sesión (p. ej. piscina, gimnasio), o [] si no se mencionan',
+                  },
+                },
+                required: [
+                  'constructionPhase',
+                  'maxDeliveryYear',
+                  'energyRating',
+                  'includesGarageAndStorage',
+                  'commonAmenities',
+                ],
+                additionalProperties: false,
+              },
+              { type: 'null' },
+            ],
+            description:
+              'Requisitos específicos de obra nueva; null si busca segunda mano o no hay criterios específicos',
+          },
+          resale: {
+            anyOf: [
+              {
+                type: 'object',
+                properties: {
+                  condition: {
+                    anyOf: [
+                      {
+                        type: 'string',
+                        enum: ['renovated', 'good', 'needs_renovation'],
+                      },
+                      { type: 'null' },
+                    ],
+                    description:
+                      'Canonical condition code: "renovated", "good", "needs_renovation", or null if unspecified',
+                  },
+                  maxRenovationBudget: {
+                    anyOf: [{ type: 'number' }, { type: 'null' }],
+                    description: 'Presupuesto máximo de reforma en euros o null',
+                  },
+                  minYearBuilt: {
+                    anyOf: [{ type: 'number' }, { type: 'null' }],
+                    description: 'Año mínimo de construcción de la finca o null',
+                  },
+                  requiresElevator: {
+                    anyOf: [{ type: 'boolean' }, { type: 'null' }],
+                    description: 'Si exige ascensor o null si no se menciona',
+                  },
+                  iteAndDerramasClean: {
+                    anyOf: [{ type: 'boolean' }, { type: 'null' }],
+                    description: 'Si exige ITE al día y sin derramas, o null si no se menciona',
+                  },
+                  orientation: {
+                    anyOf: [{ type: 'string' }, { type: 'null' }],
+                    description:
+                      'Orientación o luminosidad preferida en el idioma de la sesión, o null si no se menciona',
+                  },
+                },
+                required: [
+                  'condition',
+                  'maxRenovationBudget',
+                  'minYearBuilt',
+                  'requiresElevator',
+                  'iteAndDerramasClean',
+                  'orientation',
+                ],
+                additionalProperties: false,
+              },
+              { type: 'null' },
+            ],
+            description:
+              'Requisitos específicos de segunda mano; null si busca obra nueva o no hay criterios específicos',
+          },
+        },
+        required: [
+          'operation',
+          'buildingType',
+          'propertyTypes',
+          'zones',
+          'minPrice',
+          'maxPrice',
+          'minRooms',
+          'minBathrooms',
+          'minAreaM2',
+          'minFloor',
+          'mustHave',
+          'dealBreakers',
+          'lifestyleNotes',
+          'newBuild',
+          'resale',
+        ],
+        additionalProperties: false,
+      },
       timestamp: {
         type: 'number',
         description: 'Marca de tiempo numérica del turno',
       },
     },
-    required: ['sessionId', 'speech', 'chat', 'state', 'timestamp'],
+    required: ['sessionId', 'speech', 'chat', 'state', 'requirements', 'timestamp'],
     additionalProperties: false,
   };
 }
@@ -492,6 +617,35 @@ export function buildAssistantResponseJsonSchema(
  */
 export const ASSISTANT_RESPONSE_JSON_SCHEMA: Record<string, unknown> =
   buildAssistantResponseJsonSchema([]);
+
+/**
+ * Compact structured response schema for setup and UI/navigation feedback turns without state/requirements GBNF overhead.
+ */
+export const ASSISTANT_FEEDBACK_JSON_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  properties: {
+    sessionId: {
+      type: 'string',
+      description: 'Identificador activo de la sesión',
+    },
+    speech: {
+      type: 'string',
+      description:
+        'Texto oral limpio para el sintetizador de voz (TTS), sin markdown ni etiquetas técnicas',
+    },
+    chat: {
+      type: 'string',
+      description:
+        'Reflejo breve para mostrar en pantalla alineado con speech',
+    },
+    timestamp: {
+      type: 'number',
+      description: 'Marca de tiempo numérica del turno',
+    },
+  },
+  required: ['sessionId', 'speech', 'chat', 'timestamp'],
+  additionalProperties: false,
+};
 
 export interface ResolveContextualSystemInstructionOptions {
   baseInstruction?: string;

@@ -24,6 +24,7 @@ export interface ParsedStreamIntent {
   context: string;
   workflowState: WorkflowStateName;
   state: ParsedWorkflowState;
+  requirements?: Record<string, unknown>;
 }
 
 function normalizeParsedState(raw: unknown): ParsedWorkflowState | null {
@@ -59,6 +60,7 @@ function normalizeParsedState(raw: unknown): ParsedWorkflowState | null {
 
 function normalizeParsedIntent(
   parsedState: ParsedWorkflowState | null,
+  parsedRequirements?: Record<string, unknown> | null,
 ): ParsedStreamIntent | null {
   let result: ParsedStreamIntent | null = null;
   if (parsedState) {
@@ -68,6 +70,9 @@ function normalizeParsedIntent(
       context: '',
       workflowState: effectiveState,
       state: parsedState,
+      ...(parsedRequirements && Object.keys(parsedRequirements).length > 0
+        ? { requirements: parsedRequirements }
+        : {}),
     };
   }
   return result;
@@ -204,7 +209,7 @@ export function createJsonStreamDemux(
 
     // Estado del parser
     let mode: 'DETECTING' | 'PASSTHROUGH' | 'JSON' = 'DETECTING';
-    let currentKey: 'speech' | 'chat' | 'state' | 'actions' | 'other' | null = null;
+    let currentKey: 'speech' | 'chat' | 'state' | 'requirements' | 'actions' | 'other' | null = null;
     let inString = false;
     let escapeActive = false;
     let unicodeBuffer = '';
@@ -233,6 +238,11 @@ export function createJsonStreamDemux(
     let stateBraceDepth = 0;
     let stateInString = false;
     let stateEscape = false;
+    let requirementsBuffer = '';
+    let inRequirements = false;
+    let requirementsBraceDepth = 0;
+    let requirementsInString = false;
+    let requirementsEscape = false;
 
     const closeSpeech = () => {
       if (!speechClosed && speechController) {
@@ -394,8 +404,20 @@ export function createJsonStreamDemux(
       }
       resolveStatus!(parsedState ? (parsedState.transition ?? parsedState.name) : null);
 
+      let parsedRequirements: Record<string, unknown> | null = null;
+      if (requirementsBuffer) {
+        try {
+          const rawReq = JSON.parse(requirementsBuffer);
+          if (rawReq && typeof rawReq === 'object' && !Array.isArray(rawReq)) {
+            parsedRequirements = rawReq as Record<string, unknown>;
+          }
+        } catch {
+          parsedRequirements = null;
+        }
+      }
+
       if (expectIntent && parsedState) {
-        const normalizedIntent = normalizeParsedIntent(parsedState);
+        const normalizedIntent = normalizeParsedIntent(parsedState, parsedRequirements);
         if (normalizedIntent) {
           console.log('[JsonDemux] 🧭 Estado operativo resuelto:', normalizedIntent);
         }
@@ -463,6 +485,7 @@ export function createJsonStreamDemux(
             if (normKey === 'speech' || normKey === 'speak') currentKey = 'speech';
             else if (normKey === 'chat') currentKey = 'chat';
             else if (normKey === 'state') currentKey = 'state';
+            else if (normKey === 'requirements') currentKey = 'requirements';
             else if (normKey === 'actions') currentKey = 'actions';
             else currentKey = 'other';
             console.log(`[JsonDemux] 🔑 Clave JSON detectada: "${normKey}" (asignada a: ${currentKey})`);
@@ -509,6 +532,27 @@ export function createJsonStreamDemux(
             stateBraceDepth--;
             if (stateBraceDepth <= 0) {
               inState = false;
+              currentKey = null;
+            }
+          }
+          continue;
+        }
+
+        if (inRequirements) {
+          requirementsBuffer += char;
+          if (requirementsEscape) {
+            requirementsEscape = false;
+          } else if (requirementsInString) {
+            if (char === '\\') requirementsEscape = true;
+            else if (char === '"') requirementsInString = false;
+          } else if (char === '"') {
+            requirementsInString = true;
+          } else if (char === '{') {
+            requirementsBraceDepth++;
+          } else if (char === '}') {
+            requirementsBraceDepth--;
+            if (requirementsBraceDepth <= 0) {
+              inRequirements = false;
               currentKey = null;
             }
           }
@@ -615,6 +659,16 @@ export function createJsonStreamDemux(
           stateInString = false;
           stateEscape = false;
           stateBuffer = '{';
+          postChatWhitespaceCount = 0;
+          continue;
+        }
+
+        if (char === '{' && currentKey === 'requirements') {
+          inRequirements = true;
+          requirementsBraceDepth = 1;
+          requirementsInString = false;
+          requirementsEscape = false;
+          requirementsBuffer = '{';
           postChatWhitespaceCount = 0;
           continue;
         }

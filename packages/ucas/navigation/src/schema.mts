@@ -69,7 +69,9 @@ export const navigationChangedSchema = z.object({
   tabId: z.number().int(),
   windowId: z.number().int(),
   status: z.enum(['complete', 'left', 'closed']),
-  eventType: z.enum(['navigated', 'tab-switched', 'tab-left', 'tab-closed']).optional(),
+  eventType: z
+    .enum(['navigated', 'tab-switched', 'tab-left', 'tab-closed', 'pip-selected'])
+    .optional(),
   previousTabId: z.number().int().optional(),
   previousUrl: z.string().optional(),
   programmatic: z.boolean().optional(),
@@ -137,6 +139,11 @@ export const navigationBodySchema = z.object({
   lastProgrammaticTabActionAt: z.number().optional(),
   lastProgrammaticTabId: z.number().int().optional(),
   isExploring: z.boolean().optional(),
+  pipWindowId: z.number().int().optional(),
+  pipTabId: z.number().int().optional(),
+  pipWindowCreatedAt: z.number().optional(),
+  lastNormalWindowId: z.number().int().optional(),
+  lastFocusedWindowId: z.number().int().optional(),
   windowLifecycleSyncAt: z.number().optional(),
   windowLifecycleSyncId: z.number().optional(),
   pendingCreatedUrl: z.string().optional(),
@@ -285,14 +292,17 @@ export const navigationReloadedSchema = z.object({
   tabId: z.number().int(),
 });
 
+export const webMcpToolAnnotationsSchema = z.object({
+  readOnlyHint: z.boolean().optional(),
+  consequentialHint: z.boolean().optional(),
+  untrustedContentHint: z.boolean().optional(),
+});
+
 export const navigationToolDefinitionSchema = z.object({
-  name: z.string().min(1),
-  description: z.string().min(1),
-  inputSchema: z.record(z.string(), z.unknown()),
-  parameters: z.record(z.string(), z.string()),
-  context: z.string().min(1),
-  intention: z.string().min(1),
-  proposito: z.string().min(1),
+  name: z.string().min(1).describe('WebMCP tool identifier in snake_case'),
+  description: z.string().min(1).describe('Concise operational description for the agent'),
+  inputSchema: z.record(z.string(), z.unknown()).describe('Strict JSON Schema of input parameters (WebMCP)'),
+  annotations: webMcpToolAnnotationsSchema.describe('WebMCP safety and side-effect hints'),
 });
 
 export function inferNavigationStatusFromUrl(url?: string): 'idle' | 'onsearch' | 'onpage' {

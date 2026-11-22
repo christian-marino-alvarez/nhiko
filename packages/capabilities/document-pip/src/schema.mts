@@ -15,6 +15,7 @@ export const openPayloadSchema = z.object({
   title: z.string().optional(),
   assistantGreeting: z.string().optional(),
   requirements: z.record(z.string(), z.unknown()).optional(),
+  language: z.string().optional(),
 });
 
 export const updatePayloadSchema = z.object({
@@ -25,6 +26,7 @@ export const updatePayloadSchema = z.object({
   assistantText: z.string().optional(),
   statusText: z.string().optional(),
   requirements: z.record(z.string(), z.unknown()).optional(),
+  language: z.string().optional(),
 });
 
 export const closePayloadSchema = z.object({
@@ -53,5 +55,15 @@ export const documentPipBodySchema = z.object({
   isOpen: z.boolean().optional(),
   lines: z.array(z.string()).optional(),
   currentInterim: z.string().optional(),
+  activePipWindow: z.custom<Window | null>().nullable().optional(),
+  pipLines: z.array(z.string()).optional(),
+  pipCurrentInterim: z.string().optional(),
+  pipPreview: z.string().optional(),
+  pipAssistantText: z.string().optional(),
+  pipRequirements: z.record(z.string(), z.unknown()).nullable().optional(),
+  language: z.string().optional(),
+  transcriptInputController: z.custom<ReadableStreamDefaultController<any> | null>().nullable().optional(),
+  transcriptInputStream: z.custom<ReadableStream<any> | null>().nullable().optional(),
+  pipelineAbortController: z.custom<AbortController | null>().nullable().optional(),
 });
 

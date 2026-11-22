@@ -9,7 +9,6 @@ import type {
   ContextualRules,
   ConversationalState,
   ResolveContextualSystemInstructionOptions,
-  assistantActionItemSchema,
   assistantResponseSchema,
 } from './schema.mjs';
 import type { PageActionCatalog, DomChangedPayload } from '@nhiko/capability-dom/types';
@@ -18,7 +17,12 @@ import type {
   NavigationChangedPayload,
   NavigationGetDomPayload,
 } from '@nhiko/uca-navigation/types';
-import type { ActionExecutionResult } from '@nhiko/uca-actions/types';
+import type {
+  WorkflowConfigurePayload,
+  WorkflowTransitionPayload,
+  WorkflowSyncNavigationPayload,
+  WorkflowPrepareTurnPayload,
+} from '@nhiko/capability-workflow/types';
 
 export type AssistantStatus = AssistantStatusValue;
 
@@ -35,11 +39,10 @@ export interface AssistantNavigationIntent {
   state?: WorkflowStateTurn;
   stateTurn?: WorkflowStateTurn;
   assistantOffer?: string;
+  requirements?: Record<string, unknown>;
   sessionId?: string | null;
   navigationId?: string | null;
 }
-
-export type AssistantActionIntent = AssistantNavigationIntent;
 
 export interface NavigationPageReadyPayload {
   url: string;
@@ -82,6 +85,9 @@ export interface AssistantBody {
   configuredIntent?: 'auto' | 'fast' | 'conversational' | 'reasoning' | 'tooling' | 'private';
   configureRequestId?: number;
   isExploring?: boolean;
+  isPipClosed?: boolean;
+  isTurnIntentPending?: boolean;
+  turnOriginWorkflowState?: WorkflowStateName | null;
   downloadModel?: string;
   downloadRequestId?: number;
   sessionRequested?: boolean;
@@ -104,6 +110,7 @@ export interface AssistantBody {
   responseId?: number;
   suitabilityCheckId?: number;
   availableSyncId?: number;
+  startupSyncId?: number;
   speechText?: string;
   thoughtPrompt?: string;
   thoughtResult?: string;
@@ -138,7 +145,32 @@ export interface AssistantBody {
   progressResult?: AssistantProgressResult;
   pageActionCatalog?: PageActionCatalog;
   lastPageCatalogSignature?: string;
+  lastPageInteractionCatalogSignature?: string;
+  domInspectEventId?: number;
+  lastUserDataResultSignature?: string;
   lastCall?: AssistantCallResult;
+  pendingTransitionIntent?: AssistantNavigationIntent | null;
+  pendingActionDispatch?: {
+    signal: string;
+    payload: Record<string, unknown>;
+  } | null;
+  actionDispatchEventId?: number;
+  latestRequirements?: Record<string, unknown>;
+  pendingStoreDispatch?: {
+    signal: string;
+    payload: Record<string, unknown>;
+  } | null;
+  storeDispatchEventId?: number;
+  pendingDispatcherCall?: {
+    targetEvent: string;
+    name: string;
+    tool: string;
+    args: Record<string, unknown>;
+    arguments: Record<string, unknown>;
+    supported: boolean;
+    callId: string;
+  } | null;
+  dispatcherCallEventId?: number;
   navigationSession?: NavigationSession;
   navigationUrl?: string;
   lastNavigationChanged?: NavigationChangedPayload;
@@ -153,17 +185,19 @@ export interface AssistantBody {
   awaitingNavigationSince?: number;
   awaitingNavigationStartedUrl?: string;
   pendingDomRequestPayload?: NavigationGetDomPayload | null;
-  domRequestEventId?: number;
   pendingDomFeedback?: DomChangedPayload | null;
   pendingTabEventPrompt?: string | null;
-  pendingActionResultFeedback?: ActionExecutionResult | null;
-  lastActionResultSignature?: string;
   lastVisualContextSignature?: string;
-  pendingNavigationIntent?: AssistantNavigationIntent | null;
-  navigationIntentEventId?: number;
   pendingNavigationFeedback?: NavigationPageReadyPayload | null;
   lastNavigationPageReadySignature?: string;
-  abortNavigationEventId?: number;
+  workflowConfigureEventId?: number;
+  pendingWorkflowConfigurePayload?: WorkflowConfigurePayload | null;
+  workflowTransitionEventId?: number;
+  pendingWorkflowTransitionPayload?: WorkflowTransitionPayload | null;
+  workflowSyncEventId?: number;
+  pendingWorkflowSyncPayload?: WorkflowSyncNavigationPayload | null;
+  workflowPrepareTurnEventId?: number;
+  pendingWorkflowPrepareTurnPayload?: WorkflowPrepareTurnPayload | null;
 }
 
 export interface AssistantDownloadPayload {
@@ -300,6 +334,5 @@ export type {
   ConversationalState,
   ResolveContextualSystemInstructionOptions,
 };
-export type AssistantActionItem = z.infer<typeof assistantActionItemSchema>;
 export type AssistantResponse = z.infer<typeof assistantResponseSchema>;
 

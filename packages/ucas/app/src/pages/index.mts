@@ -17,6 +17,7 @@ import {
   Communication,
   SignalType as CommunicationSignalType,
   DataType as CommunicationDataType,
+  getPayloadSchema,
   setPayloadSchema,
 } from '@nhiko/capability-communication/pages';
 import { onStorageChanged } from '@nhiko/capability-communication/decorators';
@@ -121,6 +122,7 @@ export interface PageBody {
     transcriptChunk?: unknown;
     statusText?: string;
     requirements?: Record<string, unknown>;
+    language?: string;
   };
   latestUserRequirements?: Record<string, unknown>;
   listeningUpdateId?: number;
@@ -357,6 +359,12 @@ export class PageAppUca extends Uca<PageBody> {
         description: 'Sincronizar estado en session storage para otros ámbitos',
       },
       {
+        signal: CommunicationSignalType.GET,
+        type: CommunicationDataType.GET_PAYLOAD,
+        schema: getPayloadSchema,
+        description: 'Consultar snapshots persistidos en session storage al iniciar',
+      },
+      {
         signal: OnboardingSignalType.RENDER,
         type: PAGE_DATA_TYPE.NOTIFICATION,
         description: 'Iniciar renderizado de la bienvenida en la página',
@@ -556,6 +564,13 @@ export class PageAppUca extends Uca<PageBody> {
         ...(isCompleted ? { pendingStartupMicCheck: true } : { step: 'onboarding' }),
       });
     }
+  }
+
+  @onDispositionPresent('browser')
+  private onBrowserHydrateUserData(): void {
+    this.pulse(CommunicationSignalType.GET, {
+      event: 'user-data.snapshot',
+    });
   }
 
   @onDispositionEqual('pendingStartupMicCheck', true)
@@ -1208,7 +1223,10 @@ export class PageAppUca extends Uca<PageBody> {
       pendingAssistantThink: 'pip_abierto',
       ...(this.body?.latestUserRequirements
         ? {
-            lastExploreUpdate: { requirements: this.body.latestUserRequirements },
+            lastExploreUpdate: {
+              requirements: this.body.latestUserRequirements,
+              ...(this.body?.language ? { language: this.body.language } : {}),
+            },
             exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
           }
         : {}),
@@ -1240,7 +1258,10 @@ export class PageAppUca extends Uca<PageBody> {
         latestUserRequirements: req,
         ...(this.body?.isExploring || this.body?.step === 'explore'
           ? {
-              lastExploreUpdate: { requirements: req },
+              lastExploreUpdate: {
+                requirements: req,
+                ...(this.body?.language ? { language: this.body.language } : {}),
+              },
               exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
             }
           : {}),
@@ -1502,6 +1523,10 @@ export class PageAppUca extends Uca<PageBody> {
       isModelActive: Boolean(this.body?.modelReady),
       parentTo: '#app',
       openPipImmediate: true,
+      ...(this.body?.language ? { language: this.body.language } : {}),
+      ...(this.body?.latestUserRequirements
+        ? { requirements: this.body.latestUserRequirements }
+        : {}),
     });
   }
 
@@ -1522,13 +1547,6 @@ export class PageAppUca extends Uca<PageBody> {
       value: { exploring: true, timestamp: Date.now() },
     });
   }
-
-@onDispositionEqual('step', 'ready')
-private onStartReady(): void {
-  this.updateDisposition({
-    step: 'explore',
-  });
-}
 
 @onDispositionEqual('readySyncPhase', 'completed')
 private onReadySyncCompleted(): void {

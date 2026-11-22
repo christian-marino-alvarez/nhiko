@@ -178,6 +178,17 @@ export const ungroupTabSchema = z.object({
 });
 export type UngroupTab = z.infer<typeof ungroupTabSchema>;
 
+/** chrome.tabs.captureVisibleTab(windowId?, options?) */
+export const captureVisibleTabSchema = z.object({
+  windowId: z.number().optional(),
+  tabId: z.number().optional(),
+  url: z.string().optional(),
+  requestId: z.string().optional(),
+  format: z.enum(['jpeg', 'png']).optional(),
+  quality: z.number().min(0).max(100).optional(),
+});
+export type CaptureVisibleTab = z.infer<typeof captureVisibleTabSchema>;
+
 // ============================================================================
 // Output Schemas (Resultados de comandos)
 // ============================================================================
@@ -212,6 +223,15 @@ export const tabUngroupedResultSchema = z.object({
   tabIds: z.array(z.number()),
 });
 export type TabUngroupedResult = z.infer<typeof tabUngroupedResultSchema>;
+
+export const capturedVisibleTabResultSchema = z.object({
+  dataUrl: z.string(),
+  windowId: z.number().optional(),
+  tabId: z.number().optional(),
+  url: z.string().optional(),
+  requestId: z.string().optional(),
+});
+export type CapturedVisibleTabResult = z.infer<typeof capturedVisibleTabResultSchema>;
 
 export const tabsErrorSchema = z.object({
   operation: z.string(),

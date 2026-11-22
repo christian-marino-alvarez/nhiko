@@ -33,9 +33,10 @@
 - `isOpen`: `z.boolean().optional()`
 - `lines`: `z.array(z.string()).optional()`
 - `currentInterim`: `z.string().optional()`
+- `activePipWindow`, `pipLines`, `pipCurrentInterim`, `pipPreview`, `pipAssistantText`, `pipRequirements`, `transcriptInputController`, `transcriptInputStream`, `pipelineAbortController`: todo el estado de ventana y streams reside exclusivamente en `disposition.aim.body` (`cero variables de clase`).
 - **Additional Schemas**:
-  - `openPayloadSchema`: `{ width?: number, height?: number, title?: string, assistantGreeting?: string }`
-  - `updatePayloadSchema`: `{ transcriptChunk?: TranscriptDelta, transcriptStream?: ReadableStream<TranscriptDelta>, assistantText?: string, statusText?: string }`
+  - `openPayloadSchema`: `{ width?: number, height?: number, title?: string, assistantGreeting?: string, requirements?: Record<string, unknown> }`
+  - `updatePayloadSchema`: `{ transcriptChunk?: TranscriptDelta, transcriptStream?: ReadableStream<TranscriptDelta>, assistantText?: string, statusText?: string, requirements?: Record<string, unknown> }`
   - `closePayloadSchema`: `{ reason?: string }`
   - `openedResultSchema`: `{ width: number, height: number }`
   - `updatedResultSchema`: `{ lines: string[], activeText?: string }`
@@ -44,7 +45,9 @@
 
 ## Invariants & Design Principles
 - **API Guard**: Comprueba disponibilidad de `window.documentPictureInPicture` antes de solicitar ventana.
-- **Window Lifetime & Browser-Level Tracking**: Comprueba si existe una ventana activa en `this.activePipWindow` o a nivel de navegador en `window.documentPictureInPicture.window`. Si ya existe una ventana abierta, la re-vincula, enfoca y actualiza sin invocar de nuevo `requestWindow()` (evitando excepciones `DOMException` por ventanas duplicadas).
+- **Window Lifetime & Browser-Level Tracking**: Comprueba si existe una ventana activa en `this.body?.activePipWindow` o a nivel de navegador en `window.documentPictureInPicture.window` (`resolveActivePipWindow()`). Si ya existe una ventana abierta, la re-vincula, enfoca y actualiza sin invocar de nuevo `requestWindow()` (evitando excepciones `DOMException` por ventanas duplicadas).
+- **Cero variables de clase, Single Return y 1 Handler = 1 Pulso**: Todos los métodos cumplen `Single Return` sin retornos tempranos y el estado reside al 100% en `disposition.aim.body`.
+- **Requirements Bar (Material Symbols Outlined)**: Renderiza `buildingType` (`Obra nueva` / `Segunda mano`), `operation`, `propertyTypes`, `zones`, `minPrice`/`maxPrice`, `minRooms`, `minBathrooms`, `minAreaM2`, `mustHave`, `newBuild` y `resale` en `#requirements-bar` usando `GOOGLE_FONTS_STYLESHEET_URL`.
 - **Web Streams Pipeline Reactivo (`TransformStream` + `WritableStream`)**:
   - `TranscriptSlidingWindowTransform`: `TransformStream<TranscriptDelta, PipViewModel>` que desacopla la lógica de formateo y acumulación. Extrae el texto autoritativo (`chunk.accumulated || chunk.delta`), mantiene histórico limitado (hasta 5 turnos), gestiona previews y produce `PipViewModel` (`pastLine`, `activeLine`, `preview`, `isFinal`, `isEmpty`).
   - `createPipRenderSink`: `WritableStream<PipViewModel>` que actúa como render sink en el DOM del PiP. Utiliza `requestAnimationFrame` para sincronización a 60fps con backpressure nativo y ejecuta auto-scroll (`scrollTop = scrollHeight`).
@@ -58,6 +61,6 @@
 - **Sincronización en Vivo de Diálogo y Transcripción de Presentación Oral (`#assistant-message-bubble`)**:
   - Al recibir `assistantText` a través de `document-pip.update`, actualiza en tiempo real el contenido textual de la burbuja del asistente `#assistant-message-bubble` y ejecuta auto-scroll continuo (`scrollTop = scrollHeight`), garantizando que la transcripción de la locución reproducida físicamente por el sintetizador (Piper VITS) se proyecte de forma inmediata e idéntica en pantalla.
   - Almacena el último texto en `pipAssistantText` para asegurar que, si la inferencia y locución comienzan antes de completarse la inyección DOM de la ventana flotante, `setupPipDom` pinte directamente la locución viva en lugar del saludo estático por defecto.
-  - Sincroniza dinámicamente el estado del indicador de cabecera `#status-text` ("Hablando..." mientras la locución se sintetiza y reproduce, y "Escuchando..." tras completarse).
-- **1 Handler = 1 Pulse**: Cada manejador emite un único pulso hacia el bus.
+  - Sincroniza dinámicamente el estado del indicador de cabecera `#status-text` y renderiza siempre la barra superior de tags `#requirements-bar` (`flex-shrink: 0`) en el idioma de sesión (`language` + `PIP_REQUIREMENTS_LABELS_BY_LANGUAGE`), mostrando un estado neutro cuando aún no hay criterios, resolviendo `pipRequirements` dentro del `.then` de `requestWindow()` para evitar condiciones de carrera, y traduciendo `operation`, `buildingType`, `constructionPhase`, `condition`, `minFloor`, `dealBreakers` y demás filtros a chips localizados.
+- **Invariants**: Cero variables de clase (estado en `disposition.aim.body`), Single Return, `1 Handler = 1 Pulse` y código estrictamente en inglés con valores de UI localizados al idioma de la sesión.
 

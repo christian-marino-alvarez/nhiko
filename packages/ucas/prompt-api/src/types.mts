@@ -38,6 +38,7 @@ export interface PromptApiBody {
   appendStreamController?: ReadableStreamDefaultController<PromptApiAppendPayload> | null;
   lastAppendKey?: string | null;
   isStreamingActive?: boolean;
+  isCreatingSession?: boolean;
   streamIdleResolvers?: readonly (() => void)[];
   isolatedBridge?: boolean;
   lastError?: PromptApiErrorResult;

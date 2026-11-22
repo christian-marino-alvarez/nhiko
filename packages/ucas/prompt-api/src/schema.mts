@@ -146,6 +146,7 @@ export const promptApiBodySchema = z.object({
   appendStreamController: z.any().optional(),
   lastAppendKey: z.string().nullable().optional(),
   isStreamingActive: z.boolean().optional(),
+  isCreatingSession: z.boolean().optional(),
   streamIdleResolvers: z.array(z.any()).optional(),
   lastError: promptApiErrorResultSchema.optional(),
 });
