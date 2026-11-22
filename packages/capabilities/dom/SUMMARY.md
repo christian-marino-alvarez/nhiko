@@ -31,9 +31,9 @@
 
 ## Catálogo de Acciones en Página (`PageActionCatalog` / `dom.actions` y `DomChangedPayload` / `dom.changed`)
 - Extraído de forma unificada mediante `extractDomCatalogInPage()` tanto en `EngineDom` como en `ShardDom` (con priorización espacial por viewport al hacer scroll `window.scrollY > 120`, manteniendo siempre `h1` en cabeza y excluyendo ruido de navegación chrome), estructurando en cada página web activa:
-  - `clickable`: Botones, enlaces, chips y acordeones/tabs (`details > summary`, `[aria-expanded]`, `[role="tab"]`) pulsables (`click_element`).
-  - `fillable`: Inputs y textareas para escribir (`fill_input`, con soporte de `<label for>`, `aria-label` y parámetro opcional `submit: boolean`).
-  - `filters`: Filtros de tipo de vivienda, precio y dormitorios disponibles (`filter_page`, incluyendo `location`, `minPrice`, `maxPrice` y setters nativos compatibles con React/Vue/Angular).
+  - `clickable`: Objetos `{ text?, selector?, role? }` de botones, enlaces, chips y acordeones/tabs (`details > summary`, `[aria-expanded]`, `[role="tab"]`) pulsables (`click_element`).
+  - `fillable`: Objetos `{ label?, placeholder?, selector? }` de inputs y textareas para escribir (`fill_input`, con soporte de `<label for>`, `<fieldset> legend`, `aria-label` y parámetro opcional `submit: boolean`).
+  - `filters`: Objetos `{ label?, type?, options? }` de filtros inmobiliarios disponibles (chips como `obra nueva`/`alquilar`/`comprar`, selects con `options`, checkboxes y radios detectados).
   - `forms`: Campos y formularios visibles (`id`, `name`, `type`, `label`, `placeholder`, `value`, `options`).
   - `links`: Enlaces visibles (`<a href>`) con su texto y `href`.
   - `images`: Imágenes visibles con su `alt` y `src`.

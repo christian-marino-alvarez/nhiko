@@ -153,6 +153,28 @@ export const pageImageItemSchema = z.object({
   src: z.string().optional(),
 });
 
+export const pageClickableItemSchema = z.object({
+  text: z.string().optional(),
+  selector: z.string().optional(),
+  role: z.string().optional(),
+});
+
+export const pageFillableItemSchema = z.object({
+  label: z.string().optional(),
+  placeholder: z.string().optional(),
+  selector: z.string().optional(),
+});
+
+export const pageFilterItemSchema = z.object({
+  label: z.string().optional(),
+  type: z.string().optional(),
+  options: z.array(z.string()).optional(),
+});
+
+export type PageClickableItem = z.infer<typeof pageClickableItemSchema>;
+export type PageFillableItem = z.infer<typeof pageFillableItemSchema>;
+export type PageFilterItem = z.infer<typeof pageFilterItemSchema>;
+
 /**
  * Catálogo completo de acciones y elementos accionables descubiertos en la página web activa.
  * Este catálogo es emitido por Dom y consumido reactivamente para instruir al navegador autónomo y al asistente.
@@ -162,9 +184,9 @@ export const pageActionCatalogSchema = z.object({
   title: z.string(),
   tabId: z.number().optional(),
   summary: z.string().optional().describe('Resumen de situación de la página'),
-  clickable: z.array(z.string()).default([]).describe('Botones, enlaces o chips disponibles para pulsar'),
-  fillable: z.array(z.string()).default([]).describe('Campos de texto o búsqueda disponibles para rellenar'),
-  filters: z.array(z.string()).default([]).describe('Filtros inmobiliarios detectados en la página'),
+  clickable: z.array(pageClickableItemSchema).default([]).describe('Botones, enlaces o chips disponibles para pulsar'),
+  fillable: z.array(pageFillableItemSchema).default([]).describe('Campos de texto o búsqueda disponibles para rellenar'),
+  filters: z.array(pageFilterItemSchema).default([]).describe('Filtros inmobiliarios detectados en la página'),
   links: z.array(pageLinkItemSchema).default([]).describe('Enlaces navegables visibles con su URL destino'),
   menu: z.array(pageLinkItemSchema).default([]).describe('Elementos de menú de navegación visibles'),
   forms: z.array(pageFormItemSchema).default([]).describe('Formularios y sus campos visibles'),
@@ -330,8 +352,39 @@ export function extractDomCatalogInPage(): PageActionCatalog {
     return [...near, ...far];
   };
 
+  const safeCssEscape = (value: string): string =>
+    typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(value)
+      : value.replace(/["\\#.:[\]()>+~=\s]/g, '\\$&');
+
+  const buildElementSelector = (el: HTMLElement): string | undefined => {
+    let selector: string | undefined;
+    const tag = el.tagName.toLowerCase();
+    const id = el.id?.trim();
+    const nameAttr = el.getAttribute('name')?.trim();
+    const testId = el.getAttribute('data-testid')?.trim();
+    const ariaLabel = cleanText(el.getAttribute('aria-label'), 60);
+
+    if (id) {
+      selector = `#${safeCssEscape(id)}`;
+    } else if (nameAttr) {
+      selector = `${tag}[name="${safeCssEscape(nameAttr)}"]`;
+    } else if (testId) {
+      selector = `[data-testid="${safeCssEscape(testId)}"]`;
+    } else if (ariaLabel) {
+      selector = `${tag}[aria-label="${safeCssEscape(ariaLabel)}"]`;
+    } else if (el instanceof HTMLAnchorElement) {
+      const hrefAttr = el.getAttribute('href')?.trim();
+      if (hrefAttr && hrefAttr.length <= 120) {
+        selector = `a[href="${safeCssEscape(hrefAttr)}"]`;
+      }
+    }
+    return selector;
+  };
+
   // 1. Botones y controles pulsables
-  const clickableSet = new Set<string>();
+  const clickable: PageClickableItem[] = [];
+  const seenClickable = new Set<string>();
   prioritizeViewport(
     Array.from(
       document.querySelectorAll<HTMLElement>(
@@ -339,14 +392,22 @@ export function extractDomCatalogInPage(): PageActionCatalog {
       ),
     ),
   ).forEach((el) => {
-    if (!isVisible(el)) return;
+    if (clickable.length >= 15 || !isVisible(el)) return;
     const rawText =
       el instanceof HTMLInputElement
         ? el.value || el.getAttribute('aria-label') || ''
         : el.innerText || el.textContent || el.getAttribute('aria-label') || '';
     const txt = cleanText(rawText, 50);
-    if (txt.length >= 2 && !isChromeNoiseLabel(txt) && !clickableSet.has(txt)) {
-      clickableSet.add(txt);
+    const key = txt.toLowerCase();
+    if (txt.length >= 2 && !isChromeNoiseLabel(txt) && !seenClickable.has(key)) {
+      seenClickable.add(key);
+      const selector = buildElementSelector(el);
+      const role = cleanText(el.getAttribute('role') || el.tagName.toLowerCase(), 24) || undefined;
+      clickable.push({
+        text: txt,
+        ...(selector ? { selector } : {}),
+        ...(role ? { role } : {}),
+      });
     }
   });
 
@@ -376,7 +437,7 @@ export function extractDomCatalogInPage(): PageActionCatalog {
   const resolveLabel = (el: HTMLElement): string => {
     const id = el.id;
     if (id) {
-      const lbl = document.querySelector(`label[for="${CSS.escape(id)}"]`);
+      const lbl = document.querySelector(`label[for="${safeCssEscape(id)}"]`);
       const lblTxt = cleanText(lbl?.textContent, 50);
       if (lblTxt) return lblTxt;
     }
@@ -388,7 +449,8 @@ export function extractDomCatalogInPage(): PageActionCatalog {
     return cleanText(el.getAttribute('aria-label'), 50);
   };
 
-  const fillableSet = new Set<string>();
+  const fillable: PageFillableItem[] = [];
+  const seenFillable = new Set<string>();
   const forms: Array<{
     id?: string;
     action?: string;
@@ -426,10 +488,25 @@ export function extractDomCatalogInPage(): PageActionCatalog {
           : undefined;
       fields.push({ name, label, placeholder, type, value: val, options });
 
-      if (type !== 'submit' && type !== 'button' && type !== 'checkbox' && type !== 'radio') {
-        const key = placeholder || label || name || 'campo de texto';
-        if (key && fillableSet.size < 8) {
-          fillableSet.add(key);
+      if (
+        (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) &&
+        type !== 'submit' &&
+        type !== 'button' &&
+        type !== 'checkbox' &&
+        type !== 'radio' &&
+        fillable.length < 8
+      ) {
+        const legendTxt = cleanText(el.closest('fieldset')?.querySelector('legend')?.textContent, 40) || undefined;
+        const fieldLabel = label || legendTxt || name;
+        const fieldSelector = buildElementSelector(el);
+        const dedupeKey = `${fieldSelector ?? ''}|${fieldLabel ?? ''}|${placeholder ?? ''}`;
+        if ((fieldLabel || placeholder || fieldSelector) && !seenFillable.has(dedupeKey)) {
+          seenFillable.add(dedupeKey);
+          fillable.push({
+            ...(fieldLabel ? { label: fieldLabel } : {}),
+            ...(placeholder ? { placeholder } : {}),
+            ...(fieldSelector ? { selector: fieldSelector } : {}),
+          });
         }
       }
     });
@@ -453,7 +530,7 @@ export function extractDomCatalogInPage(): PageActionCatalog {
     if (standaloneFields.length > 0) {
       forms.push({ fields: standaloneFields });
     }
-  } else if (fillableSet.size === 0) {
+  } else if (fillable.length === 0) {
     extractFieldsFromRoot(document);
   }
 
@@ -488,16 +565,25 @@ export function extractDomCatalogInPage(): PageActionCatalog {
   });
 
   // 6. Filtros inmobiliarios detectados
-  const clickable = Array.from(clickableSet).slice(0, 15);
-  const filters: string[] = [];
-  for (const text of clickable) {
-    const lower = text.toLowerCase();
+  const filters: PageFilterItem[] = [];
+  const seenFilterLabels = new Set<string>();
+  const pushFilterItem = (item: PageFilterItem) => {
+    const labelKey = (item.label || item.type || '').trim().toLowerCase();
+    if (filters.length < 10 && labelKey && !seenFilterLabels.has(labelKey)) {
+      seenFilterLabels.add(labelKey);
+      filters.push(item);
+    }
+  };
+  for (const item of clickable) {
+    const labelText = item.text || '';
+    const lower = labelText.toLowerCase();
     if (
       lower.includes('chalet') ||
       lower.includes('piso') ||
       lower.includes('casa') ||
       lower.includes('ático') ||
       lower.includes('duplex') ||
+      lower.includes('obra nueva') ||
       lower.includes('habitaci') ||
       lower.includes('dormitori') ||
       lower.includes('precio') ||
@@ -507,7 +593,24 @@ export function extractDomCatalogInPage(): PageActionCatalog {
       lower.includes('comprar') ||
       lower.includes('alquilar')
     ) {
-      if (filters.length < 10) filters.push(text);
+      pushFilterItem({
+        label: labelText,
+        ...(item.role ? { type: item.role } : {}),
+      });
+    }
+  }
+  for (const form of forms) {
+    for (const fld of form.fields) {
+      if (fld.type === 'select' || fld.type === 'checkbox' || fld.type === 'radio') {
+        const fldLabel = fld.label || fld.placeholder || fld.name;
+        if (fldLabel) {
+          pushFilterItem({
+            label: fldLabel,
+            type: fld.type,
+            ...(fld.options?.length ? { options: fld.options } : {}),
+          });
+        }
+      }
     }
   }
 
@@ -609,22 +712,32 @@ export function extractDomCatalogInPage(): PageActionCatalog {
     }
   });
 
-  const fillable = Array.from(fillableSet).slice(0, 8);
   const actions: PageActionItem[] = [];
   clickable.slice(0, 8).forEach((btn) => {
+    const labelTarget = btn.text || btn.selector || 'botón';
     actions.push({
       tool: 'click_element',
-      label: `Pulsar "${btn}"`,
-      target: btn,
-      params: { text: btn },
+      label: `Pulsar "${labelTarget}"`,
+      target: labelTarget,
+      params: {
+        ...(btn.text ? { text: btn.text } : {}),
+        ...(btn.selector ? { selector: btn.selector } : {}),
+        ...(btn.role ? { role: btn.role } : {}),
+      },
     });
   });
   fillable.slice(0, 4).forEach((field) => {
+    const labelTarget = field.placeholder || field.label || field.selector || 'campo';
     actions.push({
       tool: 'fill_input',
-      label: `Escribir en "${field}"`,
-      target: field,
-      params: { placeholder: field, value: '' },
+      label: `Escribir en "${labelTarget}"`,
+      target: labelTarget,
+      params: {
+        ...(field.placeholder ? { placeholder: field.placeholder } : {}),
+        ...(field.label ? { label: field.label } : {}),
+        ...(field.selector ? { selector: field.selector } : {}),
+        value: '',
+      },
     });
   });
 
@@ -683,9 +796,18 @@ export function buildDomCatalogSignature(catalog: PageActionCatalog): string {
   return [
     catalog.url,
     catalog.title,
-    (catalog.clickable ?? []).slice(0, 12).join(','),
-    (catalog.fillable ?? []).slice(0, 6).join(','),
-    (catalog.filters ?? []).slice(0, 10).join(','),
+    (catalog.clickable ?? [])
+      .slice(0, 12)
+      .map((c) => `${c.text ?? ''}|${c.selector ?? ''}`)
+      .join(','),
+    (catalog.fillable ?? [])
+      .slice(0, 6)
+      .map((f) => `${f.label ?? ''}|${f.placeholder ?? ''}|${f.selector ?? ''}`)
+      .join(','),
+    (catalog.filters ?? [])
+      .slice(0, 10)
+      .map((f) => `${f.label ?? ''}|${f.type ?? ''}`)
+      .join(','),
     linksKey,
     textsKey,
     specsKey,
@@ -829,7 +951,16 @@ export function formatPageCatalogForPrompt(catalog: PageActionCatalog): string {
     `- Tipo de página HTML5: ${pageKind}`,
   ];
   if (catalog.filters.length > 0) {
-    parts.push(`- Filtros disponibles (filter_page): ${catalog.filters.join(', ')}`);
+    const filterList = catalog.filters
+      .map((f) => {
+        const name = f.label || f.type || 'filtro';
+        const opts = f.options && f.options.length > 0 ? ` [${f.options.slice(0, 4).join(', ')}]` : '';
+        return `${name}${opts}`;
+      })
+      .filter(Boolean);
+    if (filterList.length > 0) {
+      parts.push(`- Filtros disponibles (filter_page): ${filterList.join(', ')}`);
+    }
   }
   if (catalog.forms && catalog.forms.length > 0) {
     const formDesc = catalog.forms
@@ -876,12 +1007,30 @@ export function formatPageCatalogForPrompt(catalog: PageActionCatalog): string {
     parts.push(`- Otros enlaces visibles (click_element / navigate): ${linkList}`);
   }
   if (catalog.clickable.length > 0) {
-    const clickList = catalog.clickable.slice(0, 10).map((c) => `"${c}"`).join(', ');
-    parts.push(`- Botones y controles pulsables (click_element): ${clickList}`);
+    const clickList = catalog.clickable
+      .slice(0, 10)
+      .map((c) => c.text || c.selector)
+      .filter(Boolean)
+      .map((c) => `"${c}"`)
+      .join(', ');
+    if (clickList) {
+      parts.push(`- Botones y controles pulsables (click_element): ${clickList}`);
+    }
   }
   if (catalog.fillable.length > 0) {
-    const fillList = catalog.fillable.slice(0, 6).map((f) => `"${f}"`).join(', ');
-    parts.push(`- Campos de entrada rápida (fill_input): ${fillList}`);
+    const fillList = catalog.fillable
+      .slice(0, 6)
+      .map((f) => {
+        const desc = f.label && f.placeholder && f.label !== f.placeholder
+          ? `${f.label} (${f.placeholder})`
+          : f.placeholder || f.label || f.selector || '';
+        return desc ? `"${desc}"` : '';
+      })
+      .filter(Boolean)
+      .join(', ');
+    if (fillList) {
+      parts.push(`- Campos de entrada rápida (fill_input): ${fillList}`);
+    }
   }
   return parts.join('\n');
 }

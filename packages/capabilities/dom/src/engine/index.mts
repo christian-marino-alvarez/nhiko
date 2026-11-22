@@ -973,9 +973,13 @@ export class EngineDom extends Dom {
       title: catalog.title,
       links: catalog.links ?? [],
       menu: catalog.menu ?? [],
-      buttons: catalog.clickable ?? [],
+      buttons: (catalog.clickable ?? [])
+        .map((item) => item.text || item.selector || '')
+        .filter(Boolean),
       forms: catalog.forms ?? [],
-      filters: catalog.filters ?? [],
+      filters: (catalog.filters ?? [])
+        .map((item) => item.label || item.type || '')
+        .filter(Boolean),
       listings: catalog.listings ?? [],
       historyActions: sameSession ? prev?.historyActions ?? [] : [],
       timestamp: Date.now(),
