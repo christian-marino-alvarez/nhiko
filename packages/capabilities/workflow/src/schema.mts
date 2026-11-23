@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import {
+  DEFAULT_WORKFLOW_DISPATCH_INSTRUCTIONS,
+  DEFAULT_WORKFLOW_STATES,
   WORKFLOW_ONPAGE_SEARCH_CHOICE_VALUES,
   WORKFLOW_STATE_NAMES,
   WORKFLOW_STATE_STATUSES,
@@ -203,25 +205,23 @@ export function formatWorkflowSchemaForSystemPrompt(
     .map((key) => `  - ${key}: ${nameShapes[key].description ?? ''}`)
     .join('\n');
   const fieldsList = (Object.keys(stateShapes) as Array<keyof typeof stateShapes>)
+    .filter((key) => key !== 'tools')
     .map((key) => `  - ${key}: ${stateShapes[key].description ?? ''}`)
     .join('\n');
 
   const lines = [
-    '[SCHEMA DE MÁQUINA DE ESTADOS DEL WORKFLOW]:',
-    '- stateName (valores válidos):',
+    '[ESTRUCTURA DEL WORKFLOW]:',
+    '- Estados válidos:',
     stateNamesList,
-    '- Campos obligatorios de cada estado:',
+    '- Campos de "state":',
     fieldsList,
   ];
 
   if (states) {
     const stateDefs = (Object.keys(states) as Array<z.infer<typeof workflowStateNameSchema>>).map(
-      (key) => {
-        const def = states[key];
-        return `  - ${def.name}: goal="${def.goal}" | requirements=${JSON.stringify(def.requirements)} | limits=${JSON.stringify(def.limits)}`;
-      },
+      (key) => `  - ${states[key].name}: ${states[key].goal}`,
     );
-    lines.push('[DEFINICIÓN DE ESTADOS DEL WORKFLOW]:', ...stateDefs);
+    lines.push('- Objetivo por estado:', ...stateDefs);
   }
 
   return lines.join('\n');
@@ -232,21 +232,241 @@ export function formatWorkflowSchemaForSystemPrompt(
  */
 export function formatCompactWorkflowState(
   machine: z.infer<typeof workflowStateMachineSchema>,
+  omitDetails: boolean = false,
 ): Record<string, unknown> {
   const activeDef = machine.states[machine.current];
   return {
     current: machine.current,
     canTransition: WORKFLOW_STATE_NAMES.filter((s) => s !== machine.current),
-    statuses: {
-      analize: machine.states.analize.status,
-      speak: machine.states.speak.status,
-      navigate: machine.states.navigate.status,
-      interaction: machine.states.interaction.status,
-    },
-    active: {
-      goal: activeDef.goal,
-      requirements: activeDef.requirements,
-      limits: activeDef.limits,
-    },
+    ...(omitDetails
+      ? {}
+      : {
+          active: {
+            goal: activeDef.goal,
+            limits: activeDef.limits,
+          },
+        }),
   };
+}
+
+export interface WorkflowToolAnnotations {
+  title?: string;
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+}
+
+export interface WorkflowToolSourceEntry {
+  targetEvent: string;
+  tools: ReadonlyArray<{
+    readonly name: string;
+    readonly description: string;
+    readonly inputSchema: Readonly<Record<string, unknown>>;
+    readonly annotations?: WorkflowToolAnnotations;
+  }>;
+}
+
+export interface WorkflowResolvedToolDescriptor {
+  name: string;
+  description: string;
+  inputSchema: {
+    type: 'object';
+    properties: Record<string, Record<string, unknown>>;
+    required?: string[];
+  };
+  annotations?: WorkflowToolAnnotations;
+  targetEvent: string;
+}
+
+export function resolveAuthorizedWorkflowTools(
+  stateName: z.infer<typeof workflowStateNameSchema>,
+  sources: readonly WorkflowToolSourceEntry[],
+  machine?: z.infer<typeof workflowStateMachineSchema>,
+): WorkflowResolvedToolDescriptor[] {
+  const activeStates = machine?.states ?? DEFAULT_WORKFLOW_STATES;
+  const allowedToolNames =
+    activeStates[stateName]?.tools ?? DEFAULT_WORKFLOW_STATES[stateName]?.tools ?? [];
+  const registry = new Map<string, WorkflowResolvedToolDescriptor>();
+
+  for (const source of sources) {
+    for (const tool of source.tools) {
+      if (!registry.has(tool.name)) {
+        const rawProperties =
+          tool.inputSchema.properties && typeof tool.inputSchema.properties === 'object'
+            ? (tool.inputSchema.properties as Record<string, unknown>)
+            : {};
+        const mutableProperties: Record<string, Record<string, unknown>> = {};
+        for (const [propKey, propSchema] of Object.entries(rawProperties)) {
+          if (propSchema && typeof propSchema === 'object') {
+            mutableProperties[propKey] = {
+              ...(propSchema as Record<string, unknown>),
+            };
+          }
+        }
+        const rawRequired = tool.inputSchema.required;
+        registry.set(tool.name, {
+          name: tool.name,
+          description: tool.description,
+          inputSchema: {
+            type: 'object',
+            properties: mutableProperties,
+            ...(Array.isArray(rawRequired)
+              ? {
+                  required: rawRequired.filter(
+                    (item): item is string => typeof item === 'string',
+                  ),
+                }
+              : {}),
+          },
+          ...(tool.annotations ? { annotations: { ...tool.annotations } } : {}),
+          targetEvent: source.targetEvent,
+        });
+      }
+    }
+  }
+
+  const resolved: WorkflowResolvedToolDescriptor[] = [];
+  const seen = new Set<string>();
+  for (const toolName of allowedToolNames) {
+    const descriptor = registry.get(toolName);
+    if (descriptor && !seen.has(toolName)) {
+      seen.add(toolName);
+      resolved.push(descriptor);
+    }
+  }
+
+  return resolved;
+}
+
+export interface BuildWorkflowDispatchBundleParams {
+  stateName: z.infer<typeof workflowStateNameSchema>;
+  dispatchSignal: string;
+  language: string;
+  userText: string;
+  assistantOffer?: string;
+  sessionGoal?: string;
+  intentContext?: string;
+  requirements?: Record<string, unknown>;
+  navigationStatus: 'idle' | 'onsearch' | 'onpage';
+  needsFreshSearch: boolean;
+  onpageChoice?: 'new_tab' | 'replace' | 'filter' | null;
+  navUrl?: string;
+  openTabs?: Array<{ id?: number; title?: string; url?: string }>;
+  links?: ReadonlyArray<string>;
+  domTitle?: string;
+  domUrl?: string;
+  clickable?: ReadonlyArray<unknown>;
+  fillable?: ReadonlyArray<unknown>;
+  filters?: ReadonlyArray<unknown>;
+  tools: WorkflowResolvedToolDescriptor[];
+}
+
+export interface WorkflowDispatchBundleResult {
+  dispatch: {
+    signal: string;
+    payload: Record<string, unknown>;
+  };
+  turnContext: {
+    userText?: string;
+    goal?: string;
+    context?: string;
+    requirements?: Record<string, unknown>;
+    navigationStatus?: string;
+    needsFreshSearch?: boolean;
+  };
+}
+
+export function buildWorkflowDispatchBundle(
+  params: BuildWorkflowDispatchBundleParams,
+): WorkflowDispatchBundleResult | null {
+  let bundle: WorkflowDispatchBundleResult | null = null;
+  const {
+    stateName,
+    dispatchSignal,
+    language,
+    userText,
+    assistantOffer,
+    sessionGoal,
+    intentContext,
+    requirements,
+    navigationStatus,
+    needsFreshSearch,
+    onpageChoice,
+    navUrl,
+    openTabs,
+    links,
+    domTitle,
+    clickable,
+    fillable,
+    filters,
+    tools,
+  } = params;
+
+  const trimmedUser = userText.trim();
+  const isShortAffirmation =
+    Boolean(assistantOffer) &&
+    trimmedUser.split(/\s+/).length <= 3 &&
+    /^(s[ií]|vale|ok|perfecto|adelante|dale|hazlo|venga|claro|bueno)\b/i.test(trimmedUser);
+  const goal = isShortAffirmation
+    ? (assistantOffer ?? userText)
+    : sessionGoal?.trim() || userText;
+  const instruction = DEFAULT_WORKFLOW_DISPATCH_INSTRUCTIONS[stateName] ?? '';
+
+  if (stateName !== 'speak' && tools.length > 0) {
+    const cleanOpenTabs = openTabs?.map((t) => ({
+      ...(typeof t.id === 'number' ? { id: t.id } : {}),
+      ...(t.title ? { title: t.title } : {}),
+    }));
+    const contextSnapshot: Record<string, unknown> = {
+      ...(intentContext ? { intentContext } : {}),
+      ...(requirements && Object.keys(requirements).length > 0 ? { requirements } : {}),
+      ...(stateName === 'navigate'
+        ? {
+            navigationStatus,
+            ...(needsFreshSearch ? { needsFreshSearch: true } : {}),
+            ...(onpageChoice === 'new_tab' || onpageChoice === 'replace'
+              ? { searchTabMode: onpageChoice }
+              : {}),
+            ...(cleanOpenTabs && cleanOpenTabs.length > 0 ? { openTabs: cleanOpenTabs } : {}),
+          }
+        : {}),
+      ...(stateName === 'interaction'
+        ? {
+            navigationStatus,
+            ...(domTitle ? { title: domTitle } : {}),
+            ...(links?.length ? { links: links.slice(0, 12) } : {}),
+            ...(clickable?.length ? { clickable: clickable.slice(0, 12) } : {}),
+            ...(fillable?.length ? { fillable: fillable.slice(0, 8) } : {}),
+            ...(filters?.length ? { filters: filters.slice(0, 8) } : {}),
+          }
+        : {}),
+    };
+
+    bundle = {
+      dispatch: {
+        signal: dispatchSignal,
+        payload: {
+          language,
+          workflowState: stateName,
+          ...(instruction ? { instruction } : {}),
+          userText,
+          goal,
+          context: contextSnapshot,
+          tools,
+        },
+      },
+      turnContext: {
+        userText,
+        goal,
+        ...(intentContext ? { context: intentContext } : {}),
+        ...(requirements && Object.keys(requirements).length > 0 ? { requirements } : {}),
+        navigationStatus,
+        ...(needsFreshSearch ? { needsFreshSearch: true } : {}),
+        ...(navUrl ? { currentUrl: navUrl } : {}),
+      },
+    };
+  }
+
+  return bundle;
 }

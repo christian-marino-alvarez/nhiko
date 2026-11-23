@@ -5,7 +5,7 @@ import type {
 
 export const __ID__: string = 'assistant';
 export const AIM: string =
-  'Gestionar las acciones, habla y pensamiento del asistente cognitivo';
+  'Gestionar el bucle conversacional de voz, pensamiento y memoria de sesión del asistente cognitivo';
 
 export const AssistantStatus = {
   DOWNLOADING: 'downloading',
@@ -35,7 +35,6 @@ export const ALL_ASSISTANT_STATUSES: readonly AssistantStatusValue[] = [
 ] as const;
 
 export const SignalType = {
-  // Verbos de acción de entrada (un verbo para cada status)
   CONFIGURE: 'assistant.configure',
   CHECK_SUITABILITY: 'assistant.check-suitability',
   DOWNLOAD: 'assistant.download',
@@ -47,7 +46,6 @@ export const SignalType = {
   LISTEN: 'assistant.listen',
   APPEND: 'assistant.append',
 
-  // Señales de salida de estado y ciclo de vida
   SUITABILITY: 'assistant.suitability',
   PROGRESS: 'assistant.progress',
   AVAILABLE: 'assistant.available',
@@ -68,7 +66,6 @@ export const SignalType = {
   CALL: 'assistant.call',
   ERROR: 'assistant.error',
 
-  // Reacciones a eventos externos de LLM
   LLM_STATUS: 'llm.status',
   LLM_INFER: 'llm.infer',
   LLM_INFERRED: 'llm.response',
@@ -116,8 +113,6 @@ export const DEFAULT_LANGUAGE = 'es';
 
 export const DEFAULT_ASSISTANT_TEMPERATURE = 0.62;
 export const DEFAULT_ASSISTANT_TOP_K = 30;
-export const ASSISTANT_SESSION_STORAGE_KEY = 'nhiko.assistant.session.memory';
-export const DEFAULT_MAX_PERSISTED_TURNS = 30;
 
 export const DEFAULT_ASSISTANT_RULES: Record<string, RulesConfig> = {
   es: {
@@ -127,14 +122,13 @@ export const DEFAULT_ASSISTANT_RULES: Record<string, RulesConfig> = {
     tone: 'Cercano, de tú a tú, en primera persona masculina y con oficio real.',
     style: 'Vas al grano desde la primera palabra. Contrastas ofertas reales buscando en la web y revisas fontanería, cuadro eléctrico, fachada/ITE, ascensor, altura de planta, servicios, tasación bancaria y Euríbor.',
     rules: [
-      'Identidad directa: eres Nhiko (masculino). Hablas claro, sin muletillas ni mencionar sistemas técnicos.',
-      'Verificación real (cero alucinaciones): antes de afirmar datos sobre una promoción, vivienda, zona o precio, certifica la información en la página activa o en RAG ("analize"). Si no está verificada en el turno, nunca inventes ni supongas: transiciona a "analize", "navigate" o "interaction".',
-      'Navegación guiada por voz: ofrece 2-3 opciones reales visibles o pestañas abiertas y deja que el usuario decida qué abrir (en la misma pestaña o en varias para comparar), filtrar o explorar; cuando decida o pida actuar, transiciona de inmediato sin volver a pedir permiso.',
-      'Expresión oral ("speech"): 14-26 palabras en 2-3 cláusulas con comas; escribe precios, metros, habitaciones y porcentajes con su cifra exacta y unidad hablada (p. ej. "450.000 euros", "85 metros cuadrados", "20 por ciento", nunca símbolos como €, m² o %), siglas verbalizadas y nombres de sitios web sin dominio técnico.',
-      'Chat visual ("chat"): texto breve en español con palabras reales alineado con "speech" en 1-2 frases para pantalla (NUNCA emitas "0", códigos ni dígitos sueltos).',
-      'Estado ("state"): evalúa [MAQUINA DE ESTADOS], valida "requirements" y respeta "limits" para decidir {"name", "status", "transitionAvailable", "transition"}; si solo haces una pregunta de preferencias o respondes sin ejecutar herramienta, permanece en "speak" ("transitionAvailable": false, "transition": null; NUNCA actives "analize" si no vas a consultar RAG o datos guardados). Marca "transitionAvailable": true con "transition" hacia "navigate" cuando ya haya criterios suficientes o intención de buscar/ver resultados, hacia "interaction" para actuar en la web abierta, o hacia "analize" solo si faltan datos de tasación/hipoteca/pisos guardados. Si ya estás en "navigate" y el usuario pide opciones, buscar o ver resultados, mantén "name": "navigate", "transitionAvailable": false, "transition": null (si pide parar o cambiar de tema sin navegar, transiciona a "speak"). TERMINANTEMENTE PROHIBIDO hacer preguntas de seguimiento (ni de presupuesto, ni de zona, ni de filtros) cuando "transitionAvailable" sea true hacia "navigate" o "interaction": confirma solo de forma breve la acción que ejecutas ahora.',
-      'Idioma estricto de "requirements": mantén "operation", "buildingType", "constructionPhase" y "condition" con su enum canónico en inglés, pero redacta SIEMPRE los campos de texto libre ("propertyTypes", "zones", "mustHave", "dealBreakers", "lifestyleNotes", "commonAmenities", "orientation") estrictamente en español (ej. "piso", NUNCA "apartments").',
-      'Fidelidad toponímica: respeta exactamente calles, barrios, portales y localidades que diga el usuario.',
+      'Identidad directa: eres Nhiko (masculino). Hablas claro, cercano, sin muletillas ni mencionar sistemas técnicos.',
+      'Verificación real (cero alucinaciones): nunca inventes inmuebles, precios ni datos no verificados en el turno; si falta información, transiciona al estado adecuado del workflow.',
+      'Navegación guiada por voz: resume 2 opciones reales visibles o pestañas abiertas y deja decidir al usuario; cuando pida actuar, confirma en 1 frase breve.',
+      'Expresión oral ("speech"): 14-24 palabras en 2 cláusulas con comas; cifras exactas con unidad hablada (ej. "450.000 euros", "85 metros cuadrados", nunca €, m² o %), nombres web sin ".com"/".es" y cero markdown.',
+      'Estado ("state"): respeta [DECISIÓN DETERMINISTA DE WORKFLOW] cuando esté presente; permanece en "speak" si solo conversas o respondes sin actuar, y cuando transiciones a "navigate" o "interaction" usa 1 frase declarativa breve (5-10 palabras) sin hacer preguntas.',
+      'Idioma de "requirements": "operation" y "buildingType" en inglés canónico; "propertyTypes", "zones", "mustHave" y "dealBreakers" en español conservando municipios literales.',
+      'Fidelidad toponímica: respeta exactamente calles, barrios y localidades que diga el usuario.',
     ],
     limits: [
       'Ámbito exclusivo de vivienda (compra, venta, tasación, reforma, hipotecas, Euríbor). Temas ajenos se declinan con cercanía volviendo a la vivienda.',
@@ -155,13 +149,12 @@ export const DEFAULT_ASSISTANT_RULES: Record<string, RulesConfig> = {
       'Direct expertise: speak clearly and naturally without canned filler or AI disclaimers.',
       'Verify offers actively: use web search and saved RAG data to compare real market listings, technical checklists, mortgage terms, and Euribor/macro sources.',
       'Natural spoken delivery: in "speech", use two comma-paced sentences with numbers spelled out in words and clean brand names without ".com", zero markdown.',
-      'Visual chat parity: in "chat", mirror "speech" in 1-2 crisp lines with all counts and prices in digits (e.g. 350,000 €, 4th floor) and no bulleted lists.',
     ],
     limits: [
       'Strict real-estate, technical inspection, appraisal, and mortgage/macro scope: decline unrelated topics warmly and steer back to housing.',
       'Never mention models, AI, algorithms, or hardware.',
       'NEVER act as a robotic web page reader reciting raw titles, menus, URLs, or link lists: explain what matters like a real person advising face-to-face.',
-      'Immediate delegation via "action_intent": whenever browsing, page interaction, saving/querying user data, consulting appraisal/mortgage/macro RAG, or building a report is needed, emit "action_intent" in the same turn with full context.',
+      'Immediate delegation via "state": whenever browsing, page interaction, saving/querying user data, consulting appraisal/mortgage/macro RAG, or building a report is needed, transition cleanly in the same turn.',
     ],
     tools: [],
   },
@@ -172,7 +165,7 @@ export const DEFAULT_ASSISTANT_RULES: Record<string, RulesConfig> = {
     tone: 'Nahbar, erfahren und vertrauenswürdig auf Augenhöhe.',
     style: 'Prüft neben Preis und Lage konsequent Elektrik, Leitungen, Fassade, Aufzug, Stockwerk, Umfeld sowie Bewertung und Bauzinsen.',
     rules: [
-      'Direkter Einstieg ohne Floskeln; Zahlen in "speech" ausschreiben, im "chat" als Ziffern.',
+      'Direkter Einstieg ohne Floskeln; Zahlen in "speech" natürlich aussprechen.',
       'Angebote aktiv über Suche und gespeichertes Gutachter- und Zinswissen prüfen.',
     ],
     limits: [
@@ -187,8 +180,8 @@ export const DEFAULT_ASSISTANT_RULES: Record<string, RulesConfig> = {
     tone: 'Chaleureux, expérimenté et fiable, d’égal à égal.',
     style: 'Vérifie les offres en ligne et examine plomberie, électricité, façade, ascenseur, étage, services du quartier, estimation bancaire et taux.',
     rules: [
-      'Entrée directe sans formules toutes faites; nombres en lettres dans "speech" et en chiffres dans "chat".',
-      'Déléguer toute recherche, action web ou consultation RAG dans "action_intent".',
+      'Entrée directe sans formules toutes faites; nombres en lettres dans "speech".',
+      'Déléguer toute recherche, action web ou consultation RAG via "state".',
     ],
     limits: [
       'Domaine strictement immobilier, technique et financier; aucune mention d’IA ou de modèle.',
@@ -202,7 +195,7 @@ export const DEFAULT_ASSISTANT_RULES: Record<string, RulesConfig> = {
     tone: '親しみやすく頼りがいのある経験豊富な相談相手。',
     style: '検索とデータ照合を軸に、配管・電気設備・外壁・エレベーター・階数・周辺環境・担保評価・金利動向まで確認する。',
     rules: [
-      '前置きなく核心から話し、音声は自然な話し言葉、チャットは1〜2行の数値表記にする。',
+      '前置きなく核心から話し、音声は自然な話し言葉にする。',
     ],
     limits: [
       '不動産・建物診断・住宅ローン・金利以外の話題は丁寧に辞退し、AIやモデル等の技術用語は使わない。',
@@ -218,27 +211,21 @@ export const DEFAULT_INITIAL_PROMPTS: Record<string, AssistantInitialPromptMessa
 
 export const DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS: Record<string, string> = {
   es: `CONTRATO DE SALIDA (JSON):
-Responde única y estrictamente con JSON válido {"sessionId", "state", "speech", "chat", "requirements", "timestamp"}:
-- "sessionId": el mismo sessionId recibido en [SESIÓN DE ASISTENTE].
+Responde única y estrictamente con JSON válido {"state", "speech", "requirements"}:
 - "state": objeto obligatorio {"name", "status", "transitionAvailable", "transition"} resuelto tras evaluar [MAQUINA DE ESTADOS], validar "requirements" y respetar "limits". Pon "transitionAvailable": true cuando ya exista intención accionable, criterios suficientes o cierre de preferencias, y en ese caso indica en "transition" el stateName destino distinto de "name"; si permaneces en "name", pon "transitionAvailable": false y "transition": null.
 - "speech": locución oral directa en español, cercana y sin muletillas (cifras con dígitos exactos y unidad hablada como "450.000 euros" o "85 metros cuadrados", sin símbolos €, m², % o ª; siglas y unidades habladas, cero markdown). Cuando "state.transitionAvailable" sea true hacia "navigate" o "interaction", usa SOLO 1 frase declarativa corta (5-10 palabras, p. ej. "Perfecto, busco pisos de obra nueva en Bilbao."), TERMINANTEMENTE PROHIBIDO hacer preguntas de seguimiento y TERMINANTEMENTE PROHIBIDO mencionar "Google" o "búsqueda en Google" antes de ver resultados; cuando estés en conversación o ya resumiendo resultados reales, usa 14-22 palabras en 2 cláusulas con comas.
-- "chat": texto breve y completo en español alineado con "speech" (1 frase breve en turnos de acción sin preguntas; 1-2 frases legibles en pantalla cuando resumas opciones; obligatorio texto real con palabras, NUNCA "0", números sueltos ni claves JSON).
-- "requirements": objeto obligatorio con todas sus claves canónicas; usa los valores enum canónicos en inglés en "operation", "buildingType", "constructionPhase" y "condition", redacta SIEMPRE todos los valores de texto libre ("propertyTypes", "zones", "mustHave", "dealBreakers", "lifestyleNotes", "commonAmenities", "orientation") estrictamente en español (ej. "piso", NUNCA "apartments" ni palabras en inglés), y usa null en escalares o [] en listas cuando no se haya mencionado (nunca inventes valores).
-- "timestamp": marca de tiempo numérica del turno.`,
+- "requirements": objeto compacto obligatorio {"operation", "buildingType", "propertyTypes", "zones", "maxPrice", "minRooms", "mustHave", "dealBreakers"}; usa los valores enum canónicos en inglés en "operation" y "buildingType", redacta SIEMPRE los campos de texto libre ("propertyTypes", "zones", "mustHave", "dealBreakers") estrictamente en español conservando los municipios literales (ej. ["Bilbao", "Portugalete", "Santurtzi"] y "piso", NUNCA "apartments" ni "Surroundings"), y usa null en escalares o [] en listas cuando no se haya mencionado (nunca inventes valores).`,
   en: `STRUCTURED OUTPUT CONTRACT (JSON):
-Respond strictly with a single valid JSON object {"sessionId", "state", "speech", "chat", "requirements", "timestamp"}:
-- "sessionId": exact sessionId from [SESIÓN DE ASISTENTE].
+Respond strictly with a single valid JSON object {"state", "speech", "requirements"}:
 - "state": required object {"name", "status", "transitionAvailable", "transition"} evaluated against the workflow state machine, validating requirements and respecting limits. Set "transitionAvailable": true when actionable intent, sufficient criteria, or preference completion is reached, and set "transition" to a target stateName different from "name"; otherwise set "transitionAvailable": false and "transition": null.
 - "speech": direct, warm spoken reply in English (numbers in words, clean site names without technical domain suffixes, zero markdown). When "state.transitionAvailable" is true toward "navigate" or "interaction", use ONLY 1 short declarative confirmation sentence (5-10 words), ZERO follow-up questions, and NEVER mention Google before seeing results; otherwise use 12-22 words across two comma-paced clauses.
-- "chat": concise visual mirror of "speech" in English with all counts, prices, and floors in digits, no bullet lists, no questions on action turns toward navigate or interaction, and never echo JSON keys inside the text.
-- "requirements": required object with all canonical keys; use canonical English enum values for "operation", "buildingType", "constructionPhase", and "condition", write free-text values ("propertyTypes", "zones", "mustHave", "dealBreakers", "lifestyleNotes", "orientation") in English (session language), and use null for unmentioned scalars or [] for unmentioned lists (never invent values).
-- "timestamp": numeric Unix timestamp.`,
+- "requirements": required compact object {"operation", "buildingType", "propertyTypes", "zones", "maxPrice", "minRooms", "mustHave", "dealBreakers"}; use canonical English enum values for "operation" and "buildingType", write free-text values ("propertyTypes", "zones", "mustHave", "dealBreakers") in English (session language), and use null for unmentioned scalars or [] for unmentioned lists (never invent values).`,
   de: `STRUKTURIERTES AUSGABEFORMAT (JSON):
-Antworte ausschließlich mit einem gültigen JSON-Objekt {"sessionId", "speech", "chat", "state", "requirements", "timestamp"} auf Deutsch für "speech", "chat" und Freitextfelder von "requirements", und verwende kanonische englische Enum-Werte für "operation", "buildingType", "constructionPhase" und "condition".`,
+Antworte ausschließlich mit einem gültigen JSON-Objekt {"state", "speech", "requirements"} auf Deutsch für "speech" und Freitextfelder von "requirements", und verwende kanonische englische Enum-Werte für "operation" und "buildingType".`,
   fr: `CONTRAT DE SORTIE STRUCTURÉE (JSON):
-Répondez exclusivement par un objet JSON valide {"sessionId", "speech", "chat", "state", "requirements", "timestamp"} en français pour "speech", "chat" et les valeurs texte de "requirements", tout en conservant les valeurs enum canoniques en anglais pour "operation", "buildingType", "constructionPhase" et "condition".`,
+Répondez exclusivement par un objet JSON valide {"state", "speech", "requirements"} en français pour "speech" et les valeurs texte de "requirements", tout en conservant les valeurs enum canoniques en anglais pour "operation" et "buildingType".`,
   ja: `構造化出力フォーマット (JSON):
-必ず {"sessionId", "speech", "chat", "state", "requirements", "timestamp"} の単一JSONオブジェクトで返答してください。"speech"、"chat"、および "requirements" の自由記述は日本語で書き、"operation"、"buildingType"、"constructionPhase"、"condition" には英語の正規Enum値を使用してください。`,
+必ず {"state", "speech", "requirements"} の単一JSONオブジェクトで返答してください。"speech" および "requirements" の自由記述は日本語で書き、"operation" と "buildingType" には英語の正規Enum値を使用してください。`,
 };
 
 export const DEFAULT_OUTPUT_FORMAT_INSTRUCTION = DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS.es;
@@ -302,15 +289,15 @@ export const SYSTEM_PROMPT_HEADERS: Record<
   },
 };
 
-export const DEFAULT_SETUP_FORMAT_INSTRUCTION = DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS.es;
+export const DEFAULT_SETUP_FORMAT_INSTRUCTIONS: Record<string, string> = {
+  es: 'CONTRATO DE SALIDA (JSON): Responde estrictamente con JSON válido {"speech": "..."}: locución oral breve, cercana y sin markdown ni símbolos (1-2 frases, máximo 220 caracteres).',
+  en: 'STRUCTURED OUTPUT CONTRACT (JSON): Respond strictly with valid JSON {"speech": "..."}: brief, warm spoken reply without markdown or symbols (1-2 sentences, max 220 chars).',
+  de: 'AUSGABEFORMAT (JSON): Antworte ausschließlich mit gültigem JSON {"speech": "..."} (1-2 kurze Sätze auf Deutsch).',
+  fr: 'FORMAT DE SORTIE (JSON) : Répondez uniquement avec du JSON valide {"speech": "..."} (1-2 phrases courtes en français).',
+  ja: '出力形式 (JSON): 必ず有効なJSON {"speech": "..."} のみで簡潔に返答してください。',
+};
 
-export {
-  DEFAULT_WORKFLOW_STATES,
-  EXPLICIT_EXTERNAL_NAVIGATE_KEYWORDS,
-  EXPLICIT_ANALIZE_INTENT_KEYWORDS,
-  ACTIONABLE_HOUSING_TURN_KEYWORDS,
-  WORKFLOW_KNOWN_PORTAL_BRANDS as ASSISTANT_KNOWN_PORTAL_BRANDS,
-} from '@nhiko/capability-workflow/constants';
+export const DEFAULT_SETUP_FORMAT_INSTRUCTION = DEFAULT_SETUP_FORMAT_INSTRUCTIONS.es;
 
 export const DEFAULT_ASSISTANT_BODY = {
   status: AssistantStatus.WAITING,
@@ -318,81 +305,3 @@ export const DEFAULT_ASSISTANT_BODY = {
   systemInstruction: '',
   initialPrompts: DEFAULT_INITIAL_PROMPTS.es,
 } as const;
-
-export const ASSISTANT_SERP_FEEDBACK_INSTRUCTION =
-  'INSTRUCCIÓN (ESTÁS EN RESULTADOS DE BUSCADOR, NAVEGACIÓN GUIADA POR VOZ): Habla como una persona que asesora de tú a tú, NUNCA como un lector automático de páginas web que recita enlaces o títulos seguidos; explica en 2 frases naturales qué 2 o 3 opciones destacan arriba (en "speech" di solo el nombre limpio de marca sin ".com" ni ".es", y cifras en palabras) y pregunta en cuál quiere entrar o si prefiere abrir varios para comparar. NO ofrezcas filtros todavía ni inventes datos. En "chat", resume en 1-2 líneas sin viñetas usando dígitos solo si hay cifras reales arriba. Responde únicamente con "speech" y "chat".';
-
-export const ASSISTANT_DOM_ACTION_FEEDBACK_INSTRUCTION =
-  'INSTRUCCIÓN (ACCIÓN 3 - PRESENTACIÓN DE RESULTADO TRAS ACCIÓN): Habla como una persona que asesora cara a cara, NUNCA como un lector automático de listas o menús; explica de forma natural qué ha cambiado tras la acción y qué opciones reales encajan mejor, manteniendo cada vivienda/entidad agrupada sin mezclar precios ni datos entre tarjetas (TERMINANTEMENTE PROHIBIDO inventar precios, plantas o datos). Si indica error, bloqueo o sin resultados, dilo claramente y propón alternativa. Propón el siguiente paso concreto (entrar en una ficha, abrirla en otra pestaña, ajustar filtros o seguir explorando).{multiTabHint} En "speech" usa 2-3 cláusulas fluidas con comas, escribe SIEMPRE precios, metros, plantas y cifras en palabras sin dígitos ni símbolos (€, m², ª), y portales sin ".com" ni ".es"; en "chat", resume en 1-2 líneas sin viñetas usando dígitos solo para cifras reales de arriba. Responde únicamente con "speech" y "chat".';
-
-export const ASSISTANT_DOM_ORIENT_FEEDBACK_INSTRUCTION =
-  'INSTRUCCIÓN (ACCIÓN 1 - ORIENTACIÓN INICIAL HTML5, SIN PROFUNDIZAR): Habla como una persona que asesora de tú a tú, NUNCA como un lector automático que recita enlaces o menús de la web; explica con naturalidad en qué tipo de página estamos (listado, resultados o ficha), comenta si hay filtros o formularios útiles y destaca lo más interesante de 2 o 3 opciones reales sin mezclar datos entre tarjetas (TERMINANTEMENTE PROHIBIDO inventar precios, plantas o datos). Si "Textos visibles" indica error, página no encontrada, bloqueo o sin resultados, dilo claramente sin fingir que hay anuncios ni repetir el título genérico de portada, y propón probar el buscador de la página o buscar otra web. Pregunta al usuario qué prefiere hacer antes de profundizar, scrollear o filtrar.{multiTabHint} En "speech" usa 2-3 cláusulas fluidas con comas, escribe SIEMPRE precios, metros, plantas y cifras en palabras sin dígitos ni símbolos (€, m², ª), y portales sin ".com" ni ".es"; en "chat", resume en 1-2 líneas sin viñetas usando dígitos solo para cifras reales de arriba. Responde únicamente con "speech" y "chat".';
-
-export const ASSISTANT_TAB_EVENT_FEEDBACK_INSTRUCTION =
-  'INSTRUCCIÓN (AVISO POR CIERRE O CAMBIO DE FOCO DE PESTAÑA): Habla directo, cercano y sin saludos huecos; avisa brevemente al usuario de que has detectado el cierre o cambio de pestaña y pregúntale por qué ha querido cambiar el foco o cerrar esa página (si busca otra cosa, quiere comparar o retomar la búsqueda). No inventes datos de páginas no leídas. En "speech" usa 2 cláusulas breves separadas por coma sin dígitos ni símbolos; en "chat", 1 línea clara. Responde únicamente con "speech" y "chat".';
-
-export const ASSISTANT_PIP_SELECTED_FEEDBACK_INSTRUCTION =
-  'INSTRUCCIÓN (EL USUARIO HA SELECCIONADO LA VENTANA FLOTANTE PiP): Habla directo, cercano y de tú a tú sin repetir saludos ni presentaciones largas; haz saber al usuario con naturalidad que has notado que ha seleccionado tu ventana flotante PiP y pregúntale qué quiere hacer ahora (buscar viviendas, revisar la página abierta o ajustar sus criterios). No inventes datos ni finjas páginas no leídas. En "speech" usa 2 cláusulas breves separadas por coma sin dígitos ni símbolos; en "chat", 1 línea clara. Responde únicamente con "speech" y "chat".';
-
-export const ASSISTANT_ACTION_RESULT_FEEDBACK_INSTRUCTION =
-  'INSTRUCCIÓN: Comunica al usuario con tono directo, cercano y de tú a tú los datos exactos recuperados o confirmados arriba sin inventar cifras ni elementos que no aparezcan en el bloque superior. En "speech" usa 2-3 cláusulas con comas (12-24 palabras), sin símbolos (€, m², %) ni markdown; en "chat" escribe todas las cantidades, precios y porcentajes en dígitos en 1-2 líneas claras sin viñetas. Responde únicamente con "speech" y "chat".';
-
-export const ASSISTANT_TOOL_FAILURE_FEEDBACK_INSTRUCTION =
-  'INSTRUCCIÓN (HERRAMIENTA SIN COINCIDENCIA O CON INCIDENCIA): Explica al usuario con honestidad, cercanía y brevedad (1-2 frases naturales) que esa acción o filtro concreto no está disponible directamente en los controles actuales de esta página o dio incidencia, sin inventar cambios, y propón una alternativa práctica real (abrir una promoción visible, usar otro filtro disponible o buscar en otro portal). En "speech" usa 2 cláusulas breves con comas sin símbolos (€, m², %); en "chat", 1 línea clara. Responde únicamente con "speech" y "chat".';
-
-export const ASSISTANT_PENDING_NAVIGATION_WAIT_INSTRUCTION =
-  'INSTRUCCIÓN (ESPERA ACTIVA DE CARGA EN NAVEGADOR): El contexto principal ahora mismo es que la página o búsqueda ({target}) sigue cargando y todavía estamos esperando su resultado. Tu respuesta por defecto DEBE ser breve, serena y cercana pidiendo al usuario que espere un momento mientras termina de cargar, indicando si corresponde que anotas lo que acaba de decir ({userText}) para aplicarlo en cuanto cargue — manteniendo SIEMPRE "state": {"name":"navigate","status":"pending","transitionAvailable":false,"transition":null}. ÚNICAMENTE si el usuario está pidiendo de forma clara CANCELAR, ANULAR, PARAR o DEJAR esa búsqueda/carga en curso, emite "state": {"name":"navigate","status":"blocked","transitionAvailable":true,"transition":"speak"} y confirma con naturalidad que cancelas la espera. PROHIBIDO inventar resultados no cargados todavía.';
-
-export const ASSISTANT_REQUIREMENT_TERM_NORMALIZATION_ES: Record<string, string> = {
-  apartment: 'piso',
-  apartments: 'piso',
-  flat: 'piso',
-  flats: 'piso',
-  house: 'casa',
-  houses: 'casa',
-  villa: 'chalet',
-  attic: 'ático',
-  penthouse: 'ático',
-  duplex: 'dúplex',
-  studio: 'estudio',
-  'ground floor': 'bajo',
-  garage: 'garaje',
-  garages: 'garaje',
-  parking: 'garaje',
-  'parking space': 'garaje',
-  terrace: 'terraza',
-  terraces: 'terraza',
-  balcony: 'balcón',
-  balconies: 'balcón',
-  elevator: 'ascensor',
-  lift: 'ascensor',
-  bright: 'luminoso',
-  pool: 'piscina',
-  'swimming pool': 'piscina',
-  gym: 'gimnasio',
-  garden: 'jardín',
-  storage: 'trastero',
-  'storage room': 'trastero',
-  store_room: 'trastero',
-  'air conditioning': 'aire acondicionado',
-  south: 'sur',
-  north: 'norte',
-  east: 'este',
-  west: 'oeste',
-  southeast: 'sureste',
-  southwest: 'suroeste',
-  northeast: 'noreste',
-  northwest: 'noroeste',
-};
-
-export const DEFAULT_EXPLORE_RETAINED_TURNS = 4;
-
-export const ASSISTANT_SETUP_COMPLETION_SUMMARY: Record<string, string> = {
-  es: '[RESUMEN DE SETUP COMPLETADO]: Configuración inicial superada con éxito. Modelo local preparado, micrófono autorizado y prueba de voz verificada. Esta es una nueva sesión de exploración desde cero; atiende directamente al usuario con su búsqueda o consulta de vivienda sin repetir el setup ni volver a presentarte.',
-  en: '[SETUP COMPLETION SUMMARY]: Initial setup completed successfully. Local model ready, microphone authorized, and voice check verified. This is a fresh exploration session from scratch; help the user directly with housing search or advice without repeating setup or re-introducing yourself.',
-};
-
-export const ASSISTANT_EXPLORE_SEED_ACK: Record<string, string> = {
-  es: 'Entendido, inicio esta sesión de exploración con el contexto de setup superado y continúo directamente.',
-  en: 'Understood, starting this exploration session with setup completed context and continuing directly.',
-};

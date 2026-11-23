@@ -177,7 +177,11 @@ export class OffscreenWorkflow extends Capability<WorkflowBody> {
     return this.matchesNormalizedKeyword(utterance, ACTIONABLE_HOUSING_TURN_KEYWORDS);
   }
 
-  private hasExplicitExternalNavigationIntent(utterance: string, currentUrl: string): boolean {
+  private hasExplicitExternalNavigationIntent(
+    utterance: string,
+    currentUrl: string,
+    navigationStatus: 'idle' | 'onsearch' | 'onpage',
+  ): boolean {
     const normalizedText = utterance.toLowerCase();
     let currentHost = '';
     try {
@@ -191,12 +195,14 @@ export class OffscreenWorkflow extends Capability<WorkflowBody> {
       utterance,
       EXPLICIT_EXTERNAL_NAVIGATE_KEYWORDS,
     );
-    const matchesOtherPortal = WORKFLOW_KNOWN_PORTAL_BRANDS.some((brand) => {
-      const cleanBrand = brand.replace(/\.(?:com|es)$/i, '');
-      return (
-        normalizedText.includes(brand) && (!currentHost || !currentHost.includes(cleanBrand))
-      );
-    });
+    const matchesOtherPortal =
+      navigationStatus === 'onpage' &&
+      WORKFLOW_KNOWN_PORTAL_BRANDS.some((brand) => {
+        const cleanBrand = brand.replace(/\.(?:com|es)$/i, '');
+        return (
+          normalizedText.includes(brand) && (!currentHost || !currentHost.includes(cleanBrand))
+        );
+      });
     return matchesKeyword || matchesOtherPortal || /https?:\/\//i.test(utterance);
   }
 
@@ -260,14 +266,16 @@ export class OffscreenWorkflow extends Capability<WorkflowBody> {
     } else if (userText.trim()) {
       if (this.hasExplicitAnalyzeIntent(userText)) {
         resolved = 'analize';
-      } else if (this.hasExplicitExternalNavigationIntent(userText, currentUrl ?? '')) {
+      } else if (
+        this.hasExplicitExternalNavigationIntent(userText, currentUrl ?? '', navigationStatus)
+      ) {
         resolved = 'navigate';
       } else if (
         !this.isPureConversationalQuestion(userText) &&
         (this.hasActionableHousingIntent(userText) ||
           this.isShortActionConfirmation(userText, hasAssistantOffer, navigationStatus))
       ) {
-        resolved = navigationStatus === 'onpage' ? 'interaction' : 'navigate';
+        resolved = navigationStatus === 'idle' ? 'navigate' : 'interaction';
       }
     }
 
@@ -297,14 +305,17 @@ export class OffscreenWorkflow extends Capability<WorkflowBody> {
     let effectiveNextState: WorkflowStateName = data.nextState ?? activeName;
     let effectiveStatus: WorkflowStateStatus = requestedStatus;
 
+    const hasLoadedWebPage = effectiveNavStatus !== 'idle';
+
     if (data.toolOutcome) {
       effectiveStatus = data.toolOutcome.success ? 'done' : 'ready';
-      if (data.toolOutcome.domain === 'analyze') {
+      if (
+        data.toolOutcome.domain === 'analyze' ||
+        data.toolOutcome.tool === 'report_missing_filters'
+      ) {
         effectiveNextState = 'speak';
-      } else if (data.toolOutcome.domain === 'navigate') {
-        effectiveNextState = effectiveNavStatus === 'onpage' ? 'interaction' : 'speak';
       } else {
-        effectiveNextState = effectiveNavStatus === 'onpage' ? 'interaction' : 'speak';
+        effectiveNextState = hasLoadedWebPage ? 'interaction' : 'speak';
       }
     } else if (data.incomingState || data.userText !== undefined || data.fallbackWorkflowState) {
       const originState: WorkflowStateName = data.originState ?? activeName;
@@ -365,20 +376,19 @@ export class OffscreenWorkflow extends Capability<WorkflowBody> {
       } else if (deterministicTarget === 'analize') {
         effectiveNextState = 'analize';
       } else if (candidate === 'analize' && !this.hasExplicitAnalyzeIntent(utterance)) {
-        effectiveNextState =
-          deterministicTarget ?? (effectiveNavStatus === 'onpage' ? 'interaction' : 'speak');
+        effectiveNextState = deterministicTarget ?? (hasLoadedWebPage ? 'interaction' : 'speak');
         console.log(
           `[OffscreenWorkflow] 🛡️ Bloqueado salto falso a "analize" (${originState} -> analize) con navigationStatus="${effectiveNavStatus}". Redirigiendo deterministamente a "${effectiveNextState}".`,
         );
       } else if (deterministicTarget === 'interaction' || deterministicTarget === 'navigate') {
         effectiveNextState = deterministicTarget;
       } else if (
-        effectiveNavStatus === 'onpage' &&
+        hasLoadedWebPage &&
         candidate === 'navigate' &&
-        !this.hasExplicitExternalNavigationIntent(utterance, currentUrl)
+        !this.hasExplicitExternalNavigationIntent(utterance, currentUrl, effectiveNavStatus)
       ) {
         effectiveNextState = 'interaction';
-      } else if (candidate === 'interaction' && effectiveNavStatus !== 'onpage') {
+      } else if (candidate === 'interaction' && !hasLoadedWebPage) {
         effectiveNextState =
           activeName === 'navigate' || activeName === 'analize' ? 'navigate' : 'speak';
         console.warn(
@@ -387,7 +397,7 @@ export class OffscreenWorkflow extends Capability<WorkflowBody> {
       } else {
         effectiveNextState = candidate;
       }
-    } else if (effectiveNextState === 'interaction' && effectiveNavStatus !== 'onpage') {
+    } else if (effectiveNextState === 'interaction' && !hasLoadedWebPage) {
       effectiveNextState =
         activeName === 'navigate' || activeName === 'analize' ? 'navigate' : 'speak';
       console.warn(
@@ -449,17 +459,14 @@ export class OffscreenWorkflow extends Capability<WorkflowBody> {
       isWeb &&
       (Boolean(payload.isSearchEngine) ||
         /https?:\/\/(?:www\.)?(?:google\.|bing\.|duckduckgo\.|search\.yahoo\.)/i.test(url));
-    const isPortal = isWeb && !isSerp;
     const markDone = Boolean(payload.markNavigateDone);
 
     const nextCurrent: WorkflowStateName =
-      markDone && isPortal && (prev.current === 'navigate' || prev.current === 'analize')
+      markDone && isWeb && (prev.current === 'navigate' || prev.current === 'analize')
         ? 'interaction'
-        : markDone && isSerp && prev.current === 'analize'
-          ? 'navigate'
-          : !isWeb && prev.current === 'interaction'
-            ? 'speak'
-            : prev.current;
+        : !isWeb && prev.current === 'interaction'
+          ? 'speak'
+          : prev.current;
 
     const updated: WorkflowStateMachine = {
       current: nextCurrent,
@@ -469,11 +476,11 @@ export class OffscreenWorkflow extends Capability<WorkflowBody> {
         speak: { ...prev.states.speak, status: 'ready' },
         navigate: {
           ...prev.states.navigate,
-          status: markDone && isPortal ? 'done' : 'ready',
+          status: markDone && isWeb ? 'done' : 'ready',
         },
         interaction: {
           ...prev.states.interaction,
-          status: isPortal ? 'ready' : 'pending',
+          status: isWeb ? 'ready' : 'pending',
         },
       },
     };
@@ -510,7 +517,6 @@ export class OffscreenWorkflow extends Capability<WorkflowBody> {
       });
       const isActionTurn = Boolean(plannedState && plannedState !== 'speak');
       const compactSession = {
-        sessionId: data.sessionId,
         goal: data.goal?.trim() || data.userText,
         ...(data.requirements && Object.keys(data.requirements).length > 0
           ? { requirements: data.requirements }
@@ -518,9 +524,8 @@ export class OffscreenWorkflow extends Capability<WorkflowBody> {
         navigationStatus: data.navigationStatus,
         status: machine.current,
         ...(plannedState ? { plannedState } : {}),
-        timestamp: data.timestamp,
       };
-      const compactState = formatCompactWorkflowState(machine);
+      const compactState = formatCompactWorkflowState(machine, Boolean(isActionTurn && plannedState));
       const isOnpageSearchPrompt = Boolean(
         data.needsFreshSearch && data.navigationStatus === 'onpage' && !data.pendingOnpageSearchDecision,
       );

@@ -16,28 +16,6 @@ import {
   LlmUca,
 } from '@nhiko/uca-llm/engine';
 import {
-  EnginePageInteractionUca,
-} from '@nhiko/uca-page-interaction/engine';
-import {
-  EngineNavigationUca,
-} from '@nhiko/uca-navigation/engine';
-import {
-  SignalType as NavigationSignalType,
-  DataType as NavigationDataType,
-  type NavigationSession,
-} from '@nhiko/uca-navigation/types';
-import {
-  navigationSessionSchema,
-} from '@nhiko/uca-navigation/schema';
-import {
-  SignalType as DomSignalType,
-  DataType as DomDataType,
-  type PageActionCatalog,
-} from '@nhiko/capability-dom/types';
-import {
-  pageActionCatalogSchema,
-} from '@nhiko/capability-dom/schema';
-import {
   SignalType as LlmSignalType,
   DataType as LlmDataType,
   LlmRoutingPolicy,
@@ -52,6 +30,7 @@ import type {
 import {
   llmStreamedResultSchema,
 } from '@nhiko/uca-llm/schema';
+import { formatTurnCoordinatorSystemSupplement } from '@nhiko/uca-turn-coordinator/schema';
 import {
   __ID__,
   SignalType,
@@ -63,18 +42,11 @@ import {
   DEFAULT_ASSISTANT_RULES,
   DEFAULT_INITIAL_PROMPTS,
   DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS,
-  DEFAULT_SETUP_FORMAT_INSTRUCTION,
-  DEFAULT_WORKFLOW_STATES,
+  DEFAULT_SETUP_FORMAT_INSTRUCTIONS,
   SYSTEM_PROMPT_HEADERS,
-  type AssistantStatusValue,
 } from '../constants.mjs';
 import {
-  assistantResponseSchema,
-  ASSISTANT_RESPONSE_JSON_SCHEMA,
   ASSISTANT_FEEDBACK_JSON_SCHEMA,
-  formatWorkflowSchemaForSystemPrompt,
-} from '../schema.mjs';
-import {
   assistantConfigurePayloadSchema,
   assistantCheckSuitabilityPayloadSchema,
   assistantSuitabilityResultSchema,
@@ -101,7 +73,6 @@ import {
 import type {
   AssistantBody,
   AssistantConfigurePayload,
-  AssistantCheckSuitabilityPayload,
   AssistantSuitabilityResult,
   AssistantDownloadPayload,
   AssistantPreparePayload,
@@ -118,21 +89,18 @@ import type {
 
 /**
  * Assistant UCA (`@nhiko/uca-assistant`).
- * Administra el estado y las operaciones del asistente conversacional
- * con estados explícitos (downloaded, ready, speaking, thinking, waiting, typing, navigating)
- * gobernados por verbos de entrada y reacciones reactivas al LLM inervado.
+ * Pure conversational lifecycle orchestrator coordinating LLM inference, voice synthesis,
+ * and cross-context state synchronization without domain coupling.
  */
 export class AssistantUca extends Uca<AssistantBody> {
   static readonly __ID__: string = __ID__;
   static readonly AIM: string =
-    'Gestionar las acciones, habla, navegación y pensamiento del asistente cognitivo';
+    'Gestionar el bucle conversacional de voz, pensamiento y memoria de sesión del asistente cognitivo';
 
   protected override catalog(): Cooky {
     return [
       this.addToCatalog(Communication, { source: `${this.id}:${Communication.__ID__}` }),
       this.addToCatalog(LlmUca, { source: `${this.id}:${LlmUca.__ID__}` }),
-      this.addToCatalog(EngineNavigationUca, { source: `${this.id}:${EngineNavigationUca.__ID__}` }),
-      this.addToCatalog(EnginePageInteractionUca, { source: `${this.id}:${EnginePageInteractionUca.__ID__}` }),
     ];
   }
 
@@ -175,10 +143,6 @@ export class AssistantUca extends Uca<AssistantBody> {
       LlmSignalType.STREAMED,
       LlmSignalType.CALL,
       LlmSignalType.ERROR,
-      NavigationSignalType.NAVIGATED,
-      NavigationSignalType.LOADED,
-      NavigationSignalType.SESSION,
-      DomSignalType.ACTIONS,
     ],
     inputs: [
       {
@@ -251,7 +215,6 @@ export class AssistantUca extends Uca<AssistantBody> {
         description: 'Añadir contexto previo a la sesión de LLM antes de inferir',
         handler: AssistantUca.prototype.handleAppend,
       },
-      // Reacciones al LLM inervado
       {
         signal: LlmSignalType.STATUS,
         type: LlmDataType.STATUS_RESULT,
@@ -275,12 +238,12 @@ export class AssistantUca extends Uca<AssistantBody> {
         type: LlmDataType.STREAMED_RESULT,
         schema: llmStreamedResultSchema,
         description: 'Reaccionar al ReadableStream transformado emitido por el LLM',
-        handler: (AssistantUca.prototype as any).handleLlmStreamed,
+        handler: AssistantUca.prototype.handleLlmStreamed,
       },
       {
         signal: LlmSignalType.CALL,
         type: LlmDataType.CALL_RESULT,
-        description: 'Reaccionar a una llamada de herramienta emitida o simulada por LLM',
+        description: 'Reaccionar a una llamada de herramienta emitida por LLM',
         handler: AssistantUca.prototype.handleLlmCall,
       },
       {
@@ -294,32 +257,6 @@ export class AssistantUca extends Uca<AssistantBody> {
         type: LlmDataType.SESSION_CREATED_RESULT,
         description: 'Reacción a la confirmación de sesión creada en LLM',
         handler: AssistantUca.prototype.handleLlmSessionCreated,
-      },
-      {
-        signal: DomSignalType.ACTIONS,
-        type: DomDataType.ACTIONS,
-        schema: pageActionCatalogSchema,
-        description: 'Recibir catálogo de acciones de página desde Dom',
-        handler: AssistantUca.prototype.handleDomActions,
-      },
-      {
-        signal: NavigationSignalType.NAVIGATED,
-        type: NavigationDataType.NAVIGATED_RESULT,
-        description: 'Reaccionar al inicio o progreso de navegación reportado por Navigation UCA',
-        handler: AssistantUca.prototype.handleNavigationNavigated,
-      },
-      {
-        signal: NavigationSignalType.LOADED,
-        type: NavigationDataType.LOADED_RESULT,
-        description: 'Reaccionar a la finalización de carga de página web reportada por Navigation UCA',
-        handler: AssistantUca.prototype.handleNavigationLoaded,
-      },
-      {
-        signal: NavigationSignalType.SESSION,
-        type: NavigationDataType.SESSION_RESULT,
-        schema: navigationSessionSchema,
-        description: 'Sincronizar sesión de navegación y geolocalización',
-        handler: AssistantUca.prototype.handleNavigationSession,
       },
     ],
     outputs: [
@@ -467,51 +404,6 @@ export class AssistantUca extends Uca<AssistantBody> {
         type: LlmDataType.CREATE_SESSION_PAYLOAD,
         description: 'Solicitar creación explícita de sesión de LLM',
       },
-      {
-        signal: NavigationSignalType.NAVIGATE,
-        type: NavigationDataType.NAVIGATE_PAYLOAD,
-        description: 'Ordenar navegación a URL a Navigation UCA',
-      },
-      {
-        signal: NavigationSignalType.SEARCH,
-        type: NavigationDataType.SEARCH_PAYLOAD,
-        description: 'Ordenar búsqueda web a Navigation UCA',
-      },
-      {
-        signal: NavigationSignalType.BACK,
-        type: NavigationDataType.BACK_PAYLOAD,
-        description: 'Ordenar retroceso en historial de navegación',
-      },
-      {
-        signal: NavigationSignalType.FORWARD,
-        type: NavigationDataType.FORWARD_PAYLOAD,
-        description: 'Ordenar avance en historial de navegación',
-      },
-      {
-        signal: NavigationSignalType.RELOAD,
-        type: NavigationDataType.RELOAD_PAYLOAD,
-        description: 'Ordenar recarga de la página activa',
-      },
-      {
-        signal: NavigationSignalType.OPEN,
-        type: NavigationDataType.OPEN_PAYLOAD,
-        description: 'Ordenar apertura de nueva pestaña',
-      },
-      {
-        signal: NavigationSignalType.CLOSE,
-        type: NavigationDataType.CLOSE_PAYLOAD,
-        description: 'Ordenar cierre de pestaña',
-      },
-      {
-        signal: NavigationSignalType.FOCUS,
-        type: NavigationDataType.FOCUS_PAYLOAD,
-        description: 'Ordenar foco en pestaña',
-      },
-      {
-        signal: NavigationSignalType.GET_HISTORY,
-        type: NavigationDataType.GET_HISTORY_PAYLOAD,
-        description: 'Consultar historial de navegación',
-      },
     ],
   };
 
@@ -519,17 +411,17 @@ export class AssistantUca extends Uca<AssistantBody> {
     super(id);
   }
 
-  // --- Handlers de entrada (1 Handler = 1 Pulso vía updateDisposition) ---
-
   protected handleCheckSuitability(_signal: Signal): void {
     const hasWebGpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
     const ramGb =
       typeof navigator !== 'undefined' && 'deviceMemory' in navigator
-        ? Number((navigator as any).deviceMemory)
+        ? Number((navigator as unknown as { deviceMemory?: number }).deviceMemory)
         : 8;
     const reportedStatus = String(this.body?.availableResult?.status ?? '').toLowerCase();
     const promptApiStatus: string =
-      reportedStatus === 'readily' || reportedStatus === 'available' || reportedStatus === 'after-download'
+      reportedStatus === 'readily' ||
+      reportedStatus === 'available' ||
+      reportedStatus === 'after-download'
         ? reportedStatus
         : 'after-download';
     const isLocalFeasible = promptApiStatus !== 'no' && (ramGb >= 4 || hasWebGpu);
@@ -555,13 +447,15 @@ export class AssistantUca extends Uca<AssistantBody> {
     lang?: string,
     forceReset: boolean = false,
   ): Partial<AssistantBody> {
-    const targetLang = lang ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
+    const targetLang = (lang ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE)
+      .split('-')[0]
+      .toLowerCase();
     const needsSetup = forceReset || this.body?.configuredVoiceLanguage !== targetLang;
     return needsSetup
       ? {
-        configuredVoiceLanguage: targetLang,
-        voiceSetupRequestId: (this.body?.voiceSetupRequestId ?? 0) + 1,
-      }
+          configuredVoiceLanguage: targetLang,
+          voiceSetupRequestId: (this.body?.voiceSetupRequestId ?? 0) + 1,
+        }
       : {};
   }
 
@@ -570,30 +464,27 @@ export class AssistantUca extends Uca<AssistantBody> {
     return DEFAULT_INITIAL_PROMPTS[normalized] ?? DEFAULT_INITIAL_PROMPTS.es ?? [];
   }
 
-  /** Returns true when a URL belongs to an injectable http(s) web page. */
-  protected isHttpUrl(url?: string): boolean {
-    const valid = Boolean(url && (url.startsWith('http://') || url.startsWith('https://')));
-    return valid;
-  }
-
   protected resolveResponseConstraint(
     _lang?: string,
-    suppressNavigationIntent: boolean = false,
+    suppressIntent: boolean = false,
   ): Record<string, unknown> {
-    return suppressNavigationIntent ? ASSISTANT_FEEDBACK_JSON_SCHEMA : ASSISTANT_RESPONSE_JSON_SCHEMA;
+    return this.body?.isExploring && this.body?.exploreResponseConstraint
+      ? this.body.exploreResponseConstraint
+      : !suppressIntent && this.body?.activeResponseConstraint
+        ? this.body.activeResponseConstraint
+        : ASSISTANT_FEEDBACK_JSON_SCHEMA;
   }
 
   protected resolveSystemInstruction(
     lang?: string,
-    options?: { includeTools?: boolean }
+    includeWorkflow: boolean = Boolean(this.body?.isExploring),
   ): string {
     const normalized = (lang ?? DEFAULT_LANGUAGE).split('-')[0].toLowerCase();
     const rules = DEFAULT_ASSISTANT_RULES[normalized] ?? DEFAULT_ASSISTANT_RULES.es;
     const headers = SYSTEM_PROMPT_HEADERS[normalized] ?? SYSTEM_PROMPT_HEADERS.es;
-    const includeTools = options?.includeTools !== false;
-
-    const formatInstruction =
-      DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS[normalized] ?? DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS.es;
+    const formatInstruction = includeWorkflow
+      ? (DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS[normalized] ?? DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS.es)
+      : (DEFAULT_SETUP_FORMAT_INSTRUCTIONS[normalized] ?? DEFAULT_SETUP_FORMAT_INSTRUCTIONS.es);
 
     const roleHeader = headers.roleTemplate
       .replace('{name}', rules.assistantName)
@@ -606,7 +497,7 @@ export class AssistantUca extends Uca<AssistantBody> {
       ...(rules.style ? [`${headers.style}\n${rules.style}`] : []),
       `${headers.rules}\n${rules.rules.map((r, i) => `${i + 1}. ${r}`).join('\n')}`,
       `${headers.limits}\n${rules.limits.map((l, i) => `${i + 1}. ${l}`).join('\n')}`,
-      formatWorkflowSchemaForSystemPrompt(DEFAULT_WORKFLOW_STATES),
+      ...(includeWorkflow ? [formatTurnCoordinatorSystemSupplement()] : []),
       formatInstruction.trim(),
     ];
 
@@ -619,7 +510,7 @@ export class AssistantUca extends Uca<AssistantBody> {
   ): Partial<AssistantBody> {
     const effectiveLang = payload?.language ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
     const systemInstruction =
-      payload?.systemInstruction ?? this.resolveSystemInstruction(effectiveLang, { includeTools: true });
+      payload?.systemInstruction ?? this.resolveSystemInstruction(effectiveLang);
     const initialPrompts = this.resolveInitialPrompts(effectiveLang);
 
     return {
@@ -654,7 +545,7 @@ export class AssistantUca extends Uca<AssistantBody> {
     const systemInstruction =
       payload?.systemInstruction ??
       this.body?.systemInstruction ??
-      this.resolveSystemInstruction(effectiveLang, { includeTools: true });
+      this.resolveSystemInstruction(effectiveLang);
     const initialPrompts = this.body?.initialPrompts ?? this.resolveInitialPrompts(effectiveLang);
 
     this.updateDisposition({
@@ -699,33 +590,45 @@ export class AssistantUca extends Uca<AssistantBody> {
   protected handleThink(signal: Signal): void {
     const payload = this.extractPayload<AssistantThinkPayload>(signal.value);
     const promptText = payload?.prompt ?? '';
-    const isSystemOrFeedbackPrompt =
-      promptText.includes('ESTADO ACTUAL DE LOS PASOS:') ||
-      promptText.startsWith('[RESULTADO DE NAVEGACIÓN COMPLETADO]');
-    const isPipClosedPrompt = promptText.includes('"action": "pip_cerrado"');
-    const isPipOpenedPrompt = promptText.includes('"action": "pip_abierto"');
+    const isPipClosedPrompt =
+      promptText.includes('"action":"pip_cerrado"') ||
+      promptText.includes('"action": "pip_cerrado"');
+    const isPipOpenedPrompt =
+      promptText.includes('"action":"pip_abierto"') ||
+      promptText.includes('"action": "pip_abierto"');
+    const feedbackConstraint =
+      (this.body?.isExploring || isPipOpenedPrompt) && this.body?.exploreResponseConstraint
+        ? this.body.exploreResponseConstraint
+        : ASSISTANT_FEEDBACK_JSON_SCHEMA;
 
     this.updateDisposition({
       status: 'thinking',
-      isFeedbackTurn: isSystemOrFeedbackPrompt,
+      isFeedbackTurn: true,
+      activeResponseConstraint: feedbackConstraint,
+      activeExpectIntent: false,
       thoughtPrompt: promptText,
       thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
       ...(isPipClosedPrompt
         ? {
             isPipClosed: true,
             isTurnIntentPending: false,
-            turnOriginWorkflowState: null,
-            awaitingNavigationResult: false,
-            pendingTransitionIntent: null,
-            pendingTabEventPrompt: null,
-            pendingDomFeedback: null,
-            pendingNavigationFeedback: null,
+            isPendingNavigationTurn: false,
+            hasCoordinatorPendingFeedback: false,
+            pendingCoordinatorSyncPatch: {
+              isPipClosed: true,
+              clearFeedbackQueues: true,
+            },
+            coordinatorSyncId: (this.body?.coordinatorSyncId ?? 0) + 1,
           }
         : isPipOpenedPrompt
           ? {
               isPipClosed: false,
-              pendingTabEventPrompt: null,
-              pendingDomFeedback: null,
+              hasCoordinatorPendingFeedback: false,
+              pendingCoordinatorSyncPatch: {
+                isPipClosed: false,
+                clearFeedbackQueues: true,
+              },
+              coordinatorSyncId: (this.body?.coordinatorSyncId ?? 0) + 1,
             }
           : {}),
     });
@@ -760,40 +663,6 @@ export class AssistantUca extends Uca<AssistantBody> {
     });
   }
 
-  private handleDomActions(signal: Signal): void {
-    const catalog = signal.value as PageActionCatalog | undefined;
-    if (catalog?.url) {
-      console.log('[AssistantUca] 🎯 Catálogo de acciones de página recibido en Engine:', catalog.url);
-      this.updateDisposition({ pageActionCatalog: catalog });
-    }
-  }
-
-  private handleNavigationNavigated(signal: Signal): void {
-    const payload = signal.value as { url?: string; title?: string };
-    if (payload?.url) {
-      this.updateDisposition({
-        navigationUrl: payload.url,
-      });
-    }
-  }
-
-  private handleNavigationLoaded(signal: Signal): void {
-    const payload = signal.value as { url?: string; title?: string };
-    if (payload?.url) {
-      this.updateDisposition({
-        navigationUrl: payload.url,
-      });
-    }
-  }
-
-  private handleNavigationSession(signal: Signal): void {
-    const session = signal.value as NavigationSession | undefined;
-    const url = session?.currentUrl ?? '';
-    if (this.isHttpUrl(url)) {
-      this.updateDisposition({ navigationSession: session });
-    }
-  }
-
   protected buildListenDispositionPatch(
     payload?: AssistantListenPayload,
   ): Partial<AssistantBody> {
@@ -808,9 +677,7 @@ export class AssistantUca extends Uca<AssistantBody> {
       ...this.resolveVoiceSetupPatch(lang),
     };
     if (payload?.language && payload.language !== this.body?.listenLanguage) {
-      updates.systemInstruction = this.resolveSystemInstruction(lang, {
-        includeTools: true,
-      });
+      updates.systemInstruction = this.resolveSystemInstruction(lang);
       updates.initialPrompts = this.resolveInitialPrompts(lang);
     }
     return updates;
@@ -821,10 +688,10 @@ export class AssistantUca extends Uca<AssistantBody> {
     this.updateDisposition(this.buildListenDispositionPatch(payload));
   }
 
-  // --- Reacciones al LLM inervado ---
-
   protected handleLlmStatus(signal: Signal): void {
-    const payload = signal.value as { status?: string; suitability?: { isLocalFeasible?: boolean } } | undefined;
+    const payload = signal.value as
+      | { status?: string; suitability?: { isLocalFeasible?: boolean } }
+      | undefined;
     const isReady = payload?.status === 'ready';
     const isAvailable = payload?.status === 'available' || isReady;
     const isBusyOrPreparing =
@@ -841,7 +708,9 @@ export class AssistantUca extends Uca<AssistantBody> {
         isLocalFeasible: payload?.suitability?.isLocalFeasible,
       },
       availableSyncId: (this.body?.availableSyncId ?? 0) + 1,
-      ...(isReady && !isBusyOrPreparing ? { status: 'ready', ...this.resolveVoiceSetupPatch() } : {}),
+      ...(isReady && !isBusyOrPreparing
+        ? { status: 'ready', ...this.resolveVoiceSetupPatch() }
+        : {}),
     });
   }
 
@@ -862,9 +731,7 @@ export class AssistantUca extends Uca<AssistantBody> {
   protected handleLlmStreamed(signal: Signal): void {
     const payload = this.extractPayload<LlmStreamedResult>(signal.value);
     if (payload?.stream) {
-      const chatStream = payload.chatStream ?? payload.stream;
-
-      // Compartir el stream directamente con Communication para Session Storage y UI/PiP
+      const chatStream = payload.speechStream ?? payload.chatStream ?? payload.stream;
       this.pulse(CommunicationSignalType.SET, {
         event: SignalType.STREAM,
         stream: chatStream,
@@ -885,7 +752,9 @@ export class AssistantUca extends Uca<AssistantBody> {
   }
 
   private handleLlmCall(signal: Signal): void {
-    const payload = this.extractPayload<LlmToolCall & { name?: string; args?: Record<string, unknown> }>(signal.value);
+    const payload = this.extractPayload<
+      LlmToolCall & { name?: string; args?: Record<string, unknown> }
+    >(signal.value);
     if (payload) {
       const resolvedName = payload.name ?? payload.tool;
       const resolvedArgs = payload.args ?? payload.arguments ?? {};
@@ -911,7 +780,7 @@ export class AssistantUca extends Uca<AssistantBody> {
       status: 'waiting',
       sessionRequested: false,
       isTurnIntentPending: false,
-      turnOriginWorkflowState: null,
+      isPendingNavigationTurn: false,
       lastError: {
         operation: payload?.operation ?? 'llm',
         message: payload?.message ?? 'Error reportado por el LLM',
@@ -919,7 +788,7 @@ export class AssistantUca extends Uca<AssistantBody> {
     });
   }
 
-  // --- Encadenamiento Causal Reactivo (1 Handler = 1 Pulso con decoradores) ---
+  // --- Pure Causal Reactive Decorators (1 Handler = 1 Pulso) ---
 
   @onDispositionChanged<number>('configureRequestId')
   private onConfigureRequestIdChanged(requestId?: number): void {
@@ -973,15 +842,26 @@ export class AssistantUca extends Uca<AssistantBody> {
     }
   }
 
+  @onDispositionChanged<number>('appendRequestId')
+  private onAppendRequestIdChanged(requestId?: number): void {
+    if (requestId && this.body?.pendingAppendPayload) {
+      this.pulse(LlmSignalType.APPEND, this.body.pendingAppendPayload);
+    }
+  }
+
   @onDispositionChanged<number>('thinkRequestId')
   private onThinkRequestIdChanged(requestId?: number): void {
     if (requestId) {
       const promptText = this.body?.thoughtPrompt ?? '';
-      const suppressNavigationIntent =
+      const suppressIntent =
         Boolean(this.body?.isFeedbackTurn) ||
         promptText.includes('ESTADO ACTUAL DE LOS PASOS:') ||
-        promptText.startsWith('[RESULTADO DE NAVEGACIÓN COMPLETADO]') ||
-        promptText.startsWith('[RESULTADO DE CONSULTA / INFORME DE DATOS DEL USUARIO]');
+        promptText.startsWith('PASO ACTUAL DE CONFIGURACIÓN:') ||
+        promptText.startsWith('EVENTO DE VENTANA FLOTANTE:');
+      const expectIntent =
+        typeof this.body?.activeExpectIntent === 'boolean'
+          ? this.body.activeExpectIntent
+          : !suppressIntent;
       const stream = new ReadableStream<{ isFinal: boolean; delta: string; accumulated?: string }>({
         start(controller) {
           controller.enqueue({
@@ -1003,18 +883,11 @@ export class AssistantUca extends Uca<AssistantBody> {
         topK: DEFAULT_ASSISTANT_TOP_K,
         responseConstraint: this.resolveResponseConstraint(
           this.body?.listenLanguage,
-          suppressNavigationIntent,
+          !expectIntent,
         ),
         omitResponseConstraintInput: true,
-        expectIntent: !suppressNavigationIntent,
+        expectIntent,
       });
-    }
-  }
-
-  @onDispositionChanged<number>('appendRequestId')
-  private onAppendRequestIdChanged(requestId?: number): void {
-    if (requestId && this.body?.pendingAppendPayload) {
-      this.pulse(LlmSignalType.APPEND, this.body.pendingAppendPayload);
     }
   }
 
@@ -1152,87 +1025,6 @@ export class AssistantUca extends Uca<AssistantBody> {
   private onLastCallEmit(call: AssistantCallResult | undefined): void {
     if (call) {
       this.pulse(SignalType.CALL, call);
-    }
-  }
-
-  protected shouldDispatchDirectNavigation(): boolean {
-    return true;
-  }
-
-  @onDispositionChanged<AssistantCallResult | undefined>('lastCall')
-  private onLastCallChanged(call: AssistantCallResult | undefined): void {
-    const tool = call?.name ?? call?.tool;
-    let outSignal: string | undefined;
-    let outPayload: Record<string, unknown> = {};
-
-    if (tool && this.shouldDispatchDirectNavigation()) {
-      const args = ((call?.args ?? call?.arguments) as Record<string, unknown>) || {};
-      switch (tool) {
-        case 'navigate': {
-          const url = (args.url as string) || '';
-          if (url) {
-            outSignal = NavigationSignalType.NAVIGATE;
-            outPayload = { url };
-          }
-          break;
-        }
-        case 'search': {
-          const query = (args.query as string) || '';
-          if (query) {
-            outSignal = NavigationSignalType.SEARCH;
-            outPayload = { query };
-          }
-          break;
-        }
-        case 'open_tab': {
-          const url = (args.url as string) || '';
-          outSignal = NavigationSignalType.OPEN;
-          outPayload = { url };
-          break;
-        }
-        case 'close_tab': {
-          const tabId = args.tabId as number | undefined;
-          outSignal = NavigationSignalType.CLOSE;
-          outPayload = { tabId };
-          break;
-        }
-        case 'focus': {
-          const tabId = args.tabId as number | undefined;
-          outSignal = NavigationSignalType.FOCUS;
-          outPayload = { tabId };
-          break;
-        }
-        case 'back': {
-          outSignal = NavigationSignalType.BACK;
-          break;
-        }
-        case 'forward': {
-          outSignal = NavigationSignalType.FORWARD;
-          break;
-        }
-        case 'reload': {
-          outSignal = NavigationSignalType.RELOAD;
-          break;
-        }
-        case 'get_history': {
-          outSignal = NavigationSignalType.GET_HISTORY;
-          break;
-        }
-      }
-    }
-
-    if (outSignal) {
-      this.pulse(outSignal, outPayload);
-    }
-  }
-
-  @onDispositionChanged<NavigationSession | undefined>('navigationSession')
-  private onNavigationSessionChanged(session: NavigationSession | undefined): void {
-    if (session) {
-      this.pulse(CommunicationSignalType.SET, {
-        event: 'navigation.session',
-        value: session,
-      });
     }
   }
 }

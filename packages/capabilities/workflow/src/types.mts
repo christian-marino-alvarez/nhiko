@@ -12,6 +12,11 @@ import type {
   workflowTurnReadyResultSchema,
   workflowErrorSchema,
   workflowBodySchema,
+  WorkflowToolAnnotations,
+  WorkflowToolSourceEntry,
+  WorkflowResolvedToolDescriptor,
+  BuildWorkflowDispatchBundleParams,
+  WorkflowDispatchBundleResult,
 } from './schema.mjs';
 
 export type WorkflowStateName = z.infer<typeof workflowStateNameSchema>;
@@ -26,3 +31,11 @@ export type WorkflowPrepareTurnPayload = z.infer<typeof workflowPrepareTurnPaylo
 export type WorkflowTurnReadyResult = z.infer<typeof workflowTurnReadyResultSchema>;
 export type WorkflowError = z.infer<typeof workflowErrorSchema>;
 export type WorkflowBody = z.infer<typeof workflowBodySchema>;
+
+export type {
+  WorkflowToolAnnotations,
+  WorkflowToolSourceEntry,
+  WorkflowResolvedToolDescriptor,
+  BuildWorkflowDispatchBundleParams,
+  WorkflowDispatchBundleResult,
+};

@@ -1,80 +1,29 @@
-import type { AssistantStatusValue } from './constants.mjs';
 import type { z } from 'zod';
 import type {
-  workflowStateNameSchema,
-  workflowStateTurnSchema,
-  workflowStateMachineSchema,
-  rulesSchema,
-  sessionSchema,
+  SessionMemoryRotateQuotaPayload,
+  SessionTurn,
+  SessionWorkflowStateName,
+} from '@nhiko/capability-session-memory/types';
+import type {
+  TurnCoordinatorEvaluateIntentPayload,
+  TurnCoordinatorPrepareTurnPayload,
+  TurnCoordinatorSpokenCompletedPayload,
+  TurnCoordinatorSyncRuntimePayload,
+} from '@nhiko/uca-turn-coordinator/types';
+import type { AssistantStatusValue } from './constants.mjs';
+import type {
   ContextualRules,
   ConversationalState,
   ResolveContextualSystemInstructionOptions,
-  assistantResponseSchema,
+  rulesSchema,
+  sessionSchema,
 } from './schema.mjs';
-import type { PageActionCatalog, DomChangedPayload } from '@nhiko/capability-dom/types';
-import type {
-  NavigationSession,
-  NavigationChangedPayload,
-  NavigationGetDomPayload,
-} from '@nhiko/uca-navigation/types';
-import type {
-  WorkflowConfigurePayload,
-  WorkflowTransitionPayload,
-  WorkflowSyncNavigationPayload,
-  WorkflowPrepareTurnPayload,
-} from '@nhiko/capability-workflow/types';
 
 export type AssistantStatus = AssistantStatusValue;
 
 export interface AssistantInitialPromptMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
-}
-
-export interface AssistantNavigationIntent {
-  domain?: 'navigation' | 'page_interaction' | 'user_data' | 'report' | 'mixed';
-  purpose: string;
-  context: string;
-  workflowState?: WorkflowStateName;
-  state?: WorkflowStateTurn;
-  stateTurn?: WorkflowStateTurn;
-  assistantOffer?: string;
-  requirements?: Record<string, unknown>;
-  sessionId?: string | null;
-  navigationId?: string | null;
-}
-
-export interface NavigationPageReadyPayload {
-  url: string;
-  title?: string;
-  intent?: AssistantNavigationIntent | null;
-  actionCount?: number;
-  forms?: Array<{
-    id?: string;
-    name?: string;
-    type?: string;
-    label?: string;
-    placeholder?: string;
-    value?: string;
-    options?: string[];
-  }>;
-  links?: Array<{
-    text: string;
-    href: string;
-  }>;
-  images?: Array<{
-    alt: string;
-    src?: string;
-  }>;
-  texts?: string[];
-  clickable?: string[];
-  listings?: Array<{
-    title: string;
-    price?: string;
-    details?: string;
-    href?: string;
-  }>;
-  timestamp: number;
 }
 
 export interface AssistantBody {
@@ -87,8 +36,10 @@ export interface AssistantBody {
   isExploring?: boolean;
   isPipClosed?: boolean;
   isTurnIntentPending?: boolean;
-  turnOriginWorkflowState?: WorkflowStateName | null;
-  pendingPlannedState?: WorkflowStateName | null;
+  isPendingNavigationTurn?: boolean;
+  hasCoordinatorPendingFeedback?: boolean;
+  activeResponseConstraint?: Record<string, unknown>;
+  activeExpectIntent?: boolean;
   downloadModel?: string;
   downloadRequestId?: number;
   sessionRequested?: boolean;
@@ -98,13 +49,12 @@ export interface AssistantBody {
   hasInitializedExploreSession?: boolean;
   pendingSeedPrompts?: AssistantInitialPromptMessage[];
   assistantSession?: ConversationSession;
-  workflowStateMachine?: WorkflowStateMachine;
-  conversationTurns?: Array<{ role: 'user' | 'assistant'; text: string; timestamp: number }>;
+  conversationTurns?: SessionTurn[];
   sessionSummary?: string;
-  summarizeRequestId?: number;
-  pendingSummarizeText?: string;
-  pendingQuotaRotate?: boolean;
-  lastQuotaRotateAt?: number;
+  quotaRotateEventId?: number;
+  pendingQuotaRotatePayload?: SessionMemoryRotateQuotaPayload | null;
+  sessionRotationConfirmedId?: number;
+  sessionRotationResetId?: number;
   summaryInjectRequestId?: number;
   pendingSummaryInject?: boolean;
   thinkRequestId?: number;
@@ -119,11 +69,6 @@ export interface AssistantBody {
   thoughtPrompt?: string;
   thoughtResult?: string;
   isFeedbackTurn?: boolean;
-  isPendingNavigationTurn?: boolean;
-  pendingNavigationNotes?: string[];
-  pendingNavigationCancelPayload?: Record<string, unknown> | null;
-  navigationCancelEventId?: number;
-  lastCancelledNavigationAt?: number;
   lastFinalizedUserText?: string | null;
   pendingAbortedUserText?: string | null;
   typedText?: string;
@@ -138,9 +83,11 @@ export interface AssistantBody {
   suitability?: AssistantSuitabilityResult;
   hasIntroduced?: boolean;
   interrupted?: boolean;
+  isUserSpeaking?: boolean;
+  lastUserVoiceAt?: number;
   activeStreamAbortController?: AbortController | null;
-  pendingHearingLlmStream?: ReadableStream<any> | null;
-  pendingHearingUiStream?: ReadableStream<any> | null;
+  pendingHearingLlmStream?: ReadableStream<unknown> | null;
+  pendingHearingUiStream?: ReadableStream<unknown> | null;
   hearingStreamId?: number;
   pendingVoiceStream?: ReadableStream<string> | null;
   pendingPipStream?: ReadableStream<string> | null;
@@ -152,89 +99,16 @@ export interface AssistantBody {
   lastError?: { operation: string; message: string };
   availableResult?: AssistantAvailableResult;
   progressResult?: AssistantProgressResult;
-  pageActionCatalog?: PageActionCatalog;
-  lastPageCatalogSignature?: string;
-  lastPageInteractionCatalogSignature?: string;
-  domInspectEventId?: number;
-  lastUserDataResultSignature?: string;
-  lastToolResultSignature?: string;
-  lastDomToolResult?: {
-    verb: string;
-    success: boolean;
-    detail?: Record<string, unknown>;
-    timestamp: number;
-  } | null;
-  pendingToolFeedbackPrompt?: string | null;
   lastCall?: AssistantCallResult;
-  pendingTransitionIntent?: AssistantNavigationIntent | null;
-  pendingActionDispatch?: {
-    signal: string;
-    payload: Record<string, unknown>;
-  } | null;
-  actionDispatchEventId?: number;
-  latestRequirements?: Record<string, unknown>;
-  lastExecutedSearchSignature?: string | null;
-  pendingOnpageSearchDecision?: boolean;
-  pendingOnpageSearchChoice?: 'new_tab' | 'replace' | 'filter' | null;
-  pendingStoreDispatch?: {
-    event: string;
-    value: Record<string, unknown>;
-  } | null;
-  storeDispatchEventId?: number;
-  pendingDispatchTurnContext?: {
-    userText?: string;
-    goal?: string;
-    context?: string;
-    requirements?: Record<string, unknown>;
-    navigationStatus?: string;
-    needsFreshSearch?: boolean;
-    visibleLinks?: Array<{ text?: string; url: string }>;
-  } | null;
-  pendingDispatcherCall?: {
-    targetEvent: string;
-    name: string;
-    tool: string;
-    args: Record<string, unknown>;
-    arguments: Record<string, unknown>;
-    supported: boolean;
-    callId: string;
-    turnContext?: {
-      userText?: string;
-      goal?: string;
-      context?: string;
-      requirements?: Record<string, unknown>;
-      navigationStatus?: string;
-      visibleLinks?: Array<{ text?: string; url: string }>;
-    };
-  } | null;
-  dispatcherCallEventId?: number;
-  navigationSession?: NavigationSession;
-  navigationUrl?: string;
-  lastNavigationChanged?: NavigationChangedPayload;
-  lastNavigationChangedSignature?: string;
-  lastDomChanged?: DomChangedPayload;
-  lastDomChangedSignature?: string;
-  lastDomChangedContentKey?: string;
-  lastDomChangedAt?: number;
-  isUserSpeaking?: boolean;
-  lastUserVoiceAt?: number;
-  awaitingNavigationResult?: boolean;
-  awaitingNavigationSince?: number;
-  awaitingNavigationStartedUrl?: string;
-  pendingDomRequestPayload?: NavigationGetDomPayload | null;
-  pendingDomFeedback?: DomChangedPayload | null;
-  pendingTabEventPrompt?: string | null;
-  lastVisualContextSignature?: string;
-  pendingNavigationFeedback?: NavigationPageReadyPayload | null;
-  lastNavigationPageReadySignature?: string;
-  workflowConfigureEventId?: number;
-  pendingWorkflowConfigurePayload?: WorkflowConfigurePayload | null;
-  workflowTransitionEventId?: number;
-  pendingWorkflowTransitionPayload?: WorkflowTransitionPayload | null;
-  workflowSyncEventId?: number;
-  pendingWorkflowSyncPayload?: WorkflowSyncNavigationPayload | null;
-  workflowPrepareTurnEventId?: number;
-  pendingWorkflowPrepareTurnPayload?: WorkflowPrepareTurnPayload | null;
+  coordinatorSyncId?: number;
+  pendingCoordinatorSyncPatch?: Partial<TurnCoordinatorSyncRuntimePayload> | null;
+  coordinatorPrepareTurnEventId?: number;
+  pendingCoordinatorPrepareTurnPayload?: TurnCoordinatorPrepareTurnPayload | null;
+  coordinatorIntentEventId?: number;
+  pendingCoordinatorIntentPayload?: TurnCoordinatorEvaluateIntentPayload | null;
+  coordinatorSpokenEventId?: number;
+  pendingCoordinatorSpokenPayload?: TurnCoordinatorSpokenCompletedPayload | null;
+  exploreResponseConstraint?: Record<string, unknown> | null;
 }
 
 export interface AssistantDownloadPayload {
@@ -362,14 +236,10 @@ export interface AssistantResponseResult {
 }
 
 export type RulesConfig = z.infer<typeof rulesSchema>;
-export type WorkflowStateName = z.infer<typeof workflowStateNameSchema>;
-export type WorkflowStateTurn = z.infer<typeof workflowStateTurnSchema>;
-export type WorkflowStateMachine = z.infer<typeof workflowStateMachineSchema>;
 export type ConversationSession = z.infer<typeof sessionSchema>;
+export type AssistantSessionStatus = SessionWorkflowStateName;
 export type {
   ContextualRules,
   ConversationalState,
   ResolveContextualSystemInstructionOptions,
 };
-export type AssistantResponse = z.infer<typeof assistantResponseSchema>;
-

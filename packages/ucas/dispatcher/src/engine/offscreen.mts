@@ -13,6 +13,7 @@ import {
   DISPATCHER_DIRECTIVE_PREFIX,
   DISPATCHER_PROMPT_CONTEXT_PREFIX,
   DISPATCHER_PROMPT_OUTPUT_RULE,
+  DISPATCHER_REPORT_MISSING_FILTERS_TOOL,
   DISPATCHER_SYSTEM_INSTRUCTION,
   DISPATCHER_WEBMCP_TOOLS_PREFIX,
   DataType,
@@ -30,6 +31,12 @@ import type {
   DispatcherToolDescriptor,
   PendingDispatcherInference,
 } from '../types.mts';
+
+declare const __NHIKO_FIREBASE_ENABLED__: boolean | undefined;
+
+function isFirebaseDispatcherEnabled(): boolean {
+  return typeof __NHIKO_FIREBASE_ENABLED__ !== 'undefined' && Boolean(__NHIKO_FIREBASE_ENABLED__);
+}
 
 export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
   static readonly __ID__ = 'offscreen-dispatcher';
@@ -122,10 +129,17 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
 
   protected override onReady(): void {
     super.onReady?.();
-    this.updateDisposition({
-      isCreatingSession: true,
-      sessionCreationId: (this.body?.sessionCreationId ?? 0) + 1,
-    });
+    if (isFirebaseDispatcherEnabled()) {
+      this.updateDisposition({
+        hasLlmSession: true,
+        isCreatingSession: false,
+      });
+    } else {
+      this.updateDisposition({
+        isCreatingSession: true,
+        sessionCreationId: (this.body?.sessionCreationId ?? 0) + 1,
+      });
+    }
   }
 
   private buildDispatchPrompt(payload: DispatcherDispatchPayload): string {
@@ -147,6 +161,28 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
     return sections.join('\n\n');
   }
 
+  private extractFilterLabels(rawFilters: unknown): string[] | undefined {
+    let labels: string[] | undefined;
+    if (Array.isArray(rawFilters) && rawFilters.length > 0) {
+      const parsed = rawFilters
+        .map((item) => {
+          let label = '';
+          if (typeof item === 'string') {
+            label = item.trim();
+          } else if (item && typeof item === 'object') {
+            const rec = item as { label?: unknown; name?: unknown };
+            label = String(rec.label ?? rec.name ?? '').trim();
+          }
+          return label;
+        })
+        .filter(Boolean);
+      if (parsed.length > 0) {
+        labels = Array.from(new Set(parsed));
+      }
+    }
+    return labels;
+  }
+
   private handleDispatch(signal: Signal): void {
     const parsed = dispatcherDispatchPayloadSchema.safeParse(this.extractPayload(signal?.value));
     if (!parsed.success) {
@@ -156,13 +192,15 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
       });
     } else {
       const data = parsed.data;
+      const availableFilters = this.extractFilterLabels(data.context?.filters);
       const nextInference: PendingDispatcherInference = {
         requestId: data.requestId,
         language: data.language,
         workflowState: data.workflowState,
         prompt: this.buildDispatchPrompt(data),
-        responseConstraint: buildDynamicDispatcherToolJsonSchema(data.tools),
+        responseConstraint: buildDynamicDispatcherToolJsonSchema(data.tools, data.workflowState),
         tools: data.tools,
+        ...(availableFilters ? { availableFilters } : {}),
       };
       const needsSession = !this.body?.hasLlmSession && !this.body?.isCreatingSession;
       console.log(
@@ -214,7 +252,11 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
     const pendingInference = this.body?.pendingInference;
 
     if (rawText && pendingInference) {
-      let parsedDecision: { tool: string; args: Record<string, unknown> } | null = null;
+      let parsedDecision: {
+        tool: string;
+        args: Record<string, unknown>;
+        missingFilters?: string[];
+      } | null = null;
       try {
         const jsonObj = JSON.parse(rawText);
         const validated = dispatcherDecisionSchema.safeParse(jsonObj);
@@ -225,17 +267,28 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
         parsedDecision = null;
       }
 
-      const selectedTool = parsedDecision
-        ? pendingInference.tools.find((tool) => tool.name === parsedDecision.tool)
-        : undefined;
+      const missingFilters = (parsedDecision?.missingFilters ?? [])
+        .map((item) => item.trim())
+        .filter(Boolean);
+      const isMissingFiltersReport =
+        parsedDecision?.tool === DISPATCHER_REPORT_MISSING_FILTERS_TOOL;
+      const selectedTool =
+        parsedDecision && !isMissingFiltersReport
+          ? pendingInference.tools.find((tool) => tool.name === parsedDecision.tool)
+          : undefined;
 
-      if (parsedDecision && selectedTool) {
-        const prunedArgs = this.pruneToolArgs(parsedDecision.args, selectedTool);
+      if (parsedDecision && (selectedTool || isMissingFiltersReport)) {
+        const prunedArgs = selectedTool ? this.pruneToolArgs(parsedDecision.args, selectedTool) : {};
+        const targetEvent = selectedTool
+          ? selectedTool.targetEvent
+          : 'turn-coordinator.unsupported';
+        const toolName = selectedTool ? selectedTool.name : DISPATCHER_REPORT_MISSING_FILTERS_TOOL;
         const callId = `dispatch_${Date.now()}`;
         console.log(
-          `[OffscreenDispatcher] ⚡ Decision (${pendingInference.workflowState ?? 'dispatch'}) -> ${selectedTool.targetEvent}:`,
-          selectedTool.name,
+          `[OffscreenDispatcher] ⚡ Decision (${pendingInference.workflowState ?? 'dispatch'}) -> ${targetEvent}:`,
+          toolName,
           prunedArgs,
+          ...(missingFilters.length > 0 ? [`missingFilters=${JSON.stringify(missingFilters)}`] : []),
         );
         this.updateDisposition({
           pendingInference: null,
@@ -244,12 +297,16 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
             ...(pendingInference.workflowState
               ? { workflowState: pendingInference.workflowState }
               : {}),
-            targetEvent: selectedTool.targetEvent,
-            name: selectedTool.name,
-            tool: selectedTool.name,
+            targetEvent,
+            name: toolName,
+            tool: toolName,
             args: prunedArgs,
             arguments: prunedArgs,
-            supported: true,
+            supported: Boolean(selectedTool),
+            ...(missingFilters.length > 0 ? { missingFilters } : {}),
+            ...(pendingInference.availableFilters
+              ? { availableFilters: pendingInference.availableFilters }
+              : {}),
             callId,
             timestamp: Date.now(),
           },
@@ -305,6 +362,8 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
         intent: LlmIntent.TOOLING,
         systemInstruction: DISPATCHER_SYSTEM_INSTRUCTION,
         tools,
+        temperature: 0,
+        topK: 1,
         useFreshClone: true,
         omitResponseConstraintInput: true,
         responseConstraint: pending.responseConstraint,

@@ -2,10 +2,10 @@ export const FIREBASE_AI_CAPABILITY_ID = 'firebase-ai';
 export const OFFSCREEN_FIREBASE_AI_CAPABILITY_ID = 'offscreen-firebase-ai';
 export const DEFAULT_FIREBASE_APP_NAME = 'nhiko-firebase-ai';
 
-export const DEFAULT_FIREBASE_CLOUD_MODEL = 'gemini-3.8-flash';
+export const DEFAULT_FIREBASE_CLOUD_MODEL = 'gemini-3.5-flash-lite';
 export const DEFAULT_FIREBASE_FAST_MODEL = 'gemini-3.5-flash-lite';
 export const DEFAULT_FIREBASE_AI_LANGUAGE = 'es';
-export const DEFAULT_FIREBASE_AI_TEMPERATURE = 0.2;
+export const DEFAULT_FIREBASE_AI_TEMPERATURE = 0;
 export const DEFAULT_FIREBASE_AI_MAX_OUTPUT_TOKENS = 1024;
 export const DEFAULT_APP_CHECK_TOKEN_TTL_MS = 3600000;
 

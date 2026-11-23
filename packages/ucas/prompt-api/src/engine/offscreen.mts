@@ -51,6 +51,12 @@ import type {
   PromptApiErrorResult,
 } from '../types.mjs';
 
+const IN_FLIGHT_APPENDS = new WeakMap<OffscreenPromptApiUca, Promise<void>>();
+
+function sanitizeConversationalUrls(text: string): string {
+  return text.replace(/https?:\/\/(?:www\.)?([^\s/"')]+)\S*/gi, '$1');
+}
+
 /**
  * Offscreen Prompt API UCA (`@nhiko/uca-prompt-api`).
  * Se ejecuta en el documento Offscreen de Chrome con acceso nativo al DOM Window
@@ -605,16 +611,47 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     sessionInstance: any,
     seedPrompts?: PromptApiInitialMessage[],
   ): Promise<void> {
-    const validSeeds = (seedPrompts ?? []).filter(
+    const rawValid = (seedPrompts ?? []).filter(
       (m) => m && (m.role === 'user' || m.role === 'assistant') && m.content.trim().length > 0,
     );
-    if (validSeeds.length > 0 && typeof sessionInstance?.append === 'function') {
+    const normalizedSeeds: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+    for (const item of rawValid) {
+      const role = item.role === 'assistant' ? 'assistant' : 'user';
+      const content = item.content.trim();
+      const prev = normalizedSeeds[normalizedSeeds.length - 1];
+      if (prev && prev.role === role) {
+        prev.content = `${prev.content}\n${content}`;
+      } else {
+        normalizedSeeds.push({ role, content });
+      }
+    }
+
+    if (normalizedSeeds.length > 0 && typeof sessionInstance?.append === 'function') {
       try {
-        await sessionInstance.append(
-          validSeeds.map((m) => ({ role: m.role, content: m.content })),
-        );
-      } catch (seedErr) {
-        console.warn('[OffscreenPromptApi] ⚠️ No se pudo hidratar seedPrompts en sesión:', seedErr);
+        await sessionInstance.append(normalizedSeeds);
+      } catch (batchErr: any) {
+        if (batchErr?.name === 'InvalidStateError') {
+          throw batchErr;
+        }
+        for (const msg of normalizedSeeds) {
+          try {
+            await sessionInstance.append([msg]);
+          } catch (singleErr: any) {
+            if (singleErr?.name === 'InvalidStateError') {
+              throw singleErr;
+            }
+            try {
+              await sessionInstance.append(msg);
+            } catch (finalErr: any) {
+              if (finalErr?.name === 'InvalidStateError') {
+                throw finalErr;
+              }
+              console.warn(
+                `[OffscreenPromptApi] ⚠️ No se pudo hidratar seedPrompt (${finalErr?.name ?? singleErr?.name ?? 'DOMException'}: ${finalErr?.message ?? singleErr?.message ?? 'append failed'})`,
+              );
+            }
+          }
+        }
       }
     }
   }
@@ -789,27 +826,28 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       await this.appendSeedPromptsToSession(sessionInstance, payload.seedPrompts);
       this.attachQuotaListener(sessionInstance);
 
-      // Warmup aislado sobre un clon desechable para precalentar GPU/Metal y KV-Cache
-      // sin dejar ningún turno fantasma (' ') en el historial de activeSession ni baseSession.
-      try {
-        console.log('[OffscreenPromptApi] 🔥 Calentando sesión de LanguageModel sobre clon efímero...');
-        if (typeof baseSession.clone === 'function') {
-          const warmClone = await baseSession.clone();
-          try {
-            if (typeof warmClone.append === 'function') {
-              await warmClone.append([{ role: 'user', content: 'Hola' }]);
-            }
-          } finally {
+      const hasSeedHydration = (payload.seedPrompts?.length ?? 0) > 0;
+      if (emitSignals && !hasSeedHydration) {
+        try {
+          console.log('[OffscreenPromptApi] 🔥 Calentando sesión de LanguageModel sobre clon efímero...');
+          if (typeof baseSession.clone === 'function') {
+            const warmClone = await baseSession.clone();
             try {
-              warmClone.destroy?.();
-            } catch {
-              // Ignorar error al destruir clon de warmup
+              if (typeof warmClone.append === 'function') {
+                await warmClone.append([{ role: 'user', content: 'Hola' }]);
+              }
+            } finally {
+              try {
+                warmClone.destroy?.();
+              } catch {
+                // Ignorar error al destruir clon de warmup
+              }
             }
           }
+          console.log('[OffscreenPromptApi] ⚡ Sesión calentada con historial inmaculado');
+        } catch (warmupErr) {
+          console.warn('[OffscreenPromptApi] Advertencia en warmup de sesión:', warmupErr);
         }
-        console.log('[OffscreenPromptApi] ⚡ Sesión calentada con historial inmaculado');
-      } catch (warmupErr) {
-        console.warn('[OffscreenPromptApi] Advertencia en warmup de sesión:', warmupErr);
       }
 
       const sessionCreatedRes: PromptApiSessionCreatedResult | undefined = emitSignals
@@ -958,7 +996,8 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     prompt: string,
     options: Record<string, unknown>,
   ): ReadableStream<string> {
-    const rawStream = this.body!.activeSession.promptStreaming(prompt, options);
+    const cleanPrompt = sanitizeConversationalUrls(prompt).trim() || prompt;
+    const rawStream = this.body!.activeSession.promptStreaming(cleanPrompt, options);
     let chunkCount = 0;
     let totalChars = 0;
 
@@ -1036,6 +1075,10 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         cloneMs = performance.now() - cloneStart;
         ephemeralClone = true;
       } else {
+        const pendingAppend = IN_FLIGHT_APPENDS.get(this);
+        if (pendingAppend) {
+          await pendingAppend.catch(() => {});
+        }
         this.assertActiveSession();
         inferSession = this.body!.activeSession;
       }
@@ -1110,26 +1153,45 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   }
 
   private async executePromptAppend(payload: PromptApiAppendPayload): Promise<void> {
-    try {
-      this.assertActiveSession();
-
-      console.log('[OffscreenPromptApi] ➕ session.append con contenido:', payload.content);
-      if (typeof this.body?.activeSession?.append === 'function') {
-        try {
-          await this.body.activeSession.append([{ role: payload.role ?? 'user', content: payload.content }]);
-        } catch {
-          await this.body.activeSession.append({ role: payload.role ?? 'user', content: payload.content });
-        }
-        this.emitQuotaSnapshot(false);
-      }
-    } catch (err: any) {
-      console.warn('[OffscreenPromptApi] Error ejecutando append en session:', err);
-      this.publishError({
-        operation: 'append',
-        message: err?.message ?? 'Fallo en append de session',
-        code: 'SESSION_APPEND_FAILED',
-      });
+    const prevAppend = IN_FLIGHT_APPENDS.get(this);
+    if (prevAppend) {
+      await prevAppend.catch(() => {});
     }
+    const cleanContent = sanitizeConversationalUrls(payload.content).trim() || payload.content;
+    const appendOp = (async () => {
+      try {
+        this.assertActiveSession();
+
+        console.log('[OffscreenPromptApi] ➕ session.append con contenido:', cleanContent);
+        if (typeof this.body?.activeSession?.append === 'function') {
+          try {
+            await this.body.activeSession.append([
+              { role: payload.role ?? 'user', content: cleanContent },
+            ]);
+          } catch {
+            await this.body.activeSession.append({
+              role: payload.role ?? 'user',
+              content: cleanContent,
+            });
+          }
+          this.emitQuotaSnapshot(false);
+        }
+      } catch (err: any) {
+        console.warn('[OffscreenPromptApi] Error ejecutando append en session:', err);
+        this.publishError({
+          operation: 'append',
+          message: err?.message ?? 'Fallo en append de session',
+          code: 'SESSION_APPEND_FAILED',
+        });
+      }
+    })();
+    const trackedAppend = appendOp.finally(() => {
+      if (IN_FLIGHT_APPENDS.get(this) === trackedAppend) {
+        IN_FLIGHT_APPENDS.delete(this);
+      }
+    });
+    IN_FLIGHT_APPENDS.set(this, trackedAppend);
+    await trackedAppend;
   }
 
   private async recoverStreamReaderAfterFailure(
@@ -1158,7 +1220,14 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       }
     }
 
+    const sanitizedRetryPrompt = prompt.replace(/https?:\/\/\S+/gi, '').trim() || prompt;
+
     if (!preferFullRecreate && typeof this.body?.baseSession?.clone === 'function') {
+      let cloneReader: ReadableStreamDefaultReader<string> | null = null;
+      const onAbortCloneRead = () => {
+        void cloneReader?.cancel('ABORTED').catch(() => {});
+      };
+      abortSignal?.addEventListener('abort', onAbortCloneRead, { once: true });
       try {
         const prevActive = this.body?.activeSession;
         const base = this.body.baseSession;
@@ -1189,15 +1258,18 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         }
         this.attachQuotaListener(clonedSession);
         this.updateDisposition({ activeSession: clonedSession, lastQuotaResult: undefined });
-        const cloneReader = this.dispatchNativeStream(prompt, options).getReader();
+        cloneReader = this.dispatchNativeStream(sanitizedRetryPrompt, options).getReader();
         const firstRead = await cloneReader.read();
         result = { reader: cloneReader, firstRead };
       } catch (cloneErr: any) {
+        void cloneReader?.cancel('ABORTED').catch(() => {});
         if (abortSignal?.aborted || cloneErr?.name === 'AbortError') {
           throw cloneErr;
         }
         console.warn('[OffscreenPromptApi] ⚠️ clone() falló durante recuperación de stream:', cloneErr);
         result = null;
+      } finally {
+        abortSignal?.removeEventListener('abort', onAbortCloneRead);
       }
     }
 
@@ -1221,7 +1293,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       if (abortSignal?.aborted) {
         throw new DOMException('Aborted', 'AbortError');
       }
-      const freshReader = this.dispatchNativeStream(prompt, options).getReader();
+      const freshReader = this.dispatchNativeStream(sanitizedRetryPrompt, options).getReader();
       const firstRead = await freshReader.read();
       result = { reader: freshReader, firstRead };
     }
@@ -1233,16 +1305,21 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     let abortController: AbortController | null = null;
 
     try {
+      abortController = this.abortPreviousController();
+      this.updateDisposition({ activeAbortController: abortController });
       if (this.body?.isStreamingActive) {
         await Promise.race([
           this.waitUntilSessionCanAppend(),
-          new Promise<void>((resolve) => setTimeout(resolve, 1200)),
+          new Promise<void>((resolve) => setTimeout(resolve, 250)),
         ]);
       }
-      abortController = this.abortPreviousController();
       const pendingCreate = OffscreenPromptApiUca.inFlightCreateSessions.get(this);
       if (pendingCreate) {
         await pendingCreate.promise.catch(() => {});
+      }
+      const pendingAppend = IN_FLIGHT_APPENDS.get(this);
+      if (pendingAppend) {
+        await pendingAppend.catch(() => {});
       }
       if (abortController.signal.aborted) {
         throw new DOMException('Aborted', 'AbortError');
@@ -1251,14 +1328,31 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
       console.log('[OffscreenPromptApi] 🚀 Despachando promptStreaming nativo con prompt:', payload.prompt);
       const options = this.resolveStreamingOptions(payload, abortController.signal);
-      console.log(
-        '[OffscreenPromptApi] 📋 responseConstraint keys:',
-        Object.keys((options.responseConstraint as { properties?: Record<string, unknown> })?.properties ?? {}),
-      );
-      abortController.signal.addEventListener('abort', () => this.notifyStreamIdle(), { once: true });
+      console.log('[OffscreenPromptApi] 📋 Stream preflight:', {
+        constraintKeys: Object.keys(
+          (options.responseConstraint as { properties?: Record<string, unknown> })?.properties ?? {},
+        ),
+        promptChars: payload.prompt.length,
+        inputUsage: this.body?.activeSession?.inputUsage ?? null,
+        inputQuota: this.body?.activeSession?.inputQuota ?? null,
+      });
       let cloneRetried = false;
       let preRecoveredRead: ReadableStreamReadResult<string> | null = null;
-      let activeReader: ReadableStreamDefaultReader<string>;
+      let activeReader: ReadableStreamDefaultReader<string> | null = null;
+      let emittedChunks = 0;
+      let streamTerminated = false;
+      let nativeStreamDone = false;
+
+      abortController.signal.addEventListener(
+        'abort',
+        () => {
+          streamTerminated = true;
+          void activeReader?.cancel('ABORTED').catch(() => {});
+          this.notifyStreamIdle();
+        },
+        { once: true },
+      );
+
       try {
         const rawStream = this.dispatchNativeStream(payload.prompt, options);
         activeReader = rawStream.getReader();
@@ -1291,9 +1385,6 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
           throw recoverErr;
         }
       }
-      let emittedChunks = 0;
-      let streamTerminated = false;
-      let nativeStreamDone = false;
 
       const safeClose = (controller: ReadableStreamDefaultController<string>) => {
         if (!streamTerminated) {
@@ -1345,7 +1436,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
           const startedAt = Date.now();
           let draining = true;
           try {
-            while (draining && !abortController?.signal.aborted) {
+            while (draining && activeReader && !abortController?.signal.aborted) {
               const { done, value } = await activeReader.read();
               if (done) {
                 nativeStreamDone = true;
@@ -1355,9 +1446,6 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
                 if (tailChars > 320 || Date.now() - startedAt > 2200) {
                   draining = false;
                   await activeReader.cancel('TAIL_LIMIT').catch(() => {});
-                  if (!abortController?.signal.aborted) {
-                    abortController?.abort();
-                  }
                 }
               }
             }
@@ -1375,6 +1463,9 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         pull: async (controller) => {
           if (!streamTerminated) {
             try {
+              if (!activeReader) {
+                throw new DOMException('Aborted', 'AbortError');
+              }
               const readResult = preRecoveredRead ?? (await activeReader.read());
               preRecoveredRead = null;
               const { done, value } = readResult;
@@ -1471,7 +1562,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
             void drainRemainingTokensGracefully();
           } else {
             this.notifyStreamIdle();
-            await activeReader.cancel(reason).catch(() => {});
+            await activeReader?.cancel(reason).catch(() => {});
             if (!abortController?.signal.aborted) {
               abortController?.abort();
             }
@@ -1637,8 +1728,8 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       );
 
       if (overflow && !isDuplicateOverflow) {
-        console.warn(
-          '[OffscreenPromptApi] ⚠️ Evento quotaoverflow/contextoverflow detectado en LanguageModel',
+        console.log(
+          '[OffscreenPromptApi] 🔄 Evento quotaoverflow/contextoverflow detectado en LanguageModel (rotando sesión)',
         );
       }
       if (inputQuota > 0 && !isDuplicateOverflow && !isDuplicateRatio) {

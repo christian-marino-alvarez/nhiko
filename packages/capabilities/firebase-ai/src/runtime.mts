@@ -1,7 +1,7 @@
 import { getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import { CustomProvider, initializeAppCheck, type AppCheck } from 'firebase/app-check';
 import {
-  indexedDBLocalPersistence,
+  inMemoryPersistence,
   initializeAuth,
   getAuth,
   signInAnonymously,
@@ -60,6 +60,7 @@ interface ChromeLanguageModelGlobal {
 
 const RUNTIME_MAP = new WeakMap<object, FirebaseAiRuntimeState>();
 const APP_CHECK_BY_APP_NAME = new Map<string, AppCheck>();
+const AUTH_PROMISE_BY_APP_NAME = new Map<string, Promise<{ auth?: Auth; uid: string | null }>>();
 
 /**
  * Retrieves or initializes the isolated WeakMap runtime container for a Capability instance.
@@ -116,33 +117,47 @@ function ensureFirebaseApp(config: FirebaseAiConfigurePayload): FirebaseApp {
 }
 
 /**
- * Initializes Firebase Auth for MV3 extensions with IndexedDB persistence and anonymous sign-in.
+ * Initializes Firebase Auth for MV3 extensions with in-memory persistence (avoiding IndexedDB cross-tab polling timeouts) and shared anonymous sign-in per app.
  */
 async function ensureAnonymousAuth(
   app: FirebaseApp,
   anonymousEnabled: boolean,
 ): Promise<{ auth?: Auth; uid: string | null }> {
-  let auth: Auth | undefined;
-  let uid: string | null = null;
+  let result: { auth?: Auth; uid: string | null } = { auth: undefined, uid: null };
 
   if (anonymousEnabled) {
-    try {
-      auth = initializeAuth(app, {
-        persistence: [indexedDBLocalPersistence],
-      });
-    } catch {
-      auth = getAuth(app);
-    }
+    let sharedPromise = AUTH_PROMISE_BY_APP_NAME.get(app.name);
+    if (!sharedPromise) {
+      sharedPromise = (async () => {
+        let auth: Auth;
+        try {
+          auth = initializeAuth(app, {
+            persistence: [inMemoryPersistence],
+          });
+        } catch {
+          auth = getAuth(app);
+        }
 
-    if (auth.currentUser) {
-      uid = auth.currentUser.uid;
-    } else {
-      const credential = await signInAnonymously(auth);
-      uid = credential.user.uid;
+        let uid: string | null;
+        if (auth.currentUser) {
+          uid = auth.currentUser.uid;
+        } else {
+          const credential = await signInAnonymously(auth);
+          uid = credential.user.uid;
+        }
+        return { auth, uid };
+      })();
+      AUTH_PROMISE_BY_APP_NAME.set(app.name, sharedPromise);
+    }
+    try {
+      result = await sharedPromise;
+    } catch (err) {
+      AUTH_PROMISE_BY_APP_NAME.delete(app.name);
+      throw err;
     }
   }
 
-  return { auth, uid };
+  return result;
 }
 
 /**

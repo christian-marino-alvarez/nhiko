@@ -160,3 +160,62 @@ export const DEFAULT_DOM_TOOLS: Record<string, readonly DomToolDefinition[]> = {
   ],
 };
 
+/**
+ * Hostnames of pure ad-network and click-tracking endpoints to discard from LLM context.
+ */
+export const TRACKING_URL_HOSTS: readonly string[] = [
+  'googleadservices.com',
+  'doubleclick.net',
+  'googlesyndication.com',
+  'clickserve.dartsearch.net',
+  'adservice.google.',
+];
+
+/**
+ * Path prefixes on search/social domains used exclusively for ad or outbound click tracking.
+ */
+export const TRACKING_REDIRECT_PATH_PREFIXES: readonly string[] = [
+  '/aclk',
+  '/aclick',
+  '/pagead/',
+  '/l.php',
+];
+
+/**
+ * Query parameter names stripped from extracted links before feeding LLMs.
+ */
+export const TRACKING_QUERY_PARAM_NAMES: readonly string[] = [
+  'gclid',
+  'gbraid',
+  'wbraid',
+  'dclid',
+  'fbclid',
+  'msclkid',
+  'yclid',
+  'mc_cid',
+  'mc_eid',
+  '_ga',
+  '_gl',
+  'ved',
+  'ei',
+  'sa',
+  'sxsrf',
+  'sca_esv',
+  'gs_lcrp',
+  'oq',
+  'uact',
+  'usg',
+  'sig',
+  'cid',
+  'ai',
+  'ae',
+  'co',
+  'ase',
+  'cce',
+  'category',
+  'adurl',
+];
+
+export const TRACKING_OPAQUE_PARAM_MIN_LENGTH = 48;
+
+

@@ -116,7 +116,7 @@ export interface StreamDemuxResult {
   fullRawTextPromise: Promise<string>;
 }
 
-const MAX_SPEECH_FIELD_CHARS = 900;
+const MAX_SPEECH_FIELD_CHARS = 340;
 const MAX_CHAT_FIELD_CHARS = 1200;
 
 function hasInlineRepetitionLoop(tail: string): boolean {
@@ -643,11 +643,6 @@ export function createJsonStreamDemux(
               }
               closeChat(); // 🎯 Cierre del stream de chat
               currentKey = null;
-              if (!expectIntent) {
-                earlyCompleted = true;
-                earlyCompletionReason = 'cierre tras chat (turno sin estado operativo)';
-                break;
-              }
             } else {
               currentKey = null;
             }
@@ -728,13 +723,13 @@ export function createJsonStreamDemux(
           continue;
         }
 
-        if (chatClosed && rootBraceDepth === 1 && currentKey === null) {
+        if ((speechClosed || chatClosed) && rootBraceDepth === 1 && currentKey === null) {
           if (/\s/.test(char)) {
             postChatWhitespaceCount++;
             if (postChatWhitespaceCount >= 32) {
               earlyCompleted = true;
               earlyCancelKind = 'JSON_LOOP_ABORT';
-              earlyCompletionReason = `bucle de espacios/saltos tras chat (${postChatWhitespaceCount} chars)`;
+              earlyCompletionReason = `bucle de espacios/saltos tras speech/chat (${postChatWhitespaceCount} chars)`;
               break;
             }
           } else {

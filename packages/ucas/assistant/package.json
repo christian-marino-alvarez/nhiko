@@ -14,18 +14,11 @@
   "peerDependencies": {
     "@christian-marino-alvarez/uca-core": "*",
     "@nhiko/capability-communication": "*",
-    "@nhiko/capability-dom": "*",
-    "@nhiko/capability-storage": "*",
-    "@nhiko/capability-summarizer": "*",
-    "@nhiko/capability-workflow": "*",
-    "@nhiko/uca-dispatcher": "*",
+    "@nhiko/capability-session-memory": "*",
     "@nhiko/uca-hearing": "*",
     "@nhiko/uca-llm": "*",
-    "@nhiko/uca-navigation": "*",
-    "@nhiko/uca-page-interaction": "*",
-    "@nhiko/uca-user-data": "*",
+    "@nhiko/uca-turn-coordinator": "*",
     "@nhiko/uca-voice": "*",
     "zod": "*"
   }
 }
-

@@ -35,6 +35,7 @@ export const dispatcherDispatchPayloadSchema = z.object({
 export const dispatcherDecisionSchema = z.object({
   tool: z.string().min(1),
   args: z.record(z.string(), z.unknown()).default({}),
+  missingFilters: z.array(z.string()).optional(),
 });
 
 type DispatcherToolDescriptorInput = z.infer<typeof dispatcherToolDescriptorSchema>;
@@ -102,8 +103,12 @@ function mergeGbnfPropertySchemas(
  */
 export function buildDynamicDispatcherToolJsonSchema(
   tools: DispatcherToolDescriptorInput[],
+  workflowState?: string,
 ): Record<string, unknown> {
   const toolNames = Array.from(new Set(tools.map((tool) => tool.name)));
+  if (workflowState === 'interaction' && !toolNames.includes('report_missing_filters')) {
+    toolNames.push('report_missing_filters');
+  }
   const mergedProperties: Record<string, Record<string, unknown>> = {};
 
   for (const tool of tools) {
@@ -118,19 +123,27 @@ export function buildDynamicDispatcherToolJsonSchema(
     }
   }
 
+  const schemaProperties: Record<string, unknown> = {
+    tool: {
+      type: 'string',
+      enum: toolNames,
+    },
+    args: {
+      type: 'object',
+      properties: mergedProperties,
+      additionalProperties: false,
+    },
+  };
+  if (workflowState === 'interaction') {
+    schemaProperties.missingFilters = {
+      type: 'array',
+      items: { type: 'string' },
+    };
+  }
+
   return {
     type: 'object',
-    properties: {
-      tool: {
-        type: 'string',
-        enum: toolNames,
-      },
-      args: {
-        type: 'object',
-        properties: mergedProperties,
-        additionalProperties: false,
-      },
-    },
+    properties: schemaProperties,
     required: ['tool', 'args'],
     additionalProperties: false,
   };

@@ -350,22 +350,11 @@ export class EngineDom extends Dom {
               const normalizedRole = norm(role);
               let matchedEl: HTMLElement | null = null;
 
-              const isHttpSelector =
-                normalizedSel.startsWith('http://') || normalizedSel.startsWith('https://');
               const isGenericTagSelector = /^(?:a|button|div|span|li|h[1-6]|input|summary|\[role=['"]?\w+['"]?\])$/i.test(
                 normalizedSel,
               );
 
-              if (isHttpSelector) {
-                const anchors = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]'));
-                matchedEl =
-                  anchors.find(
-                    (a) =>
-                      a.href === normalizedSel ||
-                      a.href.startsWith(normalizedSel) ||
-                      normalizedSel.startsWith(a.href),
-                  ) ?? null;
-              } else if (normalizedSel && (!isGenericTagSelector || !normalizedTarget)) {
+              if (normalizedSel && (!isGenericTagSelector || !normalizedTarget)) {
                 try {
                   matchedEl = document.querySelector<HTMLElement>(normalizedSel);
                 } catch {
@@ -396,28 +385,40 @@ export class EngineDom extends Dom {
                 }
 
                 if (normalizedTarget) {
+                  const getCandidateHeading = (el: HTMLElement): string =>
+                    norm(el.querySelector('h1, h2, h3, h4')?.textContent || '');
                   const getCandidateLabel = (el: HTMLElement): string =>
                     norm(
-                      el.innerText ||
+                      (
+                        el.innerText ||
                         el.textContent ||
                         el.getAttribute('aria-label') ||
                         el.getAttribute('title') ||
-                        '',
+                        ''
+                      ).replace(/https?:\/\/\S+/gi, ' '),
                     );
                   matchedEl =
-                    candidates.find((el) => getCandidateLabel(el) === normalizedTarget) ??
+                    candidates.find(
+                      (el) =>
+                        getCandidateHeading(el) === normalizedTarget ||
+                        getCandidateLabel(el) === normalizedTarget,
+                    ) ??
                     candidates.find((el) => {
+                      const heading = getCandidateHeading(el);
                       const text = getCandidateLabel(el);
                       return (
+                        (heading.length > 0 && heading.includes(normalizedTarget)) ||
                         text.includes(normalizedTarget) ||
-                        (normalizedTarget.length > 4 && text.length > 4 && normalizedTarget.includes(text))
+                        (normalizedTarget.length > 4 &&
+                          ((heading.length > 4 && normalizedTarget.includes(heading)) ||
+                            (text.length > 4 && normalizedTarget.includes(text))))
                       );
                     }) ??
                     null;
                 }
               }
 
-              let clickOutcome: { success: boolean; text?: string; tag?: string; url?: string };
+              let clickOutcome: { success: boolean; text?: string; tag?: string };
               if (matchedEl) {
                 const actionable =
                   (matchedEl.closest('a[href], button, summary, [aria-expanded], [role="button"], [role="tab"]') as HTMLElement | null) ??
@@ -427,11 +428,15 @@ export class EngineDom extends Dom {
                   actionable.removeAttribute('target');
                 }
                 actionable.click();
+                const clickedLabel =
+                  actionable.querySelector('h1, h2, h3, h4')?.textContent ||
+                  actionable.innerText ||
+                  actionable.textContent ||
+                  '';
                 clickOutcome = {
                   success: true,
-                  text: (actionable.innerText || actionable.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 100),
+                  text: clickedLabel.replace(/https?:\/\/\S+/gi, ' ').replace(/\s+/g, ' ').trim().slice(0, 100),
                   tag: actionable.tagName,
-                  url: actionable instanceof HTMLAnchorElement ? actionable.href : undefined,
                 };
               } else {
                 clickOutcome = { success: false, text: txt || undefined };
@@ -453,7 +458,7 @@ export class EngineDom extends Dom {
               { text: input.text, selector: input.selector },
               Boolean(execResult?.success),
               tabId,
-              execResult?.url ?? beforeUrl,
+              beforeUrl,
             ),
             postActionInspectRequest: {
               tabId,

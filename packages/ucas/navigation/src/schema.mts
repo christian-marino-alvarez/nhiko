@@ -2,7 +2,6 @@ import { z } from 'zod';
 import {
   INVALID_SEARCH_PORTAL_PLACEHOLDERS,
   NAVIGATION_DEFAULT_FALLBACK_QUERY,
-  NAVIGATION_PORTAL_BRAND_HOSTS,
 } from './constants.mts';
 
 export const navigationSessionStatusSchema = z.enum(['idle', 'onsearch', 'onpage']);
@@ -397,7 +396,6 @@ export interface NavigationTurnGroundingContext {
   requirements?: Record<string, unknown>;
   navigationStatus?: string;
   needsFreshSearch?: boolean;
-  visibleLinks?: Array<{ text?: string; url: string }>;
   openTabsUrls?: string[];
 }
 
@@ -410,6 +408,8 @@ export function buildNavigationFallbackSearchQuery(
     buildingType?: unknown;
     operation?: unknown;
     zones?: unknown;
+    minRooms?: unknown;
+    maxPrice?: unknown;
     mustHave?: unknown;
   };
   const parts: string[] = [];
@@ -425,6 +425,12 @@ export function buildNavigationFallbackSearchQuery(
   if (Array.isArray(req.zones)) {
     parts.push(...req.zones.filter((v): v is string => typeof v === 'string' && v.trim().length > 0));
   }
+  if (typeof req.minRooms === 'number' && req.minRooms > 0) {
+    parts.push(`${req.minRooms} habitaciones`);
+  }
+  if (typeof req.maxPrice === 'number' && req.maxPrice > 0) {
+    parts.push(`hasta ${req.maxPrice} euros`);
+  }
   if (Array.isArray(req.mustHave)) {
     parts.push(...req.mustHave.slice(0, 2).filter((v): v is string => typeof v === 'string' && v.trim().length > 0));
   }
@@ -439,92 +445,39 @@ export function buildNavigationFallbackSearchQuery(
   return fromRequirements || fromUser || fromSlug || NAVIGATION_DEFAULT_FALLBACK_QUERY.es;
 }
 
-export function resolvePortalLinkFromSerp(
-  args: Record<string, unknown>,
-  turnContext?: NavigationTurnGroundingContext,
-): { text?: string; url: string } | undefined {
-  let selected: { text?: string; url: string } | undefined;
-
-  if (!turnContext?.needsFreshSearch) {
-    const visibleLinks = turnContext?.visibleLinks ?? [];
-    const blockedHosts = /(?:^|\.)(?:google|youtube|youtu\.be|instagram|tiktok|facebook|fb|twitter|x)\./i;
-    const portalCandidates = visibleLinks.filter((link) => {
-      let matched = false;
-      try {
-        const parsed = new URL(link.url);
-        const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
-        matched =
-          !blockedHosts.test(host) &&
-          NAVIGATION_PORTAL_BRAND_HOSTS.some((portal) => host.includes(portal)) &&
-          parsed.pathname.length > 1;
-      } catch {
-        matched = false;
-      }
-      return matched;
-    });
-
-    const requestedPortal =
-      typeof args.portal === 'string' ? args.portal.trim().toLowerCase() : '';
-
-    if (requestedPortal.length >= 2) {
-      selected = portalCandidates.find((link) => link.url.toLowerCase().includes(requestedPortal));
-    }
-
-    if (!selected && portalCandidates.length > 0) {
-      const req = (turnContext?.requirements ?? {}) as { zones?: unknown };
-      const zones = Array.isArray(req.zones)
-        ? req.zones.filter((z): z is string => typeof z === 'string' && z.trim().length >= 3)
-        : [];
-      const normalizeZone = (z: string): string =>
-        z.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-      if (zones.length > 0) {
-        selected = portalCandidates.find((link) => {
-          const hay = normalizeZone(`${link.text ?? ''} ${link.url}`);
-          return zones.some((z) => hay.includes(normalizeZone(z)));
-        });
-      }
-    }
-  }
-
-  return selected;
-}
-
 export function sanitizeNavigationToolCall(
   tool: string,
   args: Record<string, unknown>,
   turnContext?: NavigationTurnGroundingContext,
 ): { tool: string; args: Record<string, unknown> } {
   let resolved = { tool, args };
-  const visibleLinks = turnContext?.visibleLinks ?? [];
   const groundingText = [
     turnContext?.userText ?? '',
     turnContext?.goal ?? '',
     turnContext?.context ?? '',
-    ...visibleLinks.map((link) => `${link.text ?? ''} ${link.url}`),
     ...(turnContext?.openTabsUrls ?? []),
   ]
     .join(' ')
     .toLowerCase();
 
   if (tool === 'search') {
-    const serpPortalLink =
-      turnContext?.navigationStatus === 'onsearch'
-        ? resolvePortalLinkFromSerp(args, turnContext)
-        : undefined;
-    if (serpPortalLink) {
-      resolved = { tool: 'navigate', args: { url: serpPortalLink.url } };
-    } else {
-      const rawPortal = typeof args.portal === 'string' ? args.portal.trim() : '';
-      const lowerPortal = rawPortal.toLowerCase();
-      const isValidPortal =
-        rawPortal.length >= 2 &&
-        !INVALID_SEARCH_PORTAL_PLACEHOLDERS.includes(lowerPortal) &&
-        groundingText.includes(lowerPortal);
-      if ('portal' in args && !isValidPortal) {
-        const { portal: _droppedPortal, ...cleanArgs } = args;
-        resolved = { tool: 'search', args: cleanArgs };
+    const rawPortal = typeof args.portal === 'string' ? args.portal.trim() : '';
+    const lowerPortal = rawPortal.toLowerCase();
+    const isValidPortal =
+      rawPortal.length >= 2 &&
+      !INVALID_SEARCH_PORTAL_PLACEHOLDERS.includes(lowerPortal) &&
+      groundingText.includes(lowerPortal);
+    const baseArgs = 'portal' in args && !isValidPortal
+      ? Object.fromEntries(Object.entries(args).filter(([k]) => k !== 'portal'))
+      : { ...args };
+    if (turnContext?.needsFreshSearch && turnContext?.requirements) {
+      const enrichedQuery = buildNavigationFallbackSearchQuery(turnContext);
+      const rawQuery = typeof baseArgs.query === 'string' ? baseArgs.query.trim() : '';
+      if (enrichedQuery && enrichedQuery.length > rawQuery.length) {
+        baseArgs.query = enrichedQuery;
       }
     }
+    resolved = { tool: 'search', args: baseArgs };
   } else if (tool === 'navigate' || tool === 'open_tab') {
     const candidateRaw = String(
       args.url ??
@@ -589,29 +542,6 @@ export function sanitizeNavigationToolCall(
               : {}),
           },
         };
-      } else if (!parsedPath && parsedBrand.length >= 3 && visibleLinks.length > 0) {
-        const exactRootMatched = visibleLinks.some(
-          (link) => link.url.replace(/\/+$/, '').toLowerCase() === parsedOrigin.toLowerCase(),
-        );
-        const deepMatch = visibleLinks.find((link) => {
-          let matchesBrand = false;
-          try {
-            const linkUrl = new URL(link.url);
-            const linkHost = linkUrl.hostname.replace(/^www\./i, '').toLowerCase();
-            matchesBrand =
-              linkHost.includes(parsedBrand) &&
-              Boolean(linkUrl.pathname && linkUrl.pathname !== '/');
-          } catch {
-            matchesBrand = false;
-          }
-          return matchesBrand;
-        });
-        if (!exactRootMatched && deepMatch) {
-          resolved = {
-            tool,
-            args: { ...args, url: deepMatch.url },
-          };
-        }
       }
     } else {
       const fallbackQuery = buildNavigationFallbackSearchQuery(turnContext);

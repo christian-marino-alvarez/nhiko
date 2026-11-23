@@ -10,17 +10,15 @@ export interface HearingLlmPromptTransformOptions {
   isExploring: () => boolean;
   getAbortedPrefix: () => string | null | undefined;
   getListenLanguage: () => string | undefined;
-  onFinalizeUserTurn: (userText: string) => void;
-  onPrepareWorkflowTurn: (mergedUserText: string) => void;
+  onFinalizeTurn: (mergedUserText: string, isExploring: boolean) => void;
   resolveResponseConstraint: (lang?: string) => Record<string, unknown>;
   resolveContextualSystemInstruction: () => string;
 }
 
 /**
- * Crea el TransformStream que normaliza turnos finales de voz:
- * - En exploración (`isExploring = true`), deriva el turno a la capability Workflow
- *   (`workflow.prepare-turn` -> `workflow.turn-ready`) para que ésta construya el prompt.
- * - Fuera de exploración (setup), reenvía el chunk directamente hacia LlmUca.
+ * Normalizes finalized voice turns from Hearing UCA:
+ * - During active exploration (`isExploring = true`), delegates prompt compilation to TurnCoordinator.
+ * - Outside exploration (setup), forwards the finalized chunk directly to LlmUca with feedback constraint.
  */
 export function createHearingLlmPromptTransform(
   options: HearingLlmPromptTransformOptions,
@@ -31,20 +29,20 @@ export function createHearingLlmPromptTransform(
         const userText = chunk.accumulated || chunk.delta || '';
         const trimmedUserText = userText.trim();
         const abortedPrefix = options.getAbortedPrefix()?.trim();
-        const shouldPrependPrefix = Boolean(
-          abortedPrefix &&
-            trimmedUserText &&
-            !trimmedUserText.toLowerCase().startsWith(abortedPrefix.toLowerCase()) &&
-            !abortedPrefix.toLowerCase().includes(trimmedUserText.toLowerCase()),
-        );
-        const mergedUserText = shouldPrependPrefix
-          ? `${abortedPrefix} ${trimmedUserText}`.trim()
-          : userText;
-        options.onFinalizeUserTurn(mergedUserText);
+        const lowerUser = trimmedUserText.toLowerCase();
+        const lowerPrefix = (abortedPrefix ?? '').toLowerCase();
+        const mergedUserText =
+          !abortedPrefix || !trimmedUserText
+            ? abortedPrefix || userText
+            : lowerUser.startsWith(lowerPrefix)
+              ? userText
+              : lowerPrefix.includes(lowerUser)
+                ? abortedPrefix
+                : `${abortedPrefix} ${trimmedUserText}`.trim();
+        const exploring = options.isExploring();
+        options.onFinalizeTurn(mergedUserText, exploring);
 
-        if (options.isExploring()) {
-          options.onPrepareWorkflowTurn(mergedUserText);
-        } else {
+        if (!exploring) {
           controller.enqueue({
             ...chunk,
             accumulated: mergedUserText,

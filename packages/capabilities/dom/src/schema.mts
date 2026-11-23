@@ -1,4 +1,10 @@
 import { z } from 'zod';
+import {
+  TRACKING_OPAQUE_PARAM_MIN_LENGTH,
+  TRACKING_QUERY_PARAM_NAMES,
+  TRACKING_REDIRECT_PATH_PREFIXES,
+  TRACKING_URL_HOSTS,
+} from './constants.mts';
 
 export const clickInputSchema = z.object({
   selector: z.string().optional().describe('Selector CSS del elemento a pulsar'),
@@ -132,7 +138,6 @@ export type PageActionItem = z.infer<typeof pageActionItemSchema>;
 
 export const pageLinkItemSchema = z.object({
   text: z.string(),
-  href: z.string(),
 });
 
 export const pageFormFieldSchema = z.object({
@@ -189,7 +194,7 @@ export const pageActionCatalogSchema = z.object({
   clickable: z.array(pageClickableItemSchema).default([]).describe('Botones, enlaces o chips disponibles para pulsar'),
   fillable: z.array(pageFillableItemSchema).default([]).describe('Campos de texto o búsqueda disponibles para rellenar'),
   filters: z.array(pageFilterItemSchema).default([]).describe('Filtros inmobiliarios detectados en la página'),
-  links: z.array(pageLinkItemSchema).default([]).describe('Enlaces navegables visibles con su URL destino'),
+  links: z.array(pageLinkItemSchema).default([]).describe('Enlaces navegables visibles por su texto limpio'),
   menu: z.array(pageLinkItemSchema).default([]).describe('Elementos de menú de navegación visibles'),
   forms: z.array(pageFormItemSchema).default([]).describe('Formularios y sus campos visibles'),
   images: z.array(pageImageItemSchema).default([]).describe('Imágenes visibles relevantes con descripción'),
@@ -305,6 +310,13 @@ export function extractDomCatalogInPage(): PageActionCatalog {
   const cleanText = (raw: string | null | undefined, maxLen = 120): string =>
     (raw || '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
 
+  const isCookieConsentNode = (el: HTMLElement | null): boolean =>
+    Boolean(
+      el?.closest(
+        '#CybotCookiebotDialog, #onetrust-consent-sdk, #didomi-host, [id*="cookie" i], [class*="cookie" i], [id*="consent" i], [class*="consent" i], [aria-label*="cookie" i]',
+      ),
+    );
+
   const isChromeNoiseLabel = (txt: string, href = ''): boolean => {
     const lower = txt.toLowerCase();
     const lowerHref = href.toLowerCase();
@@ -320,6 +332,12 @@ export function extractDomCatalogInPage(): PageActionCatalog {
       lower.includes('pon tu anuncio') ||
       lower.includes('publicar anuncio') ||
       lower.includes('descarga la app') ||
+      lower.includes('cookiebot') ||
+      lower.includes('usercentrics') ||
+      lower.includes('acerca de las cookies') ||
+      lower.includes('permitir la selección') ||
+      lower.includes('permitir todas') ||
+      lower === 'consentimiento' ||
       lower === 'propietarios' ||
       lower === 'hipotecas' ||
       lower === 'buscas casa' ||
@@ -331,13 +349,22 @@ export function extractDomCatalogInPage(): PageActionCatalog {
       lower === 'english' ||
       lower === 'euskera' ||
       lower === 'galego' ||
+      lower === 'es' ||
+      lower === 'en' ||
+      lower === 'fr' ||
+      lower === 'de' ||
+      lower === 'eu' ||
+      lower === 'ca' ||
+      lower === 'gl' ||
       lower === 'privacidad' ||
       lower === 'condiciones' ||
       lower === 'términos' ||
       lower === 'más' ||
       lowerHref.startsWith('https://accounts.google.com/') ||
       lowerHref.startsWith('https://support.google.com/') ||
-      lowerHref.startsWith('https://policies.google.com/')
+      lowerHref.startsWith('https://policies.google.com/') ||
+      lowerHref.includes('cookiebot.com') ||
+      lowerHref.includes('usercentrics.')
     );
   };
 
@@ -375,11 +402,6 @@ export function extractDomCatalogInPage(): PageActionCatalog {
       selector = `[data-testid="${safeCssEscape(testId)}"]`;
     } else if (ariaLabel) {
       selector = `${tag}[aria-label="${safeCssEscape(ariaLabel)}"]`;
-    } else if (el instanceof HTMLAnchorElement) {
-      const hrefAttr = el.getAttribute('href')?.trim();
-      if (hrefAttr && hrefAttr.length <= 120) {
-        selector = `a[href="${safeCssEscape(hrefAttr)}"]`;
-      }
     }
     return selector;
   };
@@ -394,7 +416,7 @@ export function extractDomCatalogInPage(): PageActionCatalog {
       ),
     ),
   ).forEach((el) => {
-    if (clickable.length >= 15 || !isVisible(el)) return;
+    if (clickable.length >= 15 || !isVisible(el) || isCookieConsentNode(el)) return;
     const rawText =
       el instanceof HTMLInputElement
         ? el.value || el.getAttribute('aria-label') || ''
@@ -414,19 +436,102 @@ export function extractDomCatalogInPage(): PageActionCatalog {
   });
 
   // 2. Enlaces visibles reales (<a href>) priorizando contenido principal antes que cabeceras/menús
-  const links: Array<{ text: string; href: string }> = [];
+  const sanitizeExtractedHref = (rawHref: string): string | null => {
+    let resolved: string | null = null;
+    try {
+      let candidate = new URL(rawHref);
+      const host = candidate.hostname.toLowerCase();
+      const path = candidate.pathname.toLowerCase();
+      if (/(?:^|\.)google\./i.test(host) && path === '/url') {
+        const target = candidate.searchParams.get('q') || candidate.searchParams.get('url');
+        if (target && /^https?:\/\//i.test(target)) {
+          candidate = new URL(target);
+        }
+      }
+      const finalHost = candidate.hostname.toLowerCase();
+      const finalPath = candidate.pathname.toLowerCase();
+      const isAdHost = [
+        'googleadservices.com',
+        'doubleclick.net',
+        'googlesyndication.com',
+        'clickserve.dartsearch.net',
+        'adservice.google.',
+      ].some((pattern) => finalHost.includes(pattern));
+      const isTrackingPath = ['/aclk', '/aclick', '/pagead/', '/l.php'].some((prefix) =>
+        finalPath.startsWith(prefix),
+      );
+      if (!isAdHost && !isTrackingPath) {
+        const trackingKeys = new Set([
+          'gclid', 'gbraid', 'wbraid', 'dclid', 'fbclid', 'msclkid', 'yclid',
+          'mc_cid', 'mc_eid', '_ga', '_gl', 'ved', 'ei', 'sa', 'sxsrf',
+          'sca_esv', 'gs_lcrp', 'oq', 'uact', 'usg', 'sig', 'cid', 'ai',
+          'ae', 'co', 'ase', 'cce', 'category', 'adurl',
+        ]);
+        for (const [key, value] of Array.from(candidate.searchParams.entries())) {
+          const lowerKey = key.toLowerCase();
+          const isOpaqueToken = value.length >= 48 && /^[A-Za-z0-9_=-]+$/.test(value);
+          if (lowerKey.startsWith('utm_') || trackingKeys.has(lowerKey) || isOpaqueToken) {
+            candidate.searchParams.delete(key);
+          }
+        }
+        resolved = candidate.toString();
+      }
+    } catch {
+      resolved = null;
+    }
+    return resolved;
+  };
+
+  const stripEmbeddedUrls = (raw: string | null | undefined, maxLen = 90): string =>
+    cleanText(
+      (raw || '')
+        .replace(/https?:\/\/\S+/gi, ' ')
+        .replace(/\bwww\.\S+/gi, ' ')
+        .replace(/\s*›\s*\S+/g, ' '),
+      maxLen,
+    );
+
+  const extractAnchorLabel = (a: HTMLAnchorElement, maxLen = 90): string => {
+    const heading = a.querySelector('h1, h2, h3, h4');
+    const headingTxt = stripEmbeddedUrls(heading?.textContent, maxLen);
+    let label = headingTxt;
+    if (!label) {
+      const clone = a.cloneNode(true) as HTMLElement;
+      clone.querySelectorAll('cite, script, style, svg, noscript').forEach((n) => n.remove());
+      clone.querySelectorAll('div, span, p, br').forEach((n) => {
+        n.prepend(' ');
+      });
+      label = stripEmbeddedUrls(
+        clone.textContent || a.getAttribute('aria-label') || a.title,
+        maxLen,
+      );
+    }
+    return label;
+  };
+
+  const links: Array<{ text: string }> = [];
+  const seenLinkTexts = new Set<string>();
   const seenHrefs = new Set<string>();
   const collectLinksFromSelector = (selector: string) => {
     prioritizeViewport(Array.from(document.querySelectorAll<HTMLAnchorElement>(selector))).forEach((a) => {
-      if (links.length >= 15 || !isVisible(a)) return;
-      const href = a.href || '';
-      if (!href.startsWith('http://') && !href.startsWith('https://')) return;
-      if (href === url || href.startsWith(`${url}#`) || seenHrefs.has(href)) return;
-      const heading = a.querySelector('h1, h2, h3, h4');
-      const txt = cleanText(heading?.textContent || a.innerText || a.textContent || a.getAttribute('aria-label') || a.title, 90);
-      if (txt.length >= 2 && !isChromeNoiseLabel(txt, href)) {
-        seenHrefs.add(href);
-        links.push({ text: txt, href });
+      const rawHref = a.href || '';
+      const isHttpLink = rawHref.startsWith('http://') || rawHref.startsWith('https://');
+      if (links.length < 15 && isHttpLink && isVisible(a) && !isCookieConsentNode(a)) {
+        const cleanHref = sanitizeExtractedHref(rawHref);
+        if (cleanHref && cleanHref !== url && !cleanHref.startsWith(`${url}#`) && !seenHrefs.has(cleanHref)) {
+          const txt = extractAnchorLabel(a, 90);
+          const normKey = txt.toLowerCase();
+          if (
+            txt.length >= 2 &&
+            !/^(?:https?:\/\/|www\.)/i.test(txt) &&
+            !isChromeNoiseLabel(txt, cleanHref) &&
+            !seenLinkTexts.has(normKey)
+          ) {
+            seenHrefs.add(cleanHref);
+            seenLinkTexts.add(normKey);
+            links.push({ text: txt });
+          }
+        }
       }
     });
   };
@@ -702,28 +807,45 @@ export function extractDomCatalogInPage(): PageActionCatalog {
       ),
     ),
   ).forEach((card) => {
-    if (listings.length >= 8 || !isVisible(card)) return;
-    const isTableRow = card.tagName === 'TR';
-    const rawRowText = cleanText(card.innerText || card.textContent, 140);
-    if (isTableRow && !/(?:€|\bm²|\bm2|\bdorm|\bhab)/i.test(rawRowText)) return;
-    const cardTitle = cleanText(
-      card.querySelector('h2, h3, [class*="title"], a[title], a.item-link, td')?.textContent,
-      100,
-    );
-    const price = cleanText(card.querySelector('[class*="price"], [class*="Price"]')?.textContent, 40) || undefined;
-    const details =
-      cleanText(
-        card.querySelector('[class*="details"], [class*="features"], [class*="description"]')?.textContent ||
-          (isTableRow ? rawRowText : ''),
-        120,
-      ) || undefined;
-    const link = (card.querySelector('a[href]') as HTMLAnchorElement | null)?.href;
-    const resolvedTitle = cardTitle || (isTableRow ? rawRowText.slice(0, 80) : '');
-    if (resolvedTitle || price) {
-      const dedupeKey = `${resolvedTitle.toLowerCase()}|${(price ?? '').toLowerCase()}|${link ?? ''}`;
-      if (!seenListings.has(dedupeKey)) {
-        seenListings.add(dedupeKey);
-        listings.push({ title: resolvedTitle || 'Inmueble', price, details, url: link });
+    const isEligibleCard = listings.length < 8 && isVisible(card) && !isCookieConsentNode(card);
+    if (isEligibleCard) {
+      const isTableRow = card.tagName === 'TR';
+      const rawRowText = cleanText(card.innerText || card.textContent, 140);
+      const tableRowValid = !isTableRow || /(?:€|\bm²|\bm2|\bdorm|\bhab)/i.test(rawRowText);
+      if (tableRowValid) {
+        const cardTitle = cleanText(
+          card.querySelector('h2, h3, [class*="title"], a[title], a.item-link, td')?.textContent,
+          100,
+        );
+        const price =
+          cleanText(card.querySelector('[class*="price"], [class*="Price"]')?.textContent, 40) ||
+          undefined;
+        const details =
+          cleanText(
+            card.querySelector('[class*="details"], [class*="features"], [class*="description"]')
+              ?.textContent || (isTableRow ? rawRowText : ''),
+            120,
+          ) || undefined;
+        const link = (card.querySelector('a[href]') as HTMLAnchorElement | null)?.href;
+        const resolvedTitle = cardTitle || (isTableRow ? rawRowText.slice(0, 80) : '');
+        const combinedSignal = `${resolvedTitle} ${price ?? ''} ${details ?? ''}`;
+        const hasPropertySignal =
+          Boolean(price && /\d/.test(price)) ||
+          /(?:€|\bm²|\bm2|\bdorm|\bhab|\bvivienda|\bpiso|\bobra\s+nueva|\bpromoci[oó]n|\bchalet|\b[aá]tico|\bresidencial|\bhomes)/i.test(
+            combinedSignal,
+          );
+        const isValidListing =
+          hasPropertySignal &&
+          resolvedTitle.length > 3 &&
+          !isChromeNoiseLabel(resolvedTitle) &&
+          !/info@|\b900\s+\d{2}/i.test(combinedSignal);
+        if (isValidListing) {
+          const dedupeKey = `${resolvedTitle.toLowerCase()}|${(price ?? '').toLowerCase()}|${link ?? ''}`;
+          if (!seenListings.has(dedupeKey)) {
+            seenListings.add(dedupeKey);
+            listings.push({ title: resolvedTitle || 'Inmueble', price, details, url: link });
+          }
+        }
       }
     }
   });
@@ -819,21 +941,20 @@ export function extractDomCatalogInPage(): PageActionCatalog {
     });
   });
 
-  const menu: Array<{ text: string; href: string }> = [];
+  const menu: Array<{ text: string }> = [];
   const menuSeen = new Set<string>();
   document
     .querySelectorAll<HTMLElement>(
       'nav a[href], header a[href], [role="navigation"] a[href], [role="menubar"] a[href], [role="menuitem"]',
     )
     .forEach((el) => {
-      if (menu.length >= 12 || !isVisible(el)) return;
-      const text = cleanText(el.textContent || el.getAttribute('aria-label'), 60);
-      const href = el instanceof HTMLAnchorElement ? el.href : el.getAttribute('href') || '';
-      if (text && !isChromeNoiseLabel(text, href)) {
-        const key = `${text}|${href}`;
-        if (!menuSeen.has(key)) {
+      if (menu.length < 12 && isVisible(el)) {
+        const text = stripEmbeddedUrls(el.textContent || el.getAttribute('aria-label'), 60);
+        const rawHref = el instanceof HTMLAnchorElement ? el.href : el.getAttribute('href') || '';
+        const key = text.toLowerCase();
+        if (text && !isChromeNoiseLabel(text, rawHref) && !menuSeen.has(key)) {
           menuSeen.add(key);
-          menu.push({ text, href });
+          menu.push({ text });
         }
       }
     });
@@ -867,7 +988,7 @@ export function buildDomCatalogSignature(catalog: PageActionCatalog): string {
     .join(';');
   const linksKey = (catalog.links ?? [])
     .slice(0, 6)
-    .map((l) => `${l.text}|${l.href}`)
+    .map((l) => l.text)
     .join(';');
   const textsKey = (catalog.texts ?? []).slice(0, 4).join('|');
   const specsKey = (catalog.specs ?? []).slice(0, 4).join('|');
@@ -911,14 +1032,7 @@ export function parseDomAssistantCall(rawPayload: unknown): ParsedDomAssistantCa
     const tabPatch = tabId ? { tabId } : {};
 
     if (tool === 'click_element' || tool === 'click' || tool === 'press') {
-      const rawSelector =
-        typeof args.selector === 'string'
-          ? args.selector
-          : typeof args.href === 'string'
-            ? args.href
-            : typeof args.url === 'string'
-              ? args.url
-              : undefined;
+      const rawSelector = typeof args.selector === 'string' ? args.selector : undefined;
       result = {
         callId,
         toolName: tool,
@@ -1008,8 +1122,63 @@ export function parseDomAssistantCall(rawPayload: unknown): ParsedDomAssistantCa
 }
 
 /**
+ * Descarta URLs de tracking publicitario/redirección pura y elimina parámetros de
+ * atribución o tokens opacos largos antes de inyectar enlaces al contexto del LLM.
+ */
+export function sanitizeNonTrackingUrl(rawHref: string): string | null {
+  let sanitized: string | null = null;
+  if (rawHref && /^https?:\/\//i.test(rawHref)) {
+    try {
+      let candidate = new URL(rawHref);
+      const host = candidate.hostname.toLowerCase();
+      const path = candidate.pathname.toLowerCase();
+      if (/(?:^|\.)google\./i.test(host) && path === '/url') {
+        const target = candidate.searchParams.get('q') || candidate.searchParams.get('url');
+        if (target && /^https?:\/\//i.test(target)) {
+          candidate = new URL(target);
+        }
+      }
+      const finalHost = candidate.hostname.toLowerCase();
+      const finalPath = candidate.pathname.toLowerCase();
+      const isTrackingHost = TRACKING_URL_HOSTS.some((pattern) => finalHost.includes(pattern));
+      const isTrackingPath = TRACKING_REDIRECT_PATH_PREFIXES.some((prefix) =>
+        finalPath.startsWith(prefix),
+      );
+      if (!isTrackingHost && !isTrackingPath) {
+        const trackingKeys = new Set(TRACKING_QUERY_PARAM_NAMES);
+        for (const [key, value] of Array.from(candidate.searchParams.entries())) {
+          const lowerKey = key.toLowerCase();
+          const isOpaqueToken =
+            value.length >= TRACKING_OPAQUE_PARAM_MIN_LENGTH &&
+            /^[A-Za-z0-9_=-]+$/.test(value);
+          if (lowerKey.startsWith('utm_') || trackingKeys.has(lowerKey) || isOpaqueToken) {
+            candidate.searchParams.delete(key);
+          }
+        }
+        sanitized = candidate.toString();
+      }
+    } catch {
+      sanitized = null;
+    }
+  }
+  return sanitized;
+}
+
+function extractUrlHost(rawHref?: string): string {
+  let host = '';
+  if (rawHref && /^https?:\/\//i.test(rawHref)) {
+    try {
+      host = new URL(rawHref).hostname.replace(/^www\./i, '');
+    } catch {
+      host = '';
+    }
+  }
+  return host;
+}
+
+/**
  * Formatea el catálogo completo de la página (textos, formularios, enlaces, imágenes, controles y viviendas)
- * para inyectarlo en el contexto del navegador autónomo y del asistente.
+ * para inyectarlo en el contexto del navegador autónomo y del asistente sin exponer URLs crudas al LLM.
  */
 export function formatPageCatalogForPrompt(catalog: PageActionCatalog): string {
   const isSearchEngine =
@@ -1035,8 +1204,9 @@ export function formatPageCatalogForPrompt(catalog: PageActionCatalog): string {
           ? 'property-detail (ficha o detalle)'
           : 'generic (página general)';
 
+  const activeHost = extractUrlHost(catalog.url);
   const parts: string[] = [
-    `[Página web activa: "${catalog.title}" (${catalog.url})]`,
+    `[Página web activa: "${catalog.title}"${activeHost ? ` (${activeHost})` : ''}]`,
     `- Tipo de página HTML5: ${pageKind}`,
   ];
   if (catalog.filters.length > 0) {
@@ -1073,7 +1243,7 @@ export function formatPageCatalogForPrompt(catalog: PageActionCatalog): string {
       .slice(0, 6)
       .map(
         (l, i) =>
-          `#${i + 1}. ${l.title}${l.price ? ` | Precio: ${l.price}` : ''}${l.details ? ` | Detalles: ${l.details}` : ''}${l.url ? ` | URL: ${l.url}` : ''}`,
+          `#${i + 1}. ${l.title}${l.price ? ` | Precio: ${l.price}` : ''}${l.details ? ` | Detalles: ${l.details}` : ''}`,
       )
       .join('\n  • ');
     parts.push(`- Entidades agrupadas (NO mezclar atributos entre números):\n  • ${listSummary}`);
@@ -1084,16 +1254,20 @@ export function formatPageCatalogForPrompt(catalog: PageActionCatalog): string {
   if (catalog.specs && catalog.specs.length > 0 && catalog.listings.length < 2) {
     parts.push(`- Datos técnicos y calidades visibles: ${catalog.specs.slice(0, 10).join(' | ')}`);
   }
-  const listingUrls = new Set(
-    catalog.listings.map((l) => l.url).filter((u): u is string => Boolean(u)),
+  const listingTitles = new Set(
+    catalog.listings
+      .map((l) => l.title.trim().toLowerCase())
+      .filter(Boolean),
   );
-  const extraLinks = (catalog.links ?? []).filter((l) => !listingUrls.has(l.href));
+  const extraLinks = (catalog.links ?? [])
+    .map((l) => l.text.trim())
+    .filter((txt) => txt.length > 0 && !listingTitles.has(txt.toLowerCase()));
   if (extraLinks.length > 0) {
     const linkList = extraLinks
       .slice(0, 8)
-      .map((l) => `"${l.text}" -> ${l.href}`)
+      .map((txt) => `"${txt}"`)
       .join(' | ');
-    parts.push(`- Otros enlaces visibles (click_element / navigate): ${linkList}`);
+    parts.push(`- Enlaces visibles (click_element): ${linkList}`);
   }
   if (catalog.clickable.length > 0) {
     const clickList = catalog.clickable

@@ -525,19 +525,24 @@ export class PageAppUca extends Uca<PageBody> {
   }
 
   private formatActionPrompt(action: string, context: string): string {
-    const stateMachine = this.buildStateMachine();
+    const isExplorePipEvent = action === 'pip_abierto' || action === 'pip_cerrado';
     const actionPayload = {
       action,
       context,
     };
+    const steps = this.buildStateMachine();
+    const activeStep =
+      action === 'modelo_preparado'
+        ? { step: 1, title: steps.step1.title, status: steps.step1.status }
+        : action === 'continuar_paso2' ||
+            action === 'cambio_microfono' ||
+            action === 'microfono_concedido'
+          ? { step: 2, title: steps.step2.title, status: steps.step2.status }
+          : { step: 3, title: steps.step3.title, status: steps.step3.status };
 
-    return (
-      `ESTADO ACTUAL DE LOS PASOS:\n` +
-      `${JSON.stringify(stateMachine, null, 2)}\n\n` +
-      `ACCIÓN DEL USUARIO Y CONTEXTO:\n` +
-      `${JSON.stringify(actionPayload, null, 2)}\n\n` +
-      `Objetivo del turno: comunica o guía este paso al usuario con naturalidad, calidez y brevedad según el contexto indicado.`
-    );
+    return isExplorePipEvent
+      ? `EVENTO DE VENTANA FLOTANTE:\n${JSON.stringify(actionPayload)}\n\nResponde con naturalidad, cercanía y brevedad en "speech".`
+      : `PASO ACTUAL DE CONFIGURACIÓN:\n${JSON.stringify({ ...activeStep, ...actionPayload })}\n\nObjetivo del turno: guía este paso con naturalidad, calidez y brevedad.`;
   }
 
   // --- Handlers de ciclo de vida del Browser y Onboarding ---

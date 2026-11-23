@@ -18,6 +18,7 @@ export interface PendingDispatcherInference {
   prompt: string;
   responseConstraint: Record<string, unknown>;
   tools: DispatcherToolDescriptor[];
+  availableFilters?: string[];
 }
 
 export interface DispatcherDispatchedResult {
@@ -29,6 +30,8 @@ export interface DispatcherDispatchedResult {
   args: Record<string, unknown>;
   arguments: Record<string, unknown>;
   supported: boolean;
+  missingFilters?: string[];
+  availableFilters?: string[];
   callId: string;
   timestamp: number;
 }
