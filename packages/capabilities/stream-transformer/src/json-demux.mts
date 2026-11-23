@@ -22,8 +22,8 @@ export interface ParsedStreamIntent {
   domain?: 'navigation' | 'page_interaction' | 'user_data' | 'report' | 'mixed';
   purpose: string;
   context: string;
-  workflowState: WorkflowStateName;
-  state: ParsedWorkflowState;
+  workflowState?: WorkflowStateName;
+  state?: ParsedWorkflowState;
   requirements?: Record<string, unknown>;
 }
 
@@ -228,6 +228,7 @@ export function createJsonStreamDemux(
     let earlyCompleted = false;
     let earlyCompletionReason = '';
     let earlyCancelKind: JsonDemuxCancelReason = 'JSON_COMPLETE';
+    let streamAborted = Boolean(signal?.aborted);
     let actionsBuffer = '';
     let inActions = false;
     let actionsBracketDepth = 0;
@@ -298,12 +299,21 @@ export function createJsonStreamDemux(
       while (true) {
         if (signal?.aborted) {
           console.log('[JsonDemux] ⏹️ Señal de aborto recibida durante lectura');
+          if (!earlyCompleted) {
+            streamAborted = true;
+          }
           void reader.cancel('Aborted');
           break;
         }
 
         const { done, value } = await reader.read();
-        if (done || signal?.aborted) {
+        if (signal?.aborted) {
+          if (!earlyCompleted) {
+            streamAborted = true;
+          }
+          break;
+        }
+        if (done) {
           break;
         }
 
@@ -366,7 +376,11 @@ export function createJsonStreamDemux(
         }
       }
     } catch (err: any) {
-      if (err?.name !== 'AbortError' && !signal?.aborted) {
+      if (signal?.aborted || err?.name === 'AbortError' || err === 'Aborted') {
+        if (!earlyCompleted) {
+          streamAborted = true;
+        }
+      } else {
         const errDetail = err instanceof Error || err?.name
           ? `${err?.name ?? 'Error'}: ${err?.message ?? String(err)}`
           : String(err);
@@ -416,12 +430,26 @@ export function createJsonStreamDemux(
         }
       }
 
-      if (expectIntent && parsedState) {
+      if (streamAborted) {
+        if (parsedState) {
+          console.log('[JsonDemux] 🛑 Stream abortado antes de completar JSON; descartando intent parcial.');
+        }
+        resolveIntent!(null);
+      } else if (expectIntent && parsedState) {
         const normalizedIntent = normalizeParsedIntent(parsedState, parsedRequirements);
         if (normalizedIntent) {
           console.log('[JsonDemux] 🧭 Estado operativo resuelto:', normalizedIntent);
         }
         resolveIntent!(normalizedIntent);
+      } else if (expectIntent && !streamAborted) {
+        console.log(
+          '[JsonDemux] ⚠️ Stream completado sin bloque "state"; emitiendo intent de respaldo determinista.',
+        );
+        resolveIntent!({
+          purpose: 'fallback',
+          context: '',
+          ...(parsedRequirements ? { requirements: parsedRequirements } : {}),
+        });
       } else {
         resolveIntent!(null);
       }
@@ -620,6 +648,8 @@ export function createJsonStreamDemux(
                 earlyCompletionReason = 'cierre tras chat (turno sin estado operativo)';
                 break;
               }
+            } else {
+              currentKey = null;
             }
             continue;
           }
@@ -633,14 +663,19 @@ export function createJsonStreamDemux(
 
         // Fuera de strings
         if (char === '"') {
-          if (currentKey === 'speech' || currentKey === 'chat') {
-            // Inicio del valor string del campo
+          if (currentKey !== null) {
+            // Inicio del valor string del campo (speech, chat, other, etc.)
             inString = true;
           } else {
             // Inicio de una clave
             readingKey = true;
             keyBuffer = '';
           }
+          continue;
+        }
+
+        if (char === ',' && rootBraceDepth === 1) {
+          currentKey = null;
           continue;
         }
 

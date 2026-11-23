@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  WORKFLOW_ONPAGE_SEARCH_CHOICE_VALUES,
   WORKFLOW_STATE_NAMES,
   WORKFLOW_STATE_STATUSES,
 } from './constants.mjs';
@@ -107,12 +108,36 @@ export const workflowConfigurePayloadSchema = z.object({
   machine: workflowStateMachineSchema,
 });
 
+export const workflowToolOutcomeSchema = z.object({
+  domain: z.enum(['navigate', 'interact', 'analyze']),
+  tool: z.string(),
+  success: z.boolean(),
+  isWriteOnly: z.boolean().optional(),
+});
+
+export const workflowIncomingStateHintSchema = z.object({
+  name: z.string().optional(),
+  status: z.string().optional(),
+  transitionAvailable: z.boolean().optional(),
+  transition: z.string().nullable().optional(),
+});
+
 export const workflowTransitionPayloadSchema = z.object({
   activeName: workflowStateNameSchema.optional(),
-  nextState: workflowStateNameSchema,
+  nextState: workflowStateNameSchema.optional(),
   status: workflowStateStatusSchema.optional(),
   transition: workflowStateNameSchema.nullable().optional(),
   navigationStatus: z.enum(['idle', 'onsearch', 'onpage']).optional(),
+  incomingState: workflowIncomingStateHintSchema.optional(),
+  fallbackWorkflowState: workflowStateNameSchema.optional(),
+  originState: workflowStateNameSchema.nullable().optional(),
+  userText: z.string().optional(),
+  currentUrl: z.string().optional(),
+  hasAssistantOffer: z.boolean().optional(),
+  needsFreshSearch: z.boolean().optional(),
+  pendingOnpageSearchDecision: z.boolean().optional(),
+  onpageSearchChoice: z.enum(WORKFLOW_ONPAGE_SEARCH_CHOICE_VALUES).nullable().optional(),
+  toolOutcome: workflowToolOutcomeSchema.optional(),
 });
 
 export const workflowSyncNavigationPayloadSchema = z.object({
@@ -124,7 +149,14 @@ export const workflowSyncNavigationPayloadSchema = z.object({
 export const workflowPrepareTurnPayloadSchema = z.object({
   sessionId: z.string(),
   userText: z.string(),
+  goal: z.string().optional(),
+  requirements: z.record(z.string(), z.unknown()).optional(),
   navigationStatus: z.enum(['idle', 'onsearch', 'onpage']),
+  currentUrl: z.string().optional(),
+  hasAssistantOffer: z.boolean().optional(),
+  needsFreshSearch: z.boolean().optional(),
+  pendingOnpageSearchDecision: z.boolean().optional(),
+  onpageSearchChoice: z.enum(WORKFLOW_ONPAGE_SEARCH_CHOICE_VALUES).nullable().optional(),
   timestamp: z.number(),
   tabsSummary: z.string().optional(),
   activePageSummary: z.string().optional(),
@@ -135,6 +167,8 @@ export const workflowTurnReadyResultSchema = z.object({
   prompt: z.string(),
   userText: z.string(),
   machine: workflowStateMachineSchema,
+  plannedState: workflowStateNameSchema.optional(),
+  isActionTurn: z.boolean().optional(),
 });
 
 export const workflowErrorSchema = z.object({
@@ -150,6 +184,8 @@ export const workflowBodySchema = z.object({
   turnEventId: z.number().int(),
   pendingTurnPrompt: z.string().optional(),
   pendingTurnUserText: z.string().optional(),
+  pendingTurnPlannedState: workflowStateNameSchema.optional(),
+  pendingTurnIsAction: z.boolean().optional(),
   errorEventId: z.number().int(),
   lastError: workflowErrorSchema.optional(),
 });

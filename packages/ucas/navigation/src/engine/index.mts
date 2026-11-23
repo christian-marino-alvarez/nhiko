@@ -73,6 +73,8 @@ import {
   navigationGetHistorySchema,
   extractDomainFromUrl,
   inferNavigationStatusFromUrl,
+  sanitizeNavigationToolCall,
+  type NavigationTurnGroundingContext,
 } from '../schema.mts';
 
 export class EngineNavigationUca extends BaseNavigationUca {
@@ -1769,16 +1771,34 @@ export class EngineNavigationUca extends BaseNavigationUca {
 
   private buildDeduplicatedSearchQuery(query: string, location?: string, portal?: string): string {
     const base = query.trim();
-    const lowerBase = base.toLowerCase();
+    const normalizeWord = (word: string): string =>
+      word
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+    const seenWords = new Set(
+      base
+        .split(/\s+/)
+        .map(normalizeWord)
+        .filter((word) => word.length > 0),
+    );
     const rawPortal = portal?.trim() ?? '';
     const sanitizedPortal =
       rawPortal && !INVALID_SEARCH_PORTAL_PLACEHOLDERS.includes(rawPortal.toLowerCase())
         ? rawPortal
         : '';
-    const extras = [location?.trim(), sanitizedPortal].filter(
-      (token): token is string => Boolean(token) && !lowerBase.includes(token!.toLowerCase()),
-    );
-    return [base, ...extras].filter(Boolean).join(' ');
+    const extraWords: string[] = [];
+    for (const source of [location?.trim(), sanitizedPortal]) {
+      if (!source) continue;
+      for (const word of source.split(/\s+/)) {
+        const normalized = normalizeWord(word);
+        if (!normalized || seenWords.has(normalized)) continue;
+        seenWords.add(normalized);
+        extraWords.push(word);
+      }
+    }
+    return [base, ...extraWords].filter(Boolean).join(' ');
   }
 
   public override async handleSearch(signal: Signal<NavigationSearchPayload>): Promise<void> {
@@ -2340,15 +2360,29 @@ export class EngineNavigationUca extends BaseNavigationUca {
           tool?: string;
           arguments?: Record<string, unknown>;
           params?: Record<string, unknown>;
+          turnContext?: NavigationTurnGroundingContext;
         }
       | undefined;
 
-    const tool = (payload?.name ?? payload?.tool ?? '').trim();
+    const rawTool = (payload?.name ?? payload?.tool ?? '').trim();
     const callId = payload?.callId;
     const isDuplicate = Boolean(callId && callId === this.body?.lastProcessedCallId);
 
-    if (tool && !isDuplicate && this.body?.isExploring) {
-      const params = payload?.args ?? payload?.arguments ?? payload?.params ?? {};
+    if (rawTool && !isDuplicate && this.body?.isExploring) {
+      const rawParams = payload?.args ?? payload?.arguments ?? payload?.params ?? {};
+      const sanitizedCall = payload?.turnContext
+        ? sanitizeNavigationToolCall(rawTool, rawParams, {
+            ...payload.turnContext,
+            navigationStatus:
+              payload.turnContext.navigationStatus ??
+              inferNavigationStatusFromUrl(this.body?.currentUrl),
+            openTabsUrls: this.getOpenWebTabs(this.body?.openTabs).map(
+              (t) => `${t.title ?? ''} ${t.url}`,
+            ),
+          })
+        : { tool: rawTool, args: rawParams };
+      const tool = sanitizedCall.tool;
+      const params = sanitizedCall.args;
       const isTabOpening = tool === 'open_tab' || tool === 'new_tab' || tool === 'open';
       const isNavigation =
         tool === 'navigate' ||

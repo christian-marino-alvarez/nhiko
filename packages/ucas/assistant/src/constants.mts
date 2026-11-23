@@ -218,19 +218,19 @@ export const DEFAULT_INITIAL_PROMPTS: Record<string, AssistantInitialPromptMessa
 
 export const DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS: Record<string, string> = {
   es: `CONTRATO DE SALIDA (JSON):
-Responde única y estrictamente con JSON válido {"sessionId", "speech", "chat", "state", "requirements", "timestamp"}:
+Responde única y estrictamente con JSON válido {"sessionId", "state", "speech", "chat", "requirements", "timestamp"}:
 - "sessionId": el mismo sessionId recibido en [SESIÓN DE ASISTENTE].
-- "speech": locución oral directa en español, cercana y sin muletillas (14-26 palabras en 2-3 cláusulas con comas para respirar; escribe cifras y precios con dígitos exactos y unidad hablada como "450.000 euros" o "85 metros cuadrados", sin símbolos €, m², % o ª; siglas y unidades habladas, sitios web sin dominio técnico, cero markdown). Cuando "transitionAvailable" sea true hacia "navigate" o "interaction", TERMINANTEMENTE PROHIBIDO hacer preguntas de seguimiento (budget/zona/preferencias): confirma brevemente la acción que ejecutas ahora; cuando ofrezcas resultados o pestañas, resume opciones reales y pregunta qué prefiere hacer el usuario.
-- "chat": texto breve y completo en español alineado con "speech" (1-2 frases legibles para pantalla; obligatorio texto real con palabras, NUNCA "0", números sueltos ni claves JSON).
 - "state": objeto obligatorio {"name", "status", "transitionAvailable", "transition"} resuelto tras evaluar [MAQUINA DE ESTADOS], validar "requirements" y respetar "limits". Pon "transitionAvailable": true cuando ya exista intención accionable, criterios suficientes o cierre de preferencias, y en ese caso indica en "transition" el stateName destino distinto de "name"; si permaneces en "name", pon "transitionAvailable": false y "transition": null.
+- "speech": locución oral directa en español, cercana y sin muletillas (cifras con dígitos exactos y unidad hablada como "450.000 euros" o "85 metros cuadrados", sin símbolos €, m², % o ª; siglas y unidades habladas, cero markdown). Cuando "state.transitionAvailable" sea true hacia "navigate" o "interaction", usa SOLO 1 frase declarativa corta (5-10 palabras, p. ej. "Perfecto, busco pisos de obra nueva en Bilbao."), TERMINANTEMENTE PROHIBIDO hacer preguntas de seguimiento y TERMINANTEMENTE PROHIBIDO mencionar "Google" o "búsqueda en Google" antes de ver resultados; cuando estés en conversación o ya resumiendo resultados reales, usa 14-22 palabras en 2 cláusulas con comas.
+- "chat": texto breve y completo en español alineado con "speech" (1 frase breve en turnos de acción sin preguntas; 1-2 frases legibles en pantalla cuando resumas opciones; obligatorio texto real con palabras, NUNCA "0", números sueltos ni claves JSON).
 - "requirements": objeto obligatorio con todas sus claves canónicas; usa los valores enum canónicos en inglés en "operation", "buildingType", "constructionPhase" y "condition", redacta SIEMPRE todos los valores de texto libre ("propertyTypes", "zones", "mustHave", "dealBreakers", "lifestyleNotes", "commonAmenities", "orientation") estrictamente en español (ej. "piso", NUNCA "apartments" ni palabras en inglés), y usa null en escalares o [] en listas cuando no se haya mencionado (nunca inventes valores).
 - "timestamp": marca de tiempo numérica del turno.`,
   en: `STRUCTURED OUTPUT CONTRACT (JSON):
-Respond strictly with a single valid JSON object {"sessionId", "speech", "chat", "state", "requirements", "timestamp"}:
+Respond strictly with a single valid JSON object {"sessionId", "state", "speech", "chat", "requirements", "timestamp"}:
 - "sessionId": exact sessionId from [SESIÓN DE ASISTENTE].
-- "speech": direct, warm spoken reply in English (12-24 words across two comma-paced sentences, numbers in words, clean site names without technical domain suffixes, zero markdown).
-- "chat": concise 1-2 line visual mirror of "speech" in English with all counts, prices, and floors in digits, no bullet lists, and never echo JSON keys inside the text.
 - "state": required object {"name", "status", "transitionAvailable", "transition"} evaluated against the workflow state machine, validating requirements and respecting limits. Set "transitionAvailable": true when actionable intent, sufficient criteria, or preference completion is reached, and set "transition" to a target stateName different from "name"; otherwise set "transitionAvailable": false and "transition": null.
+- "speech": direct, warm spoken reply in English (numbers in words, clean site names without technical domain suffixes, zero markdown). When "state.transitionAvailable" is true toward "navigate" or "interaction", use ONLY 1 short declarative confirmation sentence (5-10 words), ZERO follow-up questions, and NEVER mention Google before seeing results; otherwise use 12-22 words across two comma-paced clauses.
+- "chat": concise visual mirror of "speech" in English with all counts, prices, and floors in digits, no bullet lists, no questions on action turns toward navigate or interaction, and never echo JSON keys inside the text.
 - "requirements": required object with all canonical keys; use canonical English enum values for "operation", "buildingType", "constructionPhase", and "condition", write free-text values ("propertyTypes", "zones", "mustHave", "dealBreakers", "lifestyleNotes", "orientation") in English (session language), and use null for unmentioned scalars or [] for unmentioned lists (never invent values).
 - "timestamp": numeric Unix timestamp.`,
   de: `STRUKTURIERTES AUSGABEFORMAT (JSON):
@@ -304,7 +304,13 @@ export const SYSTEM_PROMPT_HEADERS: Record<
 
 export const DEFAULT_SETUP_FORMAT_INSTRUCTION = DEFAULT_OUTPUT_FORMAT_INSTRUCTIONS.es;
 
-export { DEFAULT_WORKFLOW_STATES } from '@nhiko/capability-workflow/constants';
+export {
+  DEFAULT_WORKFLOW_STATES,
+  EXPLICIT_EXTERNAL_NAVIGATE_KEYWORDS,
+  EXPLICIT_ANALIZE_INTENT_KEYWORDS,
+  ACTIONABLE_HOUSING_TURN_KEYWORDS,
+  WORKFLOW_KNOWN_PORTAL_BRANDS as ASSISTANT_KNOWN_PORTAL_BRANDS,
+} from '@nhiko/capability-workflow/constants';
 
 export const DEFAULT_ASSISTANT_BODY = {
   status: AssistantStatus.WAITING,
@@ -329,139 +335,13 @@ export const ASSISTANT_PIP_SELECTED_FEEDBACK_INSTRUCTION =
   'INSTRUCCIÓN (EL USUARIO HA SELECCIONADO LA VENTANA FLOTANTE PiP): Habla directo, cercano y de tú a tú sin repetir saludos ni presentaciones largas; haz saber al usuario con naturalidad que has notado que ha seleccionado tu ventana flotante PiP y pregúntale qué quiere hacer ahora (buscar viviendas, revisar la página abierta o ajustar sus criterios). No inventes datos ni finjas páginas no leídas. En "speech" usa 2 cláusulas breves separadas por coma sin dígitos ni símbolos; en "chat", 1 línea clara. Responde únicamente con "speech" y "chat".';
 
 export const ASSISTANT_ACTION_RESULT_FEEDBACK_INSTRUCTION =
-  'INSTRUCCIÓN: Comunica al usuario con tono directo, cercano y de tú a tú los datos exactos recuperados arriba sin inventar cifras ni elementos que no aparezcan en el bloque superior. En "speech" usa 2-3 cláusulas con comas (14-26 palabras), pronuncia todas las cifras, porcentajes y unidades en palabras (euros, euríbor, metro cuadrado, por ciento) y sin markdown ni siglas crudas; en "chat" escribe todas las cantidades, precios y porcentajes en dígitos en 1-2 líneas claras sin viñetas. Responde únicamente con "speech" y "chat".';
+  'INSTRUCCIÓN: Comunica al usuario con tono directo, cercano y de tú a tú los datos exactos recuperados o confirmados arriba sin inventar cifras ni elementos que no aparezcan en el bloque superior. En "speech" usa 2-3 cláusulas con comas (12-24 palabras), sin símbolos (€, m², %) ni markdown; en "chat" escribe todas las cantidades, precios y porcentajes en dígitos en 1-2 líneas claras sin viñetas. Responde únicamente con "speech" y "chat".';
+
+export const ASSISTANT_TOOL_FAILURE_FEEDBACK_INSTRUCTION =
+  'INSTRUCCIÓN (HERRAMIENTA SIN COINCIDENCIA O CON INCIDENCIA): Explica al usuario con honestidad, cercanía y brevedad (1-2 frases naturales) que esa acción o filtro concreto no está disponible directamente en los controles actuales de esta página o dio incidencia, sin inventar cambios, y propón una alternativa práctica real (abrir una promoción visible, usar otro filtro disponible o buscar en otro portal). En "speech" usa 2 cláusulas breves con comas sin símbolos (€, m², %); en "chat", 1 línea clara. Responde únicamente con "speech" y "chat".';
 
 export const ASSISTANT_PENDING_NAVIGATION_WAIT_INSTRUCTION =
   'INSTRUCCIÓN (ESPERA ACTIVA DE CARGA EN NAVEGADOR): El contexto principal ahora mismo es que la página o búsqueda ({target}) sigue cargando y todavía estamos esperando su resultado. Tu respuesta por defecto DEBE ser breve, serena y cercana pidiendo al usuario que espere un momento mientras termina de cargar, indicando si corresponde que anotas lo que acaba de decir ({userText}) para aplicarlo en cuanto cargue — manteniendo SIEMPRE "state": {"name":"navigate","status":"pending","transitionAvailable":false,"transition":null}. ÚNICAMENTE si el usuario está pidiendo de forma clara CANCELAR, ANULAR, PARAR o DEJAR esa búsqueda/carga en curso, emite "state": {"name":"navigate","status":"blocked","transitionAvailable":true,"transition":"speak"} y confirma con naturalidad que cancelas la espera. PROHIBIDO inventar resultados no cargados todavía.';
-
-export const EXPLICIT_EXTERNAL_NAVIGATE_KEYWORDS: readonly string[] = [
-  'google',
-  'buscador',
-  'volver',
-  'atrás',
-  'atras',
-  'página anterior',
-  'pagina anterior',
-  'otro portal',
-  'otra web',
-  'otra página',
-  'otra pagina',
-  'cambia de pestaña',
-  'cambiar de pestaña',
-  'cierra pestaña',
-  'cerrar pestaña',
-  'cerrar la pestaña',
-];
-
-export const EXPLICIT_ANALIZE_INTENT_KEYWORDS: readonly string[] = [
-  'guardado',
-  'guardados',
-  'guardada',
-  'guardadas',
-  'mis pisos',
-  'mis viviendas',
-  'favorito',
-  'favoritos',
-  'favorita',
-  'favoritas',
-  'cita',
-  'citas',
-  'agenda',
-  'agendada',
-  'calendario',
-  'visita',
-  'visitas',
-  'informe',
-  'reporte',
-  'base de datos',
-  'teniamos guardado',
-  'teníamos guardado',
-  'habiamos visto',
-  'habíamos visto',
-  'tasacion',
-  'tasación',
-  'tasar',
-  'hipoteca',
-  'euribor',
-  'euríbor',
-  'financiacion',
-  'financiación',
-  'cuota mensual',
-  'gastos de compra',
-  'impuestos',
-  'itp',
-  'notaria',
-  'notaría',
-  'catastro',
-  'derrama',
-  'derramas',
-  'ite',
-  'macroeconomia',
-  'macroeconomía',
-];
-
-export const ACTIONABLE_HOUSING_TURN_KEYWORDS: readonly string[] = [
-  'busca',
-  'buscar',
-  'busco',
-  'encontrar',
-  'encuentra',
-  'muestra',
-  'muéstrame',
-  'enseña',
-  'enséñame',
-  'ver',
-  'opciones',
-  'mercado',
-  'vamos',
-  'adelante',
-  'entra',
-  'abre',
-  'abrir',
-  'filtra',
-  'filtrar',
-  'filtro',
-  'baja',
-  'scroll',
-  'sube',
-  'piso',
-  'pisos',
-  'vivienda',
-  'viviendas',
-  'casa',
-  'chalet',
-  'obra nueva',
-  'promocion',
-  'promoción',
-  'habitacion',
-  'habitación',
-  'habitaciones',
-  'baño',
-  'baños',
-  'terraza',
-  'garaje',
-  'ascensor',
-  'euro',
-  'euros',
-  'presupuesto',
-  'precio',
-  'barato',
-  'baratos',
-  'caro',
-  'caros',
-  'metros',
-];
-
-export const ASSISTANT_KNOWN_PORTAL_BRANDS: readonly string[] = [
-  'idealista',
-  'fotocasa',
-  'pisos.com',
-  'habitaclia',
-  'yaencontre',
-  'milanuncios',
-  'neinor',
-  'aedas',
-];
 
 export const ASSISTANT_REQUIREMENT_TERM_NORMALIZATION_ES: Record<string, string> = {
   apartment: 'piso',

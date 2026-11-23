@@ -33,7 +33,7 @@
 - Extraído de forma unificada mediante `extractDomCatalogInPage()` tanto en `EngineDom` como en `ShardDom` (con priorización espacial por viewport al hacer scroll `window.scrollY > 120`, manteniendo siempre `h1` en cabeza y excluyendo ruido de navegación chrome), estructurando en cada página web activa:
   - `clickable`: Objetos `{ text?, selector?, role? }` de botones, enlaces, chips y acordeones/tabs (`details > summary`, `[aria-expanded]`, `[role="tab"]`) pulsables (`click_element`).
   - `fillable`: Objetos `{ label?, placeholder?, selector? }` de inputs y textareas para escribir (`fill_input`, con soporte de `<label for>`, `<fieldset> legend`, `aria-label` y parámetro opcional `submit: boolean`).
-  - `filters`: Objetos `{ label?, type?, options? }` de filtros inmobiliarios disponibles (chips como `obra nueva`/`alquilar`/`comprar`, selects con `options`, checkboxes y radios detectados).
+  - `filters`: Objetos `{ label?, type?, options? }` de filtros inmobiliarios HTML5 acotados (omitidos en SERP `search-results`; agrupando checkboxes/radios por `<fieldset>`/`legend` o sección de filtro en `checkbox-group`/`radio-group`, más selects y chips inmobiliarios).
   - `forms`: Campos y formularios visibles (`id`, `name`, `type`, `label`, `placeholder`, `value`, `options`).
   - `links`: Enlaces visibles (`<a href>`) con su texto y `href`.
   - `images`: Imágenes visibles con su `alt` y `src`.
@@ -49,7 +49,7 @@
   1. `click_element`: Hacer clic en botones, enlaces o chips por texto visible o selector (`inputSchema` requiere `text`).
   2. `fill_input`: Rellenar campos de texto como localidad, precio o habitaciones (`inputSchema` requiere `value`).
   3. `select_option`: Elegir opciones en menús desplegables (`inputSchema` requiere `value`).
-  4. `filter_page`: Aplicar filtros inmobiliarios (tipo de vivienda, precio, habitaciones, zona).
+  4. `filter_page`: Aplicar filtros inmobiliarios (`propertyType`, `location`, `minPrice`, `maxPrice`, `minRooms`, `minBathrooms`, `features`) sobre checkboxes, radios, labels, chips y enlaces dentro de contenedores HTML5 de filtrado en el portal activo.
   5. `inspect_page`: Extraer resumen estructurado de controles interactivos y listados visibles.
 - Tanto `EngineDom` como `ShardDom` filtran `assistant.call` mediante `parseDomAssistantCall` (ignorando herramientas ajenas como `search`/`navigate`) y deduplican por `callId` (`lastProcessedCallId` -> `pendingAssistantAction`) bajo Single Return y 1 Handler = 1 Pulso.
 - `ShardDom` deduplica las publicaciones de `dom.actions` usando `buildDomCatalogSignature` (`lastCatalogSignature`) para evitar emisiones repetidas tras mutaciones cosméticas sin cambios reales.

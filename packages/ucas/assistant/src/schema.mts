@@ -275,20 +275,20 @@ export const persistedAssistantMemorySchema = z.object({
 
 export const assistantResponseSchema = z.object({
   sessionId: z.string().describe('Identificador de la sesión activa del asistente'),
-  // ⚠️ CRÍTICO: speech antes de chat para streaming instantáneo con Piper VITS
+  // ⚠️ CRÍTICO: state antes de speech para decidir transición antes de hablar y emitir confirmación breve sin preguntas en turnos de acción; speech sigue antes de chat para streaming instantáneo con Piper VITS
+  state: workflowStateTurnSchema.describe(
+    'Estado seleccionado tras evaluar [MAQUINA DE ESTADOS], validar requirements y respetar limits',
+  ),
   speech: z
     .string()
     .describe(
-      'Habla oral natural en una o dos oraciones con grupos fónicos separados por comas, cifras en letras y sin paréntesis ni sintaxis visual',
+      'Habla oral natural sin sintaxis visual ni paréntesis: si state.transitionAvailable es true hacia navigate o interaction, responde SOLO con 1 frase breve declarativa (5-10 palabras) confirmando la acción sin preguntas y sin mencionar Google; si no, 1-2 oraciones con grupos fónicos separados por comas',
     ),
   chat: z
     .string()
     .describe(
-      'Resumen visual cercano de una o dos frases claras con cifras normales, sin viñetas ni informes técnicos',
+      'Resumen visual cercano alineado con speech y cifras normales, sin viñetas ni informes técnicos; sin preguntas si state.transitionAvailable es true hacia navigate o interaction',
     ),
-  state: workflowStateTurnSchema.describe(
-    'Estado seleccionado tras evaluar [MAQUINA DE ESTADOS], validar requirements y respetar limits',
-  ),
   requirements: z
     .object({
       operation: z.enum(['buy', 'rent', 'new_build', 'investment']).nullable(),
@@ -394,17 +394,17 @@ export function buildAssistantResponseJsonSchema(
         type: 'string',
         description: 'El mismo sessionId recibido en [SESIÓN DE ASISTENTE]',
       },
+      state: stateObjectSchema,
       speech: {
         type: 'string',
         description:
-          'Locución oral directa y cercana en primera persona (14-26 palabras en 2-3 cláusulas con comas, sin saludos huecos ni markdown; escribe precios y medidas con dígitos exactos y unidad hablada como "450.000 euros", sin símbolos €, m² ni %)',
+          'Locución oral directa en español sin markdown ni símbolos (€, m², %; escribe dígitos + unidad hablada como "450.000 euros"). Si state.transitionAvailable es true hacia "navigate" o "interaction", usa SOLO 1 frase breve declarativa (5-10 palabras) confirmando la acción actual, SIN preguntas ni mencionar Google; si no, 14-22 palabras en 2 cláusulas con comas',
       },
       chat: {
         type: 'string',
         description:
-          'Texto visual breve en español en 1-2 frases alineado con speech para mostrar en pantalla (siempre palabras reales, nunca "0" ni números sueltos)',
+          'Texto visual breve en español alineado con speech para mostrar en pantalla (siempre palabras reales, nunca "0" ni números sueltos; sin preguntas si state.transitionAvailable es true hacia navigate o interaction)',
       },
-      state: stateObjectSchema,
       requirements: {
         type: 'object',
         description:
@@ -609,7 +609,7 @@ export function buildAssistantResponseJsonSchema(
         description: 'Marca de tiempo numérica del turno',
       },
     },
-    required: ['sessionId', 'speech', 'chat', 'state', 'requirements', 'timestamp'],
+    required: ['sessionId', 'state', 'speech', 'chat', 'requirements', 'timestamp'],
     additionalProperties: false,
   };
 }

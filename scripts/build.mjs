@@ -7,6 +7,88 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const outdir = join(root, 'dist');
 
+async function loadEnvVars(envPath) {
+  const vars = {};
+  if (!existsSync(envPath)) {
+    return vars;
+  }
+  const raw = await readFile(envPath, 'utf8');
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eqIdx = trimmed.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = trimmed.slice(0, eqIdx).trim();
+    let val = trimmed.slice(eqIdx + 1).trim();
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1);
+    }
+    vars[key] = val;
+  }
+  return vars;
+}
+
+const fileEnv = await loadEnvVars(join(root, '.env'));
+const getEnv = (name) => process.env[name] ?? fileEnv[name] ?? '';
+
+const firebaseApiKey = getEnv('NHIKO_FIREBASE_API_KEY');
+const firebaseProjectId = getEnv('NHIKO_FIREBASE_PROJECT_ID');
+const firebaseAppId = getEnv('NHIKO_FIREBASE_APP_ID');
+const hasFirebaseBuildConfig = Boolean(firebaseApiKey && firebaseProjectId && firebaseAppId);
+
+const firebaseBuildConfig = hasFirebaseBuildConfig
+  ? {
+      firebaseConfig: {
+        apiKey: firebaseApiKey,
+        ...(getEnv('NHIKO_FIREBASE_AUTH_DOMAIN')
+          ? { authDomain: getEnv('NHIKO_FIREBASE_AUTH_DOMAIN') }
+          : {}),
+        projectId: firebaseProjectId,
+        ...(getEnv('NHIKO_FIREBASE_STORAGE_BUCKET')
+          ? { storageBucket: getEnv('NHIKO_FIREBASE_STORAGE_BUCKET') }
+          : {}),
+        ...(getEnv('NHIKO_FIREBASE_MESSAGING_SENDER_ID')
+          ? { messagingSenderId: getEnv('NHIKO_FIREBASE_MESSAGING_SENDER_ID') }
+          : {}),
+        appId: firebaseAppId,
+        ...(getEnv('NHIKO_FIREBASE_MEASUREMENT_ID')
+          ? { measurementId: getEnv('NHIKO_FIREBASE_MEASUREMENT_ID') }
+          : {}),
+      },
+      backend:
+        getEnv('NHIKO_FIREBASE_BACKEND') === 'agent-platform' ? 'agent-platform' : 'google-ai',
+      appCheck: {
+        mode: ['none', 'debug', 'custom'].includes(getEnv('NHIKO_FIREBASE_APP_CHECK_MODE'))
+          ? getEnv('NHIKO_FIREBASE_APP_CHECK_MODE')
+          : 'none',
+        ...(getEnv('NHIKO_FIREBASE_APP_CHECK_DEBUG_TOKEN')
+          ? {
+              debugToken:
+                getEnv('NHIKO_FIREBASE_APP_CHECK_DEBUG_TOKEN') === 'true'
+                  ? true
+                  : getEnv('NHIKO_FIREBASE_APP_CHECK_DEBUG_TOKEN'),
+            }
+          : {}),
+        ...(getEnv('NHIKO_FIREBASE_APP_CHECK_ENDPOINT')
+          ? { tokenEndpoint: getEnv('NHIKO_FIREBASE_APP_CHECK_ENDPOINT') }
+          : {}),
+      },
+      defaultModel: getEnv('NHIKO_FIREBASE_MODEL') || 'gemini-3.8-flash',
+      fastModel: getEnv('NHIKO_FIREBASE_FAST_MODEL') || 'gemini-3.5-flash-lite',
+      defaultMode: [
+        'prefer_on_device',
+        'only_on_device',
+        'only_in_cloud',
+        'prefer_in_cloud',
+      ].includes(getEnv('NHIKO_FIREBASE_INFERENCE_MODE'))
+        ? getEnv('NHIKO_FIREBASE_INFERENCE_MODE')
+        : 'prefer_on_device',
+    }
+  : null;
+
 const watch = process.argv.includes('--watch');
 const entry = (path) => join(root, path);
 
@@ -209,6 +291,8 @@ const common = {
 
   define: {
     __ALL_OFFSCREEN_REASONS__: JSON.stringify(offscreenReasons),
+    __NHIKO_FIREBASE_BUILD_CONFIG__: JSON.stringify(firebaseBuildConfig),
+    __NHIKO_FIREBASE_ENABLED__: JSON.stringify(hasFirebaseBuildConfig),
   },
 
   sourcemap: true,

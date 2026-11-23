@@ -31,7 +31,13 @@ export function createHearingLlmPromptTransform(
         const userText = chunk.accumulated || chunk.delta || '';
         const trimmedUserText = userText.trim();
         const abortedPrefix = options.getAbortedPrefix()?.trim();
-        const mergedUserText = abortedPrefix
+        const shouldPrependPrefix = Boolean(
+          abortedPrefix &&
+            trimmedUserText &&
+            !trimmedUserText.toLowerCase().startsWith(abortedPrefix.toLowerCase()) &&
+            !abortedPrefix.toLowerCase().includes(trimmedUserText.toLowerCase()),
+        );
+        const mergedUserText = shouldPrependPrefix
           ? `${abortedPrefix} ${trimmedUserText}`.trim()
           : userText;
         options.onFinalizeUserTurn(mergedUserText);

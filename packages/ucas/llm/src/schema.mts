@@ -193,6 +193,9 @@ export const llmResponseResultSchema = z.object({
   text: z.string(),
   status: z.literal('complete'),
   usage: llmTokenUsageSchema.optional(),
+  inferenceSource: z.enum(['on_device', 'in_cloud']).optional(),
+  driver: llmDriverSchema.optional(),
+  model: z.string().optional(),
 });
 
 export const llmStreamResultSchema = z.object({
@@ -205,6 +208,8 @@ export const llmStreamedResultSchema = z.object({
   stream: z.custom<ReadableStream<string>>(),
   speechStream: z.custom<ReadableStream<string>>().optional(),
   chatStream: z.custom<ReadableStream<string>>().optional(),
+  inferenceSource: z.enum(['on_device', 'in_cloud']).optional(),
+  driver: llmDriverSchema.optional(),
 });
 
 export const llmIntentResultSchema = z.object({

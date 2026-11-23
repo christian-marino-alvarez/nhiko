@@ -684,8 +684,18 @@ export class EngineDom extends Dom {
               minPrice: number | null;
               maxPrice: number | null;
               minRooms: number | null;
+              minBathrooms: number | null;
+              features: string[];
             }) => {
               const applied: Record<string, unknown> = {};
+              const normalizeText = (raw: string | null | undefined): string =>
+                (raw || '')
+                  .normalize('NFD')
+                  .replace(/[\u0300-\u036f]/g, '')
+                  .replace(/\s+/g, ' ')
+                  .toLowerCase()
+                  .trim();
+
               const setNativeValue = (el: HTMLInputElement, val: string) => {
                 el.focus();
                 const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
@@ -696,6 +706,73 @@ export class EngineDom extends Dom {
                 }
                 el.dispatchEvent(new Event('input', { bubbles: true }));
                 el.dispatchEvent(new Event('change', { bubbles: true }));
+              };
+
+              const filterContainers = Array.from(
+                document.querySelectorAll<HTMLElement>(
+                  'form, aside, [role="complementary"], [class*="filter" i], [id*="filter" i], [role="dialog"]',
+                ),
+              );
+              const filterControls: HTMLElement[] = (
+                filterContainers.length > 0
+                  ? filterContainers.flatMap((root) =>
+                      Array.from(
+                        root.querySelectorAll<HTMLElement>(
+                          'label, input[type="checkbox"], input[type="radio"], button, [role="button"], [role="checkbox"], [class*="chip"], [class*="tag"], a',
+                        ),
+                      ),
+                    )
+                  : Array.from(
+                      document.querySelectorAll<HTMLElement>(
+                        'label, input[type="checkbox"], input[type="radio"], button, [role="button"], [role="checkbox"], [class*="chip"], [class*="tag"]',
+                      ),
+                    )
+              ).filter((el) => {
+                const style = window.getComputedStyle(el);
+                const rect = el.getBoundingClientRect();
+                return (
+                  style.display !== 'none' &&
+                  style.visibility !== 'hidden' &&
+                  rect.width > 0 &&
+                  rect.height > 0 &&
+                  !el.closest('article, [class*="item-card"], [data-testid*="listing"], header')
+                );
+              });
+
+              const getControlLabel = (el: HTMLElement): string => {
+                let text = '';
+                if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) {
+                  const id = el.id ? CSS.escape(el.id) : '';
+                  const forLabel = id ? document.querySelector(`label[for="${id}"]`) : null;
+                  const wrapLabel = el.closest('label');
+                  text = forLabel?.textContent || wrapLabel?.textContent || el.getAttribute('aria-label') || el.value || '';
+                } else {
+                  text = el.textContent || el.getAttribute('aria-label') || '';
+                }
+                return normalizeText(text);
+              };
+
+              const getGroupContext = (el: HTMLElement): string =>
+                normalizeText(
+                  el
+                    .closest('fieldset, [role="group"], [class*="filter" i], section')
+                    ?.querySelector('legend, h2, h3, h4, h5, [class*="title" i], [class*="heading" i], [class*="label" i]')
+                    ?.textContent,
+                );
+
+              const activateControl = (el: HTMLElement) => {
+                if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) {
+                  if (!el.checked) {
+                    el.click();
+                  }
+                } else {
+                  const nestedInput = el.querySelector<HTMLInputElement>('input[type="checkbox"], input[type="radio"]');
+                  if (nestedInput && !nestedInput.checked) {
+                    nestedInput.click();
+                  } else if (!nestedInput) {
+                    el.click();
+                  }
+                }
               };
 
               if (filterData.location) {
@@ -711,15 +788,14 @@ export class EngineDom extends Dom {
               }
 
               if (filterData.propertyType) {
-                const typeTarget = filterData.propertyType.trim().toLowerCase();
-                const buttons = Array.from(
-                  document.querySelectorAll<HTMLElement>(
-                    'button, [role="button"], [role="tab"], [class*="chip"], [class*="tag"], [data-testid*="property-type"]'
-                  )
-                );
-                const foundBtn = buttons.find((b) => (b.textContent || '').toLowerCase().includes(typeTarget));
-                if (foundBtn) {
-                  foundBtn.click();
+                const typeTarget = normalizeText(filterData.propertyType);
+                const stemmedTarget = typeTarget.replace(/s$/, '');
+                const foundControl = filterControls.find((ctrl) => {
+                  const lbl = getControlLabel(ctrl);
+                  return Boolean(lbl) && (lbl.includes(typeTarget) || (stemmedTarget.length >= 4 && lbl.includes(stemmedTarget)));
+                });
+                if (foundControl) {
+                  activateControl(foundControl);
                   applied.propertyType = filterData.propertyType;
                 }
               }
@@ -747,21 +823,61 @@ export class EngineDom extends Dom {
               }
 
               if (typeof filterData.minRooms === 'number') {
-                const roomButtons = Array.from(
-                  document.querySelectorAll<HTMLElement>('button, [role="button"], [class*="chip"]')
-                );
-                const roomBtn = roomButtons.find((b) => {
-                  const txt = (b.textContent || '').toLowerCase();
-                  return (
-                    txt.includes(`${filterData.minRooms}+`) ||
-                    txt.includes(`${filterData.minRooms} hab`) ||
-                    txt.includes(`${filterData.minRooms} dorm`) ||
-                    txt.includes(`${filterData.minRooms} o más`)
-                  );
+                const n = filterData.minRooms;
+                const roomControl = filterControls.find((ctrl) => {
+                  const lbl = getControlLabel(ctrl);
+                  const grp = getGroupContext(ctrl);
+                  const isNumericMatch =
+                    lbl === String(n) ||
+                    lbl === `${n}+` ||
+                    lbl === `${n} o mas` ||
+                    new RegExp(`\\b${n}(?:\\s*\\+)?\\s*(?:hab|dorm|cuart)`).test(lbl);
+                  const isRoomGroup = !grp || grp.includes('hab') || grp.includes('dorm');
+                  return isNumericMatch && (lbl.includes('hab') || lbl.includes('dorm') || isRoomGroup);
                 });
-                if (roomBtn) {
-                  roomBtn.click();
-                  applied.minRooms = filterData.minRooms;
+                if (roomControl) {
+                  activateControl(roomControl);
+                  applied.minRooms = n;
+                }
+              }
+
+              if (typeof filterData.minBathrooms === 'number') {
+                const b = filterData.minBathrooms;
+                const bathControl = filterControls.find((ctrl) => {
+                  const lbl = getControlLabel(ctrl);
+                  const grp = getGroupContext(ctrl);
+                  const isNumericMatch =
+                    lbl === String(b) ||
+                    lbl === `${b}+` ||
+                    lbl === `${b} o mas` ||
+                    new RegExp(`\\b${b}(?:\\s*\\+)?\\s*ban`).test(lbl);
+                  const isBathGroup = !grp || grp.includes('ban');
+                  return isNumericMatch && (lbl.includes('ban') || isBathGroup);
+                });
+                if (bathControl) {
+                  activateControl(bathControl);
+                  applied.minBathrooms = b;
+                }
+              }
+
+              if (Array.isArray(filterData.features) && filterData.features.length > 0) {
+                const matchedFeatures: string[] = [];
+                for (const rawFeature of filterData.features) {
+                  const normFeature = normalizeText(rawFeature);
+                  const aliases = normFeature.includes('garaj')
+                    ? ['plaza de garaje', 'garaje', 'parking']
+                    : [normFeature];
+                  const featControl = filterControls.find((ctrl) => {
+                    const lbl = getControlLabel(ctrl);
+                    return lbl.length <= 45 && aliases.some((alias) => lbl.includes(alias));
+                  });
+                  if (featControl) {
+                    activateControl(featControl);
+                    matchedFeatures.push(rawFeature);
+                  }
+                }
+                if (matchedFeatures.length > 0) {
+                  applied.features = matchedFeatures;
                 }
               }
 
@@ -778,6 +894,8 @@ export class EngineDom extends Dom {
                 minPrice: typeof input.minPrice === 'number' ? input.minPrice : null,
                 maxPrice: typeof input.maxPrice === 'number' ? input.maxPrice : null,
                 minRooms: typeof input.minRooms === 'number' ? input.minRooms : null,
+                minBathrooms: typeof input.minBathrooms === 'number' ? input.minBathrooms : null,
+                features: Array.isArray(input.features) ? input.features : [],
               },
             ],
           });
@@ -796,6 +914,8 @@ export class EngineDom extends Dom {
                 minPrice: input.minPrice,
                 maxPrice: input.maxPrice,
                 minRooms: input.minRooms,
+                minBathrooms: input.minBathrooms,
+                features: input.features,
               },
               Boolean(execResult?.success),
               tabId,

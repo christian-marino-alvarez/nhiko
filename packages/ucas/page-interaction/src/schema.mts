@@ -64,6 +64,64 @@ export const pageInteractionBodySchema = z.object({
   errorEventId: z.number().int(),
 });
 
+export function sanitizePageInteractionFilterPayload(
+  payload: Record<string, unknown>,
+  requirements?: Record<string, unknown>,
+): Record<string, unknown> {
+  const cleanedArgs: Record<string, unknown> = { ...payload };
+  const req = requirements ?? {};
+  const positiveKeys = [
+    'minPrice',
+    'maxPrice',
+    'minRooms',
+    'minBathrooms',
+    'minAreaM2',
+    'minFloor',
+  ];
+
+  for (const key of positiveKeys) {
+    const rawVal = cleanedArgs[key];
+    if (
+      rawVal === null ||
+      (typeof rawVal === 'number' && (!Number.isFinite(rawVal) || rawVal <= 0))
+    ) {
+      delete cleanedArgs[key];
+    }
+  }
+
+  const argMin = typeof cleanedArgs.minPrice === 'number' ? cleanedArgs.minPrice : NaN;
+  const argMax = typeof cleanedArgs.maxPrice === 'number' ? cleanedArgs.maxPrice : NaN;
+  const reqMin = typeof req.minPrice === 'number' && req.minPrice > 0 ? req.minPrice : 0;
+  if (Number.isFinite(argMin) && Number.isFinite(argMax) && argMin >= argMax) {
+    if (!(reqMin > 0 && reqMin === argMin)) {
+      delete cleanedArgs.minPrice;
+    }
+  }
+
+  const reqMax = typeof req.maxPrice === 'number' && req.maxPrice > 0 ? req.maxPrice : 0;
+  const effectiveMax = Number.isFinite(argMax) && argMax > 0 ? argMax : reqMax;
+  if (cleanedArgs.operation === 'rent' && req.operation !== 'rent') {
+    if (req.operation === 'buy' || effectiveMax >= 50000) {
+      cleanedArgs.operation = 'buy';
+    } else {
+      delete cleanedArgs.operation;
+    }
+  }
+
+  if (Array.isArray(cleanedArgs.features)) {
+    const cleanFeatures = cleanedArgs.features
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .map((item) => item.trim());
+    if (cleanFeatures.length > 0) {
+      cleanedArgs.features = cleanFeatures;
+    } else {
+      delete cleanedArgs.features;
+    }
+  }
+
+  return cleanedArgs;
+}
+
 export {
   clickInputSchema,
   fillInputSchema,

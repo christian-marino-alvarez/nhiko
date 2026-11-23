@@ -9,6 +9,7 @@ import {
   USER_DATA_UCA_ID,
   DEFAULT_USER_DATA_BODY,
   USER_DATA_REQUIREMENTS_KEY,
+  USER_DATA_PROFILE_KEY,
   USER_DATA_PROPERTIES_INDEX_KEY,
   USER_DATA_PROPERTY_DETAIL_PREFIX,
   USER_DATA_APPOINTMENTS_KEY,
@@ -23,6 +24,7 @@ import {
 } from './constants.mts';
 import {
   saveRequirementsInputSchema,
+  saveUserProfileInputSchema,
   savePropertyInputSchema,
   ingestListingsInputSchema,
   queryPropertiesInputSchema,
@@ -46,6 +48,7 @@ import {
   DataType,
   type UserDataBody,
   type UserRequirements,
+  type UserProfile,
   type UserPropertySummary,
   type UserPropertyDetail,
   type UserAppointment,
@@ -68,6 +71,7 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
     },
     reactTo: [
       SignalType.SAVE_REQUIREMENTS,
+      SignalType.SAVE_USER_DATA,
       SignalType.GET_REQUIREMENTS,
       SignalType.SAVE_PROPERTY,
       SignalType.INGEST_LISTINGS,
@@ -88,6 +92,13 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
         schema: saveRequirementsInputSchema,
         handler: BaseUserDataUca.prototype.handleSaveRequirements as any,
         description: 'Guardar o actualizar requisitos de búsqueda inmobiliaria del usuario',
+      },
+      {
+        signal: SignalType.SAVE_USER_DATA,
+        type: DataType.SAVE_USER_DATA_PAYLOAD,
+        schema: saveUserProfileInputSchema,
+        handler: BaseUserDataUca.prototype.handleSaveUserData as any,
+        description: 'Guardar o actualizar datos de perfil/contacto y notas personales del usuario',
       },
       {
         signal: SignalType.GET_REQUIREMENTS,
@@ -210,12 +221,14 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
     try {
       const entries = (await storage.getMultiple<Record<string, unknown>>([
         USER_DATA_REQUIREMENTS_KEY,
+        USER_DATA_PROFILE_KEY,
         USER_DATA_PROPERTIES_INDEX_KEY,
         USER_DATA_APPOINTMENTS_KEY,
         USER_DATA_FAVORITE_PAGES_KEY,
         USER_DATA_ADVISOR_KNOWLEDGE_KEY,
       ])) as Record<string, unknown>;
       const rawReq = entries[USER_DATA_REQUIREMENTS_KEY] as UserRequirements | undefined;
+      const rawProfile = entries[USER_DATA_PROFILE_KEY] as UserProfile | undefined;
       const rawProps = entries[USER_DATA_PROPERTIES_INDEX_KEY] as UserPropertySummary[] | undefined;
       const rawAppts = entries[USER_DATA_APPOINTMENTS_KEY] as UserAppointment[] | undefined;
       const rawFavs = entries[USER_DATA_FAVORITE_PAGES_KEY] as UserFavoritePage[] | undefined;
@@ -232,6 +245,7 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
       this.updateDisposition({
         hydrated: true,
         requirements: rawReq ?? null,
+        userProfile: rawProfile ?? null,
         propertiesIndex: Array.isArray(rawProps) ? rawProps : [],
         appointments: Array.isArray(rawAppts) ? rawAppts : [],
         favoritePages: Array.isArray(rawFavs) ? rawFavs : [],
@@ -1084,6 +1098,42 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
     }
   }
 
+  public handleSaveUserData(signal: Signal): void {
+    const parsed = saveUserProfileInputSchema.safeParse(this.extractPayload(signal?.value) ?? {});
+    if (!parsed.success) {
+      this.emitValidationOrStorageError('save_user_data', parsed.error.message);
+    } else {
+      const input = parsed.data;
+      const now = Date.now();
+      const prev = this.body?.userProfile ?? null;
+      const nextProfile: UserProfile = {
+        ...(input.name?.trim() ? { name: input.name.trim() } : prev?.name ? { name: prev.name } : {}),
+        ...(input.phone?.trim() ? { phone: input.phone.trim() } : prev?.phone ? { phone: prev.phone } : {}),
+        ...(input.email?.trim() ? { email: input.email.trim() } : prev?.email ? { email: prev.email } : {}),
+        ...(input.notes?.trim() ? { notes: input.notes.trim() } : prev?.notes ? { notes: prev.notes } : {}),
+        updatedAt: now,
+      };
+      void storage.set(USER_DATA_PROFILE_KEY, nextProfile).catch(() => {});
+
+      const result: UserDataResult = {
+        operation: 'save_user_data',
+        callId: input.callId,
+        isQuery: false,
+        count: 1,
+        summaryText: 'Datos personales del usuario guardados en almacenamiento local.',
+        data: { profile: nextProfile },
+        timestamp: now,
+      };
+
+      this.updateDisposition({
+        userProfile: nextProfile,
+        ...(input.callId ? { lastProcessedCallId: input.callId } : {}),
+        lastResult: result,
+        resultEventId: (this.body?.resultEventId ?? 0) + 1,
+      });
+    }
+  }
+
   public handleToolCall(signal: Signal): void {
     const raw = (this.extractPayload(signal?.value) ?? {}) as {
       callId?: string;
@@ -1099,6 +1149,8 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
     if (!isDuplicate && toolName) {
       if (toolName === 'save_requirements') {
         this.handleSaveRequirements({ ...signal, value: args });
+      } else if (toolName === 'save_user_data') {
+        this.handleSaveUserData({ ...signal, value: args });
       } else if (toolName === 'get_requirements') {
         this.handleGetRequirements({ ...signal, value: args });
       } else if (toolName === 'save_property') {

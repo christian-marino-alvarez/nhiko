@@ -28,6 +28,7 @@ export const DataType = {
 
 export const WORKFLOW_STATE_NAMES = ['analize', 'speak', 'navigate', 'interaction'] as const;
 export const WORKFLOW_STATE_STATUSES = ['pending', 'ready', 'done', 'blocked'] as const;
+export const WORKFLOW_ONPAGE_SEARCH_CHOICE_VALUES = ['new_tab', 'replace', 'filter'] as const;
 
 export const DEFAULT_WORKFLOW_STATES = {
   analize: {
@@ -134,4 +135,195 @@ export const DEFAULT_WORKFLOW_BODY = {
   transitionEventId: 0,
   turnEventId: 0,
   errorEventId: 0,
+};
+
+export const EXPLICIT_EXTERNAL_NAVIGATE_KEYWORDS: readonly string[] = [
+  'google',
+  'buscador',
+  'volver',
+  'atrás',
+  'atras',
+  'página anterior',
+  'pagina anterior',
+  'otro portal',
+  'otra web',
+  'otra página',
+  'otra pagina',
+  'cambia de pestaña',
+  'cambiar de pestaña',
+  'cierra pestaña',
+  'cerrar pestaña',
+  'cerrar la pestaña',
+];
+
+export const EXPLICIT_ANALIZE_INTENT_KEYWORDS: readonly string[] = [
+  'guardado',
+  'guardados',
+  'guardada',
+  'guardadas',
+  'mis pisos',
+  'mis viviendas',
+  'favorito',
+  'favoritos',
+  'favorita',
+  'favoritas',
+  'cita',
+  'citas',
+  'agenda',
+  'agendada',
+  'calendario',
+  'visita',
+  'visitas',
+  'informe',
+  'reporte',
+  'base de datos',
+  'teniamos guardado',
+  'teníamos guardado',
+  'habiamos visto',
+  'habíamos visto',
+  'tasacion',
+  'tasación',
+  'tasar',
+  'hipoteca',
+  'euribor',
+  'euríbor',
+  'financiacion',
+  'financiación',
+  'cuota mensual',
+  'gastos de compra',
+  'impuestos',
+  'itp',
+  'notaria',
+  'notaría',
+  'catastro',
+  'derrama',
+  'derramas',
+  'ite',
+  'macroeconomia',
+  'macroeconomía',
+];
+
+export const ACTIONABLE_HOUSING_TURN_KEYWORDS: readonly string[] = [
+  'busca',
+  'buscar',
+  'busco',
+  'encontrar',
+  'encuentra',
+  'muestra',
+  'muéstrame',
+  'enseña',
+  'enséñame',
+  'ver',
+  'opciones',
+  'mercado',
+  'vamos',
+  'adelante',
+  'entra',
+  'entrar',
+  'abre',
+  'abrir',
+  'filtra',
+  'filtrar',
+  'filtro',
+  'baja',
+  'scroll',
+  'sube',
+  'ordena',
+  'ordenar',
+  'guarda este',
+  'guardar este',
+  'piso',
+  'pisos',
+  'vivienda',
+  'viviendas',
+  'casa',
+  'chalet',
+  'ático',
+  'atico',
+  'dúplex',
+  'duplex',
+  'obra nueva',
+  'promocion',
+  'promoción',
+  'habitacion',
+  'habitación',
+  'habitaciones',
+  'dormitorio',
+  'dormitorios',
+  'baño',
+  'baños',
+  'terraza',
+  'garaje',
+  'ascensor',
+  'piscina',
+  'trastero',
+  'euro',
+  'euros',
+  'presupuesto',
+  'precio',
+  'barato',
+  'baratos',
+  'caro',
+  'caros',
+  'metros',
+];
+
+export const WORKFLOW_KNOWN_PORTAL_BRANDS: readonly string[] = [
+  'idealista',
+  'fotocasa',
+  'pisos.com',
+  'habitaclia',
+  'yaencontre',
+  'milanuncios',
+  'neinor',
+  'aedas',
+];
+
+export const WORKFLOW_CONVERSATIONAL_QUESTION_PREFIXES: readonly string[] = [
+  'que opinas',
+  'qué opinas',
+  'como funciona',
+  'cómo funciona',
+  'explicame',
+  'explícame',
+  'por que ',
+  'por qué ',
+  'que diferencia',
+  'qué diferencia',
+  'me recomiendas',
+  'que consejo',
+  'qué consejo',
+];
+
+export const WORKFLOW_ACTION_CONFIRMATION_WORDS: readonly string[] = [
+  'si',
+  'sí',
+  'vale',
+  'ok',
+  'perfecto',
+  'adelante',
+  'dale',
+  'hazlo',
+  'venga',
+  'claro',
+  'vamos',
+];
+
+export const WORKFLOW_PLANNED_ACTION_DIRECTIVE_TEMPLATE =
+  '[DECISIÓN DETERMINISTA DE WORKFLOW]: Estado operativo resuelto="{targetState}". Emite "state": {"name":"{currentState}","status":"ready","transitionAvailable":true,"transition":"{targetState}"} y en "speech" responde SOLO con 1 frase declarativa breve (5-10 palabras) confirmando la acción sin hacer preguntas.';
+
+export const WORKFLOW_ONPAGE_SEARCH_CHOICE_DIRECTIVE =
+  '[DECISIÓN DETERMINISTA DE WORKFLOW]: El usuario ha cambiado o añadido criterios estando en una página activa ("onpage"). Permanece en "speak" ("transitionAvailable": false, "transition": null) y en "speech" pregúntale con naturalidad en 1 frase breve si prefiere: hacer una nueva búsqueda en una pestaña nueva manteniendo esta, buscarlo aquí mismo reemplazando esta página, o aplicar filtros directamente en la página.';
+
+export const DEFAULT_WORKFLOW_DISPATCH_INSTRUCTIONS: Record<
+  'analize' | 'speak' | 'navigate' | 'interaction',
+  string
+> = {
+  navigate:
+    'Workflow state NAVIGATE: If context.needsFreshSearch is true, you MUST choose "search" using the current requirements (set newTab: true if context.searchTabMode is "new_tab", or newTab: false if context.searchTabMode is "replace"); NEVER choose "navigate" to stale links from a previous search. Only when context.needsFreshSearch is not true and navigationStatus is "onsearch" with matching visibleLinks, choose "navigate" (or "open_tab" to compare options) using that EXACT full url from visibleLinks without truncating its path to homepage. Choose "focus" or "close_tab" to switch or close an existing open tab.',
+  interaction:
+    'Workflow state INTERACTION: Choose one of click_element (click a visible link, button, or listing), fill_input (type into a visible field), select_option (pick an option), filter_page (apply property filters: pass minRooms, minBathrooms, maxPrice, propertyType, features such as ["terraza","garaje"] when matching filters/requirements exist; ONLY pass minPrice when user explicitly requested a minimum > 0, NEVER duplicate maxPrice into minPrice as an equal pair), scroll_page (scroll up/down), open_tab, focus, or save_property/save_appointment/save_favorite_page when explicitly requested. NEVER choose inspect_page when TURN CONTEXT already lists filters, forms, clickable controls, or listings unless the user explicitly asks to re-read/describe the page.',
+  analize:
+    'Workflow state ANALIZE: Choose one of get_requirements (read saved requirements), query_properties (query saved listings), query_appointments (query scheduled visits), query_favorite_pages (query saved bookmarks), query_advisor_knowledge (query appraisal, mortgage, Euribor, or technical inspection RAG), build_user_report (consolidated report), save_user_data (persist personal profile/contact/notes), save_requirements, or save_advisor_knowledge.',
+  speak: '',
 };

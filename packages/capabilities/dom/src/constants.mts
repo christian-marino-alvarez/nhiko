@@ -58,7 +58,7 @@ export const DEFAULT_DOM_TOOLS: Record<string, readonly DomToolDefinition[]> = {
     },
     {
       name: 'filter_page',
-      description: 'Aplicar criterios de filtrado inmobiliario (tipo de vivienda, precio máximo, habitaciones, localidad) en la página activa',
+      description: 'Aplicar criterios de filtrado inmobiliario (tipo de vivienda, precio máximo, habitaciones, baños, extras como terraza o garaje, localidad) en la página activa',
       inputSchema: {
         type: 'object',
         properties: {
@@ -66,6 +66,8 @@ export const DEFAULT_DOM_TOOLS: Record<string, readonly DomToolDefinition[]> = {
           location: { type: 'string' },
           maxPrice: { type: 'number' },
           minRooms: { type: 'number' },
+          minBathrooms: { type: 'number' },
+          features: { type: 'array', items: { type: 'string' } },
         },
         additionalProperties: false,
       },
@@ -130,7 +132,7 @@ export const DEFAULT_DOM_TOOLS: Record<string, readonly DomToolDefinition[]> = {
     },
     {
       name: 'filter_page',
-      description: 'Apply property filter criteria (property type, price, rooms, location) on the active real estate page',
+      description: 'Apply property filter criteria (property type, price, rooms, bathrooms, features like terrace or garage, location) on the active real estate page',
       inputSchema: {
         type: 'object',
         properties: {
@@ -138,6 +140,8 @@ export const DEFAULT_DOM_TOOLS: Record<string, readonly DomToolDefinition[]> = {
           location: { type: 'string' },
           maxPrice: { type: 'number' },
           minRooms: { type: 'number' },
+          minBathrooms: { type: 'number' },
+          features: { type: 'array', items: { type: 'string' } },
         },
         additionalProperties: false,
       },

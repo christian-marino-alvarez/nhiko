@@ -88,6 +88,7 @@ export interface AssistantBody {
   isPipClosed?: boolean;
   isTurnIntentPending?: boolean;
   turnOriginWorkflowState?: WorkflowStateName | null;
+  pendingPlannedState?: WorkflowStateName | null;
   downloadModel?: string;
   downloadRequestId?: number;
   sessionRequested?: boolean;
@@ -156,6 +157,14 @@ export interface AssistantBody {
   lastPageInteractionCatalogSignature?: string;
   domInspectEventId?: number;
   lastUserDataResultSignature?: string;
+  lastToolResultSignature?: string;
+  lastDomToolResult?: {
+    verb: string;
+    success: boolean;
+    detail?: Record<string, unknown>;
+    timestamp: number;
+  } | null;
+  pendingToolFeedbackPrompt?: string | null;
   lastCall?: AssistantCallResult;
   pendingTransitionIntent?: AssistantNavigationIntent | null;
   pendingActionDispatch?: {
@@ -164,11 +173,23 @@ export interface AssistantBody {
   } | null;
   actionDispatchEventId?: number;
   latestRequirements?: Record<string, unknown>;
+  lastExecutedSearchSignature?: string | null;
+  pendingOnpageSearchDecision?: boolean;
+  pendingOnpageSearchChoice?: 'new_tab' | 'replace' | 'filter' | null;
   pendingStoreDispatch?: {
-    signal: string;
-    payload: Record<string, unknown>;
+    event: string;
+    value: Record<string, unknown>;
   } | null;
   storeDispatchEventId?: number;
+  pendingDispatchTurnContext?: {
+    userText?: string;
+    goal?: string;
+    context?: string;
+    requirements?: Record<string, unknown>;
+    navigationStatus?: string;
+    needsFreshSearch?: boolean;
+    visibleLinks?: Array<{ text?: string; url: string }>;
+  } | null;
   pendingDispatcherCall?: {
     targetEvent: string;
     name: string;
@@ -177,6 +198,14 @@ export interface AssistantBody {
     arguments: Record<string, unknown>;
     supported: boolean;
     callId: string;
+    turnContext?: {
+      userText?: string;
+      goal?: string;
+      context?: string;
+      requirements?: Record<string, unknown>;
+      navigationStatus?: string;
+      visibleLinks?: Array<{ text?: string; url: string }>;
+    };
   } | null;
   dispatcherCallEventId?: number;
   navigationSession?: NavigationSession;

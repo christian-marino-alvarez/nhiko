@@ -7,6 +7,7 @@ import type {
 export const USER_DATA_UCA_ID = 'user-data';
 
 export const USER_DATA_REQUIREMENTS_KEY = 'nhiko:user-data:requirements';
+export const USER_DATA_PROFILE_KEY = 'nhiko:user-data:profile';
 export const USER_DATA_PROPERTIES_INDEX_KEY = 'nhiko:user-data:properties:index';
 export const USER_DATA_PROPERTY_DETAIL_PREFIX = 'nhiko:user-data:properties:detail:';
 export const USER_DATA_APPOINTMENTS_KEY = 'nhiko:user-data:appointments';
@@ -22,6 +23,7 @@ export const DEFAULT_QUERY_LIMIT = 6;
 export const DEFAULT_USER_DATA_BODY: UserDataBody = {
   hydrated: false,
   requirements: null,
+  userProfile: null,
   propertiesIndex: [],
   appointments: [],
   favoritePages: [],
@@ -322,6 +324,21 @@ export const DEFAULT_USER_DATA_TOOLS: Record<string, readonly UserDataToolDefini
       annotations: { readOnlyHint: false, consequentialHint: false },
     },
     {
+      name: 'save_user_data',
+      description: 'Guardar datos de contacto o notas personales del usuario (nombre, teléfono, correo electrónico y notas generales) en almacenamiento local',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          phone: { type: 'string' },
+          email: { type: 'string' },
+          notes: { type: 'string' },
+        },
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, consequentialHint: false },
+    },
+    {
       name: 'get_requirements',
       description: 'Consultar los requisitos y preferencias inmobiliarias actuales guardadas del usuario',
       inputSchema: {
@@ -526,6 +543,21 @@ export const DEFAULT_USER_DATA_TOOLS: Record<string, readonly UserDataToolDefini
           dealBreakers: { type: 'array', items: { type: 'string' } },
           lifestyleNotes: { type: 'string' },
           replace: { type: 'boolean' },
+        },
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, consequentialHint: false },
+    },
+    {
+      name: 'save_user_data',
+      description: 'Save user contact details or general personal notes (name, phone, email, notes) into local storage',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          phone: { type: 'string' },
+          email: { type: 'string' },
+          notes: { type: 'string' },
         },
         additionalProperties: false,
       },

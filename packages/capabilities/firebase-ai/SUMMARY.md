@@ -1,0 +1,33 @@
+# Firebase AI (`@nhiko/capability-firebase-ai`)
+
+- **Kind**: Capability (`Capability<FirebaseAiBody>`)
+- **ID**: `firebase-ai` (Engine) / `offscreen-firebase-ai` (Offscreen)
+- **Package**: `@nhiko/capability-firebase-ai`
+- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/helpers.mts`, `src/runtime.mts`, `src/base.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`
+- **Scopes**: Engine / Offscreen (`./engine`, `./engine/offscreen`, `./constants`, `./schema`, `./types`)
+- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`, `firebase@^13.4.0`, `zod`
+- **AIM**: Encapsular Firebase AI Logic (`firebase/ai`), Auth anónima compatible con Chrome MV3 (`firebase/auth/web-extension` + `indexedDBLocalPersistence`) y App Check seguro para MV3 (`CustomProvider` / modo debug sin reCAPTCHA remoto) para ejecutar inferencia híbrida (*on-device* + nube) y *tool calling* nativo (`functionDeclarations`) en `Offscreen` y `Engine`.
+
+## Signal Contract (`SignalType`)
+### Inputs:
+- `SignalType.CONFIGURE` = `"firebase-ai.configure"` (`{ firebaseConfig, appName?, backend?: 'google-ai' | 'agent-platform', location?, appCheck?: { mode: 'none' | 'debug' | 'custom', debugToken?, tokenEndpoint?, headers?, isTokenAutoRefreshEnabled? }, auth?: { anonymous?: boolean }, useLimitedUseAppCheckTokens?, defaultModel?, fastModel?, defaultMode?, language?, requestId? }`)
+- `SignalType.CHECK_AVAILABILITY` = `"firebase-ai.check-availability"` (`{ mode?, model?, language?, requestId? }`)
+- `SignalType.INFER` = `"firebase-ai.infer"` (`{ prompt, systemInstruction?, history?, model?, mode?, temperature?, topK?, topP?, maxOutputTokens?, responseJsonSchema?, tools?, functionCallingMode?, allowedFunctionNames?, imageDataUrl?, language?, requestId? }`)
+- `SignalType.STREAM` = `"firebase-ai.stream"` (mismo payload que `INFER`, emitiendo `ReadableStream<string>` incremental)
+- `SignalType.ABORT` = `"firebase-ai.abort"` (`{ requestId?, reason? }`)
+- `SignalType.DESTROY` = `"firebase-ai.destroy"` (`{ reason? }`)
+
+### Outputs:
+- `SignalType.READY` = `"firebase-ai.ready"` (`{ configured, backend, appName, uid, appCheckMode, defaultModel, defaultMode, requestId?, timestamp }`)
+- `SignalType.AVAILABILITY` = `"firebase-ai.availability"` (`{ available, configured, online, onDeviceStatus, cloudReady, recommendedMode, requestId?, timestamp }`)
+- `SignalType.INFERRED` = `"firebase-ai.inferred"` (`{ text, functionCalls, inferenceSource?, model, mode, usageMetadata?, requestId?, timestamp }`)
+- `SignalType.STREAMED` = `"firebase-ai.streamed"` (`{ stream, streamId, model, mode, requestId?, timestamp }`)
+- `SignalType.ABORTED` = `"firebase-ai.aborted"` (`{ abortedRequestIds, requestId?, reason?, timestamp }`)
+- `SignalType.ERROR` = `"firebase-ai.error"` (`{ operation, message, code?, requestId?, timestamp }`)
+
+## Implementation & Invariants
+- **Cero variables de instancia en clase (`WeakMap`)**: Todas las instancias no serializables (`FirebaseApp`, `Auth`, `AppCheck`, `AI`, `AbortController`, `ReadableStream` pendientes) residen en `RUNTIME_MAP` (`WeakMap`) dentro de `src/runtime.mts`; `disposition.aim.body` (`FirebaseAiBody`) contiene únicamente estado serializable y contadores monotónicos (`availabilityEventId`, `readyEventId`, `inferredEventId`, `streamedEventId`, `abortedEventId`, `errorEventId`).
+- **1 Handler = 1 Pulso y Cero `ON_DISPOSITION_UPDATE`**: Ningún handler ni runner llama a `this.pulse()`; toda emisión saliente se dispara exclusivamente en decoradores `@onDispositionChanged('<event>EventId')` dedicados que no mutan `disposition`.
+- **Single Return y `CONSTANTS_NO_LOGIC`**: Todas las funciones y métodos mantienen un único punto de retorno, y `src/constants.mts` carece por completo de funciones.
+- **Compatibilidad MV3 / Chrome Web Store**: Nunca importa `ReCaptchaV3Provider`, `ReCaptchaEnterpriseProvider` ni `firebase/auth` estándar; usa `firebase/auth/web-extension` (`initializeAuth` + `indexedDBLocalPersistence` + `signInAnonymously`) y `CustomProvider` en App Check para evitar cargas remotas (`gstatic.com` / `_loadJS`).
+- **Adaptación automática de herramientas WebMCP**: `toGeminiFunctionDeclarations()` convierte descriptores `{ name, description, inputSchema }` (`DEFAULT_NAVIGATION_TOOLS`, `DEFAULT_DOM_TOOLS`, `DEFAULT_USER_DATA_TOOLS`) a `FunctionDeclaration` (`parameters: ObjectSchemaRequest`), limpiando palabras clave no soportadas (`additionalProperties`, `$schema`) y mapeando uniones `anyOf` con `null` a `nullable: true`.

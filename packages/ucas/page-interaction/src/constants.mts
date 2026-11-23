@@ -71,7 +71,7 @@ export const DEFAULT_PAGE_INTERACTION_TOOLS: Record<string, readonly PageInterac
     },
     {
       name: 'filter_page',
-      description: 'Aplicar criterios de filtrado inmobiliario (tipo de inmueble, localidad, precio máximo/mínimo, habitaciones) sobre los controles del portal activo',
+      description: 'Aplicar criterios de filtrado inmobiliario (tipo de inmueble, localidad, precio máximo/mínimo, habitaciones, baños, extras como terraza/garaje) sobre los controles del portal activo',
       inputSchema: {
         type: 'object',
         properties: {
@@ -80,6 +80,8 @@ export const DEFAULT_PAGE_INTERACTION_TOOLS: Record<string, readonly PageInterac
           minPrice: { type: 'number' },
           maxPrice: { type: 'number' },
           minRooms: { type: 'number' },
+          minBathrooms: { type: 'number' },
+          features: { type: 'array', items: { type: 'string' } },
           tabId: { type: 'number' },
         },
         additionalProperties: false,
@@ -167,7 +169,7 @@ export const DEFAULT_PAGE_INTERACTION_TOOLS: Record<string, readonly PageInterac
     },
     {
       name: 'filter_page',
-      description: 'Apply real-estate filters (propertyType, location, minPrice, maxPrice, minRooms) on active portal controls',
+      description: 'Apply real-estate filters (propertyType, location, minPrice, maxPrice, minRooms, minBathrooms, features) on active portal controls',
       inputSchema: {
         type: 'object',
         properties: {
@@ -176,6 +178,8 @@ export const DEFAULT_PAGE_INTERACTION_TOOLS: Record<string, readonly PageInterac
           minPrice: { type: 'number' },
           maxPrice: { type: 'number' },
           minRooms: { type: 'number' },
+          minBathrooms: { type: 'number' },
+          features: { type: 'array', items: { type: 'string' } },
           tabId: { type: 'number' },
         },
         additionalProperties: false,

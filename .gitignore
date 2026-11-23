@@ -12,4 +12,7 @@ test_*.ts
 scratch/
 *.tar.gz
 *.tar
+.env
+.env.*
+!.env.example
 

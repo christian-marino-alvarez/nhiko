@@ -58,6 +58,22 @@ export const saveRequirementsInputSchema = z.object({
   callId: z.string().optional(),
 });
 
+export const userProfileSchema = z.object({
+  name: z.string().optional(),
+  phone: z.string().optional(),
+  email: z.string().optional(),
+  notes: z.string().optional(),
+  updatedAt: z.number(),
+});
+
+export const saveUserProfileInputSchema = z.object({
+  name: z.string().optional(),
+  phone: z.string().optional(),
+  email: z.string().optional(),
+  notes: z.string().optional(),
+  callId: z.string().optional(),
+});
+
 export const propertyStatusSchema = z.enum([
   'seen',
   'favorite',
@@ -318,6 +334,7 @@ export const userDataToolDefinitionSchema = z.object({
 export const userDataBodySchema = z.object({
   hydrated: z.boolean(),
   requirements: userRequirementsSchema.nullable(),
+  userProfile: userProfileSchema.nullable().default(null),
   propertiesIndex: z.array(userPropertySummarySchema),
   appointments: z.array(userAppointmentSchema),
   favoritePages: z.array(userFavoritePageSchema),

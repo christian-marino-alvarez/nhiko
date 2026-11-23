@@ -140,6 +140,18 @@ export interface LlmBody {
   responseConstraint?: Record<string, unknown>;
   omitResponseConstraintInput?: boolean;
   expectIntent?: boolean;
+  firebaseConfigured?: boolean;
+  firebaseReady?: boolean;
+  firebaseOnline?: boolean;
+  firebaseConfigureExecutionId?: number;
+  firebaseInferExecutionId?: number;
+  firebaseStreamExecutionId?: number;
+  firebaseCancelExecutionId?: number;
+  pendingFirebaseOperation?: 'infer' | 'stream' | null;
+  lastIntent?: LlmIntentValue;
+  lastInferenceSource?: 'on_device' | 'in_cloud';
+  lastModel?: string;
+  sessionCreatedEventId?: number;
 }
 
 // Payloads de Entrada
@@ -265,6 +277,9 @@ export interface LlmResponseResult {
   text: string;
   status: 'complete';
   usage?: LlmTokenUsage;
+  inferenceSource?: 'on_device' | 'in_cloud';
+  driver?: LlmDriverValue;
+  model?: string;
 }
 
 export interface LlmStreamResult {
@@ -289,6 +304,8 @@ export interface LlmStreamedResult {
   stream: ReadableStream<string>;
   speechStream?: ReadableStream<string>;
   chatStream?: ReadableStream<string>;
+  inferenceSource?: 'on_device' | 'in_cloud';
+  driver?: LlmDriverValue;
 }
 
 export interface LlmToolCallResult {

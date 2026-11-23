@@ -18,237 +18,24 @@ export const dispatcherToolDescriptorSchema = z.object({
     required: z.array(z.string()).optional(),
   }),
   annotations: webMcpToolAnnotationsSchema.optional(),
-  targetEvent: z.string().optional(),
+  targetEvent: z.string().min(1),
 });
 
-const dispatcherContextFields = {
+export const dispatcherDispatchPayloadSchema = z.object({
+  requestId: z.string().optional(),
+  language: z.string().optional(),
+  workflowState: z.string().optional(),
+  instruction: z.string().optional(),
   userText: z.string(),
   goal: z.string().optional(),
-  context: z.string().optional(),
-  requirements: z.record(z.string(), z.unknown()).optional(),
-  workflowState: z.string().optional(),
-  tools: z.array(dispatcherToolDescriptorSchema).optional(),
-};
-
-export const dispatcherNavigatePayloadSchema = z.object({
-  ...dispatcherContextFields,
-  navigationStatus: z.enum(['idle', 'onsearch', 'onpage']).default('idle'),
-  currentUrl: z.string().optional(),
-  openTabs: z
-    .array(
-      z.object({
-        id: z.number().optional(),
-        title: z.string().optional(),
-        url: z.string().optional(),
-      }),
-    )
-    .optional(),
-  visibleLinks: z
-    .array(
-      z.object({
-        text: z.string().optional(),
-        url: z.string(),
-      }),
-    )
-    .optional(),
-});
-
-export const dispatcherInteractPayloadSchema = z.object({
-  ...dispatcherContextFields,
-  url: z.string(),
-  title: z.string().optional(),
-  clickable: z
-    .array(
-      z.object({
-        text: z.string().optional(),
-        selector: z.string().optional(),
-        role: z.string().optional(),
-      }),
-    )
-    .optional(),
-  fillable: z
-    .array(
-      z.object({
-        label: z.string().optional(),
-        placeholder: z.string().optional(),
-        selector: z.string().optional(),
-      }),
-    )
-    .optional(),
-  filters: z
-    .array(
-      z.object({
-        label: z.string().optional(),
-        type: z.string().optional(),
-        options: z.array(z.string()).optional(),
-      }),
-    )
-    .optional(),
-});
-
-export const dispatcherAnalyzePayloadSchema = z.object({
-  ...dispatcherContextFields,
-});
-
-export const dispatcherStorePayloadSchema = z.object({
-  ...dispatcherContextFields,
-  userData: z.record(z.string(), z.unknown()).optional(),
+  context: z.record(z.string(), z.unknown()).optional(),
+  tools: z.array(dispatcherToolDescriptorSchema).min(1),
 });
 
 export const dispatcherDecisionSchema = z.object({
   tool: z.string().min(1),
   args: z.record(z.string(), z.unknown()).default({}),
 });
-
-export function buildDispatcherToolJsonSchema(
-  domain: 'navigate' | 'interact' | 'analyze' | 'store',
-): Record<string, unknown> {
-  let schema: Record<string, unknown>;
-
-  if (domain === 'navigate') {
-    schema = {
-      type: 'object',
-      properties: {
-        tool: {
-          type: 'string',
-          enum: ['search', 'navigate', 'open_tab', 'focus', 'close_tab'],
-        },
-        args: {
-          type: 'object',
-          properties: {
-            query: { type: 'string' },
-            location: { type: 'string' },
-            portal: { type: 'string' },
-            url: { type: 'string' },
-            tabId: { type: 'number' },
-            windowId: { type: 'number' },
-            active: { type: 'boolean' },
-          },
-          additionalProperties: false,
-        },
-      },
-      required: ['tool', 'args'],
-      additionalProperties: false,
-    };
-  } else if (domain === 'interact') {
-    schema = {
-      type: 'object',
-      properties: {
-        tool: {
-          type: 'string',
-          enum: [
-            'click_element',
-            'fill_input',
-            'select_option',
-            'filter_page',
-            'scroll_page',
-            'inspect_page',
-          ],
-        },
-        args: {
-          type: 'object',
-          properties: {
-            text: { type: 'string' },
-            selector: { type: 'string' },
-            role: { type: 'string' },
-            value: { type: 'string' },
-            submit: { type: 'boolean' },
-            direction: { type: 'string', enum: ['down', 'up'] },
-            propertyType: { type: 'string' },
-            location: { type: 'string' },
-            minPrice: { type: 'number' },
-            maxPrice: { type: 'number' },
-            minRooms: { type: 'number' },
-          },
-          additionalProperties: false,
-        },
-      },
-      required: ['tool', 'args'],
-      additionalProperties: false,
-    };
-  } else if (domain === 'store') {
-    schema = {
-      type: 'object',
-      properties: {
-        tool: {
-          type: 'string',
-          enum: ['save_requirements', 'save_user_data'],
-        },
-        args: {
-          type: 'object',
-          properties: {
-            operation: {
-              type: 'string',
-              enum: ['buy', 'rent', 'new_build', 'investment'],
-            },
-            buildingType: {
-              type: 'string',
-              enum: ['new_build', 'resale', 'indifferent'],
-            },
-            propertyTypes: { type: 'array', items: { type: 'string' } },
-            zones: { type: 'array', items: { type: 'string' } },
-            minPrice: { type: 'number' },
-            maxPrice: { type: 'number' },
-            minRooms: { type: 'number' },
-            minBathrooms: { type: 'number' },
-            minAreaM2: { type: 'number' },
-            minFloor: { type: 'number' },
-            mustHave: { type: 'array', items: { type: 'string' } },
-            dealBreakers: { type: 'array', items: { type: 'string' } },
-            lifestyleNotes: { type: 'string' },
-            name: { type: 'string' },
-            phone: { type: 'string' },
-            email: { type: 'string' },
-            notes: { type: 'string' },
-          },
-          additionalProperties: false,
-        },
-      },
-      required: ['tool', 'args'],
-      additionalProperties: false,
-    };
-  } else {
-    schema = {
-      type: 'object',
-      properties: {
-        tool: {
-          type: 'string',
-          enum: [
-            'save_requirements',
-            'save_user_data',
-            'get_requirements',
-            'query_properties',
-            'query_advisor_knowledge',
-            'build_user_report',
-          ],
-        },
-        args: {
-          type: 'object',
-          properties: {
-            query: { type: 'string' },
-            category: { type: 'string' },
-            operation: {
-              type: 'string',
-              enum: ['buy', 'rent', 'new_build', 'investment'],
-            },
-            buildingType: {
-              type: 'string',
-              enum: ['new_build', 'resale', 'indifferent'],
-            },
-            zones: { type: 'array', items: { type: 'string' } },
-            minRooms: { type: 'number' },
-            maxPrice: { type: 'number' },
-          },
-          additionalProperties: false,
-        },
-      },
-      required: ['tool', 'args'],
-      additionalProperties: false,
-    };
-  }
-
-  return schema;
-}
 
 type DispatcherToolDescriptorInput = z.infer<typeof dispatcherToolDescriptorSchema>;
 
@@ -311,55 +98,46 @@ function mergeGbnfPropertySchemas(
 
 /**
  * Builds a Chrome-GBNF-compatible JSON Schema constrained strictly to the
- * active WebMCP descriptors provided for the current workflow state.
+ * active WebMCP descriptors provided for the current dispatch turn.
  */
 export function buildDynamicDispatcherToolJsonSchema(
-  tools: DispatcherToolDescriptorInput[] | undefined,
-  fallbackDomain: 'navigate' | 'interact' | 'analyze' | 'store',
+  tools: DispatcherToolDescriptorInput[],
 ): Record<string, unknown> {
-  let schema: Record<string, unknown>;
+  const toolNames = Array.from(new Set(tools.map((tool) => tool.name)));
+  const mergedProperties: Record<string, Record<string, unknown>> = {};
 
-  if (tools && tools.length > 0) {
-    const toolNames = Array.from(new Set(tools.map((tool) => tool.name)));
-    const mergedProperties: Record<string, Record<string, unknown>> = {};
-
-    for (const tool of tools) {
-      const entries = Object.entries(tool.inputSchema?.properties ?? {});
-      for (const [propName, propSchema] of entries) {
-        if (propSchema && typeof propSchema === 'object') {
-          const sanitized = sanitizeSchemaPropertyForGbnf(propSchema);
-          mergedProperties[propName] = mergedProperties[propName]
-            ? mergeGbnfPropertySchemas(mergedProperties[propName], sanitized)
-            : sanitized;
-        }
+  for (const tool of tools) {
+    const entries = Object.entries(tool.inputSchema?.properties ?? {});
+    for (const [propName, propSchema] of entries) {
+      if (propSchema && typeof propSchema === 'object') {
+        const sanitized = sanitizeSchemaPropertyForGbnf(propSchema);
+        mergedProperties[propName] = mergedProperties[propName]
+          ? mergeGbnfPropertySchemas(mergedProperties[propName], sanitized)
+          : sanitized;
       }
     }
-
-    schema = {
-      type: 'object',
-      properties: {
-        tool: {
-          type: 'string',
-          enum: toolNames,
-        },
-        args: {
-          type: 'object',
-          properties: mergedProperties,
-          additionalProperties: false,
-        },
-      },
-      required: ['tool', 'args'],
-      additionalProperties: false,
-    };
-  } else {
-    schema = buildDispatcherToolJsonSchema(fallbackDomain);
   }
 
-  return schema;
+  return {
+    type: 'object',
+    properties: {
+      tool: {
+        type: 'string',
+        enum: toolNames,
+      },
+      args: {
+        type: 'object',
+        properties: mergedProperties,
+        additionalProperties: false,
+      },
+    },
+    required: ['tool', 'args'],
+    additionalProperties: false,
+  };
 }
 
 /**
- * Formats WebMCP tool descriptors into a compact prompt section for Nano inference.
+ * Formats WebMCP tool descriptors into a compact prompt section for tool inference.
  */
 export function formatDispatcherToolsForPrompt(
   tools: DispatcherToolDescriptorInput[],

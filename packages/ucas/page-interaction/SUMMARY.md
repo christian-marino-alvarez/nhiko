@@ -13,7 +13,7 @@ Cada descriptor sigue estrictamente el estándar WebMCP `{ name, description, in
 1. `click_element`: Clic nativo sobre botones, enlaces o anuncios visibles por `text`, `selector` o `role`.
 2. `fill_input`: Escritura reactiva en campos de formulario con opción `submit: boolean`.
 3. `select_option`: Selección de opciones en menús `<select>`.
-4. `filter_page`: Aplicación directa de filtros inmobiliarios (`propertyType`, `location`, `minPrice`, `maxPrice`, `minRooms`).
+4. `filter_page`: Aplicación directa de filtros inmobiliarios (`propertyType`, `location`, `minPrice`, `maxPrice`, `minRooms`, `minBathrooms`, `features`), saneados determinísticamente en `PageInteraction` mediante `sanitizePageInteractionFilterPayload` (limpia `features`, elimina límites `<= 0`/`null`, descarta `minPrice >= maxPrice` sin mínimo explícito del usuario y normaliza `operation` espurio `'rent'` con presupuestos de compra).
 5. `scroll_page`: Desplazamiento vertical suave (`down` | `up`) con re-inspección automática si permanece en la misma URL.
 6. `inspect_page`: Extracción bajo demanda del `PageActionCatalog` (`forms`, `links`, `images`, `texts`, `clickable`, `fillable`, `filters`, `listings`).
 

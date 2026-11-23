@@ -1,4 +1,9 @@
 import { z } from 'zod';
+import {
+  INVALID_SEARCH_PORTAL_PLACEHOLDERS,
+  NAVIGATION_DEFAULT_FALLBACK_QUERY,
+  NAVIGATION_PORTAL_BRAND_HOSTS,
+} from './constants.mts';
 
 export const navigationSessionStatusSchema = z.enum(['idle', 'onsearch', 'onpage']);
 
@@ -383,4 +388,236 @@ export function isConversationalNonNavigationIntent(intent?: {
     CONVERSATIONAL_INTENT_REGEX.test(normalizedIntent) ||
     isVagueConsultWithoutTarget
   );
+}
+
+export interface NavigationTurnGroundingContext {
+  userText?: string;
+  goal?: string;
+  context?: string;
+  requirements?: Record<string, unknown>;
+  navigationStatus?: string;
+  needsFreshSearch?: boolean;
+  visibleLinks?: Array<{ text?: string; url: string }>;
+  openTabsUrls?: string[];
+}
+
+export function buildNavigationFallbackSearchQuery(
+  turnContext?: NavigationTurnGroundingContext,
+  droppedUrl?: string,
+): string {
+  const req = (turnContext?.requirements ?? {}) as {
+    propertyTypes?: unknown;
+    buildingType?: unknown;
+    operation?: unknown;
+    zones?: unknown;
+    mustHave?: unknown;
+  };
+  const parts: string[] = [];
+  if (Array.isArray(req.propertyTypes)) {
+    parts.push(...req.propertyTypes.filter((v): v is string => typeof v === 'string' && v.trim().length > 0));
+  }
+  if (
+    (req.buildingType === 'new_build' || req.operation === 'new_build') &&
+    !parts.some((p) => p.toLowerCase().includes('obra nueva'))
+  ) {
+    parts.push('obra nueva');
+  }
+  if (Array.isArray(req.zones)) {
+    parts.push(...req.zones.filter((v): v is string => typeof v === 'string' && v.trim().length > 0));
+  }
+  if (Array.isArray(req.mustHave)) {
+    parts.push(...req.mustHave.slice(0, 2).filter((v): v is string => typeof v === 'string' && v.trim().length > 0));
+  }
+
+  const fromRequirements = parts.join(' ').trim();
+  const fromUser = (turnContext?.userText ?? turnContext?.goal ?? '').trim();
+  const fromSlug = (droppedUrl ?? '')
+    .replace(/^https?:\/\/[^/]+/i, '')
+    .replace(/[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑüÜ]+/g, ' ')
+    .trim();
+
+  return fromRequirements || fromUser || fromSlug || NAVIGATION_DEFAULT_FALLBACK_QUERY.es;
+}
+
+export function resolvePortalLinkFromSerp(
+  args: Record<string, unknown>,
+  turnContext?: NavigationTurnGroundingContext,
+): { text?: string; url: string } | undefined {
+  let selected: { text?: string; url: string } | undefined;
+
+  if (!turnContext?.needsFreshSearch) {
+    const visibleLinks = turnContext?.visibleLinks ?? [];
+    const blockedHosts = /(?:^|\.)(?:google|youtube|youtu\.be|instagram|tiktok|facebook|fb|twitter|x)\./i;
+    const portalCandidates = visibleLinks.filter((link) => {
+      let matched = false;
+      try {
+        const parsed = new URL(link.url);
+        const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
+        matched =
+          !blockedHosts.test(host) &&
+          NAVIGATION_PORTAL_BRAND_HOSTS.some((portal) => host.includes(portal)) &&
+          parsed.pathname.length > 1;
+      } catch {
+        matched = false;
+      }
+      return matched;
+    });
+
+    const requestedPortal =
+      typeof args.portal === 'string' ? args.portal.trim().toLowerCase() : '';
+
+    if (requestedPortal.length >= 2) {
+      selected = portalCandidates.find((link) => link.url.toLowerCase().includes(requestedPortal));
+    }
+
+    if (!selected && portalCandidates.length > 0) {
+      const req = (turnContext?.requirements ?? {}) as { zones?: unknown };
+      const zones = Array.isArray(req.zones)
+        ? req.zones.filter((z): z is string => typeof z === 'string' && z.trim().length >= 3)
+        : [];
+      const normalizeZone = (z: string): string =>
+        z.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+      if (zones.length > 0) {
+        selected = portalCandidates.find((link) => {
+          const hay = normalizeZone(`${link.text ?? ''} ${link.url}`);
+          return zones.some((z) => hay.includes(normalizeZone(z)));
+        });
+      }
+    }
+  }
+
+  return selected;
+}
+
+export function sanitizeNavigationToolCall(
+  tool: string,
+  args: Record<string, unknown>,
+  turnContext?: NavigationTurnGroundingContext,
+): { tool: string; args: Record<string, unknown> } {
+  let resolved = { tool, args };
+  const visibleLinks = turnContext?.visibleLinks ?? [];
+  const groundingText = [
+    turnContext?.userText ?? '',
+    turnContext?.goal ?? '',
+    turnContext?.context ?? '',
+    ...visibleLinks.map((link) => `${link.text ?? ''} ${link.url}`),
+    ...(turnContext?.openTabsUrls ?? []),
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  if (tool === 'search') {
+    const serpPortalLink =
+      turnContext?.navigationStatus === 'onsearch'
+        ? resolvePortalLinkFromSerp(args, turnContext)
+        : undefined;
+    if (serpPortalLink) {
+      resolved = { tool: 'navigate', args: { url: serpPortalLink.url } };
+    } else {
+      const rawPortal = typeof args.portal === 'string' ? args.portal.trim() : '';
+      const lowerPortal = rawPortal.toLowerCase();
+      const isValidPortal =
+        rawPortal.length >= 2 &&
+        !INVALID_SEARCH_PORTAL_PLACEHOLDERS.includes(lowerPortal) &&
+        groundingText.includes(lowerPortal);
+      if ('portal' in args && !isValidPortal) {
+        const { portal: _droppedPortal, ...cleanArgs } = args;
+        resolved = { tool: 'search', args: cleanArgs };
+      }
+    }
+  } else if (tool === 'navigate' || tool === 'open_tab') {
+    const candidateRaw = String(
+      args.url ??
+        args.targetUrl ??
+        args.link ??
+        args.site ??
+        args.website ??
+        args.portal ??
+        '',
+    ).trim();
+
+    if (candidateRaw) {
+      let parsedHost = '';
+      let parsedBrand = '';
+      let parsedPath = '';
+      let parsedOrigin = '';
+
+      try {
+        const normalizedUrl = /^https?:\/\//i.test(candidateRaw)
+          ? candidateRaw
+          : `https://${candidateRaw}`;
+        const parsedUrl = new URL(normalizedUrl);
+        parsedOrigin = parsedUrl.origin;
+        parsedHost = parsedUrl.hostname.replace(/^www\./i, '').toLowerCase();
+        parsedBrand = parsedHost.split('.')[0] ?? '';
+        parsedPath =
+          parsedUrl.pathname && parsedUrl.pathname !== '/'
+            ? parsedUrl.pathname.replace(/\/+$/, '').toLowerCase()
+            : '';
+      } catch {
+        parsedHost = candidateRaw.toLowerCase();
+        parsedBrand = parsedHost;
+      }
+
+      const isHostOrBrandGrounded = Boolean(
+        (parsedHost && groundingText.includes(parsedHost)) ||
+          (parsedBrand.length >= 3 && groundingText.includes(parsedBrand)) ||
+          groundingText.includes(candidateRaw.toLowerCase()),
+      );
+      const isPathGrounded = !parsedPath || groundingText.includes(parsedPath);
+
+      if (!isHostOrBrandGrounded) {
+        const fallbackQuery = buildNavigationFallbackSearchQuery(turnContext, candidateRaw);
+        resolved = {
+          tool: 'search',
+          args: {
+            query: fallbackQuery,
+            ...(typeof args.location === 'string' && args.location.trim()
+              ? { location: args.location }
+              : {}),
+          },
+        };
+      } else if (!isPathGrounded && parsedOrigin) {
+        const fallbackQuery = buildNavigationFallbackSearchQuery(turnContext, candidateRaw);
+        resolved = {
+          tool: 'search',
+          args: {
+            query: fallbackQuery,
+            ...(parsedBrand.length >= 3 &&
+            !INVALID_SEARCH_PORTAL_PLACEHOLDERS.includes(parsedBrand)
+              ? { portal: parsedBrand }
+              : {}),
+          },
+        };
+      } else if (!parsedPath && parsedBrand.length >= 3 && visibleLinks.length > 0) {
+        const exactRootMatched = visibleLinks.some(
+          (link) => link.url.replace(/\/+$/, '').toLowerCase() === parsedOrigin.toLowerCase(),
+        );
+        const deepMatch = visibleLinks.find((link) => {
+          let matchesBrand = false;
+          try {
+            const linkUrl = new URL(link.url);
+            const linkHost = linkUrl.hostname.replace(/^www\./i, '').toLowerCase();
+            matchesBrand =
+              linkHost.includes(parsedBrand) &&
+              Boolean(linkUrl.pathname && linkUrl.pathname !== '/');
+          } catch {
+            matchesBrand = false;
+          }
+          return matchesBrand;
+        });
+        if (!exactRootMatched && deepMatch) {
+          resolved = {
+            tool,
+            args: { ...args, url: deepMatch.url },
+          };
+        }
+      }
+    } else {
+      const fallbackQuery = buildNavigationFallbackSearchQuery(turnContext);
+      resolved = { tool: 'search', args: { query: fallbackQuery } };
+    }
+  }
+
+  return resolved;
 }

@@ -416,3 +416,23 @@ export const INVALID_SEARCH_PORTAL_PLACEHOLDERS: readonly string[] = [
   'cualquiera',
   'any',
 ];
+
+export const NAVIGATION_PORTAL_BRAND_HOSTS: readonly string[] = [
+  'idealista',
+  'fotocasa',
+  'pisos',
+  'yaencontre',
+  'habitaclia',
+  'tucasa',
+  'indomio',
+  'kyero',
+  'milanuncios',
+];
+
+export const NAVIGATION_DEFAULT_FALLBACK_QUERY: Record<string, string> = {
+  es: 'vivienda',
+  en: 'housing',
+  de: 'immobilie',
+  fr: 'logement',
+  ja: '住宅',
+};

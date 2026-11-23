@@ -30,6 +30,8 @@ export const filterInputSchema = z.object({
   minPrice: z.number().optional().describe('Precio mínimo en euros'),
   maxPrice: z.number().optional().describe('Precio máximo en euros'),
   minRooms: z.number().optional().describe('Número mínimo de dormitorios/habitaciones'),
+  minBathrooms: z.number().optional().describe('Número mínimo de baños'),
+  features: z.array(z.string()).optional().describe('Extras deseados como terraza, garaje, ascensor, piscina o trastero'),
   tabId: z.number().optional().describe('ID de la pestaña sobre la que actuar'),
 });
 
@@ -474,39 +476,44 @@ export function extractDomCatalogInPage(): PageActionCatalog {
       options?: string[];
     }> = [];
     root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input, textarea, select').forEach((el) => {
-      if (fields.length >= 8) return;
-      if (el instanceof HTMLInputElement && el.type === 'hidden') return;
-      if (!isVisible(el)) return;
-      const label = resolveLabel(el) || undefined;
-      const placeholder = el instanceof HTMLSelectElement ? undefined : cleanText(el.placeholder, 50) || undefined;
-      const name = cleanText(el.name || el.id, 40) || undefined;
-      const type = el instanceof HTMLSelectElement ? 'select' : el instanceof HTMLTextAreaElement ? 'textarea' : el.type || 'text';
-      const val = cleanText(el.value, 60) || undefined;
-      const options =
-        el instanceof HTMLSelectElement
-          ? Array.from(el.options).slice(0, 8).map((o) => cleanText(o.text, 40)).filter(Boolean)
-          : undefined;
-      fields.push({ name, label, placeholder, type, value: val, options });
+      const isHiddenInput = el instanceof HTMLInputElement && el.type === 'hidden';
+      if (isVisible(el) && !isHiddenInput) {
+        const type = el instanceof HTMLSelectElement ? 'select' : el instanceof HTMLTextAreaElement ? 'textarea' : el.type || 'text';
+        const isBooleanOption = type === 'checkbox' || type === 'radio';
+        const label = resolveLabel(el) || undefined;
+        const placeholder = el instanceof HTMLSelectElement ? undefined : cleanText(el.placeholder, 50) || undefined;
+        const name = cleanText(el.name || el.id, 40) || undefined;
+        const val = cleanText(el.value, 60) || undefined;
+        const options =
+          el instanceof HTMLSelectElement
+            ? Array.from(el.options).slice(0, 8).map((o) => cleanText(o.text, 40)).filter(Boolean)
+            : undefined;
+        if (!isBooleanOption && fields.length < 8) {
+          fields.push({ name, label, placeholder, type, value: val, options });
+        } else if (isBooleanOption && type === 'radio' && fields.length < 4) {
+          fields.push({ name, label, placeholder, type, value: val, options });
+        }
 
-      if (
-        (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) &&
-        type !== 'submit' &&
-        type !== 'button' &&
-        type !== 'checkbox' &&
-        type !== 'radio' &&
-        fillable.length < 8
-      ) {
-        const legendTxt = cleanText(el.closest('fieldset')?.querySelector('legend')?.textContent, 40) || undefined;
-        const fieldLabel = label || legendTxt || name;
-        const fieldSelector = buildElementSelector(el);
-        const dedupeKey = `${fieldSelector ?? ''}|${fieldLabel ?? ''}|${placeholder ?? ''}`;
-        if ((fieldLabel || placeholder || fieldSelector) && !seenFillable.has(dedupeKey)) {
-          seenFillable.add(dedupeKey);
-          fillable.push({
-            ...(fieldLabel ? { label: fieldLabel } : {}),
-            ...(placeholder ? { placeholder } : {}),
-            ...(fieldSelector ? { selector: fieldSelector } : {}),
-          });
+        if (
+          (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) &&
+          type !== 'submit' &&
+          type !== 'button' &&
+          type !== 'checkbox' &&
+          type !== 'radio' &&
+          fillable.length < 8
+        ) {
+          const legendTxt = cleanText(el.closest('fieldset')?.querySelector('legend')?.textContent, 40) || undefined;
+          const fieldLabel = label || legendTxt || name;
+          const fieldSelector = buildElementSelector(el);
+          const dedupeKey = `${fieldSelector ?? ''}|${fieldLabel ?? ''}|${placeholder ?? ''}`;
+          if ((fieldLabel || placeholder || fieldSelector) && !seenFillable.has(dedupeKey)) {
+            seenFillable.add(dedupeKey);
+            fillable.push({
+              ...(fieldLabel ? { label: fieldLabel } : {}),
+              ...(placeholder ? { placeholder } : {}),
+              ...(fieldSelector ? { selector: fieldSelector } : {}),
+            });
+          }
         }
       }
     });
@@ -514,14 +521,15 @@ export function extractDomCatalogInPage(): PageActionCatalog {
   };
 
   document.querySelectorAll<HTMLFormElement>('form, [role="search"]').forEach((formEl) => {
-    if (forms.length >= 5 || !isVisible(formEl)) return;
-    const fields = extractFieldsFromRoot(formEl);
-    if (fields.length > 0) {
-      forms.push({
-        id: cleanText(formEl.id || formEl.getAttribute('name'), 40) || undefined,
-        action: formEl instanceof HTMLFormElement && formEl.action ? formEl.action : undefined,
-        fields,
-      });
+    if (forms.length < 5 && isVisible(formEl)) {
+      const fields = extractFieldsFromRoot(formEl);
+      if (fields.length > 0) {
+        forms.push({
+          id: cleanText(formEl.id || formEl.getAttribute('name'), 40) || undefined,
+          action: formEl instanceof HTMLFormElement && formEl.action ? formEl.action : undefined,
+          fields,
+        });
+      }
     }
   });
 
@@ -537,12 +545,14 @@ export function extractDomCatalogInPage(): PageActionCatalog {
   // 4. Imágenes visibles relevantes
   const images: Array<{ alt: string; src?: string }> = [];
   document.querySelectorAll<HTMLImageElement>('img').forEach((img) => {
-    if (images.length >= 6 || !isVisible(img)) return;
-    const rect = img.getBoundingClientRect();
-    if (rect.width < 40 && rect.height < 40) return;
-    const alt = cleanText(img.alt || img.title || img.getAttribute('aria-label'), 90);
-    if (alt.length >= 3) {
-      images.push({ alt, src: img.currentSrc || img.src || undefined });
+    if (images.length < 6 && isVisible(img)) {
+      const rect = img.getBoundingClientRect();
+      if (rect.width >= 40 || rect.height >= 40) {
+        const alt = cleanText(img.alt || img.title || img.getAttribute('aria-label'), 90);
+        if (alt.length >= 3) {
+          images.push({ alt, src: img.currentSrc || img.src || undefined });
+        }
+      }
     }
   });
 
@@ -556,60 +566,128 @@ export function extractDomCatalogInPage(): PageActionCatalog {
     ),
   );
   [...h1Nodes, ...bodyTextNodes].forEach((el) => {
-    if (texts.length >= 12 || !isVisible(el)) return;
-    const txt = cleanText(el.innerText || el.textContent, 160);
-    if (txt.length >= 8 && !isChromeNoiseLabel(txt) && !seenTexts.has(txt)) {
-      seenTexts.add(txt);
-      texts.push(txt);
+    if (texts.length < 12 && isVisible(el)) {
+      const txt = cleanText(el.innerText || el.textContent, 160);
+      if (txt.length >= 8 && !isChromeNoiseLabel(txt) && !seenTexts.has(txt)) {
+        seenTexts.add(txt);
+        texts.push(txt);
+      }
     }
   });
 
-  // 6. Filtros inmobiliarios detectados
+  // 6. Filtros inmobiliarios HTML5 acotados (agrupados por fieldset/grupo; omitidos en SERP de buscadores)
+  const isSearchEnginePage =
+    /(?:^|\.)(?:google|bing|duckduckgo)\./i.test(url) && /[?&]q=/i.test(url);
   const filters: PageFilterItem[] = [];
   const seenFilterLabels = new Set<string>();
   const pushFilterItem = (item: PageFilterItem) => {
     const labelKey = (item.label || item.type || '').trim().toLowerCase();
-    if (filters.length < 10 && labelKey && !seenFilterLabels.has(labelKey)) {
+    if (filters.length < 14 && labelKey && !seenFilterLabels.has(labelKey)) {
       seenFilterLabels.add(labelKey);
       filters.push(item);
     }
   };
-  for (const item of clickable) {
-    const labelText = item.text || '';
-    const lower = labelText.toLowerCase();
-    if (
-      lower.includes('chalet') ||
-      lower.includes('piso') ||
-      lower.includes('casa') ||
-      lower.includes('ático') ||
-      lower.includes('duplex') ||
-      lower.includes('obra nueva') ||
-      lower.includes('habitaci') ||
-      lower.includes('dormitori') ||
-      lower.includes('precio') ||
-      lower.includes('filtro') ||
-      lower.includes('barat') ||
-      lower.includes('reciente') ||
-      lower.includes('comprar') ||
-      lower.includes('alquilar')
-    ) {
-      pushFilterItem({
-        label: labelText,
-        ...(item.role ? { type: item.role } : {}),
-      });
-    }
-  }
-  for (const form of forms) {
-    for (const fld of form.fields) {
-      if (fld.type === 'select' || fld.type === 'checkbox' || fld.type === 'radio') {
-        const fldLabel = fld.label || fld.placeholder || fld.name;
-        if (fldLabel) {
-          pushFilterItem({
-            label: fldLabel,
-            type: fld.type,
-            ...(fld.options?.length ? { options: fld.options } : {}),
-          });
+  if (!isSearchEnginePage) {
+    for (const form of forms) {
+      for (const fld of form.fields) {
+        if (fld.type === 'select' && fld.options?.length) {
+          const fldLabel = fld.label || fld.placeholder || fld.name;
+          if (fldLabel) {
+            pushFilterItem({
+              label: fldLabel,
+              type: 'select',
+              options: fld.options.slice(0, 8),
+            });
+          }
         }
+      }
+    }
+
+    const groupedControls = new Map<string, { type: string; options: string[] }>();
+    const filterRoots = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        'form, aside, [role="complementary"], [class*="filter" i], [id*="filter" i]',
+      ),
+    );
+    const controlNodes =
+      filterRoots.length > 0
+        ? filterRoots.flatMap((root) =>
+            Array.from(root.querySelectorAll<HTMLInputElement>('input[type="checkbox"], input[type="radio"]')),
+          )
+        : Array.from(document.querySelectorAll<HTMLInputElement>('input[type="checkbox"], input[type="radio"]'));
+    const seenInputNodes = new Set<HTMLInputElement>();
+
+    controlNodes.forEach((input) => {
+      if (!seenInputNodes.has(input) && isVisible(input)) {
+        seenInputNodes.add(input);
+        const optionLabel = resolveLabel(input);
+        if (optionLabel && !isChromeNoiseLabel(optionLabel)) {
+          const groupContainer = input.closest('fieldset, [role="group"], [class*="filter" i], section');
+          const headingEl = groupContainer?.querySelector(
+            'legend, h2, h3, h4, h5, [class*="title" i], [class*="heading" i], [class*="label" i]',
+          );
+          const rawGroupLabel =
+            cleanText(headingEl?.textContent, 40) ||
+            cleanText(input.getAttribute('name'), 32) ||
+            'Opciones';
+          const groupLabel = rawGroupLabel.toLowerCase() === optionLabel.toLowerCase()
+            ? optionLabel
+            : rawGroupLabel;
+          const groupType = input.type === 'radio' ? 'radio-group' : 'checkbox-group';
+          const groupKey = `${groupType}:${groupLabel.toLowerCase()}`;
+          const existing = groupedControls.get(groupKey);
+          if (existing) {
+            if (existing.options.length < 10 && !existing.options.includes(optionLabel)) {
+              existing.options.push(optionLabel);
+            }
+          } else if (groupedControls.size < 10) {
+            groupedControls.set(groupKey, { type: groupType, options: [optionLabel] });
+          }
+        }
+      }
+    });
+
+    for (const [groupKey, groupData] of groupedControls.entries()) {
+      const displayLabel = groupKey.split(':').slice(1).join(':');
+      if (groupData.options.length === 1 && groupData.options[0].toLowerCase() === displayLabel) {
+        pushFilterItem({ label: groupData.options[0], type: groupData.type.replace('-group', '') });
+      } else {
+        pushFilterItem({
+          label: displayLabel.charAt(0).toUpperCase() + displayLabel.slice(1),
+          type: groupData.type,
+          options: groupData.options,
+        });
+      }
+    }
+
+    for (const item of clickable) {
+      const labelText = item.text || '';
+      const lower = labelText.toLowerCase();
+      if (
+        lower.includes('chalet') ||
+        lower.includes('piso') ||
+        lower.includes('casa') ||
+        lower.includes('ático') ||
+        lower.includes('duplex') ||
+        lower.includes('obra nueva') ||
+        lower.includes('habitaci') ||
+        lower.includes('dormitori') ||
+        lower.includes('baño') ||
+        lower.includes('terraza') ||
+        lower.includes('garaje') ||
+        lower.includes('ascensor') ||
+        lower.includes('piscina') ||
+        lower.includes('precio') ||
+        lower.includes('filtro') ||
+        lower.includes('barat') ||
+        lower.includes('reciente') ||
+        lower.includes('comprar') ||
+        lower.includes('alquilar')
+      ) {
+        pushFilterItem({
+          label: labelText,
+          ...(item.role ? { type: item.role } : {}),
+        });
       }
     }
   }
@@ -879,6 +957,13 @@ export function parseDomAssistantCall(rawPayload: unknown): ParsedDomAssistantCa
         },
       };
     } else if (tool === 'filter_page' || tool === 'filter_properties' || tool === 'filter') {
+      const rawFeatures = Array.isArray(args.features)
+        ? args.features
+        : Array.isArray(args.mustHave)
+          ? args.mustHave
+          : Array.isArray(args.extras)
+            ? args.extras
+            : undefined;
       result = {
         callId,
         toolName: tool,
@@ -890,6 +975,10 @@ export function parseDomAssistantCall(rawPayload: unknown): ParsedDomAssistantCa
           minPrice: typeof args.minPrice === 'number' ? args.minPrice : (typeof args.precioMinimo === 'number' ? args.precioMinimo : undefined),
           maxPrice: typeof args.maxPrice === 'number' ? args.maxPrice : (typeof args.precioMaximo === 'number' ? args.precioMaximo : undefined),
           minRooms: typeof args.minRooms === 'number' ? args.minRooms : (typeof args.habitaciones === 'number' ? args.habitaciones : undefined),
+          minBathrooms: typeof args.minBathrooms === 'number' ? args.minBathrooms : (typeof args.banos === 'number' ? args.banos : undefined),
+          ...(rawFeatures
+            ? { features: rawFeatures.filter((v): v is string => typeof v === 'string' && v.trim().length > 0) }
+            : {}),
         },
       };
     } else if (tool === 'inspect_page' || tool === 'inspect_dom' || tool === 'read_page') {
@@ -954,7 +1043,7 @@ export function formatPageCatalogForPrompt(catalog: PageActionCatalog): string {
     const filterList = catalog.filters
       .map((f) => {
         const name = f.label || f.type || 'filtro';
-        const opts = f.options && f.options.length > 0 ? ` [${f.options.slice(0, 4).join(', ')}]` : '';
+        const opts = f.options && f.options.length > 0 ? ` [${f.options.slice(0, 8).join(', ')}]` : '';
         return `${name}${opts}`;
       })
       .filter(Boolean);

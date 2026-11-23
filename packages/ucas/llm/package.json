@@ -13,6 +13,7 @@
   "peerDependencies": {
     "@christian-marino-alvarez/uca-core": "*",
     "@nhiko/capability-communication": "*",
+    "@nhiko/capability-firebase-ai": "*",
     "@nhiko/capability-stream-transformer": "*",
     "@nhiko/uca-prompt-api": "*",
     "zod": "*"

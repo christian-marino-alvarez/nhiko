@@ -23,6 +23,7 @@ import {
   pageActionCatalogSchema,
   pageInteractionResultSchema,
   pageInteractionErrorSchema,
+  sanitizePageInteractionFilterPayload,
 } from './schema.mts';
 import {
   SignalType,
@@ -320,7 +321,7 @@ export abstract class BasePageInteractionUca extends Uca<PageInteractionBody> {
 
   public handleFilter(signal: Signal): void {
     const payload = (this.extractPayload(signal?.value) ?? {}) as Record<string, unknown>;
-    this.enqueueVerb('filter', payload);
+    this.enqueueVerb('filter', sanitizePageInteractionFilterPayload(payload));
   }
 
   public handleScroll(signal: Signal): void {
@@ -334,14 +335,22 @@ export abstract class BasePageInteractionUca extends Uca<PageInteractionBody> {
   }
 
   public handleToolCall(signal: Signal): void {
-    const raw = this.extractPayload(signal?.value) as Record<string, unknown> | undefined;
+    const raw = this.extractPayload(signal?.value) as
+      | (Record<string, unknown> & {
+          turnContext?: { requirements?: Record<string, unknown> };
+        })
+      | undefined;
     const parsed = parseDomAssistantCall(raw);
     const isNew =
       Boolean(parsed) &&
       (!parsed?.callId || parsed.callId !== this.body?.lastProcessedCallId);
 
     if (parsed && isNew) {
-      this.enqueueVerb(parsed.verb, parsed.payload, parsed.callId);
+      const normalizedPayload =
+        parsed.verb === 'filter'
+          ? sanitizePageInteractionFilterPayload(parsed.payload, raw?.turnContext?.requirements)
+          : parsed.payload;
+      this.enqueueVerb(parsed.verb, normalizedPayload, parsed.callId);
     }
   }
 

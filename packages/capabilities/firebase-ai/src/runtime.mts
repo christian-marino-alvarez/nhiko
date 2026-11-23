@@ -1,0 +1,548 @@
+import { getApps, initializeApp, type FirebaseApp } from 'firebase/app';
+import { CustomProvider, initializeAppCheck, type AppCheck } from 'firebase/app-check';
+import {
+  indexedDBLocalPersistence,
+  initializeAuth,
+  getAuth,
+  signInAnonymously,
+  type Auth,
+} from 'firebase/auth/web-extension';
+import {
+  AgentPlatformBackend,
+  GoogleAIBackend,
+  getAI,
+  getGenerativeModel,
+  type AI,
+  type InferenceMode,
+} from 'firebase/ai';
+import {
+  DEFAULT_APP_CHECK_TOKEN_TTL_MS,
+  DEFAULT_FIREBASE_APP_NAME,
+  FirebaseAiAppCheckMode,
+  FirebaseAiBackendKind,
+  FirebaseAiInferenceMode,
+  FirebaseAiInferenceSource,
+} from './constants.mts';
+import {
+  buildContentsFromPrompt,
+  buildGenerativeModelParams,
+  createFirebaseTextReadableStream,
+  resolveFirebaseConfigFingerprint,
+  resolveInferenceMode,
+} from './helpers.mts';
+import type {
+  AppCheckConfig,
+  FirebaseAiAvailabilityResult,
+  FirebaseAiCheckAvailabilityPayload,
+  FirebaseAiConfigurePayload,
+  FirebaseAiFunctionCall,
+  FirebaseAiInferPayload,
+  FirebaseAiInferredResult,
+  FirebaseAiReadyResult,
+  FirebaseAiStreamPayload,
+} from './types.mts';
+
+interface FirebaseAiRuntimeState {
+  config?: FirebaseAiConfigurePayload;
+  fingerprint?: string;
+  app?: FirebaseApp;
+  auth?: Auth;
+  appCheck?: AppCheck;
+  ai?: AI;
+  initPromise?: Promise<FirebaseAiReadyResult>;
+  activeAbortControllers: Map<string, AbortController>;
+  pendingStreams: Map<string, ReadableStream<string>>;
+}
+
+interface ChromeLanguageModelGlobal {
+  availability?: (options?: Record<string, unknown>) => Promise<string>;
+}
+
+const RUNTIME_MAP = new WeakMap<object, FirebaseAiRuntimeState>();
+const APP_CHECK_BY_APP_NAME = new Map<string, AppCheck>();
+
+/**
+ * Retrieves or initializes the isolated WeakMap runtime container for a Capability instance.
+ */
+export function getRuntimeState(host: object): FirebaseAiRuntimeState {
+  let state = RUNTIME_MAP.get(host);
+
+  if (!state) {
+    state = {
+      activeAbortControllers: new Map<string, AbortController>(),
+      pendingStreams: new Map<string, ReadableStream<string>>(),
+    };
+    RUNTIME_MAP.set(host, state);
+  }
+
+  return state;
+}
+
+/**
+ * Stores a generated ReadableStream by streamId outside disposition for single-pulse delivery.
+ */
+export function storePendingStream(
+  host: object,
+  streamId: string,
+  stream: ReadableStream<string>,
+): void {
+  const state = getRuntimeState(host);
+  state.pendingStreams.set(streamId, stream);
+}
+
+/**
+ * Consumes and removes a pending ReadableStream from the WeakMap runtime container.
+ */
+export function consumePendingStream(
+  host: object,
+  streamId: string,
+): ReadableStream<string> | undefined {
+  const state = getRuntimeState(host);
+  const stream = state.pendingStreams.get(streamId);
+  if (stream) {
+    state.pendingStreams.delete(streamId);
+  }
+  return stream;
+}
+
+/**
+ * Ensures a FirebaseApp instance exists for the requested appName.
+ */
+function ensureFirebaseApp(config: FirebaseAiConfigurePayload): FirebaseApp {
+  const targetName = config.appName || DEFAULT_FIREBASE_APP_NAME;
+  const existing = getApps().find((item) => item.name === targetName);
+  const app = existing ?? initializeApp(config.firebaseConfig, targetName);
+  return app;
+}
+
+/**
+ * Initializes Firebase Auth for MV3 extensions with IndexedDB persistence and anonymous sign-in.
+ */
+async function ensureAnonymousAuth(
+  app: FirebaseApp,
+  anonymousEnabled: boolean,
+): Promise<{ auth?: Auth; uid: string | null }> {
+  let auth: Auth | undefined;
+  let uid: string | null = null;
+
+  if (anonymousEnabled) {
+    try {
+      auth = initializeAuth(app, {
+        persistence: [indexedDBLocalPersistence],
+      });
+    } catch {
+      auth = getAuth(app);
+    }
+
+    if (auth.currentUser) {
+      uid = auth.currentUser.uid;
+    } else {
+      const credential = await signInAnonymously(auth);
+      uid = credential.user.uid;
+    }
+  }
+
+  return { auth, uid };
+}
+
+/**
+ * Creates a CustomProvider App Check instance without loading remote reCAPTCHA scripts (MV3-safe).
+ */
+function ensureAppCheck(
+  app: FirebaseApp,
+  appCheckConfig: AppCheckConfig | undefined,
+  auth?: Auth,
+): AppCheck | undefined {
+  let appCheck: AppCheck | undefined = APP_CHECK_BY_APP_NAME.get(app.name);
+  const mode = appCheckConfig?.mode ?? FirebaseAiAppCheckMode.NONE;
+
+  if (!appCheck && mode === FirebaseAiAppCheckMode.DEBUG) {
+    const globals = globalThis as Record<string, unknown>;
+    globals.FIREBASE_APPCHECK_DEBUG_TOKEN = appCheckConfig?.debugToken ?? true;
+
+    const debugPlaceholderProvider = new CustomProvider({
+      getToken: async () => ({
+        token: '',
+        expireTimeMillis: Date.now() + DEFAULT_APP_CHECK_TOKEN_TTL_MS,
+      }),
+    });
+
+    appCheck = initializeAppCheck(app, {
+      provider: debugPlaceholderProvider,
+      isTokenAutoRefreshEnabled: appCheckConfig?.isTokenAutoRefreshEnabled ?? true,
+    });
+    APP_CHECK_BY_APP_NAME.set(app.name, appCheck);
+  } else if (!appCheck && mode === FirebaseAiAppCheckMode.CUSTOM) {
+    const endpoint = appCheckConfig?.tokenEndpoint;
+    if (!endpoint) {
+      throw new Error('Firebase App Check custom mode requires appCheck.tokenEndpoint');
+    }
+
+    const customProvider = new CustomProvider({
+      getToken: async () => {
+        const idToken = auth?.currentUser ? await auth.currentUser.getIdToken() : undefined;
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          ...(appCheckConfig?.headers ?? {}),
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+        };
+
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ appId: app.options.appId }),
+        });
+
+        if (!response.ok) {
+          throw new Error(`App Check token endpoint failed (${response.status})`);
+        }
+
+        const data = (await response.json()) as {
+          token?: string;
+          expireTimeMillis?: number;
+          issuedAtTimeMillis?: number;
+          ttlMillis?: number;
+        };
+
+        if (!data.token) {
+          throw new Error('App Check token endpoint returned empty token');
+        }
+
+        const expireTimeMillis =
+          typeof data.expireTimeMillis === 'number'
+            ? data.expireTimeMillis
+            : (data.issuedAtTimeMillis ?? Date.now()) + (data.ttlMillis ?? DEFAULT_APP_CHECK_TOKEN_TTL_MS);
+
+        return {
+          token: data.token,
+          expireTimeMillis,
+        };
+      },
+    });
+
+    appCheck = initializeAppCheck(app, {
+      provider: customProvider,
+      isTokenAutoRefreshEnabled: appCheckConfig?.isTokenAutoRefreshEnabled ?? true,
+    });
+    APP_CHECK_BY_APP_NAME.set(app.name, appCheck);
+  }
+
+  return appCheck;
+}
+
+/**
+ * Initializes or reuses the Firebase App, Anonymous Auth, MV3-safe App Check, and AI client.
+ */
+export async function ensureFirebaseInitialized(
+  host: object,
+  config: FirebaseAiConfigurePayload,
+): Promise<FirebaseAiReadyResult> {
+  const state = getRuntimeState(host);
+  const fingerprint = resolveFirebaseConfigFingerprint(config);
+  const canReuse = Boolean(state.ai && state.fingerprint === fingerprint);
+
+  let readyResult: FirebaseAiReadyResult;
+
+  if (canReuse && state.app) {
+    state.config = config;
+    readyResult = {
+      configured: true,
+      backend: config.backend,
+      appName: state.app.name,
+      uid: state.auth?.currentUser?.uid ?? null,
+      appCheckMode: config.appCheck?.mode ?? FirebaseAiAppCheckMode.NONE,
+      defaultModel: config.defaultModel,
+      defaultMode: config.defaultMode,
+      ...(config.requestId ? { requestId: config.requestId } : {}),
+      timestamp: Date.now(),
+    };
+  } else {
+    if (!state.initPromise || state.fingerprint !== fingerprint) {
+      state.fingerprint = fingerprint;
+      state.config = config;
+      state.initPromise = (async (): Promise<FirebaseAiReadyResult> => {
+        const app = ensureFirebaseApp(config);
+        const { auth, uid } = await ensureAnonymousAuth(app, config.auth?.anonymous !== false);
+        const appCheck = ensureAppCheck(app, config.appCheck, auth);
+        const backend =
+          config.backend === FirebaseAiBackendKind.AGENT_PLATFORM
+            ? new AgentPlatformBackend(config.location)
+            : new GoogleAIBackend();
+        const ai = getAI(app, {
+          backend,
+          useLimitedUseAppCheckTokens: config.useLimitedUseAppCheckTokens,
+        });
+
+        state.app = app;
+        state.auth = auth;
+        state.appCheck = appCheck;
+        state.ai = ai;
+
+        return {
+          configured: true,
+          backend: config.backend,
+          appName: app.name,
+          uid,
+          appCheckMode: config.appCheck?.mode ?? FirebaseAiAppCheckMode.NONE,
+          defaultModel: config.defaultModel,
+          defaultMode: config.defaultMode,
+          ...(config.requestId ? { requestId: config.requestId } : {}),
+          timestamp: Date.now(),
+        };
+      })().finally(() => {
+        state.initPromise = undefined;
+      });
+    }
+
+    readyResult = await state.initPromise;
+  }
+
+  return readyResult;
+}
+
+/**
+ * Checks browser on-device LanguageModel availability alongside online Firebase readiness.
+ */
+export async function checkFirebaseAvailability(
+  host: object,
+  payload?: FirebaseAiCheckAvailabilityPayload,
+): Promise<FirebaseAiAvailabilityResult> {
+  const state = getRuntimeState(host);
+  const configured = Boolean(state.ai && state.config);
+  const online = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+  let onDeviceStatus = 'unavailable';
+
+  const globalLanguageModel = (globalThis as { LanguageModel?: ChromeLanguageModelGlobal })
+    .LanguageModel;
+
+  if (globalLanguageModel?.availability) {
+    try {
+      onDeviceStatus = await globalLanguageModel.availability();
+    } catch {
+      onDeviceStatus = 'unavailable';
+    }
+  }
+
+  const onDeviceReady = onDeviceStatus === 'available' || onDeviceStatus === 'readily';
+  const cloudReady = configured && online;
+  const available = cloudReady || onDeviceReady;
+
+  const resolvedDefaultMode = resolveInferenceMode(payload?.mode, state.config?.defaultMode);
+  let recommendedMode = resolvedDefaultMode;
+
+  if (!online && onDeviceReady) {
+    recommendedMode = FirebaseAiInferenceMode.ONLY_ON_DEVICE as InferenceMode;
+  } else if (online && !onDeviceReady && configured) {
+    recommendedMode = FirebaseAiInferenceMode.ONLY_IN_CLOUD as InferenceMode;
+  }
+
+  const result: FirebaseAiAvailabilityResult = {
+    available,
+    configured,
+    online,
+    onDeviceStatus,
+    cloudReady,
+    recommendedMode: recommendedMode as FirebaseAiAvailabilityResult['recommendedMode'],
+    ...(payload?.requestId ? { requestId: payload.requestId } : {}),
+    timestamp: Date.now(),
+  };
+
+  return result;
+}
+
+/**
+ * Runs a single-turn Firebase AI generation supporting structured output and native tool calling.
+ */
+export async function executeFirebaseInfer(
+  host: object,
+  payload: FirebaseAiInferPayload,
+): Promise<FirebaseAiInferredResult> {
+  const state = getRuntimeState(host);
+
+  if (!state.ai || !state.config) {
+    throw new Error('Firebase AI is not configured; call firebase-ai.configure first');
+  }
+
+  const requestKey = payload.requestId ?? `infer-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const abortController = new AbortController();
+  state.activeAbortControllers.set(requestKey, abortController);
+
+  try {
+    const modelParams = buildGenerativeModelParams({
+      payload,
+      defaultModel: state.config.defaultModel,
+      fastModel: state.config.fastModel,
+      defaultMode: state.config.defaultMode,
+      defaultLanguage: state.config.language,
+      backend: state.config.backend,
+    });
+
+    const model = getGenerativeModel(state.ai, modelParams);
+    const contents = buildContentsFromPrompt(payload.prompt, payload.history, payload.imageDataUrl);
+    const generation = await model.generateContent(
+      { contents },
+      { signal: abortController.signal },
+    );
+
+    const response = generation.response;
+    const rawFunctionCalls = response.functionCalls?.() ?? [];
+    const functionCalls: FirebaseAiFunctionCall[] = rawFunctionCalls.map((call) => ({
+      ...(call.id ? { id: call.id } : {}),
+      name: call.name,
+      args: (call.args ?? {}) as Record<string, unknown>,
+    }));
+
+    let text = '';
+    try {
+      text = response.text() ?? '';
+    } catch {
+      text = '';
+    }
+
+    const chosenMode = resolveInferenceMode(payload.mode, state.config.defaultMode);
+    const chosenModel =
+      payload.model ??
+      (payload.tools && payload.tools.length > 0 ? state.config.fastModel : state.config.defaultModel);
+
+    const inferenceSource =
+      response.inferenceSource === FirebaseAiInferenceSource.ON_DEVICE
+        ? FirebaseAiInferenceSource.ON_DEVICE
+        : response.inferenceSource === FirebaseAiInferenceSource.IN_CLOUD
+          ? FirebaseAiInferenceSource.IN_CLOUD
+          : undefined;
+
+    const inferred: FirebaseAiInferredResult = {
+      text,
+      functionCalls,
+      ...(inferenceSource ? { inferenceSource } : {}),
+      model: chosenModel,
+      mode: chosenMode as FirebaseAiInferredResult['mode'],
+      ...(response.usageMetadata
+        ? { usageMetadata: response.usageMetadata as unknown as Record<string, unknown> }
+        : {}),
+      ...(payload.requestId ? { requestId: payload.requestId } : {}),
+      timestamp: Date.now(),
+    };
+
+    return inferred;
+  } finally {
+    state.activeAbortControllers.delete(requestKey);
+  }
+}
+
+/**
+ * Starts a Firebase AI streaming request and returns a Web ReadableStream<string>.
+ */
+export async function executeFirebaseStream(
+  host: object,
+  payload: FirebaseAiStreamPayload,
+  onComplete?: (meta: {
+    text: string;
+    inferenceSource?: string;
+    usageMetadata?: Record<string, unknown>;
+  }) => void,
+  onError?: (error: unknown) => void,
+): Promise<{
+  streamId: string;
+  stream: ReadableStream<string>;
+  model: string;
+  mode: FirebaseAiInferredResult['mode'];
+  requestId?: string;
+}> {
+  const state = getRuntimeState(host);
+
+  if (!state.ai || !state.config) {
+    throw new Error('Firebase AI is not configured; call firebase-ai.configure first');
+  }
+
+  const streamId =
+    payload.requestId ?? `stream-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const abortController = new AbortController();
+  state.activeAbortControllers.set(streamId, abortController);
+
+  const modelParams = buildGenerativeModelParams({
+    payload,
+    defaultModel: state.config.defaultModel,
+    fastModel: state.config.fastModel,
+    defaultMode: state.config.defaultMode,
+    defaultLanguage: state.config.language,
+    backend: state.config.backend,
+  });
+
+  const model = getGenerativeModel(state.ai, modelParams);
+  const contents = buildContentsFromPrompt(payload.prompt, payload.history, payload.imageDataUrl);
+  const streamResult = await model.generateContentStream(
+    { contents },
+    { signal: abortController.signal },
+  );
+
+  const stream = createFirebaseTextReadableStream(
+    streamResult.stream,
+    streamResult.response,
+    abortController,
+    (meta) => {
+      state.activeAbortControllers.delete(streamId);
+      onComplete?.(meta);
+    },
+    (error) => {
+      state.activeAbortControllers.delete(streamId);
+      onError?.(error);
+    },
+  );
+
+  const chosenMode = resolveInferenceMode(payload.mode, state.config.defaultMode);
+  const chosenModel =
+    payload.model ??
+    (payload.tools && payload.tools.length > 0 ? state.config.fastModel : state.config.defaultModel);
+
+  const result = {
+    streamId,
+    stream,
+    model: chosenModel,
+    mode: chosenMode as FirebaseAiInferredResult['mode'],
+    ...(payload.requestId ? { requestId: payload.requestId } : {}),
+  };
+
+  return result;
+}
+
+/**
+ * Aborts one or all active Firebase AI inference/streaming requests.
+ */
+export function abortFirebaseRequests(host: object, requestId?: string): string[] {
+  const state = getRuntimeState(host);
+  const abortedIds: string[] = [];
+
+  if (requestId) {
+    const controller = state.activeAbortControllers.get(requestId);
+    if (controller) {
+      controller.abort();
+      state.activeAbortControllers.delete(requestId);
+      abortedIds.push(requestId);
+    }
+  } else {
+    for (const [key, controller] of state.activeAbortControllers.entries()) {
+      controller.abort();
+      state.activeAbortControllers.delete(key);
+      abortedIds.push(key);
+    }
+  }
+
+  return abortedIds;
+}
+
+/**
+ * Cleans up active Firebase AI requests and resets runtime handles in WeakMap.
+ */
+export async function destroyFirebaseRuntime(host: object): Promise<void> {
+  const state = getRuntimeState(host);
+  abortFirebaseRequests(host);
+  state.pendingStreams.clear();
+  state.ai = undefined;
+  state.appCheck = undefined;
+  state.auth = undefined;
+  state.app = undefined;
+  state.config = undefined;
+  state.fingerprint = undefined;
+  state.initPromise = undefined;
+}

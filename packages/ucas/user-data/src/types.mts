@@ -2,6 +2,8 @@ import { z } from 'zod';
 import {
   userRequirementsSchema,
   saveRequirementsInputSchema,
+  userProfileSchema,
+  saveUserProfileInputSchema,
   propertyStatusSchema,
   userPropertySummarySchema,
   userPropertyDetailSchema,
@@ -29,6 +31,7 @@ import {
 
 export const SignalType = {
   SAVE_REQUIREMENTS: 'user-data.save-requirements',
+  SAVE_USER_DATA: 'user-data.save-user-data',
   GET_REQUIREMENTS: 'user-data.get-requirements',
   SAVE_PROPERTY: 'user-data.save-property',
   INGEST_LISTINGS: 'user-data.ingest-listings',
@@ -52,6 +55,7 @@ export type UserDataSignalType = (typeof SignalType)[keyof typeof SignalType];
 export const DataType = {
   BODY: 'user-data.body',
   SAVE_REQUIREMENTS_PAYLOAD: 'user-data.save-requirements.payload',
+  SAVE_USER_DATA_PAYLOAD: 'user-data.save-user-data.payload',
   GET_REQUIREMENTS_PAYLOAD: 'user-data.get-requirements.payload',
   SAVE_PROPERTY_PAYLOAD: 'user-data.save-property.payload',
   INGEST_LISTINGS_PAYLOAD: 'user-data.ingest-listings.payload',
@@ -74,6 +78,8 @@ export type UserDataDataType = (typeof DataType)[keyof typeof DataType];
 
 export type UserRequirements = z.infer<typeof userRequirementsSchema>;
 export type SaveRequirementsInput = z.infer<typeof saveRequirementsInputSchema>;
+export type UserProfile = z.infer<typeof userProfileSchema>;
+export type SaveUserProfileInput = z.infer<typeof saveUserProfileInputSchema>;
 export type PropertyStatus = z.infer<typeof propertyStatusSchema>;
 export type UserPropertySummary = z.infer<typeof userPropertySummarySchema>;
 export type UserPropertyDetail = z.infer<typeof userPropertyDetailSchema>;
