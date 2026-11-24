@@ -345,50 +345,6 @@ export function extractDomainFromUrl(url?: string): string | undefined {
   return domain;
 }
 
-const EXPLICIT_NEW_TAB_REGEX =
-  /\b(?:nueva\s+pesta[ñn]a|otra\s+pesta[ñn]a|otras\s+pesta[ñn]as|varias\s+pesta[ñn]as|en\s+pesta[ñn]as|dos\s+pesta[ñn]as|tres\s+pesta[ñn]as|otro\s+tab|otra\s+ventana|en\s+paralelo|sin\s+cerrar\s+esta|sin\s+perder\s+(?:esta|el\s+listado|los\s+resultados)|mant[eé]n\s+esta|deja\s+esta\s+abierta|abr(?:e|ir)\s+(?:ambas|las\s+dos|los\s+dos|varias|todas)|new\s+tab|separate\s+tab)\b/i;
-
-export function isExplicitNewTabRequest(intent?: {
-  purpose?: string;
-  proposito?: string;
-  intencion?: string;
-  context?: string;
-  assistantOffer?: string;
-} | null): boolean {
-  const userContextOnly = (intent?.context ?? '').split('| Oferta previa')[0] ?? '';
-  const joined = `${intent?.purpose ?? ''} ${intent?.proposito ?? ''} ${intent?.intencion ?? ''} ${userContextOnly}`.trim();
-  return Boolean(joined) && EXPLICIT_NEW_TAB_REGEX.test(joined);
-}
-
-const CONVERSATIONAL_INTENT_REGEX =
-  /^(?:comunicar|conversar|saludar|dar\s+bienvenida|bienvenida|despedir(?:se)?|agradecer|charlar|asesorar|orientar|presentar(?:se)?|resultado[_ ]navegaci[oó]n|resumir|explicar|greet|welcome)$/i;
-
-const VAGUE_CONSULT_INTENT_REGEX =
-  /^(?:consulta|consultar|informaci[oó]n|informar|obtener[_ ]informaci[oó]n|ayuda|ayudar|explorar)$/i;
-
-const GENERIC_NON_TARGET_CONTEXT_REGEX =
-  /^(?:pisos(?:\s+y\s+viviendas)?|viviendas?(?:\s+y\s+pisos)?|inmuebles?|casas?|propiedades?|hogar|opciones|b[uú]squeda|navegar[_ ]internet|internet)?$/i;
-
-export function isConversationalNonNavigationIntent(intent?: {
-  purpose?: string;
-  proposito?: string;
-  intencion?: string;
-  context?: string;
-} | null): boolean {
-  const normalizedIntent = (intent?.intencion ?? intent?.purpose ?? '').trim().toLowerCase();
-  const normalizedContext = (intent?.context ?? '').trim().toLowerCase();
-  const isWelcomeInternetEcho = normalizedContext === 'navegar_internet';
-  const isVagueConsultWithoutTarget =
-    VAGUE_CONSULT_INTENT_REGEX.test(normalizedIntent) &&
-    GENERIC_NON_TARGET_CONTEXT_REGEX.test(normalizedContext);
-  return (
-    !normalizedIntent ||
-    isWelcomeInternetEcho ||
-    CONVERSATIONAL_INTENT_REGEX.test(normalizedIntent) ||
-    isVagueConsultWithoutTarget
-  );
-}
-
 export interface NavigationTurnGroundingContext {
   userText?: string;
   goal?: string;

@@ -1,23 +1,45 @@
 import { z } from 'zod';
-import {
-  LlmStatus,
-  LlmProvider,
-  LlmDriver,
-  LlmRoutingPolicy,
-  LlmIntent,
-  LlmSuitabilityScore,
-  LlmPromptApiAvailability,
-  LlmRecommendation,
-} from './constants.mjs';
-
-export const llmStatusSchema = z.nativeEnum(LlmStatus);
-export const llmProviderSchema = z.nativeEnum(LlmProvider);
-export const llmDriverSchema = z.nativeEnum(LlmDriver);
-export const llmRoutingPolicySchema = z.nativeEnum(LlmRoutingPolicy);
-export const llmIntentSchema = z.nativeEnum(LlmIntent);
-export const llmSuitabilityScoreSchema = z.nativeEnum(LlmSuitabilityScore);
-export const llmPromptApiAvailabilitySchema = z.nativeEnum(LlmPromptApiAvailability);
-export const llmRecommendationSchema = z.nativeEnum(LlmRecommendation);
+import { streamStateUpdateSchema } from '@nhiko/capability-stream-transformer/schema';
+export const llmStatusSchema = z.enum([
+  'not-available',
+  'available',
+  'downloading',
+  'ready',
+  'inferring',
+  'streaming',
+  'error',
+]);
+export const llmProviderSchema = z.enum(['local', 'remote']);
+export const llmDriverSchema = z.enum(['prompt-api', 'gemini']);
+export const llmRoutingPolicySchema = z.enum([
+  'auto',
+  'local-only',
+  'local-first',
+  'remote-only',
+]);
+export const llmIntentSchema = z.enum([
+  'auto',
+  'fast',
+  'conversational',
+  'reasoning',
+  'tooling',
+  'private',
+]);
+export const llmSuitabilityScoreSchema = z.enum([
+  'ideal',
+  'adequate',
+  'insufficient',
+  'unsupported',
+]);
+export const llmPromptApiAvailabilitySchema = z.enum([
+  'readily',
+  'after-download',
+  'no',
+]);
+export const llmRecommendationSchema = z.enum([
+  'prompt-api',
+  'remote-fallback',
+]);
 
 export const llmSuitabilitySchema = z.object({
   score: llmSuitabilityScoreSchema,
@@ -34,16 +56,6 @@ export const llmToolDefinitionSchema = z.object({
   description: z.string(),
   inputSchema: z.record(z.string(), z.unknown()).optional(),
   parameters: z.record(z.string(), z.unknown()).optional(),
-});
-
-export const llmToolCallSchema = z.object({
-  callId: z.string(),
-  name: z.string().optional(),
-  args: z.record(z.string(), z.unknown()).optional(),
-  tool: z.string(),
-  arguments: z.record(z.string(), z.unknown()),
-  supported: z.boolean().default(true),
-  rawCallText: z.string().optional(),
 });
 
 export const llmTokenUsageSchema = z.object({
@@ -64,7 +76,6 @@ export const llmInitialMessageSchema = z.object({
   content: z.string().min(1),
 });
 
-// Payloads de Entrada
 export const llmConfigurePayloadSchema = z.object({
   provider: llmProviderSchema.optional(),
   driver: llmDriverSchema.optional(),
@@ -74,6 +85,7 @@ export const llmConfigurePayloadSchema = z.object({
   endpoint: z.string().url().optional(),
   systemInstruction: z.string().optional(),
   initialPrompts: z.array(llmInitialMessageSchema).optional(),
+  seedPrompts: z.array(llmInitialMessageSchema).optional(),
   language: z.string().optional(),
   temperature: z.number().min(0).max(2).optional(),
   topK: z.number().positive().optional(),
@@ -106,6 +118,7 @@ export const llmInferPayloadSchema = z.object({
   intent: llmIntentSchema.optional(),
   systemInstruction: z.string().optional(),
   initialPrompts: z.array(llmInitialMessageSchema).optional(),
+  seedPrompts: z.array(llmInitialMessageSchema).optional(),
   language: z.string().optional(),
   tools: z.array(llmToolDefinitionSchema).optional(),
   temperature: z.number().min(0).max(2).optional(),
@@ -121,14 +134,15 @@ export const llmStreamPayloadSchema = z
   .object({
     prompt: z.string().optional(),
     stream: z
-      .custom<ReadableStream>(
+      .custom<ReadableStream<unknown>>(
         (val) => typeof val === 'object' && val !== null && 'getReader' in val,
-        { message: 'Debe ser una instancia de ReadableStream' }
+        { message: 'Must be a ReadableStream instance' },
       )
       .optional(),
     intent: llmIntentSchema.optional(),
     systemInstruction: z.string().optional(),
     initialPrompts: z.array(llmInitialMessageSchema).optional(),
+    seedPrompts: z.array(llmInitialMessageSchema).optional(),
     language: z.string().optional(),
     tools: z.array(llmToolDefinitionSchema).optional(),
     temperature: z.number().min(0).max(2).optional(),
@@ -139,18 +153,12 @@ export const llmStreamPayloadSchema = z
     expectIntent: z.boolean().optional(),
   })
   .refine((data) => Boolean(data.prompt?.trim() || data.stream), {
-    message: 'Debe proporcionar prompt o stream',
+    message: 'Must provide prompt or stream',
   });
 
 export const llmAppendPayloadSchema = z.object({
   role: z.enum(['user', 'assistant', 'system']),
   content: z.string(),
-});
-
-export const llmToolResultPayloadSchema = z.object({
-  callId: z.string(),
-  result: z.unknown(),
-  error: z.string().optional(),
 });
 
 export const llmCancelPayloadSchema = z.object({
@@ -165,7 +173,6 @@ export const llmDestroyPayloadSchema = z.object({
   reason: z.string().optional(),
 });
 
-// Resultados de Salida
 export const llmStatusResultSchema = z.object({
   status: llmStatusSchema,
   driver: llmDriverSchema,
@@ -213,27 +220,7 @@ export const llmStreamedResultSchema = z.object({
 });
 
 export const llmIntentResultSchema = z.object({
-  purpose: z.string(),
-  context: z.string(),
-  workflowState: z.enum(['analize', 'speak', 'navigate', 'interaction']).optional(),
-  state: z
-    .object({
-      name: z.enum(['analize', 'speak', 'navigate', 'interaction']),
-      status: z.enum(['pending', 'ready', 'done', 'blocked']),
-      transition: z.enum(['analize', 'speak', 'navigate', 'interaction']).nullable(),
-    })
-    .optional(),
-  requirements: z.record(z.string(), z.unknown()).optional(),
-});
-
-export const llmToolCallResultSchema = z.object({
-  callId: z.string(),
-  name: z.string().optional(),
-  args: z.record(z.string(), z.unknown()).optional(),
-  tool: z.string(),
-  arguments: z.record(z.string(), z.unknown()),
-  supported: z.boolean().default(true),
-  rawCallText: z.string().optional(),
+  stateUpdate: streamStateUpdateSchema,
 });
 
 export const llmTokensResultSchema = z.object({
@@ -253,4 +240,3 @@ export const llmErrorResultSchema = z.object({
   message: z.string(),
   code: z.string().optional(),
 });
-

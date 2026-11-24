@@ -5,15 +5,36 @@ import type {
   SessionWorkflowStateName,
 } from '@nhiko/capability-session-memory/types';
 import type {
-  TurnCoordinatorEvaluateIntentPayload,
-  TurnCoordinatorPrepareTurnPayload,
-  TurnCoordinatorSpokenCompletedPayload,
-  TurnCoordinatorSyncRuntimePayload,
-} from '@nhiko/uca-turn-coordinator/types';
+  WorkflowResetPayload,
+  WorkflowState,
+  WorkflowStateName,
+} from '@nhiko/capability-workflow/types';
+import type { DispatcherDispatchPayload } from '@nhiko/uca-dispatcher/types';
 import type { AssistantStatusValue } from './constants.mjs';
 import type {
-  ContextualRules,
-  ConversationalState,
+  assistantAppendPayloadSchema,
+  assistantAvailableResultSchema,
+  assistantCheckSuitabilityPayloadSchema,
+  assistantConfigurePayloadSchema,
+  assistantDownloadPayloadSchema,
+  assistantErrorSchema,
+  assistantListenPayloadSchema,
+  assistantListenResultSchema,
+  assistantPreparePayloadSchema,
+  assistantProgressResultSchema,
+  assistantResponseResultSchema,
+  assistantSpeakPayloadSchema,
+  assistantSpeakResultSchema,
+  assistantStateUpdateSchema,
+  assistantStatusResultSchema,
+  assistantSuitabilityResultSchema,
+  assistantThinkPayloadSchema,
+  assistantThinkResultSchema,
+  assistantTurnOutputDeltaSchema,
+  assistantTurnResponseSchema,
+  assistantTypePayloadSchema,
+  assistantTypeResultSchema,
+  assistantWaitPayloadSchema,
   ResolveContextualSystemInstructionOptions,
   rulesSchema,
   sessionSchema,
@@ -26,6 +47,43 @@ export interface AssistantInitialPromptMessage {
   content: string;
 }
 
+export type AssistantTurnOutputDelta = z.infer<typeof assistantTurnOutputDeltaSchema>;
+export type AssistantStateUpdate = z.infer<typeof assistantStateUpdateSchema>;
+export type AssistantTurnResponse = z.infer<typeof assistantTurnResponseSchema>;
+
+export type AssistantDownloadPayload = z.infer<typeof assistantDownloadPayloadSchema>;
+export type AssistantPreparePayload = z.infer<typeof assistantPreparePayloadSchema>;
+export type AssistantSpeakPayload = z.infer<typeof assistantSpeakPayloadSchema>;
+export type AssistantThinkPayload = z.infer<typeof assistantThinkPayloadSchema>;
+export type AssistantWaitPayload = z.infer<typeof assistantWaitPayloadSchema>;
+export type AssistantTypePayload = z.infer<typeof assistantTypePayloadSchema>;
+export type AssistantListenPayload = z.infer<typeof assistantListenPayloadSchema>;
+export type AssistantConfigurePayload = z.infer<typeof assistantConfigurePayloadSchema>;
+export type AssistantCheckSuitabilityPayload = z.infer<typeof assistantCheckSuitabilityPayloadSchema>;
+export type AssistantAppendPayload = z.infer<typeof assistantAppendPayloadSchema>;
+
+export type AssistantStatusResult = z.infer<typeof assistantStatusResultSchema>;
+export type AssistantSpeakResult = z.infer<typeof assistantSpeakResultSchema>;
+export type AssistantThinkResult = z.infer<typeof assistantThinkResultSchema>;
+export type AssistantTypeResult = z.infer<typeof assistantTypeResultSchema>;
+export type AssistantListenResult = z.infer<typeof assistantListenResultSchema>;
+export type AssistantErrorResult = z.infer<typeof assistantErrorSchema>;
+export type AssistantProgressResult = z.infer<typeof assistantProgressResultSchema>;
+export type AssistantAvailableResult = z.infer<typeof assistantAvailableResultSchema>;
+export type AssistantSuitabilityResult = z.infer<typeof assistantSuitabilityResultSchema>;
+export type AssistantResponseResult = z.infer<typeof assistantResponseResultSchema>;
+
+export interface AssistantStreamResult {
+  chunk: string;
+  accumulated: string;
+  done: boolean;
+}
+
+export type RulesConfig = z.infer<typeof rulesSchema>;
+export type ConversationSession = z.infer<typeof sessionSchema>;
+export type AssistantSessionStatus = SessionWorkflowStateName;
+export type { ResolveContextualSystemInstructionOptions };
+
 export interface AssistantBody {
   status: AssistantStatus;
   systemInstruction?: string;
@@ -35,10 +93,6 @@ export interface AssistantBody {
   configureRequestId?: number;
   isExploring?: boolean;
   isPipClosed?: boolean;
-  isTurnIntentPending?: boolean;
-  isPendingNavigationTurn?: boolean;
-  hasCoordinatorPendingFeedback?: boolean;
-  activeResponseConstraint?: Record<string, unknown>;
   activeExpectIntent?: boolean;
   downloadModel?: string;
   downloadRequestId?: number;
@@ -66,11 +120,10 @@ export interface AssistantBody {
   availableSyncId?: number;
   startupSyncId?: number;
   speechText?: string;
+  pendingPriorSpokenText?: string;
+  thoughtPriorSpokenText?: string;
   thoughtPrompt?: string;
   thoughtResult?: string;
-  isFeedbackTurn?: boolean;
-  lastFinalizedUserText?: string | null;
-  pendingAbortedUserText?: string | null;
   typedText?: string;
   waitReason?: string;
   listenLanguage?: string;
@@ -85,7 +138,6 @@ export interface AssistantBody {
   interrupted?: boolean;
   isUserSpeaking?: boolean;
   lastUserVoiceAt?: number;
-  activeStreamAbortController?: AbortController | null;
   pendingHearingLlmStream?: ReadableStream<unknown> | null;
   pendingHearingUiStream?: ReadableStream<unknown> | null;
   hearingStreamId?: number;
@@ -99,147 +151,15 @@ export interface AssistantBody {
   lastError?: { operation: string; message: string };
   availableResult?: AssistantAvailableResult;
   progressResult?: AssistantProgressResult;
-  lastCall?: AssistantCallResult;
-  coordinatorSyncId?: number;
-  pendingCoordinatorSyncPatch?: Partial<TurnCoordinatorSyncRuntimePayload> | null;
-  coordinatorPrepareTurnEventId?: number;
-  pendingCoordinatorPrepareTurnPayload?: TurnCoordinatorPrepareTurnPayload | null;
-  coordinatorIntentEventId?: number;
-  pendingCoordinatorIntentPayload?: TurnCoordinatorEvaluateIntentPayload | null;
-  coordinatorSpokenEventId?: number;
-  pendingCoordinatorSpokenPayload?: TurnCoordinatorSpokenCompletedPayload | null;
-  exploreResponseConstraint?: Record<string, unknown> | null;
+  workflowState?: WorkflowState;
+  previousWorkflowStateName?: WorkflowStateName;
+  pendingTurnPurpose?: string | null;
+  pendingTurnGatesMet?: string[];
+  workflowTransitionEventId?: number;
+  pendingWorkflowTransitionPayload?: WorkflowState | null;
+  workflowResetEventId?: number;
+  pendingWorkflowResetPayload?: WorkflowResetPayload | null;
+  dispatcherDispatchEventId?: number;
+  pendingDispatcherDispatchPayload?: DispatcherDispatchPayload | null;
+  hearingTurnResetToken?: number;
 }
-
-export interface AssistantDownloadPayload {
-  model?: string;
-}
-
-export interface AssistantPreparePayload {
-  language?: string;
-  systemInstruction?: string;
-}
-
-export interface AssistantSpeakPayload {
-  text: string;
-  voice?: string;
-  rate?: number;
-}
-
-export interface AssistantThinkPayload {
-  prompt: string;
-  context?: Record<string, unknown>;
-}
-
-export interface AssistantWaitPayload {
-  reason?: string;
-}
-
-export interface AssistantTypePayload {
-  text: string;
-}
-
-export interface AssistantListenPayload {
-  language?: string;
-  continuous?: boolean;
-  deviceId?: string;
-}
-
-export interface AssistantStatusResult {
-  status: AssistantStatus;
-  timestamp: number;
-}
-
-export interface AssistantSpeakResult {
-  text: string;
-  status: 'speaking' | 'spoken';
-}
-
-export interface AssistantThinkResult {
-  prompt: string;
-  result?: string;
-  status: 'thinking' | 'thought';
-}
-
-export interface AssistantTypeResult {
-  text: string;
-  status: 'typing' | 'typed';
-}
-
-export interface AssistantListenResult {
-  status: 'listening' | 'listened';
-  language?: string;
-  transcript?: string;
-}
-
-export interface AssistantErrorResult {
-  operation: string;
-  message: string;
-}
-
-export interface AssistantConfigurePayload {
-  intent?: 'auto' | 'fast' | 'conversational' | 'reasoning' | 'tooling' | 'private';
-  policy?: 'auto' | 'local-only' | 'local-first' | 'remote-only';
-  systemInstruction?: string;
-  language?: string;
-}
-
-export interface AssistantAppendPayload {
-  content: string;
-  role?: 'system' | 'user' | 'assistant';
-}
-
-export interface AssistantProgressResult {
-  percentage: number;
-  loaded?: number;
-  total?: number;
-}
-
-export interface AssistantAvailableResult {
-  available: boolean;
-  status: string;
-  isLocalFeasible?: boolean;
-}
-
-export interface AssistantStreamResult {
-  chunk: string;
-  accumulated: string;
-  done: boolean;
-}
-
-export interface AssistantCallResult {
-  callId: string;
-  name?: string;
-  args?: Record<string, unknown>;
-  tool: string;
-  arguments: Record<string, unknown>;
-  supported: boolean;
-  rawCallText?: string;
-}
-
-export interface AssistantCheckSuitabilityPayload {}
-
-export interface AssistantSuitabilityResult {
-  score: string;
-  isLocalFeasible: boolean;
-  promptApiStatus: string;
-  hasWebGpu: boolean;
-  ramGb: number;
-  freeStorageMb: number;
-  recommendation: string;
-}
-
-export interface AssistantResponseResult {
-  speakText: string;
-  status: AssistantStatus;
-  call?: AssistantCallResult;
-}
-
-export type RulesConfig = z.infer<typeof rulesSchema>;
-export type ConversationSession = z.infer<typeof sessionSchema>;
-export type AssistantSessionStatus = SessionWorkflowStateName;
-export type {
-  ContextualRules,
-  ConversationalState,
-  ResolveContextualSystemInstructionOptions,
-};

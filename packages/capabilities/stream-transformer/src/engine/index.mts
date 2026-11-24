@@ -7,8 +7,8 @@ import {
 import {
   __ID__,
   AIM,
-  SignalType,
   DataType,
+  SignalType,
 } from '../constants.mjs';
 import {
   createJsonStreamDemux,
@@ -16,23 +16,16 @@ import {
   type StreamDemuxResult,
 } from '../json-demux.mjs';
 import {
+  streamTransformerErrorResultSchema,
+  streamTransformerIntentResultSchema,
   streamTransformerPayloadSchema,
   streamTransformerTransformedResultSchema,
-  streamTransformerIntentResultSchema,
-  streamTransformerActionsResultSchema,
-  streamTransformerErrorResultSchema,
-  streamTransformerBodySchema,
 } from '../schema.mjs';
 import type {
   StreamTransformerBody,
   StreamTransformerPayload,
 } from '../types.mjs';
 
-/**
- * StreamTransformer Capability (`@nhiko/capability-stream-transformer`).
- * Procesa streams continuos de texto o JSON en tiempo real mediante Web Streams,
- * consumiendo directamente los chunks incrementales emitidos por el driver LLM.
- */
 export class StreamTransformer extends Capability<StreamTransformerBody> {
   static readonly __ID__ = __ID__;
   static readonly AIM = AIM;
@@ -43,7 +36,6 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
       body: {
         transformedEventId: 0,
         intentEventId: 0,
-        actionsEventId: 0,
       },
     },
     reactTo: [SignalType.TRANSFORM],
@@ -52,7 +44,7 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
         signal: SignalType.TRANSFORM,
         type: DataType.TRANSFORM_PAYLOAD,
         schema: streamTransformerPayloadSchema,
-        description: 'Procesar un chunk de stream recibido de LLM o Prompt API',
+        description: 'Demultiplex incoming LLM or Prompt API text stream',
         handler: StreamTransformer.prototype.handleTransform,
       },
     ],
@@ -61,25 +53,19 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
         signal: SignalType.TRANSFORMED,
         type: DataType.TRANSFORMED_RESULT,
         schema: streamTransformerTransformedResultSchema,
-        description: 'ReadableStream continuo transformado',
+        description: 'Transformed continuous ReadableStream bundle',
       },
       {
         signal: SignalType.INTENT,
         type: DataType.INTENT_RESULT,
         schema: streamTransformerIntentResultSchema,
-        description: 'Intención operativa y requisitos resueltos al completar el bloque JSON',
-      },
-      {
-        signal: SignalType.ACTIONS,
-        type: DataType.ACTIONS_RESULT,
-        schema: streamTransformerActionsResultSchema,
-        description: 'Acciones WebMCP resueltas al completar el bloque JSON',
+        description: 'Resolved stateUpdate delta emitted upon JSON completion',
       },
       {
         signal: SignalType.ERROR,
         type: DataType.ERROR_RESULT,
         schema: streamTransformerErrorResultSchema,
-        description: 'Error durante el procesamiento del stream',
+        description: 'Stream processing error',
       },
     ],
   };
@@ -87,8 +73,6 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
   constructor(id: string = StreamTransformer.__ID__) {
     super(id);
   }
-
-  // --- Handlers de entrada (1 Handler = 1 Pulso / Mutación Atómica) ---
 
   private createTransformedStream(
     sourceStream: ReadableStream<string> | AsyncIterable<string>,
@@ -105,7 +89,7 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
             try {
               controller.close();
             } catch {
-              // Ignorar si ya estaba cerrado o cancelado
+              // Ignore if already closed
             }
           }
         };
@@ -167,25 +151,10 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
     });
   }
 
-  private observeDemuxCompletion(demux: StreamDemuxResult, streamId: string): void {
-    void demux.actionsPromise
-      .then((actions) => {
-        if (Array.isArray(actions) && actions.length > 0) {
-          this.updateDisposition({
-            pendingActionsResult: {
-              actions: actions as unknown as Record<string, unknown>[],
-              streamId,
-            },
-            actionsEventId: (this.body?.actionsEventId ?? 0) + 1,
-          });
-        }
-      })
-      .catch(() => {});
-
+  private observeDemuxCompletion(demux: StreamDemuxResult): void {
     void demux.intentPromise
       .then((intent) => {
-        const resolvedPurpose = String(intent?.purpose ?? '').trim();
-        if (intent && typeof intent === 'object' && resolvedPurpose) {
+        if (intent && typeof intent === 'object') {
           this.updateDisposition({
             pendingIntentResult: intent,
             intentEventId: (this.body?.intentEventId ?? 0) + 1,
@@ -207,7 +176,6 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
         () => cancelReason,
       );
 
-      // Descomponer incrementalmente el stream estructurado ({ speech, chat, state, requirements, actions })
       const [streamForDemux, streamForPassthrough] = transformedStream.tee();
       const demux = createJsonStreamDemux(
         streamForDemux,
@@ -219,7 +187,7 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
         { expectIntent: payload.expectIntent },
       );
 
-      this.observeDemuxCompletion(demux, streamId);
+      this.observeDemuxCompletion(demux);
       this.updateDisposition({
         activeStreamId: streamId,
         pendingTransformedResult: {
@@ -248,16 +216,7 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
       this.pulse(SignalType.INTENT, intent);
     }
   }
-
-  @onDispositionChanged<number>('actionsEventId')
-  private onActionsEventIdChanged(eventId?: number): void {
-    const actions = this.body?.pendingActionsResult;
-    if (eventId && actions) {
-      this.pulse(SignalType.ACTIONS, actions);
-    }
-  }
 }
 
 export { SignalType, DataType } from '../constants.mjs';
 export default StreamTransformer;
-

@@ -1,6 +1,6 @@
 {
   "name": "@nhiko/capability-workflow",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "sideEffects": false,
@@ -13,6 +13,9 @@
   },
   "peerDependencies": {
     "@christian-marino-alvarez/uca-core": "*",
+    "@nhiko/uca-navigation": "*",
+    "@nhiko/uca-page-interaction": "*",
+    "@nhiko/uca-user-data": "*",
     "zod": "*"
   }
 }

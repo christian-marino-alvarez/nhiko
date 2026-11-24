@@ -78,4 +78,3 @@ export const bodySchema = z.object({
 export type Body = z.infer<typeof bodySchema>;
 export type UserAgentInfo = z.infer<typeof userAgentInfoSchema>;
 export type BrowserContext = z.infer<typeof browserContextSchema>;
-export type ConnectivityPayload = z.infer<typeof connectivityPayloadSchema>;

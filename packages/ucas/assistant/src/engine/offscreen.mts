@@ -6,22 +6,21 @@ import {
   onDispositionChanged,
   onDispositionEqual,
 } from '@christian-marino-alvarez/uca-core';
+import { onStorageChanged } from '@nhiko/capability-communication/decorators';
 import {
   Communication,
   DataType as CommunicationDataType,
   SignalType as CommunicationSignalType,
 } from '@nhiko/capability-communication/engine/offscreen';
-import { onStorageChanged } from '@nhiko/capability-communication/decorators';
-import { OffscreenSessionMemory } from '@nhiko/capability-session-memory/engine/offscreen';
 import {
   ASSISTANT_SESSION_STORAGE_KEY,
   DataType as SessionMemoryDataType,
   SignalType as SessionMemorySignalType,
 } from '@nhiko/capability-session-memory/constants';
+import { OffscreenSessionMemory } from '@nhiko/capability-session-memory/engine/offscreen';
 import {
   appendConversationTurn,
   resolveExploreTransitionPlan,
-  resolveSessionGoalCandidate,
 } from '@nhiko/capability-session-memory/schema';
 import type {
   SessionMemoryHydratedResult,
@@ -29,50 +28,61 @@ import type {
   SessionTurn,
   SessionWorkflowStateName,
 } from '@nhiko/capability-session-memory/types';
-import { OffscreenHearingUca } from '@nhiko/uca-hearing/engine/offscreen';
+import {
+  DataType as WorkflowDataType,
+  SignalType as WorkflowSignalType,
+} from '@nhiko/capability-workflow/constants';
+import { OffscreenWorkflow } from '@nhiko/capability-workflow/engine/offscreen';
+import {
+  applyWorkflowStateUpdate,
+  createInitialWorkflowState,
+  formatCompactWorkflowStatePrompt,
+  workflowStateSchema,
+} from '@nhiko/capability-workflow/schema';
+import type { WorkflowState } from '@nhiko/capability-workflow/types';
+import {
+  DataType as DispatcherDataType,
+  SignalType as DispatcherSignalType,
+} from '@nhiko/uca-dispatcher/constants';
+import { OffscreenDispatcherUca } from '@nhiko/uca-dispatcher/engine/offscreen';
+import type {
+  DispatcherCompletedResult,
+  DispatcherFailedResult,
+  DispatcherPageChangedResult,
+} from '@nhiko/uca-dispatcher/types';
 import { SignalType as HearingSignalType } from '@nhiko/uca-hearing/constants';
+import { OffscreenHearingUca } from '@nhiko/uca-hearing/engine/offscreen';
 import type { HearingStreamResult, TranscriptDelta } from '@nhiko/uca-hearing/types';
-import { OffscreenLlmUca } from '@nhiko/uca-llm/engine/offscreen';
 import {
   DataType as LlmDataType,
   LlmIntent,
   SignalType as LlmSignalType,
 } from '@nhiko/uca-llm/constants';
-import type { LlmQuotaResult, LlmStreamedResult } from '@nhiko/uca-llm/types';
-import { OffscreenTurnCoordinatorUca } from '@nhiko/uca-turn-coordinator/engine/offscreen';
-import {
-  DataType as TurnCoordinatorDataType,
-  SignalType as TurnCoordinatorSignalType,
-} from '@nhiko/uca-turn-coordinator/constants';
+import { OffscreenLlmUca } from '@nhiko/uca-llm/engine/offscreen';
 import type {
-  TurnCoordinatorPromptFeedbackResult,
-  TurnCoordinatorSessionStateResult,
-  TurnCoordinatorSyncRuntimePayload,
-  TurnCoordinatorTurnReadyResult,
-} from '@nhiko/uca-turn-coordinator/types';
-import { OffscreenVoiceUca } from '@nhiko/uca-voice/engine/offscreen';
+  LlmIntentResult,
+  LlmQuotaResult,
+  LlmStreamedResult,
+} from '@nhiko/uca-llm/types';
 import { SignalType as VoiceSignalType } from '@nhiko/uca-voice/constants';
-import { AssistantUca as BaseAssistantUca } from './index.mjs';
+import { OffscreenVoiceUca } from '@nhiko/uca-voice/engine/offscreen';
 import {
-  createBargeInInspectorTransform,
-  createHearingLlmPromptTransform,
-  createSpeechTurnRecorderTransform,
-} from './transforms/index.mjs';
-import {
+  BARGE_IN_INTERRUPTION_DIRECTIVE,
   DataType,
   DEFAULT_ASSISTANT_TEMPERATURE,
   DEFAULT_ASSISTANT_TOP_K,
   DEFAULT_LANGUAGE,
+  PIP_OPEN_TRANSITION_SPEECH,
   SignalType,
+  TURN_INFERENCE_MARKER,
 } from '../constants.mjs';
 import {
-  ASSISTANT_FEEDBACK_JSON_SCHEMA,
+  ASSISTANT_TURN_RESPONSE_JSON_SCHEMA,
   assistantSpeakPayloadSchema,
   resolveContextualSystemInstruction,
 } from '../schema.mjs';
 import type {
   AssistantBody,
-  AssistantCallResult,
   AssistantConfigurePayload,
   AssistantDownloadPayload,
   AssistantListenPayload,
@@ -81,17 +91,17 @@ import type {
   AssistantThinkPayload,
   ConversationSession,
 } from '../types.mjs';
+import { AssistantUca as BaseAssistantUca } from './index.mjs';
+import {
+  createBargeInInspectorTransform,
+  createHearingLlmPromptTransform,
+  createSpeechTurnRecorderTransform,
+} from './transforms/index.mjs';
 
-/**
- * Offscreen Assistant UCA (`@nhiko/uca-assistant/engine/offscreen`).
- * Dedicated strictly to the conversational loop (`Hearing <-> LLM <-> Voice <-> SessionMemory`),
- * delegating all domain, workflow, requirements, DOM/navigation, and tool dispatching coordination
- * to `OffscreenTurnCoordinatorUca`.
- */
 export class OffscreenAssistantUca extends BaseAssistantUca {
   static override readonly __ID__ = 'offscreen-assistant';
   static override readonly AIM =
-    'Gestionar el bucle conversacional de escucha, inferencia, síntesis de voz y memoria de sesión en Offscreen';
+    'Orchestrate Offscreen listening, incremental LLM context appends, Voice TTS, SessionMemory, pure Workflow states, and WebMCP Dispatcher';
 
   static override disposition: Disposition<AssistantBody> = {
     ...BaseAssistantUca.disposition,
@@ -113,10 +123,11 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       SessionMemorySignalType.PERSISTED,
       SessionMemorySignalType.ROTATION_READY,
       SessionMemorySignalType.ERROR,
-      TurnCoordinatorSignalType.TURN_READY,
-      TurnCoordinatorSignalType.PROMPT_FEEDBACK,
-      TurnCoordinatorSignalType.SESSION_STATE,
-      TurnCoordinatorSignalType.ERROR,
+      WorkflowSignalType.STATE,
+      WorkflowSignalType.ERROR,
+      DispatcherSignalType.COMPLETED,
+      DispatcherSignalType.FAILED,
+      DispatcherSignalType.PAGE_CHANGED,
     ],
     inputs: [
       ...(BaseAssistantUca.disposition.inputs ?? []).filter(
@@ -126,7 +137,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           input.signal !== LlmSignalType.STREAMED &&
           input.signal !== LlmSignalType.RESPONSE &&
           input.signal !== SignalType.RESPONSE &&
-          input.signal !== SignalType.SPEAK,
+          input.signal !== SignalType.SPEAK &&
+          input.signal !== SignalType.THINK,
       ),
       {
         signal: LlmSignalType.STATUS,
@@ -148,6 +160,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         handler: OffscreenAssistantUca.prototype.handleSpeak,
       },
       {
+        signal: SignalType.THINK,
+        type: DataType.THINK_PAYLOAD,
+        description: 'Handle page/PiP lifecycle prompts and discrete thinking turns',
+        handler: OffscreenAssistantUca.prototype.handleOffscreenThink,
+      },
+      {
         signal: CommunicationSignalType.CHANGED,
         type: CommunicationDataType.CHANGED_PAYLOAD,
         description: 'React to cross-context Assistant commands on Session Storage',
@@ -156,19 +174,19 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       {
         signal: HearingSignalType.STREAM,
         type: HearingSignalType.STREAM,
-        description: 'Receive clean transcript delta ReadableStream from Hearing UCA',
+        description: 'Receive transcript delta ReadableStream from Hearing UCA',
         handler: OffscreenAssistantUca.prototype.handleHearingStream,
       },
       {
         signal: LlmSignalType.STREAMED,
         type: LlmDataType.STREAMED_RESULT,
-        description: 'Demultiplex and tee LLM output stream to Voice, Hearing echo gate, and PiP',
+        description: 'Tee LLM output stream to Voice, Hearing echo gate, and PiP UI',
         handler: OffscreenAssistantUca.prototype.handleOffscreenLlmStreamed,
       },
       {
         signal: LlmSignalType.INTENT,
         type: LlmDataType.INTENT_RESULT,
-        description: 'Forward structured turn intent to OffscreenTurnCoordinatorUca',
+        description: 'Apply resolved stateUpdate delta to OffscreenWorkflow',
         handler: OffscreenAssistantUca.prototype.handleOffscreenLlmIntent,
       },
       {
@@ -204,7 +222,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       {
         signal: SessionMemorySignalType.HYDRATED,
         type: SessionMemoryDataType.HYDRATED_RESULT,
-        description: 'Hydrate Assistant session memory from OffscreenSessionMemory',
+        description: 'Hydrate Assistant session memory and WorkflowState',
         handler: OffscreenAssistantUca.prototype.handleSessionMemoryHydrated,
       },
       {
@@ -220,28 +238,34 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         handler: OffscreenAssistantUca.prototype.handleSessionMemoryError,
       },
       {
-        signal: TurnCoordinatorSignalType.TURN_READY,
-        type: TurnCoordinatorDataType.TURN_READY_RESULT,
-        description: 'Receive compiled exploration prompt and responseConstraint from TurnCoordinator',
-        handler: OffscreenAssistantUca.prototype.handleCoordinatorTurnReady,
+        signal: WorkflowSignalType.STATE,
+        type: WorkflowDataType.STATE,
+        description: 'Receive updated WorkflowState and dispatch WebMCP tools when required',
+        handler: OffscreenAssistantUca.prototype.handleWorkflowState,
       },
       {
-        signal: TurnCoordinatorSignalType.PROMPT_FEEDBACK,
-        type: TurnCoordinatorDataType.PROMPT_FEEDBACK_RESULT,
-        description: 'React to TurnCoordinator feedback prompts, context appends, and queue updates',
-        handler: OffscreenAssistantUca.prototype.handleCoordinatorPromptFeedback,
+        signal: WorkflowSignalType.ERROR,
+        type: WorkflowDataType.ERROR_RESULT,
+        description: 'Log Workflow validation errors',
+        handler: OffscreenAssistantUca.prototype.handleWorkflowError,
       },
       {
-        signal: TurnCoordinatorSignalType.SESSION_STATE,
-        type: TurnCoordinatorDataType.SESSION_STATE_RESULT,
-        description: 'Synchronize Explore lifecycle and session metadata from TurnCoordinator',
-        handler: OffscreenAssistantUca.prototype.handleCoordinatorSessionState,
+        signal: DispatcherSignalType.COMPLETED,
+        type: DispatcherDataType.COMPLETED_RESULT,
+        description: 'React to successful WebMCP tool execution from Dispatcher',
+        handler: OffscreenAssistantUca.prototype.handleDispatcherCompleted,
       },
       {
-        signal: TurnCoordinatorSignalType.ERROR,
-        type: TurnCoordinatorDataType.ERROR_RESULT,
-        description: 'Log TurnCoordinator operational errors',
-        handler: OffscreenAssistantUca.prototype.handleCoordinatorError,
+        signal: DispatcherSignalType.FAILED,
+        type: DispatcherDataType.FAILED_RESULT,
+        description: 'React conversationally to WebMCP tool execution or tooling errors',
+        handler: OffscreenAssistantUca.prototype.handleDispatcherFailed,
+      },
+      {
+        signal: DispatcherSignalType.PAGE_CHANGED,
+        type: DispatcherDataType.PAGE_CHANGED_RESULT,
+        description: 'Transition workflow to navigate and present newly loaded web page',
+        handler: OffscreenAssistantUca.prototype.handleDispatcherPageChanged,
       },
     ],
     outputs: [
@@ -278,13 +302,13 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       },
       {
         signal: LlmSignalType.CANCEL,
-        type: LlmSignalType.CANCEL,
+        type: LlmDataType.CANCEL_PAYLOAD,
         description: 'Cancel active LLM inference upon barge-in',
       },
       {
         signal: LlmSignalType.APPEND,
         type: LlmDataType.APPEND_PAYLOAD,
-        description: 'Inject live context or prior summary into active LLM session',
+        description: 'Inject live context or interruption directives into active LLM session',
       },
       {
         signal: VoiceSignalType.SETUP,
@@ -337,24 +361,29 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         description: 'Reset in-flight quota rotation lock when exploration closes',
       },
       {
-        signal: TurnCoordinatorSignalType.SYNC_RUNTIME,
-        type: TurnCoordinatorDataType.SYNC_RUNTIME_PAYLOAD,
-        description: 'Synchronize Assistant conversational runtime state with TurnCoordinator',
+        signal: WorkflowSignalType.CONFIGURE,
+        type: WorkflowDataType.STATE,
+        description: 'Configure hydrated WorkflowState in OffscreenWorkflow',
       },
       {
-        signal: TurnCoordinatorSignalType.PREPARE_TURN,
-        type: TurnCoordinatorDataType.PREPARE_TURN_PAYLOAD,
-        description: 'Delegate turn prompt compilation to TurnCoordinator',
+        signal: WorkflowSignalType.TRANSITION,
+        type: WorkflowDataType.STATE,
+        description: 'Evaluate gates and transition WorkflowState in OffscreenWorkflow',
       },
       {
-        signal: TurnCoordinatorSignalType.EVALUATE_INTENT,
-        type: TurnCoordinatorDataType.EVALUATE_INTENT_PAYLOAD,
-        description: 'Delegate structured intent evaluation to TurnCoordinator',
+        signal: WorkflowSignalType.RESET,
+        type: WorkflowDataType.RESET_PAYLOAD,
+        description: 'Reset OffscreenWorkflow to initial speech state',
       },
       {
-        signal: TurnCoordinatorSignalType.SPOKEN_COMPLETED,
-        type: TurnCoordinatorDataType.SPOKEN_COMPLETED_PAYLOAD,
-        description: 'Notify TurnCoordinator upon physical utterance completion',
+        signal: DispatcherSignalType.DISPATCH,
+        type: DispatcherDataType.DISPATCH_PAYLOAD,
+        description: 'Delegate WebMCP tool call construction and execution to OffscreenDispatcherUca',
+      },
+      {
+        signal: DispatcherSignalType.CANCEL,
+        type: DispatcherDataType.CANCEL_PAYLOAD,
+        description: 'Cancel active Dispatcher call tracking on interruption or PiP close',
       },
     ],
   };
@@ -368,8 +397,11 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       this.addToCatalog(OffscreenSessionMemory, {
         source: `${this.id}:${OffscreenSessionMemory.__ID__}`,
       }),
-      this.addToCatalog(OffscreenTurnCoordinatorUca, {
-        source: `${this.id}:${OffscreenTurnCoordinatorUca.__ID__}`,
+      this.addToCatalog(OffscreenWorkflow, {
+        source: `${this.id}:${OffscreenWorkflow.__ID__}`,
+      }),
+      this.addToCatalog(OffscreenDispatcherUca, {
+        source: `${this.id}:${OffscreenDispatcherUca.__ID__}`,
       }),
     ];
   }
@@ -380,18 +412,18 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   protected override onReady(): void {
     super.onReady?.();
+    const lang = this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
     this.updateDisposition({
+      workflowState: createInitialWorkflowState({}, lang),
       startupSyncId: (this.body?.startupSyncId ?? 0) + 1,
     });
   }
 
-  private buildCoordinatorSyncMutation(
-    patch?: Partial<TurnCoordinatorSyncRuntimePayload>,
-  ): Pick<AssistantBody, 'pendingCoordinatorSyncPatch' | 'coordinatorSyncId'> {
-    return {
-      pendingCoordinatorSyncPatch: patch ?? null,
-      coordinatorSyncId: (this.body?.coordinatorSyncId ?? 0) + 1,
-    };
+  private getActiveWorkflowState(): WorkflowState {
+    return (
+      this.body?.workflowState ??
+      createInitialWorkflowState({}, this.body?.listenLanguage ?? DEFAULT_LANGUAGE)
+    );
   }
 
   private getSessionDialogs(): SessionTurn[] {
@@ -401,49 +433,37 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private resolveUpdatedAssistantSession(updates: {
     status?: SessionWorkflowStateName;
     goal?: string;
-    navigationSessionId?: string | null;
-    workflow?: Record<string, unknown>;
+    workflow?: WorkflowState;
     summary?: string;
     dialogs?: SessionTurn[];
   }): ConversationSession {
     const prev = this.body?.assistantSession;
-    const resolvedWorkflow = updates.workflow ?? prev?.workflow;
+    const resolvedWorkflow = updates.workflow ?? this.body?.workflowState;
     const resolvedSummary = updates.summary ?? prev?.summary ?? this.body?.sessionSummary;
     const nextGoal = updates.goal ?? prev?.goal ?? '';
-    const nextNavId =
-      updates.navigationSessionId !== undefined
-        ? updates.navigationSessionId
-        : (prev?.navigationSessionId ?? null);
-    const nextStatus = updates.status ?? prev?.status ?? 'speak';
+    const nextStatus: SessionWorkflowStateName =
+      updates.status ?? resolvedWorkflow?.current ?? prev?.status ?? 'speech';
     const nextDialogs = updates.dialogs ?? prev?.dialogs ?? this.body?.conversationTurns ?? [];
-    const isUnchanged = Boolean(
-      prev &&
-        prev.goal === nextGoal &&
-        prev.navigationSessionId === nextNavId &&
-        prev.status === nextStatus &&
-        prev.summary === resolvedSummary &&
-        prev.dialogs === nextDialogs &&
-        JSON.stringify(prev.workflow ?? null) === JSON.stringify(resolvedWorkflow ?? null),
-    );
+    const serializedWorkflow = resolvedWorkflow
+      ? (resolvedWorkflow as unknown as Record<string, unknown>)
+      : prev?.workflow;
     const now = Date.now();
-    return isUnchanged && prev
-      ? prev
-      : {
-          id: prev?.id ?? `assistant_${now}`,
-          goal: nextGoal,
-          navigationSessionId: nextNavId,
-          status: nextStatus,
-          ...(resolvedWorkflow ? { workflow: resolvedWorkflow } : {}),
-          timestamp: now,
-          ...(resolvedSummary !== undefined ? { summary: resolvedSummary } : {}),
-          dialogs: nextDialogs,
-        };
+
+    return {
+      id: prev?.id ?? `assistant_${now}`,
+      goal: nextGoal,
+      status: nextStatus,
+      ...(serializedWorkflow ? { workflow: serializedWorkflow } : {}),
+      timestamp: now,
+      ...(resolvedSummary !== undefined ? { summary: resolvedSummary } : {}),
+      dialogs: nextDialogs,
+    };
   }
 
   private buildRecordedTurnPatch(
     role: 'user' | 'assistant',
     rawText: string,
-    sessionUpdates?: { status?: SessionWorkflowStateName; goal?: string },
+    sessionUpdates?: { status?: SessionWorkflowStateName; goal?: string; workflow?: WorkflowState },
   ): Partial<AssistantBody> {
     const nextTurns = appendConversationTurn(this.getSessionDialogs(), role, rawText);
     return nextTurns
@@ -466,56 +486,20 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   private finalizeUserTurn(userText: string, isExploring: boolean): void {
     const trimmed = userText.trim();
-    if (isExploring) {
-      const isSupersedingInFlight = Boolean(
-        trimmed &&
-          !this.body?.isFeedbackTurn &&
-          !this.body?.isPendingNavigationTurn &&
-          (this.body?.status === 'thinking' || this.body?.isTurnIntentPending),
-      );
-      const resolvedGoal = resolveSessionGoalCandidate(this.body?.assistantSession?.goal, trimmed);
-      const turnPatch = trimmed
-        ? this.buildRecordedTurnPatch('user', trimmed, {
-            ...(resolvedGoal ? { goal: resolvedGoal } : {}),
-          })
-        : {};
-      const nextSession =
-        turnPatch.assistantSession ??
-        this.resolveUpdatedAssistantSession({
-          ...(resolvedGoal ? { goal: resolvedGoal } : {}),
-        });
-
-      this.updateDisposition({
-        ...(this.body?.isFeedbackTurn ? { isFeedbackTurn: false } : {}),
-        ...(isSupersedingInFlight ? { interrupted: true, isTurnIntentPending: false } : {}),
-        ...(trimmed
-          ? {
-              lastFinalizedUserText: trimmed,
-              pendingAbortedUserText: null,
-              hasCoordinatorPendingFeedback: false,
-            }
-          : {}),
-        ...turnPatch,
-        assistantSession: nextSession,
-        pendingCoordinatorPrepareTurnPayload: {
-          sessionId: nextSession.id,
-          userText: trimmed,
-          ...(nextSession.goal ? { goal: nextSession.goal } : {}),
-          dialogs: nextSession.dialogs,
-          language: this.body?.listenLanguage ?? DEFAULT_LANGUAGE,
-          timestamp: nextSession.timestamp,
-        },
-        coordinatorPrepareTurnEventId: (this.body?.coordinatorPrepareTurnEventId ?? 0) + 1,
+    if (isExploring && trimmed) {
+      const currentGoal = this.body?.assistantSession?.goal?.trim() || trimmed;
+      const turnPatch = this.buildRecordedTurnPatch('user', trimmed, {
+        goal: currentGoal,
       });
-    } else if (
-      this.body?.isFeedbackTurn ||
-      this.body?.pendingAbortedUserText ||
-      this.body?.isPendingNavigationTurn
-    ) {
       this.updateDisposition({
-        isFeedbackTurn: false,
-        isPendingNavigationTurn: false,
-        pendingAbortedUserText: null,
+        status: 'thinking',
+        interrupted: false,
+        ...turnPatch,
+      });
+    } else if (trimmed) {
+      this.updateDisposition({
+        status: 'thinking',
+        interrupted: false,
       });
     }
   }
@@ -564,6 +548,81 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     });
   }
 
+  private handleOffscreenThink(signal: Signal): void {
+    const payload = this.extractPayload<AssistantThinkPayload>(signal.value);
+    const promptText = payload?.prompt ?? '';
+    const isPipClosedPrompt =
+      promptText.includes('"action":"pip_cerrado"') ||
+      promptText.includes('"action": "pip_cerrado"');
+    const isPipOpenedPrompt =
+      promptText.includes('"action":"pip_abierto"') ||
+      promptText.includes('"action": "pip_abierto"');
+    const lang = this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
+
+    const priorSpoken = this.body?.pendingPriorSpokenText?.trim();
+    if (isPipOpenedPrompt && !this.body?.isExploring) {
+      const plan = resolveExploreTransitionPlan({
+        language: lang,
+        hasInitializedExploreSession: this.body?.hasInitializedExploreSession,
+        existingSummary: this.body?.sessionSummary,
+        dialogs: this.getSessionDialogs(),
+      });
+      const initialWorkflow =
+        this.body?.workflowState ?? createInitialWorkflowState({}, lang);
+      const nextSession = this.resolveUpdatedAssistantSession({
+        status: initialWorkflow.current,
+        workflow: initialWorkflow,
+        summary: plan.exploreSummary,
+        dialogs: plan.hasExistingExploreSession ? plan.retainedTurns : [],
+      });
+
+      this.updateDisposition({
+        isExploring: true,
+        isPipClosed: false,
+        hasIntroduced: true,
+        hasInitializedExploreSession: true,
+        workflowState: initialWorkflow,
+        systemInstruction: this.resolveSystemInstruction(lang, true),
+        initialPrompts: [],
+        sessionSummary: plan.exploreSummary,
+        pendingSummaryInject: false,
+        pendingSeedPrompts: plan.seedPrompts,
+        assistantSession: nextSession,
+        ...(plan.hasExistingExploreSession ? {} : { conversationTurns: [] }),
+        sessionRecreateMode: plan.recreateMode,
+        sessionRotateRequestId: (this.body?.sessionRotateRequestId ?? 0) + 1,
+        status: 'speaking',
+        activeExpectIntent: false,
+        speechText: PIP_OPEN_TRANSITION_SPEECH,
+        pendingPriorSpokenText: PIP_OPEN_TRANSITION_SPEECH,
+        thoughtPriorSpokenText: undefined,
+        speakRequestId: (this.body?.speakRequestId ?? 0) + 1,
+      });
+    } else if (isPipClosedPrompt) {
+      this.updateDisposition({
+        isExploring: false,
+        isPipClosed: true,
+        pendingQuotaRotatePayload: null,
+        sessionRotationResetId: (this.body?.sessionRotationResetId ?? 0) + 1,
+        status: 'thinking',
+        activeExpectIntent: false,
+        pendingPriorSpokenText: undefined,
+        thoughtPriorSpokenText: priorSpoken || undefined,
+        thoughtPrompt: promptText,
+        thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+      });
+    } else {
+      this.updateDisposition({
+        status: 'thinking',
+        activeExpectIntent: false,
+        pendingPriorSpokenText: undefined,
+        thoughtPriorSpokenText: priorSpoken || undefined,
+        thoughtPrompt: promptText,
+        thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+      });
+    }
+  }
+
   private handleCommunicationChanged(signal: Signal): void {
     this.handleStorageCheckSuitability(signal);
     this.handleStorageConfigure(signal as Signal<AssistantConfigurePayload>);
@@ -591,9 +650,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         isLocalFeasible: true,
       },
       availableSyncId: (this.body?.availableSyncId ?? 0) + 1,
-      ...this.buildCoordinatorSyncMutation(
-        value?.language ? { language: value.language } : undefined,
-      ),
     });
   }
 
@@ -614,15 +670,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       ...listenPatch,
       hasIntroduced: true,
       hearingStartRequestId: (this.body?.hearingStartRequestId ?? 0) + 1,
-      ...this.buildCoordinatorSyncMutation(
-        listenPatch.listenLanguage ? { language: listenPatch.listenLanguage } : undefined,
-      ),
     });
   }
 
   @onStorageChanged<AssistantThinkPayload>(SignalType.THINK)
   private handleStorageThink(signal: Signal<AssistantThinkPayload>): void {
-    this.handleThink({ ...signal, value: signal.value });
+    this.handleOffscreenThink({ ...signal, value: signal.value });
   }
 
   @onStorageChanged<AssistantSpeakPayload>(SignalType.SPEAK)
@@ -637,10 +690,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private resolveContextualSystemInstruction(): string {
     const customInstruction = this.body?.systemInstruction?.trim();
     const base =
-      customInstruction || this.resolveSystemInstruction(this.body?.listenLanguage);
+      customInstruction ||
+      this.resolveSystemInstruction(this.body?.listenLanguage, Boolean(this.body?.isExploring));
     return resolveContextualSystemInstruction({
       baseInstruction: base,
       hasIntroduced: this.body?.hasIntroduced,
+      language: this.body?.listenLanguage,
     });
   }
 
@@ -651,22 +706,14 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         this.interruptAssistantSpeech(chunk);
       },
       onUserSpeechStart: () => {
-        const now = Date.now();
         this.updateDisposition({
           isUserSpeaking: true,
-          lastUserVoiceAt: now,
-          hasCoordinatorPendingFeedback: false,
-          ...this.buildCoordinatorSyncMutation({
-            isUserSpeaking: true,
-            lastUserVoiceAt: now,
-            clearFeedbackQueues: true,
-          }),
+          lastUserVoiceAt: Date.now(),
         });
       },
       onUserSpeechEnd: () => {
         this.updateDisposition({
           isUserSpeaking: false,
-          ...this.buildCoordinatorSyncMutation({ isUserSpeaking: false }),
         });
       },
     });
@@ -675,18 +722,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private createHearingLlmPrompt() {
     return createHearingLlmPromptTransform({
       isExploring: () => Boolean(this.body?.isExploring),
-      getAbortedPrefix: () =>
-        this.body?.pendingAbortedUserText ||
-        (this.body?.isTurnIntentPending &&
-        !this.body?.isFeedbackTurn &&
-        !this.body?.isPendingNavigationTurn
-          ? this.body?.lastFinalizedUserText
-          : null),
-      getListenLanguage: () => this.body?.listenLanguage,
-      onFinalizeTurn: (mergedUserText, exploring) => {
-        this.finalizeUserTurn(mergedUserText, exploring);
+      getResetToken: () => this.body?.hearingTurnResetToken ?? 0,
+      formatStateContext: () => formatCompactWorkflowStatePrompt(this.getActiveWorkflowState()),
+      onFinalizeTurn: (fullUserText, exploring) => {
+        this.finalizeUserTurn(fullUserText, exploring);
       },
-      resolveResponseConstraint: () => ASSISTANT_FEEDBACK_JSON_SCHEMA,
+      resolveResponseConstraint: () => ASSISTANT_TURN_RESPONSE_JSON_SCHEMA,
       resolveContextualSystemInstruction: () => this.resolveContextualSystemInstruction(),
     });
   }
@@ -707,43 +748,22 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     }
   }
 
-  private interruptAssistantSpeech(chunk: TranscriptDelta): void {
-    const hasLexicalBargeIn = Boolean(
-      (chunk.preview || chunk.delta || chunk.accumulated || '').trim(),
-    );
+  private interruptAssistantSpeech(_chunk: TranscriptDelta): void {
     const currentStatus = this.body?.status ?? '';
-    const isInterruptible =
-      currentStatus === 'speaking' ||
-      currentStatus === 'thinking' ||
-      (hasLexicalBargeIn && currentStatus === 'ready');
+    const isInterruptible = currentStatus === 'speaking';
 
     if (isInterruptible) {
-      const preservedUserText =
-        (this.body?.status === 'thinking' || this.body?.isTurnIntentPending) &&
-        !this.body?.isFeedbackTurn &&
-        !this.body?.isPendingNavigationTurn
-          ? this.body?.lastFinalizedUserText?.trim() ||
-            this.body?.pendingAbortedUserText?.trim() ||
-            null
-          : this.body?.pendingAbortedUserText?.trim() || null;
-
       this.updateDisposition({
         status: 'listening',
         interrupted: true,
-        isFeedbackTurn: false,
-        isPendingNavigationTurn: false,
-        isTurnIntentPending: false,
-        hasCoordinatorPendingFeedback: false,
-        activeStreamAbortController: null,
-        lastFinalizedUserText: null,
-        ...(preservedUserText ? { pendingAbortedUserText: preservedUserText } : {}),
-        ...this.buildCoordinatorSyncMutation({
-          assistantStatus: 'listening',
-          isPendingNavigationTurn: false,
-          isTurnIntentPending: false,
-          bargeIn: true,
-          clearFeedbackQueues: true,
-        }),
+        pendingTurnPurpose: null,
+        pendingTurnGatesMet: [],
+        hearingTurnResetToken: (this.body?.hearingTurnResetToken ?? 0) + 1,
+        pendingAppendPayload: {
+          content: BARGE_IN_INTERRUPTION_DIRECTIVE,
+          role: 'user',
+        },
+        appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
       });
     }
   }
@@ -753,30 +773,24 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     if (payload?.stream) {
       const [rawSpeech] =
         payload.speechStream && payload.chatStream
-          ? [payload.speechStream, payload.chatStream]
+          ? [payload.speechStream]
           : payload.stream.tee();
-
-      const speechStream = rawSpeech.pipeThrough(
+      const recordedSpeech = rawSpeech.pipeThrough(
         createSpeechTurnRecorderTransform({
-          shouldRecord: () => Boolean(this.body?.isExploring),
+          shouldRecord: () => Boolean(this.body?.isExploring && !this.body?.interrupted),
           onRecordAssistantTurn: (text) => {
             this.recordConversationTurn('assistant', text);
           },
         }),
       );
-
-      const [voiceStream, remainingSpeech] = speechStream.tee();
-      const [hearingStream, pipStream] = remainingSpeech.tee();
+      const [voiceBranch, restBranch] = recordedSpeech.tee();
+      const [pipBranch, hearingFeedBranch] = restBranch.tee();
 
       this.updateDisposition({
-        status: 'thinking',
-        interrupted: false,
-        speechText: undefined,
-        pendingVoiceStream: voiceStream,
-        pendingPipStream: pipStream,
-        pendingHearingFeedStream: hearingStream,
+        pendingVoiceStream: voiceBranch,
+        pendingPipStream: pipBranch,
+        pendingHearingFeedStream: hearingFeedBranch,
         llmStreamedId: (this.body?.llmStreamedId ?? 0) + 1,
-        ...this.buildCoordinatorSyncMutation({ assistantStatus: 'thinking' }),
       });
     }
   }
@@ -785,12 +799,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     this.updateDisposition({
       status: 'speaking',
       speakingTimestamp: Date.now(),
-      ...(this.body?.isTurnIntentPending ? {} : { lastFinalizedUserText: null }),
-      pendingAbortedUserText: null,
-      ...(this.body?.isExploring
-        ? { assistantSession: this.resolveUpdatedAssistantSession({ status: 'speak' }) }
-        : {}),
-      ...this.buildCoordinatorSyncMutation({ assistantStatus: 'speaking' }),
     });
   }
 
@@ -805,37 +813,17 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const spokenText = (signal?.value as { text?: string } | undefined)?.text?.trim();
     const spokenTurnPatch =
       this.body?.isExploring && spokenText
-        ? this.buildRecordedTurnPatch('assistant', spokenText, { status: 'speak' })
+        ? this.buildRecordedTurnPatch('assistant', spokenText)
         : {};
-    const nextSession = spokenTurnPatch.assistantSession ?? this.body?.assistantSession;
-    const awaitingDrain = Boolean(
-      this.body?.hasCoordinatorPendingFeedback &&
-        !this.body?.interrupted &&
-        !this.body?.isPipClosed,
-    );
 
     this.updateDisposition({
       ...spokenTurnPatch,
-      ...(awaitingDrain ? {} : { status: 'listening', isFeedbackTurn: false }),
+      status: 'listening',
       hasIntroduced: true,
+      ...( !this.body?.isExploring && spokenText ? { pendingPriorSpokenText: spokenText } : {} ),
       interrupted: false,
       speechText: undefined,
       spokenTimestamp: Date.now(),
-      ...this.buildCoordinatorSyncMutation(
-        awaitingDrain ? undefined : { assistantStatus: 'listening' },
-      ),
-      pendingCoordinatorSpokenPayload: {
-        isExploring: Boolean(this.body?.isExploring),
-        isPipClosed: Boolean(this.body?.isPipClosed),
-        isTurnIntentPending: Boolean(this.body?.isTurnIntentPending),
-        interrupted: Boolean(this.body?.interrupted),
-        isUserSpeaking: Boolean(this.body?.isUserSpeaking),
-        lastUserVoiceAt: this.body?.lastUserVoiceAt,
-        awaitingFeedbackDrain: awaitingDrain,
-        sessionId: nextSession?.id,
-        sessionGoal: nextSession?.goal,
-      },
-      coordinatorSpokenEventId: (this.body?.coordinatorSpokenEventId ?? 0) + 1,
     });
   }
 
@@ -846,278 +834,265 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       interrupted: false,
       lastVoiceError: errorDetails,
       configuredVoiceLanguage: undefined,
-      ...this.buildCoordinatorSyncMutation({ assistantStatus: 'ready' }),
     });
   }
 
   private handleOffscreenLlmIntent(signal: Signal): void {
-    const payload = (signal.value ?? null) as Record<string, unknown> | null;
-    if (
-      payload &&
-      !this.body?.interrupted &&
-      this.body?.isExploring &&
-      !this.body?.isFeedbackTurn
-    ) {
-      const wasPendingNavigationTurn = Boolean(this.body?.isPendingNavigationTurn);
-      const lastUserText = this.body?.lastFinalizedUserText;
+    const payload = this.extractPayload<LlmIntentResult>(signal.value);
+    const stateUpdate = payload?.stateUpdate;
+    console.info(
+      '[OffscreenAssistant] 🧠 llm.intent stateUpdate:',
+      JSON.stringify(stateUpdate ?? null),
+    );
+    const rawOutput: unknown = stateUpdate?.output;
+    const normalizedOutputText = typeof rawOutput === 'string' ? rawOutput.trim() : '';
+    const structuredOutput =
+      normalizedOutputText.length > 0
+        ? { summary: normalizedOutputText }
+        : rawOutput &&
+            typeof rawOutput === 'object' &&
+            Object.keys(rawOutput).length > 0
+          ? (rawOutput as Record<string, unknown>)
+          : undefined;
+    const currentWorkflow = this.getActiveWorkflowState();
+    const hasChanges = Boolean(
+      stateUpdate &&
+        ((stateUpdate.gatesMet && stateUpdate.gatesMet.length > 0) ||
+          (stateUpdate.transition && stateUpdate.transition !== currentWorkflow.current) ||
+          Boolean(stateUpdate.purpose?.trim()) ||
+          structuredOutput),
+    );
+
+    if (hasChanges && stateUpdate && !this.body?.interrupted && this.body?.isExploring) {
+      const nextInput = applyWorkflowStateUpdate(currentWorkflow, {
+        gatesMet: stateUpdate.gatesMet,
+        transition: stateUpdate.transition,
+        purpose: stateUpdate.purpose,
+        output: structuredOutput,
+        updateSource: 'llm',
+      });
 
       this.updateDisposition({
-        isPendingNavigationTurn: false,
-        isTurnIntentPending: false,
-        lastFinalizedUserText: null,
-        ...this.buildCoordinatorSyncMutation({
-          isPendingNavigationTurn: false,
-          isTurnIntentPending: false,
-        }),
-        pendingCoordinatorIntentPayload: {
-          intent: payload,
-          dialogs: this.getSessionDialogs(),
-          lastFinalizedUserText: lastUserText,
-          sessionGoal: this.body?.assistantSession?.goal,
-          language: this.body?.listenLanguage ?? DEFAULT_LANGUAGE,
-          wasPendingNavigationTurn,
-        },
-        coordinatorIntentEventId: (this.body?.coordinatorIntentEventId ?? 0) + 1,
+        previousWorkflowStateName: currentWorkflow.current,
+        pendingTurnPurpose: stateUpdate.purpose ?? null,
+        pendingTurnGatesMet: stateUpdate.gatesMet ?? [],
+        pendingWorkflowTransitionPayload: nextInput,
+        workflowTransitionEventId: (this.body?.workflowTransitionEventId ?? 0) + 1,
       });
     }
   }
 
-  private handleCoordinatorTurnReady(signal: Signal): void {
-    const result = signal?.value as TurnCoordinatorTurnReadyResult | undefined;
-    if (result?.prompt) {
+  private handleWorkflowState(signal: Signal): void {
+    const parsed = workflowStateSchema.safeParse(signal?.value);
+    if (parsed.success) {
+      const nextState = parsed.data;
+      const prevStateName = this.body?.previousWorkflowStateName ?? nextState.current;
+      const transitioned = nextState.current !== prevStateName;
+      const purpose = this.body?.pendingTurnPurpose?.trim() ?? '';
+      const gatesMet = this.body?.pendingTurnGatesMet ?? [];
+
+      const hasSpeechOutput = Object.keys(nextState.output ?? {}).length > 0;
+      const outputChanged =
+        hasSpeechOutput &&
+        JSON.stringify(nextState.output) !== JSON.stringify(this.body?.workflowState?.output ?? {});
+      const isStateNamePlaceholder = ['speech', 'navigate', 'interaction', 'analyze', 'results'].includes(
+        purpose.toLowerCase(),
+      );
+      const needsSpeechStorageDispatch =
+        nextState.current === 'speech' &&
+        (gatesMet.includes('requirements_defined') ||
+          outputChanged ||
+          (Boolean(purpose) && !isStateNamePlaceholder));
+
+      const needsActiveStateDispatch =
+        (nextState.current === 'navigate' ||
+          nextState.current === 'interaction' ||
+          nextState.current === 'analyze') &&
+        (transitioned || Boolean(purpose));
+
+      const needsResultsDispatch = nextState.current === 'results' && Boolean(purpose);
+      const shouldDispatch =
+        !this.body?.isPipClosed &&
+        nextState.tools.length > 0 &&
+        (needsSpeechStorageDispatch || needsActiveStateDispatch || needsResultsDispatch);
+
+      console.info(
+        '[OffscreenAssistant] 🔄 workflow.state:',
+        JSON.stringify({
+          current: nextState.current,
+          purpose,
+          gatesMet,
+          shouldDispatch,
+          output: nextState.output,
+          gates: nextState.gates.map((g) => ({ id: g.id, met: g.met })),
+        }),
+      );
+
+      const effectivePurpose = purpose || nextState.purpose;
+
       const nextSession = this.resolveUpdatedAssistantSession({
-        ...(result.workflowStatus ? { status: result.workflowStatus } : {}),
-        ...(result.workflow
-          ? { workflow: result.workflow as unknown as Record<string, unknown> }
-          : {}),
-        ...(result.preservedGoal ? { goal: result.preservedGoal } : {}),
+        status: nextState.current,
+        workflow: nextState,
       });
 
       this.updateDisposition({
+        workflowState: nextState,
+        previousWorkflowStateName: nextState.current,
+        pendingTurnPurpose: null,
+        pendingTurnGatesMet: [],
         assistantSession: nextSession,
-        status: 'thinking',
-        interrupted: false,
-        isFeedbackTurn: false,
-        isTurnIntentPending: !result.isWaitTurn,
-        isPendingNavigationTurn: result.isWaitTurn,
-        activeResponseConstraint: result.responseConstraint,
-        activeExpectIntent: result.expectIntent,
-        ...(result.appendContent
+        ...(shouldDispatch
           ? {
-              pendingAppendPayload: {
-                content: result.appendContent,
-                role: 'user' as const,
+              pendingDispatcherDispatchPayload: {
+                requestId: `disp_${Date.now()}`,
+                language: this.body?.listenLanguage ?? DEFAULT_LANGUAGE,
+                purpose: effectivePurpose,
+                context: {
+                  context: {
+                    input: nextState.input,
+                    output: nextState.output,
+                  },
+                  state: nextState,
+                  tools: nextState.tools,
+                },
               },
-              appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
+              dispatcherDispatchEventId: (this.body?.dispatcherDispatchEventId ?? 0) + 1,
             }
           : {}),
-        thoughtPrompt: result.prompt,
-        thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
-        ...this.buildCoordinatorSyncMutation({
-          assistantStatus: 'thinking',
-          sessionId: nextSession.id,
-          sessionGoal: nextSession.goal,
-          isPendingNavigationTurn: result.isWaitTurn,
-          isTurnIntentPending: !result.isWaitTurn,
-        }),
       });
     }
   }
 
-  private handleCoordinatorPromptFeedback(signal: Signal): void {
-    const result = signal?.value as TurnCoordinatorPromptFeedbackResult | undefined;
-    let patch: Partial<AssistantBody> | undefined;
-
-    if (result) {
-      const appendMutation: Partial<AssistantBody> = result.appendContent
-        ? {
-            pendingAppendPayload: {
-              content: result.appendContent,
-              role: 'user' as const,
-            },
-            appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
-          }
-        : {};
-
-      if (
-        (result.mode === 'think-now' || result.mode === 'abort-wait-and-think') &&
-        result.prompt
-      ) {
-        patch = {
-          ...appendMutation,
-          status: 'thinking',
-          hasIntroduced: true,
-          interrupted: false,
-          isFeedbackTurn: true,
-          isPendingNavigationTurn: false,
-          isTurnIntentPending: false,
-          lastFinalizedUserText: null,
-          pendingAbortedUserText: null,
-          activeStreamAbortController: null,
-          hasCoordinatorPendingFeedback: result.hasPendingFeedback,
-          activeResponseConstraint:
-            result.responseConstraint ?? ASSISTANT_FEEDBACK_JSON_SCHEMA,
-          activeExpectIntent: false,
-          thoughtPrompt: result.prompt,
-          thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
-          ...this.buildCoordinatorSyncMutation({
-            assistantStatus: 'thinking',
-            isPendingNavigationTurn: false,
-            isTurnIntentPending: false,
-          }),
-        };
-      } else if (result.mode === 'append-only' && result.appendContent) {
-        patch = {
-          ...appendMutation,
-          hasCoordinatorPendingFeedback: result.hasPendingFeedback,
-        };
-      } else if (result.mode === 'queue-updated') {
-        patch = {
-          ...appendMutation,
-          hasCoordinatorPendingFeedback: result.hasPendingFeedback,
-        };
-      } else if (result.mode === 'resume-listening') {
-        patch = {
-          ...appendMutation,
-          status: 'listening',
-          isFeedbackTurn: false,
-          hasCoordinatorPendingFeedback: result.hasPendingFeedback,
-          ...this.buildCoordinatorSyncMutation({ assistantStatus: 'listening' }),
-        };
-      }
-    }
-
-    if (patch) {
-      this.updateDisposition(patch);
-    }
-  }
-
-  private handleCoordinatorSessionState(signal: Signal): void {
-    const state = signal?.value as TurnCoordinatorSessionStateResult | undefined;
-    let patch: Partial<AssistantBody> | undefined;
-
-    if (state) {
-      if (
-        typeof state.isExploring === 'boolean' &&
-        state.isExploring !== Boolean(this.body?.isExploring)
-      ) {
-        if (state.isExploring) {
-          const plan = resolveExploreTransitionPlan({
-            language: this.body?.listenLanguage,
-            hasInitializedExploreSession: this.body?.hasInitializedExploreSession,
-            existingSummary: this.body?.sessionSummary,
-            dialogs: this.getSessionDialogs(),
-          });
-          const nextSession = this.resolveUpdatedAssistantSession({
-            status: 'speak',
-            summary: plan.exploreSummary,
-            dialogs: plan.hasExistingExploreSession ? plan.retainedTurns : [],
-          });
-          patch = {
-            isExploring: true,
-            isPipClosed: false,
-            hasIntroduced: true,
-            hasInitializedExploreSession: true,
-            ...(state.responseConstraint
-              ? { exploreResponseConstraint: state.responseConstraint }
-              : {}),
-            systemInstruction: this.resolveSystemInstruction(this.body?.listenLanguage, true),
-            initialPrompts: [],
-            sessionSummary: plan.exploreSummary,
-            pendingSummaryInject: false,
-            pendingSeedPrompts: plan.seedPrompts,
-            assistantSession: nextSession,
-            ...(plan.hasExistingExploreSession ? {} : { conversationTurns: [] }),
-            sessionRecreateMode: plan.recreateMode,
-            sessionRotateRequestId: (this.body?.sessionRotateRequestId ?? 0) + 1,
-            ...this.buildCoordinatorSyncMutation({
-              sessionId: nextSession.id,
-              sessionGoal: nextSession.goal,
-              isPipClosed: false,
-            }),
-          };
-        } else {
-          patch = {
-            isExploring: false,
-            isPipClosed: true,
-            isPendingNavigationTurn: false,
-            isTurnIntentPending: false,
-            hasCoordinatorPendingFeedback: false,
-            pendingQuotaRotatePayload: null,
-            sessionRotationResetId: (this.body?.sessionRotationResetId ?? 0) + 1,
-            ...this.buildCoordinatorSyncMutation({
-              isPipClosed: true,
-              isPendingNavigationTurn: false,
-              isTurnIntentPending: false,
-              clearFeedbackQueues: true,
-            }),
-          };
-        }
-      } else if (
-        state.navigationSessionId !== undefined ||
-        state.workflowStatus !== undefined ||
-        state.workflow !== undefined
-      ) {
-        patch = {
-          assistantSession: this.resolveUpdatedAssistantSession({
-            ...(state.workflowStatus ? { status: state.workflowStatus } : {}),
-            ...(state.navigationSessionId !== undefined
-              ? { navigationSessionId: state.navigationSessionId }
-              : {}),
-            ...(state.workflow
-              ? { workflow: state.workflow as unknown as Record<string, unknown> }
-              : {}),
-          }),
-        };
-      }
-    }
-
-    if (patch) {
-      this.updateDisposition(patch);
-    }
-  }
-
-  private handleCoordinatorError(signal: Signal): void {
+  private handleWorkflowError(signal: Signal): void {
     const err = signal?.value as { operation?: string; message?: string } | undefined;
     if (err?.message) {
-      console.warn(
-        `[OffscreenAssistant] TurnCoordinator error (${err.operation ?? 'unknown'}):`,
-        err.message,
-      );
+      console.warn(`[OffscreenAssistant] Workflow error (${err.operation ?? 'unknown'}):`, err.message);
+    }
+  }
+
+  private handleDispatcherCompleted(signal: Signal): void {
+    const completed = signal?.value as DispatcherCompletedResult | undefined;
+    if (completed && !this.body?.isPipClosed) {
+      const currentWorkflow = this.getActiveWorkflowState();
+
+      switch (completed.state.current) {
+        case 'speech': {
+          const nextInput = applyWorkflowStateUpdate(currentWorkflow, {
+            gatesMet: ['requirements_defined', 'requirements_saved'],
+            updateSource: 'system',
+          });
+          this.updateDisposition({
+            previousWorkflowStateName: currentWorkflow.current,
+            pendingTurnPurpose: null,
+            pendingTurnGatesMet: [],
+            pendingWorkflowTransitionPayload: nextInput,
+            workflowTransitionEventId: (this.body?.workflowTransitionEventId ?? 0) + 1,
+          });
+          break;
+        }
+        case 'analyze': {
+          const nextInput = applyWorkflowStateUpdate(currentWorkflow, {
+            gatesMet: ['analysis_completed'],
+            transition: 'results',
+            updateSource: 'system',
+          });
+          const prompt = `[WORKFLOW_STATE]: {"current":"results"}\n[EXTRACTED_ANALYSIS_DATA]:\n${completed.summary}\n${TURN_INFERENCE_MARKER}`;
+
+          this.updateDisposition({
+            previousWorkflowStateName: 'results',
+            pendingTurnPurpose: null,
+            pendingTurnGatesMet: [],
+            pendingWorkflowTransitionPayload: nextInput,
+            workflowTransitionEventId: (this.body?.workflowTransitionEventId ?? 0) + 1,
+            status: 'thinking',
+            activeExpectIntent: false,
+            thoughtPrompt: prompt,
+            thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+          });
+          break;
+        }
+        default: {
+          const prompt = `[WORKFLOW_STATE]: {"current":"${currentWorkflow.current}"}\n[TOOL_EXECUTION_SUCCESS]:\n${completed.summary}\n${TURN_INFERENCE_MARKER}`;
+
+          this.updateDisposition({
+            status: 'thinking',
+            activeExpectIntent: false,
+            thoughtPrompt: prompt,
+            thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  private handleDispatcherPageChanged(signal: Signal): void {
+    const page = signal?.value as DispatcherPageChangedResult | undefined;
+    if (page && this.body?.isExploring && !this.body?.isPipClosed) {
+      const currentWorkflow = this.getActiveWorkflowState();
+      const nextInput = applyWorkflowStateUpdate(currentWorkflow, {
+        gatesMet: ['navigation_triggered', 'user_requests_navigation'],
+        transition: 'navigate',
+        output: {
+          activePageTitle: page.title,
+        },
+        updateSource: 'system',
+      });
+      const prompt = `[WORKFLOW_STATE]: {"current":"navigate"}\n[NAVIGATION_PAGE_LOADED]:\n${page.summary}\n${TURN_INFERENCE_MARKER}`;
+
+      this.updateDisposition({
+        previousWorkflowStateName: 'navigate',
+        pendingTurnPurpose: null,
+        pendingTurnGatesMet: [],
+        pendingWorkflowTransitionPayload: nextInput,
+        workflowTransitionEventId: (this.body?.workflowTransitionEventId ?? 0) + 1,
+        status: 'thinking',
+        activeExpectIntent: false,
+        thoughtPrompt: prompt,
+        thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+      });
+    }
+  }
+
+  private handleDispatcherFailed(signal: Signal): void {
+    const failed = signal?.value as DispatcherFailedResult | undefined;
+    if (failed && this.body?.isExploring && !this.body?.isPipClosed) {
+      const currentWorkflow = this.getActiveWorkflowState();
+      const prompt = `[WORKFLOW_STATE]: {"current":"${currentWorkflow.current}"}\n[TOOL_EXECUTION_ERROR]: (${failed.operation}) ${failed.message}\n${TURN_INFERENCE_MARKER}`;
+
+      this.updateDisposition({
+        status: 'thinking',
+        activeExpectIntent: false,
+        thoughtPrompt: prompt,
+        thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+      });
     }
   }
 
   private handleSessionMemoryHydrated(signal: Signal): void {
     const data = signal?.value as SessionMemoryHydratedResult | undefined;
     if (data) {
-      const recoveredWorkflow = data.workflow as Record<string, unknown> | undefined;
-      const recoveredStatus =
-        (recoveredWorkflow?.current as SessionWorkflowStateName | undefined) ?? data.status;
+      const parsedWorkflow = data.workflow
+        ? workflowStateSchema.safeParse(data.workflow)
+        : null;
+      const recoveredWorkflow = parsedWorkflow?.success
+        ? parsedWorkflow.data
+        : createInitialWorkflowState({}, this.body?.listenLanguage ?? DEFAULT_LANGUAGE);
       const recoveredSession: ConversationSession = {
         id: data.id,
         goal: data.goal,
-        navigationSessionId: data.navigationSessionId,
-        status: recoveredStatus,
-        ...(recoveredWorkflow ? { workflow: recoveredWorkflow } : {}),
+        status: recoveredWorkflow.current,
+        workflow: recoveredWorkflow as unknown as Record<string, unknown>,
         timestamp: data.timestamp,
         ...(data.summary ? { summary: data.summary } : {}),
         dialogs: data.dialogs,
       };
       this.updateDisposition({
+        workflowState: recoveredWorkflow,
         ...(data.summary ? { sessionSummary: data.summary, pendingSummaryInject: true } : {}),
         assistantSession: recoveredSession,
         conversationTurns: data.dialogs,
         ...(data.initialPrompts.length > 0 ? { initialPrompts: data.initialPrompts } : {}),
-        ...this.buildCoordinatorSyncMutation({
-          sessionId: recoveredSession.id,
-          sessionGoal: recoveredSession.goal,
-          ...(recoveredWorkflow
-            ? {
-                recoveredWorkflow:
-                  recoveredWorkflow as unknown as TurnCoordinatorSyncRuntimePayload['recoveredWorkflow'],
-              }
-            : {}),
-        }),
       });
     }
   }
@@ -1160,6 +1135,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       Boolean(this.body?.isExploring) &&
       Boolean(this.body?.sessionSummary) &&
       Boolean(this.body?.pendingSummaryInject);
+    const priorSpoken = this.body?.isExploring ? this.body?.pendingPriorSpokenText?.trim() : '';
 
     this.updateDisposition({
       ...(isConversationalActive ? {} : { status: 'ready', ...this.resolveVoiceSetupPatch() }),
@@ -1170,6 +1146,16 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         ? {
             pendingSummaryInject: false,
             summaryInjectRequestId: (this.body?.summaryInjectRequestId ?? 0) + 1,
+          }
+        : {}),
+      ...(priorSpoken
+        ? {
+            pendingPriorSpokenText: undefined,
+            pendingAppendPayload: {
+              content: `[PRIOR_ASSISTANT_UTTERANCE]: ${priorSpoken}`,
+              role: 'assistant' as const,
+            },
+            appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
           }
         : {}),
     });
@@ -1191,8 +1177,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     }
   }
 
-  // --- Pure Single-Pulse Reactive Decorators (1 Handler = 1 Pulso) ---
-
   @onDispositionChanged<number>('startupSyncId')
   private onStartupHydrateMemory(value: number): void {
     if (value > 0) {
@@ -1206,9 +1190,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   @onDispositionChanged<number>('startupSyncId')
   private onStartupCheckLlmAvailability(value: number): void {
     if (value > 0) {
-      this.pulse(LlmSignalType.AVAILABLE, {
-        language: this.body?.listenLanguage ?? DEFAULT_LANGUAGE,
-      });
+      this.pulse(LlmSignalType.AVAILABLE, {});
     }
   }
 
@@ -1266,20 +1248,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     this.pulse(LlmSignalType.CANCEL, {});
   }
 
-  @onDispositionChanged<AssistantCallResult | undefined>('lastCall')
-  private onOffscreenLastCallChanged(call: AssistantCallResult | undefined): void {
-    if (call) {
-      this.pulse(CommunicationSignalType.SET, {
-        event: SignalType.CALL,
-        value: {
-          name: call.name ?? call.tool,
-          args: call.args ?? call.arguments,
-          tool: call.tool,
-          arguments: call.arguments,
-          callId: call.callId,
-        },
-      });
-    }
+  @onDispositionEqual('interrupted', true)
+  private onDispositionInterruptedCancelDispatcher(): void {
+    this.pulse(DispatcherSignalType.CANCEL, {});
   }
 
   @onDispositionChanged<string>('lastVoiceError')
@@ -1306,6 +1277,23 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     }
   }
 
+  @onDispositionChanged<number>('speakRequestId')
+  private onOffscreenSpeakToPip(requestId?: number): void {
+    const text = this.body?.speechText?.trim();
+    if (requestId && text && this.body?.isExploring) {
+      const stream = new ReadableStream<string>({
+        start(controller) {
+          controller.enqueue(text);
+          controller.close();
+        },
+      });
+      this.pulse(CommunicationSignalType.SET, {
+        event: 'assistant.stream',
+        stream,
+      });
+    }
+  }
+
   @onDispositionChanged<number>('hearingStartRequestId')
   private onHearingStartRequestIdChanged(requestId?: number): void {
     if (requestId) {
@@ -1328,7 +1316,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         language: this.body?.listenLanguage,
         temperature: DEFAULT_ASSISTANT_TEMPERATURE,
         topK: DEFAULT_ASSISTANT_TOP_K,
-        responseConstraint: ASSISTANT_FEEDBACK_JSON_SCHEMA,
+        responseConstraint: ASSISTANT_TURN_RESPONSE_JSON_SCHEMA,
         omitResponseConstraintInput: true,
       });
     }
@@ -1384,7 +1372,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private onOffscreenSummaryInjectRequestIdChanged(requestId?: number): void {
     if (requestId && this.body?.sessionSummary) {
       this.pulse(LlmSignalType.APPEND, {
-        content: `[RESUMEN DE SESIÓN PREVIA]: ${this.body.sessionSummary}`,
+        content: `[PREVIOUS SESSION SUMMARY]: ${this.body.sessionSummary}`,
         role: 'user',
       });
     }
@@ -1412,46 +1400,27 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     }
   }
 
-  @onDispositionChanged<number>('coordinatorSyncId')
-  private onCoordinatorSyncIdChanged(syncId?: number): void {
-    if (syncId) {
-      const extra = this.body?.pendingCoordinatorSyncPatch ?? {};
-      this.pulse(TurnCoordinatorSignalType.SYNC_RUNTIME, {
-        assistantStatus: this.body?.status ?? 'waiting',
-        language: this.body?.listenLanguage ?? DEFAULT_LANGUAGE,
-        sessionId: this.body?.assistantSession?.id,
-        sessionGoal: this.body?.assistantSession?.goal,
-        isPendingNavigationTurn: Boolean(this.body?.isPendingNavigationTurn),
-        isTurnIntentPending: Boolean(this.body?.isTurnIntentPending),
-        isUserSpeaking: Boolean(this.body?.isUserSpeaking),
-        lastUserVoiceAt: this.body?.lastUserVoiceAt,
-        isPipClosed: Boolean(this.body?.isPipClosed),
-        ...extra,
-      });
+  @onDispositionChanged<number>('workflowTransitionEventId')
+  private onWorkflowTransitionEventIdChanged(eventId?: number): void {
+    const payload = this.body?.pendingWorkflowTransitionPayload;
+    if (eventId && payload) {
+      this.pulse(WorkflowSignalType.TRANSITION, payload);
     }
   }
 
-  @onDispositionChanged<number>('coordinatorPrepareTurnEventId')
-  private onCoordinatorPrepareTurnEventIdChanged(eventId?: number): void {
-    const payload = this.body?.pendingCoordinatorPrepareTurnPayload;
-    if (eventId && payload) {
-      this.pulse(TurnCoordinatorSignalType.PREPARE_TURN, payload);
+  @onDispositionChanged<number>('workflowResetEventId')
+  private onWorkflowResetEventIdChanged(eventId?: number): void {
+    const payload = this.body?.pendingWorkflowResetPayload;
+    if (eventId) {
+      this.pulse(WorkflowSignalType.RESET, payload ?? {});
     }
   }
 
-  @onDispositionChanged<number>('coordinatorIntentEventId')
-  private onCoordinatorIntentEventIdChanged(eventId?: number): void {
-    const payload = this.body?.pendingCoordinatorIntentPayload;
+  @onDispositionChanged<number>('dispatcherDispatchEventId')
+  private onDispatcherDispatchEventIdChanged(eventId?: number): void {
+    const payload = this.body?.pendingDispatcherDispatchPayload;
     if (eventId && payload) {
-      this.pulse(TurnCoordinatorSignalType.EVALUATE_INTENT, payload);
-    }
-  }
-
-  @onDispositionChanged<number>('coordinatorSpokenEventId')
-  private onCoordinatorSpokenEventIdChanged(eventId?: number): void {
-    const payload = this.body?.pendingCoordinatorSpokenPayload;
-    if (eventId && payload) {
-      this.pulse(TurnCoordinatorSignalType.SPOKEN_COMPLETED, payload);
+      this.pulse(DispatcherSignalType.DISPATCH, payload);
     }
   }
 }

@@ -1,2 +1,1 @@
-export { OffscreenWorkflow as Workflow, OffscreenWorkflow } from './offscreen.mjs';
-export { default } from './offscreen.mjs';
+export { OffscreenWorkflow as EngineWorkflow, OffscreenWorkflow as default } from './offscreen.mjs';

@@ -18,7 +18,6 @@ import {
   DataType as StreamTransformerDataType,
 } from '@nhiko/capability-stream-transformer/engine';
 import type {
-  StreamTransformerActionsResult,
   StreamTransformerIntentResult,
   StreamTransformerTransformedResult,
 } from '@nhiko/capability-stream-transformer/types';
@@ -82,7 +81,6 @@ import {
   llmInferPayloadSchema,
   llmStreamPayloadSchema,
   llmAppendPayloadSchema,
-  llmToolResultPayloadSchema,
   llmCancelPayloadSchema,
   llmClearPayloadSchema,
   llmDestroyPayloadSchema,
@@ -92,7 +90,6 @@ import {
   llmResponseResultSchema,
   llmStreamResultSchema,
   llmStreamedResultSchema,
-  llmToolCallResultSchema,
   llmIntentResultSchema,
   llmTokensResultSchema,
   llmQuotaResultSchema,
@@ -111,9 +108,6 @@ import type {
   LlmInferPayload,
   LlmStreamPayload,
   LlmAppendPayload,
-  LlmToolResultPayload,
-  LlmToolCall,
-  LlmToolCallResult,
   LlmTokenUsage,
   LlmErrorDetail,
   LlmSuitability,
@@ -165,9 +159,6 @@ export class LlmUca extends Uca<LlmBody> {
         pendingInferPayload: null,
         pendingResolvedIntent: null,
         resolvedIntentEventId: 0,
-        pendingToolCall: null,
-        pendingToolCalls: [],
-        toolCallEventId: 0,
         availabilityCheckId: 0,
         activeStreamExecutionId: 0,
         cancelExecutionId: 0,
@@ -196,7 +187,6 @@ export class LlmUca extends Uca<LlmBody> {
       SignalType.INFER,
       SignalType.STREAM,
       SignalType.APPEND,
-      SignalType.TOOL_RESULT,
       SignalType.CANCEL,
       SignalType.CLEAR,
       SignalType.DESTROY,
@@ -215,7 +205,6 @@ export class LlmUca extends Uca<LlmBody> {
       CommunicationSignalType.SET_COMPLETED,
       StreamTransformerSignalType.TRANSFORMED,
       StreamTransformerSignalType.INTENT,
-      StreamTransformerSignalType.ACTIONS,
     ],
     inputs: [
       {
@@ -266,13 +255,6 @@ export class LlmUca extends Uca<LlmBody> {
         schema: llmAppendPayloadSchema,
         description: 'Inyectar contenido en el contexto del modelo sin disparar inferencia',
         handler: LlmUca.prototype.handleAppend,
-      },
-      {
-        signal: SignalType.TOOL_RESULT,
-        type: DataType.TOOL_RESULT_PAYLOAD,
-        schema: llmToolResultPayloadSchema,
-        description: 'Devolver el resultado de una herramienta ejecutada para continuar la inferencia',
-        handler: LlmUca.prototype.handleToolResult,
       },
       {
         signal: SignalType.CANCEL,
@@ -379,14 +361,8 @@ export class LlmUca extends Uca<LlmBody> {
       {
         signal: StreamTransformerSignalType.INTENT,
         type: StreamTransformerDataType.INTENT_RESULT,
-        description: 'Reacción al pulso de intención y requisitos resuelto por StreamTransformer',
+        description: 'React to resolved stateUpdate delta from StreamTransformer',
         handler: LlmUca.prototype.handleStreamTransformerIntent,
-      },
-      {
-        signal: StreamTransformerSignalType.ACTIONS,
-        type: StreamTransformerDataType.ACTIONS_RESULT,
-        description: 'Reacción al pulso de acciones WebMCP resueltas por StreamTransformer',
-        handler: LlmUca.prototype.handleStreamTransformerActions,
       },
     ],
     outputs: [
@@ -432,16 +408,10 @@ export class LlmUca extends Uca<LlmBody> {
         description: 'Canalizar stream hacia StreamTransformer',
       },
       {
-        signal: SignalType.CALL,
-        type: DataType.CALL_RESULT,
-        schema: llmToolCallResultSchema,
-        description: 'Solicitud estructurada de invocación de herramienta para dispatching con decoradores',
-      },
-      {
         signal: SignalType.INTENT,
         type: DataType.INTENT_RESULT,
         schema: llmIntentResultSchema,
-        description: 'Intención estructurada de navegación emitida al finalizar el stream del asistente',
+        description: 'Structured stateUpdate delta emitted upon assistant stream completion',
       },
       {
         signal: SignalType.TOKENS,
@@ -572,7 +542,7 @@ export class LlmUca extends Uca<LlmBody> {
       recommendation = LlmRecommendation.PROMPT_API;
     } else if (hasWebGpu) {
       score = LlmSuitabilityScore.ADEQUATE;
-      recommendation = LlmRecommendation.WASM_COMPACT;
+      recommendation = LlmRecommendation.PROMPT_API;
     } else {
       score = LlmSuitabilityScore.INSUFFICIENT;
       recommendation = LlmRecommendation.REMOTE_FALLBACK;
@@ -996,12 +966,12 @@ export class LlmUca extends Uca<LlmBody> {
     let prompt: string;
     if (chunk.prompt) {
       prompt = chunk.prompt;
-    } else if (!appendedInCurrentTurn && chunk.accumulated) {
-      prompt = chunk.accumulated;
     } else if (chunk.delta) {
       prompt = chunk.delta;
-    } else {
+    } else if (!appendedInCurrentTurn && chunk.accumulated) {
       prompt = chunk.accumulated;
+    } else {
+      prompt = '[END_OF_TURN]';
     }
     return prompt;
   }
@@ -1020,7 +990,7 @@ export class LlmUca extends Uca<LlmBody> {
   ): void {
     const prompt = this.resolveFinalPrompt(chunk, appendedInCurrentTurn);
     if (prompt && prompt.trim()) {
-      console.log('[LlmUca] 🚀 Chunk final detectado en stream. Disparando inferencia con prompt:', prompt);
+      console.log('[LlmUca] 🚀 Final turn chunk received. Dispatching stream inference:', prompt);
       const effectivePayload: LlmStreamPayload | undefined = streamPayload
         ? {
             ...streamPayload,
@@ -1033,34 +1003,31 @@ export class LlmUca extends Uca<LlmBody> {
     }
   }
 
-  private async consumeIncomingStream(
-    stream: ReadableStream<any>,
+  private consumeIncomingStream(
+    stream: ReadableStream<unknown>,
     streamPayload?: LlmStreamPayload,
-  ): Promise<void> {
-    const reader = stream.getReader();
+  ): void {
     let appendedInCurrentTurn = false;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value) continue;
-
-        const chunk = this.parseStreamChunk(value);
-
-        if (chunk.isFinal) {
-          this.processFinalChunk(chunk, appendedInCurrentTurn, streamPayload);
-          appendedInCurrentTurn = false;
-        }
-      }
-    } catch (err) {
-      console.warn('[LlmUca] Error consumiendo stream de entrada:', err);
-    } finally {
-      try {
-        reader.releaseLock();
-      } catch {
-        // Ignorar
-      }
-    }
+    void stream
+      .pipeTo(
+        new WritableStream<unknown>({
+          write: (value) => {
+            if (value) {
+              const chunk = this.parseStreamChunk(value);
+              if (chunk.isFinal) {
+                this.processFinalChunk(chunk, appendedInCurrentTurn, streamPayload);
+                appendedInCurrentTurn = false;
+              } else if (chunk.delta) {
+                this.processPartialChunk(chunk.delta, true);
+                appendedInCurrentTurn = true;
+              }
+            }
+          },
+        }),
+      )
+      .catch((err) => {
+        console.warn('[LlmUca] Error consuming incoming stream:', err);
+      });
   }
 
   private cancelActiveStreamReader(): void {
@@ -1144,34 +1111,23 @@ export class LlmUca extends Uca<LlmBody> {
       };
     } else {
       const nextExecutionId = (this.body?.activeStreamExecutionId ?? 0) + 1;
+      const queuedAppends = this.body?.pendingAppends ?? [];
       patch = {
         ...basePatch,
         pendingFirebaseOperation: null,
+        ...(queuedAppends.length > 0
+          ? {
+              pendingAppends: [],
+              pendingAppendFlushText: queuedAppends.join('\n'),
+              appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
+            }
+          : {}),
         activeStreamExecutionId: nextExecutionId,
         pendingStreamPrompt: undefined,
       };
     }
 
     this.updateDisposition(patch);
-  }
-
-  private handleToolResult(_signal: Signal): void {
-    const remaining = this.body?.pendingToolCalls ?? [];
-    const [nextCall, ...restCalls] = remaining;
-    this.updateDisposition({
-      activeToolCall: undefined,
-      ...(nextCall
-        ? {
-            pendingToolCall: nextCall,
-            pendingToolCalls: restCalls,
-            toolCallEventId: (this.body?.toolCallEventId ?? 0) + 1,
-          }
-        : {
-            pendingToolCall: null,
-            pendingToolCalls: [],
-          }),
-      status: LlmStatus.INFERRING,
-    });
   }
 
   private handleCancel(_signal: Signal): void {
@@ -1183,7 +1139,6 @@ export class LlmUca extends Uca<LlmBody> {
         ? { firebaseCancelExecutionId: (this.body?.firebaseCancelExecutionId ?? 0) + 1 }
         : { cancelExecutionId: (this.body?.cancelExecutionId ?? 0) + 1 }),
       pendingFirebaseOperation: null,
-      activeToolCall: undefined,
       pendingStreamPrompt: undefined,
       activePromptApiStreamReader: null,
       activeStreamAccumulated: '',
@@ -1198,7 +1153,6 @@ export class LlmUca extends Uca<LlmBody> {
       pendingStreamPrompt: undefined,
       pendingAppends: [],
       activeStreamAccumulated: undefined,
-      activeToolCall: undefined,
       status: LlmStatus.READY,
     });
   }
@@ -1211,7 +1165,6 @@ export class LlmUca extends Uca<LlmBody> {
       lastPrompt: undefined,
       lastResponse: undefined,
       activeStreamAccumulated: undefined,
-      activeToolCall: undefined,
       status: LlmStatus.NOT_AVAILABLE,
     });
   }
@@ -1452,52 +1405,12 @@ export class LlmUca extends Uca<LlmBody> {
     }
   }
 
-  private handleStreamTransformerActions(signal: Signal): void {
-    const payload = this.extractPayload<StreamTransformerActionsResult>(signal.value);
-    const actions = payload?.actions;
-    if (Array.isArray(actions) && actions.length > 0) {
-      const normalizedCalls: LlmToolCallResult[] = [];
-      for (const action of actions) {
-        const toolName = String(action?.name ?? action?.tool ?? '').trim();
-        if (toolName) {
-          const toolArgs = (action?.args ?? action?.params ?? action?.arguments ?? {}) as Record<string, unknown>;
-          const callId =
-            typeof action?.callId === 'string' && action.callId.trim().length > 0
-              ? action.callId
-              : `call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-          console.log('[LlmUca] 🎯 Acción WebMCP recibida por pulso desde StreamTransformer:', toolName, toolArgs);
-          normalizedCalls.push({
-            callId,
-            name: toolName,
-            args: toolArgs,
-            tool: toolName,
-            arguments: toolArgs,
-          });
-        }
-      }
-      if (normalizedCalls.length > 0) {
-        const [firstCall, ...restCalls] = normalizedCalls;
-        this.updateDisposition({
-          pendingToolCall: firstCall,
-          pendingToolCalls: restCalls,
-          toolCallEventId: (this.body?.toolCallEventId ?? 0) + 1,
-        });
-      }
-    }
-  }
-
   private handleStreamTransformerIntent(signal: Signal): void {
     const intent = this.extractPayload<StreamTransformerIntentResult>(signal.value);
-    const resolvedPurpose = String(intent?.purpose ?? '').trim();
-    if (intent && typeof intent === 'object' && resolvedPurpose) {
-      console.log('[LlmUca] 🧭 Intención recibida por pulso desde StreamTransformer:', intent);
+    if (intent && typeof intent === 'object' && intent.stateUpdate) {
       this.updateDisposition({
         pendingResolvedIntent: {
-          purpose: resolvedPurpose,
-          context: String(intent.context ?? '').trim(),
-          ...(intent.workflowState ? { workflowState: intent.workflowState } : {}),
-          ...(intent.state ? { state: intent.state } : {}),
-          ...(intent.requirements ? { requirements: intent.requirements } : {}),
+          stateUpdate: intent.stateUpdate,
         },
         resolvedIntentEventId: (this.body?.resolvedIntentEventId ?? 0) + 1,
       });
@@ -1827,17 +1740,6 @@ export class LlmUca extends Uca<LlmBody> {
     }
   }
 
-  @onDispositionChanged<number>('toolCallEventId')
-  private onToolCallEventIdChanged(eventId?: number): void {
-    const call = this.body?.pendingToolCall;
-    if (eventId && call) {
-      this.pulse(SignalType.CALL, {
-        ...call,
-        supported: true,
-      });
-    }
-  }
-
   @onDispositionChanged<number>('resolvedIntentEventId')
   private onResolvedIntentEventIdChanged(eventId?: number): void {
     if (eventId && this.body?.pendingResolvedIntent) {
@@ -2059,21 +1961,6 @@ export class LlmUca extends Uca<LlmBody> {
       accumulated,
       done: this.body?.status === LlmStatus.READY,
     });
-  }
-
-  @onDispositionChanged<LlmToolCall | undefined>('activeToolCall')
-  private onActiveToolCall(call?: LlmToolCall): void {
-    if (call) {
-      this.pulse(SignalType.CALL, {
-        callId: call.callId,
-        name: call.name ?? call.tool,
-        args: call.args ?? call.arguments,
-        tool: call.tool,
-        arguments: call.arguments,
-        supported: call.supported ?? true,
-        rawCallText: call.rawCallText,
-      });
-    }
   }
 
   @onDispositionPresent<LlmTokenUsage>('tokenUsage')

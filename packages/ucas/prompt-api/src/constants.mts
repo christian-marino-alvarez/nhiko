@@ -9,9 +9,6 @@ export enum PromptApiAvailability {
 export type PromptApiAvailabilityValue =
   PromptApiAvailability | `${PromptApiAvailability}`;
 
-export const ALL_PROMPT_API_AVAILABILITIES: readonly PromptApiAvailabilityValue[] =
-  Object.values(PromptApiAvailability);
-
 export const SignalType = {
   // Inputs
   CHECK_AVAILABILITY: 'prompt-api.check-availability',
@@ -61,24 +58,6 @@ export const PROMPT_API_BRIDGE_EVENTS = {
   REQ_APPEND: 'prompt-api.request.append',
   REQ_ABORT: 'prompt-api.request.abort',
   REQ_DESTROY: 'prompt-api.request.destroy',
-} as const;
-
-export const PROMPT_API_BRIDGE_KEYS = {
-  REQ_AVAILABILITY: 'signal::prompt-api.request.check-availability',
-  REQ_DOWNLOAD: 'signal::prompt-api.request.download',
-  REQ_CREATE_SESSION: 'signal::prompt-api.request.create-session',
-  REQ_INFER: 'signal::prompt-api.request.infer',
-  REQ_STREAM: 'signal::prompt-api.request.stream',
-  REQ_APPEND: 'signal::prompt-api.request.append',
-  REQ_ABORT: 'signal::prompt-api.request.abort',
-  REQ_DESTROY: 'signal::prompt-api.request.destroy',
-
-  RES_AVAILABILITY: 'signal::prompt-api.availability',
-  RES_PROGRESS: 'signal::prompt-api.progress',
-  RES_SESSION_CREATED: 'signal::prompt-api.session-created',
-  RES_INFERRED: 'signal::prompt-api.inferred',
-  RES_STREAMED: 'signal::prompt-api.streamed',
-  RES_ERROR: 'signal::prompt-api.error',
 } as const;
 
 export const DEFAULT_PROMPT_API_BODY = {

@@ -1,25 +1,70 @@
+export const __ID__ = 'offscreen-dispatcher';
+
+export const AIM =
+  'Infer WebMCP tool calls from purpose, context, workflow state, and state tools, dispatch them to domain UCAs, and return execution results or errors to Assistant';
+
 export const SignalType = {
   DISPATCH: 'dispatcher.dispatch',
-  DISPATCHED: 'dispatcher.dispatched',
-  ERROR: 'dispatcher.error',
+  CANCEL: 'dispatcher.cancel',
+  COMPLETED: 'dispatcher.completed',
+  FAILED: 'dispatcher.failed',
+  PAGE_CHANGED: 'dispatcher.page-changed',
 } as const;
 
 export const DataType = {
-  DISPATCH_PAYLOAD: 'dispatcher:dispatch-payload',
-  DISPATCHED_RESULT: 'dispatcher:dispatched-result',
-  ERROR_RESULT: 'dispatcher:error-result',
+  BODY: 'dispatcher.body',
+  DISPATCH_PAYLOAD: 'dispatcher.dispatch.payload',
+  CANCEL_PAYLOAD: 'dispatcher.cancel.payload',
+  COMPLETED_RESULT: 'dispatcher.completed.result',
+  FAILED_RESULT: 'dispatcher.failed.result',
+  PAGE_CHANGED_RESULT: 'dispatcher.page-changed.result',
 } as const;
 
-export const DISPATCHER_REPORT_MISSING_FILTERS_TOOL = 'report_missing_filters';
+export const DOMAIN_STORAGE_EVENTS = {
+  USER_DATA_CALL: 'user-data.call',
+  USER_DATA_RESULT: 'user-data.result',
+  USER_DATA_ERROR: 'user-data.error',
+  NAVIGATION_CALL: 'navigation.call',
+  NAVIGATION_CHANGED: 'navigation.changed',
+  NAVIGATION_SESSION: 'navigation.session',
+  NAVIGATION_TABS: 'navigation.tabs',
+  NAVIGATION_HISTORY: 'navigation.history',
+  NAVIGATION_ERROR: 'navigation.error',
+  PAGE_INTERACTION_CALL: 'page-interaction.call',
+  PAGE_INTERACTION_RESULT: 'page-interaction.result',
+  PAGE_INTERACTION_CATALOG: 'page-interaction.catalog',
+  PAGE_INTERACTION_ERROR: 'page-interaction.error',
+  DOM_CHANGED: 'dom.changed',
+} as const;
 
 export const DISPATCHER_SYSTEM_INSTRUCTION =
-  'You are a stateless technical WebMCP tool dispatcher. Given the active workflow directive, turn context, and AVAILABLE WEBMCP TOOLS, return strictly ONE valid JSON decision {"tool": "<tool_name>", "args": {...}} (plus optional "missingFilters": [...] when requested page filters are unavailable) using ONLY a tool from AVAILABLE WEBMCP TOOLS or "report_missing_filters" when no requested filters exist on the page. NEVER invent, guess, or fabricate URLs, domains, paths, IDs, or parameter values not explicitly grounded in TURN CONTEXT; keep text arguments in the active session language.';
+  'You are a deterministic WebMCP tool call builder. Given PURPOSE, WORKFLOW_STATE, CONTEXT, and AVAILABLE_TOOLS, select the single most appropriate tool from AVAILABLE_TOOLS and construct valid JSON arguments strictly matching its inputSchema. Never invent URLs or unsupported parameters.';
 
-export const DISPATCHER_DIRECTIVE_PREFIX = 'DISPATCH DIRECTIVE:';
+export const PAGE_NAVIGATION_TOOL_NAMES = [
+  'search',
+  'navigate',
+  'open_tab',
+  'back',
+  'forward',
+  'reload',
+  'focus',
+] as const;
 
-export const DISPATCHER_WEBMCP_TOOLS_PREFIX = 'AVAILABLE WEBMCP TOOLS:';
-
-export const DISPATCHER_PROMPT_CONTEXT_PREFIX = 'TURN CONTEXT:';
-
-export const DISPATCHER_PROMPT_OUTPUT_RULE =
-  'Return strictly valid JSON {"tool": "...", "args": {...}} (include "missingFilters": [...] if any requested filter is absent from TURN CONTEXT.filters).';
+export const DEFAULT_DISPATCHER_BODY = {
+  llmSessionReady: false,
+  llmSessionCreationId: 0,
+  llmInferEventId: 0,
+  pendingLlmInferPayload: null,
+  activeDispatch: null,
+  activeToolCall: null,
+  awaitingPageInspectForNav: null,
+  lastHandledNavSignature: '',
+  storeDispatchEventId: 0,
+  pendingStoreDispatch: null,
+  completedEventId: 0,
+  pendingCompletedResult: null,
+  failedEventId: 0,
+  pendingFailedResult: null,
+  pageChangedEventId: 0,
+  pendingPageChangedResult: null,
+} as const;

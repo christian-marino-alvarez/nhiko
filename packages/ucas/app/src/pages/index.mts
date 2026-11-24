@@ -541,8 +541,8 @@ export class PageAppUca extends Uca<PageBody> {
           : { step: 3, title: steps.step3.title, status: steps.step3.status };
 
     return isExplorePipEvent
-      ? `EVENTO DE VENTANA FLOTANTE:\n${JSON.stringify(actionPayload)}\n\nResponde con naturalidad, cercanía y brevedad en "speech".`
-      : `PASO ACTUAL DE CONFIGURACIÓN:\n${JSON.stringify({ ...activeStep, ...actionPayload })}\n\nObjetivo del turno: guía este paso con naturalidad, calidez y brevedad.`;
+      ? `FLOATING WINDOW EVENT:\n${JSON.stringify(actionPayload)}\n\nRespond naturally, warmly, and concisely in "speech".`
+      : `CURRENT SETUP STEP:\n${JSON.stringify({ ...activeStep, ...actionPayload })}\n\nTurn goal: guide this step naturally, warmly, and concisely.`;
   }
 
   // --- Handlers de ciclo de vida del Browser y Onboarding ---

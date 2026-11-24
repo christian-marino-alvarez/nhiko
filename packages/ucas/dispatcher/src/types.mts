@@ -1,51 +1,22 @@
 import type { z } from 'zod';
-import {
-  dispatcherDecisionSchema,
+import type {
+  dispatcherActiveCallSchema,
+  dispatcherBodySchema,
+  dispatcherCancelPayloadSchema,
+  dispatcherCompletedResultSchema,
+  dispatcherContextBundleSchema,
   dispatcherDispatchPayloadSchema,
-  dispatcherToolDescriptorSchema,
-  webMcpToolAnnotationsSchema,
-} from './schema.mts';
+  dispatcherFailedResultSchema,
+  dispatcherPageChangedResultSchema,
+  dispatcherStoreCommandSchema,
+} from './schema.mjs';
 
-export type WebMcpToolAnnotations = z.infer<typeof webMcpToolAnnotationsSchema>;
-export type DispatcherToolDescriptor = z.infer<typeof dispatcherToolDescriptorSchema>;
+export type DispatcherContextBundle = z.infer<typeof dispatcherContextBundleSchema>;
 export type DispatcherDispatchPayload = z.infer<typeof dispatcherDispatchPayloadSchema>;
-export type DispatcherDecision = z.infer<typeof dispatcherDecisionSchema>;
-
-export interface PendingDispatcherInference {
-  requestId?: string;
-  language?: string;
-  workflowState?: string;
-  prompt: string;
-  responseConstraint: Record<string, unknown>;
-  tools: DispatcherToolDescriptor[];
-  availableFilters?: string[];
-}
-
-export interface DispatcherDispatchedResult {
-  requestId?: string;
-  workflowState?: string;
-  targetEvent: string;
-  name: string;
-  tool: string;
-  args: Record<string, unknown>;
-  arguments: Record<string, unknown>;
-  supported: boolean;
-  missingFilters?: string[];
-  availableFilters?: string[];
-  callId: string;
-  timestamp: number;
-}
-
-export interface DispatcherBody {
-  hasLlmSession: boolean;
-  isCreatingSession: boolean;
-  sessionLanguage: string;
-  sessionCreationId: number;
-  inferenceRequestId: number;
-  pendingInference: PendingDispatcherInference | null;
-  dispatchedEventId: number;
-  lastDispatched: DispatcherDispatchedResult | null;
-  errorEventId: number;
-  lastError: { operation: string; message: string } | null;
-  currentGoal: string | null;
-}
+export type DispatcherCancelPayload = z.infer<typeof dispatcherCancelPayloadSchema>;
+export type DispatcherActiveCall = z.infer<typeof dispatcherActiveCallSchema>;
+export type DispatcherCompletedResult = z.infer<typeof dispatcherCompletedResultSchema>;
+export type DispatcherFailedResult = z.infer<typeof dispatcherFailedResultSchema>;
+export type DispatcherPageChangedResult = z.infer<typeof dispatcherPageChangedResultSchema>;
+export type DispatcherStoreCommand = z.infer<typeof dispatcherStoreCommandSchema>;
+export type DispatcherBody = z.infer<typeof dispatcherBodySchema>;

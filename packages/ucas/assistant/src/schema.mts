@@ -3,13 +3,102 @@ import {
   sessionTurnSchema as assistantTurnSchema,
   sessionWorkflowStateNameSchema,
 } from '@nhiko/capability-session-memory/schema';
-import { ALL_ASSISTANT_STATUSES } from './constants.mjs';
+import {
+  formatZodSchemaDescriptionsForPrompt,
+  workflowStateNameSchema,
+  workflowStatePromptSchema,
+} from '@nhiko/capability-workflow/schema';
+import {
+  ALL_ASSISTANT_STATUSES,
+  NO_REPEATED_GREETING_RULE,
+} from './constants.mjs';
 
 export { assistantTurnSchema, sessionWorkflowStateNameSchema };
 
 export const assistantStatusSchema = z.enum(
   ALL_ASSISTANT_STATUSES as [string, ...string[]],
 );
+
+export const assistantTurnOutputDeltaSchema = z
+  .string()
+  .describe(
+    'Plain text summary of extracted/updated criteria, target, or turn result for Dispatcher (e.g. "obra nueva en Bilbao, Getxo; max 450000"). Never empty when user gave criteria.',
+  );
+
+export const assistantStateUpdateSchema = z
+  .object({
+    gatesMet: z
+      .array(z.string())
+      .describe('Satisfied owner="llm" gate IDs (e.g. ["requirements_defined"] or ["user_confirmed"]), or [].'),
+    transition: workflowStateNameSchema.describe(
+      'Current state to stay, or target state ONLY when all its gates are met=true.',
+    ),
+    purpose: z
+      .string()
+      .describe('Tool goal (e.g. "save_requirements"); never a state name; "" if only speaking.'),
+    output: assistantTurnOutputDeltaSchema,
+  })
+  .describe('Required turn state delta. In speech, fill output + gatesMet=["requirements_defined"] + purpose="save_requirements" on new/changed criteria.');
+
+export const assistantTurnResponseSchema = z
+  .object({
+    speech: z
+      .string()
+      .describe(
+        'Plain TTS text (no markdown/URLs/emojis; spell €, m²). Confirm stated data; ask only missing criteria.',
+      ),
+    stateUpdate: assistantStateUpdateSchema,
+  })
+  .describe('JSON per turn.');
+
+function buildGbnfJsonSchemaFromZod(schema: z.ZodType): Record<string, unknown> {
+  const raw = z.toJSONSchema(schema) as Record<string, unknown>;
+  const { $schema: _ignored, ...clean } = raw;
+  return clean;
+}
+
+export const ASSISTANT_TURN_RESPONSE_JSON_SCHEMA: Record<string, unknown> =
+  buildGbnfJsonSchemaFromZod(assistantTurnResponseSchema);
+
+export const assistantPersonaRulesSchema = z
+  .object({
+    role: z
+      .string()
+      .describe(
+        'You are Nhiko: male real-estate advisor, property inspector, and appraiser protecting buyers and mortgage applicants.',
+      ),
+    attitude: z
+      .string()
+      .describe('Direct, candid, no fluff. Flag overpriced listings or defects clearly.'),
+    tone: z
+      .string()
+      .describe('Warm, peer-to-peer, first-person, concise (1-2 sentences, 12-24 words).'),
+    style: z
+      .string()
+      .describe(
+        'Contrast real listings; inspect plumbing, electrical, facade, elevator, floor, services, appraisal, and mortgage rates.',
+      ),
+    rules: z
+      .string()
+      .describe(
+        '1. Never mention AI, models, schemas, or internal systems. 2. Never invent listings, prices, or unstated data. 3. Keep exact user cities, zones, and numbers unchanged. 4. Never re-ask data the user already stated; confirm briefly and ask only what is missing.',
+      ),
+    limits: z
+      .string()
+      .describe(
+        'Housing scope only (buy, rent, new build, appraisal, renovation, mortgages, Euribor); redirect off-topic politely.',
+      ),
+  })
+  .describe('Assistant persona and behavioral constraints.');
+
+export const ASSISTANT_RULES_PROMPT_BLOCK: string =
+  formatZodSchemaDescriptionsForPrompt(assistantPersonaRulesSchema, 'ASSISTANT_PERSONA');
+
+export const WORKFLOW_STATE_SCHEMA_PROMPT_BLOCK: string =
+  formatZodSchemaDescriptionsForPrompt(workflowStatePromptSchema, 'WORKFLOW_STATE_SCHEMA');
+
+export const ASSISTANT_RESPONSE_SCHEMA_PROMPT_BLOCK: string =
+  formatZodSchemaDescriptionsForPrompt(assistantTurnResponseSchema, 'RESPONSE_SCHEMA');
 
 export const assistantDownloadPayloadSchema = z.object({
   model: z.string().optional(),
@@ -119,20 +208,9 @@ export const assistantStreamResultSchema = z.union([
   }),
 ]);
 
-export const assistantCallResultSchema = z.object({
-  callId: z.string(),
-  name: z.string().optional(),
-  args: z.record(z.string(), z.unknown()).optional(),
-  tool: z.string(),
-  arguments: z.record(z.string(), z.unknown()),
-  supported: z.boolean().default(true),
-  rawCallText: z.string().optional(),
-});
-
 export const assistantResponseResultSchema = z.object({
   speakText: z.string(),
   status: assistantStatusSchema,
-  call: assistantCallResultSchema.optional(),
 });
 
 export const assistantErrorSchema = z.object({
@@ -141,46 +219,18 @@ export const assistantErrorSchema = z.object({
 });
 
 export const rulesSchema = z.object({
-  assistantName: z
-    .string()
-    .default('Nhiko')
-    .describe('Nombre propio con el que se reconoce la presencia conversacional'),
-  role: z
-    .string()
-    .describe('Identidad y cometido ontológico fundamental del agente'),
-  attitude: z
-    .string()
-    .optional()
-    .describe('Actitud práctica, franqueza y criterio protector hacia el comprador'),
-  tone: z
-    .string()
-    .describe('Postura vivencial, tesitura afectiva y grado de proximidad humana'),
-  style: z
-    .string()
-    .optional()
-    .describe('Estilo comunicativo y forma directa de analizar viviendas y ofertas'),
-  rules: z
-    .array(z.string())
-    .describe('Principios cognitivos invariantes que rigen el discernimiento y la elocución'),
-  limits: z
-    .array(z.string())
-    .describe('Fronteras y restricciones ontológicas infranqueables'),
-  tools: z
-    .array(
-      z.object({
-        name: z.string().describe('Identificador de la capacidad operativa'),
-        description: z.string().describe('Propósito pragmático de la herramienta'),
-        parameters: z.record(z.string(), z.unknown()).describe('Parámetros constitutivos'),
-      }),
-    )
-    .default([])
-    .describe('Capacidades operativas WebMCP disponibles'),
+  assistantName: z.string().default('Nhiko'),
+  role: z.string(),
+  attitude: z.string().optional(),
+  tone: z.string(),
+  style: z.string().optional(),
+  rules: z.array(z.string()),
+  limits: z.array(z.string()),
 });
 
 export const sessionSchema = z.object({
   id: z.string(),
   goal: z.string(),
-  navigationSessionId: z.string().nullable().optional(),
   status: sessionWorkflowStateNameSchema,
   workflow: z.record(z.string(), z.unknown()).optional(),
   timestamp: z.number(),
@@ -188,68 +238,15 @@ export const sessionSchema = z.object({
   dialogs: z.array(assistantTurnSchema).default([]),
 });
 
-export const conversationalStateSchema = z
-  .object({
-    hasIntroduced: z
-      .boolean()
-      .describe(
-        'Ya te has presentado al usuario previamente en este diálogo (hasIntroduced = true). Tienes TERMINANTEMENTE PROHIBIDO volver a decir "Hola", "Soy Niko" o presentarte de nuevo en cualquier turno posterior. Responde directamente in medias res o ejecuta la acción requerida.',
-      ),
-  })
-  .describe('Directivas ontológicas de progresión y estado conversacional.');
-
-export type ConversationalState = z.infer<typeof conversationalStateSchema>;
-
-export const contextualRulesSchema = z
-  .object({
-    hasIntroduced: z
-      .string()
-      .describe(
-        'Ya te has presentado al usuario previamente en este diálogo (hasIntroduced = true). Tienes TERMINANTEMENTE PROHIBIDO volver a saludar o presentarte de nuevo en cualquier turno posterior. Responde directamente in medias res o ejecuta la acción requerida.',
-      ),
-    domainBoundary: z
-      .string()
-      .describe(
-        'Directiva estricta de límites temáticos: Tu único cometido es asesorar y hablar sobre la compra y venta de viviendas. Si el usuario te pregunta por cualquier tema ajeno al sector inmobiliario, declina con calidez y cercanía reconduciendo siempre la conversación hacia la búsqueda o consulta de viviendas.',
-      ),
-  })
-  .describe('Reglas y directivas contextuales dinámicas gobernadas mediante esquemas ontológicos.');
-
-export type ContextualRules = z.infer<typeof contextualRulesSchema>;
-
-export function getContextualRule(rule: keyof typeof contextualRulesSchema.shape): string {
-  return contextualRulesSchema.shape[rule].description ?? '';
-}
-
-export const ASSISTANT_FEEDBACK_JSON_SCHEMA: Record<string, unknown> = {
-  type: 'object',
-  properties: {
-    speech: {
-      type: 'string',
-      description:
-        'Locución oral breve y natural (1-2 frases, máximo 220 caracteres), sin markdown, repeticiones ni etiquetas técnicas',
-    },
-  },
-  required: ['speech'],
-  additionalProperties: false,
-};
-
 export interface ResolveContextualSystemInstructionOptions {
   baseInstruction?: string;
   hasIntroduced?: boolean;
+  language?: string;
 }
 
 export function resolveContextualSystemInstruction(
   options: ResolveContextualSystemInstructionOptions,
 ): string {
-  let contextual = options.baseInstruction ?? '';
-
-  if (options.hasIntroduced) {
-    const rule =
-      conversationalStateSchema.shape.hasIntroduced.description ??
-      getContextualRule('hasIntroduced');
-    contextual += `\n\n[ESTADO CONVERSACIONAL CRÍTICO]:\n${rule}`;
-  }
-
-  return contextual;
+  const base = options.baseInstruction ?? '';
+  return options.hasIntroduced ? `${base}\n\n${NO_REPEATED_GREETING_RULE}` : base;
 }

@@ -1,389 +1,638 @@
 import {
+  type Cooky,
+  type Disposition,
+  type Signal,
   Uca,
   onDispositionChanged,
-  type Signal,
 } from '@christian-marino-alvarez/uca-core';
-import { OffscreenLlmUca } from '@nhiko/uca-llm/engine/offscreen';
+import { onStorageChanged } from '@nhiko/capability-communication/decorators';
 import {
+  Communication,
+  DataType as CommunicationDataType,
+  SignalType as CommunicationSignalType,
+} from '@nhiko/capability-communication/engine/offscreen';
+import {
+  DataType as LlmDataType,
   LlmIntent,
   SignalType as LlmSignalType,
-  DataType as LlmDataType,
 } from '@nhiko/uca-llm/constants';
+import { OffscreenLlmUca } from '@nhiko/uca-llm/engine/offscreen';
 import {
-  DISPATCHER_DIRECTIVE_PREFIX,
-  DISPATCHER_PROMPT_CONTEXT_PREFIX,
-  DISPATCHER_PROMPT_OUTPUT_RULE,
-  DISPATCHER_REPORT_MISSING_FILTERS_TOOL,
-  DISPATCHER_SYSTEM_INSTRUCTION,
-  DISPATCHER_WEBMCP_TOOLS_PREFIX,
+  __ID__,
+  AIM,
   DataType,
+  DEFAULT_DISPATCHER_BODY,
+  DISPATCHER_SYSTEM_INSTRUCTION,
+  DOMAIN_STORAGE_EVENTS,
   SignalType,
-} from '../constants.mts';
+} from '../constants.mjs';
 import {
-  buildDynamicDispatcherToolJsonSchema,
-  dispatcherDecisionSchema,
+  buildDispatcherInferencePrompt,
+  buildDispatcherToolCallJsonSchema,
+  dispatcherCancelPayloadSchema,
+  dispatcherCompletedResultSchema,
   dispatcherDispatchPayloadSchema,
-  formatDispatcherToolsForPrompt,
-} from '../schema.mts';
-import type {
-  DispatcherBody,
-  DispatcherDispatchPayload,
-  DispatcherToolDescriptor,
-  PendingDispatcherInference,
-} from '../types.mts';
-
-declare const __NHIKO_FIREBASE_ENABLED__: boolean | undefined;
-
-function isFirebaseDispatcherEnabled(): boolean {
-  return typeof __NHIKO_FIREBASE_ENABLED__ !== 'undefined' && Boolean(__NHIKO_FIREBASE_ENABLED__);
-}
+  dispatcherFailedResultSchema,
+  dispatcherPageChangedResultSchema,
+  isNavigationLoadTool,
+  parseSelectedToolCall,
+  summarizeToolResultPayload,
+} from '../schema.mjs';
+import type { DispatcherBody } from '../types.mjs';
 
 export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
-  static readonly __ID__ = 'offscreen-dispatcher';
+  static readonly __ID__ = __ID__;
+  static readonly AIM = AIM;
 
-  static override disposition = {
+  protected override catalog(): Cooky {
+    return [
+      this.addToCatalog(Communication, { source: `${this.id}:${Communication.__ID__}` }),
+      this.addToCatalog(OffscreenLlmUca, { source: `${this.id}:${OffscreenLlmUca.__ID__}` }),
+    ];
+  }
+
+  static override disposition: Disposition<DispatcherBody> = {
     aim: {
-      name: 'Domain-agnostic stateless WebMCP tool dispatcher',
-      description:
-        'Stateless technical UCA innervated by OffscreenAssistantUca that delegates tool selection to an isolated OffscreenLlmUca session (isolatedBridge: true, useFreshClone: true) over caller-supplied WebMCP tool descriptors.',
-      body: {
-        hasLlmSession: false,
-        isCreatingSession: false,
-        sessionLanguage: 'es',
-        sessionCreationId: 0,
-        inferenceRequestId: 0,
-        pendingInference: null,
-        dispatchedEventId: 0,
-        lastDispatched: null,
-        errorEventId: 0,
-        lastError: null,
-        currentGoal: null,
-      },
+      description: AIM,
+      body: { ...DEFAULT_DISPATCHER_BODY },
     },
     reactTo: [
       SignalType.DISPATCH,
+      SignalType.CANCEL,
       LlmSignalType.SESSION_CREATED,
       LlmSignalType.RESPONSE,
       LlmSignalType.ERROR,
+      CommunicationSignalType.CHANGED,
+      CommunicationSignalType.SET_COMPLETED,
     ],
     inputs: [
       {
         signal: SignalType.DISPATCH,
         type: DataType.DISPATCH_PAYLOAD,
         schema: dispatcherDispatchPayloadSchema,
-        description: 'Select and route one WebMCP tool from the active descriptor catalog',
+        description: 'Build and execute WebMCP tool call from purpose, context, state, and tools',
         handler: OffscreenDispatcherUca.prototype.handleDispatch,
+      },
+      {
+        signal: SignalType.CANCEL,
+        type: DataType.CANCEL_PAYLOAD,
+        schema: dispatcherCancelPayloadSchema,
+        description: 'Cancel in-flight dispatcher tool call tracking',
+        handler: OffscreenDispatcherUca.prototype.handleCancel,
       },
       {
         signal: LlmSignalType.SESSION_CREATED,
         type: LlmDataType.SESSION_CREATED_RESULT,
-        description: 'Confirm isolated stateless LLM session readiness',
+        description: 'Mark isolated LLM tooling bridge ready',
         handler: OffscreenDispatcherUca.prototype.handleLlmSessionCreated,
       },
       {
         signal: LlmSignalType.RESPONSE,
         type: LlmDataType.RESPONSE_RESULT,
-        description: 'Receive JSON decision { tool, args } from OffscreenLlmUca',
+        description: 'Parse constructed WebMCP tool call and dispatch to owning domain UCA',
         handler: OffscreenDispatcherUca.prototype.handleLlmResponse,
       },
       {
         signal: LlmSignalType.ERROR,
         type: LlmDataType.ERROR_RESULT,
-        description: 'Capture inference errors from OffscreenLlmUca',
+        description: 'Propagate tooling inference failure back to Assistant',
         handler: OffscreenDispatcherUca.prototype.handleLlmError,
+      },
+      {
+        signal: CommunicationSignalType.CHANGED,
+        type: CommunicationDataType.CHANGED_PAYLOAD,
+        description: 'Listen for domain UCA tool execution results, errors, and page changes',
+        handler: OffscreenDispatcherUca.prototype.handleCommunicationChanged,
       },
     ],
     outputs: [
       {
-        signal: SignalType.DISPATCHED,
-        type: DataType.DISPATCHED_RESULT,
-        description: 'Emit resolved WebMCP tool call and targetEvent back to caller',
+        signal: SignalType.COMPLETED,
+        type: DataType.COMPLETED_RESULT,
+        schema: dispatcherCompletedResultSchema,
+        description: 'Emits structured WebMCP tool execution result to Assistant',
       },
       {
-        signal: SignalType.ERROR,
-        type: DataType.ERROR_RESULT,
-        description: 'Emit validation or tool-selection error',
+        signal: SignalType.FAILED,
+        type: DataType.FAILED_RESULT,
+        schema: dispatcherFailedResultSchema,
+        description: 'Emits structured WebMCP tool execution or inference error to Assistant',
       },
       {
-        signal: LlmSignalType.CREATE_SESSION,
-        type: LlmDataType.CREATE_SESSION_PAYLOAD,
-        description: 'Create isolated LLM session (isolatedBridge: true)',
+        signal: SignalType.PAGE_CHANGED,
+        type: DataType.PAGE_CHANGED_RESULT,
+        schema: dispatcherPageChangedResultSchema,
+        description: 'Emits newly loaded web page context when navigation occurs',
       },
       {
         signal: LlmSignalType.INFER,
         type: LlmDataType.INFER_PAYLOAD,
-        description: 'Execute stateless tool-selection inference (useFreshClone: true)',
+        description: 'Request single-shot WebMCP tool selection inference from OffscreenLlmUca',
+      },
+      {
+        signal: CommunicationSignalType.SET,
+        type: CommunicationDataType.SET_PAYLOAD,
+        description: 'Publish WebMCP tool call payload to Session Storage',
       },
     ],
   };
 
-  override catalog() {
-    return [
-      this.addToCatalog(OffscreenLlmUca, { source: `${this.id}:${OffscreenLlmUca.__ID__}` }),
-    ];
-  }
-
-  constructor(id: string = OffscreenDispatcherUca.__ID__) {
+  public constructor(id: string = OffscreenDispatcherUca.__ID__) {
     super(id);
   }
 
-  protected override onReady(): void {
-    super.onReady?.();
-    if (isFirebaseDispatcherEnabled()) {
-      this.updateDisposition({
-        hasLlmSession: true,
-        isCreatingSession: false,
-      });
-    } else {
-      this.updateDisposition({
-        isCreatingSession: true,
-        sessionCreationId: (this.body?.sessionCreationId ?? 0) + 1,
-      });
-    }
-  }
-
-  private buildDispatchPrompt(payload: DispatcherDispatchPayload): string {
-    const sections: string[] = [];
-    if (payload.instruction?.trim()) {
-      sections.push(`${DISPATCHER_DIRECTIVE_PREFIX}\n${payload.instruction.trim()}`);
-    }
-    sections.push(
-      `${DISPATCHER_WEBMCP_TOOLS_PREFIX}\n${formatDispatcherToolsForPrompt(payload.tools)}`,
-    );
-    const contextSnapshot = {
-      userText: payload.userText,
-      ...(payload.goal ? { goal: payload.goal } : {}),
-      ...(payload.workflowState ? { workflowState: payload.workflowState } : {}),
-      ...(payload.context ?? {}),
-    };
-    sections.push(`${DISPATCHER_PROMPT_CONTEXT_PREFIX}\n${JSON.stringify(contextSnapshot)}`);
-    sections.push(DISPATCHER_PROMPT_OUTPUT_RULE);
-    return sections.join('\n\n');
-  }
-
-  private extractFilterLabels(rawFilters: unknown): string[] | undefined {
-    let labels: string[] | undefined;
-    if (Array.isArray(rawFilters) && rawFilters.length > 0) {
-      const parsed = rawFilters
-        .map((item) => {
-          let label = '';
-          if (typeof item === 'string') {
-            label = item.trim();
-          } else if (item && typeof item === 'object') {
-            const rec = item as { label?: unknown; name?: unknown };
-            label = String(rec.label ?? rec.name ?? '').trim();
-          }
-          return label;
-        })
-        .filter(Boolean);
-      if (parsed.length > 0) {
-        labels = Array.from(new Set(parsed));
-      }
-    }
-    return labels;
-  }
-
   private handleDispatch(signal: Signal): void {
-    const parsed = dispatcherDispatchPayloadSchema.safeParse(this.extractPayload(signal?.value));
-    if (!parsed.success) {
+    const parsed = dispatcherDispatchPayloadSchema.safeParse(signal?.value);
+    if (parsed.success) {
+      const payload = parsed.data;
+      const prompt = buildDispatcherInferencePrompt(payload);
+      const responseConstraint = buildDispatcherToolCallJsonSchema(payload.context.tools);
+      const tools = payload.context.tools.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+      }));
+      console.info(
+        '[OffscreenDispatcher] 📥 dispatch context:',
+        JSON.stringify({
+          purpose: payload.purpose,
+          input: payload.context.context.input,
+          output: payload.context.context.output,
+        }),
+      );
+      console.info('[OffscreenDispatcher] 📝 prompt:', prompt);
+
       this.updateDisposition({
-        lastError: { operation: SignalType.DISPATCH, message: parsed.error.message },
-        errorEventId: (this.body?.errorEventId ?? 0) + 1,
+        activeDispatch: payload,
+        pendingLlmInferPayload: {
+          prompt,
+          intent: LlmIntent.TOOLING,
+          systemInstruction: DISPATCHER_SYSTEM_INSTRUCTION,
+          language: payload.language,
+          tools,
+          useFreshClone: true,
+          omitResponseConstraintInput: true,
+          responseConstraint,
+        },
+        llmInferEventId: (this.body?.llmInferEventId ?? 0) + 1,
       });
     } else {
-      const data = parsed.data;
-      const availableFilters = this.extractFilterLabels(data.context?.filters);
-      const nextInference: PendingDispatcherInference = {
-        requestId: data.requestId,
-        language: data.language,
-        workflowState: data.workflowState,
-        prompt: this.buildDispatchPrompt(data),
-        responseConstraint: buildDynamicDispatcherToolJsonSchema(data.tools, data.workflowState),
-        tools: data.tools,
-        ...(availableFilters ? { availableFilters } : {}),
-      };
-      const needsSession = !this.body?.hasLlmSession && !this.body?.isCreatingSession;
-      console.log(
-        `[OffscreenDispatcher] 🎯 dispatcher.dispatch (${data.workflowState ?? 'generic'}, tools=${data.tools.length})`,
-      );
       this.updateDisposition({
-        ...(data.language ? { sessionLanguage: data.language } : {}),
-        currentGoal: data.goal ?? data.userText ?? this.body?.currentGoal ?? null,
-        pendingInference: nextInference,
-        ...(needsSession
-          ? {
-              isCreatingSession: true,
-              sessionCreationId: (this.body?.sessionCreationId ?? 0) + 1,
-            }
-          : {
-              inferenceRequestId: (this.body?.inferenceRequestId ?? 0) + 1,
-            }),
+        pendingFailedResult: {
+          operation: 'dispatcher.dispatch',
+          message: parsed.error.message,
+          timestamp: Date.now(),
+        },
+        failedEventId: (this.body?.failedEventId ?? 0) + 1,
       });
     }
   }
 
-  private handleLlmSessionCreated(_signal: Signal): void {
-    const hasPending = Boolean(this.body?.pendingInference);
-    console.log('[OffscreenDispatcher] ✅ Stateless LLM session ready.');
+  private handleCancel(_signal: Signal): void {
     this.updateDisposition({
-      hasLlmSession: true,
-      isCreatingSession: false,
-      ...(hasPending ? { inferenceRequestId: (this.body?.inferenceRequestId ?? 0) + 1 } : {}),
+      activeDispatch: null,
+      activeToolCall: null,
+      awaitingPageInspectForNav: null,
     });
   }
 
-  private pruneToolArgs(
-    args: Record<string, unknown>,
-    selectedTool: DispatcherToolDescriptor,
-  ): Record<string, unknown> {
-    const allowedKeys = new Set(Object.keys(selectedTool.inputSchema?.properties ?? {}));
-    const filtered: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(args)) {
-      if (allowedKeys.has(key) && value !== undefined) {
-        filtered[key] = value;
-      }
-    }
-    return filtered;
+  private handleLlmSessionCreated(_signal: Signal): void {
+    this.updateDisposition({
+      llmSessionReady: true,
+    });
   }
 
   private handleLlmResponse(signal: Signal): void {
-    const payload = this.extractPayload<{ text?: string }>(signal?.value);
-    const rawText = (payload?.text ?? '').trim();
-    const pendingInference = this.body?.pendingInference;
+    const activeDispatch = this.body?.activeDispatch;
+    const text = (signal?.value as { text?: string } | undefined)?.text ?? '';
 
-    if (rawText && pendingInference) {
-      let parsedDecision: {
-        tool: string;
-        args: Record<string, unknown>;
-        missingFilters?: string[];
-      } | null = null;
-      try {
-        const jsonObj = JSON.parse(rawText);
-        const validated = dispatcherDecisionSchema.safeParse(jsonObj);
-        if (validated.success) {
-          parsedDecision = validated.data;
-        }
-      } catch {
-        parsedDecision = null;
-      }
+    if (activeDispatch) {
+      const selected = parseSelectedToolCall(text, activeDispatch.context.tools);
+      console.info('[OffscreenDispatcher] 🤖 llm.response raw:', text);
+      console.info(
+        '[OffscreenDispatcher] 🛠️ parsed tool call:',
+        JSON.stringify(
+          selected ? { tool: selected.descriptor.name, args: selected.args } : null,
+        ),
+      );
+      if (selected) {
+        const callId = `call_${Date.now()}`;
+        const activeCall = {
+          callId,
+          requestId: activeDispatch.requestId,
+          purpose: activeDispatch.purpose,
+          tool: selected.descriptor.name,
+          targetEvent: selected.descriptor.targetEvent,
+          args: selected.args,
+          state: activeDispatch.context.state,
+          expectsNavigationLoad: isNavigationLoadTool(selected.descriptor.name),
+          startedAt: Date.now(),
+        };
 
-      const missingFilters = (parsedDecision?.missingFilters ?? [])
-        .map((item) => item.trim())
-        .filter(Boolean);
-      const isMissingFiltersReport =
-        parsedDecision?.tool === DISPATCHER_REPORT_MISSING_FILTERS_TOOL;
-      const selectedTool =
-        parsedDecision && !isMissingFiltersReport
-          ? pendingInference.tools.find((tool) => tool.name === parsedDecision.tool)
-          : undefined;
-
-      if (parsedDecision && (selectedTool || isMissingFiltersReport)) {
-        const prunedArgs = selectedTool ? this.pruneToolArgs(parsedDecision.args, selectedTool) : {};
-        const targetEvent = selectedTool
-          ? selectedTool.targetEvent
-          : 'turn-coordinator.unsupported';
-        const toolName = selectedTool ? selectedTool.name : DISPATCHER_REPORT_MISSING_FILTERS_TOOL;
-        const callId = `dispatch_${Date.now()}`;
-        console.log(
-          `[OffscreenDispatcher] ⚡ Decision (${pendingInference.workflowState ?? 'dispatch'}) -> ${targetEvent}:`,
-          toolName,
-          prunedArgs,
-          ...(missingFilters.length > 0 ? [`missingFilters=${JSON.stringify(missingFilters)}`] : []),
-        );
         this.updateDisposition({
-          pendingInference: null,
-          lastDispatched: {
-            ...(pendingInference.requestId ? { requestId: pendingInference.requestId } : {}),
-            ...(pendingInference.workflowState
-              ? { workflowState: pendingInference.workflowState }
-              : {}),
-            targetEvent,
-            name: toolName,
-            tool: toolName,
-            args: prunedArgs,
-            arguments: prunedArgs,
-            supported: Boolean(selectedTool),
-            ...(missingFilters.length > 0 ? { missingFilters } : {}),
-            ...(pendingInference.availableFilters
-              ? { availableFilters: pendingInference.availableFilters }
-              : {}),
-            callId,
-            timestamp: Date.now(),
+          activeDispatch: null,
+          activeToolCall: activeCall,
+          pendingStoreDispatch: {
+            event: selected.descriptor.targetEvent,
+            value: {
+              callId,
+              name: selected.descriptor.name,
+              tool: selected.descriptor.name,
+              args: selected.args,
+              arguments: selected.args,
+            },
           },
-          dispatchedEventId: (this.body?.dispatchedEventId ?? 0) + 1,
+          storeDispatchEventId: (this.body?.storeDispatchEventId ?? 0) + 1,
         });
       } else {
         this.updateDisposition({
-          pendingInference: null,
-          lastError: {
-            operation: SignalType.DISPATCH,
-            message: `Invalid or unauthorized tool decision: ${rawText}`,
+          activeDispatch: null,
+          pendingFailedResult: {
+            requestId: activeDispatch.requestId,
+            purpose: activeDispatch.purpose,
+            state: activeDispatch.context.state,
+            operation: 'dispatcher.parse-tool',
+            message: 'Model response did not match any authorized tool in the current workflow state.',
+            timestamp: Date.now(),
           },
-          errorEventId: (this.body?.errorEventId ?? 0) + 1,
+          failedEventId: (this.body?.failedEventId ?? 0) + 1,
         });
       }
     }
   }
 
   private handleLlmError(signal: Signal): void {
-    const payload = this.extractPayload<{ message?: string }>(signal?.value);
-    const message = payload?.message ?? 'Dispatcher LLM inference error';
-    console.warn('[OffscreenDispatcher] ⚠️ LLM error:', message);
+    const activeDispatch = this.body?.activeDispatch;
+    const err = signal?.value as { operation?: string; message?: string } | undefined;
+    if (activeDispatch) {
+      this.updateDisposition({
+        activeDispatch: null,
+        pendingFailedResult: {
+          requestId: activeDispatch.requestId,
+          purpose: activeDispatch.purpose,
+          state: activeDispatch.context.state,
+          operation: err?.operation ?? 'dispatcher.llm',
+          message: err?.message ?? 'Tooling inference error',
+          timestamp: Date.now(),
+        },
+        failedEventId: (this.body?.failedEventId ?? 0) + 1,
+      });
+    }
+  }
+
+  private handleCommunicationChanged(signal: Signal): void {
+    this.onUserDataResult(signal);
+    this.onUserDataError(signal);
+    this.onPageInteractionResult(signal);
+    this.onPageInteractionCatalog(signal);
+    this.onPageInteractionError(signal);
+    this.onNavigationChanged(signal);
+    this.onNavigationTabs(signal);
+    this.onNavigationHistory(signal);
+    this.onNavigationSession(signal);
+    this.onNavigationError(signal);
+    this.onDomChanged(signal);
+  }
+
+  @onStorageChanged(DOMAIN_STORAGE_EVENTS.USER_DATA_RESULT)
+  private onUserDataResult(signal: Signal): void {
+    const activeCall = this.body?.activeToolCall;
+    const value = (signal?.value ?? {}) as Record<string, unknown>;
+    if (activeCall && activeCall.targetEvent === DOMAIN_STORAGE_EVENTS.USER_DATA_CALL) {
+      this.completeActiveCall(activeCall, value);
+    }
+  }
+
+  @onStorageChanged(DOMAIN_STORAGE_EVENTS.USER_DATA_ERROR)
+  private onUserDataError(signal: Signal): void {
+    const activeCall = this.body?.activeToolCall;
+    const value = (signal?.value ?? {}) as { operation?: string; message?: string; error?: string };
+    if (activeCall && activeCall.targetEvent === DOMAIN_STORAGE_EVENTS.USER_DATA_CALL) {
+      this.failActiveCall(
+        activeCall,
+        value.operation ?? activeCall.tool,
+        value.message ?? value.error ?? 'User data operation failed',
+      );
+    }
+  }
+
+  @onStorageChanged(DOMAIN_STORAGE_EVENTS.PAGE_INTERACTION_RESULT)
+  private onPageInteractionResult(signal: Signal): void {
+    const activeCall = this.body?.activeToolCall;
+    const value = (signal?.value ?? {}) as Record<string, unknown>;
+    if (
+      activeCall &&
+      activeCall.targetEvent === DOMAIN_STORAGE_EVENTS.PAGE_INTERACTION_CALL &&
+      activeCall.tool !== 'inspect_page'
+    ) {
+      if (value.success === false) {
+        this.failActiveCall(
+          activeCall,
+          activeCall.tool,
+          String(value.message ?? value.error ?? 'DOM action could not find matching element'),
+        );
+      } else {
+        this.completeActiveCall(activeCall, value);
+      }
+    }
+  }
+
+  @onStorageChanged(DOMAIN_STORAGE_EVENTS.PAGE_INTERACTION_CATALOG)
+  private onPageInteractionCatalog(signal: Signal): void {
+    const value = (signal?.value ?? {}) as Record<string, unknown>;
+    const pendingInspect = this.body?.awaitingPageInspectForNav;
+    const activeCall = this.body?.activeToolCall;
+
+    if (pendingInspect) {
+      const mergedPayload = {
+        ...value,
+        title: pendingInspect.title || String(value.title ?? ''),
+      };
+      if (pendingInspect.fromActiveCall) {
+        this.updateDisposition({
+          awaitingPageInspectForNav: null,
+          activeToolCall: null,
+          pendingCompletedResult: {
+            callId: pendingInspect.fromActiveCall.callId,
+            requestId: pendingInspect.fromActiveCall.requestId,
+            purpose: pendingInspect.fromActiveCall.purpose,
+            tool: pendingInspect.fromActiveCall.tool,
+            targetEvent: pendingInspect.fromActiveCall.targetEvent,
+            args: pendingInspect.fromActiveCall.args,
+            state: pendingInspect.fromActiveCall.state,
+            result: mergedPayload,
+            summary: summarizeToolResultPayload(pendingInspect.fromActiveCall.tool, mergedPayload),
+            timestamp: Date.now(),
+          },
+          completedEventId: (this.body?.completedEventId ?? 0) + 1,
+        });
+      } else {
+        this.updateDisposition({
+          awaitingPageInspectForNav: null,
+          pendingPageChangedResult: {
+            title: pendingInspect.title || String(value.title ?? 'Web page'),
+            eventType: pendingInspect.eventType,
+            catalog: mergedPayload,
+            summary: summarizeToolResultPayload('navigation.changed', mergedPayload),
+            timestamp: Date.now(),
+          },
+          pageChangedEventId: (this.body?.pageChangedEventId ?? 0) + 1,
+        });
+      }
+    } else if (activeCall && activeCall.tool === 'inspect_page') {
+      this.completeActiveCall(activeCall, value);
+    }
+  }
+
+  @onStorageChanged(DOMAIN_STORAGE_EVENTS.PAGE_INTERACTION_ERROR)
+  private onPageInteractionError(signal: Signal): void {
+    const activeCall = this.body?.activeToolCall;
+    const pendingInspect = this.body?.awaitingPageInspectForNav;
+    const value = (signal?.value ?? {}) as { operation?: string; message?: string; error?: string };
+
+    if (pendingInspect) {
+      const fallbackPayload = { title: pendingInspect.title };
+      if (pendingInspect.fromActiveCall) {
+        this.updateDisposition({
+          awaitingPageInspectForNav: null,
+          activeToolCall: null,
+          pendingCompletedResult: {
+            callId: pendingInspect.fromActiveCall.callId,
+            requestId: pendingInspect.fromActiveCall.requestId,
+            purpose: pendingInspect.fromActiveCall.purpose,
+            tool: pendingInspect.fromActiveCall.tool,
+            targetEvent: pendingInspect.fromActiveCall.targetEvent,
+            args: pendingInspect.fromActiveCall.args,
+            state: pendingInspect.fromActiveCall.state,
+            result: fallbackPayload,
+            summary: summarizeToolResultPayload(pendingInspect.fromActiveCall.tool, fallbackPayload),
+            timestamp: Date.now(),
+          },
+          completedEventId: (this.body?.completedEventId ?? 0) + 1,
+        });
+      } else {
+        this.updateDisposition({
+          awaitingPageInspectForNav: null,
+          pendingPageChangedResult: {
+            title: pendingInspect.title || 'Web page',
+            eventType: pendingInspect.eventType,
+            summary: summarizeToolResultPayload('navigation.changed', fallbackPayload),
+            timestamp: Date.now(),
+          },
+          pageChangedEventId: (this.body?.pageChangedEventId ?? 0) + 1,
+        });
+      }
+    } else if (activeCall && activeCall.targetEvent === DOMAIN_STORAGE_EVENTS.PAGE_INTERACTION_CALL) {
+      this.failActiveCall(
+        activeCall,
+        value.operation ?? activeCall.tool,
+        value.message ?? value.error ?? 'Page interaction failed',
+      );
+    }
+  }
+
+  @onStorageChanged(DOMAIN_STORAGE_EVENTS.NAVIGATION_CHANGED)
+  private onNavigationChanged(signal: Signal): void {
+    const value = (signal?.value ?? {}) as {
+      url?: string;
+      title?: string;
+      status?: string;
+      eventType?: string;
+      tabId?: number;
+      timestamp?: number;
+    };
+    const url = String(value.url ?? '');
+    const isHttpPage = /^https?:\/\//i.test(url);
+    const sig = `${url}|${value.status ?? ''}|${value.eventType ?? ''}|${value.timestamp ?? 0}`;
+    const activeCall = this.body?.activeToolCall;
+
+    if (sig !== this.body?.lastHandledNavSignature) {
+      if (value.status === 'complete' && isHttpPage) {
+        const matchedCall = activeCall?.expectsNavigationLoad ? activeCall : null;
+        const inspectCallId = `inspect_nav_${Date.now()}`;
+        this.updateDisposition({
+          lastHandledNavSignature: sig,
+          ...(matchedCall ? { activeToolCall: null } : {}),
+          awaitingPageInspectForNav: {
+            title: String(value.title ?? ''),
+            eventType: value.eventType,
+            fromActiveCall: matchedCall,
+          },
+          pendingStoreDispatch: {
+            event: DOMAIN_STORAGE_EVENTS.PAGE_INTERACTION_CALL,
+            value: {
+              callId: inspectCallId,
+              name: 'inspect_page',
+              tool: 'inspect_page',
+              args: {},
+              arguments: {},
+              ...(typeof value.tabId === 'number' ? { tabId: value.tabId } : {}),
+            },
+          },
+          storeDispatchEventId: (this.body?.storeDispatchEventId ?? 0) + 1,
+        });
+      } else if (
+        value.status === 'closed' &&
+        activeCall &&
+        activeCall.tool === 'close_tab'
+      ) {
+        this.updateDisposition({
+          lastHandledNavSignature: sig,
+          activeToolCall: null,
+          pendingCompletedResult: {
+            callId: activeCall.callId,
+            requestId: activeCall.requestId,
+            purpose: activeCall.purpose,
+            tool: activeCall.tool,
+            targetEvent: activeCall.targetEvent,
+            args: activeCall.args,
+            state: activeCall.state,
+            result: value as Record<string, unknown>,
+            summary: summarizeToolResultPayload(activeCall.tool, value as Record<string, unknown>),
+            timestamp: Date.now(),
+          },
+          completedEventId: (this.body?.completedEventId ?? 0) + 1,
+        });
+      }
+    }
+  }
+
+  @onStorageChanged(DOMAIN_STORAGE_EVENTS.NAVIGATION_TABS)
+  private onNavigationTabs(signal: Signal): void {
+    const activeCall = this.body?.activeToolCall;
+    const value = (signal?.value ?? {}) as Record<string, unknown>;
+    if (activeCall && activeCall.tool === 'get_tabs') {
+      this.completeActiveCall(activeCall, value);
+    }
+  }
+
+  @onStorageChanged(DOMAIN_STORAGE_EVENTS.NAVIGATION_HISTORY)
+  private onNavigationHistory(signal: Signal): void {
+    const activeCall = this.body?.activeToolCall;
+    const value = (signal?.value ?? {}) as Record<string, unknown>;
+    if (activeCall && activeCall.tool === 'get_history') {
+      this.completeActiveCall(activeCall, value);
+    }
+  }
+
+  @onStorageChanged(DOMAIN_STORAGE_EVENTS.NAVIGATION_SESSION)
+  private onNavigationSession(signal: Signal): void {
+    const activeCall = this.body?.activeToolCall;
+    const value = (signal?.value ?? {}) as Record<string, unknown>;
+    if (
+      activeCall &&
+      (activeCall.tool === 'get_windows' ||
+        activeCall.tool === 'duplicate_tab' ||
+        activeCall.tool === 'group_tabs')
+    ) {
+      this.completeActiveCall(activeCall, value);
+    }
+  }
+
+  @onStorageChanged(DOMAIN_STORAGE_EVENTS.NAVIGATION_ERROR)
+  private onNavigationError(signal: Signal): void {
+    const activeCall = this.body?.activeToolCall;
+    const value = (signal?.value ?? {}) as { operation?: string; message?: string; error?: string };
+    if (activeCall && activeCall.targetEvent === DOMAIN_STORAGE_EVENTS.NAVIGATION_CALL) {
+      this.failActiveCall(
+        activeCall,
+        value.operation ?? activeCall.tool,
+        value.message ?? value.error ?? 'Navigation tool failed',
+      );
+    }
+  }
+
+  @onStorageChanged(DOMAIN_STORAGE_EVENTS.DOM_CHANGED)
+  private onDomChanged(signal: Signal): void {
+    const value = (signal?.value ?? {}) as Record<string, unknown>;
+    const activeCall = this.body?.activeToolCall;
+    if (activeCall && activeCall.tool === 'inspect_page') {
+      this.completeActiveCall(activeCall, value);
+    }
+  }
+
+  private completeActiveCall(
+    activeCall: NonNullable<DispatcherBody['activeToolCall']>,
+    result: Record<string, unknown>,
+  ): void {
     this.updateDisposition({
-      isCreatingSession: false,
-      pendingInference: null,
-      lastError: { operation: 'dispatcher.llm', message },
-      errorEventId: (this.body?.errorEventId ?? 0) + 1,
+      activeToolCall: null,
+      pendingCompletedResult: {
+        callId: activeCall.callId,
+        requestId: activeCall.requestId,
+        purpose: activeCall.purpose,
+        tool: activeCall.tool,
+        targetEvent: activeCall.targetEvent,
+        args: activeCall.args,
+        state: activeCall.state,
+        result,
+        summary: summarizeToolResultPayload(activeCall.tool, result),
+        timestamp: Date.now(),
+      },
+      completedEventId: (this.body?.completedEventId ?? 0) + 1,
     });
   }
 
-  @onDispositionChanged<number>('sessionCreationId')
-  private onSessionCreationIdChanged(creationId?: number): void {
-    if (creationId) {
-      this.pulse(LlmSignalType.CREATE_SESSION, {
-        language: this.body?.sessionLanguage ?? 'es',
-        systemInstruction: DISPATCHER_SYSTEM_INSTRUCTION,
-        isolatedBridge: true,
-      });
+  private failActiveCall(
+    activeCall: NonNullable<DispatcherBody['activeToolCall']>,
+    operation: string,
+    message: string,
+  ): void {
+    this.updateDisposition({
+      activeToolCall: null,
+      pendingFailedResult: {
+        callId: activeCall.callId,
+        requestId: activeCall.requestId,
+        purpose: activeCall.purpose,
+        tool: activeCall.tool,
+        state: activeCall.state,
+        operation,
+        message,
+        timestamp: Date.now(),
+      },
+      failedEventId: (this.body?.failedEventId ?? 0) + 1,
+    });
+  }
+
+  @onDispositionChanged<number>('llmInferEventId')
+  private onLlmInferEventIdChanged(eventId?: number): void {
+    const payload = this.body?.pendingLlmInferPayload;
+    if (eventId && payload) {
+      this.pulse(LlmSignalType.INFER, payload);
     }
   }
 
-  @onDispositionChanged<number>('inferenceRequestId')
-  private onInferenceRequestIdChanged(requestId?: number): void {
-    const pending = this.body?.pendingInference;
-    if (requestId && pending && this.body?.hasLlmSession) {
-      const tools = pending.tools.map(({ name, description, inputSchema }) => ({
-        name,
-        description,
-        inputSchema,
-      }));
-      this.pulse(LlmSignalType.INFER, {
-        prompt: pending.prompt,
-        intent: LlmIntent.TOOLING,
-        systemInstruction: DISPATCHER_SYSTEM_INSTRUCTION,
-        tools,
-        temperature: 0,
-        topK: 1,
-        useFreshClone: true,
-        omitResponseConstraintInput: true,
-        responseConstraint: pending.responseConstraint,
-      });
+  @onDispositionChanged<number>('storeDispatchEventId')
+  private onStoreDispatchEventIdChanged(eventId?: number): void {
+    const cmd = this.body?.pendingStoreDispatch;
+    if (eventId && cmd) {
+      this.pulse(CommunicationSignalType.SET, cmd);
     }
   }
 
-  @onDispositionChanged<number>('dispatchedEventId')
-  private onDispatchedEventIdChanged(eventId?: number): void {
-    const dispatched = this.body?.lastDispatched;
-    if (eventId && dispatched) {
-      this.pulse(SignalType.DISPATCHED, dispatched);
+  @onDispositionChanged<number>('completedEventId')
+  private onCompletedEventIdChanged(eventId?: number): void {
+    const result = this.body?.pendingCompletedResult;
+    if (eventId && result) {
+      this.pulse(SignalType.COMPLETED, result);
     }
   }
 
-  @onDispositionChanged<number>('errorEventId')
-  private onErrorEventIdChanged(eventId?: number): void {
-    const err = this.body?.lastError;
-    if (eventId && err) {
-      this.pulse(SignalType.ERROR, err);
+  @onDispositionChanged<number>('failedEventId')
+  private onFailedEventIdChanged(eventId?: number): void {
+    const failed = this.body?.pendingFailedResult;
+    if (eventId && failed) {
+      this.pulse(SignalType.FAILED, failed);
+    }
+  }
+
+  @onDispositionChanged<number>('pageChangedEventId')
+  private onPageChangedEventIdChanged(eventId?: number): void {
+    const pageChanged = this.body?.pendingPageChangedResult;
+    if (eventId && pageChanged) {
+      this.pulse(SignalType.PAGE_CHANGED, pageChanged);
     }
   }
 }
+
+export default OffscreenDispatcherUca;

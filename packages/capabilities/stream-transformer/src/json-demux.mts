@@ -1,122 +1,18 @@
-export interface ParsedStreamAction {
-  name: string;
-  args: Record<string, unknown>;
-  callId?: string;
-  /** @deprecated Alias de compatibilidad hacia atrás */
-  tool?: string;
-  /** @deprecated Alias de compatibilidad hacia atrás */
-  params?: Record<string, unknown>;
-}
-
-export type WorkflowStateName = 'analize' | 'speak' | 'navigate' | 'interaction';
-export type WorkflowStateStatus = 'pending' | 'ready' | 'done' | 'blocked';
-
-export interface ParsedWorkflowState {
-  name: WorkflowStateName;
-  status: WorkflowStateStatus;
-  transitionAvailable: boolean;
-  transition: WorkflowStateName | null;
-}
+import { streamStateUpdateSchema } from './schema.mjs';
+import type { StreamStateUpdate } from './types.mjs';
 
 export interface ParsedStreamIntent {
-  domain?: 'navigation' | 'page_interaction' | 'user_data' | 'report' | 'mixed';
-  purpose: string;
-  context: string;
-  workflowState?: WorkflowStateName;
-  state?: ParsedWorkflowState;
-  requirements?: Record<string, unknown>;
-}
-
-function normalizeParsedState(raw: unknown): ParsedWorkflowState | null {
-  let result: ParsedWorkflowState | null = null;
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    const rec = raw as Record<string, unknown>;
-    const validNames = new Set<WorkflowStateName>(['analize', 'speak', 'navigate', 'interaction']);
-    const validStatuses = new Set<WorkflowStateStatus>(['pending', 'ready', 'done', 'blocked']);
-    const name = String(rec.name ?? '').trim() as WorkflowStateName;
-    const status = String(rec.status ?? '').trim() as WorkflowStateStatus;
-    const rawTransition = rec.transition === null || rec.transition === undefined
-      ? null
-      : (String(rec.transition).trim() as WorkflowStateName);
-    const hasValidTarget =
-      Boolean(rawTransition && validNames.has(rawTransition) && rawTransition !== name);
-    const transitionAvailable =
-      typeof rec.transitionAvailable === 'boolean'
-        ? rec.transitionAvailable
-        : hasValidTarget;
-    const validTransition =
-      transitionAvailable && hasValidTarget ? rawTransition : null;
-    if (validNames.has(name)) {
-      result = {
-        name,
-        status: validStatuses.has(status) ? status : 'pending',
-        transitionAvailable,
-        transition: validTransition,
-      };
-    }
-  }
-  return result;
-}
-
-function normalizeParsedIntent(
-  parsedState: ParsedWorkflowState | null,
-  parsedRequirements?: Record<string, unknown> | null,
-): ParsedStreamIntent | null {
-  let result: ParsedStreamIntent | null = null;
-  if (parsedState) {
-    const effectiveState: WorkflowStateName = parsedState.transition ?? parsedState.name;
-    result = {
-      purpose: effectiveState,
-      context: '',
-      workflowState: effectiveState,
-      state: parsedState,
-      ...(parsedRequirements && Object.keys(parsedRequirements).length > 0
-        ? { requirements: parsedRequirements }
-        : {}),
-    };
-  }
-  return result;
-}
-
-function normalizeParsedActions(raw: unknown): ParsedStreamAction[] {
-  const normalized: ParsedStreamAction[] = [];
-  if (Array.isArray(raw)) {
-    for (const entry of raw) {
-      if (entry && typeof entry === 'object') {
-        const record = entry as Record<string, unknown>;
-        const nestedCall = (record.functionCall ?? record.function_call) as Record<string, unknown> | undefined;
-        const source = nestedCall && typeof nestedCall === 'object' ? nestedCall : record;
-        const resolvedName = String(source.name ?? source.tool ?? '').trim();
-        const rawArgs = source.args ?? source.arguments ?? source.params;
-        const resolvedArgs: Record<string, unknown> =
-          rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
-            ? (rawArgs as Record<string, unknown>)
-            : {};
-        if (resolvedName.length > 0) {
-          normalized.push({
-            name: resolvedName,
-            args: resolvedArgs,
-            ...(typeof record.callId === 'string' ? { callId: record.callId } : {}),
-            tool: resolvedName,
-            params: resolvedArgs,
-          });
-        }
-      }
-    }
-  }
-  return normalized;
+  stateUpdate: StreamStateUpdate;
 }
 
 export interface StreamDemuxResult {
   speechStream: ReadableStream<string>;
   chatStream: ReadableStream<string>;
-  actionsPromise: Promise<ParsedStreamAction[]>;
   intentPromise: Promise<ParsedStreamIntent | null>;
-  statusPromise: Promise<string | null>;
   fullRawTextPromise: Promise<string>;
 }
 
-const MAX_SPEECH_FIELD_CHARS = 340;
+const MAX_SPEECH_FIELD_CHARS = 380;
 const MAX_CHAT_FIELD_CHARS = 1200;
 
 function hasInlineRepetitionLoop(tail: string): boolean {
@@ -134,18 +30,38 @@ function hasInlineRepetitionLoop(tail: string): boolean {
   return detected;
 }
 
-/**
- * Demultiplexor incremental de streams JSON estructurados ({ speech, chat, actions }).
- * 
- * Separa en tiempo real:
- * - speechStream: contenido oral limpio (desescapado) para síntesis de audio (Piper VITS).
- *   Se CIERRA inmediatamente cuando se detecta el cierre del campo "speech", sin esperar al resto del JSON.
- * - chatStream: contenido visual en Markdown emitido hacia Document PiP / UI.
- * - actionsPromise: array estructurado de acciones resuelto al completarse el array "actions".
- * 
- * Fallback automático: si los primeros caracteres no son JSON (no empiezan por '{'),
- * conmuta a modo passthrough enviando el texto íntegro a speechStream y chatStream.
- */
+function normalizeParsedStateUpdate(raw: unknown): StreamStateUpdate {
+  let result: StreamStateUpdate = {};
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const rec = raw as Record<string, unknown>;
+    const candidate: Record<string, unknown> = {};
+    if (Array.isArray(rec.gatesMet)) {
+      const ids = rec.gatesMet
+        .map((item) => String(item ?? '').trim())
+        .filter((item) => item.length > 0);
+      if (ids.length > 0) {
+        candidate.gatesMet = ids;
+      }
+    }
+    if (typeof rec.transition === 'string' && rec.transition.trim().length > 0) {
+      candidate.transition = rec.transition.trim();
+    }
+    if (typeof rec.purpose === 'string' && rec.purpose.trim().length > 0) {
+      candidate.purpose = rec.purpose.trim();
+    }
+    if (typeof rec.output === 'string' && rec.output.trim().length > 0) {
+      candidate.output = rec.output.trim();
+    } else if (rec.output && typeof rec.output === 'object' && !Array.isArray(rec.output)) {
+      candidate.output = rec.output as Record<string, unknown>;
+    }
+    const validated = streamStateUpdateSchema.safeParse(candidate);
+    if (validated.success) {
+      result = validated.data;
+    }
+  }
+  return result;
+}
+
 export type JsonDemuxCancelReason = 'JSON_COMPLETE' | 'JSON_LOOP_ABORT';
 
 export interface JsonStreamDemuxOptions {
@@ -164,19 +80,9 @@ export function createJsonStreamDemux(
   let speechClosed = false;
   let chatClosed = false;
 
-  let resolveActions: (actions: ParsedStreamAction[]) => void;
-  const actionsPromise = new Promise<ParsedStreamAction[]>((resolve) => {
-    resolveActions = resolve;
-  });
-
   let resolveIntent: (intent: ParsedStreamIntent | null) => void;
   const intentPromise = new Promise<ParsedStreamIntent | null>((resolve) => {
     resolveIntent = resolve;
-  });
-
-  let resolveStatus: (status: string | null) => void;
-  const statusPromise = new Promise<string | null>((resolve) => {
-    resolveStatus = resolve;
   });
 
   let resolveRaw: (raw: string) => void;
@@ -188,7 +94,7 @@ export function createJsonStreamDemux(
     start(controller) {
       speechController = controller;
     },
-    cancel(_reason) {
+    cancel() {
       speechClosed = true;
     },
   });
@@ -197,25 +103,22 @@ export function createJsonStreamDemux(
     start(controller) {
       chatController = controller;
     },
-    cancel(_reason) {
+    cancel() {
       chatClosed = true;
     },
   });
 
-  // Procesamiento asíncrono en segundo plano del sourceStream
   void (async () => {
     const reader = sourceStream.getReader();
     let accumulatedRaw = '';
 
-    // Estado del parser
     let mode: 'DETECTING' | 'PASSTHROUGH' | 'JSON' = 'DETECTING';
-    let currentKey: 'speech' | 'chat' | 'state' | 'requirements' | 'actions' | 'other' | null = null;
+    let currentKey: 'speech' | 'chat' | 'stateUpdate' | 'other' | null = null;
     let inString = false;
     let escapeActive = false;
     let unicodeBuffer = '';
     let readingUnicode = false;
 
-    // Buffers para JSON
     let keyBuffer = '';
     let readingKey = false;
     let rootBraceDepth = 0;
@@ -226,32 +129,20 @@ export function createJsonStreamDemux(
     let speechTail = '';
     let chatTail = '';
     let earlyCompleted = false;
-    let earlyCompletionReason = '';
     let earlyCancelKind: JsonDemuxCancelReason = 'JSON_COMPLETE';
     let streamAborted = Boolean(signal?.aborted);
-    let actionsBuffer = '';
-    let inActions = false;
-    let actionsBracketDepth = 0;
-    let actionsInString = false;
-    let actionsEscape = false;
-    let stateBuffer = '';
-    let inState = false;
-    let stateBraceDepth = 0;
-    let stateInString = false;
-    let stateEscape = false;
-    let requirementsBuffer = '';
-    let inRequirements = false;
-    let requirementsBraceDepth = 0;
-    let requirementsInString = false;
-    let requirementsEscape = false;
+    let stateUpdateBuffer = '';
+    let inStateUpdate = false;
+    let stateUpdateBraceDepth = 0;
+    let stateUpdateInString = false;
+    let stateUpdateEscape = false;
 
     const closeSpeech = () => {
       if (!speechClosed && speechController) {
-        console.log('[JsonDemux] 🔒 Cierre de speechStream');
         try {
           speechController.close();
         } catch {
-          // Ignorar si ya estaba cerrado
+          // Ignore if already closed
         }
         speechClosed = true;
       }
@@ -259,11 +150,10 @@ export function createJsonStreamDemux(
 
     const closeChat = () => {
       if (!chatClosed && chatController) {
-        console.log('[JsonDemux] 🔒 Cierre de chatStream');
         try {
           chatController.close();
         } catch {
-          // Ignorar si ya estaba cerrado
+          // Ignore if already closed
         }
         chatClosed = true;
       }
@@ -294,169 +184,6 @@ export function createJsonStreamDemux(
       }
     };
 
-    try {
-      console.log('[JsonDemux] 🎬 Iniciando lectura de sourceStream...');
-      while (true) {
-        if (signal?.aborted) {
-          console.log('[JsonDemux] ⏹️ Señal de aborto recibida durante lectura');
-          if (!earlyCompleted) {
-            streamAborted = true;
-          }
-          void reader.cancel('Aborted');
-          break;
-        }
-
-        const { done, value } = await reader.read();
-        if (signal?.aborted) {
-          if (!earlyCompleted) {
-            streamAborted = true;
-          }
-          break;
-        }
-        if (done) {
-          break;
-        }
-
-        const chunk = String(value ?? '');
-        accumulatedRaw += chunk;
-
-        if (mode === 'DETECTING') {
-          const trimmed = accumulatedRaw.trimStart();
-          if (trimmed.length === 0) {
-            // Aún solo espacios en blanco, seguir acumulando
-            continue;
-          }
-
-          const jsonStartIndex = accumulatedRaw.indexOf('{');
-          if (jsonStartIndex !== -1) {
-            mode = 'JSON';
-            console.log('[JsonDemux] 🔄 Modo detectado: JSON (inicio en índice', jsonStartIndex, ')');
-            // Procesamos todo el acumulado desde el inicio del JSON
-            const toProcess = accumulatedRaw.slice(jsonStartIndex);
-            processJsonTokens(toProcess);
-            if (earlyCompleted) {
-              console.log(`[JsonDemux] 🛑 Cierre anticipado de lectura JSON (${earlyCompletionReason}).`);
-              onComplete?.(earlyCancelKind);
-              await reader.cancel(earlyCancelKind).catch(() => {});
-              break;
-            }
-          } else if (trimmed.startsWith('`') || trimmed.startsWith('json')) {
-            // Podría ser el inicio de un bloque ```json antes del {
-            if (trimmed.length < 15) {
-              continue; // Esperar siguientes chunks antes de descartar JSON
-            }
-            mode = 'PASSTHROUGH';
-            console.log('[JsonDemux] 🔄 Modo detectado: PASSTHROUGH (bloque markdown sin { temprano)');
-            enqueueSpeech(accumulatedRaw);
-            enqueueChat(accumulatedRaw);
-          } else {
-            // No es JSON, conmutar a passthrough
-            mode = 'PASSTHROUGH';
-            console.log('[JsonDemux] 🔄 Modo detectado: PASSTHROUGH (texto plano)');
-            enqueueSpeech(accumulatedRaw);
-            enqueueChat(accumulatedRaw);
-          }
-          continue;
-        }
-
-        if (mode === 'PASSTHROUGH') {
-          enqueueSpeech(chunk);
-          enqueueChat(chunk);
-          continue;
-        }
-
-        if (mode === 'JSON') {
-          processJsonTokens(chunk);
-          if (earlyCompleted) {
-            console.log(`[JsonDemux] 🛑 Cierre anticipado de lectura JSON (${earlyCompletionReason}).`);
-            onComplete?.(earlyCancelKind);
-            await reader.cancel(earlyCancelKind).catch(() => {});
-            break;
-          }
-        }
-      }
-    } catch (err: any) {
-      if (signal?.aborted || err?.name === 'AbortError' || err === 'Aborted') {
-        if (!earlyCompleted) {
-          streamAborted = true;
-        }
-      } else {
-        const errDetail = err instanceof Error || err?.name
-          ? `${err?.name ?? 'Error'}: ${err?.message ?? String(err)}`
-          : String(err);
-        console.error(`[JsonDemux] ❌ Error leyendo stream de entrada en demux (${errDetail}):`, err);
-      }
-    } finally {
-      console.log(`[JsonDemux] 🏁 Fin de stream demux (mode: ${mode}). Raw total (${accumulatedRaw.length} chars):`, accumulatedRaw || '(stream completamente vacío)');
-      closeSpeech();
-      closeChat();
-
-      // Resolver actions si quedaron acumuladas
-      if (actionsBuffer.trim().length > 0) {
-        try {
-          const parsed = JSON.parse(actionsBuffer);
-          const normalizedActions = normalizeParsedActions(parsed);
-          if (normalizedActions.length > 0) {
-            console.log('[JsonDemux] 🎯 Acciones parseadas y normalizadas:', normalizedActions);
-          }
-          resolveActions!(normalizedActions);
-        } catch (jsonErr) {
-          console.warn('[JsonDemux] ⚠️ Fallo al parsear actionsBuffer JSON:', actionsBuffer, jsonErr);
-          resolveActions!([]);
-        }
-      } else {
-        resolveActions!([]);
-      }
-
-      let parsedState: ParsedWorkflowState | null = null;
-      if (stateBuffer.trim().length > 0) {
-        try {
-          parsedState = normalizeParsedState(JSON.parse(stateBuffer));
-        } catch {
-          parsedState = null;
-        }
-      }
-      resolveStatus!(parsedState ? (parsedState.transition ?? parsedState.name) : null);
-
-      let parsedRequirements: Record<string, unknown> | null = null;
-      if (requirementsBuffer) {
-        try {
-          const rawReq = JSON.parse(requirementsBuffer);
-          if (rawReq && typeof rawReq === 'object' && !Array.isArray(rawReq)) {
-            parsedRequirements = rawReq as Record<string, unknown>;
-          }
-        } catch {
-          parsedRequirements = null;
-        }
-      }
-
-      if (streamAborted) {
-        if (parsedState) {
-          console.log('[JsonDemux] 🛑 Stream abortado antes de completar JSON; descartando intent parcial.');
-        }
-        resolveIntent!(null);
-      } else if (expectIntent && parsedState) {
-        const normalizedIntent = normalizeParsedIntent(parsedState, parsedRequirements);
-        if (normalizedIntent) {
-          console.log('[JsonDemux] 🧭 Estado operativo resuelto:', normalizedIntent);
-        }
-        resolveIntent!(normalizedIntent);
-      } else if (expectIntent && !streamAborted) {
-        console.log(
-          '[JsonDemux] ⚠️ Stream completado sin bloque "state"; emitiendo intent de respaldo determinista.',
-        );
-        resolveIntent!({
-          purpose: 'fallback',
-          context: '',
-          ...(parsedRequirements ? { requirements: parsedRequirements } : {}),
-        });
-      } else {
-        resolveIntent!(null);
-      }
-
-      resolveRaw!(accumulatedRaw);
-    }
-
     function processJsonTokens(tokens: string) {
       let speechPending = '';
       let chatPending = '';
@@ -475,10 +202,6 @@ export function createJsonStreamDemux(
             closeSpeech();
             earlyCompleted = true;
             earlyCancelKind = 'JSON_LOOP_ABORT';
-            earlyCompletionReason =
-              speechChars >= MAX_SPEECH_FIELD_CHARS
-                ? `límite de speech (${speechChars} chars)`
-                : 'bucle repetitivo en speech';
             stopped = true;
           }
         } else if (currentKey === 'chat') {
@@ -493,10 +216,6 @@ export function createJsonStreamDemux(
             closeChat();
             earlyCompleted = true;
             earlyCancelKind = 'JSON_LOOP_ABORT';
-            earlyCompletionReason =
-              chatChars >= MAX_CHAT_FIELD_CHARS
-                ? `límite de chat (${chatChars} chars)`
-                : 'bucle repetitivo en chat';
             stopped = true;
           }
         }
@@ -509,14 +228,17 @@ export function createJsonStreamDemux(
         if (readingKey) {
           if (char === '"') {
             readingKey = false;
-            const normKey = keyBuffer.trim().toLowerCase();
-            if (normKey === 'speech' || normKey === 'speak') currentKey = 'speech';
-            else if (normKey === 'chat') currentKey = 'chat';
-            else if (normKey === 'state') currentKey = 'state';
-            else if (normKey === 'requirements') currentKey = 'requirements';
-            else if (normKey === 'actions') currentKey = 'actions';
-            else currentKey = 'other';
-            console.log(`[JsonDemux] 🔑 Clave JSON detectada: "${normKey}" (asignada a: ${currentKey})`);
+            const normKey = keyBuffer.trim();
+            const lowerKey = normKey.toLowerCase();
+            if (lowerKey === 'speech' || lowerKey === 'speak') {
+              currentKey = 'speech';
+            } else if (lowerKey === 'chat') {
+              currentKey = 'chat';
+            } else if (normKey === 'stateUpdate' || lowerKey === 'stateupdate') {
+              currentKey = 'stateUpdate';
+            } else {
+              currentKey = 'other';
+            }
             keyBuffer = '';
           } else {
             keyBuffer += char;
@@ -524,63 +246,21 @@ export function createJsonStreamDemux(
           continue;
         }
 
-        if (inActions) {
-          actionsBuffer += char;
-          if (actionsEscape) {
-            actionsEscape = false;
-          } else if (actionsInString) {
-            if (char === '\\') actionsEscape = true;
-            else if (char === '"') actionsInString = false;
+        if (inStateUpdate) {
+          stateUpdateBuffer += char;
+          if (stateUpdateEscape) {
+            stateUpdateEscape = false;
+          } else if (stateUpdateInString) {
+            if (char === '\\') stateUpdateEscape = true;
+            else if (char === '"') stateUpdateInString = false;
           } else if (char === '"') {
-            actionsInString = true;
-          } else if (char === '[') {
-            actionsBracketDepth++;
-          } else if (char === ']') {
-            actionsBracketDepth--;
-            if (actionsBracketDepth <= 0) {
-              inActions = false;
-              currentKey = null;
-            }
-          }
-          continue;
-        }
-
-        if (inState) {
-          stateBuffer += char;
-          if (stateEscape) {
-            stateEscape = false;
-          } else if (stateInString) {
-            if (char === '\\') stateEscape = true;
-            else if (char === '"') stateInString = false;
-          } else if (char === '"') {
-            stateInString = true;
+            stateUpdateInString = true;
           } else if (char === '{') {
-            stateBraceDepth++;
+            stateUpdateBraceDepth++;
           } else if (char === '}') {
-            stateBraceDepth--;
-            if (stateBraceDepth <= 0) {
-              inState = false;
-              currentKey = null;
-            }
-          }
-          continue;
-        }
-
-        if (inRequirements) {
-          requirementsBuffer += char;
-          if (requirementsEscape) {
-            requirementsEscape = false;
-          } else if (requirementsInString) {
-            if (char === '\\') requirementsEscape = true;
-            else if (char === '"') requirementsInString = false;
-          } else if (char === '"') {
-            requirementsInString = true;
-          } else if (char === '{') {
-            requirementsBraceDepth++;
-          } else if (char === '}') {
-            requirementsBraceDepth--;
-            if (requirementsBraceDepth <= 0) {
-              inRequirements = false;
+            stateUpdateBraceDepth--;
+            if (stateUpdateBraceDepth <= 0) {
+              inStateUpdate = false;
               currentKey = null;
             }
           }
@@ -627,21 +307,20 @@ export function createJsonStreamDemux(
           }
 
           if (char === '"') {
-            // Fin de la cadena actual
             inString = false;
             if (currentKey === 'speech') {
               if (speechPending.length > 0) {
                 enqueueSpeech(speechPending);
                 speechPending = '';
               }
-              closeSpeech(); // 🎯 Cierre inmediato del stream de voz
+              closeSpeech();
               currentKey = null;
             } else if (currentKey === 'chat') {
               if (chatPending.length > 0) {
                 enqueueChat(chatPending);
                 chatPending = '';
               }
-              closeChat(); // 🎯 Cierre del stream de chat
+              closeChat();
               currentKey = null;
             } else {
               currentKey = null;
@@ -649,20 +328,16 @@ export function createJsonStreamDemux(
             continue;
           }
 
-          // Carácter ordinario dentro del string
           if (appendFieldChar(char)) {
             break;
           }
           continue;
         }
 
-        // Fuera de strings
         if (char === '"') {
           if (currentKey !== null) {
-            // Inicio del valor string del campo (speech, chat, other, etc.)
             inString = true;
           } else {
-            // Inicio de una clave
             readingKey = true;
             keyBuffer = '';
           }
@@ -674,31 +349,12 @@ export function createJsonStreamDemux(
           continue;
         }
 
-        if (char === '[' && currentKey === 'actions') {
-          inActions = true;
-          actionsBracketDepth = 1;
-          actionsInString = false;
-          actionsEscape = false;
-          actionsBuffer = '[';
-          continue;
-        }
-
-        if (char === '{' && currentKey === 'state') {
-          inState = true;
-          stateBraceDepth = 1;
-          stateInString = false;
-          stateEscape = false;
-          stateBuffer = '{';
-          postChatWhitespaceCount = 0;
-          continue;
-        }
-
-        if (char === '{' && currentKey === 'requirements') {
-          inRequirements = true;
-          requirementsBraceDepth = 1;
-          requirementsInString = false;
-          requirementsEscape = false;
-          requirementsBuffer = '{';
+        if (char === '{' && currentKey === 'stateUpdate') {
+          inStateUpdate = true;
+          stateUpdateBraceDepth = 1;
+          stateUpdateInString = false;
+          stateUpdateEscape = false;
+          stateUpdateBuffer = '{';
           postChatWhitespaceCount = 0;
           continue;
         }
@@ -716,7 +372,6 @@ export function createJsonStreamDemux(
             rootBraceDepth--;
             if (rootBraceDepth <= 0) {
               earlyCompleted = true;
-              earlyCompletionReason = 'cierre JSON raíz';
               break;
             }
           }
@@ -729,7 +384,6 @@ export function createJsonStreamDemux(
             if (postChatWhitespaceCount >= 32) {
               earlyCompleted = true;
               earlyCancelKind = 'JSON_LOOP_ABORT';
-              earlyCompletionReason = `bucle de espacios/saltos tras speech/chat (${postChatWhitespaceCount} chars)`;
               break;
             }
           } else {
@@ -745,15 +399,111 @@ export function createJsonStreamDemux(
         enqueueChat(chatPending);
       }
     }
+
+    try {
+      while (true) {
+        if (signal?.aborted) {
+          if (!earlyCompleted) {
+            streamAborted = true;
+          }
+          void reader.cancel('Aborted');
+          break;
+        }
+
+        const { done, value } = await reader.read();
+        if (signal?.aborted) {
+          if (!earlyCompleted) {
+            streamAborted = true;
+          }
+          break;
+        }
+        if (done) {
+          break;
+        }
+
+        const chunk = String(value ?? '');
+        accumulatedRaw += chunk;
+
+        if (mode === 'DETECTING') {
+          const trimmed = accumulatedRaw.trimStart();
+          if (trimmed.length === 0) {
+            continue;
+          }
+
+          const jsonStartIndex = accumulatedRaw.indexOf('{');
+          if (jsonStartIndex !== -1) {
+            mode = 'JSON';
+            const toProcess = accumulatedRaw.slice(jsonStartIndex);
+            processJsonTokens(toProcess);
+            if (earlyCompleted) {
+              onComplete?.(earlyCancelKind);
+              await reader.cancel(earlyCancelKind).catch(() => {});
+              break;
+            }
+          } else if (trimmed.startsWith('`') || trimmed.startsWith('json')) {
+            if (trimmed.length < 15) {
+              continue;
+            }
+            mode = 'PASSTHROUGH';
+            enqueueSpeech(accumulatedRaw);
+            enqueueChat(accumulatedRaw);
+          } else {
+            mode = 'PASSTHROUGH';
+            enqueueSpeech(accumulatedRaw);
+            enqueueChat(accumulatedRaw);
+          }
+          continue;
+        }
+
+        if (mode === 'PASSTHROUGH') {
+          enqueueSpeech(chunk);
+          enqueueChat(chunk);
+          continue;
+        }
+
+        if (mode === 'JSON') {
+          processJsonTokens(chunk);
+          if (earlyCompleted) {
+            onComplete?.(earlyCancelKind);
+            await reader.cancel(earlyCancelKind).catch(() => {});
+            break;
+          }
+        }
+      }
+    } catch (err: unknown) {
+      const errObj = err as { name?: string } | undefined;
+      if (signal?.aborted || errObj?.name === 'AbortError' || err === 'Aborted') {
+        if (!earlyCompleted) {
+          streamAborted = true;
+        }
+      }
+    } finally {
+      closeSpeech();
+      closeChat();
+
+      let parsedStateUpdate: StreamStateUpdate = {};
+      if (stateUpdateBuffer.trim().length > 0) {
+        try {
+          parsedStateUpdate = normalizeParsedStateUpdate(JSON.parse(stateUpdateBuffer));
+        } catch {
+          parsedStateUpdate = {};
+        }
+      }
+
+      if (streamAborted || !expectIntent) {
+        resolveIntent!(null);
+      } else {
+        resolveIntent!({ stateUpdate: parsedStateUpdate });
+      }
+
+      resolveRaw!(accumulatedRaw);
+    }
   })();
 
   return {
     speechStream,
     chatStream,
-    actionsPromise,
     intentPromise,
-    statusPromise,
     fullRawTextPromise,
   };
 }
-

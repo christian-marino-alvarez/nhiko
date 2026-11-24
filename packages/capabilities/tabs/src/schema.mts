@@ -5,20 +5,16 @@ import { z } from 'zod';
 // ============================================================================
 
 export const tabMutedInfoReasonSchema = z.enum(['user', 'capture', 'extension']);
-export type TabMutedInfoReason = z.infer<typeof tabMutedInfoReasonSchema>;
 
 export const tabMutedInfoSchema = z.object({
   muted: z.boolean(),
   reason: tabMutedInfoReasonSchema.optional(),
   extensionId: z.string().optional(),
 });
-export type TabMutedInfo = z.infer<typeof tabMutedInfoSchema>;
 
 export const tabStatusSchema = z.enum(['unloaded', 'loading', 'complete']);
-export type TabStatus = z.infer<typeof tabStatusSchema>;
 
 export const tabWindowTypeSchema = z.enum(['normal', 'popup', 'panel', 'app', 'devtools']);
-export type TabWindowType = z.infer<typeof tabWindowTypeSchema>;
 
 /**
  * Representación tipada de `chrome.tabs.Tab`.
@@ -256,7 +252,6 @@ export const tabChangeInfoSchema = z.object({
   title: z.string().optional(),
   groupId: z.number().optional(),
 });
-export type TabChangeInfo = z.infer<typeof tabChangeInfoSchema>;
 
 export const tabOnUpdatedEventSchema = z.object({
   tabId: z.number(),
@@ -270,7 +265,6 @@ export const tabMoveInfoSchema = z.object({
   fromIndex: z.number(),
   toIndex: z.number(),
 });
-export type TabMoveInfo = z.infer<typeof tabMoveInfoSchema>;
 
 export const tabOnMovedEventSchema = z.object({
   tabId: z.number(),
@@ -294,7 +288,6 @@ export const tabDetachInfoSchema = z.object({
   oldWindowId: z.number(),
   oldPosition: z.number(),
 });
-export type TabDetachInfo = z.infer<typeof tabDetachInfoSchema>;
 
 export const tabOnDetachedEventSchema = z.object({
   tabId: z.number(),
@@ -306,7 +299,6 @@ export const tabAttachInfoSchema = z.object({
   newWindowId: z.number(),
   newPosition: z.number(),
 });
-export type TabAttachInfo = z.infer<typeof tabAttachInfoSchema>;
 
 export const tabOnAttachedEventSchema = z.object({
   tabId: z.number(),
@@ -318,7 +310,6 @@ export const tabRemoveInfoSchema = z.object({
   windowId: z.number(),
   isWindowClosing: z.boolean(),
 });
-export type TabRemoveInfo = z.infer<typeof tabRemoveInfoSchema>;
 
 export const tabOnRemovedEventSchema = z.object({
   tabId: z.number(),

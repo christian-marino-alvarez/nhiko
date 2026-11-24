@@ -5,7 +5,6 @@ export const __ID__ = 'setup';
 export const CARD_ELEMENT_ID = 'setup-card';
 export const LOGO_ELEMENT_ID = 'setup-logo';
 export const HEADING_ELEMENT_ID = 'setup-heading';
-export const STEPS_CONTAINER_ELEMENT_ID = 'setup-steps-container';
 export const PARAGRAPH_ELEMENT_ID = 'setup-paragraph';
 export const ACTION_ELEMENT_ID = 'setup-action';
 
@@ -199,14 +198,4 @@ export const ACTION_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.MODEL_SPOKEN]: SetupStatus.READY_MODEL,
   [SetupStatus.REQUESTING_MIC_ACTION]: SetupStatus.REQUESTING_MIC,
   [SetupStatus.VOICE_CHECK_ACTION]: SetupStatus.VOICE_CHECK_LISTENING,
-} as const;
-
-export const CLICK_TRANSITIONS: Readonly<Record<string, string>> = {
-  [SetupStatus.READY_TO_DOWNLOAD]: SetupStatus.START_DOWNLOAD_ACTION,
-  [SetupStatus.READY_MODEL]: SetupStatus.MIC_STEPPER,
-  [SetupStatus.MODEL_SPOKEN]: SetupStatus.MIC_STEPPER,
-  [SetupStatus.READY_TO_REQUEST_MIC]: SetupStatus.REQUESTING_MIC_ACTION,
-  [SetupStatus.READY_TO_CONTINUE_STEP3]: SetupStatus.REMOVING_DEVICE_SELECTOR,
-  [SetupStatus.READY_TO_EXPLORE]: SetupStatus.UNMOUNTING_SETUP,
-  [SetupStatus.READY_TO_START_EXPLORE]: SetupStatus.UNMOUNTING_SETUP,
 } as const;

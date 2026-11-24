@@ -1,6 +1,6 @@
 {
   "name": "@nhiko/uca-assistant",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "exports": {
@@ -15,9 +15,10 @@
     "@christian-marino-alvarez/uca-core": "*",
     "@nhiko/capability-communication": "*",
     "@nhiko/capability-session-memory": "*",
+    "@nhiko/capability-workflow": "*",
+    "@nhiko/uca-dispatcher": "*",
     "@nhiko/uca-hearing": "*",
     "@nhiko/uca-llm": "*",
-    "@nhiko/uca-turn-coordinator": "*",
     "@nhiko/uca-voice": "*",
     "zod": "*"
   }

@@ -320,25 +320,39 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
 
   // --- Reacciones desde Storage emitidas por Offscreen ---
 
-  private readonly storageHandlers: Record<string, (signal: Signal) => void> = {
-    'assistant.suitability': (s) => this.handleStorageSuitability(s),
-    'assistant.progress': (s) => this.handleStorageProgress(s),
-    'assistant.available': (s) => this.handleStorageAvailable(s),
-    'assistant.ready': (s) => this.handleStorageReady(s),
-    'assistant.stream': (s) => this.handleStorageStream(s),
-    'assistant.response': (s) => this.handleStorageResponse(s),
-    'assistant.spoken': (s) => this.handleStorageSpoken(s),
-    'assistant.speaking': (s) => this.handleStorageSpeaking(s),
-    'assistant.transcript': (s) => this.handleStorageTranscript(s),
-  };
-
   private handleCommunicationChanged(signal: Signal): void {
     const payload = signal?.value as ChangedPayload | undefined;
-    const event = payload?.event ?? (payload as any)?.key;
-    if (!event) return;
-    const handler = this.storageHandlers[event];
-    if (handler) {
-      handler(signal);
+    const event = payload?.event ?? (payload as { key?: string } | undefined)?.key;
+    switch (event) {
+      case 'assistant.suitability':
+        this.handleStorageSuitability(signal);
+        break;
+      case 'assistant.progress':
+        this.handleStorageProgress(signal);
+        break;
+      case 'assistant.available':
+        this.handleStorageAvailable(signal);
+        break;
+      case 'assistant.ready':
+        this.handleStorageReady(signal);
+        break;
+      case 'assistant.stream':
+        this.handleStorageStream(signal);
+        break;
+      case 'assistant.response':
+        this.handleStorageResponse(signal);
+        break;
+      case 'assistant.spoken':
+        this.handleStorageSpoken(signal);
+        break;
+      case 'assistant.speaking':
+        this.handleStorageSpeaking(signal);
+        break;
+      case 'assistant.transcript':
+        this.handleStorageTranscript(signal);
+        break;
+      default:
+        break;
     }
   }
 

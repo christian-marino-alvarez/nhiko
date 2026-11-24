@@ -240,10 +240,11 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
             if (summary || dialogs.length > 0 || workflow) {
               const workflowCurrent =
                 typeof workflow?.current === 'string' &&
-                (workflow.current === 'analize' ||
-                  workflow.current === 'speak' ||
+                (workflow.current === 'speech' ||
                   workflow.current === 'navigate' ||
-                  workflow.current === 'interaction')
+                  workflow.current === 'interaction' ||
+                  workflow.current === 'analyze' ||
+                  workflow.current === 'results')
                   ? workflow.current
                   : data.status;
               const initialPrompts = dialogs.slice(-3).map((d) => ({
@@ -254,7 +255,6 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
                 pendingHydratedResult: {
                   id: data.id,
                   goal: data.goal,
-                  navigationSessionId: data.navigationSessionId,
                   status: workflowCurrent,
                   ...(workflow ? { workflow } : {}),
                   timestamp: data.timestamp,

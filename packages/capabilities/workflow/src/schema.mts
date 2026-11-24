@@ -1,177 +1,101 @@
 import { z } from 'zod';
+import { DEFAULT_NAVIGATION_TOOLS } from '@nhiko/uca-navigation/constants';
+import { DEFAULT_PAGE_INTERACTION_TOOLS } from '@nhiko/uca-page-interaction/constants';
+import { DEFAULT_USER_DATA_TOOLS } from '@nhiko/uca-user-data/constants';
 import {
-  DEFAULT_WORKFLOW_DISPATCH_INSTRUCTIONS,
-  DEFAULT_WORKFLOW_STATES,
-  WORKFLOW_ONPAGE_SEARCH_CHOICE_VALUES,
+  DEFAULT_WORKFLOW_LANGUAGE,
+  WORKFLOW_GATES_BY_STATE,
+  WORKFLOW_STATE_CONTRACTS,
   WORKFLOW_STATE_NAMES,
-  WORKFLOW_STATE_STATUSES,
+  WORKFLOW_TOOL_BINDINGS_BY_STATE,
 } from './constants.mjs';
-
-export const workflowStateNameDescriptionsSchema = z.object({
-  analize: z
-    .string()
-    .describe(
-      'Evaluar la petición, recoger o consultar requisitos y datos estructurados del usuario sin navegar ni interactuar con controles de página',
-    ),
-  speak: z
-    .string()
-    .describe(
-      'Comunicar, explicar o responder al usuario con la información ya disponible en el contexto o página visible sin ejecutar herramientas',
-    ),
-  navigate: z
-    .string()
-    .describe(
-      'Iniciar o refinar una búsqueda web, abrir un destino externo o gestionar pestañas del navegador usando los requisitos validados',
-    ),
-  interaction: z
-    .string()
-    .describe(
-      'Interactuar con los elementos de la página activa actual o abrir y consultar el detalle de un resultado concreto ya visible en ella',
-    ),
-});
 
 export const workflowStateNameSchema = z
   .enum(WORKFLOW_STATE_NAMES)
-  .describe('Nombre canónico de estado del workflow: analize | speak | navigate | interaction');
+  .describe('Workflow state: "speech" > "navigate" > "interaction" > "analyze" > "results".');
 
-export const workflowStateStatusSchema = z
-  .enum(WORKFLOW_STATE_STATUSES)
-  .describe('Estado de validación de requirements y cumplimiento de goal: pending | ready | done | blocked');
+export const workflowGateOwnerSchema = z
+  .enum(['llm', 'system'])
+  .describe('Who may satisfy this gate: "llm" (assistant) or "system" (tool/browser only, never set by assistant).');
 
-export const workflowStateSchema = z
+export const workflowGateSchema = z.object({
+  id: z.string().min(1).describe('Gate identifier.'),
+  target: workflowStateNameSchema.describe('Destination state unlocked once all its gates have met=true.'),
+  owner: workflowGateOwnerSchema.default('llm'),
+  gates: z
+    .array(z.string())
+    .default([])
+    .describe('Prerequisite gate IDs that must already be met=true first.'),
+  description: z.string().min(1).describe('Condition required to satisfy this gate.'),
+  met: z.boolean().describe('Whether this gate is currently satisfied.'),
+});
+
+export const workflowStatePromptSchema = z
   .object({
-    name: workflowStateNameSchema.describe(
-      'Nombre del estado actual dentro de stateName (analize | speak | navigate | interaction)',
-    ),
-    status: workflowStateStatusSchema,
-    transition: workflowStateNameSchema
-      .nullable()
+    current: workflowStateNameSchema,
+    purpose: z.string().min(1).describe('Objective to fulfill in the current state.'),
+    outputSpec: z.string().min(1).describe('Expected content of stateUpdate.output for this state.'),
+    input: z
+      .record(z.string(), z.unknown())
       .describe(
-        'stateName destino diferente de name para el siguiente paso tras validar requirements y respetar limits; null si permanece en name',
+        'Data inherited from the previous state output, complemented by stable transcript chunks streamed incrementally during the turn until [TURN_END].',
       ),
-    goal: z.string().describe('Objetivo operativo concreto que debe cumplirse en este estado'),
-    requirements: z
-      .array(z.string())
-      .describe('Condiciones obligatorias que deben estar cubiertas para dar el estado por ready o done'),
-    limits: z
-      .array(z.string())
-      .describe('Restricciones estrictas que prohíben acciones fuera del alcance de este estado'),
-    tools: z
-      .array(z.string())
-      .describe('Herramientas autorizadas para este estado (vacío en speak)'),
+    output: z
+      .record(z.string(), z.unknown())
+      .describe(
+        'Structured output accumulated in this state; MUST strictly conform to the state schema (RESPONSE_SCHEMA.stateUpdate.output) and becomes the next state input upon transition.',
+      ),
+    gates: z.array(workflowGateSchema).describe('Current state gates controlling transitions.'),
+    tools: z.array(z.string()).describe('Authorized WebMCP tools for this state (run via stateUpdate.purpose).'),
   })
-  .refine((val) => val.transition === null || val.transition !== val.name, {
-    message: 'transition debe ser distinto de name o null',
-  })
-  .describe('Definición de un estado del workflow con validación de requirements, limits y transition');
+  .describe('[WORKFLOW_STATE] snapshot provided at turn start.');
 
-export const workflowStateTurnSchema = z
-  .object({
-    name: workflowStateNameSchema.describe(
-      'Nombre del estado actual dentro de stateName (analize | speak | navigate | interaction)',
-    ),
-    status: workflowStateStatusSchema,
-    transitionAvailable: z
-      .boolean()
-      .describe(
-        'true únicamente si se cumplen requirements y procede avanzar ahora a otro stateName distinto en transition; false si permaneces en name',
-      ),
-    transition: workflowStateNameSchema
-      .nullable()
-      .describe(
-        'stateName destino diferente de name cuando transitionAvailable es true; null si transitionAvailable es false',
-      ),
-  })
-  .refine(
-    (val) =>
-      val.transitionAvailable
-        ? val.transition !== null && val.transition !== val.name
-        : val.transition === null,
-    {
-      message:
-        'Si transitionAvailable es true, transition debe ser distinto de name; si es false, debe ser null',
-    },
-  )
-  .describe(
-    'Decisión de estado del turno actual tras evaluar requirements y limits en [MAQUINA DE ESTADOS]',
-  );
+export const workflowToolDescriptorSchema = z.object({
+  name: z.string().min(1),
+  targetEvent: z.string().min(1),
+  description: z.string().min(1),
+  inputSchema: z.record(z.string(), z.unknown()),
+  gateIds: z.array(z.string()).default([]),
+});
 
-export const workflowStateMachineSchema = z.object({
+export const workflowStateUpdateSchema = z.object({
+  gatesMet: z
+    .array(z.string())
+    .optional()
+    .describe('IDs of gates in the current state satisfied during this turn.'),
+  transition: workflowStateNameSchema
+    .optional()
+    .describe('Target state name ONLY when all gates for that target are satisfied.'),
+  purpose: z
+    .string()
+    .optional()
+    .describe('Concise goal for WebMCP tool execution when state tools must run in this turn.'),
+  output: z
+    .record(z.string(), z.unknown())
+    .optional()
+    .describe('Key-value output data produced or updated in the current state during this turn.'),
+  updateSource: workflowGateOwnerSchema.optional(),
+});
+
+export const workflowStateSchema = z.object({
   current: workflowStateNameSchema,
-  states: z.object({
-    analize: workflowStateSchema,
-    speak: workflowStateSchema,
-    navigate: workflowStateSchema,
-    interaction: workflowStateSchema,
-  }),
+  purpose: z.string().min(1),
+  outputSpec: z.string().min(1),
+  input: z.record(z.string(), z.unknown()),
+  output: z.record(z.string(), z.unknown()),
+  gates: z.array(workflowGateSchema),
+  tools: z.array(workflowToolDescriptorSchema),
+  gatesMet: z.array(z.string()).default([]),
+  transition: workflowStateNameSchema.nullable().default(null),
+  updateSource: workflowGateOwnerSchema.optional(),
 });
 
-export const workflowConfigurePayloadSchema = z.object({
-  machine: workflowStateMachineSchema,
-});
-
-export const workflowToolOutcomeSchema = z.object({
-  domain: z.enum(['navigate', 'interact', 'analyze']),
-  tool: z.string(),
-  success: z.boolean(),
-  isWriteOnly: z.boolean().optional(),
-});
-
-export const workflowIncomingStateHintSchema = z.object({
-  name: z.string().optional(),
-  status: z.string().optional(),
-  transitionAvailable: z.boolean().optional(),
-  transition: z.string().nullable().optional(),
-});
-
-export const workflowTransitionPayloadSchema = z.object({
-  activeName: workflowStateNameSchema.optional(),
-  nextState: workflowStateNameSchema.optional(),
-  status: workflowStateStatusSchema.optional(),
-  transition: workflowStateNameSchema.nullable().optional(),
-  navigationStatus: z.enum(['idle', 'onsearch', 'onpage']).optional(),
-  incomingState: workflowIncomingStateHintSchema.optional(),
-  fallbackWorkflowState: workflowStateNameSchema.optional(),
-  originState: workflowStateNameSchema.nullable().optional(),
-  userText: z.string().optional(),
-  currentUrl: z.string().optional(),
-  hasAssistantOffer: z.boolean().optional(),
-  needsFreshSearch: z.boolean().optional(),
-  pendingOnpageSearchDecision: z.boolean().optional(),
-  onpageSearchChoice: z.enum(WORKFLOW_ONPAGE_SEARCH_CHOICE_VALUES).nullable().optional(),
-  toolOutcome: workflowToolOutcomeSchema.optional(),
-});
-
-export const workflowSyncNavigationPayloadSchema = z.object({
-  url: z.string().optional(),
-  markNavigateDone: z.boolean().optional(),
-  isSearchEngine: z.boolean().optional(),
-});
-
-export const workflowPrepareTurnPayloadSchema = z.object({
-  sessionId: z.string(),
-  userText: z.string(),
-  goal: z.string().optional(),
-  requirements: z.record(z.string(), z.unknown()).optional(),
-  navigationStatus: z.enum(['idle', 'onsearch', 'onpage']),
-  currentUrl: z.string().optional(),
-  hasAssistantOffer: z.boolean().optional(),
-  needsFreshSearch: z.boolean().optional(),
-  pendingOnpageSearchDecision: z.boolean().optional(),
-  onpageSearchChoice: z.enum(WORKFLOW_ONPAGE_SEARCH_CHOICE_VALUES).nullable().optional(),
-  timestamp: z.number(),
-  tabsSummary: z.string().optional(),
-  activePageSummary: z.string().optional(),
-  statusOverride: workflowStateNameSchema.optional(),
-});
-
-export const workflowTurnReadyResultSchema = z.object({
-  prompt: z.string(),
-  userText: z.string(),
-  machine: workflowStateMachineSchema,
-  plannedState: workflowStateNameSchema.optional(),
-  isActionTurn: z.boolean().optional(),
-});
+export const workflowResetPayloadSchema = z
+  .object({
+    language: z.string().optional(),
+    input: z.record(z.string(), z.unknown()).optional(),
+  })
+  .optional();
 
 export const workflowErrorSchema = z.object({
   operation: z.string(),
@@ -179,294 +103,254 @@ export const workflowErrorSchema = z.object({
 });
 
 export const workflowBodySchema = z.object({
-  machine: workflowStateMachineSchema,
-  lastNavigationStatus: z.enum(['idle', 'onsearch', 'onpage']).optional(),
+  state: workflowStateSchema,
+  language: z.string(),
   stateEventId: z.number().int(),
-  transitionEventId: z.number().int(),
-  turnEventId: z.number().int(),
-  pendingTurnPrompt: z.string().optional(),
-  pendingTurnUserText: z.string().optional(),
-  pendingTurnPlannedState: workflowStateNameSchema.optional(),
-  pendingTurnIsAction: z.boolean().optional(),
+  lastError: workflowErrorSchema.nullable(),
   errorEventId: z.number().int(),
-  lastError: workflowErrorSchema.optional(),
 });
 
-/**
- * Formatea la definición del schema de máquina de estados para inyectarla en el SystemPrompt
- * leyendo exclusivamente los `.describe()` de Zod sin duplicar descripciones.
- */
-export function formatWorkflowSchemaForSystemPrompt(
-  states?: z.infer<typeof workflowStateMachineSchema>['states'],
-): string {
-  const nameShapes = workflowStateNameDescriptionsSchema.shape;
-  const stateShapes = workflowStateSchema.shape;
-  const stateNamesList = (Object.keys(nameShapes) as Array<keyof typeof nameShapes>)
-    .map((key) => `  - ${key}: ${nameShapes[key].description ?? ''}`)
-    .join('\n');
-  const fieldsList = (Object.keys(stateShapes) as Array<keyof typeof stateShapes>)
-    .filter((key) => key !== 'tools')
-    .map((key) => `  - ${key}: ${stateShapes[key].description ?? ''}`)
-    .join('\n');
-
-  const lines = [
-    '[ESTRUCTURA DEL WORKFLOW]:',
-    '- Estados válidos:',
-    stateNamesList,
-    '- Campos de "state":',
-    fieldsList,
-  ];
-
-  if (states) {
-    const stateDefs = (Object.keys(states) as Array<z.infer<typeof workflowStateNameSchema>>).map(
-      (key) => `  - ${states[key].name}: ${states[key].goal}`,
-    );
-    lines.push('- Objetivo por estado:', ...stateDefs);
-  }
-
-  return lines.join('\n');
+function normalizeLanguageKey(language?: string): 'es' | 'en' {
+  const base = (language ?? DEFAULT_WORKFLOW_LANGUAGE).split('-')[0]?.toLowerCase() ?? 'es';
+  return base === 'en' ? 'en' : 'es';
 }
 
-/**
- * Serializa el bloque compacto `[MAQUINA DE ESTADOS]` para inyectar en el contexto de cada turno.
- */
-export function formatCompactWorkflowState(
-  machine: z.infer<typeof workflowStateMachineSchema>,
-  omitDetails: boolean = false,
-): Record<string, unknown> {
-  const activeDef = machine.states[machine.current];
-  return {
-    current: machine.current,
-    canTransition: WORKFLOW_STATE_NAMES.filter((s) => s !== machine.current),
-    ...(omitDetails
-      ? {}
-      : {
-          active: {
-            goal: activeDef.goal,
-            limits: activeDef.limits,
-          },
-        }),
-  };
-}
-
-export interface WorkflowToolAnnotations {
-  title?: string;
-  readOnlyHint?: boolean;
-  destructiveHint?: boolean;
-  idempotentHint?: boolean;
-  openWorldHint?: boolean;
-}
-
-export interface WorkflowToolSourceEntry {
-  targetEvent: string;
-  tools: ReadonlyArray<{
-    readonly name: string;
-    readonly description: string;
-    readonly inputSchema: Readonly<Record<string, unknown>>;
-    readonly annotations?: WorkflowToolAnnotations;
-  }>;
-}
-
-export interface WorkflowResolvedToolDescriptor {
-  name: string;
-  description: string;
-  inputSchema: {
-    type: 'object';
-    properties: Record<string, Record<string, unknown>>;
-    required?: string[];
-  };
-  annotations?: WorkflowToolAnnotations;
-  targetEvent: string;
-}
-
-export function resolveAuthorizedWorkflowTools(
+export function cloneDefaultGatesForState(
   stateName: z.infer<typeof workflowStateNameSchema>,
-  sources: readonly WorkflowToolSourceEntry[],
-  machine?: z.infer<typeof workflowStateMachineSchema>,
-): WorkflowResolvedToolDescriptor[] {
-  const activeStates = machine?.states ?? DEFAULT_WORKFLOW_STATES;
-  const allowedToolNames =
-    activeStates[stateName]?.tools ?? DEFAULT_WORKFLOW_STATES[stateName]?.tools ?? [];
-  const registry = new Map<string, WorkflowResolvedToolDescriptor>();
+): Array<z.infer<typeof workflowGateSchema>> {
+  const templates = WORKFLOW_GATES_BY_STATE[stateName];
+  return templates.map((gate) => ({
+    id: gate.id,
+    target: gate.target,
+    owner: gate.owner,
+    gates: [...gate.gates],
+    description: gate.description,
+    met: gate.met,
+  }));
+}
 
-  for (const source of sources) {
-    for (const tool of source.tools) {
-      if (!registry.has(tool.name)) {
-        const rawProperties =
-          tool.inputSchema.properties && typeof tool.inputSchema.properties === 'object'
-            ? (tool.inputSchema.properties as Record<string, unknown>)
-            : {};
-        const mutableProperties: Record<string, Record<string, unknown>> = {};
-        for (const [propKey, propSchema] of Object.entries(rawProperties)) {
-          if (propSchema && typeof propSchema === 'object') {
-            mutableProperties[propKey] = {
-              ...(propSchema as Record<string, unknown>),
-            };
-          }
-        }
-        const rawRequired = tool.inputSchema.required;
-        registry.set(tool.name, {
-          name: tool.name,
-          description: tool.description,
-          inputSchema: {
-            type: 'object',
-            properties: mutableProperties,
-            ...(Array.isArray(rawRequired)
-              ? {
-                  required: rawRequired.filter(
-                    (item): item is string => typeof item === 'string',
-                  ),
-                }
-              : {}),
-          },
-          ...(tool.annotations ? { annotations: { ...tool.annotations } } : {}),
-          targetEvent: source.targetEvent,
+export function resolveWorkflowToolsForState(
+  stateName: z.infer<typeof workflowStateNameSchema>,
+  language?: string,
+): Array<z.infer<typeof workflowToolDescriptorSchema>> {
+  const lang = normalizeLanguageKey(language);
+  const bindings = WORKFLOW_TOOL_BINDINGS_BY_STATE[stateName];
+  const descriptors: Array<z.infer<typeof workflowToolDescriptorSchema>> = [];
+
+  for (const binding of bindings) {
+    const sourceCatalog =
+      binding.domain === 'userData'
+        ? (DEFAULT_USER_DATA_TOOLS[lang] ?? DEFAULT_USER_DATA_TOOLS.es ?? [])
+        : binding.domain === 'navigation'
+          ? (DEFAULT_NAVIGATION_TOOLS[lang] ?? DEFAULT_NAVIGATION_TOOLS.es ?? [])
+          : (DEFAULT_PAGE_INTERACTION_TOOLS[lang] ?? DEFAULT_PAGE_INTERACTION_TOOLS.es ?? []);
+
+    const allowedNames = new Set<string>(binding.names);
+    for (const rawTool of sourceCatalog) {
+      if (allowedNames.has(rawTool.name)) {
+        descriptors.push({
+          name: rawTool.name,
+          targetEvent: binding.targetEvent,
+          description: rawTool.description,
+          inputSchema: { ...(rawTool.inputSchema as Record<string, unknown>) },
+          gateIds: [...binding.gateIds],
         });
       }
     }
   }
 
-  const resolved: WorkflowResolvedToolDescriptor[] = [];
-  const seen = new Set<string>();
-  for (const toolName of allowedToolNames) {
-    const descriptor = registry.get(toolName);
-    if (descriptor && !seen.has(toolName)) {
-      seen.add(toolName);
-      resolved.push(descriptor);
+  return descriptors;
+}
+
+export function createInitialWorkflowState(
+  input: Record<string, unknown> = {},
+  language?: string,
+): z.infer<typeof workflowStateSchema> {
+  const contract = WORKFLOW_STATE_CONTRACTS.speech;
+  return {
+    current: 'speech',
+    purpose: contract.purpose,
+    outputSpec: contract.outputSpec,
+    input: { ...input },
+    output: {},
+    gates: cloneDefaultGatesForState('speech'),
+    tools: resolveWorkflowToolsForState('speech', language),
+    gatesMet: [],
+    transition: null,
+  };
+}
+
+export function applyWorkflowStateUpdate(
+  currentState: z.infer<typeof workflowStateSchema>,
+  update: z.infer<typeof workflowStateUpdateSchema>,
+): z.infer<typeof workflowStateSchema> {
+  const mergedOutput = update.output
+    ? { ...currentState.output, ...update.output }
+    : { ...currentState.output };
+
+  return {
+    current: currentState.current,
+    purpose: currentState.purpose,
+    outputSpec: currentState.outputSpec,
+    input: { ...currentState.input },
+    output: mergedOutput,
+    gates: currentState.gates.map((gate) => ({
+      ...gate,
+      gates: [...gate.gates],
+    })),
+    tools: currentState.tools.map((tool) => ({ ...tool })),
+    gatesMet: update.gatesMet ? [...update.gatesMet] : [],
+    transition: update.transition ?? null,
+    updateSource: update.updateSource ?? 'llm',
+  };
+}
+
+export function transitionWorkflowState(
+  state: z.infer<typeof workflowStateSchema>,
+  language?: string,
+): z.infer<typeof workflowStateSchema> {
+  const markedIds = new Set(state.gatesMet);
+  const source = state.updateSource ?? 'llm';
+  const baseGates =
+    state.gates.length > 0
+      ? state.gates.map((gate) => ({
+          ...gate,
+          owner: gate.owner ?? 'llm',
+          gates: [...(gate.gates ?? [])],
+        }))
+      : cloneDefaultGatesForState(state.current);
+
+  const previouslyMetIds = new Set(
+    baseGates.filter((gate) => gate.met).map((gate) => gate.id),
+  );
+  const hasOutputData =
+    Object.keys(state.output).length > 0 || Object.keys(state.input).length > 0;
+
+  const updatedGates = baseGates.map((gate) => {
+    const requestedMark = markedIds.has(gate.id);
+    const ownerAllowed = source === 'system' || gate.owner === 'llm';
+    const prerequisitesMet =
+      source === 'system' ||
+      gate.gates.every((reqId) => previouslyMetIds.has(reqId));
+    const outputSatisfied =
+      source === 'system' ||
+      gate.id !== 'requirements_defined' ||
+      hasOutputData;
+    const canMarkNow =
+      requestedMark && ownerAllowed && prerequisitesMet && outputSatisfied;
+
+    return {
+      ...gate,
+      met: gate.met || canMarkNow,
+    };
+  });
+
+  const requestedTarget = state.transition;
+  const targetGates =
+    requestedTarget && requestedTarget !== state.current
+      ? updatedGates.filter((gate) => gate.target === requestedTarget)
+      : [];
+
+  const canTransition =
+    Boolean(requestedTarget) &&
+    requestedTarget !== state.current &&
+    targetGates.length > 0 &&
+    targetGates.every((gate) => gate.met);
+
+  const nextCurrent =
+    canTransition && requestedTarget ? requestedTarget : state.current;
+  const nextContract = WORKFLOW_STATE_CONTRACTS[nextCurrent];
+  const nextGates = canTransition
+    ? cloneDefaultGatesForState(nextCurrent)
+    : updatedGates;
+  const nextTools = resolveWorkflowToolsForState(nextCurrent, language);
+  const nextInput = canTransition
+    ? Object.keys(state.output).length > 0
+      ? { ...state.output }
+      : { ...state.input }
+    : { ...state.input };
+  const nextOutput = canTransition ? {} : { ...state.output };
+
+  return {
+    current: nextCurrent,
+    purpose: nextContract.purpose,
+    outputSpec: nextContract.outputSpec,
+    input: nextInput,
+    output: nextOutput,
+    gates: nextGates,
+    tools: nextTools,
+    gatesMet: [],
+    transition: null,
+    updateSource: undefined,
+  };
+}
+
+export function formatCompactWorkflowStatePrompt(
+  state: z.infer<typeof workflowStateSchema>,
+): string {
+  const hasInput = Object.keys(state.input).length > 0;
+  const hasOutput = Object.keys(state.output).length > 0;
+  const compactPayload = {
+    current: state.current,
+    purpose: state.purpose,
+    outputSpec: state.outputSpec,
+    ...(hasInput ? { input: state.input } : {}),
+    ...(hasOutput ? { output: state.output } : {}),
+    gates: state.gates.map((gate) => ({
+      id: gate.id,
+      target: gate.target,
+      owner: gate.owner,
+      ...(gate.gates.length > 0 ? { gates: gate.gates } : {}),
+      ...(gate.met ? {} : { description: gate.description }),
+      met: gate.met,
+    })),
+    tools: state.tools.map((tool) => tool.name),
+  };
+
+  return `[WORKFLOW_STATE]: ${JSON.stringify(compactPayload)}`;
+}
+
+function buildPromptSchemaTemplate(node: Record<string, unknown>): unknown {
+  const description = typeof node.description === 'string' ? node.description.trim() : '';
+  const enumValues = Array.isArray(node.enum)
+    ? node.enum.filter((v): v is string => typeof v === 'string')
+    : [];
+  let result: unknown = description || String(node.type ?? 'any');
+
+  if (node.properties && typeof node.properties === 'object') {
+    const obj: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(node.properties as Record<string, unknown>)) {
+      if (child && typeof child === 'object') {
+        obj[key] = buildPromptSchemaTemplate(child as Record<string, unknown>);
+      }
     }
+    result = obj;
+  } else if (node.items && typeof node.items === 'object' && !Array.isArray(node.items)) {
+    const itemsNode = node.items as Record<string, unknown>;
+    if (itemsNode.properties && typeof itemsNode.properties === 'object') {
+      result = [buildPromptSchemaTemplate(itemsNode)];
+    } else {
+      const itemEnum = Array.isArray(itemsNode.enum)
+        ? itemsNode.enum.filter((v): v is string => typeof v === 'string')
+        : [];
+      const enumHint = itemEnum.length > 0 ? `${itemEnum.join('|')}` : 'string';
+      result = description ? `[${enumHint}] - ${description}` : `[${enumHint}]`;
+    }
+  } else if (enumValues.length > 0) {
+    result = description ? `${enumValues.join('|')} - ${description}` : enumValues.join('|');
   }
 
-  return resolved;
+  return result;
 }
 
-export interface BuildWorkflowDispatchBundleParams {
-  stateName: z.infer<typeof workflowStateNameSchema>;
-  dispatchSignal: string;
-  language: string;
-  userText: string;
-  assistantOffer?: string;
-  sessionGoal?: string;
-  intentContext?: string;
-  requirements?: Record<string, unknown>;
-  navigationStatus: 'idle' | 'onsearch' | 'onpage';
-  needsFreshSearch: boolean;
-  onpageChoice?: 'new_tab' | 'replace' | 'filter' | null;
-  navUrl?: string;
-  openTabs?: Array<{ id?: number; title?: string; url?: string }>;
-  links?: ReadonlyArray<string>;
-  domTitle?: string;
-  domUrl?: string;
-  clickable?: ReadonlyArray<unknown>;
-  fillable?: ReadonlyArray<unknown>;
-  filters?: ReadonlyArray<unknown>;
-  tools: WorkflowResolvedToolDescriptor[];
-}
-
-export interface WorkflowDispatchBundleResult {
-  dispatch: {
-    signal: string;
-    payload: Record<string, unknown>;
-  };
-  turnContext: {
-    userText?: string;
-    goal?: string;
-    context?: string;
-    requirements?: Record<string, unknown>;
-    navigationStatus?: string;
-    needsFreshSearch?: boolean;
-  };
-}
-
-export function buildWorkflowDispatchBundle(
-  params: BuildWorkflowDispatchBundleParams,
-): WorkflowDispatchBundleResult | null {
-  let bundle: WorkflowDispatchBundleResult | null = null;
-  const {
-    stateName,
-    dispatchSignal,
-    language,
-    userText,
-    assistantOffer,
-    sessionGoal,
-    intentContext,
-    requirements,
-    navigationStatus,
-    needsFreshSearch,
-    onpageChoice,
-    navUrl,
-    openTabs,
-    links,
-    domTitle,
-    clickable,
-    fillable,
-    filters,
-    tools,
-  } = params;
-
-  const trimmedUser = userText.trim();
-  const isShortAffirmation =
-    Boolean(assistantOffer) &&
-    trimmedUser.split(/\s+/).length <= 3 &&
-    /^(s[ií]|vale|ok|perfecto|adelante|dale|hazlo|venga|claro|bueno)\b/i.test(trimmedUser);
-  const goal = isShortAffirmation
-    ? (assistantOffer ?? userText)
-    : sessionGoal?.trim() || userText;
-  const instruction = DEFAULT_WORKFLOW_DISPATCH_INSTRUCTIONS[stateName] ?? '';
-
-  if (stateName !== 'speak' && tools.length > 0) {
-    const cleanOpenTabs = openTabs?.map((t) => ({
-      ...(typeof t.id === 'number' ? { id: t.id } : {}),
-      ...(t.title ? { title: t.title } : {}),
-    }));
-    const contextSnapshot: Record<string, unknown> = {
-      ...(intentContext ? { intentContext } : {}),
-      ...(requirements && Object.keys(requirements).length > 0 ? { requirements } : {}),
-      ...(stateName === 'navigate'
-        ? {
-            navigationStatus,
-            ...(needsFreshSearch ? { needsFreshSearch: true } : {}),
-            ...(onpageChoice === 'new_tab' || onpageChoice === 'replace'
-              ? { searchTabMode: onpageChoice }
-              : {}),
-            ...(cleanOpenTabs && cleanOpenTabs.length > 0 ? { openTabs: cleanOpenTabs } : {}),
-          }
-        : {}),
-      ...(stateName === 'interaction'
-        ? {
-            navigationStatus,
-            ...(domTitle ? { title: domTitle } : {}),
-            ...(links?.length ? { links: links.slice(0, 12) } : {}),
-            ...(clickable?.length ? { clickable: clickable.slice(0, 12) } : {}),
-            ...(fillable?.length ? { fillable: fillable.slice(0, 8) } : {}),
-            ...(filters?.length ? { filters: filters.slice(0, 8) } : {}),
-          }
-        : {}),
-    };
-
-    bundle = {
-      dispatch: {
-        signal: dispatchSignal,
-        payload: {
-          language,
-          workflowState: stateName,
-          ...(instruction ? { instruction } : {}),
-          userText,
-          goal,
-          context: contextSnapshot,
-          tools,
-        },
-      },
-      turnContext: {
-        userText,
-        goal,
-        ...(intentContext ? { context: intentContext } : {}),
-        ...(requirements && Object.keys(requirements).length > 0 ? { requirements } : {}),
-        navigationStatus,
-        ...(needsFreshSearch ? { needsFreshSearch: true } : {}),
-        ...(navUrl ? { currentUrl: navUrl } : {}),
-      },
-    };
-  }
-
-  return bundle;
+export function formatZodSchemaDescriptionsForPrompt(
+  schema: z.ZodType,
+  title: string,
+): string {
+  const rawJsonSchema = z.toJSONSchema(schema) as Record<string, unknown>;
+  const rootDescription =
+    typeof rawJsonSchema.description === 'string' ? rawJsonSchema.description.trim() : '';
+  const template = buildPromptSchemaTemplate(rawJsonSchema);
+  const header = rootDescription ? `${title} (${rootDescription}):` : `${title}:`;
+  return `${header}\n${JSON.stringify(template, null, 2)}`;
 }
