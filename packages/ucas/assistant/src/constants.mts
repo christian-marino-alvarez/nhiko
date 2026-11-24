@@ -122,6 +122,11 @@ export const NO_REPEATED_GREETING_RULE =
 export const PIP_OPEN_TRANSITION_SPEECH =
   'Ya estamos en la ventana flotante. Dime qué piso buscas, qué ofertas quieres comparar o si necesitas una tasación o hipoteca.';
 
+export const USER_DATA_SNAPSHOT_EVENT = 'user-data.snapshot';
+
+export const SAVED_STORAGE_HINT =
+  'Saved user data exists in storage; set purpose="get_requirements" to consult via Dispatcher if needed.';
+
 export const DEFAULT_ASSISTANT_BODY = {
   status: AssistantStatus.WAITING,
   listenLanguage: DEFAULT_LANGUAGE,

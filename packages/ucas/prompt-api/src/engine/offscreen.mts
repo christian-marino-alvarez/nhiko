@@ -52,6 +52,11 @@ import type {
 } from '../types.mjs';
 
 const IN_FLIGHT_APPENDS = new WeakMap<OffscreenPromptApiUca, Promise<void>>();
+const QUEUED_APPEND_RESOLVERS = new WeakMap<PromptApiAppendPayload, () => void>();
+const APPEND_CONTROLLERS = new WeakMap<
+  OffscreenPromptApiUca,
+  ReadableStreamDefaultController<PromptApiAppendPayload>
+>();
 
 function sanitizeConversationalUrls(text: string): string {
   return text.replace(/https?:\/\/(?:www\.)?([^\s/"')]+)\S*/gi, '$1');
@@ -220,25 +225,29 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   }
 
   private initAppendQueuePipeline(): void {
-    if (!this.body?.appendStreamController) {
+    if (!APPEND_CONTROLLERS.has(this)) {
       let streamController: ReadableStreamDefaultController<PromptApiAppendPayload> | null = null;
       const inputStream = new ReadableStream<PromptApiAppendPayload>({
         start: (controller) => {
           streamController = controller;
         },
         cancel: () => {
-          this.updateDisposition({ appendStreamController: null });
+          APPEND_CONTROLLERS.delete(this);
         },
       });
 
+      if (streamController) {
+        APPEND_CONTROLLERS.set(this, streamController);
+      }
       this.updateDisposition({
-        appendStreamController: streamController,
         streamIdleResolvers: this.body?.streamIdleResolvers ?? [],
       });
 
       const dedupAndValidateTransform = new TransformStream<PromptApiAppendPayload, PromptApiAppendPayload>({
         transform: async (payload, controller) => {
+          const resolveQueued = QUEUED_APPEND_RESOLVERS.get(payload);
           const content = typeof payload?.content === 'string' ? payload.content.trim() : '';
+          let forwarded = false;
           if (content) {
             const key = `${payload.role ?? 'user'}:${content}`;
             if (key === this.body?.lastAppendKey) {
@@ -247,16 +256,29 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
               await this.waitUntilSessionCanAppend();
               if (this.body?.activeSession) {
                 this.updateDisposition({ lastAppendKey: key });
-                controller.enqueue({ ...payload, content });
+                const nextPayload: PromptApiAppendPayload = { ...payload, content };
+                if (resolveQueued) {
+                  QUEUED_APPEND_RESOLVERS.set(nextPayload, resolveQueued);
+                }
+                controller.enqueue(nextPayload);
+                forwarded = true;
               }
             }
+          }
+          if (!forwarded) {
+            resolveQueued?.();
           }
         },
       });
 
       const appendSink = new WritableStream<PromptApiAppendPayload>({
         write: async (payload) => {
-          await this.executePromptAppend(payload);
+          const resolveQueued = QUEUED_APPEND_RESOLVERS.get(payload);
+          try {
+            await this.executePromptAppend(payload);
+          } finally {
+            resolveQueued?.();
+          }
         },
       });
 
@@ -270,26 +292,49 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   }
 
   private closeAppendQueuePipeline(): void {
-    const controller = this.body?.appendStreamController;
+    const controller = APPEND_CONTROLLERS.get(this);
     if (controller) {
       try {
         controller.close();
       } catch {
         // Ignorar si ya está cerrado
       }
-      this.updateDisposition({ appendStreamController: null });
+      APPEND_CONTROLLERS.delete(this);
     }
     this.notifyStreamIdle();
   }
 
   private enqueueAppendRequest(payload: PromptApiAppendPayload): void {
-    if (!this.body?.appendStreamController) {
+    if (!APPEND_CONTROLLERS.has(this)) {
       this.initAppendQueuePipeline();
     }
+    const controller = APPEND_CONTROLLERS.get(this);
+    const queuedPayload: PromptApiAppendPayload = { ...payload };
+    let resolveQueued: () => void = () => {};
+    const queuedPromise = new Promise<void>((resolve) => {
+      resolveQueued = resolve;
+    });
+    const prevAppend = IN_FLIGHT_APPENDS.get(this);
+    const chainedAppend = (prevAppend ? prevAppend.catch(() => {}) : Promise.resolve())
+      .then(() => queuedPromise)
+      .finally(() => {
+        if (IN_FLIGHT_APPENDS.get(this) === chainedAppend) {
+          IN_FLIGHT_APPENDS.delete(this);
+        }
+      });
+    IN_FLIGHT_APPENDS.set(this, chainedAppend);
+    QUEUED_APPEND_RESOLVERS.set(queuedPayload, resolveQueued);
+
     try {
-      this.body?.appendStreamController?.enqueue(payload);
+      if (controller) {
+        controller.enqueue(queuedPayload);
+      } else {
+        console.warn('[OffscreenPromptApi] ⚠️ appendStreamController no disponible al encolar');
+        resolveQueued();
+      }
     } catch (err) {
       console.warn('[OffscreenPromptApi] ⚠️ No se pudo encolar petición de append:', err);
+      resolveQueued();
     }
   }
 
@@ -1153,45 +1198,32 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   }
 
   private async executePromptAppend(payload: PromptApiAppendPayload): Promise<void> {
-    const prevAppend = IN_FLIGHT_APPENDS.get(this);
-    if (prevAppend) {
-      await prevAppend.catch(() => {});
-    }
     const cleanContent = sanitizeConversationalUrls(payload.content).trim() || payload.content;
-    const appendOp = (async () => {
-      try {
-        this.assertActiveSession();
+    try {
+      this.assertActiveSession();
 
-        console.log('[OffscreenPromptApi] ➕ session.append con contenido:', cleanContent);
-        if (typeof this.body?.activeSession?.append === 'function') {
-          try {
-            await this.body.activeSession.append([
-              { role: payload.role ?? 'user', content: cleanContent },
-            ]);
-          } catch {
-            await this.body.activeSession.append({
-              role: payload.role ?? 'user',
-              content: cleanContent,
-            });
-          }
-          this.emitQuotaSnapshot(false);
+      console.log('[OffscreenPromptApi] ➕ session.append con contenido:', cleanContent);
+      if (typeof this.body?.activeSession?.append === 'function') {
+        try {
+          await this.body.activeSession.append([
+            { role: payload.role ?? 'user', content: cleanContent },
+          ]);
+        } catch {
+          await this.body.activeSession.append({
+            role: payload.role ?? 'user',
+            content: cleanContent,
+          });
         }
-      } catch (err: any) {
-        console.warn('[OffscreenPromptApi] Error ejecutando append en session:', err);
-        this.publishError({
-          operation: 'append',
-          message: err?.message ?? 'Fallo en append de session',
-          code: 'SESSION_APPEND_FAILED',
-        });
+        this.emitQuotaSnapshot(false);
       }
-    })();
-    const trackedAppend = appendOp.finally(() => {
-      if (IN_FLIGHT_APPENDS.get(this) === trackedAppend) {
-        IN_FLIGHT_APPENDS.delete(this);
-      }
-    });
-    IN_FLIGHT_APPENDS.set(this, trackedAppend);
-    await trackedAppend;
+    } catch (err: any) {
+      console.warn('[OffscreenPromptApi] Error ejecutando append en session:', err);
+      this.publishError({
+        operation: 'append',
+        message: err?.message ?? 'Fallo en append de session',
+        code: 'SESSION_APPEND_FAILED',
+      });
+    }
   }
 
   private async recoverStreamReaderAfterFailure(

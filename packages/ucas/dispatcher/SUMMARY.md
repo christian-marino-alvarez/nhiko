@@ -8,7 +8,7 @@
 - **Catalogs**:
   - `Communication` (`@nhiko/capability-communication/engine/offscreen`)
   - `OffscreenLlmUca` (`@nhiko/uca-llm/engine/offscreen`)
-- **AIM**: Closed-loop WebMCP tool executor UCA innervated by `@nhiko/uca-assistant`. Receives `{ purpose, context: { context, state, tools } }`, constructs valid WebMCP tool calls `{ tool, args }` via `OffscreenLlmUca` (`intent: 'tooling'`), publishes `*.call` commands (`user-data.call`, `navigation.call`, `page-interaction.call`) via `Communication`, inspects newly loaded pages on `navigation.changed`, and returns structured execution outcomes (`dispatcher.completed`, `dispatcher.failed`, `dispatcher.page-changed`) back to `Assistant`.
+- **AIM**: Stateless closed-loop WebMCP tool executor UCA innervated by `@nhiko/uca-assistant`. Receives `{ purpose, context: { context, state, tools } }`, builds a compact token-efficient prompt with `RESPONSE_SCHEMA` (derived via `formatZodSchemaDescriptionsForPrompt`), nested `key: describe` `AVAILABLE_TOOLS` (via `formatJsonSchemaTemplateForPrompt`), compact `CONTEXT`, and `PURPOSE`, and always sends `responseConstraint` (`responseJsonSchema`) via `OffscreenLlmUca` (`intent: 'tooling'`, `useFreshClone: true`). Publishes `*.call` commands (`user-data.call`, `navigation.call`, `page-interaction.call`) via `Communication`, inspects newly loaded pages on `navigation.changed`, and returns structured execution outcomes (`dispatcher.completed`, `dispatcher.failed`, `dispatcher.page-changed`) back to `Assistant`.
 
 ## Signal Contract (`SignalType`)
 ### Inputs:

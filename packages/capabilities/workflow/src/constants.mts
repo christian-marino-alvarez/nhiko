@@ -37,9 +37,9 @@ export const WORKFLOW_TARGET_EVENTS = {
 export const WORKFLOW_STATE_CONTRACTS = {
   speech: {
     purpose:
-      'Collect housing search requirements from the user, save them to storage via WebMCP tools, and obtain explicit confirmation before browsing.',
+      'Build on any already saved or stated requirements in input/output (never restart from scratch or re-ask known criteria); collect or update only missing/changed housing requirements, save them via WebMCP tools, and obtain explicit confirmation before browsing.',
     outputSpec:
-      'Structured housing requirements (zones, propertyTypes, operation, buildingType, budget, rooms, features) saved and confirmed.',
+      'Plain-text summary of all known and updated housing requirements (zones, propertyTypes, operation, buildingType, budget, rooms, features) for Dispatcher.',
   },
   navigate: {
     purpose:

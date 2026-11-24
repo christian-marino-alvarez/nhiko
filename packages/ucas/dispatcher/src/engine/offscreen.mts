@@ -147,11 +147,6 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
       const payload = parsed.data;
       const prompt = buildDispatcherInferencePrompt(payload);
       const responseConstraint = buildDispatcherToolCallJsonSchema(payload.context.tools);
-      const tools = payload.context.tools.map((tool) => ({
-        name: tool.name,
-        description: tool.description,
-        inputSchema: tool.inputSchema,
-      }));
       console.info(
         '[OffscreenDispatcher] 📥 dispatch context:',
         JSON.stringify({
@@ -169,7 +164,6 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
           intent: LlmIntent.TOOLING,
           systemInstruction: DISPATCHER_SYSTEM_INSTRUCTION,
           language: payload.language,
-          tools,
           useFreshClone: true,
           omitResponseConstraintInput: true,
           responseConstraint,

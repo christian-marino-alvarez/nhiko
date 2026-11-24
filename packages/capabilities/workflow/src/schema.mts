@@ -310,7 +310,9 @@ export function formatCompactWorkflowStatePrompt(
   return `[WORKFLOW_STATE]: ${JSON.stringify(compactPayload)}`;
 }
 
-function buildPromptSchemaTemplate(node: Record<string, unknown>): unknown {
+export function formatJsonSchemaTemplateForPrompt(
+  node: Record<string, unknown>,
+): unknown {
   const description = typeof node.description === 'string' ? node.description.trim() : '';
   const enumValues = Array.isArray(node.enum)
     ? node.enum.filter((v): v is string => typeof v === 'string')
@@ -321,20 +323,21 @@ function buildPromptSchemaTemplate(node: Record<string, unknown>): unknown {
     const obj: Record<string, unknown> = {};
     for (const [key, child] of Object.entries(node.properties as Record<string, unknown>)) {
       if (child && typeof child === 'object') {
-        obj[key] = buildPromptSchemaTemplate(child as Record<string, unknown>);
+        obj[key] = formatJsonSchemaTemplateForPrompt(child as Record<string, unknown>);
       }
     }
     result = obj;
   } else if (node.items && typeof node.items === 'object' && !Array.isArray(node.items)) {
     const itemsNode = node.items as Record<string, unknown>;
     if (itemsNode.properties && typeof itemsNode.properties === 'object') {
-      result = [buildPromptSchemaTemplate(itemsNode)];
+      result = [formatJsonSchemaTemplateForPrompt(itemsNode)];
     } else {
       const itemEnum = Array.isArray(itemsNode.enum)
         ? itemsNode.enum.filter((v): v is string => typeof v === 'string')
         : [];
-      const enumHint = itemEnum.length > 0 ? `${itemEnum.join('|')}` : 'string';
-      result = description ? `[${enumHint}] - ${description}` : `[${enumHint}]`;
+      const itemHint =
+        itemEnum.length > 0 ? itemEnum.join('|') : String(itemsNode.type ?? 'string');
+      result = description ? `[${itemHint}] - ${description}` : `[${itemHint}]`;
     }
   } else if (enumValues.length > 0) {
     result = description ? `${enumValues.join('|')} - ${description}` : enumValues.join('|');
@@ -350,7 +353,7 @@ export function formatZodSchemaDescriptionsForPrompt(
   const rawJsonSchema = z.toJSONSchema(schema) as Record<string, unknown>;
   const rootDescription =
     typeof rawJsonSchema.description === 'string' ? rawJsonSchema.description.trim() : '';
-  const template = buildPromptSchemaTemplate(rawJsonSchema);
+  const template = formatJsonSchemaTemplateForPrompt(rawJsonSchema);
   const header = rootDescription ? `${title} (${rootDescription}):` : `${title}:`;
   return `${header}\n${JSON.stringify(template, null, 2)}`;
 }

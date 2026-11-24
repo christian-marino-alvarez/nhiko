@@ -135,6 +135,7 @@ export interface AssistantBody {
   listenedTranscript?: string;
   suitability?: AssistantSuitabilityResult;
   hasIntroduced?: boolean;
+  hasSavedUserData?: boolean;
   interrupted?: boolean;
   isUserSpeaking?: boolean;
   lastUserVoiceAt?: number;

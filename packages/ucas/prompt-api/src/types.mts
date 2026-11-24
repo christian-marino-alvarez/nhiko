@@ -36,7 +36,6 @@ export interface PromptApiBody {
   bridgeRequestId?: number;
   pendingBridgeRequest?: PromptApiBridgeRequest;
   activeAbortController?: AbortController | null;
-  appendStreamController?: ReadableStreamDefaultController<PromptApiAppendPayload> | null;
   lastAppendKey?: string | null;
   isStreamingActive?: boolean;
   isCreatingSession?: boolean;

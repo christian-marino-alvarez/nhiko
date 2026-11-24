@@ -73,7 +73,9 @@ import {
   DEFAULT_ASSISTANT_TOP_K,
   DEFAULT_LANGUAGE,
   PIP_OPEN_TRANSITION_SPEECH,
+  SAVED_STORAGE_HINT,
   SignalType,
+  USER_DATA_SNAPSHOT_EVENT,
   TURN_INFERENCE_MARKER,
 } from '../constants.mjs';
 import {
@@ -568,7 +570,16 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         dialogs: this.getSessionDialogs(),
       });
       const initialWorkflow =
-        this.body?.workflowState ?? createInitialWorkflowState({}, lang);
+        this.body?.workflowState ??
+        createInitialWorkflowState(
+          this.body?.hasSavedUserData
+            ? {
+                savedStorageAvailable: true,
+                savedStorageHint: SAVED_STORAGE_HINT,
+              }
+            : {},
+          lang,
+        );
       const nextSession = this.resolveUpdatedAssistantSession({
         status: initialWorkflow.current,
         workflow: initialWorkflow,
@@ -631,6 +642,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     this.handleStorageListen(signal as Signal<AssistantListenPayload>);
     this.handleStorageThink(signal as Signal<AssistantThinkPayload>);
     this.handleStorageSpeak(signal as Signal<AssistantSpeakPayload>);
+    this.handleStorageUserDataSnapshot(signal);
   }
 
   @onStorageChanged(SignalType.CHECK_SUITABILITY)
@@ -681,6 +693,47 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   @onStorageChanged<AssistantSpeakPayload>(SignalType.SPEAK)
   private handleStorageSpeak(signal: Signal<AssistantSpeakPayload>): void {
     this.handleSpeak({ ...signal, value: signal.value });
+  }
+
+  @onStorageChanged(USER_DATA_SNAPSHOT_EVENT)
+  private handleStorageUserDataSnapshot(signal: Signal): void {
+    const snap = signal.value as Record<string, unknown> | undefined;
+    if (snap && typeof snap === 'object') {
+      const req = snap.requirements as Record<string, unknown> | undefined;
+      const hasSavedRequirements = Boolean(
+        req &&
+          typeof req === 'object' &&
+          Object.keys(req).some((k) => {
+            const val = req[k];
+            return Array.isArray(val) ? val.length > 0 : Boolean(val);
+          }),
+      );
+      const counts = snap.counts as Record<string, number> | undefined;
+      const hasAnySavedData =
+        hasSavedRequirements ||
+        Boolean(
+          counts &&
+            ((counts.properties ?? 0) > 0 ||
+              (counts.appointments ?? 0) > 0 ||
+              (counts.favoritePages ?? 0) > 0),
+        );
+      const currentWorkflow = this.getActiveWorkflowState();
+      this.updateDisposition({
+        hasSavedUserData: hasAnySavedData,
+        workflowState: {
+          ...currentWorkflow,
+          input: {
+            ...currentWorkflow.input,
+            ...(hasAnySavedData
+              ? {
+                  savedStorageAvailable: true,
+                  savedStorageHint: SAVED_STORAGE_HINT,
+                }
+              : {}),
+          },
+        },
+      });
+    }
   }
 
   protected override resolveEffectiveSystemInstruction(): string {
@@ -977,17 +1030,36 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
       switch (completed.state.current) {
         case 'speech': {
-          const nextInput = applyWorkflowStateUpdate(currentWorkflow, {
-            gatesMet: ['requirements_defined', 'requirements_saved'],
-            updateSource: 'system',
-          });
-          this.updateDisposition({
-            previousWorkflowStateName: currentWorkflow.current,
-            pendingTurnPurpose: null,
-            pendingTurnGatesMet: [],
-            pendingWorkflowTransitionPayload: nextInput,
-            workflowTransitionEventId: (this.body?.workflowTransitionEventId ?? 0) + 1,
-          });
+          if (completed.tool === 'save_requirements') {
+            const nextInput = applyWorkflowStateUpdate(currentWorkflow, {
+              gatesMet: ['requirements_defined', 'requirements_saved'],
+              updateSource: 'system',
+            });
+            this.updateDisposition({
+              previousWorkflowStateName: currentWorkflow.current,
+              pendingTurnPurpose: null,
+              pendingTurnGatesMet: [],
+              pendingWorkflowTransitionPayload: nextInput,
+              workflowTransitionEventId: (this.body?.workflowTransitionEventId ?? 0) + 1,
+            });
+          } else if (completed.tool === 'get_requirements' && completed.summary?.trim()) {
+            const summaryText = completed.summary.trim();
+            const prompt = `[WORKFLOW_STATE]: {"current":"speech"}\n[SAVED_USER_DATA]:\n${summaryText}\n${TURN_INFERENCE_MARKER}`;
+            this.updateDisposition({
+              workflowState: {
+                ...currentWorkflow,
+                input: {
+                  ...currentWorkflow.input,
+                  savedStorageAvailable: true,
+                  savedRequirements: summaryText,
+                },
+              },
+              status: 'thinking',
+              activeExpectIntent: false,
+              thoughtPrompt: prompt,
+              thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+            });
+          }
           break;
         }
         case 'analyze': {

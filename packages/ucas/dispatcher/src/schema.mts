@@ -1,9 +1,30 @@
 import { z } from 'zod';
 import {
+  formatJsonSchemaTemplateForPrompt,
+  formatZodSchemaDescriptionsForPrompt,
   workflowStateSchema,
   workflowToolDescriptorSchema,
 } from '@nhiko/capability-workflow/schema';
 import { PAGE_NAVIGATION_TOOL_NAMES } from './constants.mjs';
+
+export const dispatcherToolCallResponseSchema = z
+  .object({
+    tool: z
+      .string()
+      .describe('Exact tool name from AVAILABLE_TOOLS that satisfies PURPOSE.'),
+    args: z
+      .record(z.string(), z.unknown())
+      .describe(
+        'Arguments for the chosen tool matching its args template. Include ONLY values explicitly present in CONTEXT; omit unstated optional fields.',
+      ),
+  })
+  .describe('Raw JSON object (no markdown fences) for a single WebMCP tool call.');
+
+export const DISPATCHER_RESPONSE_SCHEMA_PROMPT_BLOCK =
+  formatZodSchemaDescriptionsForPrompt(
+    dispatcherToolCallResponseSchema,
+    'RESPONSE_SCHEMA',
+  );
 
 export const dispatcherContextBundleSchema = z.object({
   context: z.record(z.string(), z.unknown()),
@@ -138,29 +159,47 @@ export function buildDispatcherToolCallJsonSchema(
 export function buildDispatcherInferencePrompt(
   payload: z.infer<typeof dispatcherDispatchPayloadSchema>,
 ): string {
-  const toolsBlock = payload.context.tools
-    .map((tool) =>
-      JSON.stringify({
-        name: tool.name,
-        description: tool.description,
-        parameters: tool.inputSchema,
-      }),
-    )
-    .join('\n');
+  const toolsTemplate: Record<string, unknown> = {};
+  for (const tool of payload.context.tools) {
+    const rawSchema = (tool.inputSchema ?? {}) as Record<string, unknown>;
+    const hasProps =
+      rawSchema.properties &&
+      typeof rawSchema.properties === 'object' &&
+      Object.keys(rawSchema.properties as Record<string, unknown>).length > 0;
+    toolsTemplate[tool.name] = {
+      description: tool.description,
+      args: hasProps ? formatJsonSchemaTemplateForPrompt(rawSchema) : {},
+    };
+  }
 
-  const compactState = {
-    current: payload.context.state.current,
-    purpose: payload.context.state.purpose,
-    outputSpec: payload.context.state.outputSpec,
-    input: payload.context.state.input,
-    output: payload.context.state.output,
-    gates: payload.context.state.gates,
+  const state = payload.context.state;
+  const compactContext: Record<string, unknown> = {
+    state: state.current,
   };
+  if (Object.keys(state.input).length > 0) {
+    compactContext.input = state.input;
+  }
+  if (Object.keys(state.output).length > 0) {
+    compactContext.output = state.output;
+  }
+  for (const [key, value] of Object.entries(payload.context.context)) {
+    if (
+      key !== 'input' &&
+      key !== 'output' &&
+      key !== 'state' &&
+      value !== undefined &&
+      value !== null &&
+      (typeof value !== 'object' || Object.keys(value as Record<string, unknown>).length > 0)
+    ) {
+      compactContext[key] = value;
+    }
+  }
 
   return [
+    DISPATCHER_RESPONSE_SCHEMA_PROMPT_BLOCK,
+    `AVAILABLE_TOOLS:\n${JSON.stringify(toolsTemplate, null, 2)}`,
+    `CONTEXT: ${JSON.stringify(compactContext)}`,
     `PURPOSE: ${payload.purpose}`,
-    `WORKFLOW_STATE: ${JSON.stringify(compactState)}`,
-    `AVAILABLE_TOOLS:\n${toolsBlock}`,
   ].join('\n\n');
 }
 
@@ -186,11 +225,23 @@ export function parseSelectedToolCall(
         name?: string;
         args?: Record<string, unknown>;
         arguments?: Record<string, unknown>;
+        parameters?: Record<string, unknown>;
       };
       const candidateName = (parsed.tool ?? parsed.name ?? '').trim();
       const descriptor = tools.find((item) => item.name === candidateName);
       if (descriptor) {
-        const rawArgs = (parsed.args ?? parsed.arguments ?? {}) as Record<string, unknown>;
+        const fallbackParams = parsed.parameters;
+        const unwrappedParams =
+          fallbackParams &&
+          typeof fallbackParams.properties === 'object' &&
+          fallbackParams.properties !== null &&
+          !Array.isArray(fallbackParams.properties)
+            ? (fallbackParams.properties as Record<string, unknown>)
+            : fallbackParams;
+        const rawArgs = (parsed.args ?? parsed.arguments ?? unwrappedParams ?? {}) as Record<
+          string,
+          unknown
+        >;
         const allowedProps = new Set(
           Object.keys((descriptor.inputSchema?.properties ?? {}) as Record<string, unknown>),
         );

@@ -38,7 +38,7 @@ export const DOMAIN_STORAGE_EVENTS = {
 } as const;
 
 export const DISPATCHER_SYSTEM_INSTRUCTION =
-  'You are a deterministic WebMCP tool call builder. Given PURPOSE, WORKFLOW_STATE, CONTEXT, and AVAILABLE_TOOLS, select the single most appropriate tool from AVAILABLE_TOOLS and construct valid JSON arguments strictly matching its inputSchema. Never invent URLs or unsupported parameters.';
+  'Stateless WebMCP tool call builder. Return ONLY a raw JSON object matching RESPONSE_SCHEMA: {"tool":"<name>","args":{...}}. Select the single best tool from AVAILABLE_TOOLS for PURPOSE using CONTEXT. Include ONLY args explicitly present in CONTEXT; omit unknown optional fields and never invent URLs or default numbers (e.g. 0, 1000000).';
 
 export const PAGE_NAVIGATION_TOOL_NAMES = [
   'search',
