@@ -537,21 +537,28 @@ class TurnAccumulatorTransformer implements Transformer<CleanSegmentEvent, Trans
       } else {
         this.deferredSealPending = false;
         if (candidate.length > 0) {
-          console.log(
-            `[HearingUca] ⚡ Silencio conversacional confirmado. Sellando turno (${candidate.length} caracteres)...`
-          );
-          this.lastFinalized = candidate.toLowerCase();
-          this.emit({
-            delta: this.preview,
-            accumulated: candidate,
-            preview: '',
-            isFinal: true,
-            timestamp: Date.now(),
-          });
-          this.accumulated = '';
-          this.preview = '';
-          this.promotedWords = [];
-          this.options.onTurnSealed(candidate);
+          const hasAlphanumeric = /[\p{L}\p{N}]/u.test(candidate);
+          if (hasAlphanumeric) {
+            console.log(
+              `[HearingUca] ⚡ Silencio conversacional confirmado. Sellando turno (${candidate.length} caracteres)...`
+            );
+            this.lastFinalized = candidate.toLowerCase();
+            this.emit({
+              delta: this.preview,
+              accumulated: candidate,
+              preview: '',
+              isFinal: true,
+              timestamp: Date.now(),
+            });
+            this.accumulated = '';
+            this.preview = '';
+            this.promotedWords = [];
+            this.options.onTurnSealed(candidate);
+          } else {
+            this.accumulated = '';
+            this.preview = '';
+            this.promotedWords = [];
+          }
         }
         this.silenceTimer = null;
         this.silenceTimerStartTime = 0;

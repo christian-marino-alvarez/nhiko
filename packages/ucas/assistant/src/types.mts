@@ -154,8 +154,7 @@ export interface AssistantBody {
   progressResult?: AssistantProgressResult;
   workflowState?: WorkflowState;
   previousWorkflowStateName?: WorkflowStateName;
-  pendingTurnPurpose?: string | null;
-  pendingTurnGatesMet?: string[];
+  pendingTurnTools?: string[] | null;
   workflowTransitionEventId?: number;
   pendingWorkflowTransitionPayload?: WorkflowState | null;
   workflowResetEventId?: number;

@@ -36,7 +36,9 @@ import { OffscreenWorkflow } from '@nhiko/capability-workflow/engine/offscreen';
 import {
   applyWorkflowStateUpdate,
   createInitialWorkflowState,
+  evaluateSpeechMinimumRequirements,
   formatCompactWorkflowStatePrompt,
+  transitionWorkflowState,
   workflowStateSchema,
 } from '@nhiko/capability-workflow/schema';
 import type { WorkflowState } from '@nhiko/capability-workflow/types';
@@ -724,6 +726,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           ...currentWorkflow,
           input: {
             ...currentWorkflow.input,
+            ...(hasSavedRequirements && req ? { requirements: req } : {}),
             ...(hasAnySavedData
               ? {
                   savedStorageAvailable: true,
@@ -809,8 +812,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       this.updateDisposition({
         status: 'listening',
         interrupted: true,
-        pendingTurnPurpose: null,
-        pendingTurnGatesMet: [],
+        pendingTurnTools: null,
         hearingTurnResetToken: (this.body?.hearingTurnResetToken ?? 0) + 1,
         pendingAppendPayload: {
           content: BARGE_IN_INTERRUPTION_DIRECTIVE,
@@ -907,28 +909,28 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
             Object.keys(rawOutput).length > 0
           ? (rawOutput as Record<string, unknown>)
           : undefined;
+    const requestedTools = Array.isArray(stateUpdate?.tools)
+      ? stateUpdate.tools.map((t) => t.trim()).filter((t) => t.length > 0)
+      : [];
     const currentWorkflow = this.getActiveWorkflowState();
     const hasChanges = Boolean(
       stateUpdate &&
-        ((stateUpdate.gatesMet && stateUpdate.gatesMet.length > 0) ||
-          (stateUpdate.transition && stateUpdate.transition !== currentWorkflow.current) ||
-          Boolean(stateUpdate.purpose?.trim()) ||
+        ((stateUpdate.transitionTo && stateUpdate.transitionTo !== currentWorkflow.current) ||
+          requestedTools.length > 0 ||
           structuredOutput),
     );
 
     if (hasChanges && stateUpdate && !this.body?.interrupted && this.body?.isExploring) {
       const nextInput = applyWorkflowStateUpdate(currentWorkflow, {
-        gatesMet: stateUpdate.gatesMet,
-        transition: stateUpdate.transition,
-        purpose: stateUpdate.purpose,
+        transitionTo: stateUpdate.transitionTo,
+        tools: requestedTools,
         output: structuredOutput,
         updateSource: 'llm',
       });
 
       this.updateDisposition({
         previousWorkflowStateName: currentWorkflow.current,
-        pendingTurnPurpose: stateUpdate.purpose ?? null,
-        pendingTurnGatesMet: stateUpdate.gatesMet ?? [],
+        pendingTurnTools: requestedTools,
         pendingWorkflowTransitionPayload: nextInput,
         workflowTransitionEventId: (this.body?.workflowTransitionEventId ?? 0) + 1,
       });
@@ -941,47 +943,57 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       const nextState = parsed.data;
       const prevStateName = this.body?.previousWorkflowStateName ?? nextState.current;
       const transitioned = nextState.current !== prevStateName;
-      const purpose = this.body?.pendingTurnPurpose?.trim() ?? '';
-      const gatesMet = this.body?.pendingTurnGatesMet ?? [];
+      const validRequestedTools = nextState.requestedTools ?? [];
+      const rawTools = this.body?.pendingTurnTools ?? [];
+      const primaryTool = validRequestedTools[0] ?? '';
 
       const hasSpeechOutput = Object.keys(nextState.output ?? {}).length > 0;
       const outputChanged =
         hasSpeechOutput &&
         JSON.stringify(nextState.output) !== JSON.stringify(this.body?.workflowState?.output ?? {});
-      const isStateNamePlaceholder = ['speech', 'navigate', 'interaction', 'analyze', 'results'].includes(
-        purpose.toLowerCase(),
-      );
+      const speechMinComplete =
+        nextState.current === 'speech' &&
+        evaluateSpeechMinimumRequirements(nextState.input.requirements).complete;
+      const isRedundantSaveRequirements =
+        speechMinComplete &&
+        !outputChanged &&
+        primaryTool === 'save_requirements';
       const needsSpeechStorageDispatch =
         nextState.current === 'speech' &&
-        (gatesMet.includes('requirements_defined') ||
-          outputChanged ||
-          (Boolean(purpose) && !isStateNamePlaceholder));
+        !isRedundantSaveRequirements &&
+        (outputChanged || validRequestedTools.length > 0);
 
       const needsActiveStateDispatch =
         (nextState.current === 'navigate' ||
           nextState.current === 'interaction' ||
           nextState.current === 'analyze') &&
-        (transitioned || Boolean(purpose));
+        (transitioned || validRequestedTools.length > 0 || rawTools.length > 0);
 
-      const needsResultsDispatch = nextState.current === 'results' && Boolean(purpose);
+      const needsResultsDispatch =
+        nextState.current === 'results' && validRequestedTools.length > 0;
       const shouldDispatch =
         !this.body?.isPipClosed &&
         nextState.tools.length > 0 &&
         (needsSpeechStorageDispatch || needsActiveStateDispatch || needsResultsDispatch);
 
+      const effectivePurpose =
+        primaryTool ||
+        (nextState.current === 'speech' && outputChanged
+          ? 'save_requirements'
+          : nextState.objective);
+
       console.info(
         '[OffscreenAssistant] 🔄 workflow.state:',
         JSON.stringify({
           current: nextState.current,
-          purpose,
-          gatesMet,
+          tools: validRequestedTools,
+          purpose: effectivePurpose,
           shouldDispatch,
           output: nextState.output,
-          gates: nextState.gates.map((g) => ({ id: g.id, met: g.met })),
+          transitionTo: nextState.transitionTo,
+          gates: nextState.gates,
         }),
       );
-
-      const effectivePurpose = purpose || nextState.purpose;
 
       const nextSession = this.resolveUpdatedAssistantSession({
         status: nextState.current,
@@ -991,8 +1003,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       this.updateDisposition({
         workflowState: nextState,
         previousWorkflowStateName: nextState.current,
-        pendingTurnPurpose: null,
-        pendingTurnGatesMet: [],
+        pendingTurnTools: null,
         assistantSession: nextSession,
         ...(shouldDispatch
           ? {
@@ -1028,72 +1039,86 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     if (completed && !this.body?.isPipClosed) {
       const currentWorkflow = this.getActiveWorkflowState();
 
-      switch (completed.state.current) {
-        case 'speech': {
-          if (completed.tool === 'save_requirements') {
-            const nextInput = applyWorkflowStateUpdate(currentWorkflow, {
-              gatesMet: ['requirements_defined', 'requirements_saved'],
-              updateSource: 'system',
-            });
-            this.updateDisposition({
-              previousWorkflowStateName: currentWorkflow.current,
-              pendingTurnPurpose: null,
-              pendingTurnGatesMet: [],
-              pendingWorkflowTransitionPayload: nextInput,
-              workflowTransitionEventId: (this.body?.workflowTransitionEventId ?? 0) + 1,
-            });
-          } else if (completed.tool === 'get_requirements' && completed.summary?.trim()) {
-            const summaryText = completed.summary.trim();
-            const prompt = `[WORKFLOW_STATE]: {"current":"speech"}\n[SAVED_USER_DATA]:\n${summaryText}\n${TURN_INFERENCE_MARKER}`;
-            this.updateDisposition({
-              workflowState: {
-                ...currentWorkflow,
-                input: {
-                  ...currentWorkflow.input,
-                  savedStorageAvailable: true,
-                  savedRequirements: summaryText,
-                },
-              },
-              status: 'thinking',
-              activeExpectIntent: false,
-              thoughtPrompt: prompt,
-              thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
-            });
-          }
-          break;
-        }
-        case 'analyze': {
-          const nextInput = applyWorkflowStateUpdate(currentWorkflow, {
-            gatesMet: ['analysis_completed'],
-            transition: 'results',
-            updateSource: 'system',
-          });
-          const prompt = `[WORKFLOW_STATE]: {"current":"results"}\n[EXTRACTED_ANALYSIS_DATA]:\n${completed.summary}\n${TURN_INFERENCE_MARKER}`;
+      if (completed.tool === 'save_requirements') {
+        const resultData = completed.result?.data as
+          | { requirements?: Record<string, unknown> }
+          | undefined;
+        const savedRequirements =
+          resultData?.requirements ??
+          (completed.result?.requirements as Record<string, unknown> | undefined) ??
+          completed.args;
+        const prevRequirements =
+          currentWorkflow.input.requirements &&
+          typeof currentWorkflow.input.requirements === 'object'
+            ? (currentWorkflow.input.requirements as Record<string, unknown>)
+            : {};
+        const workflowWithSavedReqs = {
+          ...currentWorkflow,
+          input: {
+            ...currentWorkflow.input,
+            requirements: {
+              ...prevRequirements,
+              ...savedRequirements,
+            },
+          },
+        };
+        const nextInput = applyWorkflowStateUpdate(workflowWithSavedReqs, {
+          updateSource: 'system',
+        });
+        this.updateDisposition({
+          previousWorkflowStateName: currentWorkflow.current,
+          pendingTurnTools: null,
+          pendingWorkflowTransitionPayload: nextInput,
+          workflowTransitionEventId: (this.body?.workflowTransitionEventId ?? 0) + 1,
+        });
+      } else if (completed.tool === 'get_requirements' && completed.summary?.trim()) {
+        const summaryText = completed.summary.trim();
+        const updatedWorkflow = {
+          ...currentWorkflow,
+          input: {
+            ...currentWorkflow.input,
+            savedStorageAvailable: true,
+            savedRequirements: summaryText,
+          },
+        };
+        const prompt = `${formatCompactWorkflowStatePrompt(updatedWorkflow)}\n[SAVED_USER_DATA]:\n${summaryText}\n${TURN_INFERENCE_MARKER}`;
+        this.updateDisposition({
+          workflowState: updatedWorkflow,
+          status: 'thinking',
+          activeExpectIntent: false,
+          thoughtPrompt: prompt,
+          thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+        });
+      } else if (completed.state.current === 'analyze') {
+        const nextInput = applyWorkflowStateUpdate(currentWorkflow, {
+          transitionTo: 'results',
+          updateSource: 'system',
+        });
+        const previewResultsState = transitionWorkflowState(
+          nextInput,
+          this.body?.listenLanguage ?? DEFAULT_LANGUAGE,
+        );
+        const prompt = `${formatCompactWorkflowStatePrompt(previewResultsState)}\n[EXTRACTED_ANALYSIS_DATA]:\n${completed.summary}\n${TURN_INFERENCE_MARKER}`;
 
-          this.updateDisposition({
-            previousWorkflowStateName: 'results',
-            pendingTurnPurpose: null,
-            pendingTurnGatesMet: [],
-            pendingWorkflowTransitionPayload: nextInput,
-            workflowTransitionEventId: (this.body?.workflowTransitionEventId ?? 0) + 1,
-            status: 'thinking',
-            activeExpectIntent: false,
-            thoughtPrompt: prompt,
-            thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
-          });
-          break;
-        }
-        default: {
-          const prompt = `[WORKFLOW_STATE]: {"current":"${currentWorkflow.current}"}\n[TOOL_EXECUTION_SUCCESS]:\n${completed.summary}\n${TURN_INFERENCE_MARKER}`;
+        this.updateDisposition({
+          previousWorkflowStateName: 'results',
+          pendingTurnTools: null,
+          pendingWorkflowTransitionPayload: nextInput,
+          workflowTransitionEventId: (this.body?.workflowTransitionEventId ?? 0) + 1,
+          status: 'thinking',
+          activeExpectIntent: false,
+          thoughtPrompt: prompt,
+          thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+        });
+      } else if (completed.state.current !== 'speech') {
+        const prompt = `${formatCompactWorkflowStatePrompt(currentWorkflow)}\n[TOOL_EXECUTION_SUCCESS]:\n${completed.summary}\n${TURN_INFERENCE_MARKER}`;
 
-          this.updateDisposition({
-            status: 'thinking',
-            activeExpectIntent: false,
-            thoughtPrompt: prompt,
-            thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
-          });
-          break;
-        }
+        this.updateDisposition({
+          status: 'thinking',
+          activeExpectIntent: false,
+          thoughtPrompt: prompt,
+          thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+        });
       }
     }
   }
@@ -1102,27 +1127,31 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const page = signal?.value as DispatcherPageChangedResult | undefined;
     if (page && this.body?.isExploring && !this.body?.isPipClosed) {
       const currentWorkflow = this.getActiveWorkflowState();
-      const nextInput = applyWorkflowStateUpdate(currentWorkflow, {
-        gatesMet: ['navigation_triggered', 'user_requests_navigation'],
-        transition: 'navigate',
-        output: {
-          activePageTitle: page.title,
-        },
-        updateSource: 'system',
-      });
-      const prompt = `[WORKFLOW_STATE]: {"current":"navigate"}\n[NAVIGATION_PAGE_LOADED]:\n${page.summary}\n${TURN_INFERENCE_MARKER}`;
+      if (currentWorkflow.current !== 'speech') {
+        const nextInput = applyWorkflowStateUpdate(currentWorkflow, {
+          transitionTo: 'navigate',
+          output: {
+            activePageTitle: page.title,
+          },
+          updateSource: 'system',
+        });
+        const previewNavigateState = transitionWorkflowState(
+          nextInput,
+          this.body?.listenLanguage ?? DEFAULT_LANGUAGE,
+        );
+        const prompt = `${formatCompactWorkflowStatePrompt(previewNavigateState)}\n[NAVIGATION_PAGE_LOADED]:\n${page.summary}\n${TURN_INFERENCE_MARKER}`;
 
-      this.updateDisposition({
-        previousWorkflowStateName: 'navigate',
-        pendingTurnPurpose: null,
-        pendingTurnGatesMet: [],
-        pendingWorkflowTransitionPayload: nextInput,
-        workflowTransitionEventId: (this.body?.workflowTransitionEventId ?? 0) + 1,
-        status: 'thinking',
-        activeExpectIntent: false,
-        thoughtPrompt: prompt,
-        thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
-      });
+        this.updateDisposition({
+          previousWorkflowStateName: 'navigate',
+          pendingTurnTools: null,
+          pendingWorkflowTransitionPayload: nextInput,
+          workflowTransitionEventId: (this.body?.workflowTransitionEventId ?? 0) + 1,
+          status: 'thinking',
+          activeExpectIntent: false,
+          thoughtPrompt: prompt,
+          thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+        });
+      }
     }
   }
 
@@ -1130,14 +1159,33 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const failed = signal?.value as DispatcherFailedResult | undefined;
     if (failed && this.body?.isExploring && !this.body?.isPipClosed) {
       const currentWorkflow = this.getActiveWorkflowState();
-      const prompt = `[WORKFLOW_STATE]: {"current":"${currentWorkflow.current}"}\n[TOOL_EXECUTION_ERROR]: (${failed.operation}) ${failed.message}\n${TURN_INFERENCE_MARKER}`;
+      const isSpeaking = this.body?.status === 'speaking';
+      const isBackgroundSpeechSave =
+        currentWorkflow.current === 'speech' &&
+        (failed.purpose === 'save_requirements' || failed.tool === 'save_requirements');
 
-      this.updateDisposition({
-        status: 'thinking',
-        activeExpectIntent: false,
-        thoughtPrompt: prompt,
-        thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
-      });
+      if (isSpeaking || isBackgroundSpeechSave) {
+        console.warn(
+          `[OffscreenAssistant] ⚠️ Dispatcher falló en segundo plano (${failed.operation}); no interrumpo TTS activo:`,
+          failed.message,
+        );
+        this.updateDisposition({
+          pendingAppendPayload: {
+            content: `[TOOL_EXECUTION_ERROR]: (${failed.operation}) ${failed.message}`,
+            role: 'user',
+          },
+          appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
+        });
+      } else {
+        const prompt = `${formatCompactWorkflowStatePrompt(currentWorkflow)}\n[TOOL_EXECUTION_ERROR]: (${failed.operation}) ${failed.message}\n${TURN_INFERENCE_MARKER}`;
+
+        this.updateDisposition({
+          status: 'thinking',
+          activeExpectIntent: false,
+          thoughtPrompt: prompt,
+          thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+        });
+      }
     }
   }
 

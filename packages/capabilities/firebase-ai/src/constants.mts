@@ -2,7 +2,7 @@ export const FIREBASE_AI_CAPABILITY_ID = 'firebase-ai';
 export const OFFSCREEN_FIREBASE_AI_CAPABILITY_ID = 'offscreen-firebase-ai';
 export const DEFAULT_FIREBASE_APP_NAME = 'nhiko-firebase-ai';
 
-export const DEFAULT_FIREBASE_CLOUD_MODEL = 'gemini-3.5-flash-lite';
+export const DEFAULT_FIREBASE_CLOUD_MODEL = 'gemini-3.8-flash';
 export const DEFAULT_FIREBASE_FAST_MODEL = 'gemini-3.5-flash-lite';
 export const DEFAULT_FIREBASE_AI_LANGUAGE = 'es';
 export const DEFAULT_FIREBASE_AI_TEMPERATURE = 0;
@@ -87,7 +87,7 @@ export const DEFAULT_FIREBASE_AI_BODY = {
   backend: FirebaseAiBackendKind.GOOGLE_AI,
   defaultModel: DEFAULT_FIREBASE_CLOUD_MODEL,
   fastModel: DEFAULT_FIREBASE_FAST_MODEL,
-  defaultMode: FirebaseAiInferenceMode.PREFER_ON_DEVICE,
+  defaultMode: FirebaseAiInferenceMode.ONLY_IN_CLOUD,
   language: DEFAULT_FIREBASE_AI_LANGUAGE,
   appCheckMode: FirebaseAiAppCheckMode.NONE,
   uid: null,

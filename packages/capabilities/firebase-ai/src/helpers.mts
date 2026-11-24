@@ -301,13 +301,13 @@ export function resolveInferenceMode(
   requested?: string,
   configuredDefault?: string,
 ): InferenceMode {
-  const candidate = requested ?? configuredDefault ?? FirebaseAiInferenceMode.PREFER_ON_DEVICE;
-  let resolved: InferenceMode = InferenceMode.PREFER_ON_DEVICE;
+  const candidate = requested ?? configuredDefault ?? FirebaseAiInferenceMode.ONLY_IN_CLOUD;
+  let resolved: InferenceMode = InferenceMode.ONLY_IN_CLOUD;
 
   if (candidate === FirebaseAiInferenceMode.ONLY_ON_DEVICE) {
     resolved = InferenceMode.ONLY_ON_DEVICE;
-  } else if (candidate === FirebaseAiInferenceMode.ONLY_IN_CLOUD) {
-    resolved = InferenceMode.ONLY_IN_CLOUD;
+  } else if (candidate === FirebaseAiInferenceMode.PREFER_ON_DEVICE) {
+    resolved = InferenceMode.PREFER_ON_DEVICE;
   } else if (candidate === FirebaseAiInferenceMode.PREFER_IN_CLOUD) {
     resolved = InferenceMode.PREFER_IN_CLOUD;
   }
@@ -392,7 +392,7 @@ export function buildGenerativeModelParams(options: {
   };
 
   const result: HybridParams | ModelParams =
-    backend === FirebaseAiBackendKind.AGENT_PLATFORM && mode === InferenceMode.ONLY_IN_CLOUD
+    mode === InferenceMode.ONLY_IN_CLOUD
       ? inCloudParams
       : {
           mode,

@@ -34,165 +34,161 @@ export const WORKFLOW_TARGET_EVENTS = {
   PAGE_INTERACTION: 'page-interaction.call',
 } as const;
 
-export const WORKFLOW_STATE_CONTRACTS = {
-  speech: {
-    purpose:
-      'Build on any already saved or stated requirements in input/output (never restart from scratch or re-ask known criteria); collect or update only missing/changed housing requirements, save them via WebMCP tools, and obtain explicit confirmation before browsing.',
-    outputSpec:
-      'Plain-text summary of all known and updated housing requirements (zones, propertyTypes, operation, buildingType, budget, rooms, features) for Dispatcher.',
+export const SPEECH_MINIMUM_REQUIREMENTS = [
+  {
+    key: 'operation_type',
+    label: 'operation_type',
+    storageKeys: ['operation', 'buildingType'],
   },
-  navigate: {
-    purpose:
-      'Search or navigate to web pages using confirmed input requirements via WebMCP tools and present each newly loaded page waiting for user direction.',
-    outputSpec:
-      'Active loaded web page metadata (activePageTitle, target) ready for user inspection or interaction.',
+  {
+    key: 'min_area_m2',
+    label: 'min_area_m2',
+    storageKeys: ['minAreaM2'],
   },
-  interaction: {
-    purpose:
-      'Operate on the active page DOM (click, scroll, filter, fill forms, select items) via WebMCP tools according to user instruction.',
-    outputSpec:
-      'Completed DOM interaction target or newly selected items ready for comparison or navigation.',
+  {
+    key: 'min_rooms',
+    label: 'min_rooms',
+    storageKeys: ['minRooms'],
   },
-  analyze: {
-    purpose:
-      'Extract required data from the active page DOM and/or saved storage via WebMCP tools to compare and evaluate options.',
-    outputSpec:
-      'Structured comparison and evaluation findings ready to be explained in results.',
+  {
+    key: 'max_price',
+    label: 'max_price',
+    storageKeys: ['maxPrice'],
   },
-  results: {
-    purpose:
-      'Explain analysis findings clearly in plain speech, optionally saving reports, favorites, or appointments via WebMCP tools, and await next user direction.',
-    outputSpec:
-      'Next user direction (target page, interaction request, or updated requirements).',
+  {
+    key: 'zone',
+    label: 'zone',
+    storageKeys: ['zones'],
   },
+] as const;
+
+export const SPEECH_OPTIONAL_EXTRAS = [
+  'terrace',
+  'garage',
+  'orientation',
+  'local_services',
+] as const;
+
+export const WORKFLOW_ENUMS = {
+  WorkflowState: WORKFLOW_STATE_NAMES,
+  MinimumRequirement: [
+    'operation_type',
+    'min_area_m2',
+    'min_rooms',
+    'max_price',
+    'zone',
+  ],
+  OptionalExtra: SPEECH_OPTIONAL_EXTRAS,
 } as const;
 
-export const WORKFLOW_GATES_BY_STATE = {
-  speech: [
-    {
-      id: 'requirements_defined',
-      target: 'navigate',
-      owner: 'llm',
-      gates: [],
-      description: 'User housing search requirements have been extracted into stateUpdate.output.',
-      met: false,
+export const WORKFLOW_STATE_CONTRACTS = {
+  speech: {
+    objective:
+      'Collect all ENUMS.MinimumRequirement values from the user, persist them via tools, offer ENUMS.OptionalExtra once, and transition to transitionTo on user confirmation.',
+    mandatorySteps: [
+      'Whenever the user provides or updates any value matching ENUMS.MinimumRequirement or ENUMS.OptionalExtra, include the matching key from tools in stateUpdate.tools and put the literal user values in stateUpdate.output.',
+      'If input.missing is non-empty, ask directly for the next missing ENUMS.MinimumRequirement item without recapping known criteria.',
+      'If input.missing is absent, offer ENUMS.OptionalExtra briefly once and persist any accepted extra via tools.',
+      'Only when input.missing is absent and the user confirms criteria are sufficient or requests starting the search, set stateUpdate.transitionTo to transitionTo and stateUpdate.tools to [].',
+    ],
+    gates: {
+      success: [
+        'All ENUMS.MinimumRequirement items are persisted in storage (input.missing is absent).',
+        'User confirms criteria are sufficient or requests moving to transitionTo.',
+      ],
+      fail: [
+        'Keep stateUpdate.transitionTo equal to current.',
+        'Follow mandatorySteps.',
+      ],
     },
-    {
-      id: 'requirements_saved',
-      target: 'navigate',
-      owner: 'system',
-      gates: ['requirements_defined'],
-      description: 'Defined requirements have been saved in storage via WebMCP tools (system-verified only).',
-      met: false,
+    outputSpec:
+      'Plain-text summary of ONLY literal user criteria stated in this turn (never action labels); omit unstated fields.',
+    transitionTo: ['navigate'],
+  },
+  navigate: {
+    objective:
+      'Locate and load web pages matching input using tools, presenting each loaded page while awaiting user direction.',
+    mandatorySteps: [
+      'Include the matching key from tools in stateUpdate.tools (including persisting updated user criteria without leaving current).',
+      'Present the loaded page concisely and await user direction.',
+    ],
+    gates: {
+      success: [
+        'An active web page is loaded and user direction matches a target in transitionTo.',
+      ],
+      fail: [
+        'Keep stateUpdate.transitionTo equal to current and continue using tools or await user direction.',
+      ],
     },
-    {
-      id: 'user_confirmed',
-      target: 'navigate',
-      owner: 'llm',
-      gates: ['requirements_defined', 'requirements_saved'],
-      description: 'User explicitly confirms that the saved requirements are accurate to start browsing.',
-      met: false,
+    outputSpec:
+      'Active loaded web page metadata or updated criteria ready for tools or next phase input.',
+    transitionTo: ['interaction', 'analyze'],
+  },
+  interaction: {
+    objective:
+      'Execute user-requested operations on the active page DOM using tools.',
+    mandatorySteps: [
+      'Include the matching key from tools in stateUpdate.tools (including persisting updated user criteria without leaving current).',
+      'Confirm the completed action concisely and await user direction.',
+    ],
+    gates: {
+      success: [
+        'Navigation occurs or user direction matches a target in transitionTo.',
+      ],
+      fail: [
+        'Keep stateUpdate.transitionTo equal to current and continue using tools.',
+      ],
     },
-  ],
-  navigate: [
-    {
-      id: 'user_requests_interaction',
-      target: 'interaction',
-      owner: 'llm',
-      gates: [],
-      description: 'User asks to interact with elements on the currently loaded web page.',
-      met: false,
+    outputSpec:
+      'Completed DOM interaction result or updated criteria ready for tools or next phase input.',
+    transitionTo: ['navigate', 'analyze'],
+  },
+  analyze: {
+    objective:
+      'Extract required page and storage evidence using tools to evaluate and compare options.',
+    mandatorySteps: [
+      'Include the matching key from tools in stateUpdate.tools.',
+      'Await system extraction completion before transitioning to transitionTo.',
+    ],
+    gates: {
+      success: [
+        'System confirms extraction and analysis are complete for transitionTo.',
+      ],
+      fail: [
+        'Keep stateUpdate.transitionTo equal to current until extraction completes.',
+      ],
     },
-    {
-      id: 'user_requests_analysis',
-      target: 'analyze',
-      owner: 'llm',
-      gates: [],
-      description: 'User asks to analyze or compare visible page data or saved storage data.',
-      met: false,
+    outputSpec:
+      'Structured comparison and evaluation findings ready for the next phase input.',
+    transitionTo: ['results'],
+  },
+  results: {
+    objective:
+      'Communicate analysis findings concisely, optionally persisting outputs or updated criteria via tools, and await next user direction.',
+    mandatorySteps: [
+      'Present key findings and recommendations concisely in natural speech.',
+      'If the user requests saving any artifact or updating criteria, include the matching key from tools in stateUpdate.tools.',
+    ],
+    gates: {
+      success: [
+        'User direction matches a target in transitionTo.',
+      ],
+      fail: [
+        'Keep stateUpdate.transitionTo equal to current and answer follow-up questions.',
+      ],
     },
-    {
-      id: 'user_modifies_requirements',
-      target: 'speech',
-      owner: 'llm',
-      gates: [],
-      description: 'User adds, modifies, or cancels any defined search requirement.',
-      met: false,
-    },
-  ],
-  interaction: [
-    {
-      id: 'navigation_triggered',
-      target: 'navigate',
-      owner: 'llm',
-      gates: [],
-      description:
-        'User asks to open or transition to another web page, tab, or window, or an automatic/DOM navigation change occurred.',
-      met: false,
-    },
-    {
-      id: 'user_requests_analysis',
-      target: 'analyze',
-      owner: 'llm',
-      gates: [],
-      description:
-        'User asks to analyze or compare page data against saved storage data, another tab, or listing items.',
-      met: false,
-    },
-    {
-      id: 'user_modifies_requirements',
-      target: 'speech',
-      owner: 'llm',
-      gates: [],
-      description: 'User alters, modifies, or cancels any saved search requirement.',
-      met: false,
-    },
-  ],
-  analyze: [
-    {
-      id: 'analysis_completed',
-      target: 'results',
-      owner: 'system',
-      gates: [],
-      description: 'Required DOM and storage data has been extracted and comparison analysis is complete (system-verified only).',
-      met: false,
-    },
-  ],
-  results: [
-    {
-      id: 'user_requests_navigation',
-      target: 'navigate',
-      owner: 'llm',
-      gates: [],
-      description: 'User asks to navigate or check data on another web page or tab.',
-      met: false,
-    },
-    {
-      id: 'user_requests_interaction',
-      target: 'interaction',
-      owner: 'llm',
-      gates: [],
-      description: 'User asks to interact with the currently open web page.',
-      met: false,
-    },
-    {
-      id: 'user_modifies_requirements',
-      target: 'speech',
-      owner: 'llm',
-      gates: [],
-      description: 'User modifies search requirements to start a new search cycle.',
-      met: false,
-    },
-  ],
+    outputSpec:
+      'Next user direction or updated criteria ready for tools or next phase input.',
+    transitionTo: ['navigate', 'interaction'],
+  },
 } as const;
 
 export const WORKFLOW_TOOL_BINDINGS_BY_STATE = {
   speech: [
     {
       domain: 'userData',
-      names: ['save_requirements', 'get_requirements', 'save_user_data'],
+      names: ['save_requirements', 'get_requirements'],
       targetEvent: WORKFLOW_TARGET_EVENTS.USER_DATA,
-      gateIds: ['requirements_defined', 'requirements_saved'],
     },
   ],
   navigate: [
@@ -214,7 +210,11 @@ export const WORKFLOW_TOOL_BINDINGS_BY_STATE = {
         'get_windows',
       ],
       targetEvent: WORKFLOW_TARGET_EVENTS.NAVIGATION,
-      gateIds: [],
+    },
+    {
+      domain: 'userData',
+      names: ['save_requirements', 'get_requirements'],
+      targetEvent: WORKFLOW_TARGET_EVENTS.USER_DATA,
     },
   ],
   interaction: [
@@ -229,7 +229,11 @@ export const WORKFLOW_TOOL_BINDINGS_BY_STATE = {
         'inspect_page',
       ],
       targetEvent: WORKFLOW_TARGET_EVENTS.PAGE_INTERACTION,
-      gateIds: [],
+    },
+    {
+      domain: 'userData',
+      names: ['save_requirements', 'get_requirements'],
+      targetEvent: WORKFLOW_TARGET_EVENTS.USER_DATA,
     },
   ],
   analyze: [
@@ -237,7 +241,6 @@ export const WORKFLOW_TOOL_BINDINGS_BY_STATE = {
       domain: 'pageInteraction',
       names: ['inspect_page'],
       targetEvent: WORKFLOW_TARGET_EVENTS.PAGE_INTERACTION,
-      gateIds: ['analysis_completed'],
     },
     {
       domain: 'userData',
@@ -249,15 +252,21 @@ export const WORKFLOW_TOOL_BINDINGS_BY_STATE = {
         'query_favorite_pages',
       ],
       targetEvent: WORKFLOW_TARGET_EVENTS.USER_DATA,
-      gateIds: ['analysis_completed'],
     },
   ],
   results: [
     {
       domain: 'userData',
-      names: ['build_user_report', 'save_property', 'save_appointment', 'save_favorite_page'],
+      names: [
+        'build_user_report',
+        'save_property',
+        'save_appointment',
+        'save_favorite_page',
+        'save_user_data',
+        'save_requirements',
+        'get_requirements',
+      ],
       targetEvent: WORKFLOW_TARGET_EVENTS.USER_DATA,
-      gateIds: [],
     },
   ],
 } as const;

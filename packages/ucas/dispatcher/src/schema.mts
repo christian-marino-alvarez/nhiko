@@ -123,13 +123,26 @@ export function isNavigationLoadTool(toolName: string): boolean {
   return (PAGE_NAVIGATION_TOOL_NAMES as readonly string[]).includes(toolName);
 }
 
+function resolveTargetToolsForPurpose(
+  tools: ReadonlyArray<z.infer<typeof workflowToolDescriptorSchema>>,
+  purpose?: string,
+): ReadonlyArray<z.infer<typeof workflowToolDescriptorSchema>> {
+  const normalizedPurpose = (purpose ?? '').trim();
+  const exactMatch = normalizedPurpose
+    ? tools.find((tool) => tool.name === normalizedPurpose)
+    : undefined;
+  return exactMatch ? [exactMatch] : tools;
+}
+
 export function buildDispatcherToolCallJsonSchema(
   tools: ReadonlyArray<z.infer<typeof workflowToolDescriptorSchema>>,
+  purpose?: string,
 ): Record<string, unknown> {
-  const toolNames = tools.map((tool) => tool.name);
+  const scopedTools = resolveTargetToolsForPurpose(tools, purpose);
+  const toolNames = scopedTools.map((tool) => tool.name);
   const mergedProperties: Record<string, unknown> = {};
 
-  for (const tool of tools) {
+  for (const tool of scopedTools) {
     const props = (tool.inputSchema?.properties ?? {}) as Record<string, unknown>;
     for (const [key, schemaDef] of Object.entries(props)) {
       if (!(key in mergedProperties)) {
@@ -156,11 +169,19 @@ export function buildDispatcherToolCallJsonSchema(
   };
 }
 
+const DISPATCHER_OMITTED_INPUT_KEYS = new Set([
+  'savedStorageAvailable',
+  'savedStorageHint',
+  'savedRequirements',
+  'requirements',
+]);
+
 export function buildDispatcherInferencePrompt(
   payload: z.infer<typeof dispatcherDispatchPayloadSchema>,
 ): string {
+  const scopedTools = resolveTargetToolsForPurpose(payload.context.tools, payload.purpose);
   const toolsTemplate: Record<string, unknown> = {};
-  for (const tool of payload.context.tools) {
+  for (const tool of scopedTools) {
     const rawSchema = (tool.inputSchema ?? {}) as Record<string, unknown>;
     const hasProps =
       rawSchema.properties &&
@@ -176,8 +197,14 @@ export function buildDispatcherInferencePrompt(
   const compactContext: Record<string, unknown> = {
     state: state.current,
   };
-  if (Object.keys(state.input).length > 0) {
-    compactContext.input = state.input;
+  const filteredInput: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(state.input)) {
+    if (!DISPATCHER_OMITTED_INPUT_KEYS.has(key) && value !== undefined && value !== null) {
+      filteredInput[key] = value;
+    }
+  }
+  if (Object.keys(filteredInput).length > 0) {
+    compactContext.input = filteredInput;
   }
   if (Object.keys(state.output).length > 0) {
     compactContext.output = state.output;
@@ -187,6 +214,7 @@ export function buildDispatcherInferencePrompt(
       key !== 'input' &&
       key !== 'output' &&
       key !== 'state' &&
+      !DISPATCHER_OMITTED_INPUT_KEYS.has(key) &&
       value !== undefined &&
       value !== null &&
       (typeof value !== 'object' || Object.keys(value as Record<string, unknown>).length > 0)

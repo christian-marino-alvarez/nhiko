@@ -565,23 +565,12 @@ export class LlmUca extends Uca<LlmBody> {
   }
 
   private resolveFirebaseMode(
-    intent?: LlmIntentValue,
-    hasTools?: boolean,
+    _intent?: LlmIntentValue,
+    _hasTools?: boolean,
   ): (typeof FirebaseAiInferenceMode)[keyof typeof FirebaseAiInferenceMode] {
-    const policy = this.body?.policy ?? LlmRoutingPolicy.AUTO;
-    let mode: (typeof FirebaseAiInferenceMode)[keyof typeof FirebaseAiInferenceMode] =
-      FirebaseAiInferenceMode.PREFER_ON_DEVICE;
-
-    if (policy === LlmRoutingPolicy.REMOTE_ONLY) {
-      mode = FirebaseAiInferenceMode.ONLY_IN_CLOUD;
-    } else if (
-      intent === LlmIntent.TOOLING ||
-      intent === LlmIntent.REASONING ||
-      hasTools
-    ) {
-      mode = FirebaseAiInferenceMode.PREFER_IN_CLOUD;
-    }
-
+    // FirebaseAi is strictly the cloud driver; local Gemini Nano is owned exclusively by PromptApiUca
+    // so cloud calls never contend for Chrome's single-threaded on-device LanguageModel queue.
+    const mode = FirebaseAiInferenceMode.ONLY_IN_CLOUD;
     return mode;
   }
 
@@ -634,7 +623,7 @@ export class LlmUca extends Uca<LlmBody> {
       requestedIntent === LlmIntent.REASONING ||
       hasTools
     ) {
-      // 3. Modos LOCAL_FIRST y AUTO: Tooling y razonamiento usan Gemini (Firebase AI) con fallback local
+      // 3. Tooling y razonamiento (Dispatcher): primero nube (Firebase AI only_in_cloud) y fallback a local (Prompt API) si no hay nube
       routing = canUseFirebase
         ? { driver: LlmDriver.GEMINI, provider: LlmProvider.REMOTE }
         : { driver: LlmDriver.PROMPT_API, provider: LlmProvider.LOCAL };
@@ -1422,16 +1411,20 @@ export class LlmUca extends Uca<LlmBody> {
     const isCreateSessionFailure = payload?.operation === 'create-session';
     const isStreamError = payload?.operation === 'stream';
     const policy = this.body?.policy ?? LlmRoutingPolicy.AUTO;
+    const isPersistentStreamFailure =
+      isStreamError &&
+      !this.body?.activeStreamAccumulated &&
+      Boolean(this.body?.retriedLastPromptOnError);
     const canPromoteToFirebase =
-      isCreateSessionFailure &&
+      (isCreateSessionFailure || isPersistentStreamFailure) &&
       policy !== LlmRoutingPolicy.LOCAL_ONLY &&
       Boolean(this.body?.firebaseReady || this.body?.firebaseConfigured) &&
       this.isNetworkOnline();
 
     if (canPromoteToFirebase) {
       const firebaseReady = Boolean(this.body?.firebaseReady);
-      const pendingPrompt = this.body?.pendingStreamPrompt;
-      console.warn('[LlmUca] ⚠️ Prompt API create-session falló; promoviendo sesión híbrida a Firebase AI:', payload);
+      const pendingPrompt = this.body?.pendingStreamPrompt ?? (isPersistentStreamFailure ? this.body?.lastPrompt : undefined);
+      console.warn('[LlmUca] ⚠️ Prompt API local falló; promoviendo Assistant al fallback en la nube (Firebase AI):', payload);
       this.updateDisposition({
         suitability: this.assessHardwareSuitability('no'),
         driver: LlmDriver.GEMINI,
@@ -1602,8 +1595,16 @@ export class LlmUca extends Uca<LlmBody> {
     const canFallbackToPromptApi =
       policy !== LlmRoutingPolicy.REMOTE_ONLY && promptApiStatus !== 'no';
 
+    const isConfigureError =
+      operation === 'configure' ||
+      operation === FirebaseAiSignalType.CONFIGURE ||
+      operation === 'check-availability' ||
+      operation === FirebaseAiSignalType.CHECK_AVAILABILITY;
+    const isInferError = operation === 'infer' || operation === FirebaseAiSignalType.INFER;
+    const isStreamError = operation === 'stream' || operation === FirebaseAiSignalType.STREAM;
+
     let patch: Partial<LlmBody>;
-    if (operation === 'configure' || operation === 'check-availability') {
+    if (isConfigureError) {
       const promptApiUnavailable = promptApiStatus === 'no';
       const blockingConfigureError =
         policy === LlmRoutingPolicy.REMOTE_ONLY || promptApiUnavailable;
@@ -1625,7 +1626,7 @@ export class LlmUca extends Uca<LlmBody> {
       };
     } else if (
       canFallbackToPromptApi &&
-      operation === 'infer' &&
+      isInferError &&
       Boolean(this.body?.pendingInferPayload)
     ) {
       console.warn('[LlmUca] ⚠️ Firebase AI infer falló; fallback automático a Prompt API local:', payload);
@@ -1638,7 +1639,7 @@ export class LlmUca extends Uca<LlmBody> {
       };
     } else if (
       canFallbackToPromptApi &&
-      operation === 'stream' &&
+      isStreamError &&
       Boolean(this.body?.lastPrompt?.trim()) &&
       !this.body?.activeStreamAccumulated
     ) {
@@ -1839,12 +1840,16 @@ export class LlmUca extends Uca<LlmBody> {
       const topK = payload.topK ?? this.body?.topK;
       const language = payload.language ?? this.body?.language;
 
-      console.log(`[LlmUca] ☁️ Despachando inferencia puntual a Firebase AI (executionId: ${executionId}, tools: ${tools?.length ?? 0})...`);
+      const selectedModel =
+        this.body?.model ??
+        (effectiveIntent === LlmIntent.TOOLING ? getFirebaseBuildConfig()?.fastModel : undefined);
+
+      console.log(`[LlmUca] ☁️ Despachando inferencia puntual a Firebase AI (executionId: ${executionId}, model: ${selectedModel ?? 'default'}, tools: ${tools?.length ?? 0})...`);
       this.pulse(FirebaseAiSignalType.INFER, {
         prompt: payload.prompt,
         ...(systemInstruction ? { systemInstruction } : {}),
         ...(history ? { history } : {}),
-        ...(this.body?.model ? { model: this.body.model } : {}),
+        ...(selectedModel ? { model: selectedModel } : {}),
         mode: this.resolveFirebaseMode(effectiveIntent, hasTools),
         ...(temperature !== undefined ? { temperature } : {}),
         ...(topK !== undefined ? { topK } : {}),

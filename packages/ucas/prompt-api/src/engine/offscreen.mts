@@ -51,13 +51,6 @@ import type {
   PromptApiErrorResult,
 } from '../types.mjs';
 
-const IN_FLIGHT_APPENDS = new WeakMap<OffscreenPromptApiUca, Promise<void>>();
-const QUEUED_APPEND_RESOLVERS = new WeakMap<PromptApiAppendPayload, () => void>();
-const APPEND_CONTROLLERS = new WeakMap<
-  OffscreenPromptApiUca,
-  ReadableStreamDefaultController<PromptApiAppendPayload>
->();
-
 function sanitizeConversationalUrls(text: string): string {
   return text.replace(/https?:\/\/(?:www\.)?([^\s/"')]+)\S*/gi, '$1');
 }
@@ -216,145 +209,158 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
   protected override onInnervated(): void {
     super.onInnervated();
-    this.initAppendQueuePipeline();
   }
 
   public override denervate(): void {
-    this.closeAppendQueuePipeline();
+    this.notifyStreamIdle();
     super.denervate();
   }
 
-  private initAppendQueuePipeline(): void {
-    if (!APPEND_CONTROLLERS.has(this)) {
-      let streamController: ReadableStreamDefaultController<PromptApiAppendPayload> | null = null;
-      const inputStream = new ReadableStream<PromptApiAppendPayload>({
-        start: (controller) => {
-          streamController = controller;
-        },
-        cancel: () => {
-          APPEND_CONTROLLERS.delete(this);
-        },
-      });
+  private resolveQueueTransition(basePatch: Partial<PromptApiBody>): {
+    patch: Partial<PromptApiBody>;
+    nextAppend: PromptApiAppendPayload | null;
+    nextStream: PromptApiStreamPayload | null;
+    nextInfer: PromptApiInferPayload | null;
+  } {
+    const nextState: PromptApiBody = {
+      ...(this.body ?? {}),
+      ...basePatch,
+    };
+    const isBusy = Boolean(
+      nextState.isCreatingSession ||
+        nextState.isAppendingActive ||
+        nextState.isStreamingActive ||
+        nextState.isInferringActive,
+    );
+    let patch: Partial<PromptApiBody> = basePatch;
+    let nextAppend: PromptApiAppendPayload | null = null;
+    let nextStream: PromptApiStreamPayload | null = null;
+    let nextInfer: PromptApiInferPayload | null = null;
 
-      if (streamController) {
-        APPEND_CONTROLLERS.set(this, streamController);
+    if (!isBusy) {
+      const remaining = [...(nextState.pendingAppends ?? [])];
+      let nextAppendKey: string | null = null;
+
+      while (remaining.length > 0 && !nextAppend) {
+        const candidate = remaining.shift()!;
+        const candidateKey = `${candidate.role ?? 'user'}:${candidate.content}`;
+        if (candidateKey === nextState.lastAppendKey) {
+          console.log('[OffscreenPromptApi] 🧹 Descartando append duplicado en cola');
+        } else {
+          nextAppend = candidate;
+          nextAppendKey = candidateKey;
+        }
       }
-      this.updateDisposition({
-        streamIdleResolvers: this.body?.streamIdleResolvers ?? [],
-      });
 
-      const dedupAndValidateTransform = new TransformStream<PromptApiAppendPayload, PromptApiAppendPayload>({
-        transform: async (payload, controller) => {
-          const resolveQueued = QUEUED_APPEND_RESOLVERS.get(payload);
-          const content = typeof payload?.content === 'string' ? payload.content.trim() : '';
-          let forwarded = false;
-          if (content) {
-            const key = `${payload.role ?? 'user'}:${content}`;
-            if (key === this.body?.lastAppendKey) {
-              console.log('[OffscreenPromptApi] 🧹 Descartando append duplicado en cola');
-            } else {
-              await this.waitUntilSessionCanAppend();
-              if (this.body?.activeSession) {
-                this.updateDisposition({ lastAppendKey: key });
-                const nextPayload: PromptApiAppendPayload = { ...payload, content };
-                if (resolveQueued) {
-                  QUEUED_APPEND_RESOLVERS.set(nextPayload, resolveQueued);
-                }
-                controller.enqueue(nextPayload);
-                forwarded = true;
-              }
-            }
-          }
-          if (!forwarded) {
-            resolveQueued?.();
-          }
-        },
-      });
-
-      const appendSink = new WritableStream<PromptApiAppendPayload>({
-        write: async (payload) => {
-          const resolveQueued = QUEUED_APPEND_RESOLVERS.get(payload);
-          try {
-            await this.executePromptAppend(payload);
-          } finally {
-            resolveQueued?.();
-          }
-        },
-      });
-
-      void inputStream
-        .pipeThrough(dedupAndValidateTransform)
-        .pipeTo(appendSink)
-        .catch((err) => {
-          console.warn('[OffscreenPromptApi] ⚠️ Pipeline de cola append finalizado con error:', err);
-        });
+      if (nextAppend && nextAppendKey) {
+        patch = {
+          ...basePatch,
+          isAppendingActive: true,
+          lastAppendKey: nextAppendKey,
+          pendingAppends: remaining,
+        };
+      } else if (nextState.pendingStreamPayload) {
+        nextStream = nextState.pendingStreamPayload;
+        patch = {
+          ...basePatch,
+          pendingAppends: remaining,
+          isStreamingActive: true,
+          pendingStreamPayload: null,
+        };
+      } else if (nextState.pendingInferPayload) {
+        nextInfer = nextState.pendingInferPayload;
+        patch = {
+          ...basePatch,
+          pendingAppends: remaining,
+          isInferringActive: true,
+          pendingInferPayload: null,
+        };
+      } else if (remaining.length !== (nextState.pendingAppends ?? []).length) {
+        patch = {
+          ...basePatch,
+          pendingAppends: remaining,
+        };
+      }
     }
+
+    return { patch, nextAppend, nextStream, nextInfer };
   }
 
-  private closeAppendQueuePipeline(): void {
-    const controller = APPEND_CONTROLLERS.get(this);
-    if (controller) {
-      try {
-        controller.close();
-      } catch {
-        // Ignorar si ya está cerrado
-      }
-      APPEND_CONTROLLERS.delete(this);
+  private applyQueueTransition(basePatch: Partial<PromptApiBody>): void {
+    const { patch, nextAppend, nextStream, nextInfer } = this.resolveQueueTransition(basePatch);
+    this.updateDisposition(patch);
+    if (nextAppend) {
+      void this.executePromptAppend(nextAppend);
+    } else if (nextStream) {
+      void this.executePromptStream(nextStream);
+    } else if (nextInfer) {
+      void this.executePromptInfer(nextInfer);
     }
-    this.notifyStreamIdle();
   }
 
   private enqueueAppendRequest(payload: PromptApiAppendPayload): void {
-    if (!APPEND_CONTROLLERS.has(this)) {
-      this.initAppendQueuePipeline();
-    }
-    const controller = APPEND_CONTROLLERS.get(this);
-    const queuedPayload: PromptApiAppendPayload = { ...payload };
-    let resolveQueued: () => void = () => {};
-    const queuedPromise = new Promise<void>((resolve) => {
-      resolveQueued = resolve;
-    });
-    const prevAppend = IN_FLIGHT_APPENDS.get(this);
-    const chainedAppend = (prevAppend ? prevAppend.catch(() => {}) : Promise.resolve())
-      .then(() => queuedPromise)
-      .finally(() => {
-        if (IN_FLIGHT_APPENDS.get(this) === chainedAppend) {
-          IN_FLIGHT_APPENDS.delete(this);
-        }
-      });
-    IN_FLIGHT_APPENDS.set(this, chainedAppend);
-    QUEUED_APPEND_RESOLVERS.set(queuedPayload, resolveQueued);
-
-    try {
-      if (controller) {
-        controller.enqueue(queuedPayload);
+    const cleanContent = sanitizeConversationalUrls(payload.content ?? '').trim();
+    if (cleanContent) {
+      const normalizedPayload: PromptApiAppendPayload = {
+        ...payload,
+        content: cleanContent,
+      };
+      const existing = this.body?.pendingAppends ?? [];
+      const lastQueued = existing[existing.length - 1];
+      const isDuplicateOfTail = Boolean(
+        lastQueued &&
+          (lastQueued.role ?? 'user') === (normalizedPayload.role ?? 'user') &&
+          lastQueued.content === normalizedPayload.content,
+      );
+      if (isDuplicateOfTail) {
+        console.log('[OffscreenPromptApi] 🧹 Descartando append duplicado consecutivo en cola');
       } else {
-        console.warn('[OffscreenPromptApi] ⚠️ appendStreamController no disponible al encolar');
-        resolveQueued();
+        this.applyQueueTransition({
+          pendingAppends: [...existing, normalizedPayload],
+        });
       }
-    } catch (err) {
-      console.warn('[OffscreenPromptApi] ⚠️ No se pudo encolar petición de append:', err);
-      resolveQueued();
     }
   }
 
-  private async waitUntilSessionCanAppend(): Promise<void> {
-    while (this.body?.isStreamingActive) {
-      await new Promise<void>((resolve) => {
-        const resolvers = [...(this.body?.streamIdleResolvers ?? []), resolve];
-        this.updateDisposition({ streamIdleResolvers: resolvers });
+  private enqueueStreamRequest(payload: PromptApiStreamPayload): void {
+    if (this.body?.activeAbortController) {
+      try {
+        this.body.activeAbortController.abort();
+      } catch {
+        // Ignore abort errors on already-settled controller
+      }
+    }
+    this.applyQueueTransition({
+      pendingStreamPayload: payload,
+    });
+  }
+
+  private enqueueInferRequest(payload: PromptApiInferPayload): void {
+    const usesEphemeralSession = Boolean(
+      payload.imageDataUrl ||
+        (payload.useFreshClone && typeof this.body?.baseSession?.clone === 'function'),
+    );
+    if (usesEphemeralSession) {
+      void this.executePromptInfer(payload);
+    } else {
+      if (this.body?.activeAbortController) {
+        try {
+          this.body.activeAbortController.abort();
+        } catch {
+          // Ignore abort errors on already-settled controller
+        }
+      }
+      this.applyQueueTransition({
+        pendingInferPayload: payload,
       });
     }
   }
 
   private notifyStreamIdle(): void {
-    const resolvers = [...(this.body?.streamIdleResolvers ?? [])];
-    this.updateDisposition({
-      isStreamingActive: false,
-      streamIdleResolvers: [],
-    });
-    for (const resolve of resolvers) {
-      resolve();
+    if (this.body?.isStreamingActive) {
+      this.applyQueueTransition({
+        isStreamingActive: false,
+      });
     }
   }
 
@@ -389,14 +395,14 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   @onStorageChanged<PromptApiInferPayload>(PROMPT_API_BRIDGE_EVENTS.REQ_INFER)
   private handleStorageInfer(signal: Signal<PromptApiInferPayload>): void {
     if (signal.value) {
-      void this.executePromptInfer(signal.value);
+      this.enqueueInferRequest(signal.value);
     }
   }
 
   @onStorageChanged<PromptApiStreamPayload>(PROMPT_API_BRIDGE_EVENTS.REQ_STREAM)
   private handleStorageStream(signal: Signal<PromptApiStreamPayload>): void {
     if (signal.value) {
-      void this.executePromptStream(signal.value);
+      this.enqueueStreamRequest(signal.value);
     }
   }
 
@@ -435,14 +441,14 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   private handleInfer(signal: Signal): void {
     const payload = this.extractPayload<PromptApiInferPayload>(signal.value);
     if (payload) {
-      void this.executePromptInfer(payload);
+      this.enqueueInferRequest(payload);
     }
   }
 
   private handleStream(signal: Signal): void {
     const payload = this.extractPayload<PromptApiStreamPayload>(signal.value);
     if (payload) {
-      void this.executePromptStream(payload);
+      this.enqueueStreamRequest(payload);
     }
   }
 
@@ -462,15 +468,12 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         // Ignorar
       }
     }
-    const resolvers = [...(this.body?.streamIdleResolvers ?? [])];
-    this.updateDisposition({
+    this.applyQueueTransition({
       activeAbortController: null,
       isStreamingActive: false,
-      streamIdleResolvers: [],
+      pendingStreamPayload: null,
+      pendingInferPayload: null,
     });
-    for (const resolve of resolvers) {
-      resolve();
-    }
   }
 
   private handleDestroy(signal: Signal): void {
@@ -964,7 +967,9 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       if (!waitedMatching || !this.body?.activeSession) {
         this.updateDisposition({ isCreatingSession: true });
         const createPromise = this.createSession(payload, emitSignals).finally(() => {
-          this.updateDisposition({ isCreatingSession: false });
+          this.applyQueueTransition({
+            isCreatingSession: false,
+          });
           const current = OffscreenPromptApiUca.inFlightCreateSessions.get(this);
           if (current?.promise === createPromise) {
             OffscreenPromptApiUca.inFlightCreateSessions.delete(this);
@@ -1120,10 +1125,6 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         cloneMs = performance.now() - cloneStart;
         ephemeralClone = true;
       } else {
-        const pendingAppend = IN_FLIGHT_APPENDS.get(this);
-        if (pendingAppend) {
-          await pendingAppend.catch(() => {});
-        }
         this.assertActiveSession();
         inferSession = this.body!.activeSession;
       }
@@ -1194,6 +1195,11 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       if (this.body?.activeAbortController === abortController) {
         this.updateDisposition({ activeAbortController: null });
       }
+      if (!ephemeralClone && this.body?.isInferringActive) {
+        this.applyQueueTransition({
+          isInferringActive: false,
+        });
+      }
     }
   }
 
@@ -1222,6 +1228,10 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         operation: 'append',
         message: err?.message ?? 'Fallo en append de session',
         code: 'SESSION_APPEND_FAILED',
+      });
+    } finally {
+      this.applyQueueTransition({
+        isAppendingActive: false,
       });
     }
   }
@@ -1339,20 +1349,6 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     try {
       abortController = this.abortPreviousController();
       this.updateDisposition({ activeAbortController: abortController });
-      if (this.body?.isStreamingActive) {
-        await Promise.race([
-          this.waitUntilSessionCanAppend(),
-          new Promise<void>((resolve) => setTimeout(resolve, 250)),
-        ]);
-      }
-      const pendingCreate = OffscreenPromptApiUca.inFlightCreateSessions.get(this);
-      if (pendingCreate) {
-        await pendingCreate.promise.catch(() => {});
-      }
-      const pendingAppend = IN_FLIGHT_APPENDS.get(this);
-      if (pendingAppend) {
-        await pendingAppend.catch(() => {});
-      }
       if (abortController.signal.aborted) {
         throw new DOMException('Aborted', 'AbortError');
       }
@@ -1379,8 +1375,16 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         'abort',
         () => {
           streamTerminated = true;
-          void activeReader?.cancel('ABORTED').catch(() => {});
-          this.notifyStreamIdle();
+          if (activeReader) {
+            void activeReader
+              .cancel('ABORTED')
+              .catch(() => {})
+              .finally(() => {
+                this.notifyStreamIdle();
+              });
+          } else {
+            this.notifyStreamIdle();
+          }
         },
         { once: true },
       );
@@ -1593,8 +1597,8 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
           if (reason === 'JSON_COMPLETE') {
             void drainRemainingTokensGracefully();
           } else {
-            this.notifyStreamIdle();
             await activeReader?.cancel(reason).catch(() => {});
+            this.notifyStreamIdle();
             if (!abortController?.signal.aborted) {
               abortController?.abort();
             }
@@ -1791,10 +1795,6 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   }
 
   private destroyActiveSession(): void {
-    const resolvers = [...(this.body?.streamIdleResolvers ?? [])];
-    for (const resolve of resolvers) {
-      resolve();
-    }
     const prevActive = this.body?.activeSession;
     const prevBase = this.body?.baseSession;
     if (prevActive) {
@@ -1820,13 +1820,21 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         sessionLanguage: undefined,
         lastAppendKey: null,
         isStreamingActive: false,
-        streamIdleResolvers: [],
+        isAppendingActive: false,
+        isInferringActive: false,
+        pendingAppends: [],
+        pendingStreamPayload: null,
+        pendingInferPayload: null,
       });
     } else {
       this.updateDisposition({
         lastAppendKey: null,
         isStreamingActive: false,
-        streamIdleResolvers: [],
+        isAppendingActive: false,
+        isInferringActive: false,
+        pendingAppends: [],
+        pendingStreamPayload: null,
+        pendingInferPayload: null,
       });
     }
   }

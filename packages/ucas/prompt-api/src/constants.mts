@@ -78,5 +78,10 @@ export const DEFAULT_PROMPT_API_BODY = {
   sessionLanguage: undefined,
   activeAbortController: null,
   isStreamingActive: false,
-  streamIdleResolvers: [],
+  isAppendingActive: false,
+  isInferringActive: false,
+  isCreatingSession: false,
+  pendingAppends: [],
+  pendingStreamPayload: null,
+  pendingInferPayload: null,
 } as const;

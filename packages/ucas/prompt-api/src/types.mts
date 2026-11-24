@@ -38,8 +38,12 @@ export interface PromptApiBody {
   activeAbortController?: AbortController | null;
   lastAppendKey?: string | null;
   isStreamingActive?: boolean;
+  isAppendingActive?: boolean;
+  isInferringActive?: boolean;
   isCreatingSession?: boolean;
-  streamIdleResolvers?: readonly (() => void)[];
+  pendingAppends?: readonly PromptApiAppendPayload[];
+  pendingStreamPayload?: PromptApiStreamPayload | null;
+  pendingInferPayload?: PromptApiInferPayload | null;
   isolatedBridge?: boolean;
   lastError?: PromptApiErrorResult;
 }

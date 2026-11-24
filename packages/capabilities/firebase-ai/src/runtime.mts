@@ -424,7 +424,13 @@ export async function executeFirebaseInfer(
         ? FirebaseAiInferenceSource.ON_DEVICE
         : response.inferenceSource === FirebaseAiInferenceSource.IN_CLOUD
           ? FirebaseAiInferenceSource.IN_CLOUD
-          : undefined;
+          : chosenMode === FirebaseAiInferenceMode.ONLY_IN_CLOUD
+            ? FirebaseAiInferenceSource.IN_CLOUD
+            : undefined;
+
+    console.info(
+      `[FirebaseAi] ☁️ infer completada (model: ${chosenModel}, mode: ${chosenMode}, source: ${inferenceSource ?? 'unknown'})`,
+    );
 
     const inferred: FirebaseAiInferredResult = {
       text,

@@ -38,7 +38,7 @@ export const DOMAIN_STORAGE_EVENTS = {
 } as const;
 
 export const DISPATCHER_SYSTEM_INSTRUCTION =
-  'Stateless WebMCP tool call builder. Return ONLY a raw JSON object matching RESPONSE_SCHEMA: {"tool":"<name>","args":{...}}. Select the single best tool from AVAILABLE_TOOLS for PURPOSE using CONTEXT. Include ONLY args explicitly present in CONTEXT; omit unknown optional fields and never invent URLs or default numbers (e.g. 0, 1000000).';
+  'Stateless WebMCP tool call builder. Return ONLY a raw JSON object matching RESPONSE_SCHEMA: {"tool":"<name>","args":{...}}. Select the single best tool from AVAILABLE_TOOLS for PURPOSE using CONTEXT. Include ONLY args explicitly present in CONTEXT (clean strings without trailing punctuation; map upper-bound budget to maxPrice and lower-bound budget to minPrice); omit unknown optional fields and never invent URLs or default numbers (e.g. 0, 1000000).';
 
 export const PAGE_NAVIGATION_TOOL_NAMES = [
   'search',

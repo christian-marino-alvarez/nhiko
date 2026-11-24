@@ -9,9 +9,8 @@ export const streamStateNameSchema = z.enum([
 ]);
 
 export const streamStateUpdateSchema = z.object({
-  gatesMet: z.array(z.string()).optional(),
-  transition: streamStateNameSchema.optional(),
-  purpose: z.string().optional(),
+  transitionTo: streamStateNameSchema.optional(),
+  tools: z.array(z.string()).optional(),
   output: z.union([z.string(), z.record(z.string(), z.unknown())]).optional(),
 });
 

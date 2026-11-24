@@ -35,19 +35,25 @@ function normalizeParsedStateUpdate(raw: unknown): StreamStateUpdate {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     const rec = raw as Record<string, unknown>;
     const candidate: Record<string, unknown> = {};
-    if (Array.isArray(rec.gatesMet)) {
-      const ids = rec.gatesMet
-        .map((item) => String(item ?? '').trim())
+    const rawTransition =
+      typeof rec.transitionTo === 'string'
+        ? rec.transitionTo.trim()
+        : typeof rec.transition === 'string'
+          ? rec.transition.trim()
+          : '';
+    if (rawTransition.length > 0) {
+      candidate.transitionTo = rawTransition;
+    }
+    if (Array.isArray(rec.tools)) {
+      const cleanedTools = rec.tools
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => item.trim())
         .filter((item) => item.length > 0);
-      if (ids.length > 0) {
-        candidate.gatesMet = ids;
+      if (cleanedTools.length > 0) {
+        candidate.tools = cleanedTools;
       }
-    }
-    if (typeof rec.transition === 'string' && rec.transition.trim().length > 0) {
-      candidate.transition = rec.transition.trim();
-    }
-    if (typeof rec.purpose === 'string' && rec.purpose.trim().length > 0) {
-      candidate.purpose = rec.purpose.trim();
+    } else if (typeof rec.purpose === 'string' && rec.purpose.trim().length > 0) {
+      candidate.tools = [rec.purpose.trim()];
     }
     if (typeof rec.output === 'string' && rec.output.trim().length > 0) {
       candidate.output = rec.output.trim();

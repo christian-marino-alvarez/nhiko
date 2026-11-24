@@ -146,7 +146,10 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
     if (parsed.success) {
       const payload = parsed.data;
       const prompt = buildDispatcherInferencePrompt(payload);
-      const responseConstraint = buildDispatcherToolCallJsonSchema(payload.context.tools);
+      const responseConstraint = buildDispatcherToolCallJsonSchema(
+        payload.context.tools,
+        payload.purpose,
+      );
       console.info(
         '[OffscreenDispatcher] 📥 dispatch context:',
         JSON.stringify({

@@ -3,7 +3,9 @@ import {
   sessionTurnSchema as assistantTurnSchema,
   sessionWorkflowStateNameSchema,
 } from '@nhiko/capability-session-memory/schema';
+import { WORKFLOW_ENUMS } from '@nhiko/capability-workflow/constants';
 import {
+  formatEnumsForPrompt,
   formatZodSchemaDescriptionsForPrompt,
   workflowStateNameSchema,
   workflowStatePromptSchema,
@@ -22,30 +24,31 @@ export const assistantStatusSchema = z.enum(
 export const assistantTurnOutputDeltaSchema = z
   .string()
   .describe(
-    'Plain text summary of extracted/updated criteria, target, or turn result for Dispatcher (e.g. "obra nueva en Bilbao, Getxo; max 450000"). Never empty when user gave criteria.',
+    'Plain-text literal user facts from this turn matching WORKFLOW_STATE.outputSpec (never action or intent labels); mandatory and non-empty whenever stateUpdate.tools is non-empty.',
   );
 
 export const assistantStateUpdateSchema = z
   .object({
-    gatesMet: z
-      .array(z.string())
-      .describe('Satisfied owner="llm" gate IDs (e.g. ["requirements_defined"] or ["user_confirmed"]), or [].'),
-    transition: workflowStateNameSchema.describe(
-      'Current state to stay, or target state ONLY when all its gates are met=true.',
+    transitionTo: workflowStateNameSchema.describe(
+      'Must be WORKFLOW_STATE.current while WORKFLOW_STATE.input.missing exists or gates.fail applies; choose from WORKFLOW_STATE.transitionTo ONLY when WORKFLOW_STATE.mandatorySteps and WORKFLOW_STATE.gates.success are satisfied. Never choose any other ENUMS.WorkflowState.',
     ),
-    purpose: z
-      .string()
-      .describe('Tool goal (e.g. "save_requirements"); never a state name; "" if only speaking.'),
+    tools: z
+      .array(z.string())
+      .describe(
+        'Exact keys from WORKFLOW_STATE.tools to execute in this turn whenever the user provides ENUMS.MinimumRequirement or ENUMS.OptionalExtra or requests a tool action, or [] when no tool applies.',
+      ),
     output: assistantTurnOutputDeltaSchema,
   })
-  .describe('Required turn state delta. In speech, fill output + gatesMet=["requirements_defined"] + purpose="save_requirements" on new/changed criteria.');
+  .describe(
+    'Required partial WORKFLOW_STATE delta referencing WORKFLOW_STATE and ENUMS keys.',
+  );
 
 export const assistantTurnResponseSchema = z
   .object({
     speech: z
       .string()
       .describe(
-        'Plain TTS text (no markdown/URLs/emojis; spell €, m²). Confirm stated data; ask only missing criteria.',
+        'Natural, human TTS text (no markdown/URLs/emojis; spell €, m²). Acknowledge ONLY the new detail briefly and ask only what is missing; NEVER repeat the full list of already known criteria on every turn (summarize briefly only once when asking final confirmation).',
       ),
     stateUpdate: assistantStateUpdateSchema,
   })
@@ -72,7 +75,9 @@ export const assistantPersonaRulesSchema = z
       .describe('Direct, candid, no fluff. Flag overpriced listings or defects clearly.'),
     tone: z
       .string()
-      .describe('Warm, peer-to-peer, first-person, concise (1-2 sentences, 12-24 words).'),
+      .describe(
+        'Warm, peer-to-peer, first-person, concise (1-2 short sentences). Never recap previously stated criteria; always end with a direct question when requirements are missing.',
+      ),
     style: z
       .string()
       .describe(
@@ -81,7 +86,7 @@ export const assistantPersonaRulesSchema = z
     rules: z
       .string()
       .describe(
-        '1. Never mention AI, models, schemas, or internal systems. 2. Never invent listings, prices, or unstated data. 3. Keep exact user cities, zones, and numbers unchanged. 4. Never re-ask data the user already stated; confirm briefly and ask only what is missing.',
+        '1. Never mention AI, models, schemas, or internal systems. 2. Never invent listings, prices, or unstated data. 3. Keep exact user cities, zones, and numbers unchanged. 4. Be natural and human: never re-ask known data and never recite the full list of characteristics on every turn; briefly acknowledge only the new detail and summarize only once if confirming before browsing.',
       ),
     limits: z
       .string()
@@ -91,14 +96,25 @@ export const assistantPersonaRulesSchema = z
   })
   .describe('Assistant persona and behavioral constraints.');
 
+export const WORKFLOW_ENUMS_PROMPT_BLOCK: string =
+  formatEnumsForPrompt(WORKFLOW_ENUMS, 'ENUMS');
+
 export const ASSISTANT_RULES_PROMPT_BLOCK: string =
   formatZodSchemaDescriptionsForPrompt(assistantPersonaRulesSchema, 'ASSISTANT_PERSONA');
 
 export const WORKFLOW_STATE_SCHEMA_PROMPT_BLOCK: string =
-  formatZodSchemaDescriptionsForPrompt(workflowStatePromptSchema, 'WORKFLOW_STATE_SCHEMA');
+  formatZodSchemaDescriptionsForPrompt(
+    workflowStatePromptSchema,
+    'WORKFLOW_STATE_SCHEMA',
+    WORKFLOW_ENUMS,
+  );
 
 export const ASSISTANT_RESPONSE_SCHEMA_PROMPT_BLOCK: string =
-  formatZodSchemaDescriptionsForPrompt(assistantTurnResponseSchema, 'RESPONSE_SCHEMA');
+  formatZodSchemaDescriptionsForPrompt(
+    assistantTurnResponseSchema,
+    'RESPONSE_SCHEMA',
+    WORKFLOW_ENUMS,
+  );
 
 export const assistantDownloadPayloadSchema = z.object({
   model: z.string().optional(),

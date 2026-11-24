@@ -42,6 +42,7 @@ import {
   ASSISTANT_RESPONSE_SCHEMA_PROMPT_BLOCK,
   ASSISTANT_RULES_PROMPT_BLOCK,
   ASSISTANT_TURN_RESPONSE_JSON_SCHEMA,
+  WORKFLOW_ENUMS_PROMPT_BLOCK,
   WORKFLOW_STATE_SCHEMA_PROMPT_BLOCK,
   assistantAppendPayloadSchema,
   assistantAvailableResultSchema,
@@ -456,6 +457,7 @@ export class AssistantUca extends Uca<AssistantBody> {
     const sections = [
       ASSISTANT_RULES_PROMPT_BLOCK,
       `language: Always speak to the user in ${spokenLanguage} (${langCode}) inside "speech".`,
+      WORKFLOW_ENUMS_PROMPT_BLOCK,
       ...(includeWorkflow ? [WORKFLOW_STATE_SCHEMA_PROMPT_BLOCK] : []),
       ASSISTANT_RESPONSE_SCHEMA_PROMPT_BLOCK,
     ];
@@ -856,7 +858,10 @@ export class AssistantUca extends Uca<AssistantBody> {
     if (syncId && this.body?.availableResult) {
       this.pulse(CommunicationSignalType.SET, {
         event: 'assistant.available',
-        value: this.body.availableResult,
+        value: {
+          ...this.body.availableResult,
+          timestamp: Date.now(),
+        },
       });
     }
   }

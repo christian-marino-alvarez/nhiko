@@ -56,7 +56,7 @@ export const configurePayloadSchema = z.object({
   useLimitedUseAppCheckTokens: z.boolean().default(false),
   defaultModel: z.string().min(1).default(DEFAULT_FIREBASE_CLOUD_MODEL),
   fastModel: z.string().min(1).default(DEFAULT_FIREBASE_FAST_MODEL),
-  defaultMode: z.nativeEnum(FirebaseAiInferenceMode).default(FirebaseAiInferenceMode.PREFER_ON_DEVICE),
+  defaultMode: z.nativeEnum(FirebaseAiInferenceMode).default(FirebaseAiInferenceMode.ONLY_IN_CLOUD),
   language: z.string().min(2).default(DEFAULT_FIREBASE_AI_LANGUAGE),
   requestId: z.string().optional(),
 });
