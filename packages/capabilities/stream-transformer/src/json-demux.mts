@@ -122,7 +122,13 @@ export function createJsonStreamDemux(
     let accumulatedSpeech = '';
 
     let mode: 'DETECTING' | 'PASSTHROUGH' | 'JSON' = 'DETECTING';
-    let currentKey: 'speech' | 'chat' | 'navigationAim' | 'stateUpdate' | 'other' | null = null;
+    let currentKey:
+      | 'speech'
+      | 'chat'
+      | 'navigationAim'
+      | 'stateUpdate'
+      | 'other'
+      | null = null;
     let inString = false;
     let escapeActive = false;
     let unicodeBuffer = '';

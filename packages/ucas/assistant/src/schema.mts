@@ -6,6 +6,7 @@ import {
 import { formatZodSchemaDescriptionsForPrompt } from '@nhiko/uca-llm/schema';
 import {
   ALL_ASSISTANT_STATUSES,
+  DEFAULT_NAVIGATION_AIM_PREFIX_BY_LANGUAGE,
 } from './constants.mjs';
 
 export { assistantTurnSchema, sessionStateNameSchema };
@@ -29,12 +30,12 @@ export const assistantTurnResponseSchema = z
     speech: z
       .string()
       .describe(
-        'Spoken reply only (plain text: no markdown, URLs, emojis, or symbols). Never claim you are searching or browsing while navigationAim is null, and never ask another confirmation question when the user just confirmed or ordered starting navigation.',
+        'Spoken reply only (plain text: no markdown, URLs, emojis, or symbols), following ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits. Exclude from [CONTEXT].missingRequiredKeys any item already answered in [USER]. When [CONTEXT].hasNavigated is false and required items still remain missing, ask directly for ONLY ONE remaining missing item in 1-2 short sentences without recapping [CONTEXT].requirementsSaved or inventing unstated numbers. When all required keys are covered (either [CONTEXT].allRequirementsMet is true or [USER] completed the last missing item), confirm starting the search concisely without asking any question and without claiming you already found listings while [CONTEXT].hasNavigated is false.',
       ),
     navigationAim: z
-      .union([z.string(), z.null()])
+      .string()
       .describe(
-        'Natural-language phrase describing Assistant\u2019s web search or page-opening intention in the spoken language, or literal "cancel", or null. ALLOWED: a complete plain-text phrase stating what Assistant wants to search, open, or compare online (matching speech), or "cancel", or null. FORBIDDEN: never output URLs, key=value prefixes, browser actions, or raw [CONTEXT] key names/identifiers (such as operation, building_type, min_square_meters, min_rooms, zone, max_price, activePageTitle, hasNavigated, or missing). RULES: (1) emit this phrase ONLY when the user gives an explicit navigation mandate, OR accepts/confirms starting navigation in reply to Assistant\u2019s last dialog turn in the session, OR refines an active search when [CONTEXT].hasNavigated is true; (2) return null whenever [CONTEXT].missing is non-empty without an explicit navigation mandate, OR when speech asks a question or requests confirmation, OR when the user is only providing criteria without confirming navigation; (3) preserve exact user zones and numeric bounds without inventing unstated municipalities.',
+        'Natural-language phrase in ASSISTANT_RULES.language summarizing the user’s current web search or page-opening intention for Navigation (always keep it updated with known criteria while [CONTEXT].hasNavigated is false; once [CONTEXT].hasNavigated is true, emit a new phrase only when the user requests a new search, refinement, or page action, or empty string "" for pure non-browsing questions). Never output URLs, key=value prefixes, browser actions, or raw key names.',
       ),
   })
   .describe('JSON per turn.');
@@ -79,6 +80,17 @@ export function buildNavigationAimWithRequirements(
   return enriched;
 }
 
+export function buildDefaultNavigationAimFromRequirements(
+  requirements: unknown,
+  language?: string,
+): string {
+  const langCode = (language ?? 'es').split('-')[0]?.toLowerCase() ?? 'es';
+  const base =
+    DEFAULT_NAVIGATION_AIM_PREFIX_BY_LANGUAGE[langCode] ??
+    DEFAULT_NAVIGATION_AIM_PREFIX_BY_LANGUAGE.es;
+  return buildNavigationAimWithRequirements(base, requirements);
+}
+
 function buildGbnfJsonSchemaFromZod(schema: z.ZodType): Record<string, unknown> {
   const raw = z.toJSONSchema(schema) as Record<string, unknown>;
   const { $schema: _ignored, ...clean } = raw;
@@ -110,20 +122,15 @@ export function buildAssistantRulesPromptBlock(
         language: z
           .string()
           .describe(`Always speak in ${spokenLanguageLabel} in first person inside speech.`),
-        minimumRequirements: z
-          .string()
-          .describe(
-            'The 6 minimum property-search requirements are: operation (buy/rent), building type (new build/resale), floor area (m2), bedrooms, municipality or district, and max price. Gather missing items before starting a search. Once all 6 are gathered and [CONTEXT].hasNavigated is false, ask the user briefly to confirm starting navigation; once [CONTEXT].hasNavigated is true, the session is already navigating so do not ask confirmation again.',
-          ),
         context: z
           .string()
           .describe(
-            '[CONTEXT] may include missing (uncollected keys from minimumRequirements), hasNavigated (boolean indicating whether navigation already started in this session), and activePageTitle (current page title). Never speak raw key names aloud. Ask for missing items naturally only when narrowing a property search; never force them during general questions.',
+            '[CONTEXT] includes requirementsSaved (saved {key, value} items), missingRequiredKeys (required keys still missing before searching; building_type means new build vs resale), allRequirementsMet (true when all required keys are saved), hasNavigated (boolean), and activePageTitle (current page title). Never speak raw key names aloud.',
           ),
         style: z
           .string()
           .describe(
-            'Be concise and direct when gathering search criteria without recapping previously saved criteria or repeating greetings; give clear, complete answers when explaining listings, appraisals, defects, renovations, or mortgages.',
+            'Be concise and direct when gathering missing criteria without recapping [CONTEXT].requirementsSaved or repeating greetings; give clear, complete answers when explaining listings, appraisals, defects, renovations, or mortgages.',
           ),
         limits: z
           .string()

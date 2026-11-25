@@ -57,7 +57,6 @@ import type {
 } from '@nhiko/uca-dispatcher/types';
 import {
   DataType as NavigationDataType,
-  NAVIGATION_CANCEL_SENTINEL,
   SignalType as NavigationSignalType,
 } from '@nhiko/uca-navigation/constants';
 import { OffscreenNavigationUca } from '@nhiko/uca-navigation/engine/offscreen';
@@ -74,10 +73,12 @@ import { evaluateMinimumRequirements } from '@nhiko/uca-user-data/schema';
 import { SignalType as VoiceSignalType } from '@nhiko/uca-voice/constants';
 import { OffscreenVoiceUca } from '@nhiko/uca-voice/engine/offscreen';
 import {
+  AUTO_NAVIGATION_AIM_SENTINEL,
   BARGE_IN_INTERRUPTION_DIRECTIVE,
   DataType,
   DEFAULT_LANGUAGE,
   INVALID_NAVIGATION_KEY_VALUES,
+  MINIMUM_REQUIREMENT_KEYS,
   NULL_LIKE_NAVIGATION_VALUES,
   PIP_OPEN_TRANSITION_SPEECH,
   SignalType,
@@ -86,6 +87,7 @@ import {
 } from '../constants.mjs';
 import {
   assistantSpeakPayloadSchema,
+  buildDefaultNavigationAimFromRequirements,
   buildNavigationAimWithRequirements,
   resolveContextualSystemInstruction,
 } from '../schema.mjs';
@@ -497,16 +499,55 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     }
   }
 
-  private formatTurnContext(overrideActivePageTitle?: string | null): string {
-    const contextObj: Record<string, unknown> = {
-      hasNavigated: Boolean(
-        this.body?.hasNavigated || (this.body?.navigationSession?.history?.length ?? 0) > 0,
-      ),
-    };
-    const { missing } = evaluateMinimumRequirements(this.body?.requirements);
-    if (missing.length > 0) {
-      contextObj.missing = missing;
+  private getMissingMinimumRequirementKeys(
+    requirementsSaved: Array<{ key: string; value: unknown }>,
+  ): string[] {
+    const savedKeys = new Set(requirementsSaved.map((entry) => entry.key));
+    return MINIMUM_REQUIREMENT_KEYS.filter((key) => !savedKeys.has(key));
+  }
+
+  private buildRequirementsSavedContext(
+    reqOverride?: Record<string, unknown>,
+  ): Array<{ key: string; value: unknown }> {
+    const req = reqOverride ?? this.body?.requirements;
+    const saved: Array<{ key: string; value: unknown }> = [];
+    if (req && typeof req === 'object' && !Array.isArray(req)) {
+      const entries: Array<[string, unknown]> = [
+        ['operation', req.operation],
+        ['building_type', req.buildingType],
+        ['min_square_meters', req.minAreaM2],
+        ['min_rooms', req.minRooms],
+        ['zone', req.zones],
+        ['max_price', req.maxPrice],
+        ['min_bathrooms', req.minBathrooms],
+        ['property_types', req.propertyTypes],
+        ['must_have', req.mustHave],
+      ];
+      for (const [key, value] of entries) {
+        const hasValue = Array.isArray(value)
+          ? value.length > 0
+          : value !== undefined && value !== null && value !== '';
+        if (hasValue) {
+          saved.push({ key, value });
+        }
+      }
     }
+    return saved;
+  }
+
+  private formatTurnContext(overrideActivePageTitle?: string | null): string {
+    const hasNavigated = Boolean(
+      this.body?.hasNavigated || (this.body?.navigationSession?.history?.length ?? 0) > 0,
+    );
+    const requirementsSaved = this.buildRequirementsSavedContext();
+    const missingRequiredKeys = this.getMissingMinimumRequirementKeys(requirementsSaved);
+    const allRequirementsMet = missingRequiredKeys.length === 0;
+    const contextObj: Record<string, unknown> = {
+      hasNavigated,
+      requirementsSaved,
+      missingRequiredKeys,
+      allRequirementsMet,
+    };
     const rawPageTitle =
       overrideActivePageTitle !== undefined
         ? (overrideActivePageTitle ?? '')
@@ -530,59 +571,59 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   private finalizeUserTurn(userText: string, isExploring: boolean): void {
     const trimmed = userText.trim();
-    if (isExploring && trimmed) {
-      const priorTurns = this.getSessionDialogs();
-      const priorAssistantTurn = [...priorTurns]
-        .reverse()
-        .find((turn) => turn.role === 'assistant');
-      const currentGoal = this.body?.assistantSession?.goal?.trim() || trimmed;
-      const turnPatch = this.buildRecordedTurnPatch('user', trimmed, {
-        goal: currentGoal,
-      });
-      const shouldClearPendingNav = Boolean(this.body?.pendingNavigationInference);
-      const nextTurnEventId = (this.body?.userTurnStorageEventId ?? 0) + 1;
-      const now = Date.now();
-      const { missing } = evaluateMinimumRequirements(this.body?.requirements);
-      const previousAssistantQuestion =
-        priorAssistantTurn?.text?.trim() || this.body?.lastAssistantQuestion;
-      const activePageTitle = this.body?.activePageTitle?.trim();
+    if (trimmed) {
+      let patch: Partial<AssistantBody> = {
+        status: 'thinking',
+        interrupted: false,
+        thoughtPrompt: trimmed,
+      };
+      if (isExploring) {
+        const priorTurns = this.getSessionDialogs();
+        const priorAssistantTurn = [...priorTurns]
+          .reverse()
+          .find((turn) => turn.role === 'assistant');
+        const currentGoal = this.body?.assistantSession?.goal?.trim() || trimmed;
+        const turnPatch = this.buildRecordedTurnPatch('user', trimmed, {
+          goal: currentGoal,
+        });
+        const shouldClearPendingNav = Boolean(this.body?.pendingNavigationInference);
+        const nextTurnEventId = (this.body?.userTurnStorageEventId ?? 0) + 1;
+        const now = Date.now();
+        const { missing } = evaluateMinimumRequirements(this.body?.requirements);
+        const previousAssistantQuestion =
+          priorAssistantTurn?.text?.trim() || this.body?.lastAssistantQuestion;
+        const activePageTitle = this.body?.activePageTitle?.trim();
 
-      this.updateDisposition({
-        status: 'thinking',
-        interrupted: false,
-        thoughtPrompt: trimmed,
-        lastUserTranscript: trimmed,
-        lastAssistantQuestion: previousAssistantQuestion,
-        pendingUserTurnStoragePayload: {
-          turnId: `turn_${now}_${nextTurnEventId}`,
-          language: this.body?.listenLanguage ?? DEFAULT_LANGUAGE,
-          userMessage: trimmed,
-          ...(previousAssistantQuestion ? { previousAssistantQuestion } : {}),
-          ...(activePageTitle ? { activePageTitle } : {}),
-          ...(missing.length > 0 ? { missing } : {}),
-          timestamp: now,
-        },
-        userTurnStorageEventId: nextTurnEventId,
-        dispatcherPendingCount: (this.body?.dispatcherPendingCount ?? 0) + 1,
-        ...(shouldClearPendingNav
-          ? {
-              pendingNavigationInference: false,
-              pendingNavigationSyncReason: null,
-              pendingNavigationSetSyncPayload: {
-                pendingAssistantInference: false,
-                reason: 'consumed-by-user-turn',
-              },
-              navigationSetSyncEventId: (this.body?.navigationSetSyncEventId ?? 0) + 1,
-            }
-          : {}),
-        ...turnPatch,
-      });
-    } else if (trimmed) {
-      this.updateDisposition({
-        status: 'thinking',
-        interrupted: false,
-        thoughtPrompt: trimmed,
-      });
+        patch = {
+          ...patch,
+          lastUserTranscript: trimmed,
+          lastAssistantQuestion: previousAssistantQuestion,
+          pendingUserTurnStoragePayload: {
+            turnId: `turn_${now}_${nextTurnEventId}`,
+            language: this.body?.listenLanguage ?? DEFAULT_LANGUAGE,
+            userMessage: trimmed,
+            ...(previousAssistantQuestion ? { previousAssistantQuestion } : {}),
+            ...(activePageTitle ? { activePageTitle } : {}),
+            ...(missing.length > 0 ? { missing } : {}),
+            timestamp: now,
+          },
+          userTurnStorageEventId: nextTurnEventId,
+          dispatcherPendingCount: (this.body?.dispatcherPendingCount ?? 0) + 1,
+          ...(shouldClearPendingNav
+            ? {
+                pendingNavigationInference: false,
+                pendingNavigationSyncReason: null,
+                pendingNavigationSetSyncPayload: {
+                  pendingAssistantInference: false,
+                  reason: 'consumed-by-user-turn',
+                },
+                navigationSetSyncEventId: (this.body?.navigationSetSyncEventId ?? 0) + 1,
+              }
+            : {}),
+          ...turnPatch,
+        };
+      }
+      this.updateDisposition(patch);
     }
   }
 
@@ -640,8 +681,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       promptText.includes('"action":"pip_abierto"') ||
       promptText.includes('"action": "pip_abierto"');
     const lang = this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
-
     const priorSpoken = this.body?.pendingPriorSpokenText?.trim();
+
+    let patch: Partial<AssistantBody>;
     if (isPipOpenedPrompt && !this.body?.isExploring) {
       const plan = resolveExploreTransitionPlan({
         language: lang,
@@ -655,7 +697,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         dialogs: plan.hasExistingExploreSession ? plan.retainedTurns : [],
       });
 
-      this.updateDisposition({
+      patch = {
         isExploring: true,
         isPipClosed: false,
         hasIntroduced: true,
@@ -685,9 +727,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         pendingPriorSpokenText: PIP_OPEN_TRANSITION_SPEECH,
         thoughtPriorSpokenText: undefined,
         speakRequestId: (this.body?.speakRequestId ?? 0) + 1,
-      });
+      };
     } else if (isPipClosedPrompt) {
-      this.updateDisposition({
+      patch = {
         isExploring: false,
         isPipClosed: true,
         pendingNavigationInference: false,
@@ -701,17 +743,19 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         thoughtPriorSpokenText: priorSpoken || undefined,
         thoughtPrompt: promptText,
         thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
-      });
+      };
     } else {
-      this.updateDisposition({
+      patch = {
         status: 'thinking',
         activeExpectIntent: false,
         pendingPriorSpokenText: undefined,
         thoughtPriorSpokenText: priorSpoken || undefined,
         thoughtPrompt: promptText,
         thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
-      });
+      };
     }
+
+    this.updateDisposition(patch);
   }
 
   private handleCommunicationChanged(signal: Signal): void {
@@ -1015,7 +1059,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       const lower = trimmed.toLowerCase();
       const isTechnicalKey =
         INVALID_NAVIGATION_KEY_VALUES.includes(lower) ||
-        (!trimmed.includes(' ') && lower !== NAVIGATION_CANCEL_SENTINEL && /^[a-z]+_[a-z_]+$/i.test(trimmed));
+        (!trimmed.includes(' ') && /^[a-z]+_[a-z_]+$/i.test(trimmed));
       if (trimmed.length > 0 && !NULL_LIKE_NAVIGATION_VALUES.includes(lower) && !isTechnicalKey) {
         normalized = trimmed;
       }
@@ -1043,294 +1087,388 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       '[OffscreenAssistant] 🧠 llm.intent:',
       JSON.stringify({ navigationAim: rawNavContext }),
     );
-    const isCancelNavigation =
-      rawNavContext !== null && rawNavContext.toLowerCase() === NAVIGATION_CANCEL_SENTINEL;
     const hasNavigated = Boolean(
       this.body?.hasNavigated || (this.body?.navigationSession?.history?.length ?? 0) > 0,
     );
-    const missing = evaluateMinimumRequirements(this.body?.requirements).missing;
-    const isAskingQuestion = currentTurnSpeech.endsWith('?');
-    let requestedNavContext = !isCancelNavigation ? rawNavContext : null;
+    const hasPendingDispatcher = (this.body?.dispatcherPendingCount ?? 0) > 0;
+    const missing = this.getMissingMinimumRequirementKeys(this.buildRequirementsSavedContext());
+    const allRequirementsMet = missing.length === 0;
+    let requestedNavContext = rawNavContext;
 
-    if (requestedNavContext && ((!hasNavigated && missing.length > 0) || (missing.length > 0 && isAskingQuestion))) {
-      console.warn(
-        '[OffscreenAssistant] 🛡️ Blocked premature navigationAim:',
+    if (requestedNavContext && !hasNavigated && !hasPendingDispatcher && !allRequirementsMet) {
+      console.info(
+        '[OffscreenAssistant] ⏳ Holding navigationAim until allRequirementsMet:',
         JSON.stringify({
           navigationAim: requestedNavContext,
-          hasNavigated,
           missing,
-          isAskingQuestion,
         }),
       );
       requestedNavContext = null;
     }
 
+    if (
+      requestedNavContext &&
+      hasNavigated &&
+      requestedNavContext.toLowerCase() === (this.body?.lastDispatchedNavigationAim ?? '').toLowerCase()
+    ) {
+      console.info(
+        '[OffscreenAssistant] 🔁 Ignoring unchanged navigationAim after hasNavigated:',
+        requestedNavContext,
+      );
+      requestedNavContext = null;
+    }
+
+    const shouldAutoNavigateNow = Boolean(
+      !requestedNavContext && !hasNavigated && !hasPendingDispatcher && allRequirementsMet,
+    );
+    const shouldDeferAutoNavigate = Boolean(
+      !requestedNavContext && !hasNavigated && hasPendingDispatcher,
+    );
+
     if (!this.body?.interrupted && this.body?.isExploring && !this.body?.isPipClosed) {
       const lang = this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
       const now = Date.now();
+      let patch: Partial<AssistantBody> = {
+        lastAssistantSpeech: currentTurnSpeech || this.body?.lastAssistantSpeech,
+        deferredNavigationContext: null,
+      };
 
-      if (isCancelNavigation) {
-        this.updateDisposition({
+      if (requestedNavContext) {
+        patch = hasPendingDispatcher
+          ? {
+              lastAssistantSpeech: currentTurnSpeech || this.body?.lastAssistantSpeech,
+              deferredNavigationContext: requestedNavContext,
+            }
+          : {
+              lastAssistantSpeech: currentTurnSpeech || this.body?.lastAssistantSpeech,
+              deferredNavigationContext: null,
+              hasNavigated: true,
+              lastDispatchedNavigationAim: requestedNavContext,
+              pendingNavigationRequestPayload: {
+                requestId: `nav_${now}`,
+                language: lang,
+                aim: buildNavigationAimWithRequirements(requestedNavContext, this.body?.requirements),
+              },
+              navigationRequestEventId: (this.body?.navigationRequestEventId ?? 0) + 1,
+            };
+      } else if (shouldAutoNavigateNow) {
+        const autoAim = buildDefaultNavigationAimFromRequirements(this.body?.requirements, lang);
+        console.info(
+          '[OffscreenAssistant] 🚀 All requirements met; dispatching navigationAim from saved requirements:',
+          autoAim,
+        );
+        patch = {
           lastAssistantSpeech: currentTurnSpeech || this.body?.lastAssistantSpeech,
           deferredNavigationContext: null,
-          pendingNavigationInference: false,
-          pendingNavigationSyncReason: null,
-          pendingNavigationCancelPayload: { reason: 'user-cancelled' },
-          navigationCancelEventId: (this.body?.navigationCancelEventId ?? 0) + 1,
-        });
-      } else if (requestedNavContext) {
-        const hasPendingDispatcher = (this.body?.dispatcherPendingCount ?? 0) > 0;
-        if (hasPendingDispatcher) {
-          this.updateDisposition({
-            lastAssistantSpeech: currentTurnSpeech || this.body?.lastAssistantSpeech,
-            deferredNavigationContext: requestedNavContext,
-          });
-        } else {
-          this.updateDisposition({
-            lastAssistantSpeech: currentTurnSpeech || this.body?.lastAssistantSpeech,
-            deferredNavigationContext: null,
-            hasNavigated: true,
-            pendingNavigationRequestPayload: {
-              requestId: `nav_${now}`,
-              language: lang,
-              aim: buildNavigationAimWithRequirements(requestedNavContext, this.body?.requirements),
-            },
-            navigationRequestEventId: (this.body?.navigationRequestEventId ?? 0) + 1,
-          });
+          hasNavigated: true,
+          lastDispatchedNavigationAim: autoAim,
+          pendingNavigationRequestPayload: {
+            requestId: `nav_${now}`,
+            language: lang,
+            aim: autoAim,
+          },
+          navigationRequestEventId: (this.body?.navigationRequestEventId ?? 0) + 1,
+        };
+      } else if (shouldDeferAutoNavigate) {
+        patch = {
+          lastAssistantSpeech: currentTurnSpeech || this.body?.lastAssistantSpeech,
+          deferredNavigationContext: AUTO_NAVIGATION_AIM_SENTINEL,
+        };
+      }
+      this.updateDisposition(patch);
+    }
+  }
+
+  private buildDeferredNavigationPatch(
+    nextPendingCount: number,
+    requirements: Record<string, unknown> | undefined = this.body?.requirements,
+  ): Record<string, unknown> {
+    const deferredNavCtx = this.body?.deferredNavigationContext?.trim() ?? '';
+    let patch: Record<string, unknown> = {};
+
+    if (nextPendingCount === 0 && deferredNavCtx.length > 0) {
+      const isAutoSentinel = deferredNavCtx === AUTO_NAVIGATION_AIM_SENTINEL;
+      const hasNavigated = Boolean(
+        this.body?.hasNavigated || (this.body?.navigationSession?.history?.length ?? 0) > 0,
+      );
+      const remainingMissing = this.getMissingMinimumRequirementKeys(
+        this.buildRequirementsSavedContext(requirements),
+      );
+      const canDispatch =
+        !this.body?.interrupted &&
+        Boolean(this.body?.isExploring) &&
+        !this.body?.isPipClosed &&
+        (isAutoSentinel
+          ? !hasNavigated && remainingMissing.length === 0
+          : hasNavigated || remainingMissing.length === 0);
+
+      if (canDispatch) {
+        const lang = this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
+        const resolvedAim = isAutoSentinel
+          ? buildDefaultNavigationAimFromRequirements(requirements, lang)
+          : buildNavigationAimWithRequirements(deferredNavCtx, requirements);
+        if (isAutoSentinel) {
+          console.info(
+            '[OffscreenAssistant] 🚀 Deferred requirements complete; dispatching navigationAim:',
+            resolvedAim,
+          );
         }
-      } else {
-        this.updateDisposition({
-          lastAssistantSpeech: currentTurnSpeech || this.body?.lastAssistantSpeech,
+        patch = {
           deferredNavigationContext: null,
-        });
+          hasNavigated: true,
+          lastDispatchedNavigationAim: isAutoSentinel ? resolvedAim : deferredNavCtx,
+          pendingNavigationRequestPayload: {
+            requestId: `nav_${Date.now()}`,
+            language: lang,
+            aim: resolvedAim,
+          },
+          navigationRequestEventId: (this.body?.navigationRequestEventId ?? 0) + 1,
+        };
+      } else {
+        if (!isAutoSentinel && !hasNavigated && remainingMissing.length > 0) {
+          console.info(
+            '[OffscreenAssistant] ⏳ Holding deferred navigationAim until allRequirementsMet:',
+            JSON.stringify({ navigationAim: deferredNavCtx, missing: remainingMissing }),
+          );
+        }
+        patch = { deferredNavigationContext: null };
       }
     }
+
+    return patch;
+  }
+
+  private resolveSaveRequirementsPatch(
+    completed: DispatcherCompletedResult,
+    nextPendingCount: number,
+    _hasDeferredNav: boolean,
+  ): Record<string, unknown> {
+    const resultData = completed.result?.data as
+      | { requirements?: Record<string, unknown> }
+      | undefined;
+    const savedRequirements =
+      resultData?.requirements ??
+      (completed.result?.requirements as Record<string, unknown> | undefined) ??
+      completed.args;
+    const mergedRequirements: Record<string, unknown> = {
+      ...(this.body?.requirements ?? {}),
+      ...savedRequirements,
+    };
+    const minReqCheck = evaluateMinimumRequirements(mergedRequirements);
+    const deferredNavPatch = this.buildDeferredNavigationPatch(nextPendingCount, mergedRequirements);
+    const willDispatchNav = Boolean(deferredNavPatch.pendingNavigationRequestPayload);
+    const shouldAppendSavedDelta =
+      !this.body?.interrupted && Boolean(this.body?.isExploring) && !willDispatchNav;
+
+    return {
+      dispatcherPendingCount: nextPendingCount,
+      requirements: mergedRequirements,
+      hasSavedUserData: true,
+      ...(shouldAppendSavedDelta
+        ? {
+            pendingAppendPayload: {
+              content: `[REQUIREMENTS_UPDATED]: ${JSON.stringify({
+                covered: minReqCheck.metKeys,
+                missing: minReqCheck.missing,
+              })}`,
+              role: 'user' as const,
+            },
+            appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
+          }
+        : {}),
+      ...deferredNavPatch,
+    };
+  }
+
+  private resolveGetRequirementsPatch(
+    completed: DispatcherCompletedResult,
+    nextPendingCount: number,
+    hasDeferredNav: boolean,
+    isSpeaking: boolean,
+  ): Record<string, unknown> {
+    const summaryText = completed.summary?.trim() ?? '';
+    const resultData = completed.result?.data as
+      | { requirements?: Record<string, unknown> }
+      | undefined;
+    const retrievedRequirements =
+      resultData?.requirements ??
+      (completed.result?.requirements as Record<string, unknown> | undefined);
+    const effectiveRequirements = retrievedRequirements ?? this.body?.requirements;
+    const content = `[SAVED_USER_DATA]:\n${summaryText}`;
+
+    return {
+      dispatcherPendingCount: nextPendingCount,
+      ...(retrievedRequirements ? { requirements: retrievedRequirements } : {}),
+      hasSavedUserData: true,
+      ...this.buildDeferredNavigationPatch(nextPendingCount, effectiveRequirements),
+      ...(isSpeaking || hasDeferredNav
+        ? {
+            pendingAppendPayload: { content, role: 'user' as const },
+            appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
+          }
+        : {
+            status: 'thinking',
+            activeExpectIntent: false,
+            thoughtPrompt: this.buildContextPrefixedPrompt(content),
+            thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+          }),
+    };
+  }
+
+  private resolveGenericDispatcherPatch(
+    completed: DispatcherCompletedResult,
+    nextPendingCount: number,
+    hasDeferredNav: boolean,
+    isSpeaking: boolean,
+  ): Record<string, unknown> {
+    const isQueryTool = this.isQueryDispatcherTool(completed.tool);
+    const summary = completed.summary?.trim() ?? '';
+    const patch: Record<string, unknown> =
+      hasDeferredNav || isSpeaking || !isQueryTool
+        ? {
+            dispatcherPendingCount: nextPendingCount,
+            ...(summary
+              ? {
+                  pendingAppendPayload: {
+                    content: `[TOOL_EXECUTION_SUCCESS]:\n${summary}`,
+                    role: 'user' as const,
+                  },
+                  appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
+                }
+              : {}),
+            ...this.buildDeferredNavigationPatch(nextPendingCount),
+          }
+        : {
+            dispatcherPendingCount: nextPendingCount,
+            ...this.buildDeferredNavigationPatch(nextPendingCount),
+            status: 'thinking',
+            activeExpectIntent: false,
+            thoughtPrompt: this.buildContextPrefixedPrompt(
+              `[TOOL_EXECUTION_SUCCESS]:\n${completed.summary}`,
+            ),
+            thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+          };
+
+    return patch;
   }
 
   private handleDispatcherCompleted(signal: Signal): void {
     const completed = signal?.value as DispatcherCompletedResult | undefined;
     if (completed && !this.body?.isPipClosed) {
       const nextPendingCount = Math.max(0, (this.body?.dispatcherPendingCount ?? 0) - 1);
-      const wasSkipped = Boolean(completed.result?.skipped);
-      const canAct = Boolean(!this.body?.interrupted && this.body?.isExploring && nextPendingCount === 0);
-      const deferredNavCtx = this.body?.deferredNavigationContext?.trim() ?? '';
-      const lang = this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
       const isSpeaking = this.body?.status === 'speaking';
+      const hasDeferredNav =
+        nextPendingCount === 0 &&
+        !this.body?.interrupted &&
+        Boolean(this.body?.isExploring) &&
+        (this.body?.deferredNavigationContext?.trim() ?? '').length > 0;
 
-      if (wasSkipped) {
-        if (canAct && deferredNavCtx.length > 0) {
-          this.updateDisposition({
-            dispatcherPendingCount: nextPendingCount,
-            deferredNavigationContext: null,
-            hasNavigated: true,
-            pendingNavigationRequestPayload: {
-              requestId: `nav_${Date.now()}`,
-              language: lang,
-              aim: buildNavigationAimWithRequirements(deferredNavCtx, this.body?.requirements),
-            },
-            navigationRequestEventId: (this.body?.navigationRequestEventId ?? 0) + 1,
-          });
-        } else {
-          this.updateDisposition({
-            dispatcherPendingCount: nextPendingCount,
-            ...(nextPendingCount === 0 && deferredNavCtx.length > 0
-              ? { deferredNavigationContext: null }
-              : {}),
-          });
-        }
-      } else if (completed.tool === 'save_requirements') {
-        const resultData = completed.result?.data as
-          | { requirements?: Record<string, unknown> }
-          | undefined;
-        const savedRequirements =
-          resultData?.requirements ??
-          (completed.result?.requirements as Record<string, unknown> | undefined) ??
-          completed.args;
-        const mergedRequirements: Record<string, unknown> = {
-          ...(this.body?.requirements ?? {}),
-          ...savedRequirements,
-        };
-        const minReqCheck = evaluateMinimumRequirements(mergedRequirements);
-        const shouldDispatchDeferredNavigation = Boolean(canAct && deferredNavCtx.length > 0);
-        const shouldAppendSavedDelta = Boolean(
-          !this.body?.interrupted && this.body?.isExploring && !shouldDispatchDeferredNavigation,
-        );
-
-        this.updateDisposition({
+      let patch: Record<string, unknown>;
+      if (completed.result?.skipped) {
+        patch = {
           dispatcherPendingCount: nextPendingCount,
-          requirements: mergedRequirements,
-          hasSavedUserData: true,
-          ...(nextPendingCount === 0 ? { deferredNavigationContext: null } : {}),
-          ...(shouldAppendSavedDelta
-            ? {
-                pendingAppendPayload: {
-                  content: `[REQUIREMENTS_UPDATED]: ${JSON.stringify({
-                    covered: minReqCheck.metKeys,
-                    missing: minReqCheck.missing,
-                  })}`,
-                  role: 'user' as const,
-                },
-                appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
-              }
-            : {}),
-          ...(shouldDispatchDeferredNavigation
-            ? {
-                hasNavigated: true,
-                pendingNavigationRequestPayload: {
-                  requestId: `nav_${Date.now()}`,
-                  language: lang,
-                  aim: buildNavigationAimWithRequirements(deferredNavCtx, mergedRequirements),
-                },
-                navigationRequestEventId: (this.body?.navigationRequestEventId ?? 0) + 1,
-              }
-            : {}),
-        });
-      } else if (completed.tool === 'get_requirements' && completed.summary?.trim()) {
-        const summaryText = completed.summary.trim();
-        const resultData = completed.result?.data as
-          | { requirements?: Record<string, unknown> }
-          | undefined;
-        const retrievedRequirements =
-          resultData?.requirements ??
-          (completed.result?.requirements as Record<string, unknown> | undefined);
-        const effectiveRequirements = retrievedRequirements ?? this.body?.requirements;
-        const shouldDispatchDeferredNavigation = Boolean(canAct && deferredNavCtx.length > 0);
-
-        if (isSpeaking || shouldDispatchDeferredNavigation) {
-          this.updateDisposition({
-            dispatcherPendingCount: nextPendingCount,
-            ...(retrievedRequirements ? { requirements: retrievedRequirements } : {}),
-            hasSavedUserData: true,
-            ...(nextPendingCount === 0 ? { deferredNavigationContext: null } : {}),
-            pendingAppendPayload: {
-              content: `[SAVED_USER_DATA]:\n${summaryText}`,
-              role: 'user' as const,
-            },
-            appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
-            ...(shouldDispatchDeferredNavigation
-              ? {
-                  hasNavigated: true,
-                  pendingNavigationRequestPayload: {
-                    requestId: `nav_${Date.now()}`,
-                    language: lang,
-                    aim: buildNavigationAimWithRequirements(deferredNavCtx, effectiveRequirements),
-                  },
-                  navigationRequestEventId: (this.body?.navigationRequestEventId ?? 0) + 1,
-                }
-              : {}),
-          });
-        } else {
-          const prompt = this.buildContextPrefixedPrompt(`[SAVED_USER_DATA]:\n${summaryText}`);
-          this.updateDisposition({
-            dispatcherPendingCount: nextPendingCount,
-            ...(retrievedRequirements ? { requirements: retrievedRequirements } : {}),
-            hasSavedUserData: true,
-            ...(nextPendingCount === 0 ? { deferredNavigationContext: null } : {}),
-            status: 'thinking',
-            activeExpectIntent: false,
-            thoughtPrompt: prompt,
-            thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
-          });
-        }
+          ...this.buildDeferredNavigationPatch(nextPendingCount),
+        };
       } else {
-        const isQueryTool = this.isQueryDispatcherTool(completed.tool);
-        const shouldDispatchDeferredNavigation = Boolean(canAct && deferredNavCtx.length > 0);
-        if (shouldDispatchDeferredNavigation || isSpeaking || !isQueryTool) {
-          this.updateDisposition({
-            dispatcherPendingCount: nextPendingCount,
-            ...(nextPendingCount === 0 ? { deferredNavigationContext: null } : {}),
-            ...(completed.summary?.trim()
-              ? {
-                  pendingAppendPayload: {
-                    content: `[TOOL_EXECUTION_SUCCESS]:\n${completed.summary.trim()}`,
-                    role: 'user' as const,
-                  },
-                  appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
-                }
-              : {}),
-            ...(shouldDispatchDeferredNavigation
-              ? {
-                  hasNavigated: true,
-                  pendingNavigationRequestPayload: {
-                    requestId: `nav_${Date.now()}`,
-                    language: lang,
-                    aim: buildNavigationAimWithRequirements(deferredNavCtx, this.body?.requirements),
-                  },
-                  navigationRequestEventId: (this.body?.navigationRequestEventId ?? 0) + 1,
-                }
-              : {}),
-          });
-        } else {
-          const prompt = this.buildContextPrefixedPrompt(
-            `[TOOL_EXECUTION_SUCCESS]:\n${completed.summary}`,
-          );
-          this.updateDisposition({
-            dispatcherPendingCount: nextPendingCount,
-            ...(nextPendingCount === 0 ? { deferredNavigationContext: null } : {}),
-            status: 'thinking',
-            activeExpectIntent: false,
-            thoughtPrompt: prompt,
-            thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
-          });
+        switch (completed.tool) {
+          case 'save_requirements':
+            patch = this.resolveSaveRequirementsPatch(completed, nextPendingCount, hasDeferredNav);
+            break;
+
+          case 'get_requirements':
+            patch = completed.summary?.trim()
+              ? this.resolveGetRequirementsPatch(
+                  completed,
+                  nextPendingCount,
+                  hasDeferredNav,
+                  isSpeaking,
+                )
+              : this.resolveGenericDispatcherPatch(
+                  completed,
+                  nextPendingCount,
+                  hasDeferredNav,
+                  isSpeaking,
+                );
+            break;
+
+          default:
+            patch = this.resolveGenericDispatcherPatch(
+              completed,
+              nextPendingCount,
+              hasDeferredNav,
+              isSpeaking,
+            );
+            break;
         }
       }
+
+      this.updateDisposition(patch);
     }
+  }
+
+  private isBackgroundDispatcherFailure(failed: DispatcherFailedResult): boolean {
+    const isSpeaking = this.body?.status === 'speaking';
+    const isBackgroundEvaluation =
+      failed.purpose === DISPATCHER_EVALUATE_TURN_PURPOSE ||
+      failed.purpose === 'save_requirements' ||
+      failed.tool === 'save_requirements';
+    return isSpeaking || isBackgroundEvaluation;
+  }
+
+  private resolveDispatcherFailedPatch(
+    failed: DispatcherFailedResult,
+    nextPendingCount: number,
+  ): Record<string, unknown> {
+    const deferredPatch = this.buildDeferredNavigationPatch(nextPendingCount);
+    const hasDeferredNav =
+      nextPendingCount === 0 &&
+      !this.body?.interrupted &&
+      (this.body?.deferredNavigationContext?.trim() ?? '').length > 0;
+    const errorContent = `[TOOL_EXECUTION_ERROR]: (${failed.operation}) ${failed.message}`;
+    let patch: Record<string, unknown>;
+
+    if (hasDeferredNav) {
+      console.warn(
+        `[OffscreenAssistant] ⚠️ Dispatcher falló (${failed.operation}); continuando navegación diferida:`,
+        failed.message,
+      );
+      patch = {
+        dispatcherPendingCount: nextPendingCount,
+        ...deferredPatch,
+      };
+    } else if (this.isBackgroundDispatcherFailure(failed)) {
+      console.warn(
+        `[OffscreenAssistant] ⚠️ Dispatcher falló en segundo plano (${failed.operation}); no interrumpo TTS activo:`,
+        failed.message,
+      );
+      patch = {
+        dispatcherPendingCount: nextPendingCount,
+        ...deferredPatch,
+        pendingAppendPayload: {
+          content: errorContent,
+          role: 'user' as const,
+        },
+        appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
+      };
+    } else {
+      patch = {
+        dispatcherPendingCount: nextPendingCount,
+        ...deferredPatch,
+        status: 'thinking',
+        activeExpectIntent: false,
+        thoughtPrompt: this.buildContextPrefixedPrompt(errorContent),
+        thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+      };
+    }
+
+    return patch;
   }
 
   private handleDispatcherFailed(signal: Signal): void {
     const failed = signal?.value as DispatcherFailedResult | undefined;
     if (failed && this.body?.isExploring && !this.body?.isPipClosed) {
       const nextPendingCount = Math.max(0, (this.body?.dispatcherPendingCount ?? 0) - 1);
-      const isSpeaking = this.body?.status === 'speaking';
-      const isBackgroundEvaluation =
-        failed.purpose === DISPATCHER_EVALUATE_TURN_PURPOSE ||
-        failed.purpose === 'save_requirements' ||
-        failed.tool === 'save_requirements';
-      const deferredNavCtx = this.body?.deferredNavigationContext?.trim() ?? '';
-
-      if (nextPendingCount === 0 && deferredNavCtx.length > 0 && !this.body?.interrupted) {
-        console.warn(
-          `[OffscreenAssistant] ⚠️ Dispatcher falló (${failed.operation}); continuando navegación diferida:`,
-          failed.message,
-        );
-        this.updateDisposition({
-          dispatcherPendingCount: nextPendingCount,
-          deferredNavigationContext: null,
-          hasNavigated: true,
-          pendingNavigationRequestPayload: {
-            requestId: `nav_${Date.now()}`,
-            language: this.body?.listenLanguage ?? DEFAULT_LANGUAGE,
-            aim: buildNavigationAimWithRequirements(deferredNavCtx, this.body?.requirements),
-          },
-          navigationRequestEventId: (this.body?.navigationRequestEventId ?? 0) + 1,
-        });
-      } else if (isSpeaking || isBackgroundEvaluation) {
-        console.warn(
-          `[OffscreenAssistant] ⚠️ Dispatcher falló en segundo plano (${failed.operation}); no interrumpo TTS activo:`,
-          failed.message,
-        );
-        this.updateDisposition({
-          dispatcherPendingCount: nextPendingCount,
-          ...(nextPendingCount === 0 ? { deferredNavigationContext: null } : {}),
-          pendingAppendPayload: {
-            content: `[TOOL_EXECUTION_ERROR]: (${failed.operation}) ${failed.message}`,
-            role: 'user',
-          },
-          appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
-        });
-      } else {
-        const prompt = this.buildContextPrefixedPrompt(
-          `[TOOL_EXECUTION_ERROR]: (${failed.operation}) ${failed.message}`,
-        );
-        this.updateDisposition({
-          dispatcherPendingCount: nextPendingCount,
-          ...(nextPendingCount === 0 ? { deferredNavigationContext: null } : {}),
-          status: 'thinking',
-          activeExpectIntent: false,
-          thoughtPrompt: prompt,
-          thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
-        });
-      }
+      this.updateDisposition(this.resolveDispatcherFailedPatch(failed, nextPendingCount));
     }
   }
 
@@ -1350,14 +1488,15 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const userActive = Boolean(this.body?.isUserSpeaking || this.body?.interrupted);
     const isDuplicateAppend = params.signature === this.body?.lastAppendedNavigationSignature;
 
+    let patch: Partial<AssistantBody>;
     if (isInactive) {
-      this.updateDisposition({
+      patch = {
         navigationSession: params.session,
         pendingNavigationInference: false,
         pendingNavigationSyncReason: null,
-      });
+      };
     } else if (userActive) {
-      this.updateDisposition({
+      patch = {
         navigationSession: params.session,
         activePageTitle: nextPageTitle,
         pendingNavigationInference: false,
@@ -1377,9 +1516,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
               appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
             }
           : {}),
-      });
+      };
     } else if (isBusy) {
-      this.updateDisposition({
+      patch = {
         navigationSession: params.session,
         activePageTitle: nextPageTitle,
         pendingNavigationInference: true,
@@ -1399,10 +1538,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
               appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
             }
           : {}),
-      });
+      };
     } else {
       const prompt = this.buildContextPrefixedPrompt(params.contextBlock, nextPageTitle ?? null);
-      this.updateDisposition({
+      patch = {
         navigationSession: params.session,
         activePageTitle: nextPageTitle,
         lastAppendedNavigationSignature: params.signature,
@@ -1417,8 +1556,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         activeExpectIntent: false,
         thoughtPrompt: prompt,
         thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
-      });
+      };
     }
+
+    this.updateDisposition(patch);
   }
 
   private handleNavigationPageChanged(signal: Signal): void {

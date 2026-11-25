@@ -177,6 +177,7 @@ export interface AssistantBody {
   pendingNavigationInference?: boolean;
   pendingNavigationSyncReason?: string | null;
   lastAppendedNavigationSignature?: string | null;
+  lastDispatchedNavigationAim?: string | null;
   deferredNavigationContext?: string | null;
   navigationRequestEventId?: number;
   pendingNavigationRequestPayload?: NavigationRequestPayload | null;
