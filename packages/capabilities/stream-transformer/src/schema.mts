@@ -10,7 +10,7 @@ export const streamWorkflowStateNameSchema = z.enum([
 
 export const streamStateUpdateSchema = z.object({
   nextState: streamWorkflowStateNameSchema.optional(),
-  navigationContext: z.string().nullable().optional(),
+  navigationAim: z.string().nullable().optional(),
 });
 
 export const streamTransformerPayloadSchema = z.object({

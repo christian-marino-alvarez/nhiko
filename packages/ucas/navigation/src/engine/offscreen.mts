@@ -12,21 +12,10 @@ import {
   SignalType as CommunicationSignalType,
 } from '@nhiko/capability-communication/engine/offscreen';
 import {
-  DataType as NavigationSessionDataType,
-  SignalType as NavigationSessionSignalType,
-} from '@nhiko/uca-navigation-session/constants';
-import { OffscreenNavigationSessionUca } from '@nhiko/uca-navigation-session/engine/offscreen';
-import {
-  appendOrUpdateNavigationVisit,
-  createDefaultNavigationSyncState,
-  createEmptyNavigationSession,
-} from '@nhiko/uca-navigation-session/schema';
-import type {
-  NavigationSessionHistoryResult,
-  NavigationSessionHydratedResult,
-  NavigationSessionSavedResult,
-  NavigationSessionSyncResult,
-} from '@nhiko/uca-navigation-session/types';
+  DataType as StorageDataType,
+  SignalType as StorageSignalType,
+} from '@nhiko/capability-storage/constants';
+import { OffscreenStorage } from '@nhiko/capability-storage/engine/offscreen';
 import {
   DataType as LlmDataType,
   LlmIntent,
@@ -43,14 +32,19 @@ import {
   NAVIGATION_FOLLOWUP_ACTION_PATTERN,
   NAVIGATION_INTERNAL_CALL_NAMES,
   NAVIGATION_PURE_QUERY_PATTERN,
+  NAVIGATION_SESSION_STORAGE_KEY,
   NAVIGATION_STORAGE_EVENTS,
+  NAVIGATION_SYNC_STORAGE_KEY,
   OFFSCREEN_ID,
   SignalType,
 } from '../constants.mjs';
 import {
-  buildInitialSearchQueryFromRequirements,
+  appendOrUpdateNavigationVisit,
   buildNavigationSystemInstruction,
   buildNavigationTurnPrompt,
+  createDefaultNavigationSyncState,
+  createEmptyNavigationSession,
+  getLatestSearchQuery,
   isInspectionNavigationTool,
   NAVIGATION_LLM_RESPONSE_JSON_SCHEMA,
   navigationCancelPayloadSchema,
@@ -65,6 +59,8 @@ import {
   navigationSessionUpdatedResultSchema,
   navigationSetSyncPayloadSchema,
   navigationSyncUpdatedResultSchema,
+  normalizeNavigationSession,
+  normalizeNavigationSyncState,
   parseNavigationLlmResponse,
   resolveNavigationToolDescriptors,
   summarizeNavigationActionOutcome,
@@ -74,8 +70,10 @@ import type {
   NavigationCancelPayload,
   NavigationEngineEvent,
   NavigationEngineResult,
+  NavigationQueuedStorageOp,
   NavigationRequestPayload,
   NavigationSetSyncPayload,
+  NavigationSyncState,
   NavigationToolName,
   OffscreenNavigationBody,
 } from '../types.mjs';
@@ -85,8 +83,16 @@ function createInitialOffscreenNavigationBody(): OffscreenNavigationBody {
     language: NAVIGATION_DEFAULT_LANGUAGE,
     llmConfigured: false,
     llmReady: false,
+    sessionKey: NAVIGATION_SESSION_STORAGE_KEY,
+    syncKey: NAVIGATION_SYNC_STORAGE_KEY,
     session: createEmptyNavigationSession(),
     sync: createDefaultNavigationSyncState(),
+    activeStorageOp: null,
+    pendingStorageQueue: [],
+    storageGetEventId: 0,
+    pendingStorageGetPayload: null,
+    storageSetEventId: 0,
+    pendingStorageSetPayload: null,
     requestToken: 0,
     activeRequest: null,
     activeRequestToken: 0,
@@ -97,21 +103,12 @@ function createInitialOffscreenNavigationBody(): OffscreenNavigationBody {
     pendingVisitContext: null,
     pendingQuery: null,
     liveBrowserData: null,
-    hydrateEventId: 0,
     llmConfigureEventId: 0,
     llmInferEventId: 0,
     pendingLlmPrompt: null,
     llmCancelEventId: 0,
     engineCallEventId: 0,
     pendingEngineCall: null,
-    recordVisitEventId: 0,
-    pendingRecordVisit: null,
-    updateRefEventId: 0,
-    pendingUpdateRef: null,
-    setSyncEventId: 0,
-    pendingSetSync: null,
-    getHistoryEventId: 0,
-    pendingGetHistory: null,
     completedEventId: 0,
     pendingCompletedResult: null,
     pageChangedEventId: 0,
@@ -152,11 +149,9 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       SignalType.CANCEL,
       SignalType.SET_SYNC,
       SignalType.GET_SESSION,
-      NavigationSessionSignalType.HYDRATED,
-      NavigationSessionSignalType.SAVED,
-      NavigationSessionSignalType.SYNC_UPDATED,
-      NavigationSessionSignalType.HISTORY,
-      NavigationSessionSignalType.ERROR,
+      StorageSignalType.GOT,
+      StorageSignalType.SET_COMPLETED,
+      StorageSignalType.ERROR,
       LlmSignalType.SESSION_CREATED,
       LlmSignalType.RESPONSE,
       LlmSignalType.ERROR,
@@ -167,7 +162,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
         signal: SignalType.REQUEST,
         type: DataType.REQUEST_PAYLOAD,
         schema: navigationRequestPayloadSchema,
-        description: 'Plan and execute browser navigation triggered by Assistant navigationContext node',
+        description: 'Plan and execute browser navigation for an assigned aim',
         handler: OffscreenNavigationUca.prototype.handleRequest,
       },
       {
@@ -192,34 +187,22 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
         handler: OffscreenNavigationUca.prototype.handleGetSession,
       },
       {
-        signal: NavigationSessionSignalType.HYDRATED,
-        type: NavigationSessionDataType.HYDRATED_RESULT,
-        description: 'Hydrate persisted NavigationSession and sync state from Storage',
-        handler: OffscreenNavigationUca.prototype.handleSessionHydrated,
+        signal: StorageSignalType.GOT,
+        type: StorageDataType.GOT,
+        description: 'Hydrate persisted NavigationSession and sync state from Storage capability',
+        handler: OffscreenNavigationUca.prototype.handleStorageGot,
       },
       {
-        signal: NavigationSessionSignalType.SAVED,
-        type: NavigationSessionDataType.SAVED_RESULT,
-        description: 'React to persisted NavigationSession writes',
-        handler: OffscreenNavigationUca.prototype.handleSessionSaved,
+        signal: StorageSignalType.SET_COMPLETED,
+        type: StorageDataType.SET_COMPLETED,
+        description: 'React to persisted NavigationSession and sync writes from Storage capability',
+        handler: OffscreenNavigationUca.prototype.handleStorageSetCompleted,
       },
       {
-        signal: NavigationSessionSignalType.SYNC_UPDATED,
-        type: NavigationSessionDataType.SYNC_RESULT,
-        description: 'React to persisted nhiko:navigation:sync updates',
-        handler: OffscreenNavigationUca.prototype.handleSessionSyncUpdated,
-      },
-      {
-        signal: NavigationSessionSignalType.HISTORY,
-        type: NavigationSessionDataType.HISTORY_RESULT,
-        description: 'Receive contextual navigation history for get_navigation_history tool',
-        handler: OffscreenNavigationUca.prototype.handleSessionHistoryResult,
-      },
-      {
-        signal: NavigationSessionSignalType.ERROR,
-        type: NavigationSessionDataType.ERROR_RESULT,
-        description: 'Log NavigationSession storage errors',
-        handler: OffscreenNavigationUca.prototype.handleSessionError,
+        signal: StorageSignalType.ERROR,
+        type: StorageDataType.ERROR,
+        description: 'Log Navigation Storage capability errors',
+        handler: OffscreenNavigationUca.prototype.handleStorageError,
       },
       {
         signal: LlmSignalType.SESSION_CREATED,
@@ -284,29 +267,14 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
         description: 'Emit navigation planning or Chrome API failure to Assistant',
       },
       {
-        signal: NavigationSessionSignalType.HYDRATE,
-        type: NavigationSessionDataType.HYDRATE_PAYLOAD,
-        description: 'Hydrate NavigationSession from Storage on startup',
+        signal: StorageSignalType.GET,
+        type: StorageDataType.GET,
+        description: 'Hydrate NavigationSession and sync state from Storage capability',
       },
       {
-        signal: NavigationSessionSignalType.RECORD_VISIT,
-        type: NavigationSessionDataType.RECORD_VISIT_PAYLOAD,
-        description: 'Persist contextual visit into NavigationSession Storage',
-      },
-      {
-        signal: NavigationSessionSignalType.UPDATE_ACTIVE_REF,
-        type: NavigationSessionDataType.UPDATE_ACTIVE_REF_PAYLOAD,
-        description: 'Persist active currentTabId/currentWindowId updates into NavigationSession Storage',
-      },
-      {
-        signal: NavigationSessionSignalType.SET_SYNC,
-        type: NavigationSessionDataType.SET_SYNC_PAYLOAD,
-        description: 'Persist pendingAssistantInference sync flag into Storage',
-      },
-      {
-        signal: NavigationSessionSignalType.GET_HISTORY,
-        type: NavigationSessionDataType.GET_HISTORY_PAYLOAD,
-        description: 'Query persisted contextual visit history in < 1 ms',
+        signal: StorageSignalType.SET,
+        type: StorageDataType.SET,
+        description: 'Persist NavigationSession and sync state via Storage capability',
       },
       {
         signal: LlmSignalType.CONFIGURE,
@@ -335,9 +303,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     return [
       this.addToCatalog(Communication, { source: `${this.id}:${Communication.__ID__}` }),
       this.addToCatalog(OffscreenLlmUca, { source: `${this.id}:${OffscreenLlmUca.__ID__}` }),
-      this.addToCatalog(OffscreenNavigationSessionUca, {
-        source: `${this.id}:${OffscreenNavigationSessionUca.__ID__}`,
-      }),
+      this.addToCatalog(OffscreenStorage),
     ];
   }
 
@@ -345,9 +311,72 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     super(id);
   }
 
+  private buildDispatchOrQueuePatch(
+    op: NavigationQueuedStorageOp,
+  ): Partial<OffscreenNavigationBody> {
+    const hasActiveOp = Boolean(this.body?.activeStorageOp);
+    const currentQueue = this.body?.pendingStorageQueue ?? [];
+    let patch: Partial<OffscreenNavigationBody>;
+
+    if (hasActiveOp) {
+      patch = {
+        pendingStorageQueue: [...currentQueue, op],
+      };
+    } else if (op.kind === 'get') {
+      patch = {
+        activeStorageOp: op,
+        pendingStorageGetPayload: op.storagePayload,
+        storageGetEventId: (this.body?.storageGetEventId ?? 0) + 1,
+      };
+    } else {
+      patch = {
+        activeStorageOp: op,
+        pendingStorageSetPayload: op.storagePayload,
+        storageSetEventId: (this.body?.storageSetEventId ?? 0) + 1,
+      };
+    }
+
+    return patch;
+  }
+
+  private buildAdvanceQueuePatch(): Partial<OffscreenNavigationBody> {
+    const queue = this.body?.pendingStorageQueue ?? [];
+    let patch: Partial<OffscreenNavigationBody> = {
+      activeStorageOp: null,
+      pendingStorageQueue: [],
+    };
+
+    if (queue.length > 0) {
+      const [nextOp, ...rest] = queue;
+      patch =
+        nextOp.kind === 'get'
+          ? {
+              activeStorageOp: nextOp,
+              pendingStorageQueue: rest,
+              pendingStorageGetPayload: nextOp.storagePayload,
+              storageGetEventId: (this.body?.storageGetEventId ?? 0) + 1,
+            }
+          : {
+              activeStorageOp: nextOp,
+              pendingStorageQueue: rest,
+              pendingStorageSetPayload: nextOp.storagePayload,
+              storageSetEventId: (this.body?.storageSetEventId ?? 0) + 1,
+            };
+    }
+
+    return patch;
+  }
+
   protected override onReady(): void {
+    const sessionKey = this.body?.sessionKey ?? NAVIGATION_SESSION_STORAGE_KEY;
+    const syncKey = this.body?.syncKey ?? NAVIGATION_SYNC_STORAGE_KEY;
+    const op: NavigationQueuedStorageOp = {
+      kind: 'get',
+      operation: 'hydrate',
+      storagePayload: { keys: [sessionKey, syncKey] },
+    };
     this.updateDisposition({
-      hydrateEventId: (this.body?.hydrateEventId ?? 0) + 1,
+      ...this.buildDispatchOrQueuePatch(op),
       llmConfigureEventId: (this.body?.llmConfigureEventId ?? 0) + 1,
       llmConfigured: true,
     });
@@ -357,63 +386,46 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     const parsed = navigationRequestPayloadSchema.safeParse(signal?.value);
     if (parsed.success) {
       const request = parsed.data as NavigationRequestPayload;
+      const assignedAim = request.aim.trim();
       const lang = request.language ?? this.body?.language ?? NAVIGATION_DEFAULT_LANGUAGE;
       const nextToken = (this.body?.requestToken ?? 0) + 1;
       const session = this.body?.session ?? createEmptyNavigationSession();
-      const shouldFastPathInitialSearch = Boolean(
-        request.initialSearch &&
-          session.currentTabId === null &&
-          session.history.length === 0 &&
-          request.requirements &&
-          Object.keys(request.requirements).length > 0,
-      );
 
-      if (shouldFastPathInitialSearch) {
-        const query = buildInitialSearchQueryFromRequirements(
-          request.requirements,
-          request.navigationContext,
-          lang,
-        );
-        const callId = `nav_call_${Date.now()}_${nextToken}`;
-        const args = { query };
-        console.info('[OffscreenNavigation] ⚡ fast-path initial search:', JSON.stringify(args));
+      if (!assignedAim) {
         this.updateDisposition({
-          language: lang,
           requestToken: nextToken,
-          activeRequest: request,
+          activeRequest: null,
           activeRequestToken: nextToken,
-          inspectionStep: 0,
-          liveBrowserData: null,
-          activeCallId: callId,
-          activeTool: 'search',
-          activeArgs: args,
-          pendingVisitContext: request.navigationContext,
-          pendingQuery: query,
-          pendingEngineCall: {
-            callId,
-            requestId: request.requestId,
-            name: 'search',
-            args,
-            context: request.navigationContext,
-            query,
+          pendingFailedResult: {
+            ...(request.requestId ? { requestId: request.requestId } : {}),
+            operation: 'aim-required',
+            message: 'Navigation requires an explicit assigned goal (aim) before executing.',
+            session,
             timestamp: Date.now(),
           },
-          engineCallEventId: (this.body?.engineCallEventId ?? 0) + 1,
+          failedEventId: (this.body?.failedEventId ?? 0) + 1,
         });
       } else {
+        const sessionWithAim = {
+          ...session,
+          aim: assignedAim,
+        };
         const prompt = buildNavigationTurnPrompt({
-          request,
-          session,
+          aim: assignedAim,
+          session: sessionWithAim,
           liveBrowserData: null,
-          language: lang,
         });
-        console.info('[OffscreenNavigation] 📥 request:', JSON.stringify({
-          requestId: request.requestId,
-          navigationContext: request.navigationContext,
-          currentTabId: session.currentTabId,
-        }));
+        console.info(
+          '[OffscreenNavigation] 📥 request:',
+          JSON.stringify({
+            requestId: request.requestId,
+            aim: assignedAim,
+            currentTabId: sessionWithAim.currentTabId,
+          }),
+        );
         this.updateDisposition({
           language: lang,
+          session: sessionWithAim,
           requestToken: nextToken,
           activeRequest: request,
           activeRequestToken: nextToken,
@@ -422,7 +434,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
           activeCallId: null,
           activeTool: null,
           activeArgs: null,
-          pendingVisitContext: request.navigationContext,
+          pendingVisitContext: assignedAim,
           pendingQuery: null,
           pendingLlmPrompt: prompt,
           llmInferEventId: (this.body?.llmInferEventId ?? 0) + 1,
@@ -435,19 +447,32 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     const payload = (signal?.value ?? {}) as NavigationCancelPayload;
     const reason = payload?.reason ?? 'user-cancelled';
     const nextToken = (this.body?.requestToken ?? 0) + 1;
-    const session = this.body?.session ?? createEmptyNavigationSession();
-    const nextSync = {
-      ...(this.body?.sync ?? createDefaultNavigationSyncState()),
-      pendingAssistantInference: false,
-      reason,
-      updatedAt: Date.now(),
+    const syncKey = this.body?.syncKey ?? NAVIGATION_SYNC_STORAGE_KEY;
+    const timestamp = Date.now();
+    const session = {
+      ...(this.body?.session ?? createEmptyNavigationSession()),
+      aim: null,
     };
-    const cancelCallId = `nav_cancel_${Date.now()}_${nextToken}`;
+    const currentSync = this.body?.sync ?? createDefaultNavigationSyncState();
+    const nextSync: NavigationSyncState = {
+      pendingAssistantInference: false,
+      revision: currentSync.revision + 1,
+      reason,
+      updatedAt: timestamp,
+    };
+    const cancelCallId = `nav_cancel_${timestamp}_${nextToken}`;
     const priorRequestId = this.body?.activeRequest?.requestId;
+    const op: NavigationQueuedStorageOp = {
+      kind: 'set',
+      operation: 'set-sync',
+      storagePayload: { key: syncKey, value: nextSync },
+      syncUpdatedResult: { sync: nextSync, timestamp },
+    };
 
     console.info('[OffscreenNavigation] 🛑 cancel:', reason);
 
     this.updateDisposition({
+      session,
       requestToken: nextToken,
       activeRequest: null,
       activeRequestToken: nextToken,
@@ -461,17 +486,13 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       pendingLlmPrompt: null,
       sync: nextSync,
       llmCancelEventId: (this.body?.llmCancelEventId ?? 0) + 1,
-      pendingSetSync: {
-        pendingAssistantInference: false,
-        reason,
-      },
-      setSyncEventId: (this.body?.setSyncEventId ?? 0) + 1,
+      ...this.buildDispatchOrQueuePatch(op),
       pendingEngineCall: {
         callId: cancelCallId,
         requestId: priorRequestId,
         name: NAVIGATION_INTERNAL_CALL_NAMES.CANCEL_NAVIGATION,
         args: { reason },
-        timestamp: Date.now(),
+        timestamp,
       },
       engineCallEventId: (this.body?.engineCallEventId ?? 0) + 1,
       pendingCancelledResult: {
@@ -479,7 +500,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
         reason,
         session,
         sync: nextSync,
-        timestamp: Date.now(),
+        timestamp,
       },
       cancelledEventId: (this.body?.cancelledEventId ?? 0) + 1,
     });
@@ -489,9 +510,25 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     const parsed = navigationSetSyncPayloadSchema.safeParse(signal?.value);
     if (parsed.success) {
       const payload = parsed.data as NavigationSetSyncPayload;
+      const syncKey = this.body?.syncKey ?? NAVIGATION_SYNC_STORAGE_KEY;
+      const currentSync = this.body?.sync ?? createDefaultNavigationSyncState();
+      const timestamp = Date.now();
+      const nextSync: NavigationSyncState = {
+        pendingAssistantInference: payload.pendingAssistantInference,
+        revision: currentSync.revision + 1,
+        reason: payload.reason !== undefined ? payload.reason : currentSync.reason,
+        updatedAt: timestamp,
+      };
+      const op: NavigationQueuedStorageOp = {
+        kind: 'set',
+        operation: 'set-sync',
+        storagePayload: { key: syncKey, value: nextSync },
+        syncUpdatedResult: { sync: nextSync, timestamp },
+      };
+
       this.updateDisposition({
-        pendingSetSync: payload,
-        setSyncEventId: (this.body?.setSyncEventId ?? 0) + 1,
+        sync: nextSync,
+        ...this.buildDispatchOrQueuePatch(op),
       });
     }
   }
@@ -510,108 +547,69 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     });
   }
 
-  private handleSessionHydrated(signal: Signal): void {
-    const result = signal?.value as NavigationSessionHydratedResult | undefined;
-    if (result?.session && result?.sync) {
+  private handleStorageGot(signal: Signal): void {
+    const activeOp = this.body?.activeStorageOp;
+    if (activeOp && activeOp.kind === 'get') {
+      const raw = (signal?.value ?? {}) as {
+        key?: string;
+        value?: unknown;
+        entries?: Record<string, unknown>;
+      };
+      const entries: Record<string, unknown> =
+        raw.entries && typeof raw.entries === 'object'
+          ? raw.entries
+          : raw.key
+            ? { [raw.key]: raw.value }
+            : {};
+      const sessionKey = this.body?.sessionKey ?? NAVIGATION_SESSION_STORAGE_KEY;
+      const syncKey = this.body?.syncKey ?? NAVIGATION_SYNC_STORAGE_KEY;
+      const session = normalizeNavigationSession(entries[sessionKey]);
+      const sanitizedSession =
+        session.currentTabId !== null && session.currentWindowId === session.currentTabId
+          ? { ...session, currentWindowId: null }
+          : session;
+      const sync = normalizeNavigationSyncState(entries[syncKey]);
+
       this.updateDisposition({
-        session: result.session,
-        sync: result.sync,
+        session: sanitizedSession,
+        sync,
         pendingSessionUpdatedResult: {
-          session: result.session,
-          sync: result.sync,
+          session: sanitizedSession,
+          sync,
           reason: 'hydrated',
-          timestamp: result.timestamp,
+          timestamp: Date.now(),
         },
         sessionUpdatedEventId: (this.body?.sessionUpdatedEventId ?? 0) + 1,
+        ...this.buildAdvanceQueuePatch(),
       });
     }
   }
 
-  private handleSessionSaved(signal: Signal): void {
-    const result = signal?.value as NavigationSessionSavedResult | undefined;
-    if (result?.session && result?.sync) {
-      this.updateDisposition({
-        session: result.session,
-        sync: result.sync,
-      });
-    }
-  }
-
-  private handleSessionSyncUpdated(signal: Signal): void {
-    const result = signal?.value as NavigationSessionSyncResult | undefined;
-    if (result?.sync) {
-      this.updateDisposition({
-        sync: result.sync,
-        pendingSyncUpdatedResult: {
-          sync: result.sync,
-          timestamp: result.timestamp,
-        },
-        syncUpdatedEventId: (this.body?.syncUpdatedEventId ?? 0) + 1,
-      });
-    }
-  }
-
-  private handleSessionHistoryResult(signal: Signal): void {
-    const result = signal?.value as NavigationSessionHistoryResult | undefined;
-    const activeRequest = this.body?.activeRequest;
-    if (result && activeRequest && this.body?.activeTool === 'get_navigation_history') {
-      const session = this.body?.session ?? createEmptyNavigationSession();
-      const sync = this.body?.sync ?? createDefaultNavigationSyncState();
-      const liveData: Record<string, unknown> = {
-        history: result.history,
-        lastQuery: result.lastQuery,
-        currentTabId: result.currentTabId,
-        currentWindowId: result.currentWindowId,
-      };
-      const nextStep = (this.body?.inspectionStep ?? 0) + 1;
-      const shouldContinuePlanning =
-        nextStep <= MAX_NAVIGATION_INSPECTION_STEPS &&
-        this.requestImpliesActionAfterInspection(activeRequest.navigationContext, activeRequest.userMessage);
-
-      if (shouldContinuePlanning) {
-        const prompt = buildNavigationTurnPrompt({
-          request: activeRequest,
-          session,
-          liveBrowserData: liveData,
-          language: this.body?.language,
-        });
+  private handleStorageSetCompleted(_signal: Signal): void {
+    const activeOp = this.body?.activeStorageOp;
+    if (activeOp && activeOp.kind === 'set') {
+      if (activeOp.syncUpdatedResult) {
         this.updateDisposition({
-          inspectionStep: nextStep,
-          liveBrowserData: liveData,
-          activeTool: null,
-          activeArgs: null,
-          pendingLlmPrompt: prompt,
-          llmInferEventId: (this.body?.llmInferEventId ?? 0) + 1,
+          pendingSyncUpdatedResult: activeOp.syncUpdatedResult,
+          syncUpdatedEventId: (this.body?.syncUpdatedEventId ?? 0) + 1,
+          ...this.buildAdvanceQueuePatch(),
         });
       } else {
-        this.updateDisposition({
-          activeRequest: null,
-          activeTool: null,
-          activeArgs: null,
-          pendingCompletedResult: {
-            ...(activeRequest.requestId ? { requestId: activeRequest.requestId } : {}),
-            tool: 'get_navigation_history',
-            args: this.body?.activeArgs ?? {},
-            summary: summarizeNavigationActionOutcome('get_navigation_history', liveData, this.body?.language ?? 'es'),
-            session,
-            sync,
-            data: liveData,
-            timestamp: Date.now(),
-          },
-          completedEventId: (this.body?.completedEventId ?? 0) + 1,
-        });
+        this.updateDisposition(this.buildAdvanceQueuePatch());
       }
     }
   }
 
-  private handleSessionError(signal: Signal): void {
+  private handleStorageError(signal: Signal): void {
+    const activeOp = this.body?.activeStorageOp;
     const err = signal?.value as { operation?: string; message?: string } | undefined;
     if (err?.message) {
       console.warn(
-        `[OffscreenNavigation] NavigationSession error (${err.operation ?? 'unknown'}):`,
+        `[OffscreenNavigation] Storage error (${activeOp?.operation ?? err.operation ?? 'unknown'}):`,
         err.message,
       );
     }
+    this.updateDisposition(this.buildAdvanceQueuePatch());
   }
 
   private handleLlmSessionCreated(_signal: Signal): void {
@@ -627,11 +625,20 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
 
     if (isCurrentRequest && activeRequest) {
       const rawText = response?.text ?? '';
-      const parsed = parseNavigationLlmResponse(rawText, activeRequest.navigationContext);
-      const session = this.body?.session ?? createEmptyNavigationSession();
+      const parsed = parseNavigationLlmResponse(rawText, activeRequest.aim);
+      const baseSession = this.body?.session ?? createEmptyNavigationSession();
+      const delta = parsed?.sessionState;
+      const mergedSession = {
+        ...baseSession,
+        ...(delta?.aim !== undefined ? { aim: delta.aim } : {}),
+        ...(delta?.currentTabId !== undefined ? { currentTabId: delta.currentTabId } : {}),
+        ...(delta?.currentWindowId !== undefined ? { currentWindowId: delta.currentWindowId } : {}),
+      };
+      const resolvedAction = parsed?.action ?? null;
 
-      if (!parsed) {
+      if (!parsed || !resolvedAction) {
         this.updateDisposition({
+          session: { ...mergedSession, aim: null },
           activeRequest: null,
           activeCallId: null,
           activeTool: null,
@@ -639,49 +646,96 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
           pendingFailedResult: {
             ...(activeRequest.requestId ? { requestId: activeRequest.requestId } : {}),
             operation: 'llm-parse',
-            message: 'Navigation planner could not resolve a valid browser tool call.',
-            session,
+            message: 'Navigation planner could not resolve a valid single browser action.',
+            session: { ...mergedSession, aim: null },
             timestamp: Date.now(),
           },
           failedEventId: (this.body?.failedEventId ?? 0) + 1,
         });
-      } else if (parsed.tool === 'get_navigation_history') {
+      } else if (resolvedAction.tool === 'get_navigation_history') {
         const limit =
-          typeof parsed.args.limit === 'number' && Number.isInteger(parsed.args.limit)
-            ? parsed.args.limit
-            : undefined;
-        this.updateDisposition({
-          activeTool: 'get_navigation_history',
-          activeArgs: parsed.args,
-          pendingVisitContext: parsed.visitContext || activeRequest.navigationContext,
-          pendingGetHistory: {
-            ...(activeRequest.requestId ? { requestId: activeRequest.requestId } : {}),
-            ...(limit ? { limit } : {}),
-          },
-          getHistoryEventId: (this.body?.getHistoryEventId ?? 0) + 1,
-        });
+          typeof resolvedAction.args.limit === 'number' && Number.isInteger(resolvedAction.args.limit)
+            ? resolvedAction.args.limit
+            : mergedSession.history.length;
+        const slicedHistory = limit > 0 ? mergedSession.history.slice(-limit) : [];
+        const sync = this.body?.sync ?? createDefaultNavigationSyncState();
+        const liveData: Record<string, unknown> = {
+          history: slicedHistory,
+          lastQuery: getLatestSearchQuery(mergedSession),
+          currentTabId: mergedSession.currentTabId,
+          currentWindowId: mergedSession.currentWindowId,
+        };
+        const nextStep = (this.body?.inspectionStep ?? 0) + 1;
+        const shouldContinuePlanning =
+          nextStep <= MAX_NAVIGATION_INSPECTION_STEPS &&
+          this.requestImpliesActionAfterInspection(activeRequest.aim);
+
+        if (shouldContinuePlanning) {
+          const prompt = buildNavigationTurnPrompt({
+            aim: activeRequest.aim,
+            session: mergedSession,
+            liveBrowserData: liveData,
+          });
+          this.updateDisposition({
+            session: mergedSession,
+            inspectionStep: nextStep,
+            liveBrowserData: liveData,
+            activeTool: null,
+            activeArgs: null,
+            pendingLlmPrompt: prompt,
+            llmInferEventId: (this.body?.llmInferEventId ?? 0) + 1,
+          });
+        } else {
+          const clearedSession = { ...mergedSession, aim: null };
+          this.updateDisposition({
+            session: clearedSession,
+            activeRequest: null,
+            activeTool: null,
+            activeArgs: null,
+            pendingCompletedResult: {
+              ...(activeRequest.requestId ? { requestId: activeRequest.requestId } : {}),
+              tool: 'get_navigation_history',
+              args: resolvedAction.args,
+              summary: summarizeNavigationActionOutcome(
+                'get_navigation_history',
+                liveData,
+                this.body?.language ?? NAVIGATION_DEFAULT_LANGUAGE,
+              ),
+              session: clearedSession,
+              sync,
+              data: liveData,
+              timestamp: Date.now(),
+            },
+            completedEventId: (this.body?.completedEventId ?? 0) + 1,
+          });
+        }
       } else {
         const callId = `nav_call_${Date.now()}_${this.body?.requestToken ?? 0}`;
         const query =
-          parsed.tool === 'search' && typeof parsed.args.query === 'string'
-            ? parsed.args.query.trim()
+          resolvedAction.tool === 'search' && typeof resolvedAction.args.query === 'string'
+            ? resolvedAction.args.query.trim()
             : null;
+        const resolvedContext = mergedSession.aim?.trim() || activeRequest.aim;
         console.info(
-          '[OffscreenNavigation] 🛠️ planned tool:',
-          JSON.stringify({ tool: parsed.tool, args: parsed.args, visitContext: parsed.visitContext }),
+          '[OffscreenNavigation] 🛠️ planned action:',
+          JSON.stringify({
+            sessionState: delta ?? {},
+            action: resolvedAction,
+          }),
         );
         this.updateDisposition({
+          session: mergedSession,
           activeCallId: callId,
-          activeTool: parsed.tool,
-          activeArgs: parsed.args,
-          pendingVisitContext: parsed.visitContext || activeRequest.navigationContext,
+          activeTool: resolvedAction.tool,
+          activeArgs: resolvedAction.args,
+          pendingVisitContext: resolvedContext,
           pendingQuery: query,
           pendingEngineCall: {
             callId,
             requestId: activeRequest.requestId,
-            name: parsed.tool,
-            args: parsed.args,
-            context: parsed.visitContext || activeRequest.navigationContext,
+            name: resolvedAction.tool,
+            args: resolvedAction.args,
+            context: resolvedContext,
             query,
             timestamp: Date.now(),
           },
@@ -699,8 +753,12 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     );
 
     if (isCurrentRequest && activeRequest) {
-      const session = this.body?.session ?? createEmptyNavigationSession();
+      const clearedSession = {
+        ...(this.body?.session ?? createEmptyNavigationSession()),
+        aim: null,
+      };
       this.updateDisposition({
+        session: clearedSession,
         activeRequest: null,
         activeCallId: null,
         activeTool: null,
@@ -709,7 +767,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
           ...(activeRequest.requestId ? { requestId: activeRequest.requestId } : {}),
           operation: err?.operation ?? 'llm-infer',
           message: err?.message ?? 'Navigation LLM inference failed',
-          session,
+          session: clearedSession,
           timestamp: Date.now(),
         },
         failedEventId: (this.body?.failedEventId ?? 0) + 1,
@@ -744,8 +802,9 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
         };
 
         if (!result.ok) {
+          const clearedSession = { ...nextSession, aim: null };
           this.updateDisposition({
-            session: nextSession,
+            session: clearedSession,
             activeRequest: null,
             activeCallId: null,
             activeTool: null,
@@ -757,7 +816,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
               tool: activeTool,
               operation: activeTool,
               message: result.error ?? 'Browser navigation command failed',
-              session: nextSession,
+              session: clearedSession,
               timestamp: result.timestamp,
             },
             failedEventId: (this.body?.failedEventId ?? 0) + 1,
@@ -767,18 +826,14 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
           const shouldFollowUp = Boolean(
             activeRequest &&
               nextStep <= MAX_NAVIGATION_INSPECTION_STEPS &&
-              this.requestImpliesActionAfterInspection(
-                activeRequest.navigationContext,
-                activeRequest.userMessage,
-              ),
+              this.requestImpliesActionAfterInspection(activeRequest.aim),
           );
 
           if (shouldFollowUp && activeRequest) {
             const prompt = buildNavigationTurnPrompt({
-              request: activeRequest,
+              aim: activeRequest.aim,
               session: nextSession,
               liveBrowserData: result.data ?? {},
-              language: this.body?.language,
             });
             this.updateDisposition({
               session: nextSession,
@@ -791,8 +846,9 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
               llmInferEventId: (this.body?.llmInferEventId ?? 0) + 1,
             });
           } else {
+            const clearedSession = { ...nextSession, aim: null };
             this.updateDisposition({
-              session: nextSession,
+              session: clearedSession,
               activeRequest: null,
               activeCallId: null,
               activeTool: null,
@@ -808,7 +864,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
                   result.data,
                   this.body?.language ?? NAVIGATION_DEFAULT_LANGUAGE,
                 ),
-                session: nextSession,
+                session: clearedSession,
                 sync,
                 data: result.data,
                 timestamp: result.timestamp,
@@ -817,30 +873,33 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
             });
           }
         } else if (isPageLoadingTool(activeTool)) {
+          const sessionKey = this.body?.sessionKey ?? NAVIGATION_SESSION_STORAGE_KEY;
+          const op: NavigationQueuedStorageOp = {
+            kind: 'set',
+            operation: 'update-active-ref',
+            storagePayload: { key: sessionKey, value: nextSession },
+          };
           this.updateDisposition({
             session: nextSession,
-            pendingUpdateRef: {
-              currentTabId: nextSession.currentTabId,
-              currentWindowId: nextSession.currentWindowId,
-              reason: `call:${activeTool}`,
-            },
-            updateRefEventId: (this.body?.updateRefEventId ?? 0) + 1,
+            ...this.buildDispatchOrQueuePatch(op),
           });
         } else {
+          const clearedSession = { ...nextSession, aim: null };
+          const sessionKey = this.body?.sessionKey ?? NAVIGATION_SESSION_STORAGE_KEY;
+          const op: NavigationQueuedStorageOp = {
+            kind: 'set',
+            operation: 'update-active-ref',
+            storagePayload: { key: sessionKey, value: clearedSession },
+          };
           this.updateDisposition({
-            session: nextSession,
+            session: clearedSession,
             activeRequest: null,
             activeCallId: null,
             activeTool: null,
             activeArgs: null,
             pendingVisitContext: null,
             pendingQuery: null,
-            pendingUpdateRef: {
-              currentTabId: nextSession.currentTabId,
-              currentWindowId: nextSession.currentWindowId,
-              reason: `completed:${activeTool}`,
-            },
-            updateRefEventId: (this.body?.updateRefEventId ?? 0) + 1,
+            ...this.buildDispatchOrQueuePatch(op),
             pendingCompletedResult: {
               ...(activeRequest?.requestId ? { requestId: activeRequest.requestId } : {}),
               tool: activeTool,
@@ -850,7 +909,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
                 result.data,
                 this.body?.language ?? NAVIGATION_DEFAULT_LANGUAGE,
               ),
-              session: nextSession,
+              session: clearedSession,
               sync,
               data: result.data,
               timestamp: result.timestamp,
@@ -879,12 +938,13 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
           event.query ?? (isAssisted ? (this.body?.pendingQuery ?? null) : null);
         const context = isAssisted
           ? (this.body?.pendingVisitContext?.trim() ||
-              this.body?.activeRequest?.navigationContext?.trim() ||
+              this.body?.activeRequest?.aim?.trim() ||
               `Assisted navigation to ${title}`)
           : query
             ? `Manual user search: ${query}`
             : `Manual user visit to ${title}`;
         const { session: updatedSession } = appendOrUpdateNavigationVisit(session, {
+          aim: isAssisted ? null : session.aim,
           tabId: event.tabId,
           windowId: event.windowId,
           url: event.url,
@@ -901,6 +961,13 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
           language: this.body?.language,
         });
 
+        const sessionKey = this.body?.sessionKey ?? NAVIGATION_SESSION_STORAGE_KEY;
+        const op: NavigationQueuedStorageOp = {
+          kind: 'set',
+          operation: 'record-visit',
+          storagePayload: { key: sessionKey, value: updatedSession },
+        };
+
         this.updateDisposition({
           session: updatedSession,
           ...(isAssisted
@@ -913,15 +980,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
                 pendingQuery: null,
               }
             : {}),
-          pendingRecordVisit: {
-            tabId: event.tabId,
-            windowId: event.windowId,
-            url: event.url,
-            title,
-            query,
-            context,
-          },
-          recordVisitEventId: (this.body?.recordVisitEventId ?? 0) + 1,
+          ...this.buildDispatchOrQueuePatch(op),
           pendingPageChangedResult: {
             source: isAssisted ? 'assisted' : 'manual',
             tabId: event.tabId,
@@ -943,14 +1002,15 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
           currentTabId: event.tabId,
           currentWindowId: event.windowId,
         };
+        const sessionKey = this.body?.sessionKey ?? NAVIGATION_SESSION_STORAGE_KEY;
+        const op: NavigationQueuedStorageOp = {
+          kind: 'set',
+          operation: 'update-active-ref',
+          storagePayload: { key: sessionKey, value: updatedSession },
+        };
         this.updateDisposition({
           session: updatedSession,
-          pendingUpdateRef: {
-            currentTabId: event.tabId,
-            currentWindowId: event.windowId,
-            reason: event.kind,
-          },
-          updateRefEventId: (this.body?.updateRefEventId ?? 0) + 1,
+          ...this.buildDispatchOrQueuePatch(op),
           pendingSessionUpdatedResult: {
             session: updatedSession,
             sync,
@@ -963,21 +1023,27 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     }
   }
 
-  private requestImpliesActionAfterInspection(
-    navigationContext: string,
-    userMessage?: string,
-  ): boolean {
-    const combined = `${navigationContext} ${userMessage ?? ''}`.toLowerCase();
+  private requestImpliesActionAfterInspection(aim: string): boolean {
+    const normalized = aim.toLowerCase();
     return (
-      NAVIGATION_FOLLOWUP_ACTION_PATTERN.test(combined) &&
-      !NAVIGATION_PURE_QUERY_PATTERN.test(combined)
+      NAVIGATION_FOLLOWUP_ACTION_PATTERN.test(normalized) &&
+      !NAVIGATION_PURE_QUERY_PATTERN.test(normalized)
     );
   }
 
-  @onDispositionChanged<number>('hydrateEventId')
-  private onHydrateEventIdChanged(eventId?: number): void {
-    if (eventId) {
-      this.pulse(NavigationSessionSignalType.HYDRATE, {});
+  @onDispositionChanged<number>('storageGetEventId')
+  private onStorageGetEventIdChanged(eventId?: number): void {
+    const payload = this.body?.pendingStorageGetPayload;
+    if (eventId && payload) {
+      this.pulse(StorageSignalType.GET, payload);
+    }
+  }
+
+  @onDispositionChanged<number>('storageSetEventId')
+  private onStorageSetEventIdChanged(eventId?: number): void {
+    const payload = this.body?.pendingStorageSetPayload;
+    if (eventId && payload) {
+      this.pulse(StorageSignalType.SET, payload);
     }
   }
 
@@ -1025,38 +1091,6 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
         event: NAVIGATION_STORAGE_EVENTS.CALL,
         value: call,
       });
-    }
-  }
-
-  @onDispositionChanged<number>('recordVisitEventId')
-  private onRecordVisitEventIdChanged(eventId?: number): void {
-    const payload = this.body?.pendingRecordVisit;
-    if (eventId && payload) {
-      this.pulse(NavigationSessionSignalType.RECORD_VISIT, payload);
-    }
-  }
-
-  @onDispositionChanged<number>('updateRefEventId')
-  private onUpdateRefEventIdChanged(eventId?: number): void {
-    const payload = this.body?.pendingUpdateRef;
-    if (eventId && payload) {
-      this.pulse(NavigationSessionSignalType.UPDATE_ACTIVE_REF, payload);
-    }
-  }
-
-  @onDispositionChanged<number>('setSyncEventId')
-  private onSetSyncEventIdChanged(eventId?: number): void {
-    const payload = this.body?.pendingSetSync;
-    if (eventId && payload) {
-      this.pulse(NavigationSessionSignalType.SET_SYNC, payload);
-    }
-  }
-
-  @onDispositionChanged<number>('getHistoryEventId')
-  private onGetHistoryEventIdChanged(eventId?: number): void {
-    const payload = this.body?.pendingGetHistory;
-    if (eventId && payload) {
-      this.pulse(NavigationSessionSignalType.GET_HISTORY, payload);
     }
   }
 

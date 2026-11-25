@@ -323,6 +323,7 @@ const modular = {
     'vendor/uca/core': '@christian-marino-alvarez/uca-core',
     'app/offscreen/workers/semantic-turn.worker': entry('app/offscreen/workers/semantic-turn.worker.mts'),
     'app/offscreen/workers/silero-vad.worker': entry('app/offscreen/workers/silero-vad.worker.mts'),
+    'app/offscreen/workers/piper-vits.worker': entry('app/offscreen/workers/piper-vits.worker.mts'),
   },
 
   outdir,
@@ -552,6 +553,7 @@ function validateBuild() {
       'app/offscreen/index.js',
       'app/offscreen/index.html',
       'app/offscreen/workers/silero-vad.worker.js',
+      'app/offscreen/workers/piper-vits.worker.js',
       'app/offscreen/workers/vad-capture.worklet.js',
       'vendor/vad/silero_vad.onnx'
     );

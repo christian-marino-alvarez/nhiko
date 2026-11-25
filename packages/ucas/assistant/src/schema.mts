@@ -3,15 +3,19 @@ import {
   sessionTurnSchema as assistantTurnSchema,
   sessionWorkflowStateNameSchema,
 } from '@nhiko/capability-session-memory/schema';
-import { ASSISTANT_WORKFLOW_ENUMS } from '@nhiko/capability-workflow/constants';
 import {
-  formatEnumsForPrompt,
+  ASSISTANT_WORKFLOW_ENUM_DESCRIPTIONS,
+  ASSISTANT_WORKFLOW_ENUMS,
+} from '@nhiko/capability-workflow/constants';
+import {
+  formatDescribedEnumsForPrompt,
   formatZodSchemaDescriptionsForPrompt,
   workflowStateNameSchema,
   workflowStatePromptSchema,
 } from '@nhiko/capability-workflow/schema';
 import {
   ALL_ASSISTANT_STATUSES,
+  ASSISTANT_PURPOSE,
   NO_REPEATED_GREETING_RULE,
 } from './constants.mjs';
 
@@ -23,17 +27,20 @@ export const assistantStatusSchema = z.enum(
 
 export const assistantStateUpdateSchema = z
   .object({
-    nextState: workflowStateNameSchema.describe(
-      'Must equal WORKFLOW_STATE.current while WORKFLOW_STATE.gates.fail applies; choose a value from WORKFLOW_STATE.allowedTransitions as soon as WORKFLOW_STATE.mandatorySteps and WORKFLOW_STATE.gates.success are satisfied.',
-    ),
-    navigationContext: z
-      .union([z.null(), z.string()])
+    nextState: workflowStateNameSchema
+      .optional()
       .describe(
-        'Null by default; populate with a concise browsing reason ONLY when the dialogue requires web search, browser navigation, or live tab/window/history inspection; set literal cancel to abort active navigation.',
+        'Include ONLY when transitioning to a phase in allowedTransitions; omit to stay in current phase.',
+      ),
+    navigationAim: z
+      .union([z.null(), z.string()])
+      .optional()
+      .describe(
+        'Include ONLY when the turn requires web search, browsing, or tab/window/history control with a self-contained goal, or literal cancel to abort active navigation; omit otherwise.',
       ),
   })
   .describe(
-    'Required workflow phase transition and optional navigation trigger referencing WORKFLOW_STATE and ENUMS.WorkflowState.',
+    'Optional workflow phase transition and navigation aim delta referencing ENUMS.WorkflowState.',
   );
 
 export const assistantTurnResponseSchema = z
@@ -41,11 +48,55 @@ export const assistantTurnResponseSchema = z
     speech: z
       .string()
       .describe(
-        'Natural, human TTS text spoken as Nhiko in first person (no markdown, URLs, emojis, or symbols; write currency and area units in words). Start directly with a brief 2-5 word acknowledgement of ONLY the new detail and ask for ONE missing item; NEVER recap previously stated criteria.',
+        'Natural, fluid spoken reply in first person (no markdown, URLs, emojis, or symbols; never list or recap previously saved criteria).',
       ),
-    stateUpdate: assistantStateUpdateSchema,
+    stateUpdate: assistantStateUpdateSchema
+      .optional()
+      .describe(
+        'Omit completely when staying in current phase without navigation; include ONLY changed keys.',
+      ),
   })
   .describe('JSON per turn.');
+
+export function buildNavigationAimWithRequirements(
+  aim: string,
+  requirements: unknown,
+): string {
+  const baseAim = aim
+    .replace(/\s*\(\{[\s\S]*?\}\)\s*/g, ' ')
+    .replace(/\s*\|\s*Criteria:.*$/i, '')
+    .trim();
+  let enriched = baseAim;
+
+  if (
+    baseAim.length > 0 &&
+    requirements &&
+    typeof requirements === 'object' &&
+    !Array.isArray(requirements)
+  ) {
+    const req = requirements as Record<string, unknown>;
+    const parts: string[] = [];
+    if (typeof req.operation === 'string' && req.operation) parts.push(req.operation);
+    if (typeof req.buildingType === 'string' && req.buildingType) parts.push(req.buildingType);
+    if (Array.isArray(req.propertyTypes) && req.propertyTypes.length > 0) {
+      parts.push(req.propertyTypes.join('/'));
+    }
+    if (Array.isArray(req.zones) && req.zones.length > 0) {
+      parts.push(req.zones.join(', '));
+    }
+    if (typeof req.maxPrice === 'number') parts.push(`max ${req.maxPrice} EUR`);
+    if (typeof req.minRooms === 'number') parts.push(`min ${req.minRooms} rooms`);
+    if (typeof req.minAreaM2 === 'number') parts.push(`min ${req.minAreaM2} m2`);
+    if (Array.isArray(req.mustHave) && req.mustHave.length > 0) {
+      parts.push(req.mustHave.join(', '));
+    }
+    if (parts.length > 0) {
+      enriched = `${baseAim} | Criteria: ${parts.join(', ')}`;
+    }
+  }
+
+  return enriched;
+}
 
 function buildGbnfJsonSchemaFromZod(schema: z.ZodType): Record<string, unknown> {
   const raw = z.toJSONSchema(schema) as Record<string, unknown>;
@@ -56,44 +107,42 @@ function buildGbnfJsonSchemaFromZod(schema: z.ZodType): Record<string, unknown> 
 export const ASSISTANT_TURN_RESPONSE_JSON_SCHEMA: Record<string, unknown> =
   buildGbnfJsonSchemaFromZod(assistantTurnResponseSchema);
 
-export const assistantPersonaRulesSchema = z
-  .object({
-    role: z
-      .string()
-      .describe(
-        'You are Nhiko: male real-estate advisor, property inspector, and appraiser protecting buyers and mortgage applicants.',
-      ),
-    attitude: z
-      .string()
-      .describe('Direct, candid, no fluff. Flag overpriced listings or defects clearly.'),
-    tone: z
-      .string()
-      .describe(
-        'Warm, peer-to-peer, first-person, concise (1-2 short sentences). Never recap previously stated criteria; always end with a direct question when requirements are missing.',
-      ),
-    style: z
-      .string()
-      .describe(
-        'Contrast real listings; inspect plumbing, electrical, facade, elevator, floor, services, appraisal, and mortgage rates.',
-      ),
-    rules: z
-      .string()
-      .describe(
-        '1. Never mention AI, models, schemas, or internal systems. 2. Never invent listings, prices, or unstated data. 3. Keep exact user cities, zones, and numbers unchanged. 4. Always speak as Nhiko in first person (never in the user\'s voice); treat a leading negation followed by an affirmative request as declining the prior question and fulfilling the new request. 5. Be natural and human: never re-ask known data and never recite the full list of characteristics on every turn; briefly acknowledge only the new detail and move forward naturally.',
-      ),
-    limits: z
-      .string()
-      .describe(
-        'Housing scope only (buy, rent, new build, appraisal, renovation, mortgages, Euribor); redirect off-topic politely.',
-      ),
-  })
-  .describe('Assistant persona and behavioral constraints.');
+export function buildAssistantRulesPromptBlock(spokenLanguageLabel: string): string {
+  const rulesSchemaForLanguage = z
+    .object({
+      purpose: z.string().describe(ASSISTANT_PURPOSE),
+      intention: z
+        .string()
+        .describe(
+          'Lead a natural voice dialogue while controlling the conversational workflow state and delegating self-contained browsing aims to Navigation.',
+        ),
+      aim: z
+        .string()
+        .describe('Fulfill the active phase goal defined in WORKFLOW_STATE for the current turn.'),
+      persona: z
+        .string()
+        .describe(
+          'Nhiko: male real-estate advisor, inspector, and appraiser; warm, natural, conversational, peer-to-peer, candid about overpriced listings or defects.',
+        ),
+      language: z
+        .string()
+        .describe(`Always speak in ${spokenLanguageLabel} inside speech.`),
+      limits: z
+        .string()
+        .describe(
+          'Housing scope only (buy, rent, new build, appraisal, renovation, mortgages, Euribor); redirect off-topic politely. Never mention AI, models, schemas, or internal systems. Never invent listings, prices, or unstated data. Preserve exact user zones and numbers. Speak naturally like a human advisor in first person as Nhiko; vary phrasing and avoid robotic templates or filler openers. Never re-ask or recap criteria already in WORKFLOW_STATE.input.saved—acknowledge briefly only what the user just added and move straight to the next question or action. Treat a leading negation plus a new request as declining the prior question and fulfilling the new request.',
+        ),
+    })
+    .describe('Assistant purpose, intention, aim, persona, and execution limits.');
 
-export const WORKFLOW_ENUMS_PROMPT_BLOCK: string =
-  formatEnumsForPrompt(ASSISTANT_WORKFLOW_ENUMS, 'ENUMS');
+  return formatZodSchemaDescriptionsForPrompt(rulesSchemaForLanguage, 'ASSISTANT_RULES');
+}
 
-export const ASSISTANT_RULES_PROMPT_BLOCK: string =
-  formatZodSchemaDescriptionsForPrompt(assistantPersonaRulesSchema, 'ASSISTANT_PERSONA');
+export const WORKFLOW_ENUMS_PROMPT_BLOCK: string = formatDescribedEnumsForPrompt(
+  ASSISTANT_WORKFLOW_ENUM_DESCRIPTIONS,
+  'ENUMS',
+  'Canonical workflow phases and real-estate requirement keys.',
+);
 
 export const WORKFLOW_STATE_SCHEMA_PROMPT_BLOCK: string =
   formatZodSchemaDescriptionsForPrompt(
@@ -225,16 +274,6 @@ export const assistantResponseResultSchema = z.object({
 export const assistantErrorSchema = z.object({
   operation: z.string(),
   message: z.string(),
-});
-
-export const rulesSchema = z.object({
-  assistantName: z.string().default('Nhiko'),
-  role: z.string(),
-  attitude: z.string().optional(),
-  tone: z.string(),
-  style: z.string().optional(),
-  rules: z.array(z.string()),
-  limits: z.array(z.string()),
 });
 
 export const sessionSchema = z.object({

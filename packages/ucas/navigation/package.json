@@ -13,11 +13,11 @@
   "peerDependencies": {
     "@christian-marino-alvarez/uca-core": "*",
     "@nhiko/capability-communication": "*",
+    "@nhiko/capability-storage": "*",
     "@nhiko/capability-tabs": "*",
     "@nhiko/capability-windows": "*",
     "@nhiko/capability-workflow": "*",
     "@nhiko/uca-llm": "*",
-    "@nhiko/uca-navigation-session": "*",
     "zod": "*"
   }
 }

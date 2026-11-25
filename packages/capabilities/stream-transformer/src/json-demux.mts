@@ -47,14 +47,18 @@ function normalizeParsedStateUpdate(raw: unknown): StreamStateUpdate {
       candidate.nextState = rawNextState;
     }
     const rawNavValue =
-      rec.navigationContext !== undefined ? rec.navigationContext : rec.navigation;
+      rec.navigationAim !== undefined
+        ? rec.navigationAim
+        : rec.navigationContext !== undefined
+          ? rec.navigationContext
+          : rec.navigation;
     if (rawNavValue === null) {
-      candidate.navigationContext = null;
+      candidate.navigationAim = null;
     } else if (typeof rawNavValue === 'string') {
       const trimmedNav = rawNavValue.trim();
       const isNullLike =
         trimmedNav.length === 0 || NULL_LIKE_NAVIGATION_VALUES.includes(trimmedNav.toLowerCase());
-      candidate.navigationContext = isNullLike ? null : trimmedNav;
+      candidate.navigationAim = isNullLike ? null : trimmedNav;
     }
     const validated = streamStateUpdateSchema.safeParse(candidate);
     if (validated.success) {

@@ -7,8 +7,8 @@
 - **Scopes**: Engine / Offscreen (`./engine`, `./engine/offscreen`, `./constants`, `./schema`, `./types`)
 - **Catalogs**:
   - `EngineNavigationUca` (Service Worker, 0 LLM): `Communication`, `EngineTabs` (`@nhiko/capability-tabs/engine`), `EngineWindows` (`@nhiko/capability-windows/engine`)
-  - `OffscreenNavigationUca` (Offscreen): `Communication`, `OffscreenLlmUca` (`policy: 'remote-only'`, `intent: 'tooling'`, `useFreshClone: true`, Firebase AI Gemini Flash `fastModel` + `thinkingLevel: 'MINIMAL'` + native `FunctionCallingMode.ANY` tools), `OffscreenNavigationSessionUca` (`@nhiko/uca-navigation-session/engine/offscreen`)
-- **AIM**: Reactively orchestrate browser navigation via discrete events (`navigation.request` / `navigation.cancel`) from `OffscreenAssistantUca`, maintaining ONLY active Chrome tab/window references (`currentTabId`, `currentWindowId` — zero cached tab/window arrays), delegating contextual visit history `{ url, title, query, context }` (`nhiko:navigation:session`) and Assistant sync flag (`nhiko:navigation:sync`) persistence to `@nhiko/uca-navigation-session` (which persists via `@nhiko/capability-storage`), and observing live assisted and manual browser navigation via `EngineTabs` / `EngineWindows` (ignoring `chrome-extension://`, `chrome://`, and PiP windows).
+  - `OffscreenNavigationUca` (Offscreen): `Communication`, `OffscreenLlmUca` (`policy: 'remote-only'`, `intent: 'tooling'`, `useFreshClone: true`, Firebase AI Gemini Flash `fastModel` + `thinkingLevel: 'MINIMAL'` + native `FunctionCallingMode.ANY` tools), `OffscreenStorage` (`@nhiko/capability-storage/engine/offscreen`)
+- **AIM**: Reactively orchestrate browser navigation via discrete events (`navigation.request` / `navigation.cancel`) from `OffscreenAssistantUca`, maintaining ONLY active Chrome tab/window references (`currentTabId` strictly from `tab.id`, `currentWindowId` strictly from `tab.windowId` on tabs or `win.id` on windows — zero cached tab/window arrays, plus stale-window retry on `tabs.create` without `windowId`), persisting contextual visit history `{ url, title, query, context }` (`nhiko:navigation:session`) and Assistant sync flag (`nhiko:navigation:sync`) directly through reactive `@nhiko/capability-storage` signals (`storage.get` / `storage.set` with FIFO queue serialization), and observing live assisted and manual browser navigation via `EngineTabs` / `EngineWindows` (ignoring `chrome-extension://`, `chrome://`, and PiP windows).
 
 ## Canonical Tools (`DEFAULT_NAVIGATION_TOOLS`)
 1. **Live Inspection (`chrome.tabs` / `chrome.windows` / `NavigationSession`)**: `get_tabs`, `get_active_tab`, `get_windows`, `get_current_window`, `get_navigation_history`
@@ -16,14 +16,14 @@
 
 ## Signal Contract (`SignalType`)
 ### Inputs (`OffscreenNavigationUca`):
-- `navigation.request`: `{ requestId?, language?, navigationContext, userMessage?, requirements?, workflowState?, initialSearch? }`
+- `navigation.request`: `{ requestId?, language?, aim }`
 - `navigation.cancel`: `{ reason? }`
 - `navigation.set-sync`: `{ pendingAssistantInference, reason? }`
 - `navigation.get-session`: `{ requestId? }`
-- Plus child reactions (`navigation-session.*`, `llm.*`, `communication.changed`)
+- Plus child reactions (`storage.got`, `storage.set-completed`, `storage.error`, `llm.*`, `communication.changed`)
 
 ### Outputs (`OffscreenNavigationUca`):
 - `navigation.completed`, `navigation.page-changed`, `navigation.session-updated`, `navigation.sync-updated`, `navigation.cancelled`, `navigation.failed`
 
 ## Invariants
-- Zero class fields (`UCA_NO_INSTANCE_FIELDS`), zero `async`/`await`, `Single Return`, `1 Handler = 1 Pulso`, zero functions in `constants.mts` (`CONSTANTS_NO_LOGIC`), 5-block Zod `SystemPrompt` (`PROMPT_KEY_VALUE_REFERENCES`, zero inline examples, `NAVIGATION_SESSION_SCHEMA` flat `key: describe value`), `types.mts` via `z.infer`, and 100% English source code (`CODE_IN_ENGLISH`).
+- Zero class fields (`UCA_NO_INSTANCE_FIELDS`), zero `async`/`await`, `Single Return`, `1 Handler = 1 Pulso`, zero functions in `constants.mts` (`CONSTANTS_NO_LOGIC`), 4-block zero-duplication Zod `SystemPrompt` without `ENUMS` (`NAVIGATION_RULES` `{ purpose, intention, aim, limits }`, `SESSION_STATE` `{ id, aim, currentTabId, currentWindowId, history }`, `TOOLS` catalog, and `RESPONSE_SCHEMA` `{ sessionState: Partial<SESSION_STATE>, action: { tool, args } }` enforcing explicit assigned `aim` and 1 single action per `aim`), pure UCA turn prompt strictly `{ purpose, aim, context }` (immutable `NAVIGATION_PURPOSE`, Assistant-assigned `aim`, and Navigation's own `SESSION_STATE` as `context` with zero real-estate/workflow leakage), `types.mts` via `z.infer`, and 100% English source code (`CODE_IN_ENGLISH`).

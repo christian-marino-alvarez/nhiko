@@ -30,21 +30,44 @@ export const workflowGatesSchema = z.object({
 
 export const workflowStatePromptSchema = z
   .object({
-    current: workflowStateNameSchema.describe('Active workflow phase.'),
-    objective: z.string().min(1).describe('Single goal to fulfill in the active phase.'),
-    mandatorySteps: z
-      .array(z.string())
-      .describe('Ordered conversational steps referencing ENUMS and stateUpdate.nextState.'),
-    gates: workflowGatesSchema.optional().describe('Success and fail rules governing stateUpdate.nextState.'),
+    current: workflowStateNameSchema
+      .optional()
+      .describe('Active workflow phase (included on phase entry or change).'),
     allowedTransitions: z
       .array(workflowStateNameSchema)
-      .describe('Permitted target states when gates.success is satisfied; otherwise keep nextState equal to current.'),
-    input: z
-      .record(z.string(), z.unknown())
       .optional()
-      .describe('Context inherited from prior steps or storage (may include saved, missing, readyToSearch, or activePageTitle).'),
+      .describe('Permitted next phases when transitionRule is satisfied.'),
+    transitionRule: z
+      .string()
+      .optional()
+      .describe('Condition to move stateUpdate.nextState to allowedTransitions; otherwise keep current.'),
+    covered: z
+      .array(z.string())
+      .optional()
+      .describe('MinimumRequirement keys already saved in onboarding (do not re-ask or recite).'),
+    missing: z
+      .array(z.string())
+      .optional()
+      .describe('MinimumRequirement keys still missing in onboarding; ask for ONE at a time.'),
+    input: z
+      .object({
+        saved: z
+          .record(z.string(), z.unknown())
+          .optional()
+          .describe('Known user criteria when outside onboarding (never re-ask).'),
+        missing: z
+          .array(z.string())
+          .optional()
+          .describe('MinimumRequirement keys still missing; ask for ONE at a time while in onboarding.'),
+        activePageTitle: z
+          .string()
+          .optional()
+          .describe('Title of the currently loaded web page, if any.'),
+      })
+      .optional()
+      .describe('Runtime phase context.'),
   })
-  .describe('[WORKFLOW_STATE] runtime phase contract controlled by Assistant and validated deterministically by Workflow.');
+  .describe('Runtime conversational workflow state delta injected per turn.');
 
 export const workflowToolDescriptorSchema = z.object({
   name: z.string().min(1),
@@ -387,49 +410,53 @@ export interface FormatCompactWorkflowStateOptions {
 function formatSavedRequirementsForPrompt(
   raw: Record<string, unknown>,
   language?: string,
-): string {
+): Record<string, unknown> {
   const locale = normalizeLanguageKey(language) === 'en' ? 'en-US' : 'es-ES';
   const formatter = new Intl.NumberFormat(locale);
-  const parts: string[] = [];
+  const saved: Record<string, unknown> = {};
 
-  if (typeof raw.operation === 'string' && raw.operation.trim().length > 0) {
-    parts.push(`operation=${raw.operation.trim()}`);
-  }
-  if (typeof raw.buildingType === 'string' && raw.buildingType.trim().length > 0) {
-    parts.push(`buildingType=${raw.buildingType.trim()}`);
-  }
-  if (Array.isArray(raw.propertyTypes) && raw.propertyTypes.length > 0) {
-    parts.push(`propertyTypes=${raw.propertyTypes.join(',')}`);
+  const op = typeof raw.operation === 'string' ? raw.operation.trim() : '';
+  const bt = typeof raw.buildingType === 'string' ? raw.buildingType.trim() : '';
+  const opParts = [op, bt].filter((item, idx, arr) => item.length > 0 && arr.indexOf(item) === idx);
+  if (opParts.length > 0) {
+    saved.operation_type = opParts.join(', ');
   }
   if (Array.isArray(raw.zones) && raw.zones.length > 0) {
-    parts.push(`zones=${raw.zones.join(',')}`);
+    saved.zone = raw.zones.join(', ');
   }
   if (typeof raw.minAreaM2 === 'number' && Number.isFinite(raw.minAreaM2) && raw.minAreaM2 > 0) {
-    parts.push(`minAreaM2=${raw.minAreaM2}m2`);
+    saved.min_square_meters = `${raw.minAreaM2}m2`;
   }
   if (typeof raw.minRooms === 'number' && Number.isFinite(raw.minRooms) && raw.minRooms > 0) {
-    parts.push(`minRooms=${raw.minRooms}`);
-  }
-  if (typeof raw.minBathrooms === 'number' && Number.isFinite(raw.minBathrooms) && raw.minBathrooms > 0) {
-    parts.push(`minBathrooms=${raw.minBathrooms}`);
-  }
-  if (typeof raw.minPrice === 'number' && Number.isFinite(raw.minPrice) && raw.minPrice > 0) {
-    parts.push(`minPrice=${formatter.format(raw.minPrice)} EUR`);
+    saved.min_rooms = raw.minRooms;
   }
   if (typeof raw.maxPrice === 'number' && Number.isFinite(raw.maxPrice) && raw.maxPrice > 0) {
-    parts.push(`maxPrice=${formatter.format(raw.maxPrice)} EUR`);
+    saved.max_price = `${formatter.format(raw.maxPrice)} EUR`;
+  }
+  if (typeof raw.minPrice === 'number' && Number.isFinite(raw.minPrice) && raw.minPrice > 0) {
+    saved.min_price = `${formatter.format(raw.minPrice)} EUR`;
+  }
+  if (Array.isArray(raw.propertyTypes) && raw.propertyTypes.length > 0) {
+    saved.property_types = raw.propertyTypes.join(', ');
+  }
+  if (
+    typeof raw.minBathrooms === 'number' &&
+    Number.isFinite(raw.minBathrooms) &&
+    raw.minBathrooms > 0
+  ) {
+    saved.min_bathrooms = raw.minBathrooms;
   }
   if (Array.isArray(raw.mustHave) && raw.mustHave.length > 0) {
-    parts.push(`mustHave=${raw.mustHave.join(',')}`);
+    saved.must_have = raw.mustHave.join(', ');
   }
   if (Array.isArray(raw.dealBreakers) && raw.dealBreakers.length > 0) {
-    parts.push(`dealBreakers=${raw.dealBreakers.join(',')}`);
+    saved.deal_breakers = raw.dealBreakers.join(', ');
   }
   if (typeof raw.lifestyleNotes === 'string' && raw.lifestyleNotes.trim().length > 0) {
-    parts.push(`notes=${raw.lifestyleNotes.trim()}`);
+    saved.notes = raw.lifestyleNotes.trim();
   }
 
-  return parts.join(' | ');
+  return saved;
 }
 
 export function formatCompactWorkflowStatePrompt(
@@ -466,46 +493,53 @@ export function formatCompactWorkflowStatePrompt(
     !Array.isArray(state.input.requirements)
       ? (state.input.requirements as Record<string, unknown>)
       : null;
-  const savedSummary = rawRequirements
-    ? formatSavedRequirementsForPrompt(rawRequirements, options?.language)
-    : '';
-  if (savedSummary) {
-    promptInput.saved = savedSummary;
+  if (state.current !== 'onboarding' && rawRequirements) {
+    const savedCriteria = formatSavedRequirementsForPrompt(rawRequirements, options?.language);
+    if (Object.keys(savedCriteria).length > 0) {
+      promptInput.saved = savedCriteria;
+    }
   }
 
-  const onboardingMinCheck =
-    state.current === 'onboarding'
-      ? canStartNavigatingFromOnboarding(
-          state.input.requirements,
-          Boolean(state.input.priorGateBlocked),
-        )
-      : null;
-  if (onboardingMinCheck) {
-    if (onboardingMinCheck.complete) {
-      promptInput.missing = [];
-      promptInput.readyToSearch = true;
-    } else {
+  let onboardingCovered: string[] | undefined;
+  let onboardingMissing: string[] | undefined;
+  let onboardingReadyToNavigate = false;
+  if (state.current === 'onboarding') {
+    const onboardingMinCheck = evaluateOnboardingMinimumRequirements(state.input.requirements);
+    onboardingCovered = onboardingMinCheck.metKeys;
+    onboardingMissing = onboardingMinCheck.missing;
+    onboardingReadyToNavigate = canStartNavigatingFromOnboarding(
+      state.input.requirements,
+      Boolean(state.input.priorGateBlocked),
+    ).allowed;
+    if (!options?.compactRepeat) {
+      if (onboardingMinCheck.metKeys.length > 0) {
+        promptInput.covered = onboardingMinCheck.metKeys;
+      }
       promptInput.missing = onboardingMinCheck.missing;
     }
   }
 
   const hasInput = Object.keys(promptInput).length > 0;
-  const allowedTransitions =
-    state.current === 'onboarding' && onboardingMinCheck && !onboardingMinCheck.allowed
-      ? []
-      : state.transitionTo;
+  const allowedTransitions = state.transitionTo;
+  const transitionRule = WORKFLOW_STATE_CONTRACTS[state.current].transitionRule;
   const compactPayload = options?.compactRepeat
-    ? {
-        current: state.current,
-        allowedTransitions,
-        ...(hasInput ? { input: promptInput } : {}),
-      }
+    ? state.current === 'onboarding'
+      ? {
+          ...(onboardingReadyToNavigate ? { allowedTransitions } : {}),
+          ...(onboardingCovered && onboardingCovered.length > 0
+            ? { covered: onboardingCovered }
+            : {}),
+          missing: onboardingMissing ?? [],
+        }
+      : {
+          current: state.current,
+          allowedTransitions,
+          ...(hasInput ? { input: promptInput } : {}),
+        }
     : {
         current: state.current,
-        objective: state.objective,
-        mandatorySteps: state.mandatorySteps,
-        gates: state.gates,
         allowedTransitions,
+        transitionRule,
         ...(hasInput ? { input: promptInput } : {}),
       };
 
@@ -577,6 +611,15 @@ export function formatEnumsForPrompt(
     normalized[key] = [...values];
   }
   return `${title}:\n${JSON.stringify(normalized, null, 2)}`;
+}
+
+export function formatDescribedEnumsForPrompt(
+  enums: Record<string, Record<string, string>>,
+  title: string = 'ENUMS',
+  description?: string,
+): string {
+  const header = description ? `${title} (${description}):` : `${title}:`;
+  return `${header}\n${JSON.stringify(enums, null, 2)}`;
 }
 
 export function formatJsonSchemaTemplateForPrompt(

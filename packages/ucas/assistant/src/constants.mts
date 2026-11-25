@@ -6,6 +6,9 @@ export const __ID__: string = 'assistant';
 export const AIM: string =
   'Orchestrate the conversational voice, incremental LLM context, gated workflow state, and WebMCP tool feedback loop';
 
+export const ASSISTANT_PURPOSE: string =
+  'Guide the user conversationally through real-estate search, property evaluation, and mortgage guidance as Nhiko.';
+
 export const AssistantStatus = {
   DOWNLOADING: 'downloading',
   DOWNLOADED: 'downloaded',

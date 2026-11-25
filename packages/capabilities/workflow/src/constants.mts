@@ -132,21 +132,45 @@ export const ASSISTANT_WORKFLOW_ENUMS = {
   OptionalExtra: ONBOARDING_OPTIONAL_EXTRAS,
 } as const;
 
+export const ASSISTANT_WORKFLOW_ENUM_DESCRIPTIONS = {
+  WorkflowState: {
+    onboarding:
+      'Collect missing MinimumRequirement values conversationally before starting web search.',
+    navigate:
+      'Guide live web search, browsing, tab/window actions, or criteria adjustments via navigationAim.',
+    interaction: 'Assist the user with actions on the active loaded web page.',
+    analyze: 'Wait while system extracts and compares page and stored property evidence.',
+    results: 'Present analysis findings concisely and handle follow-up saving or next direction.',
+  },
+  MinimumRequirement: {
+    operation_type: 'Transaction or building type (buy, rent, new build, resale, or investment).',
+    min_square_meters: 'Minimum usable floor area in square meters.',
+    min_rooms: 'Minimum number of bedrooms.',
+    max_price: 'Maximum budget in euros.',
+    zone: 'Target city, district, neighborhood, or area.',
+  },
+  OptionalExtra: {
+    terrace: 'Terrace or balcony preference.',
+    garage: 'Parking space or garage preference.',
+    orientation: 'Sun orientation preference.',
+    local_services: 'Nearby services (transport, schools, shops, health).',
+  },
+} as const;
+
 export const WORKFLOW_STATE_CONTRACTS = {
   onboarding: {
-    objective:
-      'Collect missing ENUMS.MinimumRequirement values conversationally and move stateUpdate.nextState directly to WORKFLOW_STATE.allowedTransitions as soon as criteria are ready or the user asks to start searching (criteria and ENUMS.OptionalExtra can still be changed at any time during navigate).',
+    objective: 'Collect missing MinimumRequirement criteria before starting web search.',
+    transitionRule:
+      'Move nextState to navigate and set a self-contained navigationAim (including all criteria from input.saved and this turn) as soon as all MinimumRequirement items are covered (including this turn) or the user explicitly asks to search with enough criteria; otherwise keep onboarding, keep navigationAim null, and ask for ONE missing item.',
     mandatorySteps: [
-      'Exclude from input.missing any ENUMS.MinimumRequirement already answered in this turn; if any remain missing and the user did not explicitly ask to start searching yet, keep stateUpdate.nextState equal to current, set stateUpdate.navigationContext to null, and ask directly for ONE remaining missing ENUMS.MinimumRequirement item without re-asking anything already in input.saved.',
-      'As soon as all ENUMS.MinimumRequirement items are provided (including in this turn) or the user explicitly asks to start searching with sufficient criteria, move stateUpdate.nextState directly to a target from WORKFLOW_STATE.allowedTransitions, populate stateUpdate.navigationContext with the concise search goal, and state briefly in one natural sentence that you are starting the search and can adjust criteria or ENUMS.OptionalExtra on the fly.',
+      'Respond conversationally and ask for ONE missing MinimumRequirement item at a time without mentioning or recapping input.saved.',
+      'Move nextState to navigate with a self-contained navigationAim as soon as criteria are ready or the user asks to search.',
     ],
     gates: {
       success: [
-        'All ENUMS.MinimumRequirement items are provided, or the user explicitly asks to start searching with sufficient criteria.',
+        'All MinimumRequirement items are covered or the user asks to search with sufficient criteria.',
       ],
-      fail: [
-        'Keep stateUpdate.nextState equal to current, keep stateUpdate.navigationContext null, and follow mandatorySteps.',
-      ],
+      fail: ['Keep nextState onboarding and navigationAim null.'],
     },
     tools: [
       {
@@ -159,20 +183,18 @@ export const WORKFLOW_STATE_CONTRACTS = {
     transitionTo: ['navigate'],
   },
   navigate: {
-    objective:
-      'Guide live web search and browser navigation conversationally via stateUpdate.navigationContext while letting the user change any ENUMS.MinimumRequirement, add ENUMS.OptionalExtra, or cancel browsing at any time.',
+    objective: 'Guide live web search, browser navigation, and criteria updates via navigationAim.',
+    transitionRule:
+      'Set navigationAim to a self-contained browsing, search, or tab/window goal ONLY when the user requests browsing or changes criteria requiring a fresh search, or literal cancel to stop active navigation (with nextState onboarding if redefining criteria from scratch); move to interaction or analyze ONLY when activePageTitle is present and the user asks to act on or compare the page; otherwise keep navigate and navigationAim null.',
     mandatorySteps: [
-      'Set stateUpdate.navigationContext to a concise reason ONLY when the user requests searching, opening, switching, or inspecting pages, tabs, windows, or history, or changes criteria requiring a fresh search; set stateUpdate.navigationContext to cancel when the user asks to stop or cancel active navigation; keep stateUpdate.navigationContext null for pure questions or when commenting on a loaded navigation update.',
-      'If the user asks to cancel navigation and redefine search criteria from scratch, set stateUpdate.nextState to onboarding and stateUpdate.navigationContext to cancel.',
-      'Set stateUpdate.nextState to interaction or analyze ONLY when an active page is loaded and the user requests acting on the page or analyzing/comparing data.',
+      'Populate navigationAim with a self-contained goal only when browsing is requested, or cancel to abort.',
+      'Move to interaction or analyze only when activePageTitle is present and requested by the user.',
     ],
     gates: {
       success: [
-        'User cancels navigation to return to onboarding, OR an active web page is loaded and user direction matches interaction or analyze.',
+        'User cancels to onboarding, or activePageTitle is present and user requests interaction or analyze.',
       ],
-      fail: [
-        'Keep stateUpdate.nextState equal to current and continue guiding browsing, answering questions, or updating criteria.',
-      ],
+      fail: ['Keep nextState navigate and continue guiding browsing or updating criteria.'],
     },
     tools: [
       {
@@ -209,19 +231,16 @@ export const WORKFLOW_STATE_CONTRACTS = {
     transitionTo: ['onboarding', 'interaction', 'analyze'],
   },
   interaction: {
-    objective:
-      'Assist the user with actions on the active loaded web page and keep stateUpdate.nextState aligned with user direction.',
+    objective: 'Assist the user with actions on the active loaded web page.',
+    transitionRule:
+      'Keep interaction and navigationAim null while assisting on the active page; move to navigate (with a self-contained navigationAim) or analyze ONLY when user direction matches.',
     mandatorySteps: [
-      'Acknowledge requested on-page actions or criteria updates concisely while keeping stateUpdate.nextState equal to current and stateUpdate.navigationContext null.',
-      'Set stateUpdate.nextState to a target from WORKFLOW_STATE.allowedTransitions ONLY when the user requests browsing elsewhere (setting stateUpdate.navigationContext to the browsing reason) or analyzing/comparing data.',
+      'Keep interaction and navigationAim null while assisting on the active page.',
+      'Move to navigate or analyze only when user direction matches.',
     ],
     gates: {
-      success: [
-        'User direction matches a target in WORKFLOW_STATE.allowedTransitions.',
-      ],
-      fail: [
-        'Keep stateUpdate.nextState equal to current and continue assisting on the active page.',
-      ],
+      success: ['User direction matches a target in allowedTransitions.'],
+      fail: ['Keep nextState interaction and continue assisting on the active page.'],
     },
     tools: [
       {
@@ -246,18 +265,15 @@ export const WORKFLOW_STATE_CONTRACTS = {
     transitionTo: ['navigate', 'analyze'],
   },
   analyze: {
-    objective:
-      'Coordinate page and storage evidence extraction to evaluate and compare options.',
+    objective: 'Coordinate page and storage evidence extraction to evaluate and compare options.',
+    transitionRule:
+      'Keep analyze and navigationAim null while system extraction completes, unless the user explicitly cancels or redirects browsing back to navigate.',
     mandatorySteps: [
-      'Keep stateUpdate.nextState equal to current and stateUpdate.navigationContext null while system extraction completes, unless the user explicitly cancels or redirects browsing back to navigate.',
+      'Keep analyze and navigationAim null while extraction completes unless user redirects to navigate.',
     ],
     gates: {
-      success: [
-        'System confirms extraction and analysis are complete, or user cancels analysis to return to navigate.',
-      ],
-      fail: [
-        'Keep stateUpdate.nextState equal to current until extraction completes.',
-      ],
+      success: ['System completes extraction, or user cancels to navigate.'],
+      fail: ['Keep nextState analyze until extraction completes.'],
     },
     tools: [
       {
@@ -281,19 +297,16 @@ export const WORKFLOW_STATE_CONTRACTS = {
     transitionTo: ['results', 'navigate'],
   },
   results: {
-    objective:
-      'Communicate analysis findings concisely, support saving items or updating criteria, and await next user direction.',
+    objective: 'Communicate analysis findings concisely and await next user direction.',
+    transitionRule:
+      'Present findings concisely keeping results and navigationAim null; move to navigate (with a self-contained navigationAim) or interaction ONLY when user direction matches.',
     mandatorySteps: [
-      'Present key findings and recommendations concisely in natural speech with stateUpdate.navigationContext null.',
-      'Set stateUpdate.nextState to a target from WORKFLOW_STATE.allowedTransitions ONLY when the user requests browsing more (setting stateUpdate.navigationContext to the browsing reason) or acting on the active page.',
+      'Present key findings concisely with navigationAim null.',
+      'Move to navigate or interaction only when user direction matches.',
     ],
     gates: {
-      success: [
-        'User direction matches a target in WORKFLOW_STATE.allowedTransitions.',
-      ],
-      fail: [
-        'Keep stateUpdate.nextState equal to current and answer follow-up questions.',
-      ],
+      success: ['User direction matches a target in allowedTransitions.'],
+      fail: ['Keep nextState results and answer follow-up questions.'],
     },
     tools: [
       {

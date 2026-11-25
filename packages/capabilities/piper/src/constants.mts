@@ -93,6 +93,7 @@ export const PIPER_ASSETS_PATH = 'vendor/piper/';
 export const PIPER_WASM_FILE = 'piper_phonemize.wasm';
 export const PIPER_DATA_FILE = 'piper_phonemize.data';
 export const ORT_WASM_PATH = 'vendor/ort/';
+export const PIPER_VITS_WORKER_PATH = 'app/offscreen/workers/piper-vits.worker.js';
 
 /** Tokens de puntuación y delimitadores de secuencia resueltos dinámicamente desde config.phoneme_id_map */
 export interface ModelPunctuationTokens {

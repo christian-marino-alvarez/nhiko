@@ -44,7 +44,6 @@ import type {
   assistantTypeResultSchema,
   assistantWaitPayloadSchema,
   ResolveContextualSystemInstructionOptions,
-  rulesSchema,
   sessionSchema,
 } from './schema.mjs';
 
@@ -86,7 +85,6 @@ export interface AssistantStreamResult {
   done: boolean;
 }
 
-export type RulesConfig = z.infer<typeof rulesSchema>;
 export type ConversationSession = z.infer<typeof sessionSchema>;
 export type AssistantSessionStatus = SessionWorkflowStateName;
 export type { ResolveContextualSystemInstructionOptions };
@@ -181,7 +179,6 @@ export interface AssistantBody {
   pendingNavigationSyncReason?: string | null;
   lastAppendedNavigationSignature?: string | null;
   deferredNavigationContext?: string | null;
-  deferredNavigationInitialSearch?: boolean;
   navigationRequestEventId?: number;
   pendingNavigationRequestPayload?: NavigationRequestPayload | null;
   navigationCancelEventId?: number;

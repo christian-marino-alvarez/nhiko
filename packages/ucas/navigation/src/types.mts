@@ -1,11 +1,7 @@
 import type { z } from 'zod';
 import type {
-  NavigationHistoryEntry,
-  NavigationSessionData,
-  NavigationSyncState,
-} from '@nhiko/uca-navigation-session/types';
-import type {
   engineNavigationBodySchema,
+  navigationActionSchema,
   navigationCallPayloadSchema,
   navigationCancelPayloadSchema,
   navigationCancelledResultSchema,
@@ -14,12 +10,17 @@ import type {
   navigationEngineResultSchema,
   navigationFailedResultSchema,
   navigationGetSessionPayloadSchema,
+  navigationHistoryEntrySchema,
   navigationLlmResponseSchema,
   navigationPageChangedResultSchema,
   navigationPageSnapshotSchema,
+  navigationQueuedStorageOpSchema,
   navigationRequestPayloadSchema,
+  navigationSessionSchema,
+  navigationSessionStateDeltaSchema,
   navigationSessionUpdatedResultSchema,
   navigationSetSyncPayloadSchema,
+  navigationSyncStateSchema,
   navigationSyncUpdatedResultSchema,
   navigationToolNameSchema,
   offscreenNavigationBodySchema,
@@ -27,11 +28,10 @@ import type {
   rawBrowserWindowSchema,
 } from './schema.mjs';
 
-export type {
-  NavigationHistoryEntry,
-  NavigationSessionData,
-  NavigationSyncState,
-};
+export type NavigationHistoryEntry = z.infer<typeof navigationHistoryEntrySchema>;
+export type NavigationSessionData = z.infer<typeof navigationSessionSchema>;
+export type NavigationSyncState = z.infer<typeof navigationSyncStateSchema>;
+export type NavigationQueuedStorageOp = z.infer<typeof navigationQueuedStorageOpSchema>;
 
 export type RawBrowserTab = z.infer<typeof rawBrowserTabSchema>;
 export type RawBrowserWindow = z.infer<typeof rawBrowserWindowSchema>;
@@ -51,6 +51,8 @@ export type NavigationSessionUpdatedResult = z.infer<typeof navigationSessionUpd
 export type NavigationSyncUpdatedResult = z.infer<typeof navigationSyncUpdatedResultSchema>;
 export type NavigationCancelledResult = z.infer<typeof navigationCancelledResultSchema>;
 export type NavigationFailedResult = z.infer<typeof navigationFailedResultSchema>;
+export type NavigationAction = z.infer<typeof navigationActionSchema>;
+export type NavigationSessionStateDelta = z.infer<typeof navigationSessionStateDeltaSchema>;
 export type NavigationLlmResponse = z.infer<typeof navigationLlmResponseSchema>;
 export type EngineNavigationBody = z.infer<typeof engineNavigationBodySchema>;
 export type OffscreenNavigationBody = z.infer<typeof offscreenNavigationBodySchema>;

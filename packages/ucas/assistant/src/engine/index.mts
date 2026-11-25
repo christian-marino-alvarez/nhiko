@@ -30,16 +30,13 @@ import {
   AIM,
   DataType,
   DEFAULT_ASSISTANT_BODY,
-  NO_REPEATED_GREETING_RULE,
   DEFAULT_INITIAL_PROMPTS,
   DEFAULT_LANGUAGE,
   SignalType,
   SPOKEN_LANGUAGE_NAMES,
-  TURN_INFERENCE_MARKER,
 } from '../constants.mjs';
 import {
   ASSISTANT_RESPONSE_SCHEMA_PROMPT_BLOCK,
-  ASSISTANT_RULES_PROMPT_BLOCK,
   ASSISTANT_TURN_RESPONSE_JSON_SCHEMA,
   WORKFLOW_ENUMS_PROMPT_BLOCK,
   WORKFLOW_STATE_SCHEMA_PROMPT_BLOCK,
@@ -64,6 +61,7 @@ import {
   assistantTypePayloadSchema,
   assistantTypeResultSchema,
   assistantWaitPayloadSchema,
+  buildAssistantRulesPromptBlock,
 } from '../schema.mjs';
 import type {
   AssistantAppendPayload,
@@ -460,10 +458,8 @@ export class AssistantUca extends Uca<AssistantBody> {
     const spokenLanguage = SPOKEN_LANGUAGE_NAMES[langCode] ?? 'Spanish';
 
     const sections = [
-      ASSISTANT_RULES_PROMPT_BLOCK,
-      `language: Always speak to the user in ${spokenLanguage} (${langCode}) inside "speech".`,
-      WORKFLOW_ENUMS_PROMPT_BLOCK,
-      ...(includeWorkflow ? [WORKFLOW_STATE_SCHEMA_PROMPT_BLOCK] : []),
+      buildAssistantRulesPromptBlock(`${spokenLanguage} (${langCode})`),
+      ...(includeWorkflow ? [WORKFLOW_ENUMS_PROMPT_BLOCK, WORKFLOW_STATE_SCHEMA_PROMPT_BLOCK] : []),
       ASSISTANT_RESPONSE_SCHEMA_PROMPT_BLOCK,
     ];
 
@@ -768,13 +764,7 @@ export class AssistantUca extends Uca<AssistantBody> {
           : Boolean(this.body?.isExploring && !isSetupOrWindowEvent);
 
       const priorSpoken = this.body?.thoughtPriorSpokenText?.trim();
-      const hasIntroduced = Boolean(this.body?.hasIntroduced || priorSpoken);
-      const endsWithTurnMarker = promptText.endsWith(TURN_INFERENCE_MARKER);
-      const finalPrompt = hasIntroduced
-        ? endsWithTurnMarker
-          ? `${promptText.slice(0, -TURN_INFERENCE_MARKER.length).trimEnd()}\n\n${NO_REPEATED_GREETING_RULE}\n${TURN_INFERENCE_MARKER}`
-          : `${promptText}\n\n${NO_REPEATED_GREETING_RULE}`
-        : promptText;
+      const finalPrompt = promptText;
 
       const stream = new ReadableStream<{ isFinal: boolean; delta: string; prompt?: string }>({
         start(controller) {

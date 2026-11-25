@@ -98,6 +98,7 @@ import {
 import {
   ASSISTANT_TURN_RESPONSE_JSON_SCHEMA,
   assistantSpeakPayloadSchema,
+  buildNavigationAimWithRequirements,
   resolveContextualSystemInstruction,
 } from '../schema.mjs';
 import type {
@@ -442,7 +443,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       {
         signal: NavigationSignalType.REQUEST,
         type: NavigationDataType.REQUEST_PAYLOAD,
-        description: 'Emit discrete navigation request from stateUpdate.navigationContext to OffscreenNavigationUca',
+        description: 'Emit discrete navigation request from stateUpdate.navigationAim to OffscreenNavigationUca',
       },
       {
         signal: NavigationSignalType.CANCEL,
@@ -557,13 +558,15 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   }
 
   private resolveWorkflowPromptPhaseKey(wf: WorkflowState): string {
-    const readySuffix =
-      wf.current === 'onboarding' &&
-      canStartNavigatingFromOnboarding(wf.input.requirements, Boolean(wf.input.priorGateBlocked))
-        .allowed
-        ? ':ready'
-        : '';
-    return `${wf.current}${readySuffix}`;
+    return wf.current;
+  }
+
+  private formatWorkflowStateForTurn(wf: WorkflowState, forceFull: boolean = false): string {
+    const phaseKey = this.resolveWorkflowPromptPhaseKey(wf);
+    return formatCompactWorkflowStatePrompt(wf, {
+      compactRepeat: !forceFull && this.body?.lastPromptedWorkflowState === phaseKey,
+      language: this.body?.listenLanguage ?? DEFAULT_LANGUAGE,
+    });
   }
 
   private finalizeUserTurn(userText: string, isExploring: boolean): void {
@@ -717,7 +720,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         pendingNavigationSyncReason: null,
         lastAppendedNavigationSignature: null,
         deferredNavigationContext: null,
-        deferredNavigationInitialSearch: false,
         pendingNavigationSetSyncPayload: {
           pendingAssistantInference: false,
           reason: 'pip-opened',
@@ -749,7 +751,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         pendingNavigationInference: false,
         pendingNavigationSyncReason: null,
         deferredNavigationContext: null,
-        deferredNavigationInitialSearch: false,
         pendingQuotaRotatePayload: null,
         sessionRotationResetId: (this.body?.sessionRotationResetId ?? 0) + 1,
         status: 'thinking',
@@ -921,14 +922,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     return createHearingLlmPromptTransform({
       isExploring: () => Boolean(this.body?.isExploring),
       getResetToken: () => this.body?.hearingTurnResetToken ?? 0,
-      formatStateContext: () => {
-        const wf = this.getActiveWorkflowState();
-        const phaseKey = this.resolveWorkflowPromptPhaseKey(wf);
-        return formatCompactWorkflowStatePrompt(wf, {
-          compactRepeat: this.body?.lastPromptedWorkflowState === phaseKey,
-          language: this.body?.listenLanguage ?? DEFAULT_LANGUAGE,
-        });
-      },
+      formatStateContext: () => this.formatWorkflowStateForTurn(this.getActiveWorkflowState()),
       onFinalizeTurn: (fullUserText, exploring) => {
         this.finalizeUserTurn(fullUserText, exploring);
       },
@@ -955,7 +949,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   private interruptAssistantSpeech(_chunk: TranscriptDelta): void {
     const currentStatus = this.body?.status ?? '';
-    const isInterruptible = currentStatus === 'speaking';
+    const isInterruptible = currentStatus === 'speaking' || currentStatus === 'thinking';
 
     if (isInterruptible) {
       const shouldClearPendingNav = Boolean(this.body?.pendingNavigationInference);
@@ -1046,9 +1040,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const shouldDrainPendingNavigation = Boolean(
       canDrainPostSpeech && !pendingFeedback && this.body?.pendingNavigationInference,
     );
-    const lang = this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
+    const activeWf = this.getActiveWorkflowState();
     const deferredNavPrompt = shouldDrainPendingNavigation
-      ? `${formatCompactWorkflowStatePrompt(this.getActiveWorkflowState(), { language: lang })}\n[NAVIGATION_UPDATE_READY]: Briefly inform the user in natural speech about the latest navigation context already appended to this session and ask how they want to continue.\n${TURN_INFERENCE_MARKER}`
+      ? `${this.formatWorkflowStateForTurn(activeWf)}\n[NAVIGATION_UPDATE_READY]: Briefly inform the user in natural speech about the latest navigation context already appended to this session and ask how they want to continue.\n${TURN_INFERENCE_MARKER}`
       : '';
     const nextPrompt = pendingFeedback || deferredNavPrompt;
 
@@ -1115,7 +1109,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     );
     const currentWorkflow = this.getActiveWorkflowState();
     const rawNextState = stateUpdate?.nextState ?? currentWorkflow.current;
-    const rawNavContext = this.normalizeNavigationContextValue(stateUpdate?.navigationContext);
+    const rawNavContext = this.normalizeNavigationContextValue(stateUpdate?.navigationAim);
     const hasUserInput = Boolean(this.body?.lastUserTranscript?.trim());
     const onboardingCanNavigate =
       currentWorkflow.current === 'onboarding' &&
@@ -1131,10 +1125,15 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       (rawNavContext !== null &&
         rawNavContext.toLowerCase() === NAVIGATION_CANCEL_SENTINEL) ||
       (currentWorkflow.current === 'navigate' && effectiveNextState === 'onboarding');
+    const canUseNavigationInTurn =
+      currentWorkflow.current !== 'onboarding' || effectiveNextState === 'navigate';
     const requestedNavContext =
-      !isCancelNavigation && rawNavContext && rawNavContext.length > 0 ? rawNavContext : null;
-    const enteringNavigateFromOnboarding =
-      currentWorkflow.current === 'onboarding' && effectiveNextState === 'navigate';
+      !isCancelNavigation &&
+      canUseNavigationInTurn &&
+      rawNavContext &&
+      rawNavContext.length > 0
+        ? rawNavContext
+        : null;
     const shouldCheckRequirements =
       !isCancelNavigation &&
       hasUserInput &&
@@ -1172,18 +1171,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         shouldRunPhaseDispatcher,
     );
     const hasChanges = Boolean(
-      stateUpdate &&
-        (needsWorkflowStep || isCancelNavigation || shouldDispatchNavigationNow),
+      needsWorkflowStep || isCancelNavigation || shouldDispatchNavigationNow,
     );
 
-    if (hasChanges && stateUpdate && !this.body?.interrupted && this.body?.isExploring) {
+    if (hasChanges && !this.body?.interrupted && this.body?.isExploring) {
       const lang = this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
       const now = Date.now();
-      const currentReqs =
-        currentWorkflow.input.requirements &&
-        typeof currentWorkflow.input.requirements === 'object'
-          ? (currentWorkflow.input.requirements as Record<string, unknown>)
-          : undefined;
       const nextInput = needsWorkflowStep
         ? applyWorkflowStateUpdate(currentWorkflow, {
             nextState: transitionStateForStep,
@@ -1199,7 +1192,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           ? {
               deferredWorkflowTransitionTarget: null,
               deferredNavigationContext: null,
-              deferredNavigationInitialSearch: false,
               pendingNavigationInference: false,
               pendingNavigationSyncReason: null,
               pendingNavigationCancelPayload: { reason: 'user-cancelled' },
@@ -1209,30 +1201,24 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
             ? {
                 deferredWorkflowTransitionTarget: needsSaveBeforeNavigate ? 'navigate' : null,
                 deferredNavigationContext: requestedNavContext,
-                deferredNavigationInitialSearch: enteringNavigateFromOnboarding,
               }
             : shouldDispatchNavigationNow && requestedNavContext
               ? {
                   deferredWorkflowTransitionTarget: null,
                   deferredNavigationContext: null,
-                  deferredNavigationInitialSearch: false,
                   pendingNavigationRequestPayload: {
                     requestId: `nav_${now}`,
                     language: lang,
-                    navigationContext: requestedNavContext,
-                    ...(this.body?.lastUserTranscript
-                      ? { userMessage: this.body.lastUserTranscript }
-                      : {}),
-                    ...(currentReqs ? { requirements: currentReqs } : {}),
-                    workflowState: currentWorkflow,
-                    initialSearch: false,
+                    aim: buildNavigationAimWithRequirements(
+                      requestedNavContext,
+                      currentWorkflow.input.requirements,
+                    ),
                   },
                   navigationRequestEventId: (this.body?.navigationRequestEventId ?? 0) + 1,
                 }
               : {
                   deferredWorkflowTransitionTarget: needsSaveBeforeNavigate ? 'navigate' : null,
                   deferredNavigationContext: null,
-                  deferredNavigationInitialSearch: false,
                 }),
         ...(nextInput
           ? {
@@ -1299,7 +1285,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       const alreadyAskedUserInTurn = Boolean(this.body?.lastAssistantSpeech?.trim().endsWith('?'));
       const blockedFeedbackPrompt =
         blockedOnboardingTransitionReason && !alreadyAskedUserInTurn
-          ? `${formatCompactWorkflowStatePrompt(storedWorkflowState, { language: lang })}\n[WORKFLOW_GATE_BLOCKED]: Web search has NOT started because required criteria are still missing (${blockedOnboardingTransitionReason}). Politely inform the user and ask directly for the missing item before searching.\n${TURN_INFERENCE_MARKER}`
+          ? `${this.formatWorkflowStateForTurn(storedWorkflowState)}\n[WORKFLOW_GATE_BLOCKED]: Web search has NOT started because required criteria are still missing (${blockedOnboardingTransitionReason}). Politely inform the user and ask directly for the missing item before searching.\n${TURN_INFERENCE_MARKER}`
           : '';
       const isCurrentlySpeaking = this.body?.status === 'speaking';
 
@@ -1432,13 +1418,25 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         };
         const deferredTarget = this.body?.deferredWorkflowTransitionTarget ?? null;
         const canAct = Boolean(!this.body?.interrupted && this.body?.isExploring);
-        const shouldResumeDeferredTransition = Boolean(deferredTarget && canAct);
+        const minReqCheck = evaluateOnboardingMinimumRequirements(mergedRequirements);
+        const canNavigateNow = canStartNavigatingFromOnboarding(
+          mergedRequirements,
+          Boolean(currentWorkflow.input.priorGateBlocked),
+        ).allowed;
+        const shouldResumeDeferredTransition = Boolean(
+          deferredTarget && canAct && (deferredTarget !== 'navigate' || canNavigateNow),
+        );
         const deferredNavCtx = this.body?.deferredNavigationContext?.trim() ?? '';
-        const shouldDispatchDeferredNavigation = Boolean(canAct && deferredNavCtx.length > 0);
-        const isInitialSearchTrigger = Boolean(
-          shouldDispatchDeferredNavigation &&
-            (this.body?.deferredNavigationInitialSearch ||
-              (currentWorkflow.current === 'onboarding' && deferredTarget === 'navigate')),
+        const shouldDispatchDeferredNavigation = Boolean(
+          canAct &&
+            deferredNavCtx.length > 0 &&
+            (currentWorkflow.current !== 'onboarding' || canNavigateNow),
+        );
+        const shouldAppendSavedDelta = Boolean(
+          !wasSkipped &&
+            canAct &&
+            !shouldResumeDeferredTransition &&
+            !shouldDispatchDeferredNavigation,
         );
         const nextInput =
           shouldResumeDeferredTransition && deferredTarget
@@ -1454,22 +1452,27 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           previousWorkflowStateName: currentWorkflow.current,
           deferredWorkflowTransitionTarget: null,
           deferredNavigationContext: null,
-          deferredNavigationInitialSearch: false,
           pendingLlmIntentTurn: shouldResumeDeferredTransition,
           pendingWorkflowTransitionPayload: nextInput,
           workflowTransitionEventId: (this.body?.workflowTransitionEventId ?? 0) + 1,
+          ...(shouldAppendSavedDelta
+            ? {
+                pendingAppendPayload: {
+                  content: `[REQUIREMENTS_UPDATED]: ${JSON.stringify({
+                    covered: minReqCheck.metKeys,
+                    missing: minReqCheck.missing,
+                  })}`,
+                  role: 'user',
+                },
+                appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
+              }
+            : {}),
           ...(shouldDispatchDeferredNavigation
             ? {
                 pendingNavigationRequestPayload: {
                   requestId: `nav_${Date.now()}`,
                   language: this.body?.listenLanguage ?? DEFAULT_LANGUAGE,
-                  navigationContext: deferredNavCtx,
-                  ...(this.body?.lastUserTranscript
-                    ? { userMessage: this.body.lastUserTranscript }
-                    : {}),
-                  requirements: mergedRequirements,
-                  workflowState: workflowWithSavedReqs,
-                  initialSearch: isInitialSearchTrigger,
+                  aim: buildNavigationAimWithRequirements(deferredNavCtx, mergedRequirements),
                 },
                 navigationRequestEventId: (this.body?.navigationRequestEventId ?? 0) + 1,
               }
@@ -1496,9 +1499,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
             appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
           });
         } else {
-          const prompt = `${formatCompactWorkflowStatePrompt(updatedWorkflow, {
-            language: this.body?.listenLanguage ?? DEFAULT_LANGUAGE,
-          })}\n[SAVED_USER_DATA]:\n${summaryText}\n${TURN_INFERENCE_MARKER}`;
+          const prompt = `${this.formatWorkflowStateForTurn(updatedWorkflow)}\n[SAVED_USER_DATA]:\n${summaryText}\n${TURN_INFERENCE_MARKER}`;
           this.updateDisposition({
             workflowState: updatedWorkflow,
             status: 'thinking',
@@ -1516,10 +1517,11 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           nextInput,
           this.body?.listenLanguage ?? DEFAULT_LANGUAGE,
         );
-        const prompt = `${formatCompactWorkflowStatePrompt(previewResultsState)}\n[EXTRACTED_ANALYSIS_DATA]:\n${completed.summary}\n${TURN_INFERENCE_MARKER}`;
+        const prompt = `${this.formatWorkflowStateForTurn(previewResultsState, true)}\n[EXTRACTED_ANALYSIS_DATA]:\n${completed.summary}\n${TURN_INFERENCE_MARKER}`;
 
         this.updateDisposition({
           previousWorkflowStateName: 'results',
+          lastPromptedWorkflowState: 'results',
           pendingLlmIntentTurn: false,
           pendingWorkflowTransitionPayload: nextInput,
           workflowTransitionEventId: (this.body?.workflowTransitionEventId ?? 0) + 1,
@@ -1529,7 +1531,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
         });
       } else if (completed.state.current !== 'onboarding' && !completed.result?.skipped) {
-        const prompt = `${formatCompactWorkflowStatePrompt(currentWorkflow)}\n[TOOL_EXECUTION_SUCCESS]:\n${completed.summary}\n${TURN_INFERENCE_MARKER}`;
+        const prompt = `${this.formatWorkflowStateForTurn(currentWorkflow)}\n[TOOL_EXECUTION_SUCCESS]:\n${completed.summary}\n${TURN_INFERENCE_MARKER}`;
 
         this.updateDisposition({
           status: 'thinking',
@@ -1564,16 +1566,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           updateSource: 'llm',
         });
         const deferredNavCtx = this.body?.deferredNavigationContext?.trim() ?? '';
-        const currentReqs =
-          currentWorkflow.input.requirements &&
-          typeof currentWorkflow.input.requirements === 'object'
-            ? (currentWorkflow.input.requirements as Record<string, unknown>)
-            : undefined;
         this.updateDisposition({
           previousWorkflowStateName: currentWorkflow.current,
           deferredWorkflowTransitionTarget: null,
           deferredNavigationContext: null,
-          deferredNavigationInitialSearch: false,
           pendingLlmIntentTurn: true,
           pendingWorkflowTransitionPayload: nextInput,
           workflowTransitionEventId: (this.body?.workflowTransitionEventId ?? 0) + 1,
@@ -1582,13 +1578,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
                 pendingNavigationRequestPayload: {
                   requestId: `nav_${Date.now()}`,
                   language: this.body?.listenLanguage ?? DEFAULT_LANGUAGE,
-                  navigationContext: deferredNavCtx,
-                  ...(this.body?.lastUserTranscript
-                    ? { userMessage: this.body.lastUserTranscript }
-                    : {}),
-                  ...(currentReqs ? { requirements: currentReqs } : {}),
-                  workflowState: currentWorkflow,
-                  initialSearch: Boolean(this.body?.deferredNavigationInitialSearch),
+                  aim: buildNavigationAimWithRequirements(
+                    deferredNavCtx,
+                    currentWorkflow.input.requirements,
+                  ),
                 },
                 navigationRequestEventId: (this.body?.navigationRequestEventId ?? 0) + 1,
               }
@@ -1608,12 +1601,11 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
         });
       } else {
-        const prompt = `${formatCompactWorkflowStatePrompt(currentWorkflow)}\n[TOOL_EXECUTION_ERROR]: (${failed.operation}) ${failed.message}\n${TURN_INFERENCE_MARKER}`;
+        const prompt = `${this.formatWorkflowStateForTurn(currentWorkflow)}\n[TOOL_EXECUTION_ERROR]: (${failed.operation}) ${failed.message}\n${TURN_INFERENCE_MARKER}`;
 
         this.updateDisposition({
           deferredWorkflowTransitionTarget: null,
           deferredNavigationContext: null,
-          deferredNavigationInitialSearch: false,
           status: 'thinking',
           activeExpectIntent: false,
           thoughtPrompt: prompt,
@@ -1702,10 +1694,11 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           : {}),
       });
     } else {
-      const prompt = `${formatCompactWorkflowStatePrompt(updatedWorkflow, { language: lang })}\n${params.contextBlock}\n${TURN_INFERENCE_MARKER}`;
+      const prompt = `${this.formatWorkflowStateForTurn(updatedWorkflow)}\n${params.contextBlock}\n${TURN_INFERENCE_MARKER}`;
       this.updateDisposition({
         navigationSession: params.session,
         workflowState: updatedWorkflow,
+        lastPromptedWorkflowState: this.resolveWorkflowPromptPhaseKey(updatedWorkflow),
         lastAppendedNavigationSignature: params.signature,
         pendingNavigationInference: false,
         pendingNavigationSyncReason: null,
@@ -1727,8 +1720,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     if (event?.session && event.url) {
       const contextBlock = formatNavigationUpdateForAssistant({
         source: event.source,
-        session: event.session,
-        url: event.url,
         title: event.title,
         query: event.query,
         context: event.context,
@@ -1750,14 +1741,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     if (result?.session) {
       const contextBlock = formatNavigationUpdateForAssistant({
         source: 'assisted',
-        session: result.session,
-        url: result.page?.url,
         title: result.page?.title,
         query: result.page?.query ?? null,
         context: result.page?.context,
-        summary: result.data
-          ? `${result.summary} ${JSON.stringify(result.data)}`
-          : result.summary,
+        summary: result.summary,
       });
       const signature = `completed:${result.tool}:${result.timestamp}`;
       this.applyNavigationReaction({
@@ -1833,14 +1820,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private handleNavigationCancelled(_signal: Signal): void {
     const hasDeferredToClear = Boolean(
       this.body?.deferredNavigationContext ||
-        this.body?.deferredNavigationInitialSearch ||
         this.body?.pendingNavigationInference ||
         this.body?.pendingNavigationSyncReason,
     );
     if (hasDeferredToClear) {
       this.updateDisposition({
         deferredNavigationContext: null,
-        deferredNavigationInitialSearch: false,
         pendingNavigationInference: false,
         pendingNavigationSyncReason: null,
       });

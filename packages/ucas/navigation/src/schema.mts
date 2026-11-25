@@ -1,52 +1,218 @@
 import { z } from 'zod';
 import {
-  formatCompactNavigationSessionForPrompt,
-  getLatestSearchQuery,
-  navigationHistoryEntrySchema,
-  navigationSessionSchema,
-  navigationSyncStateSchema,
-} from '@nhiko/uca-navigation-session/schema';
-import {
-  formatEnumsForPrompt,
   formatJsonSchemaTemplateForPrompt,
   formatZodSchemaDescriptionsForPrompt,
-  workflowStateSchema,
 } from '@nhiko/capability-workflow/schema';
 import {
-  BUILDING_TYPE_SEARCH_TERMS,
   DEFAULT_NAVIGATION_TOOLS,
   DEFAULT_SEARCH_ENGINE_BASE_URL,
+  MAX_NAVIGATION_HISTORY_ENTRIES,
+  MAX_PROMPT_HISTORY_ENTRIES,
   NAVIGATION_ACTION_SUMMARY_LABELS,
   NAVIGATION_DEFAULT_LANGUAGE,
-  NAVIGATION_ENUMS,
   NAVIGATION_INSPECTION_TOOL_NAMES,
   NAVIGATION_PAGE_SUMMARY_LABELS,
+  NAVIGATION_PURPOSE,
+  NAVIGATION_SESSION_STORAGE_KEY,
+  NAVIGATION_SYNC_STORAGE_KEY,
   NAVIGATION_TOOL_NAMES,
-  OPERATION_SEARCH_TERMS,
   PROTECTED_URL_PREFIXES,
-  REQUIREMENT_SEARCH_UNIT_LABELS,
   SEARCH_ENGINE_HOSTS,
   SEARCH_QUERY_URL_PARAMS,
 } from './constants.mjs';
 
-export {
-  navigationHistoryEntrySchema,
-  navigationSessionSchema,
-  navigationSyncStateSchema,
-};
+export const navigationHistoryEntrySchema = z
+  .object({
+    url: z.string().describe('Visited http(s) page URL.'),
+    title: z.string().describe('Resolved document title of the visited page.'),
+    query: z
+      .string()
+      .nullable()
+      .describe(
+        'Exact search query text entered or executed to reach this page, or null for direct navigation.',
+      ),
+    context: z
+      .string()
+      .describe('Concise reason explaining why the user visited this page in the current search flow.'),
+  })
+  .describe('Single contextual navigation visit entry.');
+
+export const navigationSessionSchema = z
+  .object({
+    id: z.string().describe('Unique identifier of the active navigation session.'),
+    aim: z
+      .string()
+      .nullable()
+      .default(null)
+      .describe(
+        'Specific punctual goal assigned to the navigation session, or null when no goal is active.',
+      ),
+    currentTabId: z
+      .number()
+      .int()
+      .nullable()
+      .describe('Active Chrome http(s) tab ID currently tracked, or null when no web tab is active.'),
+    currentWindowId: z
+      .number()
+      .int()
+      .nullable()
+      .describe('Active normal Chrome window ID owning currentTabId, or null when none is focused.'),
+    history: z
+      .array(navigationHistoryEntrySchema)
+      .describe('Ordered contextual visit history with url, title, search query, and visit reason.'),
+  })
+  .describe('Active browser navigation session state owned by Navigation.');
+
+export const navigationSyncStateSchema = z.object({
+  pendingAssistantInference: z.boolean(),
+  revision: z.number().int(),
+  reason: z.string().nullable(),
+  updatedAt: z.number(),
+});
+
+export function createEmptyNavigationSession(
+  id: string = `nav_${Date.now()}`,
+): z.infer<typeof navigationSessionSchema> {
+  return {
+    id,
+    aim: null,
+    currentTabId: null,
+    currentWindowId: null,
+    history: [],
+  };
+}
+
+export function createDefaultNavigationSyncState(): z.infer<typeof navigationSyncStateSchema> {
+  return {
+    pendingAssistantInference: false,
+    revision: 0,
+    reason: null,
+    updatedAt: Date.now(),
+  };
+}
+
+export function normalizeNavigationSession(
+  raw: unknown,
+): z.infer<typeof navigationSessionSchema> {
+  const parsed = navigationSessionSchema.safeParse(raw);
+  let normalized = createEmptyNavigationSession();
+
+  if (parsed.success) {
+    normalized = {
+      ...parsed.data,
+      history: parsed.data.history.slice(-MAX_NAVIGATION_HISTORY_ENTRIES),
+    };
+  }
+
+  return normalized;
+}
+
+export function normalizeNavigationSyncState(
+  raw: unknown,
+): z.infer<typeof navigationSyncStateSchema> {
+  const parsed = navigationSyncStateSchema.safeParse(raw);
+  return parsed.success ? parsed.data : createDefaultNavigationSyncState();
+}
+
+export function appendOrUpdateNavigationVisit(
+  session: z.infer<typeof navigationSessionSchema>,
+  payload: {
+    aim?: string | null;
+    tabId?: number | null;
+    windowId?: number | null;
+    url: string;
+    title: string;
+    query?: string | null;
+    context: string;
+  },
+): {
+  session: z.infer<typeof navigationSessionSchema>;
+  entry: z.infer<typeof navigationHistoryEntrySchema>;
+} {
+  const cleanUrl = payload.url.trim();
+  const cleanTitle = payload.title.trim() || cleanUrl;
+  const cleanQuery =
+    typeof payload.query === 'string' && payload.query.trim().length > 0
+      ? payload.query.trim()
+      : null;
+  const cleanContext = payload.context.trim() || 'Browser page visit';
+  const nextHistory = session.history.map((item) => ({ ...item }));
+  const lastIndex = nextHistory.length - 1;
+  const lastEntry = lastIndex >= 0 ? nextHistory[lastIndex] : null;
+  let finalEntry: z.infer<typeof navigationHistoryEntrySchema> = {
+    url: cleanUrl,
+    title: cleanTitle,
+    query: cleanQuery,
+    context: cleanContext,
+  };
+
+  if (lastEntry && lastEntry.url === cleanUrl) {
+    finalEntry = {
+      url: cleanUrl,
+      title: cleanTitle !== cleanUrl ? cleanTitle : lastEntry.title,
+      query: cleanQuery ?? lastEntry.query,
+      context:
+        cleanContext !== 'Browser page visit' && cleanContext.length > 0
+          ? cleanContext
+          : lastEntry.context,
+    };
+    nextHistory[lastIndex] = finalEntry;
+  } else {
+    nextHistory.push(finalEntry);
+  }
+
+  const trimmedHistory = nextHistory.slice(-MAX_NAVIGATION_HISTORY_ENTRIES);
+  const nextSession: z.infer<typeof navigationSessionSchema> = {
+    id: session.id,
+    aim: payload.aim !== undefined ? payload.aim : session.aim,
+    currentTabId:
+      payload.tabId !== undefined ? payload.tabId : session.currentTabId,
+    currentWindowId:
+      payload.windowId !== undefined ? payload.windowId : session.currentWindowId,
+    history: trimmedHistory,
+  };
+
+  return {
+    session: nextSession,
+    entry: finalEntry,
+  };
+}
+
+export function getLatestSearchQuery(
+  session: z.infer<typeof navigationSessionSchema>,
+): string | null {
+  let latest: string | null = null;
+  for (let i = session.history.length - 1; i >= 0; i--) {
+    const candidate = session.history[i]?.query?.trim();
+    if (candidate) {
+      latest = candidate;
+      break;
+    }
+  }
+  return latest;
+}
+
+export function formatCompactNavigationSessionForPrompt(
+  session: z.infer<typeof navigationSessionSchema>,
+  maxEntries: number = MAX_PROMPT_HISTORY_ENTRIES,
+): z.infer<typeof navigationSessionSchema> {
+  return {
+    id: session.id,
+    aim: session.aim,
+    currentTabId: session.currentTabId,
+    currentWindowId: session.currentWindowId,
+    history: session.history.slice(-maxEntries),
+  };
+}
 
 export const navigationToolNameSchema = z
   .enum(NAVIGATION_TOOL_NAMES)
-  .describe('Canonical Navigation tool from ENUMS.NavigationToolName.');
+  .describe('Single tool key from TOOLS.');
 
 export const navigationRequestPayloadSchema = z.object({
   requestId: z.string().optional(),
   language: z.string().optional(),
-  navigationContext: z.string().min(1),
-  userMessage: z.string().optional(),
-  requirements: z.record(z.string(), z.unknown()).optional(),
-  workflowState: workflowStateSchema.optional(),
-  initialSearch: z.boolean().optional(),
+  aim: z.string().min(1),
 });
 
 export const navigationCancelPayloadSchema = z
@@ -167,78 +333,98 @@ export const navigationFailedResultSchema = z.object({
   timestamp: z.number(),
 });
 
-export const navigationLlmResponseSchema = z
+export const navigationActionSchema = z
   .object({
     tool: navigationToolNameSchema,
     args: z
       .record(z.string(), z.unknown())
+      .describe('Arguments matching TOOLS[tool].args grounded strictly in aim and context (SESSION_STATE).'),
+  })
+  .describe(
+    'Single tool action from TOOLS to fulfill SESSION_STATE.aim (never more than one action per aim).',
+  );
+
+export const navigationSessionStateDeltaSchema = navigationSessionSchema
+  .partial()
+  .describe(
+    'Partial of SESSION_STATE containing ONLY fields that change in this turn (omit unchanged fields).',
+  );
+
+export const navigationLlmResponseSchema = z
+  .object({
+    sessionState: navigationSessionStateDeltaSchema.optional(),
+    action: navigationActionSchema
+      .nullable()
       .describe(
-        'Arguments matching TOOLS[tool].args grounded strictly in [NAVIGATION_REQUEST] and [NAVIGATION_SESSION].',
-      ),
-    visitContext: z
-      .string()
-      .describe(
-        'Concise reason explaining why the user is performing this navigation or visit, stored in NAVIGATION_SESSION_SCHEMA.history.context.',
+        'Single action to execute for SESSION_STATE.aim, or null when no goal (aim) is assigned.',
       ),
   })
-  .describe('Raw JSON object matching RESPONSE_SCHEMA.');
+  .describe(
+    'JSON response returning ONLY changed SESSION_STATE fields plus the single action to execute.',
+  );
+
+const navigationLlmResponsePromptSchema = z
+  .object({
+    sessionState: z
+      .string()
+      .describe(
+        'Partial<SESSION_STATE> - Include ONLY SESSION_STATE keys that change in this turn (omit unchanged keys).',
+      ),
+    action: z
+      .object({
+        tool: z
+          .string()
+          .describe(
+            'Single tool key from TOOLS to execute for the current SESSION_STATE.aim.',
+          ),
+        args: z
+          .string()
+          .describe(
+            'Arguments matching TOOLS[tool].args grounded strictly in aim and context (SESSION_STATE).',
+          ),
+      })
+      .describe(
+        'Single action to execute for the assigned aim (never parallel actions), or null when no aim is assigned.',
+      ),
+  })
+  .describe(
+    'JSON response returning ONLY changed SESSION_STATE keys plus the single action to execute.',
+  );
 
 export const navigationRulesSchema = z
   .object({
-    role: z
+    purpose: z.string().describe(NAVIGATION_PURPOSE),
+    intention: z
       .string()
       .describe(
-        'Reactive Chrome browser navigation planner managing live tabs, windows, web searches, and contextual visit history.',
+        'Control and inspect the browser navigation session exclusively through the tabs and windows capabilities exposed in TOOLS.',
       ),
-    objective: z
+    aim: z
       .string()
       .describe(
-        'Select the single best tool in RESPONSE_SCHEMA from ENUMS.NavigationToolName and TOOLS to fulfill [NAVIGATION_REQUEST] given [NAVIGATION_SESSION].',
-      ),
-    queryComposition: z
-      .string()
-      .describe(
-        'When choosing search, compose args.query including all relevant active criteria from requirements and refining lastQuery from history without dropping stated zones, area, rooms, bathrooms, property type, or budget.',
-      ),
-    liveInspection: z
-      .string()
-      .describe(
-        'Navigation stores only active currentTabId and currentWindowId references; invoke get_tabs, get_active_tab, get_windows, get_current_window, or get_navigation_history whenever live tab, window, or past visit details are needed before acting.',
-      ),
-    rules: z
-      .string()
-      .describe(
-        '1. Invoke ONLY one authorized tool from TOOLS matching its exact argument schema. 2. Ground every query, url, tabId, and windowId strictly in [NAVIGATION_REQUEST], [NAVIGATION_SESSION], and [LIVE_BROWSER_DATA]. 3. Never invent or guess URLs, listings, portal paths, or unseen tab/window IDs; when no exact URL is stated, always use search. 4. Keep execution strictly deterministic without speculation.',
+        'The specific punctual goal assigned to the navigation session for the current request.',
       ),
     limits: z
       .string()
       .describe(
-        'Browser navigation, live chrome.tabs, chrome.windows, and session history domain only; never interact with DOM elements inside a page.',
+        'Cannot navigate unless an explicit goal (aim) is assigned; cannot execute more than one action in parallel, so each assigned aim must always produce a single action grounded strictly in TOOLS, aim, and context (SESSION_STATE).',
       ),
   })
-  .describe('Navigation planner role, live browser rules, and grounding constraints.');
+  .describe('Navigation purpose, intention, aim, and execution limits.');
 
 export const NAVIGATION_RULES_PROMPT_BLOCK: string = formatZodSchemaDescriptionsForPrompt(
   navigationRulesSchema,
   'NAVIGATION_RULES',
-  NAVIGATION_ENUMS,
 );
 
-export const NAVIGATION_ENUMS_PROMPT_BLOCK: string = formatEnumsForPrompt(
-  NAVIGATION_ENUMS,
-  'ENUMS',
-);
-
-export const NAVIGATION_SESSION_SCHEMA_PROMPT_BLOCK: string = formatZodSchemaDescriptionsForPrompt(
+export const NAVIGATION_SESSION_STATE_PROMPT_BLOCK: string = formatZodSchemaDescriptionsForPrompt(
   navigationSessionSchema,
-  'NAVIGATION_SESSION_SCHEMA',
-  NAVIGATION_ENUMS,
+  'SESSION_STATE',
 );
 
 export const NAVIGATION_RESPONSE_SCHEMA_PROMPT_BLOCK: string = formatZodSchemaDescriptionsForPrompt(
-  navigationLlmResponseSchema,
+  navigationLlmResponsePromptSchema,
   'RESPONSE_SCHEMA',
-  NAVIGATION_ENUMS,
 );
 
 function buildCleanJsonSchema(schema: z.ZodType): Record<string, unknown> {
@@ -266,7 +452,6 @@ export function resolveNavigationToolDescriptors(language?: string): Array<{
 
 export const rawBrowserTabSchema = z.object({
   id: z.number().int().optional(),
-  tabId: z.number().int().optional(),
   windowId: z.number().int().optional(),
   url: z.string().optional(),
   pendingUrl: z.string().optional(),
@@ -278,7 +463,6 @@ export const rawBrowserTabSchema = z.object({
 
 export const rawBrowserWindowSchema = z.object({
   id: z.number().int().optional(),
-  windowId: z.number().int().optional(),
   type: z.string().optional(),
   focused: z.boolean().optional(),
   state: z.string().optional(),
@@ -319,12 +503,27 @@ export const engineNavigationBodySchema = z.object({
   pendingEventPublish: navigationEngineEventSchema.nullable(),
 });
 
+export const navigationQueuedStorageOpSchema = z.object({
+  kind: z.enum(['get', 'set']),
+  operation: z.enum(['hydrate', 'record-visit', 'update-active-ref', 'set-sync']),
+  storagePayload: z.record(z.string(), z.unknown()),
+  syncUpdatedResult: navigationSyncUpdatedResultSchema.nullable().optional(),
+});
+
 export const offscreenNavigationBodySchema = z.object({
   language: z.string(),
   llmConfigured: z.boolean(),
   llmReady: z.boolean(),
+  sessionKey: z.string(),
+  syncKey: z.string(),
   session: navigationSessionSchema,
   sync: navigationSyncStateSchema,
+  activeStorageOp: navigationQueuedStorageOpSchema.nullable(),
+  pendingStorageQueue: z.array(navigationQueuedStorageOpSchema),
+  storageGetEventId: z.number().int(),
+  pendingStorageGetPayload: z.record(z.string(), z.unknown()).nullable(),
+  storageSetEventId: z.number().int(),
+  pendingStorageSetPayload: z.record(z.string(), z.unknown()).nullable(),
   requestToken: z.number().int(),
   activeRequest: navigationRequestPayloadSchema.nullable(),
   activeRequestToken: z.number().int(),
@@ -335,21 +534,12 @@ export const offscreenNavigationBodySchema = z.object({
   pendingVisitContext: z.string().nullable(),
   pendingQuery: z.string().nullable(),
   liveBrowserData: z.record(z.string(), z.unknown()).nullable(),
-  hydrateEventId: z.number().int(),
   llmConfigureEventId: z.number().int(),
   llmInferEventId: z.number().int(),
   pendingLlmPrompt: z.string().nullable(),
   llmCancelEventId: z.number().int(),
   engineCallEventId: z.number().int(),
   pendingEngineCall: navigationCallPayloadSchema.nullable(),
-  recordVisitEventId: z.number().int(),
-  pendingRecordVisit: z.record(z.string(), z.unknown()).nullable(),
-  updateRefEventId: z.number().int(),
-  pendingUpdateRef: z.record(z.string(), z.unknown()).nullable(),
-  setSyncEventId: z.number().int(),
-  pendingSetSync: navigationSetSyncPayloadSchema.nullable(),
-  getHistoryEventId: z.number().int(),
-  pendingGetHistory: z.record(z.string(), z.unknown()).nullable(),
   completedEventId: z.number().int(),
   pendingCompletedResult: navigationCompletedResultSchema.nullable(),
   pageChangedEventId: z.number().int(),
@@ -442,78 +632,6 @@ export function extractSearchQueryFromUrl(rawUrl?: string | null): string | null
   return extracted;
 }
 
-export function buildInitialSearchQueryFromRequirements(
-  requirements?: Record<string, unknown>,
-  navigationContext?: string,
-  language?: string,
-): string {
-  const lang = normalizeLang(language);
-  const parts: string[] = [];
-
-  if (requirements && typeof requirements === 'object') {
-    const op = typeof requirements.operation === 'string' ? requirements.operation.trim() : '';
-    const opTerm = OPERATION_SEARCH_TERMS[lang]?.[op];
-    if (opTerm) {
-      parts.push(opTerm);
-    }
-
-    const buildingType =
-      typeof requirements.buildingType === 'string' ? requirements.buildingType.trim() : '';
-    const btTerm = BUILDING_TYPE_SEARCH_TERMS[lang]?.[buildingType];
-    if (btTerm && !parts.includes(btTerm)) {
-      parts.push(btTerm);
-    }
-
-    const propertyTypes = Array.isArray(requirements.propertyTypes)
-      ? requirements.propertyTypes
-          .map((item) => String(item).trim())
-          .filter((item) => item.length > 0)
-      : [];
-    if (propertyTypes.length > 0) {
-      parts.push(propertyTypes.slice(0, 2).join(' '));
-    }
-
-    const zones = Array.isArray(requirements.zones)
-      ? requirements.zones.map((item) => String(item).trim()).filter((item) => item.length > 0)
-      : [];
-    if (zones.length > 0) {
-      parts.push(zones.slice(0, 3).join(' '));
-    }
-
-    const minArea = Number(requirements.minAreaM2);
-    if (Number.isFinite(minArea) && minArea > 0) {
-      parts.push(`${Math.round(minArea)}m2`);
-    }
-
-    const units = REQUIREMENT_SEARCH_UNIT_LABELS[lang] ?? REQUIREMENT_SEARCH_UNIT_LABELS.es;
-    const minRooms = Number(requirements.minRooms);
-    if (Number.isFinite(minRooms) && minRooms > 0) {
-      parts.push(`${Math.round(minRooms)} ${units.rooms}`);
-    }
-
-    const minBathrooms = Number(requirements.minBathrooms);
-    if (Number.isFinite(minBathrooms) && minBathrooms > 0) {
-      parts.push(`${Math.round(minBathrooms)} ${units.bathrooms}`);
-    }
-
-    const maxPrice = Number(requirements.maxPrice);
-    if (Number.isFinite(maxPrice) && maxPrice > 0) {
-      parts.push(`${units.upToPrefix} ${Math.round(maxPrice)} ${units.currency}`);
-    }
-
-    const mustHave = Array.isArray(requirements.mustHave)
-      ? requirements.mustHave.map((item) => String(item).trim()).filter((item) => item.length > 0)
-      : [];
-    if (mustHave.length > 0) {
-      parts.push(mustHave.slice(0, 2).join(' '));
-    }
-  }
-
-  const fallback = (navigationContext ?? '').trim();
-  const composed = parts.join(' ').trim();
-  return composed.length > 0 ? composed : fallback;
-}
-
 export function formatNavigationToolsCatalogForPrompt(language?: string): string {
   const lang = normalizeLang(language);
   const tools = DEFAULT_NAVIGATION_TOOLS[lang] ?? DEFAULT_NAVIGATION_TOOLS.es;
@@ -527,59 +645,46 @@ export function formatNavigationToolsCatalogForPrompt(language?: string): string
       Object.keys(rawSchema.properties as Record<string, unknown>).length > 0;
     catalog[tool.name] = {
       description: tool.description,
-      args: hasProps ? formatJsonSchemaTemplateForPrompt(rawSchema, NAVIGATION_ENUMS) : {},
+      args: hasProps ? formatJsonSchemaTemplateForPrompt(rawSchema) : {},
     };
   }
 
-  return `TOOLS (Catalog of NavigationToolName definitions and args):\n${JSON.stringify(catalog, null, 2)}`;
+  return `TOOLS (Tabs and windows capabilities catalog with descriptions and arguments.):\n${JSON.stringify(catalog, null, 2)}`;
 }
 
 export function buildNavigationSystemInstruction(language?: string): string {
   return [
     NAVIGATION_RULES_PROMPT_BLOCK,
-    NAVIGATION_ENUMS_PROMPT_BLOCK,
+    NAVIGATION_SESSION_STATE_PROMPT_BLOCK,
     formatNavigationToolsCatalogForPrompt(language),
-    NAVIGATION_SESSION_SCHEMA_PROMPT_BLOCK,
     NAVIGATION_RESPONSE_SCHEMA_PROMPT_BLOCK,
   ].join('\n\n');
 }
 
 export function buildNavigationTurnPrompt(params: {
-  request: z.infer<typeof navigationRequestPayloadSchema>;
+  aim: string;
   session: z.infer<typeof navigationSessionSchema>;
   liveBrowserData?: Record<string, unknown> | null;
-  language?: string;
 }): string {
-  const compactSession = formatCompactNavigationSessionForPrompt(params.session);
-  const lastQuery = getLatestSearchQuery(params.session);
-  const suggestedQuery = buildInitialSearchQueryFromRequirements(
-    params.request.requirements,
-    params.request.navigationContext,
-    params.language ?? params.request.language,
-  );
-  const requestBlock: Record<string, unknown> = {
-    navigationContext: params.request.navigationContext,
-    ...(params.request.userMessage ? { userMessage: params.request.userMessage } : {}),
-    ...(params.request.requirements ? { requirements: params.request.requirements } : {}),
-    ...(lastQuery ? { lastQuery } : {}),
-    ...(suggestedQuery ? { suggestedFullCriteriaQuery: suggestedQuery } : {}),
-  };
+  const assignedAim = params.aim.trim();
+  const compactSession = formatCompactNavigationSessionForPrompt({
+    ...params.session,
+    aim: assignedAim || params.session.aim || null,
+  });
+  const context = params.liveBrowserData
+    ? { ...compactSession, liveBrowserData: params.liveBrowserData }
+    : compactSession;
 
-  const sections = [
-    `[NAVIGATION_REQUEST]: ${JSON.stringify(requestBlock)}`,
-    `[NAVIGATION_SESSION]: ${JSON.stringify(compactSession)}`,
-  ];
-
-  if (params.liveBrowserData) {
-    sections.push(`[LIVE_BROWSER_DATA]: ${JSON.stringify(params.liveBrowserData)}`);
-  }
-
-  return sections.join('\n');
+  return JSON.stringify({
+    purpose: NAVIGATION_PURPOSE,
+    aim: assignedAim,
+    context,
+  });
 }
 
 export function parseNavigationLlmResponse(
   rawText: string,
-  fallbackVisitContext?: string,
+  fallbackAim?: string,
 ): z.infer<typeof navigationLlmResponseSchema> | null {
   let parsed: z.infer<typeof navigationLlmResponseSchema> | null = null;
   const cleaned = rawText.replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
@@ -589,29 +694,65 @@ export function parseNavigationLlmResponse(
   if (start !== -1 && end > start) {
     try {
       const jsonObj = JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>;
-      const rawArgs =
-        jsonObj.args && typeof jsonObj.args === 'object' && !Array.isArray(jsonObj.args)
-          ? { ...(jsonObj.args as Record<string, unknown>) }
-          : {};
-      const argVisitContext =
-        typeof rawArgs.visitContext === 'string' && rawArgs.visitContext.trim().length > 0
-          ? rawArgs.visitContext.trim()
-          : '';
-      delete rawArgs.visitContext;
-      const defaultCtx =
-        typeof fallbackVisitContext === 'string' && fallbackVisitContext.trim().length > 0
-          ? fallbackVisitContext.trim()
-          : 'Browser navigation action';
+      const rawSessionState =
+        jsonObj.sessionState &&
+        typeof jsonObj.sessionState === 'object' &&
+        !Array.isArray(jsonObj.sessionState)
+          ? (jsonObj.sessionState as Record<string, unknown>)
+          : undefined;
+      const rawActionList = Array.isArray(jsonObj.actions) ? jsonObj.actions : null;
+      const rawSingleAction =
+        jsonObj.action && typeof jsonObj.action === 'object' && !Array.isArray(jsonObj.action)
+          ? (jsonObj.action as Record<string, unknown>)
+          : rawActionList &&
+              rawActionList.length > 0 &&
+              rawActionList[0] &&
+              typeof rawActionList[0] === 'object'
+            ? (rawActionList[0] as Record<string, unknown>)
+            : typeof jsonObj.tool === 'string' || typeof jsonObj.name === 'string'
+              ? jsonObj
+              : null;
+
+      let candidateAction: { tool: unknown; args: Record<string, unknown> } | null = null;
+      let extractedAim: string | undefined;
+
+      if (rawSingleAction) {
+        const rawArgs =
+          rawSingleAction.args &&
+          typeof rawSingleAction.args === 'object' &&
+          !Array.isArray(rawSingleAction.args)
+            ? { ...(rawSingleAction.args as Record<string, unknown>) }
+            : {};
+        if (typeof rawArgs.visitContext === 'string' && rawArgs.visitContext.trim().length > 0) {
+          extractedAim = rawArgs.visitContext.trim();
+        }
+        delete rawArgs.visitContext;
+        candidateAction = {
+          tool: rawSingleAction.tool ?? rawSingleAction.name,
+          args: rawArgs,
+        };
+      }
+
+      const fallbackAimValue =
+        typeof fallbackAim === 'string' && fallbackAim.trim().length > 0
+          ? fallbackAim.trim()
+          : undefined;
+      const explicitSessionDelta: Record<string, unknown> = {
+        ...(rawSessionState ?? {}),
+      };
+      if (
+        explicitSessionDelta.aim === undefined &&
+        (extractedAim || (typeof jsonObj.visitContext === 'string' && jsonObj.visitContext.trim()))
+      ) {
+        explicitSessionDelta.aim =
+          extractedAim || (jsonObj.visitContext as string).trim() || fallbackAimValue;
+      }
+
       const candidate = {
-        tool: jsonObj.tool ?? jsonObj.name,
-        args: rawArgs,
-        visitContext:
-          typeof jsonObj.visitContext === 'string' && jsonObj.visitContext.trim().length > 0
-            ? jsonObj.visitContext.trim()
-            : argVisitContext ||
-              (typeof jsonObj.context === 'string' && jsonObj.context.trim().length > 0
-                ? jsonObj.context.trim()
-                : defaultCtx),
+        ...(Object.keys(explicitSessionDelta).length > 0
+          ? { sessionState: explicitSessionDelta }
+          : {}),
+        action: candidateAction,
       };
       const validated = navigationLlmResponseSchema.safeParse(candidate);
       if (validated.success) {
@@ -674,22 +815,17 @@ export function summarizeNavigationActionOutcome(
 
 export function formatNavigationUpdateForAssistant(params: {
   source: 'assisted' | 'manual';
-  session: z.infer<typeof navigationSessionSchema>;
   title?: string;
-  url?: string;
   query?: string | null;
   context?: string;
   summary: string;
 }): string {
-  const compactSession = formatCompactNavigationSessionForPrompt(params.session, 4);
   const payload = {
     source: params.source,
     summary: params.summary,
-    ...(params.url ? { url: params.url } : {}),
     ...(params.title ? { title: params.title } : {}),
     ...(params.query ? { query: params.query } : {}),
     ...(params.context ? { context: params.context } : {}),
-    navigationSession: compactSession,
   };
   return `[NAVIGATION_SESSION_UPDATE]: ${JSON.stringify(payload)}`;
 }

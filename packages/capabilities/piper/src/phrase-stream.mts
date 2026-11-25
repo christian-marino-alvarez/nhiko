@@ -5,7 +5,8 @@
 
 import { LOCALE_TEXT_RULES, type LocaleTextRules } from './constants.mts';
 
-export const FIRST_PHRASE_CLAUSE_MIN_CHARS = 36;
+export const FIRST_PHRASE_CLAUSE_MIN_CHARS = 28;
+export const FIRST_PHRASE_MAX_CHARS = 72;
 export const MIN_PHRASE_LENGTH_CHARS = 155;
 export const MAX_PHRASE_LENGTH_CHARS = 240;
 export const MIN_SENTENCE_CHARS = 18;
@@ -15,7 +16,7 @@ export const MAX_MICRO_OPENER_CHARS = 28;
 const SENTENCE_END = /[.!?]+["»)]?\s+|\n+/g;
 const CLAUSE_END = /[,;:—–]\s+/g;
 const TRAILING_INCOMPLETE_WORDS =
-  /\b(?:el|la|los|las|un|una|unos|unas|de|del|al|con|en|por|para|que|y|e|o|u|a|su|sus|mi|mis)\s*$/i;
+  /\b(?:el|la|los|las|un|una|unos|unas|de|del|al|con|en|por|para|que|y|e|o|u|a|su|sus|mi|mis|entre|hasta|desde|sobre|sin|más|menos|\d+(?:[.,]\d+)?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|veinte|treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa|cien|ciento|mil)\s*$/i;
 const LEADING_MICRO_SENTENCE =
   /^((?:[^.!?\n¿¡]+,\s+)*)¡?([\p{L}\p{N}][^.!?\n¿¡,;:]{0,27}?)[.!]+["»)]?\s+(?=[¡¿\p{L}\p{N}])/u;
 
@@ -149,6 +150,7 @@ interface CutResult {
  *    y previniendo cadencias terminales espurias mediante enlace prosódico.
  */
 function findCut(buffer: string, isFirstPhrase: boolean): CutResult {
+  let result: CutResult = { cut: -1, isWatchdog: false };
   const sentenceCut = firstMatchEnd(buffer, SENTENCE_END, 1);
   const minSentenceChars = isFirstPhrase ? MIN_SENTENCE_CHARS : 28;
   const minClauseChars = isFirstPhrase
@@ -158,35 +160,58 @@ function findCut(buffer: string, isFirstPhrase: boolean): CutResult {
   // 1. Prioridad: Final de oración completo
   if (sentenceCut > 0) {
     if (sentenceCut >= minSentenceChars) {
-      return { cut: sentenceCut, isWatchdog: false };
-    }
-    // Es una microfrase (ej: "¡Hola!", "Entendido.", "¡Perfecto!"):
-    // buscamos si hay una siguiente oración disponible para no emitir una palabra huérfana aislada sin contexto.
-    const nextSentenceCut = firstMatchEnd(buffer, SENTENCE_END, minSentenceChars);
-    if (nextSentenceCut > 0) {
-      return { cut: nextSentenceCut, isWatchdog: false };
+      result = { cut: sentenceCut, isWatchdog: false };
+    } else {
+      // Es una microfrase (ej: "¡Hola!", "Entendido.", "¡Perfecto!"):
+      // buscamos si hay una siguiente oración disponible para no emitir una palabra huérfana aislada sin contexto.
+      const nextSentenceCut = firstMatchEnd(buffer, SENTENCE_END, minSentenceChars);
+      if (nextSentenceCut > 0) {
+        result = { cut: nextSentenceCut, isWatchdog: false };
+      }
     }
   }
 
-  // 2. Si no hay fin de oración, buscar la última pausa sintáctica válida dentro del rango
-  if (buffer.length >= minClauseChars) {
-    let lastValidClause = -1;
+  // 2. Si no hay fin de oración, buscar pausa sintáctica válida dentro del rango
+  if (result.cut < 0 && buffer.length >= minClauseChars) {
+    let selectedClause = -1;
     CLAUSE_END.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = CLAUSE_END.exec(buffer)) !== null) {
       const candidate = match.index + match[0].length;
       if (candidate >= minClauseChars && candidate <= MAX_PHRASE_LENGTH_CHARS) {
-        lastValidClause = candidate;
+        if (isFirstPhrase) {
+          if (selectedClause < 0 && !hasUnclosedExpressivePunctuation(buffer.slice(0, candidate))) {
+            selectedClause = candidate;
+          }
+        } else {
+          selectedClause = candidate;
+        }
       }
     }
 
-    if (lastValidClause > 0 && !hasUnclosedExpressivePunctuation(buffer.slice(0, lastValidClause))) {
-      return { cut: lastValidClause, isWatchdog: false };
+    if (selectedClause > 0 && !hasUnclosedExpressivePunctuation(buffer.slice(0, selectedClause))) {
+      result = { cut: selectedClause, isWatchdog: false };
+    }
+  }
+
+  // 2b. Límite temprano para la primera frase sin puntuación para acotar TTFA y tamaño de tensor VITS
+  if (result.cut < 0 && isFirstPhrase && buffer.length >= FIRST_PHRASE_MAX_CHARS) {
+    const space = buffer.lastIndexOf(' ', FIRST_PHRASE_MAX_CHARS);
+    if (space > MIN_SENTENCE_CHARS) {
+      const candidateSlice = buffer.slice(0, space);
+      if (!hasUnclosedExpressivePunctuation(candidateSlice)) {
+        let cutIndex = space + 1;
+        const incompleteMatch = candidateSlice.match(TRAILING_INCOMPLETE_WORDS);
+        if (incompleteMatch && incompleteMatch.index !== undefined && incompleteMatch.index > MIN_SENTENCE_CHARS) {
+          cutIndex = incompleteMatch.index;
+        }
+        result = { cut: cutIndex, isWatchdog: true };
+      }
     }
   }
 
   // 3. Mecanismo de seguridad (Watchdog) si se alcanza el límite de 240 caracteres
-  if (buffer.length >= MAX_PHRASE_LENGTH_CHARS) {
+  if (result.cut < 0 && buffer.length >= MAX_PHRASE_LENGTH_CHARS) {
     // Si hubo alguna cláusula temprana previa que quedó por debajo de minClauseChars, preferirla antes que cortar por espacio
     let earlyClause = -1;
     CLAUSE_END.lastIndex = 0;
@@ -198,25 +223,26 @@ function findCut(buffer: string, isFirstPhrase: boolean): CutResult {
       }
     }
     if (earlyClause > 20 && !hasUnclosedExpressivePunctuation(buffer.slice(0, earlyClause))) {
-      return { cut: earlyClause, isWatchdog: false };
-    }
-
-    // Buscar el último espacio antes del límite
-    let space = buffer.lastIndexOf(' ', MAX_PHRASE_LENGTH_CHARS);
-    if (space > 0) {
-      // Evitar cortar justo después de preposiciones, artículos o conjunciones huérfanas
-      const candidateSlice = buffer.slice(0, space);
-      const incompleteMatch = candidateSlice.match(TRAILING_INCOMPLETE_WORDS);
-      if (incompleteMatch && incompleteMatch.index !== undefined && incompleteMatch.index > 30) {
-        space = incompleteMatch.index;
+      result = { cut: earlyClause, isWatchdog: false };
+    } else {
+      // Buscar el último espacio antes del límite
+      const space = buffer.lastIndexOf(' ', MAX_PHRASE_LENGTH_CHARS);
+      if (space > 0) {
+        // Evitar cortar justo después de preposiciones, artículos, conjunciones o números huérfanos
+        let cutIndex = space + 1;
+        const candidateSlice = buffer.slice(0, space);
+        const incompleteMatch = candidateSlice.match(TRAILING_INCOMPLETE_WORDS);
+        if (incompleteMatch && incompleteMatch.index !== undefined && incompleteMatch.index > 30) {
+          cutIndex = incompleteMatch.index;
+        }
+        result = { cut: cutIndex, isWatchdog: true };
+      } else {
+        result = { cut: MAX_PHRASE_LENGTH_CHARS, isWatchdog: true };
       }
-      return { cut: space + 1, isWatchdog: true };
     }
-
-    return { cut: MAX_PHRASE_LENGTH_CHARS, isWatchdog: true };
   }
 
-  return { cut: -1, isWatchdog: false };
+  return result;
 }
 
 export interface PhraseStreamCallbacks {

@@ -5,12 +5,20 @@ export const OFFSCREEN_ID = 'offscreen-navigation';
 export const AIM =
   'Reactively orchestrate browser navigation, live chrome.tabs and chrome.windows inspection/actions, and contextual NavigationSession persistence without caching stale tab or window arrays';
 
+export const NAVIGATION_PURPOSE =
+  'Enable web navigation and deterministic lifecycle control over the active browser navigation session.';
+
 export const NAVIGATION_DEFAULT_LANGUAGE = 'es';
 export const NAVIGATION_CANCEL_SENTINEL = 'cancel';
 export const MAX_NAVIGATION_INSPECTION_STEPS = 1;
 export const MAX_CANCELLED_CALL_IDS = 16;
 
 export const DEFAULT_SEARCH_ENGINE_BASE_URL = 'https://www.google.com/search?q=';
+
+export const NAVIGATION_SESSION_STORAGE_KEY = 'nhiko:navigation:session';
+export const NAVIGATION_SYNC_STORAGE_KEY = 'nhiko:navigation:sync';
+export const MAX_NAVIGATION_HISTORY_ENTRIES = 100;
+export const MAX_PROMPT_HISTORY_ENTRIES = 8;
 
 export const SignalType = {
   REQUEST: 'navigation.request',
@@ -80,10 +88,6 @@ export const NAVIGATION_INTERNAL_CALL_NAMES = {
   CANCEL_NAVIGATION: 'cancel_navigation',
 } as const;
 
-export const NAVIGATION_ENUMS = {
-  NavigationToolName: NAVIGATION_TOOL_NAMES,
-} as const;
-
 export const PROTECTED_URL_PREFIXES = [
   'chrome://',
   'chrome-extension://',
@@ -103,55 +107,6 @@ export const SEARCH_ENGINE_HOSTS = [
 ] as const;
 
 export const SEARCH_QUERY_URL_PARAMS = ['q', 'query', 'search', 'p', 'text'] as const;
-
-export const OPERATION_SEARCH_TERMS: Record<string, Record<string, string>> = {
-  es: {
-    buy: 'comprar',
-    rent: 'alquilar',
-    new_build: 'obra nueva',
-    investment: 'inversion inmobiliaria',
-  },
-  en: {
-    buy: 'buy',
-    rent: 'rent',
-    new_build: 'new build',
-    investment: 'property investment',
-  },
-};
-
-export const BUILDING_TYPE_SEARCH_TERMS: Record<string, Record<string, string>> = {
-  es: {
-    new_build: 'obra nueva',
-    resale: 'segunda mano',
-  },
-  en: {
-    new_build: 'new build',
-    resale: 'resale',
-  },
-};
-
-export const REQUIREMENT_SEARCH_UNIT_LABELS: Record<
-  string,
-  {
-    rooms: string;
-    bathrooms: string;
-    upToPrefix: string;
-    currency: string;
-  }
-> = {
-  es: {
-    rooms: 'habitaciones',
-    bathrooms: 'banos',
-    upToPrefix: 'hasta',
-    currency: 'euros',
-  },
-  en: {
-    rooms: 'bedrooms',
-    bathrooms: 'bathrooms',
-    upToPrefix: 'up to',
-    currency: 'euros',
-  },
-};
 
 export const NAVIGATION_PAGE_SUMMARY_LABELS: Record<
   string,
@@ -281,7 +236,7 @@ export const DEFAULT_NAVIGATION_TOOLS = {
     },
     {
       name: 'search',
-      description: 'Execute a web search with a complete query incorporating active user criteria and current goal.',
+      description: 'Execute a web search with a complete query fulfilling the assigned aim.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -292,6 +247,10 @@ export const DEFAULT_NAVIGATION_TOOLS = {
           newTab: {
             type: 'boolean',
             description: 'Set true to open results in a new tab instead of reusing currentTabId.',
+          },
+          windowId: {
+            type: 'integer',
+            description: 'Optional normal Chrome window ID when opening results in a new tab.',
           },
         },
         required: ['query'],
@@ -313,6 +272,10 @@ export const DEFAULT_NAVIGATION_TOOLS = {
             type: 'boolean',
             description: 'Set true to open the URL in a new tab.',
           },
+          windowId: {
+            type: 'integer',
+            description: 'Optional normal Chrome window ID when opening the URL in a new tab.',
+          },
         },
         required: ['url'],
         additionalProperties: false,
@@ -321,7 +284,7 @@ export const DEFAULT_NAVIGATION_TOOLS = {
     },
     {
       name: 'open_tab',
-      description: 'Create a new http(s) browser tab in the active normal Chrome window.',
+      description: 'Create a new http(s) browser tab in the active or specified normal Chrome window.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -332,6 +295,10 @@ export const DEFAULT_NAVIGATION_TOOLS = {
           active: {
             type: 'boolean',
             description: 'Whether to focus the created tab immediately.',
+          },
+          windowId: {
+            type: 'integer',
+            description: 'Optional normal Chrome window ID where the new tab should be created.',
           },
         },
         required: ['url'],
@@ -558,7 +525,7 @@ export const DEFAULT_NAVIGATION_TOOLS = {
     },
     {
       name: 'search',
-      description: 'Execute a web search with a complete query incorporating active user criteria and current goal.',
+      description: 'Execute a web search with a complete query fulfilling the assigned aim.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -569,6 +536,10 @@ export const DEFAULT_NAVIGATION_TOOLS = {
           newTab: {
             type: 'boolean',
             description: 'Set true to open results in a new tab instead of reusing currentTabId.',
+          },
+          windowId: {
+            type: 'integer',
+            description: 'Optional normal Chrome window ID when opening results in a new tab.',
           },
         },
         required: ['query'],
@@ -590,6 +561,10 @@ export const DEFAULT_NAVIGATION_TOOLS = {
             type: 'boolean',
             description: 'Set true to open the URL in a new tab.',
           },
+          windowId: {
+            type: 'integer',
+            description: 'Optional normal Chrome window ID when opening the URL in a new tab.',
+          },
         },
         required: ['url'],
         additionalProperties: false,
@@ -598,7 +573,7 @@ export const DEFAULT_NAVIGATION_TOOLS = {
     },
     {
       name: 'open_tab',
-      description: 'Create a new http(s) browser tab in the active normal Chrome window.',
+      description: 'Create a new http(s) browser tab in the active or specified normal Chrome window.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -609,6 +584,10 @@ export const DEFAULT_NAVIGATION_TOOLS = {
           active: {
             type: 'boolean',
             description: 'Whether to focus the created tab immediately.',
+          },
+          windowId: {
+            type: 'integer',
+            description: 'Optional normal Chrome window ID where the new tab should be created.',
           },
         },
         required: ['url'],

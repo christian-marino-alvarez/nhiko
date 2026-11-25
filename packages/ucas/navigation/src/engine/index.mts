@@ -64,14 +64,20 @@ function getInitialEngineNavigationBody(): EngineNavigationBody {
   };
 }
 
-function extractTabId(tab?: RawBrowserTab | null): number | null {
-  const id = tab?.id ?? tab?.tabId;
-  return typeof id === 'number' && Number.isInteger(id) && id > 0 ? id : null;
+function toPositiveInt(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : null;
 }
 
-function extractWindowId(win?: RawBrowserWindow | null): number | null {
-  const id = win?.id ?? win?.windowId;
-  return typeof id === 'number' && Number.isInteger(id) && id > 0 ? id : null;
+function extractTabId(tab?: RawBrowserTab | null): number | null {
+  return toPositiveInt(tab?.id);
+}
+
+function extractTabWindowId(tab?: RawBrowserTab | null): number | null {
+  return toPositiveInt(tab?.windowId);
+}
+
+function extractBrowserWindowId(win?: RawBrowserWindow | null): number | null {
+  return toPositiveInt(win?.id);
 }
 
 function resolveTabUrl(tab?: RawBrowserTab | null): string {
@@ -441,6 +447,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
       } else {
         const searchUrl = buildSearchUrlFromQuery(queryText);
         const openInNewTab = args.newTab === true || currentTabId === null;
+        const targetWindowId = toPositiveInt(args.windowId) ?? currentWindowId;
         assistedQuery = queryText;
         tabCommand = openInNewTab
           ? {
@@ -448,7 +455,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
               payload: {
                 url: searchUrl,
                 active: true,
-                ...(currentWindowId !== null ? { windowId: currentWindowId } : {}),
+                ...(targetWindowId !== null ? { windowId: targetWindowId } : {}),
               },
             }
           : {
@@ -462,6 +469,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
         immediateError = 'Invalid or protected destination URL';
       } else {
         const openInNewTab = args.newTab === true || currentTabId === null;
+        const targetWindowId = toPositiveInt(args.windowId) ?? currentWindowId;
         assistedQuery = extractSearchQueryFromUrl(url);
         tabCommand = openInNewTab
           ? {
@@ -469,7 +477,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
               payload: {
                 url,
                 active: true,
-                ...(currentWindowId !== null ? { windowId: currentWindowId } : {}),
+                ...(targetWindowId !== null ? { windowId: targetWindowId } : {}),
               },
             }
           : {
@@ -482,13 +490,14 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
       if (!url) {
         immediateError = 'Invalid or protected URL for open_tab';
       } else {
+        const targetWindowId = toPositiveInt(args.windowId) ?? currentWindowId;
         assistedQuery = extractSearchQueryFromUrl(url);
         tabCommand = {
           signal: TabsSignalType.CREATE,
           payload: {
             url,
             active: args.active !== false,
-            ...(currentWindowId !== null ? { windowId: currentWindowId } : {}),
+            ...(targetWindowId !== null ? { windowId: targetWindowId } : {}),
           },
         };
       }
@@ -567,29 +576,23 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
         payload: { ...(url ? { url } : {}), focused: true },
       };
     } else if (call.name === 'focus_window') {
-      const targetWinId =
-        typeof args.windowId === 'number' && Number.isInteger(args.windowId)
-          ? args.windowId
-          : null;
-      if (targetWinId === null) {
+      const targetWindowId = toPositiveInt(args.windowId);
+      if (targetWindowId === null) {
         immediateError = 'Missing windowId for focus_window';
       } else {
         windowCommand = {
           signal: WindowsSignalType.UPDATE,
-          payload: { windowId: targetWinId, focused: true },
+          payload: { windowId: targetWindowId, focused: true },
         };
       }
     } else if (call.name === 'close_window') {
-      const targetWinId =
-        typeof args.windowId === 'number' && Number.isInteger(args.windowId)
-          ? args.windowId
-          : null;
-      if (targetWinId === null) {
+      const targetWindowId = toPositiveInt(args.windowId);
+      if (targetWindowId === null) {
         immediateError = 'Missing windowId for close_window';
       } else {
         windowCommand = {
           signal: WindowsSignalType.REMOVE,
-          payload: { windowId: targetWinId },
+          payload: { windowId: targetWindowId },
         };
       }
     } else {
@@ -638,11 +641,16 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
     const tab = (signal?.value ?? null) as RawBrowserTab | null;
     if (activeCall && tab) {
       const tabId = extractTabId(tab);
-      const windowId = extractWindowId(tab) ?? this.body?.currentWindowId ?? null;
+      const windowId = extractTabWindowId(tab) ?? this.body?.currentWindowId ?? null;
       const url = resolveTabUrl(tab);
       const title = typeof tab.title === 'string' && tab.title.trim() ? tab.title.trim() : url;
       const query = this.body?.pendingAssistedQuery ?? extractSearchQueryFromUrl(url);
       const isNavigable = isNavigableHttpUrl(url);
+
+      const shouldFocusWindow =
+        activeCall.name === 'focus_tab' &&
+        windowId !== null &&
+        windowId !== this.body?.currentWindowId;
 
       this.updateDisposition({
         ...(tabId !== null && isNavigable ? { currentTabId: tabId } : {}),
@@ -650,6 +658,15 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
         pendingAssistedTabId: tabId,
         activeCall: null,
         activeCallStage: 'idle',
+        ...(shouldFocusWindow
+          ? {
+              pendingWindowCommand: {
+                signal: WindowsSignalType.UPDATE,
+                payload: { windowId, focused: true },
+              },
+              windowCommandId: (this.body?.windowCommandId ?? 0) + 1,
+            }
+          : {}),
         pendingResultPublish: {
           callId: activeCall.callId,
           requestId: activeCall.requestId,
@@ -676,7 +693,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
     const tab = (signal?.value ?? null) as RawBrowserTab | null;
     const activeCall = this.body?.activeCall;
     const tabId = extractTabId(tab);
-    const windowId = extractWindowId(tab);
+    const windowId = extractTabWindowId(tab);
     const url = resolveTabUrl(tab);
     const title = typeof tab?.title === 'string' && tab.title.trim() ? tab.title.trim() : url;
     const isNavigable = isNavigableHttpUrl(url);
@@ -748,7 +765,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
           const url = resolveTabUrl(tab);
           return {
             id: extractTabId(tab),
-            windowId: extractWindowId(tab),
+            windowId: extractTabWindowId(tab),
             url,
             title: typeof tab.title === 'string' && tab.title.trim() ? tab.title.trim() : url,
             active: Boolean(tab.active),
@@ -786,14 +803,18 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
   private handleSimpleTabActionCompleted(signal: Signal): void {
     const activeCall = this.body?.activeCall;
     if (activeCall) {
-      const closedTabId =
-        activeCall.name === 'close_tab'
-          ? typeof activeCall.args.tabId === 'number'
-            ? activeCall.args.tabId
-            : this.body?.currentTabId
-          : null;
+      const isCloseTab = activeCall.name === 'close_tab';
+      const isPageReloadOrHistory =
+        activeCall.name === 'back' ||
+        activeCall.name === 'forward' ||
+        activeCall.name === 'reload';
+      const explicitTabId = toPositiveInt(activeCall.args.tabId);
+      const closedTabId = isCloseTab ? explicitTabId ?? this.body?.currentTabId ?? null : null;
       const clearingCurrent =
         closedTabId !== null && closedTabId === this.body?.currentTabId;
+      const targetTabId = !isCloseTab
+        ? explicitTabId ?? this.body?.currentTabId ?? null
+        : null;
       const valueObj =
         signal?.value && typeof signal.value === 'object'
           ? (signal.value as Record<string, unknown>)
@@ -807,7 +828,12 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
               lastReportedUrl: null,
               lastReportedTitle: null,
             }
-          : {}),
+          : targetTabId !== null
+            ? {
+                currentTabId: targetTabId,
+                ...(isPageReloadOrHistory ? { pendingAssistedTabId: targetTabId } : {}),
+              }
+            : {}),
         activeCall: null,
         activeCallStage: 'idle',
         pendingResultPublish: {
@@ -815,7 +841,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
           requestId: activeCall.requestId,
           name: activeCall.name,
           ok: true,
-          tabId: clearingCurrent ? null : this.body?.currentTabId ?? null,
+          tabId: clearingCurrent ? null : targetTabId,
           windowId: this.body?.currentWindowId ?? null,
           data: valueObj,
           timestamp: Date.now(),
@@ -837,6 +863,10 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
         this.body?.activeCallStage === 'executing' &&
         (activeCall.name === 'search' || activeCall.name === 'navigate') &&
         this.body?.pendingTabCommand?.signal === TabsSignalType.UPDATE;
+      const shouldRetryCreateWithoutWindowId =
+        this.body?.activeCallStage === 'executing' &&
+        this.body?.pendingTabCommand?.signal === TabsSignalType.CREATE &&
+        this.body?.pendingTabCommand?.payload?.windowId !== undefined;
 
       if (shouldFallbackCreate) {
         const fallbackUrl =
@@ -877,6 +907,18 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
             resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
           });
         }
+      } else if (shouldRetryCreateWithoutWindowId && this.body?.pendingTabCommand) {
+        const { windowId: _staleWindowId, ...payloadWithoutWindowId } =
+          this.body.pendingTabCommand.payload;
+        this.updateDisposition({
+          currentWindowId: null,
+          activeCallStage: 'fallback-create',
+          pendingTabCommand: {
+            signal: TabsSignalType.CREATE,
+            payload: payloadWithoutWindowId,
+          },
+          tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
+        });
       } else {
         this.updateDisposition({
           activeCall: null,
@@ -904,8 +946,8 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
       tab?: RawBrowserTab;
     };
     const tab = raw.tab;
-    const tabId = raw.tabId ?? extractTabId(tab);
-    const windowId = extractWindowId(tab) ?? this.body?.currentWindowId ?? null;
+    const tabId = toPositiveInt(raw.tabId) ?? extractTabId(tab);
+    const windowId = extractTabWindowId(tab) ?? this.body?.currentWindowId ?? null;
     const url = resolveTabUrl(tab);
     const title = typeof tab?.title === 'string' && tab.title.trim() ? tab.title.trim() : url;
     const isSettled =
@@ -1006,12 +1048,16 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
 
   private handleWindowGot(signal: Signal): void {
     const win = (signal?.value ?? null) as RawBrowserWindow | null;
-    const winId = extractWindowId(win);
-    if (this.body?.probingWindowId !== null && winId === this.body?.probingWindowId) {
+    const windowId = extractBrowserWindowId(win);
+    if (this.body?.probingWindowId !== null && windowId === this.body?.probingWindowId) {
       const isNormal = !win?.type || win.type === 'normal';
+      const webTabs = (win?.tabs ?? []).filter((t) => isNavigableHttpUrl(resolveTabUrl(t)));
+      const activeWebTab = webTabs.find((t) => t.active) ?? webTabs[0];
+      const activeTabId = extractTabId(activeWebTab);
       this.updateDisposition({
         probingWindowId: null,
-        ...(isNormal && winId !== null ? { currentWindowId: winId } : {}),
+        ...(isNormal && windowId !== null ? { currentWindowId: windowId } : {}),
+        ...(isNormal && activeTabId !== null ? { currentTabId: activeTabId } : {}),
       });
     }
   }
@@ -1020,14 +1066,16 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
     const activeCall = this.body?.activeCall;
     const win = (signal?.value ?? null) as RawBrowserWindow | null;
     if (activeCall) {
-      const winId = extractWindowId(win);
+      const windowId = extractBrowserWindowId(win);
       const isNormal = !win?.type || win.type === 'normal';
-      const firstWebTab = (win?.tabs ?? []).find((t) => isNavigableHttpUrl(resolveTabUrl(t)));
-      const tabId = extractTabId(firstWebTab) ?? this.body?.currentTabId ?? null;
+      const webTabs = (win?.tabs ?? []).filter((t) => isNavigableHttpUrl(resolveTabUrl(t)));
+      const activeWebTab = webTabs.find((t) => t.active) ?? webTabs[0];
+      const activeWebTabId = extractTabId(activeWebTab);
+      const tabId = activeWebTabId ?? this.body?.currentTabId ?? null;
 
       this.updateDisposition({
-        ...(isNormal && winId !== null ? { currentWindowId: winId } : {}),
-        ...(firstWebTab && extractTabId(firstWebTab) ? { currentTabId: extractTabId(firstWebTab) } : {}),
+        ...(isNormal && windowId !== null ? { currentWindowId: windowId } : {}),
+        ...(isNormal && activeWebTabId !== null ? { currentTabId: activeWebTabId } : {}),
         activeCall: null,
         activeCallStage: 'idle',
         pendingResultPublish: {
@@ -1036,11 +1084,11 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
           name: activeCall.name,
           ok: true,
           tabId,
-          windowId: isNormal ? winId : this.body?.currentWindowId ?? null,
+          windowId: isNormal ? windowId : this.body?.currentWindowId ?? null,
           data: {
             window: win
               ? {
-                  id: winId,
+                  id: windowId,
                   type: win.type ?? 'normal',
                   focused: Boolean(win.focused),
                   state: win.state ?? 'normal',
@@ -1065,7 +1113,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
           const webTabs = (win.tabs ?? []).filter((t) => isNavigableHttpUrl(resolveTabUrl(t)));
           const activeTab = webTabs.find((t) => t.active) ?? webTabs[0];
           return {
-            id: extractWindowId(win),
+            id: extractBrowserWindowId(win),
             focused: Boolean(win.focused),
             state: win.state ?? 'normal',
             tabCount: webTabs.length,
@@ -1102,9 +1150,9 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
   private handleWindowRemovedResult(_signal: Signal): void {
     const activeCall = this.body?.activeCall;
     if (activeCall) {
-      const closedWinId =
-        typeof activeCall.args.windowId === 'number' ? activeCall.args.windowId : null;
-      const clearingCurrent = closedWinId !== null && closedWinId === this.body?.currentWindowId;
+      const closedWindowId = toPositiveInt(activeCall.args.windowId);
+      const clearingCurrent =
+        closedWindowId !== null && closedWindowId === this.body?.currentWindowId;
 
       this.updateDisposition({
         ...(clearingCurrent ? { currentWindowId: null, currentTabId: null } : {}),
@@ -1117,7 +1165,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
           ok: true,
           tabId: clearingCurrent ? null : this.body?.currentTabId ?? null,
           windowId: clearingCurrent ? null : this.body?.currentWindowId ?? null,
-          data: { closedWindowId: closedWinId },
+          data: { closedWindowId },
           timestamp: Date.now(),
         },
         resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
@@ -1153,14 +1201,14 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
 
   private handleWindowOnFocusChanged(signal: Signal): void {
     const raw = (signal?.value ?? {}) as { windowId?: number };
-    const winId =
-      typeof raw.windowId === 'number' && Number.isInteger(raw.windowId) && raw.windowId > 0
-        ? raw.windowId
-        : null;
-    if (winId !== null && !this.body?.activeCall && winId !== this.body?.currentWindowId) {
+    const windowId = toPositiveInt(raw.windowId);
+    if (windowId !== null && !this.body?.activeCall && windowId !== this.body?.currentWindowId) {
       this.updateDisposition({
-        probingWindowId: winId,
-        pendingWindowCommand: { signal: WindowsSignalType.GET, payload: { windowId: winId } },
+        probingWindowId: windowId,
+        pendingWindowCommand: {
+          signal: WindowsSignalType.GET,
+          payload: { windowId, populate: true },
+        },
         windowCommandId: (this.body?.windowCommandId ?? 0) + 1,
       });
     }
@@ -1168,9 +1216,8 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
 
   private handleWindowOnRemoved(signal: Signal): void {
     const raw = (signal?.value ?? {}) as { windowId?: number };
-    const winId =
-      typeof raw.windowId === 'number' && Number.isInteger(raw.windowId) ? raw.windowId : null;
-    if (winId !== null && winId === this.body?.currentWindowId) {
+    const windowId = toPositiveInt(raw.windowId);
+    if (windowId !== null && windowId === this.body?.currentWindowId) {
       this.updateDisposition({
         currentWindowId: null,
         currentTabId: null,
