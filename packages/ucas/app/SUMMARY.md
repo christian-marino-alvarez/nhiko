@@ -13,7 +13,6 @@
 - `Communication` (`@nhiko/capability-communication/engine`)
 - `EngineRuntime` (`@nhiko/capability-runtime/engine`)
 - `EngineNavigationUca` (`@nhiko/uca-navigation/engine`)
-- `EnginePageInteractionUca` (`@nhiko/uca-page-interaction/engine`)
 - `EngineUserDataUca` (`@nhiko/uca-user-data/engine`)
 
 ### In Pages context (`PageAppUca` in `src/pages/index.mts`):
@@ -39,7 +38,7 @@
 - `BrowserSignalType.DETECTED` (`"browser.detected"`): Receives full browser snapshot with User Agent and network status, updating disposition body and syncing `browser.online` to Communication
 - `BrowserSignalType.ONLINE` (`"browser.online"`): Updates disposition `online: true` and syncs to Communication
 - `BrowserSignalType.OFFLINE` (`"browser.offline"`): Updates disposition `online: false` and syncs to Communication
-- `communication.set-completed`: Confirmación de persistencia en Session Storage para secuenciar de forma atómica y pura las fases de inicio (`readySyncPhase`: completed -> listen -> exploring -> render) respetando estrictamente 1 pulso por handler
+- `communication.set-completed`: Confirmación de persistencia en Session Storage para secuenciar de forma atómica y pura las fases de inicio (`readySyncPhase`: completed -> listen -> render) respetando estrictamente 1 pulso por handler
 - `onboarding.rendered`: Notifica que la vista de bienvenida se ha renderizado
 - `onboarding.event`: Evento del usuario en Onboarding (ej. clic en Comenzar) transicionando a Setup
 - `setup.rendered`: Notifica que la vista de configuración se ha renderizado completamente en el DOM
@@ -72,7 +71,7 @@
 - **Dominio exclusivo de `PageAppUca`**: Orquestar de forma atómica y puramente reactiva los pasos de la aplicación en la pestaña (`onboarding` -> `setup` -> `explore`), con cero manipulación de DOM directa:
   - Al entrar en `step: 'onboarding'`, emite `onboarding.render`.
   - Al completar Onboarding (`onboarding.event`), transiciona a `step: 'setup'` y emite `setup.render`.
-  - Al completar Setup (`setup.event` con `action: 'explore'`), transiciona a `step: 'explore'` persistiendo `nhiko.setup.completed`, sincronizando la escucha activa (`assistant.listen`) y el modo de exploración (`navigation.exploring: true`) en Session Storage vía `Communication`, y emitiendo `explore.render`.
+  - Al completar Setup (`setup.event` con `action: 'explore'`), transiciona a `step: 'explore'` persistiendo `nhiko.setup.completed`, sincronizando la escucha activa (`assistant.listen`) en Session Storage vía `Communication`, y emitiendo `explore.render`.
 - **Persistencia de sesión y verificación de permisos al inicio**: `PageAppUca` almacena `nhiko.setup.completed` en `localStorage` y en Session Storage al alcanzar el estado listo. Al pulsar el icono de la extensión en la barra de herramientas o recargar la página, consulta `media.query` sin activar diálogos intrusivos: si el permiso de micrófono sigue `'granted'`, se monta directamente en la página de inicio/exploración (`step: 'explore'` -> `explore.render`); si el permiso fue revocado o está pendiente, retoma Setup directamente en el **Paso 2 (Acceso al micrófono)** (`resumeFromMicStep: true`, `stepModelDone: true`, `SetupStatus.MIC_STEPPER`, preparando Assistant en segundo plano hacia `continuar_paso2`).
 
 ## Emitted Signals
@@ -108,4 +107,4 @@
   - `@onDispositionChanged('online')` sincroniza `browser.online` hacia Session Storage vía Communication.
   - `@onDispositionEqual('reason', 'install')` reacciona a la instalación abriendo la página principal (`RuntimeSignalType.OPEN_PAGE`).
   - Permite cumplir de forma estricta la regla `1 handler = 1 pulse`: `handleInstalled` únicamente muta `reason` en `this.updateDisposition({ reason })`, delegando la emisión al método decorado.
-  - `handleCommunicationChanged` actúa como enrutador síncrono para eventos a nivel de aplicación (`handleBrowserOnlineStorageChanged` con `@onStorageChanged(BrowserSignalType.ONLINE)` y `handleSetupCompletedChanged` con `@onStorageChanged('nhiko.setup.completed')`). La reactividad de comandos de herramientas inmobiliarias (`'assistant.call'`) fluye de forma directa y desacoplada entre `OffscreenAssistantUca` y `EngineNavigationUca` a través de `Communication` sin intermediación de `AppUca`.
+  - `handleCommunicationChanged` actúa como enrutador síncrono para eventos a nivel de aplicación (`handleBrowserOnlineStorageChanged` con `@onStorageChanged(BrowserSignalType.ONLINE)` y `handleSetupCompletedChanged` con `@onStorageChanged('nhiko.setup.completed')`). La reactividad de comandos de navegación (`'navigation.call'`, `'navigation.result'`, `'navigation.event'`) y datos de usuario (`'user-data.call'`) fluye de forma directa y desacoplada a través de `Communication` sin intermediación de `AppUca`.

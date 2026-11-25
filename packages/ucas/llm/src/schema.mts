@@ -25,6 +25,7 @@ export const llmIntentSchema = z.enum([
   'tooling',
   'private',
 ]);
+export const llmThinkingLevelSchema = z.enum(['MINIMAL', 'LOW', 'MEDIUM', 'HIGH']);
 export const llmSuitabilityScoreSchema = z.enum([
   'ideal',
   'adequate',
@@ -89,6 +90,7 @@ export const llmConfigurePayloadSchema = z.object({
   language: z.string().optional(),
   temperature: z.number().min(0).max(2).optional(),
   topK: z.number().positive().optional(),
+  thinkingLevel: llmThinkingLevelSchema.optional(),
 });
 
 export const llmAvailablePayloadSchema = z.object({
@@ -123,6 +125,7 @@ export const llmInferPayloadSchema = z.object({
   tools: z.array(llmToolDefinitionSchema).optional(),
   temperature: z.number().min(0).max(2).optional(),
   topK: z.number().positive().optional(),
+  thinkingLevel: llmThinkingLevelSchema.optional(),
   maxTokens: z.number().positive().optional(),
   responseConstraint: z.record(z.string(), z.unknown()).optional(),
   omitResponseConstraintInput: z.boolean().optional(),
@@ -147,6 +150,7 @@ export const llmStreamPayloadSchema = z
     tools: z.array(llmToolDefinitionSchema).optional(),
     temperature: z.number().min(0).max(2).optional(),
     topK: z.number().positive().optional(),
+    thinkingLevel: llmThinkingLevelSchema.optional(),
     maxTokens: z.number().positive().optional(),
     responseConstraint: z.record(z.string(), z.unknown()).optional(),
     omitResponseConstraintInput: z.boolean().optional(),
@@ -220,6 +224,7 @@ export const llmStreamedResultSchema = z.object({
 });
 
 export const llmIntentResultSchema = z.object({
+  speech: z.string().optional(),
   stateUpdate: streamStateUpdateSchema,
 });
 

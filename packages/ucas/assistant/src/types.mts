@@ -9,7 +9,16 @@ import type {
   WorkflowState,
   WorkflowStateName,
 } from '@nhiko/capability-workflow/types';
-import type { DispatcherDispatchPayload } from '@nhiko/uca-dispatcher/types';
+import type {
+  DispatcherCancelPayload,
+  DispatcherDispatchPayload,
+} from '@nhiko/uca-dispatcher/types';
+import type {
+  NavigationCancelPayload,
+  NavigationRequestPayload,
+  NavigationSessionData,
+  NavigationSetSyncPayload,
+} from '@nhiko/uca-navigation/types';
 import type { AssistantStatusValue } from './constants.mjs';
 import type {
   assistantAppendPayloadSchema,
@@ -30,7 +39,6 @@ import type {
   assistantSuitabilityResultSchema,
   assistantThinkPayloadSchema,
   assistantThinkResultSchema,
-  assistantTurnOutputDeltaSchema,
   assistantTurnResponseSchema,
   assistantTypePayloadSchema,
   assistantTypeResultSchema,
@@ -47,7 +55,6 @@ export interface AssistantInitialPromptMessage {
   content: string;
 }
 
-export type AssistantTurnOutputDelta = z.infer<typeof assistantTurnOutputDeltaSchema>;
 export type AssistantStateUpdate = z.infer<typeof assistantStateUpdateSchema>;
 export type AssistantTurnResponse = z.infer<typeof assistantTurnResponseSchema>;
 
@@ -133,6 +140,9 @@ export interface AssistantBody {
   configuredVoiceLanguage?: string;
   voiceSetupRequestId?: number;
   listenedTranscript?: string;
+  lastUserTranscript?: string;
+  lastAssistantQuestion?: string;
+  lastAssistantSpeech?: string;
   suitability?: AssistantSuitabilityResult;
   hasIntroduced?: boolean;
   hasSavedUserData?: boolean;
@@ -154,12 +164,29 @@ export interface AssistantBody {
   progressResult?: AssistantProgressResult;
   workflowState?: WorkflowState;
   previousWorkflowStateName?: WorkflowStateName;
-  pendingTurnTools?: string[] | null;
+  lastPromptedWorkflowState?: string;
+  deferredWorkflowTransitionTarget?: WorkflowStateName | null;
+  pendingLlmIntentTurn?: boolean;
+  pendingBlockedTransitionFeedback?: string | null;
   workflowTransitionEventId?: number;
   pendingWorkflowTransitionPayload?: WorkflowState | null;
   workflowResetEventId?: number;
   pendingWorkflowResetPayload?: WorkflowResetPayload | null;
   dispatcherDispatchEventId?: number;
   pendingDispatcherDispatchPayload?: DispatcherDispatchPayload | null;
+  dispatcherCancelEventId?: number;
+  pendingDispatcherCancelPayload?: DispatcherCancelPayload | null;
+  navigationSession?: NavigationSessionData | null;
+  pendingNavigationInference?: boolean;
+  pendingNavigationSyncReason?: string | null;
+  lastAppendedNavigationSignature?: string | null;
+  deferredNavigationContext?: string | null;
+  deferredNavigationInitialSearch?: boolean;
+  navigationRequestEventId?: number;
+  pendingNavigationRequestPayload?: NavigationRequestPayload | null;
+  navigationCancelEventId?: number;
+  pendingNavigationCancelPayload?: NavigationCancelPayload | null;
+  navigationSetSyncEventId?: number;
+  pendingNavigationSetSyncPayload?: NavigationSetSyncPayload | null;
   hearingTurnResetToken?: number;
 }

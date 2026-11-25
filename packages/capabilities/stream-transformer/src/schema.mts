@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
-export const streamStateNameSchema = z.enum([
-  'speech',
+export const streamWorkflowStateNameSchema = z.enum([
+  'onboarding',
   'navigate',
   'interaction',
   'analyze',
@@ -9,9 +9,8 @@ export const streamStateNameSchema = z.enum([
 ]);
 
 export const streamStateUpdateSchema = z.object({
-  transitionTo: streamStateNameSchema.optional(),
-  tools: z.array(z.string()).optional(),
-  output: z.union([z.string(), z.record(z.string(), z.unknown())]).optional(),
+  nextState: streamWorkflowStateNameSchema.optional(),
+  navigationContext: z.string().nullable().optional(),
 });
 
 export const streamTransformerPayloadSchema = z.object({
@@ -31,6 +30,7 @@ export const streamTransformerTransformedResultSchema = z.object({
 });
 
 export const streamTransformerIntentResultSchema = z.object({
+  speech: z.string().optional(),
   stateUpdate: streamStateUpdateSchema,
 });
 

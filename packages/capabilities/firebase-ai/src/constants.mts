@@ -80,6 +80,13 @@ export const FirebaseAiFunctionCallingMode = {
   NONE: 'NONE',
 } as const;
 
+export const FirebaseAiThinkingLevel = {
+  MINIMAL: 'MINIMAL',
+  LOW: 'LOW',
+  MEDIUM: 'MEDIUM',
+  HIGH: 'HIGH',
+} as const;
+
 export const DEFAULT_FIREBASE_AI_BODY = {
   status: FirebaseAiStatus.UNCONFIGURED,
   configured: false,

@@ -8,9 +8,11 @@ import type {
   workflowStateSchema,
   workflowStateUpdateSchema,
   workflowToolDescriptorSchema,
+  workflowToolNameSchema,
 } from './schema.mjs';
 
 export type WorkflowStateName = z.infer<typeof workflowStateNameSchema>;
+export type WorkflowToolName = z.infer<typeof workflowToolNameSchema>;
 export type WorkflowGates = z.infer<typeof workflowGatesSchema>;
 export type WorkflowToolDescriptor = z.infer<typeof workflowToolDescriptorSchema>;
 export type WorkflowStateUpdate = z.infer<typeof workflowStateUpdateSchema>;

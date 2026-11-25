@@ -1,6 +1,6 @@
 {
   "name": "@nhiko/uca-dispatcher",
-  "version": "2.0.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "exports": {
@@ -14,6 +14,7 @@
     "@nhiko/capability-communication": "*",
     "@nhiko/capability-workflow": "*",
     "@nhiko/uca-llm": "*",
+    "@nhiko/uca-user-data": "*",
     "zod": "*"
   }
 }

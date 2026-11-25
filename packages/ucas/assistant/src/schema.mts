@@ -3,7 +3,7 @@ import {
   sessionTurnSchema as assistantTurnSchema,
   sessionWorkflowStateNameSchema,
 } from '@nhiko/capability-session-memory/schema';
-import { WORKFLOW_ENUMS } from '@nhiko/capability-workflow/constants';
+import { ASSISTANT_WORKFLOW_ENUMS } from '@nhiko/capability-workflow/constants';
 import {
   formatEnumsForPrompt,
   formatZodSchemaDescriptionsForPrompt,
@@ -21,26 +21,20 @@ export const assistantStatusSchema = z.enum(
   ALL_ASSISTANT_STATUSES as [string, ...string[]],
 );
 
-export const assistantTurnOutputDeltaSchema = z
-  .string()
-  .describe(
-    'Plain-text literal user facts from this turn matching WORKFLOW_STATE.outputSpec (never action or intent labels); mandatory and non-empty whenever stateUpdate.tools is non-empty.',
-  );
-
 export const assistantStateUpdateSchema = z
   .object({
-    transitionTo: workflowStateNameSchema.describe(
-      'Must be WORKFLOW_STATE.current while WORKFLOW_STATE.input.missing exists or gates.fail applies; choose from WORKFLOW_STATE.transitionTo ONLY when WORKFLOW_STATE.mandatorySteps and WORKFLOW_STATE.gates.success are satisfied. Never choose any other ENUMS.WorkflowState.',
+    nextState: workflowStateNameSchema.describe(
+      'Must equal WORKFLOW_STATE.current while WORKFLOW_STATE.gates.fail applies; choose a value from WORKFLOW_STATE.allowedTransitions as soon as WORKFLOW_STATE.mandatorySteps and WORKFLOW_STATE.gates.success are satisfied.',
     ),
-    tools: z
-      .array(z.string())
+    navigationContext: z
+      .string()
+      .nullable()
       .describe(
-        'Exact keys from WORKFLOW_STATE.tools to execute in this turn whenever the user provides ENUMS.MinimumRequirement or ENUMS.OptionalExtra or requests a tool action, or [] when no tool applies.',
+        'Concise reason why browser navigation, search, or live tab/window/history inspection is needed in this turn; set literal cancel to abort active navigation; set null for pure conversation or when commenting on a loaded navigation update.',
       ),
-    output: assistantTurnOutputDeltaSchema,
   })
   .describe(
-    'Required partial WORKFLOW_STATE delta referencing WORKFLOW_STATE and ENUMS keys.',
+    'Required workflow phase transition and navigation trigger referencing WORKFLOW_STATE and ENUMS.WorkflowState.',
   );
 
 export const assistantTurnResponseSchema = z
@@ -48,7 +42,7 @@ export const assistantTurnResponseSchema = z
     speech: z
       .string()
       .describe(
-        'Natural, human TTS text (no markdown/URLs/emojis; spell €, m²). Acknowledge ONLY the new detail briefly and ask only what is missing; NEVER repeat the full list of already known criteria on every turn (summarize briefly only once when asking final confirmation).',
+        'Natural, human TTS text spoken as Nhiko in first person (no markdown, URLs, emojis, or symbols; write currency and area units in words). Start directly with a brief 2-5 word acknowledgement of ONLY the new detail and ask for ONE missing item; NEVER recap previously stated criteria.',
       ),
     stateUpdate: assistantStateUpdateSchema,
   })
@@ -86,7 +80,7 @@ export const assistantPersonaRulesSchema = z
     rules: z
       .string()
       .describe(
-        '1. Never mention AI, models, schemas, or internal systems. 2. Never invent listings, prices, or unstated data. 3. Keep exact user cities, zones, and numbers unchanged. 4. Be natural and human: never re-ask known data and never recite the full list of characteristics on every turn; briefly acknowledge only the new detail and summarize only once if confirming before browsing.',
+        '1. Never mention AI, models, schemas, or internal systems. 2. Never invent listings, prices, or unstated data. 3. Keep exact user cities, zones, and numbers unchanged. 4. Always speak as Nhiko in first person (never in the user\'s voice); treat a leading negation followed by an affirmative request as declining the prior question and fulfilling the new request. 5. Be natural and human: never re-ask known data and never recite the full list of characteristics on every turn; briefly acknowledge only the new detail and move forward naturally.',
       ),
     limits: z
       .string()
@@ -97,7 +91,7 @@ export const assistantPersonaRulesSchema = z
   .describe('Assistant persona and behavioral constraints.');
 
 export const WORKFLOW_ENUMS_PROMPT_BLOCK: string =
-  formatEnumsForPrompt(WORKFLOW_ENUMS, 'ENUMS');
+  formatEnumsForPrompt(ASSISTANT_WORKFLOW_ENUMS, 'ENUMS');
 
 export const ASSISTANT_RULES_PROMPT_BLOCK: string =
   formatZodSchemaDescriptionsForPrompt(assistantPersonaRulesSchema, 'ASSISTANT_PERSONA');
@@ -106,14 +100,14 @@ export const WORKFLOW_STATE_SCHEMA_PROMPT_BLOCK: string =
   formatZodSchemaDescriptionsForPrompt(
     workflowStatePromptSchema,
     'WORKFLOW_STATE_SCHEMA',
-    WORKFLOW_ENUMS,
+    ASSISTANT_WORKFLOW_ENUMS,
   );
 
 export const ASSISTANT_RESPONSE_SCHEMA_PROMPT_BLOCK: string =
   formatZodSchemaDescriptionsForPrompt(
     assistantTurnResponseSchema,
     'RESPONSE_SCHEMA',
-    WORKFLOW_ENUMS,
+    ASSISTANT_WORKFLOW_ENUMS,
   );
 
 export const assistantDownloadPayloadSchema = z.object({

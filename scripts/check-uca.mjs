@@ -226,7 +226,7 @@ function checkNonConstantsFile(filePath, sourceFile) {
       const heritage = node.heritageClauses?.map((h) => h.getText(sourceFile)).join(' ') ?? '';
       const isUcaClass =
         isUcaSource &&
-        (/\bUca\b|BasePageInteractionUca|BaseNavigationUca|BaseUserDataUca|AssistantUca/.test(heritage) ||
+        (/\bUca\b|EngineNavigationUca|OffscreenNavigationUca|NavigationSessionUca|OffscreenNavigationSessionUca|BaseUserDataUca|AssistantUca/.test(heritage) ||
           heritage.includes('extends'));
 
       const helperMap = new Map();

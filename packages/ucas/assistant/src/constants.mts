@@ -98,8 +98,6 @@ export const DataType = {
 } as const;
 
 export const DEFAULT_LANGUAGE = 'es';
-export const DEFAULT_ASSISTANT_TEMPERATURE = 0.62;
-export const DEFAULT_ASSISTANT_TOP_K = 30;
 
 export const TURN_INFERENCE_MARKER = '[TURN_END]';
 
@@ -125,7 +123,7 @@ export const PIP_OPEN_TRANSITION_SPEECH =
 export const USER_DATA_SNAPSHOT_EVENT = 'user-data.snapshot';
 
 export const SAVED_STORAGE_HINT =
-  'Saved user data exists in storage; set purpose="get_requirements" to consult via Dispatcher if needed.';
+  'Saved user criteria exist in storage; avoid re-asking known items unless the user wants to update them.';
 
 export const DEFAULT_ASSISTANT_BODY = {
   status: AssistantStatus.WAITING,

@@ -5,7 +5,7 @@
 - **Package**: `@nhiko/capability-stream-transformer`
 - **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/json-demux.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`
 - **Scopes**: Engine / Offscreen (`./engine`, `./engine/offscreen`, `./constants`, `./types`, `./schema`)
-- **AIM**: Demultiplex incremental JSON streams (`{ speech, stateUpdate }`) in real time into live `speechStream` / `chatStream` Web Streams and structured `stateUpdate` deltas (`{ transitionTo?, tools?: string[], output?: string | Record<string, unknown> }`).
+- **AIM**: Demultiplex incremental JSON streams (`{ speech, stateUpdate }`) in real time into live `speechStream` / `chatStream` Web Streams and structured workflow transition deltas (`{ speech?, stateUpdate: { nextState?, navigationContext? } }`) propagating the exact current-turn `speech` string alongside `stateUpdate.nextState` and the single flat navigation trigger node `stateUpdate.navigationContext` (`string | null`) with zero `tools` or duplicate `output` fields.
 
 ## Signal Contract (`SignalType`)
 ### Inputs:
@@ -13,5 +13,5 @@
 
 ### Outputs:
 - `stream-transformer.transformed`: `{ stream, speechStream, chatStream, streamId }`
-- `stream-transformer.intent`: `{ stateUpdate: { transitionTo?, tools?: string[], output?: string | Record<string, unknown> } }`
+- `stream-transformer.intent`: `{ speech?, stateUpdate: { nextState?: 'onboarding' | 'navigate' | 'interaction' | 'analyze' | 'results', navigationContext?: string | null } }`
 - `stream-transformer.error`: `{ operation, message, code?, streamId? }`

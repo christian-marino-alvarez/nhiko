@@ -1,7 +1,7 @@
 export const __ID__ = 'workflow';
 
 export const AIM =
-  'Pure gated workflow state machine (WorkflowState -> WorkflowState) across speech, navigate, interaction, analyze, and results with state-scoped WebMCP tools';
+  'Pure gated workflow state machine (WorkflowState -> WorkflowState) across onboarding, navigate, interaction, analyze, and results controlled by Assistant with state-scoped WebMCP tools';
 
 export const SignalType = {
   CONFIGURE: 'workflow.configure',
@@ -19,7 +19,7 @@ export const DataType = {
 } as const;
 
 export const WORKFLOW_STATE_NAMES = [
-  'speech',
+  'onboarding',
   'navigate',
   'interaction',
   'analyze',
@@ -34,15 +34,15 @@ export const WORKFLOW_TARGET_EVENTS = {
   PAGE_INTERACTION: 'page-interaction.call',
 } as const;
 
-export const SPEECH_MINIMUM_REQUIREMENTS = [
+export const ONBOARDING_MINIMUM_REQUIREMENTS = [
   {
     key: 'operation_type',
     label: 'operation_type',
     storageKeys: ['operation', 'buildingType'],
   },
   {
-    key: 'min_area_m2',
-    label: 'min_area_m2',
+    key: 'min_square_meters',
+    label: 'min_square_meters',
     storageKeys: ['minAreaM2'],
   },
   {
@@ -62,211 +62,255 @@ export const SPEECH_MINIMUM_REQUIREMENTS = [
   },
 ] as const;
 
-export const SPEECH_OPTIONAL_EXTRAS = [
+export const ONBOARDING_OPTIONAL_EXTRAS = [
   'terrace',
   'garage',
   'orientation',
   'local_services',
 ] as const;
 
+export const WORKFLOW_TOOL_NAMES = [
+  'save_requirements',
+  'get_requirements',
+  'get_tabs',
+  'get_active_tab',
+  'get_windows',
+  'get_current_window',
+  'get_navigation_history',
+  'search',
+  'navigate',
+  'open_tab',
+  'close_tab',
+  'focus_tab',
+  'back',
+  'forward',
+  'reload',
+  'duplicate_tab',
+  'group_tabs',
+  'open_window',
+  'focus_window',
+  'close_window',
+  'click_element',
+  'fill_input',
+  'select_option',
+  'filter_page',
+  'scroll_page',
+  'inspect_page',
+  'query_properties',
+  'query_advisor_knowledge',
+  'query_appointments',
+  'query_favorite_pages',
+  'build_user_report',
+  'save_property',
+  'save_appointment',
+  'save_favorite_page',
+  'save_user_data',
+] as const;
+
 export const WORKFLOW_ENUMS = {
   WorkflowState: WORKFLOW_STATE_NAMES,
+  ToolName: WORKFLOW_TOOL_NAMES,
   MinimumRequirement: [
     'operation_type',
-    'min_area_m2',
+    'min_square_meters',
     'min_rooms',
     'max_price',
     'zone',
   ],
-  OptionalExtra: SPEECH_OPTIONAL_EXTRAS,
+  OptionalExtra: ONBOARDING_OPTIONAL_EXTRAS,
+} as const;
+
+export const ASSISTANT_WORKFLOW_ENUMS = {
+  WorkflowState: WORKFLOW_STATE_NAMES,
+  MinimumRequirement: [
+    'operation_type',
+    'min_square_meters',
+    'min_rooms',
+    'max_price',
+    'zone',
+  ],
+  OptionalExtra: ONBOARDING_OPTIONAL_EXTRAS,
 } as const;
 
 export const WORKFLOW_STATE_CONTRACTS = {
-  speech: {
+  onboarding: {
     objective:
-      'Collect all ENUMS.MinimumRequirement values from the user, persist them via tools, offer ENUMS.OptionalExtra once, and transition to transitionTo on user confirmation.',
+      'Collect missing ENUMS.MinimumRequirement values conversationally and move stateUpdate.nextState directly to WORKFLOW_STATE.allowedTransitions as soon as criteria are ready or the user asks to start searching (criteria and ENUMS.OptionalExtra can still be changed at any time during navigate).',
     mandatorySteps: [
-      'Whenever the user provides or updates any value matching ENUMS.MinimumRequirement or ENUMS.OptionalExtra, include the matching key from tools in stateUpdate.tools and put the literal user values in stateUpdate.output.',
-      'If input.missing is non-empty, ask directly for the next missing ENUMS.MinimumRequirement item without recapping known criteria.',
-      'If input.missing is absent, offer ENUMS.OptionalExtra briefly once and persist any accepted extra via tools.',
-      'Only when input.missing is absent and the user confirms criteria are sufficient or requests starting the search, set stateUpdate.transitionTo to transitionTo and stateUpdate.tools to [].',
+      'Exclude from input.missing any ENUMS.MinimumRequirement already answered in this turn; if any remain missing and the user did not explicitly ask to start searching yet, keep stateUpdate.nextState equal to current, set stateUpdate.navigationContext to null, and ask directly for ONE remaining missing ENUMS.MinimumRequirement item without re-asking anything already in input.saved.',
+      'As soon as all ENUMS.MinimumRequirement items are provided (including in this turn) or the user explicitly asks to start searching with sufficient criteria, move stateUpdate.nextState directly to a target from WORKFLOW_STATE.allowedTransitions, populate stateUpdate.navigationContext with the concise search goal, and state briefly in one natural sentence that you are starting the search and can adjust criteria or ENUMS.OptionalExtra on the fly.',
     ],
     gates: {
       success: [
-        'All ENUMS.MinimumRequirement items are persisted in storage (input.missing is absent).',
-        'User confirms criteria are sufficient or requests moving to transitionTo.',
+        'All ENUMS.MinimumRequirement items are provided, or the user explicitly asks to start searching with sufficient criteria.',
       ],
       fail: [
-        'Keep stateUpdate.transitionTo equal to current.',
-        'Follow mandatorySteps.',
+        'Keep stateUpdate.nextState equal to current, keep stateUpdate.navigationContext null, and follow mandatorySteps.',
       ],
     },
-    outputSpec:
-      'Plain-text summary of ONLY literal user criteria stated in this turn (never action labels); omit unstated fields.',
+    tools: [
+      {
+        domain: 'userData',
+        names: ['save_requirements'],
+        targetEvent: WORKFLOW_TARGET_EVENTS.USER_DATA,
+      },
+    ],
+    outputSpec: 'System-persisted user criteria from UserData.',
     transitionTo: ['navigate'],
   },
   navigate: {
     objective:
-      'Locate and load web pages matching input using tools, presenting each loaded page while awaiting user direction.',
+      'Guide live web search and browser navigation conversationally via stateUpdate.navigationContext while letting the user change any ENUMS.MinimumRequirement, add ENUMS.OptionalExtra, or cancel browsing at any time.',
     mandatorySteps: [
-      'Include the matching key from tools in stateUpdate.tools (including persisting updated user criteria without leaving current).',
-      'Present the loaded page concisely and await user direction.',
+      'Set stateUpdate.navigationContext to a concise reason ONLY when the user requests searching, opening, switching, or inspecting pages, tabs, windows, or history, or changes criteria requiring a fresh search; set stateUpdate.navigationContext to cancel when the user asks to stop or cancel active navigation; keep stateUpdate.navigationContext null for pure questions or when commenting on a loaded navigation update.',
+      'If the user asks to cancel navigation and redefine search criteria from scratch, set stateUpdate.nextState to onboarding and stateUpdate.navigationContext to cancel.',
+      'Set stateUpdate.nextState to interaction or analyze ONLY when an active page is loaded and the user requests acting on the page or analyzing/comparing data.',
     ],
     gates: {
       success: [
-        'An active web page is loaded and user direction matches a target in transitionTo.',
+        'User cancels navigation to return to onboarding, OR an active web page is loaded and user direction matches interaction or analyze.',
       ],
       fail: [
-        'Keep stateUpdate.transitionTo equal to current and continue using tools or await user direction.',
+        'Keep stateUpdate.nextState equal to current and continue guiding browsing, answering questions, or updating criteria.',
       ],
     },
-    outputSpec:
-      'Active loaded web page metadata or updated criteria ready for tools or next phase input.',
-    transitionTo: ['interaction', 'analyze'],
+    tools: [
+      {
+        domain: 'navigation',
+        names: [
+          'get_tabs',
+          'get_active_tab',
+          'get_windows',
+          'get_current_window',
+          'get_navigation_history',
+          'search',
+          'navigate',
+          'open_tab',
+          'close_tab',
+          'focus_tab',
+          'back',
+          'forward',
+          'reload',
+          'duplicate_tab',
+          'group_tabs',
+          'open_window',
+          'focus_window',
+          'close_window',
+        ],
+        targetEvent: WORKFLOW_TARGET_EVENTS.NAVIGATION,
+      },
+      {
+        domain: 'userData',
+        names: ['save_requirements'],
+        targetEvent: WORKFLOW_TARGET_EVENTS.USER_DATA,
+      },
+    ],
+    outputSpec: 'Active loaded web page and navigation session metadata.',
+    transitionTo: ['onboarding', 'interaction', 'analyze'],
   },
   interaction: {
     objective:
-      'Execute user-requested operations on the active page DOM using tools.',
+      'Assist the user with actions on the active loaded web page and keep stateUpdate.nextState aligned with user direction.',
     mandatorySteps: [
-      'Include the matching key from tools in stateUpdate.tools (including persisting updated user criteria without leaving current).',
-      'Confirm the completed action concisely and await user direction.',
+      'Acknowledge requested on-page actions or criteria updates concisely while keeping stateUpdate.nextState equal to current and stateUpdate.navigationContext null.',
+      'Set stateUpdate.nextState to a target from WORKFLOW_STATE.allowedTransitions ONLY when the user requests browsing elsewhere (setting stateUpdate.navigationContext to the browsing reason) or analyzing/comparing data.',
     ],
     gates: {
       success: [
-        'Navigation occurs or user direction matches a target in transitionTo.',
+        'User direction matches a target in WORKFLOW_STATE.allowedTransitions.',
       ],
       fail: [
-        'Keep stateUpdate.transitionTo equal to current and continue using tools.',
+        'Keep stateUpdate.nextState equal to current and continue assisting on the active page.',
       ],
     },
-    outputSpec:
-      'Completed DOM interaction result or updated criteria ready for tools or next phase input.',
+    tools: [
+      {
+        domain: 'pageInteraction',
+        names: [
+          'click_element',
+          'fill_input',
+          'select_option',
+          'filter_page',
+          'scroll_page',
+          'inspect_page',
+        ],
+        targetEvent: WORKFLOW_TARGET_EVENTS.PAGE_INTERACTION,
+      },
+      {
+        domain: 'userData',
+        names: ['save_requirements', 'get_requirements'],
+        targetEvent: WORKFLOW_TARGET_EVENTS.USER_DATA,
+      },
+    ],
+    outputSpec: 'Completed DOM interaction outcome.',
     transitionTo: ['navigate', 'analyze'],
   },
   analyze: {
     objective:
-      'Extract required page and storage evidence using tools to evaluate and compare options.',
+      'Coordinate page and storage evidence extraction to evaluate and compare options.',
     mandatorySteps: [
-      'Include the matching key from tools in stateUpdate.tools.',
-      'Await system extraction completion before transitioning to transitionTo.',
+      'Keep stateUpdate.nextState equal to current and stateUpdate.navigationContext null while system extraction completes, unless the user explicitly cancels or redirects browsing back to navigate.',
     ],
     gates: {
       success: [
-        'System confirms extraction and analysis are complete for transitionTo.',
+        'System confirms extraction and analysis are complete, or user cancels analysis to return to navigate.',
       ],
       fail: [
-        'Keep stateUpdate.transitionTo equal to current until extraction completes.',
+        'Keep stateUpdate.nextState equal to current until extraction completes.',
       ],
     },
-    outputSpec:
-      'Structured comparison and evaluation findings ready for the next phase input.',
-    transitionTo: ['results'],
+    tools: [
+      {
+        domain: 'pageInteraction',
+        names: ['inspect_page'],
+        targetEvent: WORKFLOW_TARGET_EVENTS.PAGE_INTERACTION,
+      },
+      {
+        domain: 'userData',
+        names: [
+          'query_properties',
+          'get_requirements',
+          'query_advisor_knowledge',
+          'query_appointments',
+          'query_favorite_pages',
+        ],
+        targetEvent: WORKFLOW_TARGET_EVENTS.USER_DATA,
+      },
+    ],
+    outputSpec: 'Structured comparison and evaluation evidence.',
+    transitionTo: ['results', 'navigate'],
   },
   results: {
     objective:
-      'Communicate analysis findings concisely, optionally persisting outputs or updated criteria via tools, and await next user direction.',
+      'Communicate analysis findings concisely, support saving items or updating criteria, and await next user direction.',
     mandatorySteps: [
-      'Present key findings and recommendations concisely in natural speech.',
-      'If the user requests saving any artifact or updating criteria, include the matching key from tools in stateUpdate.tools.',
+      'Present key findings and recommendations concisely in natural speech with stateUpdate.navigationContext null.',
+      'Set stateUpdate.nextState to a target from WORKFLOW_STATE.allowedTransitions ONLY when the user requests browsing more (setting stateUpdate.navigationContext to the browsing reason) or acting on the active page.',
     ],
     gates: {
       success: [
-        'User direction matches a target in transitionTo.',
+        'User direction matches a target in WORKFLOW_STATE.allowedTransitions.',
       ],
       fail: [
-        'Keep stateUpdate.transitionTo equal to current and answer follow-up questions.',
+        'Keep stateUpdate.nextState equal to current and answer follow-up questions.',
       ],
     },
-    outputSpec:
-      'Next user direction or updated criteria ready for tools or next phase input.',
+    tools: [
+      {
+        domain: 'userData',
+        names: [
+          'build_user_report',
+          'save_property',
+          'save_appointment',
+          'save_favorite_page',
+          'save_user_data',
+          'save_requirements',
+          'get_requirements',
+        ],
+        targetEvent: WORKFLOW_TARGET_EVENTS.USER_DATA,
+      },
+    ],
+    outputSpec: 'Next user direction after presenting results.',
     transitionTo: ['navigate', 'interaction'],
   },
-} as const;
-
-export const WORKFLOW_TOOL_BINDINGS_BY_STATE = {
-  speech: [
-    {
-      domain: 'userData',
-      names: ['save_requirements', 'get_requirements'],
-      targetEvent: WORKFLOW_TARGET_EVENTS.USER_DATA,
-    },
-  ],
-  navigate: [
-    {
-      domain: 'navigation',
-      names: [
-        'navigate',
-        'search',
-        'open_tab',
-        'back',
-        'forward',
-        'reload',
-        'close_tab',
-        'focus',
-        'duplicate_tab',
-        'group_tabs',
-        'get_history',
-        'get_tabs',
-        'get_windows',
-      ],
-      targetEvent: WORKFLOW_TARGET_EVENTS.NAVIGATION,
-    },
-    {
-      domain: 'userData',
-      names: ['save_requirements', 'get_requirements'],
-      targetEvent: WORKFLOW_TARGET_EVENTS.USER_DATA,
-    },
-  ],
-  interaction: [
-    {
-      domain: 'pageInteraction',
-      names: [
-        'click_element',
-        'fill_input',
-        'select_option',
-        'filter_page',
-        'scroll_page',
-        'inspect_page',
-      ],
-      targetEvent: WORKFLOW_TARGET_EVENTS.PAGE_INTERACTION,
-    },
-    {
-      domain: 'userData',
-      names: ['save_requirements', 'get_requirements'],
-      targetEvent: WORKFLOW_TARGET_EVENTS.USER_DATA,
-    },
-  ],
-  analyze: [
-    {
-      domain: 'pageInteraction',
-      names: ['inspect_page'],
-      targetEvent: WORKFLOW_TARGET_EVENTS.PAGE_INTERACTION,
-    },
-    {
-      domain: 'userData',
-      names: [
-        'query_properties',
-        'get_requirements',
-        'query_advisor_knowledge',
-        'query_appointments',
-        'query_favorite_pages',
-      ],
-      targetEvent: WORKFLOW_TARGET_EVENTS.USER_DATA,
-    },
-  ],
-  results: [
-    {
-      domain: 'userData',
-      names: [
-        'build_user_report',
-        'save_property',
-        'save_appointment',
-        'save_favorite_page',
-        'save_user_data',
-        'save_requirements',
-        'get_requirements',
-      ],
-      targetEvent: WORKFLOW_TARGET_EVENTS.USER_DATA,
-    },
-  ],
 } as const;

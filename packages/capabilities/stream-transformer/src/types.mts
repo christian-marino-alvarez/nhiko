@@ -1,15 +1,15 @@
 import type { z } from 'zod';
 import type {
-  streamStateNameSchema,
   streamStateUpdateSchema,
   streamTransformerBodySchema,
   streamTransformerErrorResultSchema,
   streamTransformerIntentResultSchema,
   streamTransformerPayloadSchema,
   streamTransformerTransformedResultSchema,
+  streamWorkflowStateNameSchema,
 } from './schema.mjs';
 
-export type StreamStateName = z.infer<typeof streamStateNameSchema>;
+export type StreamWorkflowStateName = z.infer<typeof streamWorkflowStateNameSchema>;
 export type StreamStateUpdate = z.infer<typeof streamStateUpdateSchema>;
 export type StreamTransformerPayload = z.infer<typeof streamTransformerPayloadSchema>;
 export type StreamTransformerTransformedResult = z.infer<

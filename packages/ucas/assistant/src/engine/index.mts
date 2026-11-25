@@ -30,13 +30,12 @@ import {
   AIM,
   DataType,
   DEFAULT_ASSISTANT_BODY,
-  DEFAULT_ASSISTANT_TEMPERATURE,
-  DEFAULT_ASSISTANT_TOP_K,
   NO_REPEATED_GREETING_RULE,
   DEFAULT_INITIAL_PROMPTS,
   DEFAULT_LANGUAGE,
   SignalType,
   SPOKEN_LANGUAGE_NAMES,
+  TURN_INFERENCE_MARKER,
 } from '../constants.mjs';
 import {
   ASSISTANT_RESPONSE_SCHEMA_PROMPT_BLOCK,
@@ -112,9 +111,15 @@ export class AssistantUca extends Uca<AssistantBody> {
         voiceSetupRequestId: 0,
         hearingStreamId: 0,
         llmStreamedId: 0,
+        isPipClosed: false,
         workflowTransitionEventId: 0,
         workflowResetEventId: 0,
         dispatcherDispatchEventId: 0,
+        dispatcherCancelEventId: 0,
+        pendingNavigationInference: false,
+        navigationRequestEventId: 0,
+        navigationCancelEventId: 0,
+        navigationSetSyncEventId: 0,
         hearingTurnResetToken: 0,
       },
     },
@@ -471,7 +476,7 @@ export class AssistantUca extends Uca<AssistantBody> {
   ): Partial<AssistantBody> {
     const effectiveLang = payload?.language ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
     const systemInstruction =
-      payload?.systemInstruction ?? this.resolveSystemInstruction(effectiveLang);
+      payload?.systemInstruction?.trim() || this.resolveSystemInstruction(effectiveLang);
     const initialPrompts = this.resolveInitialPrompts(effectiveLang);
 
     return {
@@ -504,10 +509,14 @@ export class AssistantUca extends Uca<AssistantBody> {
     const payload = this.extractPayload<AssistantPreparePayload>(signal.value);
     const effectiveLang = payload?.language ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
     const systemInstruction =
-      payload?.systemInstruction ??
-      this.body?.systemInstruction ??
+      payload?.systemInstruction?.trim() ||
+      this.body?.systemInstruction?.trim() ||
       this.resolveSystemInstruction(effectiveLang);
     const initialPrompts = this.body?.initialPrompts ?? this.resolveInitialPrompts(effectiveLang);
+    const alreadyWarmingSameSession =
+      Boolean(this.body?.sessionRequested) &&
+      this.body?.systemInstruction === systemInstruction &&
+      (this.body?.listenLanguage ?? DEFAULT_LANGUAGE) === effectiveLang;
 
     this.updateDisposition({
       status: 'preparing',
@@ -515,7 +524,9 @@ export class AssistantUca extends Uca<AssistantBody> {
       systemInstruction,
       initialPrompts,
       sessionRequested: true,
-      sessionRequestId: (this.body?.sessionRequestId ?? 0) + 1,
+      ...(alreadyWarmingSameSession
+        ? {}
+        : { sessionRequestId: (this.body?.sessionRequestId ?? 0) + 1 }),
       ...this.resolveVoiceSetupPatch(effectiveLang),
     });
   }
@@ -758,8 +769,11 @@ export class AssistantUca extends Uca<AssistantBody> {
 
       const priorSpoken = this.body?.thoughtPriorSpokenText?.trim();
       const hasIntroduced = Boolean(this.body?.hasIntroduced || priorSpoken);
+      const endsWithTurnMarker = promptText.endsWith(TURN_INFERENCE_MARKER);
       const finalPrompt = hasIntroduced
-        ? `${promptText}\n\n${NO_REPEATED_GREETING_RULE}`
+        ? endsWithTurnMarker
+          ? `${promptText.slice(0, -TURN_INFERENCE_MARKER.length).trimEnd()}\n\n${NO_REPEATED_GREETING_RULE}\n${TURN_INFERENCE_MARKER}`
+          : `${promptText}\n\n${NO_REPEATED_GREETING_RULE}`
         : promptText;
 
       const stream = new ReadableStream<{ isFinal: boolean; delta: string; prompt?: string }>({
@@ -779,14 +793,13 @@ export class AssistantUca extends Uca<AssistantBody> {
         },
       });
 
+      console.info(`[Assistant] 📝 think prompt:\n${finalPrompt}`);
       this.pulse(LlmSignalType.STREAM, {
         stream,
         intent: LlmIntent.CONVERSATIONAL,
         systemInstruction: this.resolveEffectiveSystemInstruction(),
         initialPrompts: this.body?.initialPrompts,
         language: this.body?.listenLanguage,
-        temperature: DEFAULT_ASSISTANT_TEMPERATURE,
-        topK: DEFAULT_ASSISTANT_TOP_K,
         responseConstraint: this.resolveResponseConstraint(),
         omitResponseConstraintInput: true,
         expectIntent,

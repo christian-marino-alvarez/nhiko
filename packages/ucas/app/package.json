@@ -15,7 +15,6 @@
     "@nhiko/capability-speech-recognition": "*",
     "@nhiko/uca-explore": "1.0.0",
     "@nhiko/uca-navigation": "*",
-    "@nhiko/uca-page-interaction": "*",
     "@nhiko/uca-user-data": "*"
   }
 }

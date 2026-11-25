@@ -41,6 +41,12 @@ export abstract class BaseStorage extends Capability<StorageBody> {
         'Persistir y consultar datos en almacenamiento local con soporte reactivo y fachada unificada',
       body: DEFAULT_STORAGE_BODY,
     },
+    reactTo: [
+      SignalType.GET,
+      SignalType.SET,
+      SignalType.REMOVE,
+      SignalType.CLEAR,
+    ],
     inputs: [
       {
         signal: SignalType.GET,

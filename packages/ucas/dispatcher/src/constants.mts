@@ -1,70 +1,72 @@
-export const __ID__ = 'offscreen-dispatcher';
+import { USER_DATA_TOOL_NAMES } from '@nhiko/uca-user-data/constants';
 
-export const AIM =
-  'Infer WebMCP tool calls from purpose, context, workflow state, and state tools, dispatch them to domain UCAs, and return execution results or errors to Assistant';
+export const DISPATCHER_UCA_ID = 'offscreen-dispatcher';
+
+export const DISPATCHER_DEFAULT_LANGUAGE = 'es';
+
+export const MAX_DISPATCHER_QUEUE = 4;
 
 export const SignalType = {
   DISPATCH: 'dispatcher.dispatch',
   CANCEL: 'dispatcher.cancel',
   COMPLETED: 'dispatcher.completed',
   FAILED: 'dispatcher.failed',
-  PAGE_CHANGED: 'dispatcher.page-changed',
 } as const;
 
 export const DataType = {
-  BODY: 'dispatcher.body',
   DISPATCH_PAYLOAD: 'dispatcher.dispatch.payload',
   CANCEL_PAYLOAD: 'dispatcher.cancel.payload',
   COMPLETED_RESULT: 'dispatcher.completed.result',
   FAILED_RESULT: 'dispatcher.failed.result',
-  PAGE_CHANGED_RESULT: 'dispatcher.page-changed.result',
 } as const;
 
-export const DOMAIN_STORAGE_EVENTS = {
+export const DISPATCHER_STORAGE_EVENTS = {
   USER_DATA_CALL: 'user-data.call',
   USER_DATA_RESULT: 'user-data.result',
   USER_DATA_ERROR: 'user-data.error',
-  NAVIGATION_CALL: 'navigation.call',
-  NAVIGATION_CHANGED: 'navigation.changed',
-  NAVIGATION_SESSION: 'navigation.session',
-  NAVIGATION_TABS: 'navigation.tabs',
-  NAVIGATION_HISTORY: 'navigation.history',
-  NAVIGATION_ERROR: 'navigation.error',
-  PAGE_INTERACTION_CALL: 'page-interaction.call',
-  PAGE_INTERACTION_RESULT: 'page-interaction.result',
-  PAGE_INTERACTION_CATALOG: 'page-interaction.catalog',
-  PAGE_INTERACTION_ERROR: 'page-interaction.error',
-  DOM_CHANGED: 'dom.changed',
 } as const;
 
-export const DISPATCHER_SYSTEM_INSTRUCTION =
-  'Stateless WebMCP tool call builder. Return ONLY a raw JSON object matching RESPONSE_SCHEMA: {"tool":"<name>","args":{...}}. Select the single best tool from AVAILABLE_TOOLS for PURPOSE using CONTEXT. Include ONLY args explicitly present in CONTEXT (clean strings without trailing punctuation; map upper-bound budget to maxPrice and lower-bound budget to minPrice); omit unknown optional fields and never invent URLs or default numbers (e.g. 0, 1000000).';
+export const DISPATCHER_USER_DATA_TOOL_NAMES = USER_DATA_TOOL_NAMES;
 
-export const PAGE_NAVIGATION_TOOL_NAMES = [
-  'search',
-  'navigate',
-  'open_tab',
-  'back',
-  'forward',
-  'reload',
-  'focus',
+export const DISPATCHER_TOOL_NAMES = [...USER_DATA_TOOL_NAMES] as const;
+
+export const DISPATCHER_ZERO_ARG_FAST_PATH_TOOLS = [
+  'get_requirements',
+  'build_user_report',
 ] as const;
+
+export const DISPATCHER_QUERY_FAST_PATH_TOOLS = [
+  'query_advisor_knowledge',
+  'query_properties',
+  'query_appointments',
+  'query_favorite_pages',
+] as const;
+
+export const DISPATCHER_PERSISTENCE_TOOLS = [
+  'save_requirements',
+] as const;
+
+export const DISPATCHER_ENUMS = {
+  DispatcherToolName: DISPATCHER_TOOL_NAMES,
+  OperationType: ['buy', 'rent', 'new_build', 'investment'],
+  BuildingType: ['new_build', 'resale', 'indifferent'],
+  PropertyStatus: ['seen', 'favorite', 'comparing', 'visited', 'discarded', 'all'],
+  AppointmentStatus: ['scheduled', 'completed', 'cancelled', 'all'],
+  FavoritePageCategory: ['portal', 'search', 'listing', 'guide', 'other'],
+} as const;
 
 export const DEFAULT_DISPATCHER_BODY = {
   llmSessionReady: false,
-  llmSessionCreationId: 0,
-  llmInferEventId: 0,
-  pendingLlmInferPayload: null,
   activeDispatch: null,
   activeToolCall: null,
-  awaitingPageInspectForNav: null,
-  lastHandledNavSignature: '',
-  storeDispatchEventId: 0,
+  pendingDispatchQueue: [],
+  pendingLlmInferPayload: null,
+  llmInferEventId: 0,
+  llmCancelEventId: 0,
   pendingStoreDispatch: null,
-  completedEventId: 0,
+  storeDispatchEventId: 0,
   pendingCompletedResult: null,
-  failedEventId: 0,
+  completedEventId: 0,
   pendingFailedResult: null,
-  pageChangedEventId: 0,
-  pendingPageChangedResult: null,
+  failedEventId: 0,
 } as const;

@@ -10,6 +10,7 @@ import {
   FirebaseAiInferenceMode,
   FirebaseAiInferenceSource,
   FirebaseAiStatus,
+  FirebaseAiThinkingLevel,
 } from './constants.mts';
 
 export const firebaseOptionsSchema = z.object({
@@ -77,6 +78,7 @@ export const inferPayloadSchema = z.object({
   temperature: z.number().min(0).max(2).optional(),
   topK: z.number().int().positive().optional(),
   topP: z.number().min(0).max(1).optional(),
+  thinkingLevel: z.nativeEnum(FirebaseAiThinkingLevel).optional(),
   maxOutputTokens: z.number().int().positive().optional(),
   responseJsonSchema: z.record(z.string(), z.unknown()).optional(),
   tools: z.array(firebaseAiToolDeclarationSchema).optional(),

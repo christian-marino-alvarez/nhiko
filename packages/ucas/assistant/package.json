@@ -19,6 +19,7 @@
     "@nhiko/uca-dispatcher": "*",
     "@nhiko/uca-hearing": "*",
     "@nhiko/uca-llm": "*",
+    "@nhiko/uca-navigation": "*",
     "@nhiko/uca-voice": "*",
     "zod": "*"
   }

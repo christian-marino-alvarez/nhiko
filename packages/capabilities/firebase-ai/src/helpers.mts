@@ -2,6 +2,7 @@ import {
   FunctionCallingMode,
   InferenceMode,
   SchemaType,
+  ThinkingLevel,
   type Content,
   type FunctionDeclaration,
   type GenerationConfig,
@@ -333,15 +334,22 @@ export function buildGenerativeModelParams(options: {
   const mode = resolveInferenceMode(payload.mode, defaultMode);
   const language = normalizeFirebaseLanguage(payload.language ?? defaultLanguage);
 
+  const isGemini3Model = /^gemini-3/i.test(selectedModel);
   const generationConfig: GenerationConfig = {
-    temperature: payload.temperature ?? DEFAULT_FIREBASE_AI_TEMPERATURE,
     maxOutputTokens: payload.maxOutputTokens ?? DEFAULT_FIREBASE_AI_MAX_OUTPUT_TOKENS,
   };
-  if (payload.topK !== undefined) {
-    generationConfig.topK = payload.topK;
-  }
-  if (payload.topP !== undefined) {
-    generationConfig.topP = payload.topP;
+  if (!isGemini3Model) {
+    generationConfig.temperature = payload.temperature ?? DEFAULT_FIREBASE_AI_TEMPERATURE;
+    if (payload.topK !== undefined) {
+      generationConfig.topK = payload.topK;
+    }
+    if (payload.topP !== undefined) {
+      generationConfig.topP = payload.topP;
+    }
+  } else if (payload.thinkingLevel) {
+    generationConfig.thinkingConfig = {
+      thinkingLevel: ThinkingLevel[payload.thinkingLevel],
+    };
   }
   if (!hasTools && payload.responseJsonSchema) {
     generationConfig.responseMimeType = 'application/json';

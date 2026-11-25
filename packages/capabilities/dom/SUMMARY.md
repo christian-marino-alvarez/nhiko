@@ -6,7 +6,7 @@
 - **Source Files**: `src/base.mts`, `src/schema.mts`, `src/types.mts`, `src/constants.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`, `src/shard/index.mts`
 - **Scopes**: Engine / Offscreen / Pages / Shard (`./engine`, `./engine/offscreen`, `./pages`, `./shard`, `./constants`, `./types`, `./schema`)
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.3`, `@nhiko/capability-communication@*`, `zod@*`
-- **AIM**: Capability terminal pura para interactuar directamente con los elementos y contenido del DOM de la página web activa (clic, rellenar inputs, seleccionar opciones, filtrar, scroll e inspeccionar), inervada y gobernada por `@nhiko/uca-page-interaction`
+- **AIM**: Capability terminal pura para interactuar directamente con los elementos y contenido del DOM de la página web activa (clic, rellenar inputs, seleccionar opciones, filtrar, scroll e inspeccionar).
 
 ## Signal Contract (`SignalType`)
 ### Inputs:
@@ -42,7 +42,7 @@
   - `specs`: Características técnicas, precios, superficies, dormitorios y calidades inmobiliarias (`dl/dt/dd`, listas de características/calidades y resúmenes con cifras reales, incluido en `buildDomCatalogSignature` y `formatPageCatalogForPrompt`).
   - `listings`: Listados, filas tabulares y tarjetas de viviendas/tipologías visibles deduplicadas con título, precio y detalles.
   - `actions`: Array estructurado de objetos `PageActionItem` listos para ejecución técnica.
-- **Extracción Estrictamente Bajo Demanda y Dominio DOM (`DOMParser`)**: `EngineDom` y `ShardDom` NO auto-inspeccionan en cada carga de página ni con `MutationObserver`. El parseo se ejecuta únicamente (1) ante petición explícita `dom.inspect` / `inspect_page` (`trigger: 'inspect'`), o (2) tras acciones del dominio DOM (`click`, `fill`, `select`, `filter`, `scroll`) que permanezcan en la misma URL con `tab.status === 'complete'` (`inspectSamePageAfterDomAction`, `trigger: 'dom-action'`); si la acción inició una navegación de pestaña, cede el control al dominio `Navigation` (`navigation.changed`).
+- **Extracción Estrictamente Bajo Demanda y Dominio DOM (`DOMParser`)**: `EngineDom` y `ShardDom` NO auto-inspeccionan en cada carga de página ni con `MutationObserver`. El parseo se ejecuta únicamente (1) ante petición explícita `dom.inspect` / `inspect_page` (`trigger: 'inspect'`), o (2) tras acciones del dominio DOM (`click`, `fill`, `select`, `filter`, `scroll`) que permanezcan en la misma URL con `tab.status === 'complete'` (`inspectSamePageAfterDomAction`, `trigger: 'dom-action'`); si la acción inició una navegación de pestaña, cede el control al dominio `Navigation`.
 - Exporta `sanitizeNonTrackingUrl(rawHref)` y `formatPageCatalogForPrompt(catalog)`: en `extractDomCatalogInPage()`, el `href` de los `<a>` solo se evalúa localmente para descartar enlaces no-HTTP o de tracking/publicidad (`/aclk`, `/aclick`, `/pagead/`, `/l.php`, `googleadservices.com`, `doubleclick.net`, etc.), eliminando `<cite>` y URLs incrustadas del texto y emitiendo `links` y `menu` exclusivamente con `{ text }` (cero `href`). `formatPageCatalogForPrompt` serializa `Filtros`, `Formularios`, `Entidades agrupadas` (`#1..#6`) y `Enlaces visibles (click_element)` sin URLs ni dominios por enlace.
 
 ## Tool Ownership & Canonical Tools Catalog (`DEFAULT_DOM_TOOLS`)

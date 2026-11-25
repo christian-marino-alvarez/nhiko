@@ -6,6 +6,87 @@ import type {
 
 export const USER_DATA_UCA_ID = 'user-data';
 
+export const SignalType = {
+  SAVE_REQUIREMENTS: 'user-data.save-requirements',
+  SAVE_USER_DATA: 'user-data.save-user-data',
+  GET_REQUIREMENTS: 'user-data.get-requirements',
+  SAVE_PROPERTY: 'user-data.save-property',
+  INGEST_LISTINGS: 'user-data.ingest-listings',
+  QUERY_PROPERTIES: 'user-data.query-properties',
+  SAVE_APPOINTMENT: 'user-data.save-appointment',
+  QUERY_APPOINTMENTS: 'user-data.query-appointments',
+  SAVE_FAVORITE_PAGE: 'user-data.save-favorite-page',
+  QUERY_FAVORITE_PAGES: 'user-data.query-favorite-pages',
+  BUILD_REPORT: 'user-data.build-report',
+  QUERY_ADVISOR_KNOWLEDGE: 'user-data.query-advisor-knowledge',
+  SAVE_ADVISOR_KNOWLEDGE: 'user-data.save-advisor-knowledge',
+  CALL: 'user-data.call',
+  DISPATCH: 'user-data.dispatch',
+  CANCEL: 'user-data.cancel',
+
+  RESULT: 'user-data.result',
+  SNAPSHOT: 'user-data.snapshot',
+  COMPLETED: 'user-data.completed',
+  FAILED: 'user-data.failed',
+  ERROR: 'user-data.error',
+} as const;
+
+export const DataType = {
+  BODY: 'user-data.body',
+  SAVE_REQUIREMENTS_PAYLOAD: 'user-data.save-requirements.payload',
+  SAVE_USER_DATA_PAYLOAD: 'user-data.save-user-data.payload',
+  GET_REQUIREMENTS_PAYLOAD: 'user-data.get-requirements.payload',
+  SAVE_PROPERTY_PAYLOAD: 'user-data.save-property.payload',
+  INGEST_LISTINGS_PAYLOAD: 'user-data.ingest-listings.payload',
+  QUERY_PROPERTIES_PAYLOAD: 'user-data.query-properties.payload',
+  SAVE_APPOINTMENT_PAYLOAD: 'user-data.save-appointment.payload',
+  QUERY_APPOINTMENTS_PAYLOAD: 'user-data.query-appointments.payload',
+  SAVE_FAVORITE_PAGE_PAYLOAD: 'user-data.save-favorite-page.payload',
+  QUERY_FAVORITE_PAGES_PAYLOAD: 'user-data.query-favorite-pages.payload',
+  BUILD_REPORT_PAYLOAD: 'user-data.build-report.payload',
+  QUERY_ADVISOR_KNOWLEDGE_PAYLOAD: 'user-data.query-advisor-knowledge.payload',
+  SAVE_ADVISOR_KNOWLEDGE_PAYLOAD: 'user-data.save-advisor-knowledge.payload',
+  CALL_PAYLOAD: 'user-data.call.payload',
+  DISPATCH_PAYLOAD: 'user-data.dispatch.payload',
+  CANCEL_PAYLOAD: 'user-data.cancel.payload',
+
+  RESULT_PAYLOAD: 'user-data.result.payload',
+  SNAPSHOT_PAYLOAD: 'user-data.snapshot.payload',
+  COMPLETED_RESULT: 'user-data.completed.result',
+  FAILED_RESULT: 'user-data.failed.result',
+  ERROR_PAYLOAD: 'user-data.error.payload',
+} as const;
+
+export const DEFAULT_USER_DATA_LANGUAGE = 'es';
+export const MAX_USER_DATA_DISPATCH_QUEUE = 6;
+
+export const USER_DATA_TOOL_NAMES = [
+  'save_requirements',
+  'save_user_data',
+  'get_requirements',
+  'save_property',
+  'query_properties',
+  'save_appointment',
+  'query_appointments',
+  'save_favorite_page',
+  'query_favorite_pages',
+  'build_user_report',
+  'query_advisor_knowledge',
+  'save_advisor_knowledge',
+] as const;
+
+export const USER_DATA_ZERO_ARG_FAST_PATH_TOOLS = ['get_requirements'] as const;
+
+export const USER_DATA_ENUMS = {
+  UserDataToolName: USER_DATA_TOOL_NAMES,
+} as const;
+
+export const USER_DATA_STORAGE_EVENTS = {
+  USER_DATA_CALL: 'user-data.call',
+  USER_DATA_RESULT: 'user-data.result',
+  USER_DATA_ERROR: 'user-data.error',
+} as const;
+
 export const USER_DATA_REQUIREMENTS_KEY = 'nhiko:user-data:requirements';
 export const USER_DATA_PROFILE_KEY = 'nhiko:user-data:profile';
 export const USER_DATA_PROPERTIES_INDEX_KEY = 'nhiko:user-data:properties:index';
@@ -34,6 +115,19 @@ export const DEFAULT_USER_DATA_BODY: UserDataBody = {
   lastError: undefined,
   errorEventId: 0,
   lastProcessedCallId: undefined,
+  llmSessionReady: false,
+  llmInferEventId: 0,
+  llmCancelEventId: 0,
+  pendingLlmInferPayload: null,
+  activeDispatch: null,
+  activeToolCall: null,
+  pendingDispatchQueue: [],
+  storeDispatchEventId: 0,
+  pendingStoreDispatch: null,
+  completedEventId: 0,
+  pendingCompletedResult: null,
+  failedEventId: 0,
+  pendingFailedResult: null,
 };
 
 export const DEFAULT_ADVISOR_KNOWLEDGE: readonly AdvisorKnowledgeEntry[] = [
@@ -316,10 +410,16 @@ export const DEFAULT_USER_DATA_TOOLS: Record<string, readonly UserDataToolDefini
             type: 'number',
             description: 'Maximum price / budget ceiling in EUR',
           },
-          minRooms: { type: 'number', description: 'Minimum number of bedrooms' },
+          minRooms: {
+            type: 'number',
+            description: 'Minimum number of bedrooms / rooms (habitaciones / dormitorios)',
+          },
           minBathrooms: { type: 'number', description: 'Minimum number of bathrooms' },
           minAreaM2: { type: 'number', description: 'Minimum surface area in square meters (m²)' },
-          minFloor: { type: 'number' },
+          minFloor: {
+            type: 'number',
+            description: 'Minimum building floor / story level (planta); ONLY if floor level is explicitly stated, never for bedrooms',
+          },
           mustHave: { type: 'array', items: { type: 'string' } },
           dealBreakers: { type: 'array', items: { type: 'string' } },
           lifestyleNotes: { type: 'string' },
@@ -547,10 +647,16 @@ export const DEFAULT_USER_DATA_TOOLS: Record<string, readonly UserDataToolDefini
             type: 'number',
             description: 'Maximum price / budget ceiling in EUR',
           },
-          minRooms: { type: 'number', description: 'Minimum number of bedrooms' },
+          minRooms: {
+            type: 'number',
+            description: 'Minimum number of bedrooms / rooms (habitaciones / dormitorios)',
+          },
           minBathrooms: { type: 'number', description: 'Minimum number of bathrooms' },
           minAreaM2: { type: 'number', description: 'Minimum surface area in square meters (m²)' },
-          minFloor: { type: 'number' },
+          minFloor: {
+            type: 'number',
+            description: 'Minimum building floor / story level (planta); ONLY if floor level is explicitly stated, never for bedrooms',
+          },
           mustHave: { type: 'array', items: { type: 'string' } },
           dealBreakers: { type: 'array', items: { type: 'string' } },
           lifestyleNotes: { type: 'string' },

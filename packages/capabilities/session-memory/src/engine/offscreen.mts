@@ -21,6 +21,7 @@ import {
   buildExploreRotationSeedPrompts,
   buildExtractiveFallbackSummary,
   buildQuotaSummarizeTranscript,
+  normalizeLegacySessionMemoryPayload,
   persistedSessionMemorySchema,
   resolveSetupCompletionSummary,
   sessionMemoryHydratePayloadSchema,
@@ -231,7 +232,9 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
     void this.readStorageKey(storageKey)
       .then((rawValue) => {
         if (rawValue !== undefined) {
-          const validated = persistedSessionMemorySchema.safeParse(rawValue);
+          const validated = persistedSessionMemorySchema.safeParse(
+            normalizeLegacySessionMemoryPayload(rawValue),
+          );
           if (validated.success) {
             const data = validated.data;
             const dialogs = data.dialogs.slice(-DEFAULT_MAX_PERSISTED_TURNS);
@@ -240,7 +243,7 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
             if (summary || dialogs.length > 0 || workflow) {
               const workflowCurrent =
                 typeof workflow?.current === 'string' &&
-                (workflow.current === 'speech' ||
+                (workflow.current === 'onboarding' ||
                   workflow.current === 'navigate' ||
                   workflow.current === 'interaction' ||
                   workflow.current === 'analyze' ||

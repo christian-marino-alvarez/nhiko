@@ -3,7 +3,6 @@ import { OffscreenBrowser } from '@nhiko/capability-browser/engine/offscreen';
 import { EngineTelemetry } from '@nhiko/capability-telemetry/engine';
 import { OffscreenMedia } from '@nhiko/capability-media/engine/offscreen';
 import { OffscreenAssistantUca } from '@nhiko/uca-assistant/engine/offscreen';
-import { OffscreenNavigationUca } from '@nhiko/uca-navigation/engine/offscreen';
 
 console.log('[Nhiko:Offscreen] Offscreen runtime document initialized');
 
@@ -21,10 +20,6 @@ offscreenBrowser.innervate(bus);
 const offscreenMedia = new OffscreenMedia();
 offscreenMedia.innervate(bus);
 
-// OffscreenAssistantUca mantiene exclusivamente la sesión conversacional limpia
+// OffscreenAssistantUca innerva OffscreenNavigationUca y OffscreenDispatcherUca
 const offscreenAssistant = new OffscreenAssistantUca();
 offscreenAssistant.innervate(bus);
-
-// OffscreenNavigationUca mantiene sincronizado el espejo ligero del objeto NavigationSession (cero LLM)
-const offscreenNavigation = new OffscreenNavigationUca();
-offscreenNavigation.innervate(bus);

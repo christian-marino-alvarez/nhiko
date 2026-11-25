@@ -1,67 +1,54 @@
 import { z } from 'zod';
 import {
+  formatEnumsForPrompt,
   formatJsonSchemaTemplateForPrompt,
   formatZodSchemaDescriptionsForPrompt,
   workflowStateSchema,
   workflowToolDescriptorSchema,
 } from '@nhiko/capability-workflow/schema';
-import { PAGE_NAVIGATION_TOOL_NAMES } from './constants.mjs';
+import { DEFAULT_USER_DATA_TOOLS } from '@nhiko/uca-user-data/constants';
+import {
+  sanitizeGroundedSaveRequirementsArgs,
+  summarizeUserDataResultPayload,
+} from '@nhiko/uca-user-data/schema';
+import {
+  DISPATCHER_DEFAULT_LANGUAGE,
+  DISPATCHER_ENUMS,
+  DISPATCHER_PERSISTENCE_TOOLS,
+  DISPATCHER_QUERY_FAST_PATH_TOOLS,
+  DISPATCHER_STORAGE_EVENTS,
+  DISPATCHER_TOOL_NAMES,
+  DISPATCHER_USER_DATA_TOOL_NAMES,
+  DISPATCHER_ZERO_ARG_FAST_PATH_TOOLS,
+} from './constants.mjs';
 
-export const dispatcherToolCallResponseSchema = z
-  .object({
-    tool: z
-      .string()
-      .describe('Exact tool name from AVAILABLE_TOOLS that satisfies PURPOSE.'),
-    args: z
-      .record(z.string(), z.unknown())
-      .describe(
-        'Arguments for the chosen tool matching its args template. Include ONLY values explicitly present in CONTEXT; omit unstated optional fields.',
-      ),
-  })
-  .describe('Raw JSON object (no markdown fences) for a single WebMCP tool call.');
-
-export const DISPATCHER_RESPONSE_SCHEMA_PROMPT_BLOCK =
-  formatZodSchemaDescriptionsForPrompt(
-    dispatcherToolCallResponseSchema,
-    'RESPONSE_SCHEMA',
-  );
-
-export const dispatcherContextBundleSchema = z.object({
-  context: z.record(z.string(), z.unknown()),
-  state: workflowStateSchema,
-  tools: z.array(workflowToolDescriptorSchema).min(1),
-});
+export const dispatcherToolNameSchema = z
+  .enum(DISPATCHER_TOOL_NAMES)
+  .describe('Canonical UserData tool from ENUMS.DispatcherToolName.');
 
 export const dispatcherDispatchPayloadSchema = z.object({
   requestId: z.string().optional(),
   language: z.string().optional(),
   purpose: z.string().min(1),
-  context: dispatcherContextBundleSchema,
+  context: z.object({
+    context: z.record(z.string(), z.unknown()),
+    state: workflowStateSchema,
+    tools: z.array(workflowToolDescriptorSchema),
+  }),
 });
 
 export const dispatcherCancelPayloadSchema = z
   .object({
     reason: z.string().optional(),
+    preservePersistence: z.boolean().optional(),
   })
   .optional();
-
-export const dispatcherActiveCallSchema = z.object({
-  callId: z.string(),
-  requestId: z.string().optional(),
-  purpose: z.string(),
-  tool: z.string(),
-  targetEvent: z.string(),
-  args: z.record(z.string(), z.unknown()),
-  state: workflowStateSchema,
-  expectsNavigationLoad: z.boolean(),
-  startedAt: z.number(),
-});
 
 export const dispatcherCompletedResultSchema = z.object({
   callId: z.string(),
   requestId: z.string().optional(),
   purpose: z.string(),
-  tool: z.string(),
+  tool: dispatcherToolNameSchema,
   targetEvent: z.string(),
   args: z.record(z.string(), z.unknown()),
   state: workflowStateSchema,
@@ -81,49 +68,154 @@ export const dispatcherFailedResultSchema = z.object({
   timestamp: z.number(),
 });
 
-export const dispatcherPageChangedResultSchema = z.object({
-  title: z.string(),
-  eventType: z.string().optional(),
-  catalog: z.record(z.string(), z.unknown()).optional(),
-  summary: z.string(),
-  timestamp: z.number(),
-});
+export const dispatcherToolCallResponseSchema = z
+  .object({
+    tool: dispatcherToolNameSchema,
+    args: z
+      .record(z.string(), z.unknown())
+      .describe(
+        'Arguments matching TOOLS[tool].args grounded strictly in [DISPATCHER_REQUEST]; omit unstated optional fields.',
+      ),
+  })
+  .describe('Raw JSON object matching RESPONSE_SCHEMA.');
 
-export const dispatcherStoreCommandSchema = z.object({
-  event: z.string(),
-  value: z.record(z.string(), z.unknown()),
-});
+export const dispatcherRulesSchema = z
+  .object({
+    role: z
+      .string()
+      .describe(
+        'Stateless WebMCP tool executor structuring real-estate user-data persistence and query calls.',
+      ),
+    objective: z
+      .string()
+      .describe(
+        'Select the single best tool in RESPONSE_SCHEMA from ENUMS.DispatcherToolName and TOOLS to satisfy [DISPATCHER_REQUEST].',
+      ),
+    rules: z
+      .string()
+      .describe(
+        '1. Return ONLY a raw JSON object matching RESPONSE_SCHEMA. 2. Select ONLY keys authorized in TOOLS matching their args template. 3. For save_requirements, extract ONLY new or updated values stated in userMessage (use previousAssistantQuestion strictly to identify which field a bare value in userMessage answers; NEVER copy or overwrite numbers from assistantSpeech or previousAssistantQuestion when userMessage is a pure confirmation); map upper-bound budget to maxPrice and lower-bound budget to minPrice, keep canonical English enums, and never store declining or empty replies in lifestyleNotes, mustHave, or dealBreakers.',
+      ),
+    grounding: z
+      .string()
+      .describe(
+        'Ground all extracted criteria, contact details, properties, and appointments strictly in [DISPATCHER_REQUEST] without inventing values or URLs.',
+      ),
+    limits: z
+      .string()
+      .describe(
+        'User-data storage and query domain only. Never invent unstated defaults.',
+      ),
+  })
+  .describe('Stateless Dispatcher role, grounding, and execution constraints.');
 
-export const dispatcherBodySchema = z.object({
-  llmSessionReady: z.boolean(),
-  llmSessionCreationId: z.number().int(),
-  llmInferEventId: z.number().int(),
-  pendingLlmInferPayload: z.record(z.string(), z.unknown()).nullable(),
-  activeDispatch: dispatcherDispatchPayloadSchema.nullable(),
-  activeToolCall: dispatcherActiveCallSchema.nullable(),
-  awaitingPageInspectForNav: z
-    .object({
-      title: z.string(),
-      eventType: z.string().optional(),
-      fromActiveCall: dispatcherActiveCallSchema.nullable(),
-    })
-    .nullable(),
-  lastHandledNavSignature: z.string(),
-  storeDispatchEventId: z.number().int(),
-  pendingStoreDispatch: dispatcherStoreCommandSchema.nullable(),
-  completedEventId: z.number().int(),
-  pendingCompletedResult: dispatcherCompletedResultSchema.nullable(),
-  failedEventId: z.number().int(),
-  pendingFailedResult: dispatcherFailedResultSchema.nullable(),
-  pageChangedEventId: z.number().int(),
-  pendingPageChangedResult: dispatcherPageChangedResultSchema.nullable(),
-});
+export const dispatcherInputPromptSchema = z
+  .object({
+    purpose: z.string().describe('Requested tool name or execution goal from Assistant.'),
+    previousAssistantQuestion: z
+      .string()
+      .optional()
+      .describe('Immediate prior question asked by Assistant to disambiguate short user replies.'),
+    userMessage: z
+      .string()
+      .optional()
+      .describe('Literal user utterance driving this tool call.'),
+    assistantSpeech: z
+      .string()
+      .optional()
+      .describe('Current turn confirmation spoken by Assistant clarifying resolved user facts.'),
+    missing: z
+      .array(z.string())
+      .optional()
+      .describe('MinimumRequirement keys still missing prior to this turn.'),
+    activePageTitle: z
+      .string()
+      .optional()
+      .describe('Title of the currently loaded web page when available.'),
+  })
+  .describe('[DISPATCHER_REQUEST] runtime payload for stateless tool execution.');
 
-export function isNavigationLoadTool(toolName: string): boolean {
-  return (PAGE_NAVIGATION_TOOL_NAMES as readonly string[]).includes(toolName);
+export const DISPATCHER_RULES_PROMPT_BLOCK: string = formatZodSchemaDescriptionsForPrompt(
+  dispatcherRulesSchema,
+  'DISPATCHER_RULES',
+  DISPATCHER_ENUMS,
+);
+
+export const DISPATCHER_ENUMS_PROMPT_BLOCK: string = formatEnumsForPrompt(
+  DISPATCHER_ENUMS,
+  'ENUMS',
+);
+
+export const DISPATCHER_INPUT_SCHEMA_PROMPT_BLOCK: string = formatZodSchemaDescriptionsForPrompt(
+  dispatcherInputPromptSchema,
+  'DISPATCHER_INPUT_SCHEMA',
+  DISPATCHER_ENUMS,
+);
+
+export const DISPATCHER_RESPONSE_SCHEMA_PROMPT_BLOCK: string = formatZodSchemaDescriptionsForPrompt(
+  dispatcherToolCallResponseSchema,
+  'RESPONSE_SCHEMA',
+  DISPATCHER_ENUMS,
+);
+
+const USER_DATA_TOOL_NAME_SET = new Set<string>(DISPATCHER_USER_DATA_TOOL_NAMES);
+const PERSISTENCE_TOOL_SET = new Set<string>(DISPATCHER_PERSISTENCE_TOOLS);
+
+const DISPATCHER_OMITTED_CONTEXT_KEYS = new Set([
+  'input',
+  'output',
+  'state',
+  'savedStorageAvailable',
+  'savedStorageHint',
+  'savedRequirements',
+  'requirements',
+]);
+
+function resolveDispatcherLanguageKey(language?: string): 'es' | 'en' {
+  const base = (language ?? DISPATCHER_DEFAULT_LANGUAGE).split('-')[0]?.toLowerCase() ?? 'es';
+  return base === 'en' ? 'en' : 'es';
 }
 
-function resolveTargetToolsForPurpose(
+export function isUserDataTool(toolName: string): boolean {
+  return USER_DATA_TOOL_NAME_SET.has(toolName.trim());
+}
+
+export function isPersistenceTool(toolName?: string | null): boolean {
+  return Boolean(toolName && PERSISTENCE_TOOL_SET.has(toolName.trim()));
+}
+
+export function resolveDispatcherTargetEvent(_toolName: string): string {
+  return DISPATCHER_STORAGE_EVENTS.USER_DATA_CALL;
+}
+
+export function resolveDispatcherTools(
+  incomingTools?: ReadonlyArray<z.infer<typeof workflowToolDescriptorSchema>>,
+  language?: string,
+): Array<z.infer<typeof workflowToolDescriptorSchema>> {
+  const filtered = (incomingTools ?? []).filter(
+    (tool) =>
+      USER_DATA_TOOL_NAME_SET.has(tool.name) &&
+      tool.targetEvent === DISPATCHER_STORAGE_EVENTS.USER_DATA_CALL,
+  );
+  let resolved = filtered;
+
+  if (resolved.length === 0) {
+    const lang = resolveDispatcherLanguageKey(language);
+    const userCatalog = DEFAULT_USER_DATA_TOOLS[lang] ?? DEFAULT_USER_DATA_TOOLS.es ?? [];
+    resolved = userCatalog
+      .filter((tool) => USER_DATA_TOOL_NAME_SET.has(tool.name))
+      .map((tool) => ({
+        name: tool.name,
+        targetEvent: DISPATCHER_STORAGE_EVENTS.USER_DATA_CALL,
+        description: tool.description,
+        inputSchema: { ...(tool.inputSchema as Record<string, unknown>) },
+      }));
+  }
+
+  return resolved;
+}
+
+export function resolveScopedDispatcherTools(
   tools: ReadonlyArray<z.infer<typeof workflowToolDescriptorSchema>>,
   purpose?: string,
 ): ReadonlyArray<z.infer<typeof workflowToolDescriptorSchema>> {
@@ -134,11 +226,41 @@ function resolveTargetToolsForPurpose(
   return exactMatch ? [exactMatch] : tools;
 }
 
+export function buildDispatcherToolsPromptBlock(
+  tools: ReadonlyArray<z.infer<typeof workflowToolDescriptorSchema>>,
+): string {
+  const catalog: Record<string, { description: string; args: unknown }> = {};
+  for (const tool of tools) {
+    const rawSchema = (tool.inputSchema ?? {}) as Record<string, unknown>;
+    const hasProps =
+      rawSchema.properties &&
+      typeof rawSchema.properties === 'object' &&
+      Object.keys(rawSchema.properties as Record<string, unknown>).length > 0;
+    catalog[tool.name] = {
+      description: tool.description,
+      args: hasProps ? formatJsonSchemaTemplateForPrompt(rawSchema, DISPATCHER_ENUMS) : {},
+    };
+  }
+  return `TOOLS (Authorized tools and args for this request):\n${JSON.stringify(catalog, null, 2)}`;
+}
+
+export function buildDispatcherSystemInstruction(
+  scopedTools: ReadonlyArray<z.infer<typeof workflowToolDescriptorSchema>>,
+): string {
+  return [
+    DISPATCHER_RULES_PROMPT_BLOCK,
+    DISPATCHER_ENUMS_PROMPT_BLOCK,
+    buildDispatcherToolsPromptBlock(scopedTools),
+    DISPATCHER_INPUT_SCHEMA_PROMPT_BLOCK,
+    DISPATCHER_RESPONSE_SCHEMA_PROMPT_BLOCK,
+  ].join('\n\n');
+}
+
 export function buildDispatcherToolCallJsonSchema(
   tools: ReadonlyArray<z.infer<typeof workflowToolDescriptorSchema>>,
   purpose?: string,
 ): Record<string, unknown> {
-  const scopedTools = resolveTargetToolsForPurpose(tools, purpose);
+  const scopedTools = resolveScopedDispatcherTools(tools, purpose);
   const toolNames = scopedTools.map((tool) => tool.name);
   const mergedProperties: Record<string, unknown> = {};
 
@@ -169,77 +291,79 @@ export function buildDispatcherToolCallJsonSchema(
   };
 }
 
-const DISPATCHER_OMITTED_INPUT_KEYS = new Set([
-  'savedStorageAvailable',
-  'savedStorageHint',
-  'savedRequirements',
-  'requirements',
-]);
-
-export function buildDispatcherInferencePrompt(
+export function resolveDeterministicFastPath(
   payload: z.infer<typeof dispatcherDispatchPayloadSchema>,
-): string {
-  const scopedTools = resolveTargetToolsForPurpose(payload.context.tools, payload.purpose);
-  const toolsTemplate: Record<string, unknown> = {};
-  for (const tool of scopedTools) {
-    const rawSchema = (tool.inputSchema ?? {}) as Record<string, unknown>;
-    const hasProps =
-      rawSchema.properties &&
-      typeof rawSchema.properties === 'object' &&
-      Object.keys(rawSchema.properties as Record<string, unknown>).length > 0;
-    toolsTemplate[tool.name] = {
-      description: tool.description,
-      args: hasProps ? formatJsonSchemaTemplateForPrompt(rawSchema) : {},
-    };
-  }
+): { toolName: z.infer<typeof dispatcherToolNameSchema>; args: Record<string, unknown> } | null {
+  const purpose = payload.purpose.trim();
+  const validated = dispatcherToolNameSchema.safeParse(purpose);
+  let resolved: {
+    toolName: z.infer<typeof dispatcherToolNameSchema>;
+    args: Record<string, unknown>;
+  } | null = null;
 
-  const state = payload.context.state;
-  const compactContext: Record<string, unknown> = {
-    state: state.current,
-  };
-  const filteredInput: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(state.input)) {
-    if (!DISPATCHER_OMITTED_INPUT_KEYS.has(key) && value !== undefined && value !== null) {
-      filteredInput[key] = value;
-    }
-  }
-  if (Object.keys(filteredInput).length > 0) {
-    compactContext.input = filteredInput;
-  }
-  if (Object.keys(state.output).length > 0) {
-    compactContext.output = state.output;
-  }
-  for (const [key, value] of Object.entries(payload.context.context)) {
-    if (
-      key !== 'input' &&
-      key !== 'output' &&
-      key !== 'state' &&
-      !DISPATCHER_OMITTED_INPUT_KEYS.has(key) &&
-      value !== undefined &&
-      value !== null &&
-      (typeof value !== 'object' || Object.keys(value as Record<string, unknown>).length > 0)
-    ) {
-      compactContext[key] = value;
+  if (validated.success) {
+    const toolName = validated.data;
+    const rawUserMessage = payload.context.context.userMessage;
+    const userQuery = typeof rawUserMessage === 'string' ? rawUserMessage.trim() : '';
+
+    if ((DISPATCHER_ZERO_ARG_FAST_PATH_TOOLS as readonly string[]).includes(toolName)) {
+      resolved = { toolName, args: {} };
+    } else if ((DISPATCHER_QUERY_FAST_PATH_TOOLS as readonly string[]).includes(toolName)) {
+      resolved = {
+        toolName,
+        args: userQuery.length > 0 ? { query: userQuery } : {},
+      };
     }
   }
 
-  return [
-    DISPATCHER_RESPONSE_SCHEMA_PROMPT_BLOCK,
-    `AVAILABLE_TOOLS:\n${JSON.stringify(toolsTemplate, null, 2)}`,
-    `CONTEXT: ${JSON.stringify(compactContext)}`,
-    `PURPOSE: ${payload.purpose}`,
-  ].join('\n\n');
+  return resolved;
 }
 
-export function parseSelectedToolCall(
+export function buildDispatcherTurnPrompt(
+  payload: z.infer<typeof dispatcherDispatchPayloadSchema>,
+): string {
+  const extraContext: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(payload.context.context)) {
+    if (
+      !DISPATCHER_OMITTED_CONTEXT_KEYS.has(key) &&
+      value !== undefined &&
+      value !== null &&
+      (typeof value !== 'object' ||
+        (Array.isArray(value)
+          ? value.length > 0
+          : Object.keys(value as Record<string, unknown>).length > 0))
+    ) {
+      extraContext[key] = value;
+    }
+  }
+
+  const compactRequest: Record<string, unknown> = {
+    purpose: payload.purpose,
+    ...extraContext,
+  };
+
+  return `[DISPATCHER_REQUEST]: ${JSON.stringify(compactRequest)}`;
+}
+
+export function buildDispatcherGroundingText(
+  payload?: z.infer<typeof dispatcherDispatchPayloadSchema> | null,
+): string {
+  const rawUserMessage = payload?.context.context.userMessage;
+  return typeof rawUserMessage === 'string' ? rawUserMessage.trim() : '';
+}
+
+export function parseSelectedDispatcherToolCall(
   rawText: string,
   tools: ReadonlyArray<z.infer<typeof workflowToolDescriptorSchema>>,
+  groundingText?: string,
 ): {
   descriptor: z.infer<typeof workflowToolDescriptorSchema>;
+  toolName: z.infer<typeof dispatcherToolNameSchema>;
   args: Record<string, unknown>;
 } | null {
   let resolved: {
     descriptor: z.infer<typeof workflowToolDescriptorSchema>;
+    toolName: z.infer<typeof dispatcherToolNameSchema>;
     args: Record<string, unknown>;
   } | null = null;
 
@@ -256,8 +380,11 @@ export function parseSelectedToolCall(
         parameters?: Record<string, unknown>;
       };
       const candidateName = (parsed.tool ?? parsed.name ?? '').trim();
-      const descriptor = tools.find((item) => item.name === candidateName);
-      if (descriptor) {
+      const validatedToolName = dispatcherToolNameSchema.safeParse(candidateName);
+      const descriptor = validatedToolName.success
+        ? tools.find((item) => item.name === validatedToolName.data)
+        : undefined;
+      if (descriptor && validatedToolName.success) {
         const fallbackParams = parsed.parameters;
         const unwrappedParams =
           fallbackParams &&
@@ -275,11 +402,19 @@ export function parseSelectedToolCall(
         );
         const prunedArgs: Record<string, unknown> = {};
         for (const [key, val] of Object.entries(rawArgs)) {
-          if ((allowedProps.size === 0 || allowedProps.has(key)) && val !== undefined && val !== null) {
+          if (
+            (allowedProps.size === 0 || allowedProps.has(key)) &&
+            val !== undefined &&
+            val !== null
+          ) {
             prunedArgs[key] = val;
           }
         }
-        resolved = { descriptor, args: prunedArgs };
+        const sanitizedArgs =
+          validatedToolName.data === 'save_requirements'
+            ? sanitizeGroundedSaveRequirementsArgs(prunedArgs, groundingText)
+            : prunedArgs;
+        resolved = { descriptor, toolName: validatedToolName.data, args: sanitizedArgs };
       }
     }
   } catch {
@@ -289,81 +424,41 @@ export function parseSelectedToolCall(
   return resolved;
 }
 
-function stripUrlsFromText(text: string): string {
-  return text.replace(/https?:\/\/\S+/gi, '').replace(/\s+/g, ' ').trim();
-}
-
-function sanitizeListingItem(item: unknown): string {
-  let result: string;
-  if (typeof item === 'object' && item !== null) {
-    const clean: Record<string, unknown> = {};
-    for (const [key, val] of Object.entries(item as Record<string, unknown>)) {
-      if (key !== 'url' && key !== 'href' && key !== 'link' && val !== undefined && val !== null) {
-        clean[key] = typeof val === 'string' ? stripUrlsFromText(val) : val;
-      }
-    }
-    result = JSON.stringify(clean);
-  } else {
-    result = stripUrlsFromText(String(item ?? ''));
-  }
-  return result;
-}
-
-export function summarizeToolResultPayload(
+export function summarizeDispatcherResultPayload(
   tool: string,
   rawPayload: Record<string, unknown>,
 ): string {
-  const title = typeof rawPayload.title === 'string' ? stripUrlsFromText(rawPayload.title) : '';
-  const summaryField =
-    typeof rawPayload.summary === 'string'
-      ? stripUrlsFromText(rawPayload.summary)
-      : typeof rawPayload.message === 'string'
-        ? stripUrlsFromText(rawPayload.message)
-        : '';
-
-  const listings = Array.isArray(rawPayload.listings)
-    ? rawPayload.listings.slice(0, 6).map((item) => sanitizeListingItem(item)).join(' | ')
-    : '';
-  const links = Array.isArray(rawPayload.links)
-    ? rawPayload.links
-        .slice(0, 8)
-        .map((item) =>
-          typeof item === 'object' && item !== null && 'text' in item
-            ? String((item as { text?: unknown }).text ?? '')
-            : String(item ?? ''),
-        )
-        .filter(Boolean)
-        .join(', ')
-    : '';
-  const filters = Array.isArray(rawPayload.filters)
-    ? rawPayload.filters
-        .slice(0, 6)
-        .map((item) =>
-          typeof item === 'object' && item !== null && 'label' in item
-            ? String((item as { label?: unknown }).label ?? '')
-            : '',
-        )
-        .filter(Boolean)
-        .join(', ')
-    : '';
-  const texts = Array.isArray(rawPayload.texts)
-    ? rawPayload.texts.slice(0, 5).map((item) => stripUrlsFromText(String(item ?? ''))).join(' | ')
-    : '';
-  const specs = Array.isArray(rawPayload.specs)
-    ? rawPayload.specs.slice(0, 6).map((item) => stripUrlsFromText(String(item ?? ''))).join(' | ')
-    : '';
-
-  const parts: string[] = [`Tool "${tool}" completed.`];
-  if (title) parts.push(`Page: ${title}`);
-  if (summaryField) parts.push(`Summary: ${summaryField}`);
-  if (listings) parts.push(`Listings: ${listings}`);
-  if (specs) parts.push(`Specs: ${specs}`);
-  if (filters) parts.push(`Filters: ${filters}`);
-  if (links) parts.push(`Visible links: ${links}`);
-  if (texts) parts.push(`Visible texts: ${texts}`);
-  if (parts.length === 1) {
-    parts.push(`Data: ${stripUrlsFromText(JSON.stringify(rawPayload)).slice(0, 900)}`);
-  }
-
-  return parts.join('\n');
+  return summarizeUserDataResultPayload(tool, rawPayload);
 }
+
+export const dispatcherActiveCallSchema = z.object({
+  callId: z.string(),
+  requestId: z.string().optional(),
+  purpose: z.string(),
+  tool: dispatcherToolNameSchema,
+  targetEvent: z.string(),
+  args: z.record(z.string(), z.unknown()),
+  state: workflowStateSchema,
+  startedAt: z.number(),
+});
+
+export const dispatcherBodySchema = z.object({
+  llmSessionReady: z.boolean(),
+  activeDispatch: dispatcherDispatchPayloadSchema.nullable(),
+  activeToolCall: dispatcherActiveCallSchema.nullable(),
+  pendingDispatchQueue: z.array(dispatcherDispatchPayloadSchema),
+  pendingLlmInferPayload: z.record(z.string(), z.unknown()).nullable(),
+  llmInferEventId: z.number(),
+  llmCancelEventId: z.number(),
+  pendingStoreDispatch: z
+    .object({
+      event: z.string(),
+      value: z.record(z.string(), z.unknown()),
+    })
+    .nullable(),
+  storeDispatchEventId: z.number(),
+  pendingCompletedResult: dispatcherCompletedResultSchema.nullable(),
+  completedEventId: z.number(),
+  pendingFailedResult: dispatcherFailedResultSchema.nullable(),
+  failedEventId: z.number(),
+});

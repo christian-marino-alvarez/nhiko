@@ -8,6 +8,7 @@ import {
   LlmRoutingPolicy,
   LlmStatus,
   LlmSuitabilityScore,
+  LlmThinkingLevel,
   type LlmDriverValue,
   type LlmIntentValue,
   type LlmPromptApiAvailabilityValue,
@@ -16,6 +17,7 @@ import {
   type LlmRoutingPolicyValue,
   type LlmStatusValue,
   type LlmSuitabilityScoreValue,
+  type LlmThinkingLevelValue,
 } from './constants.mjs';
 import type {
   llmAppendPayloadSchema,
@@ -54,6 +56,7 @@ export {
   LlmRoutingPolicy,
   LlmStatus,
   LlmSuitabilityScore,
+  LlmThinkingLevel,
 };
 export type {
   LlmDriverValue,
@@ -64,6 +67,7 @@ export type {
   LlmRoutingPolicyValue,
   LlmStatusValue,
   LlmSuitabilityScoreValue,
+  LlmThinkingLevelValue,
 };
 
 export type LlmSuitability = z.infer<typeof llmSuitabilitySchema>;
@@ -111,6 +115,7 @@ export interface LlmBody {
   language?: string;
   temperature?: number;
   topK?: number;
+  thinkingLevel?: LlmThinkingLevelValue;
   sessionRequested?: boolean;
   sessionCreationId?: number;
   forceRecreateSession?: boolean;

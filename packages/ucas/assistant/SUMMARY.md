@@ -13,7 +13,8 @@
   - `OffscreenSessionMemory` (`@nhiko/capability-session-memory/engine/offscreen`, in Offscreen)
   - `OffscreenWorkflow` (`@nhiko/capability-workflow/engine/offscreen`, in Offscreen)
   - `OffscreenDispatcherUca` (`@nhiko/uca-dispatcher/engine/offscreen`, in Offscreen)
-- **AIM**: Orchestrate the conversational voice loop (`state + stable chunks via append + final turn-closing inference chunk`), homogeneous Zod-derived GBNF response schema (`{ speech, stateUpdate }`), deterministic barge-in interruption directive, pure 5-state gated transitions (`OffscreenWorkflow`), and closed-loop WebMCP tool execution and feedback (`OffscreenDispatcherUca`).
+  - `OffscreenNavigationUca` (`@nhiko/uca-navigation/engine/offscreen`, in Offscreen)
+- **AIM**: Sole owner of the conversational session (`ConversationSession`, `workflowState`, `requirements`, `dialogs`) and direct controller of the 5-state gated workflow (`onboarding | navigate | interaction | analyze | results`; `[WORKFLOW_STATE]` omits `tools`, hides `allowedTransitions` while `onboarding` cannot yet navigate, exposes compact `input.saved`, and compacts via `onboarding:ready` phase key). Uses minimal homogeneous Zod-derived GBNF response schema (`{ speech, stateUpdate: { nextState, navigationContext } }` — Assistant LLM NEVER knows about tools or emits `output`), dispatches `OffscreenDispatcherUca` (`save_requirements` / `UserData`) and discrete `OffscreenNavigationUca` (`navigation.request` / `navigation.cancel` via `stateUpdate.navigationContext` supporting `null`, `'cancel'`, or browsing reason, waiting for `save_requirements` when criteria change), and reacts transparently to assisted and manual `Navigation` updates without ever interrupting active speech/thinking (direct inference when idle with `activeExpectIntent: false`; `llm.append` + persistent `nhiko:navigation:sync` `pendingAssistantInference` flag when busy, drained cleanly on `voice.spoken` and cleared on user turn/barge-in/cancel/PiP close).
 
 ## Signal Contract (`SignalType`)
 ### Inputs:
@@ -22,7 +23,8 @@
 - `hearing.stream`, `voice.speaking`, `voice.spoken`, `voice.stopped`, `voice.error`
 - `session-memory.hydrated`, `session-memory.rotation-ready`, `session-memory.error`
 - `workflow.state`, `workflow.error`
-- `dispatcher.completed`, `dispatcher.failed`, `dispatcher.page-changed`
+- `dispatcher.completed`, `dispatcher.failed`
+- `navigation.completed`, `navigation.page-changed`, `navigation.session-updated`, `navigation.sync-updated`, `navigation.cancelled`, `navigation.failed`
 - `communication.changed`
 
 ### Outputs:
@@ -33,6 +35,7 @@
 - `session-memory.hydrate`, `session-memory.persist`, `session-memory.rotate-quota`, `session-memory.confirm-rotated`, `session-memory.reset-rotation`
 - `workflow.configure`, `workflow.transition`, `workflow.reset`
 - `dispatcher.dispatch`, `dispatcher.cancel`
+- `navigation.request`, `navigation.cancel`, `navigation.set-sync`
 - `communication.set`
 
 ## Invariants

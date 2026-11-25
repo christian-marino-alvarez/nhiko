@@ -48,6 +48,54 @@ export enum LlmIntent {
 
 export type LlmIntentValue = LlmIntent | `${LlmIntent}`;
 
+export enum LlmThinkingLevel {
+  MINIMAL = 'MINIMAL',
+  LOW = 'LOW',
+  MEDIUM = 'MEDIUM',
+  HIGH = 'HIGH',
+}
+
+export type LlmThinkingLevelValue = LlmThinkingLevel | `${LlmThinkingLevel}`;
+
+export interface LlmIntentParameterProfile {
+  readonly temperature: number;
+  readonly topK: number;
+  readonly thinkingLevel?: LlmThinkingLevelValue;
+  readonly maxTokens?: number;
+}
+
+export const LLM_INTENT_PARAMETER_PROFILES: Readonly<Record<LlmIntent, LlmIntentParameterProfile>> = {
+  [LlmIntent.TOOLING]: {
+    temperature: 0,
+    topK: 1,
+    thinkingLevel: LlmThinkingLevel.MINIMAL,
+    maxTokens: 512,
+  },
+  [LlmIntent.REASONING]: {
+    temperature: 0.2,
+    topK: 16,
+    thinkingLevel: LlmThinkingLevel.MEDIUM,
+    maxTokens: 1024,
+  },
+  [LlmIntent.CONVERSATIONAL]: {
+    temperature: 0.62,
+    topK: 30,
+  },
+  [LlmIntent.FAST]: {
+    temperature: 0.2,
+    topK: 16,
+    thinkingLevel: LlmThinkingLevel.MINIMAL,
+  },
+  [LlmIntent.PRIVATE]: {
+    temperature: 0.62,
+    topK: 30,
+  },
+  [LlmIntent.AUTO]: {
+    temperature: 0.62,
+    topK: 30,
+  },
+};
+
 export enum LlmSuitabilityScore {
   IDEAL = 'ideal',
   ADEQUATE = 'adequate',

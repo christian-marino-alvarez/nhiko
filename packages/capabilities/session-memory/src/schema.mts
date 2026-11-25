@@ -10,6 +10,28 @@ import {
 
 export const sessionWorkflowStateNameSchema = z.enum(SESSION_WORKFLOW_STATE_NAMES);
 
+export function normalizeLegacySessionMemoryPayload(rawValue: unknown): unknown {
+  let normalized: unknown = rawValue;
+  if (rawValue && typeof rawValue === 'object' && !Array.isArray(rawValue)) {
+    const record = rawValue as Record<string, unknown>;
+    const rawWorkflow =
+      record.workflow && typeof record.workflow === 'object' && !Array.isArray(record.workflow)
+        ? (record.workflow as Record<string, unknown>)
+        : null;
+    const migratedWorkflow =
+      rawWorkflow && rawWorkflow.current === 'speech'
+        ? { ...rawWorkflow, current: 'onboarding' }
+        : rawWorkflow;
+    const migratedStatus = record.status === 'speech' ? 'onboarding' : record.status;
+    normalized = {
+      ...record,
+      status: migratedStatus,
+      ...(migratedWorkflow !== null ? { workflow: migratedWorkflow } : {}),
+    };
+  }
+  return normalized;
+}
+
 export const sessionTurnSchema = z.object({
   role: z.enum(['user', 'assistant']),
   text: z.string(),

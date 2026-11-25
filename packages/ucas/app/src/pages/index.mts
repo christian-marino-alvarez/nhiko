@@ -1544,15 +1544,6 @@ export class PageAppUca extends Uca<PageBody> {
     });
   }
 
-  @onDispositionEqual('step', 'explore')
-  private onStartExploreSyncExploring(): void {
-    console.log('[PageAppUca] 🧭 Sincronizando navigation.exploring hacia Session Storage...');
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'navigation.exploring',
-      value: { exploring: true, timestamp: Date.now() },
-    });
-  }
-
 @onDispositionEqual('readySyncPhase', 'completed')
 private onReadySyncCompleted(): void {
   console.log('[PageAppUca] 🚀 Sincronizando setup.completed hacia Session Storage...');

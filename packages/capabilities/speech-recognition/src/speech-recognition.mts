@@ -88,22 +88,27 @@ class SegmentTransformer implements Transformer<RecognitionRawEvent, SpeechRecog
     results: RecognitionResultSnapshot[],
     timestamp: number
   ): SpeechRecognitionSegmentEvent {
-    let final = '';
-    let interim = '';
+    const finalParts: string[] = [];
+    const interimParts: string[] = [];
     for (let i = this.processedFinalIndex; i < results.length; i++) {
       const result = results[i];
+      const part = result.transcript.trim();
       if (result.isFinal) {
-        final += result.transcript;
+        if (part.length > 0) {
+          finalParts.push(part);
+        }
         this.processedFinalIndex = i + 1;
-      } else {
-        interim += result.transcript;
+      } else if (part.length > 0) {
+        interimParts.push(part);
       }
     }
+    const final = finalParts.join(' ');
+    const interim = interimParts.join(' ');
     return {
       kind: 'segment',
-      final: final.trim(),
-      interim: interim.trim(),
-      hasFinal: final.trim().length > 0,
+      final,
+      interim,
+      hasFinal: final.length > 0,
       timestamp,
     };
   }

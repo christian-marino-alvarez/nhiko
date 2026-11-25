@@ -2,6 +2,7 @@ import { streamStateUpdateSchema } from './schema.mjs';
 import type { StreamStateUpdate } from './types.mjs';
 
 export interface ParsedStreamIntent {
+  speech?: string;
   stateUpdate: StreamStateUpdate;
 }
 
@@ -35,30 +36,20 @@ function normalizeParsedStateUpdate(raw: unknown): StreamStateUpdate {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     const rec = raw as Record<string, unknown>;
     const candidate: Record<string, unknown> = {};
-    const rawTransition =
-      typeof rec.transitionTo === 'string'
-        ? rec.transitionTo.trim()
-        : typeof rec.transition === 'string'
-          ? rec.transition.trim()
+    const rawNextState =
+      typeof rec.nextState === 'string' && rec.nextState.trim().length > 0
+        ? rec.nextState.trim()
+        : typeof rec.transitionTo === 'string' && rec.transitionTo.trim().length > 0
+          ? rec.transitionTo.trim()
           : '';
-    if (rawTransition.length > 0) {
-      candidate.transitionTo = rawTransition;
+    if (rawNextState) {
+      candidate.nextState = rawNextState;
     }
-    if (Array.isArray(rec.tools)) {
-      const cleanedTools = rec.tools
-        .filter((item): item is string => typeof item === 'string')
-        .map((item) => item.trim())
-        .filter((item) => item.length > 0);
-      if (cleanedTools.length > 0) {
-        candidate.tools = cleanedTools;
-      }
-    } else if (typeof rec.purpose === 'string' && rec.purpose.trim().length > 0) {
-      candidate.tools = [rec.purpose.trim()];
-    }
-    if (typeof rec.output === 'string' && rec.output.trim().length > 0) {
-      candidate.output = rec.output.trim();
-    } else if (rec.output && typeof rec.output === 'object' && !Array.isArray(rec.output)) {
-      candidate.output = rec.output as Record<string, unknown>;
+    if (rec.navigationContext === null) {
+      candidate.navigationContext = null;
+    } else if (typeof rec.navigationContext === 'string') {
+      const trimmedNav = rec.navigationContext.trim();
+      candidate.navigationContext = trimmedNav.length > 0 ? trimmedNav : null;
     }
     const validated = streamStateUpdateSchema.safeParse(candidate);
     if (validated.success) {
@@ -117,6 +108,7 @@ export function createJsonStreamDemux(
   void (async () => {
     const reader = sourceStream.getReader();
     let accumulatedRaw = '';
+    let accumulatedSpeech = '';
 
     let mode: 'DETECTING' | 'PASSTHROUGH' | 'JSON' = 'DETECTING';
     let currentKey: 'speech' | 'chat' | 'stateUpdate' | 'other' | null = null;
@@ -170,11 +162,14 @@ export function createJsonStreamDemux(
 
     const enqueueSpeech = (text: string) => {
       const sanitized = stripUnexpectedScripts(text);
-      if (!speechClosed && speechController && sanitized.length > 0) {
-        try {
-          speechController.enqueue(sanitized);
-        } catch {
-          speechClosed = true;
+      if (sanitized.length > 0) {
+        accumulatedSpeech += sanitized;
+        if (!speechClosed && speechController) {
+          try {
+            speechController.enqueue(sanitized);
+          } catch {
+            speechClosed = true;
+          }
         }
       }
     };
@@ -499,7 +494,11 @@ export function createJsonStreamDemux(
       if (streamAborted || !expectIntent) {
         resolveIntent!(null);
       } else {
-        resolveIntent!({ stateUpdate: parsedStateUpdate });
+        const trimmedSpeech = accumulatedSpeech.trim();
+        resolveIntent!({
+          ...(trimmedSpeech.length > 0 ? { speech: trimmedSpeech } : {}),
+          stateUpdate: parsedStateUpdate,
+        });
       }
 
       resolveRaw!(accumulatedRaw);

@@ -33,7 +33,7 @@ export const DEFAULT_QUOTA_ROTATION_RATIO = 0.8;
 export const DEFAULT_QUOTA_ROTATION_COOLDOWN_MS = 15000;
 
 export const SESSION_WORKFLOW_STATE_NAMES = [
-  'speech',
+  'onboarding',
   'navigate',
   'interaction',
   'analyze',

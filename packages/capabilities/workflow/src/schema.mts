@@ -1,53 +1,50 @@
 import { z } from 'zod';
 import { DEFAULT_NAVIGATION_TOOLS } from '@nhiko/uca-navigation/constants';
-import { DEFAULT_PAGE_INTERACTION_TOOLS } from '@nhiko/uca-page-interaction/constants';
 import { DEFAULT_USER_DATA_TOOLS } from '@nhiko/uca-user-data/constants';
 import {
   DEFAULT_WORKFLOW_LANGUAGE,
-  SPEECH_MINIMUM_REQUIREMENTS,
+  ONBOARDING_MINIMUM_REQUIREMENTS,
   WORKFLOW_STATE_CONTRACTS,
   WORKFLOW_STATE_NAMES,
-  WORKFLOW_TOOL_BINDINGS_BY_STATE,
+  WORKFLOW_TOOL_NAMES,
 } from './constants.mjs';
 
 export const workflowStateNameSchema = z
   .enum(WORKFLOW_STATE_NAMES)
   .describe('Canonical workflow state from ENUMS.WorkflowState.');
 
+export const workflowToolNameSchema = z
+  .enum(WORKFLOW_TOOL_NAMES)
+  .describe('Canonical tool name from ENUMS.ToolName.');
+
 export const workflowUpdateSourceSchema = z.enum(['llm', 'system']);
 
 export const workflowGatesSchema = z.object({
   success: z
     .array(z.string())
-    .describe('Conditions required to pass this phase and transition to transitionTo.'),
+    .describe('Conditions required to satisfy the current phase objective and allow transitioning.'),
   fail: z
     .array(z.string())
-    .describe('Fallback actions when any success condition is not yet satisfied.'),
+    .describe('Fallback guidance when any success condition is not yet satisfied.'),
 });
 
 export const workflowStatePromptSchema = z
   .object({
-    current: workflowStateNameSchema,
-    input: z
-      .record(z.string(), z.unknown())
-      .describe('Data inherited from the previous phase or saved storage (may include missing items).'),
-    objective: z.string().min(1).describe('Single goal to fulfill in current.'),
+    current: workflowStateNameSchema.describe('Active workflow phase.'),
+    objective: z.string().min(1).describe('Single goal to fulfill in the active phase.'),
     mandatorySteps: z
       .array(z.string())
-      .describe('Ordered mandatory steps referencing tools, ENUMS, and stateUpdate keys.'),
-    gates: workflowGatesSchema.describe('Pass/fail gate rules controlling transitionTo.'),
-    tools: z
-      .record(z.string(), z.string())
-      .describe('Authorized tool catalog for current as toolName: description (invoked via stateUpdate.tools).'),
-    output: z
-      .record(z.string(), z.unknown())
-      .describe('Accumulated output of current; becomes input of transitionTo upon transition.'),
-    outputSpec: z.string().min(1).describe('Contract for stateUpdate.output.'),
-    transitionTo: z
+      .describe('Ordered conversational steps referencing ENUMS and stateUpdate.nextState.'),
+    gates: workflowGatesSchema.optional().describe('Success and fail rules governing stateUpdate.nextState.'),
+    allowedTransitions: z
       .array(workflowStateNameSchema)
-      .describe('Allowed destination states once mandatorySteps and gates.success are satisfied.'),
+      .describe('Permitted target states when gates.success is satisfied; otherwise keep nextState equal to current.'),
+    input: z
+      .record(z.string(), z.unknown())
+      .optional()
+      .describe('Context inherited from prior steps or storage (may include saved, missing, readyToSearch, or activePageTitle).'),
   })
-  .describe('[WORKFLOW_STATE] snapshot provided at turn start.');
+  .describe('[WORKFLOW_STATE] runtime phase contract controlled by Assistant and validated deterministically by Workflow.');
 
 export const workflowToolDescriptorSchema = z.object({
   name: z.string().min(1),
@@ -57,17 +54,20 @@ export const workflowToolDescriptorSchema = z.object({
 });
 
 export const workflowStateUpdateSchema = z.object({
+  nextState: workflowStateNameSchema
+    .optional()
+    .describe('Target state proposed by Assistant or system from WORKFLOW_STATE.allowedTransitions or current.'),
   transitionTo: workflowStateNameSchema
     .optional()
-    .describe('Target state name from WORKFLOW_STATE.transitionTo when gates.success are satisfied.'),
+    .describe('Optional system alias for explicit target state.'),
   tools: z
     .array(z.string())
     .optional()
-    .describe('Exact tool keys from WORKFLOW_STATE.tools to execute in this turn, or [] if none.'),
+    .describe('Exact keys from WORKFLOW_STATE.tools requested for execution in this turn.'),
   output: z
     .record(z.string(), z.unknown())
     .optional()
-    .describe('Key-value output data produced or updated in the current phase.'),
+    .describe('Internal system metadata produced or updated in the current phase.'),
   updateSource: workflowUpdateSourceSchema.optional(),
 });
 
@@ -83,6 +83,7 @@ export const workflowStateSchema = z.object({
   tools: z.array(workflowToolDescriptorSchema),
   requestedTools: z.array(z.string()).default([]),
   requestedTransition: workflowStateNameSchema.nullable().default(null),
+  blockedReason: z.string().nullable().optional(),
   updateSource: workflowUpdateSourceSchema.optional(),
 });
 
@@ -123,7 +124,7 @@ function isRequirementValuePresent(value: unknown): boolean {
   return present;
 }
 
-export function evaluateSpeechMinimumRequirements(savedRequirements: unknown): {
+export function evaluateOnboardingMinimumRequirements(savedRequirements: unknown): {
   complete: boolean;
   missing: string[];
   metKeys: string[];
@@ -135,7 +136,7 @@ export function evaluateSpeechMinimumRequirements(savedRequirements: unknown): {
   const missing: string[] = [];
   const metKeys: string[] = [];
 
-  for (const requirement of SPEECH_MINIMUM_REQUIREMENTS) {
+  for (const requirement of ONBOARDING_MINIMUM_REQUIREMENTS) {
     const satisfied = requirement.storageKeys.some((storageKey) =>
       isRequirementValuePresent(record[storageKey]),
     );
@@ -150,6 +151,29 @@ export function evaluateSpeechMinimumRequirements(savedRequirements: unknown): {
     complete: missing.length === 0,
     missing,
     metKeys,
+  };
+}
+
+export function canStartNavigatingFromOnboarding(
+  savedRequirements: unknown,
+  priorGateBlocked: boolean = false,
+): {
+  allowed: boolean;
+  complete: boolean;
+  missing: string[];
+  metKeys: string[];
+} {
+  const check = evaluateOnboardingMinimumRequirements(savedRequirements);
+  const hasZone = !check.missing.includes('zone');
+  const allowExplicitSearch =
+    hasZone &&
+    (check.missing.length <= 1 || (check.missing.length <= 2 && priorGateBlocked));
+
+  return {
+    allowed: check.complete || allowExplicitSearch,
+    complete: check.complete,
+    missing: check.missing,
+    metKeys: check.metKeys,
   };
 }
 
@@ -169,7 +193,7 @@ export function resolveWorkflowToolsForState(
   language?: string,
 ): Array<z.infer<typeof workflowToolDescriptorSchema>> {
   const lang = normalizeLanguageKey(language);
-  const bindings = WORKFLOW_TOOL_BINDINGS_BY_STATE[stateName];
+  const bindings = WORKFLOW_STATE_CONTRACTS[stateName].tools;
   const descriptors: Array<z.infer<typeof workflowToolDescriptorSchema>> = [];
 
   for (const binding of bindings) {
@@ -178,7 +202,7 @@ export function resolveWorkflowToolsForState(
         ? (DEFAULT_USER_DATA_TOOLS[lang] ?? DEFAULT_USER_DATA_TOOLS.es ?? [])
         : binding.domain === 'navigation'
           ? (DEFAULT_NAVIGATION_TOOLS[lang] ?? DEFAULT_NAVIGATION_TOOLS.es ?? [])
-          : (DEFAULT_PAGE_INTERACTION_TOOLS[lang] ?? DEFAULT_PAGE_INTERACTION_TOOLS.es ?? []);
+          : [];
 
     const allowedNames = new Set<string>(binding.names);
     for (const rawTool of sourceCatalog) {
@@ -200,18 +224,18 @@ export function createInitialWorkflowState(
   input: Record<string, unknown> = {},
   language?: string,
 ): z.infer<typeof workflowStateSchema> {
-  const contract = WORKFLOW_STATE_CONTRACTS.speech;
+  const contract = WORKFLOW_STATE_CONTRACTS.onboarding;
   const safeInput = { ...input };
   return {
-    current: 'speech',
+    current: 'onboarding',
     input: safeInput,
     objective: contract.objective,
     mandatorySteps: [...contract.mandatorySteps],
-    gates: resolveWorkflowGatesForState('speech', safeInput),
+    gates: resolveWorkflowGatesForState('onboarding', safeInput),
     output: {},
     outputSpec: contract.outputSpec,
     transitionTo: [...contract.transitionTo],
-    tools: resolveWorkflowToolsForState('speech', language),
+    tools: resolveWorkflowToolsForState('onboarding', language),
     requestedTools: [],
     requestedTransition: null,
   };
@@ -227,6 +251,8 @@ export function applyWorkflowStateUpdate(
   const requestedTools = (update.tools ?? [])
     .map((toolName) => toolName.trim())
     .filter((toolName) => toolName.length > 0);
+  const updateSource = update.updateSource ?? 'llm';
+  const requestedTarget = update.nextState ?? update.transitionTo ?? null;
 
   return {
     current: currentState.current,
@@ -242,9 +268,16 @@ export function applyWorkflowStateUpdate(
     transitionTo: [...currentState.transitionTo],
     tools: currentState.tools.map((tool) => ({ ...tool })),
     requestedTools,
-    requestedTransition: update.transitionTo ?? null,
-    updateSource: update.updateSource ?? 'llm',
+    requestedTransition: requestedTarget,
+    updateSource,
   };
+}
+
+export function resolveWorkflowTransitionTarget(
+  state: z.infer<typeof workflowStateSchema>,
+): z.infer<typeof workflowStateNameSchema> | null {
+  const requested = state.requestedTransition ?? null;
+  return requested && requested !== state.current ? requested : null;
 }
 
 function hasActivePageContext(state: z.infer<typeof workflowStateSchema>): boolean {
@@ -268,9 +301,12 @@ export function validateWorkflowTransition(
   };
 
   if (requestedTarget && requestedTarget !== state.current && allowedTargets.includes(requestedTarget)) {
-    if (state.current === 'speech' && requestedTarget === 'navigate') {
-      const check = evaluateSpeechMinimumRequirements(state.input.requirements);
-      result = check.complete
+    if (state.current === 'onboarding' && requestedTarget === 'navigate') {
+      const check = canStartNavigatingFromOnboarding(
+        state.input.requirements,
+        Boolean(state.input.priorGateBlocked),
+      );
+      result = check.allowed
         ? { allowed: true }
         : { allowed: false, reason: `Missing MinimumRequirement items: ${check.missing.join(', ')}` };
     } else if (
@@ -298,7 +334,7 @@ export function transitionWorkflowState(
   state: z.infer<typeof workflowStateSchema>,
   language?: string,
 ): z.infer<typeof workflowStateSchema> {
-  const requestedTarget = state.requestedTransition;
+  const requestedTarget = resolveWorkflowTransitionTarget(state);
   const validation = validateWorkflowTransition(state, requestedTarget);
   const canTransition = validation.allowed && Boolean(requestedTarget);
   const nextCurrent = canTransition && requestedTarget ? requestedTarget : state.current;
@@ -312,15 +348,16 @@ export function transitionWorkflowState(
   const nextInput = canTransition
     ? Object.keys(state.output).length > 0
       ? { ...preservedContext, ...state.output }
-      : { ...state.input }
+      : { ...preservedContext }
     : { ...state.input };
   const nextOutput = canTransition ? {} : { ...state.output };
   const nextGates = resolveWorkflowGatesForState(nextCurrent, nextInput);
   const nextTools = resolveWorkflowToolsForState(nextCurrent, language);
-  const allowedToolNames = new Set(state.tools.map((tool) => tool.name));
+  const targetToolNames = new Set(nextTools.map((tool) => tool.name));
+  const currentToolNames = new Set(state.tools.map((tool) => tool.name));
   const validatedRequestedTools = canTransition
-    ? []
-    : state.requestedTools.filter((toolName) => allowedToolNames.has(toolName));
+    ? state.requestedTools.filter((toolName) => targetToolNames.has(toolName))
+    : state.requestedTools.filter((toolName) => currentToolNames.has(toolName));
 
   return {
     current: nextCurrent,
@@ -334,47 +371,178 @@ export function transitionWorkflowState(
     tools: nextTools,
     requestedTools: validatedRequestedTools,
     requestedTransition: null,
+    blockedReason:
+      requestedTarget && !validation.allowed
+        ? (validation.reason ?? 'Transition gate not satisfied.')
+        : null,
     updateSource: undefined,
   };
 }
 
+export interface FormatCompactWorkflowStateOptions {
+  compactRepeat?: boolean;
+  language?: string;
+}
+
+function formatSavedRequirementsForPrompt(
+  raw: Record<string, unknown>,
+  language?: string,
+): string {
+  const locale = normalizeLanguageKey(language) === 'en' ? 'en-US' : 'es-ES';
+  const formatter = new Intl.NumberFormat(locale);
+  const parts: string[] = [];
+
+  if (typeof raw.operation === 'string' && raw.operation.trim().length > 0) {
+    parts.push(`operation=${raw.operation.trim()}`);
+  }
+  if (typeof raw.buildingType === 'string' && raw.buildingType.trim().length > 0) {
+    parts.push(`buildingType=${raw.buildingType.trim()}`);
+  }
+  if (Array.isArray(raw.propertyTypes) && raw.propertyTypes.length > 0) {
+    parts.push(`propertyTypes=${raw.propertyTypes.join(',')}`);
+  }
+  if (Array.isArray(raw.zones) && raw.zones.length > 0) {
+    parts.push(`zones=${raw.zones.join(',')}`);
+  }
+  if (typeof raw.minAreaM2 === 'number' && Number.isFinite(raw.minAreaM2) && raw.minAreaM2 > 0) {
+    parts.push(`minAreaM2=${raw.minAreaM2}m2`);
+  }
+  if (typeof raw.minRooms === 'number' && Number.isFinite(raw.minRooms) && raw.minRooms > 0) {
+    parts.push(`minRooms=${raw.minRooms}`);
+  }
+  if (typeof raw.minBathrooms === 'number' && Number.isFinite(raw.minBathrooms) && raw.minBathrooms > 0) {
+    parts.push(`minBathrooms=${raw.minBathrooms}`);
+  }
+  if (typeof raw.minPrice === 'number' && Number.isFinite(raw.minPrice) && raw.minPrice > 0) {
+    parts.push(`minPrice=${formatter.format(raw.minPrice)} EUR`);
+  }
+  if (typeof raw.maxPrice === 'number' && Number.isFinite(raw.maxPrice) && raw.maxPrice > 0) {
+    parts.push(`maxPrice=${formatter.format(raw.maxPrice)} EUR`);
+  }
+  if (Array.isArray(raw.mustHave) && raw.mustHave.length > 0) {
+    parts.push(`mustHave=${raw.mustHave.join(',')}`);
+  }
+  if (Array.isArray(raw.dealBreakers) && raw.dealBreakers.length > 0) {
+    parts.push(`dealBreakers=${raw.dealBreakers.join(',')}`);
+  }
+  if (typeof raw.lifestyleNotes === 'string' && raw.lifestyleNotes.trim().length > 0) {
+    parts.push(`notes=${raw.lifestyleNotes.trim()}`);
+  }
+
+  return parts.join(' | ');
+}
+
 export function formatCompactWorkflowStatePrompt(
   state: z.infer<typeof workflowStateSchema>,
+  options?: FormatCompactWorkflowStateOptions,
 ): string {
   const promptInput: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(state.input)) {
-    if (key !== 'requirements') {
+    if (
+      key !== 'requirements' &&
+      key !== 'summary' &&
+      key !== 'priorGateBlocked' &&
+      key !== 'savedStorageAvailable' &&
+      key !== 'savedStorageHint'
+    ) {
       promptInput[key] = value;
     }
   }
-  const speechMinCheck =
-    state.current === 'speech'
-      ? evaluateSpeechMinimumRequirements(state.input.requirements)
+  const activePageTitle =
+    typeof state.output.activePageTitle === 'string' && state.output.activePageTitle.trim().length > 0
+      ? state.output.activePageTitle.trim()
+      : undefined;
+  if (activePageTitle && !promptInput.activePageTitle) {
+    promptInput.activePageTitle = activePageTitle;
+  }
+
+  const rawRequirements =
+    state.input.requirements &&
+    typeof state.input.requirements === 'object' &&
+    !Array.isArray(state.input.requirements)
+      ? (state.input.requirements as Record<string, unknown>)
       : null;
-  if (speechMinCheck && !speechMinCheck.complete) {
-    promptInput.missing = speechMinCheck.missing;
+  const savedSummary = rawRequirements
+    ? formatSavedRequirementsForPrompt(rawRequirements, options?.language)
+    : '';
+  if (savedSummary) {
+    promptInput.saved = savedSummary;
+  }
+
+  const onboardingMinCheck =
+    state.current === 'onboarding'
+      ? canStartNavigatingFromOnboarding(
+          state.input.requirements,
+          Boolean(state.input.priorGateBlocked),
+        )
+      : null;
+  if (onboardingMinCheck) {
+    if (onboardingMinCheck.complete) {
+      promptInput.missing = [];
+      promptInput.readyToSearch = true;
+    } else {
+      promptInput.missing = onboardingMinCheck.missing;
+    }
   }
 
   const hasInput = Object.keys(promptInput).length > 0;
-  const hasOutput = Object.keys(state.output).length > 0;
-  const toolsMap: Record<string, string> = {};
-  for (const tool of state.tools) {
-    toolsMap[tool.name] = tool.description;
-  }
-
-  const compactPayload = {
-    current: state.current,
-    ...(hasInput ? { input: promptInput } : {}),
-    objective: state.objective,
-    mandatorySteps: state.mandatorySteps,
-    gates: state.gates,
-    tools: toolsMap,
-    ...(hasOutput ? { output: state.output } : {}),
-    outputSpec: state.outputSpec,
-    transitionTo: state.transitionTo,
-  };
+  const allowedTransitions =
+    state.current === 'onboarding' && onboardingMinCheck && !onboardingMinCheck.allowed
+      ? []
+      : state.transitionTo;
+  const compactPayload = options?.compactRepeat
+    ? {
+        current: state.current,
+        allowedTransitions,
+        ...(hasInput ? { input: promptInput } : {}),
+      }
+    : {
+        current: state.current,
+        objective: state.objective,
+        mandatorySteps: state.mandatorySteps,
+        gates: state.gates,
+        allowedTransitions,
+        ...(hasInput ? { input: promptInput } : {}),
+      };
 
   return `[WORKFLOW_STATE]: ${JSON.stringify(compactPayload)}`;
+}
+
+export function resolveAllWorkflowTools(
+  language?: string,
+): Array<z.infer<typeof workflowToolDescriptorSchema>> {
+  const seen = new Set<string>();
+  const allTools: Array<z.infer<typeof workflowToolDescriptorSchema>> = [];
+  for (const stateName of WORKFLOW_STATE_NAMES) {
+    for (const descriptor of resolveWorkflowToolsForState(stateName, language)) {
+      if (!seen.has(descriptor.name)) {
+        seen.add(descriptor.name);
+        allTools.push(descriptor);
+      }
+    }
+  }
+  return allTools;
+}
+
+export function formatWorkflowToolsCatalogForPrompt(
+  language?: string,
+  title: string = 'TOOLS',
+  enumRegistry?: Record<string, readonly string[]>,
+): string {
+  const allTools = resolveAllWorkflowTools(language);
+  const catalog: Record<string, { description: string; args: unknown }> = {};
+  for (const tool of allTools) {
+    const rawSchema = (tool.inputSchema ?? {}) as Record<string, unknown>;
+    const hasProps =
+      rawSchema.properties &&
+      typeof rawSchema.properties === 'object' &&
+      Object.keys(rawSchema.properties as Record<string, unknown>).length > 0;
+    catalog[tool.name] = {
+      description: tool.description,
+      args: hasProps ? formatJsonSchemaTemplateForPrompt(rawSchema, enumRegistry) : {},
+    };
+  }
+  return `${title} (Catalog of all ToolName definitions and args; invoke ONLY keys listed in WORKFLOW_STATE.tools):\n${JSON.stringify(catalog, null, 2)}`;
 }
 
 function resolveEnumTypeName(
