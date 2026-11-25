@@ -20,6 +20,9 @@ import { OffscreenLlmUca } from '@nhiko/uca-llm/engine/offscreen';
 import {
   DataType,
   DEFAULT_DISPATCHER_BODY,
+  DISPATCHER_DEFAULT_LANGUAGE,
+  DISPATCHER_EVALUATE_TURN_PURPOSE,
+  DISPATCHER_NOOP_TOOL_NAME,
   DISPATCHER_STORAGE_EVENTS,
   DISPATCHER_UCA_ID,
   MAX_DISPATCHER_QUEUE,
@@ -191,13 +194,19 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
     const activeDispatch = this.body?.activeDispatch;
     const activeToolCall = this.body?.activeToolCall;
     const keepActiveDispatch = Boolean(
-      preservePersistence && activeDispatch && isPersistenceTool(activeDispatch.purpose),
+      preservePersistence &&
+        activeDispatch &&
+        (isPersistenceTool(activeDispatch.purpose) ||
+          activeDispatch.purpose === DISPATCHER_EVALUATE_TURN_PURPOSE),
     );
     const keepActiveCall = Boolean(
       preservePersistence && activeToolCall && isPersistenceTool(activeToolCall.tool),
     );
     const remainingQueue = preservePersistence
-      ? (this.body?.pendingDispatchQueue ?? []).filter((item) => isPersistenceTool(item.purpose))
+      ? (this.body?.pendingDispatchQueue ?? []).filter(
+          (item) =>
+            isPersistenceTool(item.purpose) || item.purpose === DISPATCHER_EVALUATE_TURN_PURPOSE,
+        )
       : [];
     const shouldCancelLlm = Boolean(activeDispatch && !keepActiveDispatch);
 
@@ -278,8 +287,8 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
           activeDispatch.context.tools.every((tool) => tool.name === 'save_requirements');
         const isConversationalOptionalTurn =
           isSaveRequirementsOnly ||
-          activeDispatch.context.state.current === 'interaction' ||
-          activeDispatch.context.state.current === 'results';
+          activeDispatch.purpose === DISPATCHER_EVALUATE_TURN_PURPOSE ||
+          activeDispatch.context.tools.length > 1;
         const nextPatch = this.buildAdvanceQueuePatch();
         if (isConversationalOptionalTurn) {
           const validatedFallback = dispatcherToolNameSchema.safeParse(
@@ -345,8 +354,56 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
   }
 
   private handleCommunicationChanged(signal: Signal): void {
+    this.onUserTurnStored(signal);
     this.onUserDataResult(signal);
     this.onUserDataError(signal);
+  }
+
+  @onStorageChanged(DISPATCHER_STORAGE_EVENTS.USER_TURN)
+  private onUserTurnStored(signal: Signal): void {
+    const raw = (signal?.value ?? {}) as {
+      turnId?: string;
+      language?: string;
+      userMessage?: string;
+      previousAssistantQuestion?: string;
+      activePageTitle?: string;
+      missing?: string[];
+    };
+    const userMessage = typeof raw.userMessage === 'string' ? raw.userMessage.trim() : '';
+    if (userMessage.length > 0) {
+      const language = raw.language?.trim() || DISPATCHER_DEFAULT_LANGUAGE;
+      const payload: DispatcherDispatchPayload = {
+        requestId: raw.turnId?.trim() || `disp_${Date.now()}`,
+        language,
+        purpose: DISPATCHER_EVALUATE_TURN_PURPOSE,
+        context: {
+          context: {
+            ...(raw.activePageTitle?.trim() ? { activePageTitle: raw.activePageTitle.trim() } : {}),
+            ...(raw.previousAssistantQuestion?.trim()
+              ? { previousAssistantQuestion: raw.previousAssistantQuestion.trim() }
+              : {}),
+            userMessage,
+            ...(Array.isArray(raw.missing) && raw.missing.length > 0 ? { missing: raw.missing } : {}),
+          },
+          tools: resolveDispatcherTools(undefined, language),
+        },
+      };
+      const isBusy = Boolean(this.body?.activeDispatch || this.body?.activeToolCall);
+      if (isBusy) {
+        const existingQueue = [...(this.body?.pendingDispatchQueue ?? [])];
+        const boundedQueue =
+          existingQueue.length >= MAX_DISPATCHER_QUEUE
+            ? [...existingQueue.slice(-(MAX_DISPATCHER_QUEUE - 1)), payload]
+            : [...existingQueue, payload];
+        this.updateDisposition({
+          pendingDispatchQueue: boundedQueue,
+        });
+      } else {
+        this.updateDisposition(
+          this.buildStartDispatchPatch(payload, [...(this.body?.pendingDispatchQueue ?? [])]),
+        );
+      }
+    }
   }
 
   @onStorageChanged(DISPATCHER_STORAGE_EVENTS.USER_DATA_RESULT)
@@ -424,11 +481,29 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
       };
     } else {
       const scopedTools = resolveScopedDispatcherTools(resolvedTools, payload.purpose);
-      const llmTools = scopedTools.map((tool) => ({
+      const allowNoop =
+        scopedTools.length > 1 ||
+        !(payload.purpose && scopedTools.some((t) => t.name === payload.purpose.trim()));
+      const baseLlmTools = scopedTools.map((tool) => ({
         name: tool.name,
         description: tool.description,
         inputSchema: tool.inputSchema,
       }));
+      const llmTools = allowNoop
+        ? [
+            {
+              name: DISPATCHER_NOOP_TOOL_NAME,
+              description:
+                'No-op when userMessage provides no new user data to save and requests no stored user data (e.g. pure confirmations like yes/ok or general Q&A).',
+              inputSchema: {
+                type: 'object',
+                properties: {},
+                additionalProperties: false,
+              },
+            },
+            ...baseLlmTools,
+          ]
+        : baseLlmTools;
       const prompt = buildDispatcherTurnPrompt(scopedPayload);
       const systemInstruction = buildDispatcherSystemInstruction(scopedTools);
       const responseConstraint = buildDispatcherToolCallJsonSchema(resolvedTools, payload.purpose);

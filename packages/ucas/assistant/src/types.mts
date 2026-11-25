@@ -1,14 +1,9 @@
 import type { z } from 'zod';
 import type {
   SessionMemoryRotateQuotaPayload,
+  SessionStateName,
   SessionTurn,
-  SessionWorkflowStateName,
 } from '@nhiko/capability-session-memory/types';
-import type {
-  WorkflowResetPayload,
-  WorkflowState,
-  WorkflowStateName,
-} from '@nhiko/capability-workflow/types';
 import type {
   DispatcherCancelPayload,
   DispatcherDispatchPayload,
@@ -32,9 +27,9 @@ import type {
   assistantPreparePayloadSchema,
   assistantProgressResultSchema,
   assistantResponseResultSchema,
+  assistantSetupResponseSchema,
   assistantSpeakPayloadSchema,
   assistantSpeakResultSchema,
-  assistantStateUpdateSchema,
   assistantStatusResultSchema,
   assistantSuitabilityResultSchema,
   assistantThinkPayloadSchema,
@@ -54,7 +49,7 @@ export interface AssistantInitialPromptMessage {
   content: string;
 }
 
-export type AssistantStateUpdate = z.infer<typeof assistantStateUpdateSchema>;
+export type AssistantSetupResponse = z.infer<typeof assistantSetupResponseSchema>;
 export type AssistantTurnResponse = z.infer<typeof assistantTurnResponseSchema>;
 
 export type AssistantDownloadPayload = z.infer<typeof assistantDownloadPayloadSchema>;
@@ -86,7 +81,7 @@ export interface AssistantStreamResult {
 }
 
 export type ConversationSession = z.infer<typeof sessionSchema>;
-export type AssistantSessionStatus = SessionWorkflowStateName;
+export type AssistantSessionStatus = SessionStateName;
 export type { ResolveContextualSystemInstructionOptions };
 
 export interface AssistantBody {
@@ -160,16 +155,20 @@ export interface AssistantBody {
   lastError?: { operation: string; message: string };
   availableResult?: AssistantAvailableResult;
   progressResult?: AssistantProgressResult;
-  workflowState?: WorkflowState;
-  previousWorkflowStateName?: WorkflowStateName;
-  lastPromptedWorkflowState?: string;
-  deferredWorkflowTransitionTarget?: WorkflowStateName | null;
-  pendingLlmIntentTurn?: boolean;
-  pendingBlockedTransitionFeedback?: string | null;
-  workflowTransitionEventId?: number;
-  pendingWorkflowTransitionPayload?: WorkflowState | null;
-  workflowResetEventId?: number;
-  pendingWorkflowResetPayload?: WorkflowResetPayload | null;
+  requirements?: Record<string, unknown>;
+  activePageTitle?: string;
+  hasNavigated?: boolean;
+  userTurnStorageEventId?: number;
+  pendingUserTurnStoragePayload?: {
+    turnId: string;
+    language: string;
+    userMessage: string;
+    previousAssistantQuestion?: string;
+    activePageTitle?: string;
+    missing?: string[];
+    timestamp: number;
+  } | null;
+  dispatcherPendingCount?: number;
   dispatcherDispatchEventId?: number;
   pendingDispatcherDispatchPayload?: DispatcherDispatchPayload | null;
   dispatcherCancelEventId?: number;

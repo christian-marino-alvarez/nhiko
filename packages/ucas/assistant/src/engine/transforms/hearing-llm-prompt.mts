@@ -43,9 +43,12 @@ export function createHearingLlmPromptTransform(
       if (!chunk.isFinal) {
         const stableDelta = (chunk.delta ?? '').trim();
         if (stableDelta.length > 0) {
+          const stateCtx = !turnOpened && exploring ? options.formatStateContext().trim() : '';
           const payloadDelta =
             !turnOpened && exploring
-              ? `${options.formatStateContext()}\n[USER]: ${stableDelta}`
+              ? stateCtx
+                ? `${stateCtx}\n[USER]: ${stableDelta}`
+                : `[USER]: ${stableDelta}`
               : stableDelta;
 
           turnOpened = true;
@@ -65,9 +68,12 @@ export function createHearingLlmPromptTransform(
 
         if (turnOpened || hasNewFinalDelta) {
           if (hasNewFinalDelta) {
+            const stateCtx = !turnOpened && exploring ? options.formatStateContext().trim() : '';
             const payloadDelta =
               !turnOpened && exploring
-                ? `${options.formatStateContext()}\n[USER]: ${finalDelta}`
+                ? stateCtx
+                  ? `${stateCtx}\n[USER]: ${finalDelta}`
+                  : `[USER]: ${finalDelta}`
                 : finalDelta;
 
             turnOpened = true;

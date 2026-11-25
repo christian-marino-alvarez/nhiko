@@ -2,7 +2,7 @@ import { z } from 'zod';
 import {
   formatJsonSchemaTemplateForPrompt,
   formatZodSchemaDescriptionsForPrompt,
-} from '@nhiko/capability-workflow/schema';
+} from '@nhiko/uca-llm/schema';
 import {
   DEFAULT_NAVIGATION_TOOLS,
   DEFAULT_SEARCH_ENGINE_BASE_URL,
@@ -355,12 +355,19 @@ export const navigationLlmResponseSchema = z
     sessionState: navigationSessionStateDeltaSchema.optional(),
     action: navigationActionSchema
       .nullable()
+      .optional()
       .describe(
-        'Single action to execute for SESSION_STATE.aim, or null when no goal (aim) is assigned.',
+        'Legacy single action fallback when actions is omitted.',
+      ),
+    actions: z
+      .array(navigationActionSchema)
+      .optional()
+      .describe(
+        'Ordered list of 1 or more actions from TOOLS to execute sequentially for SESSION_STATE.aim, or empty array [] when no goal (aim) is assigned.',
       ),
   })
   .describe(
-    'JSON response returning ONLY changed SESSION_STATE fields plus the single action to execute.',
+    'JSON response returning ONLY changed SESSION_STATE fields plus the ordered actions to execute.',
   );
 
 const navigationLlmResponsePromptSchema = z
@@ -370,25 +377,27 @@ const navigationLlmResponsePromptSchema = z
       .describe(
         'Partial<SESSION_STATE> - Include ONLY SESSION_STATE keys that change in this turn (omit unchanged keys).',
       ),
-    action: z
-      .object({
-        tool: z
-          .string()
-          .describe(
-            'Single tool key from TOOLS to execute for the current SESSION_STATE.aim.',
-          ),
-        args: z
-          .string()
-          .describe(
-            'Arguments matching TOOLS[tool].args grounded strictly in aim and context (SESSION_STATE).',
-          ),
-      })
+    actions: z
+      .array(
+        z.object({
+          tool: z
+            .string()
+            .describe(
+              'Tool key from TOOLS to execute in sequence for the current SESSION_STATE.aim.',
+            ),
+          args: z
+            .string()
+            .describe(
+              'Arguments matching TOOLS[tool].args grounded strictly in aim and context (SESSION_STATE).',
+            ),
+        }),
+      )
       .describe(
-        'Single action to execute for the assigned aim (never parallel actions), or null when no aim is assigned.',
+        'Ordered list of 1 or more actions to execute sequentially for the assigned aim (emit multiple actions whenever the aim requires opening or operating on multiple tabs/pages), or empty array [] when no aim is assigned.',
       ),
   })
   .describe(
-    'JSON response returning ONLY changed SESSION_STATE keys plus the single action to execute.',
+    'JSON response returning ONLY changed SESSION_STATE keys plus the ordered actions list to execute.',
   );
 
 export const navigationRulesSchema = z
@@ -407,7 +416,7 @@ export const navigationRulesSchema = z
     limits: z
       .string()
       .describe(
-        'Cannot navigate unless an explicit goal (aim) is assigned; cannot execute more than one action in parallel, so each assigned aim must always produce a single action grounded strictly in TOOLS, aim, and context (SESSION_STATE).',
+        'Cannot navigate unless an explicit goal (aim) is assigned; actions execute sequentially one after another, so each assigned aim must produce an ordered list of 1 or more actions in RESPONSE_SCHEMA.actions grounded strictly in TOOLS, aim, and context (SESSION_STATE).',
       ),
   })
   .describe('Navigation purpose, intention, aim, and execution limits.');
@@ -531,6 +540,7 @@ export const offscreenNavigationBodySchema = z.object({
   activeCallId: z.string().nullable(),
   activeTool: navigationToolNameSchema.nullable(),
   activeArgs: z.record(z.string(), z.unknown()).nullable(),
+  pendingActions: z.array(navigationActionSchema),
   pendingVisitContext: z.string().nullable(),
   pendingQuery: z.string().nullable(),
   liveBrowserData: z.record(z.string(), z.unknown()).nullable(),
@@ -701,37 +711,47 @@ export function parseNavigationLlmResponse(
           ? (jsonObj.sessionState as Record<string, unknown>)
           : undefined;
       const rawActionList = Array.isArray(jsonObj.actions) ? jsonObj.actions : null;
-      const rawSingleAction =
-        jsonObj.action && typeof jsonObj.action === 'object' && !Array.isArray(jsonObj.action)
-          ? (jsonObj.action as Record<string, unknown>)
-          : rawActionList &&
-              rawActionList.length > 0 &&
-              rawActionList[0] &&
-              typeof rawActionList[0] === 'object'
-            ? (rawActionList[0] as Record<string, unknown>)
-            : typeof jsonObj.tool === 'string' || typeof jsonObj.name === 'string'
-              ? jsonObj
-              : null;
+      const rawCandidates: Record<string, unknown>[] = [];
 
-      let candidateAction: { tool: unknown; args: Record<string, unknown> } | null = null;
+      if (rawActionList) {
+        for (const item of rawActionList) {
+          if (item && typeof item === 'object' && !Array.isArray(item)) {
+            rawCandidates.push(item as Record<string, unknown>);
+          }
+        }
+      } else if (
+        jsonObj.action &&
+        typeof jsonObj.action === 'object' &&
+        !Array.isArray(jsonObj.action)
+      ) {
+        rawCandidates.push(jsonObj.action as Record<string, unknown>);
+      } else if (typeof jsonObj.tool === 'string' || typeof jsonObj.name === 'string') {
+        rawCandidates.push(jsonObj);
+      }
+
+      const candidateActions: Array<{ tool: unknown; args: Record<string, unknown> }> = [];
       let extractedAim: string | undefined;
 
-      if (rawSingleAction) {
+      for (const rawItem of rawCandidates) {
         const rawArgs =
-          rawSingleAction.args &&
-          typeof rawSingleAction.args === 'object' &&
-          !Array.isArray(rawSingleAction.args)
-            ? { ...(rawSingleAction.args as Record<string, unknown>) }
+          rawItem.args && typeof rawItem.args === 'object' && !Array.isArray(rawItem.args)
+            ? { ...(rawItem.args as Record<string, unknown>) }
             : {};
-        if (typeof rawArgs.visitContext === 'string' && rawArgs.visitContext.trim().length > 0) {
+        if (
+          !extractedAim &&
+          typeof rawArgs.visitContext === 'string' &&
+          rawArgs.visitContext.trim().length > 0
+        ) {
           extractedAim = rawArgs.visitContext.trim();
         }
         delete rawArgs.visitContext;
-        candidateAction = {
-          tool: rawSingleAction.tool ?? rawSingleAction.name,
+        candidateActions.push({
+          tool: rawItem.tool ?? rawItem.name,
           args: rawArgs,
-        };
+        });
       }
+
+      const candidateAction = candidateActions[0] ?? null;
 
       const fallbackAimValue =
         typeof fallbackAim === 'string' && fallbackAim.trim().length > 0
@@ -753,6 +773,7 @@ export function parseNavigationLlmResponse(
           ? { sessionState: explicitSessionDelta }
           : {}),
         action: candidateAction,
+        ...(candidateActions.length > 0 ? { actions: candidateActions } : {}),
       };
       const validated = navigationLlmResponseSchema.safeParse(candidate);
       if (validated.success) {

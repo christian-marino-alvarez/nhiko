@@ -1506,6 +1506,7 @@ export class LlmUca extends Uca<LlmBody> {
       this.updateDisposition({
         pendingResolvedIntent: {
           ...(intent.speech !== undefined ? { speech: intent.speech } : {}),
+          ...(intent.navigationAim !== undefined ? { navigationAim: intent.navigationAim } : {}),
           stateUpdate: intent.stateUpdate,
         },
         resolvedIntentEventId: (this.body?.resolvedIntentEventId ?? 0) + 1,

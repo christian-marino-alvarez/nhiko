@@ -1,15 +1,6 @@
 import { z } from 'zod';
 
-export const streamWorkflowStateNameSchema = z.enum([
-  'onboarding',
-  'navigate',
-  'interaction',
-  'analyze',
-  'results',
-]);
-
 export const streamStateUpdateSchema = z.object({
-  nextState: streamWorkflowStateNameSchema.optional(),
   navigationAim: z.string().nullable().optional(),
 });
 
@@ -31,6 +22,7 @@ export const streamTransformerTransformedResultSchema = z.object({
 
 export const streamTransformerIntentResultSchema = z.object({
   speech: z.string().optional(),
+  navigationAim: z.string().nullable().optional(),
   stateUpdate: streamStateUpdateSchema,
 });
 

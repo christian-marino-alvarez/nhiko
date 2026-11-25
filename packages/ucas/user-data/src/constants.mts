@@ -77,6 +77,43 @@ export const USER_DATA_TOOL_NAMES = [
 
 export const USER_DATA_ZERO_ARG_FAST_PATH_TOOLS = ['get_requirements'] as const;
 
+export const MINIMUM_REQUIREMENT_DEFINITIONS: ReadonlyArray<{
+  readonly key: string;
+  readonly label: string;
+  readonly storageKeys: readonly string[];
+}> = [
+  {
+    key: 'operation',
+    label: 'operation',
+    storageKeys: ['operation'],
+  },
+  {
+    key: 'building_type',
+    label: 'building_type',
+    storageKeys: ['buildingType'],
+  },
+  {
+    key: 'min_square_meters',
+    label: 'min_square_meters',
+    storageKeys: ['minAreaM2'],
+  },
+  {
+    key: 'min_rooms',
+    label: 'min_rooms',
+    storageKeys: ['minRooms'],
+  },
+  {
+    key: 'zone',
+    label: 'zone',
+    storageKeys: ['zones'],
+  },
+  {
+    key: 'max_price',
+    label: 'max_price',
+    storageKeys: ['maxPrice'],
+  },
+] as const;
+
 export const USER_DATA_ENUMS = {
   UserDataToolName: USER_DATA_TOOL_NAMES,
 } as const;
@@ -398,8 +435,18 @@ export const DEFAULT_USER_DATA_TOOLS: Record<string, readonly UserDataToolDefini
       inputSchema: {
         type: 'object',
         properties: {
-          operation: { type: 'string', enum: ['buy', 'rent', 'new_build', 'investment'] },
-          buildingType: { type: 'string', enum: ['new_build', 'resale', 'indifferent'] },
+          operation: {
+            type: 'string',
+            enum: ['buy', 'rent', 'new_build', 'investment'],
+            description:
+              'Transaction type (buy or rent; when user seeks obra nueva to buy, set operation="buy" AND buildingType="new_build")',
+          },
+          buildingType: {
+            type: 'string',
+            enum: ['new_build', 'resale', 'indifferent'],
+            description:
+              'Property market segment: ALWAYS set "new_build" for obra nueva / new build, "resale" for segunda mano / resale, or "indifferent"',
+          },
           zones: { type: 'array', items: { type: 'string' } },
           propertyTypes: { type: 'array', items: { type: 'string' } },
           minPrice: {
@@ -635,8 +682,18 @@ export const DEFAULT_USER_DATA_TOOLS: Record<string, readonly UserDataToolDefini
       inputSchema: {
         type: 'object',
         properties: {
-          operation: { type: 'string', enum: ['buy', 'rent', 'new_build', 'investment'] },
-          buildingType: { type: 'string', enum: ['new_build', 'resale', 'indifferent'] },
+          operation: {
+            type: 'string',
+            enum: ['buy', 'rent', 'new_build', 'investment'],
+            description:
+              'Transaction type (buy or rent; when user seeks obra nueva to buy, set operation="buy" AND buildingType="new_build")',
+          },
+          buildingType: {
+            type: 'string',
+            enum: ['new_build', 'resale', 'indifferent'],
+            description:
+              'Property market segment: ALWAYS set "new_build" for obra nueva / new build, "resale" for segunda mano / resale, or "indifferent"',
+          },
           zones: { type: 'array', items: { type: 'string' } },
           propertyTypes: { type: 'array', items: { type: 'string' } },
           minPrice: {

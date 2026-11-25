@@ -16,7 +16,6 @@
     "@nhiko/capability-storage": "*",
     "@nhiko/capability-tabs": "*",
     "@nhiko/capability-windows": "*",
-    "@nhiko/capability-workflow": "*",
     "@nhiko/uca-llm": "*",
     "zod": "*"
   }

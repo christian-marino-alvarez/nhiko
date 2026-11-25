@@ -67,11 +67,13 @@ import {
   summarizeNavigationPageUpdate,
 } from '../schema.mjs';
 import type {
+  NavigationAction,
   NavigationCancelPayload,
   NavigationEngineEvent,
   NavigationEngineResult,
   NavigationQueuedStorageOp,
   NavigationRequestPayload,
+  NavigationSessionData,
   NavigationSetSyncPayload,
   NavigationSyncState,
   NavigationToolName,
@@ -100,6 +102,7 @@ function createInitialOffscreenNavigationBody(): OffscreenNavigationBody {
     activeCallId: null,
     activeTool: null,
     activeArgs: null,
+    pendingActions: [],
     pendingVisitContext: null,
     pendingQuery: null,
     liveBrowserData: null,
@@ -434,6 +437,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
           activeCallId: null,
           activeTool: null,
           activeArgs: null,
+          pendingActions: [],
           pendingVisitContext: assignedAim,
           pendingQuery: null,
           pendingLlmPrompt: prompt,
@@ -480,6 +484,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       activeCallId: null,
       activeTool: null,
       activeArgs: null,
+      pendingActions: [],
       pendingVisitContext: null,
       pendingQuery: null,
       liveBrowserData: null,
@@ -634,7 +639,13 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
         ...(delta?.currentTabId !== undefined ? { currentTabId: delta.currentTabId } : {}),
         ...(delta?.currentWindowId !== undefined ? { currentWindowId: delta.currentWindowId } : {}),
       };
-      const resolvedAction = parsed?.action ?? null;
+      const actionQueue =
+        parsed?.actions && parsed.actions.length > 0
+          ? parsed.actions
+          : parsed?.action
+            ? [parsed.action]
+            : [];
+      const [resolvedAction, ...remainingActions] = actionQueue;
 
       if (!parsed || !resolvedAction) {
         this.updateDisposition({
@@ -643,10 +654,11 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
           activeCallId: null,
           activeTool: null,
           activeArgs: null,
+          pendingActions: [],
           pendingFailedResult: {
             ...(activeRequest.requestId ? { requestId: activeRequest.requestId } : {}),
             operation: 'llm-parse',
-            message: 'Navigation planner could not resolve a valid single browser action.',
+            message: 'Navigation planner could not resolve a valid browser action.',
             session: { ...mergedSession, aim: null },
             timestamp: Date.now(),
           },
@@ -682,6 +694,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
             liveBrowserData: liveData,
             activeTool: null,
             activeArgs: null,
+            pendingActions: remainingActions,
             pendingLlmPrompt: prompt,
             llmInferEventId: (this.body?.llmInferEventId ?? 0) + 1,
           });
@@ -692,6 +705,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
             activeRequest: null,
             activeTool: null,
             activeArgs: null,
+            pendingActions: [],
             pendingCompletedResult: {
               ...(activeRequest.requestId ? { requestId: activeRequest.requestId } : {}),
               tool: 'get_navigation_history',
@@ -710,39 +724,56 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
           });
         }
       } else {
-        const callId = `nav_call_${Date.now()}_${this.body?.requestToken ?? 0}`;
-        const query =
-          resolvedAction.tool === 'search' && typeof resolvedAction.args.query === 'string'
-            ? resolvedAction.args.query.trim()
-            : null;
-        const resolvedContext = mergedSession.aim?.trim() || activeRequest.aim;
         console.info(
-          '[OffscreenNavigation] 🛠️ planned action:',
+          '[OffscreenNavigation] 🛠️ planned actions:',
           JSON.stringify({
             sessionState: delta ?? {},
-            action: resolvedAction,
+            actions: actionQueue,
           }),
         );
-        this.updateDisposition({
-          session: mergedSession,
-          activeCallId: callId,
-          activeTool: resolvedAction.tool,
-          activeArgs: resolvedAction.args,
-          pendingVisitContext: resolvedContext,
-          pendingQuery: query,
-          pendingEngineCall: {
-            callId,
-            requestId: activeRequest.requestId,
-            name: resolvedAction.tool,
-            args: resolvedAction.args,
-            context: resolvedContext,
-            query,
-            timestamp: Date.now(),
-          },
-          engineCallEventId: (this.body?.engineCallEventId ?? 0) + 1,
-        });
+        this.updateDisposition(
+          this.buildActionExecutionPatch(
+            resolvedAction,
+            remainingActions,
+            activeRequest,
+            mergedSession,
+          ),
+        );
       }
     }
+  }
+
+  private buildActionExecutionPatch(
+    action: NavigationAction,
+    remainingActions: NavigationAction[],
+    activeRequest: NavigationRequestPayload,
+    session: NavigationSessionData,
+  ): Partial<OffscreenNavigationBody> {
+    const callId = `nav_call_${Date.now()}_${this.body?.requestToken ?? 0}`;
+    const query =
+      action.tool === 'search' && typeof action.args.query === 'string'
+        ? action.args.query.trim()
+        : null;
+    const resolvedContext = session.aim?.trim() || activeRequest.aim;
+    return {
+      session,
+      activeCallId: callId,
+      activeTool: action.tool,
+      activeArgs: action.args,
+      pendingActions: remainingActions,
+      pendingVisitContext: resolvedContext,
+      pendingQuery: query,
+      pendingEngineCall: {
+        callId,
+        requestId: activeRequest.requestId,
+        name: action.tool,
+        args: action.args,
+        context: resolvedContext,
+        query,
+        timestamp: Date.now(),
+      },
+      engineCallEventId: (this.body?.engineCallEventId ?? 0) + 1,
+    };
   }
 
   private handleLlmError(signal: Signal): void {
@@ -763,6 +794,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
         activeCallId: null,
         activeTool: null,
         activeArgs: null,
+        pendingActions: [],
         pendingFailedResult: {
           ...(activeRequest.requestId ? { requestId: activeRequest.requestId } : {}),
           operation: err?.operation ?? 'llm-infer',
@@ -809,6 +841,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
             activeCallId: null,
             activeTool: null,
             activeArgs: null,
+            pendingActions: [],
             pendingVisitContext: null,
             pendingQuery: null,
             pendingFailedResult: {
@@ -853,6 +886,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
               activeCallId: null,
               activeTool: null,
               activeArgs: null,
+              pendingActions: [],
               pendingVisitContext: null,
               pendingQuery: null,
               pendingCompletedResult: {
@@ -884,38 +918,47 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
             ...this.buildDispatchOrQueuePatch(op),
           });
         } else {
-          const clearedSession = { ...nextSession, aim: null };
-          const sessionKey = this.body?.sessionKey ?? NAVIGATION_SESSION_STORAGE_KEY;
-          const op: NavigationQueuedStorageOp = {
-            kind: 'set',
-            operation: 'update-active-ref',
-            storagePayload: { key: sessionKey, value: clearedSession },
-          };
-          this.updateDisposition({
-            session: clearedSession,
-            activeRequest: null,
-            activeCallId: null,
-            activeTool: null,
-            activeArgs: null,
-            pendingVisitContext: null,
-            pendingQuery: null,
-            ...this.buildDispatchOrQueuePatch(op),
-            pendingCompletedResult: {
-              ...(activeRequest?.requestId ? { requestId: activeRequest.requestId } : {}),
-              tool: activeTool,
-              args: this.body?.activeArgs ?? {},
-              summary: summarizeNavigationActionOutcome(
-                activeTool,
-                result.data,
-                this.body?.language ?? NAVIGATION_DEFAULT_LANGUAGE,
-              ),
+          const queuedActions = this.body?.pendingActions ?? [];
+          if (queuedActions.length > 0 && activeRequest) {
+            const [nextAction, ...restActions] = queuedActions;
+            this.updateDisposition(
+              this.buildActionExecutionPatch(nextAction, restActions, activeRequest, nextSession),
+            );
+          } else {
+            const clearedSession = { ...nextSession, aim: null };
+            const sessionKey = this.body?.sessionKey ?? NAVIGATION_SESSION_STORAGE_KEY;
+            const op: NavigationQueuedStorageOp = {
+              kind: 'set',
+              operation: 'update-active-ref',
+              storagePayload: { key: sessionKey, value: clearedSession },
+            };
+            this.updateDisposition({
               session: clearedSession,
-              sync,
-              data: result.data,
-              timestamp: result.timestamp,
-            },
-            completedEventId: (this.body?.completedEventId ?? 0) + 1,
-          });
+              activeRequest: null,
+              activeCallId: null,
+              activeTool: null,
+              activeArgs: null,
+              pendingActions: [],
+              pendingVisitContext: null,
+              pendingQuery: null,
+              ...this.buildDispatchOrQueuePatch(op),
+              pendingCompletedResult: {
+                ...(activeRequest?.requestId ? { requestId: activeRequest.requestId } : {}),
+                tool: activeTool,
+                args: this.body?.activeArgs ?? {},
+                summary: summarizeNavigationActionOutcome(
+                  activeTool,
+                  result.data,
+                  this.body?.language ?? NAVIGATION_DEFAULT_LANGUAGE,
+                ),
+                session: clearedSession,
+                sync,
+                data: result.data,
+                timestamp: result.timestamp,
+              },
+              completedEventId: (this.body?.completedEventId ?? 0) + 1,
+            });
+          }
         }
       }
     }
@@ -943,8 +986,11 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
           : query
             ? `Manual user search: ${query}`
             : `Manual user visit to ${title}`;
+        const queuedActions = isAssisted ? (this.body?.pendingActions ?? []) : [];
+        const activeRequest = this.body?.activeRequest ?? null;
+        const hasMoreActions = Boolean(isAssisted && queuedActions.length > 0 && activeRequest);
         const { session: updatedSession } = appendOrUpdateNavigationVisit(session, {
-          aim: isAssisted ? null : session.aim,
+          aim: isAssisted && !hasMoreActions ? null : session.aim,
           tabId: event.tabId,
           windowId: event.windowId,
           url: event.url,
@@ -967,20 +1013,30 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
           operation: 'record-visit',
           storagePayload: { key: sessionKey, value: updatedSession },
         };
+        const nextActionPatch = hasMoreActions && activeRequest
+          ? this.buildActionExecutionPatch(
+              queuedActions[0],
+              queuedActions.slice(1),
+              activeRequest,
+              updatedSession,
+            )
+          : {};
 
         this.updateDisposition({
           session: updatedSession,
-          ...(isAssisted
+          ...(isAssisted && !hasMoreActions
             ? {
                 activeRequest: null,
                 activeCallId: null,
                 activeTool: null,
                 activeArgs: null,
+                pendingActions: [],
                 pendingVisitContext: null,
                 pendingQuery: null,
               }
             : {}),
           ...this.buildDispatchOrQueuePatch(op),
+          ...nextActionPatch,
           pendingPageChangedResult: {
             source: isAssisted ? 'assisted' : 'manual',
             tabId: event.tabId,

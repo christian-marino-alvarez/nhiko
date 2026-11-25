@@ -6,10 +6,8 @@ import type {
   streamTransformerIntentResultSchema,
   streamTransformerPayloadSchema,
   streamTransformerTransformedResultSchema,
-  streamWorkflowStateNameSchema,
 } from './schema.mjs';
 
-export type StreamWorkflowStateName = z.infer<typeof streamWorkflowStateNameSchema>;
 export type StreamStateUpdate = z.infer<typeof streamStateUpdateSchema>;
 export type StreamTransformerPayload = z.infer<typeof streamTransformerPayloadSchema>;
 export type StreamTransformerTransformedResult = z.infer<

@@ -37,9 +37,9 @@ import {
 } from '../constants.mjs';
 import {
   ASSISTANT_RESPONSE_SCHEMA_PROMPT_BLOCK,
+  ASSISTANT_SETUP_RESPONSE_JSON_SCHEMA,
+  ASSISTANT_SETUP_RESPONSE_SCHEMA_PROMPT_BLOCK,
   ASSISTANT_TURN_RESPONSE_JSON_SCHEMA,
-  WORKFLOW_ENUMS_PROMPT_BLOCK,
-  WORKFLOW_STATE_SCHEMA_PROMPT_BLOCK,
   assistantAppendPayloadSchema,
   assistantAvailableResultSchema,
   assistantCheckSuitabilityPayloadSchema,
@@ -110,8 +110,6 @@ export class AssistantUca extends Uca<AssistantBody> {
         hearingStreamId: 0,
         llmStreamedId: 0,
         isPipClosed: false,
-        workflowTransitionEventId: 0,
-        workflowResetEventId: 0,
         dispatcherDispatchEventId: 0,
         dispatcherCancelEventId: 0,
         pendingNavigationInference: false,
@@ -446,21 +444,29 @@ export class AssistantUca extends Uca<AssistantBody> {
     return DEFAULT_INITIAL_PROMPTS;
   }
 
-  protected resolveResponseConstraint(): Record<string, unknown> {
-    return ASSISTANT_TURN_RESPONSE_JSON_SCHEMA;
+  protected resolveResponseConstraint(expectIntent?: boolean): Record<string, unknown> {
+    const shouldExpectIntent =
+      typeof expectIntent === 'boolean'
+        ? expectIntent
+        : Boolean(this.body?.isExploring && this.body?.activeExpectIntent !== false);
+    return shouldExpectIntent
+      ? ASSISTANT_TURN_RESPONSE_JSON_SCHEMA
+      : ASSISTANT_SETUP_RESPONSE_JSON_SCHEMA;
   }
 
   protected resolveSystemInstruction(
     lang?: string,
-    includeWorkflow: boolean = Boolean(this.body?.isExploring),
+    isExploring: boolean = Boolean(this.body?.isExploring),
+    hasIntroduced: boolean = Boolean(this.body?.hasIntroduced),
   ): string {
     const langCode = (lang ?? DEFAULT_LANGUAGE).split('-')[0]?.toLowerCase() ?? DEFAULT_LANGUAGE;
     const spokenLanguage = SPOKEN_LANGUAGE_NAMES[langCode] ?? 'Spanish';
 
     const sections = [
-      buildAssistantRulesPromptBlock(`${spokenLanguage} (${langCode})`),
-      ...(includeWorkflow ? [WORKFLOW_ENUMS_PROMPT_BLOCK, WORKFLOW_STATE_SCHEMA_PROMPT_BLOCK] : []),
-      ASSISTANT_RESPONSE_SCHEMA_PROMPT_BLOCK,
+      buildAssistantRulesPromptBlock(`${spokenLanguage} (${langCode})`, isExploring, hasIntroduced),
+      isExploring
+        ? ASSISTANT_RESPONSE_SCHEMA_PROMPT_BLOCK
+        : ASSISTANT_SETUP_RESPONSE_SCHEMA_PROMPT_BLOCK,
     ];
 
     return sections.join('\n\n');
@@ -542,9 +548,12 @@ export class AssistantUca extends Uca<AssistantBody> {
     const payload = this.extractPayload<AssistantSpeakPayload>(signal.value);
     const text = payload?.text;
     if (text?.trim()) {
+      const trimmed = text.trim();
       this.updateDisposition({
         status: 'speaking',
         speechText: text,
+        pendingPriorSpokenText: trimmed,
+        hasIntroduced: true,
         speakRequestId: (this.body?.speakRequestId ?? 0) + 1,
       });
     }
@@ -790,7 +799,7 @@ export class AssistantUca extends Uca<AssistantBody> {
         systemInstruction: this.resolveEffectiveSystemInstruction(),
         initialPrompts: this.body?.initialPrompts,
         language: this.body?.listenLanguage,
-        responseConstraint: this.resolveResponseConstraint(),
+        responseConstraint: this.resolveResponseConstraint(expectIntent),
         omitResponseConstraintInput: true,
         expectIntent,
       });

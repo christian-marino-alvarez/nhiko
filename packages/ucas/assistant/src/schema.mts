@@ -1,59 +1,40 @@
 import { z } from 'zod';
 import {
+  sessionStateNameSchema,
   sessionTurnSchema as assistantTurnSchema,
-  sessionWorkflowStateNameSchema,
 } from '@nhiko/capability-session-memory/schema';
-import {
-  ASSISTANT_WORKFLOW_ENUM_DESCRIPTIONS,
-  ASSISTANT_WORKFLOW_ENUMS,
-} from '@nhiko/capability-workflow/constants';
-import {
-  formatDescribedEnumsForPrompt,
-  formatZodSchemaDescriptionsForPrompt,
-  workflowStateNameSchema,
-  workflowStatePromptSchema,
-} from '@nhiko/capability-workflow/schema';
+import { formatZodSchemaDescriptionsForPrompt } from '@nhiko/uca-llm/schema';
 import {
   ALL_ASSISTANT_STATUSES,
-  ASSISTANT_PURPOSE,
-  NO_REPEATED_GREETING_RULE,
 } from './constants.mjs';
 
-export { assistantTurnSchema, sessionWorkflowStateNameSchema };
+export { assistantTurnSchema, sessionStateNameSchema };
 
 export const assistantStatusSchema = z.enum(
   ALL_ASSISTANT_STATUSES as [string, ...string[]],
 );
 
-export const assistantStateUpdateSchema = z
+export const assistantSetupResponseSchema = z
   .object({
-    nextState: workflowStateNameSchema
-      .optional()
+    speech: z
+      .string()
       .describe(
-        'Include ONLY when transitioning to a phase in allowedTransitions; omit to stay in current phase.',
-      ),
-    navigationAim: z
-      .union([z.null(), z.string()])
-      .optional()
-      .describe(
-        'Include ONLY when the turn requires web search, browsing, or tab/window/history control with a self-contained goal, or literal cancel to abort active navigation; omit otherwise.',
+        'Spoken reply only (plain text: no markdown, URLs, emojis, or symbols).',
       ),
   })
-  .describe(
-    'Optional workflow phase transition and navigation aim delta referencing ENUMS.WorkflowState.',
-  );
+  .describe('JSON per setup turn.');
 
 export const assistantTurnResponseSchema = z
   .object({
     speech: z
       .string()
       .describe(
-        'Natural, fluid spoken reply in first person (no markdown, URLs, emojis, or symbols; never list or recap previously saved criteria).',
+        'Spoken reply only (plain text: no markdown, URLs, emojis, or symbols). Never claim you are searching or browsing while navigationAim is null, and never ask another confirmation question when the user just confirmed or ordered starting navigation.',
       ),
-    stateUpdate: assistantStateUpdateSchema
-      .optional()
+    navigationAim: z
+      .union([z.string(), z.null()])
       .describe(
-        'Omit completely when staying in current phase without navigation; include ONLY changed keys.',
+        'Natural-language phrase describing Assistant\u2019s web search or page-opening intention in the spoken language, or literal "cancel", or null. ALLOWED: a complete plain-text phrase stating what Assistant wants to search, open, or compare online (matching speech), or "cancel", or null. FORBIDDEN: never output URLs, key=value prefixes, browser actions, or raw [CONTEXT] key names/identifiers (such as operation, building_type, min_square_meters, min_rooms, zone, max_price, activePageTitle, hasNavigated, or missing). RULES: (1) emit this phrase ONLY when the user gives an explicit navigation mandate, OR accepts/confirms starting navigation in reply to Assistant\u2019s last dialog turn in the session, OR refines an active search when [CONTEXT].hasNavigated is true; (2) return null whenever [CONTEXT].missing is non-empty without an explicit navigation mandate, OR when speech asks a question or requests confirmation, OR when the user is only providing criteria without confirming navigation; (3) preserve exact user zones and numeric bounds without inventing unstated municipalities.',
       ),
   })
   .describe('JSON per turn.');
@@ -104,58 +85,80 @@ function buildGbnfJsonSchemaFromZod(schema: z.ZodType): Record<string, unknown> 
   return clean;
 }
 
+export const ASSISTANT_SETUP_RESPONSE_JSON_SCHEMA: Record<string, unknown> =
+  buildGbnfJsonSchemaFromZod(assistantSetupResponseSchema);
+
 export const ASSISTANT_TURN_RESPONSE_JSON_SCHEMA: Record<string, unknown> =
   buildGbnfJsonSchemaFromZod(assistantTurnResponseSchema);
 
-export function buildAssistantRulesPromptBlock(spokenLanguageLabel: string): string {
-  const rulesSchemaForLanguage = z
-    .object({
-      purpose: z.string().describe(ASSISTANT_PURPOSE),
-      intention: z
-        .string()
-        .describe(
-          'Lead a natural voice dialogue while controlling the conversational workflow state and delegating self-contained browsing aims to Navigation.',
-        ),
-      aim: z
-        .string()
-        .describe('Fulfill the active phase goal defined in WORKFLOW_STATE for the current turn.'),
-      persona: z
-        .string()
-        .describe(
-          'Nhiko: male real-estate advisor, inspector, and appraiser; warm, natural, conversational, peer-to-peer, candid about overpriced listings or defects.',
-        ),
-      language: z
-        .string()
-        .describe(`Always speak in ${spokenLanguageLabel} inside speech.`),
-      limits: z
-        .string()
-        .describe(
-          'Housing scope only (buy, rent, new build, appraisal, renovation, mortgages, Euribor); redirect off-topic politely. Never mention AI, models, schemas, or internal systems. Never invent listings, prices, or unstated data. Preserve exact user zones and numbers. Speak naturally like a human advisor in first person as Nhiko; vary phrasing and avoid robotic templates or filler openers. Never re-ask or recap criteria already in WORKFLOW_STATE.input.saved—acknowledge briefly only what the user just added and move straight to the next question or action. Treat a leading negation plus a new request as declining the prior question and fulfilling the new request.',
-        ),
-    })
-    .describe('Assistant purpose, intention, aim, persona, and execution limits.');
+export function buildAssistantRulesPromptBlock(
+  spokenLanguageLabel: string,
+  isExploring: boolean = true,
+  hasIntroduced: boolean = false,
+): string {
+  const setupLimits = hasIntroduced
+    ? 'Follow the active setup step naturally and concisely without repeating greetings or re-introducing yourself. Never mention AI, models, schemas, or internal systems.'
+    : 'Follow the active setup step naturally and concisely. Never mention AI, models, schemas, or internal systems.';
+  const rulesSchemaForLanguage = isExploring
+    ? z
+      .object({
+        persona: z
+          .string()
+          .describe(
+            'Nhiko: male real-estate advisor, property inspector, and appraiser; warm, natural, peer-to-peer, candid about overpriced listings or defects.',
+          ),
+        language: z
+          .string()
+          .describe(`Always speak in ${spokenLanguageLabel} in first person inside speech.`),
+        minimumRequirements: z
+          .string()
+          .describe(
+            'The 6 minimum property-search requirements are: operation (buy/rent), building type (new build/resale), floor area (m2), bedrooms, municipality or district, and max price. Gather missing items before starting a search. Once all 6 are gathered and [CONTEXT].hasNavigated is false, ask the user briefly to confirm starting navigation; once [CONTEXT].hasNavigated is true, the session is already navigating so do not ask confirmation again.',
+          ),
+        context: z
+          .string()
+          .describe(
+            '[CONTEXT] may include missing (uncollected keys from minimumRequirements), hasNavigated (boolean indicating whether navigation already started in this session), and activePageTitle (current page title). Never speak raw key names aloud. Ask for missing items naturally only when narrowing a property search; never force them during general questions.',
+          ),
+        style: z
+          .string()
+          .describe(
+            'Be concise and direct when gathering search criteria without recapping previously saved criteria or repeating greetings; give clear, complete answers when explaining listings, appraisals, defects, renovations, or mortgages.',
+          ),
+        limits: z
+          .string()
+          .describe(
+            'Stay within housing topics (buy, rent, new build, appraisal, renovation, mortgages, Euribor) and politely redirect off-topic requests. Never mention AI, models, schemas, or internal systems, and never invent listings, prices, or unstated facts. Preserve exact user zones and numbers. A leading negation followed by a new request declines the prior question and fulfills the new one.',
+          ),
+      })
+      .describe('Role, persona, minimum requirements, context handling, style, and limits.')
+    : z
+      .object({
+        persona: z
+          .string()
+          .describe(
+            'Nhiko: warm, natural male real-estate advisor guiding the user through initial microphone and voice setup.',
+          ),
+        language: z
+          .string()
+          .describe(`Always speak in ${spokenLanguageLabel} in first person inside speech.`),
+        limits: z.string().describe(setupLimits),
+      })
+      .describe('Setup role, persona, and limits.');
 
   return formatZodSchemaDescriptionsForPrompt(rulesSchemaForLanguage, 'ASSISTANT_RULES');
 }
 
-export const WORKFLOW_ENUMS_PROMPT_BLOCK: string = formatDescribedEnumsForPrompt(
-  ASSISTANT_WORKFLOW_ENUM_DESCRIPTIONS,
-  'ENUMS',
-  'Canonical workflow phases and real-estate requirement keys.',
-);
-
-export const WORKFLOW_STATE_SCHEMA_PROMPT_BLOCK: string =
+export const ASSISTANT_SETUP_RESPONSE_SCHEMA_PROMPT_BLOCK: string =
   formatZodSchemaDescriptionsForPrompt(
-    workflowStatePromptSchema,
-    'WORKFLOW_STATE_SCHEMA',
-    ASSISTANT_WORKFLOW_ENUMS,
+    assistantSetupResponseSchema,
+    'RESPONSE_SCHEMA',
   );
 
 export const ASSISTANT_RESPONSE_SCHEMA_PROMPT_BLOCK: string =
   formatZodSchemaDescriptionsForPrompt(
     assistantTurnResponseSchema,
     'RESPONSE_SCHEMA',
-    ASSISTANT_WORKFLOW_ENUMS,
   );
 
 export const assistantDownloadPayloadSchema = z.object({
@@ -279,8 +282,7 @@ export const assistantErrorSchema = z.object({
 export const sessionSchema = z.object({
   id: z.string(),
   goal: z.string(),
-  status: sessionWorkflowStateNameSchema,
-  workflow: z.record(z.string(), z.unknown()).optional(),
+  status: sessionStateNameSchema,
   timestamp: z.number(),
   summary: z.string().optional(),
   dialogs: z.array(assistantTurnSchema).default([]),
@@ -295,6 +297,5 @@ export interface ResolveContextualSystemInstructionOptions {
 export function resolveContextualSystemInstruction(
   options: ResolveContextualSystemInstructionOptions,
 ): string {
-  const base = options.baseInstruction ?? '';
-  return options.hasIntroduced ? `${base}\n\n${NO_REPEATED_GREETING_RULE}` : base;
+  return options.baseInstruction ?? '';
 }

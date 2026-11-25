@@ -12,11 +12,11 @@ import type {
   sessionMemoryRotateQuotaPayloadSchema,
   sessionMemoryRotationReadyResultSchema,
   sessionPromptSeedSchema,
+  sessionStateNameSchema,
   sessionTurnSchema,
-  sessionWorkflowStateNameSchema,
 } from './schema.mjs';
 
-export type SessionWorkflowStateName = z.infer<typeof sessionWorkflowStateNameSchema>;
+export type SessionStateName = z.infer<typeof sessionStateNameSchema>;
 export type SessionTurn = z.infer<typeof sessionTurnSchema>;
 export type SessionPromptSeed = z.infer<typeof sessionPromptSeedSchema>;
 export type PersistedSessionMemory = z.infer<typeof persistedSessionMemorySchema>;

@@ -15,11 +15,11 @@
     "@christian-marino-alvarez/uca-core": "*",
     "@nhiko/capability-communication": "*",
     "@nhiko/capability-session-memory": "*",
-    "@nhiko/capability-workflow": "*",
     "@nhiko/uca-dispatcher": "*",
     "@nhiko/uca-hearing": "*",
     "@nhiko/uca-llm": "*",
     "@nhiko/uca-navigation": "*",
+    "@nhiko/uca-user-data": "*",
     "@nhiko/uca-voice": "*",
     "zod": "*"
   }

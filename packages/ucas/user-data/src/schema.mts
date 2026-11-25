@@ -3,12 +3,12 @@ import {
   formatEnumsForPrompt,
   formatJsonSchemaTemplateForPrompt,
   formatZodSchemaDescriptionsForPrompt,
-  workflowStateSchema,
-  workflowToolDescriptorSchema,
-} from '@nhiko/capability-workflow/schema';
+  toolDescriptorSchema,
+} from '@nhiko/uca-llm/schema';
 import {
   DEFAULT_USER_DATA_LANGUAGE,
   DEFAULT_USER_DATA_TOOLS,
+  MINIMUM_REQUIREMENT_DEFINITIONS,
   USER_DATA_ENUMS,
   USER_DATA_STORAGE_EVENTS,
   USER_DATA_TOOL_NAMES,
@@ -352,8 +352,8 @@ export const userDataToolDefinitionSchema = z.object({
 
 export const userDataContextBundleSchema = z.object({
   context: z.record(z.string(), z.unknown()),
-  state: workflowStateSchema,
-  tools: z.array(workflowToolDescriptorSchema),
+  state: z.record(z.string(), z.unknown()).optional(),
+  tools: z.array(toolDescriptorSchema),
 });
 
 export const userDataDispatchPayloadSchema = z.object({
@@ -376,7 +376,7 @@ export const userDataActiveCallSchema = z.object({
   tool: userDataToolNameSchema,
   targetEvent: z.string(),
   args: z.record(z.string(), z.unknown()),
-  state: workflowStateSchema,
+  state: z.record(z.string(), z.unknown()).optional(),
   startedAt: z.number(),
 });
 
@@ -387,7 +387,7 @@ export const userDataCompletedResultSchema = z.object({
   tool: z.string(),
   targetEvent: z.string(),
   args: z.record(z.string(), z.unknown()),
-  state: workflowStateSchema,
+  state: z.record(z.string(), z.unknown()).optional(),
   result: z.record(z.string(), z.unknown()),
   summary: z.string(),
   timestamp: z.number(),
@@ -398,7 +398,7 @@ export const userDataFailedResultSchema = z.object({
   requestId: z.string().optional(),
   purpose: z.string().optional(),
   tool: z.string().optional(),
-  state: workflowStateSchema.optional(),
+  state: z.record(z.string(), z.unknown()).optional(),
   operation: z.string(),
   message: z.string(),
   timestamp: z.number(),
@@ -685,9 +685,9 @@ function resolveUserDataLanguageKey(language?: string): 'es' | 'en' {
 }
 
 export function resolveUserDataTools(
-  incomingTools?: ReadonlyArray<z.infer<typeof workflowToolDescriptorSchema>>,
+  incomingTools?: ReadonlyArray<z.infer<typeof toolDescriptorSchema>>,
   language?: string,
-): Array<z.infer<typeof workflowToolDescriptorSchema>> {
+): Array<z.infer<typeof toolDescriptorSchema>> {
   const allowedSet = new Set<string>(USER_DATA_TOOL_NAMES);
   const filtered = (incomingTools ?? []).filter(
     (tool) =>
@@ -740,9 +740,9 @@ export function buildUserDataSystemInstruction(language?: string): string {
 }
 
 export function resolveScopedUserDataTools(
-  tools: ReadonlyArray<z.infer<typeof workflowToolDescriptorSchema>>,
+  tools: ReadonlyArray<z.infer<typeof toolDescriptorSchema>>,
   purpose?: string,
-): ReadonlyArray<z.infer<typeof workflowToolDescriptorSchema>> {
+): ReadonlyArray<z.infer<typeof toolDescriptorSchema>> {
   const normalizedPurpose = (purpose ?? '').trim();
   const exactMatch = normalizedPurpose
     ? tools.find((tool) => tool.name === normalizedPurpose)
@@ -756,7 +756,7 @@ export function isZeroArgFastPathUserDataTool(purpose?: string): boolean {
 }
 
 export function buildUserDataToolCallJsonSchema(
-  tools: ReadonlyArray<z.infer<typeof workflowToolDescriptorSchema>>,
+  tools: ReadonlyArray<z.infer<typeof toolDescriptorSchema>>,
   purpose?: string,
 ): Record<string, unknown> {
   const scopedTools = resolveScopedUserDataTools(tools, purpose);
@@ -801,8 +801,16 @@ export function buildUserDataTurnPrompt(
   payload: z.infer<typeof userDataDispatchPayloadSchema>,
 ): string {
   const state = payload.context.state;
+  const rawInput =
+    state && typeof state.input === 'object' && state.input !== null && !Array.isArray(state.input)
+      ? (state.input as Record<string, unknown>)
+      : {};
+  const rawOutput =
+    state && typeof state.output === 'object' && state.output !== null && !Array.isArray(state.output)
+      ? (state.output as Record<string, unknown>)
+      : {};
   const filteredInput: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(state.input)) {
+  for (const [key, value] of Object.entries(rawInput)) {
     if (!USER_DATA_OMITTED_INPUT_KEYS.has(key) && value !== undefined && value !== null) {
       filteredInput[key] = value;
     }
@@ -826,7 +834,7 @@ export function buildUserDataTurnPrompt(
     purpose: payload.purpose,
     ...extraContext,
     ...(Object.keys(filteredInput).length > 0 ? { input: filteredInput } : {}),
-    ...(Object.keys(state.output).length > 0 ? { output: state.output } : {}),
+    ...(Object.keys(rawOutput).length > 0 ? { output: rawOutput } : {}),
   };
 
   return `[USER_DATA_REQUEST]: ${JSON.stringify(compactRequest)}`;
@@ -1196,7 +1204,14 @@ export function buildUserDataGroundingText(
     if (typeof rawUserMessage === 'string' && rawUserMessage.trim()) {
       parts.push(rawUserMessage.trim());
     }
-    const output = payload.context.state.output ?? {};
+    const rawState = payload.context.state;
+    const output =
+      rawState &&
+      typeof rawState.output === 'object' &&
+      rawState.output !== null &&
+      !Array.isArray(rawState.output)
+        ? (rawState.output as Record<string, unknown>)
+        : {};
     for (const val of Object.values(output)) {
       if (typeof val === 'string' && val.trim()) {
         parts.push(val.trim());
@@ -1288,15 +1303,15 @@ export function sanitizeGroundedSaveRequirementsArgs(
 
 export function parseSelectedUserDataToolCall(
   rawText: string,
-  tools: ReadonlyArray<z.infer<typeof workflowToolDescriptorSchema>>,
+  tools: ReadonlyArray<z.infer<typeof toolDescriptorSchema>>,
   groundingText?: string,
 ): {
-  descriptor: z.infer<typeof workflowToolDescriptorSchema>;
+  descriptor: z.infer<typeof toolDescriptorSchema>;
   toolName: z.infer<typeof userDataToolNameSchema>;
   args: Record<string, unknown>;
 } | null {
   let resolved: {
-    descriptor: z.infer<typeof workflowToolDescriptorSchema>;
+    descriptor: z.infer<typeof toolDescriptorSchema>;
     toolName: z.infer<typeof userDataToolNameSchema>;
     args: Record<string, unknown>;
   } | null = null;
@@ -1377,4 +1392,50 @@ export function summarizeUserDataResultPayload(
     parts.push(`Data: ${JSON.stringify(rawPayload).slice(0, 900)}`);
   }
   return parts.join('\n');
+}
+
+function hasPopulatedRequirementValue(value: unknown): boolean {
+  let populated = false;
+  if (typeof value === 'number') {
+    populated = Number.isFinite(value) && value > 0;
+  } else if (typeof value === 'string') {
+    populated = value.trim().length > 0;
+  } else if (Array.isArray(value)) {
+    populated = value.some((item) => hasPopulatedRequirementValue(item));
+  } else if (typeof value === 'boolean') {
+    populated = true;
+  }
+  return populated;
+}
+
+export function evaluateMinimumRequirements(savedRequirements: unknown): {
+  complete: boolean;
+  missing: string[];
+  metKeys: string[];
+} {
+  const req =
+    savedRequirements &&
+    typeof savedRequirements === 'object' &&
+    !Array.isArray(savedRequirements)
+      ? (savedRequirements as Record<string, unknown>)
+      : {};
+  const metKeys: string[] = [];
+  const missing: string[] = [];
+
+  for (const def of MINIMUM_REQUIREMENT_DEFINITIONS) {
+    const isMet = def.storageKeys.some((storageKey) =>
+      hasPopulatedRequirementValue(req[storageKey]),
+    );
+    if (isMet) {
+      metKeys.push(def.key);
+    } else {
+      missing.push(def.label);
+    }
+  }
+
+  return {
+    complete: missing.length === 0,
+    missing,
+    metKeys,
+  };
 }

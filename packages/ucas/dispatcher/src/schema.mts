@@ -3,9 +3,8 @@ import {
   formatEnumsForPrompt,
   formatJsonSchemaTemplateForPrompt,
   formatZodSchemaDescriptionsForPrompt,
-  workflowStateSchema,
-  workflowToolDescriptorSchema,
-} from '@nhiko/capability-workflow/schema';
+  toolDescriptorSchema,
+} from '@nhiko/uca-llm/schema';
 import { DEFAULT_USER_DATA_TOOLS } from '@nhiko/uca-user-data/constants';
 import {
   sanitizeGroundedSaveRequirementsArgs,
@@ -14,6 +13,7 @@ import {
 import {
   DISPATCHER_DEFAULT_LANGUAGE,
   DISPATCHER_ENUMS,
+  DISPATCHER_NOOP_TOOL_NAME,
   DISPATCHER_PERSISTENCE_TOOLS,
   DISPATCHER_QUERY_FAST_PATH_TOOLS,
   DISPATCHER_STORAGE_EVENTS,
@@ -32,8 +32,8 @@ export const dispatcherDispatchPayloadSchema = z.object({
   purpose: z.string().min(1),
   context: z.object({
     context: z.record(z.string(), z.unknown()),
-    state: workflowStateSchema,
-    tools: z.array(workflowToolDescriptorSchema),
+    state: z.record(z.string(), z.unknown()).optional(),
+    tools: z.array(toolDescriptorSchema),
   }),
 });
 
@@ -51,7 +51,7 @@ export const dispatcherCompletedResultSchema = z.object({
   tool: dispatcherToolNameSchema,
   targetEvent: z.string(),
   args: z.record(z.string(), z.unknown()),
-  state: workflowStateSchema,
+  state: z.record(z.string(), z.unknown()).optional(),
   result: z.record(z.string(), z.unknown()),
   summary: z.string(),
   timestamp: z.number(),
@@ -62,7 +62,7 @@ export const dispatcherFailedResultSchema = z.object({
   requestId: z.string().optional(),
   purpose: z.string().optional(),
   tool: z.string().optional(),
-  state: workflowStateSchema.optional(),
+  state: z.record(z.string(), z.unknown()).optional(),
   operation: z.string(),
   message: z.string(),
   timestamp: z.number(),
@@ -70,11 +70,15 @@ export const dispatcherFailedResultSchema = z.object({
 
 export const dispatcherToolCallResponseSchema = z
   .object({
-    tool: dispatcherToolNameSchema,
+    tool: z
+      .string()
+      .describe(
+        'Single key from ENUMS.DispatcherToolName authorized in TOOLS, or literal "none" when no persistence or query is needed.',
+      ),
     args: z
       .record(z.string(), z.unknown())
       .describe(
-        'Arguments matching TOOLS[tool].args grounded strictly in [DISPATCHER_REQUEST]; omit unstated optional fields.',
+        'Arguments matching TOOLS[tool].args grounded strictly in [DISPATCHER_REQUEST]; empty object {} when tool is "none".',
       ),
   })
   .describe('Raw JSON object matching RESPONSE_SCHEMA.');
@@ -94,7 +98,7 @@ export const dispatcherRulesSchema = z
     rules: z
       .string()
       .describe(
-        '1. Return ONLY a raw JSON object matching RESPONSE_SCHEMA. 2. Select ONLY keys authorized in TOOLS matching their args template. 3. For save_requirements, extract ONLY new or updated values stated in userMessage (use previousAssistantQuestion strictly to identify which field a bare value in userMessage answers; NEVER copy or overwrite numbers from assistantSpeech or previousAssistantQuestion when userMessage is a pure confirmation); map upper-bound budget to maxPrice and lower-bound budget to minPrice, keep canonical English enums, and never store declining or empty replies in lifestyleNotes, mustHave, or dealBreakers.',
+        '1. Return ONLY a raw JSON object matching RESPONSE_SCHEMA. 2. Select a tool from TOOLS ONLY when userMessage explicitly provides data to save or requests stored user data; otherwise return tool "none" with empty args {}. 3. For save_requirements, extract ONLY new or updated values stated in userMessage (use previousAssistantQuestion strictly to identify which field a bare value in userMessage answers; NEVER copy or overwrite numbers from assistantSpeech or previousAssistantQuestion when userMessage is a pure confirmation); map upper-bound budget to maxPrice and lower-bound budget to minPrice, keep canonical English enums, and never store declining or empty replies in lifestyleNotes, mustHave, or dealBreakers.',
       ),
     grounding: z
       .string()
@@ -189,9 +193,9 @@ export function resolveDispatcherTargetEvent(_toolName: string): string {
 }
 
 export function resolveDispatcherTools(
-  incomingTools?: ReadonlyArray<z.infer<typeof workflowToolDescriptorSchema>>,
+  incomingTools?: ReadonlyArray<z.infer<typeof toolDescriptorSchema>>,
   language?: string,
-): Array<z.infer<typeof workflowToolDescriptorSchema>> {
+): Array<z.infer<typeof toolDescriptorSchema>> {
   const filtered = (incomingTools ?? []).filter(
     (tool) =>
       USER_DATA_TOOL_NAME_SET.has(tool.name) &&
@@ -216,9 +220,9 @@ export function resolveDispatcherTools(
 }
 
 export function resolveScopedDispatcherTools(
-  tools: ReadonlyArray<z.infer<typeof workflowToolDescriptorSchema>>,
+  tools: ReadonlyArray<z.infer<typeof toolDescriptorSchema>>,
   purpose?: string,
-): ReadonlyArray<z.infer<typeof workflowToolDescriptorSchema>> {
+): ReadonlyArray<z.infer<typeof toolDescriptorSchema>> {
   const normalizedPurpose = (purpose ?? '').trim();
   const exactMatch = normalizedPurpose
     ? tools.find((tool) => tool.name === normalizedPurpose)
@@ -227,7 +231,7 @@ export function resolveScopedDispatcherTools(
 }
 
 export function buildDispatcherToolsPromptBlock(
-  tools: ReadonlyArray<z.infer<typeof workflowToolDescriptorSchema>>,
+  tools: ReadonlyArray<z.infer<typeof toolDescriptorSchema>>,
 ): string {
   const catalog: Record<string, { description: string; args: unknown }> = {};
   for (const tool of tools) {
@@ -245,7 +249,7 @@ export function buildDispatcherToolsPromptBlock(
 }
 
 export function buildDispatcherSystemInstruction(
-  scopedTools: ReadonlyArray<z.infer<typeof workflowToolDescriptorSchema>>,
+  scopedTools: ReadonlyArray<z.infer<typeof toolDescriptorSchema>>,
 ): string {
   return [
     DISPATCHER_RULES_PROMPT_BLOCK,
@@ -257,11 +261,14 @@ export function buildDispatcherSystemInstruction(
 }
 
 export function buildDispatcherToolCallJsonSchema(
-  tools: ReadonlyArray<z.infer<typeof workflowToolDescriptorSchema>>,
+  tools: ReadonlyArray<z.infer<typeof toolDescriptorSchema>>,
   purpose?: string,
 ): Record<string, unknown> {
   const scopedTools = resolveScopedDispatcherTools(tools, purpose);
-  const toolNames = scopedTools.map((tool) => tool.name);
+  const allowNoop = scopedTools.length > 1 || !(purpose && scopedTools.some((t) => t.name === purpose.trim()));
+  const toolNames = allowNoop
+    ? [DISPATCHER_NOOP_TOOL_NAME, ...scopedTools.map((tool) => tool.name)]
+    : scopedTools.map((tool) => tool.name);
   const mergedProperties: Record<string, unknown> = {};
 
   for (const tool of scopedTools) {
@@ -354,15 +361,15 @@ export function buildDispatcherGroundingText(
 
 export function parseSelectedDispatcherToolCall(
   rawText: string,
-  tools: ReadonlyArray<z.infer<typeof workflowToolDescriptorSchema>>,
+  tools: ReadonlyArray<z.infer<typeof toolDescriptorSchema>>,
   groundingText?: string,
 ): {
-  descriptor: z.infer<typeof workflowToolDescriptorSchema>;
+  descriptor: z.infer<typeof toolDescriptorSchema>;
   toolName: z.infer<typeof dispatcherToolNameSchema>;
   args: Record<string, unknown>;
 } | null {
   let resolved: {
-    descriptor: z.infer<typeof workflowToolDescriptorSchema>;
+    descriptor: z.infer<typeof toolDescriptorSchema>;
     toolName: z.infer<typeof dispatcherToolNameSchema>;
     args: Record<string, unknown>;
   } | null = null;
@@ -438,7 +445,7 @@ export const dispatcherActiveCallSchema = z.object({
   tool: dispatcherToolNameSchema,
   targetEvent: z.string(),
   args: z.record(z.string(), z.unknown()),
-  state: workflowStateSchema,
+  state: z.record(z.string(), z.unknown()).optional(),
   startedAt: z.number(),
 });
 

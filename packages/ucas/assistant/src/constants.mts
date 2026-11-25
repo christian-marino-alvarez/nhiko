@@ -4,7 +4,7 @@ import type {
 
 export const __ID__: string = 'assistant';
 export const AIM: string =
-  'Orchestrate the conversational voice, incremental LLM context, gated workflow state, and WebMCP tool feedback loop';
+  'Orchestrate single-state conversational voice, incremental LLM context, UserData Dispatcher, and reactive Navigation';
 
 export const ASSISTANT_PURPOSE: string =
   'Guide the user conversationally through real-estate search, property evaluation, and mortgage guidance as Nhiko.';
@@ -116,6 +116,20 @@ export const NULL_LIKE_NAVIGATION_VALUES: readonly string[] = [
   '-',
 ];
 
+export const INVALID_NAVIGATION_KEY_VALUES: readonly string[] = [
+  'operation',
+  'building_type',
+  'min_square_meters',
+  'min_rooms',
+  'zone',
+  'max_price',
+  'activepagetitle',
+  'hasnavigated',
+  'missing',
+  'speech',
+  'navigationaim',
+];
+
 export const TURN_INFERENCE_MARKER = '[TURN_END]';
 
 export const BARGE_IN_INTERRUPTION_DIRECTIVE =
@@ -131,16 +145,10 @@ export const SPOKEN_LANGUAGE_NAMES: Record<string, string> = {
 
 export const DEFAULT_INITIAL_PROMPTS: AssistantInitialPromptMessage[] = [];
 
-export const NO_REPEATED_GREETING_RULE =
-  '[CONVERSATIONAL STATE]: You have already introduced yourself in this session. Do not repeat greetings or re-introduce yourself; respond directly to the point.';
-
 export const PIP_OPEN_TRANSITION_SPEECH =
   'Ya estamos en la ventana flotante. Dime qué piso buscas, qué ofertas quieres comparar o si necesitas una tasación o hipoteca.';
 
 export const USER_DATA_SNAPSHOT_EVENT = 'user-data.snapshot';
-
-export const SAVED_STORAGE_HINT =
-  'Saved user criteria exist in storage; avoid re-asking known items unless the user wants to update them.';
 
 export const DEFAULT_ASSISTANT_BODY = {
   status: AssistantStatus.WAITING,

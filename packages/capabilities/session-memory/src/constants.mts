@@ -32,7 +32,10 @@ export const DEFAULT_EXPLORE_RETAINED_TURNS = 4;
 export const DEFAULT_QUOTA_ROTATION_RATIO = 0.8;
 export const DEFAULT_QUOTA_ROTATION_COOLDOWN_MS = 15000;
 
-export const SESSION_WORKFLOW_STATE_NAMES = [
+export const SESSION_STATE_NAMES = ['active'] as const;
+
+export const LEGACY_SESSION_STATE_NAMES = [
+  'speech',
   'onboarding',
   'navigate',
   'interaction',

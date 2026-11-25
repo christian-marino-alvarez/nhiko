@@ -4,29 +4,23 @@ import {
   DEFAULT_EXPLORE_RETAINED_TURNS,
   DEFAULT_MAX_PERSISTED_TURNS,
   EXPLORE_SEED_ACK,
-  SESSION_WORKFLOW_STATE_NAMES,
+  LEGACY_SESSION_STATE_NAMES,
+  SESSION_STATE_NAMES,
   SETUP_COMPLETION_SUMMARY,
 } from './constants.mjs';
 
-export const sessionWorkflowStateNameSchema = z.enum(SESSION_WORKFLOW_STATE_NAMES);
+export const sessionStateNameSchema = z.enum(SESSION_STATE_NAMES);
 
 export function normalizeLegacySessionMemoryPayload(rawValue: unknown): unknown {
   let normalized: unknown = rawValue;
   if (rawValue && typeof rawValue === 'object' && !Array.isArray(rawValue)) {
     const record = rawValue as Record<string, unknown>;
-    const rawWorkflow =
-      record.workflow && typeof record.workflow === 'object' && !Array.isArray(record.workflow)
-        ? (record.workflow as Record<string, unknown>)
-        : null;
-    const migratedWorkflow =
-      rawWorkflow && rawWorkflow.current === 'speech'
-        ? { ...rawWorkflow, current: 'onboarding' }
-        : rawWorkflow;
-    const migratedStatus = record.status === 'speech' ? 'onboarding' : record.status;
+    const rawStatus = typeof record.status === 'string' ? record.status : '';
+    const isLegacyStatus = (LEGACY_SESSION_STATE_NAMES as readonly string[]).includes(rawStatus);
+    const migratedStatus = isLegacyStatus || rawStatus === 'active' ? 'active' : 'active';
     normalized = {
       ...record,
       status: migratedStatus,
-      ...(migratedWorkflow !== null ? { workflow: migratedWorkflow } : {}),
     };
   }
   return normalized;
@@ -46,8 +40,8 @@ export const sessionPromptSeedSchema = z.object({
 export const persistedSessionMemorySchema = z.object({
   id: z.string(),
   goal: z.string(),
-  status: sessionWorkflowStateNameSchema,
-  workflow: z.record(z.string(), z.unknown()).nullable().default(null),
+  status: sessionStateNameSchema,
+  workflow: z.record(z.string(), z.unknown()).nullable().optional().default(null),
   timestamp: z.number(),
   summary: z.string().nullable().default(null),
   dialogs: z.array(sessionTurnSchema),
@@ -74,7 +68,7 @@ export const sessionMemoryRotateQuotaPayloadSchema = z.object({
 export const sessionMemoryHydratedResultSchema = z.object({
   id: z.string(),
   goal: z.string(),
-  status: sessionWorkflowStateNameSchema,
+  status: sessionStateNameSchema,
   workflow: z.record(z.string(), z.unknown()).optional(),
   timestamp: z.number(),
   summary: z.string().optional(),

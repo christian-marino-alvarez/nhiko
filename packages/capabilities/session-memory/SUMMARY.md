@@ -5,7 +5,7 @@
 - **Package**: `@nhiko/capability-session-memory`
 - **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/engine/offscreen.mts`, `src/engine/index.mts`
 - **Scopes**: Engine / Offscreen (`./engine`, `./engine/offscreen`, `./constants`, `./schema`, `./types`)
-- **AIM**: Persist conversational session memory (`nhiko.assistant.session.memory`) across the 5 workflow states (`onboarding | navigate | interaction | analyze | results`, seamlessly migrating legacy persisted `'speech'` sessions via `normalizeLegacySessionMemoryPayload`) and orchestrate automatic context-quota summarization (`>= 80%` or `overflow`) via Chrome Built-in AI `Summarizer` with deterministic extractive fallback.
+- **AIM**: Persist single-state conversational session memory (`nhiko.assistant.session.memory`, canonical status `'active'`, seamlessly migrating legacy persisted `'speech' | 'onboarding' | 'navigate' | 'interaction' | 'analyze' | 'results'` sessions via `normalizeLegacySessionMemoryPayload`) and orchestrate automatic context-quota summarization (`>= 80%` or `overflow`) via Chrome Built-in AI `Summarizer` with deterministic extractive fallback.
 
 ## Signal Contract (`SignalType`)
 ### Inputs:

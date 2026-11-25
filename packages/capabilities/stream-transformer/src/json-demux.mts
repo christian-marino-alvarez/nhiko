@@ -4,6 +4,7 @@ import type { StreamStateUpdate } from './types.mjs';
 
 export interface ParsedStreamIntent {
   speech?: string;
+  navigationAim?: string | null;
   stateUpdate: StreamStateUpdate;
 }
 
@@ -14,8 +15,9 @@ export interface StreamDemuxResult {
   fullRawTextPromise: Promise<string>;
 }
 
-const MAX_SPEECH_FIELD_CHARS = 380;
+const MAX_SPEECH_FIELD_CHARS = 1200;
 const MAX_CHAT_FIELD_CHARS = 1200;
+const MAX_NAVIGATION_AIM_CHARS = 480;
 
 function hasInlineRepetitionLoop(tail: string): boolean {
   let detected = false;
@@ -32,33 +34,33 @@ function hasInlineRepetitionLoop(tail: string): boolean {
   return detected;
 }
 
+function normalizeNavigationAimValue(raw: unknown): string | null | undefined {
+  let normalized: string | null | undefined;
+  if (raw === null) {
+    normalized = null;
+  } else if (typeof raw === 'string') {
+    const trimmedNav = raw.trim();
+    const isNullLike =
+      trimmedNav.length === 0 || NULL_LIKE_NAVIGATION_VALUES.includes(trimmedNav.toLowerCase());
+    normalized = isNullLike ? null : trimmedNav;
+  }
+  return normalized;
+}
+
 function normalizeParsedStateUpdate(raw: unknown): StreamStateUpdate {
   let result: StreamStateUpdate = {};
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     const rec = raw as Record<string, unknown>;
     const candidate: Record<string, unknown> = {};
-    const rawNextState =
-      typeof rec.nextState === 'string' && rec.nextState.trim().length > 0
-        ? rec.nextState.trim()
-        : typeof rec.transitionTo === 'string' && rec.transitionTo.trim().length > 0
-          ? rec.transitionTo.trim()
-          : '';
-    if (rawNextState) {
-      candidate.nextState = rawNextState;
-    }
     const rawNavValue =
       rec.navigationAim !== undefined
         ? rec.navigationAim
         : rec.navigationContext !== undefined
           ? rec.navigationContext
           : rec.navigation;
-    if (rawNavValue === null) {
-      candidate.navigationAim = null;
-    } else if (typeof rawNavValue === 'string') {
-      const trimmedNav = rawNavValue.trim();
-      const isNullLike =
-        trimmedNav.length === 0 || NULL_LIKE_NAVIGATION_VALUES.includes(trimmedNav.toLowerCase());
-      candidate.navigationAim = isNullLike ? null : trimmedNav;
+    const normalizedNav = normalizeNavigationAimValue(rawNavValue);
+    if (normalizedNav !== undefined) {
+      candidate.navigationAim = normalizedNav;
     }
     const validated = streamStateUpdateSchema.safeParse(candidate);
     if (validated.success) {
@@ -120,7 +122,7 @@ export function createJsonStreamDemux(
     let accumulatedSpeech = '';
 
     let mode: 'DETECTING' | 'PASSTHROUGH' | 'JSON' = 'DETECTING';
-    let currentKey: 'speech' | 'chat' | 'stateUpdate' | 'other' | null = null;
+    let currentKey: 'speech' | 'chat' | 'navigationAim' | 'stateUpdate' | 'other' | null = null;
     let inString = false;
     let escapeActive = false;
     let unicodeBuffer = '';
@@ -135,6 +137,9 @@ export function createJsonStreamDemux(
     let chatChars = 0;
     let speechTail = '';
     let chatTail = '';
+    let navigationAimBuffer = '';
+    let hasTopLevelNavigationAimString = false;
+    let topLevelNavigationAimNull = false;
     let earlyCompleted = false;
     let earlyCancelKind: JsonDemuxCancelReason = 'JSON_COMPLETE';
     let streamAborted = Boolean(signal?.aborted);
@@ -228,6 +233,11 @@ export function createJsonStreamDemux(
             earlyCancelKind = 'JSON_LOOP_ABORT';
             stopped = true;
           }
+        } else if (currentKey === 'navigationAim') {
+          if (navigationAimBuffer.length < MAX_NAVIGATION_AIM_CHARS) {
+            navigationAimBuffer += valueChar;
+          }
+          hasTopLevelNavigationAimString = true;
         }
         return stopped;
       };
@@ -244,6 +254,12 @@ export function createJsonStreamDemux(
               currentKey = 'speech';
             } else if (lowerKey === 'chat') {
               currentKey = 'chat';
+            } else if (
+              normKey === 'navigationAim' ||
+              lowerKey === 'navigationaim' ||
+              lowerKey === 'navigationcontext'
+            ) {
+              currentKey = 'navigationAim';
             } else if (normKey === 'stateUpdate' || lowerKey === 'stateupdate') {
               currentKey = 'stateUpdate';
             } else {
@@ -341,6 +357,19 @@ export function createJsonStreamDemux(
           if (appendFieldChar(char)) {
             break;
           }
+          continue;
+        }
+
+        if (char === '"' && currentKey === 'navigationAim') {
+          hasTopLevelNavigationAimString = true;
+          topLevelNavigationAimNull = false;
+          navigationAimBuffer = '';
+          inString = true;
+          continue;
+        }
+
+        if (char === 'n' && currentKey === 'navigationAim' && !hasTopLevelNavigationAimString) {
+          topLevelNavigationAimNull = true;
           continue;
         }
 
@@ -500,13 +529,26 @@ export function createJsonStreamDemux(
         }
       }
 
+      const topLevelNavAim = hasTopLevelNavigationAimString
+        ? normalizeNavigationAimValue(navigationAimBuffer)
+        : topLevelNavigationAimNull
+          ? null
+          : undefined;
+      const resolvedNavigationAim =
+        topLevelNavAim !== undefined ? topLevelNavAim : parsedStateUpdate.navigationAim;
+      const mergedStateUpdate: StreamStateUpdate =
+        resolvedNavigationAim !== undefined
+          ? { ...parsedStateUpdate, navigationAim: resolvedNavigationAim }
+          : parsedStateUpdate;
+
       if (streamAborted || !expectIntent) {
         resolveIntent!(null);
       } else {
         const trimmedSpeech = accumulatedSpeech.trim();
         resolveIntent!({
           ...(trimmedSpeech.length > 0 ? { speech: trimmedSpeech } : {}),
-          stateUpdate: parsedStateUpdate,
+          ...(resolvedNavigationAim !== undefined ? { navigationAim: resolvedNavigationAim } : {}),
+          stateUpdate: mergedStateUpdate,
         });
       }
 

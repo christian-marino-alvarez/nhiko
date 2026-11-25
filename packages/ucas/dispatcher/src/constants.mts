@@ -21,6 +21,7 @@ export const DataType = {
 } as const;
 
 export const DISPATCHER_STORAGE_EVENTS = {
+  USER_TURN: 'dispatcher.user-turn',
   USER_DATA_CALL: 'user-data.call',
   USER_DATA_RESULT: 'user-data.result',
   USER_DATA_ERROR: 'user-data.error',
@@ -44,7 +45,16 @@ export const DISPATCHER_QUERY_FAST_PATH_TOOLS = [
 
 export const DISPATCHER_PERSISTENCE_TOOLS = [
   'save_requirements',
+  'save_user_data',
+  'save_property',
+  'save_appointment',
+  'save_favorite_page',
+  'save_advisor_knowledge',
 ] as const;
+
+export const DISPATCHER_NOOP_TOOL_NAME = 'none';
+
+export const DISPATCHER_EVALUATE_TURN_PURPOSE = 'evaluate_user_turn';
 
 export const DISPATCHER_ENUMS = {
   DispatcherToolName: DISPATCHER_TOOL_NAMES,
