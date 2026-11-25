@@ -167,6 +167,7 @@ export const llmAppendPayloadSchema = z.object({
 
 export const llmCancelPayloadSchema = z.object({
   reason: z.string().optional(),
+  appendAfterCancel: llmAppendPayloadSchema.optional(),
 });
 
 export const llmClearPayloadSchema = z.object({

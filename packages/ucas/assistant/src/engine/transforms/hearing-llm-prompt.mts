@@ -45,7 +45,7 @@ export function createHearingLlmPromptTransform(
         if (stableDelta.length > 0) {
           const payloadDelta =
             !turnOpened && exploring
-              ? `${options.formatStateContext()}\n${stableDelta}`
+              ? `${options.formatStateContext()}\n[USER]: ${stableDelta}`
               : stableDelta;
 
           turnOpened = true;
@@ -67,7 +67,7 @@ export function createHearingLlmPromptTransform(
           if (hasNewFinalDelta) {
             const payloadDelta =
               !turnOpened && exploring
-                ? `${options.formatStateContext()}\n${finalDelta}`
+                ? `${options.formatStateContext()}\n[USER]: ${finalDelta}`
                 : finalDelta;
 
             turnOpened = true;

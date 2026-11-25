@@ -1,3 +1,4 @@
+import { NULL_LIKE_NAVIGATION_VALUES } from './constants.mjs';
 import { streamStateUpdateSchema } from './schema.mjs';
 import type { StreamStateUpdate } from './types.mjs';
 
@@ -45,11 +46,15 @@ function normalizeParsedStateUpdate(raw: unknown): StreamStateUpdate {
     if (rawNextState) {
       candidate.nextState = rawNextState;
     }
-    if (rec.navigationContext === null) {
+    const rawNavValue =
+      rec.navigationContext !== undefined ? rec.navigationContext : rec.navigation;
+    if (rawNavValue === null) {
       candidate.navigationContext = null;
-    } else if (typeof rec.navigationContext === 'string') {
-      const trimmedNav = rec.navigationContext.trim();
-      candidate.navigationContext = trimmedNav.length > 0 ? trimmedNav : null;
+    } else if (typeof rawNavValue === 'string') {
+      const trimmedNav = rawNavValue.trim();
+      const isNullLike =
+        trimmedNav.length === 0 || NULL_LIKE_NAVIGATION_VALUES.includes(trimmedNav.toLowerCase());
+      candidate.navigationContext = isNullLike ? null : trimmedNav;
     }
     const validated = streamStateUpdateSchema.safeParse(candidate);
     if (validated.success) {

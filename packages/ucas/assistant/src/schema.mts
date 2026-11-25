@@ -27,14 +27,13 @@ export const assistantStateUpdateSchema = z
       'Must equal WORKFLOW_STATE.current while WORKFLOW_STATE.gates.fail applies; choose a value from WORKFLOW_STATE.allowedTransitions as soon as WORKFLOW_STATE.mandatorySteps and WORKFLOW_STATE.gates.success are satisfied.',
     ),
     navigationContext: z
-      .string()
-      .nullable()
+      .union([z.null(), z.string()])
       .describe(
-        'Concise reason why browser navigation, search, or live tab/window/history inspection is needed in this turn; set literal cancel to abort active navigation; set null for pure conversation or when commenting on a loaded navigation update.',
+        'Null by default; populate with a concise browsing reason ONLY when the dialogue requires web search, browser navigation, or live tab/window/history inspection; set literal cancel to abort active navigation.',
       ),
   })
   .describe(
-    'Required workflow phase transition and navigation trigger referencing WORKFLOW_STATE and ENUMS.WorkflowState.',
+    'Required workflow phase transition and optional navigation trigger referencing WORKFLOW_STATE and ENUMS.WorkflowState.',
   );
 
 export const assistantTurnResponseSchema = z

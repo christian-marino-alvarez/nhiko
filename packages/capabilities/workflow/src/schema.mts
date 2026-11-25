@@ -443,7 +443,11 @@ export function formatCompactWorkflowStatePrompt(
       key !== 'summary' &&
       key !== 'priorGateBlocked' &&
       key !== 'savedStorageAvailable' &&
-      key !== 'savedStorageHint'
+      key !== 'savedStorageHint' &&
+      key !== 'activeTabId' &&
+      key !== 'activeWindowId' &&
+      key !== 'activePageUrl' &&
+      key !== 'activeQuery'
     ) {
       promptInput[key] = value;
     }

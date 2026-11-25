@@ -1,5 +1,5 @@
 import { getApps, initializeApp, type FirebaseApp } from 'firebase/app';
-import { CustomProvider, initializeAppCheck, type AppCheck } from 'firebase/app-check';
+import { CustomProvider, getToken, initializeAppCheck, type AppCheck } from 'firebase/app-check';
 import {
   inMemoryPersistence,
   initializeAuth,
@@ -279,6 +279,9 @@ export async function ensureFirebaseInitialized(
         const app = ensureFirebaseApp(config);
         const { auth, uid } = await ensureAnonymousAuth(app, config.auth?.anonymous !== false);
         const appCheck = ensureAppCheck(app, config.appCheck, auth);
+        if (appCheck) {
+          void getToken(appCheck).catch(() => {});
+        }
         const backend =
           config.backend === FirebaseAiBackendKind.AGENT_PLATFORM
             ? new AgentPlatformBackend(config.location)
@@ -378,7 +381,8 @@ export async function executeFirebaseInfer(
     throw new Error('Firebase AI is not configured; call firebase-ai.configure first');
   }
 
-  const requestKey = payload.requestId ?? `infer-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const startedAt = Date.now();
+  const requestKey = payload.requestId ?? `infer-${startedAt}-${Math.random().toString(36).slice(2, 8)}`;
   const abortController = new AbortController();
   state.activeAbortControllers.set(requestKey, abortController);
 
@@ -429,7 +433,7 @@ export async function executeFirebaseInfer(
             : undefined;
 
     console.info(
-      `[FirebaseAi] ☁️ infer completada (model: ${chosenModel}, mode: ${chosenMode}, source: ${inferenceSource ?? 'unknown'})`,
+      `[FirebaseAi] ☁️ infer completada (model: ${chosenModel}, mode: ${chosenMode}, source: ${inferenceSource ?? 'unknown'}, ms: ${Date.now() - startedAt})`,
     );
 
     const inferred: FirebaseAiInferredResult = {

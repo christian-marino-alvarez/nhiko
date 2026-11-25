@@ -99,6 +99,20 @@ export const DataType = {
 
 export const DEFAULT_LANGUAGE = 'es';
 
+export const NULL_LIKE_NAVIGATION_VALUES: readonly string[] = [
+  'none',
+  'null',
+  'nil',
+  'n/a',
+  'na',
+  'ninguno',
+  'ninguna',
+  'nada',
+  'false',
+  'undefined',
+  '-',
+];
+
 export const TURN_INFERENCE_MARKER = '[TURN_END]';
 
 export const BARGE_IN_INTERRUPTION_DIRECTIVE =

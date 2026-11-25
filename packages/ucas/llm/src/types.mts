@@ -126,6 +126,7 @@ export interface LlmBody {
   retriedLastPromptOnError?: boolean;
   pendingAppends?: string[];
   pendingAppendFlushText?: string;
+  pendingAppendFlushRole?: 'system' | 'user' | 'assistant';
   appendFlushId?: number;
   pendingStreamedResult?: LlmStreamedResult | null;
   streamedEventId?: number;

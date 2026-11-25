@@ -19,3 +19,17 @@ export const DataType = {
 } as const;
 
 export type DataTypeValue = (typeof DataType)[keyof typeof DataType];
+
+export const NULL_LIKE_NAVIGATION_VALUES: readonly string[] = [
+  'none',
+  'null',
+  'nil',
+  'n/a',
+  'na',
+  'ninguno',
+  'ninguna',
+  'nada',
+  'false',
+  'undefined',
+  '-',
+];

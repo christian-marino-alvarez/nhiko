@@ -165,16 +165,26 @@ export abstract class BaseFirebaseAi extends Capability<FirebaseAiBody> {
         errorEventId: (this.body?.errorEventId ?? 0) + 1,
       });
     } else {
-      this.updateDisposition({
-        status: FirebaseAiStatus.CONFIGURING,
-        backend: parsed.data.backend,
-        defaultModel: parsed.data.defaultModel,
-        fastModel: parsed.data.fastModel,
-        defaultMode: parsed.data.defaultMode,
-        language: parsed.data.language,
-        appCheckMode: parsed.data.appCheck?.mode ?? FirebaseAiAppCheckMode.NONE,
-      });
-      void this.runConfigure(parsed.data);
+      const isDuplicateConfigure = Boolean(
+        !parsed.data.requestId &&
+          (this.body?.status === FirebaseAiStatus.CONFIGURING ||
+            (this.body?.configured && this.body?.status === FirebaseAiStatus.READY)) &&
+          this.body?.backend === parsed.data.backend &&
+          this.body?.defaultModel === parsed.data.defaultModel &&
+          this.body?.fastModel === parsed.data.fastModel,
+      );
+      if (!isDuplicateConfigure) {
+        this.updateDisposition({
+          status: FirebaseAiStatus.CONFIGURING,
+          backend: parsed.data.backend,
+          defaultModel: parsed.data.defaultModel,
+          fastModel: parsed.data.fastModel,
+          defaultMode: parsed.data.defaultMode,
+          language: parsed.data.language,
+          appCheckMode: parsed.data.appCheck?.mode ?? FirebaseAiAppCheckMode.NONE,
+        });
+        void this.runConfigure(parsed.data);
+      }
     }
   }
 

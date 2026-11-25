@@ -111,6 +111,7 @@ import type {
   LlmInferPayload,
   LlmStreamPayload,
   LlmAppendPayload,
+  LlmCancelPayload,
   LlmTokenUsage,
   LlmErrorDetail,
   LlmSuitability,
@@ -168,6 +169,7 @@ export class LlmUca extends Uca<LlmBody> {
         activePromptApiStreamReader: null,
         pendingAppends: [],
         pendingAppendFlushText: undefined,
+        pendingAppendFlushRole: undefined,
         appendFlushId: 0,
         pendingStreamedResult: null,
         streamedEventId: 0,
@@ -850,6 +852,7 @@ export class LlmUca extends Uca<LlmBody> {
         ? {
             pendingAppends: [],
             pendingAppendFlushText: queuedAppends.join('\n'),
+            pendingAppendFlushRole: 'user' as const,
             appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
           }
         : shouldInlinePromptApiAppends
@@ -881,7 +884,7 @@ export class LlmUca extends Uca<LlmBody> {
   protected handleAppend(signal: Signal): void {
     const payload = this.extractPayload<LlmAppendPayload>(signal.value);
     if (payload?.content) {
-      this.processPartialChunk(payload.content, true);
+      this.processPartialChunk(payload.content, true, payload.role ?? 'user');
     }
   }
 
@@ -930,6 +933,7 @@ export class LlmUca extends Uca<LlmBody> {
           status: LlmStatus.READY,
           pendingAppends: [],
           pendingAppendFlushText: queued.join('\n'),
+          pendingAppendFlushRole: 'user',
           appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
         }
       : {
@@ -957,7 +961,11 @@ export class LlmUca extends Uca<LlmBody> {
     });
   }
 
-  private processPartialChunk(delta: string, queueIfBusy = false): boolean {
+  private processPartialChunk(
+    delta: string,
+    queueIfBusy = false,
+    role: 'system' | 'user' | 'assistant' = 'user',
+  ): boolean {
     let appended = false;
     if (delta) {
       const isBusy = this.body?.status === LlmStatus.STREAMING || this.body?.status === LlmStatus.INFERRING;
@@ -976,9 +984,14 @@ export class LlmUca extends Uca<LlmBody> {
           console.warn('[LlmUca] ⏳ Ignorando append durante streaming para evitar colisión en LanguageModel');
         }
       } else {
-        console.log('[LlmUca] ➡️ Inyectando chunk parcial al contexto del modelo (append):', delta);
+        const queued = this.body?.pendingAppends ?? [];
+        const combined = queued.length > 0 ? [...queued, delta].join('\n') : delta;
+        const flushRole = queued.length > 0 ? 'user' : role;
+        console.log('[LlmUca] ➡️ Inyectando chunk parcial al contexto del modelo (append):', combined);
         this.updateDisposition({
-          pendingAppendFlushText: delta,
+          ...(queued.length > 0 ? { pendingAppends: [] } : {}),
+          pendingAppendFlushText: combined,
+          pendingAppendFlushRole: flushRole,
           appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
         });
         appended = true;
@@ -1149,6 +1162,7 @@ export class LlmUca extends Uca<LlmBody> {
           ? {
               pendingAppends: [],
               pendingAppendFlushText: queuedAppends.join('\n'),
+              pendingAppendFlushRole: 'user' as const,
               appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
             }
           : {}),
@@ -1160,7 +1174,9 @@ export class LlmUca extends Uca<LlmBody> {
     this.updateDisposition(patch);
   }
 
-  private handleCancel(_signal: Signal): void {
+  private handleCancel(signal: Signal): void {
+    const payload = this.extractPayload<LlmCancelPayload>(signal.value);
+    const afterCancelDirective = payload?.appendAfterCancel?.content?.trim() ?? '';
     const wasBusy =
       this.body?.status === LlmStatus.STREAMING ||
       this.body?.status === LlmStatus.INFERRING ||
@@ -1173,7 +1189,23 @@ export class LlmUca extends Uca<LlmBody> {
       this.cancelActiveStreamReader();
       const isGemini =
         (this.body?.resolvedDriver ?? this.body?.driver ?? LlmDriver.PROMPT_API) === LlmDriver.GEMINI;
-      const readyPatch = this.buildReadyStatusUpdate();
+      const existingQueued = this.body?.pendingAppends ?? [];
+      const nextQueuedWithDirective = afterCancelDirective
+        ? [...existingQueued.filter((item) => item !== afterCancelDirective), afterCancelDirective].slice(
+            -8,
+          )
+        : existingQueued;
+      const readyPatch = afterCancelDirective
+        ? {
+            status: LlmStatus.READY,
+            pendingAppends: nextQueuedWithDirective,
+          }
+        : this.buildReadyStatusUpdate();
+      if (afterCancelDirective) {
+        console.info(
+          `[LlmUca][${this.resolveOwnerTag()}] 📥 APPEND QUEUED AFTER CANCEL (${nextQueuedWithDirective.length} en cola):\n${afterCancelDirective}`,
+        );
+      }
       this.updateDisposition({
         ...(isGemini
           ? { firebaseCancelExecutionId: (this.body?.firebaseCancelExecutionId ?? 0) + 1 }
@@ -1185,6 +1217,8 @@ export class LlmUca extends Uca<LlmBody> {
         ...(readyPatch.pendingAppendFlushText ? {} : { pendingAppendFlushText: undefined }),
         ...readyPatch,
       });
+    } else if (afterCancelDirective) {
+      this.enqueuePendingAppend(afterCancelDirective);
     }
   }
 
@@ -1330,6 +1364,7 @@ export class LlmUca extends Uca<LlmBody> {
           ? {
               pendingAppends: [],
               pendingAppendFlushText: queuedAppends.join('\n'),
+              pendingAppendFlushRole: 'user' as const,
               appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
             }
           : {}),
@@ -1797,12 +1832,13 @@ export class LlmUca extends Uca<LlmBody> {
   private onAppendFlushIdChanged(flushId?: number): void {
     const content = this.body?.pendingAppendFlushText;
     if (flushId && content && this.body?.hasActiveSession) {
+      const role = this.body?.pendingAppendFlushRole ?? 'user';
       console.info(
-        `[LlmUca][${this.resolveOwnerTag()}] 📤 APPEND FLUSH (flushId=${flushId}):\n${content}`,
+        `[LlmUca][${this.resolveOwnerTag()}] 📤 APPEND FLUSH (flushId=${flushId} | role=${role}):\n${content}`,
       );
       this.pulse(PromptApiSignalType.APPEND, {
         content,
-        role: 'user',
+        role,
       });
     }
   }

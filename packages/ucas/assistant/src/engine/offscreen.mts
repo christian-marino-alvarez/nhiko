@@ -88,6 +88,7 @@ import {
   BARGE_IN_INTERRUPTION_DIRECTIVE,
   DataType,
   DEFAULT_LANGUAGE,
+  NULL_LIKE_NAVIGATION_VALUES,
   PIP_OPEN_TRANSITION_SPEECH,
   SAVED_STORAGE_HINT,
   SignalType,
@@ -582,6 +583,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       this.updateDisposition({
         status: 'thinking',
         interrupted: false,
+        thoughtPrompt: trimmed,
         lastUserTranscript: trimmed,
         lastAssistantQuestion: priorAssistantTurn?.text?.trim() || this.body?.lastAssistantQuestion,
         lastPromptedWorkflowState: this.resolveWorkflowPromptPhaseKey(currentWorkflow),
@@ -602,6 +604,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       this.updateDisposition({
         status: 'thinking',
         interrupted: false,
+        thoughtPrompt: trimmed,
       });
     }
   }
@@ -669,7 +672,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         existingSummary: this.body?.sessionSummary,
         dialogs: this.getSessionDialogs(),
       });
-      const initialWorkflow =
+      const baseWorkflow =
         this.body?.workflowState ??
         createInitialWorkflowState(
           this.body?.hasSavedUserData
@@ -680,6 +683,20 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
             : {},
           lang,
         );
+      const {
+        activePageTitle: _staleTitle,
+        activePageUrl: _staleUrl,
+        activeQuery: _staleQuery,
+        activeTabId: _staleTabId,
+        activeWindowId: _staleWindowId,
+        ...cleanWorkflowInput
+      } = baseWorkflow.input;
+      const { activePageTitle: _staleOutputTitle, ...cleanWorkflowOutput } = baseWorkflow.output;
+      const initialWorkflow: WorkflowState = {
+        ...baseWorkflow,
+        input: cleanWorkflowInput,
+        output: cleanWorkflowOutput,
+      };
       const nextSession = this.resolveUpdatedAssistantSession({
         status: initialWorkflow.current,
         workflow: initialWorkflow,
@@ -965,11 +982,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         },
         dispatcherCancelEventId: (this.body?.dispatcherCancelEventId ?? 0) + 1,
         hearingTurnResetToken: (this.body?.hearingTurnResetToken ?? 0) + 1,
-        pendingAppendPayload: {
-          content: BARGE_IN_INTERRUPTION_DIRECTIVE,
-          role: 'user',
-        },
-        appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
       });
     }
   }
@@ -1082,6 +1094,17 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     });
   }
 
+  private normalizeNavigationContextValue(raw: unknown): string | null {
+    let normalized: string | null = null;
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (trimmed.length > 0 && !NULL_LIKE_NAVIGATION_VALUES.includes(trimmed.toLowerCase())) {
+        normalized = trimmed;
+      }
+    }
+    return normalized;
+  }
+
   private handleOffscreenLlmIntent(signal: Signal): void {
     const payload = this.extractPayload<LlmIntentResult>(signal.value);
     const stateUpdate = payload?.stateUpdate;
@@ -1092,10 +1115,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     );
     const currentWorkflow = this.getActiveWorkflowState();
     const rawNextState = stateUpdate?.nextState ?? currentWorkflow.current;
-    const rawNavContext =
-      typeof stateUpdate?.navigationContext === 'string'
-        ? stateUpdate.navigationContext.trim()
-        : null;
+    const rawNavContext = this.normalizeNavigationContextValue(stateUpdate?.navigationContext);
     const hasUserInput = Boolean(this.body?.lastUserTranscript?.trim());
     const onboardingCanNavigate =
       currentWorkflow.current === 'onboarding' &&
@@ -1118,7 +1138,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const shouldCheckRequirements =
       !isCancelNavigation &&
       hasUserInput &&
-      (currentWorkflow.current === 'onboarding' || effectiveNextState === 'navigate');
+      (currentWorkflow.current === 'onboarding' ||
+        effectiveNextState === 'navigate' ||
+        Boolean(requestedNavContext));
     const needsSaveBeforeNavigate =
       !isCancelNavigation &&
       currentWorkflow.current !== 'navigate' &&
@@ -1138,9 +1160,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         !needsSaveBeforeNavigate,
     );
     const shouldDeferNavigationAfterSave = Boolean(
-      !isCancelNavigation &&
-        shouldCheckRequirements &&
-        (requestedNavContext || enteringNavigateFromOnboarding),
+      !isCancelNavigation && shouldCheckRequirements && requestedNavContext,
     );
     const toolsForStep = shouldCheckRequirements ? ['save_requirements'] : [];
     const transitionStateForStep = needsSaveBeforeNavigate
@@ -1185,11 +1205,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
               pendingNavigationCancelPayload: { reason: 'user-cancelled' },
               navigationCancelEventId: (this.body?.navigationCancelEventId ?? 0) + 1,
             }
-          : shouldDeferNavigationAfterSave
+          : shouldDeferNavigationAfterSave && requestedNavContext
             ? {
                 deferredWorkflowTransitionTarget: needsSaveBeforeNavigate ? 'navigate' : null,
-                deferredNavigationContext:
-                  requestedNavContext ?? 'Start web search with saved criteria',
+                deferredNavigationContext: requestedNavContext,
                 deferredNavigationInitialSearch: enteringNavigateFromOnboarding,
               }
             : shouldDispatchNavigationNow && requestedNavContext
@@ -1212,6 +1231,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
                 }
               : {
                   deferredWorkflowTransitionTarget: needsSaveBeforeNavigate ? 'navigate' : null,
+                  deferredNavigationContext: null,
+                  deferredNavigationInitialSearch: false,
                 }),
         ...(nextInput
           ? {
@@ -1412,57 +1433,29 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         const deferredTarget = this.body?.deferredWorkflowTransitionTarget ?? null;
         const canAct = Boolean(!this.body?.interrupted && this.body?.isExploring);
         const shouldResumeDeferredTransition = Boolean(deferredTarget && canAct);
-        const prevMinComplete =
-          evaluateOnboardingMinimumRequirements(prevRequirements).complete;
-        const nextMinComplete =
-          evaluateOnboardingMinimumRequirements(mergedRequirements).complete;
-        const shouldAutoEnterNavigateFromOnboarding = Boolean(
-          !shouldResumeDeferredTransition &&
-            currentWorkflow.current === 'onboarding' &&
-            !wasSkipped &&
-            canAct &&
-            !prevMinComplete &&
-            nextMinComplete,
-        );
         const deferredNavCtx = this.body?.deferredNavigationContext?.trim() ?? '';
-        const shouldDispatchDeferredNavigation = Boolean(
-          canAct &&
-            (Boolean(deferredNavCtx) ||
-              shouldAutoEnterNavigateFromOnboarding ||
-              (shouldResumeDeferredTransition && deferredTarget === 'navigate')),
-        );
+        const shouldDispatchDeferredNavigation = Boolean(canAct && deferredNavCtx.length > 0);
         const isInitialSearchTrigger = Boolean(
-          this.body?.deferredNavigationInitialSearch ||
-            shouldAutoEnterNavigateFromOnboarding ||
-            (currentWorkflow.current === 'onboarding' && deferredTarget === 'navigate'),
+          shouldDispatchDeferredNavigation &&
+            (this.body?.deferredNavigationInitialSearch ||
+              (currentWorkflow.current === 'onboarding' && deferredTarget === 'navigate')),
         );
-        const resolvedNavContext =
-          deferredNavCtx ||
-          (shouldAutoEnterNavigateFromOnboarding
-            ? 'Start initial property search with completed onboarding requirements'
-            : 'Update property search with saved requirements');
         const nextInput =
           shouldResumeDeferredTransition && deferredTarget
             ? applyWorkflowStateUpdate(workflowWithSavedReqs, {
                 nextState: deferredTarget,
                 updateSource: 'llm',
               })
-            : shouldAutoEnterNavigateFromOnboarding
-              ? applyWorkflowStateUpdate(workflowWithSavedReqs, {
-                  nextState: 'navigate',
-                  updateSource: 'llm',
-                })
-              : applyWorkflowStateUpdate(workflowWithSavedReqs, {
-                  updateSource: 'system',
-                });
+            : applyWorkflowStateUpdate(workflowWithSavedReqs, {
+                updateSource: 'system',
+              });
 
         this.updateDisposition({
           previousWorkflowStateName: currentWorkflow.current,
           deferredWorkflowTransitionTarget: null,
           deferredNavigationContext: null,
           deferredNavigationInitialSearch: false,
-          pendingLlmIntentTurn:
-            shouldResumeDeferredTransition || shouldAutoEnterNavigateFromOnboarding,
+          pendingLlmIntentTurn: shouldResumeDeferredTransition,
           pendingWorkflowTransitionPayload: nextInput,
           workflowTransitionEventId: (this.body?.workflowTransitionEventId ?? 0) + 1,
           ...(shouldDispatchDeferredNavigation
@@ -1470,7 +1463,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
                 pendingNavigationRequestPayload: {
                   requestId: `nav_${Date.now()}`,
                   language: this.body?.listenLanguage ?? DEFAULT_LANGUAGE,
-                  navigationContext: resolvedNavContext,
+                  navigationContext: deferredNavCtx,
                   ...(this.body?.lastUserTranscript
                     ? { userMessage: this.body.lastUserTranscript }
                     : {}),
@@ -1584,13 +1577,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           pendingLlmIntentTurn: true,
           pendingWorkflowTransitionPayload: nextInput,
           workflowTransitionEventId: (this.body?.workflowTransitionEventId ?? 0) + 1,
-          ...(deferredTarget === 'navigate'
+          ...(deferredNavCtx.length > 0
             ? {
                 pendingNavigationRequestPayload: {
                   requestId: `nav_${Date.now()}`,
                   language: this.body?.listenLanguage ?? DEFAULT_LANGUAGE,
-                  navigationContext:
-                    deferredNavCtx || 'Start browser search after requirements save fallback',
+                  navigationContext: deferredNavCtx,
                   ...(this.body?.lastUserTranscript
                     ? { userMessage: this.body.lastUserTranscript }
                     : {}),
@@ -1637,30 +1629,23 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     contextBlock: string;
     syncReason: string;
     activePageTitle?: string | null;
-    activePageUrl?: string | null;
-    activeQuery?: string | null;
   }): void {
-    const currentWorkflow = this.getActiveWorkflowState();
-    const updatedWorkflow: WorkflowState = {
-      ...currentWorkflow,
-      input: {
-        ...currentWorkflow.input,
-        activeTabId: params.session.currentTabId,
-        activeWindowId: params.session.currentWindowId,
-        ...(params.activePageTitle !== undefined
-          ? { activePageTitle: params.activePageTitle }
-          : {}),
-        ...(params.activePageUrl !== undefined ? { activePageUrl: params.activePageUrl } : {}),
-        ...(params.activeQuery !== undefined ? { activeQuery: params.activeQuery } : {}),
-      },
-      output: {
-        ...currentWorkflow.output,
-        ...(params.activePageTitle !== undefined
-          ? { activePageTitle: params.activePageTitle }
-          : {}),
-      },
-    };
     const isInactive = !this.body?.isExploring || Boolean(this.body?.isPipClosed);
+    const currentWorkflow = this.getActiveWorkflowState();
+    const updatedWorkflow: WorkflowState =
+      !isInactive && params.activePageTitle !== undefined
+        ? {
+            ...currentWorkflow,
+            input: {
+              ...currentWorkflow.input,
+              activePageTitle: params.activePageTitle ?? undefined,
+            },
+            output: {
+              ...currentWorkflow.output,
+              activePageTitle: params.activePageTitle ?? undefined,
+            },
+          }
+        : currentWorkflow;
     const isBusy = this.body?.status === 'speaking' || this.body?.status === 'thinking';
     const userActive = Boolean(this.body?.isUserSpeaking || this.body?.interrupted);
     const isDuplicateAppend = params.signature === this.body?.lastAppendedNavigationSignature;
@@ -1669,7 +1654,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     if (isInactive) {
       this.updateDisposition({
         navigationSession: params.session,
-        workflowState: updatedWorkflow,
         pendingNavigationInference: false,
         pendingNavigationSyncReason: null,
       });
@@ -1757,8 +1741,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         contextBlock,
         syncReason: `${event.source}:page-changed`,
         activePageTitle: event.title,
-        activePageUrl: event.url,
-        activeQuery: event.query,
       });
     }
   }
@@ -1783,13 +1765,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         signature,
         contextBlock,
         syncReason: `completed:${result.tool}`,
-        ...(result.page
-          ? {
-              activePageTitle: result.page.title,
-              activePageUrl: result.page.url,
-              activeQuery: result.page.query,
-            }
-          : {}),
+        ...(result.page ? { activePageTitle: result.page.title } : {}),
       });
     }
   }
@@ -1797,35 +1773,30 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private handleNavigationSessionUpdated(signal: Signal): void {
     const updated = signal?.value as NavigationSessionUpdatedResult | undefined;
     if (updated?.session) {
-      const currentWorkflow = this.getActiveWorkflowState();
+      const isExploringActive = Boolean(this.body?.isExploring && !this.body?.isPipClosed);
       const clearedTab = updated.session.currentTabId === null;
-      const updatedWorkflow: WorkflowState = {
-        ...currentWorkflow,
-        input: {
-          ...currentWorkflow.input,
-          activeTabId: updated.session.currentTabId,
-          activeWindowId: updated.session.currentWindowId,
-          ...(clearedTab
-            ? {
-                activePageTitle: undefined,
-                activePageUrl: undefined,
-              }
-            : {}),
-        },
-        output: {
-          ...currentWorkflow.output,
-          ...(clearedTab ? { activePageTitle: undefined } : {}),
-        },
-      };
+      const currentWorkflow = this.getActiveWorkflowState();
+      const shouldClearPageTitle = isExploringActive && clearedTab;
+      const updatedWorkflow: WorkflowState | null = shouldClearPageTitle
+        ? {
+            ...currentWorkflow,
+            input: {
+              ...currentWorkflow.input,
+              activePageTitle: undefined,
+            },
+            output: {
+              ...currentWorkflow.output,
+              activePageTitle: undefined,
+            },
+          }
+        : null;
       const allowHydratedPendingFlag = Boolean(
-        this.body?.isExploring &&
-          !this.body?.isPipClosed &&
-          updated.sync?.pendingAssistantInference,
+        isExploringActive && updated.sync?.pendingAssistantInference,
       );
 
       this.updateDisposition({
         navigationSession: updated.session,
-        workflowState: updatedWorkflow,
+        ...(updatedWorkflow ? { workflowState: updatedWorkflow } : {}),
         ...(updated.reason === 'hydrated'
           ? {
               pendingNavigationInference: allowHydratedPendingFlag,
@@ -2069,7 +2040,13 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   @onDispositionEqual('interrupted', true)
   private onDispositionInterruptedCancelLlm(): void {
-    this.pulse(LlmSignalType.CANCEL, {});
+    this.pulse(LlmSignalType.CANCEL, {
+      reason: 'barge-in',
+      appendAfterCancel: {
+        content: BARGE_IN_INTERRUPTION_DIRECTIVE,
+        role: 'user',
+      },
+    });
   }
 
   @onDispositionEqual('isPipClosed', true)
