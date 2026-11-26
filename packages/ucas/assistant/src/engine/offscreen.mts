@@ -70,16 +70,13 @@ import type {
   NavigationSessionUpdatedResult,
   NavigationSyncUpdatedResult,
 } from '@nhiko/uca-navigation/types';
-import { evaluateMinimumRequirements } from '@nhiko/uca-user-data/schema';
 import { SignalType as VoiceSignalType } from '@nhiko/uca-voice/constants';
 import { OffscreenVoiceUca } from '@nhiko/uca-voice/engine/offscreen';
 import {
-  AUTO_NAVIGATION_AIM_SENTINEL,
   BARGE_IN_INTERRUPTION_DIRECTIVE,
   DataType,
   DEFAULT_LANGUAGE,
   INVALID_NAVIGATION_KEY_VALUES,
-  MINIMUM_REQUIREMENT_KEYS,
   NULL_LIKE_NAVIGATION_VALUES,
   PIP_OPEN_TRANSITION_SPEECH,
   SignalType,
@@ -87,11 +84,9 @@ import {
   TURN_INFERENCE_MARKER,
 } from '../constants.mjs';
 import {
-  ASSISTANT_INITIAL_SEARCH_RESPONSE_JSON_SCHEMA,
   ASSISTANT_SETUP_RESPONSE_JSON_SCHEMA,
   ASSISTANT_TURN_RESPONSE_JSON_SCHEMA,
   assistantSpeakPayloadSchema,
-  buildDefaultNavigationAimFromRequirements,
   buildNavigationAimWithRequirements,
   resolveContextualSystemInstruction,
 } from '../schema.mjs';
@@ -503,13 +498,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     }
   }
 
-  private getMissingMinimumRequirementKeys(
-    requirementsSaved: Array<{ key: string; value: unknown }>,
-  ): string[] {
-    const savedKeys = new Set(requirementsSaved.map((entry) => entry.key));
-    return MINIMUM_REQUIREMENT_KEYS.filter((key) => !savedKeys.has(key));
-  }
-
   private mergeDefinedRequirements(
     prev: Record<string, unknown> | undefined,
     next: Record<string, unknown> | undefined,
@@ -560,21 +548,15 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     reqOverride?: Record<string, unknown>,
   ): {
     contextJson: string;
-    missingRequiredKeys: string[];
-    allRequirementsMet: boolean;
     hasNavigated: boolean;
   } {
     const hasNavigated = Boolean(
       this.body?.hasNavigated || (this.body?.navigationSession?.history?.length ?? 0) > 0,
     );
     const requirementsSaved = this.buildRequirementsSavedContext(reqOverride);
-    const missingRequiredKeys = this.getMissingMinimumRequirementKeys(requirementsSaved);
-    const allRequirementsMet = missingRequiredKeys.length === 0;
     const contextObj: Record<string, unknown> = {
       hasNavigated,
       requirementsSaved,
-      missingRequiredKeys,
-      allRequirementsMet,
     };
     const rawPageTitle =
       overrideActivePageTitle !== undefined
@@ -586,8 +568,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     }
     return {
       contextJson: JSON.stringify(contextObj),
-      missingRequiredKeys,
-      allRequirementsMet,
       hasNavigated,
     };
   }
@@ -600,32 +580,16 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     return `<context>\n${contextJson}\n</context>`;
   }
 
-  private buildExploreTurnDirective(
-    missingRequiredKeys: string[],
-    allRequirementsMet: boolean,
-    hasNavigated: boolean,
-  ): string {
-    let directive: string;
-    if (!hasNavigated && missingRequiredKeys.length > 0) {
-      directive =
-        'Apply ASSISTANT_RULES.continuity. Account for <context>.requirementsSaved and <user>. If any key in <context>.missingRequiredKeys remains unanswered, ask 1 short warm Spanish question (first person singular, ¿...?) for the first unanswered one and set navigationAim and dispatcherAim to null. If every remaining key is answered, state briefly in declarative Spanish that you are starting the search now and set navigationAim to a concise Spanish search phrase.';
-    } else if (!hasNavigated && allRequirementsMet) {
-      directive =
-        'Apply ASSISTANT_RULES.continuity. All criteria are ready. State briefly in declarative Spanish (first person singular, zero question marks) that you are starting the search now, and set navigationAim to a concise Spanish search phrase.';
-    } else {
-      directive =
-        'Apply ASSISTANT_RULES.continuity. Reply concisely in natural Spanish (first person singular). Never invent page results or prices absent from [TOOL_EXECUTION_SUCCESS]. Populate dispatcherAim whenever <user> asks what is on the current page (results, prices, links) or requests an in-page action; populate navigationAim only to start a new search, switch site, or navigate elsewhere.';
-    }
+  private buildExploreTurnDirective(hasNavigated: boolean): string {
+    const directive = !hasNavigated
+      ? 'Respond warmly in ASSISTANT_RULES.language without repeating <user> verbatim. Acknowledge new criteria briefly and either ask 1 short follow-up question (¿...?) or confirm declaratively that you are starting the search.'
+      : 'Apply ASSISTANT_RULES.continuity. Reply concisely in ASSISTANT_RULES.language without repeating <user> verbatim. Never invent page results or prices absent from [TOOL_EXECUTION_SUCCESS].';
     return `<directive>\n${directive}\n</directive>`;
   }
 
   private buildExploreTurnDirectivePrompt(): string {
     const state = this.buildTurnContextState();
-    return this.buildExploreTurnDirective(
-      state.missingRequiredKeys,
-      state.allRequirementsMet,
-      state.hasNavigated,
-    );
+    return this.buildExploreTurnDirective(state.hasNavigated);
   }
 
   private buildContextPrefixedPrompt(
@@ -684,10 +648,13 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           });
           const shouldClearPendingNav = Boolean(this.body?.pendingNavigationInference);
           const nextTurnEventId = (this.body?.userTurnStorageEventId ?? 0) + 1;
-          const { missing } = evaluateMinimumRequirements(this.body?.requirements);
+          const rawPriorAssistant = priorAssistantTurn?.text?.trim() || this.body?.lastAssistantQuestion;
           const previousAssistantQuestion =
-            priorAssistantTurn?.text?.trim() || this.body?.lastAssistantQuestion;
+            rawPriorAssistant && rawPriorAssistant.includes('?')
+              ? rawPriorAssistant
+              : undefined;
           const activePageTitle = this.body?.activePageTitle?.trim();
+          const currentRequirements = this.body?.requirements;
 
           patch = {
             ...patch,
@@ -700,7 +667,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
               userMessage: trimmed,
               ...(previousAssistantQuestion ? { previousAssistantQuestion } : {}),
               ...(activePageTitle ? { activePageTitle } : {}),
-              ...(missing.length > 0 ? { missing } : {}),
+              ...(currentRequirements && Object.keys(currentRequirements).length > 0
+                ? { requirements: currentRequirements }
+                : {}),
               timestamp: now,
             },
             userTurnStorageEventId: nextTurnEventId,
@@ -863,6 +832,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     this.handleStorageThink(signal as Signal<AssistantThinkPayload>);
     this.handleStorageSpeak(signal as Signal<AssistantSpeakPayload>);
     this.handleStorageUserDataSnapshot(signal);
+    this.handleStorageInteractionPageMap(signal);
   }
 
   @onStorageChanged(SignalType.CHECK_SUITABILITY)
@@ -953,21 +923,70 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     }
   }
 
-  protected override resolveResponseConstraint(expectIntent?: boolean): Record<string, unknown> {
-    const shouldExpectIntent =
-      typeof expectIntent === 'boolean'
-        ? expectIntent
-        : Boolean(this.body?.isExploring && this.body?.activeExpectIntent !== false);
-    let schema = ASSISTANT_SETUP_RESPONSE_JSON_SCHEMA;
-    if (this.body?.isExploring) {
-      const state = this.buildTurnContextState();
-      if (shouldExpectIntent && !state.hasNavigated && state.allRequirementsMet) {
-        schema = ASSISTANT_INITIAL_SEARCH_RESPONSE_JSON_SCHEMA;
-      } else {
-        schema = ASSISTANT_TURN_RESPONSE_JSON_SCHEMA;
+  @onStorageChanged('interaction.page.map')
+  private handleStorageInteractionPageMap(signal: Signal): void {
+    const raw = signal?.value as
+      | {
+          url?: string;
+          title?: string;
+          description?: string;
+          links?: Array<{ text?: string }>;
+          menu?: Array<{ text?: string; visible?: boolean }>;
+          images?: Array<{ alt?: string; visible?: boolean }>;
+        }
+      | undefined;
+    if (
+      raw &&
+      typeof raw === 'object' &&
+      raw.url &&
+      this.body?.isExploring &&
+      !this.body?.isPipClosed
+    ) {
+      const title = (raw.title ?? '').trim();
+      const description = (raw.description ?? '').trim();
+      const links = Array.isArray(raw.links)
+        ? raw.links.map((item) => (item?.text ?? '').trim()).filter(Boolean).slice(0, 12)
+        : [];
+      const menus = Array.isArray(raw.menu)
+        ? raw.menu
+            .filter((item) => item?.visible !== false)
+            .map((item) => (item?.text ?? '').trim())
+            .filter(Boolean)
+            .slice(0, 12)
+        : [];
+      const images = Array.isArray(raw.images)
+        ? raw.images
+            .filter((item) => item?.visible !== false)
+            .map((item) => (item?.alt ?? '').trim())
+            .filter(Boolean)
+            .slice(0, 8)
+        : [];
+      const signature = `map:${raw.url}|${title}|${description.slice(0, 80)}`;
+      if (signature !== this.body?.lastAppendedNavigationSignature) {
+        const pageMapContext = {
+          title,
+          ...(description ? { description } : {}),
+          ...(links.length > 0 ? { links } : {}),
+          ...(menus.length > 0 ? { menus } : {}),
+          ...(images.length > 0 ? { images } : {}),
+        };
+        this.updateDisposition({
+          ...(title ? { activePageTitle: title } : {}),
+          lastAppendedNavigationSignature: signature,
+          pendingAppendPayload: {
+            content: `[PAGE_MAP_LOADED]: ${JSON.stringify(pageMapContext)}`,
+            role: 'user',
+          },
+          appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
+        });
       }
     }
-    return schema;
+  }
+
+  protected override resolveResponseConstraint(_expectIntent?: boolean): Record<string, unknown> {
+    return this.body?.isExploring
+      ? ASSISTANT_TURN_RESPONSE_JSON_SCHEMA
+      : ASSISTANT_SETUP_RESPONSE_JSON_SCHEMA;
   }
 
   protected override resolveEffectiveSystemInstruction(): string {
@@ -1225,20 +1244,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const hasNavigated = Boolean(
       this.body?.hasNavigated || (this.body?.navigationSession?.history?.length ?? 0) > 0,
     );
-    const missing = this.getMissingMinimumRequirementKeys(this.buildRequirementsSavedContext());
-    const allRequirementsMet = missing.length === 0;
     const hasPendingDispatcher = (this.body?.dispatcherPendingCount ?? 0) > 0;
-
-    if (requestedNavContext && !hasNavigated && !allRequirementsMet && !hasPendingDispatcher) {
-      console.info(
-        '[OffscreenAssistant] ⏳ Holding navigationAim until allRequirementsMet:',
-        JSON.stringify({
-          navigationAim: requestedNavContext,
-          missing,
-        }),
-      );
-      requestedNavContext = null;
-    }
 
     const lastHistoryQuery = (
       this.body?.navigationSession?.history?.slice(-1)[0]?.query ?? ''
@@ -1258,13 +1264,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       );
       requestedNavContext = null;
     }
-
-    const shouldAutoNavigateNow = Boolean(
-      !requestedNavContext && !hasNavigated && !hasPendingDispatcher && allRequirementsMet,
-    );
-    const shouldDeferAutoNavigate = Boolean(
-      !requestedNavContext && !hasNavigated && hasPendingDispatcher,
-    );
 
     if (!this.body?.interrupted && this.body?.isExploring && !this.body?.isPipClosed) {
       const lang = this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
@@ -1317,27 +1316,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
               },
               navigationRequestEventId: (this.body?.navigationRequestEventId ?? 0) + 1,
             };
-      } else if (shouldAutoNavigateNow) {
-        const autoAim = buildDefaultNavigationAimFromRequirements(this.body?.requirements, lang);
-        console.info(
-          '[OffscreenAssistant] 🚀 All requirements met; dispatching navigationAim from saved requirements:',
-          autoAim,
-        );
-        navigationPatch = {
-          deferredNavigationContext: null,
-          hasNavigated: true,
-          lastDispatchedNavigationAim: autoAim,
-          pendingNavigationRequestPayload: {
-            requestId: `nav_${now}`,
-            language: lang,
-            aim: autoAim,
-          },
-          navigationRequestEventId: (this.body?.navigationRequestEventId ?? 0) + 1,
-        };
-      } else if (shouldDeferAutoNavigate) {
-        navigationPatch = {
-          deferredNavigationContext: AUTO_NAVIGATION_AIM_SENTINEL,
-        };
       }
 
       this.updateDisposition({
@@ -1356,36 +1334,18 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     let patch: Record<string, unknown> = {};
 
     if (nextPendingCount === 0 && deferredNavCtx.length > 0) {
-      const isAutoSentinel = deferredNavCtx === AUTO_NAVIGATION_AIM_SENTINEL;
-      const hasNavigated = Boolean(
-        this.body?.hasNavigated || (this.body?.navigationSession?.history?.length ?? 0) > 0,
-      );
-      const remainingMissing = this.getMissingMinimumRequirementKeys(
-        this.buildRequirementsSavedContext(requirements),
-      );
       const canDispatch =
         !this.body?.interrupted &&
         Boolean(this.body?.isExploring) &&
-        !this.body?.isPipClosed &&
-        (isAutoSentinel
-          ? !hasNavigated && remainingMissing.length === 0
-          : hasNavigated || remainingMissing.length === 0);
+        !this.body?.isPipClosed;
 
       if (canDispatch) {
         const lang = this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
-        const resolvedAim = isAutoSentinel
-          ? buildDefaultNavigationAimFromRequirements(requirements, lang)
-          : buildNavigationAimWithRequirements(deferredNavCtx, requirements, lang);
-        if (isAutoSentinel) {
-          console.info(
-            '[OffscreenAssistant] 🚀 Deferred requirements complete; dispatching navigationAim:',
-            resolvedAim,
-          );
-        }
+        const resolvedAim = buildNavigationAimWithRequirements(deferredNavCtx, requirements, lang);
         patch = {
           deferredNavigationContext: null,
           hasNavigated: true,
-          lastDispatchedNavigationAim: isAutoSentinel ? resolvedAim : deferredNavCtx,
+          lastDispatchedNavigationAim: deferredNavCtx,
           pendingNavigationRequestPayload: {
             requestId: `nav_${Date.now()}`,
             language: lang,
@@ -1394,12 +1354,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           navigationRequestEventId: (this.body?.navigationRequestEventId ?? 0) + 1,
         };
       } else {
-        if (!isAutoSentinel && !hasNavigated && remainingMissing.length > 0) {
-          console.info(
-            '[OffscreenAssistant] ⏳ Holding deferred navigationAim until allRequirementsMet:',
-            JSON.stringify({ navigationAim: deferredNavCtx, missing: remainingMissing }),
-          );
-        }
         patch = { deferredNavigationContext: null };
       }
     }
@@ -1424,7 +1378,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       savedRequirements,
     );
     const requirementsSaved = this.buildRequirementsSavedContext(mergedRequirements);
-    const missingRequiredKeys = this.getMissingMinimumRequirementKeys(requirementsSaved);
     const didRequirementsChange =
       JSON.stringify(prevRequirementsSaved) !== JSON.stringify(requirementsSaved);
     const deferredNavPatch = this.buildDeferredNavigationPatch(nextPendingCount, mergedRequirements);
@@ -1444,8 +1397,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
             pendingAppendPayload: {
               content: `<requirements_updated>\n${JSON.stringify({
                 requirementsSaved,
-                missingRequiredKeys,
-                allRequirementsMet: missingRequiredKeys.length === 0,
               })}\n</requirements_updated>`,
               role: 'user' as const,
             },
@@ -2127,7 +2078,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         systemInstruction: this.resolveContextualSystemInstruction(),
         initialPrompts: this.body?.initialPrompts,
         language: this.body?.listenLanguage,
-        responseConstraint: this.resolveResponseConstraint(Boolean(this.body?.isExploring)),
+        responseConstraint: this.resolveResponseConstraint(false),
         omitResponseConstraintInput: true,
       });
     }

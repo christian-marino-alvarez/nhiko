@@ -166,7 +166,7 @@ export interface AssistantBody {
     userMessage: string;
     previousAssistantQuestion?: string;
     activePageTitle?: string;
-    missing?: string[];
+    requirements?: Record<string, unknown>;
     timestamp: number;
   } | null;
   dispatcherPendingCount?: number;

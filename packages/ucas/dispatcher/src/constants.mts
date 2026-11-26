@@ -85,11 +85,17 @@ export const DISPATCHER_ENUMS = {
   ScrollBehavior: INTERACTION_PAGE_SCROLL_BEHAVIORS,
 } as const;
 
+export const DISPATCHER_PAGE_SUMMARY_TOOLS = ['page_read_text', 'page_list_links'] as const;
+
+export const DISPATCHER_PAGE_SUMMARY_SYSTEM_INSTRUCTION =
+  'Summarize extracted web page content cleanly in natural spoken language for a voice real-estate advisor. Keep only real facts from the payload (listings, prices, sizes, rooms, zones, promoters, or visible link labels) in 3 to 5 concise sentences, with zero URLs, markdown, or invented details.';
+
 export const DEFAULT_DISPATCHER_BODY = {
   llmSessionReady: false,
   pageMap: null,
   activeDispatch: null,
   activeToolCall: null,
+  pendingPageSummaryResult: null,
   pendingDispatchQueue: [],
   pendingLlmInferPayload: null,
   llmInferEventId: 0,

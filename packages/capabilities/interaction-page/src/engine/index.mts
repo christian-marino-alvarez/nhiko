@@ -12,8 +12,10 @@ import { InteractionPage } from '../base.mjs';
 import {
   DEFAULT_INTERACTION_PAGE_BODY,
   ENGINE_INTERACTION_PAGE_CAPABILITY_ID,
+  INTERACTION_PAGE_MAPS_STORAGE_KEY,
   INTERACTION_PAGE_STORAGE_EVENTS,
   INTERACTION_PAGE_TOOL_TO_SIGNAL,
+  MAX_STORED_PAGE_MAPS,
   SignalType,
 } from '../constants.mjs';
 import {
@@ -158,10 +160,49 @@ export class EngineInteractionPage extends InteractionPage {
     }
   }
 
+  private async persistPageMapByUrl(mapPayload: PageMap): Promise<void> {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local && mapPayload.url) {
+      try {
+        const stored = await chrome.storage.local.get(INTERACTION_PAGE_MAPS_STORAGE_KEY);
+        const existing =
+          stored[INTERACTION_PAGE_MAPS_STORAGE_KEY] &&
+          typeof stored[INTERACTION_PAGE_MAPS_STORAGE_KEY] === 'object' &&
+          !Array.isArray(stored[INTERACTION_PAGE_MAPS_STORAGE_KEY])
+            ? (stored[INTERACTION_PAGE_MAPS_STORAGE_KEY] as Record<string, unknown>)
+            : {};
+        const compactMap = {
+          url: mapPayload.url,
+          title: mapPayload.title,
+          description: mapPayload.description ?? '',
+          links: mapPayload.links.map((link) => link.text).filter(Boolean),
+          menus: mapPayload.menu
+            .filter((item) => item.visible)
+            .map((item) => item.text)
+            .filter(Boolean),
+          images: mapPayload.images
+            .filter((img) => img.visible)
+            .map((img) => img.alt || img.src || '')
+            .filter(Boolean),
+          updatedAt: mapPayload.timestamp,
+        };
+        const updatedEntries = Object.entries({
+          ...existing,
+          [mapPayload.url]: compactMap,
+        }).slice(-MAX_STORED_PAGE_MAPS);
+        await chrome.storage.local.set({
+          [INTERACTION_PAGE_MAPS_STORAGE_KEY]: Object.fromEntries(updatedEntries),
+        });
+      } catch {
+        // Ignore storage errors on restricted contexts
+      }
+    }
+  }
+
   private async refreshPageMapForTab(tabId: number, tabUrlKey?: string): Promise<void> {
     try {
       const raw = await this.runPageScript(tabId, extractPageMapScript, undefined);
       const mapPayload: PageMap = { ...raw, tabId };
+      await this.persistPageMapByUrl(mapPayload);
       this.updateDisposition({
         pendingPageMap: mapPayload,
         pageMapEventId: (this.body?.pageMapEventId ?? 0) + 1,
@@ -887,6 +928,7 @@ export class EngineInteractionPage extends InteractionPage {
         } else {
           const raw = await this.runPageScript(tabId, extractPageMapScript, undefined);
           const mapPayload: PageMap = { ...raw, tabId };
+          await this.persistPageMapByUrl(mapPayload);
           patch = {
             pendingPageMap: mapPayload,
             pageMapEventId: (this.body?.pageMapEventId ?? 0) + 1,

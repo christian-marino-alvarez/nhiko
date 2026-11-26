@@ -1254,7 +1254,18 @@ export function extractPageMapScript(): PageMap {
     document.querySelector('meta[name="description"]')?.getAttribute('content') ||
     document.querySelector('meta[property="og:description"]')?.getAttribute('content') ||
     '';
-  const description = rawDescription.replace(/\s+/g, ' ').trim().slice(0, 240);
+  const mainFallback = !rawDescription.trim()
+    ? (
+        document.querySelector('main, [role="main"]')?.textContent ||
+        document.querySelector('h1')?.textContent ||
+        document.body?.innerText ||
+        ''
+      )
+    : '';
+  const description = (rawDescription.trim() ? rawDescription : mainFallback)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 320);
 
   const docEl = document.documentElement;
   const maxScrollY = Math.max(

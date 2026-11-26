@@ -648,6 +648,35 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       const [resolvedAction, ...remainingActions] = actionQueue;
 
       if (!parsed || !resolvedAction) {
+        if (activeRequest.requestId?.startsWith('nav_turn_')) {
+          this.updateDisposition({
+            session: { ...mergedSession, aim: null },
+            activeRequest: null,
+            activeCallId: null,
+            activeTool: null,
+            activeArgs: null,
+            pendingActions: [],
+          });
+        } else {
+          this.updateDisposition({
+            session: { ...mergedSession, aim: null },
+            activeRequest: null,
+            activeCallId: null,
+            activeTool: null,
+            activeArgs: null,
+            pendingActions: [],
+            pendingFailedResult: {
+              ...(activeRequest.requestId ? { requestId: activeRequest.requestId } : {}),
+              operation: 'llm-parse',
+              message: 'Navigation planner could not resolve a valid browser action.',
+              session: { ...mergedSession, aim: null },
+              timestamp: Date.now(),
+            },
+            failedEventId: (this.body?.failedEventId ?? 0) + 1,
+          });
+        }
+      } else if (resolvedAction.tool === 'none') {
+        console.info('[OffscreenNavigation] ⏭️ no navigation needed for turn.');
         this.updateDisposition({
           session: { ...mergedSession, aim: null },
           activeRequest: null,
@@ -655,14 +684,8 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
           activeTool: null,
           activeArgs: null,
           pendingActions: [],
-          pendingFailedResult: {
-            ...(activeRequest.requestId ? { requestId: activeRequest.requestId } : {}),
-            operation: 'llm-parse',
-            message: 'Navigation planner could not resolve a valid browser action.',
-            session: { ...mergedSession, aim: null },
-            timestamp: Date.now(),
-          },
-          failedEventId: (this.body?.failedEventId ?? 0) + 1,
+          pendingVisitContext: null,
+          pendingQuery: null,
         });
       } else if (resolvedAction.tool === 'get_navigation_history') {
         const limit =
@@ -808,8 +831,78 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
   }
 
   private handleCommunicationChanged(signal: Signal): void {
+    this.handleUserTurnStorageChanged(signal);
     this.handleEngineResultStorageChanged(signal as Signal<NavigationEngineResult>);
     this.handleEngineEventStorageChanged(signal as Signal<NavigationEngineEvent>);
+  }
+
+  @onStorageChanged(NAVIGATION_STORAGE_EVENTS.USER_TURN)
+  private handleUserTurnStorageChanged(signal: Signal): void {
+    const raw = (signal?.value ?? {}) as {
+      turnId?: string;
+      language?: string;
+      userMessage?: string;
+      previousAssistantQuestion?: string;
+      activePageTitle?: string;
+      requirements?: Record<string, unknown>;
+    };
+    const userMessage = typeof raw.userMessage === 'string' ? raw.userMessage.trim() : '';
+    if (userMessage.length > 0) {
+      const lang = raw.language?.trim() || this.body?.language || NAVIGATION_DEFAULT_LANGUAGE;
+      const nextToken = (this.body?.requestToken ?? 0) + 1;
+      const session = this.body?.session ?? createEmptyNavigationSession();
+      const turnAim = JSON.stringify({
+        userMessage,
+        ...(raw.previousAssistantQuestion?.trim()
+          ? { previousAssistantQuestion: raw.previousAssistantQuestion.trim() }
+          : {}),
+        ...(raw.activePageTitle?.trim()
+          ? { activePageTitle: raw.activePageTitle.trim() }
+          : {}),
+        ...(raw.requirements && Object.keys(raw.requirements).length > 0
+          ? { requirements: raw.requirements }
+          : {}),
+      });
+      const request: NavigationRequestPayload = {
+        requestId: `nav_${raw.turnId?.trim() || Date.now()}`,
+        language: lang,
+        aim: turnAim,
+      };
+      const sessionWithAim = {
+        ...session,
+        aim: turnAim,
+      };
+      const prompt = buildNavigationTurnPrompt({
+        aim: turnAim,
+        session: sessionWithAim,
+        liveBrowserData: null,
+      });
+      console.info(
+        '[OffscreenNavigation] 📥 evaluate_user_turn:',
+        JSON.stringify({
+          requestId: request.requestId,
+          userMessage,
+          currentTabId: sessionWithAim.currentTabId,
+        }),
+      );
+      this.updateDisposition({
+        language: lang,
+        session: sessionWithAim,
+        requestToken: nextToken,
+        activeRequest: request,
+        activeRequestToken: nextToken,
+        inspectionStep: 0,
+        liveBrowserData: null,
+        activeCallId: null,
+        activeTool: null,
+        activeArgs: null,
+        pendingActions: [],
+        pendingVisitContext: userMessage,
+        pendingQuery: null,
+        pendingLlmPrompt: prompt,
+        llmInferEventId: (this.body?.llmInferEventId ?? 0) + 1,
+      });
+    }
   }
 
   @onStorageChanged<NavigationEngineResult>(NAVIGATION_STORAGE_EVENTS.RESULT)

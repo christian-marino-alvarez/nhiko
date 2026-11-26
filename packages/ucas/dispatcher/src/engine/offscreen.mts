@@ -24,6 +24,7 @@ import {
   DISPATCHER_DEFAULT_LANGUAGE,
   DISPATCHER_EVALUATE_TURN_PURPOSE,
   DISPATCHER_NOOP_TOOL_NAME,
+  DISPATCHER_PAGE_SUMMARY_SYSTEM_INSTRUCTION,
   DISPATCHER_STORAGE_EVENTS,
   DISPATCHER_UCA_ID,
   MAX_DISPATCHER_QUEUE,
@@ -31,6 +32,7 @@ import {
 } from '../constants.mjs';
 import {
   buildDispatcherGroundingText,
+  buildDispatcherPageSummaryPrompt,
   buildDispatcherSystemInstruction,
   buildDispatcherToolCallJsonSchema,
   buildDispatcherTurnPrompt,
@@ -47,6 +49,7 @@ import {
   resolveDispatcherTargetEvent,
   resolveDispatcherTools,
   resolveScopedDispatcherTools,
+  shouldSummarizeInteractionPageResult,
   summarizeDispatcherResultPayload,
 } from '../schema.mjs';
 import type {
@@ -183,7 +186,11 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
           tools: scopedIncomingTools,
         },
       };
-      const isBusy = Boolean(this.body?.activeDispatch || this.body?.activeToolCall);
+      const isBusy = Boolean(
+        this.body?.activeDispatch ||
+          this.body?.activeToolCall ||
+          this.body?.pendingPageSummaryResult,
+      );
 
       if (isBusy) {
         const existingQueue = [...(this.body?.pendingDispatchQueue ?? [])];
@@ -249,6 +256,7 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
       this.updateDisposition({
         activeDispatch: null,
         activeToolCall: null,
+        pendingPageSummaryResult: null,
         pendingDispatchQueue: [],
         ...(shouldCancelLlm ? { llmCancelEventId: (this.body?.llmCancelEventId ?? 0) + 1 } : {}),
       });
@@ -263,9 +271,38 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
 
   private handleLlmResponse(signal: Signal): void {
     const activeDispatch = this.body?.activeDispatch;
+    const pendingSummary = this.body?.pendingPageSummaryResult;
     const text = (signal?.value as { text?: string } | undefined)?.text ?? '';
 
-    if (activeDispatch) {
+    if (pendingSummary) {
+      const cleanedSummary = text
+        .replace(/https?:\/\/\S+/gi, '')
+        .replace(/\bwww\.\S+/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const finalSummary =
+        cleanedSummary.length > 0
+          ? cleanedSummary
+          : summarizeDispatcherResultPayload(pendingSummary.call.tool, pendingSummary.result);
+      const nextPatch = this.buildAdvanceQueuePatch();
+      this.updateDisposition({
+        ...nextPatch,
+        pendingPageSummaryResult: null,
+        pendingCompletedResult: {
+          callId: pendingSummary.call.callId,
+          requestId: pendingSummary.call.requestId,
+          purpose: pendingSummary.call.purpose,
+          tool: pendingSummary.call.tool,
+          targetEvent: pendingSummary.call.targetEvent,
+          args: pendingSummary.call.args,
+          state: pendingSummary.call.state,
+          result: pendingSummary.result,
+          summary: finalSummary,
+          timestamp: Date.now(),
+        },
+        completedEventId: (this.body?.completedEventId ?? 0) + 1,
+      });
+    } else if (activeDispatch) {
       const groundingText = buildDispatcherGroundingText(activeDispatch);
       const selected = parseSelectedDispatcherToolCall(
         text,
@@ -358,8 +395,31 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
 
   private handleLlmError(signal: Signal): void {
     const activeDispatch = this.body?.activeDispatch;
+    const pendingSummary = this.body?.pendingPageSummaryResult;
     const err = signal?.value as { operation?: string; message?: string } | undefined;
-    if (activeDispatch) {
+    if (pendingSummary) {
+      const nextPatch = this.buildAdvanceQueuePatch();
+      this.updateDisposition({
+        ...nextPatch,
+        pendingPageSummaryResult: null,
+        pendingCompletedResult: {
+          callId: pendingSummary.call.callId,
+          requestId: pendingSummary.call.requestId,
+          purpose: pendingSummary.call.purpose,
+          tool: pendingSummary.call.tool,
+          targetEvent: pendingSummary.call.targetEvent,
+          args: pendingSummary.call.args,
+          state: pendingSummary.call.state,
+          result: pendingSummary.result,
+          summary: summarizeDispatcherResultPayload(
+            pendingSummary.call.tool,
+            pendingSummary.result,
+          ),
+          timestamp: Date.now(),
+        },
+        completedEventId: (this.body?.completedEventId ?? 0) + 1,
+      });
+    } else if (activeDispatch) {
       const nextPatch = this.buildAdvanceQueuePatch();
       this.updateDisposition({
         ...nextPatch,
@@ -393,29 +453,16 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
       userMessage?: string;
       previousAssistantQuestion?: string;
       activePageTitle?: string;
-      missing?: string[];
     };
     const userMessage = typeof raw.userMessage === 'string' ? raw.userMessage.trim() : '';
     if (userMessage.length > 0) {
       const language = raw.language?.trim() || DISPATCHER_DEFAULT_LANGUAGE;
       const activePageTitle = raw.activePageTitle?.trim() || '';
-      const missing = Array.isArray(raw.missing)
-        ? raw.missing.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-        : [];
       const allTools = resolveDispatcherTools(undefined, language);
-      const hasContactHint = /@|\b\d{9}\b/.test(userMessage);
-      const turnTools = !activePageTitle
-        ? missing.length > 0
-          ? allTools.filter(
-              (tool) =>
-                tool.name === 'save_requirements' ||
-                tool.name === 'get_requirements' ||
-                (hasContactHint && tool.name === 'save_user_data'),
-            )
-          : !this.body?.pageMap
-            ? allTools.filter((tool) => isUserDataTool(tool.name))
-            : allTools
-        : allTools;
+      const turnTools =
+        !activePageTitle && !this.body?.pageMap
+          ? allTools.filter((tool) => isUserDataTool(tool.name))
+          : allTools;
       const payload: DispatcherDispatchPayload = {
         requestId: raw.turnId?.trim() || `disp_${Date.now()}`,
         language,
@@ -427,12 +474,15 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
               ? { previousAssistantQuestion: raw.previousAssistantQuestion.trim() }
               : {}),
             userMessage,
-            ...(missing.length > 0 ? { missing } : {}),
           },
           tools: turnTools,
         },
       };
-      const isBusy = Boolean(this.body?.activeDispatch || this.body?.activeToolCall);
+      const isBusy = Boolean(
+        this.body?.activeDispatch ||
+          this.body?.activeToolCall ||
+          this.body?.pendingPageSummaryResult,
+      );
       if (isBusy) {
         const existingQueue = [...(this.body?.pendingDispatchQueue ?? [])];
         const boundedQueue =
@@ -503,23 +553,44 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
     const activeCall = this.body?.activeToolCall;
     const value = (signal?.value ?? {}) as Record<string, unknown>;
     if (activeCall && activeCall.targetEvent === DISPATCHER_STORAGE_EVENTS.INTERACTION_PAGE_CALL) {
-      const nextPatch = this.buildAdvanceQueuePatch();
-      this.updateDisposition({
-        ...nextPatch,
-        pendingCompletedResult: {
-          callId: activeCall.callId,
-          requestId: activeCall.requestId,
-          purpose: activeCall.purpose,
-          tool: activeCall.tool,
-          targetEvent: activeCall.targetEvent,
-          args: activeCall.args,
-          state: activeCall.state,
-          result: value,
-          summary: summarizeDispatcherResultPayload(activeCall.tool, value),
-          timestamp: Date.now(),
-        },
-        completedEventId: (this.body?.completedEventId ?? 0) + 1,
-      });
+      if (shouldSummarizeInteractionPageResult(activeCall.tool, value)) {
+        const language = this.body?.activeDispatch?.language ?? DISPATCHER_DEFAULT_LANGUAGE;
+        const summaryPrompt = buildDispatcherPageSummaryPrompt(activeCall.tool, value, language);
+        this.updateDisposition({
+          activeToolCall: null,
+          pendingPageSummaryResult: {
+            call: activeCall,
+            result: value,
+            language,
+          },
+          pendingLlmInferPayload: {
+            prompt: summaryPrompt,
+            intent: LlmIntent.FAST,
+            systemInstruction: DISPATCHER_PAGE_SUMMARY_SYSTEM_INSTRUCTION,
+            language,
+            useFreshClone: true,
+          },
+          llmInferEventId: (this.body?.llmInferEventId ?? 0) + 1,
+        });
+      } else {
+        const nextPatch = this.buildAdvanceQueuePatch();
+        this.updateDisposition({
+          ...nextPatch,
+          pendingCompletedResult: {
+            callId: activeCall.callId,
+            requestId: activeCall.requestId,
+            purpose: activeCall.purpose,
+            tool: activeCall.tool,
+            targetEvent: activeCall.targetEvent,
+            args: activeCall.args,
+            state: activeCall.state,
+            result: value,
+            summary: summarizeDispatcherResultPayload(activeCall.tool, value),
+            timestamp: Date.now(),
+          },
+          completedEventId: (this.body?.completedEventId ?? 0) + 1,
+        });
+      }
     }
   }
 

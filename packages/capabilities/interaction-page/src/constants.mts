@@ -9,6 +9,8 @@ export const INTERACTION_PAGE_MAX_TIMEOUT_MS = 30_000;
 export const INTERACTION_PAGE_DEFAULT_SCROLL_AMOUNT = 600;
 export const INTERACTION_PAGE_DEFAULT_LIST_LIMIT = 40;
 export const INTERACTION_PAGE_DEFAULT_TEXT_MAX_LENGTH = 4_000;
+export const INTERACTION_PAGE_MAPS_STORAGE_KEY = 'nhiko:interaction-page:maps';
+export const MAX_STORED_PAGE_MAPS = 30;
 
 export const SignalType = {
   CLICK: 'interaction.page.click',

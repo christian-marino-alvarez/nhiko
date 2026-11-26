@@ -53,9 +53,11 @@ export const NAVIGATION_STORAGE_EVENTS = {
   CALL: 'navigation.call',
   RESULT: 'navigation.result',
   EVENT: 'navigation.event',
+  USER_TURN: 'dispatcher.user-turn',
 } as const;
 
 export const NAVIGATION_TOOL_NAMES = [
+  'none',
   'get_tabs',
   'get_active_tab',
   'get_windows',
@@ -174,6 +176,17 @@ export const NAVIGATION_FOLLOWUP_ACTION_PATTERN =
 
 export const DEFAULT_NAVIGATION_TOOLS = {
   es: [
+    {
+      name: 'none',
+      description:
+        'Select when the user turn only provides criteria, greets, or chats without requesting a web search, portal/page load, or tab/window action.',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: true },
+    },
     {
       name: 'get_tabs',
       description: 'Query live open http(s) browser tabs via chrome.tabs.',
@@ -463,6 +476,17 @@ export const DEFAULT_NAVIGATION_TOOLS = {
     },
   ],
   en: [
+    {
+      name: 'none',
+      description:
+        'Select when the user turn only provides criteria, greets, or chats without requesting a web search, portal/page load, or tab/window action.',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: true },
+    },
     {
       name: 'get_tabs',
       description: 'Query live open http(s) browser tabs via chrome.tabs.',

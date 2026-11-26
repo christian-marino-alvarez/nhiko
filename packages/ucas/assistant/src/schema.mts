@@ -25,44 +25,12 @@ export const assistantSetupResponseSchema = z
   })
   .describe('JSON per setup turn.');
 
-export const assistantInitialSearchResponseSchema = z
-  .object({
-    speech: z
-      .string()
-      .describe(
-        'Short declarative spoken reply in ASSISTANT_RULES.language confirming the search starts now.',
-      ),
-    navigationAim: z
-      .string()
-      .min(3)
-      .describe(
-        'Short plain-text Spanish search intention combining the saved criteria (natural words only).',
-      ),
-    dispatcherAim: z
-      .string()
-      .nullable()
-      .describe('Always null during the initial search launch.'),
-  })
-  .describe('JSON for initial search turn.');
-
 export const assistantTurnResponseSchema = z
   .object({
     speech: z
       .string()
       .describe(
-        'Short spoken reply in ASSISTANT_RULES.language following <directive> and ASSISTANT_RULES.style.',
-      ),
-    navigationAim: z
-      .string()
-      .nullable()
-      .describe(
-        'Short plain-text navigation or search intention in ASSISTANT_RULES.language sent to Navigation (natural words only). Populate with the exact action phrase whenever <context>.allRequirementsMet is true and <user> requests or confirms searching, viewing results, switching site, or navigating; set null otherwise.',
-      ),
-    dispatcherAim: z
-      .string()
-      .nullable()
-      .describe(
-        'Short plain-text in-page action or inspection phrase in ASSISTANT_RULES.language ONLY when <context>.hasNavigated is true and <user> asks to inspect, explain, or read results, listings, prices, or links on the current page, or to click, filter, or scroll; set null otherwise.',
+        'Short spoken reply in ASSISTANT_RULES.language following <directive>.',
       ),
   })
   .describe('JSON per turn.');
@@ -121,17 +89,6 @@ export function buildNavigationAimWithRequirements(
   return enriched;
 }
 
-export function buildDefaultNavigationAimFromRequirements(
-  requirements: unknown,
-  language?: string,
-): string {
-  const langCode = (language ?? 'es').split('-')[0]?.toLowerCase() ?? 'es';
-  const base =
-    DEFAULT_NAVIGATION_AIM_PREFIX_BY_LANGUAGE[langCode] ??
-    DEFAULT_NAVIGATION_AIM_PREFIX_BY_LANGUAGE.es;
-  return buildNavigationAimWithRequirements(base, requirements);
-}
-
 function buildGbnfJsonSchemaFromZod(schema: z.ZodType): Record<string, unknown> {
   const raw = z.toJSONSchema(schema) as Record<string, unknown>;
   const { $schema: _ignored, ...clean } = raw;
@@ -140,9 +97,6 @@ function buildGbnfJsonSchemaFromZod(schema: z.ZodType): Record<string, unknown> 
 
 export const ASSISTANT_SETUP_RESPONSE_JSON_SCHEMA: Record<string, unknown> =
   buildGbnfJsonSchemaFromZod(assistantSetupResponseSchema);
-
-export const ASSISTANT_INITIAL_SEARCH_RESPONSE_JSON_SCHEMA: Record<string, unknown> =
-  buildGbnfJsonSchemaFromZod(assistantInitialSearchResponseSchema);
 
 export const ASSISTANT_TURN_RESPONSE_JSON_SCHEMA: Record<string, unknown> =
   buildGbnfJsonSchemaFromZod(assistantTurnResponseSchema);
@@ -166,27 +120,27 @@ export function buildAssistantRulesPromptBlock(
         language: z
           .string()
           .describe(
-            `Write speech, navigationAim, and dispatcherAim in natural spoken ${spokenLanguageLabel}, first person singular (yo), plain words only.`,
+            `Write speech in natural spoken ${spokenLanguageLabel}, first person singular (yo), plain words only.`,
           ),
         context: z
           .string()
           .describe(
-            'Turn blocks separated by ##: <context> JSON (hasNavigated, requirementsSaved, missingRequiredKeys, allRequirementsMet, activePageTitle), <user> (latest utterance), async updates (<requirements_updated>, [SAVED_USER_DATA], [TOOL_EXECUTION_SUCCESS], [NAVIGATION_SESSION_UPDATE]), and <directive> (turn goal).',
+            'Turn blocks separated by ##: <context> JSON (hasNavigated, requirementsSaved, activePageTitle), <user> (latest utterance), async updates (<requirements_updated>, [SAVED_USER_DATA], [TOOL_EXECUTION_SUCCESS], [NAVIGATION_SESSION_UPDATE]), and <directive> (turn goal).',
           ),
         continuity: z
           .string()
           .describe(
-            'Verify whether the latest <user> input actually resolves the prior open question. If <user> is incomplete, truncated, or unclear, acknowledge the gap naturally and ask only for the missing part instead of repeating the question from scratch. Whenever a follow-up <user> fragment or async update clarifies or completes a previously unresolved turn, briefly acknowledge the newly understood information and proceed directly to the next step.',
+            'If <user> leaves your prior question unanswered or incomplete, acknowledge what you heard and ask only for the missing part. When a later <user> turn or <requirements_updated> supplies it, briefly confirm you understood and move forward.',
           ),
         style: z
           .string()
           .describe(
-            'Follow <directive> strictly. Treat both requirementsSaved and criteria stated in <user> as known without recapping them. Execute search requests and confirmations directly in concise declarative speech instead of asking permission.',
+            'Be brief, warm, and direct. Acknowledge new user criteria briefly without repeating <user> verbatim or recapping saved data, and ask 1 short question at a time if helpful. Confirm search or page requests directly in declarative speech.',
           ),
         limits: z
           .string()
           .describe(
-            'Real-estate scope only. Keep exact user zones and numbers. Use natural spoken words only, free of web addresses or invented listings. Never cite page results, listings, or prices until actual page content appears in [TOOL_EXECUTION_SUCCESS]; when the user asks what is on the loaded page, state briefly that you are checking it and populate dispatcherAim.',
+            'Real-estate scope only. Keep exact user zones and numbers, with no web addresses or invented listings. Only cite page results or prices present in [TOOL_EXECUTION_SUCCESS].',
           ),
       })
       .describe('Role, persona, context structure, style, and limits.')

@@ -34,8 +34,8 @@
 - `interaction.page.form-items-listed`
 - `interaction.page.form-filled`
 - `interaction.page.field-filled`
-- `interaction.page.map-extracted`: Emitted on tab load (`tabs.onUpdated` `status === 'complete'`), tab activation, explicit `interaction.page.get-map`, or post-action DOM refresh.
-- `interaction.page.result`: Unified result envelope `{ callId?, action, ok, data, summary, url?, title?, tabId?, timestamp }`
+- `interaction.page.map-extracted`: Emitted on tab load (`tabs.onUpdated` `status === 'complete'`), tab activation, explicit `interaction.page.get-map`, or post-action DOM refresh, persisting compact `<url>: <page_map>` (`url`, `title`, `description`, visible `links`, visible `menus`, visible `images`) under `nhiko:interaction-page:maps` in `chrome.storage.local` (last 30 URLs).
+- `interaction.page.result`: Unified result envelope `{ callId?, action, ok, data, summary, url?, title?, tabId?, timestamp }` (with real visible text/link/menu excerpts in `summary` for `page_read_text`, `page_list_links`, and `page_list_menu_items`).
 - `interaction.page.error`: `{ callId?, action?, operation, message, tabId?, timestamp }`
 - `communication.set`: Publishes `interaction.page.result`, `interaction.page.error`, and `interaction.page.map` (Engine) or `interaction.page.call` (Offscreen/Pages) over Session Storage.
 

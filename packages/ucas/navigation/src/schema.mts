@@ -416,7 +416,7 @@ export const navigationRulesSchema = z
     limits: z
       .string()
       .describe(
-        'Cannot navigate unless an explicit goal (aim) is assigned; actions execute sequentially one after another, so each assigned aim must produce an ordered list of 1 or more actions in RESPONSE_SCHEMA.actions grounded strictly in TOOLS, aim, and context (SESSION_STATE).',
+        'Select tool "none" with empty args {} whenever the user turn does not request searching, opening/navigating a site, or managing tabs/windows. When navigation or search IS requested (or confirmed from previousAssistantQuestion), produce an ordered list of 1 or more actions in RESPONSE_SCHEMA.actions grounded strictly in TOOLS, aim, requirements, and context (SESSION_STATE).',
       ),
   })
   .describe('Navigation purpose, intention, aim, and execution limits.');

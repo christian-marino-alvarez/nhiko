@@ -76,6 +76,11 @@ export function createHearingLlmPromptTransform(
           const skipTurn = options.onFinalizeTurn(fullUserText, exploring) === true;
 
           if (!skipTurn) {
+            const directivePrompt = exploring
+              ? options.buildExploreTurnDirectivePrompt()
+              : TURN_INFERENCE_MARKER;
+            let finalPrompt = directivePrompt;
+
             if (hasNewFinalDelta) {
               const stateCtx = !turnOpened && exploring ? options.formatStateContext().trim() : '';
               const payloadDelta = exploring
@@ -83,18 +88,8 @@ export function createHearingLlmPromptTransform(
                   ? `${stateCtx}\n##\n<user>\n${finalDelta}\n</user>`
                   : `<user>\n${finalDelta}\n</user>`
                 : finalDelta;
-
-              controller.enqueue({
-                ...chunk,
-                isFinal: false,
-                delta: payloadDelta,
-                accumulated: '',
-              });
+              finalPrompt = `${payloadDelta}\n##\n${directivePrompt}`;
             }
-
-            const finalPrompt = exploring
-              ? options.buildExploreTurnDirectivePrompt()
-              : TURN_INFERENCE_MARKER;
 
             controller.enqueue({
               ...chunk,
@@ -104,7 +99,7 @@ export function createHearingLlmPromptTransform(
               accumulated: '',
               responseConstraint: options.resolveResponseConstraint(),
               systemInstruction: options.resolveContextualSystemInstruction(),
-              expectIntent: exploring,
+              expectIntent: false,
             });
           }
 

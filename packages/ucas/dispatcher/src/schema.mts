@@ -136,10 +136,6 @@ export const dispatcherInputPromptSchema = z
       .string()
       .optional()
       .describe('Current turn confirmation spoken by Assistant clarifying resolved user facts.'),
-    missing: z
-      .array(z.string())
-      .optional()
-      .describe('MinimumRequirement keys still missing prior to this turn.'),
     activePageTitle: z
       .string()
       .optional()
@@ -517,6 +513,62 @@ export function parseSelectedDispatcherToolCall(
   return resolved;
 }
 
+export function shouldSummarizeInteractionPageResult(
+  tool: string,
+  rawPayload: Record<string, unknown>,
+): boolean {
+  const data =
+    rawPayload.data && typeof rawPayload.data === 'object'
+      ? (rawPayload.data as Record<string, unknown>)
+      : rawPayload;
+  let shouldSummarize = false;
+
+  if (tool === 'page_read_text') {
+    const text = String(data.text ?? '').trim();
+    shouldSummarize = text.length > 250;
+  } else if (tool === 'page_list_links') {
+    const links = Array.isArray(data.links) ? data.links : [];
+    shouldSummarize = links.length > 3;
+  }
+
+  return shouldSummarize;
+}
+
+export function buildDispatcherPageSummaryPrompt(
+  tool: string,
+  rawPayload: Record<string, unknown>,
+  language?: string,
+): string {
+  const data =
+    rawPayload.data && typeof rawPayload.data === 'object'
+      ? (rawPayload.data as Record<string, unknown>)
+      : rawPayload;
+  const lang = resolveDispatcherLanguageKey(language);
+  const title = typeof rawPayload.title === 'string' ? rawPayload.title.trim() : '';
+  const payloadForSummary: Record<string, unknown> = {
+    language: lang === 'en' ? 'English' : 'Spanish',
+    tool,
+    ...(title ? { title } : {}),
+  };
+
+  if (tool === 'page_read_text') {
+    payloadForSummary.visibleText = String(data.text ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 5000);
+  } else if (tool === 'page_list_links') {
+    const links = Array.isArray(data.links) ? data.links : [];
+    payloadForSummary.visibleLinks = links
+      .slice(0, 30)
+      .map((item) =>
+        item && typeof item === 'object' ? String((item as { text?: unknown }).text ?? '').trim() : '',
+      )
+      .filter(Boolean);
+  }
+
+  return `[PAGE_CONTENT_TO_SUMMARIZE]: ${JSON.stringify(payloadForSummary)}`;
+}
+
 export function summarizeDispatcherResultPayload(
   tool: string,
   rawPayload: Record<string, unknown>,
@@ -542,6 +594,13 @@ export const dispatcherBodySchema = z.object({
   pageMap: pageMapSchema.nullable(),
   activeDispatch: dispatcherDispatchPayloadSchema.nullable(),
   activeToolCall: dispatcherActiveCallSchema.nullable(),
+  pendingPageSummaryResult: z
+    .object({
+      call: dispatcherActiveCallSchema,
+      result: z.record(z.string(), z.unknown()),
+      language: z.string().optional(),
+    })
+    .nullable(),
   pendingDispatchQueue: z.array(dispatcherDispatchPayloadSchema),
   pendingLlmInferPayload: z.record(z.string(), z.unknown()).nullable(),
   llmInferEventId: z.number(),

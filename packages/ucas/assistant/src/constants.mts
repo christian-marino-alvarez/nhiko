@@ -116,15 +116,6 @@ export const NULL_LIKE_NAVIGATION_VALUES: readonly string[] = [
   '-',
 ];
 
-export const MINIMUM_REQUIREMENT_KEYS = [
-  'operation',
-  'building_type',
-  'min_square_meters',
-  'min_rooms',
-  'zone',
-  'max_price',
-] as const;
-
 export const INVALID_NAVIGATION_KEY_VALUES: readonly string[] = [
   'operation',
   'building_type',
@@ -140,8 +131,6 @@ export const INVALID_NAVIGATION_KEY_VALUES: readonly string[] = [
 ];
 
 export const TURN_INFERENCE_MARKER = '[TURN_END]';
-
-export const AUTO_NAVIGATION_AIM_SENTINEL = '__auto_from_requirements__';
 
 export const DEFAULT_NAVIGATION_AIM_PREFIX_BY_LANGUAGE: Record<string, string> = {
   es: 'Buscar viviendas que cumplan todos los requisitos guardados',

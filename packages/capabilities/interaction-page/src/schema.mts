@@ -494,14 +494,32 @@ export function summarizeInteractionPageResultPayload(
       const choice = String(data.selectedText ?? data.selectedValue ?? 'option');
       summary = data.selected ? `Selected "${choice}".` : `Could not select "${choice}".`;
     } else if (tool === 'page_read_text') {
-      const text = String(data.text ?? '');
-      summary = `Read ${text.length} characters of visible text.`;
+      const text = String(data.text ?? '').replace(/\s+/g, ' ').trim();
+      summary = text.length > 0 ? text.slice(0, 1500) : 'No visible text found on page.';
     } else if (tool === 'page_list_links') {
       const links = Array.isArray(data.links) ? data.links : [];
-      summary = `Found ${links.length} visible links.`;
+      const labels = links
+        .slice(0, 15)
+        .map((item) =>
+          item && typeof item === 'object' ? String((item as { text?: unknown }).text ?? '').trim() : '',
+        )
+        .filter(Boolean);
+      summary =
+        labels.length > 0
+          ? `Visible links (${links.length}): ${labels.join(' | ')}`
+          : `Found ${links.length} visible links.`;
     } else if (tool === 'page_list_menu_items') {
       const items = Array.isArray(data.items) ? data.items : [];
-      summary = `Found ${items.length} menu items.`;
+      const labels = items
+        .slice(0, 15)
+        .map((item) =>
+          item && typeof item === 'object' ? String((item as { text?: unknown }).text ?? '').trim() : '',
+        )
+        .filter(Boolean);
+      summary =
+        labels.length > 0
+          ? `Visible menu items (${items.length}): ${labels.join(' | ')}`
+          : `Found ${items.length} menu items.`;
     } else if (tool === 'page_list_form_items') {
       const forms = Array.isArray(data.forms) ? data.forms : [];
       summary = `Found ${forms.length} forms with ${String(data.totalFields ?? 0)} fields.`;
