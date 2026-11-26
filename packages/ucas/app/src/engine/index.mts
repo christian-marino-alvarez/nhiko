@@ -23,6 +23,7 @@ import {
   changedPayloadSchema,
 } from '@nhiko/capability-communication/schema';
 
+import { EngineInteractionPage } from '@nhiko/capability-interaction-page/engine';
 import { EngineRuntime } from '@nhiko/capability-runtime/engine';
 import { EngineNavigationUca } from '@nhiko/uca-navigation/engine';
 import { EngineUserDataUca } from '@nhiko/uca-user-data/engine';
@@ -143,6 +144,7 @@ export class AppUca extends Uca<EngineBody> {
       this.addToCatalog(Browser),
       this.addToCatalog(Communication),
       this.addToCatalog(EngineRuntime),
+      this.addToCatalog(EngineInteractionPage),
       this.addToCatalog(EngineNavigationUca),
       this.addToCatalog(EngineUserDataUca),
     ];

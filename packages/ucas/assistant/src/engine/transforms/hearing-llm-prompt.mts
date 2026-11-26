@@ -12,15 +12,17 @@ export interface HearingLlmPromptTransformOptions {
   isExploring: () => boolean;
   getResetToken: () => number;
   formatStateContext: () => string;
-  onFinalizeTurn: (fullUserText: string, isExploring: boolean) => void;
+  buildExploreTurnDirectivePrompt: () => string;
+  onFinalizeTurn: (fullUserText: string, isExploring: boolean) => boolean | void;
   resolveResponseConstraint: () => Record<string, unknown>;
   resolveContextualSystemInstruction: () => string;
 }
 
 /**
- * Streams user speech into LLM UCA strictly following:
- *   state + stable chunks (via append) + final turn-closing inference chunk (without re-sending full transcript).
- * Volatile interim previews (!chunk.delta && !chunk.isFinal) are dropped from the LLM stream.
+ * Streams user speech into LLM UCA activeSession incrementally via append:
+ *   - Explore: <context> + <user> chunks appended live while speaking, closed immediately
+ *     with <directive> while OffscreenDispatcherUca runs in parallel and injects results via append.
+ *   - Setup (!isExploring): incremental append + TURN_INFERENCE_MARKER.
  */
 export function createHearingLlmPromptTransform(
   options: HearingLlmPromptTransformOptions,
@@ -44,12 +46,11 @@ export function createHearingLlmPromptTransform(
         const stableDelta = (chunk.delta ?? '').trim();
         if (stableDelta.length > 0) {
           const stateCtx = !turnOpened && exploring ? options.formatStateContext().trim() : '';
-          const payloadDelta =
-            !turnOpened && exploring
-              ? stateCtx
-                ? `${stateCtx}\n[USER]: ${stableDelta}`
-                : `[USER]: ${stableDelta}`
-              : stableDelta;
+          const payloadDelta = exploring
+            ? !turnOpened && stateCtx
+              ? `${stateCtx}\n##\n<user>\n${stableDelta}\n</user>`
+              : `<user>\n${stableDelta}\n</user>`
+            : stableDelta;
 
           turnOpened = true;
           appendedParts.push(stableDelta);
@@ -67,42 +68,48 @@ export function createHearingLlmPromptTransform(
           finalDelta.length > 0 && !appendedParts.join(' ').endsWith(finalDelta);
 
         if (turnOpened || hasNewFinalDelta) {
-          if (hasNewFinalDelta) {
-            const stateCtx = !turnOpened && exploring ? options.formatStateContext().trim() : '';
-            const payloadDelta =
-              !turnOpened && exploring
-                ? stateCtx
-                  ? `${stateCtx}\n[USER]: ${finalDelta}`
-                  : `[USER]: ${finalDelta}`
+          const fullUserText = (
+            hasNewFinalDelta ? [...appendedParts, finalDelta] : appendedParts
+          )
+            .join(' ')
+            .trim();
+          const skipTurn = options.onFinalizeTurn(fullUserText, exploring) === true;
+
+          if (!skipTurn) {
+            if (hasNewFinalDelta) {
+              const stateCtx = !turnOpened && exploring ? options.formatStateContext().trim() : '';
+              const payloadDelta = exploring
+                ? !turnOpened && stateCtx
+                  ? `${stateCtx}\n##\n<user>\n${finalDelta}\n</user>`
+                  : `<user>\n${finalDelta}\n</user>`
                 : finalDelta;
 
-            turnOpened = true;
-            appendedParts.push(finalDelta);
+              controller.enqueue({
+                ...chunk,
+                isFinal: false,
+                delta: payloadDelta,
+                accumulated: '',
+              });
+            }
+
+            const finalPrompt = exploring
+              ? options.buildExploreTurnDirectivePrompt()
+              : TURN_INFERENCE_MARKER;
 
             controller.enqueue({
               ...chunk,
-              isFinal: false,
-              delta: payloadDelta,
+              isFinal: true,
+              delta: finalPrompt,
+              prompt: finalPrompt,
               accumulated: '',
+              responseConstraint: options.resolveResponseConstraint(),
+              systemInstruction: options.resolveContextualSystemInstruction(),
+              expectIntent: exploring,
             });
           }
 
-          const fullUserText = appendedParts.join(' ').trim();
-          options.onFinalizeTurn(fullUserText, exploring);
-
           turnOpened = false;
           appendedParts = [];
-
-          controller.enqueue({
-            ...chunk,
-            isFinal: true,
-            delta: TURN_INFERENCE_MARKER,
-            prompt: TURN_INFERENCE_MARKER,
-            accumulated: '',
-            responseConstraint: options.resolveResponseConstraint(),
-            systemInstruction: options.resolveContextualSystemInstruction(),
-            expectIntent: exploring,
-          });
         } else {
           turnOpened = false;
           appendedParts = [];

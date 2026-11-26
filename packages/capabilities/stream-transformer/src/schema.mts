@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 export const streamStateUpdateSchema = z.object({
   navigationAim: z.string().nullable().optional(),
+  dispatcherAim: z.string().nullable().optional(),
 });
 
 export const streamTransformerPayloadSchema = z.object({
@@ -23,6 +24,7 @@ export const streamTransformerTransformedResultSchema = z.object({
 export const streamTransformerIntentResultSchema = z.object({
   speech: z.string().optional(),
   navigationAim: z.string().nullable().optional(),
+  dispatcherAim: z.string().nullable().optional(),
   stateUpdate: streamStateUpdateSchema,
 });
 

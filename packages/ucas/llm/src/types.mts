@@ -127,6 +127,8 @@ export interface LlmBody {
   pendingAppends?: string[];
   pendingAppendFlushText?: string;
   pendingAppendFlushRole?: 'system' | 'user' | 'assistant';
+  pendingAppendFlushUseFreshClone?: boolean;
+  pendingAppendFlushResetDraftClone?: boolean;
   appendFlushId?: number;
   pendingStreamedResult?: LlmStreamedResult | null;
   streamedEventId?: number;
@@ -152,6 +154,9 @@ export interface LlmBody {
   activePromptApiStreamReader?: ReadableStreamDefaultReader<string> | null;
   responseConstraint?: Record<string, unknown>;
   omitResponseConstraintInput?: boolean;
+  lastUseFreshClone?: boolean;
+  lastAdoptDraftClone?: boolean;
+  lastFallbackPrompt?: string;
   expectIntent?: boolean;
   firebaseConfigured?: boolean;
   firebaseReady?: boolean;

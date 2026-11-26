@@ -7,53 +7,59 @@ import { DEFAULT_OFFSCREEN_DOCUMENT_PATH, OffscreenReason } from '../constants.m
 declare const __ALL_OFFSCREEN_REASONS__: string[] | undefined;
 
 function getCompiledOffscreenReasons(): chrome.offscreen.Reason[] {
-  if (typeof __ALL_OFFSCREEN_REASONS__ !== 'undefined' && Array.isArray(__ALL_OFFSCREEN_REASONS__) && __ALL_OFFSCREEN_REASONS__.length > 0) {
-    return __ALL_OFFSCREEN_REASONS__ as chrome.offscreen.Reason[];
+  let compiled: chrome.offscreen.Reason[] = [
+    OffscreenReason.DOM_SCRAPING as chrome.offscreen.Reason,
+  ];
+  if (
+    typeof __ALL_OFFSCREEN_REASONS__ !== 'undefined' &&
+    Array.isArray(__ALL_OFFSCREEN_REASONS__) &&
+    __ALL_OFFSCREEN_REASONS__.length > 0
+  ) {
+    compiled = __ALL_OFFSCREEN_REASONS__ as chrome.offscreen.Reason[];
   }
-  return [OffscreenReason.DOM_SCRAPING as chrome.offscreen.Reason];
+  return compiled;
 }
 
-async function ensureSharedOffscreenDocument(
+function ensureSharedOffscreenDocument(
   path: string = DEFAULT_OFFSCREEN_DOCUMENT_PATH,
   reasons?: chrome.offscreen.Reason[],
   justification: string = 'Offscreen execution context for Nhiko extension',
 ): Promise<void> {
-  if (typeof chrome === 'undefined' || !chrome.offscreen) {
-    return;
-  }
+  let resultPromise: Promise<void> = Promise.resolve();
+  if (typeof chrome !== 'undefined' && chrome.offscreen) {
+    const globalScope = globalThis as unknown as {
+      __nhiko_offscreen_promise__?: Promise<void>;
+    };
 
-  const globalScope = globalThis as unknown as {
-    __nhiko_offscreen_promise__?: Promise<void>;
-  };
-
-  if (globalScope.__nhiko_offscreen_promise__) {
-    return globalScope.__nhiko_offscreen_promise__;
-  }
-
-  globalScope.__nhiko_offscreen_promise__ = (async () => {
-    try {
-      const hasDocument = await chrome.offscreen.hasDocument();
-      if (!hasDocument) {
-        const activeReasons =
-          reasons && reasons.length > 0 ? reasons : getCompiledOffscreenReasons();
-        const url = chrome.runtime.getURL(path.replace(/^\/+/, ''));
-        await chrome.offscreen.createDocument({
-          url,
-          reasons: activeReasons,
-          justification,
-        });
-      }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes('Only a single offscreen document')) {
-        console.warn('[Nhiko:Runtime] Error ensuring offscreen document:', err);
-      }
-    } finally {
-      globalScope.__nhiko_offscreen_promise__ = undefined;
+    if (globalScope.__nhiko_offscreen_promise__) {
+      resultPromise = globalScope.__nhiko_offscreen_promise__;
+    } else {
+      globalScope.__nhiko_offscreen_promise__ = (async () => {
+        try {
+          const hasDocument = await chrome.offscreen.hasDocument();
+          if (!hasDocument) {
+            const activeReasons =
+              reasons && reasons.length > 0 ? reasons : getCompiledOffscreenReasons();
+            const url = chrome.runtime.getURL(path.replace(/^\/+/, ''));
+            await chrome.offscreen.createDocument({
+              url,
+              reasons: activeReasons,
+              justification,
+            });
+          }
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!msg.includes('Only a single offscreen document')) {
+            console.warn('[Nhiko:Runtime] Error ensuring offscreen document:', err);
+          }
+        } finally {
+          globalScope.__nhiko_offscreen_promise__ = undefined;
+        }
+      })();
+      resultPromise = globalScope.__nhiko_offscreen_promise__;
     }
-  })();
-
-  return globalScope.__nhiko_offscreen_promise__;
+  }
+  return resultPromise;
 }
 function extensionApi(): typeof chrome {
   if (typeof chrome === 'undefined' || !chrome.runtime?.id) {
@@ -142,12 +148,14 @@ export class EngineRuntime extends Runtime {
     const parsed = openPageSchema.safeParse(this.extractPayload(signal.value));
     if (!parsed.success) {
       this.fail('open-page', parsed.error);
-      return;
+    } else {
+      void this.openPage(parsed.data.path);
     }
-    void this.openPage(parsed.data.path);
   }
 
   private async openPage(path: string): Promise<void> {
+    let openedTabId: number | undefined;
+    let errorToEmit: unknown;
     try {
       const api = extensionApi();
       // Prevent external URLs: only packaged extension pages are allowed.
@@ -159,13 +167,19 @@ export class EngineRuntime extends Runtime {
         if (tab.windowId !== undefined && api.windows?.update) {
           await api.windows.update(tab.windowId, { focused: true });
         }
-        this.pulse(SignalType.PAGE_OPENED, { path, tabId: tab.id });
-        return;
+        openedTabId = tab.id;
+      } else {
+        const tab = await api.tabs.create({ url });
+        openedTabId = tab.id;
       }
-      const tab = await api.tabs.create({ url });
-      this.pulse(SignalType.PAGE_OPENED, { path, tabId: tab.id });
     } catch (error) {
-      this.fail('open-page', error);
+      errorToEmit = error;
+    }
+
+    if (errorToEmit !== undefined) {
+      this.fail('open-page', errorToEmit);
+    } else {
+      this.pulse(SignalType.PAGE_OPENED, { path, tabId: openedTabId });
     }
   }
 
@@ -173,13 +187,13 @@ export class EngineRuntime extends Runtime {
     const parsed = ensureOffscreenSchema.safeParse(this.extractPayload(signal.value));
     if (!parsed.success) {
       this.fail('ensure-offscreen', parsed.error);
-      return;
+    } else {
+      void this.ensureOffscreen(
+        parsed.data.path ?? DEFAULT_OFFSCREEN_DOCUMENT_PATH,
+        (parsed.data.reasons as chrome.offscreen.Reason[]) ?? undefined,
+        parsed.data.justification ?? 'Offscreen execution context',
+      );
     }
-    void this.ensureOffscreen(
-      parsed.data.path ?? DEFAULT_OFFSCREEN_DOCUMENT_PATH,
-      (parsed.data.reasons as chrome.offscreen.Reason[]) ?? undefined,
-      parsed.data.justification ?? 'Offscreen execution context'
-    );
   }
 
   /**
@@ -190,19 +204,26 @@ export class EngineRuntime extends Runtime {
   public async ensureOffscreen(
     path: string = DEFAULT_OFFSCREEN_DOCUMENT_PATH,
     reasons?: chrome.offscreen.Reason[],
-    justification: string = 'Offscreen execution context'
+    justification: string = 'Offscreen execution context',
   ): Promise<boolean> {
+    let created = false;
+    let activeReasons: chrome.offscreen.Reason[] = [];
+    let errorToEmit: unknown;
     try {
-      const activeReasons = reasons && reasons.length > 0
-        ? reasons
-        : getCompiledOffscreenReasons();
+      activeReasons =
+        reasons && reasons.length > 0 ? reasons : getCompiledOffscreenReasons();
       await ensureSharedOffscreenDocument(path, activeReasons, justification);
-      this.pulse(SignalType.OFFSCREEN_READY, { path, reasons: activeReasons, created: true });
-      return true;
+      created = true;
     } catch (error) {
-      this.fail('ensure-offscreen', error);
-      return false;
+      errorToEmit = error;
     }
+
+    if (errorToEmit !== undefined) {
+      this.fail('ensure-offscreen', errorToEmit);
+    } else {
+      this.pulse(SignalType.OFFSCREEN_READY, { path, reasons: activeReasons, created: true });
+    }
+    return created;
   }
 
   private fail(operation: string, error: unknown): void {

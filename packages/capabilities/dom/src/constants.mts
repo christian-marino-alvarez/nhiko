@@ -101,7 +101,7 @@ export const DEFAULT_DOM_TOOLS: Record<string, readonly DomToolDefinition[]> = {
     },
     {
       name: 'fill_input',
-      description: 'Type or fill an input field in the webpage (e.g. location, maximum price, rooms)',
+      description: 'Type or fill a text input or textarea field in the active webpage',
       inputSchema: {
         type: 'object',
         properties: {

@@ -46,6 +46,7 @@ export const promptApiInferPayloadSchema = z.object({
 
 export const promptApiStreamPayloadSchema = z.object({
   prompt: z.string().min(1),
+  fallbackPrompt: z.string().min(1).optional(),
   systemInstruction: z.string().optional(),
   initialPrompts: z.array(promptApiInitialMessageSchema).optional(),
   language: z.string().optional(),
@@ -53,12 +54,16 @@ export const promptApiStreamPayloadSchema = z.object({
   topK: z.number().positive().optional(),
   responseConstraint: z.record(z.string(), z.unknown()).optional(),
   omitResponseConstraintInput: z.boolean().optional(),
+  useFreshClone: z.boolean().optional(),
+  adoptDraftClone: z.boolean().optional(),
   requestId: z.string().optional(),
 });
 
 export const promptApiAppendPayloadSchema = z.object({
   content: z.string().min(1),
   role: z.enum(['user', 'assistant', 'system']).optional(),
+  useFreshClone: z.boolean().optional(),
+  resetDraftClone: z.boolean().optional(),
 });
 
 export const promptApiAbortPayloadSchema = z.object({

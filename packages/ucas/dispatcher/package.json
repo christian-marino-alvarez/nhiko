@@ -12,6 +12,7 @@
   "peerDependencies": {
     "@christian-marino-alvarez/uca-core": "*",
     "@nhiko/capability-communication": "*",
+    "@nhiko/capability-interaction-page": "*",
     "@nhiko/uca-llm": "*",
     "@nhiko/uca-user-data": "*",
     "zod": "*"

@@ -1,3 +1,10 @@
+import {
+  INTERACTION_PAGE_READ_ONLY_TOOLS,
+  INTERACTION_PAGE_SCROLL_BEHAVIORS,
+  INTERACTION_PAGE_SCROLL_DIRECTIONS,
+  INTERACTION_PAGE_STORAGE_EVENTS,
+  INTERACTION_PAGE_TOOL_NAMES,
+} from '@nhiko/capability-interaction-page/constants';
 import { USER_DATA_TOOL_NAMES } from '@nhiko/uca-user-data/constants';
 
 export const DISPATCHER_UCA_ID = 'offscreen-dispatcher';
@@ -25,16 +32,27 @@ export const DISPATCHER_STORAGE_EVENTS = {
   USER_DATA_CALL: 'user-data.call',
   USER_DATA_RESULT: 'user-data.result',
   USER_DATA_ERROR: 'user-data.error',
+  INTERACTION_PAGE_CALL: INTERACTION_PAGE_STORAGE_EVENTS.CALL,
+  INTERACTION_PAGE_RESULT: INTERACTION_PAGE_STORAGE_EVENTS.RESULT,
+  INTERACTION_PAGE_ERROR: INTERACTION_PAGE_STORAGE_EVENTS.ERROR,
+  INTERACTION_PAGE_MAP: INTERACTION_PAGE_STORAGE_EVENTS.MAP,
 } as const;
 
 export const DISPATCHER_USER_DATA_TOOL_NAMES = USER_DATA_TOOL_NAMES;
 
-export const DISPATCHER_TOOL_NAMES = [...USER_DATA_TOOL_NAMES] as const;
+export const DISPATCHER_INTERACTION_PAGE_TOOL_NAMES = INTERACTION_PAGE_TOOL_NAMES;
+
+export const DISPATCHER_TOOL_NAMES = [
+  ...USER_DATA_TOOL_NAMES,
+  ...INTERACTION_PAGE_TOOL_NAMES,
+] as const;
 
 export const DISPATCHER_ZERO_ARG_FAST_PATH_TOOLS = [
   'get_requirements',
   'build_user_report',
 ] as const;
+
+export const DISPATCHER_PAGE_FAST_PATH_TOOLS = INTERACTION_PAGE_READ_ONLY_TOOLS;
 
 export const DISPATCHER_QUERY_FAST_PATH_TOOLS = [
   'query_advisor_knowledge',
@@ -63,10 +81,13 @@ export const DISPATCHER_ENUMS = {
   PropertyStatus: ['seen', 'favorite', 'comparing', 'visited', 'discarded', 'all'],
   AppointmentStatus: ['scheduled', 'completed', 'cancelled', 'all'],
   FavoritePageCategory: ['portal', 'search', 'listing', 'guide', 'other'],
+  ScrollDirection: INTERACTION_PAGE_SCROLL_DIRECTIONS,
+  ScrollBehavior: INTERACTION_PAGE_SCROLL_BEHAVIORS,
 } as const;
 
 export const DEFAULT_DISPATCHER_BODY = {
   llmSessionReady: false,
+  pageMap: null,
   activeDispatch: null,
   activeToolCall: null,
   pendingDispatchQueue: [],

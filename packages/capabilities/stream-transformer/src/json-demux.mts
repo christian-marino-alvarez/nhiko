@@ -5,6 +5,7 @@ import type { StreamStateUpdate } from './types.mjs';
 export interface ParsedStreamIntent {
   speech?: string;
   navigationAim?: string | null;
+  dispatcherAim?: string | null;
   stateUpdate: StreamStateUpdate;
 }
 
@@ -18,6 +19,30 @@ export interface StreamDemuxResult {
 const MAX_SPEECH_FIELD_CHARS = 1200;
 const MAX_CHAT_FIELD_CHARS = 1200;
 const MAX_NAVIGATION_AIM_CHARS = 480;
+const LEAKED_FIELD_PREFIXES = [
+  '\nnavigationaim:',
+  '\n"navigationaim"',
+  '\nnavigation_aim:',
+  '\n"navigation_aim"',
+  '\r\nnavigationaim:',
+  '\r\n"navigationaim"',
+  '\ndispatcheraim:',
+  '\n"dispatcheraim"',
+  '\ndispatcher_aim:',
+  '\n"dispatcher_aim"',
+  '\r\ndispatcheraim:',
+  '\r\n"dispatcheraim"',
+];
+
+function isLeakedFieldPrefix(candidate: string): boolean {
+  const lower = candidate.toLowerCase();
+  return LEAKED_FIELD_PREFIXES.some((prefix) => prefix.startsWith(lower));
+}
+
+function isLeakedFieldMatch(candidate: string): boolean {
+  const lower = candidate.toLowerCase();
+  return LEAKED_FIELD_PREFIXES.some((prefix) => lower.startsWith(prefix));
+}
 
 function hasInlineRepetitionLoop(tail: string): boolean {
   let detected = false;
@@ -61,6 +86,12 @@ function normalizeParsedStateUpdate(raw: unknown): StreamStateUpdate {
     const normalizedNav = normalizeNavigationAimValue(rawNavValue);
     if (normalizedNav !== undefined) {
       candidate.navigationAim = normalizedNav;
+    }
+    const rawDispValue =
+      rec.dispatcherAim !== undefined ? rec.dispatcherAim : rec.dispatcher;
+    const normalizedDisp = normalizeNavigationAimValue(rawDispValue);
+    if (normalizedDisp !== undefined) {
+      candidate.dispatcherAim = normalizedDisp;
     }
     const validated = streamStateUpdateSchema.safeParse(candidate);
     if (validated.success) {
@@ -126,6 +157,7 @@ export function createJsonStreamDemux(
       | 'speech'
       | 'chat'
       | 'navigationAim'
+      | 'dispatcherAim'
       | 'stateUpdate'
       | 'other'
       | null = null;
@@ -143,9 +175,13 @@ export function createJsonStreamDemux(
     let chatChars = 0;
     let speechTail = '';
     let chatTail = '';
+    let speechHoldBuffer = '';
     let navigationAimBuffer = '';
     let hasTopLevelNavigationAimString = false;
     let topLevelNavigationAimNull = false;
+    let dispatcherAimBuffer = '';
+    let hasTopLevelDispatcherAimString = false;
+    let topLevelDispatcherAimNull = false;
     let earlyCompleted = false;
     let earlyCancelKind: JsonDemuxCancelReason = 'JSON_COMPLETE';
     let streamAborted = Boolean(signal?.aborted);
@@ -212,10 +248,35 @@ export function createJsonStreamDemux(
       const appendFieldChar = (valueChar: string): boolean => {
         let stopped = false;
         if (currentKey === 'speech') {
-          speechPending += valueChar;
-          speechChars += valueChar.length;
-          speechTail = (speechTail + valueChar).slice(-160);
-          if (speechChars >= MAX_SPEECH_FIELD_CHARS || hasInlineRepetitionLoop(speechTail)) {
+          if (speechHoldBuffer.length > 0 || valueChar === '\n' || valueChar === '\r') {
+            speechHoldBuffer += valueChar;
+            if (isLeakedFieldMatch(speechHoldBuffer)) {
+              speechHoldBuffer = '';
+              if (speechPending.length > 0) {
+                enqueueSpeech(speechPending);
+                speechPending = '';
+              }
+              closeSpeech();
+              earlyCompleted = true;
+              earlyCancelKind = 'JSON_COMPLETE';
+              stopped = true;
+            } else if (!isLeakedFieldPrefix(speechHoldBuffer)) {
+              speechPending += speechHoldBuffer;
+              speechChars += speechHoldBuffer.length;
+              speechTail = (speechTail + speechHoldBuffer).slice(-160);
+              speechHoldBuffer = '';
+            }
+          } else {
+            speechPending += valueChar;
+            speechChars += valueChar.length;
+            speechTail = (speechTail + valueChar).slice(-160);
+          }
+
+          if (!stopped && (speechChars >= MAX_SPEECH_FIELD_CHARS || hasInlineRepetitionLoop(speechTail))) {
+            if (speechHoldBuffer.length > 0 && !isLeakedFieldPrefix(speechHoldBuffer)) {
+              speechPending += speechHoldBuffer;
+            }
+            speechHoldBuffer = '';
             if (speechPending.length > 0) {
               enqueueSpeech(speechPending);
               speechPending = '';
@@ -244,6 +305,11 @@ export function createJsonStreamDemux(
             navigationAimBuffer += valueChar;
           }
           hasTopLevelNavigationAimString = true;
+        } else if (currentKey === 'dispatcherAim') {
+          if (dispatcherAimBuffer.length < MAX_NAVIGATION_AIM_CHARS) {
+            dispatcherAimBuffer += valueChar;
+          }
+          hasTopLevelDispatcherAimString = true;
         }
         return stopped;
       };
@@ -266,6 +332,8 @@ export function createJsonStreamDemux(
               lowerKey === 'navigationcontext'
             ) {
               currentKey = 'navigationAim';
+            } else if (normKey === 'dispatcherAim' || lowerKey === 'dispatcheraim') {
+              currentKey = 'dispatcherAim';
             } else if (normKey === 'stateUpdate' || lowerKey === 'stateupdate') {
               currentKey = 'stateUpdate';
             } else {
@@ -341,6 +409,10 @@ export function createJsonStreamDemux(
           if (char === '"') {
             inString = false;
             if (currentKey === 'speech') {
+              if (speechHoldBuffer.length > 0 && !isLeakedFieldMatch(speechHoldBuffer)) {
+                speechPending += speechHoldBuffer;
+              }
+              speechHoldBuffer = '';
               if (speechPending.length > 0) {
                 enqueueSpeech(speechPending);
                 speechPending = '';
@@ -376,6 +448,19 @@ export function createJsonStreamDemux(
 
         if (char === 'n' && currentKey === 'navigationAim' && !hasTopLevelNavigationAimString) {
           topLevelNavigationAimNull = true;
+          continue;
+        }
+
+        if (char === '"' && currentKey === 'dispatcherAim') {
+          hasTopLevelDispatcherAimString = true;
+          topLevelDispatcherAimNull = false;
+          dispatcherAimBuffer = '';
+          inString = true;
+          continue;
+        }
+
+        if (char === 'n' && currentKey === 'dispatcherAim' && !hasTopLevelDispatcherAimString) {
+          topLevelDispatcherAimNull = true;
           continue;
         }
 
@@ -542,10 +627,22 @@ export function createJsonStreamDemux(
           : undefined;
       const resolvedNavigationAim =
         topLevelNavAim !== undefined ? topLevelNavAim : parsedStateUpdate.navigationAim;
-      const mergedStateUpdate: StreamStateUpdate =
-        resolvedNavigationAim !== undefined
-          ? { ...parsedStateUpdate, navigationAim: resolvedNavigationAim }
-          : parsedStateUpdate;
+
+      const topLevelDispatcherAim = hasTopLevelDispatcherAimString
+        ? normalizeNavigationAimValue(dispatcherAimBuffer)
+        : topLevelDispatcherAimNull
+          ? null
+          : undefined;
+      const resolvedDispatcherAim =
+        topLevelDispatcherAim !== undefined
+          ? topLevelDispatcherAim
+          : parsedStateUpdate.dispatcherAim;
+
+      const mergedStateUpdate: StreamStateUpdate = {
+        ...parsedStateUpdate,
+        ...(resolvedNavigationAim !== undefined ? { navigationAim: resolvedNavigationAim } : {}),
+        ...(resolvedDispatcherAim !== undefined ? { dispatcherAim: resolvedDispatcherAim } : {}),
+      };
 
       if (streamAborted || !expectIntent) {
         resolveIntent!(null);
@@ -554,6 +651,7 @@ export function createJsonStreamDemux(
         resolveIntent!({
           ...(trimmedSpeech.length > 0 ? { speech: trimmedSpeech } : {}),
           ...(resolvedNavigationAim !== undefined ? { navigationAim: resolvedNavigationAim } : {}),
+          ...(resolvedDispatcherAim !== undefined ? { dispatcherAim: resolvedDispatcherAim } : {}),
           stateUpdate: mergedStateUpdate,
         });
       }

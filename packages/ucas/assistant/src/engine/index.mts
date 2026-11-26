@@ -469,7 +469,7 @@ export class AssistantUca extends Uca<AssistantBody> {
         : ASSISTANT_SETUP_RESPONSE_SCHEMA_PROMPT_BLOCK,
     ];
 
-    return sections.join('\n\n');
+    return sections.join('\n##\n');
   }
 
   protected buildConfigureDispositionPatch(

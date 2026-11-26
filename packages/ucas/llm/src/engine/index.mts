@@ -853,6 +853,8 @@ export class LlmUca extends Uca<LlmBody> {
             pendingAppends: [],
             pendingAppendFlushText: queuedAppends.join('\n'),
             pendingAppendFlushRole: 'user' as const,
+            pendingAppendFlushUseFreshClone: false,
+            pendingAppendFlushResetDraftClone: false,
             appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
           }
         : shouldInlinePromptApiAppends
@@ -884,7 +886,10 @@ export class LlmUca extends Uca<LlmBody> {
   protected handleAppend(signal: Signal): void {
     const payload = this.extractPayload<LlmAppendPayload>(signal.value);
     if (payload?.content) {
-      this.processPartialChunk(payload.content, true, payload.role ?? 'user');
+      this.processPartialChunk(payload.content, true, payload.role ?? 'user', {
+        useFreshClone: payload.useFreshClone,
+        resetDraftClone: payload.resetDraftClone,
+      });
     }
   }
 
@@ -893,34 +898,47 @@ export class LlmUca extends Uca<LlmBody> {
     delta: string;
     accumulated: string;
     prompt?: string;
+    fallbackPrompt?: string;
     responseConstraint?: Record<string, unknown>;
     systemInstruction?: string;
     expectIntent?: boolean;
+    useFreshClone?: boolean;
+    resetDraftClone?: boolean;
+    adoptDraftClone?: boolean;
   } {
     const chunk = (rawChunk ?? {}) as {
       isFinal?: boolean;
       delta?: string;
       text?: string;
       prompt?: string;
+      fallbackPrompt?: string;
       accumulated?: string;
       responseConstraint?: Record<string, unknown>;
       systemInstruction?: string;
       expectIntent?: boolean;
+      useFreshClone?: boolean;
+      resetDraftClone?: boolean;
+      adoptDraftClone?: boolean;
     };
 
     const delta = (chunk.delta ?? chunk.text ?? '').trim();
     const accumulated = (chunk.accumulated ?? '').trim();
     const isFinal = Boolean(chunk.isFinal);
     const prompt = chunk.prompt?.trim();
+    const fallbackPrompt = chunk.fallbackPrompt?.trim();
 
     return {
       isFinal,
       delta,
       accumulated,
       prompt: prompt || undefined,
+      fallbackPrompt: fallbackPrompt || undefined,
       responseConstraint: chunk.responseConstraint,
       systemInstruction: chunk.systemInstruction,
       expectIntent: chunk.expectIntent,
+      useFreshClone: chunk.useFreshClone,
+      resetDraftClone: chunk.resetDraftClone,
+      adoptDraftClone: chunk.adoptDraftClone,
     };
   }
 
@@ -934,6 +952,8 @@ export class LlmUca extends Uca<LlmBody> {
           pendingAppends: [],
           pendingAppendFlushText: queued.join('\n'),
           pendingAppendFlushRole: 'user',
+          pendingAppendFlushUseFreshClone: false,
+          pendingAppendFlushResetDraftClone: false,
           appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
         }
       : {
@@ -965,13 +985,28 @@ export class LlmUca extends Uca<LlmBody> {
     delta: string,
     queueIfBusy = false,
     role: 'system' | 'user' | 'assistant' = 'user',
+    options?: { useFreshClone?: boolean; resetDraftClone?: boolean },
   ): boolean {
     let appended = false;
     if (delta) {
+      const useFreshClone = Boolean(options?.useFreshClone);
+      const resetDraftClone = Boolean(options?.resetDraftClone);
       const isBusy = this.body?.status === LlmStatus.STREAMING || this.body?.status === LlmStatus.INFERRING;
       const isGeminiPrimary =
         this.body?.driver === LlmDriver.GEMINI || this.body?.resolvedDriver === LlmDriver.GEMINI;
-      if (isGeminiPrimary || !this.body?.hasActiveSession) {
+      if (useFreshClone) {
+        if (!isGeminiPrimary && this.body?.hasActiveSession) {
+          console.log('[LlmUca] ➡️ Inyectando chunk parcial al clon borrador (draft append):', delta);
+          this.updateDisposition({
+            pendingAppendFlushText: delta,
+            pendingAppendFlushRole: role,
+            pendingAppendFlushUseFreshClone: true,
+            pendingAppendFlushResetDraftClone: resetDraftClone,
+            appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
+          });
+          appended = true;
+        }
+      } else if (isGeminiPrimary || !this.body?.hasActiveSession) {
         if (queueIfBusy) {
           this.enqueuePendingAppend(delta);
         } else {
@@ -992,6 +1027,8 @@ export class LlmUca extends Uca<LlmBody> {
           ...(queued.length > 0 ? { pendingAppends: [] } : {}),
           pendingAppendFlushText: combined,
           pendingAppendFlushRole: flushRole,
+          pendingAppendFlushUseFreshClone: false,
+          pendingAppendFlushResetDraftClone: false,
           appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
         });
         appended = true;
@@ -1022,9 +1059,12 @@ export class LlmUca extends Uca<LlmBody> {
       delta: string;
       accumulated: string;
       prompt?: string;
+      fallbackPrompt?: string;
       responseConstraint?: Record<string, unknown>;
       systemInstruction?: string;
       expectIntent?: boolean;
+      useFreshClone?: boolean;
+      adoptDraftClone?: boolean;
     },
     appendedInCurrentTurn: boolean,
     streamPayload?: LlmStreamPayload,
@@ -1035,6 +1075,11 @@ export class LlmUca extends Uca<LlmBody> {
       const effectivePayload: LlmStreamPayload | undefined = streamPayload
         ? {
             ...streamPayload,
+            ...(chunk.fallbackPrompt ? { fallbackPrompt: chunk.fallbackPrompt } : {}),
+            ...(chunk.useFreshClone !== undefined ? { useFreshClone: chunk.useFreshClone } : {}),
+            ...(chunk.adoptDraftClone !== undefined
+              ? { adoptDraftClone: chunk.adoptDraftClone }
+              : {}),
             ...(chunk.responseConstraint ? { responseConstraint: chunk.responseConstraint } : {}),
             ...(chunk.systemInstruction ? { systemInstruction: chunk.systemInstruction } : {}),
             ...(chunk.expectIntent !== undefined ? { expectIntent: chunk.expectIntent } : {}),
@@ -1059,8 +1104,17 @@ export class LlmUca extends Uca<LlmBody> {
                 this.processFinalChunk(chunk, appendedInCurrentTurn, streamPayload);
                 appendedInCurrentTurn = false;
               } else if (chunk.delta) {
-                this.processPartialChunk(chunk.delta, true);
-                appendedInCurrentTurn = true;
+                const useFreshClone =
+                  chunk.useFreshClone !== undefined
+                    ? chunk.useFreshClone
+                    : Boolean(streamPayload?.useFreshClone);
+                const didAppend = this.processPartialChunk(chunk.delta, true, 'user', {
+                  useFreshClone,
+                  resetDraftClone: chunk.resetDraftClone,
+                });
+                if (didAppend) {
+                  appendedInCurrentTurn = true;
+                }
               }
             }
           },
@@ -1113,6 +1167,9 @@ export class LlmUca extends Uca<LlmBody> {
       thinkingLevel: effectiveThinkingLevel,
       responseConstraint: payload?.responseConstraint,
       omitResponseConstraintInput: payload?.omitResponseConstraintInput,
+      lastUseFreshClone: Boolean(payload?.useFreshClone),
+      lastAdoptDraftClone: Boolean(payload?.adoptDraftClone),
+      lastFallbackPrompt: payload?.fallbackPrompt,
       expectIntent: payload?.expectIntent ?? true,
       status: LlmStatus.STREAMING,
     };
@@ -1154,7 +1211,7 @@ export class LlmUca extends Uca<LlmBody> {
       };
     } else {
       const nextExecutionId = (this.body?.activeStreamExecutionId ?? 0) + 1;
-      const queuedAppends = this.body?.pendingAppends ?? [];
+      const queuedAppends = payload?.useFreshClone ? [] : (this.body?.pendingAppends ?? []);
       patch = {
         ...basePatch,
         pendingFirebaseOperation: null,
@@ -1163,6 +1220,8 @@ export class LlmUca extends Uca<LlmBody> {
               pendingAppends: [],
               pendingAppendFlushText: queuedAppends.join('\n'),
               pendingAppendFlushRole: 'user' as const,
+              pendingAppendFlushUseFreshClone: false,
+              pendingAppendFlushResetDraftClone: false,
               appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
             }
           : {}),
@@ -1365,6 +1424,8 @@ export class LlmUca extends Uca<LlmBody> {
               pendingAppends: [],
               pendingAppendFlushText: queuedAppends.join('\n'),
               pendingAppendFlushRole: 'user' as const,
+              pendingAppendFlushUseFreshClone: false,
+              pendingAppendFlushResetDraftClone: false,
               appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
             }
           : {}),
@@ -1507,6 +1568,7 @@ export class LlmUca extends Uca<LlmBody> {
         pendingResolvedIntent: {
           ...(intent.speech !== undefined ? { speech: intent.speech } : {}),
           ...(intent.navigationAim !== undefined ? { navigationAim: intent.navigationAim } : {}),
+          ...(intent.dispatcherAim !== undefined ? { dispatcherAim: intent.dispatcherAim } : {}),
           stateUpdate: intent.stateUpdate,
         },
         resolvedIntentEventId: (this.body?.resolvedIntentEventId ?? 0) + 1,
@@ -1834,12 +1896,16 @@ export class LlmUca extends Uca<LlmBody> {
     const content = this.body?.pendingAppendFlushText;
     if (flushId && content && this.body?.hasActiveSession) {
       const role = this.body?.pendingAppendFlushRole ?? 'user';
+      const useFreshClone = Boolean(this.body?.pendingAppendFlushUseFreshClone);
+      const resetDraftClone = Boolean(this.body?.pendingAppendFlushResetDraftClone);
       console.info(
-        `[LlmUca][${this.resolveOwnerTag()}] 📤 APPEND FLUSH (flushId=${flushId} | role=${role}):\n${content}`,
+        `[LlmUca][${this.resolveOwnerTag()}] 📤 APPEND FLUSH (flushId=${flushId} | role=${role} | draftClone=${useFreshClone}${resetDraftClone ? ' | reset' : ''}):\n${content}`,
       );
       this.pulse(PromptApiSignalType.APPEND, {
         content,
         role,
+        ...(useFreshClone ? { useFreshClone: true } : {}),
+        ...(resetDraftClone ? { resetDraftClone: true } : {}),
       });
     }
   }
@@ -1909,11 +1975,15 @@ export class LlmUca extends Uca<LlmBody> {
       const ownerTag = this.resolveOwnerTag();
       const profile = this.resolveIntentParameters(this.body?.lastIntent ?? LlmIntent.CONVERSATIONAL);
       const prompt = this.body?.lastPrompt ?? '';
+      const useFreshClone = Boolean(this.body?.lastUseFreshClone);
+      const adoptDraftClone = Boolean(this.body?.lastAdoptDraftClone);
+      const fallbackPrompt = this.body?.lastFallbackPrompt;
       console.info(
-        `[LlmUca][${ownerTag}] 📝 STREAM PROMPT (prompt-api | executionId=${executionId} | intent=${this.body?.lastIntent ?? 'conversational'}):\n[PROMPT]:\n${prompt}`,
+        `[LlmUca][${ownerTag}] 📝 STREAM PROMPT (prompt-api | executionId=${executionId} | intent=${this.body?.lastIntent ?? 'conversational'} | freshClone=${useFreshClone}${adoptDraftClone ? ' | adoptDraft=true' : ''}):\n[PROMPT]:\n${prompt}`,
       );
       this.pulse(PromptApiSignalType.STREAM, {
         prompt,
+        ...(fallbackPrompt ? { fallbackPrompt } : {}),
         systemInstruction: this.body?.systemInstruction,
         initialPrompts: this.body?.initialPrompts,
         language: this.body?.language,
@@ -1921,6 +1991,8 @@ export class LlmUca extends Uca<LlmBody> {
         topK: this.body?.topK ?? profile.topK,
         responseConstraint: this.body?.responseConstraint,
         omitResponseConstraintInput: this.body?.omitResponseConstraintInput,
+        useFreshClone,
+        ...(adoptDraftClone ? { adoptDraftClone: true } : {}),
       });
     }
   }

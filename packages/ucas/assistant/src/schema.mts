@@ -25,29 +25,70 @@ export const assistantSetupResponseSchema = z
   })
   .describe('JSON per setup turn.');
 
+export const assistantInitialSearchResponseSchema = z
+  .object({
+    speech: z
+      .string()
+      .describe(
+        'Short declarative spoken reply in ASSISTANT_RULES.language confirming the search starts now.',
+      ),
+    navigationAim: z
+      .string()
+      .min(3)
+      .describe(
+        'Short plain-text Spanish search intention combining the saved criteria (natural words only).',
+      ),
+    dispatcherAim: z
+      .string()
+      .nullable()
+      .describe('Always null during the initial search launch.'),
+  })
+  .describe('JSON for initial search turn.');
+
 export const assistantTurnResponseSchema = z
   .object({
     speech: z
       .string()
       .describe(
-        'Spoken reply only (plain text: no markdown, URLs, emojis, or symbols), following ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits. Exclude from [CONTEXT].missingRequiredKeys any item already answered in [USER]. When [CONTEXT].hasNavigated is false and required items still remain missing, ask directly for ONLY ONE remaining missing item in 1-2 short sentences without recapping [CONTEXT].requirementsSaved or inventing unstated numbers. When all required keys are covered (either [CONTEXT].allRequirementsMet is true or [USER] completed the last missing item), confirm starting the search concisely without asking any question and without claiming you already found listings while [CONTEXT].hasNavigated is false.',
+        'Short spoken reply in ASSISTANT_RULES.language following <directive> and ASSISTANT_RULES.style.',
       ),
     navigationAim: z
       .string()
+      .nullable()
       .describe(
-        'Natural-language phrase in ASSISTANT_RULES.language summarizing the user’s current web search or page-opening intention for Navigation (always keep it updated with known criteria while [CONTEXT].hasNavigated is false; once [CONTEXT].hasNavigated is true, emit a new phrase only when the user requests a new search, refinement, or page action, or empty string "" for pure non-browsing questions). Never output URLs, key=value prefixes, browser actions, or raw key names.',
+        'Short plain-text navigation or search intention in ASSISTANT_RULES.language sent to Navigation (natural words only). Populate with the exact action phrase whenever <context>.allRequirementsMet is true and <user> requests or confirms searching, viewing results, switching site, or navigating; set null otherwise.',
+      ),
+    dispatcherAim: z
+      .string()
+      .nullable()
+      .describe(
+        'Short plain-text in-page action phrase in ASSISTANT_RULES.language ONLY when <context>.hasNavigated is true and <user> asks to click, filter, scroll, or read elements on the current page; set null otherwise.',
       ),
   })
   .describe('JSON per turn.');
 
+export function sanitizePlainTextNavigationAim(aim: string, language?: string): string {
+  const cleaned = aim
+    .replace(/\s*\(\{[\s\S]*?\}\)\s*/g, ' ')
+    .replace(/\s*\|\s*Criteria:.*$/i, '')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/\bwww\.\S+/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s\-:|,/]+|[\s\-:|,/]+$/g, '')
+    .trim();
+  const langCode = (language ?? 'es').split('-')[0]?.toLowerCase() ?? 'es';
+  const fallback =
+    DEFAULT_NAVIGATION_AIM_PREFIX_BY_LANGUAGE[langCode] ??
+    DEFAULT_NAVIGATION_AIM_PREFIX_BY_LANGUAGE.es;
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
 export function buildNavigationAimWithRequirements(
   aim: string,
   requirements: unknown,
+  language?: string,
 ): string {
-  const baseAim = aim
-    .replace(/\s*\(\{[\s\S]*?\}\)\s*/g, ' ')
-    .replace(/\s*\|\s*Criteria:.*$/i, '')
-    .trim();
+  const baseAim = sanitizePlainTextNavigationAim(aim, language);
   let enriched = baseAim;
 
   if (
@@ -100,6 +141,9 @@ function buildGbnfJsonSchemaFromZod(schema: z.ZodType): Record<string, unknown> 
 export const ASSISTANT_SETUP_RESPONSE_JSON_SCHEMA: Record<string, unknown> =
   buildGbnfJsonSchemaFromZod(assistantSetupResponseSchema);
 
+export const ASSISTANT_INITIAL_SEARCH_RESPONSE_JSON_SCHEMA: Record<string, unknown> =
+  buildGbnfJsonSchemaFromZod(assistantInitialSearchResponseSchema);
+
 export const ASSISTANT_TURN_RESPONSE_JSON_SCHEMA: Record<string, unknown> =
   buildGbnfJsonSchemaFromZod(assistantTurnResponseSchema);
 
@@ -117,28 +161,30 @@ export function buildAssistantRulesPromptBlock(
         persona: z
           .string()
           .describe(
-            'Nhiko: male real-estate advisor, property inspector, and appraiser; warm, natural, peer-to-peer, candid about overpriced listings or defects.',
+            'Nhiko: warm, direct male real-estate advisor, inspector, and appraiser.',
           ),
         language: z
           .string()
-          .describe(`Always speak in ${spokenLanguageLabel} in first person inside speech.`),
+          .describe(
+            `Write speech, navigationAim, and dispatcherAim in natural spoken ${spokenLanguageLabel}, first person singular (yo), plain words only.`,
+          ),
         context: z
           .string()
           .describe(
-            '[CONTEXT] includes requirementsSaved (saved {key, value} items), missingRequiredKeys (required keys still missing before searching; building_type means new build vs resale), allRequirementsMet (true when all required keys are saved), hasNavigated (boolean), and activePageTitle (current page title). Never speak raw key names aloud.',
+            'Turn blocks separated by ##: <context> JSON (hasNavigated, requirementsSaved, missingRequiredKeys, allRequirementsMet, activePageTitle), <user> (latest utterance), async updates (<requirements_updated>, [SAVED_USER_DATA], [TOOL_EXECUTION_SUCCESS], [NAVIGATION_SESSION_UPDATE]), and <directive> (turn goal).',
           ),
         style: z
           .string()
           .describe(
-            'Be concise and direct when gathering missing criteria without recapping [CONTEXT].requirementsSaved or repeating greetings; give clear, complete answers when explaining listings, appraisals, defects, renovations, or mortgages.',
+            'Follow <directive> strictly. Treat both requirementsSaved and criteria stated in <user> as known without recapping them. Execute search requests and confirmations directly in concise declarative speech instead of asking permission.',
           ),
         limits: z
           .string()
           .describe(
-            'Stay within housing topics (buy, rent, new build, appraisal, renovation, mortgages, Euribor) and politely redirect off-topic requests. Never mention AI, models, schemas, or internal systems, and never invent listings, prices, or unstated facts. Preserve exact user zones and numbers. A leading negation followed by a new request declines the prior question and fulfills the new one.',
+            'Real-estate scope only. Keep exact user zones and numbers. Use natural spoken words only, free of web addresses or invented listings.',
           ),
       })
-      .describe('Role, persona, minimum requirements, context handling, style, and limits.')
+      .describe('Role, persona, context structure, style, and limits.')
     : z
       .object({
         persona: z

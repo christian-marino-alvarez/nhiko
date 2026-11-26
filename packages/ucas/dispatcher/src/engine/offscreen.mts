@@ -6,6 +6,7 @@ import {
   onDispositionChanged,
 } from '@christian-marino-alvarez/uca-core';
 import { onStorageChanged } from '@nhiko/capability-communication/decorators';
+import { pageMapSchema } from '@nhiko/capability-interaction-page/schema';
 import {
   Communication,
   DataType as CommunicationDataType,
@@ -39,6 +40,7 @@ import {
   dispatcherFailedResultSchema,
   dispatcherToolNameSchema,
   isPersistenceTool,
+  isUserDataTool,
   parseSelectedDispatcherToolCall,
   resolveDeterministicFastPath,
   resolveDispatcherTargetEvent,
@@ -357,6 +359,9 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
     this.onUserTurnStored(signal);
     this.onUserDataResult(signal);
     this.onUserDataError(signal);
+    this.onInteractionPageResult(signal);
+    this.onInteractionPageError(signal);
+    this.onInteractionPageMap(signal);
   }
 
   @onStorageChanged(DISPATCHER_STORAGE_EVENTS.USER_TURN)
@@ -372,20 +377,38 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
     const userMessage = typeof raw.userMessage === 'string' ? raw.userMessage.trim() : '';
     if (userMessage.length > 0) {
       const language = raw.language?.trim() || DISPATCHER_DEFAULT_LANGUAGE;
+      const activePageTitle = raw.activePageTitle?.trim() || '';
+      const missing = Array.isArray(raw.missing)
+        ? raw.missing.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        : [];
+      const allTools = resolveDispatcherTools(undefined, language);
+      const hasContactHint = /@|\b\d{9}\b/.test(userMessage);
+      const turnTools = !activePageTitle
+        ? missing.length > 0
+          ? allTools.filter(
+              (tool) =>
+                tool.name === 'save_requirements' ||
+                tool.name === 'get_requirements' ||
+                (hasContactHint && tool.name === 'save_user_data'),
+            )
+          : !this.body?.pageMap
+            ? allTools.filter((tool) => isUserDataTool(tool.name))
+            : allTools
+        : allTools;
       const payload: DispatcherDispatchPayload = {
         requestId: raw.turnId?.trim() || `disp_${Date.now()}`,
         language,
         purpose: DISPATCHER_EVALUATE_TURN_PURPOSE,
         context: {
           context: {
-            ...(raw.activePageTitle?.trim() ? { activePageTitle: raw.activePageTitle.trim() } : {}),
+            ...(activePageTitle ? { activePageTitle } : {}),
             ...(raw.previousAssistantQuestion?.trim()
               ? { previousAssistantQuestion: raw.previousAssistantQuestion.trim() }
               : {}),
             userMessage,
-            ...(Array.isArray(raw.missing) && raw.missing.length > 0 ? { missing: raw.missing } : {}),
+            ...(missing.length > 0 ? { missing } : {}),
           },
-          tools: resolveDispatcherTools(undefined, language),
+          tools: turnTools,
         },
       };
       const isBusy = Boolean(this.body?.activeDispatch || this.body?.activeToolCall);
@@ -454,6 +477,64 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
     }
   }
 
+  @onStorageChanged(DISPATCHER_STORAGE_EVENTS.INTERACTION_PAGE_RESULT)
+  private onInteractionPageResult(signal: Signal): void {
+    const activeCall = this.body?.activeToolCall;
+    const value = (signal?.value ?? {}) as Record<string, unknown>;
+    if (activeCall && activeCall.targetEvent === DISPATCHER_STORAGE_EVENTS.INTERACTION_PAGE_CALL) {
+      const nextPatch = this.buildAdvanceQueuePatch();
+      this.updateDisposition({
+        ...nextPatch,
+        pendingCompletedResult: {
+          callId: activeCall.callId,
+          requestId: activeCall.requestId,
+          purpose: activeCall.purpose,
+          tool: activeCall.tool,
+          targetEvent: activeCall.targetEvent,
+          args: activeCall.args,
+          state: activeCall.state,
+          result: value,
+          summary: summarizeDispatcherResultPayload(activeCall.tool, value),
+          timestamp: Date.now(),
+        },
+        completedEventId: (this.body?.completedEventId ?? 0) + 1,
+      });
+    }
+  }
+
+  @onStorageChanged(DISPATCHER_STORAGE_EVENTS.INTERACTION_PAGE_ERROR)
+  private onInteractionPageError(signal: Signal): void {
+    const activeCall = this.body?.activeToolCall;
+    const value = (signal?.value ?? {}) as { operation?: string; message?: string; error?: string };
+    if (activeCall && activeCall.targetEvent === DISPATCHER_STORAGE_EVENTS.INTERACTION_PAGE_CALL) {
+      const nextPatch = this.buildAdvanceQueuePatch();
+      this.updateDisposition({
+        ...nextPatch,
+        pendingFailedResult: {
+          callId: activeCall.callId,
+          requestId: activeCall.requestId,
+          purpose: activeCall.purpose,
+          tool: activeCall.tool,
+          state: activeCall.state,
+          operation: value.operation ?? activeCall.tool,
+          message: value.message ?? value.error ?? 'Page interaction operation failed',
+          timestamp: Date.now(),
+        },
+        failedEventId: (this.body?.failedEventId ?? 0) + 1,
+      });
+    }
+  }
+
+  @onStorageChanged(DISPATCHER_STORAGE_EVENTS.INTERACTION_PAGE_MAP)
+  private onInteractionPageMap(signal: Signal): void {
+    const parsed = pageMapSchema.safeParse(signal?.value);
+    if (parsed.success) {
+      this.updateDisposition({
+        pageMap: parsed.data,
+      });
+    }
+  }
+
   private buildStartDispatchPatch(
     payload: DispatcherDispatchPayload,
     remainingQueue: DispatcherDispatchPayload[],
@@ -475,10 +556,37 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
         `[OffscreenDispatcher] ⚡ fast-path deterministic tool: ${fastPath.toolName}`,
         JSON.stringify(fastPath.args),
       );
-      patch = {
-        pendingDispatchQueue: remainingQueue,
-        ...this.buildStoreCallPatch(scopedPayload, fastPath.toolName, fastPath.args),
-      };
+      if (fastPath.toolName === DISPATCHER_NOOP_TOOL_NAME) {
+        const nextDispatchPatch =
+          remainingQueue.length > 0
+            ? this.buildStartDispatchPatch(remainingQueue[0], remainingQueue.slice(1))
+            : {
+                activeDispatch: null,
+                activeToolCall: null,
+                pendingDispatchQueue: [],
+              };
+        patch = {
+          ...nextDispatchPatch,
+          pendingCompletedResult: {
+            callId: `disp_skip_${Date.now()}`,
+            requestId: scopedPayload.requestId,
+            purpose: scopedPayload.purpose,
+            tool: 'save_requirements',
+            targetEvent: DISPATCHER_STORAGE_EVENTS.USER_DATA_CALL,
+            args: {},
+            state: scopedPayload.context.state,
+            result: { skipped: true },
+            summary: 'No tool action needed for this turn.',
+            timestamp: Date.now(),
+          },
+          completedEventId: (this.body?.completedEventId ?? 0) + 1,
+        };
+      } else {
+        patch = {
+          pendingDispatchQueue: remainingQueue,
+          ...this.buildStoreCallPatch(scopedPayload, fastPath.toolName, fastPath.args),
+        };
+      }
     } else {
       const scopedTools = resolveScopedDispatcherTools(resolvedTools, payload.purpose);
       const allowNoop =
@@ -494,7 +602,7 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
             {
               name: DISPATCHER_NOOP_TOOL_NAME,
               description:
-                'No-op when userMessage provides no new user data to save and requests no stored user data (e.g. pure confirmations like yes/ok or general Q&A).',
+                'No-op when userMessage provides no new user data to save, requests no stored user data, and requires no in-page action (pure confirmations or general conversational turns).',
               inputSchema: {
                 type: 'object',
                 properties: {},
@@ -504,9 +612,9 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
             ...baseLlmTools,
           ]
         : baseLlmTools;
-      const prompt = buildDispatcherTurnPrompt(scopedPayload);
+      const prompt = buildDispatcherTurnPrompt(scopedPayload, this.body?.pageMap);
       const systemInstruction = buildDispatcherSystemInstruction(scopedTools);
-      const responseConstraint = buildDispatcherToolCallJsonSchema(resolvedTools, payload.purpose);
+      const responseConstraint = buildDispatcherToolCallJsonSchema(scopedTools, payload.purpose);
 
       console.info(
         `[OffscreenDispatcher] 📥 dispatch (${JSON.stringify({

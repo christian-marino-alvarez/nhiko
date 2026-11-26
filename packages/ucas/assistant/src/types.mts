@@ -134,6 +134,7 @@ export interface AssistantBody {
   voiceSetupRequestId?: number;
   listenedTranscript?: string;
   lastUserTranscript?: string;
+  lastUserTranscriptAt?: number;
   lastAssistantQuestion?: string;
   lastAssistantSpeech?: string;
   suitability?: AssistantSuitabilityResult;

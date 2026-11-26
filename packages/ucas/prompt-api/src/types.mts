@@ -20,6 +20,8 @@ export interface PromptApiBody {
   lastProgressResult?: PromptApiProgressResult;
   activeSession?: any;
   baseSession?: any;
+  draftCloneSession?: any;
+  draftCloneEpoch?: number;
   systemInstruction?: string;
   initialPromptsSignature?: string;
   lastSeedPrompts?: PromptApiInitialMessage[];
@@ -100,6 +102,7 @@ export interface PromptApiInferPayload {
 
 export interface PromptApiStreamPayload {
   prompt: string;
+  fallbackPrompt?: string;
   systemInstruction?: string;
   initialPrompts?: PromptApiInitialMessage[];
   language?: string;
@@ -107,12 +110,16 @@ export interface PromptApiStreamPayload {
   topK?: number;
   responseConstraint?: Record<string, unknown>;
   omitResponseConstraintInput?: boolean;
+  useFreshClone?: boolean;
+  adoptDraftClone?: boolean;
   requestId?: string;
 }
 
 export interface PromptApiAppendPayload {
   content: string;
   role?: 'user' | 'assistant' | 'system';
+  useFreshClone?: boolean;
+  resetDraftClone?: boolean;
 }
 
 export interface PromptApiAbortPayload {

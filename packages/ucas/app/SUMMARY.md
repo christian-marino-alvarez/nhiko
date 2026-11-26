@@ -12,6 +12,7 @@
 - `Browser` (`@nhiko/capability-browser/engine`)
 - `Communication` (`@nhiko/capability-communication/engine`)
 - `EngineRuntime` (`@nhiko/capability-runtime/engine`)
+- `EngineInteractionPage` (`@nhiko/capability-interaction-page/engine`)
 - `EngineNavigationUca` (`@nhiko/uca-navigation/engine`)
 - `EngineUserDataUca` (`@nhiko/uca-user-data/engine`)
 

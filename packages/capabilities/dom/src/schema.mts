@@ -9,7 +9,7 @@ import {
 export const clickInputSchema = z.object({
   selector: z.string().optional().describe('Selector CSS del elemento a pulsar'),
   text: z.string().optional().describe('Texto visible del botón o enlace a pulsar'),
-  role: z.string().optional().describe('Rol ARIA del elemento (ej. button, link, checkbox)'),
+  role: z.string().optional().describe('ARIA role of the target interactive element'),
   tabId: z.number().optional().describe('ID de la pestaña sobre la que actuar'),
 });
 

@@ -136,6 +136,7 @@ export const llmInferPayloadSchema = z.object({
 export const llmStreamPayloadSchema = z
   .object({
     prompt: z.string().optional(),
+    fallbackPrompt: z.string().optional(),
     stream: z
       .custom<ReadableStream<unknown>>(
         (val) => typeof val === 'object' && val !== null && 'getReader' in val,
@@ -154,6 +155,8 @@ export const llmStreamPayloadSchema = z
     maxTokens: z.number().positive().optional(),
     responseConstraint: z.record(z.string(), z.unknown()).optional(),
     omitResponseConstraintInput: z.boolean().optional(),
+    useFreshClone: z.boolean().optional(),
+    adoptDraftClone: z.boolean().optional(),
     expectIntent: z.boolean().optional(),
   })
   .refine((data) => Boolean(data.prompt?.trim() || data.stream), {
@@ -163,6 +166,8 @@ export const llmStreamPayloadSchema = z
 export const llmAppendPayloadSchema = z.object({
   role: z.enum(['user', 'assistant', 'system']),
   content: z.string(),
+  useFreshClone: z.boolean().optional(),
+  resetDraftClone: z.boolean().optional(),
 });
 
 export const llmCancelPayloadSchema = z.object({
@@ -227,6 +232,7 @@ export const llmStreamedResultSchema = z.object({
 export const llmIntentResultSchema = z.object({
   speech: z.string().optional(),
   navigationAim: z.union([z.null(), z.string()]).optional(),
+  dispatcherAim: z.union([z.null(), z.string()]).optional(),
   stateUpdate: streamStateUpdateSchema,
 });
 
