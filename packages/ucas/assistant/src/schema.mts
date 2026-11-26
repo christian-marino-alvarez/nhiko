@@ -62,7 +62,7 @@ export const assistantTurnResponseSchema = z
       .string()
       .nullable()
       .describe(
-        'Short plain-text in-page action phrase in ASSISTANT_RULES.language ONLY when <context>.hasNavigated is true and <user> asks to click, filter, scroll, or read elements on the current page; set null otherwise.',
+        'Short plain-text in-page action or inspection phrase in ASSISTANT_RULES.language ONLY when <context>.hasNavigated is true and <user> asks to inspect, explain, or read results, listings, prices, or links on the current page, or to click, filter, or scroll; set null otherwise.',
       ),
   })
   .describe('JSON per turn.');
@@ -173,6 +173,11 @@ export function buildAssistantRulesPromptBlock(
           .describe(
             'Turn blocks separated by ##: <context> JSON (hasNavigated, requirementsSaved, missingRequiredKeys, allRequirementsMet, activePageTitle), <user> (latest utterance), async updates (<requirements_updated>, [SAVED_USER_DATA], [TOOL_EXECUTION_SUCCESS], [NAVIGATION_SESSION_UPDATE]), and <directive> (turn goal).',
           ),
+        continuity: z
+          .string()
+          .describe(
+            'Verify whether the latest <user> input actually resolves the prior open question. If <user> is incomplete, truncated, or unclear, acknowledge the gap naturally and ask only for the missing part instead of repeating the question from scratch. Whenever a follow-up <user> fragment or async update clarifies or completes a previously unresolved turn, briefly acknowledge the newly understood information and proceed directly to the next step.',
+          ),
         style: z
           .string()
           .describe(
@@ -181,7 +186,7 @@ export function buildAssistantRulesPromptBlock(
         limits: z
           .string()
           .describe(
-            'Real-estate scope only. Keep exact user zones and numbers. Use natural spoken words only, free of web addresses or invented listings.',
+            'Real-estate scope only. Keep exact user zones and numbers. Use natural spoken words only, free of web addresses or invented listings. Never cite page results, listings, or prices until actual page content appears in [TOOL_EXECUTION_SUCCESS]; when the user asks what is on the loaded page, state briefly that you are checking it and populate dispatcherAim.',
           ),
       })
       .describe('Role, persona, context structure, style, and limits.')

@@ -39,6 +39,7 @@ import {
   dispatcherDispatchPayloadSchema,
   dispatcherFailedResultSchema,
   dispatcherToolNameSchema,
+  isInteractionPageTool,
   isPersistenceTool,
   isUserDataTool,
   parseSelectedDispatcherToolCall,
@@ -161,7 +162,27 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
   private handleDispatch(signal: Signal): void {
     const parsed = dispatcherDispatchPayloadSchema.safeParse(signal?.value);
     if (parsed.success) {
-      const payload = parsed.data;
+      const rawPayload = parsed.data;
+      const hasExplicitTools = rawPayload.context.tools.length > 0;
+      const hasAimField =
+        typeof rawPayload.context.context.aim === 'string' &&
+        rawPayload.context.context.aim.trim().length > 0;
+      const hasActivePage =
+        typeof rawPayload.context.context.activePageTitle === 'string' &&
+        rawPayload.context.context.activePageTitle.trim().length > 0;
+      const scopedIncomingTools =
+        !hasExplicitTools && hasAimField && hasActivePage
+          ? resolveDispatcherTools(undefined, rawPayload.language).filter((tool) =>
+              isInteractionPageTool(tool.name),
+            )
+          : rawPayload.context.tools;
+      const payload: DispatcherDispatchPayload = {
+        ...rawPayload,
+        context: {
+          ...rawPayload.context,
+          tools: scopedIncomingTools,
+        },
+      };
       const isBusy = Boolean(this.body?.activeDispatch || this.body?.activeToolCall);
 
       if (isBusy) {
@@ -556,37 +577,10 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
         `[OffscreenDispatcher] ⚡ fast-path deterministic tool: ${fastPath.toolName}`,
         JSON.stringify(fastPath.args),
       );
-      if (fastPath.toolName === DISPATCHER_NOOP_TOOL_NAME) {
-        const nextDispatchPatch =
-          remainingQueue.length > 0
-            ? this.buildStartDispatchPatch(remainingQueue[0], remainingQueue.slice(1))
-            : {
-                activeDispatch: null,
-                activeToolCall: null,
-                pendingDispatchQueue: [],
-              };
-        patch = {
-          ...nextDispatchPatch,
-          pendingCompletedResult: {
-            callId: `disp_skip_${Date.now()}`,
-            requestId: scopedPayload.requestId,
-            purpose: scopedPayload.purpose,
-            tool: 'save_requirements',
-            targetEvent: DISPATCHER_STORAGE_EVENTS.USER_DATA_CALL,
-            args: {},
-            state: scopedPayload.context.state,
-            result: { skipped: true },
-            summary: 'No tool action needed for this turn.',
-            timestamp: Date.now(),
-          },
-          completedEventId: (this.body?.completedEventId ?? 0) + 1,
-        };
-      } else {
-        patch = {
-          pendingDispatchQueue: remainingQueue,
-          ...this.buildStoreCallPatch(scopedPayload, fastPath.toolName, fastPath.args),
-        };
-      }
+      patch = {
+        pendingDispatchQueue: remainingQueue,
+        ...this.buildStoreCallPatch(scopedPayload, fastPath.toolName, fastPath.args),
+      };
     } else {
       const scopedTools = resolveScopedDispatcherTools(resolvedTools, payload.purpose);
       const allowNoop =

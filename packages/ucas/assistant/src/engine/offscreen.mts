@@ -45,6 +45,7 @@ import type {
 import {
   DataType as DispatcherDataType,
   DISPATCHER_EVALUATE_TURN_PURPOSE,
+  DISPATCHER_PAGE_FAST_PATH_TOOLS,
   DISPATCHER_QUERY_FAST_PATH_TOOLS,
   DISPATCHER_STORAGE_EVENTS,
   DISPATCHER_ZERO_ARG_FAST_PATH_TOOLS,
@@ -607,13 +608,13 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     let directive: string;
     if (!hasNavigated && missingRequiredKeys.length > 0) {
       directive =
-        'Account for both <context>.requirementsSaved and criteria stated in <user>. If any key in <context>.missingRequiredKeys is still unanswered, ask 1 short warm Spanish question (first person singular, using ¿...?) for the first unanswered one and set navigationAim and dispatcherAim to null. If <user> already covers every remaining key, state briefly in declarative Spanish that you are starting the search now and set navigationAim to a concise Spanish search phrase.';
+        'Apply ASSISTANT_RULES.continuity. Account for <context>.requirementsSaved and <user>. If any key in <context>.missingRequiredKeys remains unanswered, ask 1 short warm Spanish question (first person singular, ¿...?) for the first unanswered one and set navigationAim and dispatcherAim to null. If every remaining key is answered, state briefly in declarative Spanish that you are starting the search now and set navigationAim to a concise Spanish search phrase.';
     } else if (!hasNavigated && allRequirementsMet) {
       directive =
-        'All criteria are ready. State briefly in declarative Spanish (first person singular, zero question marks) that you are starting the search now, and set navigationAim to a concise Spanish search phrase combining the criteria.';
+        'Apply ASSISTANT_RULES.continuity. All criteria are ready. State briefly in declarative Spanish (first person singular, zero question marks) that you are starting the search now, and set navigationAim to a concise Spanish search phrase.';
     } else {
       directive =
-        'Reply concisely in natural Spanish (first person singular). Execute <user> or any confirmation of the previous assistant turn directly in declarative speech (zero permission questions). Set navigationAim to a concise Spanish search or navigation phrase whenever <user> requests or confirms searching, switching site, or navigating; set dispatcherAim only for in-page actions on the current page.';
+        'Apply ASSISTANT_RULES.continuity. Reply concisely in natural Spanish (first person singular). Never invent page results or prices absent from [TOOL_EXECUTION_SUCCESS]. Populate dispatcherAim whenever <user> asks what is on the current page (results, prices, links) or requests an in-page action; populate navigationAim only to start a new search, switch site, or navigate elsewhere.';
     }
     return `<directive>\n${directive}\n</directive>`;
   }
@@ -669,6 +670,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         let patch: Partial<AssistantBody> = {
           status: 'thinking',
           interrupted: false,
+          pendingToolReaction: false,
           thoughtPrompt: trimmed,
         };
         if (isExploring) {
@@ -1044,6 +1046,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         status: 'listening',
         interrupted: true,
         deferredNavigationContext: null,
+        pendingToolReaction: false,
         ...(shouldClearPendingNav
           ? {
               pendingNavigationInference: false,
@@ -1124,9 +1127,14 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const shouldDrainPendingNavigation = Boolean(
       canDrainPostSpeech && this.body?.pendingNavigationInference,
     );
+    const shouldDrainPendingTool = Boolean(
+      canDrainPostSpeech && !shouldDrainPendingNavigation && this.body?.pendingToolReaction,
+    );
     const deferredNavPrompt = shouldDrainPendingNavigation
-      ? `${this.formatTurnContext()}\n##\n<directive>\nBriefly inform the user in natural Spanish (first person singular) about the latest navigation update and ask how they want to continue.\n</directive>`
-      : '';
+      ? `${this.formatTurnContext()}\n##\n<directive>\nApply ASSISTANT_RULES.continuity. Briefly inform the user in natural Spanish (first person singular) about the latest navigation update and ask how they want to continue.\n</directive>`
+      : shouldDrainPendingTool
+        ? `${this.formatTurnContext()}\n##\n<directive>\nApply ASSISTANT_RULES.continuity. Summarize concisely in natural Spanish (first person singular) ONLY the real findings from the latest [TOOL_EXECUTION_SUCCESS] or [SAVED_USER_DATA] without inventing any unstated details.\n</directive>`
+        : '';
 
     this.updateDisposition({
       ...spokenTurnPatch,
@@ -1151,7 +1159,14 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
             thoughtPrompt: deferredNavPrompt,
             thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
           }
-        : {}),
+        : shouldDrainPendingTool
+          ? {
+              pendingToolReaction: false,
+              activeExpectIntent: false,
+              thoughtPrompt: deferredNavPrompt,
+              thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+            }
+          : {}),
     });
   }
 
@@ -1184,6 +1199,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const queryTools: readonly string[] = [
       ...DISPATCHER_ZERO_ARG_FAST_PATH_TOOLS,
       ...DISPATCHER_QUERY_FAST_PATH_TOOLS,
+      ...DISPATCHER_PAGE_FAST_PATH_TOOLS,
     ];
     return queryTools.includes(toolName);
   }
@@ -1224,11 +1240,17 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       requestedNavContext = null;
     }
 
+    const lastHistoryQuery = (
+      this.body?.navigationSession?.history?.slice(-1)[0]?.query ?? ''
+    )
+      .trim()
+      .toLowerCase();
+    const normalizedNavCandidate = (requestedNavContext ?? '').toLowerCase();
     if (
       requestedNavContext &&
       hasNavigated &&
-      requestedNavContext.toLowerCase() ===
-        (this.body?.lastDispatchedNavigationAim ?? '').toLowerCase()
+      (normalizedNavCandidate === (this.body?.lastDispatchedNavigationAim ?? '').toLowerCase() ||
+        (lastHistoryQuery.length > 0 && normalizedNavCandidate === lastHistoryQuery))
     ) {
       console.info(
         '[OffscreenAssistant] 🔁 Ignoring unchanged navigationAim after hasNavigated:',
@@ -1396,16 +1418,22 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       resultData?.requirements ??
       (completed.result?.requirements as Record<string, unknown> | undefined) ??
       completed.args;
+    const prevRequirementsSaved = this.buildRequirementsSavedContext(this.body?.requirements);
     const mergedRequirements = this.mergeDefinedRequirements(
       this.body?.requirements,
       savedRequirements,
     );
     const requirementsSaved = this.buildRequirementsSavedContext(mergedRequirements);
     const missingRequiredKeys = this.getMissingMinimumRequirementKeys(requirementsSaved);
+    const didRequirementsChange =
+      JSON.stringify(prevRequirementsSaved) !== JSON.stringify(requirementsSaved);
     const deferredNavPatch = this.buildDeferredNavigationPatch(nextPendingCount, mergedRequirements);
     const willDispatchNav = Boolean(deferredNavPatch.pendingNavigationRequestPayload);
     const shouldAppendSavedDelta =
-      !this.body?.interrupted && Boolean(this.body?.isExploring) && !willDispatchNav;
+      didRequirementsChange &&
+      !this.body?.interrupted &&
+      Boolean(this.body?.isExploring) &&
+      !willDispatchNav;
 
     return {
       dispatcherPendingCount: nextPendingCount,
@@ -1455,8 +1483,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         ? {
             pendingAppendPayload: { content, role: 'user' as const },
             appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
+            ...(isSpeaking && !hasDeferredNav ? { pendingToolReaction: true } : {}),
           }
         : {
+            pendingToolReaction: false,
             status: 'thinking',
             activeExpectIntent: false,
             thoughtPrompt: this.buildContextPrefixedPrompt(content),
@@ -1484,12 +1514,16 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
                     role: 'user' as const,
                   },
                   appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
+                  ...(isQueryTool && isSpeaking && !hasDeferredNav
+                    ? { pendingToolReaction: true }
+                    : {}),
                 }
               : {}),
             ...this.buildDeferredNavigationPatch(nextPendingCount),
           }
         : {
             dispatcherPendingCount: nextPendingCount,
+            pendingToolReaction: false,
             ...this.buildDeferredNavigationPatch(nextPendingCount),
             status: 'thinking',
             activeExpectIntent: false,

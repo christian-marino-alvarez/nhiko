@@ -170,6 +170,7 @@ export interface AssistantBody {
     timestamp: number;
   } | null;
   dispatcherPendingCount?: number;
+  pendingToolReaction?: boolean;
   dispatcherDispatchEventId?: number;
   pendingDispatcherDispatchPayload?: DispatcherDispatchPayload | null;
   dispatcherCancelEventId?: number;

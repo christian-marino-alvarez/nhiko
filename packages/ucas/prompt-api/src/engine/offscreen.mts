@@ -211,34 +211,84 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     super.onInnervated();
   }
 
+  private static readonly latestQueueState = new WeakMap<
+    OffscreenPromptApiUca,
+    Pick<
+      PromptApiBody,
+      | 'isCreatingSession'
+      | 'isAppendingActive'
+      | 'isStreamingActive'
+      | 'isInferringActive'
+      | 'lastAppendKey'
+      | 'pendingAppends'
+      | 'pendingStreamPayload'
+      | 'pendingInferPayload'
+    >
+  >();
+
   public override denervate(): void {
     this.notifyStreamIdle();
+    OffscreenPromptApiUca.latestQueueState.delete(this);
     super.denervate();
+  }
+
+  private getEffectiveQueueState(): PromptApiBody {
+    const shadow = OffscreenPromptApiUca.latestQueueState.get(this);
+    return {
+      ...(this.body ?? {}),
+      ...(shadow ?? {}),
+    };
+  }
+
+  private extractQueueSnapshot(
+    state: PromptApiBody,
+  ): Pick<
+    PromptApiBody,
+    | 'isCreatingSession'
+    | 'isAppendingActive'
+    | 'isStreamingActive'
+    | 'isInferringActive'
+    | 'lastAppendKey'
+    | 'pendingAppends'
+    | 'pendingStreamPayload'
+    | 'pendingInferPayload'
+  > {
+    return {
+      isCreatingSession: Boolean(state.isCreatingSession),
+      isAppendingActive: Boolean(state.isAppendingActive),
+      isStreamingActive: Boolean(state.isStreamingActive),
+      isInferringActive: Boolean(state.isInferringActive),
+      lastAppendKey: state.lastAppendKey ?? null,
+      pendingAppends: state.pendingAppends ?? [],
+      pendingStreamPayload: state.pendingStreamPayload ?? null,
+      pendingInferPayload: state.pendingInferPayload ?? null,
+    };
   }
 
   private resolveQueueTransition(basePatch: Partial<PromptApiBody>): {
     patch: Partial<PromptApiBody>;
+    nextState: PromptApiBody;
     nextAppend: PromptApiAppendPayload | null;
     nextStream: PromptApiStreamPayload | null;
     nextInfer: PromptApiInferPayload | null;
   } {
-    const nextState: PromptApiBody = {
-      ...(this.body ?? {}),
+    const mergedBase: PromptApiBody = {
+      ...this.getEffectiveQueueState(),
       ...basePatch,
     };
     const isBusy = Boolean(
-      nextState.isCreatingSession ||
-        nextState.isAppendingActive ||
-        nextState.isStreamingActive ||
-        nextState.isInferringActive,
+      mergedBase.isCreatingSession ||
+        mergedBase.isAppendingActive ||
+        mergedBase.isStreamingActive ||
+        mergedBase.isInferringActive,
     );
-    let patch: Partial<PromptApiBody> = basePatch;
+    let queueUpdates: Partial<PromptApiBody> = {};
     let nextAppend: PromptApiAppendPayload | null = null;
     let nextStream: PromptApiStreamPayload | null = null;
     let nextInfer: PromptApiInferPayload | null = null;
 
     if (!isBusy) {
-      const remaining = [...(nextState.pendingAppends ?? [])];
+      const remaining = [...(mergedBase.pendingAppends ?? [])];
       let nextAppendKey: string | null = null;
 
       while (remaining.length > 0 && !nextAppend) {
@@ -246,7 +296,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         const candidateKey = candidate.resetDraftClone
           ? `draft-reset:${Date.now()}:${candidate.role ?? 'user'}:${candidate.content}`
           : `${candidate.useFreshClone ? 'draft' : 'active'}:${candidate.role ?? 'user'}:${candidate.content}`;
-        if (!candidate.resetDraftClone && candidateKey === nextState.lastAppendKey) {
+        if (!candidate.resetDraftClone && candidateKey === mergedBase.lastAppendKey) {
           console.log('[OffscreenPromptApi] 🧹 Descartando append duplicado en cola');
         } else {
           nextAppend = candidate;
@@ -255,41 +305,48 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       }
 
       if (nextAppend && nextAppendKey) {
-        patch = {
-          ...basePatch,
+        queueUpdates = {
           isAppendingActive: true,
           lastAppendKey: nextAppendKey,
           pendingAppends: remaining,
         };
-      } else if (nextState.pendingStreamPayload) {
-        nextStream = nextState.pendingStreamPayload;
-        patch = {
-          ...basePatch,
+      } else if (mergedBase.pendingStreamPayload) {
+        nextStream = mergedBase.pendingStreamPayload;
+        queueUpdates = {
           pendingAppends: remaining,
           isStreamingActive: true,
           pendingStreamPayload: null,
         };
-      } else if (nextState.pendingInferPayload) {
-        nextInfer = nextState.pendingInferPayload;
-        patch = {
-          ...basePatch,
+      } else if (mergedBase.pendingInferPayload) {
+        nextInfer = mergedBase.pendingInferPayload;
+        queueUpdates = {
           pendingAppends: remaining,
           isInferringActive: true,
           pendingInferPayload: null,
         };
-      } else if (remaining.length !== (nextState.pendingAppends ?? []).length) {
-        patch = {
-          ...basePatch,
+      } else if (remaining.length !== (mergedBase.pendingAppends ?? []).length) {
+        queueUpdates = {
           pendingAppends: remaining,
         };
       }
     }
 
-    return { patch, nextAppend, nextStream, nextInfer };
+    const nextState: PromptApiBody = {
+      ...mergedBase,
+      ...queueUpdates,
+    };
+    const patch: Partial<PromptApiBody> = {
+      ...basePatch,
+      ...this.extractQueueSnapshot(nextState),
+    };
+
+    return { patch, nextState, nextAppend, nextStream, nextInfer };
   }
 
   private applyQueueTransition(basePatch: Partial<PromptApiBody>): void {
-    const { patch, nextAppend, nextStream, nextInfer } = this.resolveQueueTransition(basePatch);
+    const { patch, nextState, nextAppend, nextStream, nextInfer } =
+      this.resolveQueueTransition(basePatch);
+    OffscreenPromptApiUca.latestQueueState.set(this, this.extractQueueSnapshot(nextState));
     this.updateDisposition(patch);
     if (nextAppend) {
       void this.executePromptAppend(nextAppend);
@@ -307,7 +364,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         ...payload,
         content: cleanContent,
       };
-      const existing = this.body?.pendingAppends ?? [];
+      const existing = this.getEffectiveQueueState().pendingAppends ?? [];
       const lastQueued = existing[existing.length - 1];
       const isDuplicateOfTail = Boolean(
         !normalizedPayload.resetDraftClone &&
@@ -361,7 +418,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   }
 
   private notifyStreamIdle(): void {
-    if (this.body?.isStreamingActive) {
+    if (this.getEffectiveQueueState().isStreamingActive) {
       this.applyQueueTransition({
         isStreamingActive: false,
       });
@@ -990,7 +1047,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         await concurrent.promise.catch(() => {});
       }
       if (!waitedMatching || !this.body?.activeSession) {
-        this.updateDisposition({ isCreatingSession: true });
+        this.applyQueueTransition({ isCreatingSession: true });
         const createPromise = this.createSession(payload, emitSignals).finally(() => {
           this.applyQueueTransition({
             isCreatingSession: false,
@@ -1983,6 +2040,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   }
 
   private destroyActiveSession(): void {
+    OffscreenPromptApiUca.latestQueueState.delete(this);
     const prevActive = this.body?.activeSession;
     const prevBase = this.body?.baseSession;
     const prevDraft = this.body?.draftCloneSession;
