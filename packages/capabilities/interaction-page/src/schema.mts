@@ -181,6 +181,7 @@ export const pageMapSchema = z.object({
   url: z.string(),
   title: z.string(),
   description: z.string().optional(),
+  textExcerpt: z.string().optional(),
   viewport: z.object({
     scrollY: z.number(),
     maxScrollY: z.number(),

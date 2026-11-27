@@ -50,33 +50,7 @@ export class ShardInteractionPage extends InteractionPage {
         'Execute structured page interactions and DOM queries directly inside the active webpage Content Script DOM',
       body: { ...DEFAULT_INTERACTION_PAGE_BODY },
     },
-    inputs: (InteractionPage.disposition.inputs ?? []).map((input) => ({
-      ...input,
-      handler:
-        input.signal === SignalType.CLICK
-          ? ShardInteractionPage.prototype.handleClick
-          : input.signal === SignalType.SCROLL
-            ? ShardInteractionPage.prototype.handleScroll
-            : input.signal === SignalType.LISTEN_EVENT
-              ? ShardInteractionPage.prototype.handleListenEvent
-              : input.signal === SignalType.SELECT_DROPDOWN
-                ? ShardInteractionPage.prototype.handleSelectDropdown
-                : input.signal === SignalType.READ_TEXT
-                  ? ShardInteractionPage.prototype.handleReadText
-                  : input.signal === SignalType.LIST_LINKS
-                    ? ShardInteractionPage.prototype.handleListLinks
-                    : input.signal === SignalType.LIST_MENU_ITEMS
-                      ? ShardInteractionPage.prototype.handleListMenuItems
-                      : input.signal === SignalType.LIST_FORM_ITEMS
-                        ? ShardInteractionPage.prototype.handleListFormItems
-                        : input.signal === SignalType.FILL_FORM
-                          ? ShardInteractionPage.prototype.handleFillForm
-                          : input.signal === SignalType.FILL_FIELD
-                            ? ShardInteractionPage.prototype.handleFillField
-                            : input.signal === SignalType.GET_MAP
-                              ? ShardInteractionPage.prototype.handleGetMap
-                              : input.handler,
-    })),
+    inputs: [...(InteractionPage.disposition.inputs ?? [])],
   };
 
   public constructor(id: string = ShardInteractionPage.__ID__) {
@@ -125,7 +99,7 @@ export class ShardInteractionPage extends InteractionPage {
     };
   }
 
-  protected override handleClick(signal: Signal): void {
+  protected override onClick(signal: Signal): void {
     const parsed = clickPayloadSchema.safeParse(signal?.value ?? {});
     if (!parsed.success) {
       this.updateDisposition(this.buildErrorPatch('page_click', parsed.error.message));
@@ -153,7 +127,7 @@ export class ShardInteractionPage extends InteractionPage {
     }
   }
 
-  protected override handleScroll(signal: Signal): void {
+  protected override onScroll(signal: Signal): void {
     const parsed = scrollPayloadSchema.safeParse(signal?.value ?? {});
     if (!parsed.success) {
       this.updateDisposition(this.buildErrorPatch('page_scroll', parsed.error.message));
@@ -181,7 +155,7 @@ export class ShardInteractionPage extends InteractionPage {
     }
   }
 
-  protected override async handleListenEvent(signal: Signal): Promise<void> {
+  protected override async onListenEvent(signal: Signal): Promise<void> {
     const parsed = listenEventPayloadSchema.safeParse(signal?.value ?? {});
     let patch: Partial<InteractionPageBody>;
     if (!parsed.success) {
@@ -210,7 +184,7 @@ export class ShardInteractionPage extends InteractionPage {
     this.updateDisposition(patch);
   }
 
-  protected override handleSelectDropdown(signal: Signal): void {
+  protected override onSelectDropdown(signal: Signal): void {
     const parsed = selectDropdownPayloadSchema.safeParse(signal?.value ?? {});
     if (!parsed.success) {
       this.updateDisposition(this.buildErrorPatch('page_select_dropdown', parsed.error.message));
@@ -239,7 +213,7 @@ export class ShardInteractionPage extends InteractionPage {
     }
   }
 
-  protected override handleReadText(signal: Signal): void {
+  protected override onReadText(signal: Signal): void {
     const parsed = readTextPayloadSchema.safeParse(signal?.value ?? {});
     if (!parsed.success) {
       this.updateDisposition(this.buildErrorPatch('page_read_text', parsed.error.message));
@@ -265,7 +239,7 @@ export class ShardInteractionPage extends InteractionPage {
     }
   }
 
-  protected override handleListLinks(signal: Signal): void {
+  protected override onListLinks(signal: Signal): void {
     const parsed = listLinksPayloadSchema.safeParse(signal?.value ?? {});
     if (!parsed.success) {
       this.updateDisposition(this.buildErrorPatch('page_list_links', parsed.error.message));
@@ -293,7 +267,7 @@ export class ShardInteractionPage extends InteractionPage {
     }
   }
 
-  protected override handleListMenuItems(signal: Signal): void {
+  protected override onListMenuItems(signal: Signal): void {
     const parsed = listMenuItemsPayloadSchema.safeParse(signal?.value ?? {});
     if (!parsed.success) {
       this.updateDisposition(this.buildErrorPatch('page_list_menu_items', parsed.error.message));
@@ -319,7 +293,7 @@ export class ShardInteractionPage extends InteractionPage {
     }
   }
 
-  protected override handleListFormItems(signal: Signal): void {
+  protected override onListFormItems(signal: Signal): void {
     const parsed = listFormItemsPayloadSchema.safeParse(signal?.value ?? {});
     if (!parsed.success) {
       this.updateDisposition(this.buildErrorPatch('page_list_form_items', parsed.error.message));
@@ -345,7 +319,7 @@ export class ShardInteractionPage extends InteractionPage {
     }
   }
 
-  protected override handleFillForm(signal: Signal): void {
+  protected override onFillForm(signal: Signal): void {
     const parsed = fillFormPayloadSchema.safeParse(signal?.value ?? {});
     if (!parsed.success) {
       this.updateDisposition(this.buildErrorPatch('page_fill_form', parsed.error.message));
@@ -380,7 +354,7 @@ export class ShardInteractionPage extends InteractionPage {
     }
   }
 
-  protected override handleFillField(signal: Signal): void {
+  protected override onFillField(signal: Signal): void {
     const parsed = fillFieldPayloadSchema.safeParse(signal?.value ?? {});
     if (!parsed.success) {
       this.updateDisposition(this.buildErrorPatch('page_fill_field', parsed.error.message));
@@ -494,7 +468,7 @@ export class ShardInteractionPage extends InteractionPage {
     }
   }
 
-  protected override handleGetMap(_signal: Signal): void {
+  protected override onGetMap(_signal: Signal): void {
     const mapPayload = extractPageMapScript();
     this.updateDisposition({
       pendingPageMap: mapPayload,

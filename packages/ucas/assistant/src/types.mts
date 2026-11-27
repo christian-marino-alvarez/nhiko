@@ -80,6 +80,14 @@ export interface AssistantStreamResult {
   done: boolean;
 }
 
+export interface PendingDispatcherReactionItem {
+  kind: 'page_loaded_summary' | 'saved_user_data' | 'tool_result';
+  content: string;
+  spokenSummary?: string;
+  pageTitle?: string;
+  timestamp: number;
+}
+
 export type ConversationSession = z.infer<typeof sessionSchema>;
 export type AssistantSessionStatus = SessionStateName;
 export type { ResolveContextualSystemInstructionOptions };
@@ -160,7 +168,7 @@ export interface AssistantBody {
   activePageTitle?: string;
   hasNavigated?: boolean;
   userTurnStorageEventId?: number;
-  pendingUserTurnStoragePayload?: {
+  stagedUserTurnPayload?: {
     turnId: string;
     language: string;
     userMessage: string;
@@ -169,8 +177,19 @@ export interface AssistantBody {
     requirements?: Record<string, unknown>;
     timestamp: number;
   } | null;
+  pendingUserTurnStoragePayload?: {
+    turnId: string;
+    language: string;
+    userMessage: string;
+    assistantSpeech?: string;
+    previousAssistantQuestion?: string;
+    activePageTitle?: string;
+    requirements?: Record<string, unknown>;
+    timestamp: number;
+  } | null;
   dispatcherPendingCount?: number;
-  pendingToolReaction?: boolean;
+  pendingDispatcherQueue?: PendingDispatcherReactionItem[];
+  pendingBargeInAppendContent?: string | null;
   dispatcherDispatchEventId?: number;
   pendingDispatcherDispatchPayload?: DispatcherDispatchPayload | null;
   dispatcherCancelEventId?: number;

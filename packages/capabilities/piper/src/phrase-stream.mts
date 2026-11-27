@@ -7,8 +7,8 @@ import { LOCALE_TEXT_RULES, type LocaleTextRules } from './constants.mts';
 
 export const FIRST_PHRASE_CLAUSE_MIN_CHARS = 28;
 export const FIRST_PHRASE_MAX_CHARS = 72;
-export const MIN_PHRASE_LENGTH_CHARS = 155;
-export const MAX_PHRASE_LENGTH_CHARS = 240;
+export const MIN_PHRASE_LENGTH_CHARS = 110;
+export const MAX_PHRASE_LENGTH_CHARS = 175;
 export const MIN_SENTENCE_CHARS = 18;
 export const MAX_MICRO_OPENER_WORDS = 3;
 export const MAX_MICRO_OPENER_CHARS = 28;

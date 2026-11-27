@@ -39,31 +39,7 @@ export class OffscreenInteractionPage extends InteractionPage {
       CommunicationSignalType.CHANGED,
     ],
     inputs: [
-      ...(InteractionPage.disposition.inputs ?? []).map((input) => ({
-        ...input,
-        handler:
-          input.signal === SignalType.CLICK
-            ? OffscreenInteractionPage.prototype.handleClick
-            : input.signal === SignalType.SCROLL
-              ? OffscreenInteractionPage.prototype.handleScroll
-              : input.signal === SignalType.LISTEN_EVENT
-                ? OffscreenInteractionPage.prototype.handleListenEvent
-                : input.signal === SignalType.SELECT_DROPDOWN
-                  ? OffscreenInteractionPage.prototype.handleSelectDropdown
-                  : input.signal === SignalType.READ_TEXT
-                    ? OffscreenInteractionPage.prototype.handleReadText
-                    : input.signal === SignalType.LIST_LINKS
-                      ? OffscreenInteractionPage.prototype.handleListLinks
-                      : input.signal === SignalType.LIST_MENU_ITEMS
-                        ? OffscreenInteractionPage.prototype.handleListMenuItems
-                        : input.signal === SignalType.LIST_FORM_ITEMS
-                          ? OffscreenInteractionPage.prototype.handleListFormItems
-                          : input.signal === SignalType.FILL_FORM
-                            ? OffscreenInteractionPage.prototype.handleFillForm
-                            : input.signal === SignalType.FILL_FIELD
-                              ? OffscreenInteractionPage.prototype.handleFillField
-                              : input.handler,
-      })),
+      ...(InteractionPage.disposition.inputs ?? []),
       {
         signal: CommunicationSignalType.CHANGED,
         type: CommunicationDataType.CHANGED_PAYLOAD,
@@ -109,43 +85,43 @@ export class OffscreenInteractionPage extends InteractionPage {
     });
   }
 
-  protected override handleClick(signal: Signal): void {
+  protected override onClick(signal: Signal): void {
     this.forwardToolCall('page_click', signal?.value);
   }
 
-  protected override handleScroll(signal: Signal): void {
+  protected override onScroll(signal: Signal): void {
     this.forwardToolCall('page_scroll', signal?.value);
   }
 
-  protected override handleListenEvent(signal: Signal): void {
+  protected override onListenEvent(signal: Signal): void {
     this.forwardToolCall('page_listen_event', signal?.value);
   }
 
-  protected override handleSelectDropdown(signal: Signal): void {
+  protected override onSelectDropdown(signal: Signal): void {
     this.forwardToolCall('page_select_dropdown', signal?.value);
   }
 
-  protected override handleReadText(signal: Signal): void {
+  protected override onReadText(signal: Signal): void {
     this.forwardToolCall('page_read_text', signal?.value);
   }
 
-  protected override handleListLinks(signal: Signal): void {
+  protected override onListLinks(signal: Signal): void {
     this.forwardToolCall('page_list_links', signal?.value);
   }
 
-  protected override handleListMenuItems(signal: Signal): void {
+  protected override onListMenuItems(signal: Signal): void {
     this.forwardToolCall('page_list_menu_items', signal?.value);
   }
 
-  protected override handleListFormItems(signal: Signal): void {
+  protected override onListFormItems(signal: Signal): void {
     this.forwardToolCall('page_list_form_items', signal?.value);
   }
 
-  protected override handleFillForm(signal: Signal): void {
+  protected override onFillForm(signal: Signal): void {
     this.forwardToolCall('page_fill_form', signal?.value);
   }
 
-  protected override handleFillField(signal: Signal): void {
+  protected override onFillField(signal: Signal): void {
     this.forwardToolCall('page_fill_field', signal?.value);
   }
 

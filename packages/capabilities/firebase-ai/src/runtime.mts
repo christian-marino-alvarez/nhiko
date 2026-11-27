@@ -432,8 +432,13 @@ export async function executeFirebaseInfer(
             ? FirebaseAiInferenceSource.IN_CLOUD
             : undefined;
 
+    const usage = response.usageMetadata;
+    const usageSummary = usage
+      ? `, tokens: ${usage.promptTokenCount ?? 0}in (${usage.cachedContentTokenCount ?? 0} cached) / ${usage.thoughtsTokenCount ?? 0}think / ${usage.candidatesTokenCount ?? 0}out`
+      : '';
+
     console.info(
-      `[FirebaseAi] ☁️ infer completada (model: ${chosenModel}, mode: ${chosenMode}, source: ${inferenceSource ?? 'unknown'}, ms: ${Date.now() - startedAt})`,
+      `[FirebaseAi] ☁️ infer completada (model: ${chosenModel}, mode: ${chosenMode}, source: ${inferenceSource ?? 'unknown'}, ms: ${Date.now() - startedAt}${usageSummary})`,
     );
 
     const inferred: FirebaseAiInferredResult = {
@@ -480,8 +485,9 @@ export async function executeFirebaseStream(
     throw new Error('Firebase AI is not configured; call firebase-ai.configure first');
   }
 
+  const startedAt = Date.now();
   const streamId =
-    payload.requestId ?? `stream-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    payload.requestId ?? `stream-${startedAt}-${Math.random().toString(36).slice(2, 8)}`;
   const abortController = new AbortController();
   state.activeAbortControllers.set(streamId, abortController);
 
@@ -493,6 +499,11 @@ export async function executeFirebaseStream(
     defaultLanguage: state.config.language,
     backend: state.config.backend,
   });
+
+  const chosenMode = resolveInferenceMode(payload.mode, state.config.defaultMode);
+  const chosenModel =
+    payload.model ??
+    (payload.tools && payload.tools.length > 0 ? state.config.fastModel : state.config.defaultModel);
 
   const model = getGenerativeModel(state.ai, modelParams);
   const contents = buildContentsFromPrompt(payload.prompt, payload.history, payload.imageDataUrl);
@@ -507,6 +518,20 @@ export async function executeFirebaseStream(
     abortController,
     (meta) => {
       state.activeAbortControllers.delete(streamId);
+      const usage = meta.usageMetadata as
+        | {
+            promptTokenCount?: number;
+            cachedContentTokenCount?: number;
+            thoughtsTokenCount?: number;
+            candidatesTokenCount?: number;
+          }
+        | undefined;
+      const usageSummary = usage
+        ? `, tokens: ${usage.promptTokenCount ?? 0}in (${usage.cachedContentTokenCount ?? 0} cached) / ${usage.thoughtsTokenCount ?? 0}think / ${usage.candidatesTokenCount ?? 0}out`
+        : '';
+      console.info(
+        `[FirebaseAi] ☁️ stream completado (model: ${chosenModel}, mode: ${chosenMode}, source: ${meta.inferenceSource ?? 'unknown'}, ms: ${Date.now() - startedAt}${usageSummary})`,
+      );
       onComplete?.(meta);
     },
     (error) => {
@@ -514,11 +539,6 @@ export async function executeFirebaseStream(
       onError?.(error);
     },
   );
-
-  const chosenMode = resolveInferenceMode(payload.mode, state.config.defaultMode);
-  const chosenModel =
-    payload.model ??
-    (payload.tools && payload.tools.length > 0 ? state.config.fastModel : state.config.defaultModel);
 
   const result = {
     streamId,

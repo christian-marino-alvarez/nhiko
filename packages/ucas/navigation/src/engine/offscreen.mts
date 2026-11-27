@@ -747,21 +747,51 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
           });
         }
       } else {
-        console.info(
-          '[OffscreenNavigation] 🛠️ planned actions:',
-          JSON.stringify({
-            sessionState: delta ?? {},
-            actions: actionQueue,
-          }),
-        );
-        this.updateDisposition(
-          this.buildActionExecutionPatch(
-            resolvedAction,
-            remainingActions,
-            activeRequest,
-            mergedSession,
-          ),
-        );
+        const lastQuery = (mergedSession.history[mergedSession.history.length - 1]?.query ?? '')
+          .trim()
+          .toLowerCase()
+          .replace(/\s+/g, ' ');
+        const nextQuery =
+          resolvedAction.tool === 'search' && typeof resolvedAction.args.query === 'string'
+            ? resolvedAction.args.query.trim().toLowerCase().replace(/\s+/g, ' ')
+            : '';
+        const isDuplicateActiveSearch =
+          resolvedAction.tool === 'search' &&
+          remainingActions.length === 0 &&
+          mergedSession.currentTabId !== null &&
+          !resolvedAction.args.newTab &&
+          nextQuery.length > 0 &&
+          nextQuery === lastQuery;
+
+        if (isDuplicateActiveSearch) {
+          console.info(
+            '[OffscreenNavigation] ⏭️ skipping duplicate active search query:',
+            resolvedAction.args.query,
+          );
+          this.updateDisposition({
+            session: { ...mergedSession, aim: null },
+            activeRequest: null,
+            activeTool: null,
+            activeArgs: null,
+            pendingActions: [],
+          });
+        } else {
+          console.info(
+            '[OffscreenNavigation] 🛠️ planned actions:',
+            JSON.stringify({
+              sessionState: delta ?? {},
+              actions: actionQueue,
+            }),
+          );
+          this.updateDisposition(
+            this.buildActionExecutionPatch(
+              resolvedAction,
+              remainingActions,
+              activeRequest,
+              mergedSession,
+            ),
+          );
+        }
       }
     }
   }
@@ -777,7 +807,18 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       action.tool === 'search' && typeof action.args.query === 'string'
         ? action.args.query.trim()
         : null;
-    const resolvedContext = session.aim?.trim() || activeRequest.aim;
+    const rawContext = session.aim?.trim() || activeRequest.aim;
+    let resolvedContext = rawContext;
+    if (rawContext.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(rawContext) as { userMessage?: unknown };
+        if (typeof parsed.userMessage === 'string' && parsed.userMessage.trim().length > 0) {
+          resolvedContext = parsed.userMessage.trim();
+        }
+      } catch {
+        resolvedContext = rawContext;
+      }
+    }
     return {
       session,
       activeCallId: callId,
@@ -842,17 +883,21 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       turnId?: string;
       language?: string;
       userMessage?: string;
+      assistantSpeech?: string;
       previousAssistantQuestion?: string;
       activePageTitle?: string;
       requirements?: Record<string, unknown>;
     };
     const userMessage = typeof raw.userMessage === 'string' ? raw.userMessage.trim() : '';
+    const assistantSpeech =
+      typeof raw.assistantSpeech === 'string' ? raw.assistantSpeech.trim() : '';
     if (userMessage.length > 0) {
       const lang = raw.language?.trim() || this.body?.language || NAVIGATION_DEFAULT_LANGUAGE;
       const nextToken = (this.body?.requestToken ?? 0) + 1;
       const session = this.body?.session ?? createEmptyNavigationSession();
       const turnAim = JSON.stringify({
         userMessage,
+        ...(assistantSpeech ? { assistantSpeech } : {}),
         ...(raw.previousAssistantQuestion?.trim()
           ? { previousAssistantQuestion: raw.previousAssistantQuestion.trim() }
           : {}),

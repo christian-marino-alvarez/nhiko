@@ -225,47 +225,91 @@ export class InteractionPage extends Capability<InteractionPageBody> {
     super(id);
   }
 
-  protected handleClick(_signal: Signal): void {
+  protected handleClick(signal: Signal): void {
+    this.onClick(signal);
+  }
+
+  protected handleScroll(signal: Signal): void {
+    this.onScroll(signal);
+  }
+
+  protected handleListenEvent(signal: Signal): void {
+    this.onListenEvent(signal);
+  }
+
+  protected handleSelectDropdown(signal: Signal): void {
+    this.onSelectDropdown(signal);
+  }
+
+  protected handleReadText(signal: Signal): void {
+    this.onReadText(signal);
+  }
+
+  protected handleListLinks(signal: Signal): void {
+    this.onListLinks(signal);
+  }
+
+  protected handleListMenuItems(signal: Signal): void {
+    this.onListMenuItems(signal);
+  }
+
+  protected handleListFormItems(signal: Signal): void {
+    this.onListFormItems(signal);
+  }
+
+  protected handleFillForm(signal: Signal): void {
+    this.onFillForm(signal);
+  }
+
+  protected handleFillField(signal: Signal): void {
+    this.onFillField(signal);
+  }
+
+  protected handleGetMap(signal: Signal): void {
+    this.onGetMap(signal);
+  }
+
+  protected onClick(_signal: Signal): void {
     this.pulseUnsupported('page_click');
   }
 
-  protected handleScroll(_signal: Signal): void {
+  protected onScroll(_signal: Signal): void {
     this.pulseUnsupported('page_scroll');
   }
 
-  protected handleListenEvent(_signal: Signal): void {
+  protected onListenEvent(_signal: Signal): void {
     this.pulseUnsupported('page_listen_event');
   }
 
-  protected handleSelectDropdown(_signal: Signal): void {
+  protected onSelectDropdown(_signal: Signal): void {
     this.pulseUnsupported('page_select_dropdown');
   }
 
-  protected handleReadText(_signal: Signal): void {
+  protected onReadText(_signal: Signal): void {
     this.pulseUnsupported('page_read_text');
   }
 
-  protected handleListLinks(_signal: Signal): void {
+  protected onListLinks(_signal: Signal): void {
     this.pulseUnsupported('page_list_links');
   }
 
-  protected handleListMenuItems(_signal: Signal): void {
+  protected onListMenuItems(_signal: Signal): void {
     this.pulseUnsupported('page_list_menu_items');
   }
 
-  protected handleListFormItems(_signal: Signal): void {
+  protected onListFormItems(_signal: Signal): void {
     this.pulseUnsupported('page_list_form_items');
   }
 
-  protected handleFillForm(_signal: Signal): void {
+  protected onFillForm(_signal: Signal): void {
     this.pulseUnsupported('page_fill_form');
   }
 
-  protected handleFillField(_signal: Signal): void {
+  protected onFillField(_signal: Signal): void {
     this.pulseUnsupported('page_fill_field');
   }
 
-  protected handleGetMap(_signal: Signal): void {
+  protected onGetMap(_signal: Signal): void {
     this.pulseUnsupported('page_get_map');
   }
 

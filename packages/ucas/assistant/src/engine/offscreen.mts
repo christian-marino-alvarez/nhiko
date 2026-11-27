@@ -99,6 +99,7 @@ import type {
   AssistantSpeakPayload,
   AssistantThinkPayload,
   ConversationSession,
+  PendingDispatcherReactionItem,
 } from '../types.mjs';
 import { AssistantUca as BaseAssistantUca } from './index.mjs';
 import {
@@ -492,8 +493,31 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   }
 
   private recordConversationTurn(role: 'user' | 'assistant', rawText: string): void {
-    const patch = this.buildRecordedTurnPatch(role, rawText);
-    if (patch.conversationTurns) {
+    let patch: Partial<AssistantBody> = this.buildRecordedTurnPatch(role, rawText);
+    const stagedTurn = this.body?.stagedUserTurnPayload;
+    const trimmedSpeech = rawText.trim();
+    if (
+      role === 'assistant' &&
+      stagedTurn &&
+      trimmedSpeech.length > 0 &&
+      this.body?.isExploring &&
+      !this.body?.isPipClosed &&
+      !this.body?.interrupted
+    ) {
+      const nextTurnEventId = (this.body?.userTurnStorageEventId ?? 0) + 1;
+      patch = {
+        ...patch,
+        stagedUserTurnPayload: null,
+        pendingUserTurnStoragePayload: {
+          ...stagedTurn,
+          turnId: `turn_${Date.now()}_${nextTurnEventId}`,
+          assistantSpeech: trimmedSpeech,
+        },
+        userTurnStorageEventId: nextTurnEventId,
+        dispatcherPendingCount: (this.body?.dispatcherPendingCount ?? 0) + 1,
+      };
+    }
+    if (patch.conversationTurns || patch.userTurnStorageEventId) {
       this.updateDisposition(patch);
     }
   }
@@ -582,8 +606,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   private buildExploreTurnDirective(hasNavigated: boolean): string {
     const directive = !hasNavigated
-      ? 'Respond warmly in ASSISTANT_RULES.language without repeating <user> verbatim. Acknowledge new criteria briefly and either ask 1 short follow-up question (¿...?) or confirm declaratively that you are starting the search.'
-      : 'Apply ASSISTANT_RULES.continuity. Reply concisely in ASSISTANT_RULES.language without repeating <user> verbatim. Never invent page results or prices absent from [TOOL_EXECUTION_SUCCESS].';
+      ? 'Respond following ASSISTANT_RULES.language and ASSISTANT_RULES.style in informal second-person address without repeating <user> verbatim or asking to reconfirm stated criteria. If the user already gave a zone and housing goal, confirm naturally that you are starting the search now; otherwise ask one brief follow-up question.'
+      : 'Apply ASSISTANT_RULES.continuity, ASSISTANT_RULES.language, and ASSISTANT_RULES.style in informal second-person address without repeating <user> verbatim or asking to reconfirm stated criteria. Never output placeholders or invent page results or prices absent from [TOOL_EXECUTION_SUCCESS] or [PAGE_LOADED_SUMMARY].';
     return `<directive>\n${directive}\n</directive>`;
   }
 
@@ -631,10 +655,23 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           isUserSpeaking: false,
         });
       } else {
+        const queuedDispatcherContent = this.formatQueuedDispatcherContent(
+          this.body?.pendingDispatcherQueue ?? [],
+        );
         let patch: Partial<AssistantBody> = {
           status: 'thinking',
           interrupted: false,
-          pendingToolReaction: false,
+          pendingDispatcherQueue: [],
+          pendingBargeInAppendContent: null,
+          ...(isExploring && queuedDispatcherContent.length > 0
+            ? {
+                pendingAppendPayload: {
+                  content: queuedDispatcherContent,
+                  role: 'user' as const,
+                },
+                appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
+              }
+            : {}),
           thoughtPrompt: trimmed,
         };
         if (isExploring) {
@@ -661,7 +698,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
             lastUserTranscript: trimmed,
             lastUserTranscriptAt: now,
             lastAssistantQuestion: previousAssistantQuestion,
-            pendingUserTurnStoragePayload: {
+            stagedUserTurnPayload: {
               turnId: `turn_${now}_${nextTurnEventId}`,
               language: this.body?.listenLanguage ?? DEFAULT_LANGUAGE,
               userMessage: trimmed,
@@ -672,8 +709,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
                 : {}),
               timestamp: now,
             },
-            userTurnStorageEventId: nextTurnEventId,
-            dispatcherPendingCount: (this.body?.dispatcherPendingCount ?? 0) + 1,
             ...(shouldClearPendingNav
               ? {
                   pendingNavigationInference: false,
@@ -770,6 +805,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         hasIntroduced: true,
         hasInitializedExploreSession: true,
         activePageTitle: undefined,
+        pendingDispatcherQueue: [],
+        pendingBargeInAppendContent: null,
         pendingNavigationInference: false,
         pendingNavigationSyncReason: null,
         lastAppendedNavigationSignature: null,
@@ -798,6 +835,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       patch = {
         isExploring: false,
         isPipClosed: true,
+        stagedUserTurnPayload: null,
+        pendingDispatcherQueue: [],
+        pendingBargeInAppendContent: null,
         pendingNavigationInference: false,
         pendingNavigationSyncReason: null,
         pendingQuotaRotatePayload: null,
@@ -943,41 +983,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       !this.body?.isPipClosed
     ) {
       const title = (raw.title ?? '').trim();
-      const description = (raw.description ?? '').trim();
-      const links = Array.isArray(raw.links)
-        ? raw.links.map((item) => (item?.text ?? '').trim()).filter(Boolean).slice(0, 12)
-        : [];
-      const menus = Array.isArray(raw.menu)
-        ? raw.menu
-            .filter((item) => item?.visible !== false)
-            .map((item) => (item?.text ?? '').trim())
-            .filter(Boolean)
-            .slice(0, 12)
-        : [];
-      const images = Array.isArray(raw.images)
-        ? raw.images
-            .filter((item) => item?.visible !== false)
-            .map((item) => (item?.alt ?? '').trim())
-            .filter(Boolean)
-            .slice(0, 8)
-        : [];
-      const signature = `map:${raw.url}|${title}|${description.slice(0, 80)}`;
-      if (signature !== this.body?.lastAppendedNavigationSignature) {
-        const pageMapContext = {
-          title,
-          ...(description ? { description } : {}),
-          ...(links.length > 0 ? { links } : {}),
-          ...(menus.length > 0 ? { menus } : {}),
-          ...(images.length > 0 ? { images } : {}),
-        };
+      if (title && title !== this.body?.activePageTitle) {
         this.updateDisposition({
-          ...(title ? { activePageTitle: title } : {}),
-          lastAppendedNavigationSignature: signature,
-          pendingAppendPayload: {
-            content: `[PAGE_MAP_LOADED]: ${JSON.stringify(pageMapContext)}`,
-            role: 'user',
-          },
-          appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
+          activePageTitle: title,
         });
       }
     }
@@ -1061,11 +1069,15 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
     if (isInterruptible) {
       const shouldClearPendingNav = Boolean(this.body?.pendingNavigationInference);
+      const queuedDispatcherContent = this.formatQueuedDispatcherContent(
+        this.body?.pendingDispatcherQueue ?? [],
+      );
       this.updateDisposition({
         status: 'listening',
         interrupted: true,
         deferredNavigationContext: null,
-        pendingToolReaction: false,
+        pendingDispatcherQueue: [],
+        pendingBargeInAppendContent: queuedDispatcherContent || null,
         ...(shouldClearPendingNav
           ? {
               pendingNavigationInference: false,
@@ -1077,6 +1089,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
               navigationSetSyncEventId: (this.body?.navigationSetSyncEventId ?? 0) + 1,
             }
           : {}),
+        stagedUserTurnPayload: null,
         pendingDispatcherCancelPayload: {
           reason: 'barge-in',
           preservePersistence: true,
@@ -1126,6 +1139,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     this.updateDisposition({
       interrupted: false,
       speechText: undefined,
+      pendingBargeInAppendContent: null,
     });
   }
 
@@ -1143,49 +1157,87 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         !this.body?.interrupted &&
         !this.body?.isUserSpeaking,
     );
+    const queuedDispatcherItems = this.body?.pendingDispatcherQueue ?? [];
+    const shouldDrainDispatcherQueue = Boolean(
+      canDrainPostSpeech && queuedDispatcherItems.length > 0,
+    );
     const shouldDrainPendingNavigation = Boolean(
-      canDrainPostSpeech && this.body?.pendingNavigationInference,
+      canDrainPostSpeech && !shouldDrainDispatcherQueue && this.body?.pendingNavigationInference,
     );
-    const shouldDrainPendingTool = Boolean(
-      canDrainPostSpeech && !shouldDrainPendingNavigation && this.body?.pendingToolReaction,
+    const shouldClearStaleNavSync = Boolean(
+      shouldDrainDispatcherQueue && this.body?.pendingNavigationInference,
     );
-    const deferredNavPrompt = shouldDrainPendingNavigation
-      ? `${this.formatTurnContext()}\n##\n<directive>\nApply ASSISTANT_RULES.continuity. Briefly inform the user in natural Spanish (first person singular) about the latest navigation update and ask how they want to continue.\n</directive>`
-      : shouldDrainPendingTool
-        ? `${this.formatTurnContext()}\n##\n<directive>\nApply ASSISTANT_RULES.continuity. Summarize concisely in natural Spanish (first person singular) ONLY the real findings from the latest [TOOL_EXECUTION_SUCCESS] or [SAVED_USER_DATA] without inventing any unstated details.\n</directive>`
-        : '';
+    const queuedDirectSpeech = shouldDrainDispatcherQueue
+      ? this.resolveDirectSpokenQueueText(queuedDispatcherItems)
+      : '';
+    const deferredPrompt =
+      shouldDrainDispatcherQueue && !queuedDirectSpeech
+        ? this.buildQueuedDispatcherReactionPrompt(queuedDispatcherItems, true)
+        : shouldDrainPendingNavigation
+          ? `${this.formatTurnContext()}\n##\n<directive>\nApply ASSISTANT_RULES.continuity. Briefly inform the user in natural Spanish (first person singular) about the latest navigation update and ask how they want to continue.\n</directive>`
+          : '';
+    const directSpokenPatch =
+      shouldDrainDispatcherQueue && queuedDirectSpeech
+        ? this.buildDirectSpokenDispatcherPatch(queuedDispatcherItems, queuedDirectSpeech, {
+            ...(shouldClearStaleNavSync
+              ? {
+                  pendingNavigationInference: false,
+                  pendingNavigationSyncReason: null,
+                  pendingNavigationSetSyncPayload: {
+                    pendingAssistantInference: false,
+                    reason: 'drained-with-dispatcher-queue',
+                  },
+                  navigationSetSyncEventId: (this.body?.navigationSetSyncEventId ?? 0) + 1,
+                }
+              : {}),
+          })
+        : null;
 
     this.updateDisposition({
       ...spokenTurnPatch,
-      status: deferredNavPrompt ? 'thinking' : 'listening',
+      status: directSpokenPatch ? 'speaking' : deferredPrompt ? 'thinking' : 'listening',
       hasIntroduced: true,
       ...(!this.body?.isExploring && spokenText && this.body?.speechText
         ? { pendingPriorSpokenText: spokenText }
         : {}),
       interrupted: false,
       speechText: undefined,
+      pendingBargeInAppendContent: null,
       spokenTimestamp: Date.now(),
-      ...(shouldDrainPendingNavigation
-        ? {
-            pendingNavigationInference: false,
-            pendingNavigationSyncReason: null,
-            pendingNavigationSetSyncPayload: {
-              pendingAssistantInference: false,
-              reason: 'drained-after-speech',
-            },
-            navigationSetSyncEventId: (this.body?.navigationSetSyncEventId ?? 0) + 1,
-            activeExpectIntent: false,
-            thoughtPrompt: deferredNavPrompt,
-            thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
-          }
-        : shouldDrainPendingTool
+      ...(directSpokenPatch
+        ? directSpokenPatch
+        : shouldDrainDispatcherQueue
           ? {
-              pendingToolReaction: false,
+              pendingDispatcherQueue: [],
+              ...(shouldClearStaleNavSync
+                ? {
+                    pendingNavigationInference: false,
+                    pendingNavigationSyncReason: null,
+                    pendingNavigationSetSyncPayload: {
+                      pendingAssistantInference: false,
+                      reason: 'drained-with-dispatcher-queue',
+                    },
+                    navigationSetSyncEventId: (this.body?.navigationSetSyncEventId ?? 0) + 1,
+                  }
+                : {}),
               activeExpectIntent: false,
-              thoughtPrompt: deferredNavPrompt,
+              thoughtPrompt: deferredPrompt,
               thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
             }
-          : {}),
+          : shouldDrainPendingNavigation
+            ? {
+                pendingNavigationInference: false,
+                pendingNavigationSyncReason: null,
+                pendingNavigationSetSyncPayload: {
+                  pendingAssistantInference: false,
+                  reason: 'drained-after-speech',
+                },
+                navigationSetSyncEventId: (this.body?.navigationSetSyncEventId ?? 0) + 1,
+                activeExpectIntent: false,
+                thoughtPrompt: deferredPrompt,
+                thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+              }
+            : {}),
     });
   }
 
@@ -1407,11 +1459,112 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     };
   }
 
+  private isAssistantBusy(): boolean {
+    return this.body?.status === 'speaking' || this.body?.status === 'thinking';
+  }
+
+  private enqueueDispatcherReaction(
+    item: PendingDispatcherReactionItem,
+  ): PendingDispatcherReactionItem[] {
+    const existing = this.body?.pendingDispatcherQueue ?? [];
+    const filtered =
+      item.kind === 'page_loaded_summary'
+        ? existing.filter((entry) => entry.kind !== 'page_loaded_summary')
+        : existing.filter((entry) => entry.content !== item.content);
+    return [...filtered, item];
+  }
+
+  private formatQueuedDispatcherContent(items: PendingDispatcherReactionItem[]): string {
+    return items
+      .map((entry) => entry.content.trim())
+      .filter((content) => content.length > 0)
+      .join('\n##\n');
+  }
+
+  private resolveDirectSpokenQueueText(items: PendingDispatcherReactionItem[]): string {
+    const canSpeakDirectly =
+      items.length > 0 && items.every((entry) => Boolean(entry.spokenSummary?.trim()));
+    return canSpeakDirectly
+      ? items
+          .map((entry) => entry.spokenSummary?.trim() ?? '')
+          .filter((text) => text.length > 0)
+          .join(' ')
+      : '';
+  }
+
+  private buildDirectSpokenDispatcherPatch(
+    items: PendingDispatcherReactionItem[],
+    spokenText: string,
+    extraPatch: Partial<AssistantBody> = {},
+  ): Partial<AssistantBody> {
+    const factsBlocks = this.formatQueuedDispatcherContent(items);
+    const appendContent = factsBlocks
+      ? `${factsBlocks}\n[ASSISTANT_PRESENTED]: ${spokenText}`
+      : `[ASSISTANT_PRESENTED]: ${spokenText}`;
+    const recordedTurnPatch = this.buildRecordedTurnPatch('assistant', spokenText);
+    const latestPageTitle = [...items]
+      .reverse()
+      .find((entry) => Boolean(entry.pageTitle))?.pageTitle;
+
+    console.info(`[OffscreenAssistant] 🗣️ direct dispatcher speech:\n${spokenText}`);
+
+    return {
+      ...extraPatch,
+      ...recordedTurnPatch,
+      ...(latestPageTitle ? { activePageTitle: latestPageTitle } : {}),
+      pendingDispatcherQueue: [],
+      pendingBargeInAppendContent: null,
+      status: 'speaking',
+      activeExpectIntent: false,
+      speechText: spokenText,
+      lastAssistantSpeech: spokenText,
+      lastAssistantQuestion: spokenText.includes('?') ? spokenText : undefined,
+      pendingAppendPayload: {
+        content: appendContent,
+        role: 'user' as const,
+      },
+      appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
+      speakRequestId: (this.body?.speakRequestId ?? 0) + 1,
+    };
+  }
+
+  private buildQueuedDispatcherReactionPrompt(
+    items: PendingDispatcherReactionItem[],
+    isPostSpeechContinuation: boolean,
+  ): string {
+    const blocks = this.formatQueuedDispatcherContent(items);
+    const hasPageSummary = items.some((entry) => entry.kind === 'page_loaded_summary');
+    const hasToolOrSaved = items.some((entry) => entry.kind !== 'page_loaded_summary');
+    const latestPageTitle = [...items]
+      .reverse()
+      .find((entry) => Boolean(entry.pageTitle))?.pageTitle;
+    let directive: string;
+
+    if (isPostSpeechContinuation) {
+      directive =
+        hasPageSummary && hasToolOrSaved
+          ? 'You just finished speaking and both the requested data and the loaded page summary arrived. Connect smoothly from what you just said without repeating it or apologizing, present ONLY the concrete stated findings from [PAGE_LOADED_SUMMARY], [TOOL_EXECUTION_SUCCESS], and [SAVED_USER_DATA] following ASSISTANT_RULES.continuity, ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits (omit any missing figure, zero placeholders or brackets), and ask how to continue.'
+          : hasPageSummary
+            ? 'You just finished speaking and the new page finished loading. Connect smoothly from what you just said without repeating it or apologizing, present ONLY the concrete stated findings from [PAGE_LOADED_SUMMARY] following ASSISTANT_RULES.continuity, ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits (omit any missing figure, zero placeholders or brackets), and ask how to continue.'
+            : 'You just finished speaking and the requested data arrived. Connect smoothly from what you just said without repeating it or apologizing, and present ONLY the concrete stated findings from [TOOL_EXECUTION_SUCCESS] or [SAVED_USER_DATA] following ASSISTANT_RULES.continuity, ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits (omit any missing figure, zero placeholders or brackets).';
+    } else {
+      directive = hasPageSummary
+        ? 'The new page has finished loading. Present ONLY the concrete stated findings from [PAGE_LOADED_SUMMARY] following ASSISTANT_RULES.continuity, ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits (omit any missing figure, zero placeholders or brackets), and ask how to continue.'
+        : 'Present ONLY the concrete stated findings from [TOOL_EXECUTION_SUCCESS] or [SAVED_USER_DATA] directly following ASSISTANT_RULES.continuity, ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits (omit any missing figure, zero placeholders or brackets).';
+    }
+
+    return this.buildContextPrefixedPrompt(
+      `${blocks}\n##\n<directive>\n${directive}\n</directive>`,
+      latestPageTitle,
+    );
+  }
+
   private resolveGetRequirementsPatch(
     completed: DispatcherCompletedResult,
     nextPendingCount: number,
     hasDeferredNav: boolean,
-    isSpeaking: boolean,
+    isBusy: boolean,
+    isUserSpeaking: boolean,
   ): Record<string, unknown> {
     const summaryText = completed.summary?.trim() ?? '';
     const resultData = completed.result?.data as
@@ -1424,25 +1577,34 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       ? this.mergeDefinedRequirements(this.body?.requirements, retrievedRequirements)
       : this.body?.requirements;
     const content = `[SAVED_USER_DATA]:\n${summaryText}`;
+    const reactionItem: PendingDispatcherReactionItem = {
+      kind: 'saved_user_data',
+      content,
+      timestamp: Date.now(),
+    };
+    const nextQueue = this.enqueueDispatcherReaction(reactionItem);
 
     return {
       dispatcherPendingCount: nextPendingCount,
       ...(mergedRequirements ? { requirements: mergedRequirements } : {}),
       hasSavedUserData: true,
       ...this.buildDeferredNavigationPatch(nextPendingCount, mergedRequirements),
-      ...(isSpeaking || hasDeferredNav
+      ...(hasDeferredNav || isUserSpeaking
         ? {
             pendingAppendPayload: { content, role: 'user' as const },
             appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
-            ...(isSpeaking && !hasDeferredNav ? { pendingToolReaction: true } : {}),
           }
-        : {
-            pendingToolReaction: false,
-            status: 'thinking',
-            activeExpectIntent: false,
-            thoughtPrompt: this.buildContextPrefixedPrompt(content),
-            thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
-          }),
+        : isBusy
+          ? {
+              pendingDispatcherQueue: nextQueue,
+            }
+          : {
+              pendingDispatcherQueue: [],
+              status: 'thinking',
+              activeExpectIntent: false,
+              thoughtPrompt: this.buildQueuedDispatcherReactionPrompt(nextQueue, false),
+              thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+            }),
     };
   }
 
@@ -1450,39 +1612,134 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     completed: DispatcherCompletedResult,
     nextPendingCount: number,
     hasDeferredNav: boolean,
-    isSpeaking: boolean,
+    isBusy: boolean,
+    isUserSpeaking: boolean,
   ): Record<string, unknown> {
     const isQueryTool = this.isQueryDispatcherTool(completed.tool);
     const summary = completed.summary?.trim() ?? '';
-    const patch: Record<string, unknown> =
-      hasDeferredNav || isSpeaking || !isQueryTool
+    const spokenSummary = completed.spokenSummary?.trim() ?? '';
+    const content = summary ? `[TOOL_EXECUTION_SUCCESS]:\n${summary}` : '';
+    let patch: Record<string, unknown>;
+
+    if (!content && !spokenSummary) {
+      patch = {
+        dispatcherPendingCount: nextPendingCount,
+        ...this.buildDeferredNavigationPatch(nextPendingCount),
+      };
+    } else if (!isQueryTool || hasDeferredNav || isUserSpeaking) {
+      patch = {
+        dispatcherPendingCount: nextPendingCount,
+        pendingAppendPayload: {
+          content: content || `[TOOL_EXECUTION_SUCCESS]:\n${spokenSummary}`,
+          role: 'user' as const,
+        },
+        appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
+        ...this.buildDeferredNavigationPatch(nextPendingCount),
+      };
+    } else if (isBusy) {
+      const nextQueue = this.enqueueDispatcherReaction({
+        kind: 'tool_result',
+        content: content || `[TOOL_EXECUTION_SUCCESS]:\n${spokenSummary}`,
+        ...(spokenSummary ? { spokenSummary } : {}),
+        timestamp: Date.now(),
+      });
+      patch = {
+        dispatcherPendingCount: nextPendingCount,
+        pendingDispatcherQueue: nextQueue,
+        ...this.buildDeferredNavigationPatch(nextPendingCount),
+      };
+    } else {
+      const nextQueue = this.enqueueDispatcherReaction({
+        kind: 'tool_result',
+        content: content || `[TOOL_EXECUTION_SUCCESS]:\n${spokenSummary}`,
+        ...(spokenSummary ? { spokenSummary } : {}),
+        timestamp: Date.now(),
+      });
+      const directSpeech = this.resolveDirectSpokenQueueText(nextQueue);
+      patch = directSpeech
         ? {
             dispatcherPendingCount: nextPendingCount,
-            ...(summary
-              ? {
-                  pendingAppendPayload: {
-                    content: `[TOOL_EXECUTION_SUCCESS]:\n${summary}`,
-                    role: 'user' as const,
-                  },
-                  appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
-                  ...(isQueryTool && isSpeaking && !hasDeferredNav
-                    ? { pendingToolReaction: true }
-                    : {}),
-                }
-              : {}),
             ...this.buildDeferredNavigationPatch(nextPendingCount),
+            ...this.buildDirectSpokenDispatcherPatch(nextQueue, directSpeech),
           }
         : {
             dispatcherPendingCount: nextPendingCount,
-            pendingToolReaction: false,
+            pendingDispatcherQueue: [],
             ...this.buildDeferredNavigationPatch(nextPendingCount),
             status: 'thinking',
             activeExpectIntent: false,
-            thoughtPrompt: this.buildContextPrefixedPrompt(
-              `[TOOL_EXECUTION_SUCCESS]:\n${completed.summary}`,
-            ),
+            thoughtPrompt: this.buildQueuedDispatcherReactionPrompt(nextQueue, false),
             thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
           };
+    }
+
+    return patch;
+  }
+
+  private resolvePageLoadedSummaryPatch(
+    completed: DispatcherCompletedResult,
+  ): Record<string, unknown> {
+    const facts = completed.summary?.trim() ?? '';
+    const spokenSummary = completed.spokenSummary?.trim() ?? '';
+    let patch: Record<string, unknown> = {};
+
+    if ((facts || spokenSummary) && this.body?.isExploring && !this.body?.isPipClosed) {
+      const pageTitle =
+        typeof completed.result?.title === 'string'
+          ? completed.result.title.trim()
+          : (this.body?.activePageTitle ?? '');
+      const summaryBlock = `[PAGE_LOADED_SUMMARY]: ${JSON.stringify({
+        ...(pageTitle ? { title: pageTitle } : {}),
+        facts: facts || spokenSummary,
+      })}`;
+      const userActive = Boolean(this.body?.isUserSpeaking);
+      const isBusy = this.isAssistantBusy();
+      const reactionItem: PendingDispatcherReactionItem = {
+        kind: 'page_loaded_summary',
+        content: summaryBlock,
+        ...(spokenSummary ? { spokenSummary } : {}),
+        ...(pageTitle ? { pageTitle } : {}),
+        timestamp: Date.now(),
+      };
+
+      if (userActive) {
+        patch = {
+          ...(pageTitle ? { activePageTitle: pageTitle } : {}),
+          pendingAppendPayload: {
+            content: summaryBlock,
+            role: 'user' as const,
+          },
+          appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
+        };
+      } else if (isBusy) {
+        patch = {
+          ...(pageTitle ? { activePageTitle: pageTitle } : {}),
+          pendingNavigationInference: false,
+          pendingNavigationSyncReason: null,
+          pendingDispatcherQueue: this.enqueueDispatcherReaction(reactionItem),
+        };
+      } else {
+        const nextQueue = this.enqueueDispatcherReaction(reactionItem);
+        const directSpeech = this.resolveDirectSpokenQueueText(nextQueue);
+        patch = directSpeech
+          ? {
+              ...(pageTitle ? { activePageTitle: pageTitle } : {}),
+              pendingNavigationInference: false,
+              pendingNavigationSyncReason: null,
+              ...this.buildDirectSpokenDispatcherPatch(nextQueue, directSpeech),
+            }
+          : {
+              ...(pageTitle ? { activePageTitle: pageTitle } : {}),
+              pendingNavigationInference: false,
+              pendingNavigationSyncReason: null,
+              pendingDispatcherQueue: [],
+              status: 'thinking',
+              activeExpectIntent: false,
+              thoughtPrompt: this.buildQueuedDispatcherReactionPrompt(nextQueue, false),
+              thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+            };
+      }
+    }
 
     return patch;
   }
@@ -1490,64 +1747,75 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private handleDispatcherCompleted(signal: Signal): void {
     const completed = signal?.value as DispatcherCompletedResult | undefined;
     if (completed && !this.body?.isPipClosed) {
-      const nextPendingCount = Math.max(0, (this.body?.dispatcherPendingCount ?? 0) - 1);
-      const isSpeaking = this.body?.status === 'speaking';
-      const hasDeferredNav =
-        nextPendingCount === 0 &&
-        !this.body?.interrupted &&
-        Boolean(this.body?.isExploring) &&
-        (this.body?.deferredNavigationContext?.trim() ?? '').length > 0;
-
-      let patch: Record<string, unknown>;
-      if (completed.result?.skipped) {
-        patch = {
-          dispatcherPendingCount: nextPendingCount,
-          ...this.buildDeferredNavigationPatch(nextPendingCount),
-        };
-      } else {
-        switch (completed.tool) {
-          case 'save_requirements':
-            patch = this.resolveSaveRequirementsPatch(completed, nextPendingCount);
-            break;
-
-          case 'get_requirements':
-            patch = completed.summary?.trim()
-              ? this.resolveGetRequirementsPatch(
-                  completed,
-                  nextPendingCount,
-                  hasDeferredNav,
-                  isSpeaking,
-                )
-              : this.resolveGenericDispatcherPatch(
-                  completed,
-                  nextPendingCount,
-                  hasDeferredNav,
-                  isSpeaking,
-                );
-            break;
-
-          default:
-            patch = this.resolveGenericDispatcherPatch(
-              completed,
-              nextPendingCount,
-              hasDeferredNav,
-              isSpeaking,
-            );
-            break;
+      if (completed.purpose === 'page_loaded_summary') {
+        const pagePatch = this.resolvePageLoadedSummaryPatch(completed);
+        if (Object.keys(pagePatch).length > 0) {
+          this.updateDisposition(pagePatch);
         }
-      }
+      } else {
+        const nextPendingCount = Math.max(0, (this.body?.dispatcherPendingCount ?? 0) - 1);
+        const isBusy = this.isAssistantBusy();
+        const isUserSpeaking = Boolean(this.body?.isUserSpeaking);
+        const hasDeferredNav =
+          nextPendingCount === 0 &&
+          !this.body?.interrupted &&
+          Boolean(this.body?.isExploring) &&
+          (this.body?.deferredNavigationContext?.trim() ?? '').length > 0;
 
-      this.updateDisposition(patch);
+        let patch: Record<string, unknown>;
+        if (completed.result?.skipped) {
+          patch = {
+            dispatcherPendingCount: nextPendingCount,
+            ...this.buildDeferredNavigationPatch(nextPendingCount),
+          };
+        } else {
+          switch (completed.tool) {
+            case 'save_requirements':
+              patch = this.resolveSaveRequirementsPatch(completed, nextPendingCount);
+              break;
+
+            case 'get_requirements':
+              patch = completed.summary?.trim()
+                ? this.resolveGetRequirementsPatch(
+                    completed,
+                    nextPendingCount,
+                    hasDeferredNav,
+                    isBusy,
+                    isUserSpeaking,
+                  )
+                : this.resolveGenericDispatcherPatch(
+                    completed,
+                    nextPendingCount,
+                    hasDeferredNav,
+                    isBusy,
+                    isUserSpeaking,
+                  );
+              break;
+
+            default:
+              patch = this.resolveGenericDispatcherPatch(
+                completed,
+                nextPendingCount,
+                hasDeferredNav,
+                isBusy,
+                isUserSpeaking,
+              );
+              break;
+          }
+        }
+
+        this.updateDisposition(patch);
+      }
     }
   }
 
   private isBackgroundDispatcherFailure(failed: DispatcherFailedResult): boolean {
-    const isSpeaking = this.body?.status === 'speaking';
+    const isBusyOrUserSpeaking = this.isAssistantBusy() || Boolean(this.body?.isUserSpeaking);
     const isBackgroundEvaluation =
       failed.purpose === DISPATCHER_EVALUATE_TURN_PURPOSE ||
       failed.purpose === 'save_requirements' ||
       failed.tool === 'save_requirements';
-    return isSpeaking || isBackgroundEvaluation;
+    return isBusyOrUserSpeaking || isBackgroundEvaluation;
   }
 
   private resolveDispatcherFailedPatch(
@@ -1619,7 +1887,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       !isInactive && params.activePageTitle !== undefined
         ? (params.activePageTitle ?? undefined)
         : this.body?.activePageTitle;
-    const isBusy = this.body?.status === 'speaking' || this.body?.status === 'thinking';
     const userActive = Boolean(this.body?.isUserSpeaking || this.body?.interrupted);
     const isDuplicateAppend = this.body?.lastAppendedNavigationSignature === params.signature;
     const sanitizedContextBlock = params.contextBlock
@@ -1635,67 +1902,27 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         pendingNavigationInference: false,
         pendingNavigationSyncReason: null,
       };
-    } else if (userActive) {
-      patch = {
-        navigationSession: params.session,
-        activePageTitle: nextPageTitle,
-        pendingNavigationInference: false,
-        pendingNavigationSyncReason: null,
-        pendingNavigationSetSyncPayload: {
-          pendingAssistantInference: false,
-          reason: 'user-active-append',
-        },
-        navigationSetSyncEventId: (this.body?.navigationSetSyncEventId ?? 0) + 1,
-        ...(!isDuplicateAppend
-          ? {
-              lastAppendedNavigationSignature: params.signature,
-              pendingAppendPayload: {
-                content: sanitizedContextBlock,
-                role: 'user' as const,
-              },
-              appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
-            }
-          : {}),
-      };
-    } else if (isBusy) {
-      patch = {
-        navigationSession: params.session,
-        activePageTitle: nextPageTitle,
-        pendingNavigationInference: true,
-        pendingNavigationSyncReason: params.syncReason,
-        pendingNavigationSetSyncPayload: {
-          pendingAssistantInference: true,
-          reason: params.syncReason,
-        },
-        navigationSetSyncEventId: (this.body?.navigationSetSyncEventId ?? 0) + 1,
-        ...(!isDuplicateAppend
-          ? {
-              lastAppendedNavigationSignature: params.signature,
-              pendingAppendPayload: {
-                content: sanitizedContextBlock,
-                role: 'user' as const,
-              },
-              appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
-            }
-          : {}),
-      };
     } else {
-      const prompt = this.buildContextPrefixedPrompt(sanitizedContextBlock, nextPageTitle ?? null);
       patch = {
         navigationSession: params.session,
         activePageTitle: nextPageTitle,
-        lastAppendedNavigationSignature: params.signature,
         pendingNavigationInference: false,
         pendingNavigationSyncReason: null,
         pendingNavigationSetSyncPayload: {
           pendingAssistantInference: false,
-          reason: 'consumed-immediately',
+          reason: userActive ? 'user-active-append' : 'awaiting-page-summary',
         },
         navigationSetSyncEventId: (this.body?.navigationSetSyncEventId ?? 0) + 1,
-        status: 'thinking',
-        activeExpectIntent: false,
-        thoughtPrompt: prompt,
-        thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+        ...(!isDuplicateAppend
+          ? {
+              lastAppendedNavigationSignature: params.signature,
+              pendingAppendPayload: {
+                content: sanitizedContextBlock,
+                role: 'user' as const,
+              },
+              appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
+            }
+          : {}),
       };
     }
 
@@ -1989,12 +2216,16 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   @onDispositionEqual('interrupted', true)
   private onDispositionInterruptedCancelLlm(): void {
+    const queuedContent = this.body?.pendingBargeInAppendContent?.trim();
+    const appendContent = !this.body?.isExploring
+      ? BARGE_IN_INTERRUPTION_DIRECTIVE
+      : queuedContent || undefined;
     this.pulse(LlmSignalType.CANCEL, {
       reason: 'barge-in',
-      ...(!this.body?.isExploring
+      ...(appendContent
         ? {
             appendAfterCancel: {
-              content: BARGE_IN_INTERRUPTION_DIRECTIVE,
+              content: appendContent,
               role: 'user',
             },
           }

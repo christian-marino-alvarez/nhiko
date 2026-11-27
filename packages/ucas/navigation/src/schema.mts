@@ -198,10 +198,10 @@ export function formatCompactNavigationSessionForPrompt(
 ): z.infer<typeof navigationSessionSchema> {
   return {
     id: session.id,
-    aim: session.aim,
     currentTabId: session.currentTabId,
     currentWindowId: session.currentWindowId,
     history: session.history.slice(-maxEntries),
+    aim: session.aim,
   };
 }
 
@@ -416,7 +416,7 @@ export const navigationRulesSchema = z
     limits: z
       .string()
       .describe(
-        'Select tool "none" with empty args {} whenever the user turn does not request searching, opening/navigating a site, or managing tabs/windows. When navigation or search IS requested (or confirmed from previousAssistantQuestion), produce an ordered list of 1 or more actions in RESPONSE_SCHEMA.actions grounded strictly in TOOLS, aim, requirements, and context (SESSION_STATE).',
+        'When aim contains assistantSpeech and assistantSpeech asks a clarifying or confirmation question instead of confirming that it is launching a search or navigation now, ALWAYS select tool "none" with empty args {} and wait for the user answer. Also select "none" whenever the turn only converses or shares criteria without initiating or confirming a web search, site load, or tab/window action. Execute search, navigate, or tab/window tools ONLY when assistantSpeech explicitly confirms launching/updating a search or navigation, when userMessage directly commands an immediate browser or tab action, or when aim is a direct navigation request without assistantSpeech; produce actions grounded strictly in TOOLS, aim, requirements, and context (SESSION_STATE).',
       ),
   })
   .describe('Navigation purpose, intention, aim, and execution limits.');
@@ -615,7 +615,11 @@ export function normalizeDestinationUrl(rawUrl?: string | null): string | null {
 }
 
 export function buildSearchUrlFromQuery(query: string): string {
-  const clean = query.trim().replace(/\s+/g, ' ');
+  const stripped = query.replace(/\bsite:([^\s]+)/gi, (full, host: string) => {
+    const lowerHost = host.toLowerCase();
+    return SEARCH_ENGINE_HOSTS.some((known) => lowerHost.includes(known)) ? '' : full;
+  });
+  const clean = stripped.trim().replace(/\s+/g, ' ');
   return `${DEFAULT_SEARCH_ENGINE_BASE_URL}${encodeURIComponent(clean)}`;
 }
 
@@ -677,18 +681,24 @@ export function buildNavigationTurnPrompt(params: {
   liveBrowserData?: Record<string, unknown> | null;
 }): string {
   const assignedAim = params.aim.trim();
-  const compactSession = formatCompactNavigationSessionForPrompt({
-    ...params.session,
-    aim: assignedAim || params.session.aim || null,
-  });
+  let structuredAim: unknown = assignedAim;
+  if (assignedAim.startsWith('{') && assignedAim.endsWith('}')) {
+    try {
+      structuredAim = JSON.parse(assignedAim);
+    } catch {
+      structuredAim = assignedAim;
+    }
+  }
+  const { aim: _ignoredSessionAim, ...compactSessionWithoutAim } =
+    formatCompactNavigationSessionForPrompt(params.session);
   const context = params.liveBrowserData
-    ? { ...compactSession, liveBrowserData: params.liveBrowserData }
-    : compactSession;
+    ? { ...compactSessionWithoutAim, liveBrowserData: params.liveBrowserData }
+    : compactSessionWithoutAim;
 
   return JSON.stringify({
     purpose: NAVIGATION_PURPOSE,
-    aim: assignedAim,
     context,
+    aim: structuredAim,
   });
 }
 

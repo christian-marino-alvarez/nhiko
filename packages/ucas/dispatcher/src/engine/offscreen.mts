@@ -7,6 +7,7 @@ import {
 } from '@christian-marino-alvarez/uca-core';
 import { onStorageChanged } from '@nhiko/capability-communication/decorators';
 import { pageMapSchema } from '@nhiko/capability-interaction-page/schema';
+import type { PageMap } from '@nhiko/capability-interaction-page/types';
 import {
   Communication,
   DataType as CommunicationDataType,
@@ -15,6 +16,7 @@ import {
 import {
   DataType as LlmDataType,
   LlmIntent,
+  LlmRoutingPolicy,
   SignalType as LlmSignalType,
 } from '@nhiko/uca-llm/constants';
 import { OffscreenLlmUca } from '@nhiko/uca-llm/engine/offscreen';
@@ -24,6 +26,8 @@ import {
   DISPATCHER_DEFAULT_LANGUAGE,
   DISPATCHER_EVALUATE_TURN_PURPOSE,
   DISPATCHER_NOOP_TOOL_NAME,
+  DISPATCHER_PAGE_LOAD_SUMMARY_PURPOSE,
+  DISPATCHER_PAGE_SUMMARY_MAX_TOKENS,
   DISPATCHER_PAGE_SUMMARY_SYSTEM_INSTRUCTION,
   DISPATCHER_STORAGE_EVENTS,
   DISPATCHER_UCA_ID,
@@ -31,6 +35,8 @@ import {
   SignalType,
 } from '../constants.mjs';
 import {
+  DISPATCHER_PAGE_SUMMARY_RESPONSE_JSON_SCHEMA,
+  buildAutoPageMapSummaryPrompt,
   buildDispatcherGroundingText,
   buildDispatcherPageSummaryPrompt,
   buildDispatcherSystemInstruction,
@@ -44,6 +50,7 @@ import {
   isInteractionPageTool,
   isPersistenceTool,
   isUserDataTool,
+  parseDispatcherPageSummaryResponse,
   parseSelectedDispatcherToolCall,
   resolveDeterministicFastPath,
   resolveDispatcherTargetEvent,
@@ -74,6 +81,7 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
     reactTo: [
       SignalType.DISPATCH,
       SignalType.CANCEL,
+      LlmSignalType.STATUS,
       LlmSignalType.SESSION_CREATED,
       LlmSignalType.RESPONSE,
       LlmSignalType.ERROR,
@@ -94,6 +102,12 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
         schema: dispatcherCancelPayloadSchema,
         description: 'Cancel active Dispatcher inference or non-persistence calls',
         handler: OffscreenDispatcherUca.prototype.handleCancel,
+      },
+      {
+        signal: LlmSignalType.STATUS,
+        type: LlmDataType.STATUS_RESULT,
+        description: 'Track remote Firebase AI readiness on isolated Dispatcher LLM',
+        handler: OffscreenDispatcherUca.prototype.handleLlmStatus,
       },
       {
         signal: LlmSignalType.SESSION_CREATED,
@@ -134,6 +148,11 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
         description: 'Emit UserData planning or execution failure back to Assistant',
       },
       {
+        signal: LlmSignalType.CONFIGURE,
+        type: LlmDataType.CONFIGURE_PAYLOAD,
+        description: 'Configure isolated OffscreenLlmUca as remote-only Firebase AI',
+      },
+      {
         signal: LlmSignalType.INFER,
         type: LlmDataType.INFER_PAYLOAD,
         description: 'Request stateless single-shot tool inference from isolated OffscreenLlmUca',
@@ -160,6 +179,12 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
       this.addToCatalog(Communication, { source: `${this.id}:${Communication.__ID__}` }),
       this.addToCatalog(OffscreenLlmUca, { source: `${this.id}:${OffscreenLlmUca.__ID__}` }),
     ];
+  }
+
+  protected override onReady(): void {
+    this.updateDisposition({
+      llmConfigureEventId: (this.body?.llmConfigureEventId ?? 0) + 1,
+    });
   }
 
   private handleDispatch(signal: Signal): void {
@@ -199,12 +224,14 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
             ? [...existingQueue.slice(-(MAX_DISPATCHER_QUEUE - 1)), payload]
             : [...existingQueue, payload];
         this.updateDisposition({
+          autoSummarizeEnabled: true,
           pendingDispatchQueue: boundedQueue,
         });
       } else {
-        this.updateDisposition(
-          this.buildStartDispatchPatch(payload, [...(this.body?.pendingDispatchQueue ?? [])]),
-        );
+        this.updateDisposition({
+          autoSummarizeEnabled: true,
+          ...this.buildStartDispatchPatch(payload, [...(this.body?.pendingDispatchQueue ?? [])]),
+        });
       }
     } else {
       this.updateDisposition({
@@ -221,6 +248,7 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
   private handleCancel(signal: Signal): void {
     const parsed = dispatcherCancelPayloadSchema.safeParse(signal?.value);
     const preservePersistence = Boolean(parsed.success && parsed.data?.preservePersistence);
+    const isPipClosedCancel = Boolean(parsed.success && parsed.data?.reason === 'pip-closed');
     const activeDispatch = this.body?.activeDispatch;
     const activeToolCall = this.body?.activeToolCall;
     const keepActiveDispatch = Boolean(
@@ -249,6 +277,14 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
       this.updateDisposition({
         activeDispatch: null,
         activeToolCall: null,
+        ...(isPipClosedCancel
+          ? {
+              autoSummarizeEnabled: false,
+              pendingAutoPageMap: null,
+              lastAssistantSpeech: null,
+              lastUserMessage: null,
+            }
+          : {}),
         ...(shouldCancelLlm ? { llmCancelEventId: (this.body?.llmCancelEventId ?? 0) + 1 } : {}),
         ...this.buildStartDispatchPatch(nextPayload, restQueue),
       });
@@ -258,7 +294,34 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
         activeToolCall: null,
         pendingPageSummaryResult: null,
         pendingDispatchQueue: [],
+        ...(isPipClosedCancel
+          ? {
+              autoSummarizeEnabled: false,
+              pendingAutoPageMap: null,
+              lastAssistantSpeech: null,
+              lastUserMessage: null,
+            }
+          : {}),
         ...(shouldCancelLlm ? { llmCancelEventId: (this.body?.llmCancelEventId ?? 0) + 1 } : {}),
+      });
+    }
+  }
+
+  private handleLlmStatus(signal: Signal): void {
+    const payload = signal?.value as { status?: string } | undefined;
+    if (payload?.status === 'ready' && !this.body?.llmSessionReady) {
+      const isBusy = Boolean(
+        this.body?.activeDispatch ||
+          this.body?.activeToolCall ||
+          this.body?.pendingPageSummaryResult,
+      );
+      const pendingMap = this.body?.pendingAutoPageMap;
+      const shouldDrainAutoMap = Boolean(
+        this.body?.autoSummarizeEnabled && pendingMap && !isBusy,
+      );
+      this.updateDisposition({
+        llmSessionReady: true,
+        ...(shouldDrainAutoMap && pendingMap ? this.buildAutoPageSummaryPatch(pendingMap) : {}),
       });
     }
   }
@@ -275,15 +338,11 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
     const text = (signal?.value as { text?: string } | undefined)?.text ?? '';
 
     if (pendingSummary) {
-      const cleanedSummary = text
-        .replace(/https?:\/\/\S+/gi, '')
-        .replace(/\bwww\.\S+/gi, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-      const finalSummary =
-        cleanedSummary.length > 0
-          ? cleanedSummary
-          : summarizeDispatcherResultPayload(pendingSummary.call.tool, pendingSummary.result);
+      const fallbackSummary = summarizeDispatcherResultPayload(
+        pendingSummary.call.tool,
+        pendingSummary.result,
+      );
+      const parsedSummary = parseDispatcherPageSummaryResponse(text, fallbackSummary);
       const nextPatch = this.buildAdvanceQueuePatch();
       this.updateDisposition({
         ...nextPatch,
@@ -297,7 +356,8 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
           args: pendingSummary.call.args,
           state: pendingSummary.call.state,
           result: pendingSummary.result,
-          summary: finalSummary,
+          summary: parsedSummary.facts,
+          spokenSummary: parsedSummary.spoken,
           timestamp: Date.now(),
         },
         completedEventId: (this.body?.completedEventId ?? 0) + 1,
@@ -437,6 +497,8 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
   }
 
   private handleCommunicationChanged(signal: Signal): void {
+    this.onAssistantListen(signal);
+    this.onUserDataSnapshot(signal);
     this.onUserTurnStored(signal);
     this.onUserDataResult(signal);
     this.onUserDataError(signal);
@@ -445,24 +507,54 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
     this.onInteractionPageMap(signal);
   }
 
+  @onStorageChanged(DISPATCHER_STORAGE_EVENTS.ASSISTANT_LISTEN)
+  private onAssistantListen(_signal: Signal): void {
+    if (!this.body?.autoSummarizeEnabled) {
+      this.updateDisposition({
+        autoSummarizeEnabled: true,
+      });
+    }
+  }
+
+  @onStorageChanged(DISPATCHER_STORAGE_EVENTS.USER_DATA_SNAPSHOT)
+  private onUserDataSnapshot(signal: Signal): void {
+    const snap = signal?.value as { requirements?: Record<string, unknown> } | undefined;
+    const req = snap?.requirements;
+    if (req && typeof req === 'object' && !Array.isArray(req) && Object.keys(req).length > 0) {
+      this.updateDisposition({
+        latestRequirements: req,
+      });
+    }
+  }
+
   @onStorageChanged(DISPATCHER_STORAGE_EVENTS.USER_TURN)
   private onUserTurnStored(signal: Signal): void {
     const raw = (signal?.value ?? {}) as {
       turnId?: string;
       language?: string;
       userMessage?: string;
+      assistantSpeech?: string;
       previousAssistantQuestion?: string;
       activePageTitle?: string;
+      requirements?: Record<string, unknown>;
     };
     const userMessage = typeof raw.userMessage === 'string' ? raw.userMessage.trim() : '';
+    const assistantSpeech =
+      typeof raw.assistantSpeech === 'string' ? raw.assistantSpeech.trim() : '';
+    const turnRequirements =
+      raw.requirements &&
+      typeof raw.requirements === 'object' &&
+      !Array.isArray(raw.requirements) &&
+      Object.keys(raw.requirements).length > 0
+        ? raw.requirements
+        : undefined;
     if (userMessage.length > 0) {
       const language = raw.language?.trim() || DISPATCHER_DEFAULT_LANGUAGE;
       const activePageTitle = raw.activePageTitle?.trim() || '';
       const allTools = resolveDispatcherTools(undefined, language);
-      const turnTools =
-        !activePageTitle && !this.body?.pageMap
-          ? allTools.filter((tool) => isUserDataTool(tool.name))
-          : allTools;
+      const turnTools = !activePageTitle
+        ? allTools.filter((tool) => isUserDataTool(tool.name))
+        : allTools;
       const payload: DispatcherDispatchPayload = {
         requestId: raw.turnId?.trim() || `disp_${Date.now()}`,
         language,
@@ -474,9 +566,16 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
               ? { previousAssistantQuestion: raw.previousAssistantQuestion.trim() }
               : {}),
             userMessage,
+            ...(assistantSpeech ? { assistantSpeech } : {}),
           },
           tools: turnTools,
         },
+      };
+      const turnMemoryPatch: Partial<DispatcherBody> = {
+        autoSummarizeEnabled: true,
+        lastUserMessage: userMessage,
+        ...(assistantSpeech ? { lastAssistantSpeech: assistantSpeech } : {}),
+        ...(turnRequirements ? { latestRequirements: turnRequirements } : {}),
       };
       const isBusy = Boolean(
         this.body?.activeDispatch ||
@@ -490,12 +589,14 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
             ? [...existingQueue.slice(-(MAX_DISPATCHER_QUEUE - 1)), payload]
             : [...existingQueue, payload];
         this.updateDisposition({
+          ...turnMemoryPatch,
           pendingDispatchQueue: boundedQueue,
         });
       } else {
-        this.updateDisposition(
-          this.buildStartDispatchPatch(payload, [...(this.body?.pendingDispatchQueue ?? [])]),
-        );
+        this.updateDisposition({
+          ...turnMemoryPatch,
+          ...this.buildStartDispatchPatch(payload, [...(this.body?.pendingDispatchQueue ?? [])]),
+        });
       }
     }
   }
@@ -505,9 +606,22 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
     const activeCall = this.body?.activeToolCall;
     const value = (signal?.value ?? {}) as Record<string, unknown>;
     if (activeCall && activeCall.targetEvent === DISPATCHER_STORAGE_EVENTS.USER_DATA_CALL) {
+      const resultData = value.data as { requirements?: Record<string, unknown> } | undefined;
+      const updatedRequirements =
+        resultData?.requirements ??
+        (value.requirements as Record<string, unknown> | undefined);
+      const hasUpdatedRequirements = Boolean(
+        updatedRequirements &&
+          typeof updatedRequirements === 'object' &&
+          !Array.isArray(updatedRequirements) &&
+          Object.keys(updatedRequirements).length > 0,
+      );
       const nextPatch = this.buildAdvanceQueuePatch();
       this.updateDisposition({
         ...nextPatch,
+        ...(hasUpdatedRequirements && updatedRequirements
+          ? { latestRequirements: updatedRequirements }
+          : {}),
         pendingCompletedResult: {
           callId: activeCall.callId,
           requestId: activeCall.requestId,
@@ -555,7 +669,11 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
     if (activeCall && activeCall.targetEvent === DISPATCHER_STORAGE_EVENTS.INTERACTION_PAGE_CALL) {
       if (shouldSummarizeInteractionPageResult(activeCall.tool, value)) {
         const language = this.body?.activeDispatch?.language ?? DISPATCHER_DEFAULT_LANGUAGE;
-        const summaryPrompt = buildDispatcherPageSummaryPrompt(activeCall.tool, value, language);
+        const summaryPrompt = buildDispatcherPageSummaryPrompt(activeCall.tool, value, language, {
+          requirements: this.body?.latestRequirements,
+          lastAssistantSpeech: this.body?.lastAssistantSpeech,
+          lastUserMessage: this.body?.lastUserMessage,
+        });
         this.updateDisposition({
           activeToolCall: null,
           pendingPageSummaryResult: {
@@ -568,7 +686,10 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
             intent: LlmIntent.FAST,
             systemInstruction: DISPATCHER_PAGE_SUMMARY_SYSTEM_INSTRUCTION,
             language,
+            maxTokens: DISPATCHER_PAGE_SUMMARY_MAX_TOKENS,
+            responseConstraint: DISPATCHER_PAGE_SUMMARY_RESPONSE_JSON_SCHEMA,
             useFreshClone: true,
+            omitResponseConstraintInput: true,
           },
           llmInferEventId: (this.body?.llmInferEventId ?? 0) + 1,
         });
@@ -621,10 +742,77 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
   private onInteractionPageMap(signal: Signal): void {
     const parsed = pageMapSchema.safeParse(signal?.value);
     if (parsed.success) {
-      this.updateDisposition({
-        pageMap: parsed.data,
-      });
+      const map = parsed.data;
+      const pageKey = `${map.url}|${map.title}`;
+      const isHttp = /^https?:\/\//i.test(map.url);
+      const isNewPage = isHttp && pageKey !== this.body?.lastAutoSummarizedPageKey;
+      const isExploreEnabled = Boolean(this.body?.autoSummarizeEnabled);
+      const isLlmReady = Boolean(this.body?.llmSessionReady);
+      const isBusy = Boolean(
+        this.body?.activeDispatch ||
+          this.body?.activeToolCall ||
+          this.body?.pendingPageSummaryResult,
+      );
+
+      if (!isExploreEnabled) {
+        this.updateDisposition({
+          pageMap: map,
+          ...(isHttp ? { lastAutoSummarizedPageKey: pageKey } : {}),
+        });
+      } else if (!isNewPage) {
+        this.updateDisposition({ pageMap: map });
+      } else if (isBusy || !isLlmReady) {
+        this.updateDisposition({
+          pageMap: map,
+          pendingAutoPageMap: map,
+        });
+      } else {
+        this.updateDisposition({
+          pageMap: map,
+          ...this.buildAutoPageSummaryPatch(map),
+        });
+      }
     }
+  }
+
+  private buildAutoPageSummaryPatch(map: PageMap): Partial<DispatcherBody> {
+    const pageKey = `${map.url}|${map.title}`;
+    const syntheticCall: DispatcherActiveCall = {
+      callId: `disp_pagemap_${Date.now()}`,
+      purpose: DISPATCHER_PAGE_LOAD_SUMMARY_PURPOSE,
+      tool: 'page_read_text',
+      targetEvent: DISPATCHER_STORAGE_EVENTS.INTERACTION_PAGE_CALL,
+      args: { title: map.title },
+      startedAt: Date.now(),
+    };
+    const prompt = buildAutoPageMapSummaryPrompt(map, DISPATCHER_DEFAULT_LANGUAGE, {
+      requirements: this.body?.latestRequirements,
+      lastAssistantSpeech: this.body?.lastAssistantSpeech,
+      lastUserMessage: this.body?.lastUserMessage,
+    });
+    console.info(`[OffscreenDispatcher] 🌐 Auto-summarizing loaded page: ${map.title}`);
+
+    return {
+      pendingAutoPageMap: null,
+      lastAutoSummarizedPageKey: pageKey,
+      pendingPageSummaryResult: {
+        call: syntheticCall,
+        result: {
+          title: map.title,
+          summary: map.description || map.title,
+        },
+      },
+      pendingLlmInferPayload: {
+        prompt,
+        intent: LlmIntent.FAST,
+        systemInstruction: DISPATCHER_PAGE_SUMMARY_SYSTEM_INSTRUCTION,
+        maxTokens: DISPATCHER_PAGE_SUMMARY_MAX_TOKENS,
+        responseConstraint: DISPATCHER_PAGE_SUMMARY_RESPONSE_JSON_SCHEMA,
+        useFreshClone: true,
+        omitResponseConstraintInput: true,
+      },
+      llmInferEventId: (this.body?.llmInferEventId ?? 0) + 1,
+    };
   }
 
   private buildStartDispatchPatch(
@@ -677,7 +865,14 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
             ...baseLlmTools,
           ]
         : baseLlmTools;
-      const prompt = buildDispatcherTurnPrompt(scopedPayload, this.body?.pageMap);
+      const hasPageTools = scopedTools.some((tool) => isInteractionPageTool(tool.name));
+      const hasActivePageTitle =
+        typeof scopedPayload.context.context.activePageTitle === 'string' &&
+        scopedPayload.context.context.activePageTitle.trim().length > 0;
+      const prompt = buildDispatcherTurnPrompt(
+        scopedPayload,
+        hasPageTools && hasActivePageTitle ? this.body?.pageMap : null,
+      );
       const systemInstruction = buildDispatcherSystemInstruction(scopedTools);
       const responseConstraint = buildDispatcherToolCallJsonSchema(scopedTools, payload.purpose);
 
@@ -756,6 +951,17 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
         activeToolCall: null,
         ...this.buildStartDispatchPatch(nextPayload, restQueue),
       };
+    } else if (
+      this.body?.pendingAutoPageMap &&
+      this.body?.autoSummarizeEnabled &&
+      this.body?.llmSessionReady
+    ) {
+      patch = {
+        activeDispatch: null,
+        activeToolCall: null,
+        pendingDispatchQueue: [],
+        ...this.buildAutoPageSummaryPatch(this.body.pendingAutoPageMap),
+      };
     } else {
       patch = {
         activeDispatch: null,
@@ -765,6 +971,17 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
     }
 
     return patch;
+  }
+
+  @onDispositionChanged<number>('llmConfigureEventId')
+  private onLlmConfigureEventIdChanged(eventId?: number): void {
+    if (eventId) {
+      this.pulse(LlmSignalType.CONFIGURE, {
+        policy: LlmRoutingPolicy.REMOTE_ONLY,
+        intent: LlmIntent.TOOLING,
+        language: DISPATCHER_DEFAULT_LANGUAGE,
+      });
+    }
   }
 
   @onDispositionChanged<number>('llmCancelEventId')

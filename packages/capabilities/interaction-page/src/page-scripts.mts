@@ -1250,17 +1250,18 @@ export function extractPageMapScript(): PageMap {
     };
   };
 
+  const rawTextExcerpt =
+    (document.querySelector('main, [role="main"]') as HTMLElement | null)?.innerText ||
+    document.body?.innerText ||
+    '';
+  const textExcerpt = rawTextExcerpt.replace(/\s+/g, ' ').trim().slice(0, 3500);
+
   const rawDescription =
     document.querySelector('meta[name="description"]')?.getAttribute('content') ||
     document.querySelector('meta[property="og:description"]')?.getAttribute('content') ||
     '';
   const mainFallback = !rawDescription.trim()
-    ? (
-        document.querySelector('main, [role="main"]')?.textContent ||
-        document.querySelector('h1')?.textContent ||
-        document.body?.innerText ||
-        ''
-      )
+    ? (document.querySelector('h1') as HTMLElement | null)?.innerText || textExcerpt
     : '';
   const description = (rawDescription.trim() ? rawDescription : mainFallback)
     .replace(/\s+/g, ' ')
@@ -1433,6 +1434,7 @@ export function extractPageMapScript(): PageMap {
     url: window.location.href,
     title: document.title,
     ...(description ? { description } : {}),
+    ...(textExcerpt ? { textExcerpt } : {}),
     viewport: {
       scrollY: Math.round(window.scrollY),
       maxScrollY,

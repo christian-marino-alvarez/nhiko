@@ -64,6 +64,20 @@ import type {
   TextReadResult,
 } from '../types.mjs';
 
+interface InteractionPageTabListeners {
+  onUpdated: (
+    tabId: number,
+    changeInfo: { status?: string },
+    tab: chrome.tabs.Tab,
+  ) => void;
+  onActivated: (activeInfo: { tabId: number }) => void;
+}
+
+const interactionPageListeners = new WeakMap<
+  EngineInteractionPage,
+  InteractionPageTabListeners
+>();
+
 export class EngineInteractionPage extends InteractionPage {
   public static override readonly __ID__: string = ENGINE_INTERACTION_PAGE_CAPABILITY_ID;
 
@@ -79,33 +93,7 @@ export class EngineInteractionPage extends InteractionPage {
       CommunicationSignalType.CHANGED,
     ],
     inputs: [
-      ...(InteractionPage.disposition.inputs ?? []).map((input) => ({
-        ...input,
-        handler:
-          input.signal === SignalType.CLICK
-            ? EngineInteractionPage.prototype.handleClick
-            : input.signal === SignalType.SCROLL
-              ? EngineInteractionPage.prototype.handleScroll
-              : input.signal === SignalType.LISTEN_EVENT
-                ? EngineInteractionPage.prototype.handleListenEvent
-                : input.signal === SignalType.SELECT_DROPDOWN
-                  ? EngineInteractionPage.prototype.handleSelectDropdown
-                  : input.signal === SignalType.READ_TEXT
-                    ? EngineInteractionPage.prototype.handleReadText
-                    : input.signal === SignalType.LIST_LINKS
-                      ? EngineInteractionPage.prototype.handleListLinks
-                      : input.signal === SignalType.LIST_MENU_ITEMS
-                        ? EngineInteractionPage.prototype.handleListMenuItems
-                        : input.signal === SignalType.LIST_FORM_ITEMS
-                          ? EngineInteractionPage.prototype.handleListFormItems
-                          : input.signal === SignalType.FILL_FORM
-                            ? EngineInteractionPage.prototype.handleFillForm
-                            : input.signal === SignalType.FILL_FIELD
-                              ? EngineInteractionPage.prototype.handleFillField
-                              : input.signal === SignalType.GET_MAP
-                                ? EngineInteractionPage.prototype.handleGetMap
-                                : input.handler,
-      })),
+      ...(InteractionPage.disposition.inputs ?? []),
       {
         signal: CommunicationSignalType.CHANGED,
         type: CommunicationDataType.CHANGED_PAYLOAD,
@@ -127,37 +115,81 @@ export class EngineInteractionPage extends InteractionPage {
     super(id);
   }
 
-  protected onReady(): void {
-    if (typeof chrome !== 'undefined' && chrome.tabs?.onUpdated) {
-      chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  private detachTabListeners(): void {
+    const existing = interactionPageListeners.get(this);
+    if (existing && typeof chrome !== 'undefined') {
+      chrome.tabs?.onUpdated?.removeListener(existing.onUpdated);
+      chrome.tabs?.onActivated?.removeListener(existing.onActivated);
+      interactionPageListeners.delete(this);
+    }
+  }
+
+  protected override onInnervated(): void {
+    this.detachTabListeners();
+    if (typeof chrome !== 'undefined') {
+      const onUpdated: InteractionPageTabListeners['onUpdated'] = (
+        tabId,
+        changeInfo,
+        tab,
+      ) => {
         if (
           changeInfo.status === 'complete' &&
           tab?.active &&
           tab.url &&
           /^https?:\/\//i.test(tab.url)
         ) {
-          const key = `${tabId}|${tab.url}`;
+          const key = `${tabId}|${tab.url}|${tab.title ?? ''}`;
           if (key !== this.body?.lastMappedTabUrlKey) {
             void this.refreshPageMapForTab(tabId, key);
           }
         }
-      });
-    }
-    if (typeof chrome !== 'undefined' && chrome.tabs?.onActivated) {
-      chrome.tabs.onActivated.addListener((activeInfo) => {
+      };
+
+      const onActivated: InteractionPageTabListeners['onActivated'] = (activeInfo) => {
         void chrome.tabs
           .get(activeInfo.tabId)
           .then((tab) => {
             if (tab?.id && tab.status === 'complete' && tab.url && /^https?:\/\//i.test(tab.url)) {
-              const key = `${tab.id}|${tab.url}`;
+              const key = `${tab.id}|${tab.url}|${tab.title ?? ''}`;
               if (key !== this.body?.lastMappedTabUrlKey) {
                 void this.refreshPageMapForTab(tab.id, key);
               }
             }
           })
           .catch(() => {});
+      };
+
+      chrome.tabs?.onUpdated?.addListener(onUpdated);
+      chrome.tabs?.onActivated?.addListener(onActivated);
+      interactionPageListeners.set(this, { onUpdated, onActivated });
+
+      queueMicrotask(() => {
+        void this.resolveTargetTabId().then((tabId) => {
+          if (tabId) {
+            void chrome.tabs
+              .get(tabId)
+              .then((tab) => {
+                if (
+                  tab?.id &&
+                  tab.status === 'complete' &&
+                  tab.url &&
+                  /^https?:\/\//i.test(tab.url)
+                ) {
+                  const key = `${tab.id}|${tab.url}|${tab.title ?? ''}`;
+                  if (key !== this.body?.lastMappedTabUrlKey) {
+                    void this.refreshPageMapForTab(tab.id, key);
+                  }
+                }
+              })
+              .catch(() => {});
+          }
+        });
       });
     }
+  }
+
+  protected override onDenervated(): void {
+    this.detachTabListeners();
   }
 
   private async persistPageMapByUrl(mapPayload: PageMap): Promise<void> {
@@ -203,13 +235,14 @@ export class EngineInteractionPage extends InteractionPage {
       const raw = await this.runPageScript(tabId, extractPageMapScript, undefined);
       const mapPayload: PageMap = { ...raw, tabId };
       await this.persistPageMapByUrl(mapPayload);
+      console.info('[EngineInteractionPage] 🗺️ Extracted PageMap:', mapPayload.url, mapPayload.title);
       this.updateDisposition({
         pendingPageMap: mapPayload,
         pageMapEventId: (this.body?.pageMapEventId ?? 0) + 1,
         ...(tabUrlKey ? { lastMappedTabUrlKey: tabUrlKey } : {}),
       });
-    } catch {
-      // Ignore restricted or unloaded tabs
+    } catch (error) {
+      console.warn('[EngineInteractionPage] ⚠️ Failed to refresh PageMap for tab:', tabId, error);
     }
   }
 
@@ -254,11 +287,17 @@ export class EngineInteractionPage extends InteractionPage {
     func: (arg: TArg) => TResult | Promise<TResult>,
     arg: TArg,
   ): Promise<TResult> {
-    const injections = await chrome.scripting.executeScript({
-      target: { tabId },
-      func,
-      args: [arg],
-    });
+    const injections =
+      arg === undefined
+        ? await chrome.scripting.executeScript({
+            target: { tabId },
+            func: func as () => TResult | Promise<TResult>,
+          })
+        : await chrome.scripting.executeScript({
+            target: { tabId },
+            func,
+            args: [arg],
+          });
     const first = injections[0];
     if (!first || first.result === undefined) {
       throw new Error('Page script returned no result');
@@ -353,7 +392,7 @@ export class EngineInteractionPage extends InteractionPage {
     }
   }
 
-  protected override async handleClick(signal: Signal): Promise<void> {
+  protected override async onClick(signal: Signal): Promise<void> {
     const parsed = clickPayloadSchema.safeParse(signal?.value ?? {});
     let patch: Partial<InteractionPageBody>;
 
@@ -405,7 +444,7 @@ export class EngineInteractionPage extends InteractionPage {
   }
 
 
-  protected override async handleScroll(signal: Signal): Promise<void> {
+  protected override async onScroll(signal: Signal): Promise<void> {
     const parsed = scrollPayloadSchema.safeParse(signal?.value ?? {});
     let patch: Partial<InteractionPageBody>;
 
@@ -457,7 +496,7 @@ export class EngineInteractionPage extends InteractionPage {
   }
 
 
-  protected override async handleListenEvent(signal: Signal): Promise<void> {
+  protected override async onListenEvent(signal: Signal): Promise<void> {
     const parsed = listenEventPayloadSchema.safeParse(signal?.value ?? {});
     let patch: Partial<InteractionPageBody>;
 
@@ -510,7 +549,7 @@ export class EngineInteractionPage extends InteractionPage {
   }
 
 
-  protected override async handleSelectDropdown(signal: Signal): Promise<void> {
+  protected override async onSelectDropdown(signal: Signal): Promise<void> {
     const parsed = selectDropdownPayloadSchema.safeParse(signal?.value ?? {});
     let patch: Partial<InteractionPageBody>;
 
@@ -567,7 +606,7 @@ export class EngineInteractionPage extends InteractionPage {
   }
 
 
-  protected override async handleReadText(signal: Signal): Promise<void> {
+  protected override async onReadText(signal: Signal): Promise<void> {
     const parsed = readTextPayloadSchema.safeParse(signal?.value ?? {});
     let patch: Partial<InteractionPageBody>;
 
@@ -619,7 +658,7 @@ export class EngineInteractionPage extends InteractionPage {
   }
 
 
-  protected override async handleListLinks(signal: Signal): Promise<void> {
+  protected override async onListLinks(signal: Signal): Promise<void> {
     const parsed = listLinksPayloadSchema.safeParse(signal?.value ?? {});
     let patch: Partial<InteractionPageBody>;
 
@@ -673,7 +712,7 @@ export class EngineInteractionPage extends InteractionPage {
   }
 
 
-  protected override async handleListMenuItems(signal: Signal): Promise<void> {
+  protected override async onListMenuItems(signal: Signal): Promise<void> {
     const parsed = listMenuItemsPayloadSchema.safeParse(signal?.value ?? {});
     let patch: Partial<InteractionPageBody>;
 
@@ -725,7 +764,7 @@ export class EngineInteractionPage extends InteractionPage {
   }
 
 
-  protected override async handleListFormItems(signal: Signal): Promise<void> {
+  protected override async onListFormItems(signal: Signal): Promise<void> {
     const parsed = listFormItemsPayloadSchema.safeParse(signal?.value ?? {});
     let patch: Partial<InteractionPageBody>;
 
@@ -777,7 +816,7 @@ export class EngineInteractionPage extends InteractionPage {
   }
 
 
-  protected override async handleFillForm(signal: Signal): Promise<void> {
+  protected override async onFillForm(signal: Signal): Promise<void> {
     const parsed = fillFormPayloadSchema.safeParse(signal?.value ?? {});
     let patch: Partial<InteractionPageBody>;
 
@@ -840,7 +879,7 @@ export class EngineInteractionPage extends InteractionPage {
   }
 
 
-  protected override async handleFillField(signal: Signal): Promise<void> {
+  protected override async onFillField(signal: Signal): Promise<void> {
     const parsed = fillFieldPayloadSchema.safeParse(signal?.value ?? {});
     let patch: Partial<InteractionPageBody>;
 
@@ -898,7 +937,7 @@ export class EngineInteractionPage extends InteractionPage {
   }
 
 
-  protected override async handleGetMap(signal: Signal): Promise<void> {
+  protected override async onGetMap(signal: Signal): Promise<void> {
     const parsed = getMapPayloadSchema.safeParse(signal?.value ?? {});
     let patch: Partial<InteractionPageBody>;
 

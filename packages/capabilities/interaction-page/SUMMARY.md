@@ -20,7 +20,7 @@
 - `interaction.page.list-form-items` (`page_list_form_items`): List visible forms and their interactive fields (`selector`, `limit`).
 - `interaction.page.fill-form` (`page_fill_form`): Fill multiple fields of a form (`formSelector`, `fields[]`, `submit`) with SPA-compatible native value setters and `input`/`change` events.
 - `interaction.page.fill-field` (`page_fill_field`): Fill a single text input or `<textarea>` (`selector`, `label`, `placeholder`, `value`, `clearFirst`, `submit`).
-- `interaction.page.get-map`: Extract a structured `PageMap` (`url`, `title`, `description`, `viewport`, `forms`, `inputs`, `menu` with coordinates, `buttons`, `links`, `images`) from the active `http(s)://` tab.
+- `interaction.page.get-map`: Extract a structured `PageMap` (`url`, `title`, `description`, `textExcerpt`, `viewport`, `forms`, `inputs`, `menu` with coordinates, `buttons`, `links`, `images`) from the active `http(s)://` tab.
 - `communication.changed`: In Engine, listens to `interaction.page.call`; in Offscreen/Pages, listens to `interaction.page.result` and `interaction.page.error`.
 
 ### Outputs:
@@ -45,4 +45,4 @@
 ## Invariants
 - Self-contained serialized page scripts in `src/page-scripts.mts` shared by `EngineInteractionPage` (`chrome.scripting.executeScript` with strictly JSON-serializable arguments, zero `undefined`) and `ShardInteractionPage` (direct DOM execution).
 - Strict `http(s)://` target tab resolution (ignoring `chrome-extension://` Document PiP tabs).
-- Zero class fields (`UCA_NO_INSTANCE_FIELDS`), `Single Return`, `1 Handler = 1 Pulso`, `NO_MIX_UPDATE_AND_PULSE`, and zero functions in `constants.mts` (`CONSTANTS_NO_LOGIC`).
+- Zero class fields (`UCA_NO_INSTANCE_FIELDS` — `chrome.tabs` listeners in `WeakMap`, registered in `onInnervated()` and removed in `onDenervated()`), `Single Return`, `1 Handler = 1 Pulso`, `NO_MIX_UPDATE_AND_PULSE`, and zero functions in `constants.mts` (`CONSTANTS_NO_LOGIC`).

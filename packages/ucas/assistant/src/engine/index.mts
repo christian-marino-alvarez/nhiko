@@ -110,6 +110,8 @@ export class AssistantUca extends Uca<AssistantBody> {
         hearingStreamId: 0,
         llmStreamedId: 0,
         isPipClosed: false,
+        pendingDispatcherQueue: [],
+        pendingBargeInAppendContent: null,
         dispatcherDispatchEventId: 0,
         dispatcherCancelEventId: 0,
         pendingNavigationInference: false,

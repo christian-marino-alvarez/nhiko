@@ -179,7 +179,7 @@ export const DEFAULT_NAVIGATION_TOOLS = {
     {
       name: 'none',
       description:
-        'Select when the user turn only provides criteria, greets, or chats without requesting a web search, portal/page load, or tab/window action.',
+        'Select when the turn only chats, provides criteria, or when assistantSpeech asks a clarifying or confirmation question instead of launching a search or browser action right now.',
       inputSchema: {
         type: 'object',
         properties: {},
@@ -479,7 +479,7 @@ export const DEFAULT_NAVIGATION_TOOLS = {
     {
       name: 'none',
       description:
-        'Select when the user turn only provides criteria, greets, or chats without requesting a web search, portal/page load, or tab/window action.',
+        'Select when the turn only chats, provides criteria, or when assistantSpeech asks a clarifying or confirmation question instead of launching a search or browser action right now.',
       inputSchema: {
         type: 'object',
         properties: {},
