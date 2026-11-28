@@ -12,8 +12,10 @@ export const MAX_PHRASE_LENGTH_CHARS = 175;
 export const MIN_SENTENCE_CHARS = 18;
 export const MAX_MICRO_OPENER_WORDS = 3;
 export const MAX_MICRO_OPENER_CHARS = 28;
+export const MIN_FIRST_PHRASE_TAIL_CHARS = 18;
 
 const SENTENCE_END = /[.!?]+["»)]?\s+|\n+/g;
+const TERMINAL_SENTENCE_END = /[.!?]+["»)]?\s*$/;
 const CLAUSE_END = /[,;:—–]\s+/g;
 const UNIVERSAL_TRAILING_NUMBER = /\b\d+(?:[.,]\d+)?\s*$/;
 const LEADING_MICRO_SENTENCE =
@@ -158,22 +160,33 @@ function findCut(
   let result: CutResult = { cut: -1, isWatchdog: false };
   const sentenceCut = firstMatchEnd(buffer, SENTENCE_END, 1);
   const minSentenceChars = isFirstPhrase ? MIN_SENTENCE_CHARS : 28;
+  const maxSentenceCut = isFirstPhrase
+    ? Math.max(FIRST_PHRASE_MAX_CHARS + 36, MIN_PHRASE_LENGTH_CHARS)
+    : MAX_PHRASE_LENGTH_CHARS;
   const minClauseChars = isFirstPhrase
     ? FIRST_PHRASE_CLAUSE_MIN_CHARS
     : MIN_PHRASE_LENGTH_CHARS;
 
-  // 1. Prioridad: Final de oración completo
-  if (sentenceCut > 0) {
+  // 1. Prioridad: Final de oración completo dentro del presupuesto de latencia VITS
+  if (sentenceCut > 0 && sentenceCut <= maxSentenceCut) {
     if (sentenceCut >= minSentenceChars) {
       result = { cut: sentenceCut, isWatchdog: false };
     } else {
       // Es una microfrase (ej: "¡Hola!", "Entendido.", "¡Perfecto!"):
       // buscamos si hay una siguiente oración disponible para no emitir una palabra huérfana aislada sin contexto.
       const nextSentenceCut = firstMatchEnd(buffer, SENTENCE_END, minSentenceChars);
-      if (nextSentenceCut > 0) {
+      if (nextSentenceCut > 0 && nextSentenceCut <= maxSentenceCut) {
         result = { cut: nextSentenceCut, isWatchdog: false };
       }
     }
+  } else if (
+    sentenceCut < 0 &&
+    buffer.length >= minSentenceChars &&
+    buffer.length <= maxSentenceCut &&
+    TERMINAL_SENTENCE_END.test(buffer) &&
+    !hasUnclosedExpressivePunctuation(buffer)
+  ) {
+    result = { cut: buffer.length, isWatchdog: false };
   }
 
   // 2. Si no hay fin de oración, buscar pausa sintáctica válida dentro del rango
@@ -210,7 +223,10 @@ function findCut(
         if (incompleteMatch && incompleteMatch.index !== undefined && incompleteMatch.index > MIN_SENTENCE_CHARS) {
           cutIndex = incompleteMatch.index;
         }
-        result = { cut: cutIndex, isWatchdog: true };
+        const remainingTailChars = buffer.slice(cutIndex).trim().length;
+        if (buffer.length >= maxSentenceCut || remainingTailChars >= MIN_FIRST_PHRASE_TAIL_CHARS) {
+          result = { cut: cutIndex, isWatchdog: true };
+        }
       }
     }
   }

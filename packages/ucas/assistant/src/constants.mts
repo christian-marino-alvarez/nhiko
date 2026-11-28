@@ -118,7 +118,7 @@ export const SPOKEN_LANGUAGE_NAMES: Record<string, string> = {
 export const DEFAULT_INITIAL_PROMPTS: AssistantInitialPromptMessage[] = [];
 
 export const PIP_OPEN_TRANSITION_SPEECH =
-  'Ya estamos en la ventana flotante. Dime qué piso buscas, qué ofertas quieres comparar o si necesitas una tasación o hipoteca.';
+  'Ya estoy por aquí. Cuéntame qué piso tienes en mente, o si prefieres comparar ofertas o echar cuentas de hipoteca.';
 
 export const USER_DATA_SNAPSHOT_EVENT = 'user-data.snapshot';
 

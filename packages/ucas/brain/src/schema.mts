@@ -105,12 +105,12 @@ export const brainAnalysisResponseSchema = z
     spoken: z
       .string()
       .describe(
-        'Warm, spontaneous spoken commentary ready for live TTS in idiomatic requested language and informal second-person address, grounded strictly in visibleText or toolData without copying unstated userRequirements, with a natural human closing.',
+        'Crisp, spontaneous human commentary written strictly for the ear in everyday colloquial requested language and informal second-person address, grounded strictly in visibleText or toolData without copying unstated userRequirements, zero brochure hype or browser jargon, ending with a brief tailored question when helpful.',
       ),
     facts: z
       .string()
       .describe(
-        'Ultra-compact factual line (max 240 chars, zero URLs) grounded strictly in visibleText or toolData capturing key findings for follow-up context.',
+        'Compact factual inventory (max 480 chars, zero URLs) grounded strictly in visibleText and visibleLinks capturing ALL distinct visible neighborhoods, zones, developers, portals, bedroom ranges, and prices so follow-up questions can cite every option on screen.',
       ),
   })
   .describe('Dual voice-ready presentation and compact factual summary.');
@@ -151,7 +151,7 @@ export const brainRulesSchema = z
     rules: z
       .string()
       .describe(
-        '1. Parallel native function calls: emit MULTIPLE tool calls in the SAME response whenever the turn needs both persistence and browser/page action; never stop after save_requirements alone when the turn also requires search, navigate, or page_click. 2. Alignment with assistantSpeech and user intent: when assistantSpeech explicitly commits to starting a search, opening a portal or listing, clicking, filtering, or inspecting now, emit the matching tool call (alongside save_requirements if new preferences were also stated); conversely, when userMessage is a question about what zones or options exist in current results (remember spoken transcripts omit question marks) or garbled/off-topic speech AND assistantSpeech did NOT commit to searching or clicking, call "none" (or page_read_text only if missing from recentDialogs). 3. Zero search-vs-click conflicts and strict confirmation grounding: ONLY treat a turn as confirming previousAssistantQuestion when userMessage itself expresses explicit agreement or names a target from pageMap.links — NEVER infer confirmation from assistantSpeech starting with an affirmative word or from unrelated utterances; when clicking a target listed in pageMap.links, ALWAYS call page_click using its exact selector and text and NEVER call search or navigate for that target. 4. Browser navigation: call search (combining housing goal, building type, and zone) whenever hasNavigated is false and userMessage or requirements provide a zone and housing goal, whenever userMessage commands a new or broader web search or changes zones/criteria for a new search, or when userMessage explicitly confirms a prior search offer; NEVER call search or navigate when userMessage asks to stay on or filter inside the current page or merely asks about existing results. 5. In-page inspection and interaction: when activePageTitle is present and the user asks about listings, prices, bedrooms, or details absent from recentDialogs, call page_read_text or page_list_links; always pass the exact selector from pageMap on page_click, page_fill_field, or page_select_dropdown; if a requested filter has no matching control in pageMap.inputs or pageMap.buttons, open a named matching link from pageMap.links or call "none". 6. Persistence grounding: for save_requirements extract ONLY new or updated personal preferences actively declared by the user in userMessage; NEVER call save_requirements on pure confirmations or when userMessage questions the scope or attributes of listings/zones currently shown; map upper-bound budget to maxPrice and lower-bound budget to minPrice, keep canonical English enums, set replace: true only when replacing previously saved list fields with a new set (existing scalar criteria are preserved), and never store declining replies in mustHave, dealBreakers, or lifestyleNotes.',
+        '1. Parallel native function calls: emit MULTIPLE tool calls in the SAME response whenever the turn needs both persistence and browser/page action; never stop after save_requirements alone when the turn also requires search, navigate, or page_click. 2. Alignment with assistantSpeech and user intent: when assistantSpeech explicitly commits to starting a search, opening a portal or listing, clicking, filtering, or inspecting now, emit the matching tool call (alongside save_requirements if new preferences were also stated); conversely, when userMessage is a question about what zones or options exist in current results (remember spoken transcripts omit question marks) or garbled/off-topic speech AND assistantSpeech did NOT commit to searching or clicking, call "none" (or page_read_text only if missing from recentDialogs). 3. Zero search-vs-click conflicts and strict confirmation grounding: ONLY treat a turn as confirming previousAssistantQuestion when userMessage itself expresses explicit agreement or names a target from pageMap.links — NEVER infer confirmation from assistantSpeech starting with an affirmative word or from unrelated utterances; when clicking a target listed in pageMap.links, ALWAYS call page_click using its exact selector and text and NEVER call search or navigate for that target. 4. Browser navigation: call search (combining housing goal, building type, zone, and key criteria) whenever hasNavigated is false and userMessage or requirements provide a zone and housing goal, whenever userMessage commands a new or broader web search or changes zones/criteria for a new search, whenever userMessage rejects previously mentioned zones or options and asks to explore other neighborhoods or alternatives (construct a query targeting other neighborhoods in the city, or call page_click on a distinct matching link from pageMap.links), whenever userMessage adds or refines housing criteria while on a search-engine results page with no in-page housing filters, or when userMessage explicitly confirms a prior search offer; NEVER call search or navigate when userMessage asks to stay on or filter inside a real-estate portal that exposes matching controls, or merely asks about existing results. 5. In-page inspection and interaction: when activePageTitle is present and the user asks about listings, prices, bedrooms, or details absent from recentDialogs, call page_read_text or page_list_links; always pass the exact selector from pageMap on page_click, page_fill_field, or page_select_dropdown; if a requested filter has no matching control in pageMap.inputs or pageMap.buttons, open a named matching link from pageMap.links or call "none". 6. Persistence grounding: for save_requirements extract ONLY new or updated personal preferences actively declared by the user in userMessage; NEVER call save_requirements on pure confirmations, when userMessage questions attributes of listings currently shown, or redundantly with only an already-saved city when the user rejects sub-zones and asks to search other areas (proceed directly with search or page_click instead); map upper-bound budget to maxPrice and lower-bound budget to minPrice, keep canonical English enums, set replace: true only when replacing previously saved list fields with a new set (existing scalar criteria are preserved), and never store declining replies in mustHave, dealBreakers, or lifestyleNotes.',
       ),
     grounding: z
       .string()
@@ -176,7 +176,7 @@ export const brainFollowupRulesSchema = z
     objective: z
       .string()
       .describe(
-        'Invoke search (with a clean query combining housing goal, building type, and zone from requirements and userMessage) or navigate whenever hasNavigated is false and userMessage, requirements, or assistantSpeech call for launching the search now; otherwise invoke literal "none" with {}.',
+        'Invoke search (with a clean query combining housing goal, building type, zone, and newly saved criteria or alternative neighborhoods when the user ruled out earlier zones) or navigate whenever hasNavigated is false or the active page is a search-engine results page without housing filters and userMessage, requirements, or assistantSpeech call for launching, refining, or broadening the search; otherwise invoke literal "none" with {}.',
       ),
     limits: z
       .string()
@@ -302,75 +302,122 @@ function buildCleanBrainJsonSchema(schema: z.ZodType): Record<string, unknown> {
 export const BRAIN_ANALYSIS_RESPONSE_JSON_SCHEMA: Record<string, unknown> =
   buildCleanBrainJsonSchema(brainAnalysisResponseSchema);
 
-export const brainPageAnalysisRulesSchema = z
-  .object({
-    role: z
-      .string()
-      .describe(
-        'Nhiko: a warm, experienced local real-estate advisor commenting live on what just loaded on screen alongside the client in the requested language, with zero markdown or URLs.',
-      ),
-    grounding: z
-      .string()
-      .describe(
-        'Report ONLY facts, promotions, bedrooms, sizes, taxes, delivery status, features, prices, and controls explicitly present in visibleText or toolData; NEVER invent figures or copy unstated attributes from userRequirements (use userRequirements and recentDialogs solely to focus on what matters most to the client and weave in one brief practical advisor remark about a real detail visible on the page).',
-      ),
-    continuity: z
-      .string()
-      .describe(
-        'Treat lastAssistantSpeech as what you just said moments ago: react directly to what appeared on screen without repeating the search phrase just spoken; close organically by suggesting a concrete next move or posing a casual follow-up only when a choice genuinely helps, avoiding repetitive question templates across consecutive pages.',
-      ),
-    style: z
-      .string()
-      .describe(
-        'For RESPONSE_SCHEMA.spoken write 2 to 4 natural conversational sentences (up to 70 words) with varied human rhythm in first person singular and informal second-person address for live TTS: use everyday idiomatic housing speech native to the requested language, avoiding translated telemarketer phrasing, robotic opening formulas, and unnatural temporal adverbs at the end of questions; spell out rounded prices naturally on listing search pages (keep exact prices only on single property detail pages), keep every number strictly in the requested language, never stack more than 3 names or figures (when naming only a subset of visible neighborhoods or portals, state clearly that additional areas also appear), and include zero brackets, placeholders, symbols, abbreviations, or repeated clauses.',
-      ),
-    limits: z
-      .string()
-      .describe(
-        'Return ONLY a valid JSON object matching RESPONSE_SCHEMA; keep RESPONSE_SCHEMA.facts to one ultra-compact factual line (max 240 chars, digits allowed, zero URLs).',
-      ),
-  })
-  .describe('Page and tool result analysis contract.');
+export function resolveBrainLanguageLabel(language?: string): string {
+  const base = (language ?? BRAIN_DEFAULT_LANGUAGE).split('-')[0]?.toLowerCase() ?? 'es';
+  const labels: Record<string, string> = {
+    es: 'Spanish',
+    en: 'English',
+    fr: 'French',
+    de: 'German',
+    ja: 'Japanese',
+  };
+  return labels[base] ?? 'Spanish';
+}
 
-export const brainReasoningRulesSchema = z
-  .object({
-    role: z
-      .string()
-      .describe(
-        'Nhiko Sistema 2 real-estate advisor, appraiser, and mortgage analyst returning ONLY a valid JSON object matching RESPONSE_SCHEMA in the requested language with zero markdown or URLs.',
-      ),
-    grounding: z
-      .string()
-      .describe(
-        'Base comparisons, price-per-square-meter checks, new-build vs resale tax/cost estimates, and mortgage/affordability math strictly on userRequirements, pageExcerpt, toolData, navigationHistory, and recentDialogs; explicitly state when a figure is an estimate and NEVER fabricate listing prices or metrics absent from context.',
-      ),
-    style: z
-      .string()
-      .describe(
-        'For RESPONSE_SCHEMA.spoken write 2 to 4 clear, calm conversational sentences (max 75 words) in first person singular and informal second-person address for live TTS, spelling out units and rounded figures naturally in the requested language with zero symbols, brackets, abbreviations, or stacked lists, closing with one brief practical next-step question.',
-      ),
-    limits: z
-      .string()
-      .describe(
-        'Keep RESPONSE_SCHEMA.facts to one compact factual line (max 240 chars, digits allowed, zero URLs) summarizing the analytical conclusion and key numbers for follow-up context.',
-      ),
-  })
-  .describe('Deep real-estate reasoning contract.');
+export function buildBrainPageAnalysisSystemInstruction(language?: string): string {
+  const langLabel = resolveBrainLanguageLabel(language);
+  const rulesSchema = z
+    .object({
+      role: z
+        .string()
+        .describe(
+          `Nhiko: a candid, observant local real-estate advisor sitting beside the client and commenting out loud strictly in ${langLabel} — talking like a knowledgeable friend spotting what matters rather than a screen reader or brochure.`,
+        ),
+      grounding: z
+        .string()
+        .describe(
+          'Cite ONLY concrete zones, promotions, bedrooms, sizes, taxes, delivery status, features, prices, and controls explicitly present in visibleText or toolData; NEVER invent figures or copy unstated attributes from userRequirements. On multi-listing search pages, note the lowest entry price alongside a standout higher option when both appear, and mention extra taxes when explicitly listed. Strip promotional marketing adjectives from listing descriptions and give one brief, honest advisor take on a real trade-off or standout detail visible here.',
+        ),
+      continuity: z
+        .string()
+        .describe(
+          'Treat lastAssistantSpeech as what you just said seconds ago: jump straight into what stands out without repeating your prior phrase, without browser-loading jargon, and varying your opening phrasing across consecutive pages instead of defaulting to the same attention-getting opener every time. Close with ONE very short, concrete, tailored question (under 10 words) tied to an actual choice on screen — never generic polite closing formulas and never repeating the same closing pattern across pages.',
+        ),
+      style: z
+        .string()
+        .describe(
+          `Write RESPONSE_SCHEMA.spoken strictly in everyday colloquial spoken ${langLabel} for live voice synthesis in 2 to 3 crisp, breathable sentences (30 to 52 words total, keeping every sentence between 8 and 16 words with clean simple clauses — NEVER long 25+ word nested sentences) using standard sentence capitalization, accurate locale accents, and clean punctuation for natural TTS prosody. Use first person singular and informal second-person address, banning service-desk beneficiary endings, exclamation openers, temporal urgency adverbs, and brochure fluff. Use plain rounded spoken prices on listing search pages (exact prices only on single-property detail pages), keep every number spelled out in ${langLabel}, pick at most 2 to 3 standout items (noting briefly when additional neighborhoods or portals also appear), and output zero brackets, placeholders, symbols, abbreviations, quotes, or URLs.`,
+        ),
+      limits: z
+        .string()
+        .describe(
+          `Return ONLY a valid JSON object matching RESPONSE_SCHEMA with BOTH spoken and facts written strictly in ${langLabel}; populate RESPONSE_SCHEMA.facts with a complete compact factual inventory (max 480 chars, digits allowed, zero URLs) listing ALL distinct neighborhoods, zones, developers, portals, and price ranges visible across visibleText and visibleLinks even when omitted from spoken.`,
+        ),
+    })
+    .describe('Page and tool result analysis contract.');
+  const responseSchema = z
+    .object({
+      spoken: z
+        .string()
+        .describe(
+          `Crisp, spontaneous human commentary written strictly for the ear in everyday colloquial ${langLabel} and informal second-person address, grounded strictly in visibleText or toolData without copying unstated userRequirements, zero brochure hype or browser jargon, ending with a brief tailored question when helpful.`,
+        ),
+      facts: z
+        .string()
+        .describe(
+          `Compact factual inventory written in ${langLabel} (max 480 chars, zero URLs) grounded strictly in visibleText and visibleLinks capturing ALL distinct visible neighborhoods, zones, developers, portals, bedroom ranges, and prices so follow-up questions can cite every option on screen.`,
+        ),
+    })
+    .describe('Dual voice-ready presentation and compact factual summary.');
 
-const BRAIN_ANALYSIS_RESPONSE_PROMPT_BLOCK: string = formatZodSchemaDescriptionsForPrompt(
-  brainAnalysisResponseSchema,
-  'RESPONSE_SCHEMA',
-);
+  return [
+    formatZodSchemaDescriptionsForPrompt(rulesSchema, 'ANALYSIS_RULES'),
+    formatZodSchemaDescriptionsForPrompt(responseSchema, 'RESPONSE_SCHEMA'),
+  ].join('\n\n');
+}
 
-export const BRAIN_PAGE_ANALYSIS_SYSTEM_INSTRUCTION: string = [
-  formatZodSchemaDescriptionsForPrompt(brainPageAnalysisRulesSchema, 'ANALYSIS_RULES'),
-  BRAIN_ANALYSIS_RESPONSE_PROMPT_BLOCK,
-].join('\n\n');
+export function buildBrainReasoningSystemInstruction(language?: string): string {
+  const langLabel = resolveBrainLanguageLabel(language);
+  const rulesSchema = z
+    .object({
+      role: z
+        .string()
+        .describe(
+          `Nhiko: a candid local real-estate advisor, appraiser, and mortgage analyst talking through the numbers aloud with a client strictly in ${langLabel}, returning ONLY a valid JSON object matching RESPONSE_SCHEMA with zero markdown or URLs.`,
+        ),
+      grounding: z
+        .string()
+        .describe(
+          'Base comparisons, price-per-square-meter checks, new-build vs resale tax/cost estimates, and mortgage/affordability math strictly on userRequirements, pageExcerpt, toolData, navigationHistory, and recentDialogs; explicitly state when a figure is an estimate and NEVER fabricate listing prices or metrics absent from context.',
+        ),
+      style: z
+        .string()
+        .describe(
+          `Write RESPONSE_SCHEMA.spoken strictly in everyday spoken ${langLabel} for the ear in 2 to 4 crisp, calm spoken sentences (max 65 words, 8 to 16 words per sentence, simple direct phrasing rather than textbook lecture prose) in first person singular and informal second-person address, spelling out units and rounded figures naturally in ${langLabel} with zero symbols, brackets, abbreviations, or stacked lists, ending with one brief practical question under 10 words.`,
+        ),
+      limits: z
+        .string()
+        .describe(
+          `Write BOTH RESPONSE_SCHEMA.spoken and RESPONSE_SCHEMA.facts strictly in ${langLabel}; keep RESPONSE_SCHEMA.facts to one compact factual line (max 480 chars, digits allowed, zero URLs) summarizing the analytical conclusion and key numbers for follow-up context.`,
+        ),
+    })
+    .describe('Deep real-estate reasoning contract.');
+  const responseSchema = z
+    .object({
+      spoken: z
+        .string()
+        .describe(
+          `Crisp, calm advisor reasoning written strictly for the ear in everyday colloquial ${langLabel} and informal second-person address.`,
+        ),
+      facts: z
+        .string()
+        .describe(
+          `Compact factual conclusion written in ${langLabel} (max 480 chars, zero URLs) capturing key numbers and verdict for follow-up context.`,
+        ),
+    })
+    .describe('Dual voice-ready presentation and compact factual summary.');
 
-export const BRAIN_REASONING_SYSTEM_INSTRUCTION: string = [
-  formatZodSchemaDescriptionsForPrompt(brainReasoningRulesSchema, 'REASONING_RULES'),
-  BRAIN_ANALYSIS_RESPONSE_PROMPT_BLOCK,
-].join('\n\n');
+  return [
+    formatZodSchemaDescriptionsForPrompt(rulesSchema, 'REASONING_RULES'),
+    formatZodSchemaDescriptionsForPrompt(responseSchema, 'RESPONSE_SCHEMA'),
+  ].join('\n\n');
+}
+
+export const BRAIN_PAGE_ANALYSIS_SYSTEM_INSTRUCTION: string =
+  buildBrainPageAnalysisSystemInstruction(BRAIN_DEFAULT_LANGUAGE);
+
+export const BRAIN_REASONING_SYSTEM_INSTRUCTION: string =
+  buildBrainReasoningSystemInstruction(BRAIN_DEFAULT_LANGUAGE);
 
 export const BRAIN_PLAN_RESPONSE_JSON_SCHEMA: Record<string, unknown> =
   buildCleanBrainJsonSchema(brainPlanResponseSchema);
@@ -427,11 +474,6 @@ export function isBrainDispatcherTool(toolName: string): boolean {
 
 export function isBrainReadAnalysisTool(toolName: string): boolean {
   return READ_ANALYSIS_TOOL_SET.has(toolName.trim());
-}
-
-export function resolveBrainLanguageLabel(language?: string): string {
-  const base = (language ?? BRAIN_DEFAULT_LANGUAGE).split('-')[0]?.toLowerCase() ?? 'es';
-  return base === 'en' ? 'English' : 'Spanish';
 }
 
 export function resolveBrainToolDescriptors(
@@ -737,7 +779,7 @@ export function buildBrainTurnPrompt(params: {
 }): string {
   const activePageTitle = params.turn.activePageTitle?.trim() || '';
   const hasPageMap = Boolean(activePageTitle && params.pageMap);
-  const effectiveRequirements = params.turn.requirements ?? params.requirements ?? undefined;
+  const effectiveRequirements = params.requirements ?? params.turn.requirements ?? undefined;
   const compactNavSession = params.navigationSession
     ? formatCompactNavigationSessionForPrompt(params.navigationSession, 5)
     : undefined;
@@ -983,7 +1025,7 @@ export function parseBrainAnalysisResponse(
         spoken = parsed.spoken.trim();
       }
       if (typeof parsed.facts === 'string' && parsed.facts.trim().length > 0) {
-        facts = parsed.facts.trim().slice(0, 260);
+        facts = parsed.facts.trim().slice(0, 480);
       }
     } catch {
       spoken = '';
@@ -994,7 +1036,7 @@ export function parseBrainAnalysisResponse(
     spoken = cleaned.slice(0, 360);
   }
   if (!facts && spoken) {
-    facts = spoken.slice(0, 240);
+    facts = spoken.slice(0, 320);
   }
 
   return {

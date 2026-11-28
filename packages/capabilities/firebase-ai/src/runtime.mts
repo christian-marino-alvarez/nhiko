@@ -18,6 +18,7 @@ import {
 import {
   DEFAULT_APP_CHECK_TOKEN_TTL_MS,
   DEFAULT_FIREBASE_APP_NAME,
+  DEFAULT_FIREBASE_STREAM_START_TIMEOUT_MS,
   FirebaseAiAppCheckMode,
   FirebaseAiBackendKind,
   FirebaseAiInferenceMode,
@@ -507,10 +508,32 @@ export async function executeFirebaseStream(
 
   const model = getGenerativeModel(state.ai, modelParams);
   const contents = buildContentsFromPrompt(payload.prompt, payload.history, payload.imageDataUrl);
-  const streamResult = await model.generateContentStream(
-    { contents },
-    { signal: abortController.signal },
-  );
+  let streamStartTimer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    streamStartTimer = setTimeout(() => {
+      abortController.abort();
+      reject(
+        new Error(
+          `Firebase AI stream start timed out after ${DEFAULT_FIREBASE_STREAM_START_TIMEOUT_MS}ms (${chosenModel})`,
+        ),
+      );
+    }, DEFAULT_FIREBASE_STREAM_START_TIMEOUT_MS);
+  });
+
+  let streamResult: Awaited<ReturnType<typeof model.generateContentStream>>;
+  try {
+    streamResult = await Promise.race([
+      model.generateContentStream({ contents }, { signal: abortController.signal }),
+      timeoutPromise,
+    ]);
+  } catch (error) {
+    state.activeAbortControllers.delete(streamId);
+    throw error;
+  } finally {
+    if (streamStartTimer) {
+      clearTimeout(streamStartTimer);
+    }
+  }
 
   const stream = createFirebaseTextReadableStream(
     streamResult.stream,

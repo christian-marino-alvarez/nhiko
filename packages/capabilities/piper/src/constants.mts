@@ -160,7 +160,7 @@ export const LOCALE_TEXT_RULES: Readonly<Record<string, LocaleTextRules>> = {
       [/([¡¿])\s+/g, '$1'],
     ],
     trailingIncompletePattern:
-      /\b(?:el|la|los|las|un|una|unos|unas|de|del|al|con|en|por|para|que|y|e|o|u|a|su|sus|mi|mis|entre|hasta|desde|sobre|sin|más|menos|\d+(?:[.,]\d+)?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|veinte|treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa|cien|ciento|mil)\s*$/iu,
+      /(?:\b(?:el|la|los|las|lo|le|les|me|te|se|nos|os|un|una|unos|unas|de|del|al|con|en|por|para|que|y|e|o|u|a|su|sus|mi|mis|tu|tus|nuestro|nuestra|nuestros|nuestras|vuestro|vuestra|vuestros|vuestras|este|esta|estos|estas|ese|esa|esos|esas|aquel|aquella|aquellos|aquellas|muy|tan|entre|hasta|desde|sobre|sin|más|menos|\d+(?:[.,]\d+)?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|veinte|treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa|cien|ciento|mil)\s*)+$/iu,
   },
   en: {
     lang: 'en',

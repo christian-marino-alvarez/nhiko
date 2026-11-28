@@ -7,6 +7,7 @@ export const DEFAULT_FIREBASE_FAST_MODEL = 'gemini-3.5-flash-lite';
 export const DEFAULT_FIREBASE_AI_LANGUAGE = 'es';
 export const DEFAULT_FIREBASE_AI_TEMPERATURE = 0;
 export const DEFAULT_FIREBASE_AI_MAX_OUTPUT_TOKENS = 1024;
+export const DEFAULT_FIREBASE_STREAM_START_TIMEOUT_MS = 8000;
 export const DEFAULT_APP_CHECK_TOKEN_TTL_MS = 3600000;
 
 export const SUPPORTED_FIREBASE_AI_LANGUAGES = ['de', 'en', 'es', 'fr', 'ja'] as const;

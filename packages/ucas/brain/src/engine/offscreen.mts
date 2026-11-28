@@ -65,8 +65,6 @@ import {
 } from '../constants.mjs';
 import {
   BRAIN_ANALYSIS_RESPONSE_JSON_SCHEMA,
-  BRAIN_PAGE_ANALYSIS_SYSTEM_INSTRUCTION,
-  BRAIN_REASONING_SYSTEM_INSTRUCTION,
   brainCancelPayloadSchema,
   brainCompletedResultSchema,
   brainFailedResultSchema,
@@ -75,7 +73,9 @@ import {
   brainTurnPayloadSchema,
   buildBrainAutoPageSummaryPrompt,
   buildBrainFollowupSystemInstruction,
+  buildBrainPageAnalysisSystemInstruction,
   buildBrainReasoningPrompt,
+  buildBrainReasoningSystemInstruction,
   buildBrainSystemInstruction,
   buildBrainToolAnalysisPrompt,
   buildBrainTurnPrompt,
@@ -696,17 +696,46 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
   }
 
   private extractRequirementsFromResult(
-    result: Record<string, unknown> | undefined,
+    completed: DispatcherCompletedResult,
+    isSkipped: boolean,
   ): Record<string, unknown> | undefined {
+    const result = completed.result;
     const resultData = result?.data as { requirements?: Record<string, unknown> } | undefined;
     const candidate =
       resultData?.requirements ?? (result?.requirements as Record<string, unknown> | undefined);
-    return candidate &&
+    let resolved: Record<string, unknown> | undefined;
+
+    if (
+      candidate &&
       typeof candidate === 'object' &&
       !Array.isArray(candidate) &&
       Object.keys(candidate).length > 0
-      ? candidate
-      : undefined;
+    ) {
+      resolved = candidate;
+    } else if (
+      completed.tool === 'save_requirements' &&
+      !isSkipped &&
+      completed.args &&
+      typeof completed.args === 'object' &&
+      !Array.isArray(completed.args) &&
+      Object.keys(completed.args).length > 0
+    ) {
+      const { replace, ...definedArgs } = completed.args;
+      const base = this.body?.latestRequirements ?? {};
+      const next: Record<string, unknown> = { ...base };
+      for (const [key, value] of Object.entries(definedArgs)) {
+        if (value !== undefined && value !== null) {
+          if (Array.isArray(value) && !replace && Array.isArray(base[key])) {
+            next[key] = Array.from(new Set([...(base[key] as unknown[]), ...value]));
+          } else {
+            next[key] = value;
+          }
+        }
+      }
+      resolved = Object.keys(next).length > 0 ? next : undefined;
+    }
+
+    return resolved;
   }
 
   private buildPageReadDedupPatch(tool: string): Partial<BrainBody> {
@@ -747,13 +776,14 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       activeTurn?.activePageTitle?.trim() ||
         (this.body?.navigationSession?.history?.length ?? 0) > 0,
     );
+    const isOnSerp = isBrainSerpUrl(this.body?.pageMap?.url);
+    const canTriggerInitialSearch = !hasNavigatedYet && !isSkipped;
     return Boolean(
       tool === 'save_requirements' &&
-        !isSkipped &&
         remainingCount === 0 &&
         activeTurn &&
         !this.body?.turnPlanFollowupDone &&
-        !hasNavigatedYet &&
+        (canTriggerInitialSearch || isOnSerp) &&
         hasZoneInRequirements,
     );
   }
@@ -821,12 +851,12 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     if (completed) {
       const activeTurn = this.body?.activeTurn;
       const remainingActions = [...(this.body?.pendingActions ?? [])];
-      const updatedRequirements = this.extractRequirementsFromResult(completed.result);
+      const isSkipped = Boolean(completed.result?.skipped);
+      const updatedRequirements = this.extractRequirementsFromResult(completed, isSkipped);
       const requirementsPatch: Partial<BrainBody> = updatedRequirements
         ? { latestRequirements: updatedRequirements }
         : {};
       const effectiveRequirements = updatedRequirements ?? this.body?.latestRequirements;
-      const isSkipped = Boolean(completed.result?.skipped);
       const clickTrackingPatch = this.buildPageClickTrackingPatch(completed, isSkipped);
       let patch: Partial<BrainBody>;
 
@@ -854,7 +884,9 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
         patch = {
           ...requirementsPatch,
           ...this.buildStartTurnFollowupPatch(activeTurn, effectiveRequirements ?? null),
-          ...this.buildDispatcherCompletedResultPatch(completed, completed.tool),
+          ...(!isSkipped
+            ? this.buildDispatcherCompletedResultPatch(completed, completed.tool)
+            : {}),
         };
       } else if (activeTurn?.reasoning && !isSkipped) {
         patch = {
@@ -1291,7 +1323,7 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       pendingLlmInferPayload: {
         prompt,
         intent: LlmIntent.CONVERSATIONAL,
-        systemInstruction: BRAIN_PAGE_ANALYSIS_SYSTEM_INSTRUCTION,
+        systemInstruction: buildBrainPageAnalysisSystemInstruction(lang),
         language: lang,
         responseConstraint: BRAIN_ANALYSIS_RESPONSE_JSON_SCHEMA,
         useFreshClone: true,
@@ -1340,8 +1372,8 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
         prompt,
         intent: params.useReasoningModel ? LlmIntent.REASONING : LlmIntent.CONVERSATIONAL,
         systemInstruction: params.useReasoningModel
-          ? BRAIN_REASONING_SYSTEM_INSTRUCTION
-          : BRAIN_PAGE_ANALYSIS_SYSTEM_INSTRUCTION,
+          ? buildBrainReasoningSystemInstruction(params.language)
+          : buildBrainPageAnalysisSystemInstruction(params.language),
         language: params.language,
         responseConstraint: BRAIN_ANALYSIS_RESPONSE_JSON_SCHEMA,
         useFreshClone: true,
@@ -1382,7 +1414,7 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       pendingLlmInferPayload: {
         prompt,
         intent: LlmIntent.REASONING,
-        systemInstruction: BRAIN_REASONING_SYSTEM_INSTRUCTION,
+        systemInstruction: buildBrainReasoningSystemInstruction(lang),
         language: lang,
         responseConstraint: BRAIN_ANALYSIS_RESPONSE_JSON_SCHEMA,
         useFreshClone: true,

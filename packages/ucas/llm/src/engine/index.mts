@@ -1701,6 +1701,7 @@ export class LlmUca extends Uca<LlmBody> {
           message: payload?.message ?? 'Unknown Prompt API error',
           code: payload?.code ?? 'PROMPT_API_ERROR',
         },
+        errorEventId: (this.body?.errorEventId ?? 0) + 1,
         status: LlmStatus.ERROR,
       });
     }
@@ -1849,6 +1850,7 @@ export class LlmUca extends Uca<LlmBody> {
                 message: payload?.message ?? 'Unknown Firebase AI configuration error',
                 code: payload?.code ?? 'FIREBASE_AI_ERROR',
               },
+              errorEventId: (this.body?.errorEventId ?? 0) + 1,
               status: LlmStatus.ERROR,
             }
           : {}),
@@ -1858,7 +1860,10 @@ export class LlmUca extends Uca<LlmBody> {
       isInferError &&
       Boolean(this.body?.pendingInferPayload)
     ) {
-      console.warn('[LlmUca] ⚠️ Firebase AI infer falló; fallback automático a Prompt API local:', payload);
+      console.warn(
+        `[LlmUca] ⚠️ Firebase AI infer falló (${payload?.code ?? 'ERROR'}: ${payload?.message ?? 'unknown'}); fallback automático a Prompt API local:`,
+        payload,
+      );
       patch = {
         resolvedDriver: LlmDriver.PROMPT_API,
         resolvedProvider: LlmProvider.LOCAL,
@@ -1872,7 +1877,10 @@ export class LlmUca extends Uca<LlmBody> {
       Boolean(this.body?.lastPrompt?.trim()) &&
       !this.body?.activeStreamAccumulated
     ) {
-      console.warn('[LlmUca] ⚠️ Firebase AI stream falló; fallback automático a Prompt API local:', payload);
+      console.warn(
+        `[LlmUca] ⚠️ Firebase AI stream falló (${payload?.code ?? 'ERROR'}: ${payload?.message ?? 'unknown'}); fallback automático a Prompt API local:`,
+        payload,
+      );
       const hasSession = Boolean(this.body?.hasActiveSession);
       const needsSession = !hasSession && !this.body?.isCreatingSession;
       patch = {
@@ -1898,6 +1906,9 @@ export class LlmUca extends Uca<LlmBody> {
             }),
       };
     } else {
+      console.warn(
+        `[LlmUca][${this.resolveOwnerTag()}] ❌ Firebase AI ${operation} error (${payload?.code ?? 'ERROR'}): ${payload?.message ?? 'Unknown Firebase AI error'}`,
+      );
       patch = {
         pendingFirebaseOperation: null,
         isCreatingSession: false,
@@ -1907,6 +1918,7 @@ export class LlmUca extends Uca<LlmBody> {
           message: payload?.message ?? 'Unknown Firebase AI error',
           code: payload?.code ?? 'FIREBASE_AI_ERROR',
         },
+        errorEventId: (this.body?.errorEventId ?? 0) + 1,
         status: LlmStatus.ERROR,
       };
     }
@@ -2091,6 +2103,19 @@ export class LlmUca extends Uca<LlmBody> {
     }
   }
 
+  private resolveFirebaseModel(intent?: LlmIntentValue): string | undefined {
+    const usesFastModel =
+      intent === LlmIntent.TOOLING ||
+      intent === LlmIntent.FAST ||
+      intent === LlmIntent.CONVERSATIONAL;
+    const resolved =
+      this.body?.model ??
+      (usesFastModel
+        ? (getFirebaseBuildConfig()?.fastModel ?? DEFAULT_FIREBASE_FAST_MODEL)
+        : undefined);
+    return resolved;
+  }
+
   @onDispositionChanged<number>('firebaseInferExecutionId')
   private onFirebaseInferExecutionIdChanged(executionId?: number): void {
     const payload = this.body?.pendingInferPayload;
@@ -2110,12 +2135,7 @@ export class LlmUca extends Uca<LlmBody> {
         payload.thinkingLevel ?? this.body?.thinkingLevel ?? profile.thinkingLevel;
       const maxOutputTokens = payload.maxTokens ?? profile.maxTokens;
       const language = payload.language ?? this.body?.language;
-
-      const selectedModel =
-        this.body?.model ??
-        (effectiveIntent === LlmIntent.TOOLING || effectiveIntent === LlmIntent.FAST
-          ? (getFirebaseBuildConfig()?.fastModel ?? DEFAULT_FIREBASE_FAST_MODEL)
-          : undefined);
+      const selectedModel = this.resolveFirebaseModel(effectiveIntent);
 
       const ownerTag = this.resolveOwnerTag();
       const historyBlock =
@@ -2158,10 +2178,12 @@ export class LlmUca extends Uca<LlmBody> {
   private onFirebaseStreamExecutionIdChanged(executionId?: number): void {
     const prompt = this.body?.lastPrompt;
     if (executionId && prompt) {
-      const profile = this.resolveIntentParameters(this.body?.lastIntent);
+      const effectiveIntent = this.body?.lastIntent;
+      const profile = this.resolveIntentParameters(effectiveIntent);
       const effectiveTemperature = this.body?.temperature ?? profile.temperature;
       const effectiveTopK = this.body?.topK ?? profile.topK;
       const effectiveThinkingLevel = this.body?.thinkingLevel ?? profile.thinkingLevel;
+      const selectedModel = this.resolveFirebaseModel(effectiveIntent);
       const history = this.toFirebaseHistory(
         this.body?.cloudHistory?.length ? this.body.cloudHistory : this.body?.initialPrompts,
       );
@@ -2171,14 +2193,14 @@ export class LlmUca extends Uca<LlmBody> {
           ? `\n[HISTORY]:\n${history.map((turn) => `${turn.role}: ${turn.content}`).join('\n')}`
           : '';
       console.info(
-        `[LlmUca][${ownerTag}] 📝 STREAM PROMPT (firebase-ai | executionId=${executionId} | model=${this.body?.model ?? 'default'} | intent=${this.body?.lastIntent ?? 'auto'} | thinking=${effectiveThinkingLevel ?? 'default'} | history=${history?.length ?? 0}):${historyBlock}\n[PROMPT]:\n${prompt}`,
+        `[LlmUca][${ownerTag}] 📝 STREAM PROMPT (firebase-ai | executionId=${executionId} | model=${selectedModel ?? 'default'} | intent=${effectiveIntent ?? 'auto'} | thinking=${effectiveThinkingLevel ?? 'default'} | history=${history?.length ?? 0}):${historyBlock}\n[PROMPT]:\n${prompt}`,
       );
       this.pulse(FirebaseAiSignalType.STREAM, {
         prompt,
         ...(this.body?.systemInstruction ? { systemInstruction: this.body.systemInstruction } : {}),
         ...(history ? { history } : {}),
-        ...(this.body?.model ? { model: this.body.model } : {}),
-        mode: this.resolveFirebaseMode(this.body?.lastIntent, false),
+        ...(selectedModel ? { model: selectedModel } : {}),
+        mode: this.resolveFirebaseMode(effectiveIntent, false),
         ...(effectiveTemperature !== undefined ? { temperature: effectiveTemperature } : {}),
         ...(effectiveTopK !== undefined ? { topK: effectiveTopK } : {}),
         ...(effectiveThinkingLevel ? { thinkingLevel: effectiveThinkingLevel } : {}),
@@ -2268,13 +2290,16 @@ export class LlmUca extends Uca<LlmBody> {
     });
   }
 
-  @onDispositionPresent<LlmErrorDetail>('lastError')
-  private onLastError(error: LlmErrorDetail): void {
-    this.pulse(SignalType.ERROR, {
-      operation: error.operation,
-      message: error.message,
-      code: error.code,
-    });
+  @onDispositionChanged<number>('errorEventId')
+  private onErrorEventIdChanged(eventId?: number): void {
+    const error = this.body?.lastError;
+    if (eventId && error) {
+      this.pulse(SignalType.ERROR, {
+        operation: error.operation,
+        message: error.message,
+        code: error.code,
+      });
+    }
   }
 
   @onDispositionChanged<LlmStatusValue>('status')

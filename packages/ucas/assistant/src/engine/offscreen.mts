@@ -588,8 +588,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   private buildExploreTurnDirective(hasNavigated: boolean): string {
     const directive = !hasNavigated
-      ? 'If <user> gives a zone and housing goal, asks to search or open a site, or agrees to your prior offer: say naturally in ONE brief human sentence that you are pulling up those listings now, with varied everyday wording, no exclamation opener, no repeated numbers, and no question mark. Otherwise ask casually for the missing zone or housing goal. Set reasoning to true only for deep comparison, valuation, or mortgage math.'
-      : 'If <user> asks to search, updates criteria for a new search, opens a portal or listing, clicks, filters, or inspects the page, or agrees to your prior offer: say naturally in ONE brief human sentence that you are on it now, with varied everyday wording, no exclamation opener, no recapped price/room numbers, and no question mark. Otherwise answer like a sharp, warm real-estate advisor grounded in ALL concrete facts in [PAGE_LOADED_SUMMARY] or [TOOL_EXECUTION_SUCCESS] (remember <user> is live speech without question marks and may have phonetic slips). Set reasoning to true only for deep comparison, valuation, or mortgage math.';
+      ? 'If <user> gives a zone and housing goal, asks to search or open a site, or agrees to your prior offer: reply in ONE warm, natural spoken sentence (8 to 15 words) smoothly acknowledging their request and signaling you are looking it up, following ASSISTANT_RULES.language and ASSISTANT_RULES.style (everyday colloquial speech, zero service-desk beneficiary endings, zero temporal urgency adverbs, zero exclamation openers, no repeated numbers or criteria, and no question mark). Otherwise ask casually and warmly in one natural sentence for the missing zone or housing goal. Set reasoning to true only for deep comparison, valuation, or mortgage math.'
+      : 'If <user> asks to search, rules out options and asks for alternatives, updates criteria for a new search, opens a portal or listing, clicks, filters, or inspects the page, or agrees to your prior offer: reply in ONE warm, natural spoken sentence (8 to 16 words) smoothly acknowledging what they asked or ruled out and signaling you are handling it, following ASSISTANT_RULES.language and ASSISTANT_RULES.style (everyday colloquial speech, zero service-desk beneficiary endings, zero temporal urgency adverbs, zero exclamation openers, no recapped price/room numbers, and no question mark). Otherwise answer warmly and candidly like a trusted local advisor synthesizing ALL relevant developers, portals, zones, and figures visible across Facts and Links in [PAGE_LOADED_SUMMARY] or [TOOL_EXECUTION_SUCCESS] in 1 to 2 natural spoken sentences, closing with one brief tailored follow-up question when helpful (remember <user> is live speech without question marks and may have phonetic slips). Set reasoning to true only for deep comparison, valuation, or mortgage math.';
     return `<directive>\n${directive}\n</directive>`;
   }
 
@@ -717,12 +717,17 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         const queuedBrainContent = this.formatQueuedBrainContent(
           this.body?.pendingBrainQueue ?? [],
         );
+        const shouldCancelInFlightVoice =
+          this.body?.status === 'thinking' || this.body?.status === 'speaking';
         this.updateDisposition({
           status: 'thinking',
           isUserSpeaking: false,
           interrupted: false,
           pendingBrainQueue: [],
           pendingBargeInAppendContent: null,
+          ...(shouldCancelInFlightVoice
+            ? { voiceStopRequestId: (this.body?.voiceStopRequestId ?? 0) + 1 }
+            : {}),
           ...(isExploring && queuedBrainContent.length > 0
             ? {
                 pendingAppendPayload: { content: queuedBrainContent, role: 'user' as const },
@@ -1220,7 +1225,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         patch: {
           ...this.buildClearNavSyncPatch('drained-after-speech'),
           activeExpectIntent: false,
-          thoughtPrompt: `${this.formatTurnContext()}\n##\n<directive>\nApply ASSISTANT_RULES.continuity. Briefly inform the user in natural Spanish (first person singular) about the latest navigation update and ask how they want to continue.\n</directive>`,
+          thoughtPrompt: `${this.formatTurnContext()}\n##\n<directive>\nFollow ASSISTANT_RULES.continuity, ASSISTANT_RULES.language, and ASSISTANT_RULES.style. React casually in 1 to 2 short spoken sentences to what just opened, without browser-loading jargon, and close with one brief tailored question.\n</directive>`,
           thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
         },
       };
@@ -1416,7 +1421,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const recordedTurnPatch = this.buildRecordedTurnPatch('assistant', spokenText, {
       activeContext: {
         ...(latestPageTitle ? { pageTitle: latestPageTitle } : {}),
-        ...(latestPageFacts ? { pageFacts: latestPageFacts.slice(0, 260) } : {}),
+        ...(latestPageFacts ? { pageFacts: latestPageFacts.slice(0, 480) } : {}),
         openQuestion: spokenText.includes('?') ? spokenText : '',
       },
     });
@@ -1458,14 +1463,14 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     if (isPostSpeechContinuation) {
       directive =
         hasPageSummary && hasToolOrSaved
-          ? 'You just finished speaking and both the requested data and the loaded page summary arrived. Connect smoothly from what you just said without repeating it or apologizing, present ONLY the concrete stated findings from [PAGE_LOADED_SUMMARY], [TOOL_EXECUTION_SUCCESS], and [SAVED_USER_DATA] following ASSISTANT_RULES.continuity, ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits (omit any missing figure, zero placeholders or brackets), and ask how to continue.'
+          ? 'Connect casually from what you just said without repeating it, apologizing, or mentioning browser loading; share ONLY the concrete stated findings from [PAGE_LOADED_SUMMARY], [TOOL_EXECUTION_SUCCESS], and [SAVED_USER_DATA] in 2 to 3 crisp spoken sentences following ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits (omit missing figures, zero placeholders or brackets), ending with one very short concrete question.'
           : hasPageSummary
-            ? 'You just finished speaking and the new page finished loading. Connect smoothly from what you just said without repeating it or apologizing, present ONLY the concrete stated findings from [PAGE_LOADED_SUMMARY] following ASSISTANT_RULES.continuity, ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits (omit any missing figure, zero placeholders or brackets), and ask how to continue.'
-            : 'You just finished speaking and the requested data arrived. Connect smoothly from what you just said without repeating it or apologizing, and present ONLY the concrete stated findings from [TOOL_EXECUTION_SUCCESS] or [SAVED_USER_DATA] following ASSISTANT_RULES.continuity, ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits (omit any missing figure, zero placeholders or brackets).';
+            ? 'Connect casually from what you just said without repeating it, apologizing, or mentioning browser loading; share ONLY the concrete stated findings from [PAGE_LOADED_SUMMARY] in 2 to 3 crisp spoken sentences following ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits (omit missing figures, zero placeholders or brackets), ending with one very short concrete question.'
+            : 'Connect casually from what you just said without repeating it or apologizing; share ONLY the concrete stated findings from [TOOL_EXECUTION_SUCCESS] or [SAVED_USER_DATA] in 1 to 2 crisp spoken sentences following ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits (omit missing figures, zero placeholders or brackets).';
     } else {
       directive = hasPageSummary
-        ? 'The new page has finished loading. Present ONLY the concrete stated findings from [PAGE_LOADED_SUMMARY] following ASSISTANT_RULES.continuity, ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits (omit any missing figure, zero placeholders or brackets), and ask how to continue.'
-        : 'Present ONLY the concrete stated findings from [TOOL_EXECUTION_SUCCESS] or [SAVED_USER_DATA] directly following ASSISTANT_RULES.continuity, ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits (omit any missing figure, zero placeholders or brackets).';
+        ? 'React casually to what is on screen without browser-loading jargon; share ONLY the concrete stated findings from [PAGE_LOADED_SUMMARY] in 2 to 3 crisp spoken sentences following ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits (omit missing figures, zero placeholders or brackets), ending with one very short concrete question.'
+        : 'Share ONLY the concrete stated findings from [TOOL_EXECUTION_SUCCESS] or [SAVED_USER_DATA] directly in 1 to 2 crisp spoken sentences following ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits (omit missing figures, zero placeholders or brackets).';
     }
 
     return this.buildContextPrefixedPrompt(
@@ -1583,7 +1588,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
             assistantSession: this.resolveUpdatedAssistantSession({
               activeContext: {
                 ...(this.body?.activePageTitle ? { pageTitle: this.body.activePageTitle } : {}),
-                pageFacts: summary.slice(0, 260),
+                pageFacts: summary.slice(0, 480),
               },
             }),
           }
@@ -1623,7 +1628,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const pageLinks = Array.isArray(rawControls?.links)
       ? rawControls.links
           .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-          .slice(0, 6)
+          .slice(0, 8)
       : [];
 
     const lines = [
@@ -1678,7 +1683,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           assistantSession: this.resolveUpdatedAssistantSession({
             activeContext: {
               ...(pageTitle ? { pageTitle } : {}),
-              pageFacts: (facts || spokenSummary).slice(0, 260),
+              pageFacts: (facts || spokenSummary).slice(0, 480),
             },
           }),
         },
@@ -2153,6 +2158,13 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   @onDispositionEqual('interrupted', true)
   private onDispositionInterrupted(): void {
     this.pulse(VoiceSignalType.STOP, {});
+  }
+
+  @onDispositionChanged<number>('voiceStopRequestId')
+  private onVoiceStopRequestIdChanged(requestId?: number): void {
+    if (requestId) {
+      this.pulse(VoiceSignalType.STOP, {});
+    }
   }
 
   @onDispositionEqual('interrupted', true)

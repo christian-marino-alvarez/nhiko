@@ -317,6 +317,26 @@ export function resolveInferenceMode(
 }
 
 /**
+ * Clamps requested ThinkingLevel to levels supported by the target Gemini 3.x model
+ * (non-lite models such as gemini-3.8-flash support LOW/MEDIUM/HIGH and reject MINIMAL with 400).
+ */
+export function resolveModelThinkingLevel(
+  selectedModel: string,
+  requestedLevel?: FirebaseAiInferPayload['thinkingLevel'],
+): ThinkingLevel | undefined {
+  let resolved: ThinkingLevel | undefined;
+
+  if (requestedLevel) {
+    const isLiteModel = /flash-lite/i.test(selectedModel);
+    const effectiveKey =
+      requestedLevel === 'MINIMAL' && !isLiteModel ? 'LOW' : requestedLevel;
+    resolved = ThinkingLevel[effectiveKey];
+  }
+
+  return resolved;
+}
+
+/**
  * Builds valid HybridParams or ModelParams respecting Firebase AI rules so hybrid keys
  * are cleanly isolated inside onDeviceParams and inCloudParams.
  */
@@ -328,13 +348,16 @@ export function buildGenerativeModelParams(options: {
   defaultLanguage?: string;
   backend?: string;
 }): HybridParams | ModelParams {
-  const { payload, defaultModel, fastModel, defaultMode, defaultLanguage, backend } = options;
+  const { payload, defaultModel, fastModel, defaultMode, defaultLanguage } = options;
   const hasTools = Boolean(payload.tools && payload.tools.length > 0);
   const selectedModel = payload.model ?? (hasTools ? fastModel : defaultModel) ?? DEFAULT_FIREBASE_CLOUD_MODEL;
   const mode = resolveInferenceMode(payload.mode, defaultMode);
   const language = normalizeFirebaseLanguage(payload.language ?? defaultLanguage);
 
   const isGemini3Model = /^gemini-3/i.test(selectedModel);
+  const resolvedThinkingLevel = isGemini3Model
+    ? resolveModelThinkingLevel(selectedModel, payload.thinkingLevel)
+    : undefined;
   const generationConfig: GenerationConfig = {
     maxOutputTokens: payload.maxOutputTokens ?? DEFAULT_FIREBASE_AI_MAX_OUTPUT_TOKENS,
   };
@@ -346,9 +369,9 @@ export function buildGenerativeModelParams(options: {
     if (payload.topP !== undefined) {
       generationConfig.topP = payload.topP;
     }
-  } else if (payload.thinkingLevel) {
+  } else if (resolvedThinkingLevel) {
     generationConfig.thinkingConfig = {
-      thinkingLevel: ThinkingLevel[payload.thinkingLevel],
+      thinkingLevel: resolvedThinkingLevel,
     };
   }
   if (!hasTools && payload.responseJsonSchema) {

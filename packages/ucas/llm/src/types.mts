@@ -141,6 +141,7 @@ export interface LlmBody {
   activeStreamAccumulated?: string;
   tokenUsage?: LlmTokenUsage;
   lastError?: LlmErrorDetail;
+  errorEventId?: number;
   hasActiveSession?: boolean;
   isCreatingSession?: boolean;
   isolatedBridge?: boolean;

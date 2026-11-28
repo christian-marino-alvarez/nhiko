@@ -82,7 +82,7 @@ export const LLM_INTENT_PARAMETER_PROFILES: Readonly<Record<LlmIntent, LlmIntent
     temperature: 0.72,
     topK: 32,
     thinkingLevel: LlmThinkingLevel.MINIMAL,
-    maxTokens: 420,
+    maxTokens: 512,
   },
   [LlmIntent.FAST]: {
     temperature: 0.2,

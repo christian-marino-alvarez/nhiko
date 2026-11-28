@@ -34,6 +34,8 @@ import {
   STT_WATCHDOG_SPEECH_MS,
   STT_WATCHDOG_MIN_UTTERANCE_MS,
   STT_WATCHDOG_COOLDOWN_MS,
+  HESITATION_FILLER_HOLD_MS,
+  PURE_HESITATION_FILLER_PATTERN,
 } from './constants.mjs';
 import {
   hearingStartPayloadSchema,
@@ -78,6 +80,11 @@ const normalizeWord = (text: string): string =>
     .trim();
 
 const splitWords = (text: string): string[] => text.trim().split(/\s+/).filter(Boolean);
+
+export const isPureHesitationFiller = (text: string): boolean => {
+  const normalized = normalizeWord(text);
+  return normalized.length > 0 && PURE_HESITATION_FILLER_PATTERN.test(normalized);
+};
 
 /**
  * Defensa en profundidad léxica y posicional sobre segmentos de Web Speech:
@@ -426,12 +433,16 @@ class TurnAccumulatorTransformer implements Transformer<CleanSegmentEvent, Trans
       this.physicalHoldStartedAt = 0;
       const candidate = this.composeCandidate();
       const words = splitWords(candidate);
+      const isPureFiller = isPureHesitationFiller(candidate);
       if (this.deferredSealPending && candidate.length > 0) {
         this.deferredSealPending = false;
         this.clearSilenceTimer();
         this.silenceTimerStartTime = Date.now();
-        this.silenceTimer = setTimeout(() => this.sealTurn(), 220);
-      } else if (words.length > 0 && words.length <= 2 && this.silenceTimer) {
+        this.silenceTimer = setTimeout(
+          () => this.sealTurn(),
+          isPureFiller ? HESITATION_FILLER_HOLD_MS : 220,
+        );
+      } else if (words.length > 0 && words.length <= 2 && this.silenceTimer && !isPureFiller) {
         // En respuestas breves ("sí", "no", "vale", "adelante"), acelerar sellado a 400ms tras silencio físico
         this.clearSilenceTimer();
         this.silenceTimerStartTime = Date.now();
@@ -568,13 +579,19 @@ class TurnAccumulatorTransformer implements Transformer<CleanSegmentEvent, Trans
       this.options.onAnalyze(candidate, isAcousticFinal);
     }
     const words = splitWords(candidate);
-    const isBriefUtterance = words.length > 0 && words.length <= 2 && !this.isPhysicalSpeechActive;
-    const baseDebounce = isBriefUtterance
-      ? 450
-      : isAcousticFinal
-        ? 850
-        : 1800;
-    const debounceMs = this.pendingDebounceMs ?? baseDebounce;
+    const isPureFiller = isPureHesitationFiller(candidate);
+    const isBriefUtterance =
+      words.length > 0 && words.length <= 2 && !this.isPhysicalSpeechActive && !isPureFiller;
+    const baseDebounce = isPureFiller
+      ? HESITATION_FILLER_HOLD_MS
+      : isBriefUtterance
+        ? 450
+        : isAcousticFinal
+          ? 850
+          : 1800;
+    const debounceMs = isPureFiller
+      ? Math.max(this.pendingDebounceMs ?? HESITATION_FILLER_HOLD_MS, HESITATION_FILLER_HOLD_MS)
+      : (this.pendingDebounceMs ?? baseDebounce);
     this.silenceTimerStartTime = Date.now();
     this.silenceTimer = setTimeout(() => this.sealTurn(), debounceMs);
   }
@@ -596,7 +613,9 @@ class TurnAccumulatorTransformer implements Transformer<CleanSegmentEvent, Trans
         this.deferredSealPending = false;
         if (candidate.length > 0) {
           const letterCount = candidate.replace(/[^\p{L}]/gu, '').length;
-          const hasMeaningfulContent = /\p{N}/u.test(candidate) || letterCount >= 2;
+          const isPureFiller = isPureHesitationFiller(candidate);
+          const hasMeaningfulContent =
+            (/\p{N}/u.test(candidate) || letterCount >= 2) && !isPureFiller;
           if (hasMeaningfulContent) {
             console.log(
               `[HearingUca] ⚡ Silencio conversacional confirmado. Sellando turno (${candidate.length} caracteres)...`
@@ -615,6 +634,11 @@ class TurnAccumulatorTransformer implements Transformer<CleanSegmentEvent, Trans
             this.promotedWords = [];
             this.options.onTurnSealed(candidate);
           } else {
+            if (isPureFiller) {
+              console.log(
+                `[HearingUca] 🔇 Descartando muletilla aislada de vacilación: "${candidate}"`
+              );
+            }
             this.accumulated = '';
             this.preview = '';
             this.promotedWords = [];
