@@ -127,17 +127,106 @@ export function pageClickScript(args: PageClickScriptArgs): ClickedResult {
   const targetIndex = args.index >= 0 ? args.index : 0;
   let target: HTMLElement | null = null;
 
+  const isGoogleUtilityElement = (el: Element): boolean => {
+    const anchor = el.tagName === 'A' ? (el as HTMLAnchorElement) : (el.closest('a[href]') as HTMLAnchorElement | null);
+    let isUtil = false;
+    if (anchor) {
+      const href = (anchor.href || anchor.getAttribute('href') || '').toLowerCase();
+      isUtil =
+        /^https?:\/\/(accounts|support|policies|myaccount)\.google\./i.test(href) ||
+        href.includes('accounts.google.com/signoutoptions') ||
+        href.includes('accounts.google.com/servicelogin');
+    }
+    return isUtil;
+  };
+
   const isGenericTag = /^(a|button|span|div|li|p|h[1-6]|summary|label|input)$/i.test(rawSelector);
+  const isNhikoIdSelector = /^\[data-nhiko-id=/i.test(rawSelector);
   if (rawSelector && !isGenericTag && !/^https?:\/\//i.test(rawSelector)) {
     try {
       const matches = Array.from(document.querySelectorAll<HTMLElement>(rawSelector)).filter(isVisible);
-      target = matches[targetIndex] ?? matches[0] ?? null;
+      if (isNhikoIdSelector) {
+        target = matches[0] ?? null;
+      } else if (matches.length > 0) {
+        const asksForAccountOrNav = /\b(cuenta de google|iniciar sesion|accesibilidad|sign in|google account)\b/i.test(targetText);
+        const contentMatches = asksForAccountOrNav
+          ? matches
+          : matches.filter((el) => !isGoogleUtilityElement(el) && !el.closest('header, nav, [role="navigation"]'));
+        const pool = contentMatches.length > 0 ? contentMatches : asksForAccountOrNav ? matches : [];
+        if (targetText && pool.length > 0) {
+          const textFiltered = pool.filter((el) => {
+            const label = normalize(
+              el.innerText || el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '',
+            );
+            return label === targetText || label.includes(targetText) || targetText.includes(label);
+          });
+          target = textFiltered[targetIndex] ?? textFiltered[0] ?? null;
+        } else {
+          target = pool[targetIndex] ?? pool[0] ?? null;
+        }
+      }
     } catch {
       target = null;
     }
   }
 
   if (!target && (targetText || targetRole || isGenericTag)) {
+    const normalizePunct = (raw: string): string =>
+      raw
+        .replace(/[—–\-|/:]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const resolveCardHeading = (el: Element, ownNormText: string): string => {
+      let heading = '';
+      let node = el.parentElement;
+      let depth = 0;
+      while (
+        node &&
+        depth < 4 &&
+        !/^(MAIN|BODY|HTML|NAV|HEADER|FOOTER)$/i.test(node.tagName)
+      ) {
+        if (node.querySelectorAll('a[href]').length <= 5) {
+          const candidates = Array.from(
+            node.querySelectorAll<HTMLElement>(
+              'h1, h2, h3, h4, [class*="title"], [class*="name"], [class*="heading"], strong',
+            ),
+          );
+          for (const candidate of candidates) {
+            if (!isVisible(candidate) || candidate === el || candidate.contains(el)) continue;
+            const text = (candidate.innerText || candidate.textContent || '')
+              .replace(/\s+/g, ' ')
+              .trim();
+            const textNorm = normalizePunct(normalize(text));
+            if (
+              text.length >= 3 &&
+              text.length <= 65 &&
+              /[a-zA-Z\u00C0-\u017F]{3,}/.test(text) &&
+              textNorm !== ownNormText &&
+              !ownNormText.includes(textNorm)
+            ) {
+              heading = textNorm;
+              break;
+            }
+          }
+          if (heading) break;
+        }
+        node = node.parentElement;
+        depth += 1;
+      }
+      return heading;
+    };
+
+    const isInteractiveElement = (el: HTMLElement): boolean =>
+      el.matches(
+        'a[href], button, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [aria-expanded], input[type="submit"], input[type="button"]',
+      ) ||
+      Boolean(
+        el.closest(
+          'a[href], button, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [aria-expanded]',
+        ),
+      );
+
     const query = targetRole
       ? `[role="${targetRole}"], ${targetRole}`
       : isGenericTag
@@ -154,23 +243,65 @@ export function pageClickScript(args: PageClickScriptArgs): ClickedResult {
       ).filter(isVisible);
     }
 
+    const targetNorm = normalizePunct(targetText);
+    const targetTokens = targetNorm.split(' ').filter((token) => token.length >= 2);
     const exactMatches: HTMLElement[] = [];
+    const cardExactMatches: HTMLElement[] = [];
     const partialMatches: HTMLElement[] = [];
+    const cardPartialMatches: HTMLElement[] = [];
+    const headingFallback: HTMLElement[] = [];
 
     for (const el of candidates) {
       const label = normalize(
         el.innerText || el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '',
       );
+      const labelNorm = normalizePunct(label);
+      const interactive = isInteractiveElement(el);
+
       if (!targetText) {
-        exactMatches.push(el);
-      } else if (label === targetText) {
-        exactMatches.push(el);
-      } else if (label.includes(targetText)) {
-        partialMatches.push(el);
+        if (interactive) {
+          exactMatches.push(el);
+        } else {
+          headingFallback.push(el);
+        }
+      } else if (label === targetText || labelNorm === targetNorm) {
+        if (interactive) {
+          exactMatches.push(el);
+        } else {
+          headingFallback.push(el);
+        }
+      } else if (label.includes(targetText) || labelNorm.includes(targetNorm)) {
+        if (interactive) {
+          partialMatches.push(el);
+        } else {
+          headingFallback.push(el);
+        }
+      } else if (interactive && targetNorm) {
+        const cardHeading = resolveCardHeading(el, labelNorm);
+        if (cardHeading) {
+          const combined = `${cardHeading} ${labelNorm}`.trim();
+          if (combined === targetNorm) {
+            cardExactMatches.push(el);
+          } else if (
+            combined.includes(targetNorm) ||
+            (targetTokens.length >= 2 && targetTokens.every((token) => combined.includes(token)))
+          ) {
+            cardPartialMatches.push(el);
+          }
+        }
       }
     }
 
-    const pool = exactMatches.length > 0 ? exactMatches : partialMatches;
+    const pool =
+      exactMatches.length > 0
+        ? exactMatches
+        : cardExactMatches.length > 0
+          ? cardExactMatches
+          : partialMatches.length > 0
+            ? partialMatches
+            : cardPartialMatches.length > 0
+              ? cardPartialMatches
+              : headingFallback;
     const chosen = pool[targetIndex] ?? pool[0] ?? null;
     if (chosen) {
       target =
@@ -532,16 +663,71 @@ export function pageListLinksScript(args: PageListLinksScriptArgs): LinksListedR
     }
   }
 
+  const isUtilityGoogleLink = (anchor: HTMLAnchorElement, text: string): boolean => {
+    const href = (anchor.href || anchor.getAttribute('href') || '').toLowerCase();
+    const normText = normalize(text);
+    return (
+      /^https?:\/\/(accounts|support|policies|myaccount)\.google\./i.test(href) ||
+      href.includes('accounts.google.com/') ||
+      /^(ayuda sobre la accesibilidad|ir a la pagina principal de google|iniciar sesion|accessibility help|skip to main content|google home)$/i.test(
+        normText,
+      )
+    );
+  };
+
+  const resolveCardHeading = (el: Element, ownText: string): string => {
+    const ownLower = ownText.toLowerCase();
+    let heading = '';
+    let node = el.parentElement;
+    let depth = 0;
+    while (
+      node &&
+      depth < 4 &&
+      !/^(MAIN|BODY|HTML|NAV|HEADER|FOOTER)$/i.test(node.tagName)
+    ) {
+      if (node.querySelectorAll('a[href]').length <= 5) {
+        const candidates = Array.from(
+          node.querySelectorAll<HTMLElement>(
+            'h1, h2, h3, h4, [class*="title"], [class*="name"], [class*="heading"], strong',
+          ),
+        );
+        for (const candidate of candidates) {
+          if (!isVisible(candidate) || candidate === el || candidate.contains(el)) continue;
+          const text = (candidate.innerText || candidate.textContent || '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const textLower = text.toLowerCase();
+          if (
+            text.length >= 3 &&
+            text.length <= 65 &&
+            /[a-zA-Z\u00C0-\u017F]{3,}/.test(text) &&
+            textLower !== ownLower &&
+            !ownLower.includes(textLower)
+          ) {
+            heading = text;
+            break;
+          }
+        }
+        if (heading) break;
+      }
+      node = node.parentElement;
+      depth += 1;
+    }
+    return heading;
+  };
+
+  const escapeAttrValue = (val: string): string =>
+    val.replace(/[\r\n]+/g, '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+
   const filter = normalize(args.filterText);
   const limit = Math.max(1, args.limit || 40);
-  const anchors = Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href]')).filter(isVisible);
-  const seen = new Set<string>();
-  const links: Array<{ text: string; href?: string; selector: string }> = [];
-  let totalFound = 0;
-
-  for (let i = 0; i < anchors.length; i += 1) {
-    const anchor = anchors[i];
-    const text = (
+  const anchors = Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href]')).filter(
+    (anchor) => isVisible(anchor) && (Boolean(rootSelector) || !anchor.closest('nav, header, [role="navigation"]')),
+  );
+  const rawCounts = new Map<string, number>();
+  const prepared: Array<{ anchor: HTMLAnchorElement; rawText: string; rawHref: string }> = [];
+  for (const anchor of anchors) {
+    const rawText = (
       anchor.innerText ||
       anchor.textContent ||
       anchor.getAttribute('aria-label') ||
@@ -550,19 +736,47 @@ export function pageListLinksScript(args: PageListLinksScriptArgs): LinksListedR
     )
       .replace(/\s+/g, ' ')
       .trim();
-    if (!text) continue;
+    if (!rawText || (!rootSelector && isUtilityGoogleLink(anchor, rawText))) continue;
+    const rawHref = (anchor.getAttribute('href') ?? '').trim();
+    const rawKey = rawText.toLowerCase();
+    rawCounts.set(rawKey, (rawCounts.get(rawKey) ?? 0) + 1);
+    prepared.push({ anchor, rawText, rawHref });
+  }
+
+  const seen = new Set<string>();
+  const hrefSeen = new Set<string>();
+  const links: Array<{ text: string; href?: string; selector: string }> = [];
+  let totalFound = 0;
+
+  for (const { anchor, rawText, rawHref } of prepared) {
+    const isRepeatedOrShort = (rawCounts.get(rawText.toLowerCase()) ?? 0) > 1 || rawText.length <= 24;
+    const cardHeading = isRepeatedOrShort ? resolveCardHeading(anchor, rawText) : '';
+    const text = cardHeading ? `${cardHeading} — ${rawText}` : rawText;
     if (filter && !normalize(text).includes(filter) && !normalize(anchor.href).includes(filter)) {
       continue;
     }
+    const hasNavigableHref =
+      rawHref.length > 0 && rawHref !== '#' && !/^javascript:/i.test(rawHref);
+    const normalizedHrefKey = hasNavigableHref ? rawHref.slice(0, 160).toLowerCase() : '';
     const dedupeKey = `${normalize(text)}|${anchor.href}`;
-    if (seen.has(dedupeKey)) continue;
+    if (seen.has(dedupeKey) || (normalizedHrefKey && hrefSeen.has(normalizedHrefKey))) continue;
     seen.add(dedupeKey);
+    if (normalizedHrefKey) {
+      hrefSeen.add(normalizedHrefKey);
+    }
     totalFound += 1;
 
     if (links.length < limit) {
-      const selector = anchor.id
-        ? `#${CSS.escape(anchor.id)}`
-        : `a[href="${CSS.escape(anchor.getAttribute('href') ?? '')}"]`;
+      const existingNhikoId = anchor.getAttribute('data-nhiko-id');
+      const selector = existingNhikoId
+        ? `[data-nhiko-id="${existingNhikoId}"]`
+        : anchor.id
+          ? `#${CSS.escape(anchor.id)}`
+          : rawHref.length > 0 && rawHref.length <= 140
+            ? `a[href="${escapeAttrValue(rawHref)}"]`
+            : rawHref.length > 140
+              ? `a[href^="${escapeAttrValue(rawHref.slice(0, 140))}"]`
+              : 'a';
       links.push({
         text: text.slice(0, 140),
         ...(args.includeHref ? { href: anchor.href } : {}),
@@ -1298,13 +1512,31 @@ export function extractPageMapScript(): PageMap {
       };
     });
 
+  for (const stale of Array.from(document.querySelectorAll('[data-nhiko-id]'))) {
+    stale.removeAttribute('data-nhiko-id');
+  }
+
+  let inputCounter = 0;
   const inputs = Array.from(
     document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
       'input:not([type="hidden"]), textarea, select',
     ),
   )
     .slice(0, 35)
-    .map(describeInput);
+    .map((control) => {
+      const described = describeInput(control);
+      let tagged = described;
+      if (described.visible) {
+        inputCounter += 1;
+        const nhikoId = `I${inputCounter}`;
+        control.setAttribute('data-nhiko-id', nhikoId);
+        tagged = {
+          ...described,
+          selector: `[data-nhiko-id="${nhikoId}"]`,
+        };
+      }
+      return tagged;
+    });
 
   const menuContainers = Array.from(
     document.querySelectorAll('nav, [role="navigation"], [role="menu"], [role="menubar"], header'),
@@ -1368,23 +1600,89 @@ export function extractPageMapScript(): PageMap {
     const key = text.toLowerCase();
     if (buttonSeen.has(key)) continue;
     buttonSeen.add(key);
+    const visible = isVisible(el);
+    let selector = buildSelector(el);
+    if (visible) {
+      const nhikoId = `B${buttons.length + 1}`;
+      el.setAttribute('data-nhiko-id', nhikoId);
+      selector = `[data-nhiko-id="${nhikoId}"]`;
+    }
     buttons.push({
       text,
-      selector: buildSelector(el),
+      selector,
       ...(el.getAttribute('role') ? { role: el.getAttribute('role') ?? undefined } : {}),
-      visible: isVisible(el),
+      visible,
       rect: getRect(el),
     });
   }
 
+  const isUtilityGoogleLink = (anchor: HTMLAnchorElement, text: string): boolean => {
+    const href = (anchor.href || anchor.getAttribute('href') || '').toLowerCase();
+    const normText = text
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+    return (
+      /^https?:\/\/(accounts|support|policies|myaccount)\.google\./i.test(href) ||
+      href.includes('accounts.google.com/') ||
+      /^(ayuda sobre la accesibilidad|ir a la pagina principal de google|iniciar sesion|accessibility help|skip to main content|google home)$/i.test(
+        normText,
+      )
+    );
+  };
+
+  const resolveCardHeading = (el: Element, ownText: string): string => {
+    const ownLower = ownText.toLowerCase();
+    let heading = '';
+    let node = el.parentElement;
+    let depth = 0;
+    while (
+      node &&
+      depth < 4 &&
+      !/^(MAIN|BODY|HTML|NAV|HEADER|FOOTER)$/i.test(node.tagName)
+    ) {
+      if (node.querySelectorAll('a[href]').length <= 5) {
+        const candidates = Array.from(
+          node.querySelectorAll<HTMLElement>(
+            'h1, h2, h3, h4, [class*="title"], [class*="name"], [class*="heading"], strong',
+          ),
+        );
+        for (const candidate of candidates) {
+          if (!isVisible(candidate) || candidate === el || candidate.contains(el)) continue;
+          const text = (candidate.innerText || candidate.textContent || '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const textLower = text.toLowerCase();
+          if (
+            text.length >= 3 &&
+            text.length <= 65 &&
+            /[a-zA-Z\u00C0-\u017F]{3,}/.test(text) &&
+            textLower !== ownLower &&
+            !ownLower.includes(textLower)
+          ) {
+            heading = text;
+            break;
+          }
+        }
+        if (heading) break;
+      }
+      node = node.parentElement;
+      depth += 1;
+    }
+    return heading;
+  };
+
   const linkSeen = new Set<string>();
+  const hrefSeen = new Set<string>();
   const links: PageMap['links'] = [];
   const anchorCandidates = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]')).filter(
     (a) => isVisible(a) && !a.closest('nav, header, [role="navigation"]'),
   );
+  const rawLinkCounts = new Map<string, number>();
+  const preparedAnchors: Array<{ anchor: HTMLAnchorElement; rawText: string; rawHref: string }> = [];
   for (const anchor of anchorCandidates) {
-    if (links.length >= 20) break;
-    const text = (
+    const rawText = (
       anchor.innerText ||
       anchor.textContent ||
       anchor.getAttribute('aria-label') ||
@@ -1393,17 +1691,42 @@ export function extractPageMapScript(): PageMap {
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 100);
-    if (!text) continue;
-    const key = text.toLowerCase();
-    if (linkSeen.has(key)) continue;
-    linkSeen.add(key);
-    const rawHref = anchor.getAttribute('href') ?? '';
+    if (!rawText || isUtilityGoogleLink(anchor, rawText)) continue;
+    const rawHref = (anchor.getAttribute('href') ?? '').trim();
+    const rawKey = rawText.toLowerCase();
+    rawLinkCounts.set(rawKey, (rawLinkCounts.get(rawKey) ?? 0) + 1);
+    preparedAnchors.push({ anchor, rawText, rawHref });
+  }
+
+  for (const { anchor, rawText, rawHref } of preparedAnchors) {
+    if (links.length >= 20) break;
+    const rawKey = rawText.toLowerCase();
+    const isRepeatedOrShort = (rawLinkCounts.get(rawKey) ?? 0) > 1 || rawText.length <= 24;
+    const cardHeading = isRepeatedOrShort ? resolveCardHeading(anchor, rawText) : '';
+    const text = cardHeading ? `${cardHeading} — ${rawText}`.slice(0, 100) : rawText;
+    const hasNavigableHref =
+      rawHref.length > 0 && rawHref !== '#' && !/^javascript:/i.test(rawHref);
+    const normalizedHrefKey = hasNavigableHref ? rawHref.slice(0, 160).toLowerCase() : '';
+    const dedupeKey = hasNavigableHref
+      ? `${text.toLowerCase()}|${normalizedHrefKey}`
+      : text.toLowerCase();
+
+    if (linkSeen.has(dedupeKey) || (normalizedHrefKey && hrefSeen.has(normalizedHrefKey))) {
+      continue;
+    }
+    linkSeen.add(dedupeKey);
+    if (normalizedHrefKey) {
+      hrefSeen.add(normalizedHrefKey);
+    }
+
     const safeHref = /^https?:\/\//i.test(anchor.href) && anchor.href.length <= 180 ? anchor.href : undefined;
+    const nhikoId = `L${links.length + 1}`;
+    anchor.setAttribute('data-nhiko-id', nhikoId);
+    const selector = `[data-nhiko-id="${nhikoId}"]`;
+
     links.push({
       text,
-      selector: anchor.id
-        ? `#${CSS.escape(anchor.id)}`
-        : `a[href="${CSS.escape(rawHref.slice(0, 120))}"]`,
+      selector,
       ...(safeHref ? { href: safeHref } : {}),
     });
   }

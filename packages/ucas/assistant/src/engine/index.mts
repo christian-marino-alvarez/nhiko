@@ -110,14 +110,15 @@ export class AssistantUca extends Uca<AssistantBody> {
         hearingStreamId: 0,
         llmStreamedId: 0,
         isPipClosed: false,
-        pendingDispatcherQueue: [],
+        pendingBrainQueue: [],
         pendingBargeInAppendContent: null,
-        dispatcherDispatchEventId: 0,
-        dispatcherCancelEventId: 0,
+        pendingQuotaRotation: null,
+        pendingQuotaRotationOverflow: false,
+        brainTurnEventId: 0,
+        brainCancelEventId: 0,
+        brainSetSyncEventId: 0,
+        brainPendingCount: 0,
         pendingNavigationInference: false,
-        navigationRequestEventId: 0,
-        navigationCancelEventId: 0,
-        navigationSetSyncEventId: 0,
         hearingTurnResetToken: 0,
       },
     },
@@ -742,6 +743,7 @@ export class AssistantUca extends Uca<AssistantBody> {
     if (requestId) {
       const mode = this.body?.sessionRecreateMode ?? 'clone';
       this.pulse(LlmSignalType.CREATE_SESSION, {
+        ...(this.body?.configuredPolicy ? { policy: this.body.configuredPolicy } : {}),
         systemInstruction: this.resolveEffectiveSystemInstruction(),
         initialPrompts: this.body?.initialPrompts,
         ...(this.body?.pendingSeedPrompts?.length

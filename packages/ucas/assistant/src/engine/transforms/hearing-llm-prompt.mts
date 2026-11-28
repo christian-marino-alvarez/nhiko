@@ -99,7 +99,7 @@ export function createHearingLlmPromptTransform(
               accumulated: '',
               responseConstraint: options.resolveResponseConstraint(),
               systemInstruction: options.resolveContextualSystemInstruction(),
-              expectIntent: false,
+              expectIntent: exploring,
             });
           }
 

@@ -32,6 +32,7 @@ export enum LlmRoutingPolicy {
   AUTO = 'auto',
   LOCAL_ONLY = 'local-only',
   LOCAL_FIRST = 'local-first',
+  REMOTE_FIRST = 'remote-first',
   REMOTE_ONLY = 'remote-only',
 }
 
@@ -78,13 +79,16 @@ export const LLM_INTENT_PARAMETER_PROFILES: Readonly<Record<LlmIntent, LlmIntent
     maxTokens: 1024,
   },
   [LlmIntent.CONVERSATIONAL]: {
-    temperature: 0.62,
-    topK: 30,
+    temperature: 0.72,
+    topK: 32,
+    thinkingLevel: LlmThinkingLevel.MINIMAL,
+    maxTokens: 420,
   },
   [LlmIntent.FAST]: {
     temperature: 0.2,
     topK: 16,
     thinkingLevel: LlmThinkingLevel.MINIMAL,
+    maxTokens: 320,
   },
   [LlmIntent.PRIVATE]: {
     temperature: 0.62,

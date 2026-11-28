@@ -8,16 +8,14 @@ import type {
   navigationCompletedResultSchema,
   navigationEngineEventSchema,
   navigationEngineResultSchema,
+  navigationExecutePayloadSchema,
   navigationFailedResultSchema,
   navigationGetSessionPayloadSchema,
   navigationHistoryEntrySchema,
-  navigationLlmResponseSchema,
   navigationPageChangedResultSchema,
   navigationPageSnapshotSchema,
   navigationQueuedStorageOpSchema,
-  navigationRequestPayloadSchema,
   navigationSessionSchema,
-  navigationSessionStateDeltaSchema,
   navigationSessionUpdatedResultSchema,
   navigationSetSyncPayloadSchema,
   navigationSyncStateSchema,
@@ -37,7 +35,7 @@ export type RawBrowserTab = z.infer<typeof rawBrowserTabSchema>;
 export type RawBrowserWindow = z.infer<typeof rawBrowserWindowSchema>;
 
 export type NavigationToolName = z.infer<typeof navigationToolNameSchema>;
-export type NavigationRequestPayload = z.infer<typeof navigationRequestPayloadSchema>;
+export type NavigationExecutePayload = z.infer<typeof navigationExecutePayloadSchema>;
 export type NavigationCancelPayload = z.infer<typeof navigationCancelPayloadSchema>;
 export type NavigationSetSyncPayload = z.infer<typeof navigationSetSyncPayloadSchema>;
 export type NavigationGetSessionPayload = z.infer<typeof navigationGetSessionPayloadSchema>;
@@ -52,7 +50,5 @@ export type NavigationSyncUpdatedResult = z.infer<typeof navigationSyncUpdatedRe
 export type NavigationCancelledResult = z.infer<typeof navigationCancelledResultSchema>;
 export type NavigationFailedResult = z.infer<typeof navigationFailedResultSchema>;
 export type NavigationAction = z.infer<typeof navigationActionSchema>;
-export type NavigationSessionStateDelta = z.infer<typeof navigationSessionStateDeltaSchema>;
-export type NavigationLlmResponse = z.infer<typeof navigationLlmResponseSchema>;
 export type EngineNavigationBody = z.infer<typeof engineNavigationBodySchema>;
 export type OffscreenNavigationBody = z.infer<typeof offscreenNavigationBodySchema>;

@@ -6,7 +6,7 @@
 import { LOCALE_TEXT_RULES, type LocaleTextRules } from './constants.mts';
 
 export const FIRST_PHRASE_CLAUSE_MIN_CHARS = 28;
-export const FIRST_PHRASE_MAX_CHARS = 72;
+export const FIRST_PHRASE_MAX_CHARS = 92;
 export const MIN_PHRASE_LENGTH_CHARS = 110;
 export const MAX_PHRASE_LENGTH_CHARS = 175;
 export const MIN_SENTENCE_CHARS = 18;
@@ -15,8 +15,7 @@ export const MAX_MICRO_OPENER_CHARS = 28;
 
 const SENTENCE_END = /[.!?]+["»)]?\s+|\n+/g;
 const CLAUSE_END = /[,;:—–]\s+/g;
-const TRAILING_INCOMPLETE_WORDS =
-  /\b(?:el|la|los|las|un|una|unos|unas|de|del|al|con|en|por|para|que|y|e|o|u|a|su|sus|mi|mis|entre|hasta|desde|sobre|sin|más|menos|\d+(?:[.,]\d+)?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|veinte|treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa|cien|ciento|mil)\s*$/i;
+const UNIVERSAL_TRAILING_NUMBER = /\b\d+(?:[.,]\d+)?\s*$/;
 const LEADING_MICRO_SENTENCE =
   /^((?:[^.!?\n¿¡]+,\s+)*)¡?([\p{L}\p{N}][^.!?\n¿¡,;:]{0,27}?)[.!]+["»)]?\s+(?=[¡¿\p{L}\p{N}])/u;
 
@@ -112,7 +111,9 @@ export function sanitizeForSpeech(text: string, lang?: string): string {
     .replace(/[\u0302\u030c\u030a\u030b\u0327\u0328]/g, '') // circunflejo, carón, anillo, etc.
     .normalize('NFC')
     .replace(/\s+/g, ' ')
-    .trim();
+    .trim()
+    // Re-capitalize leading letter when artifactRules strips a leading interjection
+    .replace(/^\p{Ll}/u, (ch) => ch.toUpperCase());
 
   return bridgeLeadingMicroSentences(cleaned);
 }
@@ -149,7 +150,11 @@ interface CutResult {
  *    válvula de escape ante texto patológico sin puntuación, evitando partir palabras o sintagmas indivisibles
  *    y previniendo cadencias terminales espurias mediante enlace prosódico.
  */
-function findCut(buffer: string, isFirstPhrase: boolean): CutResult {
+function findCut(
+  buffer: string,
+  isFirstPhrase: boolean,
+  trailingIncompletePattern: RegExp,
+): CutResult {
   let result: CutResult = { cut: -1, isWatchdog: false };
   const sentenceCut = firstMatchEnd(buffer, SENTENCE_END, 1);
   const minSentenceChars = isFirstPhrase ? MIN_SENTENCE_CHARS : 28;
@@ -201,7 +206,7 @@ function findCut(buffer: string, isFirstPhrase: boolean): CutResult {
       const candidateSlice = buffer.slice(0, space);
       if (!hasUnclosedExpressivePunctuation(candidateSlice)) {
         let cutIndex = space + 1;
-        const incompleteMatch = candidateSlice.match(TRAILING_INCOMPLETE_WORDS);
+        const incompleteMatch = candidateSlice.match(trailingIncompletePattern);
         if (incompleteMatch && incompleteMatch.index !== undefined && incompleteMatch.index > MIN_SENTENCE_CHARS) {
           cutIndex = incompleteMatch.index;
         }
@@ -231,7 +236,7 @@ function findCut(buffer: string, isFirstPhrase: boolean): CutResult {
         // Evitar cortar justo después de preposiciones, artículos, conjunciones o números huérfanos
         let cutIndex = space + 1;
         const candidateSlice = buffer.slice(0, space);
-        const incompleteMatch = candidateSlice.match(TRAILING_INCOMPLETE_WORDS);
+        const incompleteMatch = candidateSlice.match(trailingIncompletePattern);
         if (incompleteMatch && incompleteMatch.index !== undefined && incompleteMatch.index > 30) {
           cutIndex = incompleteMatch.index;
         }
@@ -254,6 +259,8 @@ export function createPhraseTransformStream(
   lang?: string,
   callbacks?: PhraseStreamCallbacks,
 ): TransformStream<string, string> {
+  const trailingIncompletePattern =
+    resolveLocaleTextRules(lang).trailingIncompletePattern ?? UNIVERSAL_TRAILING_NUMBER;
   let buffer = '';
   let emittedCount = 0;
   let receivedFirstChunk = false;
@@ -283,11 +290,11 @@ export function createPhraseTransformStream(
         callbacks?.onFirstChunk?.();
       }
       buffer += chunk;
-      let cutResult = findCut(buffer, emittedCount === 0);
+      let cutResult = findCut(buffer, emittedCount === 0, trailingIncompletePattern);
       while (cutResult.cut > 0) {
         emit(buffer.slice(0, cutResult.cut), controller, cutResult.isWatchdog);
         buffer = buffer.slice(cutResult.cut);
-        cutResult = findCut(buffer, emittedCount === 0);
+        cutResult = findCut(buffer, emittedCount === 0, trailingIncompletePattern);
       }
     },
     flush(controller) {

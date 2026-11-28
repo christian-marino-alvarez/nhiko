@@ -61,9 +61,9 @@ export const DEFAULT_RATE = 1.0;
 export const DEFAULT_PITCH = 1.0;
 export const DEFAULT_VOLUME = 1.0;
 
-export const DEFAULT_VITS_NOISE_SCALE = 0.46;
+export const DEFAULT_VITS_NOISE_SCALE = 0.56;
 export const DEFAULT_VITS_LENGTH_SCALE = 1.03;
-export const DEFAULT_VITS_NOISE_W = 0.46;
+export const DEFAULT_VITS_NOISE_W = 0.64;
 
 /**
  * Umbral de IDs fonéticos por debajo del cual un tensor oracional cae fuera de la distribución
@@ -74,7 +74,7 @@ export const DEFAULT_VITS_NOISE_W = 0.46;
 export const SHORT_SENTENCE_PHONEME_THRESHOLD = 42;
 export const DEFAULT_SHORT_VITS_NOISE_SCALE = 0.44;
 export const DEFAULT_SHORT_VITS_LENGTH_SCALE = 1.28;
-export const DEFAULT_SHORT_VITS_NOISE_W = 0.36;
+export const DEFAULT_SHORT_VITS_NOISE_W = 0.48;
 
 /** Silencio preparatorio mínimo (45 ms) antes del primer ataque consonántico/vocálico. */
 export const MIN_PCM_LEADING_PREROLL_SEC = 0.045;
@@ -111,6 +111,7 @@ export interface LocaleTextRules {
   readonly unitRules: ReadonlyArray<readonly [RegExp, string]>;
   readonly accentRules?: ReadonlyArray<readonly [RegExp, string, string]>;
   readonly artifactRules: ReadonlyArray<readonly [RegExp, string]>;
+  readonly trailingIncompletePattern?: RegExp;
 }
 
 export const LOCALE_TEXT_RULES: Readonly<Record<string, LocaleTextRules>> = {
@@ -158,6 +159,8 @@ export const LOCALE_TEXT_RULES: Readonly<Record<string, LocaleTextRules>> = {
       [/([^\s¡¿])([¡¿])/g, '$1 $2'],
       [/([¡¿])\s+/g, '$1'],
     ],
+    trailingIncompletePattern:
+      /\b(?:el|la|los|las|un|una|unos|unas|de|del|al|con|en|por|para|que|y|e|o|u|a|su|sus|mi|mis|entre|hasta|desde|sobre|sin|más|menos|\d+(?:[.,]\d+)?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|veinte|treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa|cien|ciento|mil)\s*$/iu,
   },
   en: {
     lang: 'en',
@@ -182,6 +185,8 @@ export const LOCALE_TEXT_RULES: Readonly<Record<string, LocaleTextRules>> = {
     artifactRules: [
       [/^(?:(?:uh-huh|uh|ah|um)(?!\p{L})\s*[!,.:]?\s*)+/giu, ''],
     ],
+    trailingIncompletePattern:
+      /\b(?:the|a|an|of|to|in|on|at|for|with|from|by|about|between|up|into|over|under|and|or|but|that|this|these|those|my|your|our|their|\d+(?:[.,]\d+)?|hundred|thousand|million)\s*$/iu,
   },
   fr: {
     lang: 'fr',
@@ -197,6 +202,8 @@ export const LOCALE_TEXT_RULES: Readonly<Record<string, LocaleTextRules>> = {
     artifactRules: [
       [/^(?:(?:ouais|ah|euh)(?!\p{L})\s*[!,.:]?\s*)+/giu, ''],
     ],
+    trailingIncompletePattern:
+      /\b(?:le|la|les|un|une|des|du|de|au|aux|en|dans|avec|pour|par|sur|sans|entre|vers|jusqu|et|ou|que|qui|son|sa|ses|mon|ma|mes|\d+(?:[.,]\d+)?|cent|cents|mille)\s*$/iu,
   },
   de: {
     lang: 'de',
@@ -212,6 +219,8 @@ export const LOCALE_TEXT_RULES: Readonly<Record<string, LocaleTextRules>> = {
     artifactRules: [
       [/^(?:(?:äh|hm|ach)(?!\p{L})\s*[!,.:]?\s*)+/giu, ''],
     ],
+    trailingIncompletePattern:
+      /\b(?:der|die|das|den|dem|des|ein|eine|einen|einem|einer|in|im|an|am|auf|aus|bei|mit|nach|von|vom|zu|zum|zur|für|über|unter|zwischen|ohne|und|oder|dass|\d+(?:[.,]\d+)?|hundert|tausend)\s*$/iu,
   },
 };
 
@@ -251,9 +260,9 @@ export const NEURAL_VOICE_BY_SUBTAG: Readonly<
     onnxFile: 'nhiko-medium.onnx',
     sampleRate: 22050,
     applyAllophoneMap: true,
-    noiseScale: 0.46,
+    noiseScale: 0.56,
     lengthScale: 1.03,
-    noiseW: 0.58,
+    noiseW: 0.64,
     shortPhonemeThreshold: 42,
     shortNoiseScale: 0.44,
     shortLengthScale: 1.28,
@@ -307,23 +316,6 @@ export const TRAINED_SPANISH_PHONEME_IDS: ReadonlySet<number> = new Set<number>(
   121, // ˌ (acento secundario)
   125, // β
   126, // θ
-]);
-
-/**
- * Oclusivas y fricativas que forman grupos consonánticos tautosilábicos con líquidas en español
- * (p, b, t, d, k, ɡ, f, β, ð, ɣ) donde VITS comprime ɾ(92)/l(24) si no se refuerza sin blank.
- */
-export const SPANISH_CLUSTER_OBSTRUENT_IDS: ReadonlySet<number> = new Set<number>([
-  15,  // b
-  17,  // d
-  19,  // f
-  23,  // k
-  28,  // p
-  32,  // t
-  41,  // ð
-  66,  // ɡ
-  68,  // ɣ
-  125, // β
 ]);
 
 export const SPANISH_ALLOPHONE_ID_MAP: ReadonlyMap<number, number> = new Map<

@@ -240,7 +240,8 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
             const dialogs = data.dialogs.slice(-DEFAULT_MAX_PERSISTED_TURNS);
             const summary = data.summary ?? undefined;
             const workflow = data.workflow ?? undefined;
-            if (summary || dialogs.length > 0 || workflow) {
+            const activeContext = data.activeContext ?? undefined;
+            if (summary || dialogs.length > 0 || workflow || activeContext) {
               const initialPrompts = dialogs.slice(-3).map((d) => ({
                 role: d.role,
                 content: d.text,
@@ -253,6 +254,7 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
                   ...(workflow ? { workflow } : {}),
                   timestamp: data.timestamp,
                   ...(summary ? { summary } : {}),
+                  ...(activeContext ? { activeContext } : {}),
                   dialogs,
                   initialPrompts,
                 },
@@ -324,7 +326,20 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
         runtime.lastRotationAt = now;
         const language = data.language ?? 'es';
         const turns = data.dialogs;
-        const transcript = buildQuotaSummarizeTranscript(turns, data.priorSummary);
+        const olderTurns =
+          turns.length > DEFAULT_EXPLORE_RETAINED_TURNS
+            ? turns.slice(0, -DEFAULT_EXPLORE_RETAINED_TURNS)
+            : turns;
+        const transcript = buildQuotaSummarizeTranscript(olderTurns, data.priorSummary);
+        const stateContext = {
+          ...(data.goal?.trim() ? { goal: data.goal.trim() } : {}),
+          ...(data.requirements ? { requirements: data.requirements } : {}),
+          ...(data.activeContext ? { activeContext: data.activeContext } : {}),
+        };
+        const seedOptions = {
+          stateContext,
+          isQuotaRotation: true,
+        };
 
         if (transcript) {
           void this.summarizeWithFallback(transcript, turns, data.priorSummary, language)
@@ -335,6 +350,7 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
                 summary,
                 retainedTurns,
                 language,
+                seedOptions,
               );
               this.updateDisposition({
                 pendingRotationResult: {
@@ -363,6 +379,7 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
                     fallbackSummary,
                     retainedTurns,
                     language,
+                    seedOptions,
                   ),
                   usedFallback: true,
                 },
@@ -378,7 +395,12 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
               mode: 'clone',
               summary: fallbackSummary,
               retainedTurns: [],
-              seedPrompts: buildExploreRotationSeedPrompts(fallbackSummary, [], language),
+              seedPrompts: buildExploreRotationSeedPrompts(
+                fallbackSummary,
+                [],
+                language,
+                seedOptions,
+              ),
               usedFallback: true,
             },
             rotationReadyEventId: (this.body?.rotationReadyEventId ?? 0) + 1,

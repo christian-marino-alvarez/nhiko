@@ -4,6 +4,8 @@ import type { StreamStateUpdate } from './types.mjs';
 
 export interface ParsedStreamIntent {
   speech?: string;
+  navigation?: boolean;
+  reasoning?: boolean;
   navigationAim?: string | null;
   dispatcherAim?: string | null;
   stateUpdate: StreamStateUpdate;
@@ -20,6 +22,14 @@ const MAX_SPEECH_FIELD_CHARS = 1200;
 const MAX_CHAT_FIELD_CHARS = 1200;
 const MAX_NAVIGATION_AIM_CHARS = 480;
 const LEAKED_FIELD_PREFIXES = [
+  '\nnavigation:',
+  '\n"navigation"',
+  '\r\nnavigation:',
+  '\r\n"navigation"',
+  '\nreasoning:',
+  '\n"reasoning"',
+  '\r\nreasoning:',
+  '\r\n"reasoning"',
   '\nnavigationaim:',
   '\n"navigationaim"',
   '\nnavigation_aim:',
@@ -57,6 +67,11 @@ function hasInlineRepetitionLoop(tail: string): boolean {
     }
   }
   return detected;
+}
+
+function parseBooleanFlag(raw: string): boolean | undefined {
+  const lower = raw.trim().toLowerCase();
+  return lower === 'true' ? true : lower === 'false' ? false : undefined;
 }
 
 function normalizeNavigationAimValue(raw: unknown): string | null | undefined {
@@ -156,6 +171,8 @@ export function createJsonStreamDemux(
     let currentKey:
       | 'speech'
       | 'chat'
+      | 'navigation'
+      | 'reasoning'
       | 'navigationAim'
       | 'dispatcherAim'
       | 'stateUpdate'
@@ -176,6 +193,8 @@ export function createJsonStreamDemux(
     let speechTail = '';
     let chatTail = '';
     let speechHoldBuffer = '';
+    let navigationBoolBuffer = '';
+    let reasoningBoolBuffer = '';
     let navigationAimBuffer = '';
     let hasTopLevelNavigationAimString = false;
     let topLevelNavigationAimNull = false;
@@ -300,6 +319,14 @@ export function createJsonStreamDemux(
             earlyCancelKind = 'JSON_LOOP_ABORT';
             stopped = true;
           }
+        } else if (currentKey === 'navigation') {
+          if (navigationBoolBuffer.length < 8) {
+            navigationBoolBuffer += valueChar;
+          }
+        } else if (currentKey === 'reasoning') {
+          if (reasoningBoolBuffer.length < 8) {
+            reasoningBoolBuffer += valueChar;
+          }
         } else if (currentKey === 'navigationAim') {
           if (navigationAimBuffer.length < MAX_NAVIGATION_AIM_CHARS) {
             navigationAimBuffer += valueChar;
@@ -326,6 +353,10 @@ export function createJsonStreamDemux(
               currentKey = 'speech';
             } else if (lowerKey === 'chat') {
               currentKey = 'chat';
+            } else if (lowerKey === 'navigation') {
+              currentKey = 'navigation';
+            } else if (lowerKey === 'reasoning') {
+              currentKey = 'reasoning';
             } else if (
               normKey === 'navigationAim' ||
               lowerKey === 'navigationaim' ||
@@ -434,6 +465,18 @@ export function createJsonStreamDemux(
 
           if (appendFieldChar(char)) {
             break;
+          }
+          continue;
+        }
+
+        if (
+          (currentKey === 'navigation' || currentKey === 'reasoning') &&
+          /[a-z]/i.test(char)
+        ) {
+          if (currentKey === 'navigation' && navigationBoolBuffer.length < 8) {
+            navigationBoolBuffer += char;
+          } else if (currentKey === 'reasoning' && reasoningBoolBuffer.length < 8) {
+            reasoningBoolBuffer += char;
           }
           continue;
         }
@@ -638,8 +681,13 @@ export function createJsonStreamDemux(
           ? topLevelDispatcherAim
           : parsedStateUpdate.dispatcherAim;
 
+      const resolvedNavigation = parseBooleanFlag(navigationBoolBuffer);
+      const resolvedReasoning = parseBooleanFlag(reasoningBoolBuffer);
+
       const mergedStateUpdate: StreamStateUpdate = {
         ...parsedStateUpdate,
+        ...(resolvedNavigation !== undefined ? { navigation: resolvedNavigation } : {}),
+        ...(resolvedReasoning !== undefined ? { reasoning: resolvedReasoning } : {}),
         ...(resolvedNavigationAim !== undefined ? { navigationAim: resolvedNavigationAim } : {}),
         ...(resolvedDispatcherAim !== undefined ? { dispatcherAim: resolvedDispatcherAim } : {}),
       };
@@ -650,6 +698,8 @@ export function createJsonStreamDemux(
         const trimmedSpeech = accumulatedSpeech.trim();
         resolveIntent!({
           ...(trimmedSpeech.length > 0 ? { speech: trimmedSpeech } : {}),
+          ...(resolvedNavigation !== undefined ? { navigation: resolvedNavigation } : {}),
+          ...(resolvedReasoning !== undefined ? { reasoning: resolvedReasoning } : {}),
           ...(resolvedNavigationAim !== undefined ? { navigationAim: resolvedNavigationAim } : {}),
           ...(resolvedDispatcherAim !== undefined ? { dispatcherAim: resolvedDispatcherAim } : {}),
           stateUpdate: mergedStateUpdate,

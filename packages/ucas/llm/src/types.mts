@@ -169,5 +169,7 @@ export interface LlmBody {
   lastIntent?: LlmIntentValue;
   lastInferenceSource?: 'on_device' | 'in_cloud';
   lastModel?: string;
+  cloudHistory?: LlmInitialMessage[];
+  lastFirebaseTurnPrompt?: string;
   sessionCreatedEventId?: number;
 }

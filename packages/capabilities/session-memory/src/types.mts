@@ -3,6 +3,7 @@ import type {
   ExploreTransitionPlan,
   ExploreTransitionPlanParams,
   persistedSessionMemorySchema,
+  sessionActiveContextSchema,
   sessionMemoryBodySchema,
   sessionMemoryErrorSchema,
   sessionMemoryHydratedResultSchema,
@@ -12,6 +13,7 @@ import type {
   sessionMemoryRotateQuotaPayloadSchema,
   sessionMemoryRotationReadyResultSchema,
   sessionPromptSeedSchema,
+  sessionRotationStateContextSchema,
   sessionStateNameSchema,
   sessionTurnSchema,
 } from './schema.mjs';
@@ -19,6 +21,8 @@ import type {
 export type SessionStateName = z.infer<typeof sessionStateNameSchema>;
 export type SessionTurn = z.infer<typeof sessionTurnSchema>;
 export type SessionPromptSeed = z.infer<typeof sessionPromptSeedSchema>;
+export type SessionActiveContext = z.infer<typeof sessionActiveContextSchema>;
+export type SessionRotationStateContext = z.infer<typeof sessionRotationStateContextSchema>;
 export type PersistedSessionMemory = z.infer<typeof persistedSessionMemorySchema>;
 export type SessionMemoryHydratePayload = z.infer<typeof sessionMemoryHydratePayloadSchema>;
 export type SessionMemoryPersistPayload = z.infer<typeof sessionMemoryPersistPayloadSchema>;

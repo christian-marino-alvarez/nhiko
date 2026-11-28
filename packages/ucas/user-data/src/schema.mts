@@ -1276,6 +1276,17 @@ export function sanitizeGroundedSaveRequirementsArgs(
         if (isNumericRequirementGrounded(key, val, groundedNumbers, normalizedText)) {
           next[key] = val;
         }
+      } else if (key === 'zones' && Array.isArray(val)) {
+        const filtered = val.filter(
+          (item): item is string =>
+            typeof item === 'string' &&
+            item.trim().length > 0 &&
+            !isNegativeOnlyRequirementPhrase(item) &&
+            isPhraseGroundedInText(item, normalizedText),
+        );
+        if (filtered.length > 0) {
+          next[key] = filtered;
+        }
       } else if ((key === 'mustHave' || key === 'dealBreakers') && Array.isArray(val)) {
         const filtered = val.filter(
           (item): item is string =>
@@ -1294,6 +1305,17 @@ export function sanitizeGroundedSaveRequirementsArgs(
       } else {
         next[key] = val;
       }
+    }
+    if (next.replace !== undefined && !Array.isArray(next.zones)) {
+      delete next.replace;
+    }
+    const nonMetaKeys = Object.keys(next).filter((k) => k !== 'operation' && k !== 'replace');
+    const hasExplicitOperationCue = /\b(compr|alquil|rent|buy|invers|invest|venta|vender)\b/i.test(
+      normalizedText,
+    );
+    if (nonMetaKeys.length === 0 && !hasExplicitOperationCue) {
+      delete next.operation;
+      delete next.replace;
     }
     sanitized = next;
   }

@@ -12,6 +12,10 @@ import {
   DEFAULT_CONTINUOUS,
   DEFAULT_INTERIM_RESULTS,
   DEFAULT_MAX_ALTERNATIVES,
+  AUDIO_START_WATCHDOG_MS,
+  RESTART_BACKOFF_MS,
+  RETRY_BACKOFF_MS,
+  RESUME_AFTER_ABORT_SETTLE_MS,
 } from './constants.mjs';
 import {
   speechRecognitionStartPayloadSchema,
@@ -30,6 +34,7 @@ import {
 import type {
   SpeechRecognitionBody,
   SpeechRecognitionStartPayload,
+  SpeechRecognitionResumePayload,
   SpeechRecognitionSegmentEvent,
 } from './types.mjs';
 
@@ -225,8 +230,13 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
   private recognizerInstance: any = null;
   private shouldKeepListening: boolean = false;
   private isSuspended: boolean = false;
+  private skipMicProbe: boolean = false;
   private activeMediaStream: MediaStream | null = null;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  private audioStartTimer: ReturnType<typeof setTimeout> | null = null;
+  private hasAudioStarted: boolean = false;
+  private lastAbortedAt: number = 0;
+  private sessionGeneration: number = 0;
 
   private currentLang: string = DEFAULT_LANGUAGE;
   private currentContinuous: boolean = DEFAULT_CONTINUOUS;
@@ -237,31 +247,33 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     super(id);
   }
 
-  private async ensureMicrophoneStream(): Promise<MediaStream | null> {
+  private async ensureMicrophoneStream(forceAcquire: boolean = false): Promise<MediaStream | null> {
     let streamResult: MediaStream | null = null;
 
-    if (this.activeMediaStream && this.activeMediaStream.active) {
-      const liveTracks = this.activeMediaStream
-        .getAudioTracks()
-        .filter((t) => t.readyState === 'live');
-      if (liveTracks.length > 0) {
-        streamResult = this.activeMediaStream;
+    if (!this.skipMicProbe || forceAcquire) {
+      if (this.activeMediaStream && this.activeMediaStream.active) {
+        const liveTracks = this.activeMediaStream
+          .getAudioTracks()
+          .filter((t) => t.readyState === 'live');
+        if (liveTracks.length > 0) {
+          streamResult = this.activeMediaStream;
+        }
       }
-    }
 
-    if (!streamResult && typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-        });
-        this.activeMediaStream = stream;
-        streamResult = stream;
-      } catch (err) {
-        console.warn('[SpeechRecognition] ⚠️ Error adquiriendo micrófono en getUserMedia:', err);
+      if (!streamResult && typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+          this.activeMediaStream = stream;
+          streamResult = stream;
+        } catch (err) {
+          console.warn('[SpeechRecognition] ⚠️ Error adquiriendo micrófono en getUserMedia:', err);
+        }
       }
     }
 
@@ -286,7 +298,46 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     }
   }
 
+  private clearAudioStartTimer(): void {
+    if (this.audioStartTimer) {
+      clearTimeout(this.audioStartTimer);
+      this.audioStartTimer = null;
+    }
+  }
+
+  private armAudioStartWatchdog(generation: number): void {
+    this.clearAudioStartTimer();
+    this.hasAudioStarted = false;
+    this.audioStartTimer = setTimeout(() => {
+      this.audioStartTimer = null;
+      if (
+        this.shouldKeepListening &&
+        !this.isSuspended &&
+        !this.hasAudioStarted &&
+        this.sessionGeneration === generation
+      ) {
+        console.warn(
+          `[SpeechRecognition] ⚠️ Sesión Web Speech sin onaudiostart tras ${AUDIO_START_WATCHDOG_MS}ms; reciclando sesión...`
+        );
+        void this.restartSession();
+      }
+    }, AUDIO_START_WATCHDOG_MS);
+  }
+
+  private scheduleRestart(delayMs: number): void {
+    this.clearRestartTimer();
+    if (this.shouldKeepListening && !this.isSuspended) {
+      this.restartTimer = setTimeout(() => {
+        this.restartTimer = null;
+        void this.restartSession();
+      }, delayMs);
+    }
+  }
+
   private detachRecognizer(): void {
+    this.clearAudioStartTimer();
+    this.hasAudioStarted = false;
+    this.sessionGeneration += 1;
     if (this.recognizerInstance) {
       try {
         this.recognizerInstance.onstart = null;
@@ -299,6 +350,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
         this.recognizerInstance.onerror = null;
         this.recognizerInstance.onresult = null;
         this.recognizerInstance.abort();
+        this.lastAbortedAt = Date.now();
       } catch {}
       this.recognizerInstance = null;
     }
@@ -310,6 +362,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     this.currentContinuous = true;
     this.currentInterimResults = payload?.interimResults ?? DEFAULT_INTERIM_RESULTS;
     this.currentMaxAlternatives = payload?.maxAlternatives ?? DEFAULT_MAX_ALTERNATIVES;
+    this.skipMicProbe = Boolean(payload?.skipMicProbe);
 
     void (async () => {
       await this.ensureMicrophoneStream();
@@ -334,13 +387,16 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
         });
       } else {
         const stream = this.createSegmentStream();
+        const generation = this.sessionGeneration;
         try {
           recognizer.start();
+          this.armAudioStartWatchdog(generation);
           this.pulse(SignalType.STREAM, {
             stream,
             lang: this.currentLang,
           });
         } catch (err: any) {
+          this.clearAudioStartTimer();
           this.shouldKeepListening = false;
           this.releaseMicrophoneStream();
           this.closeStream();
@@ -357,6 +413,9 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     this.shouldKeepListening = false;
     this.isSuspended = false;
     this.clearRestartTimer();
+    this.clearAudioStartTimer();
+    this.hasAudioStarted = false;
+    this.sessionGeneration += 1;
     if (this.recognizerInstance) {
       try {
         this.recognizerInstance.stop();
@@ -395,12 +454,27 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     });
   }
 
-  public handleResume(_signal: Signal): void {
+  public handleResume(signal: Signal): void {
+    const payload = this.extractPayload<SpeechRecognitionResumePayload>(signal.value);
+    const forceRestart = Boolean(payload?.force);
     this.clearRestartTimer();
-    if (this.shouldKeepListening && this.isSuspended) {
+    if (this.shouldKeepListening && (this.isSuspended || forceRestart)) {
+      const wasForced = forceRestart && !this.isSuspended;
       this.isSuspended = false;
-      void this.restartSession();
-      console.log('[SpeechRecognition] 🎙️ API Web Speech reanudada');
+      const elapsedSinceAbort = this.lastAbortedAt > 0 ? Date.now() - this.lastAbortedAt : RESUME_AFTER_ABORT_SETTLE_MS;
+      const settleDelayMs = Math.max(0, RESUME_AFTER_ABORT_SETTLE_MS - elapsedSinceAbort);
+      if (settleDelayMs > 0) {
+        this.scheduleRestart(settleDelayMs);
+      } else {
+        void this.restartSession();
+      }
+      if (wasForced) {
+        console.warn(
+          `[SpeechRecognition] ♻️ Reciclaje forzado de Web Speech (${payload?.reason ?? 'watchdog'})`
+        );
+      } else {
+        console.log('[SpeechRecognition] 🎙️ API Web Speech reanudada');
+      }
     }
     this.pulse(SignalType.RESUMED, {
       timestamp: Date.now(),
@@ -467,6 +541,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     let recognizer: any = null;
 
     if (SpeechRecognitionClass) {
+      const generation = this.sessionGeneration;
       recognizer = new SpeechRecognitionClass();
       recognizer.lang = lang;
       recognizer.continuous = continuous;
@@ -474,11 +549,23 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
       recognizer.maxAlternatives = maxAlternatives;
 
       recognizer.onstart = () => {
-        console.log('[SpeechRecognition] 🎙️ Sesión Web Speech iniciada (onstart)');
+        if (this.sessionGeneration === generation) {
+          console.log('[SpeechRecognition] 🎙️ Sesión Web Speech iniciada (onstart)');
+        }
+      };
+
+      recognizer.onaudiostart = () => {
+        if (this.sessionGeneration === generation) {
+          this.hasAudioStarted = true;
+          this.clearAudioStartTimer();
+          console.log('[SpeechRecognition] 🔊 Captura de audio Web Speech activa (onaudiostart)');
+        }
       };
 
       recognizer.onresult = (event: SpeechRecognitionEventLike) => {
-        if (!this.isSuspended) {
+        if (this.sessionGeneration === generation && !this.isSuspended) {
+          this.hasAudioStarted = true;
+          this.clearAudioStartTimer();
           const snapshots = this.snapshotResults(event.results);
           this.enqueueRawEvent({
             kind: 'result',
@@ -501,20 +588,27 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
       };
 
       recognizer.onerror = (event: any) => {
-        const errorMsg = event?.error || 'speech-recognition-error';
-        const isBenign =
-          this.shouldKeepListening &&
-          (errorMsg === 'no-speech' || errorMsg === 'aborted' || errorMsg === 'network');
+        if (this.sessionGeneration === generation) {
+          const errorMsg = event?.error || 'speech-recognition-error';
+          const isBenign =
+            this.shouldKeepListening &&
+            (errorMsg === 'no-speech' || errorMsg === 'aborted' || errorMsg === 'network');
 
-        if (!isBenign) {
-          if (errorMsg === 'audio-capture' && this.shouldKeepListening && !this.isSuspended) {
+          if (isBenign) {
+            if (errorMsg !== 'no-speech') {
+              console.warn(`[SpeechRecognition] ⚠️ Error transitorio Web Speech (${errorMsg}); programando recuperación si no cierra.`);
+              this.scheduleRestart(RETRY_BACKOFF_MS);
+            }
+          } else if (errorMsg === 'audio-capture' && this.shouldKeepListening && !this.isSuspended) {
+            console.warn('[SpeechRecognition] ⚠️ Error audio-capture; reintentando micrófono y sesión...');
             void (async () => {
               this.releaseMicrophoneStream();
-              await this.ensureMicrophoneStream();
+              await this.ensureMicrophoneStream(true);
               void this.restartSession();
             })();
           } else if (!this.isSuspended) {
             console.warn('[SpeechRecognition] Error fatal en Web Speech API:', errorMsg);
+            this.clearAudioStartTimer();
             this.releaseMicrophoneStream();
             this.discardStream();
             this.shouldKeepListening = false;
@@ -527,11 +621,12 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
       };
 
       recognizer.onend = () => {
-        if (this.shouldKeepListening && !this.isSuspended) {
-          this.restartTimer = setTimeout(() => {
-            this.restartTimer = null;
-            void this.restartSession();
-          }, 150);
+        if (this.sessionGeneration === generation) {
+          this.clearAudioStartTimer();
+          this.hasAudioStarted = false;
+          if (this.shouldKeepListening && !this.isSuspended) {
+            this.scheduleRestart(RESTART_BACKOFF_MS);
+          }
         }
       };
 
@@ -556,15 +651,15 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
         );
 
         if (recognizer) {
+          const generation = this.sessionGeneration;
           try {
             recognizer.start();
+            this.armAudioStartWatchdog(generation);
           } catch (err) {
+            this.clearAudioStartTimer();
             console.warn('[SpeechRecognition] Reintentando inicio de sesión continua...', err);
             if (this.shouldKeepListening && !this.isSuspended) {
-              this.restartTimer = setTimeout(() => {
-                this.restartTimer = null;
-                void this.restartSession();
-              }, 250);
+              this.scheduleRestart(RETRY_BACKOFF_MS);
             }
           }
         }

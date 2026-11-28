@@ -21,7 +21,7 @@ export const MAX_NAVIGATION_HISTORY_ENTRIES = 100;
 export const MAX_PROMPT_HISTORY_ENTRIES = 8;
 
 export const SignalType = {
-  REQUEST: 'navigation.request',
+  EXECUTE: 'navigation.execute',
   CANCEL: 'navigation.cancel',
   SET_SYNC: 'navigation.set-sync',
   GET_SESSION: 'navigation.get-session',
@@ -36,7 +36,7 @@ export const SignalType = {
 
 export const DataType = {
   BODY: 'navigation.body',
-  REQUEST_PAYLOAD: 'navigation.request.payload',
+  EXECUTE_PAYLOAD: 'navigation.execute.payload',
   CANCEL_PAYLOAD: 'navigation.cancel.payload',
   SET_SYNC_PAYLOAD: 'navigation.set-sync.payload',
   GET_SESSION_PAYLOAD: 'navigation.get-session.payload',
@@ -53,7 +53,6 @@ export const NAVIGATION_STORAGE_EVENTS = {
   CALL: 'navigation.call',
   RESULT: 'navigation.result',
   EVENT: 'navigation.event',
-  USER_TURN: 'dispatcher.user-turn',
 } as const;
 
 export const NAVIGATION_TOOL_NAMES = [
@@ -179,7 +178,7 @@ export const DEFAULT_NAVIGATION_TOOLS = {
     {
       name: 'none',
       description:
-        'Select when the turn only chats, provides criteria, or when assistantSpeech asks a clarifying or confirmation question instead of launching a search or browser action right now.',
+        'Select when no browser navigation, tab, or window action is needed.',
       inputSchema: {
         type: 'object',
         properties: {},
@@ -479,7 +478,7 @@ export const DEFAULT_NAVIGATION_TOOLS = {
     {
       name: 'none',
       description:
-        'Select when the turn only chats, provides criteria, or when assistantSpeech asks a clarifying or confirmation question instead of launching a search or browser action right now.',
+        'Select when no browser navigation, tab, or window action is needed.',
       inputSchema: {
         type: 'object',
         properties: {},

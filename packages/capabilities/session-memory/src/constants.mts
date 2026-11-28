@@ -29,7 +29,7 @@ export const DataType = {
 export const ASSISTANT_SESSION_STORAGE_KEY = 'nhiko.assistant.session.memory';
 export const DEFAULT_MAX_PERSISTED_TURNS = 30;
 export const DEFAULT_EXPLORE_RETAINED_TURNS = 4;
-export const DEFAULT_QUOTA_ROTATION_RATIO = 0.8;
+export const DEFAULT_QUOTA_ROTATION_RATIO = 0.75;
 export const DEFAULT_QUOTA_ROTATION_COOLDOWN_MS = 15000;
 
 export const SESSION_STATE_NAMES = ['active'] as const;
@@ -51,6 +51,9 @@ export const SETUP_COMPLETION_SUMMARY =
 
 export const EXPLORE_SEED_ACK =
   'Understood, starting this exploration session with setup completed context and continuing directly.';
+
+export const QUOTA_ROTATION_SEED_ACK =
+  'Understood, continuing this active conversation seamlessly using the prior summary, saved criteria, and current page context without repeating greetings or setup.';
 
 export const DEFAULT_SESSION_MEMORY_BODY = {
   hydratedEventId: 0,

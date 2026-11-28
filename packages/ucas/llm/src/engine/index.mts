@@ -149,40 +149,7 @@ export class LlmUca extends Uca<LlmBody> {
   static override disposition: Disposition<LlmBody> = {
     aim: {
       description: LlmUca.AIM,
-      body: {
-        status: LlmStatus.NOT_AVAILABLE,
-        provider: LlmProvider.LOCAL,
-        driver: LlmDriver.PROMPT_API,
-        policy: LlmRoutingPolicy.AUTO,
-        hasActiveSession: false,
-        isCreatingSession: false,
-        isolatedBridge: false,
-        sessionCreationId: 0,
-        forceRecreateSession: false,
-        activeInferExecutionId: 0,
-        pendingInferPayload: null,
-        pendingResolvedIntent: null,
-        resolvedIntentEventId: 0,
-        availabilityCheckId: 0,
-        activeStreamExecutionId: 0,
-        cancelExecutionId: 0,
-        activePromptApiStreamReader: null,
-        pendingAppends: [],
-        pendingAppendFlushText: undefined,
-        pendingAppendFlushRole: undefined,
-        appendFlushId: 0,
-        pendingStreamedResult: null,
-        streamedEventId: 0,
-        firebaseConfigured: false,
-        firebaseReady: false,
-        firebaseOnline: true,
-        firebaseConfigureExecutionId: 0,
-        firebaseInferExecutionId: 0,
-        firebaseStreamExecutionId: 0,
-        firebaseCancelExecutionId: 0,
-        pendingFirebaseOperation: null,
-        sessionCreatedEventId: 0,
-      },
+      body: {} as LlmBody,
     },
     reactTo: [
       SignalType.CONFIGURE,
@@ -579,6 +546,24 @@ export class LlmUca extends Uca<LlmBody> {
     return mode;
   }
 
+  private normalizeCloudHistory(entries?: LlmInitialMessage[]): LlmInitialMessage[] {
+    const merged: LlmInitialMessage[] = [];
+    for (const entry of entries ?? []) {
+      const content = entry.content?.trim();
+      if (!content || entry.role === 'system') continue;
+      const role: 'user' | 'assistant' = entry.role === 'assistant' ? 'assistant' : 'user';
+      const last = merged[merged.length - 1];
+      if (last && last.role === role) {
+        merged[merged.length - 1] = { role, content: `${last.content}\n\n${content}` };
+      } else {
+        merged.push({ role, content });
+      }
+    }
+    const trimmed = merged.slice(-16);
+    const firstUserIdx = trimmed.findIndex((item) => item.role === 'user');
+    return firstUserIdx >= 0 ? trimmed.slice(firstUserIdx) : [];
+  }
+
   private toFirebaseHistory(
     initialPrompts?: LlmInitialMessage[],
     appendContext?: string[],
@@ -615,20 +600,28 @@ export class LlmUca extends Uca<LlmBody> {
       (this.body?.firebaseReady || (promptApiStatus === 'no' && this.body?.firebaseConfigured)) &&
         isOnline,
     );
+    const canUseCloudFirst = Boolean(
+      (this.body?.firebaseReady || this.body?.firebaseConfigured) && isOnline,
+    );
     let routing: { driver: LlmDriverValue; provider: LlmProviderValue };
 
-    // 1. Si la política es LOCAL_ONLY o la intención es PRIVATE -> solo motores locales
+    // 1. LOCAL_ONLY or PRIVATE intent -> local models only
     if (policy === LlmRoutingPolicy.LOCAL_ONLY || requestedIntent === LlmIntent.PRIVATE) {
       routing = { driver: LlmDriver.PROMPT_API, provider: LlmProvider.LOCAL };
     } else if (policy === LlmRoutingPolicy.REMOTE_ONLY) {
-      // 2. Si la política es REMOTE_ONLY -> Firebase AI / Gemini remoto
+      // 2. REMOTE_ONLY -> cloud Firebase AI / Gemini
       routing = { driver: LlmDriver.GEMINI, provider: LlmProvider.REMOTE };
+    } else if (policy === LlmRoutingPolicy.REMOTE_FIRST) {
+      // 3. REMOTE_FIRST -> cloud Gemini Flash primary with automatic local Prompt API fallback offline
+      routing = canUseCloudFirst
+        ? { driver: LlmDriver.GEMINI, provider: LlmProvider.REMOTE }
+        : { driver: LlmDriver.PROMPT_API, provider: LlmProvider.LOCAL };
     } else if (
       requestedIntent === LlmIntent.TOOLING ||
       requestedIntent === LlmIntent.REASONING ||
       hasTools
     ) {
-      // 3. Tooling y razonamiento (Navigation, PageInteraction, UserData): primero nube (Firebase AI only_in_cloud) y fallback a local (Prompt API) si no hay nube
+      // 4. Tooling and reasoning -> cloud-first with local fallback
       routing = canUseFirebase
         ? { driver: LlmDriver.GEMINI, provider: LlmProvider.REMOTE }
         : { driver: LlmDriver.PROMPT_API, provider: LlmProvider.LOCAL };
@@ -637,7 +630,7 @@ export class LlmUca extends Uca<LlmBody> {
       requestedIntent === LlmIntent.CONVERSATIONAL ||
       requestedIntent === LlmIntent.AUTO
     ) {
-      // 4. Conversacional / Fast: Prompt API en local y Gemini (Firebase AI) si Prompt API no está disponible
+      // 5. Local-first conversational/fast with cloud fallback when Prompt API is unavailable
       routing =
         promptApiStatus === 'no' && canUseFirebase
           ? { driver: LlmDriver.GEMINI, provider: LlmProvider.REMOTE }
@@ -658,11 +651,16 @@ export class LlmUca extends Uca<LlmBody> {
     const payload = this.extractPayload<LlmConfigurePayload>(signal.value);
     const policy = payload?.policy ?? this.body?.policy ?? LlmRoutingPolicy.AUTO;
     const promptApiStatus = this.body?.suitability?.promptApiStatus;
+    const isOnline = this.body?.firebaseOnline ?? this.isNetworkOnline();
+    const canUseCloudFirst =
+      policy === LlmRoutingPolicy.REMOTE_FIRST &&
+      Boolean(this.body?.firebaseReady || this.body?.firebaseConfigured) &&
+      isOnline;
     const firebaseFallbackActive =
       policy !== LlmRoutingPolicy.LOCAL_ONLY &&
       promptApiStatus === 'no' &&
       Boolean(this.body?.firebaseReady) &&
-      this.isNetworkOnline();
+      isOnline;
 
     let provider = payload?.provider ?? this.body?.provider ?? LlmProvider.LOCAL;
     let driver = payload?.driver ?? this.body?.driver ?? LlmDriver.PROMPT_API;
@@ -671,10 +669,14 @@ export class LlmUca extends Uca<LlmBody> {
       driver = payload?.driver ?? LlmDriver.PROMPT_API;
     } else if (
       policy === LlmRoutingPolicy.REMOTE_ONLY ||
+      canUseCloudFirst ||
       (!payload?.driver && firebaseFallbackActive)
     ) {
       provider = LlmProvider.REMOTE;
       driver = LlmDriver.GEMINI;
+    } else if (policy === LlmRoutingPolicy.LOCAL_FIRST && !payload?.driver) {
+      provider = LlmProvider.LOCAL;
+      driver = LlmDriver.PROMPT_API;
     }
 
     const isGeminiReady = driver === LlmDriver.GEMINI && Boolean(this.body?.firebaseReady);
@@ -747,20 +749,32 @@ export class LlmUca extends Uca<LlmBody> {
 
   private handleCreateSession(signal: Signal): void {
     const payload = this.extractPayload<LlmCreateSessionPayload>(signal.value);
-    const policy = this.body?.policy ?? LlmRoutingPolicy.AUTO;
+    const policy = payload?.policy ?? this.body?.policy ?? LlmRoutingPolicy.AUTO;
     const promptApiStatus = this.body?.suitability?.promptApiStatus;
+    const isOnline = this.body?.firebaseOnline ?? this.isNetworkOnline();
     const useGeminiSession =
-      this.body?.driver === LlmDriver.GEMINI ||
+      (this.body?.driver === LlmDriver.GEMINI &&
+        policy !== LlmRoutingPolicy.LOCAL_ONLY &&
+        policy !== LlmRoutingPolicy.LOCAL_FIRST) ||
       policy === LlmRoutingPolicy.REMOTE_ONLY ||
+      (policy === LlmRoutingPolicy.REMOTE_FIRST &&
+        Boolean(this.body?.firebaseReady || this.body?.firebaseConfigured) &&
+        isOnline) ||
       (policy !== LlmRoutingPolicy.LOCAL_ONLY &&
         promptApiStatus === 'no' &&
         Boolean(this.body?.firebaseReady || this.body?.firebaseConfigured) &&
-        this.isNetworkOnline());
+        isOnline);
 
+    const initialHistorySeed = payload?.seedPrompts?.length
+      ? payload.seedPrompts
+      : (payload?.initialPrompts ?? this.body?.initialPrompts ?? []);
     const commonPatch: Partial<LlmBody> = {
+      policy,
       systemInstruction: payload?.systemInstruction ?? this.body?.systemInstruction,
       initialPrompts: payload?.initialPrompts ?? this.body?.initialPrompts,
       seedPrompts: payload?.seedPrompts ?? [],
+      cloudHistory: this.normalizeCloudHistory(initialHistorySeed),
+      pendingAppends: [],
       language: payload?.language ?? this.body?.language,
       temperature: payload?.temperature ?? this.body?.temperature,
       topK: payload?.topK ?? this.body?.topK,
@@ -800,6 +814,8 @@ export class LlmUca extends Uca<LlmBody> {
       );
       patch = {
         ...commonPatch,
+        driver: LlmDriver.PROMPT_API,
+        provider: LlmProvider.LOCAL,
         forceRecreateSession: Boolean(payload?.force),
         cloneFromBaseSession: Boolean(payload?.cloneFromBase),
         resetBaseSession: Boolean(payload?.resetBase),
@@ -1177,8 +1193,14 @@ export class LlmUca extends Uca<LlmBody> {
     let patch: Partial<LlmBody>;
     if (isGemini) {
       const nextFirebaseStreamId = (this.body?.firebaseStreamExecutionId ?? 0) + 1;
+      const queuedAppends = payload?.useFreshClone ? [] : (this.body?.pendingAppends ?? []);
+      const effectiveCloudPrompt =
+        queuedAppends.length > 0 ? [...queuedAppends, prompt].join('\n##\n') : prompt;
       patch = {
         ...basePatch,
+        lastPrompt: effectiveCloudPrompt,
+        lastFirebaseTurnPrompt: effectiveCloudPrompt,
+        pendingAppends: [],
         pendingFirebaseOperation: 'stream',
         firebaseStreamExecutionId: nextFirebaseStreamId,
         pendingStreamPrompt: undefined,
@@ -1285,6 +1307,8 @@ export class LlmUca extends Uca<LlmBody> {
     this.updateDisposition({
       lastPrompt: undefined,
       lastResponse: undefined,
+      lastFirebaseTurnPrompt: undefined,
+      cloudHistory: [],
       pendingStreamPrompt: undefined,
       pendingAppends: [],
       activeStreamAccumulated: undefined,
@@ -1501,7 +1525,24 @@ export class LlmUca extends Uca<LlmBody> {
         const isCurrentStream = executionId === undefined || currentExecutionId === executionId;
         if (isCurrentStream && this.body?.status === LlmStatus.STREAMING) {
           console.log(`[LlmUca][${ownerTag}] ✅ Stream completado. Transicionando status a READY.`);
-          this.updateDisposition(this.buildReadyStatusUpdate());
+          const completedTurnPrompt = (
+            this.body?.lastFirebaseTurnPrompt ?? this.body?.lastPrompt ?? ''
+          ).trim();
+          const trimmedReply = rawResponse.trim();
+          const cloudHistoryPatch: Partial<LlmBody> =
+            isFirebase && completedTurnPrompt && trimmedReply
+              ? {
+                  cloudHistory: this.normalizeCloudHistory([
+                    ...(this.body?.cloudHistory ?? []),
+                    { role: 'user', content: completedTurnPrompt },
+                    { role: 'assistant', content: trimmedReply },
+                  ]),
+                }
+              : {};
+          this.updateDisposition({
+            ...this.buildReadyStatusUpdate(),
+            ...cloudHistoryPatch,
+          });
         }
       }
     };
@@ -1567,6 +1608,8 @@ export class LlmUca extends Uca<LlmBody> {
       this.updateDisposition({
         pendingResolvedIntent: {
           ...(intent.speech !== undefined ? { speech: intent.speech } : {}),
+          ...(intent.navigation !== undefined ? { navigation: intent.navigation } : {}),
+          ...(intent.reasoning !== undefined ? { reasoning: intent.reasoning } : {}),
           ...(intent.navigationAim !== undefined ? { navigationAim: intent.navigationAim } : {}),
           ...(intent.dispatcherAim !== undefined ? { dispatcherAim: intent.dispatcherAim } : {}),
           stateUpdate: intent.stateUpdate,
@@ -1675,7 +1718,9 @@ export class LlmUca extends Uca<LlmBody> {
       configured &&
       isOnline &&
       policy !== LlmRoutingPolicy.LOCAL_ONLY &&
-      (policy === LlmRoutingPolicy.REMOTE_ONLY || promptApiStatus === 'no');
+      (policy === LlmRoutingPolicy.REMOTE_ONLY ||
+        policy === LlmRoutingPolicy.REMOTE_FIRST ||
+        promptApiStatus === 'no');
     const fulfillRequestedSession =
       shouldPromoteToPrimary &&
       Boolean(this.body?.sessionRequested && !this.body?.sessionCreated);
@@ -1717,13 +1762,21 @@ export class LlmUca extends Uca<LlmBody> {
 
   private handleFirebaseAiInferred(signal: Signal): void {
     const payload = this.extractPayload<FirebaseAiInferredResult>(signal.value);
-    const firstCall = payload?.functionCalls?.[0];
-    const responseText = firstCall
-      ? JSON.stringify({
-          tool: firstCall.name,
-          args: firstCall.args ?? {},
-        })
-      : (payload?.text ?? '');
+    const calls = payload?.functionCalls ?? [];
+    const responseText =
+      calls.length > 1
+        ? JSON.stringify({
+            actions: calls.map((call) => ({
+              tool: call.name,
+              args: call.args ?? {},
+            })),
+          })
+        : calls.length === 1
+          ? JSON.stringify({
+              tool: calls[0].name,
+              args: calls[0].args ?? {},
+            })
+          : (payload?.text ?? '');
     console.info(
       `[LlmUca][${this.resolveOwnerTag()}] 🤖 INFER RESPONSE (firebase-ai | model=${payload?.model ?? 'unknown'} | functionCalls=${payload?.functionCalls?.length ?? 0} | chars=${responseText.length}):\n${responseText}`,
     );
@@ -2110,8 +2163,7 @@ export class LlmUca extends Uca<LlmBody> {
       const effectiveTopK = this.body?.topK ?? profile.topK;
       const effectiveThinkingLevel = this.body?.thinkingLevel ?? profile.thinkingLevel;
       const history = this.toFirebaseHistory(
-        this.body?.initialPrompts,
-        this.body?.pendingAppends,
+        this.body?.cloudHistory?.length ? this.body.cloudHistory : this.body?.initialPrompts,
       );
       const ownerTag = this.resolveOwnerTag();
       const historyBlock =
@@ -2119,7 +2171,7 @@ export class LlmUca extends Uca<LlmBody> {
           ? `\n[HISTORY]:\n${history.map((turn) => `${turn.role}: ${turn.content}`).join('\n')}`
           : '';
       console.info(
-        `[LlmUca][${ownerTag}] 📝 STREAM PROMPT (firebase-ai | executionId=${executionId} | intent=${this.body?.lastIntent ?? 'auto'} | history=${history?.length ?? 0}):${historyBlock}\n[PROMPT]:\n${prompt}`,
+        `[LlmUca][${ownerTag}] 📝 STREAM PROMPT (firebase-ai | executionId=${executionId} | model=${this.body?.model ?? 'default'} | intent=${this.body?.lastIntent ?? 'auto'} | thinking=${effectiveThinkingLevel ?? 'default'} | history=${history?.length ?? 0}):${historyBlock}\n[PROMPT]:\n${prompt}`,
       );
       this.pulse(FirebaseAiSignalType.STREAM, {
         prompt,

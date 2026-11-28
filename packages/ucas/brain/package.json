@@ -1,0 +1,21 @@
+{
+  "name": "@nhiko/uca-brain",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./engine/offscreen": "./src/engine/offscreen.mts",
+    "./constants": "./src/constants.mts",
+    "./schema": "./src/schema.mts",
+    "./types": "./src/types.mts"
+  },
+  "peerDependencies": {
+    "@christian-marino-alvarez/uca-core": "*",
+    "@nhiko/capability-communication": "*",
+    "@nhiko/capability-interaction-page": "*",
+    "@nhiko/uca-dispatcher": "*",
+    "@nhiko/uca-llm": "*",
+    "@nhiko/uca-navigation": "*",
+    "zod": "*"
+  }
+}

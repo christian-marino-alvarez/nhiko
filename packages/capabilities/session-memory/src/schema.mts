@@ -5,6 +5,7 @@ import {
   DEFAULT_MAX_PERSISTED_TURNS,
   EXPLORE_SEED_ACK,
   LEGACY_SESSION_STATE_NAMES,
+  QUOTA_ROTATION_SEED_ACK,
   SESSION_STATE_NAMES,
   SETUP_COMPLETION_SUMMARY,
 } from './constants.mjs';
@@ -37,6 +38,12 @@ export const sessionPromptSeedSchema = z.object({
   content: z.string(),
 });
 
+export const sessionActiveContextSchema = z.object({
+  pageTitle: z.string().optional(),
+  pageFacts: z.string().optional(),
+  openQuestion: z.string().optional(),
+});
+
 export const persistedSessionMemorySchema = z.object({
   id: z.string(),
   goal: z.string(),
@@ -44,6 +51,7 @@ export const persistedSessionMemorySchema = z.object({
   workflow: z.record(z.string(), z.unknown()).nullable().optional().default(null),
   timestamp: z.number(),
   summary: z.string().nullable().default(null),
+  activeContext: sessionActiveContextSchema.nullable().optional().default(null),
   dialogs: z.array(sessionTurnSchema),
 });
 
@@ -61,6 +69,9 @@ export const sessionMemoryRotateQuotaPayloadSchema = z.object({
   ratio: z.number(),
   overflow: z.boolean().optional(),
   language: z.string().optional(),
+  goal: z.string().optional(),
+  requirements: z.record(z.string(), z.unknown()).optional(),
+  activeContext: sessionActiveContextSchema.optional(),
   priorSummary: z.string().optional(),
   dialogs: z.array(sessionTurnSchema).default([]),
 });
@@ -72,6 +83,7 @@ export const sessionMemoryHydratedResultSchema = z.object({
   workflow: z.record(z.string(), z.unknown()).optional(),
   timestamp: z.number(),
   summary: z.string().optional(),
+  activeContext: sessionActiveContextSchema.optional(),
   dialogs: z.array(sessionTurnSchema),
   initialPrompts: z.array(sessionPromptSeedSchema),
 });
@@ -119,6 +131,50 @@ export function buildSetupCompletionSeedPrompts(
   ];
 }
 
+export const sessionRotationStateContextSchema = z.object({
+  goal: z.string().optional(),
+  requirements: z.record(z.string(), z.unknown()).optional(),
+  activeContext: sessionActiveContextSchema.optional(),
+});
+
+export function formatRotationStateContextBlock(
+  stateContext?: z.infer<typeof sessionRotationStateContextSchema>,
+): string {
+  let block = '';
+  if (stateContext) {
+    const compactRequirements: Record<string, unknown> = {};
+    if (stateContext.requirements && typeof stateContext.requirements === 'object') {
+      for (const [key, value] of Object.entries(stateContext.requirements)) {
+        const hasVal =
+          value !== undefined &&
+          value !== null &&
+          value !== '' &&
+          (!Array.isArray(value) || value.length > 0);
+        if (hasVal) {
+          compactRequirements[key] = value;
+        }
+      }
+    }
+    const payload: Record<string, unknown> = {
+      ...(stateContext.goal?.trim() ? { goal: stateContext.goal.trim().slice(0, 140) } : {}),
+      ...(Object.keys(compactRequirements).length > 0 ? { requirements: compactRequirements } : {}),
+      ...(stateContext.activeContext?.pageTitle?.trim()
+        ? { activePageTitle: stateContext.activeContext.pageTitle.trim().slice(0, 120) }
+        : {}),
+      ...(stateContext.activeContext?.pageFacts?.trim()
+        ? { latestPageFacts: stateContext.activeContext.pageFacts.trim().slice(0, 260) }
+        : {}),
+      ...(stateContext.activeContext?.openQuestion?.trim()
+        ? { openQuestion: stateContext.activeContext.openQuestion.trim().slice(0, 160) }
+        : {}),
+    };
+    if (Object.keys(payload).length > 0) {
+      block = `[ACTIVE_SESSION_STATE]: ${JSON.stringify(payload)}`;
+    }
+  }
+  return block;
+}
+
 export function buildExtractiveFallbackSummary(
   turns: ReadonlyArray<{ role: 'user' | 'assistant'; text: string }>,
   priorSummary?: string,
@@ -127,29 +183,48 @@ export function buildExtractiveFallbackSummary(
   if (priorSummary?.trim()) {
     parts.push(priorSummary.trim());
   }
-  const recent = turns.slice(-DEFAULT_EXPLORE_RETAINED_TURNS);
-  for (const turn of recent) {
-    const clean = turn.text.replace(/\s+/g, ' ').trim().slice(0, 140);
+  const olderTurns =
+    turns.length > DEFAULT_EXPLORE_RETAINED_TURNS
+      ? turns.slice(0, -DEFAULT_EXPLORE_RETAINED_TURNS).slice(-6)
+      : turns.slice(-DEFAULT_EXPLORE_RETAINED_TURNS);
+  for (const turn of olderTurns) {
+    const clean = turn.text.replace(/\s+/g, ' ').trim().slice(0, 120);
     if (clean) {
       parts.push(`${turn.role === 'user' ? 'User' : 'Nhiko'}: ${clean}`);
     }
   }
-  return parts.join(' | ').slice(0, 480);
+  return parts.join(' | ').slice(0, 520);
 }
 
 export function buildExploreRotationSeedPrompts(
   summary: string,
   turns: ReadonlyArray<{ role: 'user' | 'assistant'; text: string }>,
   _language?: string,
+  options?: {
+    stateContext?: z.infer<typeof sessionRotationStateContextSchema>;
+    isQuotaRotation?: boolean;
+  },
 ): Array<{ role: 'user' | 'assistant'; content: string }> {
   const seeds: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   const trimmedSummary = summary.trim();
+  const stateBlock = formatRotationStateContextBlock(options?.stateContext);
+  const summaryParts: string[] = [];
   if (trimmedSummary) {
-    const prefixed = trimmedSummary.startsWith('[')
-      ? trimmedSummary
-      : `[PREVIOUS SESSION SUMMARY]: ${trimmedSummary}`;
-    seeds.push({ role: 'user', content: prefixed });
-    seeds.push({ role: 'assistant', content: EXPLORE_SEED_ACK });
+    summaryParts.push(
+      trimmedSummary.startsWith('[')
+        ? trimmedSummary
+        : `[PREVIOUS SESSION SUMMARY]: ${trimmedSummary}`,
+    );
+  }
+  if (stateBlock) {
+    summaryParts.push(stateBlock);
+  }
+  if (summaryParts.length > 0) {
+    seeds.push({ role: 'user', content: summaryParts.join('\n') });
+    seeds.push({
+      role: 'assistant',
+      content: options?.isQuotaRotation ? QUOTA_ROTATION_SEED_ACK : EXPLORE_SEED_ACK,
+    });
   }
 
   for (const turn of turns.slice(-DEFAULT_EXPLORE_RETAINED_TURNS)) {
@@ -189,6 +264,9 @@ export interface ExploreTransitionPlanParams {
   language?: string;
   hasInitializedExploreSession?: boolean;
   existingSummary?: string;
+  goal?: string;
+  requirements?: Record<string, unknown>;
+  activeContext?: z.infer<typeof sessionActiveContextSchema>;
   dialogs?: ReadonlyArray<{ role: 'user' | 'assistant'; text: string; timestamp: number }>;
 }
 
@@ -207,11 +285,23 @@ export function resolveExploreTransitionPlan(
   const retainedTurns = allTurns.slice(-DEFAULT_EXPLORE_RETAINED_TURNS);
   const existingSummary = params.existingSummary?.trim() ?? '';
   const hasExistingExploreSession = Boolean(
-    params.hasInitializedExploreSession || retainedTurns.length > 0 || existingSummary,
+    params.hasInitializedExploreSession ||
+      retainedTurns.length > 0 ||
+      existingSummary ||
+      params.activeContext?.pageTitle ||
+      params.activeContext?.pageFacts,
   );
   const exploreSummary = existingSummary || resolveSetupCompletionSummary(params.language);
+  const stateContext: z.infer<typeof sessionRotationStateContextSchema> = {
+    ...(params.goal?.trim() ? { goal: params.goal.trim() } : {}),
+    ...(params.requirements ? { requirements: params.requirements } : {}),
+    ...(params.activeContext ? { activeContext: params.activeContext } : {}),
+  };
   const seedPrompts = hasExistingExploreSession
-    ? buildExploreRotationSeedPrompts(exploreSummary, retainedTurns, params.language)
+    ? buildExploreRotationSeedPrompts(exploreSummary, retainedTurns, params.language, {
+        stateContext,
+        isQuotaRotation: true,
+      })
     : buildSetupCompletionSeedPrompts(params.language);
   const recreateMode: 'clone' | 'reset' = params.hasInitializedExploreSession ? 'clone' : 'reset';
 

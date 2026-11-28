@@ -1,18 +1,18 @@
 import type { z } from 'zod';
 import type {
   SessionMemoryRotateQuotaPayload,
+  SessionMemoryRotationReadyResult,
   SessionStateName,
   SessionTurn,
 } from '@nhiko/capability-session-memory/types';
 import type {
-  DispatcherCancelPayload,
-  DispatcherDispatchPayload,
-} from '@nhiko/uca-dispatcher/types';
+  BrainCancelPayload,
+  BrainDialogEntry,
+  BrainSetSyncPayload,
+  BrainTurnPayload,
+} from '@nhiko/uca-brain/types';
 import type {
-  NavigationCancelPayload,
-  NavigationRequestPayload,
   NavigationSessionData,
-  NavigationSetSyncPayload,
 } from '@nhiko/uca-navigation/types';
 import type { AssistantStatusValue } from './constants.mjs';
 import type {
@@ -22,6 +22,7 @@ import type {
   assistantConfigurePayloadSchema,
   assistantDownloadPayloadSchema,
   assistantErrorSchema,
+  assistantInitialPromptMessageSchema,
   assistantListenPayloadSchema,
   assistantListenResultSchema,
   assistantPreparePayloadSchema,
@@ -38,16 +39,14 @@ import type {
   assistantTypePayloadSchema,
   assistantTypeResultSchema,
   assistantWaitPayloadSchema,
+  pendingBrainReactionItemSchema,
   ResolveContextualSystemInstructionOptions,
   sessionSchema,
 } from './schema.mjs';
 
 export type AssistantStatus = AssistantStatusValue;
 
-export interface AssistantInitialPromptMessage {
-  role: 'system' | 'user' | 'assistant';
-  content: string;
-}
+export type AssistantInitialPromptMessage = z.infer<typeof assistantInitialPromptMessageSchema>;
 
 export type AssistantSetupResponse = z.infer<typeof assistantSetupResponseSchema>;
 export type AssistantTurnResponse = z.infer<typeof assistantTurnResponseSchema>;
@@ -80,13 +79,7 @@ export interface AssistantStreamResult {
   done: boolean;
 }
 
-export interface PendingDispatcherReactionItem {
-  kind: 'page_loaded_summary' | 'saved_user_data' | 'tool_result';
-  content: string;
-  spokenSummary?: string;
-  pageTitle?: string;
-  timestamp: number;
-}
+export type PendingBrainReactionItem = z.infer<typeof pendingBrainReactionItemSchema>;
 
 export type ConversationSession = z.infer<typeof sessionSchema>;
 export type AssistantSessionStatus = SessionStateName;
@@ -96,7 +89,7 @@ export interface AssistantBody {
   status: AssistantStatus;
   systemInstruction?: string;
   initialPrompts?: AssistantInitialPromptMessage[];
-  configuredPolicy?: 'auto' | 'local-only' | 'local-first' | 'remote-only';
+  configuredPolicy?: 'auto' | 'local-only' | 'local-first' | 'remote-first' | 'remote-only';
   configuredIntent?: 'auto' | 'fast' | 'conversational' | 'reasoning' | 'tooling' | 'private';
   configureRequestId?: number;
   isExploring?: boolean;
@@ -115,6 +108,8 @@ export interface AssistantBody {
   sessionSummary?: string;
   quotaRotateEventId?: number;
   pendingQuotaRotatePayload?: SessionMemoryRotateQuotaPayload | null;
+  pendingQuotaRotation?: SessionMemoryRotationReadyResult | null;
+  pendingQuotaRotationOverflow?: boolean;
   sessionRotationConfirmedId?: number;
   sessionRotationResetId?: number;
   summaryInjectRequestId?: number;
@@ -167,44 +162,28 @@ export interface AssistantBody {
   requirements?: Record<string, unknown>;
   activePageTitle?: string;
   hasNavigated?: boolean;
-  userTurnStorageEventId?: number;
-  stagedUserTurnPayload?: {
+  stagedBrainTurnPayload?: {
     turnId: string;
     language: string;
     userMessage: string;
     previousAssistantQuestion?: string;
     activePageTitle?: string;
     requirements?: Record<string, unknown>;
+    recentDialogs?: BrainDialogEntry[];
     timestamp: number;
   } | null;
-  pendingUserTurnStoragePayload?: {
-    turnId: string;
-    language: string;
-    userMessage: string;
-    assistantSpeech?: string;
-    previousAssistantQuestion?: string;
-    activePageTitle?: string;
-    requirements?: Record<string, unknown>;
-    timestamp: number;
-  } | null;
-  dispatcherPendingCount?: number;
-  pendingDispatcherQueue?: PendingDispatcherReactionItem[];
+  pendingBrainTurnPayload?: BrainTurnPayload | null;
+  brainTurnEventId?: number;
+  pendingBrainCancelPayload?: BrainCancelPayload | null;
+  brainCancelEventId?: number;
+  pendingBrainSetSyncPayload?: BrainSetSyncPayload | null;
+  brainSetSyncEventId?: number;
+  brainPendingCount?: number;
+  pendingBrainQueue?: PendingBrainReactionItem[];
   pendingBargeInAppendContent?: string | null;
-  dispatcherDispatchEventId?: number;
-  pendingDispatcherDispatchPayload?: DispatcherDispatchPayload | null;
-  dispatcherCancelEventId?: number;
-  pendingDispatcherCancelPayload?: DispatcherCancelPayload | null;
   navigationSession?: NavigationSessionData | null;
   pendingNavigationInference?: boolean;
   pendingNavigationSyncReason?: string | null;
   lastAppendedNavigationSignature?: string | null;
-  lastDispatchedNavigationAim?: string | null;
-  deferredNavigationContext?: string | null;
-  navigationRequestEventId?: number;
-  pendingNavigationRequestPayload?: NavigationRequestPayload | null;
-  navigationCancelEventId?: number;
-  pendingNavigationCancelPayload?: NavigationCancelPayload | null;
-  navigationSetSyncEventId?: number;
-  pendingNavigationSetSyncPayload?: NavigationSetSyncPayload | null;
   hearingTurnResetToken?: number;
 }

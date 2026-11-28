@@ -25,7 +25,6 @@ import {
   NEURAL_VOICE_BY_SUBTAG,
   TRAINED_SPANISH_PHONEME_IDS,
   SPANISH_ALLOPHONE_ID_MAP,
-  SPANISH_CLUSTER_OBSTRUENT_IDS,
   type ModelPunctuationTokens,
   type NeuralVoiceDescriptor,
 } from './constants.mjs';
@@ -793,13 +792,24 @@ export class Piper extends Capability<PiperBody> {
     }
 
     // 2. Sinalefa homosilábica en español: fusionar vocales idénticas átonas contiguas separadas por espacio
-    //    [v, 0, 3, 0, v, 0] -> [v, 0]. Elimina el hiato glotal artificial de eSpeak en clíticos ("me encanta",
-    //    "que esté", "de entre", "la amiga"), causante del quiebro tonal percibido como acento chino/asiático.
+    //    [v, 0, 3, 0, v, 0] -> [v, 0] cuando la segunda vocal inicia una palabra polisilábica/plurifonémica
+    //    (protegiendo conjunciones/preposiciones monosílabas como "o", "a", "e", ej. "centro o te llama").
     const sinalefaCleaned: number[] = [];
     for (let i = 0; i < mapped.length; i += 1) {
       const curr = mapped[i];
+      const nextAfterSecond = i + 6 < mapped.length ? mapped[i + 6] : 2;
+      const isSecondStandaloneWord =
+        nextAfterSecond === 3 ||
+        nextAfterSecond === 8 ||
+        nextAfterSecond === 10 ||
+        nextAfterSecond === 13 ||
+        nextAfterSecond === 2;
+      const isLeftStandaloneO =
+        curr === 27 && i >= 2 && mapped[i - 2] === 3 && mapped[i - 1] === 0;
       if (
         (curr === 14 || curr === 18 || curr === 27) &&
+        !isSecondStandaloneWord &&
+        !isLeftStandaloneO &&
         i + 5 < mapped.length &&
         mapped[i + 1] === 0 &&
         mapped[i + 2] === 3 &&
@@ -814,42 +824,7 @@ export class Piper extends Capability<PiperBody> {
       sinalefaCleaned.push(curr);
     }
 
-    // 3. Refuerzo sin blank (no-blank gemination) para vibrantes ɾ(92)/r(30) y lateral tónica en grupo l(24):
-    //    Duplica el token fonético sin intercalar pad 0 ([92, 92, 0] / [30, 30, 0] / [24, 24, 0]), evitando
-    //    la elisión de ɾ/l por MAS/SDP ("micrófono"->"micófono", "planta"->"panta") y el debilitamiento
-    //    de la vibrante múltiple ("perro"->"pero"), sin introducir vocal epentética ni desplazar ˈ(120).
-    const reinforced: number[] = [];
-    for (let i = 0; i < sinalefaCleaned.length; i += 1) {
-      const curr = sinalefaCleaned[i];
-      const next = sinalefaCleaned[i + 1];
-      const next2 = sinalefaCleaned[i + 2];
-      const prev1 = i >= 1 ? sinalefaCleaned[i - 1] : -1;
-      const prev2 = i >= 2 ? sinalefaCleaned[i - 2] : -1;
-      const isClusterTap =
-        curr === 92 && next === 0 && prev1 === 0 && SPANISH_CLUSTER_OBSTRUENT_IDS.has(prev2);
-      const isStressedTap = curr === 92 && next === 0 && next2 === 120;
-      const isStressedClusterLateral =
-        curr === 24 &&
-        next === 0 &&
-        prev1 === 0 &&
-        SPANISH_CLUSTER_OBSTRUENT_IDS.has(prev2) &&
-        next2 === 120;
-      const isTrill = curr === 30 && next === 0;
-
-      if (isClusterTap || isStressedTap) {
-        reinforced.push(92, 92, 0);
-        i += 1;
-      } else if (isStressedClusterLateral) {
-        reinforced.push(24, 24, 0);
-        i += 1;
-      } else if (isTrill) {
-        reinforced.push(30, 30, 0);
-        i += 1;
-      } else {
-        reinforced.push(curr);
-      }
-    }
-    return reinforced;
+    return sinalefaCleaned;
   }
 
   private static runSinglePhonemizeCall(

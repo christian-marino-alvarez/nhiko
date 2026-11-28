@@ -349,8 +349,16 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
       this.emitValidationOrStorageError('save_requirements', parsed.error.message);
     } else {
       const input = parsed.data;
-      const prev = input.replace ? null : (this.body?.requirements ?? null);
-      const prevNewBuild = input.replace ? undefined : prev?.newBuild;
+      const prev = this.body?.requirements ?? null;
+      const prevNewBuild = prev?.newBuild;
+      const shouldReplace = Boolean(input.replace);
+      const replacePropertyTypes = Boolean(shouldReplace && input.propertyTypes && input.propertyTypes.length > 0);
+      const replaceZones = Boolean(shouldReplace && input.zones && input.zones.length > 0);
+      const replaceMustHave = Boolean(shouldReplace && input.mustHave && input.mustHave.length > 0);
+      const replaceDealBreakers = Boolean(shouldReplace && input.dealBreakers && input.dealBreakers.length > 0);
+      const replaceAmenities = Boolean(
+        shouldReplace && input.newBuild?.commonAmenities && input.newBuild.commonAmenities.length > 0,
+      );
       const mergedNewBuild =
         input.newBuild || prevNewBuild
           ? {
@@ -362,11 +370,11 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
               commonAmenities: mergeUniqueStrings(
                 prevNewBuild?.commonAmenities ?? [],
                 input.newBuild?.commonAmenities,
-                input.replace,
+                replaceAmenities,
               ),
             }
           : undefined;
-      const prevResale = input.replace ? undefined : prev?.resale;
+      const prevResale = prev?.resale;
       const mergedResale =
         input.resale || prevResale
           ? {
@@ -383,16 +391,16 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
       const nextReq: UserRequirements = {
         operation: input.operation ?? prev?.operation,
         buildingType: input.buildingType ?? prev?.buildingType,
-        propertyTypes: mergeUniqueStrings(prev?.propertyTypes ?? [], input.propertyTypes, input.replace),
-        zones: mergeUniqueStrings(prev?.zones ?? [], input.zones, input.replace),
-        minPrice: input.minPrice ?? (input.replace ? undefined : prev?.minPrice),
-        maxPrice: input.maxPrice ?? (input.replace ? undefined : prev?.maxPrice),
-        minRooms: input.minRooms ?? (input.replace ? undefined : prev?.minRooms),
-        minBathrooms: input.minBathrooms ?? (input.replace ? undefined : prev?.minBathrooms),
-        minAreaM2: input.minAreaM2 ?? (input.replace ? undefined : prev?.minAreaM2),
-        minFloor: input.minFloor ?? (input.replace ? undefined : prev?.minFloor),
-        mustHave: mergeUniqueStrings(prev?.mustHave ?? [], input.mustHave, input.replace),
-        dealBreakers: mergeUniqueStrings(prev?.dealBreakers ?? [], input.dealBreakers, input.replace),
+        propertyTypes: mergeUniqueStrings(prev?.propertyTypes ?? [], input.propertyTypes, replacePropertyTypes),
+        zones: mergeUniqueStrings(prev?.zones ?? [], input.zones, replaceZones),
+        minPrice: input.minPrice ?? prev?.minPrice,
+        maxPrice: input.maxPrice ?? prev?.maxPrice,
+        minRooms: input.minRooms ?? prev?.minRooms,
+        minBathrooms: input.minBathrooms ?? prev?.minBathrooms,
+        minAreaM2: input.minAreaM2 ?? prev?.minAreaM2,
+        minFloor: input.minFloor ?? prev?.minFloor,
+        mustHave: mergeUniqueStrings(prev?.mustHave ?? [], input.mustHave, replaceMustHave),
+        dealBreakers: mergeUniqueStrings(prev?.dealBreakers ?? [], input.dealBreakers, replaceDealBreakers),
         lifestyleNotes: input.lifestyleNotes ?? prev?.lifestyleNotes,
         ...(mergedNewBuild ? { newBuild: mergedNewBuild } : {}),
         ...(mergedResale ? { resale: mergedResale } : {}),

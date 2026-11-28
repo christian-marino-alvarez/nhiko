@@ -15,7 +15,7 @@
     "@christian-marino-alvarez/uca-core": "*",
     "@nhiko/capability-communication": "*",
     "@nhiko/capability-session-memory": "*",
-    "@nhiko/uca-dispatcher": "*",
+    "@nhiko/uca-brain": "*",
     "@nhiko/uca-hearing": "*",
     "@nhiko/uca-llm": "*",
     "@nhiko/uca-navigation": "*",

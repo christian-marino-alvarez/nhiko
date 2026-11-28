@@ -17,6 +17,7 @@ import {
   DataType,
   PromptApiAvailability,
   PROMPT_API_BRIDGE_EVENTS,
+  PROMPT_API_QUOTA_WARNING_RATIO,
   DEFAULT_PROMPT_API_BODY,
 } from '../constants.mjs';
 import {
@@ -2022,7 +2023,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       if (
         !isDuplicateOverflow &&
         !isDuplicateRatio &&
-        (overflow || (inputQuota > 0 && ratio >= 0.8))
+        (overflow || (inputQuota > 0 && ratio >= PROMPT_API_QUOTA_WARNING_RATIO))
       ) {
         const quotaRes: PromptApiQuotaResult = {
           inputUsage,

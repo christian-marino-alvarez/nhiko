@@ -1,9 +1,5 @@
 import { z } from 'zod';
 import {
-  formatJsonSchemaTemplateForPrompt,
-  formatZodSchemaDescriptionsForPrompt,
-} from '@nhiko/uca-llm/schema';
-import {
   DEFAULT_NAVIGATION_TOOLS,
   DEFAULT_SEARCH_ENGINE_BASE_URL,
   MAX_NAVIGATION_HISTORY_ENTRIES,
@@ -12,9 +8,6 @@ import {
   NAVIGATION_DEFAULT_LANGUAGE,
   NAVIGATION_INSPECTION_TOOL_NAMES,
   NAVIGATION_PAGE_SUMMARY_LABELS,
-  NAVIGATION_PURPOSE,
-  NAVIGATION_SESSION_STORAGE_KEY,
-  NAVIGATION_SYNC_STORAGE_KEY,
   NAVIGATION_TOOL_NAMES,
   PROTECTED_URL_PREFIXES,
   SEARCH_ENGINE_HOSTS,
@@ -207,12 +200,14 @@ export function formatCompactNavigationSessionForPrompt(
 
 export const navigationToolNameSchema = z
   .enum(NAVIGATION_TOOL_NAMES)
-  .describe('Single tool key from TOOLS.');
+  .describe('Single tool key from navigation tools.');
 
-export const navigationRequestPayloadSchema = z.object({
+export const navigationExecutePayloadSchema = z.object({
   requestId: z.string().optional(),
   language: z.string().optional(),
-  aim: z.string().min(1),
+  tool: navigationToolNameSchema,
+  args: z.record(z.string(), z.unknown()).default({}),
+  context: z.string().optional(),
 });
 
 export const navigationCancelPayloadSchema = z
@@ -326,138 +321,17 @@ export const navigationCancelledResultSchema = z.object({
 
 export const navigationFailedResultSchema = z.object({
   requestId: z.string().optional(),
-  tool: z.string().optional(),
+  tool: navigationToolNameSchema.optional(),
   operation: z.string(),
   message: z.string(),
   session: navigationSessionSchema,
   timestamp: z.number(),
 });
 
-export const navigationActionSchema = z
-  .object({
-    tool: navigationToolNameSchema,
-    args: z
-      .record(z.string(), z.unknown())
-      .describe('Arguments matching TOOLS[tool].args grounded strictly in aim and context (SESSION_STATE).'),
-  })
-  .describe(
-    'Single tool action from TOOLS to fulfill SESSION_STATE.aim (never more than one action per aim).',
-  );
-
-export const navigationSessionStateDeltaSchema = navigationSessionSchema
-  .partial()
-  .describe(
-    'Partial of SESSION_STATE containing ONLY fields that change in this turn (omit unchanged fields).',
-  );
-
-export const navigationLlmResponseSchema = z
-  .object({
-    sessionState: navigationSessionStateDeltaSchema.optional(),
-    action: navigationActionSchema
-      .nullable()
-      .optional()
-      .describe(
-        'Legacy single action fallback when actions is omitted.',
-      ),
-    actions: z
-      .array(navigationActionSchema)
-      .optional()
-      .describe(
-        'Ordered list of 1 or more actions from TOOLS to execute sequentially for SESSION_STATE.aim, or empty array [] when no goal (aim) is assigned.',
-      ),
-  })
-  .describe(
-    'JSON response returning ONLY changed SESSION_STATE fields plus the ordered actions to execute.',
-  );
-
-const navigationLlmResponsePromptSchema = z
-  .object({
-    sessionState: z
-      .string()
-      .describe(
-        'Partial<SESSION_STATE> - Include ONLY SESSION_STATE keys that change in this turn (omit unchanged keys).',
-      ),
-    actions: z
-      .array(
-        z.object({
-          tool: z
-            .string()
-            .describe(
-              'Tool key from TOOLS to execute in sequence for the current SESSION_STATE.aim.',
-            ),
-          args: z
-            .string()
-            .describe(
-              'Arguments matching TOOLS[tool].args grounded strictly in aim and context (SESSION_STATE).',
-            ),
-        }),
-      )
-      .describe(
-        'Ordered list of 1 or more actions to execute sequentially for the assigned aim (emit multiple actions whenever the aim requires opening or operating on multiple tabs/pages), or empty array [] when no aim is assigned.',
-      ),
-  })
-  .describe(
-    'JSON response returning ONLY changed SESSION_STATE keys plus the ordered actions list to execute.',
-  );
-
-export const navigationRulesSchema = z
-  .object({
-    purpose: z.string().describe(NAVIGATION_PURPOSE),
-    intention: z
-      .string()
-      .describe(
-        'Control and inspect the browser navigation session exclusively through the tabs and windows capabilities exposed in TOOLS.',
-      ),
-    aim: z
-      .string()
-      .describe(
-        'The specific punctual goal assigned to the navigation session for the current request.',
-      ),
-    limits: z
-      .string()
-      .describe(
-        'When aim contains assistantSpeech and assistantSpeech asks a clarifying or confirmation question instead of confirming that it is launching a search or navigation now, ALWAYS select tool "none" with empty args {} and wait for the user answer. Also select "none" whenever the turn only converses or shares criteria without initiating or confirming a web search, site load, or tab/window action. Execute search, navigate, or tab/window tools ONLY when assistantSpeech explicitly confirms launching/updating a search or navigation, when userMessage directly commands an immediate browser or tab action, or when aim is a direct navigation request without assistantSpeech; produce actions grounded strictly in TOOLS, aim, requirements, and context (SESSION_STATE).',
-      ),
-  })
-  .describe('Navigation purpose, intention, aim, and execution limits.');
-
-export const NAVIGATION_RULES_PROMPT_BLOCK: string = formatZodSchemaDescriptionsForPrompt(
-  navigationRulesSchema,
-  'NAVIGATION_RULES',
-);
-
-export const NAVIGATION_SESSION_STATE_PROMPT_BLOCK: string = formatZodSchemaDescriptionsForPrompt(
-  navigationSessionSchema,
-  'SESSION_STATE',
-);
-
-export const NAVIGATION_RESPONSE_SCHEMA_PROMPT_BLOCK: string = formatZodSchemaDescriptionsForPrompt(
-  navigationLlmResponsePromptSchema,
-  'RESPONSE_SCHEMA',
-);
-
-function buildCleanJsonSchema(schema: z.ZodType): Record<string, unknown> {
-  const raw = z.toJSONSchema(schema) as Record<string, unknown>;
-  const { $schema: _ignored, ...clean } = raw;
-  return clean;
-}
-
-export const NAVIGATION_LLM_RESPONSE_JSON_SCHEMA: Record<string, unknown> =
-  buildCleanJsonSchema(navigationLlmResponseSchema);
-
-export function resolveNavigationToolDescriptors(language?: string): Array<{
-  name: string;
-  description: string;
-  inputSchema: Record<string, unknown>;
-}> {
-  const lang = normalizeLang(language);
-  const tools = DEFAULT_NAVIGATION_TOOLS[lang] ?? DEFAULT_NAVIGATION_TOOLS.es;
-  return tools.map((tool) => ({
-    name: tool.name,
-    description: tool.description,
-    inputSchema: { ...(tool.inputSchema as Record<string, unknown>) },
-  }));
-}
+export const navigationActionSchema = z.object({
+  tool: navigationToolNameSchema,
+  args: z.record(z.string(), z.unknown()).default({}),
+});
 
 export const rawBrowserTabSchema = z.object({
   id: z.number().int().optional(),
@@ -521,8 +395,6 @@ export const navigationQueuedStorageOpSchema = z.object({
 
 export const offscreenNavigationBodySchema = z.object({
   language: z.string(),
-  llmConfigured: z.boolean(),
-  llmReady: z.boolean(),
   sessionKey: z.string(),
   syncKey: z.string(),
   session: navigationSessionSchema,
@@ -534,20 +406,13 @@ export const offscreenNavigationBodySchema = z.object({
   storageSetEventId: z.number().int(),
   pendingStorageSetPayload: z.record(z.string(), z.unknown()).nullable(),
   requestToken: z.number().int(),
-  activeRequest: navigationRequestPayloadSchema.nullable(),
-  activeRequestToken: z.number().int(),
-  inspectionStep: z.number().int(),
+  activeExecute: navigationExecutePayloadSchema.nullable(),
+  pendingQueue: z.array(navigationExecutePayloadSchema),
   activeCallId: z.string().nullable(),
   activeTool: navigationToolNameSchema.nullable(),
   activeArgs: z.record(z.string(), z.unknown()).nullable(),
-  pendingActions: z.array(navigationActionSchema),
   pendingVisitContext: z.string().nullable(),
   pendingQuery: z.string().nullable(),
-  liveBrowserData: z.record(z.string(), z.unknown()).nullable(),
-  llmConfigureEventId: z.number().int(),
-  llmInferEventId: z.number().int(),
-  pendingLlmPrompt: z.string().nullable(),
-  llmCancelEventId: z.number().int(),
   engineCallEventId: z.number().int(),
   pendingEngineCall: navigationCallPayloadSchema.nullable(),
   completedEventId: z.number().int(),
@@ -569,6 +434,22 @@ const INSPECTION_TOOL_SET = new Set<string>(NAVIGATION_INSPECTION_TOOL_NAMES);
 function normalizeLang(language?: string): 'es' | 'en' {
   const base = (language ?? NAVIGATION_DEFAULT_LANGUAGE).split('-')[0]?.toLowerCase() ?? 'es';
   return base === 'en' ? 'en' : 'es';
+}
+
+export function resolveNavigationToolDescriptors(language?: string): Array<{
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}> {
+  const lang = normalizeLang(language);
+  const tools = DEFAULT_NAVIGATION_TOOLS[lang] ?? DEFAULT_NAVIGATION_TOOLS.es;
+  return tools
+    .filter((tool) => tool.name !== 'none')
+    .map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      inputSchema: { ...(tool.inputSchema as Record<string, unknown>) },
+    }));
 }
 
 export function isInspectionNavigationTool(toolName: string): boolean {
@@ -644,157 +525,6 @@ export function extractSearchQueryFromUrl(rawUrl?: string | null): string | null
     }
   }
   return extracted;
-}
-
-export function formatNavigationToolsCatalogForPrompt(language?: string): string {
-  const lang = normalizeLang(language);
-  const tools = DEFAULT_NAVIGATION_TOOLS[lang] ?? DEFAULT_NAVIGATION_TOOLS.es;
-  const catalog: Record<string, { description: string; args: unknown }> = {};
-
-  for (const tool of tools) {
-    const rawSchema = tool.inputSchema as Record<string, unknown>;
-    const hasProps =
-      rawSchema.properties &&
-      typeof rawSchema.properties === 'object' &&
-      Object.keys(rawSchema.properties as Record<string, unknown>).length > 0;
-    catalog[tool.name] = {
-      description: tool.description,
-      args: hasProps ? formatJsonSchemaTemplateForPrompt(rawSchema) : {},
-    };
-  }
-
-  return `TOOLS (Tabs and windows capabilities catalog with descriptions and arguments.):\n${JSON.stringify(catalog, null, 2)}`;
-}
-
-export function buildNavigationSystemInstruction(language?: string): string {
-  return [
-    NAVIGATION_RULES_PROMPT_BLOCK,
-    NAVIGATION_SESSION_STATE_PROMPT_BLOCK,
-    formatNavigationToolsCatalogForPrompt(language),
-    NAVIGATION_RESPONSE_SCHEMA_PROMPT_BLOCK,
-  ].join('\n\n');
-}
-
-export function buildNavigationTurnPrompt(params: {
-  aim: string;
-  session: z.infer<typeof navigationSessionSchema>;
-  liveBrowserData?: Record<string, unknown> | null;
-}): string {
-  const assignedAim = params.aim.trim();
-  let structuredAim: unknown = assignedAim;
-  if (assignedAim.startsWith('{') && assignedAim.endsWith('}')) {
-    try {
-      structuredAim = JSON.parse(assignedAim);
-    } catch {
-      structuredAim = assignedAim;
-    }
-  }
-  const { aim: _ignoredSessionAim, ...compactSessionWithoutAim } =
-    formatCompactNavigationSessionForPrompt(params.session);
-  const context = params.liveBrowserData
-    ? { ...compactSessionWithoutAim, liveBrowserData: params.liveBrowserData }
-    : compactSessionWithoutAim;
-
-  return JSON.stringify({
-    purpose: NAVIGATION_PURPOSE,
-    context,
-    aim: structuredAim,
-  });
-}
-
-export function parseNavigationLlmResponse(
-  rawText: string,
-  fallbackAim?: string,
-): z.infer<typeof navigationLlmResponseSchema> | null {
-  let parsed: z.infer<typeof navigationLlmResponseSchema> | null = null;
-  const cleaned = rawText.replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
-  const start = cleaned.indexOf('{');
-  const end = cleaned.lastIndexOf('}');
-
-  if (start !== -1 && end > start) {
-    try {
-      const jsonObj = JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>;
-      const rawSessionState =
-        jsonObj.sessionState &&
-        typeof jsonObj.sessionState === 'object' &&
-        !Array.isArray(jsonObj.sessionState)
-          ? (jsonObj.sessionState as Record<string, unknown>)
-          : undefined;
-      const rawActionList = Array.isArray(jsonObj.actions) ? jsonObj.actions : null;
-      const rawCandidates: Record<string, unknown>[] = [];
-
-      if (rawActionList) {
-        for (const item of rawActionList) {
-          if (item && typeof item === 'object' && !Array.isArray(item)) {
-            rawCandidates.push(item as Record<string, unknown>);
-          }
-        }
-      } else if (
-        jsonObj.action &&
-        typeof jsonObj.action === 'object' &&
-        !Array.isArray(jsonObj.action)
-      ) {
-        rawCandidates.push(jsonObj.action as Record<string, unknown>);
-      } else if (typeof jsonObj.tool === 'string' || typeof jsonObj.name === 'string') {
-        rawCandidates.push(jsonObj);
-      }
-
-      const candidateActions: Array<{ tool: unknown; args: Record<string, unknown> }> = [];
-      let extractedAim: string | undefined;
-
-      for (const rawItem of rawCandidates) {
-        const rawArgs =
-          rawItem.args && typeof rawItem.args === 'object' && !Array.isArray(rawItem.args)
-            ? { ...(rawItem.args as Record<string, unknown>) }
-            : {};
-        if (
-          !extractedAim &&
-          typeof rawArgs.visitContext === 'string' &&
-          rawArgs.visitContext.trim().length > 0
-        ) {
-          extractedAim = rawArgs.visitContext.trim();
-        }
-        delete rawArgs.visitContext;
-        candidateActions.push({
-          tool: rawItem.tool ?? rawItem.name,
-          args: rawArgs,
-        });
-      }
-
-      const candidateAction = candidateActions[0] ?? null;
-
-      const fallbackAimValue =
-        typeof fallbackAim === 'string' && fallbackAim.trim().length > 0
-          ? fallbackAim.trim()
-          : undefined;
-      const explicitSessionDelta: Record<string, unknown> = {
-        ...(rawSessionState ?? {}),
-      };
-      if (
-        explicitSessionDelta.aim === undefined &&
-        (extractedAim || (typeof jsonObj.visitContext === 'string' && jsonObj.visitContext.trim()))
-      ) {
-        explicitSessionDelta.aim =
-          extractedAim || (jsonObj.visitContext as string).trim() || fallbackAimValue;
-      }
-
-      const candidate = {
-        ...(Object.keys(explicitSessionDelta).length > 0
-          ? { sessionState: explicitSessionDelta }
-          : {}),
-        action: candidateAction,
-        ...(candidateActions.length > 0 ? { actions: candidateActions } : {}),
-      };
-      const validated = navigationLlmResponseSchema.safeParse(candidate);
-      if (validated.success) {
-        parsed = validated.data;
-      }
-    } catch {
-      parsed = null;
-    }
-  }
-
-  return parsed;
 }
 
 export function summarizeNavigationPageUpdate(params: {

@@ -49,6 +49,8 @@ export const DataType = {
   ERROR_RESULT: 'prompt-api.error.result',
 } as const;
 
+export const PROMPT_API_QUOTA_WARNING_RATIO = 0.75;
+
 export const PROMPT_API_BRIDGE_EVENTS = {
   REQ_AVAILABILITY: 'prompt-api.request.check-availability',
   REQ_DOWNLOAD: 'prompt-api.request.download',

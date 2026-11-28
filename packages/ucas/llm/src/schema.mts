@@ -15,6 +15,7 @@ export const llmRoutingPolicySchema = z.enum([
   'auto',
   'local-only',
   'local-first',
+  'remote-first',
   'remote-only',
 ]);
 export const llmIntentSchema = z.enum([
@@ -103,6 +104,7 @@ export const llmDownloadPayloadSchema = z.object({
 });
 
 export const llmCreateSessionPayloadSchema = z.object({
+  policy: llmRoutingPolicySchema.optional(),
   systemInstruction: z.string().optional(),
   initialPrompts: z.array(llmInitialMessageSchema).optional(),
   seedPrompts: z.array(llmInitialMessageSchema).optional(),
@@ -231,6 +233,8 @@ export const llmStreamedResultSchema = z.object({
 
 export const llmIntentResultSchema = z.object({
   speech: z.string().optional(),
+  navigation: z.boolean().optional(),
+  reasoning: z.boolean().optional(),
   navigationAim: z.union([z.null(), z.string()]).optional(),
   dispatcherAim: z.union([z.null(), z.string()]).optional(),
   stateUpdate: streamStateUpdateSchema,

@@ -6,21 +6,21 @@
 - **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/page-scripts.mts`, `src/base.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/shard/index.mts`, `src/pages/index.mts`
 - **Scopes**: Engine / Offscreen / Pages / Shard (`./engine`, `./engine/offscreen`, `./pages`, `./shard`, `./constants`, `./types`, `./schema`)
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.3`, `@nhiko/capability-communication@*`, `zod@*`
-- **AIM**: Provide Dispatcher with structured web page interaction and DOM query capabilities on the active `http(s)://` tab: click, scroll, listen to DOM events, select dropdowns, read visible text, list links, list menu items, list form items, fill multi-field forms, and fill text inputs or textareas.
+- **AIM**: Provide deterministic web page interaction and DOM query capabilities on the active `http(s)://` tab (invoked via `OffscreenDispatcherUca` under `OffscreenBrainUca`): click, scroll, listen to DOM events, select dropdowns, read visible text, list links, list menu items, list form items, fill multi-field forms, fill text inputs or textareas, and extract `PageMap` snapshots with ephemeral `[data-nhiko-id="..."]` selectors.
 
 ## Signal Contract (`SignalType`)
 ### Inputs:
-- `interaction.page.click` (`page_click`): Click an interactive element by `selector`, `text`, `role`, or `index`.
+- `interaction.page.click` (`page_click`): Click an interactive element by deterministic `[data-nhiko-id="..."]` fast-path, CSS `selector`, `text`, `role`, or `index` (excluding Google chrome/utility links like `accounts.google.com`/`support.google.com` and header/nav elements whenever non-chrome matches exist, verifying `targetText` on selector matches before falling back to text matching, resolving card-disambiguated `"Heading — Action"` labels, and prioritizing interactive links/buttons over non-interactive sibling headings).
 - `interaction.page.scroll` (`page_scroll`): Scroll the active page or a scrollable container (`direction`, `amount`, `selector`, `behavior`).
 - `interaction.page.listen-event` (`page_listen_event`): Listen for a DOM event (`eventName`, optional `selector`, `timeoutMs`) and resolve with event target metadata or timeout.
 - `interaction.page.select-dropdown` (`page_select_dropdown`): Select an option in a native `<select>` or ARIA dropdown (`selector`, `label`, `value`, `optionText`, `optionIndex`).
 - `interaction.page.read-text` (`page_read_text`): Read visible text from the page or a specific element (`selector`, `maxLength`).
-- `interaction.page.list-links` (`page_list_links`): List visible links (`selector`, `filterText`, `limit`, `includeHref`).
+- `interaction.page.list-links` (`page_list_links`): List visible content links (`selector`, `filterText`, `limit`, `includeHref`), excluding `header`/`nav`/`[role="navigation"]` chrome and Google utility links when `selector` is empty, disambiguating repeated/short card CTAs, and reusing `[data-nhiko-id="..."]` selectors.
 - `interaction.page.list-menu-items` (`page_list_menu_items`): List visible navigation/menu items (`selector`, `limit`).
 - `interaction.page.list-form-items` (`page_list_form_items`): List visible forms and their interactive fields (`selector`, `limit`).
 - `interaction.page.fill-form` (`page_fill_form`): Fill multiple fields of a form (`formSelector`, `fields[]`, `submit`) with SPA-compatible native value setters and `input`/`change` events.
 - `interaction.page.fill-field` (`page_fill_field`): Fill a single text input or `<textarea>` (`selector`, `label`, `placeholder`, `value`, `clearFirst`, `submit`).
-- `interaction.page.get-map`: Extract a structured `PageMap` (`url`, `title`, `description`, `textExcerpt`, `viewport`, `forms`, `inputs`, `menu` with coordinates, `buttons`, `links`, `images`) from the active `http(s)://` tab.
+- `interaction.page.get-map`: Extract a structured `PageMap` (`url`, `title`, `description`, `textExcerpt`, `viewport`, `forms`, `inputs`, `menu` with coordinates, `buttons`, `links`, `images`) from the active `http(s)://` tab, clearing stale `data-nhiko-id` attributes and tagging visible inputs (`I1..`), buttons (`B1..`), and non-utility content links (`L1..`, excluding Google utility/chrome links, disambiguating repeated/short CTA links with parent card heading `"Heading — Action"`, and deduplicating navigable `href`s) with exact `[data-nhiko-id="..."]` selectors.
 - `communication.changed`: In Engine, listens to `interaction.page.call`; in Offscreen/Pages, listens to `interaction.page.result` and `interaction.page.error`.
 
 ### Outputs:

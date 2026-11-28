@@ -31,6 +31,9 @@ import {
   DEFAULT_INTERIM_RESULTS,
   DEFAULT_MAX_ALTERNATIVES,
   REVERB_TAIL_SETTLE_MS,
+  STT_WATCHDOG_SPEECH_MS,
+  STT_WATCHDOG_MIN_UTTERANCE_MS,
+  STT_WATCHDOG_COOLDOWN_MS,
 } from './constants.mjs';
 import {
   hearingStartPayloadSchema,
@@ -323,6 +326,7 @@ interface TurnAccumulatorOptions {
   readonly canSeal: () => boolean;
   readonly onAnalyze: (text: string, isAcousticFinal: boolean) => void;
   readonly onTurnSealed: (candidate: string) => void;
+  readonly onSegmentActivity?: (timestamp: number) => void;
 }
 
 /**
@@ -331,11 +335,13 @@ interface TurnAccumulatorOptions {
  */
 class TurnAccumulatorTransformer implements Transformer<CleanSegmentEvent, TranscriptDelta> {
   private static readonly MAX_PHYSICAL_HOLD_MS = 4000;
+  private static readonly LATE_FINAL_DUPLICATE_WINDOW_MS = 2200;
 
   private controller: TransformStreamDefaultController<TranscriptDelta> | null = null;
   private accumulated = '';
   private preview = '';
   private lastFinalized = '';
+  private lastSealedAt = 0;
   private silenceTimer: ReturnType<typeof setTimeout> | null = null;
   private silenceTimerStartTime = 0;
   private pendingDebounceMs: number | null = null;
@@ -354,6 +360,10 @@ class TurnAccumulatorTransformer implements Transformer<CleanSegmentEvent, Trans
 
   transform(event: CleanSegmentEvent): void {
     if (event.kind === 'clean') {
+      const isDroppedLateFinal = event.hasFinal && this.isLateSealedDuplicate(event.final);
+      if ((event.hasFinal && !isDroppedLateFinal) || event.interim.length > 0) {
+        this.options.onSegmentActivity?.(event.timestamp);
+      }
       this.pendingBargeIn = event.bargeIn;
       if (event.hasFinal) {
         const finalText = this.stripPromotedWords(event.final);
@@ -389,6 +399,8 @@ class TurnAccumulatorTransformer implements Transformer<CleanSegmentEvent, Trans
     this.clearSilenceTimer();
     this.accumulated = '';
     this.preview = '';
+    this.lastFinalized = '';
+    this.lastSealedAt = 0;
     this.promotedWords = [];
     this.deferredSealPending = false;
   }
@@ -428,11 +440,57 @@ class TurnAccumulatorTransformer implements Transformer<CleanSegmentEvent, Trans
     }
   }
 
+  private compactNormalize(text: string): string {
+    return text
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]/gu, '');
+  }
+
+  private hasHighTokenOverlap(a: string, b: string): boolean {
+    const tokensA = splitWords(normalizeWord(a)).filter((w) => w.length >= 2);
+    const tokensB = splitWords(normalizeWord(b)).filter((w) => w.length >= 2);
+    const minLen = Math.min(tokensA.length, tokensB.length);
+    let isOverlap = false;
+    if (minLen >= 3) {
+      const setB = new Set(tokensB);
+      const shared = tokensA.filter((w) => setB.has(w)).length;
+      isOverlap = shared / minLen >= 0.65;
+    }
+    return isOverlap;
+  }
+
+  private isLateSealedDuplicate(finalText: string): boolean {
+    let isDuplicate = false;
+    if (
+      this.lastFinalized.length > 0 &&
+      this.lastSealedAt > 0 &&
+      !this.isPhysicalSpeechActive &&
+      Date.now() - this.lastSealedAt <= TurnAccumulatorTransformer.LATE_FINAL_DUPLICATE_WINDOW_MS
+    ) {
+      const compactFinal = this.compactNormalize(finalText);
+      const compactSealed = this.compactNormalize(this.lastFinalized);
+      isDuplicate =
+        compactFinal.length > 0 &&
+        (compactFinal === compactSealed ||
+          (compactFinal.length >= 4 &&
+            (compactSealed.includes(compactFinal) || compactFinal.includes(compactSealed))) ||
+          this.hasHighTokenOverlap(finalText, this.lastFinalized));
+    }
+    return isDuplicate;
+  }
+
   private commitFinal(finalText: string): void {
     const normalized = finalText.toLowerCase();
     if (finalText.length === 0 && this.preview.length > 0) {
       this.promotePreview();
-    } else if (finalText.length === 0 || (this.lastFinalized && this.lastFinalized === normalized)) {
+    } else if (finalText.length === 0) {
+      this.preview = '';
+    } else if (this.isLateSealedDuplicate(finalText)) {
+      console.log(
+        `[HearingUca] 🔇 Descartando final tardío duplicado tras sellado (${finalText.length} caracteres).`
+      );
       this.preview = '';
     } else {
       this.lastFinalized = normalized;
@@ -537,12 +595,14 @@ class TurnAccumulatorTransformer implements Transformer<CleanSegmentEvent, Trans
       } else {
         this.deferredSealPending = false;
         if (candidate.length > 0) {
-          const hasAlphanumeric = /[\p{L}\p{N}]/u.test(candidate);
-          if (hasAlphanumeric) {
+          const letterCount = candidate.replace(/[^\p{L}]/gu, '').length;
+          const hasMeaningfulContent = /\p{N}/u.test(candidate) || letterCount >= 2;
+          if (hasMeaningfulContent) {
             console.log(
               `[HearingUca] ⚡ Silencio conversacional confirmado. Sellando turno (${candidate.length} caracteres)...`
             );
             this.lastFinalized = candidate.toLowerCase();
+            this.lastSealedAt = Date.now();
             this.emit({
               delta: this.preview,
               accumulated: candidate,
@@ -799,6 +859,10 @@ export class HearingUca extends Uca<HearingBody> {
   private isWebSpeechSuspended: boolean = false;
   private stopMode: 'stop' | 'abort' = 'stop';
   private resumeTimer: ReturnType<typeof setTimeout> | null = null;
+  private vadWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
+  private vadSpeechStartedAt: number = 0;
+  private lastSegmentAt: number = 0;
+  private lastSttWatchdogAt: number = 0;
 
   private requestedLang: string = DEFAULT_LANGUAGE;
   private requestedContinuous: boolean = DEFAULT_CONTINUOUS;
@@ -841,6 +905,49 @@ export class HearingUca extends Uca<HearingBody> {
     }
   }
 
+  private clearVadWatchdogTimer(): void {
+    if (this.vadWatchdogTimer) {
+      clearTimeout(this.vadWatchdogTimer);
+      this.vadWatchdogTimer = null;
+    }
+  }
+
+  private recordSegmentActivity(timestamp: number): void {
+    this.lastSegmentAt = timestamp > 0 ? timestamp : Date.now();
+    this.clearVadWatchdogTimer();
+  }
+
+  private armVadSttWatchdog(): void {
+    this.clearVadWatchdogTimer();
+    this.vadSpeechStartedAt = Date.now();
+    this.vadWatchdogTimer = setTimeout(() => {
+      this.vadWatchdogTimer = null;
+      this.triggerSttWatchdogIfStale('speech-active');
+    }, STT_WATCHDOG_SPEECH_MS);
+  }
+
+  private triggerSttWatchdogIfStale(reason: string): void {
+    const now = Date.now();
+    const hasStaleSpeech =
+      this.isListening &&
+      !this.isWebSpeechSuspended &&
+      !this.echoCancel.isSpeaking() &&
+      this.vadSpeechStartedAt > 0 &&
+      this.lastSegmentAt < this.vadSpeechStartedAt &&
+      now - this.lastSttWatchdogAt >= STT_WATCHDOG_COOLDOWN_MS;
+
+    if (hasStaleSpeech) {
+      this.lastSttWatchdogAt = now;
+      console.warn(
+        `[HearingUca] 🛟 Watchdog VAD→STT (${reason}): SileroVad detectó voz sin transcripción de Web Speech; reciclando sesión...`
+      );
+      this.pulse(SpeechRecognitionSignalType.RESUME, {
+        force: true,
+        reason,
+      });
+    }
+  }
+
   private requestSemanticAnalysis(text: string, isAcousticFinal: boolean): void {
     if (this.semanticWorker) {
       this.workerRequestId += 1;
@@ -862,6 +969,9 @@ export class HearingUca extends Uca<HearingBody> {
     this.requestedDeviceId = payload?.deviceId;
 
     this.clearResumeTimer();
+    this.clearVadWatchdogTimer();
+    this.vadSpeechStartedAt = 0;
+    this.lastSegmentAt = 0;
     this.isListening = true;
     this.pendingStart = true;
     this.isWebSpeechSuspended = false;
@@ -881,6 +991,7 @@ export class HearingUca extends Uca<HearingBody> {
         continuous: this.requestedContinuous,
         interimResults: this.requestedInterimResults,
         maxAlternatives: this.requestedMaxAlternatives,
+        skipMicProbe: true,
       });
     }
   }
@@ -910,6 +1021,7 @@ export class HearingUca extends Uca<HearingBody> {
         canSeal: () => this.isListening && !this.echoCancel.isSpeaking(),
         onAnalyze: (text, isAcousticFinal) => this.requestSemanticAnalysis(text, isAcousticFinal),
         onTurnSealed: (candidate) => this.echoCancel.consumeInFlightHypothesis(candidate),
+        onSegmentActivity: (timestamp) => this.recordSegmentActivity(timestamp),
       });
       this.turnAccumulator = accumulator;
 
@@ -930,6 +1042,8 @@ export class HearingUca extends Uca<HearingBody> {
     this.isWebSpeechSuspended = false;
     this.stopMode = 'stop';
     this.clearResumeTimer();
+    this.clearVadWatchdogTimer();
+    this.vadSpeechStartedAt = 0;
 
     if (this.isVadActive) {
       this.pulse(SileroVadSignalType.STOP, {});
@@ -944,6 +1058,8 @@ export class HearingUca extends Uca<HearingBody> {
     this.isWebSpeechSuspended = false;
     this.stopMode = 'abort';
     this.clearResumeTimer();
+    this.clearVadWatchdogTimer();
+    this.vadSpeechStartedAt = 0;
 
     if (this.isVadActive) {
       this.pulse(SileroVadSignalType.STOP, {});
@@ -1020,6 +1136,8 @@ export class HearingUca extends Uca<HearingBody> {
         this.echoCancel.setAssistantSpeaking(payload.isSpeaking);
         if (payload.isSpeaking) {
           this.clearResumeTimer();
+          this.clearVadWatchdogTimer();
+          this.vadSpeechStartedAt = 0;
           this.turnAccumulator?.resetAccumulated();
         }
         if (this.isVadActive && payload.isSpeaking !== this.currentVadTtsMode) {
@@ -1037,6 +1155,8 @@ export class HearingUca extends Uca<HearingBody> {
     if (this.isListening && this.isVadActive) {
       if (ttsActive && !this.isWebSpeechSuspended) {
         this.clearResumeTimer();
+        this.clearVadWatchdogTimer();
+        this.vadSpeechStartedAt = 0;
         this.isWebSpeechSuspended = true;
         this.pulse(SpeechRecognitionSignalType.SUSPEND, {});
       } else if (!ttsActive && this.isWebSpeechSuspended) {
@@ -1074,10 +1194,19 @@ export class HearingUca extends Uca<HearingBody> {
 
   public handleVadSpeechStart(_signal: Signal): void {
     this.turnAccumulator?.setPhysicalSpeechActive(true);
+    if (this.isListening && !this.isWebSpeechSuspended && !this.echoCancel.isSpeaking()) {
+      this.armVadSttWatchdog();
+    }
   }
 
   public handleVadSpeechEnd(_signal: Signal): void {
     this.turnAccumulator?.setPhysicalSpeechActive(false);
+    this.clearVadWatchdogTimer();
+    const speechDurationMs = this.vadSpeechStartedAt > 0 ? Date.now() - this.vadSpeechStartedAt : 0;
+    if (speechDurationMs >= STT_WATCHDOG_MIN_UTTERANCE_MS) {
+      this.triggerSttWatchdogIfStale('speech-ended-empty');
+    }
+    this.vadSpeechStartedAt = 0;
   }
 }
 

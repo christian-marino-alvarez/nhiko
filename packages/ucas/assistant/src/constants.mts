@@ -4,7 +4,7 @@ import type {
 
 export const __ID__: string = 'assistant';
 export const AIM: string =
-  'Orchestrate single-state conversational voice, incremental LLM context, UserData Dispatcher, and reactive Navigation';
+  'Orchestrate single-state conversational voice (Sistema 1), incremental local LLM context, and unified cloud Brain (Sistema 2)';
 
 export const ASSISTANT_PURPOSE: string =
   'Guide the user conversationally through real-estate search, property evaluation, and mortgage guidance as Nhiko.';
@@ -102,40 +102,7 @@ export const DataType = {
 
 export const DEFAULT_LANGUAGE = 'es';
 
-export const NULL_LIKE_NAVIGATION_VALUES: readonly string[] = [
-  'none',
-  'null',
-  'nil',
-  'n/a',
-  'na',
-  'ninguno',
-  'ninguna',
-  'nada',
-  'false',
-  'undefined',
-  '-',
-];
-
-export const INVALID_NAVIGATION_KEY_VALUES: readonly string[] = [
-  'operation',
-  'building_type',
-  'min_square_meters',
-  'min_rooms',
-  'zone',
-  'max_price',
-  'activepagetitle',
-  'hasnavigated',
-  'missing',
-  'speech',
-  'navigationaim',
-];
-
 export const TURN_INFERENCE_MARKER = '[TURN_END]';
-
-export const DEFAULT_NAVIGATION_AIM_PREFIX_BY_LANGUAGE: Record<string, string> = {
-  es: 'Buscar viviendas que cumplan todos los requisitos guardados',
-  en: 'Search properties matching all saved requirements',
-};
 
 export const BARGE_IN_INTERRUPTION_DIRECTIVE =
   '[INTERRUPTION]: User interrupted. Discard prior incomplete response/intent, keep state, acknowledge briefly, and address only the new input.';
