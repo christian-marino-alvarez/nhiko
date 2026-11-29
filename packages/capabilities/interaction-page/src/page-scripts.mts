@@ -109,23 +109,32 @@ export function pageClickScript(args: PageClickScriptArgs): ClickedResult {
   };
 
   const buildSelector = (el: Element): string => {
-    const htmlEl = el as HTMLElement;
     let sel = el.tagName.toLowerCase();
-    if (htmlEl.id) {
-      sel = `#${CSS.escape(htmlEl.id)}`;
-    } else if (el.getAttribute('name')) {
-      sel = `${sel}[name="${CSS.escape(el.getAttribute('name') ?? '')}"]`;
-    } else if (el.getAttribute('aria-label')) {
-      sel = `${sel}[aria-label="${CSS.escape(el.getAttribute('aria-label') ?? '')}"]`;
+    const elId = (el.getAttribute('id') ?? '').trim();
+    const elName = (el.getAttribute('name') ?? '').trim();
+    const elAriaLabel = (el.getAttribute('aria-label') ?? '').trim();
+    if (elId) {
+      sel = `#${CSS.escape(elId)}`;
+    } else if (elName) {
+      sel = `${sel}[name="${CSS.escape(elName)}"]`;
+    } else if (elAriaLabel) {
+      sel = `${sel}[aria-label="${CSS.escape(elAriaLabel)}"]`;
     }
     return sel;
   };
 
   const rawSelector = args.selector.trim();
-  const targetText = normalize(args.text);
+  const hasTextFallbackMatch = !args.text.trim()
+    ? rawSelector.match(/:(?:has-text|contains)\(\s*["']([^"']+)["']\s*\)/i)
+    : null;
+  const targetText = normalize(args.text || hasTextFallbackMatch?.[1] || '');
   const targetRole = normalize(args.role);
   const targetIndex = args.index >= 0 ? args.index : 0;
   let target: HTMLElement | null = null;
+  const asksForAccountOrNav =
+    /\b(cuenta de google|iniciar sesion|accesibilidad|sign in|google account|menu|acceder|idioma)\b/i.test(
+      targetText,
+    );
 
   const isGoogleUtilityElement = (el: Element): boolean => {
     const anchor = el.tagName === 'A' ? (el as HTMLAnchorElement) : (el.closest('a[href]') as HTMLAnchorElement | null);
@@ -148,7 +157,6 @@ export function pageClickScript(args: PageClickScriptArgs): ClickedResult {
       if (isNhikoIdSelector) {
         target = matches[0] ?? null;
       } else if (matches.length > 0) {
-        const asksForAccountOrNav = /\b(cuenta de google|iniciar sesion|accesibilidad|sign in|google account)\b/i.test(targetText);
         const contentMatches = asksForAccountOrNav
           ? matches
           : matches.filter((el) => !isGoogleUtilityElement(el) && !el.closest('header, nav, [role="navigation"]'));
@@ -219,94 +227,156 @@ export function pageClickScript(args: PageClickScriptArgs): ClickedResult {
 
     const isInteractiveElement = (el: HTMLElement): boolean =>
       el.matches(
-        'a[href], button, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [aria-expanded], input[type="submit"], input[type="button"]',
+        'a[href], button, summary, label, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [aria-expanded], input[type="submit"], input[type="button"]',
       ) ||
       Boolean(
         el.closest(
-          'a[href], button, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [aria-expanded]',
+          'a[href], button, summary, label, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [aria-expanded]',
         ),
       );
 
-    const query = targetRole
-      ? `[role="${targetRole}"], ${targetRole}`
-      : isGenericTag
-        ? rawSelector
-        : 'a, button, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [aria-expanded], input[type="submit"], input[type="button"], h1, h2, h3, h4';
-    let candidates: HTMLElement[] = [];
-    try {
-      candidates = Array.from(document.querySelectorAll<HTMLElement>(query)).filter(isVisible);
-    } catch {
-      candidates = Array.from(
-        document.querySelectorAll<HTMLElement>(
-          'a, button, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"]',
-        ),
-      ).filter(isVisible);
-    }
+    const preferNonChrome = (items: HTMLElement[]): HTMLElement[] => {
+      if (asksForAccountOrNav || items.length === 0) {
+        return items;
+      }
+      const nonChrome = items.filter(
+        (el) => !isGoogleUtilityElement(el) && !el.closest('header, nav, [role="navigation"]'),
+      );
+      return nonChrome.length > 0 ? nonChrome : items;
+    };
 
     const targetNorm = normalizePunct(targetText);
     const targetTokens = targetNorm.split(' ').filter((token) => token.length >= 2);
-    const exactMatches: HTMLElement[] = [];
-    const cardExactMatches: HTMLElement[] = [];
-    const partialMatches: HTMLElement[] = [];
-    const cardPartialMatches: HTMLElement[] = [];
-    const headingFallback: HTMLElement[] = [];
+    const defaultInteractiveQuery =
+      'a, button, summary, label, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [aria-expanded], input[type="submit"], input[type="button"], h1, h2, h3, h4';
 
-    for (const el of candidates) {
-      const label = normalize(
-        el.innerText || el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '',
-      );
-      const labelNorm = normalizePunct(label);
-      const interactive = isInteractiveElement(el);
+    const matchInteractivePool = (queryStr: string): HTMLElement[] => {
+      let candidates: HTMLElement[] = [];
+      try {
+        candidates = Array.from(document.querySelectorAll<HTMLElement>(queryStr)).filter(isVisible);
+      } catch {
+        candidates = Array.from(
+          document.querySelectorAll<HTMLElement>(
+            'a, button, summary, label, [role="button"], [role="link"], [role="tab"], [role="menuitem"]',
+          ),
+        ).filter(isVisible);
+      }
 
-      if (!targetText) {
-        if (interactive) {
-          exactMatches.push(el);
-        } else {
-          headingFallback.push(el);
-        }
-      } else if (label === targetText || labelNorm === targetNorm) {
-        if (interactive) {
-          exactMatches.push(el);
-        } else {
-          headingFallback.push(el);
-        }
-      } else if (label.includes(targetText) || labelNorm.includes(targetNorm)) {
-        if (interactive) {
-          partialMatches.push(el);
-        } else {
-          headingFallback.push(el);
-        }
-      } else if (interactive && targetNorm) {
-        const cardHeading = resolveCardHeading(el, labelNorm);
-        if (cardHeading) {
-          const combined = `${cardHeading} ${labelNorm}`.trim();
-          if (combined === targetNorm) {
-            cardExactMatches.push(el);
-          } else if (
-            combined.includes(targetNorm) ||
-            (targetTokens.length >= 2 && targetTokens.every((token) => combined.includes(token)))
-          ) {
-            cardPartialMatches.push(el);
+      const exactMatches: HTMLElement[] = [];
+      const cardExactMatches: HTMLElement[] = [];
+      const partialMatches: HTMLElement[] = [];
+      const cardPartialMatches: HTMLElement[] = [];
+      const headingFallback: HTMLElement[] = [];
+
+      for (const el of candidates) {
+        const label = normalize(
+          el.innerText || el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '',
+        );
+        const labelNorm = normalizePunct(label);
+        const interactive = isInteractiveElement(el);
+
+        if (!targetText) {
+          if (interactive) {
+            exactMatches.push(el);
+          } else {
+            headingFallback.push(el);
+          }
+        } else if (label === targetText || labelNorm === targetNorm) {
+          if (interactive) {
+            exactMatches.push(el);
+          } else {
+            headingFallback.push(el);
+          }
+        } else if (label.includes(targetText) || labelNorm.includes(targetNorm)) {
+          if (interactive) {
+            partialMatches.push(el);
+          } else {
+            headingFallback.push(el);
+          }
+        } else if (interactive && targetNorm) {
+          const cardHeading = resolveCardHeading(el, labelNorm);
+          if (cardHeading) {
+            const combined = `${cardHeading} ${labelNorm}`.trim();
+            if (combined === targetNorm) {
+              cardExactMatches.push(el);
+            } else if (
+              combined.includes(targetNorm) ||
+              (targetTokens.length >= 2 && targetTokens.every((token) => combined.includes(token)))
+            ) {
+              cardPartialMatches.push(el);
+            }
           }
         }
       }
+
+      const winningTier =
+        exactMatches.length > 0
+          ? exactMatches
+          : cardExactMatches.length > 0
+            ? cardExactMatches
+            : partialMatches.length > 0
+              ? partialMatches
+              : cardPartialMatches.length > 0
+                ? cardPartialMatches
+                : headingFallback;
+      return preferNonChrome(winningTier);
+    };
+
+    const initialQuery = targetRole
+      ? `[role="${targetRole}"], ${targetRole}`
+      : isGenericTag
+        ? rawSelector
+        : defaultInteractiveQuery;
+    let pool = matchInteractivePool(initialQuery);
+
+    if (pool.length === 0 && targetRole && targetText) {
+      pool = matchInteractivePool(defaultInteractiveQuery);
     }
 
-    const pool =
-      exactMatches.length > 0
-        ? exactMatches
-        : cardExactMatches.length > 0
-          ? cardExactMatches
-          : partialMatches.length > 0
-            ? partialMatches
-            : cardPartialMatches.length > 0
-              ? cardPartialMatches
-              : headingFallback;
+    if (pool.length === 0 && targetText.length >= 2) {
+      const genericExact: HTMLElement[] = [];
+      const genericPartial: HTMLElement[] = [];
+      const maxGenericLen = Math.max(targetText.length + 14, 52);
+      const genericCandidates = Array.from(
+        document.querySelectorAll<HTMLElement>('span, div, label, p, li'),
+      ).filter(isVisible);
+
+      for (const el of genericCandidates) {
+        if (el.children.length > 2) continue;
+        const label = normalize(el.innerText || el.textContent || '');
+        if (!label || label.length > maxGenericLen) continue;
+        const labelNorm = normalizePunct(label);
+        const isExact = label === targetText || labelNorm === targetNorm;
+        const isPartial = !isExact && (label.includes(targetText) || labelNorm.includes(targetNorm));
+        if (!isExact && !isPartial) continue;
+        const hasSameTextChild = Array.from(el.children).some((child) => {
+          const childLabel = normalize((child as HTMLElement).innerText || child.textContent || '');
+          return childLabel.length > 0 && (childLabel === label || normalizePunct(childLabel) === labelNorm);
+        });
+        if (hasSameTextChild) continue;
+        const style = window.getComputedStyle(el);
+        const looksClickable =
+          style.cursor === 'pointer' ||
+          el.tabIndex >= 0 ||
+          typeof el.onclick === 'function' ||
+          el.tagName === 'LABEL' ||
+          Boolean(el.closest('button, a, [role="button"], label'));
+        if (!looksClickable) continue;
+        if (isExact) {
+          genericExact.push(el);
+        } else {
+          genericPartial.push(el);
+        }
+      }
+
+      pool = preferNonChrome(genericExact.length > 0 ? genericExact : genericPartial);
+    }
+
     const chosen = pool[targetIndex] ?? pool[0] ?? null;
     if (chosen) {
       target =
         (chosen.closest(
-          'a[href], button, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [aria-expanded]',
+          'a[href], button, summary, label, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [aria-expanded]',
         ) as HTMLElement | null) ?? chosen;
     }
   }
@@ -362,12 +432,51 @@ export function pageScrollScript(args: PageScrollScriptArgs): ScrolledResult {
   }
 
   const amount = args.amount > 0 ? args.amount : Math.round(window.innerHeight * 0.8);
+  const computeExpectedY = (prevY: number, maxY: number): number => {
+    let targetY = prevY;
+    if (args.direction === 'top') {
+      targetY = 0;
+    } else if (args.direction === 'bottom') {
+      targetY = maxY;
+    } else if (args.direction === 'up') {
+      targetY = Math.max(0, prevY - amount);
+    } else {
+      targetY = Math.min(maxY, prevY + amount);
+    }
+    return Math.round(targetY);
+  };
+
+  const docEl = document.documentElement;
+  const windowMaxY = Math.max(
+    0,
+    (docEl.scrollHeight || document.body.scrollHeight) - window.innerHeight,
+  );
+
+  if (!container && windowMaxY <= 0) {
+    let bestArea = 0;
+    for (const candidate of Array.from(
+      document.querySelectorAll<HTMLElement>('main, [role="main"], [role="dialog"], section, div'),
+    )) {
+      if (candidate.scrollHeight <= candidate.clientHeight + 50) continue;
+      const style = window.getComputedStyle(candidate);
+      if (style.overflowY !== 'auto' && style.overflowY !== 'scroll') continue;
+      const rect = candidate.getBoundingClientRect();
+      const area = rect.width * rect.height;
+      if (rect.width > 120 && rect.height > 120 && area > bestArea) {
+        bestArea = area;
+        container = candidate;
+      }
+    }
+  }
+
   let scrollX = 0;
   let scrollY = 0;
   let maxScrollY = 0;
 
   if (container) {
     const maxY = Math.max(0, container.scrollHeight - container.clientHeight);
+    const prevY = Math.round(container.scrollTop);
+    const expectedY = computeExpectedY(prevY, maxY);
     if (args.direction === 'top') {
       container.scrollTo({ top: 0, behavior });
     } else if (args.direction === 'bottom') {
@@ -377,24 +486,26 @@ export function pageScrollScript(args: PageScrollScriptArgs): ScrolledResult {
     } else {
       container.scrollBy({ top: amount, behavior });
     }
+    const actualY = Math.round(container.scrollTop);
     scrollX = Math.round(container.scrollLeft);
-    scrollY = Math.round(container.scrollTop);
+    scrollY = behavior === 'smooth' && actualY === prevY && expectedY !== prevY ? expectedY : actualY;
     maxScrollY = Math.round(maxY);
   } else {
-    const docEl = document.documentElement;
-    const maxY = Math.max(0, (docEl.scrollHeight || document.body.scrollHeight) - window.innerHeight);
+    const prevY = Math.round(window.scrollY);
+    const expectedY = computeExpectedY(prevY, windowMaxY);
     if (args.direction === 'top') {
       window.scrollTo({ top: 0, behavior });
     } else if (args.direction === 'bottom') {
-      window.scrollTo({ top: maxY, behavior });
+      window.scrollTo({ top: windowMaxY, behavior });
     } else if (args.direction === 'up') {
       window.scrollBy({ top: -amount, behavior });
     } else {
       window.scrollBy({ top: amount, behavior });
     }
+    const actualY = Math.round(window.scrollY);
     scrollX = Math.round(window.scrollX);
-    scrollY = Math.round(window.scrollY);
-    maxScrollY = Math.round(maxY);
+    scrollY = behavior === 'smooth' && actualY === prevY && expectedY !== prevY ? expectedY : actualY;
+    maxScrollY = Math.round(windowMaxY);
   }
 
   return {
@@ -1088,19 +1199,23 @@ export function pageListFormItemsScript(
 
     if (fields.length > 0) {
       const htmlForm = formEl instanceof HTMLFormElement ? formEl : null;
-      const formSelector = htmlForm?.id
-        ? `#${CSS.escape(htmlForm.id)}`
-        : htmlForm?.name
-          ? `form[name="${CSS.escape(htmlForm.name)}"]`
+      const formId = (htmlForm?.getAttribute('id') ?? '').trim();
+      const formName = (htmlForm?.getAttribute('name') ?? '').trim();
+      const formAction = (htmlForm?.getAttribute('action') ?? '').trim();
+      const formMethod = (htmlForm?.getAttribute('method') ?? '').trim();
+      const formSelector = formId
+        ? `#${CSS.escape(formId)}`
+        : formName
+          ? `form[name="${CSS.escape(formName)}"]`
           : htmlForm
             ? `form:nth-of-type(${formIdx + 1})`
             : 'body';
       forms.push({
         selector: formSelector,
-        ...(htmlForm?.id ? { id: htmlForm.id } : {}),
-        ...(htmlForm?.name ? { name: htmlForm.name } : {}),
-        ...(htmlForm?.getAttribute('action') ? { action: htmlForm.getAttribute('action') ?? undefined } : {}),
-        ...(htmlForm?.method ? { method: htmlForm.method } : {}),
+        ...(formId ? { id: formId } : {}),
+        ...(formName ? { name: formName } : {}),
+        ...(formAction ? { action: formAction } : {}),
+        ...(formMethod ? { method: formMethod } : {}),
         fields,
       });
     }
@@ -1466,16 +1581,19 @@ export function extractPageMapScript(): PageMap {
   };
 
   const buildSelector = (el: Element): string => {
-    const htmlEl = el as HTMLElement;
     let sel = el.tagName.toLowerCase();
-    if (htmlEl.id) {
-      sel = `#${CSS.escape(htmlEl.id)}`;
-    } else if (el.getAttribute('name')) {
-      sel = `${sel}[name="${CSS.escape(el.getAttribute('name') ?? '')}"]`;
-    } else if (el.getAttribute('aria-label')) {
-      sel = `${sel}[aria-label="${CSS.escape(el.getAttribute('aria-label') ?? '')}"]`;
-    } else if (el.getAttribute('placeholder')) {
-      sel = `${sel}[placeholder="${CSS.escape(el.getAttribute('placeholder') ?? '')}"]`;
+    const elId = (el.getAttribute('id') ?? '').trim();
+    const elName = (el.getAttribute('name') ?? '').trim();
+    const elAriaLabel = (el.getAttribute('aria-label') ?? '').trim();
+    const elPlaceholder = (el.getAttribute('placeholder') ?? '').trim();
+    if (elId) {
+      sel = `#${CSS.escape(elId)}`;
+    } else if (elName) {
+      sel = `${sel}[name="${CSS.escape(elName)}"]`;
+    } else if (elAriaLabel) {
+      sel = `${sel}[aria-label="${CSS.escape(elAriaLabel)}"]`;
+    } else if (elPlaceholder) {
+      sel = `${sel}[placeholder="${CSS.escape(elPlaceholder)}"]`;
     } else if (el.tagName === 'A' && el.getAttribute('href')) {
       const href = (el.getAttribute('href') ?? '').slice(0, 140);
       sel = `a[href="${CSS.escape(href)}"]`;
@@ -1526,12 +1644,15 @@ export function extractPageMapScript(): PageMap {
             }))
         : undefined;
 
+    const controlName = (control.getAttribute('name') ?? '').trim();
+    const controlId = (control.getAttribute('id') ?? '').trim();
+
     return {
       selector: buildSelector(control),
       tag,
       type: inputType,
-      ...(control.name ? { name: control.name } : {}),
-      ...(control.id ? { id: control.id } : {}),
+      ...(controlName ? { name: controlName } : {}),
+      ...(controlId ? { id: controlId } : {}),
       ...(label ? { label } : {}),
       ...(placeholder ? { placeholder } : {}),
       visible: isVisible(control),
@@ -1576,15 +1697,17 @@ export function extractPageMapScript(): PageMap {
       )
         .slice(0, 20)
         .map(describeInput);
-      const selector = formEl.id
-        ? `#${CSS.escape(formEl.id)}`
-        : formEl.name
-          ? `form[name="${CSS.escape(formEl.name)}"]`
+      const formId = (formEl.getAttribute('id') ?? '').trim();
+      const formName = (formEl.getAttribute('name') ?? '').trim();
+      const selector = formId
+        ? `#${CSS.escape(formId)}`
+        : formName
+          ? `form[name="${CSS.escape(formName)}"]`
           : `form:nth-of-type(${idx + 1})`;
       return {
         selector,
-        ...(formEl.id ? { id: formEl.id } : {}),
-        ...(formEl.name ? { name: formEl.name } : {}),
+        ...(formId ? { id: formId } : {}),
+        ...(formName ? { name: formName } : {}),
         visible: isVisible(formEl),
         fields,
       };
@@ -1654,16 +1777,158 @@ export function extractPageMapScript(): PageMap {
     }
   }
 
-  const buttonSeen = new Set<string>();
-  const buttons: PageMap['buttons'] = [];
-  const buttonCandidates = Array.from(
+  const normalizeButtonText = (raw: string): string =>
+    raw
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+
+  const expanderLabelPattern =
+    /\b(leer mas|ver mas|mostrar mas|mostrar tod[oa]s?|ver descripcion|descripcion completa|mostrar etiqueta|memoria de calidades|ver caracteristicas|mas detalles|read more|show more|see more|view more|show all|full description|expand)\b/i;
+
+  const filterControlPattern =
+    /\b(filtrar|filtros?|ordenar|habs?|habitaciones?|banos?|precio|superficie|obra nueva|mapa|comarca|guardar busqueda|borrar|borrar filtros|filter|filters|sort|bedrooms?|bathrooms?|price)\b/i;
+
+  const secondaryActionPattern =
+    /\b(compartir|descartar|favorito|siguiente|volver|sugerir precio|obtener valoracion|calcular hipoteca|fotos|pedir mas datos|contactar|llamar|ver telefono|acceder|iniciar sesion|idioma|menu|cookies|aceptar|rechazar|share|discard|favorite|next|back|sign in|login)\b/i;
+
+  const modalOverlaySelector =
+    '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open], [class*="modal" i], [id*="modal" i], [class*="popup" i], [class*="dialog" i], [class*="overlay" i], [id*="didomi" i], [class*="cookie" i]';
+
+  const modalCloseLabelPattern =
+    /^(x|×|✕|✖|cerrar|cerrar modal|cerrar ventana|close|dismiss|ocultar|aceptar|aceptar todo|aceptar y cerrar|rechazar|rechazar todo|solo necesarias|no gracias|ahora no|continuar sin aceptar|saltar|entendido|ok)$/i;
+
+  const modalCloseAttrPattern =
+    /\b(close|cerrar|dismiss|modal[-_]?close|popup[-_]?close|btn[-_]?close|icon[-_]?close|didomi[-_]?notice[-_]?(?:agree|disagree))\b/i;
+
+  const scoreContentButton = (el: HTMLElement, text: string): number => {
+    const norm = normalizeButtonText(text);
+    let score = 0;
+    const inModal = Boolean(el.closest(modalOverlaySelector));
+    const inChrome = Boolean(
+      el.closest('header, nav, [role="navigation"], footer, [role="contentinfo"]'),
+    );
+    const inMain = Boolean(el.closest('main, [role="main"], article'));
+    const attrProbe = normalizeButtonText(
+      [
+        el.getAttribute('aria-label') ?? '',
+        el.getAttribute('title') ?? '',
+        el.getAttribute('class') ?? '',
+        el.getAttribute('id') ?? '',
+      ].join(' '),
+    );
+    const isModalClose =
+      modalCloseLabelPattern.test(norm) || modalCloseAttrPattern.test(attrProbe);
+    const isExpander =
+      expanderLabelPattern.test(norm) || el.hasAttribute('aria-expanded') || el.tagName === 'SUMMARY';
+    const isFilterControl = filterControlPattern.test(norm);
+    const isSecondaryAction = secondaryActionPattern.test(norm);
+
+    if (inModal) {
+      score += 95;
+      if (isModalClose) {
+        score += 45;
+      }
+    }
+    if (inChrome && !inModal) {
+      score -= 80;
+    }
+    if (inMain && !inChrome) {
+      score += 30;
+    }
+    if (isExpander && !inChrome) {
+      score += 55;
+    }
+    if (isFilterControl && !inChrome) {
+      score += 25;
+    }
+    if (isSecondaryAction && !isExpander && !inModal) {
+      score -= 15;
+    }
+    return score;
+  };
+
+  const rawButtonCandidates = Array.from(
     document.querySelectorAll<HTMLElement>(
       'button, [role="button"], [role="tab"], input[type="submit"], input[type="button"], summary, [aria-expanded]',
     ),
   );
-  for (const el of buttonCandidates) {
-    if (buttons.length >= 30) break;
-    const text = (
+  const buttonCandidateSet = new Set<HTMLElement>(rawButtonCandidates);
+
+  // Also capture clickable close controls inside visible modals/dialogs (e.g. <span class="icon-close"> or <a class="close">)
+  const modalCloseCandidates = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '[role="dialog"] [class*="close" i], [role="alertdialog"] [class*="close" i], [aria-modal="true"] [class*="close" i], dialog[open] [class*="close" i], [class*="modal" i] [class*="close" i], [class*="popup" i] [class*="close" i], [role="dialog"] a, [aria-modal="true"] a',
+    ),
+  );
+  for (const el of modalCloseCandidates) {
+    if (!buttonCandidateSet.has(el) && isVisible(el)) {
+      const attrProbe = normalizeButtonText(
+        [
+          el.innerText || el.textContent || '',
+          el.getAttribute('aria-label') ?? '',
+          el.getAttribute('title') ?? '',
+          el.getAttribute('class') ?? '',
+          el.getAttribute('id') ?? '',
+        ].join(' '),
+      );
+      if (modalCloseLabelPattern.test(attrProbe) || modalCloseAttrPattern.test(attrProbe)) {
+        buttonCandidateSet.add(el);
+        rawButtonCandidates.push(el);
+      }
+    }
+  }
+
+  const expanderScanRoot = document.querySelector('main, [role="main"]') ?? document.body;
+  if (expanderScanRoot && typeof expanderScanRoot.querySelectorAll === 'function') {
+    const extraCandidates = Array.from(
+      expanderScanRoot.querySelectorAll<HTMLElement>(
+        'a:not([href]), a[href^="#"], a[href^="javascript:"], span, div, label, p',
+      ),
+    );
+    for (const el of extraCandidates) {
+      if (buttonCandidateSet.has(el)) continue;
+      if (!isVisible(el) || el.closest('header, nav, [role="navigation"], footer')) continue;
+      if (el.children.length > 2) continue;
+      const rawText = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (rawText.length < 4 || rawText.length > 50) continue;
+      if (!expanderLabelPattern.test(normalizeButtonText(rawText))) continue;
+      const hasSameTextChild = Array.from(el.children).some((child) => {
+        const childText = ((child as HTMLElement).innerText || child.textContent || '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        return childText.length > 0 && childText.toLowerCase() === rawText.toLowerCase();
+      });
+      if (hasSameTextChild) continue;
+      const style = window.getComputedStyle(el);
+      const looksInteractive =
+        el.tagName === 'A' ||
+        el.tagName === 'LABEL' ||
+        style.cursor === 'pointer' ||
+        el.tabIndex >= 0 ||
+        typeof el.onclick === 'function' ||
+        Boolean(el.closest('button, a, [role="button"], label'));
+      if (!looksInteractive) continue;
+      const clickableTarget =
+        (el.closest('button, a, [role="button"], label') as HTMLElement | null) ?? el;
+      if (!buttonCandidateSet.has(clickableTarget)) {
+        buttonCandidateSet.add(clickableTarget);
+        rawButtonCandidates.push(clickableTarget);
+      }
+    }
+  }
+
+  const preparedButtons: Array<{
+    el: HTMLElement;
+    text: string;
+    score: number;
+    domIndex: number;
+  }> = [];
+  for (const el of rawButtonCandidates) {
+    if (!isVisible(el)) continue;
+    let text = (
       el.innerText ||
       el.textContent ||
       el.getAttribute('aria-label') ||
@@ -1674,22 +1939,39 @@ export function extractPageMapScript(): PageMap {
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 80);
+    if (!text && Boolean(el.closest(modalOverlaySelector))) {
+      const closeAttrProbe = normalizeButtonText(
+        [el.getAttribute('class') ?? '', el.getAttribute('id') ?? ''].join(' '),
+      );
+      if (modalCloseAttrPattern.test(closeAttrProbe)) {
+        text = 'Cerrar modal';
+      }
+    }
     if (!text) continue;
+    preparedButtons.push({
+      el,
+      text,
+      score: scoreContentButton(el, text),
+      domIndex: preparedButtons.length,
+    });
+  }
+
+  preparedButtons.sort((a, b) => b.score - a.score || a.domIndex - b.domIndex);
+
+  const buttonSeen = new Set<string>();
+  const buttons: PageMap['buttons'] = [];
+  for (const { el, text } of preparedButtons) {
+    if (buttons.length >= 30) break;
     const key = text.toLowerCase();
     if (buttonSeen.has(key)) continue;
     buttonSeen.add(key);
-    const visible = isVisible(el);
-    let selector = buildSelector(el);
-    if (visible) {
-      const nhikoId = `B${buttons.length + 1}`;
-      el.setAttribute('data-nhiko-id', nhikoId);
-      selector = `[data-nhiko-id="${nhikoId}"]`;
-    }
+    const nhikoId = `B${buttons.length + 1}`;
+    el.setAttribute('data-nhiko-id', nhikoId);
     buttons.push({
       text,
-      selector,
+      selector: `[data-nhiko-id="${nhikoId}"]`,
       ...(el.getAttribute('role') ? { role: el.getAttribute('role') ?? undefined } : {}),
-      visible,
+      visible: true,
       rect: getRect(el),
     });
   }

@@ -15,7 +15,7 @@
 ## Catálogo Canónico de Herramientas (`DEFAULT_USER_DATA_TOOLS` / `USER_DATA_ENUMS.UserDataToolName`)
 OWNER único de las 12 herramientas del dominio `userData` con descriptores estándar WebMCP `{ name, description, inputSchema, annotations }`:
 1. `save_requirements`, `save_user_data`, `get_requirements`
-2. `save_property`, `query_properties` (más `user-data.ingest-listings`)
+2. `save_property` (con soporte de `hasGarage`, valoración manual `rating` 1..5, `notes` y cálculo automático de `matchScore`/`matchStars` vía `@nhiko/capability-side-panel/scoring`, abriendo automáticamente el panel lateral de pisos guardados), `query_properties` (más `user-data.ingest-listings` preservando `rating`/`matchScore`/`matchStars`/`notes` previos)
 3. `save_appointment`, `query_appointments`
 4. `save_favorite_page`, `query_favorite_pages`
 5. `build_user_report`

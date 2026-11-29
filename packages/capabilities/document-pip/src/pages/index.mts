@@ -10,7 +10,9 @@ import {
   DataType,
   DEFAULT_PIP_LANGUAGE,
   NHIKO_LOGO_DATA_URI,
+  PIP_OPEN_NATIVE_SIDE_PANEL_MESSAGE,
   PIP_REQUIREMENTS_LABELS_BY_LANGUAGE,
+  PIP_SAVED_PROPERTIES_STORAGE_KEY,
   SignalType,
 } from '../constants.mts';
 import {
@@ -745,6 +747,58 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         font-weight: 700;
         color: #14213d;
       }
+      .header-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .saved-panel-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 3px 8px;
+        border-radius: 9999px;
+        border: 1px solid rgba(20, 33, 61, 0.14);
+        background: #faf8f5;
+        color: #14213d;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.12s ease;
+      }
+      .saved-panel-btn:hover {
+        background: #f4ece0;
+        border-color: rgba(200, 155, 94, 0.55);
+      }
+      .saved-panel-btn:active {
+        transform: scale(0.97);
+      }
+      .saved-panel-btn[data-has-items="true"] {
+        background: #fdf6ec;
+        border-color: rgba(200, 155, 94, 0.52);
+      }
+      .saved-star {
+        color: #c89b5e;
+        font-size: 12px;
+        line-height: 1;
+      }
+      .saved-count {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 16px;
+        height: 16px;
+        padding: 0 4px;
+        border-radius: 9999px;
+        background: rgba(20, 33, 61, 0.08);
+        color: #14213d;
+        font-size: 10px;
+        font-weight: 700;
+      }
+      .saved-panel-btn[data-has-items="true"] .saved-count {
+        background: #14213d;
+        color: #faf8f5;
+      }
       .status-pill {
         display: flex;
         align-items: center;
@@ -976,9 +1030,22 @@ export class DocumentPip extends Capability<DocumentPipBody> {
           <img src="${NHIKO_LOGO_DATA_URI}" alt="Nhiko" />
           <span class="brand-name">${title}</span>
         </div>
-        <div class="status-pill" id="status-pill" data-state="${initialStatusState}">
-          <span class="status-dot"></span>
-          <span id="status-text">${initialStatusText}</span>
+        <div class="header-actions">
+          <button
+            type="button"
+            class="saved-panel-btn"
+            id="open-side-panel-btn"
+            data-has-items="false"
+            title="${this.escapeHtml(pipLabels.savedPropertiesTooltip)}"
+          >
+            <span class="saved-star" aria-hidden="true">★</span>
+            <span>${this.escapeHtml(pipLabels.savedPropertiesLabel)}</span>
+            <span class="saved-count" id="saved-panel-count">0</span>
+          </button>
+          <div class="status-pill" id="status-pill" data-state="${initialStatusState}">
+            <span class="status-dot"></span>
+            <span id="status-text">${initialStatusText}</span>
+          </div>
         </div>
       </header>
       <section class="requirements-bar" id="requirements-bar"></section>
@@ -1003,7 +1070,98 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       this.body?.pipPreview ?? '',
     );
     this.renderRequirementsBar(pip, requirements, language);
+    this.setupSavedPropertiesButton(pip);
     return pipelineState;
+  }
+
+  private countSavedProperties(raw: unknown): number {
+    let count = 0;
+    if (Array.isArray(raw)) {
+      count = raw.filter(
+        (item) =>
+          item &&
+          typeof item === 'object' &&
+          (item as { status?: string }).status !== 'discarded' &&
+          (item as { status?: string }).status !== 'seen',
+      ).length;
+    }
+    return count;
+  }
+
+  private setupSavedPropertiesButton(pip: Window): void {
+    const button = pip.document.getElementById('open-side-panel-btn');
+    const countEl = pip.document.getElementById('saved-panel-count');
+    if (button && countEl) {
+      let targetWindowId: number | null = null;
+      const updateBadge = (raw: unknown): void => {
+        const count = this.countSavedProperties(raw);
+        countEl.textContent = String(count);
+        button.setAttribute('data-has-items', count > 0 ? 'true' : 'false');
+      };
+
+      const chromeApi = typeof chrome !== 'undefined' ? chrome : undefined;
+      if (chromeApi?.windows?.getLastFocused) {
+        void chromeApi.windows
+          .getLastFocused({ windowTypes: ['normal'] })
+          .then((win) => {
+            if (typeof win?.id === 'number') {
+              targetWindowId = win.id;
+            }
+          })
+          .catch(() => {});
+      }
+
+      if (chromeApi?.storage?.local) {
+        void chromeApi.storage.local
+          .get(PIP_SAVED_PROPERTIES_STORAGE_KEY)
+          .then((result) => {
+            updateBadge(result?.[PIP_SAVED_PROPERTIES_STORAGE_KEY]);
+          })
+          .catch(() => {});
+      }
+
+      const handleStorageChange = (
+        changes: Record<string, chrome.storage.StorageChange>,
+        areaName: string,
+      ): void => {
+        if (areaName === 'local' && PIP_SAVED_PROPERTIES_STORAGE_KEY in changes) {
+          updateBadge(changes[PIP_SAVED_PROPERTIES_STORAGE_KEY]?.newValue);
+        }
+      };
+
+      if (chromeApi?.storage?.onChanged) {
+        chromeApi.storage.onChanged.addListener(handleStorageChange);
+        pip.addEventListener(
+          'pagehide',
+          () => {
+            chromeApi.storage.onChanged.removeListener(handleStorageChange);
+          },
+          { once: true },
+        );
+      }
+
+      button.addEventListener('click', () => {
+        const sidePanelApi = (
+          chromeApi as unknown as {
+            sidePanel?: { open?: (options: { windowId?: number }) => Promise<void> };
+          }
+        )?.sidePanel;
+        const sendFallback = (): void => {
+          if (chromeApi?.runtime?.sendMessage) {
+            void chromeApi.runtime
+              .sendMessage({ type: PIP_OPEN_NATIVE_SIDE_PANEL_MESSAGE })
+              .catch(() => {});
+          }
+        };
+        if (sidePanelApi?.open && targetWindowId !== null) {
+          void sidePanelApi.open({ windowId: targetWindowId }).catch(() => {
+            sendFallback();
+          });
+        } else {
+          sendFallback();
+        }
+      });
+    }
   }
 
   private resolveLabels(

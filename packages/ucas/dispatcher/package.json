@@ -13,6 +13,7 @@
     "@christian-marino-alvarez/uca-core": "*",
     "@nhiko/capability-communication": "*",
     "@nhiko/capability-interaction-page": "*",
+    "@nhiko/capability-side-panel": "*",
     "@nhiko/uca-user-data": "*",
     "zod": "*"
   }

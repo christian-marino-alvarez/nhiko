@@ -18,7 +18,11 @@ import {
 import {
   DEFAULT_APP_CHECK_TOKEN_TTL_MS,
   DEFAULT_FIREBASE_APP_NAME,
+  DEFAULT_FIREBASE_MAX_RETRY_ATTEMPTS,
+  DEFAULT_FIREBASE_RETRY_BACKOFF_MS,
+  DEFAULT_FIREBASE_STREAM_CHUNK_TIMEOUT_MS,
   DEFAULT_FIREBASE_STREAM_START_TIMEOUT_MS,
+  FIREBASE_AI_CALLER_ABORT_REASON,
   FirebaseAiAppCheckMode,
   FirebaseAiBackendKind,
   FirebaseAiInferenceMode,
@@ -27,8 +31,11 @@ import {
 import {
   buildContentsFromPrompt,
   buildGenerativeModelParams,
+  createFirebaseCallerAbortError,
   createFirebaseTextReadableStream,
+  isRetryableFirebaseError,
   resolveFirebaseConfigFingerprint,
+  resolveFirebaseInferTimeoutMs,
   resolveInferenceMode,
 } from './helpers.mts';
 import type {
@@ -369,8 +376,52 @@ export async function checkFirebaseAvailability(
   return result;
 }
 
+function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(createFirebaseCallerAbortError());
+    } else {
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      const onAbort = (): void => {
+        clearTimeout(timer);
+        reject(createFirebaseCallerAbortError());
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+function raceAttemptTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  attemptController: AbortController,
+  timeoutMessage: string,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      attemptController.abort();
+      reject(new Error(timeoutMessage));
+    }, timeoutMs);
+
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
 /**
- * Runs a single-turn Firebase AI generation supporting structured output and native tool calling.
+ * Runs a single-turn Firebase AI generation supporting structured output, native tool calling,
+ * tier-aware watchdog timeouts, and 1 automatic retry on transient stalls/errors.
  */
 export async function executeFirebaseInfer(
   host: object,
@@ -384,8 +435,22 @@ export async function executeFirebaseInfer(
 
   const startedAt = Date.now();
   const requestKey = payload.requestId ?? `infer-${startedAt}-${Math.random().toString(36).slice(2, 8)}`;
-  const abortController = new AbortController();
-  state.activeAbortControllers.set(requestKey, abortController);
+  const callerController = new AbortController();
+  state.activeAbortControllers.set(requestKey, callerController);
+
+  const requestedMode = resolveInferenceMode(payload.mode, state.config.defaultMode);
+  const chosenMode =
+    payload.tools && payload.tools.length > 0
+      ? FirebaseAiInferenceMode.ONLY_IN_CLOUD
+      : requestedMode;
+  const chosenModel =
+    payload.model ??
+    (payload.tools && payload.tools.length > 0 ? state.config.fastModel : state.config.defaultModel);
+  const inferTimeoutMs = resolveFirebaseInferTimeoutMs(
+    chosenModel,
+    state.config.fastModel,
+    payload.thinkingLevel,
+  );
 
   try {
     const modelParams = buildGenerativeModelParams({
@@ -399,10 +464,49 @@ export async function executeFirebaseInfer(
 
     const model = getGenerativeModel(state.ai, modelParams);
     const contents = buildContentsFromPrompt(payload.prompt, payload.history, payload.imageDataUrl);
-    const generation = await model.generateContent(
-      { contents },
-      { signal: abortController.signal },
-    );
+    const maxAttempts = 1 + DEFAULT_FIREBASE_MAX_RETRY_ATTEMPTS;
+    let generation: Awaited<ReturnType<typeof model.generateContent>> | undefined;
+    let lastError: unknown;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const attemptController = new AbortController();
+      const onCallerAbort = (): void => {
+        attemptController.abort(FIREBASE_AI_CALLER_ABORT_REASON);
+      };
+      callerController.signal.addEventListener('abort', onCallerAbort, { once: true });
+
+      try {
+        generation = await raceAttemptTimeout(
+          model.generateContent({ contents }, { signal: attemptController.signal }),
+          inferTimeoutMs,
+          attemptController,
+          `Firebase AI infer timed out after ${inferTimeoutMs}ms (${chosenModel})`,
+        );
+        callerController.signal.removeEventListener('abort', onCallerAbort);
+        break;
+      } catch (error) {
+        callerController.signal.removeEventListener('abort', onCallerAbort);
+        if (callerController.signal.aborted) {
+          throw createFirebaseCallerAbortError();
+        }
+        lastError = error;
+        const canRetry =
+          attempt < maxAttempts - 1 &&
+          isRetryableFirebaseError(error, false);
+        if (!canRetry) {
+          throw error;
+        }
+        console.warn(
+          `[FirebaseAi] 🔁 infer intento ${attempt + 1}/${maxAttempts} falló/timeout (${chosenModel}); reintentando automáticamente:`,
+          error instanceof Error ? error.message : String(error),
+        );
+        await waitAbortable(DEFAULT_FIREBASE_RETRY_BACKOFF_MS, callerController.signal);
+      }
+    }
+
+    if (!generation) {
+      throw lastError ?? new Error('Firebase AI infer produced no response');
+    }
 
     const response = generation.response;
     const rawFunctionCalls = response.functionCalls?.() ?? [];
@@ -418,15 +522,6 @@ export async function executeFirebaseInfer(
     } catch {
       text = '';
     }
-
-    const requestedMode = resolveInferenceMode(payload.mode, state.config.defaultMode);
-    const chosenMode =
-      payload.tools && payload.tools.length > 0
-        ? FirebaseAiInferenceMode.ONLY_IN_CLOUD
-        : requestedMode;
-    const chosenModel =
-      payload.model ??
-      (payload.tools && payload.tools.length > 0 ? state.config.fastModel : state.config.defaultModel);
 
     const inferenceSource =
       response.inferenceSource === FirebaseAiInferenceSource.ON_DEVICE
@@ -468,7 +563,8 @@ export async function executeFirebaseInfer(
 }
 
 /**
- * Starts a Firebase AI streaming request and returns a Web ReadableStream<string>.
+ * Starts a Firebase AI streaming request with first-chunk & idle chunk watchdogs plus 1 automatic retry
+ * before exposing a Web ReadableStream<string>.
  */
 export async function executeFirebaseStream(
   host: object,
@@ -495,8 +591,8 @@ export async function executeFirebaseStream(
   const startedAt = Date.now();
   const streamId =
     payload.requestId ?? `stream-${startedAt}-${Math.random().toString(36).slice(2, 8)}`;
-  const abortController = new AbortController();
-  state.activeAbortControllers.set(streamId, abortController);
+  const callerController = new AbortController();
+  state.activeAbortControllers.set(streamId, callerController);
 
   const modelParams = buildGenerativeModelParams({
     payload,
@@ -514,38 +610,83 @@ export async function executeFirebaseStream(
 
   const model = getGenerativeModel(state.ai, modelParams);
   const contents = buildContentsFromPrompt(payload.prompt, payload.history, payload.imageDataUrl);
-  let streamStartTimer: ReturnType<typeof setTimeout> | undefined;
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    streamStartTimer = setTimeout(() => {
-      abortController.abort();
-      reject(
-        new Error(
-          `Firebase AI stream start timed out after ${DEFAULT_FIREBASE_STREAM_START_TIMEOUT_MS}ms (${chosenModel})`,
-        ),
-      );
-    }, DEFAULT_FIREBASE_STREAM_START_TIMEOUT_MS);
-  });
+  const maxAttempts = 1 + DEFAULT_FIREBASE_MAX_RETRY_ATTEMPTS;
 
-  let streamResult: Awaited<ReturnType<typeof model.generateContentStream>>;
+  let streamResult: Awaited<ReturnType<typeof model.generateContentStream>> | undefined;
+  let streamIterator:
+    | AsyncIterator<import('firebase/ai').EnhancedGenerateContentResponse>
+    | undefined;
+  let firstChunk: import('firebase/ai').EnhancedGenerateContentResponse | undefined;
+  let firstChunkDone = false;
+  let activeAttemptController: AbortController | undefined;
+  let detachCallerAbort: (() => void) | undefined;
+
   try {
-    streamResult = await Promise.race([
-      model.generateContentStream({ contents }, { signal: abortController.signal }),
-      timeoutPromise,
-    ]);
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const attemptController = new AbortController();
+      const onCallerAbort = (): void => {
+        attemptController.abort(FIREBASE_AI_CALLER_ABORT_REASON);
+      };
+      callerController.signal.addEventListener('abort', onCallerAbort, { once: true });
+
+      try {
+        const started = await raceAttemptTimeout(
+          model.generateContentStream({ contents }, { signal: attemptController.signal }),
+          DEFAULT_FIREBASE_STREAM_START_TIMEOUT_MS,
+          attemptController,
+          `Firebase AI stream start timed out after ${DEFAULT_FIREBASE_STREAM_START_TIMEOUT_MS}ms (${chosenModel})`,
+        );
+        const iterator = started.stream[Symbol.asyncIterator]();
+        const firstStep = await raceAttemptTimeout(
+          iterator.next(),
+          DEFAULT_FIREBASE_STREAM_CHUNK_TIMEOUT_MS,
+          attemptController,
+          `Firebase AI first stream chunk timed out after ${DEFAULT_FIREBASE_STREAM_CHUNK_TIMEOUT_MS}ms (${chosenModel})`,
+        );
+        streamResult = started;
+        streamIterator = iterator;
+        firstChunk = firstStep.done ? undefined : firstStep.value;
+        firstChunkDone = Boolean(firstStep.done);
+        activeAttemptController = attemptController;
+        detachCallerAbort = () => {
+          callerController.signal.removeEventListener('abort', onCallerAbort);
+        };
+        break;
+      } catch (error) {
+        callerController.signal.removeEventListener('abort', onCallerAbort);
+        attemptController.abort(FIREBASE_AI_CALLER_ABORT_REASON);
+        if (callerController.signal.aborted) {
+          throw createFirebaseCallerAbortError();
+        }
+        const canRetry =
+          attempt < maxAttempts - 1 &&
+          isRetryableFirebaseError(error, false);
+        if (!canRetry) {
+          throw error;
+        }
+        console.warn(
+          `[FirebaseAi] 🔁 stream intento ${attempt + 1}/${maxAttempts} falló/timeout (${chosenModel}); reintentando automáticamente:`,
+          error instanceof Error ? error.message : String(error),
+        );
+        await waitAbortable(DEFAULT_FIREBASE_RETRY_BACKOFF_MS, callerController.signal);
+      }
+    }
   } catch (error) {
     state.activeAbortControllers.delete(streamId);
     throw error;
-  } finally {
-    if (streamStartTimer) {
-      clearTimeout(streamStartTimer);
-    }
+  }
+
+  if (!streamResult || !activeAttemptController) {
+    state.activeAbortControllers.delete(streamId);
+    throw new Error(`Firebase AI stream failed to initialize (${chosenModel})`);
   }
 
   const stream = createFirebaseTextReadableStream(
     streamResult.stream,
     streamResult.response,
-    abortController,
+    activeAttemptController,
     (meta) => {
+      detachCallerAbort?.();
       state.activeAbortControllers.delete(streamId);
       const usage = meta.usageMetadata as
         | {
@@ -568,8 +709,15 @@ export async function executeFirebaseStream(
       onComplete?.(meta);
     },
     (error) => {
+      detachCallerAbort?.();
       state.activeAbortControllers.delete(streamId);
       onError?.(error);
+    },
+    {
+      chunkTimeoutMs: DEFAULT_FIREBASE_STREAM_CHUNK_TIMEOUT_MS,
+      firstChunk,
+      firstChunkDone,
+      existingIterator: streamIterator,
     },
   );
 
@@ -594,13 +742,13 @@ export function abortFirebaseRequests(host: object, requestId?: string): string[
   if (requestId) {
     const controller = state.activeAbortControllers.get(requestId);
     if (controller) {
-      controller.abort();
+      controller.abort(FIREBASE_AI_CALLER_ABORT_REASON);
       state.activeAbortControllers.delete(requestId);
       abortedIds.push(requestId);
     }
   } else {
     for (const [key, controller] of state.activeAbortControllers.entries()) {
-      controller.abort();
+      controller.abort(FIREBASE_AI_CALLER_ABORT_REASON);
       state.activeAbortControllers.delete(key);
       abortedIds.push(key);
     }

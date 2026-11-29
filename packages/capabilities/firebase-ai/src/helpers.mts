@@ -21,10 +21,15 @@ import {
   DEFAULT_FIREBASE_AI_MAX_OUTPUT_TOKENS,
   DEFAULT_FIREBASE_AI_TEMPERATURE,
   DEFAULT_FIREBASE_CLOUD_MODEL,
+  DEFAULT_FIREBASE_FAST_INFER_TIMEOUT_MS,
+  DEFAULT_FIREBASE_INFER_TIMEOUT_MS,
+  DEFAULT_FIREBASE_STREAM_CHUNK_TIMEOUT_MS,
+  FIREBASE_AI_CALLER_ABORT_REASON,
   FirebaseAiAppCheckMode,
   FirebaseAiBackendKind,
   FirebaseAiFunctionCallingMode,
   FirebaseAiInferenceMode,
+  FirebaseAiThinkingLevel,
   SUPPORTED_FIREBASE_AI_LANGUAGES,
 } from './constants.mts';
 import type {
@@ -449,7 +454,89 @@ function extractIncrementalText(chunkText: string, accumulated: string): string 
 }
 
 /**
- * Adapts a Firebase AI AsyncGenerator stream into a Web ReadableStream<string> with cancellation support.
+ * Creates a tagged Error representing an intentional caller abort (firebase-ai.abort / barge-in / supersede).
+ */
+export function createFirebaseCallerAbortError(): Error {
+  const error = new Error(FIREBASE_AI_CALLER_ABORT_REASON);
+  error.name = 'FirebaseCallerAbortError';
+  return error;
+}
+
+/**
+ * Checks whether a caught error stems from an intentional caller abort rather than a real failure or watchdog timeout.
+ */
+export function isFirebaseCallerAbortError(error: unknown): boolean {
+  let isCallerAbort = false;
+
+  if (error === FIREBASE_AI_CALLER_ABORT_REASON) {
+    isCallerAbort = true;
+  } else if (error instanceof Error) {
+    isCallerAbort =
+      error.name === 'FirebaseCallerAbortError' ||
+      error.message.includes(FIREBASE_AI_CALLER_ABORT_REASON);
+  } else if (error && typeof error === 'object') {
+    const obj = error as { name?: unknown; code?: unknown; reason?: unknown; message?: unknown };
+    isCallerAbort =
+      obj.name === 'FirebaseCallerAbortError' ||
+      obj.code === FIREBASE_AI_CALLER_ABORT_REASON ||
+      obj.reason === FIREBASE_AI_CALLER_ABORT_REASON ||
+      (typeof obj.message === 'string' && obj.message.includes(FIREBASE_AI_CALLER_ABORT_REASON));
+  }
+
+  return isCallerAbort;
+}
+
+/**
+ * Resolves the appropriate non-streaming inference timeout based on model tier and thinking level.
+ */
+export function resolveFirebaseInferTimeoutMs(
+  model: string,
+  fastModel: string,
+  thinkingLevel?: string,
+): number {
+  const isFastTier =
+    model === fastModel ||
+    model.toLowerCase().includes('lite') ||
+    thinkingLevel === FirebaseAiThinkingLevel.MINIMAL;
+  return isFastTier ? DEFAULT_FIREBASE_FAST_INFER_TIMEOUT_MS : DEFAULT_FIREBASE_INFER_TIMEOUT_MS;
+}
+
+/**
+ * Classifies whether a Firebase AI failure is transient/retryable (timeout, 429/5xx, network blip).
+ */
+export function isRetryableFirebaseError(error: unknown, isAbortedByCaller: boolean): boolean {
+  let retryable = false;
+
+  if (!isAbortedByCaller) {
+    const errObj = error as { message?: unknown; code?: unknown; status?: unknown } | null;
+    const message =
+      error instanceof Error
+        ? error.message
+        : typeof errObj?.message === 'string'
+          ? errObj.message
+          : String(error);
+    const code = typeof errObj?.code === 'string' ? errObj.code : '';
+    const status = typeof errObj?.status === 'number' ? errObj.status : 0;
+    const combined = `${code} ${message}`;
+
+    const isFatalClientError =
+      /\b(400|401|403|404|INVALID_ARGUMENT|PERMISSION_DENIED|UNAUTHENTICATED|API_KEY)\b/i.test(
+        combined,
+      );
+    const isTransientPattern =
+      status === 429 ||
+      (status >= 500 && status <= 504) ||
+      /\b(timed out|timeout|429|500|502|503|504|RESOURCE_EXHAUSTED|UNAVAILABLE|DEADLINE_EXCEEDED|INTERNAL|failed to fetch|networkerror|network|econnreset|socket|load failed)\b/i.test(
+        combined,
+      );
+    retryable = !isFatalClientError && isTransientPattern;
+  }
+
+  return retryable;
+}
+
+/**
+ * Adapts a Firebase AI AsyncGenerator stream into a Web ReadableStream<string> with chunk idle watchdog and cancellation support.
  */
 export function createFirebaseTextReadableStream(
   streamGenerator: AsyncGenerator<import('firebase/ai').EnhancedGenerateContentResponse>,
@@ -461,30 +548,76 @@ export function createFirebaseTextReadableStream(
     usageMetadata?: Record<string, unknown>;
   }) => void,
   onError?: (error: unknown) => void,
+  options?: {
+    chunkTimeoutMs?: number;
+    firstChunk?: import('firebase/ai').EnhancedGenerateContentResponse;
+    firstChunkDone?: boolean;
+    existingIterator?: AsyncIterator<import('firebase/ai').EnhancedGenerateContentResponse>;
+  },
 ): ReadableStream<string> {
+  const chunkTimeoutMs = options?.chunkTimeoutMs ?? DEFAULT_FIREBASE_STREAM_CHUNK_TIMEOUT_MS;
   let accumulated = '';
   let closed = false;
+  let timedOut = false;
+
+  const raceIdle = <T,>(promise: Promise<T>, stage: string): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        timedOut = true;
+        if (!abortController.signal.aborted) {
+          abortController.abort();
+        }
+        reject(new Error(`Firebase AI stream ${stage} timed out after ${chunkTimeoutMs}ms`));
+      }, chunkTimeoutMs);
+
+      promise.then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      );
+    });
+
+  const emitChunk = (
+    chunk: import('firebase/ai').EnhancedGenerateContentResponse,
+    controller: ReadableStreamDefaultController<string>,
+  ): void => {
+    const chunkText = chunk.text();
+    if (chunkText.length > 0) {
+      const delta = extractIncrementalText(chunkText, accumulated);
+      if (delta.length > 0) {
+        accumulated += delta;
+        controller.enqueue(delta);
+      }
+    }
+  };
 
   const readable = new ReadableStream<string>({
     start(controller) {
       void (async () => {
         try {
-          for await (const chunk of streamGenerator) {
-            if (abortController.signal.aborted || closed) {
-              break;
-            }
-            const chunkText = chunk.text();
-            if (chunkText.length > 0) {
-              const delta = extractIncrementalText(chunkText, accumulated);
-              if (delta.length > 0) {
-                accumulated += delta;
-                controller.enqueue(delta);
+          if (options?.firstChunk && !abortController.signal.aborted && !closed) {
+            emitChunk(options.firstChunk, controller);
+          }
+
+          if (!options?.firstChunkDone) {
+            const iterator = options?.existingIterator ?? streamGenerator[Symbol.asyncIterator]();
+            let done = false;
+            while (!done && !abortController.signal.aborted && !closed) {
+              const step = await raceIdle(iterator.next(), 'chunk');
+              done = Boolean(step.done);
+              if (!done && step.value && !abortController.signal.aborted && !closed) {
+                emitChunk(step.value, controller);
               }
             }
           }
 
           if (!abortController.signal.aborted && !closed) {
-            const finalResponse = await responsePromise;
+            const finalResponse = await raceIdle(responsePromise, 'final response');
             const finalText = finalResponse.text() || accumulated;
             if (finalText.startsWith(accumulated) && finalText.length > accumulated.length) {
               const tail = finalText.slice(accumulated.length);
@@ -505,7 +638,7 @@ export function createFirebaseTextReadableStream(
         } catch (error) {
           if (!closed) {
             closed = true;
-            if (abortController.signal.aborted) {
+            if (abortController.signal.aborted && !timedOut) {
               controller.close();
             } else {
               controller.error(error);

@@ -87,6 +87,7 @@ export const NAVIGATION_INSPECTION_TOOL_NAMES = [
 
 export const NAVIGATION_INTERNAL_CALL_NAMES = {
   CANCEL_NAVIGATION: 'cancel_navigation',
+  RESET_EXPLORE_CONTEXT: 'reset_explore_context',
 } as const;
 
 export const PROTECTED_URL_PREFIXES = [

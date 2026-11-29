@@ -13,6 +13,7 @@
 - `Communication` (`@nhiko/capability-communication/engine`)
 - `EngineRuntime` (`@nhiko/capability-runtime/engine`)
 - `EngineInteractionPage` (`@nhiko/capability-interaction-page/engine`)
+- `EngineSidePanel` (`@nhiko/capability-side-panel/engine`)
 - `EngineNavigationUca` (`@nhiko/uca-navigation/engine`)
 - `EngineUserDataUca` (`@nhiko/uca-user-data/engine`)
 

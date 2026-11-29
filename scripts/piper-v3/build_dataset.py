@@ -225,13 +225,6 @@ def _call_gemini_tts_http(url: str, api_key: str, payload: dict) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _extract_retry_seconds(err_body: str, default_sec: float) -> float:
-    match = re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', err_body)
-    if match:
-        return max(default_sec, min(90.0, float(match.group(1)) + 1.5))
-    return default_sec
-
-
 def synthesize_gemini_tts(
     text: str,
     api_key: str,
@@ -241,48 +234,23 @@ def synthesize_gemini_tts(
 ) -> bytes:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     payload = _build_gemini_tts_payload(text, voice_name, style_prompt, bare_voice_id=False)
-    retry_delays = (6.0, 15.0, 32.0, 62.0)
-    data = None
-
-    for attempt in range(len(retry_delays) + 1):
-        try:
-            data = _call_gemini_tts_http(url, api_key, payload)
-            break
-        except urllib.error.HTTPError as err:
-            err_body = err.read().decode("utf-8", errors="replace")
-            if err.code == 400 and (voice_name.startswith("voice_") or voice_name.startswith("voices/")):
-                fallback_style = "" if "speechMetadata" in err_body else style_prompt
-                fallback_payload = _build_gemini_tts_payload(
-                    text, voice_name, fallback_style, bare_voice_id=True
-                )
-                try:
-                    data = _call_gemini_tts_http(url, api_key, fallback_payload)
-                    break
-                except urllib.error.HTTPError as err2:
-                    err2_body = err2.read().decode("utf-8", errors="replace")
-                    raise RuntimeError(f"HTTP {err2.code}: {err2_body[:320]}") from err2
-            if err.code in (429, 500, 502, 503, 504) and attempt < len(retry_delays):
-                wait_sec = _extract_retry_seconds(err_body, retry_delays[attempt])
-                print(
-                    f"    [RETRY {attempt+1}/{len(retry_delays)}] HTTP {err.code}, waiting {wait_sec:.1f}s...",
-                    flush=True,
-                )
-                time.sleep(wait_sec)
-                continue
+    try:
+        data = _call_gemini_tts_http(url, api_key, payload)
+    except urllib.error.HTTPError as err:
+        err_body = err.read().decode("utf-8", errors="replace")
+        # Auto-retry with bare voice_... ID (and without speechMetadata if model rejects it)
+        if err.code == 400 and (voice_name.startswith("voice_") or voice_name.startswith("voices/")):
+            fallback_style = "" if "speechMetadata" in err_body else style_prompt
+            fallback_payload = _build_gemini_tts_payload(
+                text, voice_name, fallback_style, bare_voice_id=True
+            )
+            try:
+                data = _call_gemini_tts_http(url, api_key, fallback_payload)
+            except urllib.error.HTTPError as err2:
+                err2_body = err2.read().decode("utf-8", errors="replace")
+                raise RuntimeError(f"HTTP {err2.code}: {err2_body[:320]}") from err2
+        else:
             raise RuntimeError(f"HTTP {err.code}: {err_body[:320]}") from err
-        except (urllib.error.URLError, TimeoutError) as net_err:
-            if attempt < len(retry_delays):
-                wait_sec = retry_delays[attempt]
-                print(
-                    f"    [RETRY {attempt+1}/{len(retry_delays)}] network error ({net_err}), waiting {wait_sec:.1f}s...",
-                    flush=True,
-                )
-                time.sleep(wait_sec)
-                continue
-            raise RuntimeError(f"Network error: {net_err}") from net_err
-
-    if data is None:
-        raise RuntimeError("Gemini TTS returned empty response after retries")
 
     parts = data["candidates"][0]["content"]["parts"]
     inline = next((p["inlineData"] for p in parts if "inlineData" in p), None)
@@ -358,14 +326,14 @@ def extract_clean_v2_wavs(
     return extracted
 
 
-def package_clean_tar(dataset_root: Path, out_archive: Path, valid_ids: set[str]) -> None:
-    """Create a clean tar.gz with exact metadata-matched WAVs and zero macOS ._ files."""
+def package_clean_tar(dataset_root: Path, out_archive: Path) -> None:
+    """Create a clean tar.gz with zero macOS ._ AppleDouble metadata files."""
     with tarfile.open(out_archive, "w:gz") as tf:
         meta = dataset_root / "metadata.csv"
         tf.add(meta, arcname="nhiko_dataset/metadata.csv")
         wavs_dir = dataset_root / "wavs"
         for wav_file in sorted(wavs_dir.glob("*.wav")):
-            if wav_file.name.startswith("._") or wav_file.stem not in valid_ids:
+            if wav_file.name.startswith("._"):
                 continue
             tf.add(wav_file, arcname=f"nhiko_dataset/wavs/{wav_file.name}")
 
@@ -435,16 +403,12 @@ def main() -> int:
         return 1
 
     synthesized = 0
-    skipped_existing = 0
     failed = 0
-    consecutive_429 = 0
-    started_at = time.time()
     for idx, (clip_id, _cat, text) in enumerate(v3_rows, start=1):
         wav_path = wavs_dir / f"{clip_id}.wav"
         if wav_path.exists():
             ok, _ = validate_wav(wav_path)
             if ok:
-                skipped_existing += 1
                 continue
         if args.limit and (synthesized + failed) >= args.limit:
             break
@@ -460,41 +424,24 @@ def main() -> int:
             if not ok:
                 wav_path.unlink(missing_ok=True)
                 failed += 1
-                print(f"  [WARN] {clip_id}: invalid duration ({dur:.2f}s), skipped", flush=True)
+                print(f"  [WARN] {clip_id}: invalid duration ({dur:.2f}s), skipped")
             else:
                 synthesized += 1
-                consecutive_429 = 0
-                if synthesized % 10 == 0 or synthesized <= 5:
-                    elapsed = max(0.1, time.time() - started_at)
-                    rate = synthesized / elapsed
-                    remaining = max(0, len(v3_rows) - idx)
-                    eta_min = (remaining / rate) / 60.0 if rate > 0 else 0.0
-                    print(
-                        f"  [{idx}/{len(v3_rows)}] {clip_id} OK ({dur:.2f}s) | new={synthesized} skip={skipped_existing} fail={failed} | ETA ~{eta_min:.1f}m",
-                        flush=True,
-                    )
+                if synthesized % 25 == 0 or synthesized <= 5:
+                    print(f"  [{idx}/{len(v3_rows)}] {clip_id} OK ({dur:.2f}s)")
         except (urllib.error.URLError, RuntimeError, KeyError) as exc:
             failed += 1
             msg = str(exc)
-            print(f"  [ERR] {clip_id}: {msg}", flush=True)
+            print(f"  [ERR] {clip_id}: {msg}")
             if "HTTP 401" in msg or "HTTP 403" in msg or "PERMISSION_DENIED" in msg:
-                print("Aborting early on authentication/permission error.", file=sys.stderr, flush=True)
+                print("Aborting early on authentication/permission error.", file=sys.stderr)
                 break
-            if "HTTP 429" in msg or "RESOURCE_EXHAUSTED" in msg:
-                consecutive_429 += 1
-                if consecutive_429 >= 2:
-                    print(
-                        "Daily quota likely reached (2 consecutive 429 after full backoff). Saving progress so you can resume later.",
-                        file=sys.stderr,
-                        flush=True,
-                    )
-                    break
         if args.delay_sec > 0:
             time.sleep(args.delay_sec)
 
     if args.test_one:
         sample_path = wavs_dir / f"{v3_rows[0][0]}.wav"
-        print(f"\n[test-one] Done (synthesized={synthesized}, failed={failed}). Listen with:\n  afplay {sample_path}", flush=True)
+        print(f"\n[test-one] Done (synthesized={synthesized}, failed={failed}). Listen with:\n  afplay {sample_path}")
         return 0 if synthesized > 0 else 1
 
     # Write metadata.csv containing ONLY rows with validated WAVs
@@ -511,13 +458,10 @@ def main() -> int:
         "\n".join(f"{cid}|{txt}" for cid, txt in valid_rows) + "\n",
         encoding="utf-8",
     )
-    print(
-        f"\nWrote {len(valid_rows)} validated rows to {meta_path} (v3_new={synthesized}, v3_existing={skipped_existing}, failed={failed})",
-        flush=True,
-    )
-    package_clean_tar(args.work_dir, args.out_archive, {cid for cid, _ in valid_rows})
+    print(f"\nWrote {len(valid_rows)} validated rows to {meta_path} (new={synthesized}, failed={failed})")
+    package_clean_tar(args.work_dir, args.out_archive)
     size_mb = args.out_archive.stat().st_size / (1024 * 1024)
-    print(f"Packaged clean archive: {args.out_archive} ({size_mb:.1f} MB, 0 ._ AppleDouble files)", flush=True)
+    print(f"Packaged clean archive: {args.out_archive} ({size_mb:.1f} MB, 0 ._ AppleDouble files)")
     return 0
 
 

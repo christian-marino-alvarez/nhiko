@@ -48,8 +48,8 @@
 - `piper.resume`: Reanudar reproducción pausada. Emite 1 pulso: `piper.resumed`.
 
 ## Model & Local Assets
-- **Modelo Local Empaquetado**: `nhiko-medium.onnx` (~61 MB) + `nhiko-medium.onnx.json` (VITS Medium 300 épocas / 14.400 pasos fine-tuneado con la voz Nhiko generada con Gemini TTS, manteniendo `nhiko.onnx` como respaldo histórico).
-- **Runtimes WASM Empaquetados**: `piper_phonemize.wasm` (620 KB) + `piper_phonemize.data` (17 MB) + ORT WASM SIMD en `dist/vendor/piper/` y `dist/vendor/ort/`.
+- **Modelo Local Empaquetado**: `nhiko-medium.onnx` (~61 MB) + `nhiko-medium.onnx.json` (VITS Medium 300 épocas / 14.400 pasos fine-tuneado con la voz Nhiko generada con Gemini TTS).
+- **Runtimes WASM Empaquetados**: `piper_phonemize.wasm` (620 KB) + `piper_phonemize.data` (17 MB) + `ort-wasm-simd-threaded.{wasm,mjs}` (14 MB) en `dist/vendor/piper/` y `dist/vendor/ort/`.
 - **Cero Dependencias de Red**: Se resuelven mediante `chrome.runtime.getURL('vendor/piper/...')` o paths locales del bundle. Cero peticiones de red para la síntesis de voz.
 - **Hablante**: Single Speaker mono-hablante (`sid` omitido automáticamente).
 - **Escalas VITS, Lista Blanca Fonética Anti-Acento Extranjero y Cadena Acústica Barítono**: Calibradas empíricamente inspeccionando la tabla de embeddings `enc_p.emb.weight` (`[256, 192]`) de `nhiko-medium.onnx` y los WAV originales `voice_phaeni8ms2tg` ($F_0 = 75\text{--}135\text{ Hz}$):

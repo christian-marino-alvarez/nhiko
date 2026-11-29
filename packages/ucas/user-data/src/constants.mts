@@ -503,7 +503,7 @@ export const DEFAULT_USER_DATA_TOOLS: Record<string, readonly UserDataToolDefini
     },
     {
       name: 'save_property',
-      description: 'Guardar o actualizar un piso o vivienda en la colección del usuario (visto, favorito, en comparación o descartado)',
+      description: 'Guardar o actualizar un piso seleccionado en la colección del usuario y abrir automáticamente el panel lateral con su valoración por estrellas y ajuste a requisitos',
       inputSchema: {
         type: 'object',
         properties: {
@@ -519,8 +519,10 @@ export const DEFAULT_USER_DATA_TOOLS: Record<string, readonly UserDataToolDefini
           floor: { type: 'string' },
           hasElevator: { type: 'boolean' },
           hasTerrace: { type: 'boolean' },
+          hasGarage: { type: 'boolean' },
           isExterior: { type: 'boolean' },
           status: { type: 'string', enum: ['seen', 'favorite', 'comparing', 'visited', 'discarded'] },
+          rating: { type: 'number', description: 'Valoración manual opcional de 1 a 5 estrellas si el usuario la indica explícitamente' },
           pros: { type: 'array', items: { type: 'string' } },
           cons: { type: 'array', items: { type: 'string' } },
           notes: { type: 'string' },
@@ -750,7 +752,7 @@ export const DEFAULT_USER_DATA_TOOLS: Record<string, readonly UserDataToolDefini
     },
     {
       name: 'save_property',
-      description: 'Save or update a property listing in the user collection (seen, favorite, comparing, visited, or discarded)',
+      description: 'Save or update a selected property listing in the user collection and automatically open the saved properties side panel with its star rating and requirement match score',
       inputSchema: {
         type: 'object',
         properties: {
@@ -766,8 +768,10 @@ export const DEFAULT_USER_DATA_TOOLS: Record<string, readonly UserDataToolDefini
           floor: { type: 'string' },
           hasElevator: { type: 'boolean' },
           hasTerrace: { type: 'boolean' },
+          hasGarage: { type: 'boolean' },
           isExterior: { type: 'boolean' },
           status: { type: 'string', enum: ['seen', 'favorite', 'comparing', 'visited', 'discarded'] },
+          rating: { type: 'number', description: 'Optional manual 1 to 5 star rating explicitly provided by the user' },
           pros: { type: 'array', items: { type: 'string' } },
           cons: { type: 'array', items: { type: 'string' } },
           notes: { type: 'string' },

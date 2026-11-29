@@ -5,6 +5,7 @@ import {
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
 import { storage } from '@nhiko/capability-storage/facade';
+import { evaluatePropertyRequirementsMatch } from '@nhiko/capability-side-panel/scoring';
 import {
   USER_DATA_UCA_ID,
   DEFAULT_USER_DATA_BODY,
@@ -462,7 +463,7 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
         (p) => p.id === resolvedId || (Boolean(input.url) && p.url === input.url),
       );
 
-      const summary: UserPropertySummary = {
+      const baseSummary: UserPropertySummary = {
         id: existing?.id ?? resolvedId,
         url: input.url ?? existing?.url,
         title: input.title || existing?.title || 'Vivienda',
@@ -476,10 +477,27 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
         floor: input.floor ?? existing?.floor,
         hasElevator: input.hasElevator ?? existing?.hasElevator,
         hasTerrace: input.hasTerrace ?? existing?.hasTerrace,
+        hasGarage: input.hasGarage ?? existing?.hasGarage,
         isExterior: input.isExterior ?? existing?.isExterior,
         status: input.status ?? existing?.status ?? 'favorite',
+        rating: input.rating ?? existing?.rating,
+        notes: input.notes ?? existing?.notes,
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
+      };
+      const evaluation = evaluatePropertyRequirementsMatch(
+        {
+          ...baseSummary,
+          description: input.description,
+          pros: input.pros,
+          cons: input.cons,
+        },
+        this.body?.requirements ?? null,
+      );
+      const summary: UserPropertySummary = {
+        ...baseSummary,
+        matchScore: evaluation.matchScore,
+        matchStars: evaluation.matchStars,
       };
 
       const nextList = [
@@ -508,12 +526,13 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
         .catch(() => {});
 
       const priceLabel = typeof summary.price === 'number' ? `${summary.price.toLocaleString('es-ES')} €` : 'precio no indicado';
+      const ratingNote = `${evaluation.effectiveRating}/5 ★, ${evaluation.matchScore}% ajuste`;
       const result: UserDataResult = {
         operation: 'save_property',
         callId: input.callId,
         isQuery: false,
         count: 1,
-        summaryText: `Piso guardado (${summary.status}): ${summary.title} — ${priceLabel}${summary.zone ? ` en ${summary.zone}` : ''}.`,
+        summaryText: `Piso guardado (${summary.status}, ${ratingNote}): ${summary.title} — ${priceLabel}${summary.zone ? ` en ${summary.zone}` : ''}. Panel lateral actualizado.`,
         data: { property: summary },
         timestamp: now,
       };
@@ -566,8 +585,13 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
             floor: metrics.floor ?? prev?.floor,
             hasElevator: metrics.hasElevator ?? prev?.hasElevator,
             hasTerrace: metrics.hasTerrace ?? prev?.hasTerrace,
+            hasGarage: prev?.hasGarage,
             isExterior: metrics.isExterior ?? prev?.isExterior,
             status: prev?.status ?? 'seen',
+            rating: prev?.rating,
+            matchScore: prev?.matchScore,
+            matchStars: prev?.matchStars,
+            notes: prev?.notes,
             createdAt: prev?.createdAt ?? now,
             updatedAt: now,
           };

@@ -599,17 +599,63 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       const payload = parsed.data as NavigationSetSyncPayload;
       const currentSync = this.body?.sync ?? createDefaultNavigationSyncState();
       const timestamp = Date.now();
+      const isPipOpened = payload.reason === 'pip-opened';
+      const nextToken = (this.body?.requestToken ?? 0) + 1;
       const nextSync: NavigationSyncState = {
         pendingAssistantInference: payload.pendingAssistantInference,
         revision: currentSync.revision + 1,
         reason: payload.reason !== undefined ? payload.reason : currentSync.reason,
         updatedAt: timestamp,
       };
+      const syncOp = this.buildPersistSyncOp(nextSync, timestamp);
 
-      this.updateDisposition({
-        sync: nextSync,
-        ...this.buildDispatchOrQueuePatch(this.buildPersistSyncOp(nextSync, timestamp)),
-      });
+      if (isPipOpened) {
+        const currentSession = this.body?.session ?? createEmptyNavigationSession();
+        const resetSession: NavigationSessionData = {
+          ...currentSession,
+          aim: null,
+          currentTabId: null,
+          currentWindowId: null,
+          history: [],
+        };
+        const sessionOp = this.buildPersistSessionOp('update-active-ref', resetSession);
+        const hasActiveOp = Boolean(this.body?.activeStorageOp);
+        const currentQueue = this.body?.pendingStorageQueue ?? [];
+        const storagePatch: Partial<OffscreenNavigationBody> = hasActiveOp
+          ? { pendingStorageQueue: [...currentQueue, syncOp, sessionOp] }
+          : {
+              activeStorageOp: syncOp,
+              pendingStorageQueue: [...currentQueue, sessionOp],
+              pendingStorageSetPayload: syncOp.storagePayload,
+              storageSetEventId: (this.body?.storageSetEventId ?? 0) + 1,
+            };
+
+        this.updateDisposition({
+          session: resetSession,
+          sync: nextSync,
+          requestToken: nextToken,
+          ...storagePatch,
+          pendingEngineCall: {
+            callId: `nav_reset_${timestamp}_${nextToken}`,
+            name: NAVIGATION_INTERNAL_CALL_NAMES.RESET_EXPLORE_CONTEXT,
+            args: { reason: 'pip-opened' },
+            timestamp,
+          },
+          engineCallEventId: (this.body?.engineCallEventId ?? 0) + 1,
+          pendingSessionUpdatedResult: {
+            session: resetSession,
+            sync: nextSync,
+            reason: 'pip-opened',
+            timestamp,
+          },
+          sessionUpdatedEventId: (this.body?.sessionUpdatedEventId ?? 0) + 1,
+        });
+      } else {
+        this.updateDisposition({
+          sync: nextSync,
+          ...this.buildDispatchOrQueuePatch(syncOp),
+        });
+      }
     }
   }
 

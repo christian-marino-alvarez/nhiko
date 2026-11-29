@@ -168,6 +168,8 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
     this.onUserDataError(signal);
     this.onInteractionPageResult(signal);
     this.onInteractionPageError(signal);
+    this.onSidePanelResult(signal);
+    this.onSidePanelError(signal);
   }
 
   private buildCompletedResultPatch(
@@ -249,6 +251,26 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
       const value = (signal?.value ?? {}) as { operation?: string; message?: string; error?: string };
       this.updateDisposition(
         this.buildFailedResultPatch(activeCall, value, 'Page interaction operation failed'),
+      );
+    }
+  }
+
+  @onStorageChanged(DISPATCHER_STORAGE_EVENTS.SIDE_PANEL_RESULT)
+  private onSidePanelResult(signal: Signal): void {
+    const activeCall = this.body?.activeToolCall;
+    if (activeCall && activeCall.targetEvent === DISPATCHER_STORAGE_EVENTS.SIDE_PANEL_CALL) {
+      const value = (signal?.value ?? {}) as Record<string, unknown>;
+      this.updateDisposition(this.buildCompletedResultPatch(activeCall, value));
+    }
+  }
+
+  @onStorageChanged(DISPATCHER_STORAGE_EVENTS.SIDE_PANEL_ERROR)
+  private onSidePanelError(signal: Signal): void {
+    const activeCall = this.body?.activeToolCall;
+    if (activeCall && activeCall.targetEvent === DISPATCHER_STORAGE_EVENTS.SIDE_PANEL_CALL) {
+      const value = (signal?.value ?? {}) as { operation?: string; message?: string; error?: string };
+      this.updateDisposition(
+        this.buildFailedResultPatch(activeCall, value, 'Side panel operation failed'),
       );
     }
   }

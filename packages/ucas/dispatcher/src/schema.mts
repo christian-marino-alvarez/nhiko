@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { DEFAULT_INTERACTION_PAGE_TOOLS } from '@nhiko/capability-interaction-page/constants';
 import { summarizeInteractionPageResultPayload } from '@nhiko/capability-interaction-page/schema';
+import { DEFAULT_SIDE_PANEL_TOOLS } from '@nhiko/capability-side-panel/constants';
+import { summarizeSidePanelResultPayload } from '@nhiko/capability-side-panel/schema';
 import { DEFAULT_USER_DATA_TOOLS } from '@nhiko/uca-user-data/constants';
 import {
   sanitizeGroundedSaveRequirementsArgs,
@@ -10,6 +12,7 @@ import {
   DISPATCHER_INTERACTION_PAGE_TOOL_NAMES,
   DISPATCHER_PERSISTENCE_TOOLS,
   DISPATCHER_READ_ONLY_TOOLS,
+  DISPATCHER_SIDE_PANEL_TOOL_NAMES,
   DISPATCHER_STORAGE_EVENTS,
   DISPATCHER_TOOL_NAMES,
   DISPATCHER_USER_DATA_TOOL_NAMES,
@@ -103,6 +106,10 @@ export function isInteractionPageTool(toolName: string): boolean {
   return (DISPATCHER_INTERACTION_PAGE_TOOL_NAMES as readonly string[]).includes(toolName);
 }
 
+export function isSidePanelTool(toolName: string): boolean {
+  return (DISPATCHER_SIDE_PANEL_TOOL_NAMES as readonly string[]).includes(toolName);
+}
+
 export function isPersistenceTool(toolName: string): boolean {
   return (DISPATCHER_PERSISTENCE_TOOLS as readonly string[]).includes(toolName);
 }
@@ -112,9 +119,13 @@ export function isReadOnlyDispatcherTool(toolName: string): boolean {
 }
 
 export function resolveDispatcherTargetEvent(toolName: string): string {
-  return isInteractionPageTool(toolName)
-    ? DISPATCHER_STORAGE_EVENTS.INTERACTION_PAGE_CALL
-    : DISPATCHER_STORAGE_EVENTS.USER_DATA_CALL;
+  let targetEvent: string = DISPATCHER_STORAGE_EVENTS.USER_DATA_CALL;
+  if (isInteractionPageTool(toolName)) {
+    targetEvent = DISPATCHER_STORAGE_EVENTS.INTERACTION_PAGE_CALL;
+  } else if (isSidePanelTool(toolName)) {
+    targetEvent = DISPATCHER_STORAGE_EVENTS.SIDE_PANEL_CALL;
+  }
+  return targetEvent;
 }
 
 export function resolveDispatcherTools(
@@ -125,6 +136,8 @@ export function resolveDispatcherTools(
     DEFAULT_USER_DATA_TOOLS[langKey] ?? DEFAULT_USER_DATA_TOOLS.es;
   const pageTools =
     DEFAULT_INTERACTION_PAGE_TOOLS[langKey] ?? DEFAULT_INTERACTION_PAGE_TOOLS.es;
+  const sidePanelTools =
+    DEFAULT_SIDE_PANEL_TOOLS[langKey] ?? DEFAULT_SIDE_PANEL_TOOLS.es;
   return [
     ...userDataTools.map((tool) => ({
       name: tool.name,
@@ -133,6 +146,12 @@ export function resolveDispatcherTools(
       annotations: tool.annotations as Record<string, unknown> | undefined,
     })),
     ...pageTools.map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      inputSchema: tool.inputSchema as Record<string, unknown>,
+      annotations: tool.annotations as Record<string, unknown> | undefined,
+    })),
+    ...sidePanelTools.map((tool) => ({
       name: tool.name,
       description: tool.description,
       inputSchema: tool.inputSchema as Record<string, unknown>,
@@ -161,7 +180,13 @@ export function summarizeDispatcherResultPayload(
   tool: string,
   rawPayload: Record<string, unknown>,
 ): string {
-  return isInteractionPageTool(tool)
-    ? summarizeInteractionPageResultPayload(tool, rawPayload)
-    : summarizeUserDataResultPayload(tool, rawPayload);
+  let summary: string;
+  if (isInteractionPageTool(tool)) {
+    summary = summarizeInteractionPageResultPayload(tool, rawPayload);
+  } else if (isSidePanelTool(tool)) {
+    summary = summarizeSidePanelResultPayload(tool, rawPayload);
+  } else {
+    summary = summarizeUserDataResultPayload(tool, rawPayload);
+  }
+  return summary;
 }

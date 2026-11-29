@@ -3,6 +3,7 @@ import { pageMapSchema } from '@nhiko/capability-interaction-page/schema';
 import type { PageMap } from '@nhiko/capability-interaction-page/types';
 import {
   isInteractionPageTool,
+  isSidePanelTool,
   isUserDataTool,
   resolveDispatcherTools,
 } from '@nhiko/uca-dispatcher/schema';
@@ -151,7 +152,7 @@ export const brainRulesSchema = z
     rules: z
       .string()
       .describe(
-        '1. Parallel native function calls: emit MULTIPLE tool calls in the SAME response whenever the turn needs both persistence and browser/page action; never stop after save_requirements alone when the turn also requires search, navigate, or page_click. 2. Alignment with assistantSpeech and user intent: when assistantSpeech explicitly commits to starting a search, opening a portal or listing, clicking, filtering, or inspecting now, emit the matching tool call (alongside save_requirements if new preferences were also stated); conversely, when userMessage is a question about what zones or options exist in current results (remember spoken transcripts omit question marks) or garbled/off-topic speech AND assistantSpeech did NOT commit to searching or clicking, call "none" (or page_read_text only if missing from recentDialogs). 3. Zero search-vs-click conflicts and strict confirmation grounding: ONLY treat a turn as confirming previousAssistantQuestion when userMessage itself expresses explicit agreement or names a target from pageMap.links — NEVER infer confirmation from assistantSpeech starting with an affirmative word or from unrelated utterances; when clicking a target listed in pageMap.links, ALWAYS call page_click using its exact selector and text and NEVER call search or navigate for that target. 4. Browser navigation: call search (combining housing goal, building type, zone, and key criteria) whenever hasNavigated is false and userMessage or requirements provide a zone and housing goal, whenever userMessage commands a new or broader web search or changes zones/criteria for a new search, whenever userMessage rejects previously mentioned zones or options and asks to explore other neighborhoods or alternatives (construct a query targeting other neighborhoods in the city, or call page_click on a distinct matching link from pageMap.links), whenever userMessage adds or refines housing criteria while on a search-engine results page with no in-page housing filters, or when userMessage explicitly confirms a prior search offer; NEVER call search or navigate when userMessage asks to stay on or filter inside a real-estate portal that exposes matching controls, or merely asks about existing results. 5. In-page inspection and interaction: when activePageTitle is present and the user asks about listings, prices, bedrooms, or details absent from recentDialogs, call page_read_text or page_list_links; always pass the exact selector from pageMap on page_click, page_fill_field, or page_select_dropdown; if a requested filter has no matching control in pageMap.inputs or pageMap.buttons, open a named matching link from pageMap.links or call "none". 6. Persistence grounding: for save_requirements extract ONLY new or updated personal preferences actively declared by the user in userMessage; NEVER call save_requirements on pure confirmations, when userMessage questions attributes of listings currently shown, or redundantly with only an already-saved city when the user rejects sub-zones and asks to search other areas (proceed directly with search or page_click instead); map upper-bound budget to maxPrice and lower-bound budget to minPrice, keep canonical English enums, set replace: true only when replacing previously saved list fields with a new set (existing scalar criteria are preserved), and never store declining replies in mustHave, dealBreakers, or lifestyleNotes.',
+        '1. Parallel native function calls: emit MULTIPLE tool calls in the SAME response whenever the turn needs both persistence and browser/page action; never stop after save_requirements alone when the turn also requires search, navigate, or page_click. 2. Alignment with assistantSpeech and user intent: when assistantSpeech explicitly commits to starting a search, opening a portal or listing, clicking, filtering, or inspecting now, emit the matching tool call (alongside save_requirements if new preferences were also stated); conversely, when userMessage is a question about what zones or options exist in current results (remember spoken transcripts omit question marks) or garbled/off-topic speech AND assistantSpeech did NOT commit to searching or clicking, call "none" (or page_read_text only if missing from recentDialogs). 3. Zero search-vs-click conflicts and strict confirmation grounding: ONLY treat a turn as confirming previousAssistantQuestion when userMessage itself expresses explicit agreement or names a target from pageMap.links — NEVER infer confirmation from assistantSpeech starting with an affirmative word or from unrelated utterances; when clicking a target listed in pageMap.links, ALWAYS call page_click using its exact selector and text and NEVER call search or navigate for that target. 4. Browser navigation: call search (combining housing goal, building type, zone, and key criteria) whenever hasNavigated is false and userMessage or requirements provide a zone and housing goal, whenever userMessage commands a new or broader web search or changes zones/criteria for a new search, whenever userMessage rejects previously mentioned zones or options and asks to explore other neighborhoods or alternatives (construct a query targeting other neighborhoods in the city, or call page_click on a distinct matching link from pageMap.links), whenever userMessage adds or refines housing criteria while on a search-engine results page with no in-page housing filters, or when userMessage explicitly confirms a prior search offer; NEVER call search or navigate when userMessage asks to stay on or filter inside a real-estate portal that exposes matching controls, or merely asks about existing results. 5. In-page interaction: when activePageTitle exists and details are absent from recentDialogs, call page_read_text or page_list_links; match spoken click/expand requests (allowing ASR phonetic slips) to pageMap.buttons or pageMap.links using exact selectors without inventing CSS; if a filter lacks a control in pageMap.inputs/buttons, open a matching pageMap.links item or call "none". 6. Persistence grounding: for save_requirements extract ONLY new or updated personal preferences actively declared by the user in userMessage; NEVER call save_requirements on pure confirmations, when userMessage questions attributes of listings currently shown, or redundantly with only an already-saved city when the user rejects sub-zones and asks to search other areas (proceed directly with search or page_click instead); map upper-bound budget to maxPrice and lower-bound budget to minPrice, keep canonical English enums, set replace: true only when replacing previously saved list fields with a new set (existing scalar criteria are preserved), and never store declining replies in mustHave, dealBreakers, or lifestyleNotes. For save_property include pageMap.url and optional rating 1..5; call open_saved_properties or close_saved_properties when asked or confirmed.',
       ),
     grounding: z
       .string()
@@ -245,6 +246,7 @@ export const brainBodySchema = z.object({
   language: z.string().default(BRAIN_DEFAULT_LANGUAGE),
   llmSessionReady: z.boolean().default(false),
   autoSummarizeEnabled: z.boolean().default(false),
+  exploreNavigated: z.boolean().default(false),
   llmMode: z
     .enum(['idle', 'turn_plan', 'turn_plan_followup', 'page_summary', 'tool_analysis', 'reasoning'])
     .default('idle'),
@@ -257,6 +259,7 @@ export const brainBodySchema = z.object({
   pageMap: pageMapSchema.nullable().default(null),
   pendingAutoPageMap: pageMapSchema.nullable().default(null),
   lastAutoSummarizedPageKey: z.string().nullable().default(null),
+  recentAutoSummarizedPageKeys: z.array(z.string()).default([]),
   lastPageClickAt: z.number().nullable().default(null),
   lastPageClickLabel: z.string().nullable().default(null),
   activeTurn: brainTurnPayloadSchema.nullable().default(null),
@@ -469,7 +472,7 @@ export function isBrainNavigationTool(toolName: string): boolean {
 }
 
 export function isBrainDispatcherTool(toolName: string): boolean {
-  return isUserDataTool(toolName) || isInteractionPageTool(toolName);
+  return isUserDataTool(toolName) || isInteractionPageTool(toolName) || isSidePanelTool(toolName);
 }
 
 export function isBrainReadAnalysisTool(toolName: string): boolean {
@@ -491,6 +494,7 @@ export function resolveBrainToolDescriptors(
     .filter(
       (tool) =>
         isUserDataTool(tool.name) ||
+        isSidePanelTool(tool.name) ||
         (includePageTools && isInteractionPageTool(tool.name) && allowedPageSet.has(tool.name)),
     )
     .map((tool) => ({
@@ -702,13 +706,14 @@ export function buildBrainStructuralPageMap(pageMap: PageMap): Record<string, un
   const compactButtons = isSerp
     ? []
     : rawButtons
+        .filter((item) => item?.visible !== false)
         .map((item) => {
           const text = String(item?.text ?? '').trim().slice(0, 60);
           const selector = typeof item?.selector === 'string' ? item.selector.trim() : '';
           return text ? { text, ...(selector ? { selector } : {}) } : null;
         })
         .filter((item): item is { text: string; selector?: string } => item !== null)
-        .slice(0, 10);
+        .slice(0, 16);
 
   const compactInputs = isSerp
     ? []
@@ -754,6 +759,7 @@ export function buildBrainStructuralPageMap(pageMap: PageMap): Record<string, un
 
   return {
     title: pageMap.title,
+    ...(!isSerp && pageMap.url ? { url: pageMap.url.trim().slice(0, 180) } : {}),
     ...(pageMap.description ? { description: pageMap.description.trim().slice(0, 200) } : {}),
     ...(compactLinks.length > 0 ? { links: compactLinks } : {}),
     ...(compactMenus.length > 0 ? { menu: compactMenus } : {}),
@@ -769,6 +775,7 @@ export function buildBrainTurnPrompt(params: {
   navigationSession?: z.infer<typeof navigationSessionSchema> | null;
   pageMap?: PageMap | null;
   recentDialogs?: ReadonlyArray<z.infer<typeof brainDialogEntrySchema>>;
+  hasNavigated?: boolean;
 }): string {
   const activePageTitle = params.turn.activePageTitle?.trim() || '';
   const hasPageMap = Boolean(activePageTitle && params.pageMap);
@@ -784,19 +791,22 @@ export function buildBrainTurnPrompt(params: {
     }));
 
   const hasNavigated = Boolean(
-    activePageTitle || (params.navigationSession?.history?.length ?? 0) > 0,
+    params.hasNavigated ??
+      (activePageTitle || (params.navigationSession?.history?.length ?? 0) > 0),
   );
+  const effectiveNavSession =
+    hasNavigated || !compactNavSession?.history?.length ? compactNavSession : undefined;
   const payload: Record<string, unknown> = {
     hasNavigated,
     ...(effectiveRequirements && Object.keys(effectiveRequirements).length > 0
       ? { requirements: effectiveRequirements }
       : {}),
-    ...(compactNavSession
+    ...(effectiveNavSession
       ? {
           navigationSession: {
-            currentTabId: compactNavSession.currentTabId,
-            currentWindowId: compactNavSession.currentWindowId,
-            history: compactNavSession.history.map((item) => ({
+            currentTabId: effectiveNavSession.currentTabId,
+            currentWindowId: effectiveNavSession.currentWindowId,
+            history: effectiveNavSession.history.map((item) => ({
               title: item.title.slice(0, 90),
               ...(item.query ? { query: item.query } : {}),
             })),

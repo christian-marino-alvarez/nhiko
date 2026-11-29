@@ -120,6 +120,14 @@ export const DEFAULT_INITIAL_PROMPTS: AssistantInitialPromptMessage[] = [];
 export const PIP_OPEN_TRANSITION_SPEECH =
   'Ya estoy por aquí. Cuéntame qué piso tienes en mente, o si prefieres comparar ofertas o echar cuentas de hipoteca.';
 
+export const ASSISTANT_ERROR_RECOVERY_SPEECH_BY_LANGUAGE: Record<string, string> = {
+  es: 'Perdona, se me ha cortado un segundo la conexión. ¿Me lo repites?',
+  en: 'Sorry, my connection dropped for a second. Could you say that again?',
+  fr: 'Pardon, la connexion a coupé une seconde. Tu peux répéter ?',
+  de: 'Entschuldigung, die Verbindung war kurz weg. Kannst du das wiederholen?',
+  ja: 'すみません、接続が一瞬切れました。もう一度お願いできますか？',
+};
+
 export const USER_DATA_SNAPSHOT_EVENT = 'user-data.snapshot';
 
 export const DEFAULT_ASSISTANT_BODY = {

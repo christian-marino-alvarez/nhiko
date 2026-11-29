@@ -71,6 +71,7 @@ import type {
 import { SignalType as VoiceSignalType } from '@nhiko/uca-voice/constants';
 import { OffscreenVoiceUca } from '@nhiko/uca-voice/engine/offscreen';
 import {
+  ASSISTANT_ERROR_RECOVERY_SPEECH_BY_LANGUAGE,
   BARGE_IN_INTERRUPTION_DIRECTIVE,
   DataType,
   DEFAULT_LANGUAGE,
@@ -142,6 +143,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           input.signal !== LlmSignalType.SESSION_CREATED &&
           input.signal !== LlmSignalType.STREAMED &&
           input.signal !== LlmSignalType.RESPONSE &&
+          input.signal !== LlmSignalType.ERROR &&
           input.signal !== SignalType.RESPONSE &&
           input.signal !== SignalType.SPEAK &&
           input.signal !== SignalType.THINK,
@@ -151,6 +153,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         type: LlmDataType.STATUS_RESULT,
         description: 'Synchronize LLM availability and prewarm session in background',
         handler: OffscreenAssistantUca.prototype.handleLlmStatus,
+      },
+      {
+        signal: LlmSignalType.ERROR,
+        type: LlmDataType.ERROR_RESULT,
+        description: 'Recover safely on LLM stream/inference errors without stalling Explore listening',
+        handler: OffscreenAssistantUca.prototype.handleOffscreenLlmError,
       },
       {
         signal: LlmSignalType.SESSION_CREATED,
@@ -1272,12 +1280,74 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   private handleVoiceError(signal: Signal): void {
     const errorDetails = signal?.value ? JSON.stringify(signal.value) : 'unknown';
+    const nextStatus =
+      this.body?.isExploring && !this.body?.isPipClosed ? 'listening' : 'ready';
     this.updateDisposition({
-      status: 'ready',
+      status: nextStatus,
       interrupted: false,
       lastVoiceError: errorDetails,
       configuredVoiceLanguage: undefined,
     });
+  }
+
+  private resolveRecoverySpeech(): string {
+    const langKey = (this.body?.listenLanguage ?? DEFAULT_LANGUAGE)
+      .split('-')[0]
+      ?.toLowerCase();
+    return (
+      (langKey ? ASSISTANT_ERROR_RECOVERY_SPEECH_BY_LANGUAGE[langKey] : undefined) ??
+      ASSISTANT_ERROR_RECOVERY_SPEECH_BY_LANGUAGE.es
+    );
+  }
+
+  private handleOffscreenLlmError(signal: Signal): void {
+    const payload = signal?.value as { operation?: string; message?: string } | undefined;
+    const operation = payload?.operation ?? 'llm';
+    const message = payload?.message ?? 'LLM reported an error';
+    const isActiveExplore = Boolean(this.body?.isExploring && !this.body?.isPipClosed);
+    const shouldSpeakRecovery = Boolean(
+      isActiveExplore &&
+        this.body?.status === 'thinking' &&
+        !this.body?.isUserSpeaking &&
+        !this.body?.interrupted &&
+        operation !== 'create-session' &&
+        operation !== 'configure',
+    );
+
+    console.warn(
+      `[OffscreenAssistant] ⚠️ LLM error (${operation}): ${message} | recovery=${shouldSpeakRecovery ? 'speak' : isActiveExplore ? 'listen' : 'wait'}`,
+    );
+
+    let patch: Partial<AssistantBody>;
+    if (shouldSpeakRecovery) {
+      const recoverySpeech = this.resolveRecoverySpeech();
+      patch = {
+        status: 'speaking',
+        sessionRequested: false,
+        interrupted: false,
+        stagedBrainTurnPayload: null,
+        speechText: recoverySpeech,
+        lastAssistantSpeech: recoverySpeech,
+        lastError: { operation, message },
+        speakRequestId: (this.body?.speakRequestId ?? 0) + 1,
+      };
+    } else if (isActiveExplore) {
+      patch = {
+        status: this.body?.status === 'speaking' ? 'speaking' : 'listening',
+        sessionRequested: false,
+        interrupted: false,
+        stagedBrainTurnPayload: null,
+        lastError: { operation, message },
+      };
+    } else {
+      patch = {
+        status: 'waiting',
+        sessionRequested: false,
+        lastError: { operation, message },
+      };
+    }
+
+    this.updateDisposition(patch);
   }
 
   private handleOffscreenLlmIntent(signal: Signal): void {
@@ -1314,8 +1384,13 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
             brainPendingCount: (this.body?.brainPendingCount ?? 0) + 1,
           }
         : {};
+      const recoverEmptySpeechStatus =
+        !currentTurnSpeech && this.body?.status === 'thinking'
+          ? { status: 'listening' as const }
+          : {};
 
       this.updateDisposition({
+        ...recoverEmptySpeechStatus,
         lastAssistantSpeech: currentTurnSpeech || this.body?.lastAssistantSpeech,
         ...stagedTurnPatch,
       });

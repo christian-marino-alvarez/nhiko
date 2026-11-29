@@ -11,6 +11,7 @@ export const INTERACTION_PAGE_DEFAULT_LIST_LIMIT = 40;
 export const INTERACTION_PAGE_DEFAULT_TEXT_MAX_LENGTH = 4_000;
 export const INTERACTION_PAGE_MAPS_STORAGE_KEY = 'nhiko:interaction-page:maps';
 export const MAX_STORED_PAGE_MAPS = 30;
+export const INTERACTION_PAGE_TAB_ACTIVATION_DEBOUNCE_MS = 350;
 
 export const SignalType = {
   CLICK: 'interaction.page.click',

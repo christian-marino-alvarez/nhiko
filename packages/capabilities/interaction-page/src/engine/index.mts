@@ -14,6 +14,7 @@ import {
   ENGINE_INTERACTION_PAGE_CAPABILITY_ID,
   INTERACTION_PAGE_MAPS_STORAGE_KEY,
   INTERACTION_PAGE_STORAGE_EVENTS,
+  INTERACTION_PAGE_TAB_ACTIVATION_DEBOUNCE_MS,
   INTERACTION_PAGE_TOOL_TO_SIGNAL,
   MAX_STORED_PAGE_MAPS,
   SignalType,
@@ -71,6 +72,7 @@ interface InteractionPageTabListeners {
     tab: chrome.tabs.Tab,
   ) => void;
   onActivated: (activeInfo: { tabId: number }) => void;
+  activationTimer: ReturnType<typeof setTimeout> | null;
 }
 
 const interactionPageListeners = new WeakMap<
@@ -117,9 +119,14 @@ export class EngineInteractionPage extends InteractionPage {
 
   private detachTabListeners(): void {
     const existing = interactionPageListeners.get(this);
-    if (existing && typeof chrome !== 'undefined') {
-      chrome.tabs?.onUpdated?.removeListener(existing.onUpdated);
-      chrome.tabs?.onActivated?.removeListener(existing.onActivated);
+    if (existing) {
+      if (existing.activationTimer !== null) {
+        clearTimeout(existing.activationTimer);
+      }
+      if (typeof chrome !== 'undefined') {
+        chrome.tabs?.onUpdated?.removeListener(existing.onUpdated);
+        chrome.tabs?.onActivated?.removeListener(existing.onActivated);
+      }
       interactionPageListeners.delete(this);
     }
   }
@@ -146,22 +153,42 @@ export class EngineInteractionPage extends InteractionPage {
       };
 
       const onActivated: InteractionPageTabListeners['onActivated'] = (activeInfo) => {
-        void chrome.tabs
-          .get(activeInfo.tabId)
-          .then((tab) => {
-            if (tab?.id && tab.status === 'complete' && tab.url && /^https?:\/\//i.test(tab.url)) {
-              const key = `${tab.id}|${tab.url}|${tab.title ?? ''}`;
-              if (key !== this.body?.lastMappedTabUrlKey) {
-                void this.refreshPageMapForTab(tab.id, key);
+        const entry = interactionPageListeners.get(this);
+        if (entry?.activationTimer !== null && entry?.activationTimer !== undefined) {
+          clearTimeout(entry.activationTimer);
+          entry.activationTimer = null;
+        }
+        const timer = setTimeout(() => {
+          const currentEntry = interactionPageListeners.get(this);
+          if (currentEntry) {
+            currentEntry.activationTimer = null;
+          }
+          void chrome.tabs
+            .get(activeInfo.tabId)
+            .then((tab) => {
+              if (
+                tab?.id &&
+                tab.active &&
+                tab.status === 'complete' &&
+                tab.url &&
+                /^https?:\/\//i.test(tab.url)
+              ) {
+                const key = `${tab.id}|${tab.url}|${tab.title ?? ''}`;
+                if (key !== this.body?.lastMappedTabUrlKey) {
+                  void this.refreshPageMapForTab(tab.id, key);
+                }
               }
-            }
-          })
-          .catch(() => {});
+            })
+            .catch(() => {});
+        }, INTERACTION_PAGE_TAB_ACTIVATION_DEBOUNCE_MS);
+        if (entry) {
+          entry.activationTimer = timer;
+        }
       };
 
       chrome.tabs?.onUpdated?.addListener(onUpdated);
       chrome.tabs?.onActivated?.addListener(onActivated);
-      interactionPageListeners.set(this, { onUpdated, onActivated });
+      interactionPageListeners.set(this, { onUpdated, onActivated, activationTimer: null });
 
       queueMicrotask(() => {
         void this.resolveTargetTabId().then((tabId) => {

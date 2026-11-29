@@ -33,6 +33,10 @@ export const NHIKO_LOGO_DATA_URI = `data:image/svg+xml;utf8,${encodeURIComponent
 
 export const DEFAULT_PIP_LANGUAGE = 'es';
 
+export const PIP_SAVED_PROPERTIES_STORAGE_KEY = 'nhiko:user-data:properties:index';
+
+export const PIP_OPEN_NATIVE_SIDE_PANEL_MESSAGE = 'nhiko:side-panel:open-native';
+
 export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
   string,
   {
@@ -44,6 +48,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     readonly preparingStatus: string;
     readonly speakingStatus: string;
     readonly listeningStatus: string;
+    readonly savedPropertiesLabel: string;
+    readonly savedPropertiesTooltip: string;
     readonly operation: Record<string, string>;
     readonly buildingType: Record<string, string>;
     readonly constructionPhase: Record<string, string>;
@@ -71,6 +77,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     preparingStatus: 'Preparando...',
     speakingStatus: 'Hablando...',
     listeningStatus: 'Escuchando...',
+    savedPropertiesLabel: 'Pisos',
+    savedPropertiesTooltip: 'Abrir panel lateral de pisos guardados',
     operation: {
       buy: 'Compra',
       rent: 'Alquiler',
@@ -114,6 +122,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     preparingStatus: 'Preparing...',
     speakingStatus: 'Speaking...',
     listeningStatus: 'Listening...',
+    savedPropertiesLabel: 'Saved',
+    savedPropertiesTooltip: 'Open saved properties side panel',
     operation: {
       buy: 'Buy',
       rent: 'Rent',
@@ -157,6 +167,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     preparingStatus: 'Wird vorbereitet...',
     speakingStatus: 'Spricht...',
     listeningStatus: 'Hört zu...',
+    savedPropertiesLabel: 'Merkliste',
+    savedPropertiesTooltip: 'Gespeicherte Immobilien im Seitenpanel öffnen',
     operation: {
       buy: 'Kaufen',
       rent: 'Mieten',
@@ -200,6 +212,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     preparingStatus: 'Préparation...',
     speakingStatus: 'En train de parler...',
     listeningStatus: 'À l’écoute...',
+    savedPropertiesLabel: 'Favoris',
+    savedPropertiesTooltip: 'Ouvrir le panneau des biens enregistrés',
     operation: {
       buy: 'Acheter',
       rent: 'Louer',
@@ -243,6 +257,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     preparingStatus: '準備中...',
     speakingStatus: '発話中...',
     listeningStatus: '聞き取り中...',
+    savedPropertiesLabel: '保存済み',
+    savedPropertiesTooltip: '保存した物件パネルを開く',
     operation: {
       buy: '購入',
       rent: '賃貸',

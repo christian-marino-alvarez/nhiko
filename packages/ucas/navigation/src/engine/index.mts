@@ -404,6 +404,26 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
           },
           resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
         });
+      } else if (call.name === NAVIGATION_INTERNAL_CALL_NAMES.RESET_EXPLORE_CONTEXT) {
+        this.updateDisposition({
+          currentTabId: null,
+          currentWindowId: null,
+          probingTabId: null,
+          probingWindowId: null,
+          pendingAssistedTabId: null,
+          pendingAssistedCallId: null,
+          pendingAssistedQuery: null,
+          lastReportedTabId: null,
+          lastReportedUrl: null,
+          lastReportedTitle: null,
+          activeCall: call,
+          activeCallStage: 'executing',
+          pendingWindowCommand: {
+            signal: WindowsSignalType.GET_ALL,
+            payload: { populate: true, windowTypes: ['normal'] },
+          },
+          windowCommandId: (this.body?.windowCommandId ?? 0) + 1,
+        });
       } else {
         this.dispatchNavigationCall(call);
       }
@@ -1052,7 +1072,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
     if (this.body?.probingWindowId !== null && windowId === this.body?.probingWindowId) {
       const isNormal = !win?.type || win.type === 'normal';
       const webTabs = (win?.tabs ?? []).filter((t) => isNavigableHttpUrl(resolveTabUrl(t)));
-      const activeWebTab = webTabs.find((t) => t.active) ?? webTabs[0];
+      const activeWebTab = webTabs.find((t) => t.active) ?? null;
       const activeTabId = extractTabId(activeWebTab);
       this.updateDisposition({
         probingWindowId: null,
@@ -1143,6 +1163,35 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
           timestamp: Date.now(),
         },
         resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
+      });
+    } else if (
+      activeCall &&
+      activeCall.name === NAVIGATION_INTERNAL_CALL_NAMES.RESET_EXPLORE_CONTEXT
+    ) {
+      const rawWindows = Array.isArray(signal?.value) ? (signal.value as RawBrowserWindow[]) : [];
+      const normalWindows = rawWindows.filter((win) => !win.type || win.type === 'normal');
+      const isExtTab = (tab: RawBrowserTab): boolean =>
+        (tab.url ?? tab.pendingUrl ?? '').startsWith('chrome-extension://');
+      const activeExtWin = normalWindows.find((win) =>
+        (win.tabs ?? []).some((t) => Boolean(t.active) && isExtTab(t)),
+      );
+      const anyExtWin = normalWindows.find((win) => (win.tabs ?? []).some((t) => isExtTab(t)));
+      const focusedWin = normalWindows.find((win) => Boolean(win.focused)) ?? normalWindows[0] ?? null;
+      const anchorWindowId = extractBrowserWindowId(activeExtWin ?? anyExtWin ?? focusedWin);
+
+      this.updateDisposition({
+        currentTabId: null,
+        currentWindowId: anchorWindowId,
+        activeCall: null,
+        activeCallStage: 'idle',
+        pendingEventPublish: {
+          kind: 'window-focused',
+          tabId: null,
+          windowId: anchorWindowId,
+          source: 'assisted',
+          timestamp: Date.now(),
+        },
+        eventPublishId: (this.body?.eventPublishId ?? 0) + 1,
       });
     }
   }
