@@ -3,9 +3,9 @@
 - **Kind**: Capability (`Capability<InteractionPageBody>`)
 - **ID**: `interaction.page` (Base) / `engine-interaction-page` (Engine) / `offscreen-interaction-page` (Offscreen) / `pages-interaction-page` (Pages) / `shard-interaction-page` (Shard)
 - **Package**: `@nhiko/capability-interaction-page`
-- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/page-scripts.mts`, `src/base.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/shard/index.mts`, `src/pages/index.mts`
-- **Scopes**: Engine / Offscreen / Pages / Shard (`./engine`, `./engine/offscreen`, `./pages`, `./shard`, `./constants`, `./types`, `./schema`)
-- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.3`, `@nhiko/capability-communication@*`, `zod@*`
+- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/page-scripts.mts`, `src/base.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`
+- **Scopes**: Engine / Offscreen / Pages (`./engine`, `./engine/offscreen`, `./pages`, `./constants`, `./types`, `./schema`)
+- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`, `@nhiko/capability-communication@*`, `zod@*`
 - **AIM**: Provide deterministic web page interaction and DOM query capabilities on the active `http(s)://` tab (invoked via `OffscreenDispatcherUca` under `OffscreenBrainUca`): click, scroll, listen to DOM events, select dropdowns, read visible text, list links, list menu items, list form items, fill multi-field forms, fill text inputs or textareas, and extract `PageMap` snapshots with ephemeral `[data-nhiko-id="..."]` selectors.
 
 ## Signal Contract (`SignalType`)

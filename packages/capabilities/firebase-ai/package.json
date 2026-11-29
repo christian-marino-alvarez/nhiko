@@ -15,5 +15,10 @@
     "@christian-marino-alvarez/uca-core": "*",
     "firebase": "*",
     "zod": "*"
+  },
+  "dependencies": {
+    "@christian-marino-alvarez/uca-core": "^0.1.5",
+    "firebase": "^13.4.0",
+    "zod": "^3.24.0"
   }
 }

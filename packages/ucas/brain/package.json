@@ -17,5 +17,14 @@
     "@nhiko/uca-llm": "*",
     "@nhiko/uca-navigation": "*",
     "zod": "*"
+  },
+  "dependencies": {
+    "@christian-marino-alvarez/uca-core": "^0.1.5",
+    "@nhiko/capability-communication": "*",
+    "@nhiko/capability-interaction-page": "*",
+    "@nhiko/uca-dispatcher": "*",
+    "@nhiko/uca-llm": "*",
+    "@nhiko/uca-navigation": "*",
+    "zod": "^3.24.0"
   }
 }

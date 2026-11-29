@@ -7,5 +7,9 @@
     "./constants": "./src/constants.mts",
     "./types": "./src/types.mts",
     "./schema": "./src/schema.mts"
+  },
+  "dependencies": {
+    "@christian-marino-alvarez/uca-core": "^0.1.5",
+    "zod": "^3.24.0"
   }
 }

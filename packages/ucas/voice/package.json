@@ -14,5 +14,10 @@
     "@christian-marino-alvarez/uca-core": "*",
     "@nhiko/capability-web-speech": "*",
     "zod": "*"
+  },
+  "dependencies": {
+    "@christian-marino-alvarez/uca-core": "^0.1.5",
+    "@nhiko/capability-piper": "*",
+    "@nhiko/capability-web-speech": "*"
   }
 }

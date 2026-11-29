@@ -11,12 +11,21 @@
     "./schema": "./src/schema.mts"
   },
   "dependencies": {
+    "@christian-marino-alvarez/uca-core": "^0.1.5",
+    "@nhiko/capability-browser": "*",
+    "@nhiko/capability-communication": "*",
     "@nhiko/capability-interaction-page": "*",
     "@nhiko/capability-media": "0.1.0",
+    "@nhiko/capability-runtime": "*",
     "@nhiko/capability-side-panel": "*",
     "@nhiko/capability-speech-recognition": "*",
+    "@nhiko/capability-telemetry": "*",
+    "@nhiko/uca-assistant": "*",
     "@nhiko/uca-explore": "1.0.0",
     "@nhiko/uca-navigation": "*",
-    "@nhiko/uca-user-data": "*"
+    "@nhiko/uca-onboarding": "*",
+    "@nhiko/uca-setup": "*",
+    "@nhiko/uca-user-data": "*",
+    "zod": "^3.24.0"
   }
 }

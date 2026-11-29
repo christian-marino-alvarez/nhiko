@@ -14,5 +14,9 @@
   "peerDependencies": {
     "@christian-marino-alvarez/uca-core": "*",
     "zod": "*"
+  },
+  "dependencies": {
+    "@christian-marino-alvarez/uca-core": "^0.1.5",
+    "zod": "^3.24.0"
   }
 }

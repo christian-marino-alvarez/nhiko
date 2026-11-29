@@ -37,7 +37,7 @@
 ## Disposition Inputs (`inputs`)
 - `piper.check-suitability`: Validar soporte de WebAssembly SIMD y AudioContext en Offscreen. Emite 1 pulso: `piper.suitability`.
 - `piper.preload`: Precargar runtimes WebAssembly (`piper_phonemize.wasm`, `ort-wasm-simd.wasm`) y datos de fonemas desde activos locales empaquetados (`dist/vendor/piper/`). Emite 1 pulso: `piper.preloaded`.
-- `piper.create-session`: Crear sesión de inferencia ONNX para el modelo de voz empaquetado (`nhiko.onnx`). Emite 1 pulso: `piper.session-created`.
+- `piper.create-session`: Crear sesión de inferencia ONNX para el modelo de voz empaquetado (`nhiko-medium.onnx`). Emite 1 pulso: `piper.session-created`.
 - `piper.warm`: Precalentar kernels de inferencia ONNX con un pase JIT silencioso. Emite 1 pulso: `piper.warmed`.
 - `piper.prepare`: Orquestador de alto nivel que asegura preload + sesión ONNX + calentamiento JIT. Emite 1 pulso: `piper.ready`.
 - `piper.voices`: Consultar catálogo de voces neuronales locales. Emite 1 pulso: `piper.voices.result`.

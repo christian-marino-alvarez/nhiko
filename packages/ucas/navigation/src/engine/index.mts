@@ -38,32 +38,6 @@ import type {
   RawBrowserWindow,
 } from '../types.mjs';
 
-function getInitialEngineNavigationBody(): EngineNavigationBody {
-  return {
-    currentTabId: null,
-    currentWindowId: null,
-    activeCall: null,
-    activeCallStage: 'idle',
-    probingTabId: null,
-    probingWindowId: null,
-    pendingAssistedTabId: null,
-    pendingAssistedCallId: null,
-    pendingAssistedQuery: null,
-    cancelledCallIds: [],
-    lastReportedTabId: null,
-    lastReportedUrl: null,
-    lastReportedTitle: null,
-    tabCommandId: 0,
-    pendingTabCommand: null,
-    windowCommandId: 0,
-    pendingWindowCommand: null,
-    resultPublishId: 0,
-    pendingResultPublish: null,
-    eventPublishId: 0,
-    pendingEventPublish: null,
-  };
-}
-
 function toPositiveInt(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : null;
 }
@@ -93,7 +67,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
   static override disposition: Disposition<EngineNavigationBody> = {
     aim: {
       description: EngineNavigationUca.AIM,
-      body: getInitialEngineNavigationBody(),
+      body: {} as EngineNavigationBody,
     },
     reactTo: [
       CommunicationSignalType.CHANGED,
@@ -742,7 +716,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
         },
         resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
       });
-    } else if (this.body?.probingTabId !== null && tabId === this.body?.probingTabId) {
+    } else if (typeof this.body?.probingTabId === 'number' && tabId === this.body.probingTabId) {
       const sameAsLast =
         tabId === this.body?.lastReportedTabId &&
         url === this.body?.lastReportedUrl &&
@@ -876,7 +850,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
     const message = err?.message ?? 'Chrome tabs operation failed';
     const activeCall = this.body?.activeCall;
 
-    if (this.body?.probingTabId !== null && !activeCall) {
+    if (typeof this.body?.probingTabId === 'number' && !activeCall) {
       this.updateDisposition({ probingTabId: null });
     } else if (activeCall) {
       const shouldFallbackCreate =
@@ -903,8 +877,8 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
               payload: {
                 url: fallbackUrl,
                 active: true,
-                ...(this.body?.currentWindowId !== null
-                  ? { windowId: this.body?.currentWindowId }
+                ...(typeof this.body?.currentWindowId === 'number'
+                  ? { windowId: this.body.currentWindowId }
                   : {}),
               },
             },
@@ -1069,7 +1043,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
   private handleWindowGot(signal: Signal): void {
     const win = (signal?.value ?? null) as RawBrowserWindow | null;
     const windowId = extractBrowserWindowId(win);
-    if (this.body?.probingWindowId !== null && windowId === this.body?.probingWindowId) {
+    if (typeof this.body?.probingWindowId === 'number' && windowId === this.body.probingWindowId) {
       const isNormal = !win?.type || win.type === 'normal';
       const webTabs = (win?.tabs ?? []).filter((t) => isNavigableHttpUrl(resolveTabUrl(t)));
       const activeWebTab = webTabs.find((t) => t.active) ?? null;
@@ -1227,7 +1201,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
     const message = err?.message ?? 'Chrome windows operation failed';
     const activeCall = this.body?.activeCall;
 
-    if (this.body?.probingWindowId !== null && !activeCall) {
+    if (typeof this.body?.probingWindowId === 'number' && !activeCall) {
       this.updateDisposition({ probingWindowId: null });
     } else if (activeCall) {
       this.updateDisposition({

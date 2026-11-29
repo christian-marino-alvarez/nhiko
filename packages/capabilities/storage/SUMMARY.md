@@ -3,8 +3,8 @@
 - **Kind**: Capability (`Capability<StorageBody>`)
 - **ID**: `storage` (Base) / `engine-storage` (Engine) / `offscreen-storage` (Offscreen) / `page-storage` (Pages) / `shard-storage` (Shard)
 - **Package**: `@nhiko/capability-storage`
-- **Source Files**: `src/base.mts`, `src/constants.mts`, `src/types.mts`, `src/schema.mts`, `src/facade.mts`, `src/index.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`, `src/shard/index.mts`
-- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.3`
+- **Source Files**: `src/base.mts`, `src/constants.mts`, `src/types.mts`, `src/schema.mts`, `src/facade.mts`, `src/index.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`
+- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`
 - **AIM**: Persistir y consultar datos en almacenamiento local con soporte reactivo y fachada unificada (`StorageFacade`), operando de forma transparente sobre `chrome.storage.local` en todos los contextos de Chrome MV3 (Service Worker, Offscreen, Pages, Shards) con fallback automático a `window.localStorage` o `Map` en memoria para entornos de prueba o mock
 
 ## Signal Contract (`SignalType`)

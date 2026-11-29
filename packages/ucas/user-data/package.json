@@ -17,7 +17,12 @@
     "@nhiko/uca-llm": "*",
     "zod": "*"
   },
-  "devDependencies": {
-    "@types/chrome": "*"
+  "dependencies": {
+    "@christian-marino-alvarez/uca-core": "^0.1.5",
+    "@nhiko/capability-communication": "*",
+    "@nhiko/capability-side-panel": "*",
+    "@nhiko/capability-storage": "*",
+    "@nhiko/uca-llm": "*",
+    "zod": "^3.24.0"
   }
 }

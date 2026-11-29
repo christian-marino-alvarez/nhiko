@@ -73,9 +73,7 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
   static override disposition: Disposition<AssistantBody> = {
     aim: {
       description: PagesAssistantUca.AIM,
-      body: {
-        status: 'waiting',
-      },
+      body: {} as AssistantBody,
     },
     reactTo: [
       SignalType.CONFIGURE,

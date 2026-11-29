@@ -14,7 +14,9 @@
     "./pcm-postprocess": "./src/pcm-postprocess.mts"
   },
   "dependencies": {
-    "onnxruntime-web": "^1.31.1"
+    "@christian-marino-alvarez/uca-core": "^0.1.5",
+    "onnxruntime-web": "^1.31.1",
+    "zod": "^3.24.0"
   },
   "peerDependencies": {
     "@christian-marino-alvarez/uca-core": "*",

@@ -70,7 +70,7 @@ export class PromptApiUca extends Uca<PromptApiBody> {
   static override disposition: Disposition<PromptApiBody> = {
     aim: {
       description: PromptApiUca.AIM,
-      body: DEFAULT_PROMPT_API_BODY,
+      body: {} as PromptApiBody,
     },
     reactTo: [
       SignalType.CHECK_AVAILABILITY,

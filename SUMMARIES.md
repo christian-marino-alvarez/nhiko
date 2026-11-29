@@ -1,6 +1,6 @@
 # Nhiko — Architecture & Contracts Master Summary (`SUMMARIES.md`)
 
-This master catalog documents all Capabilities and UCAs present in the `@nhiko` workspace under `@christian-marino-alvarez/uca-core@0.1.4`.
+This master catalog documents all Capabilities and UCAs present in the `@nhiko` workspace under `@christian-marino-alvarez/uca-core@^0.1.5`.
 
 ---
 
@@ -25,7 +25,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 
 ### [Browser](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/browser/SUMMARY.md) (`@nhiko/capability-browser`)
 - **ID**: `browser`
-- **Scopes**: Engine / Offscreen / Pages / Shard (`./engine`, `./pages`, `./shard`, `./constants`, `./schema`, `./types`)
+- **Scopes**: Engine / Offscreen / Pages (`./engine`, `./pages`, `./constants`, `./schema`, `./types`)
 - **AIM**: Detectar el entorno de la página, conectividad y user agent con soporte autónomo de Offscreen para Engine (Service Worker)
 - **Inputs**: `browser.detect` (`handleDetect`)
 - **Outputs**:
@@ -35,7 +35,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 
 ### [Communication](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/communication/SUMMARY.md) (`@nhiko/capability-communication`)
 - **ID**: `communication`
-- **Scopes**: Engine / Offscreen / Pages / Shard (`./engine`, `./pages`, `./shard`, `./types`, `./schema`, `./decorators`)
+- **Scopes**: Engine / Offscreen / Pages (`./engine`, `./pages`, `./types`, `./schema`, `./decorators`)
 - **AIM**: Reactively coordinate and synchronize state across extension execution contexts via Chrome Session Storage bridge, with `setAccessLevel({ accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' })` enabled to seamlessly bridge Service Worker and Content Scripts (shards)
 - **Inputs**: `communication.set` (`handleSet`, con soporte para `value?: unknown` o `stream?: ReadableStream` drenado y persistido con throttling adaptativo `250ms` / `48` chars hacia session storage), `communication.get` (`handleGet`)
 - **Outputs**: `communication.set-completed`, `communication.changed` (emite deltas `{ chunk, accumulated, done }` durante streaming y envelopes estándar `{ event, key, value, writerId, timestamp }`)
@@ -43,7 +43,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 
 ### [Runtime](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/runtime/SUMMARY.md) (`@nhiko/capability-runtime`)
 - **ID**: `runtime`
-- **Scopes**: Engine / Offscreen / Pages / Shard (`./engine`, `./pages`, `./shard`, `./constants`, `./types`, `./schema`)
+- **Scopes**: Engine / Offscreen / Pages (`./engine`, `./pages`, `./constants`, `./types`, `./schema`)
 - **AIM**: Monitor and dispatch extension lifecycle events, action clicks, page navigation with tab reuse/focus, and manage offscreen document
 - **Inputs**: `runtime.open-page` (`handleOpenPage`), `runtime.ensure-offscreen` (`handleEnsureOffscreen`)
 - **Outputs**: `runtime.icon.clicked`, `runtime.installed`, `runtime.updated`, `runtime.page-opened`, `runtime.offscreen-ready`, `runtime.error`
@@ -86,7 +86,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 
 ### [Telemetry](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/telemetry/SUMMARY.md) (`@nhiko/capability-telemetry`)
 - **ID**: `telemetry`
-- **Scopes**: Engine / Pages / Shard (`./engine`, `./pages`, `./shard`, `./constants`, `./types`, `./schema`)
+- **Scopes**: Engine / Pages (`./engine`, `./pages`, `./constants`, `./types`, `./schema`)
 - **AIM**: Interceptar, trazar y registrar en consola con badges y estilos CSS todas las señales y actividad de cada UCA y Capability en el bus reactivo
 - **Inputs**: `telemetry.observe` (`handleObserve`)
 - **Outputs**: `telemetry.lifecycle`, `telemetry.activity`
@@ -136,21 +136,21 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 
 ### [Tabs](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/tabs/SUMMARY.md) (`@nhiko/capability-tabs`)
 - **ID**: `tabs` / `engine-tabs` (Engine) / `offscreen-tabs` (Offscreen) / `pages-tabs` (Pages) / `shard-tabs` (Shard)
-- **Scopes**: Engine / Offscreen / Pages / Shard (`./engine`, `./engine/offscreen`, `./pages`, `./shard`, `./constants`, `./types`, `./schema`)
+- **Scopes**: Engine / Offscreen / Pages (`./engine`, `./engine/offscreen`, `./pages`, `./constants`, `./types`, `./schema`)
 - **AIM**: Facade reactivo de la API chrome.tabs para gestión y observación de pestañas del navegador en extensiones
 - **Inputs**: `tabs.create` (`handleCreate`), `tabs.get` (`handleGet`), `tabs.get-current` (`handleGetCurrent`), `tabs.query` (`handleQuery`), `tabs.update` (`handleUpdate`), `tabs.remove` (`handleRemove`), `tabs.reload` (`handleReload`), `tabs.duplicate` (`handleDuplicate`), `tabs.highlight` (`handleHighlight`), `tabs.move` (`handleMove`), `tabs.go-back` (`handleGoBack`), `tabs.go-forward` (`handleGoForward`), `tabs.discard` (`handleDiscard`), `tabs.group` (`handleGroup`), `tabs.ungroup` (`handleUngroup`), `tabs.capture-visible` (`handleCaptureVisible`)
 - **Outputs**: `tabs.created`, `tabs.got`, `tabs.current`, `tabs.queried`, `tabs.updated`, `tabs.removed`, `tabs.reloaded`, `tabs.duplicated`, `tabs.highlighted`, `tabs.moved`, `tabs.went-back`, `tabs.went-forward`, `tabs.discarded`, `tabs.grouped`, `tabs.ungrouped`, `tabs.captured-visible`, `tabs.error`, y eventos nativos de `chrome.tabs` (`tabs.on-created`, `tabs.on-updated`, `tabs.on-moved`, `tabs.on-activated`, `tabs.on-highlighted`, `tabs.on-detached`, `tabs.on-attached`, `tabs.on-removed`, `tabs.on-replaced`)
 
 ### [Windows](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/windows/SUMMARY.md) (`@nhiko/capability-windows`)
 - **ID**: `windows` / `engine-windows` (Engine) / `offscreen-windows` (Offscreen) / `pages-windows` (Pages) / `shard-windows` (Shard)
-- **Scopes**: Engine / Offscreen / Pages / Shard (`./engine`, `./engine/offscreen`, `./pages`, `./shard`, `./constants`, `./types`, `./schema`)
+- **Scopes**: Engine / Offscreen / Pages (`./engine`, `./engine/offscreen`, `./pages`, `./constants`, `./types`, `./schema`)
 - **AIM**: Facade reactivo de la API `chrome.windows` para consulta, gestión y observación de ventanas del navegador en extensiones
 - **Inputs**: `windows.get`, `windows.get-current`, `windows.get-all`, `windows.create`, `windows.update`, `windows.remove`
 - **Outputs**: `windows.got`, `windows.current`, `windows.all`, `windows.created`, `windows.updated`, `windows.removed`, `windows.error`, `windows.on-created`, `windows.on-removed`, `windows.on-focus-changed`
 
 ### [InteractionPage](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/interaction-page/SUMMARY.md) (`@nhiko/capability-interaction-page`)
 - **ID**: `interaction.page` (Base) / `engine-interaction-page` (Engine) / `offscreen-interaction-page` (Offscreen) / `pages-interaction-page` (Pages) / `shard-interaction-page` (Shard)
-- **Scopes**: Engine / Offscreen / Pages / Shard (`./engine`, `./engine/offscreen`, `./pages`, `./shard`, `./constants`, `./types`, `./schema`)
+- **Scopes**: Engine / Offscreen / Pages (`./engine`, `./engine/offscreen`, `./pages`, `./constants`, `./types`, `./schema`)
 - **AIM**: Ejecutar acciones interactivas y consultas DOM estructuradas en la página web activa (`http(s)://`) para `OffscreenDispatcherUca` (bajo `OffscreenBrainUca`) vía `chrome.scripting.executeScript` (Engine) o DOM directo (Shard), leyendo atributos de formulario vía `getAttribute('id'|'name')` (evitando *DOM clobbering* de `HTMLFormElement` con `<input name="name">`), etiquetando inputs (`I1..`), botones y *expanders* clickables visibles (`B1..`, priorizando botones visibles de cierre/descarte dentro de `[role="dialog"]`/`[aria-modal="true"]`/modales —incluyendo botones icono-only `.modal-close` como `"Cerrar modal"`—, seguidos de `<main>`/`<article>`, controles de expansión como `"Leer más"` y filtros por delante de `header`/`nav`/`footer` y botones ocultos) y enlaces de contenido (`L1..`, priorizando `<main>`/`<article>`/tarjetas de promoción y detalle por delante de `<aside>`/filtros/sidebars/footers antes de asignar `L1..`), filtrando enlaces de utilidad/chrome de Google (`accounts.google.com`, `support.google.com`) y barras `header`/`nav` tanto en `extractPageMapScript` como en `pageListLinksScript` y `pageClickScript` (verificando `targetText`, extrayendo texto de `:has-text(...)`, haciendo fallback si `role` no encuentra coincidencias, resolviendo CTAs de tarjeta `"Heading — Action"` y *expanders* clickables en `span`/`div`/`label`), y calculando `scrollY` esperado en `pageScrollScript` con fallback de contenedor scrollable interno.
 - **Tool Ownership**: OWNER único de `DEFAULT_INTERACTION_PAGE_TOOLS` (`page_click`, `page_scroll`, `page_listen_event`, `page_select_dropdown`, `page_read_text`, `page_list_links`, `page_list_menu_items`, `page_list_form_items`, `page_fill_form`, `page_fill_field`) vía `interaction.page.call` -> `interaction.page.result` / `interaction.page.error`
 - **Inputs**: `interaction.page.click`, `interaction.page.scroll`, `interaction.page.listen-event`, `interaction.page.select-dropdown`, `interaction.page.read-text`, `interaction.page.list-links`, `interaction.page.list-menu-items`, `interaction.page.list-form-items`, `interaction.page.fill-form`, `interaction.page.fill-field`, `interaction.page.get-map`, `communication.changed`
@@ -166,7 +166,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 
 ### [Storage](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/storage/SUMMARY.md) (`@nhiko/capability-storage`)
 - **ID**: `storage` / `engine-storage` (Engine) / `offscreen-storage` (Offscreen) / `page-storage` (Pages) / `shard-storage` (Shard)
-- **Scopes**: Engine / Offscreen / Pages / Shard (`./engine`, `./engine/offscreen`, `./pages`, `./shard`, `./constants`, `./types`, `./schema`, `./facade`)
+- **Scopes**: Engine / Offscreen / Pages (`./engine`, `./engine/offscreen`, `./pages`, `./constants`, `./types`, `./schema`, `./facade`)
 - **AIM**: Persistir y consultar datos en almacenamiento local con soporte reactivo y fachada unificada (`StorageFacade`), operando de forma transparente sobre `chrome.storage.local` en todos los contextos de Chrome MV3 (Service Worker, Offscreen, Pages, Shards) con fallback automático a `window.localStorage` o `Map` en memoria
 - **Inputs**: `storage.get` (`handleGet`), `storage.set` (`handleSet`), `storage.remove` (`handleRemove`), `storage.clear` (`handleClear`)
 - **Outputs**: `storage.got`, `storage.set-completed`, `storage.removed`, `storage.cleared`, `storage.changed`, `storage.error`
@@ -236,7 +236,7 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 ### [Voice UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/voice/SUMMARY.md) (`@nhiko/uca-voice`)
 - **ID**: `voice` (Pages) / `offscreen-voice` (Offscreen)
 - **Scopes**: Engine Offscreen / Pages (`./engine/offscreen`, `./offscreen`, `./pages`, `./constants`, `./types`, `./schema`)
-- **AIM**: Orquestador cognitivo de síntesis de voz que desacopla drivers de audio, priorizando el motor neuronal Piper VITS en WASM con modelo propio empaquetado de Nhiko (`nhiko.onnx`, 100% local, cero backend ni llamadas de red), con fallback automático a Web Speech restringido estrictamente a voces locales (`localOnly: true`) si Piper no está disponible
+- **AIM**: Orquestador cognitivo de síntesis de voz que desacopla drivers de audio, priorizando el motor neuronal Piper VITS en WASM con modelo propio empaquetado de Nhiko (`nhiko-medium.onnx`, 100% local, cero backend ni llamadas de red), con fallback automático a Web Speech restringido estrictamente a voces locales (`localOnly: true`) si Piper no está disponible
 - **Catalogs**: `OffscreenPiper` (`@nhiko/capability-piper/engine/offscreen` en Offscreen), `OffscreenWebSpeech` (`@nhiko/capability-web-speech/engine/offscreen` en Offscreen), `PagesWebSpeech` (`@nhiko/capability-web-speech/pages` en Pages)
 - **Inputs**: `voice.setup` (`handleSetup`), `voice.stream` (`handleStream`), `voice.speak` (`handleSpeak`), `voice.stop` (`handleStop`), `voice.pause` (`handlePause`), `voice.resume` (`handleResume`), `voice.check-suitability` (`handleCheckSuitability`), y reacciones a los drivers (`piper.ready`, `piper.speaking`, `piper.spoken`, `piper.stopped`, `piper.paused`, `piper.resumed`, `piper.suitability`, `piper.error`, `web-speech.setup-completed`, `web-speech.spoken`, `web-speech.stopped`, `web-speech.paused`, `web-speech.resumed`, `web-speech.suitability`, `web-speech.error`)
 - **Outputs**: `voice.setup-completed`, `voice.speaking`, `voice.spoken`, `voice.stopped`, `voice.paused`, `voice.resumed`, `voice.suitability`, `voice.error`, y comandos hacia el driver activo (`piper.prepare`, `piper.stream`, `piper.speak`, `piper.stop`, `piper.pause`, `piper.resume`, `piper.check-suitability` / `web-speech.*`)

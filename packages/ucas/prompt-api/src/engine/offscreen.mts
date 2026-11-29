@@ -76,7 +76,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   static override disposition: Disposition<PromptApiBody> = {
     aim: {
       description: OffscreenPromptApiUca.AIM,
-      body: DEFAULT_PROMPT_API_BODY,
+      body: {} as PromptApiBody,
     },
     reactTo: [
       SignalType.CHECK_AVAILABILITY,

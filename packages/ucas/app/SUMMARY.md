@@ -4,7 +4,7 @@
 - **ID**: `nhiko` (Engine) / `NhikoPage` (Pages)
 - **Package**: `@nhiko/uca-app`
 - **Source Files**: `src/engine/index.mts`, `src/pages/index.mts`, `src/schema.mts`, `src/types.mts`
-- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.3`
+- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`
 - **AIM**: Root orchestrator coordinating lifecycle, communications, and extension entry points
 
 ## Catalogs
@@ -99,7 +99,7 @@
 - **Engine**: `{ online?: boolean, browser?: BrowserContext, reason?: string, setupCompleted?: boolean }`
 - **Pages**: `{ online?: boolean, browser?: BrowserContext, step?: 'onboarding' | 'setup' | 'ready' }`
 
-## Core Architecture & Disposition (`@christian-marino-alvarez/uca-core@0.1.4`)
+## Core Architecture & Disposition (`@christian-marino-alvarez/uca-core@^0.1.5`)
 - `Capability.updateDisposition(partial)`:
   - Método nativo heredado por todas las Capabilities y UCAs.
   - Actualiza de forma reactiva `disposition.aim.body` emitiendo `this.updateEvent`.

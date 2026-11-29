@@ -175,7 +175,6 @@ export class LlmUca extends Uca<LlmBody> {
       FirebaseAiSignalType.INFERRED,
       FirebaseAiSignalType.STREAMED,
       FirebaseAiSignalType.ERROR,
-      CommunicationSignalType.SET_COMPLETED,
       StreamTransformerSignalType.TRANSFORMED,
       StreamTransformerSignalType.INTENT,
     ],

@@ -17,5 +17,9 @@
   },
   "devDependencies": {
     "@types/chrome": "*"
+  },
+  "dependencies": {
+    "@christian-marino-alvarez/uca-core": "^0.1.5",
+    "zod": "^3.24.0"
   }
 }

@@ -54,16 +54,7 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
     aim: {
       description:
         'Gestionar la configuración y síntesis de voz desacoplando drivers: Piper local por defecto y Web Speech como respaldo',
-      body: {
-        driver: DEFAULT_VOICE_DRIVER,
-        configured: false,
-        lang: DEFAULT_LANG,
-        rate: DEFAULT_RATE,
-        pitch: DEFAULT_PITCH,
-        volume: DEFAULT_VOLUME,
-        speaking: false,
-        paused: false,
-      } as VoiceBody,
+      body: {} as VoiceBody,
     },
     inputs: [
       { signal: SignalType.SETUP, type: SignalType.SETUP, handler: OffscreenVoiceUca.prototype.handleSetup },
