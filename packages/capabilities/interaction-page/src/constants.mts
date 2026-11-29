@@ -12,6 +12,14 @@ export const INTERACTION_PAGE_DEFAULT_TEXT_MAX_LENGTH = 4_000;
 export const INTERACTION_PAGE_MAPS_STORAGE_KEY = 'nhiko:interaction-page:maps';
 export const MAX_STORED_PAGE_MAPS = 30;
 export const INTERACTION_PAGE_TAB_ACTIVATION_DEBOUNCE_MS = 350;
+export const INTERACTION_PAGE_SCREENSHOT_QUALITY = 55;
+export const INTERACTION_PAGE_SCREENSHOT_MAX_DIMENSION = 1024;
+export const INTERACTION_PAGE_SCREENSHOT_DOWNSCALE_QUALITY = 0.65;
+export const INTERACTION_PAGE_SCREENSHOT_MIN_INTERVAL_MS = 1800;
+export const INTERACTION_PAGE_SERP_URL_PATTERN =
+  /^https?:\/\/(?:www\.)?(?:google\.|bing\.com\/search|duckduckgo\.com|search\.yahoo\.com)/i;
+export const INTERACTION_PAGE_PHOTO_PATH_SUFFIX_PATTERN =
+  /\/(?:fotos?|imagenes?|photos?|images?|multimedia|galeria|gallery)\/\d+\/?$/i;
 
 export const SignalType = {
   CLICK: 'interaction.page.click',

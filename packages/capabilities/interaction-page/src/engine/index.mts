@@ -13,6 +13,12 @@ import {
   DEFAULT_INTERACTION_PAGE_BODY,
   ENGINE_INTERACTION_PAGE_CAPABILITY_ID,
   INTERACTION_PAGE_MAPS_STORAGE_KEY,
+  INTERACTION_PAGE_PHOTO_PATH_SUFFIX_PATTERN,
+  INTERACTION_PAGE_SCREENSHOT_DOWNSCALE_QUALITY,
+  INTERACTION_PAGE_SCREENSHOT_MAX_DIMENSION,
+  INTERACTION_PAGE_SCREENSHOT_MIN_INTERVAL_MS,
+  INTERACTION_PAGE_SCREENSHOT_QUALITY,
+  INTERACTION_PAGE_SERP_URL_PATTERN,
   INTERACTION_PAGE_STORAGE_EVENTS,
   INTERACTION_PAGE_TAB_ACTIVATION_DEBOUNCE_MS,
   INTERACTION_PAGE_TOOL_TO_SIGNAL,
@@ -73,6 +79,8 @@ interface InteractionPageTabListeners {
   ) => void;
   onActivated: (activeInfo: { tabId: number }) => void;
   activationTimer: ReturnType<typeof setTimeout> | null;
+  lastScreenshotAt: number;
+  lastScreenshotCanonicalUrl: string;
 }
 
 const interactionPageListeners = new WeakMap<
@@ -191,7 +199,13 @@ export class EngineInteractionPage extends InteractionPage {
 
       chrome.tabs?.onUpdated?.addListener(onUpdated);
       chrome.tabs?.onActivated?.addListener(onActivated);
-      interactionPageListeners.set(this, { onUpdated, onActivated, activationTimer: null });
+      interactionPageListeners.set(this, {
+        onUpdated,
+        onActivated,
+        activationTimer: null,
+        lastScreenshotAt: 0,
+        lastScreenshotCanonicalUrl: '',
+      });
 
       queueMicrotask(() => {
         void this.resolveTargetTabId().then((tabId) => {
@@ -260,10 +274,145 @@ export class EngineInteractionPage extends InteractionPage {
     }
   }
 
+  private canonicalizeScreenshotUrl(rawUrl: string): string {
+    const trimmed = rawUrl.trim();
+    let canonical = trimmed;
+    try {
+      const parsed = new URL(trimmed);
+      const cleanedPath = parsed.pathname
+        .replace(INTERACTION_PAGE_PHOTO_PATH_SUFFIX_PATTERN, '')
+        .replace(/\/+$/, '');
+      canonical = `${parsed.origin}${cleanedPath || '/'}${parsed.search}`;
+    } catch {
+      canonical = trimmed
+        .split('#')[0]
+        .replace(INTERACTION_PAGE_PHOTO_PATH_SUFFIX_PATTERN, '')
+        .replace(/\/+$/, '');
+    }
+    return canonical;
+  }
+
+  private encodeBytesToBase64(bytes: Uint8Array): string {
+    const chunkSize = 0x8000;
+    const chunks: string[] = [];
+    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+      chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + chunkSize)));
+    }
+    return btoa(chunks.join(''));
+  }
+
+  private async downscaleScreenshotDataUrl(rawDataUrl: string): Promise<string> {
+    let result = rawDataUrl;
+    const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(rawDataUrl.trim());
+
+    if (
+      match &&
+      match[1] &&
+      match[2] &&
+      typeof createImageBitmap === 'function' &&
+      typeof OffscreenCanvas !== 'undefined' &&
+      typeof atob === 'function' &&
+      typeof btoa === 'function'
+    ) {
+      try {
+        const binary = atob(match[2]);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        const blob = new Blob([bytes], { type: match[1] });
+        const bitmap = await createImageBitmap(blob);
+        try {
+          const maxSide = Math.max(bitmap.width, bitmap.height);
+          if (maxSide > INTERACTION_PAGE_SCREENSHOT_MAX_DIMENSION) {
+            const scale = INTERACTION_PAGE_SCREENSHOT_MAX_DIMENSION / maxSide;
+            const targetWidth = Math.max(1, Math.round(bitmap.width * scale));
+            const targetHeight = Math.max(1, Math.round(bitmap.height * scale));
+            const canvas = new OffscreenCanvas(targetWidth, targetHeight);
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
+              const resizedBlob = await canvas.convertToBlob({
+                type: 'image/jpeg',
+                quality: INTERACTION_PAGE_SCREENSHOT_DOWNSCALE_QUALITY,
+              });
+              const resizedBytes = new Uint8Array(await resizedBlob.arrayBuffer());
+              result = `data:image/jpeg;base64,${this.encodeBytesToBase64(resizedBytes)}`;
+            }
+          }
+        } finally {
+          bitmap.close();
+        }
+      } catch {
+        result = rawDataUrl;
+      }
+    }
+
+    return result;
+  }
+
+  private async captureTabScreenshotIfEligible(
+    tabId: number,
+    url: string,
+  ): Promise<string | undefined> {
+    let dataUrl: string | undefined;
+    const isEligibleUrl =
+      /^https?:\/\//i.test(url) && !INTERACTION_PAGE_SERP_URL_PATTERN.test(url);
+
+    if (
+      isEligibleUrl &&
+      typeof chrome !== 'undefined' &&
+      typeof chrome.tabs?.captureVisibleTab === 'function' &&
+      typeof chrome.tabs?.get === 'function'
+    ) {
+      const state = interactionPageListeners.get(this);
+      const canonicalUrl = this.canonicalizeScreenshotUrl(url);
+      const now = Date.now();
+      const withinThrottle =
+        Boolean(state?.lastScreenshotAt) &&
+        now - (state?.lastScreenshotAt ?? 0) < INTERACTION_PAGE_SCREENSHOT_MIN_INTERVAL_MS;
+      const sameCanonicalPage =
+        Boolean(state?.lastScreenshotCanonicalUrl) &&
+        state?.lastScreenshotCanonicalUrl === canonicalUrl;
+
+      if (!withinThrottle && !sameCanonicalPage) {
+        try {
+          const tab = await chrome.tabs.get(tabId);
+          if (tab?.active && typeof tab.windowId === 'number' && tab.windowId > 0) {
+            const captured = await chrome.tabs.captureVisibleTab(tab.windowId, {
+              format: 'jpeg',
+              quality: INTERACTION_PAGE_SCREENSHOT_QUALITY,
+            });
+            if (typeof captured === 'string' && captured.startsWith('data:image/')) {
+              const optimized = await this.downscaleScreenshotDataUrl(captured);
+              dataUrl = optimized;
+              if (state) {
+                state.lastScreenshotAt = Date.now();
+                state.lastScreenshotCanonicalUrl = canonicalUrl;
+              }
+              console.info(
+                `[EngineInteractionPage] 📸 Attached live tab screenshot (${Math.round(optimized.length / 1024)} KB, raw ${Math.round(captured.length / 1024)} KB) for ${url}`,
+              );
+            }
+          }
+        } catch {
+          dataUrl = undefined;
+        }
+      }
+    }
+
+    return dataUrl;
+  }
+
   private async refreshPageMapForTab(tabId: number, tabUrlKey?: string): Promise<void> {
     try {
       const raw = await this.runPageScript(tabId, extractPageMapScript, undefined);
-      const mapPayload: PageMap = { ...raw, tabId };
+      const screenshotDataUrl = await this.captureTabScreenshotIfEligible(tabId, raw.url);
+      const mapPayload: PageMap = {
+        ...raw,
+        tabId,
+        ...(screenshotDataUrl ? { screenshotDataUrl } : {}),
+      };
       await this.persistPageMapByUrl(mapPayload);
       console.info('[EngineInteractionPage] 🗺️ Extracted PageMap:', mapPayload.url, mapPayload.title);
       this.updateDisposition({

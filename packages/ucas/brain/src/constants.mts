@@ -25,7 +25,12 @@ export const BRAIN_EVALUATE_TURN_PURPOSE = 'evaluate_user_turn';
 
 export const BRAIN_PAGE_LOAD_SUMMARY_PURPOSE = 'page_loaded_summary';
 
+export const BRAIN_VISUAL_ANALYSIS_PURPOSE = 'visual_analysis';
+
 export const BRAIN_REASONING_PURPOSE = 'reasoning_analysis';
+
+export const BRAIN_PHOTO_PATH_SUFFIX_PATTERN =
+  /\/(?:fotos?|imagenes?|photos?|images?|multimedia|galeria|gallery)\/\d+\/?$/i;
 
 export const SignalType = {
   TURN: 'brain.turn',
@@ -67,6 +72,7 @@ export const BRAIN_NAVIGATION_TOOL_NAMES = [
   'get_windows',
   'get_current_window',
   'get_navigation_history',
+  'capture_screen',
   'search',
   'navigate',
   'open_tab',
@@ -100,6 +106,7 @@ export const BRAIN_FOLLOWUP_PORTAL_TOOL_NAMES = [
   'page_click',
   'page_fill_field',
   'page_select_dropdown',
+  'back',
   'search',
   'navigate',
 ] as const;
@@ -108,6 +115,7 @@ export const BRAIN_ACTIVE_NAVIGATION_TOOL_NAMES = [
   'search',
   'navigate',
   'open_tab',
+  'capture_screen',
   'back',
   'reload',
   'focus_tab',
@@ -154,6 +162,7 @@ export const DEFAULT_BRAIN_BODY = {
   llmSessionReady: false,
   autoSummarizeEnabled: false,
   llmMode: 'idle' as const,
+  cancelledTurnPersistenceOnly: false,
   latestRequirements: null,
   lastAssistantSpeech: null,
   lastUserMessage: null,

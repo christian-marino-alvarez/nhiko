@@ -22,8 +22,12 @@ import {
   DEFAULT_FIREBASE_AI_TEMPERATURE,
   DEFAULT_FIREBASE_CLOUD_MODEL,
   DEFAULT_FIREBASE_FAST_INFER_TIMEOUT_MS,
+  DEFAULT_FIREBASE_HYBRID_INFER_TIMEOUT_MS,
+  DEFAULT_FIREBASE_HYBRID_STREAM_START_TIMEOUT_MS,
   DEFAULT_FIREBASE_INFER_TIMEOUT_MS,
+  DEFAULT_FIREBASE_ON_DEVICE_MAX_PROMPT_CHARS,
   DEFAULT_FIREBASE_STREAM_CHUNK_TIMEOUT_MS,
+  DEFAULT_FIREBASE_STREAM_START_TIMEOUT_MS,
   FIREBASE_AI_CALLER_ABORT_REASON,
   FirebaseAiAppCheckMode,
   FirebaseAiBackendKind,
@@ -405,8 +409,11 @@ export function buildGenerativeModelParams(options: {
     ...(toolConfig ? { toolConfig } : {}),
   };
 
+  const hasImage = Boolean(payload.imageDataUrl);
   const createOptions: LanguageModelCreateOptions = {
-    expectedInputs: [{ type: 'text', languages: [language] }],
+    expectedInputs: hasImage
+      ? [{ type: 'text', languages: [language] }, { type: 'image' }]
+      : [{ type: 'text', languages: [language] }],
     expectedOutputs: [{ type: 'text', languages: [language] }],
     ...(payload.systemInstruction
       ? {
@@ -427,7 +434,13 @@ export function buildGenerativeModelParams(options: {
       : {}),
   };
 
-  const effectiveMode = hasTools ? InferenceMode.ONLY_IN_CLOUD : mode;
+  const historyChars = payload.history?.reduce((sum, turn) => sum + turn.content.length, 0) ?? 0;
+  const totalPromptChars =
+    (payload.systemInstruction?.length ?? 0) + payload.prompt.length + historyChars;
+  const exceedsOnDeviceBudget =
+    mode === InferenceMode.PREFER_IN_CLOUD &&
+    totalPromptChars > DEFAULT_FIREBASE_ON_DEVICE_MAX_PROMPT_CHARS;
+  const effectiveMode = hasTools || exceedsOnDeviceBudget ? InferenceMode.ONLY_IN_CLOUD : mode;
   const result: HybridParams | ModelParams =
     effectiveMode === InferenceMode.ONLY_IN_CLOUD
       ? inCloudParams
@@ -487,18 +500,54 @@ export function isFirebaseCallerAbortError(error: unknown): boolean {
 }
 
 /**
- * Resolves the appropriate non-streaming inference timeout based on model tier and thinking level.
+ * Resolves the appropriate non-streaming inference timeout based on model tier, thinking level, hybrid mode, and vision payload.
  */
 export function resolveFirebaseInferTimeoutMs(
   model: string,
   fastModel: string,
   thinkingLevel?: string,
+  options?: {
+    effectiveMode?: string;
+    hasImage?: boolean;
+  },
 ): number {
+  const isNonMinimalThinking =
+    Boolean(thinkingLevel) && thinkingLevel !== FirebaseAiThinkingLevel.MINIMAL;
   const isFastTier =
-    model === fastModel ||
-    model.toLowerCase().includes('lite') ||
-    thinkingLevel === FirebaseAiThinkingLevel.MINIMAL;
-  return isFastTier ? DEFAULT_FIREBASE_FAST_INFER_TIMEOUT_MS : DEFAULT_FIREBASE_INFER_TIMEOUT_MS;
+    (model === fastModel || model.toLowerCase().includes('lite')) && !isNonMinimalThinking;
+  const isHybridOrVisual =
+    Boolean(options?.hasImage) ||
+    options?.effectiveMode === FirebaseAiInferenceMode.PREFER_IN_CLOUD ||
+    options?.effectiveMode === FirebaseAiInferenceMode.PREFER_ON_DEVICE ||
+    options?.effectiveMode === FirebaseAiInferenceMode.ONLY_ON_DEVICE;
+  let timeoutMs = DEFAULT_FIREBASE_INFER_TIMEOUT_MS;
+
+  if (isFastTier) {
+    timeoutMs = isHybridOrVisual
+      ? DEFAULT_FIREBASE_HYBRID_INFER_TIMEOUT_MS
+      : DEFAULT_FIREBASE_FAST_INFER_TIMEOUT_MS;
+  }
+
+  return timeoutMs;
+}
+
+/**
+ * Resolves the stream start timeout allowing extra headroom for hybrid on-device fallback or multimodal payloads.
+ */
+export function resolveFirebaseStreamStartTimeoutMs(
+  effectiveMode?: string,
+  hasImage?: boolean,
+): number {
+  const needsExtendedHeadroom =
+    Boolean(hasImage) ||
+    effectiveMode === FirebaseAiInferenceMode.PREFER_IN_CLOUD ||
+    effectiveMode === FirebaseAiInferenceMode.PREFER_ON_DEVICE ||
+    effectiveMode === FirebaseAiInferenceMode.ONLY_ON_DEVICE;
+  const timeoutMs = needsExtendedHeadroom
+    ? DEFAULT_FIREBASE_HYBRID_STREAM_START_TIMEOUT_MS
+    : DEFAULT_FIREBASE_STREAM_START_TIMEOUT_MS;
+
+  return timeoutMs;
 }
 
 /**
@@ -533,6 +582,27 @@ export function isRetryableFirebaseError(error: unknown, isAbortedByCaller: bool
   }
 
   return retryable;
+}
+
+/**
+ * Decides whether a failed Firebase AI attempt can safely be retried without stacking un-abortable on-device Nano sessions.
+ */
+export function shouldRetryFirebaseAttempt(
+  error: unknown,
+  isAbortedByCaller: boolean,
+  effectiveMode?: string,
+): boolean {
+  let canRetry = isRetryableFirebaseError(error, isAbortedByCaller);
+
+  if (canRetry && effectiveMode && effectiveMode !== FirebaseAiInferenceMode.ONLY_IN_CLOUD) {
+    const message = error instanceof Error ? error.message : String(error);
+    const isTimeout = /\b(timed out|timeout|DEADLINE_EXCEEDED)\b/i.test(message);
+    if (isTimeout) {
+      canRetry = false;
+    }
+  }
+
+  return canRetry;
 }
 
 /**

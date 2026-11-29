@@ -21,7 +21,6 @@ import {
   DEFAULT_FIREBASE_MAX_RETRY_ATTEMPTS,
   DEFAULT_FIREBASE_RETRY_BACKOFF_MS,
   DEFAULT_FIREBASE_STREAM_CHUNK_TIMEOUT_MS,
-  DEFAULT_FIREBASE_STREAM_START_TIMEOUT_MS,
   FIREBASE_AI_CALLER_ABORT_REASON,
   FIREBASE_HYBRID_STATUS_STORAGE_KEY,
   FirebaseAiAppCheckMode,
@@ -34,10 +33,11 @@ import {
   buildGenerativeModelParams,
   createFirebaseCallerAbortError,
   createFirebaseTextReadableStream,
-  isRetryableFirebaseError,
   resolveFirebaseConfigFingerprint,
   resolveFirebaseInferTimeoutMs,
+  resolveFirebaseStreamStartTimeoutMs,
   resolveInferenceMode,
+  shouldRetryFirebaseAttempt,
 } from './helpers.mts';
 import type {
   AppCheckConfig,
@@ -461,18 +461,9 @@ export async function executeFirebaseInfer(
   state.activeAbortControllers.set(requestKey, callerController);
 
   const requestedMode = resolveInferenceMode(payload.mode, state.config.defaultMode);
-  const chosenMode =
-    payload.tools && payload.tools.length > 0
-      ? FirebaseAiInferenceMode.ONLY_IN_CLOUD
-      : requestedMode;
   const chosenModel =
     payload.model ??
     (payload.tools && payload.tools.length > 0 ? state.config.fastModel : state.config.defaultModel);
-  const inferTimeoutMs = resolveFirebaseInferTimeoutMs(
-    chosenModel,
-    state.config.fastModel,
-    payload.thinkingLevel,
-  );
 
   try {
     const modelParams = buildGenerativeModelParams({
@@ -483,6 +474,17 @@ export async function executeFirebaseInfer(
       defaultLanguage: state.config.language,
       backend: state.config.backend,
     });
+    const chosenMode =
+      'mode' in modelParams ? modelParams.mode : FirebaseAiInferenceMode.ONLY_IN_CLOUD;
+    const inferTimeoutMs = resolveFirebaseInferTimeoutMs(
+      chosenModel,
+      state.config.fastModel,
+      payload.thinkingLevel,
+      {
+        effectiveMode: chosenMode,
+        hasImage: Boolean(payload.imageDataUrl),
+      },
+    );
 
     const model = getGenerativeModel(state.ai, modelParams);
     const contents = buildContentsFromPrompt(payload.prompt, payload.history, payload.imageDataUrl);
@@ -502,7 +504,7 @@ export async function executeFirebaseInfer(
           model.generateContent({ contents }, { signal: attemptController.signal }),
           inferTimeoutMs,
           attemptController,
-          `Firebase AI infer timed out after ${inferTimeoutMs}ms (${chosenModel})`,
+          `Firebase AI infer timed out after ${inferTimeoutMs}ms (${chosenModel}, mode=${chosenMode})`,
         );
         callerController.signal.removeEventListener('abort', onCallerAbort);
         break;
@@ -514,12 +516,12 @@ export async function executeFirebaseInfer(
         lastError = error;
         const canRetry =
           attempt < maxAttempts - 1 &&
-          isRetryableFirebaseError(error, false);
+          shouldRetryFirebaseAttempt(error, false, chosenMode);
         if (!canRetry) {
           throw error;
         }
         console.warn(
-          `[FirebaseAi] 🔁 infer intento ${attempt + 1}/${maxAttempts} falló/timeout (${chosenModel}); reintentando automáticamente:`,
+          `[FirebaseAi] 🔁 infer intento ${attempt + 1}/${maxAttempts} falló/timeout (${chosenModel}, mode=${chosenMode}); reintentando automáticamente:`,
           error instanceof Error ? error.message : String(error),
         );
         await waitAbortable(DEFAULT_FIREBASE_RETRY_BACKOFF_MS, callerController.signal);
@@ -566,8 +568,19 @@ export async function executeFirebaseInfer(
         : FirebaseAiInferenceSource.IN_CLOUD;
     publishHybridRuntimeStatus(resolvedHybridSource, chosenModel, chosenMode);
 
+    const visionTag = payload.imageDataUrl
+      ? `, vision: true (${Math.round(payload.imageDataUrl.length / 1024)} KB)`
+      : '';
+    if (
+      requestedMode === FirebaseAiInferenceMode.PREFER_IN_CLOUD &&
+      inferenceSource === FirebaseAiInferenceSource.ON_DEVICE
+    ) {
+      console.warn(
+        `[FirebaseAi] ⚠️ prefer_in_cloud degradó a ⚡ on-device en infer (${chosenModel}, ms: ${Date.now() - startedAt}) — revisar status HTTP en DevTools Network (firebasevertexai.googleapis.com)`,
+      );
+    }
     console.info(
-      `[FirebaseAi] ${sourceBadge} infer completada (model: ${chosenModel}, mode: ${chosenMode}, source: ${inferenceSource ?? 'unknown'}, ms: ${Date.now() - startedAt}${usageSummary})`,
+      `[FirebaseAi] ${sourceBadge} infer completada (model: ${chosenModel}, mode: ${chosenMode}, source: ${inferenceSource ?? 'unknown'}${visionTag}, ms: ${Date.now() - startedAt}${usageSummary})`,
     );
 
     const inferred: FirebaseAiInferredResult = {
@@ -630,10 +643,16 @@ export async function executeFirebaseStream(
     backend: state.config.backend,
   });
 
-  const chosenMode = resolveInferenceMode(payload.mode, state.config.defaultMode);
+  const requestedMode = resolveInferenceMode(payload.mode, state.config.defaultMode);
+  const chosenMode =
+    'mode' in modelParams ? modelParams.mode : FirebaseAiInferenceMode.ONLY_IN_CLOUD;
   const chosenModel =
     payload.model ??
     (payload.tools && payload.tools.length > 0 ? state.config.fastModel : state.config.defaultModel);
+  const streamStartTimeoutMs = resolveFirebaseStreamStartTimeoutMs(
+    chosenMode,
+    Boolean(payload.imageDataUrl),
+  );
 
   const model = getGenerativeModel(state.ai, modelParams);
   const contents = buildContentsFromPrompt(payload.prompt, payload.history, payload.imageDataUrl);
@@ -659,16 +678,16 @@ export async function executeFirebaseStream(
       try {
         const started = await raceAttemptTimeout(
           model.generateContentStream({ contents }, { signal: attemptController.signal }),
-          DEFAULT_FIREBASE_STREAM_START_TIMEOUT_MS,
+          streamStartTimeoutMs,
           attemptController,
-          `Firebase AI stream start timed out after ${DEFAULT_FIREBASE_STREAM_START_TIMEOUT_MS}ms (${chosenModel})`,
+          `Firebase AI stream start timed out after ${streamStartTimeoutMs}ms (${chosenModel}, mode=${chosenMode})`,
         );
         const iterator = started.stream[Symbol.asyncIterator]();
         const firstStep = await raceAttemptTimeout(
           iterator.next(),
           DEFAULT_FIREBASE_STREAM_CHUNK_TIMEOUT_MS,
           attemptController,
-          `Firebase AI first stream chunk timed out after ${DEFAULT_FIREBASE_STREAM_CHUNK_TIMEOUT_MS}ms (${chosenModel})`,
+          `Firebase AI first stream chunk timed out after ${DEFAULT_FIREBASE_STREAM_CHUNK_TIMEOUT_MS}ms (${chosenModel}, mode=${chosenMode})`,
         );
         streamResult = started;
         streamIterator = iterator;
@@ -687,12 +706,12 @@ export async function executeFirebaseStream(
         }
         const canRetry =
           attempt < maxAttempts - 1 &&
-          isRetryableFirebaseError(error, false);
+          shouldRetryFirebaseAttempt(error, false, chosenMode);
         if (!canRetry) {
           throw error;
         }
         console.warn(
-          `[FirebaseAi] 🔁 stream intento ${attempt + 1}/${maxAttempts} falló/timeout (${chosenModel}); reintentando automáticamente:`,
+          `[FirebaseAi] 🔁 stream intento ${attempt + 1}/${maxAttempts} falló/timeout (${chosenModel}, mode=${chosenMode}); reintentando automáticamente:`,
           error instanceof Error ? error.message : String(error),
         );
         await waitAbortable(DEFAULT_FIREBASE_RETRY_BACKOFF_MS, callerController.signal);
@@ -742,6 +761,14 @@ export async function executeFirebaseStream(
         resolvedStreamSource === FirebaseAiInferenceSource.ON_DEVICE
           ? '⚡ on-device'
           : '☁️ in-cloud';
+      if (
+        requestedMode === FirebaseAiInferenceMode.PREFER_IN_CLOUD &&
+        resolvedStreamSource === FirebaseAiInferenceSource.ON_DEVICE
+      ) {
+        console.warn(
+          `[FirebaseAi] ⚠️ prefer_in_cloud degradó a ⚡ on-device en stream (${chosenModel}, ms: ${Date.now() - startedAt}) — revisar status HTTP en DevTools Network (firebasevertexai.googleapis.com)`,
+        );
+      }
       console.info(
         `[FirebaseAi] ${sourceBadge} stream completado (model: ${chosenModel}, mode: ${chosenMode}, source: ${meta.inferenceSource ?? 'unknown'}, ms: ${Date.now() - startedAt}${usageSummary})`,
       );

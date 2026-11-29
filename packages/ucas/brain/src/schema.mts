@@ -37,6 +37,7 @@ import {
   BRAIN_INITIAL_NAVIGATION_TOOL_NAMES,
   BRAIN_NAVIGATION_TOOL_NAMES,
   BRAIN_NOOP_TOOL_NAME,
+  BRAIN_PHOTO_PATH_SUFFIX_PATTERN,
   BRAIN_READ_ANALYSIS_TOOLS,
   BRAIN_SERP_PAGE_TOOL_NAMES,
   MAX_BRAIN_ACTIONS_PER_TURN,
@@ -153,7 +154,7 @@ export const brainRulesSchema = z
     rules: z
       .string()
       .describe(
-        '1. Parallel calls: emit MULTIPLE tool calls together whenever persistence and browser/page action are both needed; never stop after save_requirements alone when search, navigate, or portal filter controls in pageMap.inputs also apply. 2. Intent alignment: when assistantSpeech commits to searching, opening, clicking, filtering, or inspecting now, emit the matching tool call (plus save_requirements if new preferences were stated); when userMessage asks which portal/option you recommend, asks about current results (spoken transcripts omit question marks), or is off-topic AND assistantSpeech did NOT commit to opening or clicking now, call "none" (or page_read_text if missing from recentDialogs) — NEVER click links on pure recommendation questions. 3. Click vs search & confirmations: ONLY treat a turn as confirming previousAssistantQuestion when userMessage explicitly agrees or names a pageMap.links target — NEVER infer confirmation from assistantSpeech; when clicking a pageMap.links item, ALWAYS use page_click with its exact selector/text, never search or navigate. 4. Browser navigation: call search (combining goal, buildingType, zone, and key criteria) when hasNavigated is false with zone+goal, when userMessage commands a new/broader search or rejects zones/options asking for alternatives (query other neighborhoods or page_click a distinct pageMap.links match), when refining criteria on a search-engine results page without housing filters, or on explicit confirmation of a search offer; NEVER call search/navigate when staying on a portal exposing filter controls or merely asking about existing results. 5. In-page interaction: call page_read_text/page_list_links when activePageTitle details are absent from recentDialogs; match spoken click/filter/expand requests (allowing ASR slips) to exact selectors in pageMap.inputs/buttons/links without inventing CSS; for interior floor plans (plano/distribución/mapa de la casa) open a Planos or fotos control, NEVER the geographic Mapa button; to browse/change photos click Siguiente foto/Foto anterior (or page_scroll down in vertical galleries); when user states criteria on a portal with matching pageMap.inputs controls, click/fill them alongside save_requirements; if no control matches, open a matching pageMap.links item or call "none". 6. Persistence: save_requirements extracts ONLY newly declared user preferences — NEVER on pure confirmations, listing questions, or redundant city-only saves when rejecting sub-zones; map budget ceiling to maxPrice, floor to minPrice, keep English enums, set replace: true only when replacing list fields (scalars preserved), and never store declines in mustHave/dealBreakers/lifestyleNotes. For save_property include pageMap.url and optional rating 1..5; call open_saved_properties or close_saved_properties when asked or confirmed.',
+        '1. Parallel: emit multiple tool calls together when persistence + action apply; never stop after save_requirements alone when search, navigate, or portal filters apply. 2. Intent: when assistantSpeech commits to acting now, emit the matching tool(s); on pure portal recommendations, result questions, or off-topic turns where assistantSpeech did not commit to acting, call "none" (or page_read_text if missing from recentDialogs) — NEVER click links on recommendation questions. 3. Confirmations & links: ONLY userMessage confirms previousAssistantQuestion (never assistantSpeech); click pageMap.links with page_click exact selector/text; when buildingType is "new_build", prefer new-build/promotion links over generic resale links. 4. Navigation: to return to a visited promotion/listing/results page, call navigate with its exact url from navigationSession.history instead of unrelated breadcrumbs or fresh searches; call search (keeping active page/promotion locality when refining or correcting a wrong category instead of drifting to broader earlier zones) when !hasNavigated with zone+goal, on explicit new/broader search, zone rejection, SERP refinement, or confirmed offer; never search/navigate when staying on a portal with matching filters. 5. Page & vision: call capture_screen when asked what appears in a photo, floor plan, map, modal, or screen (never click Next Slide to analyze current image; chain page_click + capture_screen only to advance and describe); match spoken requests (allowing ASR slips) to exact pageMap.inputs/buttons/links selectors, preferring pageMap.inputs checkboxes and NEVER repeating an identical page_click that left active URL unchanged (use navigate from navigationSession.history or search); open Planos or fotos for floor plans, NEVER Mapa; inside /foto/ never re-click "N fotos" — use Siguiente foto/Next Slide or capture_screen; on detail pages without matching filters/units, go back, navigate to parent promotion url in navigationSession.history, or search. 6. Persistence: save_requirements extracts ONLY newly stated preferences (never on confirmations/questions/unchanged criteria; ceiling->maxPrice, floor->minPrice, English enums, replace:true only when replacing list fields, never store declines); save_property includes pageMap.url and optional rating 1..5; call open/close_saved_properties when asked/confirmed.',
       ),
     grounding: z
       .string()
@@ -271,6 +272,7 @@ export const brainBodySchema = z.object({
   llmMode: z
     .enum(['idle', 'turn_plan', 'turn_plan_followup', 'page_summary', 'tool_analysis', 'reasoning'])
     .default('idle'),
+  cancelledTurnPersistenceOnly: z.boolean().default(false),
   turnPlanFollowupDone: z.boolean().default(false),
   latestRequirements: z.record(z.string(), z.unknown()).nullable().default(null),
   lastAssistantSpeech: z.string().nullable().default(null),
@@ -350,7 +352,7 @@ export function buildBrainPageAnalysisSystemInstruction(language?: string): stri
       grounding: z
         .string()
         .describe(
-          'Cite ONLY concrete zones, promotions, bedrooms, sizes, taxes, delivery status, features, prices, and controls explicitly present in visibleText or toolData; NEVER invent figures, copy unstated attributes from userRequirements, or alter leading digits when converting numeric prices from visibleText into spoken words (every spoken price MUST match its exact numeric counterpart in facts). On multi-listing search pages, note the lowest entry price alongside a standout higher option when both appear, and mention extra taxes when explicitly listed. When visible matching units clearly exceed userRequirements maxPrice, flag the budget gap candidly in one brief clause. Strip promotional marketing adjectives from listing descriptions and give one brief, honest advisor take on a real trade-off or standout detail visible here.',
+          'Cite ONLY concrete zones, promotions, bedrooms, sizes, taxes, delivery status, features, prices, and controls explicitly present in visibleText, toolData, or the attached live screenshot; NEVER invent figures, copy unstated attributes from userRequirements, or alter leading digits when converting numeric prices from visibleText into spoken words (every spoken price MUST match its exact numeric counterpart in facts). When a live screenshot is attached, cross-check visible photos, layout, and any blocking cookie, login, discard, or captcha modal alongside visibleText. On multi-listing search pages, note the lowest entry price alongside a standout higher option when both appear, and mention extra taxes when explicitly listed. When visible matching units clearly exceed userRequirements maxPrice, flag the budget gap candidly in one brief clause. Strip promotional marketing adjectives from listing descriptions and give one brief, honest advisor take on a real trade-off or standout detail visible here.',
         ),
       continuity: z
         .string()
@@ -437,6 +439,53 @@ export function buildBrainReasoningSystemInstruction(language?: string): string 
   ].join('\n\n');
 }
 
+export function buildBrainVisualAnalysisSystemInstruction(language?: string): string {
+  const langLabel = resolveBrainLanguageLabel(language);
+  const rulesSchema = z
+    .object({
+      role: z
+        .string()
+        .describe(
+          `Nhiko: a candid, observant local real-estate advisor and architectural inspector examining the attached live browser screenshot with the client strictly in ${langLabel}, returning ONLY a valid JSON object matching RESPONSE_SCHEMA.`,
+        ),
+      grounding: z
+        .string()
+        .describe(
+          'Describe ONLY what is genuinely visible in the attached screenshot (room layout, kitchen or living setup, finishes, terrace or outdoor space, natural light, floor plan room distribution and labels, map location, or any blocking cookie, login, discard, or error overlay). If an element is not visible or unreadable, state that plainly instead of guessing. Connect visual impressions candidly to userRequirements when relevant without inventing unstated listing figures.',
+        ),
+      style: z
+        .string()
+        .describe(
+          `Write RESPONSE_SCHEMA.spoken strictly in everyday colloquial spoken ${langLabel} for live TTS in 2 to 3 crisp, breathable sentences (25 to 50 words total, 8 to 16 words per sentence) using first person singular, informal second-person address, accurate locale accents, and complete paired punctuation including opening question marks when required, closing with one brief practical question under 10 words and zero brackets, symbols, quotes, or URLs.`,
+        ),
+      limits: z
+        .string()
+        .describe(
+          `Write BOTH RESPONSE_SCHEMA.spoken and RESPONSE_SCHEMA.facts strictly in ${langLabel}; populate RESPONSE_SCHEMA.facts with a compact visual inventory (max 480 chars, zero URLs) capturing concrete visible elements, layout, materials, and any visible modal or text.`,
+        ),
+    })
+    .describe('Live screenshot multimodal visual inspection contract.');
+  const responseSchema = z
+    .object({
+      spoken: z
+        .string()
+        .describe(
+          `Candid visual commentary written strictly for the ear in everyday colloquial ${langLabel}, grounded strictly in the attached screenshot.`,
+        ),
+      facts: z
+        .string()
+        .describe(
+          `Compact factual visual inventory written in ${langLabel} (max 480 chars, zero URLs) capturing concrete visible features from the screenshot.`,
+        ),
+    })
+    .describe('Dual voice-ready presentation and compact visual summary.');
+
+  return [
+    formatZodSchemaDescriptionsForPrompt(rulesSchema, 'VISUAL_ANALYSIS_RULES'),
+    formatZodSchemaDescriptionsForPrompt(responseSchema, 'RESPONSE_SCHEMA'),
+  ].join('\n\n');
+}
+
 export const BRAIN_PAGE_ANALYSIS_SYSTEM_INSTRUCTION: string =
   buildBrainPageAnalysisSystemInstruction(BRAIN_DEFAULT_LANGUAGE);
 
@@ -483,6 +532,24 @@ const READ_ANALYSIS_TOOL_SET = new Set<string>(BRAIN_READ_ANALYSIS_TOOLS);
 
 export function isBrainSerpUrl(url?: string | null): boolean {
   return Boolean(url && SEARCH_ENGINE_SERP_URL_PATTERN.test(url));
+}
+
+export function normalizePageUrlForAutoSummary(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  let normalized = trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    const cleanedPath = parsed.pathname
+      .replace(BRAIN_PHOTO_PATH_SUFFIX_PATTERN, '')
+      .replace(/\/+$/, '');
+    normalized = `${parsed.origin}${cleanedPath || '/'}${parsed.search}`;
+  } catch {
+    normalized = trimmed
+      .split('#')[0]
+      .replace(BRAIN_PHOTO_PATH_SUFFIX_PATTERN, '')
+      .replace(/\/+$/, '');
+  }
+  return normalized;
 }
 
 function isContactFormInputLabel(label: string, type: string): boolean {
@@ -536,11 +603,14 @@ export function resolveBrainToolDescriptors(
   const scopedNavTools = allNavTools.filter((tool) => allowedNavSet.has(tool.name));
   const saveReqTool = dispatcherTools.find((tool) => tool.name === 'save_requirements');
   const pageClickTool = dispatcherTools.find((tool) => tool.name === 'page_click');
+  const captureScreenTool = scopedNavTools.find((tool) => tool.name === 'capture_screen');
   const otherDispatcherTools = dispatcherTools.filter(
     (tool) => tool.name !== 'save_requirements' && tool.name !== 'page_click',
   );
   const priorityNavTools = scopedNavTools.filter((tool) => FOLLOWUP_NAV_TOOL_SET.has(tool.name));
-  const otherNavTools = scopedNavTools.filter((tool) => !FOLLOWUP_NAV_TOOL_SET.has(tool.name));
+  const otherNavTools = scopedNavTools.filter(
+    (tool) => !FOLLOWUP_NAV_TOOL_SET.has(tool.name) && tool.name !== 'capture_screen',
+  );
   const noopTool = {
     name: BRAIN_NOOP_TOOL_NAME,
     description:
@@ -556,6 +626,7 @@ export function resolveBrainToolDescriptors(
     ...(saveReqTool ? [saveReqTool] : []),
     ...priorityNavTools,
     ...(pageClickTool ? [pageClickTool] : []),
+    ...(captureScreenTool ? [captureScreenTool] : []),
     ...otherDispatcherTools,
     ...otherNavTools,
   ];
@@ -690,7 +761,7 @@ export function extractCompactPageControls(pageMap: PageMap): {
   const filters: string[] = [];
   if (!isSerp) {
     for (const item of rawInputs) {
-      if (filters.length >= 10) break;
+      if (filters.length >= 12) break;
       const type = typeof item?.type === 'string' ? item.type.trim().toLowerCase() : '';
       if (item?.visible === false || type === 'hidden') continue;
       const label = (
@@ -802,7 +873,7 @@ export function buildBrainStructuralPageMap(pageMap: PageMap): Record<string, un
           };
         })
         .filter((item): item is Record<string, string> => item !== null)
-        .slice(0, 10);
+        .slice(0, 14);
 
   const compactForms =
     isSerp || compactInputs.length === 0
@@ -844,7 +915,7 @@ export function buildBrainTurnPrompt(params: {
   const hasPageMap = Boolean(activePageTitle && params.pageMap);
   const effectiveRequirements = params.requirements ?? params.turn.requirements ?? undefined;
   const compactNavSession = params.navigationSession
-    ? formatCompactNavigationSessionForPrompt(params.navigationSession, 5)
+    ? formatCompactNavigationSessionForPrompt(params.navigationSession, 6)
     : undefined;
   const dialogs = (params.turn.recentDialogs ?? params.recentDialogs ?? [])
     .slice(-4)
@@ -871,6 +942,7 @@ export function buildBrainTurnPrompt(params: {
             currentWindowId: effectiveNavSession.currentWindowId,
             history: effectiveNavSession.history.map((item) => ({
               title: item.title.slice(0, 90),
+              ...(item.url ? { url: item.url.slice(0, 180) } : {}),
               ...(item.query ? { query: item.query } : {}),
             })),
           },
@@ -944,12 +1016,12 @@ export function parseBrainPlannedActions(
     }
   }
 
-  // Deterministic ordering: persistence writes (save_*) execute before reads/navigation/clicks
-  const sorted = [...actions].sort((a, b) => {
-    const aWrite = a.tool.startsWith('save_') ? 0 : 1;
-    const bWrite = b.tool.startsWith('save_') ? 0 : 1;
-    return aWrite - bWrite;
-  });
+  // Deterministic ordering: persistence writes (save_*) first, clicks/navigation middle, capture_screen last
+  const resolveOrderWeight = (toolName: string): number =>
+    toolName.startsWith('save_') ? 0 : toolName === 'capture_screen' ? 2 : 1;
+  const sorted = [...actions].sort(
+    (a, b) => resolveOrderWeight(a.tool) - resolveOrderWeight(b.tool),
+  );
 
   return sorted;
 }
@@ -962,6 +1034,7 @@ export function buildBrainAutoPageSummaryPrompt(
     lastAssistantSpeech?: string | null;
     lastUserMessage?: string | null;
     recentDialogs?: ReadonlyArray<z.infer<typeof brainDialogEntrySchema>>;
+    hasScreenshot?: boolean;
   },
 ): string {
   const langLabel = resolveBrainLanguageLabel(language);
@@ -982,6 +1055,7 @@ export function buildBrainAutoPageSummaryPrompt(
     language: langLabel,
     tool: 'page_loaded_summary',
     title: pageMap.title,
+    ...(context?.hasScreenshot ? { hasScreenshot: true } : {}),
     ...(pageMap.description ? { description: pageMap.description } : {}),
     ...(context?.requirements && Object.keys(context.requirements).length > 0
       ? { userRequirements: context.requirements }
@@ -992,6 +1066,37 @@ export function buildBrainAutoPageSummaryPrompt(
     ...(controls.filters ? { availableFilters: controls.filters } : {}),
     visibleText,
     visibleLinks,
+  })}`;
+}
+
+export function buildBrainVisualAnalysisPrompt(params: {
+  language?: string;
+  pageTitle?: string | null;
+  pageUrl?: string | null;
+  focus?: string | null;
+  userMessage?: string | null;
+  lastAssistantSpeech?: string | null;
+  requirements?: Record<string, unknown> | null;
+  recentDialogs?: ReadonlyArray<z.infer<typeof brainDialogEntrySchema>>;
+}): string {
+  const langLabel = resolveBrainLanguageLabel(params.language);
+  const compactDialogs = (params.recentDialogs ?? []).slice(-4).map((item) => ({
+    role: item.role,
+    text: item.text.trim().slice(0, 140),
+  }));
+
+  return `[VISUAL_SCREEN_TO_ANALYZE]: ${JSON.stringify({
+    language: langLabel,
+    tool: 'capture_screen',
+    ...(params.pageTitle ? { title: params.pageTitle } : {}),
+    ...(params.pageUrl ? { url: params.pageUrl.slice(0, 180) } : {}),
+    ...(params.focus ? { focus: params.focus } : {}),
+    ...(params.userMessage ? { userMessage: params.userMessage } : {}),
+    ...(params.lastAssistantSpeech ? { lastAssistantSpeech: params.lastAssistantSpeech } : {}),
+    ...(params.requirements && Object.keys(params.requirements).length > 0
+      ? { userRequirements: params.requirements }
+      : {}),
+    ...(compactDialogs.length > 0 ? { recentDialogs: compactDialogs } : {}),
   })}`;
 }
 

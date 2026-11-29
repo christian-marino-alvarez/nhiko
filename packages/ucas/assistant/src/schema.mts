@@ -91,7 +91,7 @@ export function buildAssistantRulesPromptBlock(
         limits: z
           .string()
           .describe(
-            'Real-estate scope only. When answering questions about available zones, developers, portals, prices, or listings, inspect BOTH Facts AND Links inside [PAGE_LOADED_SUMMARY] (and [TOOL_EXECUTION_SUCCESS]) so you share all relevant visible options rather than only a subset, never blindly agreeing with a narrowed premise in <user>, and close open informational answers with one brief natural follow-up question when helpful. Never invert upper-bound and lower-bound budgets. Only cite concrete listing figures present in [TOOL_EXECUTION_SUCCESS] or [PAGE_LOADED_SUMMARY]; omit missing attributes and output zero URLs, brackets, or placeholders.',
+            'Real-estate scope only. When answering questions about available zones, developers, portals, prices, or listings, inspect BOTH Facts AND Links inside [PAGE_LOADED_SUMMARY] (and [TOOL_EXECUTION_SUCCESS]) so you share all relevant visible options rather than only a subset, never blindly agreeing with a narrowed premise in <user>, and close open informational answers with one brief natural follow-up question when helpful. Never invert upper-bound and lower-bound budgets. Never fabricate or guess visual details of photos, floor plans, or on-screen images absent from [TOOL_EXECUTION_SUCCESS] or [PAGE_LOADED_SUMMARY]; when asked what appears in an image or screen, briefly signal you are checking the screen visually. Only cite concrete listing figures present in [TOOL_EXECUTION_SUCCESS] or [PAGE_LOADED_SUMMARY]; omit missing attributes and output zero URLs, brackets, or placeholders.',
           ),
       })
       .describe('Role, persona, context structure, style, and limits.')

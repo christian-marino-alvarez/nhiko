@@ -8,6 +8,7 @@ import {
   NAVIGATION_DEFAULT_LANGUAGE,
   NAVIGATION_INSPECTION_TOOL_NAMES,
   NAVIGATION_PAGE_SUMMARY_LABELS,
+  NAVIGATION_SUBVIEW_PATH_SUFFIX_PATTERN,
   NAVIGATION_TOOL_NAMES,
   PROTECTED_URL_PREFIXES,
   SEARCH_ENGINE_HOSTS,
@@ -107,6 +108,26 @@ export function normalizeNavigationSyncState(
   return parsed.success ? parsed.data : createDefaultNavigationSyncState();
 }
 
+export function normalizeNavigationHistoryUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  let normalized = trimmed;
+
+  try {
+    const parsed = new URL(trimmed);
+    const cleanedPath = parsed.pathname
+      .replace(NAVIGATION_SUBVIEW_PATH_SUFFIX_PATTERN, '')
+      .replace(/\/+$/, '');
+    normalized = `${parsed.origin}${cleanedPath || '/'}${parsed.search}`;
+  } catch {
+    normalized = trimmed
+      .split('#')[0]
+      .replace(NAVIGATION_SUBVIEW_PATH_SUFFIX_PATTERN, '')
+      .replace(/\/+$/, '');
+  }
+
+  return normalized;
+}
+
 export function appendOrUpdateNavigationVisit(
   session: z.infer<typeof navigationSessionSchema>,
   payload: {
@@ -132,6 +153,10 @@ export function appendOrUpdateNavigationVisit(
   const nextHistory = session.history.map((item) => ({ ...item }));
   const lastIndex = nextHistory.length - 1;
   const lastEntry = lastIndex >= 0 ? nextHistory[lastIndex] : null;
+  const isSameCanonicalPage = Boolean(
+    lastEntry &&
+      normalizeNavigationHistoryUrl(lastEntry.url) === normalizeNavigationHistoryUrl(cleanUrl),
+  );
   let finalEntry: z.infer<typeof navigationHistoryEntrySchema> = {
     url: cleanUrl,
     title: cleanTitle,
@@ -139,9 +164,12 @@ export function appendOrUpdateNavigationVisit(
     context: cleanContext,
   };
 
-  if (lastEntry && lastEntry.url === cleanUrl) {
+  if (lastEntry && isSameCanonicalPage) {
+    const cleanUrlIsSubview = NAVIGATION_SUBVIEW_PATH_SUFFIX_PATTERN.test(cleanUrl);
+    const lastUrlIsSubview = NAVIGATION_SUBVIEW_PATH_SUFFIX_PATTERN.test(lastEntry.url);
+    const preferredUrl = cleanUrlIsSubview && !lastUrlIsSubview ? lastEntry.url : cleanUrl;
     finalEntry = {
-      url: cleanUrl,
+      url: preferredUrl,
       title: cleanTitle !== cleanUrl ? cleanTitle : lastEntry.title,
       query: cleanQuery ?? lastEntry.query,
       context:
@@ -193,10 +221,14 @@ export function resolvePreviousHistoryUrl(
   const trimmedCurrent = typeof currentUrl === 'string' ? currentUrl.trim() : '';
   const latestHistoryUrl = session.history[session.history.length - 1]?.url?.trim() ?? '';
   const referenceUrl = isNavigableHttpUrl(trimmedCurrent) ? trimmedCurrent : latestHistoryUrl;
+  const normalizedReference = referenceUrl ? normalizeNavigationHistoryUrl(referenceUrl) : '';
 
   for (let i = session.history.length - 1; i >= 0; i--) {
     const candidate = session.history[i]?.url?.trim() ?? '';
-    if (isNavigableHttpUrl(candidate) && candidate !== referenceUrl) {
+    if (
+      isNavigableHttpUrl(candidate) &&
+      normalizeNavigationHistoryUrl(candidate) !== normalizedReference
+    ) {
       previousUrl = candidate;
       break;
     }
@@ -208,11 +240,24 @@ export function formatCompactNavigationSessionForPrompt(
   session: z.infer<typeof navigationSessionSchema>,
   maxEntries: number = MAX_PROMPT_HISTORY_ENTRIES,
 ): z.infer<typeof navigationSessionSchema> {
+  const seen = new Set<string>();
+  const reversedDistinct: Array<z.infer<typeof navigationHistoryEntrySchema>> = [];
+
+  for (let i = session.history.length - 1; i >= 0; i--) {
+    const entry = session.history[i];
+    if (!entry) continue;
+    const key = normalizeNavigationHistoryUrl(entry.url) || entry.title.trim().toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    reversedDistinct.push(entry);
+    if (reversedDistinct.length >= maxEntries) break;
+  }
+
   return {
     id: session.id,
     currentTabId: session.currentTabId,
     currentWindowId: session.currentWindowId,
-    history: session.history.slice(-maxEntries),
+    history: reversedDistinct.reverse(),
     aim: session.aim,
   };
 }
@@ -394,6 +439,7 @@ export const engineNavigationBodySchema = z.object({
   lastReportedTabId: z.number().int().nullable(),
   lastReportedUrl: z.string().nullable(),
   lastReportedTitle: z.string().nullable(),
+  lastCaptureAt: z.number().nullable(),
   tabCommandId: z.number().int(),
   pendingTabCommand: z
     .object({
@@ -589,6 +635,8 @@ export function summarizeNavigationActionOutcome(
   } else if (tool === 'get_navigation_history') {
     const entries = Array.isArray(data?.history) ? data.history.length : 0;
     summary = labels.getHistoryTemplate.replace('{count}', String(entries));
+  } else if (tool === 'capture_screen') {
+    summary = labels.captureScreen;
   } else if (tool === 'close_tab') {
     summary = labels.closeTab;
   } else if (tool === 'focus_tab') {

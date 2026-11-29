@@ -58,6 +58,7 @@ import {
   BRAIN_REASONING_PURPOSE,
   BRAIN_STORAGE_EVENTS,
   BRAIN_UCA_ID,
+  BRAIN_VISUAL_ANALYSIS_PURPOSE,
   DataType,
   MAX_BRAIN_RECENT_DIALOGS,
   MAX_BRAIN_TURN_QUEUE,
@@ -79,11 +80,14 @@ import {
   buildBrainSystemInstruction,
   buildBrainToolAnalysisPrompt,
   buildBrainTurnPrompt,
+  buildBrainVisualAnalysisPrompt,
+  buildBrainVisualAnalysisSystemInstruction,
   extractCompactPageControls,
   isBrainDispatcherTool,
   isBrainNavigationTool,
   isBrainReadAnalysisTool,
   isBrainSerpUrl,
+  normalizePageUrlForAutoSummary,
   parseBrainAnalysisResponse,
   parseBrainPlannedActions,
   resolveBrainFollowupToolDescriptors,
@@ -430,7 +434,9 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     reason: string,
     remainingActions: BrainAction[],
   ): Partial<BrainBody> {
+    const keepTurnPlan = this.body?.llmMode === 'turn_plan';
     return {
+      cancelledTurnPersistenceOnly: keepTurnPlan,
       pendingActions: remainingActions,
       pendingTurnQueue: [],
       pendingDispatcherCancelPayload: { reason, preservePersistence: true },
@@ -445,11 +451,13 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
   ): Partial<BrainBody> {
     return {
       llmMode: 'idle',
+      cancelledTurnPersistenceOnly: false,
       activeTurn: null,
       pendingTurnQueue: [],
       activeAction: null,
       pendingActions: [],
       pendingAnalysisContext: null,
+      pendingLlmInferPayload: null,
       ...(isPipClosed
         ? {
             autoSummarizeEnabled: false,
@@ -503,6 +511,7 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
           ? {
               autoSummarizeEnabled: true,
               exploreNavigated: false,
+              cancelledTurnPersistenceOnly: false,
               lastAutoSummarizedPageKey: null,
               recentAutoSummarizedPageKeys: [],
               pendingAutoPageMap: null,
@@ -529,7 +538,9 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       );
       this.updateDisposition({
         llmSessionReady: true,
-        ...(shouldDrainAutoMap && pendingMap ? this.buildAutoPageSummaryPatch(pendingMap) : {}),
+        ...(shouldDrainAutoMap && pendingMap
+          ? this.buildAutoPageSummaryPatch(pendingMap, undefined, pendingMap.screenshotDataUrl)
+          : {}),
       });
     }
   }
@@ -555,6 +566,7 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
 
   private buildNoActionTurnCompletedPatch(activeTurn: BrainTurnPayload): Partial<BrainBody> {
     return {
+      pendingLlmInferPayload: null,
       ...this.buildAdvanceNextWorkPatch(),
       pendingCompletedResult: {
         requestId: activeTurn.turnId,
@@ -578,12 +590,23 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     const hasActivePage = Boolean(activeTurn.activePageTitle?.trim() && this.body?.pageMap);
     const hasTrackedTab = this.hasTrackedNavigationTab(activeTurn);
     const isSerp = isBrainSerpUrl(this.body?.pageMap?.url);
-    const usePortalFollowup = Boolean(isFollowup && !isSerp && this.hasPortalFilterControls());
+    const hasNavigatedYet = this.hasExploreNavigated(activeTurn);
+    const usePortalFollowup = Boolean(isFollowup && !isSerp && hasNavigatedYet);
     const tools = isFollowup
       ? resolveBrainFollowupToolDescriptors(activeTurn.language, usePortalFollowup)
       : resolveBrainToolDescriptors(activeTurn.language, hasActivePage, hasTrackedTab, isSerp);
     const authorizedNames = new Set(tools.map((tool) => tool.name));
-    const plannedActions = parseBrainPlannedActions(rawText, authorizedNames);
+    const rawPlannedActions = parseBrainPlannedActions(rawText, authorizedNames);
+    const persistenceOnly = Boolean(this.body?.cancelledTurnPersistenceOnly);
+    const plannedActions = persistenceOnly
+      ? rawPlannedActions.filter((action) => action.tool.startsWith('save_'))
+      : rawPlannedActions;
+
+    if (persistenceOnly && plannedActions.length < rawPlannedActions.length) {
+      console.info(
+        `[OffscreenBrain] 🛑 Discarded ${rawPlannedActions.length - plannedActions.length} non-persistence action(s) after barge-in cancel (${activeTurn.turnId})`,
+      );
+    }
 
     console.info(
       `[OffscreenBrain] 🧠 planned (${mode} | ${activeTurn.turnId}):`,
@@ -595,14 +618,29 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       const [firstAction, ...restActions] = plannedActions;
       patch = {
         llmMode: 'idle',
+        cancelledTurnPersistenceOnly: false,
         ...this.buildExecuteActionPatch(firstAction, restActions, activeTurn),
       };
+    } else if (persistenceOnly) {
+      patch = {
+        cancelledTurnPersistenceOnly: false,
+        ...this.buildAdvanceNextWorkPatch(),
+      };
     } else if (activeTurn.reasoning) {
-      patch = this.buildStartReasoningPatch(activeTurn, null);
+      patch = {
+        cancelledTurnPersistenceOnly: false,
+        ...this.buildStartReasoningPatch(activeTurn, null),
+      };
     } else if (isFollowup) {
-      patch = this.buildAdvanceNextWorkPatch();
+      patch = {
+        cancelledTurnPersistenceOnly: false,
+        ...this.buildAdvanceNextWorkPatch(),
+      };
     } else {
-      patch = this.buildNoActionTurnCompletedPatch(activeTurn);
+      patch = {
+        cancelledTurnPersistenceOnly: false,
+        ...this.buildNoActionTurnCompletedPatch(activeTurn),
+      };
     }
 
     return patch;
@@ -624,6 +662,7 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       : (this.body?.recentDialogs ?? []);
 
     return {
+      pendingLlmInferPayload: null,
       ...this.buildAdvanceNextWorkPatch(),
       recentDialogs: updatedDialogs,
       ...(parsed.spoken ? { lastAssistantSpeech: parsed.spoken } : {}),
@@ -670,6 +709,7 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     const fallbackSummary =
       typeof ctx.rawResult.summary === 'string' ? ctx.rawResult.summary : ctx.pageTitle || '';
     return {
+      pendingLlmInferPayload: null,
       ...this.buildAdvanceNextWorkPatch(),
       pendingCompletedResult: {
         requestId: ctx.requestId,
@@ -770,13 +810,17 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     const isPageReadOnActive = Boolean(
       tool === 'page_read_text' && currentPageMap?.url && /^https?:\/\//i.test(currentPageMap.url),
     );
+    const normalizedActiveUrl =
+      isPageReadOnActive && currentPageMap
+        ? normalizePageUrlForAutoSummary(currentPageMap.url)
+        : '';
     const activePageKey =
       isPageReadOnActive && currentPageMap
-        ? `${currentPageMap.tabId ?? ''}|${currentPageMap.url}|${currentPageMap.title}`
+        ? `${currentPageMap.tabId ?? ''}|${normalizedActiveUrl}|${currentPageMap.title}`
         : '';
     const activeUrlPageKey =
       isPageReadOnActive && currentPageMap
-        ? `${currentPageMap.url}|${currentPageMap.title}`
+        ? `${normalizedActiveUrl}|${currentPageMap.title}`
         : '';
     const recentKeys = this.body?.recentAutoSummarizedPageKeys ?? [];
     const nextRecentKeys =
@@ -787,7 +831,7 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       isPageReadOnActive &&
         this.body?.pendingAutoPageMap &&
         currentPageMap &&
-        this.body.pendingAutoPageMap.url === currentPageMap.url,
+        normalizePageUrlForAutoSummary(this.body.pendingAutoPageMap.url) === normalizedActiveUrl,
     );
 
     return {
@@ -826,12 +870,22 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     const canTriggerPortalFilter = Boolean(
       hasNavigatedYet && !isOnSerp && !isSkipped && this.hasPortalFilterControls(),
     );
+    const canTriggerDetailCriteriaFollowup = Boolean(
+      hasNavigatedYet &&
+        !isOnSerp &&
+        !isSkipped &&
+        !this.hasPortalFilterControls() &&
+        Boolean(activeTurn?.assistantSpeech?.trim()),
+    );
     return Boolean(
       tool === 'save_requirements' &&
         remainingCount === 0 &&
         activeTurn &&
         !this.body?.turnPlanFollowupDone &&
-        (canTriggerInitialSearch || isOnSerp || canTriggerPortalFilter) &&
+        (canTriggerInitialSearch ||
+          isOnSerp ||
+          canTriggerPortalFilter ||
+          canTriggerDetailCriteriaFollowup) &&
         hasZoneInRequirements,
     );
   }
@@ -1012,9 +1066,38 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       const remainingActions = [...(this.body?.pendingActions ?? [])];
       const isSkipped = Boolean(completed.data?.skipped);
       const isDuplicateSearch = Boolean(completed.data?.duplicateSearch);
+      const capturedImageDataUrl =
+        !isSkipped && typeof completed.data?.imageDataUrl === 'string'
+          ? completed.data.imageDataUrl.trim()
+          : '';
       let patch: Partial<BrainBody>;
 
-      if (!isSkipped && isBrainReadAnalysisTool(completed.tool)) {
+      if (completed.tool === 'capture_screen' && capturedImageDataUrl) {
+        const focus =
+          typeof completed.data?.focus === 'string'
+            ? completed.data.focus
+            : typeof completed.args?.focus === 'string'
+              ? completed.args.focus
+              : undefined;
+        patch = {
+          navigationSession: completed.session,
+          activeAction: null,
+          ...this.buildStartVisualAnalysisPatch({
+            imageDataUrl: capturedImageDataUrl,
+            focus,
+            requestId: completed.requestId ?? activeTurn?.turnId,
+            language: activeTurn?.language ?? this.body?.language ?? BRAIN_DEFAULT_LANGUAGE,
+            pageTitle:
+              (typeof completed.data?.title === 'string' ? completed.data.title : undefined) ??
+              this.body?.pageMap?.title ??
+              activeTurn?.activePageTitle,
+            pageUrl:
+              (typeof completed.data?.url === 'string' ? completed.data.url : undefined) ??
+              this.body?.pageMap?.url,
+            userMessage: activeTurn?.userMessage ?? this.body?.lastUserMessage ?? undefined,
+          }),
+        };
+      } else if (!isSkipped && isBrainReadAnalysisTool(completed.tool)) {
         patch = {
           navigationSession: completed.session,
           activeAction: null,
@@ -1194,11 +1277,13 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
   private onInteractionPageMap(signal: Signal): void {
     const parsed = pageMapSchema.safeParse(signal?.value);
     if (parsed.success) {
-      const map = parsed.data;
-      const pageKey = `${map.tabId ?? ''}|${map.url}|${map.title}`;
-      const urlPageKey = `${map.url}|${map.title}`;
+      const rawMap = parsed.data;
+      const { screenshotDataUrl, ...cleanMap } = rawMap;
+      const canonicalUrl = normalizePageUrlForAutoSummary(cleanMap.url);
+      const pageKey = `${cleanMap.tabId ?? ''}|${canonicalUrl}|${cleanMap.title}`;
+      const urlPageKey = `${canonicalUrl}|${cleanMap.title}`;
       const recentKeys = this.body?.recentAutoSummarizedPageKeys ?? [];
-      const isHttp = /^https?:\/\//i.test(map.url);
+      const isHttp = /^https?:\/\//i.test(cleanMap.url);
       const isNewPage =
         isHttp &&
         pageKey !== this.body?.lastAutoSummarizedPageKey &&
@@ -1208,16 +1293,16 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       const busy = this.isBusy();
 
       if (!isExploreEnabled || !isNewPage) {
-        this.updateDisposition({ pageMap: map });
+        this.updateDisposition({ pageMap: cleanMap });
       } else if (busy || !isLlmReady) {
         this.updateDisposition({
-          pageMap: map,
-          pendingAutoPageMap: map,
+          pageMap: cleanMap,
+          pendingAutoPageMap: rawMap,
         });
       } else {
         this.updateDisposition({
-          pageMap: map,
-          ...this.buildAutoPageSummaryPatch(map),
+          pageMap: cleanMap,
+          ...this.buildAutoPageSummaryPatch(cleanMap, undefined, screenshotDataUrl),
         });
       }
     } else if (signal?.value !== undefined) {
@@ -1261,6 +1346,7 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
 
     return {
       llmMode: 'turn_plan',
+      cancelledTurnPersistenceOnly: false,
       turnPlanFollowupDone: false,
       activeTurn: turn,
       pendingTurnQueue: remainingQueue,
@@ -1286,7 +1372,7 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
   ): Partial<BrainBody> {
     const lang = turn.language?.trim() || this.body?.language || BRAIN_DEFAULT_LANGUAGE;
     const isOnSerp = isBrainSerpUrl(this.body?.pageMap?.url);
-    const usePortalFollowup = Boolean(!isOnSerp && this.hasPortalFilterControls());
+    const usePortalFollowup = Boolean(!isOnSerp && this.hasExploreNavigated(turn));
     const tools = resolveBrainFollowupToolDescriptors(lang, usePortalFollowup);
     const systemInstruction = buildBrainFollowupSystemInstruction(tools, usePortalFollowup);
     const prompt = buildBrainTurnPrompt({
@@ -1308,6 +1394,7 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
 
     return {
       llmMode: 'turn_plan_followup',
+      cancelledTurnPersistenceOnly: false,
       turnPlanFollowupDone: true,
       activeTurn: turn,
       activeAction: null,
@@ -1373,20 +1460,25 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
   private buildAutoPageSummaryPatch(
     map: PageMap,
     requirementsOverride?: Record<string, unknown> | null,
+    imageDataUrl?: string,
   ): Partial<BrainBody> {
-    const pageKey = `${map.tabId ?? ''}|${map.url}|${map.title}`;
-    const urlPageKey = `${map.url}|${map.title}`;
+    const canonicalUrl = normalizePageUrlForAutoSummary(map.url);
+    const pageKey = `${map.tabId ?? ''}|${canonicalUrl}|${map.title}`;
+    const urlPageKey = `${canonicalUrl}|${map.title}`;
     const recentKeys = this.body?.recentAutoSummarizedPageKeys ?? [];
     const nextRecentKeys = recentKeys.includes(urlPageKey)
       ? recentKeys
       : [...recentKeys, urlPageKey].slice(-10);
     const lang = this.body?.language || BRAIN_DEFAULT_LANGUAGE;
     const controls = extractCompactPageControls(map);
+    const effectiveImageDataUrl = imageDataUrl ?? map.screenshotDataUrl;
+    const hasScreenshot = Boolean(effectiveImageDataUrl);
     const prompt = buildBrainAutoPageSummaryPrompt(map, lang, {
       requirements: requirementsOverride ?? this.body?.latestRequirements,
       lastAssistantSpeech: this.body?.lastAssistantSpeech,
       lastUserMessage: this.body?.lastUserMessage,
       recentDialogs: this.body?.recentDialogs,
+      hasScreenshot,
     });
     const analysisContext: BrainAnalysisContext = {
       purpose: BRAIN_PAGE_LOAD_SUMMARY_PURPOSE,
@@ -1399,9 +1491,12 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       rawResult: {
         title: map.title,
         summary: map.description || map.title,
+        ...(hasScreenshot ? { hasScreenshot: true } : {}),
       },
     };
-    console.info(`[OffscreenBrain] 🌐 Auto-summarizing loaded page: ${map.title}`);
+    console.info(
+      `[OffscreenBrain] ${hasScreenshot ? '📸🌐 Auto-summarizing loaded page with screenshot' : '🌐 Auto-summarizing loaded page'}: ${map.title}`,
+    );
 
     return {
       llmMode: 'page_summary',
@@ -1417,6 +1512,61 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
         responseConstraint: BRAIN_ANALYSIS_RESPONSE_JSON_SCHEMA,
         useFreshClone: true,
         omitResponseConstraintInput: true,
+        ...(effectiveImageDataUrl ? { imageDataUrl: effectiveImageDataUrl } : {}),
+      },
+      llmInferEventId: (this.body?.llmInferEventId ?? 0) + 1,
+    };
+  }
+
+  private buildStartVisualAnalysisPatch(params: {
+    imageDataUrl: string;
+    focus?: string;
+    requestId?: string;
+    language: string;
+    pageTitle?: string;
+    pageUrl?: string;
+    userMessage?: string;
+  }): Partial<BrainBody> {
+    const prompt = buildBrainVisualAnalysisPrompt({
+      language: params.language,
+      pageTitle: params.pageTitle,
+      pageUrl: params.pageUrl,
+      focus: params.focus,
+      userMessage: params.userMessage,
+      lastAssistantSpeech: this.body?.lastAssistantSpeech,
+      requirements: this.body?.latestRequirements,
+      recentDialogs: this.body?.recentDialogs,
+    });
+    const analysisContext: BrainAnalysisContext = {
+      purpose: BRAIN_VISUAL_ANALYSIS_PURPOSE,
+      tool: 'capture_screen',
+      requestId: params.requestId,
+      language: params.language,
+      useReasoningModel: false,
+      ...(params.pageTitle ? { pageTitle: params.pageTitle } : {}),
+      rawResult: {
+        captured: true,
+        ...(params.pageTitle ? { title: params.pageTitle } : {}),
+        ...(params.focus ? { focus: params.focus } : {}),
+      },
+    };
+
+    console.info(
+      `[OffscreenBrain] 📸🔍 Running multimodal visual analysis (${Math.round(params.imageDataUrl.length / 1024)} KB)`,
+    );
+
+    return {
+      llmMode: 'tool_analysis',
+      pendingAnalysisContext: analysisContext,
+      pendingLlmInferPayload: {
+        prompt,
+        intent: LlmIntent.CONVERSATIONAL,
+        systemInstruction: buildBrainVisualAnalysisSystemInstruction(params.language),
+        language: params.language,
+        responseConstraint: BRAIN_ANALYSIS_RESPONSE_JSON_SCHEMA,
+        useFreshClone: true,
+        omitResponseConstraintInput: true,
+        imageDataUrl: params.imageDataUrl,
       },
       llmInferEventId: (this.body?.llmInferEventId ?? 0) + 1,
     };
@@ -1540,7 +1690,11 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
         activeAction: null,
         pendingActions: [],
         pendingTurnQueue: [],
-        ...this.buildAutoPageSummaryPatch(this.body.pendingAutoPageMap, requirementsOverride),
+        ...this.buildAutoPageSummaryPatch(
+          this.body.pendingAutoPageMap,
+          requirementsOverride,
+          this.body.pendingAutoPageMap.screenshotDataUrl,
+        ),
       };
     } else {
       patch = {

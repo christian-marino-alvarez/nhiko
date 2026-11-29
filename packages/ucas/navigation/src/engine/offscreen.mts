@@ -778,8 +778,11 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     sync: NavigationSyncState,
   ): Partial<OffscreenNavigationBody> {
     const clearedSession: NavigationSessionData = { ...nextSession, aim: null };
+    const shouldPersistSession = activeTool !== 'capture_screen';
     return {
-      ...this.buildDispatchOrQueuePatch(this.buildPersistSessionOp('update-active-ref', clearedSession)),
+      ...(shouldPersistSession
+        ? this.buildDispatchOrQueuePatch(this.buildPersistSessionOp('update-active-ref', clearedSession))
+        : {}),
       ...this.buildAdvanceExecutionQueuePatch(remainingQueue, clearedSession),
       pendingCompletedResult: {
         ...(activeExecute?.requestId ? { requestId: activeExecute.requestId } : {}),

@@ -1,6 +1,7 @@
 import { build, context } from 'esbuild';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
-import { mkdir, rm, writeFile, readFile, cp } from 'node:fs/promises';
+import { mkdir, rm, stat, writeFile, readFile, cp } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -90,6 +91,7 @@ const firebaseBuildConfig = hasFirebaseBuildConfig
   : null;
 
 const watch = process.argv.includes('--watch');
+const skipZip = process.argv.includes('--no-zip');
 const entry = (path) => join(root, path);
 
 const app = {
@@ -894,6 +896,51 @@ function validateBuild() {
 }
 
 // --------------------------------------------------
+// Package extension ZIP (ready for Chrome Web Store / unpacked distribution)
+// --------------------------------------------------
+
+async function packageExtensionZip() {
+  const zipFilename = `nhiko-v${manifest.version}.zip`;
+  const zipPath = join(root, zipFilename);
+
+  await rm(zipPath, { force: true });
+
+  if (process.platform === 'win32') {
+    const stageDir = join(root, '.nhiko-zip-stage');
+    await rm(stageDir, { recursive: true, force: true });
+    try {
+      await cp(outdir, stageDir, {
+        recursive: true,
+        filter: (src) => !src.endsWith('.map') && !src.endsWith('.DS_Store'),
+      });
+      execFileSync(
+        'powershell',
+        [
+          '-NoProfile',
+          '-Command',
+          `Compress-Archive -Path '${stageDir}\\*' -DestinationPath '${zipPath}' -Force`,
+        ],
+        { stdio: 'pipe' }
+      );
+    } finally {
+      await rm(stageDir, { recursive: true, force: true });
+    }
+  } else {
+    execFileSync(
+      'zip',
+      ['-r', '-q', zipPath, '.', '-x', '*.map', '-x', '*.DS_Store', '-x', '__MACOSX/*'],
+      { cwd: outdir, stdio: 'pipe' }
+    );
+  }
+
+  const info = await stat(zipPath);
+  const sizeMb = (info.size / (1024 * 1024)).toFixed(2);
+  console.log(`Nhiko: extension ZIP packaged at ${zipPath} (${sizeMb} MB)`);
+
+  return zipPath;
+}
+
+// --------------------------------------------------
 // Build
 // --------------------------------------------------
 
@@ -963,4 +1010,8 @@ if (watch) {
   console.log(
     `Nhiko: extension built at ${outdir}`
   );
+
+  if (!skipZip) {
+    await packageExtensionZip();
+  }
 }

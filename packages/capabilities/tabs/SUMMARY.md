@@ -25,7 +25,7 @@
 - `SignalType.DISCARD` = `"tabs.discard"`: Descartar pestaña para liberar RAM (`chrome.tabs.discard`)
 - `SignalType.GROUP` = `"tabs.group"`: Agrupar pestañas (`chrome.tabs.group`)
 - `SignalType.UNGROUP` = `"tabs.ungroup"`: Desagrupar pestañas (`chrome.tabs.ungroup`)
-- `SignalType.CAPTURE_VISIBLE` = `"tabs.capture-visible"`: Capturar pestaña visible (`chrome.tabs.captureVisibleTab`)
+- `SignalType.CAPTURE_VISIBLE` = `"tabs.capture-visible"`: Capturar pestaña visible (`chrome.tabs.captureVisibleTab`) con redimensionado automático en Service Worker vía `createImageBitmap` + `OffscreenCanvas` a lado máximo `1024 px` (`TABS_CAPTURE_VISIBLE_MAX_DIMENSION`, JPEG `<= 0.65`) para reducir tokens de visión e IPC en pantallas Retina/4K
 
 ### Respuestas a Comandos (Outputs):
 - `SignalType.CREATED` = `"tabs.created"`: Pestaña creada (`tabSchema`)

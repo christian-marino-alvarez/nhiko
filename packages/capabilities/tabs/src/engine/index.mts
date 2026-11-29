@@ -4,6 +4,10 @@ import {
 } from '@christian-marino-alvarez/uca-core';
 import { Tabs } from '../base.mts';
 import {
+  TABS_CAPTURE_VISIBLE_DOWNSCALE_QUALITY,
+  TABS_CAPTURE_VISIBLE_MAX_DIMENSION,
+} from '../constants.mts';
+import {
   SignalType,
   DataType,
   type TabsBody,
@@ -739,18 +743,88 @@ export class EngineTabs extends Tabs {
     }
   }
 
+  private encodeBytesToBase64(bytes: Uint8Array): string {
+    const chunkSize = 0x8000;
+    const chunks: string[] = [];
+    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+      chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + chunkSize)));
+    }
+    return btoa(chunks.join(''));
+  }
+
+  private async downscaleCapturedImage(
+    rawDataUrl: string,
+    format: 'jpeg' | 'png',
+    quality?: number,
+  ): Promise<string> {
+    let result = rawDataUrl;
+    const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(rawDataUrl.trim());
+
+    if (
+      match &&
+      match[1] &&
+      match[2] &&
+      typeof createImageBitmap === 'function' &&
+      typeof OffscreenCanvas !== 'undefined' &&
+      typeof atob === 'function' &&
+      typeof btoa === 'function'
+    ) {
+      try {
+        const binary = atob(match[2]);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        const blob = new Blob([bytes], { type: match[1] });
+        const bitmap = await createImageBitmap(blob);
+        try {
+          const maxSide = Math.max(bitmap.width, bitmap.height);
+          if (maxSide > TABS_CAPTURE_VISIBLE_MAX_DIMENSION) {
+            const scale = TABS_CAPTURE_VISIBLE_MAX_DIMENSION / maxSide;
+            const targetWidth = Math.max(1, Math.round(bitmap.width * scale));
+            const targetHeight = Math.max(1, Math.round(bitmap.height * scale));
+            const canvas = new OffscreenCanvas(targetWidth, targetHeight);
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
+              const outputMime = format === 'png' ? 'image/png' : 'image/jpeg';
+              const normalizedQuality =
+                typeof quality === 'number' && quality > 0 && quality <= 100
+                  ? Math.min(TABS_CAPTURE_VISIBLE_DOWNSCALE_QUALITY, quality / 100)
+                  : TABS_CAPTURE_VISIBLE_DOWNSCALE_QUALITY;
+              const resizedBlob = await canvas.convertToBlob({
+                type: outputMime,
+                ...(outputMime === 'image/jpeg' ? { quality: normalizedQuality } : {}),
+              });
+              const resizedBytes = new Uint8Array(await resizedBlob.arrayBuffer());
+              result = `data:${outputMime};base64,${this.encodeBytesToBase64(resizedBytes)}`;
+            }
+          }
+        } finally {
+          bitmap.close();
+        }
+      } catch {
+        result = rawDataUrl;
+      }
+    }
+
+    return result;
+  }
+
   private async handleCaptureVisible(signal: Signal): Promise<void> {
     const payload = this.extractPayload<CaptureVisibleTab>(signal.value) ?? {};
     try {
       const api = extensionApi();
+      const format = payload.format ?? ('jpeg' as const);
       const captureOptions = {
-        format: payload.format ?? ('jpeg' as const),
+        format,
         ...(typeof payload.quality === 'number' ? { quality: payload.quality } : {}),
       };
-      const dataUrl =
+      const rawDataUrl =
         typeof payload.windowId === 'number' && payload.windowId > 0
           ? await api.tabs.captureVisibleTab(payload.windowId, captureOptions)
           : await api.tabs.captureVisibleTab(captureOptions);
+      const dataUrl = await this.downscaleCapturedImage(rawDataUrl, format, payload.quality);
       this.pulse(SignalType.CAPTURED_VISIBLE, {
         dataUrl,
         ...(typeof payload.windowId === 'number' ? { windowId: payload.windowId } : {}),

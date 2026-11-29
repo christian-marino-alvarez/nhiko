@@ -123,7 +123,16 @@ export function pageClickScript(args: PageClickScriptArgs): ClickedResult {
     return sel;
   };
 
-  const rawSelector = args.selector.trim();
+  const unescapedSelector = args.selector
+    .trim()
+    .replace(/\\+"/g, '"')
+    .replace(/\\+'/g, "'");
+  const nhikoIdMatch = unescapedSelector.match(
+    /^\[?\s*data-nhiko-id\s*=\s*["']?([A-Za-z0-9_-]+)["']?\s*\]?$/i,
+  );
+  const rawSelector = nhikoIdMatch
+    ? `[data-nhiko-id="${nhikoIdMatch[1]}"]`
+    : unescapedSelector;
   const hasTextFallbackMatch = !args.text.trim()
     ? rawSelector.match(/:(?:has-text|contains)\(\s*["']([^"']+)["']\s*\)/i)
     : null;
@@ -1789,15 +1798,72 @@ export function extractPageMapScript(): PageMap {
     stale.removeAttribute('data-nhiko-id');
   }
 
+  const normalizeInputProbe = (raw: string): string =>
+    raw
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+
+  const priorityHousingFilterInputPattern =
+    /\b(obra nueva|nueva construccion|new build|habitacion|habitaciones|dormitorio|dormitorios|bano|banos|precio|min|max|terraza|garaje|aparcamiento|ascensor|piscina|trastero|aire acondicionado|exterior|amueblado|buen estado|a reformar|ordenar|superficie|tamano|pisos|aticos|duplex|casas|chalets|bedrooms?|bathrooms?|price|terrace|garage|elevator|pool)\b/i;
+
+  const lowPriorityOccupancyFilterPattern =
+    /\b(nuda propiedad|ocupada|okupa|ilegalmente|alquilada|con inquilinos|sin posesion|subasta|restricciones|de banco|inmobiliaria|particular)\b/i;
+
+  const contactInputPenaltyPattern =
+    /\b(email|e-mail|correo|telefono|phone|movil|nombre|apellidos|mensaje|comentario|password|contrasena|newsletter|alerta|alertas|cookies?|privacidad|condiciones|recomendaciones)\b/i;
+
+  const scoreInputCandidate = (
+    described: ReturnType<typeof describeInput>,
+  ): number => {
+    const probe = normalizeInputProbe(
+      [described.label, described.placeholder, described.name, described.id]
+        .filter(Boolean)
+        .join(' '),
+    );
+    let score = described.visible ? 100 : -200;
+    if (described.visible) {
+      if (/\b(obra nueva|nueva construccion|new build)\b/i.test(probe)) {
+        score += 160;
+      } else if (priorityHousingFilterInputPattern.test(probe)) {
+        score += 110;
+      }
+      if (lowPriorityOccupancyFilterPattern.test(probe)) {
+        score -= 70;
+      }
+      if (
+        described.type === 'email' ||
+        described.type === 'tel' ||
+        described.type === 'password' ||
+        contactInputPenaltyPattern.test(probe)
+      ) {
+        score -= 100;
+      }
+    }
+    return score;
+  };
+
   let inputCounter = 0;
   const inputs = Array.from(
     document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
       'input:not([type="hidden"]), textarea, select',
     ),
   )
-    .slice(0, 35)
-    .map((control) => {
+    .slice(0, 120)
+    .map((control, domIndex) => {
       const described = describeInput(control);
+      return {
+        control,
+        described,
+        score: scoreInputCandidate(described),
+        domIndex,
+      };
+    })
+    .sort((a, b) => b.score - a.score || a.domIndex - b.domIndex)
+    .slice(0, 35)
+    .map(({ control, described }) => {
       let tagged = described;
       if (described.visible) {
         inputCounter += 1;
@@ -1869,6 +1935,9 @@ export function extractPageMapScript(): PageMap {
   const galleryContainerSelector =
     '[class*="gallery" i], [id*="gallery" i], [class*="lightbox" i], [id*="lightbox" i], [class*="multimedia" i], [id*="multimedia" i], [class*="carousel" i], [class*="slider" i], [class*="swiper" i], [class*="viewer" i], [class*="photo" i], [id*="photo" i]';
 
+  const galleryStepLabelPattern =
+    /\b(siguiente(?:\s+foto|\s+imagen)?|foto\s+anterior|imagen\s+anterior|next(?:\s+photo|\s+image|\s+slide)?|prev(?:ious)?(?:\s+photo|\s+image|\s+slide)?|salir\s+de\s+pantalla\s+completa|exit\s+fullscreen)\b/i;
+
   const galleryNavLabelPattern =
     /\b(siguiente(?:\s+foto|\s+imagen)?|foto\s+anterior|imagen\s+anterior|anterior|next(?:\s+photo|\s+image|\s+slide)?|prev(?:ious)?(?:\s+photo|\s+image|\s+slide)?|\d+\s*fotos?|fotos?|planos?|floor\s*plans?|galeria|gallery|virtual\s*tour|video)\b/i;
 
@@ -1879,13 +1948,21 @@ export function extractPageMapScript(): PageMap {
     /\b(prev(?:ious)?|anterior|arrow[-_]?left|chevron[-_]?left|left[-_]?arrow|slide[-_]?prev|carousel[-_]?prev|gallery[-_]?prev|swiper[-_]?button[-_]?prev|slick[-_]?prev|icon[-_]?arrow[-_]?left|atras)\b/i;
 
   const modalOverlaySelector =
-    '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open], [class*="modal" i], [id*="modal" i], [class*="popup" i], [class*="dialog" i], [class*="overlay" i], [id*="didomi" i], [class*="cookie" i]';
+    '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open], [class*="modal" i], [id*="modal" i], [class*="popup" i], [class*="dialog" i], [id*="didomi" i], [class*="cookie" i]';
 
   const modalCloseLabelPattern =
-    /^(x|×|✕|✖|cerrar|cerrar modal|cerrar ventana|close|dismiss|ocultar|aceptar|aceptar todo|aceptar y cerrar|rechazar|rechazar todo|solo necesarias|no gracias|ahora no|continuar sin aceptar|saltar|entendido|ok)$/i;
+    /^(x|×|✕|✖|cerrar|cerrar modal|cerrar ventana|salir de pantalla completa|exit fullscreen|cancelar|no descartar|deshacer|close|dismiss|ocultar|aceptar|aceptar todo|aceptar y cerrar|rechazar|rechazar todo|solo necesarias|no gracias|ahora no|continuar sin aceptar|saltar|entendido|ok)$/i;
 
   const modalCloseAttrPattern =
     /\b(close|cerrar|dismiss|modal[-_]?close|popup[-_]?close|btn[-_]?close|icon[-_]?close|didomi[-_]?notice[-_]?(?:agree|disagree))\b/i;
+
+  const isInPhotoView =
+    /\/(?:fotos?|imagenes?|photos?|images?|multimedia)\/\d+/i.test(window.location.pathname) ||
+    Boolean(
+      document.querySelector(
+        '[aria-label*="Salir de pantalla completa" i], [aria-label*="Next Slide" i], [aria-label*="Previous Slide" i]',
+      ),
+    );
 
   const scoreContentButton = (el: HTMLElement, text: string): number => {
     const norm = normalizeButtonText(text);
@@ -1909,33 +1986,38 @@ export function extractPageMapScript(): PageMap {
     const isExpander =
       expanderLabelPattern.test(norm) || el.hasAttribute('aria-expanded') || el.tagName === 'SUMMARY';
     const isFilterControl = filterControlPattern.test(norm);
-    const isGalleryNav =
-      galleryNavLabelPattern.test(norm) ||
+    const isGalleryStep =
+      galleryStepLabelPattern.test(norm) ||
       galleryNextAttrPattern.test(attrProbe) ||
       galleryPrevAttrPattern.test(attrProbe);
+    const isGalleryNav = galleryNavLabelPattern.test(norm) || isGalleryStep;
     const isSecondaryAction = secondaryActionPattern.test(norm);
 
-    if (inModal) {
+    if (inModal && isModalClose) {
+      score += 220;
+    } else if (isGalleryStep && isInPhotoView && !inChrome) {
+      score += 175;
+    } else if (isGalleryStep && inGallery && !inChrome) {
+      score += 50;
+    } else if (inModal) {
       score += 95;
-      if (isModalClose) {
-        score += 45;
-      } else if (isGalleryNav) {
-        score += 40;
+      if (isGalleryNav) {
+        score += isInPhotoView ? 15 : 40;
       }
     } else if (inGallery && !inChrome) {
-      score += 40;
+      score += isInPhotoView ? 20 : 35;
     }
     if (inChrome && !inModal) {
       score -= 80;
     }
-    if (inMain && !inChrome) {
+    if (inMain && !inChrome && !(inModal && isModalClose)) {
       score += 30;
     }
     if (isExpander && !inChrome) {
       score += 55;
     }
-    if (isGalleryNav && !inChrome && !inModal) {
-      score += 50;
+    if (isGalleryNav && !isGalleryStep && !inChrome && !inModal) {
+      score += isInPhotoView ? 15 : 45;
     }
     if (isFilterControl && !inChrome) {
       score += 25;

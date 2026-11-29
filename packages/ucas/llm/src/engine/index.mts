@@ -567,6 +567,7 @@ export class LlmUca extends Uca<LlmBody> {
       .replace(/<directive>[\s\S]*?<\/directive>/gi, '')
       .replace(/<context>[\s\S]*?<\/context>/gi, '')
       .replace(/<requirements_updated>[\s\S]*?<\/requirements_updated>/gi, '')
+      .replace(/^Links:[^\n]*$/gim, '')
       .replace(
         /\[NAVIGATION_SESSION_UPDATE\]:\s*(\{[^\n]*\})/g,
         (_match, jsonText: string) => {
@@ -723,6 +724,8 @@ export class LlmUca extends Uca<LlmBody> {
     }
 
     const isGeminiReady = driver === LlmDriver.GEMINI && Boolean(this.body?.firebaseReady);
+    const switchingAwayFromActiveFirebase =
+      driver !== LlmDriver.GEMINI && Boolean(this.body?.pendingFirebaseOperation);
     this.updateDisposition({
       provider,
       driver,
@@ -736,6 +739,14 @@ export class LlmUca extends Uca<LlmBody> {
       temperature: payload?.temperature ?? this.body?.temperature,
       topK: payload?.topK ?? this.body?.topK,
       thinkingLevel: payload?.thinkingLevel ?? this.body?.thinkingLevel,
+      ...(switchingAwayFromActiveFirebase
+        ? {
+            resolvedDriver: driver,
+            resolvedProvider: provider,
+            pendingFirebaseOperation: null,
+            firebaseCancelExecutionId: (this.body?.firebaseCancelExecutionId ?? 0) + 1,
+          }
+        : {}),
       ...(isGeminiReady ? { hasActiveSession: true } : {}),
       status: isGeminiReady ? LlmStatus.READY : LlmStatus.AVAILABLE,
     });
@@ -1233,6 +1244,12 @@ export class LlmUca extends Uca<LlmBody> {
       status: LlmStatus.STREAMING,
     };
 
+    const abortStaleFirebasePatch: Partial<LlmBody> = this.body?.pendingFirebaseOperation
+      ? {
+          firebaseCancelExecutionId: (this.body?.firebaseCancelExecutionId ?? 0) + 1,
+        }
+      : {};
+
     let patch: Partial<LlmBody>;
     if (isGemini) {
       const nextFirebaseStreamId = (this.body?.firebaseStreamExecutionId ?? 0) + 1;
@@ -1262,6 +1279,7 @@ export class LlmUca extends Uca<LlmBody> {
 
       patch = {
         ...basePatch,
+        ...abortStaleFirebasePatch,
         pendingFirebaseOperation: null,
         pendingStreamPrompt: prompt,
         ...(needsSession
@@ -1279,6 +1297,7 @@ export class LlmUca extends Uca<LlmBody> {
       const queuedAppends = payload?.useFreshClone ? [] : (this.body?.pendingAppends ?? []);
       patch = {
         ...basePatch,
+        ...abortStaleFirebasePatch,
         pendingFirebaseOperation: null,
         ...(queuedAppends.length > 0
           ? {
@@ -1825,7 +1844,18 @@ export class LlmUca extends Uca<LlmBody> {
 
   private handleFirebaseAiStreamed(signal: Signal): void {
     const payload = signal.value as FirebaseAiStreamedResult | undefined;
-    this.pipeIncomingStreamToTransformer(payload?.stream, 'Firebase AI', true);
+    const isStaleFirebaseStream =
+      !this.body?.pendingFirebaseOperation && this.body?.driver !== LlmDriver.GEMINI;
+    if (isStaleFirebaseStream) {
+      if (payload?.stream && typeof payload.stream.cancel === 'function') {
+        void payload.stream.cancel('Stale Firebase AI stream after driver switch').catch(() => undefined);
+      }
+      console.info(
+        `[LlmUca][${this.resolveOwnerTag()}] ℹ️ Ignorando stream tardío de Firebase AI tras cambio de driver.`,
+      );
+    } else {
+      this.pipeIncomingStreamToTransformer(payload?.stream, 'Firebase AI', true);
+    }
   }
 
   private handleFirebaseAiError(signal: Signal): void {
@@ -1843,9 +1873,18 @@ export class LlmUca extends Uca<LlmBody> {
       operation === FirebaseAiSignalType.CHECK_AVAILABILITY;
     const isInferError = operation === 'infer' || operation === FirebaseAiSignalType.INFER;
     const isStreamError = operation === 'stream' || operation === FirebaseAiSignalType.STREAM;
+    const isStaleFirebaseRuntimeError =
+      !isConfigureError &&
+      !this.body?.pendingFirebaseOperation &&
+      this.body?.driver !== LlmDriver.GEMINI;
 
-    let patch: Partial<LlmBody>;
-    if (isConfigureError) {
+    let patch: Partial<LlmBody> | null = null;
+    if (isStaleFirebaseRuntimeError) {
+      console.info(
+        `[LlmUca][${this.resolveOwnerTag()}] ℹ️ Ignorando error tardío de Firebase AI (${operation}) tras cambio de driver:`,
+        payload?.message ?? 'unknown',
+      );
+    } else if (isConfigureError) {
       const promptApiUnavailable = promptApiStatus === 'no';
       const blockingConfigureError =
         policy === LlmRoutingPolicy.REMOTE_ONLY || promptApiUnavailable;
@@ -1934,7 +1973,9 @@ export class LlmUca extends Uca<LlmBody> {
       };
     }
 
-    this.updateDisposition(patch);
+    if (patch) {
+      this.updateDisposition(patch);
+    }
   }
 
   // --- Encadenamiento Causal Reactivo (1 Handler = 1 Pulso con decoradores) ---

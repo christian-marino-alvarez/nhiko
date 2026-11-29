@@ -193,6 +193,7 @@ export const pageMapSchema = z.object({
   buttons: z.array(pageMapButtonItemSchema),
   links: z.array(pageMapLinkItemSchema),
   images: z.array(pageMapImageItemSchema),
+  screenshotDataUrl: z.string().optional(),
   timestamp: z.number(),
 });
 

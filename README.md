@@ -134,7 +134,7 @@ npx tsc --noEmit
 npm run build
 ```
 
-`npm run build` runs the strict 14-rule UCA architectural linter (`node scripts/check-uca.mjs --strict-all`) across all `.mts` files and bundles the Chrome extension into `dist/`.
+`npm run build` runs the strict 14-rule UCA architectural linter (`node scripts/check-uca.mjs --strict-all`) across all `.mts` files, bundles the Chrome extension into `dist/`, and automatically packages a loadable production archive at `nhiko-v1.0.0.zip` (with `manifest.json` at the root and sourcemaps excluded).
 
 ### 4. Load the Extension in Chrome
 

@@ -12,6 +12,10 @@ export const NAVIGATION_DEFAULT_LANGUAGE = 'es';
 export const NAVIGATION_CANCEL_SENTINEL = 'cancel';
 export const MAX_NAVIGATION_INSPECTION_STEPS = 1;
 export const MAX_CANCELLED_CALL_IDS = 16;
+export const NAVIGATION_CAPTURE_QUALITY = 60;
+export const NAVIGATION_CAPTURE_MIN_INTERVAL_MS = 1200;
+export const NAVIGATION_SUBVIEW_PATH_SUFFIX_PATTERN =
+  /\/(?:fotos?|imagenes?|photos?|images?|planos?|floorplans?|multimedia|galeria|gallery|mapa|map)(?:\/\d+)?\/?$/i;
 
 export const DEFAULT_SEARCH_ENGINE_BASE_URL = 'https://www.google.com/search?q=';
 
@@ -62,6 +66,7 @@ export const NAVIGATION_TOOL_NAMES = [
   'get_windows',
   'get_current_window',
   'get_navigation_history',
+  'capture_screen',
   'search',
   'navigate',
   'open_tab',
@@ -83,6 +88,7 @@ export const NAVIGATION_INSPECTION_TOOL_NAMES = [
   'get_windows',
   'get_current_window',
   'get_navigation_history',
+  'capture_screen',
 ] as const;
 
 export const NAVIGATION_INTERNAL_CALL_NAMES = {
@@ -140,6 +146,7 @@ export const NAVIGATION_ACTION_SUMMARY_LABELS: Record<
     getTabsTemplate: string;
     getWindowsTemplate: string;
     getHistoryTemplate: string;
+    captureScreen: string;
     closeTab: string;
     focusTab: string;
     closeWindow: string;
@@ -151,6 +158,7 @@ export const NAVIGATION_ACTION_SUMMARY_LABELS: Record<
     getTabsTemplate: 'Pestañas web abiertas consultadas en vivo ({count} activas).',
     getWindowsTemplate: 'Ventanas normales de Chrome consultadas en vivo ({count} activas).',
     getHistoryTemplate: 'Historial contextual de navegación recuperado ({count} visitas).',
+    captureScreen: 'Captura visual de la pantalla activa obtenida.',
     closeTab: 'Pestaña cerrada según tu petición.',
     focusTab: 'Foco cambiado a la pestaña solicitada.',
     closeWindow: 'Ventana cerrada según tu petición.',
@@ -161,6 +169,7 @@ export const NAVIGATION_ACTION_SUMMARY_LABELS: Record<
     getTabsTemplate: 'Open web tabs queried live ({count} active).',
     getWindowsTemplate: 'Open normal Chrome windows queried live ({count} active).',
     getHistoryTemplate: 'Contextual navigation history retrieved ({count} visits).',
+    captureScreen: 'Live screenshot of the visible browser page captured.',
     closeTab: 'Requested browser tab closed.',
     focusTab: 'Switched focus to requested tab.',
     closeWindow: 'Requested browser window closed.',
@@ -241,6 +250,23 @@ export const DEFAULT_NAVIGATION_TOOLS = {
           limit: {
             type: 'integer',
             description: 'Optional maximum number of most recent history entries to return.',
+          },
+        },
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: true },
+    },
+    {
+      name: 'capture_screen',
+      description:
+        'Capture a live screenshot of the visible browser page, photo, floor plan, map, or modal for multimodal visual analysis.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          focus: {
+            type: 'string',
+            description:
+              'Optional visual question or detail requested by the user such as layout, finishes, light, floor plan, or visible dialog.',
           },
         },
         additionalProperties: false,
@@ -541,6 +567,23 @@ export const DEFAULT_NAVIGATION_TOOLS = {
           limit: {
             type: 'integer',
             description: 'Optional maximum number of most recent history entries to return.',
+          },
+        },
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: true },
+    },
+    {
+      name: 'capture_screen',
+      description:
+        'Capture a live screenshot of the visible browser page, photo, floor plan, map, or modal for multimodal visual analysis.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          focus: {
+            type: 'string',
+            description:
+              'Optional visual question or detail requested by the user such as layout, finishes, light, floor plan, or visible dialog.',
           },
         },
         additionalProperties: false,
