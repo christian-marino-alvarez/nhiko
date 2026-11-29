@@ -578,8 +578,9 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     const hasActivePage = Boolean(activeTurn.activePageTitle?.trim() && this.body?.pageMap);
     const hasTrackedTab = this.hasTrackedNavigationTab(activeTurn);
     const isSerp = isBrainSerpUrl(this.body?.pageMap?.url);
+    const usePortalFollowup = Boolean(isFollowup && !isSerp && this.hasPortalFilterControls());
     const tools = isFollowup
-      ? resolveBrainFollowupToolDescriptors(activeTurn.language)
+      ? resolveBrainFollowupToolDescriptors(activeTurn.language, usePortalFollowup)
       : resolveBrainToolDescriptors(activeTurn.language, hasActivePage, hasTrackedTab, isSerp);
     const authorizedNames = new Set(tools.map((tool) => tool.name));
     const plannedActions = parseBrainPlannedActions(rawText, authorizedNames);
@@ -800,6 +801,13 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     };
   }
 
+  private hasPortalFilterControls(): boolean {
+    const map = this.body?.pageMap;
+    const isPortalHttp = Boolean(map?.url && /^https?:\/\//i.test(map.url) && !isBrainSerpUrl(map.url));
+    const controls = isPortalHttp && map ? extractCompactPageControls(map) : null;
+    return Boolean(controls?.filters && controls.filters.length > 0);
+  }
+
   private shouldRunNavigationFollowup(
     tool: string,
     isSkipped: boolean,
@@ -815,12 +823,15 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     const hasNavigatedYet = this.hasExploreNavigated(activeTurn);
     const isOnSerp = isBrainSerpUrl(this.body?.pageMap?.url);
     const canTriggerInitialSearch = !hasNavigatedYet && !isSkipped;
+    const canTriggerPortalFilter = Boolean(
+      hasNavigatedYet && !isOnSerp && !isSkipped && this.hasPortalFilterControls(),
+    );
     return Boolean(
       tool === 'save_requirements' &&
         remainingCount === 0 &&
         activeTurn &&
         !this.body?.turnPlanFollowupDone &&
-        (canTriggerInitialSearch || isOnSerp) &&
+        (canTriggerInitialSearch || isOnSerp || canTriggerPortalFilter) &&
         hasZoneInRequirements,
     );
   }
@@ -925,7 +936,7 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
             ? this.buildDispatcherCompletedResultPatch(completed, completed.tool)
             : {}),
         };
-      } else if (activeTurn?.reasoning && !isSkipped) {
+      } else if (activeTurn?.reasoning && !isSkipped && completed.tool !== 'page_click') {
         patch = {
           activeAction: null,
           ...requirementsPatch,
@@ -933,7 +944,7 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
         };
       } else {
         patch = {
-          ...this.buildAdvanceNextWorkPatch(),
+          ...this.buildAdvanceNextWorkPatch(effectiveRequirements ?? null),
           ...requirementsPatch,
           ...this.buildDispatcherCompletedResultPatch(completed, BRAIN_EVALUATE_TURN_PURPOSE),
         };
@@ -1274,13 +1285,15 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     requirements: Record<string, unknown> | null,
   ): Partial<BrainBody> {
     const lang = turn.language?.trim() || this.body?.language || BRAIN_DEFAULT_LANGUAGE;
-    const tools = resolveBrainFollowupToolDescriptors(lang);
-    const systemInstruction = buildBrainFollowupSystemInstruction(tools);
+    const isOnSerp = isBrainSerpUrl(this.body?.pageMap?.url);
+    const usePortalFollowup = Boolean(!isOnSerp && this.hasPortalFilterControls());
+    const tools = resolveBrainFollowupToolDescriptors(lang, usePortalFollowup);
+    const systemInstruction = buildBrainFollowupSystemInstruction(tools, usePortalFollowup);
     const prompt = buildBrainTurnPrompt({
       turn,
       requirements: requirements ?? turn.requirements ?? this.body?.latestRequirements,
       navigationSession: this.body?.navigationSession,
-      pageMap: null,
+      pageMap: usePortalFollowup ? this.body?.pageMap : null,
       recentDialogs: this.body?.recentDialogs,
       hasNavigated: this.hasExploreNavigated(turn),
     });
@@ -1288,6 +1301,7 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     console.info(
       `[OffscreenBrain] 🔁 turn_plan_followup (${JSON.stringify({
         turnId: turn.turnId,
+        portalFilter: usePortalFollowup,
         toolsCount: tools.length,
       })})\n[OffscreenBrain] 📝 prompt:\n${prompt}`,
     );
@@ -1356,7 +1370,10 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     return patch;
   }
 
-  private buildAutoPageSummaryPatch(map: PageMap): Partial<BrainBody> {
+  private buildAutoPageSummaryPatch(
+    map: PageMap,
+    requirementsOverride?: Record<string, unknown> | null,
+  ): Partial<BrainBody> {
     const pageKey = `${map.tabId ?? ''}|${map.url}|${map.title}`;
     const urlPageKey = `${map.url}|${map.title}`;
     const recentKeys = this.body?.recentAutoSummarizedPageKeys ?? [];
@@ -1366,7 +1383,7 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     const lang = this.body?.language || BRAIN_DEFAULT_LANGUAGE;
     const controls = extractCompactPageControls(map);
     const prompt = buildBrainAutoPageSummaryPrompt(map, lang, {
-      requirements: this.body?.latestRequirements,
+      requirements: requirementsOverride ?? this.body?.latestRequirements,
       lastAssistantSpeech: this.body?.lastAssistantSpeech,
       lastUserMessage: this.body?.lastUserMessage,
       recentDialogs: this.body?.recentDialogs,
@@ -1496,7 +1513,9 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     };
   }
 
-  private buildAdvanceNextWorkPatch(): Partial<BrainBody> {
+  private buildAdvanceNextWorkPatch(
+    requirementsOverride?: Record<string, unknown> | null,
+  ): Partial<BrainBody> {
     const remainingActions = [...(this.body?.pendingActions ?? [])];
     const activeTurn = this.body?.activeTurn;
     const turnQueue = [...(this.body?.pendingTurnQueue ?? [])];
@@ -1521,7 +1540,7 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
         activeAction: null,
         pendingActions: [],
         pendingTurnQueue: [],
-        ...this.buildAutoPageSummaryPatch(this.body.pendingAutoPageMap),
+        ...this.buildAutoPageSummaryPatch(this.body.pendingAutoPageMap, requirementsOverride),
       };
     } else {
       patch = {

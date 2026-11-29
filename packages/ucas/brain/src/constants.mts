@@ -96,6 +96,14 @@ export const BRAIN_FOLLOWUP_NAVIGATION_TOOL_NAMES = [
   'open_tab',
 ] as const;
 
+export const BRAIN_FOLLOWUP_PORTAL_TOOL_NAMES = [
+  'page_click',
+  'page_fill_field',
+  'page_select_dropdown',
+  'search',
+  'navigate',
+] as const;
+
 export const BRAIN_ACTIVE_NAVIGATION_TOOL_NAMES = [
   'search',
   'navigate',

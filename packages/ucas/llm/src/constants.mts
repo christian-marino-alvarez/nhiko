@@ -76,7 +76,7 @@ export const LLM_INTENT_PARAMETER_PROFILES: Readonly<Record<LlmIntent, LlmIntent
   [LlmIntent.REASONING]: {
     temperature: 0.2,
     topK: 16,
-    thinkingLevel: LlmThinkingLevel.MEDIUM,
+    thinkingLevel: LlmThinkingLevel.LOW,
     maxTokens: 1024,
   },
   [LlmIntent.CONVERSATIONAL]: {

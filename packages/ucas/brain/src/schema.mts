@@ -33,6 +33,7 @@ import {
   BRAIN_DEFAULT_LANGUAGE,
   BRAIN_ENUMS,
   BRAIN_FOLLOWUP_NAVIGATION_TOOL_NAMES,
+  BRAIN_FOLLOWUP_PORTAL_TOOL_NAMES,
   BRAIN_INITIAL_NAVIGATION_TOOL_NAMES,
   BRAIN_NAVIGATION_TOOL_NAMES,
   BRAIN_NOOP_TOOL_NAME,
@@ -152,7 +153,7 @@ export const brainRulesSchema = z
     rules: z
       .string()
       .describe(
-        '1. Parallel native function calls: emit MULTIPLE tool calls in the SAME response whenever the turn needs both persistence and browser/page action; never stop after save_requirements alone when the turn also requires search, navigate, or page_click. 2. Alignment with assistantSpeech and user intent: when assistantSpeech explicitly commits to starting a search, opening a portal or listing, clicking, filtering, or inspecting now, emit the matching tool call (alongside save_requirements if new preferences were also stated); conversely, when userMessage is a question about what zones or options exist in current results (remember spoken transcripts omit question marks) or garbled/off-topic speech AND assistantSpeech did NOT commit to searching or clicking, call "none" (or page_read_text only if missing from recentDialogs). 3. Zero search-vs-click conflicts and strict confirmation grounding: ONLY treat a turn as confirming previousAssistantQuestion when userMessage itself expresses explicit agreement or names a target from pageMap.links — NEVER infer confirmation from assistantSpeech starting with an affirmative word or from unrelated utterances; when clicking a target listed in pageMap.links, ALWAYS call page_click using its exact selector and text and NEVER call search or navigate for that target. 4. Browser navigation: call search (combining housing goal, building type, zone, and key criteria) whenever hasNavigated is false and userMessage or requirements provide a zone and housing goal, whenever userMessage commands a new or broader web search or changes zones/criteria for a new search, whenever userMessage rejects previously mentioned zones or options and asks to explore other neighborhoods or alternatives (construct a query targeting other neighborhoods in the city, or call page_click on a distinct matching link from pageMap.links), whenever userMessage adds or refines housing criteria while on a search-engine results page with no in-page housing filters, or when userMessage explicitly confirms a prior search offer; NEVER call search or navigate when userMessage asks to stay on or filter inside a real-estate portal that exposes matching controls, or merely asks about existing results. 5. In-page interaction: when activePageTitle exists and details are absent from recentDialogs, call page_read_text or page_list_links; match spoken click/expand requests (allowing ASR phonetic slips) to pageMap.buttons or pageMap.links using exact selectors without inventing CSS; if a filter lacks a control in pageMap.inputs/buttons, open a matching pageMap.links item or call "none". 6. Persistence grounding: for save_requirements extract ONLY new or updated personal preferences actively declared by the user in userMessage; NEVER call save_requirements on pure confirmations, when userMessage questions attributes of listings currently shown, or redundantly with only an already-saved city when the user rejects sub-zones and asks to search other areas (proceed directly with search or page_click instead); map upper-bound budget to maxPrice and lower-bound budget to minPrice, keep canonical English enums, set replace: true only when replacing previously saved list fields with a new set (existing scalar criteria are preserved), and never store declining replies in mustHave, dealBreakers, or lifestyleNotes. For save_property include pageMap.url and optional rating 1..5; call open_saved_properties or close_saved_properties when asked or confirmed.',
+        '1. Parallel calls: emit MULTIPLE tool calls together whenever persistence and browser/page action are both needed; never stop after save_requirements alone when search, navigate, or portal filter controls in pageMap.inputs also apply. 2. Intent alignment: when assistantSpeech commits to searching, opening, clicking, filtering, or inspecting now, emit the matching tool call (plus save_requirements if new preferences were stated); when userMessage asks which portal/option you recommend, asks about current results (spoken transcripts omit question marks), or is off-topic AND assistantSpeech did NOT commit to opening or clicking now, call "none" (or page_read_text if missing from recentDialogs) — NEVER click links on pure recommendation questions. 3. Click vs search & confirmations: ONLY treat a turn as confirming previousAssistantQuestion when userMessage explicitly agrees or names a pageMap.links target — NEVER infer confirmation from assistantSpeech; when clicking a pageMap.links item, ALWAYS use page_click with its exact selector/text, never search or navigate. 4. Browser navigation: call search (combining goal, buildingType, zone, and key criteria) when hasNavigated is false with zone+goal, when userMessage commands a new/broader search or rejects zones/options asking for alternatives (query other neighborhoods or page_click a distinct pageMap.links match), when refining criteria on a search-engine results page without housing filters, or on explicit confirmation of a search offer; NEVER call search/navigate when staying on a portal exposing filter controls or merely asking about existing results. 5. In-page interaction: call page_read_text/page_list_links when activePageTitle details are absent from recentDialogs; match spoken click/filter/expand requests (allowing ASR slips) to exact selectors in pageMap.inputs/buttons/links without inventing CSS; when user states criteria on a portal with matching pageMap.inputs controls, click/fill them alongside save_requirements; if no control matches, open a matching pageMap.links item or call "none". 6. Persistence: save_requirements extracts ONLY newly declared user preferences — NEVER on pure confirmations, listing questions, or redundant city-only saves when rejecting sub-zones; map budget ceiling to maxPrice, floor to minPrice, keep English enums, set replace: true only when replacing list fields (scalars preserved), and never store declines in mustHave/dealBreakers/lifestyleNotes. For save_property include pageMap.url and optional rating 1..5; call open_saved_properties or close_saved_properties when asked or confirmed.',
       ),
     grounding: z
       .string()
@@ -186,6 +187,26 @@ export const brainFollowupRulesSchema = z
       ),
   })
   .describe('Post-persistence navigation follow-up contract.');
+
+export const brainPortalFollowupRulesSchema = z
+  .object({
+    role: z
+      .string()
+      .describe(
+        'Unified Sistema 2 portal filter follow-up step executed immediately after saving updated housing criteria on an active real-estate portal.',
+      ),
+    objective: z
+      .string()
+      .describe(
+        'Invoke matching page_click, page_fill_field, or page_select_dropdown calls (in parallel up to 3 controls) using exact selectors from pageMap.inputs or pageMap.buttons to apply the newly stated criteria from userMessage and requirements whenever the user or assistantSpeech called for filtering this portal; call search only if the user explicitly requested a fresh web search outside this portal; otherwise invoke literal "none" with {}.',
+      ),
+    limits: z
+      .string()
+      .describe(
+        'Authorized portal filter and navigation tools only. Use exact selectors present in pageMap without fabricating CSS selectors or clicking unrelated controls.',
+      ),
+  })
+  .describe('Post-persistence portal filter follow-up contract.');
 
 export const brainInputSchema = z
   .object({
@@ -329,7 +350,7 @@ export function buildBrainPageAnalysisSystemInstruction(language?: string): stri
       grounding: z
         .string()
         .describe(
-          'Cite ONLY concrete zones, promotions, bedrooms, sizes, taxes, delivery status, features, prices, and controls explicitly present in visibleText or toolData; NEVER invent figures or copy unstated attributes from userRequirements. On multi-listing search pages, note the lowest entry price alongside a standout higher option when both appear, and mention extra taxes when explicitly listed. When visible matching units clearly exceed userRequirements maxPrice, flag the budget gap candidly in one brief clause. Strip promotional marketing adjectives from listing descriptions and give one brief, honest advisor take on a real trade-off or standout detail visible here.',
+          'Cite ONLY concrete zones, promotions, bedrooms, sizes, taxes, delivery status, features, prices, and controls explicitly present in visibleText or toolData; NEVER invent figures, copy unstated attributes from userRequirements, or alter leading digits when converting numeric prices from visibleText into spoken words (every spoken price MUST match its exact numeric counterpart in facts). On multi-listing search pages, note the lowest entry price alongside a standout higher option when both appear, and mention extra taxes when explicitly listed. When visible matching units clearly exceed userRequirements maxPrice, flag the budget gap candidly in one brief clause. Strip promotional marketing adjectives from listing descriptions and give one brief, honest advisor take on a real trade-off or standout detail visible here.',
         ),
       continuity: z
         .string()
@@ -435,6 +456,11 @@ const BRAIN_FOLLOWUP_RULES_PROMPT_BLOCK: string = formatZodSchemaDescriptionsFor
   'BRAIN_FOLLOWUP_RULES',
 );
 
+const BRAIN_PORTAL_FOLLOWUP_RULES_PROMPT_BLOCK: string = formatZodSchemaDescriptionsForPrompt(
+  brainPortalFollowupRulesSchema,
+  'BRAIN_PORTAL_FOLLOWUP_RULES',
+);
+
 const BRAIN_INPUT_PROMPT_BLOCK: string = formatZodSchemaDescriptionsForPrompt(
   brainInputSchema,
   'BRAIN_INPUT_SCHEMA',
@@ -450,6 +476,7 @@ const NAV_TOOL_SET = new Set<string>(BRAIN_NAVIGATION_TOOL_NAMES);
 const INITIAL_NAV_TOOL_SET = new Set<string>(BRAIN_INITIAL_NAVIGATION_TOOL_NAMES);
 const ACTIVE_NAV_TOOL_SET = new Set<string>(BRAIN_ACTIVE_NAVIGATION_TOOL_NAMES);
 const FOLLOWUP_NAV_TOOL_SET = new Set<string>(BRAIN_FOLLOWUP_NAVIGATION_TOOL_NAMES);
+const FOLLOWUP_PORTAL_TOOL_SET = new Set<string>(BRAIN_FOLLOWUP_PORTAL_TOOL_NAMES);
 const SERP_PAGE_TOOL_SET = new Set<string>(BRAIN_SERP_PAGE_TOOL_NAMES);
 const ACTIVE_PAGE_TOOL_SET = new Set<string>(BRAIN_ACTIVE_PAGE_TOOL_NAMES);
 const READ_ANALYSIS_TOOL_SET = new Set<string>(BRAIN_READ_ANALYSIS_TOOLS);
@@ -534,24 +561,51 @@ export function resolveBrainToolDescriptors(
   ];
 }
 
-export function resolveBrainFollowupToolDescriptors(language?: string): Array<{
+export function resolveBrainFollowupToolDescriptors(
+  language?: string,
+  includePortalFilterTools: boolean = false,
+): Array<{
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
 }> {
-  const navTools = resolveNavigationToolDescriptors(language).filter((tool) =>
-    FOLLOWUP_NAV_TOOL_SET.has(tool.name),
-  );
   const noopTool = {
     name: BRAIN_NOOP_TOOL_NAME,
-    description: 'Select when no web search or page opening is requested right now.',
+    description: includePortalFilterTools
+      ? 'Select when no portal filter control or search action applies right now.'
+      : 'Select when no web search or page opening is requested right now.',
     inputSchema: {
       type: 'object',
       properties: {},
       additionalProperties: false,
     },
   };
-  return [noopTool, ...navTools];
+  let result: Array<{
+    name: string;
+    description: string;
+    inputSchema: Record<string, unknown>;
+  }>;
+
+  if (includePortalFilterTools) {
+    const pageFilterTools = resolveDispatcherTools(language)
+      .filter((tool) => isInteractionPageTool(tool.name) && FOLLOWUP_PORTAL_TOOL_SET.has(tool.name))
+      .map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+      }));
+    const navTools = resolveNavigationToolDescriptors(language).filter((tool) =>
+      FOLLOWUP_PORTAL_TOOL_SET.has(tool.name),
+    );
+    result = [noopTool, ...pageFilterTools, ...navTools];
+  } else {
+    const navTools = resolveNavigationToolDescriptors(language).filter((tool) =>
+      FOLLOWUP_NAV_TOOL_SET.has(tool.name),
+    );
+    result = [noopTool, ...navTools];
+  }
+
+  return result;
 }
 
 const BRAIN_ALL_ENUMS_PROMPT_BLOCK: string = formatEnumsForPrompt({
@@ -577,6 +631,12 @@ const BRAIN_STATIC_FOLLOWUP_SYSTEM_INSTRUCTION: string = [
   BRAIN_INPUT_PROMPT_BLOCK,
 ].join('\n\n');
 
+const BRAIN_STATIC_PORTAL_FOLLOWUP_SYSTEM_INSTRUCTION: string = [
+  BRAIN_PORTAL_FOLLOWUP_RULES_PROMPT_BLOCK,
+  'TOOLS: Invoke matching portal filter functions (or search/navigate) from the attached native functionDeclarations in parallel when needed, or literal "none" with {}.',
+  BRAIN_INPUT_PROMPT_BLOCK,
+].join('\n\n');
+
 export function buildBrainSystemInstruction(
   _tools?: ReadonlyArray<{ name: string; description: string }>,
   _includePageTools?: boolean,
@@ -586,8 +646,11 @@ export function buildBrainSystemInstruction(
 
 export function buildBrainFollowupSystemInstruction(
   _tools?: ReadonlyArray<{ name: string; description: string }>,
+  includePortalFilterTools: boolean = false,
 ): string {
-  return BRAIN_STATIC_FOLLOWUP_SYSTEM_INSTRUCTION;
+  return includePortalFilterTools
+    ? BRAIN_STATIC_PORTAL_FOLLOWUP_SYSTEM_INSTRUCTION
+    : BRAIN_STATIC_FOLLOWUP_SYSTEM_INSTRUCTION;
 }
 
 function sanitizeSummaryLinkText(raw: string): string {
@@ -627,7 +690,7 @@ export function extractCompactPageControls(pageMap: PageMap): {
   const filters: string[] = [];
   if (!isSerp) {
     for (const item of rawInputs) {
-      if (filters.length >= 5) break;
+      if (filters.length >= 10) break;
       const type = typeof item?.type === 'string' ? item.type.trim().toLowerCase() : '';
       if (item?.visible === false || type === 'hidden') continue;
       const label = (

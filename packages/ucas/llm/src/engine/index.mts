@@ -2118,7 +2118,8 @@ export class LlmUca extends Uca<LlmBody> {
     const usesFastModel =
       intent === LlmIntent.TOOLING ||
       intent === LlmIntent.FAST ||
-      intent === LlmIntent.CONVERSATIONAL;
+      intent === LlmIntent.CONVERSATIONAL ||
+      intent === LlmIntent.REASONING;
     const resolved =
       this.body?.model ??
       (usesFastModel

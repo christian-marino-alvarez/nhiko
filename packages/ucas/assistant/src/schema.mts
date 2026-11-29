@@ -30,7 +30,7 @@ export const assistantTurnResponseSchema = z
     reasoning: z
       .boolean()
       .describe(
-        'True ONLY when the user explicitly asks for deep comparison across properties, mortgage or affordability calculation, valuation, or multi-factor analysis; false for greetings, criteria updates, searches, opening links, filtering, or straightforward replies.',
+        'True ONLY when the user explicitly asks for numeric comparison across specific listings, mortgage or affordability math, or price-per-square-meter valuation; false for greetings, general portal comparisons or recommendations, criteria updates, searches, opening links, filtering, or straightforward replies.',
       ),
     speech: z
       .string()
