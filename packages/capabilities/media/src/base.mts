@@ -19,6 +19,8 @@ import {
 } from './schema.mts';
 import { DataType, SignalType } from './types.mts';
 
+const DEVICE_CHANGE_LISTENERS = new WeakMap<Media, () => void>();
+
 export abstract class Media extends Capability<MediaBody> {
   static readonly __ID__: string = 'media';
   static readonly AIM: string =
@@ -101,13 +103,16 @@ export abstract class Media extends Capability<MediaBody> {
     super(id);
   }
 
-  private readonly onDeviceChange = (): void => {
-    this.pulse(SignalType.DEVICE_CHANGED, {});
-  };
-
   protected override onInnervated(): void {
     if (typeof navigator !== 'undefined' && navigator.mediaDevices) {
-      navigator.mediaDevices.addEventListener('devicechange', this.onDeviceChange);
+      let listener = DEVICE_CHANGE_LISTENERS.get(this);
+      if (!listener) {
+        listener = () => {
+          this.pulse(SignalType.DEVICE_CHANGED, {});
+        };
+        DEVICE_CHANGE_LISTENERS.set(this, listener);
+      }
+      navigator.mediaDevices.addEventListener('devicechange', listener);
       if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
         this.queryEnumerateDevices('audio')
           .then((devices) => {
@@ -121,8 +126,9 @@ export abstract class Media extends Capability<MediaBody> {
   }
 
   protected override onDenervated(): void {
-    if (typeof navigator !== 'undefined' && navigator.mediaDevices) {
-      navigator.mediaDevices.removeEventListener('devicechange', this.onDeviceChange);
+    const listener = DEVICE_CHANGE_LISTENERS.get(this);
+    if (listener && typeof navigator !== 'undefined' && navigator.mediaDevices) {
+      navigator.mediaDevices.removeEventListener('devicechange', listener);
     }
   }
 
@@ -284,18 +290,17 @@ export abstract class Media extends Capability<MediaBody> {
   }
 
   protected async queryEnumerateDevices(kindFilter?: 'audio' | 'video' | 'all'): Promise<MediaDevice[]> {
+    let devices: MediaDevice[] = [];
     try {
       const rawDevices = await navigator.mediaDevices.enumerateDevices();
-      return rawDevices
-        .filter((device) => {
-          if (!kindFilter || kindFilter === 'audio') {
-            return device.kind === 'audioinput';
-          }
-          if (kindFilter === 'video') {
-            return device.kind === 'videoinput';
-          }
-          return true;
-        })
+      devices = rawDevices
+        .filter((device) =>
+          !kindFilter || kindFilter === 'audio'
+            ? device.kind === 'audioinput'
+            : kindFilter === 'video'
+              ? device.kind === 'videoinput'
+              : true,
+        )
         .map((device) => ({
           deviceId: device.deviceId,
           kind: device.kind as MediaDevice['kind'],
@@ -304,8 +309,9 @@ export abstract class Media extends Capability<MediaBody> {
           isDefault: device.deviceId === 'default',
         }));
     } catch {
-      return [];
+      devices = [];
     }
+    return devices;
   }
 }
 

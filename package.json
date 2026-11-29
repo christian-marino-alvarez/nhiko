@@ -19,8 +19,9 @@
     "packages/ucas/*"
   ],
   "scripts": {
-    "build": "node scripts/build.mjs",
+    "build": "node scripts/check-uca.mjs --strict-all && node scripts/build.mjs",
     "dev": "node scripts/build.mjs --watch",
+    "check:uca": "node scripts/check-uca.mjs --strict-all",
     "clean": "rm -rf dist"
   },
   "devDependencies": {
@@ -29,10 +30,12 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
-    "@christian-marino-alvarez/uca-core": "file:../../../../../tmp/direct-0.1.5.tgz",
+    "@christian-marino-alvarez/uca-core": "file:./vendor/uca-core-0.1.5.tgz",
     "@nhiko/capability-browser": "1.0.0",
     "@nhiko/capability-communication": "^0.1.0",
     "@nhiko/capability-runtime": "^1.0.0",
+    "@nhiko/capability-storage": "1.0.0",
+    "firebase": "^13.4.0",
     "onnxruntime-web": "^1.31.1"
   },
   "allowScripts": {

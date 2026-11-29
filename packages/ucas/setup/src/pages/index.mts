@@ -46,6 +46,7 @@ import {
   STEP2_MIC_MESSAGE,
   STEP2_MIC_GRANTED_MESSAGE,
   STEP3_READY_MESSAGE,
+  STEP3_VALIDATED_MESSAGE,
   STEP3_EXPLORING_MESSAGE,
   STEP3_PIP_CLOSED_MESSAGE,
   DEFAULT_SETUP_STEPS,
@@ -361,8 +362,33 @@ export class SetupUca extends Uca<SetupBody> {
     const payload = this.extractPayload<SetupUpdatePayload>(signal.value);
     console.log('[SetupUca] 📥 Actualización de estado recibida desde App:', payload);
     if (payload?.status) {
+      const currentStatus = this.body?.status ?? '';
+      const step2PreRenderStatuses = new Set<string>([
+        SetupStatus.MIC_STEPPER,
+        SetupStatus.MIC_HEADING,
+        SetupStatus.MIC_PARAGRAPH,
+        SetupStatus.RENDERING_DEVICE_SELECTOR,
+      ]);
+
+      const isStep2PreRender = step2PreRenderStatuses.has(currentStatus);
+      const isStep2UiMounted = Boolean(this.body?.isStep2UiMounted);
+
+      const isRedundantMicStepper =
+        payload.status === SetupStatus.MIC_STEPPER && (isStep2PreRender || isStep2UiMounted);
+      const shouldDeferReadyToRequestMic =
+        payload.status === SetupStatus.READY_TO_REQUEST_MIC_STEPPER && !isStep2UiMounted;
+
+      const resolvedStatus = isRedundantMicStepper
+        ? undefined
+        : shouldDeferReadyToRequestMic
+          ? isStep2PreRender
+            ? undefined
+            : SetupStatus.MIC_STEPPER
+          : payload.status;
+
       this.updateDisposition({
-        status: payload.status,
+        ...(resolvedStatus ? { status: resolvedStatus } : {}),
+        ...(shouldDeferReadyToRequestMic ? { pendingReadyToRequestMic: true } : {}),
         ...(payload.currentStepId ? { currentStepId: payload.currentStepId } : {}),
         ...(payload.activeStep ? { activeStep: payload.activeStep } : {}),
         ...(payload.message ? { message: payload.message } : {}),
@@ -569,8 +595,11 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.MODEL_SPOKEN)
   private onModelSpoken(): void {
-    console.log('[SetupUca] Nhiko ha finalizado su presentación (MODEL_SPOKEN): habilitando botón Continuar...');
-    this.pulse(ActionSignalType.UPDATE, this.resolveReadyActionPayload());
+    console.log('[SetupUca] Nhiko ha finalizado su presentación (MODEL_SPOKEN): marcando paso 1 como completado y habilitando botón Continuar...');
+    this.pulse(StepperSignalType.UPDATE, {
+      stepId: 'model',
+      state: 'completed',
+    });
   }
 
   @onDispositionEqual('status', SetupStatus.READY_MODEL)
@@ -581,9 +610,11 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.MIC_STEPPER)
   private onMicStepper(): void {
-    console.log('[SetupUca] Actualizando Stepper para paso 2 (micrófono)...');
+    console.log('[SetupUca] Actualizando Stepper para paso 2 (micrófono en carga)...');
     this.pulse(StepperSignalType.UPDATE, {
       activeStep: 2,
+      stepId: 'mic',
+      state: 'loading',
     });
   }
 
@@ -607,11 +638,11 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.MIC_ACTION)
   private onMicAction(): void {
-    console.log('[SetupUca] Configurando botón para solicitar permiso de micrófono (bloqueado durante locución)...');
+    console.log('[SetupUca] Configurando botón en carga para paso 2 (bloqueado durante locución)...');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
-      content: 'Permitir micrófono',
-      icon: 'mic',
+      content: 'Cargando...',
+      icon: 'sync',
       iconPosition: 'start',
       disabled: true,
       qualities: {
@@ -622,6 +653,16 @@ export class SetupUca extends Uca<SetupBody> {
       attributes: {
         disabled: 'true',
       },
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.READY_TO_REQUEST_MIC_STEPPER)
+  private onReadyToRequestMicStepper(): void {
+    console.log('[SetupUca] Locución completada. Activando paso 2 en Stepper...');
+    this.pulse(StepperSignalType.UPDATE, {
+      activeStep: 2,
+      stepId: 'mic',
+      state: 'active',
     });
   }
 
@@ -696,14 +737,32 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
+  @onDispositionChanged('devices')
+  private onDevicesChanged(): void {
+    const currentStatus = this.body?.status ?? '';
+    const isStep2SelectorMounted =
+      currentStatus === SetupStatus.MIC_ACTION ||
+      currentStatus === SetupStatus.READY_TO_REQUEST_MIC_STEPPER ||
+      currentStatus === SetupStatus.READY_TO_REQUEST_MIC;
+    const devices = this.body?.devices ?? [];
+    if (isStep2SelectorMounted && devices.length > 0) {
+      const defaultDevice = devices.find((d) => d.isDefault) ?? devices[0];
+      const selectedDeviceId = this.body?.selectedDeviceId ?? defaultDevice?.deviceId;
+      this.pulse(DeviceSelectorSignalType.UPDATE, {
+        devices,
+        selectedDeviceId,
+      });
+    }
+  }
+
   @onDispositionEqual('status', SetupStatus.MIC_GRANTED_ACTION)
   private onMicGrantedAction(): void {
-    console.log('[SetupUca] Configurando botón Continuar hacia paso 3 (bloqueado durante locución)...');
+    console.log('[SetupUca] Configurando botón en carga tras conceder micrófono (bloqueado durante locución)...');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
-      content: 'Continuar',
-      icon: 'arrow_forward',
-      iconPosition: 'end',
+      content: 'Cargando...',
+      icon: 'sync',
+      iconPosition: 'start',
       disabled: true,
       qualities: {
         surface: 'muted' as const,
@@ -783,6 +842,26 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
+  @onDispositionEqual('status', SetupStatus.READY_TO_CONTINUE_STEP3)
+  private onReadyToContinueStep3(): void {
+    console.log('[SetupUca] Locución completada. Habilitando botón Continuar hacia Step 3...');
+    this.pulse(ActionSignalType.UPDATE, {
+      elementId: ACTION_ELEMENT_ID,
+      content: 'Continuar',
+      icon: 'arrow_forward',
+      iconPosition: 'end',
+      disabled: false,
+      qualities: {
+        surface: 'brand' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: undefined,
+      },
+    });
+  }
+
   @onDispositionEqual('status', SetupStatus.READY_TO_EXPLORE)
   private onReadyToExplore(): void {
     console.log('[SetupUca] Locución completada. Habilitando botón Comenzar a explorar...');
@@ -805,10 +884,11 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.EXPLORE_STEPPER)
   private onExploreStepper(): void {
-    console.log('[SetupUca] Actualizando Stepper para paso 3 (explorar)...');
+    console.log('[SetupUca] Actualizando Stepper para paso 3 (Prueba de voz en carga)...');
     this.pulse(StepperSignalType.UPDATE, {
       activeStep: 3,
-      allCompleted: true,
+      stepId: 'voice-check',
+      state: 'loading',
     });
   }
 
@@ -832,22 +912,103 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.EXPLORE_ACTION)
   private onExploreAction(): void {
-    console.log('[SetupUca] Habilitando botón Comenzar a explorar en paso 3...');
+    console.log('[SetupUca] Configurando botón en carga para paso 3 (bloqueado durante locución)...');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
-      content: 'Comenzar a explorar',
-      icon: 'picture_in_picture_alt',
+      content: 'Cargando...',
+      icon: 'sync',
       iconPosition: 'start',
-      disabled: false,
+      disabled: true,
       qualities: {
-        surface: 'brand' as const,
+        surface: 'muted' as const,
         textColor: 'dark' as const,
         shape: 'full' as const,
       },
       attributes: {
-        disabled: undefined,
+        disabled: 'true',
       },
     });
+  }
+
+  @onDispositionEqual('status', SetupStatus.VOICE_CHECK_LISTENING_STEPPER)
+  private onVoiceCheckListeningStepper(): void {
+    console.log('[SetupUca] Locución completada. Activando paso 3 en Stepper...');
+    this.pulse(StepperSignalType.UPDATE, {
+      activeStep: 3,
+      stepId: 'voice-check',
+      state: 'active',
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.VOICE_CHECK_LISTENING)
+  private onVoiceCheckListening(): void {
+    console.log('[SetupUca] 🎙️ Prueba de voz: escuchando al usuario...');
+    this.pulse(ActionSignalType.UPDATE, {
+      elementId: ACTION_ELEMENT_ID,
+      content: 'Escuchando tu voz...',
+      icon: 'record_voice_over',
+      iconPosition: 'start',
+      disabled: true,
+      qualities: {
+        surface: 'muted' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: 'true',
+      },
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.VOICE_CHECK_VALIDATED)
+  private onVoiceCheckValidated(): void {
+    console.log('[SetupUca] ✅ Prueba de voz validada con éxito. Actualizando Stepper...');
+    this.pulse(StepperSignalType.UPDATE, {
+      activeStep: 3,
+      stepId: 'voice-check',
+      state: 'completed',
+      allCompleted: true,
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.VOICE_CHECK_VALIDATED_PARAGRAPH)
+  private onVoiceCheckValidatedParagraph(): void {
+    console.log('[SetupUca] ✅ Prueba de voz: actualizando párrafo con confirmación de éxito...');
+    this.pulse(ParagraphSignalType.UPDATE, {
+      elementId: PARAGRAPH_ELEMENT_ID,
+      content: this.body?.message || STEP3_VALIDATED_MESSAGE,
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.VOICE_CHECK_VALIDATED_ACTION)
+  private onVoiceCheckValidatedAction(): void {
+    console.log('[SetupUca] Frase validada. Configurando botón en carga mientras Nhiko confirma...');
+    this.pulse(ActionSignalType.UPDATE, {
+      elementId: ACTION_ELEMENT_ID,
+      content: 'Cargando...',
+      icon: 'sync',
+      iconPosition: 'start',
+      disabled: true,
+      qualities: {
+        surface: 'muted' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: 'true',
+      },
+    });
+  }
+
+  @onDispositionChanged('message')
+  private onMessageChanged(): void {
+    const message = this.body?.message;
+    if (message && this.body?.status === SetupStatus.VOICE_CHECK_LISTENING) {
+      this.pulse(ParagraphSignalType.UPDATE, {
+        elementId: PARAGRAPH_ELEMENT_ID,
+        content: message,
+      });
+    }
   }
 
   @onDispositionEqual('status', SetupStatus.UNMOUNTING_SETUP)
@@ -930,8 +1091,15 @@ export class SetupUca extends Uca<SetupBody> {
 
   private handleDeviceSelectorRendered(): void {
     if (this.body?.status === SetupStatus.RENDERING_DEVICE_SELECTOR) {
+      const nextStatus = this.body?.pendingReadyToRequestMic
+        ? SetupStatus.READY_TO_REQUEST_MIC_STEPPER
+        : this.body?.micGranted
+          ? SetupStatus.MIC_GRANTED_ACTION
+          : SetupStatus.MIC_ACTION;
       this.updateDisposition({
-        status: this.body?.micGranted ? SetupStatus.MIC_GRANTED_ACTION : SetupStatus.MIC_ACTION,
+        isStep2UiMounted: true,
+        pendingReadyToRequestMic: false,
+        status: nextStatus,
       });
     }
   }
@@ -947,8 +1115,9 @@ export class SetupUca extends Uca<SetupBody> {
   private handleDeviceSelectorRemoved(): void {
     console.log('[SetupUca] Selector de dispositivos removido. Transicionando a Step 3 (Explorar)...');
     this.updateDisposition({
+      isStep2UiMounted: false,
       currentStepId: 'explore',
-      steps: this.updateStepState('explore', { done: true, status: 'success' }),
+      steps: this.updateStepState('explore', { done: false, status: 'waiting' }),
       status: SetupStatus.EXPLORE_STEPPER,
     });
   }
@@ -992,18 +1161,28 @@ export class SetupUca extends Uca<SetupBody> {
       case SetupStatus.MODEL_READY_ACTION:
       case SetupStatus.READY_MODEL:
       case SetupStatus.MODEL_SPOKEN:
-        this.pulse(SignalType.EVENT, { action: 'continue-step2' });
+        this.updateDisposition({
+          status: SetupStatus.MIC_STEPPER,
+          actionEventPending: 'continue-step2',
+        });
         break;
       case SetupStatus.READY_TO_REQUEST_MIC:
         this.updateDisposition({
           status: SetupStatus.REQUESTING_MIC_ACTION,
         });
         break;
+      case SetupStatus.MIC_GRANTED_ACTION:
+      case SetupStatus.READY_TO_CONTINUE_STEP3:
+        this.updateDisposition({
+          status: SetupStatus.REMOVING_DEVICE_SELECTOR,
+          actionEventPending: 'continue-step3',
+        });
+        break;
       case SetupStatus.READY_TO_EXPLORE:
       case SetupStatus.READY_TO_START_EXPLORE:
-        this.pulse(SignalType.EVENT, { action: 'explore', elementId: ACTION_ELEMENT_ID });
         this.updateDisposition({
           status: SetupStatus.UNMOUNTING_SETUP,
+          actionEventPending: 'explore',
         });
         break;
       default:
@@ -1011,10 +1190,27 @@ export class SetupUca extends Uca<SetupBody> {
     }
   }
 
+  @onDispositionEqual('actionEventPending', 'explore')
+  private onExploreEvent(): void {
+    this.pulse(SignalType.EVENT, { action: 'explore', elementId: ACTION_ELEMENT_ID });
+  }
+
   @onDispositionEqual('actionEventPending', 'start-download')
   private onStartDownloadEvent(): void {
     console.log('[SetupUca] Despachando evento start-download hacia App...');
     this.pulse(SignalType.EVENT, { action: 'start-download' });
+  }
+
+  @onDispositionEqual('actionEventPending', 'continue-step2')
+  private onContinueStep2Event(): void {
+    console.log('[SetupUca] Despachando evento continue-step2 hacia App...');
+    this.pulse(SignalType.EVENT, { action: 'continue-step2' });
+  }
+
+  @onDispositionEqual('actionEventPending', 'continue-step3')
+  private onContinueStep3Event(): void {
+    console.log('[SetupUca] Despachando evento continue-step3 hacia App...');
+    this.pulse(SignalType.EVENT, { action: 'continue-step3' });
   }
 
   private handleMicGranted(signal: Signal): void {
@@ -1026,9 +1222,9 @@ export class SetupUca extends Uca<SetupBody> {
       micGranted: true,
       devices,
       selectedDeviceId: this.body?.selectedDeviceId ?? defaultDevice?.deviceId,
-      currentStepId: 'explore',
+      currentStepId: 'mic',
       steps: this.updateStepState('mic', { done: true, status: 'success' }),
-      status: SetupStatus.REMOVING_DEVICE_SELECTOR,
+      status: SetupStatus.MIC_GRANTED_STEPPER,
     });
   }
 

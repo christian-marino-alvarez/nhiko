@@ -1,6 +1,12 @@
-import { z } from 'zod';
-import type { MediaDevice } from '@nhiko/capability-media/types';
-import type { SetupStep, SetupStepStatus } from './schema.mts';
+import type { z } from 'zod';
+import type {
+  SetupStep,
+  SetupStepStatus,
+  setupBodySchema,
+  setupEventPayloadSchema,
+  setupRenderPayloadSchema,
+  setupUpdatePayloadSchema,
+} from './schema.mts';
 
 export type { SetupStep, SetupStepStatus };
 
@@ -25,49 +31,7 @@ export enum SignalType {
   SELECT_DEVICE = 'setup.select-device',
 }
 
-export interface SetupRenderPayload {
-  parentTo?: string;
-  title?: string;
-  message?: string;
-  actionLabel?: string;
-  language?: string;
-}
-
-export interface SetupUpdatePayload {
-  status?: string;
-  currentStepId?: string;
-  activeStep?: number;
-  message?: string;
-  title?: string;
-  actionLabel?: string;
-  devices?: MediaDevice[];
-  selectedDeviceId?: string;
-  userSelectedDeviceId?: string;
-}
-
-export interface SetupBody {
-  parentTo?: string;
-  title?: string;
-  message?: string;
-  actionLabel?: string;
-  language?: string;
-  status?: string;
-  currentStepId?: string;
-  steps?: SetupStep[];
-  activeStep?: number;
-  micGranted?: boolean;
-  actionEventPending?: string;
-  pipOpenedPending?: boolean;
-  isPipActive?: boolean;
-  pipClosed?: boolean;
-  devices?: MediaDevice[];
-  selectedDeviceId?: string;
-  userSelectedDeviceId?: string;
-}
-
-export interface SetupEventPayload {
-  action: string;
-  elementId?: string;
-  presentationText?: string;
-  data?: unknown;
-}
+export type SetupRenderPayload = z.infer<typeof setupRenderPayloadSchema>;
+export type SetupUpdatePayload = z.infer<typeof setupUpdatePayloadSchema>;
+export type SetupBody = z.infer<typeof setupBodySchema>;
+export type SetupEventPayload = z.infer<typeof setupEventPayloadSchema>;

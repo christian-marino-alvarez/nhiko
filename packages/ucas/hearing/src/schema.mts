@@ -26,7 +26,7 @@ export const hearingFeedSpokenPayloadSchema = z
 export const hearingFeedStreamPayloadSchema = z.object({
   stream: z.custom<ReadableStream<string>>(
     (val) => typeof val === 'object' && val !== null && 'getReader' in val,
-    { message: 'Debe ser una instancia de ReadableStream' }
+    { message: 'Must be a ReadableStream instance' },
   ),
 });
 
@@ -42,7 +42,7 @@ export const transcriptDeltaSchema = z.object({
 export const hearingStreamResultSchema = z.object({
   stream: z.custom<ReadableStream>(
     (val) => typeof val === 'object' && val !== null && 'getReader' in val,
-    { message: 'Debe ser una instancia de ReadableStream' }
+    { message: 'Must be a ReadableStream instance' },
   ),
   lang: z.string().optional(),
 });
@@ -66,5 +66,40 @@ export const hearingBodySchema = z.object({
   lang: z.string().optional(),
   vadActive: z.boolean().optional(),
   lastError: z.string().optional(),
+  isListening: z.boolean().optional(),
+  pendingStart: z.boolean().optional(),
+  currentVadTtsMode: z.boolean().optional(),
+  isAssistantSpeaking: z.boolean().optional(),
+  isWebSpeechSuspended: z.boolean().optional(),
+  stopMode: z.enum(['stop', 'abort']).optional(),
+  requestedLang: z.string().optional(),
+  requestedContinuous: z.boolean().optional(),
+  requestedInterimResults: z.boolean().optional(),
+  requestedMaxAlternatives: z.number().optional(),
+  requestedDeviceId: z.string().optional(),
+  pendingVadStart: z.record(z.string(), z.unknown()).nullable().optional(),
+  vadStartId: z.number().int().optional(),
+  vadStopId: z.number().int().optional(),
+  pendingVadMode: z.object({ ttsActive: z.boolean() }).nullable().optional(),
+  vadModeId: z.number().int().optional(),
+  pendingSttStart: z.record(z.string(), z.unknown()).nullable().optional(),
+  sttStartId: z.number().int().optional(),
+  sttStopMode: z.enum(['stop', 'abort']).optional(),
+  sttStopId: z.number().int().optional(),
+  sttSuspendId: z.number().int().optional(),
+  pendingSttResume: z.record(z.string(), z.unknown()).nullable().optional(),
+  sttResumeId: z.number().int().optional(),
+  pendingSemanticConfig: z.record(z.string(), z.unknown()).nullable().optional(),
+  semanticConfigId: z.number().int().optional(),
+  pendingAttachStream: z.record(z.string(), z.unknown()).nullable().optional(),
+  attachStreamId: z.number().int().optional(),
+  pendingFeedSpoken: z.record(z.string(), z.unknown()).nullable().optional(),
+  feedSpokenId: z.number().int().optional(),
+  pendingBargeIn: z.record(z.string(), z.unknown()).nullable().optional(),
+  bargeInId: z.number().int().optional(),
+  scheduleResumeId: z.number().int().optional(),
+  cancelResumeId: z.number().int().optional(),
+  semanticStopId: z.number().int().optional(),
+  lastErrorPayload: hearingErrorResultSchema.nullable().optional(),
+  errorEventId: z.number().int().optional(),
 });
-

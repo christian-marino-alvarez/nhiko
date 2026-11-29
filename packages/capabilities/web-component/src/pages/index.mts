@@ -103,14 +103,9 @@ export class WebComponent extends Capability<Body> {
   };
 
   private static resolveReactTo(): string[] {
-    if (typeof document === 'undefined') {
-      return [];
-    }
-    return [
-      SignalType.RENDER,
-      SignalType.UPDATE,
-      SignalType.REMOVE,
-    ];
+    return typeof document === 'undefined'
+      ? []
+      : [SignalType.RENDER, SignalType.UPDATE, SignalType.REMOVE];
   }
 
   public constructor(id: string = __ID__) {

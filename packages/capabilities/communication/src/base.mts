@@ -301,17 +301,36 @@ export class Communication extends Capability<Body> {
     ],
   };
 
-  private readonly instanceId: string;
-  private storageReady = false;
-  private pendingChanges: ChangedPayload[] = [];
-  private flushingChanges = false;
+  private static readonly runtimeMap = new WeakMap<
+    Communication,
+    {
+      instanceId: string;
+      storageReady: boolean;
+      pendingChanges: ChangedPayload[];
+      flushingChanges: boolean;
+    }
+  >();
+
+  private static getRuntime(instance: Communication) {
+    let rt = Communication.runtimeMap.get(instance);
+    if (!rt) {
+      rt = {
+        instanceId:
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `comm-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        storageReady: false,
+        pendingChanges: [],
+        flushingChanges: false,
+      };
+      Communication.runtimeMap.set(instance, rt);
+    }
+    return rt;
+  }
 
   public constructor(id: string = __ID__) {
     super(id);
-    this.instanceId =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : `comm-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    Communication.getRuntime(this);
   }
 
   public static formatSignalKey(event: string): string {
@@ -402,8 +421,9 @@ export class Communication extends Capability<Body> {
 
   public override denervate(): void {
     Communication.activeInstances.delete(this);
-    this.pendingChanges = [];
-    this.flushingChanges = false;
+    const rt = Communication.getRuntime(this);
+    rt.pendingChanges = [];
+    rt.flushingChanges = false;
     super.denervate();
   }
 
@@ -422,11 +442,11 @@ export class Communication extends Capability<Body> {
         // Only Service Worker can set access level
       }
     }
-    this.storageReady = true;
+    Communication.getRuntime(this).storageReady = true;
   }
 
   private async ensureStorageInitialized(): Promise<void> {
-    if (!this.storageReady) {
+    if (!Communication.getRuntime(this).storageReady) {
       await this.initializeStorage();
     }
   }
@@ -441,6 +461,7 @@ export class Communication extends Capability<Body> {
   }
 
   private onSessionStorageChanged(changes: StorageChangeMap): void {
+    const rt = Communication.getRuntime(this);
     const keys = Object.keys(changes);
     for (const key of keys) {
       const event = Communication.parseSignalEvent(key);
@@ -449,7 +470,7 @@ export class Communication extends Capability<Body> {
       if (
         event &&
         rawEnvelope &&
-        rawEnvelope.writerId !== this.instanceId &&
+        rawEnvelope.writerId !== rt.instanceId &&
         this.isSubscribedEvent(event)
       ) {
         this.enqueueChanged({
@@ -464,22 +485,24 @@ export class Communication extends Capability<Body> {
   }
 
   private enqueueChanged(payload: ChangedPayload): void {
-    this.pendingChanges.push(payload);
-    if (!this.flushingChanges) {
+    const rt = Communication.getRuntime(this);
+    rt.pendingChanges.push(payload);
+    if (!rt.flushingChanges) {
       this.flushNextChanged();
     }
   }
 
   private flushNextChanged(): void {
-    const next = this.pendingChanges.shift();
+    const rt = Communication.getRuntime(this);
+    const next = rt.pendingChanges.shift();
     if (next) {
-      this.flushingChanges = true;
+      rt.flushingChanges = true;
       queueMicrotask(() => {
         this.pulse(SignalType.CHANGED, next);
         this.flushNextChanged();
       });
     } else {
-      this.flushingChanges = false;
+      rt.flushingChanges = false;
     }
   }
 
@@ -488,18 +511,17 @@ export class Communication extends Capability<Body> {
       value,
     } = signal;
     const payload = this.extractPayload<SetPayload>(value);
-    if (!payload?.event) return;
+    if (payload?.event) {
+      const stream =
+        payload.stream ??
+        (this.isReadableStream(payload.value) ? (payload.value as ReadableStream) : undefined);
 
-    const stream =
-      payload.stream ??
-      (this.isReadableStream(payload.value) ? (payload.value as ReadableStream) : undefined);
-
-    if (stream) {
-      void this.consumeStreamToStorage(payload.event, stream);
-      return;
+      if (stream) {
+        void this.consumeStreamToStorage(payload.event, stream);
+      } else {
+        void this.persistSignal(payload);
+      }
     }
-
-    void this.persistSignal(payload);
   }
 
   private isReadableStream(val: unknown): val is ReadableStream {
@@ -525,7 +547,7 @@ export class Communication extends Capability<Body> {
           pendingDelta += chunk;
 
           const now = Date.now();
-          if (now - lastFlushed >= 100 || pendingDelta.length >= 20) {
+          if (now - lastFlushed >= 250 || pendingDelta.length >= 48) {
             lastFlushed = now;
             const chunkToEmit = pendingDelta;
             pendingDelta = '';
@@ -576,7 +598,7 @@ export class Communication extends Capability<Body> {
       key,
       timestamp,
       value: payload.value,
-      writerId: this.instanceId,
+      writerId: Communication.getRuntime(this).instanceId,
     };
     await writeSessionStorage({
       [key]: envelope,

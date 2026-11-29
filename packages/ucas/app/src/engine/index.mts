@@ -23,9 +23,11 @@ import {
   changedPayloadSchema,
 } from '@nhiko/capability-communication/schema';
 
+import { EngineInteractionPage } from '@nhiko/capability-interaction-page/engine';
 import { EngineRuntime } from '@nhiko/capability-runtime/engine';
+import { EngineSidePanel } from '@nhiko/capability-side-panel/engine';
 import { EngineNavigationUca } from '@nhiko/uca-navigation/engine';
-import { EngineDom } from '@nhiko/capability-dom/engine';
+import { EngineUserDataUca } from '@nhiko/uca-user-data/engine';
 
 import {
   BrowserSignalType as AppBrowserSignalType,
@@ -39,7 +41,7 @@ import { installSchema } from '../schema.mjs';
 
 import {
   DEFAULT_LANGUAGE,
-  resolveSupportedLanguage,
+  SUPPORTED_LANGUAGES,
   type SupportedLanguage,
 } from '../constants.mjs';
 
@@ -143,8 +145,10 @@ export class AppUca extends Uca<EngineBody> {
       this.addToCatalog(Browser),
       this.addToCatalog(Communication),
       this.addToCatalog(EngineRuntime),
+      this.addToCatalog(EngineInteractionPage),
+      this.addToCatalog(EngineSidePanel),
       this.addToCatalog(EngineNavigationUca),
-      this.addToCatalog(EngineDom),
+      this.addToCatalog(EngineUserDataUca),
     ];
   }
 
@@ -152,12 +156,23 @@ export class AppUca extends Uca<EngineBody> {
     this.pulse(BrowserSignalType.DETECT, {});
   }
 
+  private resolveSupportedLanguage(rawLanguage?: string): SupportedLanguage {
+    let result: SupportedLanguage = DEFAULT_LANGUAGE;
+    if (rawLanguage) {
+      const primary = rawLanguage.split('-')[0].toLowerCase() as SupportedLanguage;
+      if ((SUPPORTED_LANGUAGES as readonly string[]).includes(primary)) {
+        result = primary;
+      }
+    }
+    return result;
+  }
+
   private handleBrowserDetected(signal: Signal): void {
     const context = this.extractPayload<BrowserContext>(signal.value);
     console.log('[AppUca:Engine] Browser DETECTED in Service Worker:', context);
     if (context) {
       const rawLanguage = context.navigator?.language;
-      const language = resolveSupportedLanguage(rawLanguage);
+      const language = this.resolveSupportedLanguage(rawLanguage);
       this.updateDisposition({
         online: context.online,
         browser: context,

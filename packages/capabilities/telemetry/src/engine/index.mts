@@ -1,7 +1,9 @@
 import { BaseTelemetry } from '../base.mts';
 
 export class EngineTelemetry extends BaseTelemetry {
-  protected override readonly runtimeScope = 'engine';
+  protected override getRuntimeScope(): string {
+    return 'engine';
+  }
 }
 
 export { EngineTelemetry as Telemetry };

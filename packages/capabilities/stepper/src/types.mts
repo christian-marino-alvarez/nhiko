@@ -1,56 +1,24 @@
-export type StepState = 'pending' | 'active' | 'loading' | 'completed';
+import type { z } from 'zod';
+import type {
+  errorPayloadSchema,
+  removedResultSchema,
+  removePayloadSchema,
+  renderedResultSchema,
+  renderPayloadSchema,
+  stepDefinitionSchema,
+  stepperBodySchema,
+  stepStateSchema,
+  updatedResultSchema,
+  updatePayloadSchema,
+} from './schema.mts';
 
-export interface StepDefinition {
-  id: string;
-  label: string;
-  index: number;
-  state?: StepState;
-  icon?: string;
-}
-
-export interface StepperBody {
-  containerId?: string;
-  activeStep?: number;
-  steps?: StepDefinition[];
-  isMounted?: boolean;
-  lastError?: string;
-}
-
-export interface RenderPayload {
-  containerId: string;
-  afterElementId?: string;
-  activeStep?: number;
-  allCompleted?: boolean;
-  steps?: StepDefinition[];
-}
-
-export interface UpdatePayload {
-  activeStep?: number;
-  allCompleted?: boolean;
-  stepId?: string;
-  state?: StepState;
-  steps?: StepDefinition[];
-}
-
-export interface RemovePayload {
-  containerId?: string;
-}
-
-export interface RenderedResult {
-  containerId: string;
-  activeStep: number;
-}
-
-export interface UpdatedResult {
-  activeStep: number;
-  steps: StepDefinition[];
-}
-
-export interface RemovedResult {
-  containerId: string;
-}
-
-export interface ErrorPayload {
-  message: string;
-}
-
+export type StepState = z.infer<typeof stepStateSchema>;
+export type StepDefinition = z.infer<typeof stepDefinitionSchema>;
+export type StepperBody = z.infer<typeof stepperBodySchema>;
+export type RenderPayload = z.infer<typeof renderPayloadSchema>;
+export type UpdatePayload = z.infer<typeof updatePayloadSchema>;
+export type RemovePayload = z.infer<typeof removePayloadSchema>;
+export type RenderedResult = z.infer<typeof renderedResultSchema>;
+export type UpdatedResult = z.infer<typeof updatedResultSchema>;
+export type RemovedResult = z.infer<typeof removedResultSchema>;
+export type ErrorPayload = z.infer<typeof errorPayloadSchema>;

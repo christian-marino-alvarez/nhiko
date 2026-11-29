@@ -1,4 +1,9 @@
-import { z } from 'zod';
+import type { z } from 'zod';
+import type {
+  onboardingBodySchema,
+  onboardingEventPayloadSchema,
+  onboardingRenderPayloadSchema,
+} from './schema.mts';
 
 export enum DataType {
   BODY = 'uca::body',
@@ -13,22 +18,6 @@ export enum SignalType {
   EVENT = 'onboarding.event',
 }
 
-export interface OnboardingRenderPayload {
-  parentTo?: string;
-  title?: string;
-  message?: string;
-  actionLabel?: string;
-}
-
-export interface OnboardingBody {
-  parentTo?: string;
-  title?: string;
-  message?: string;
-  actionLabel?: string;
-  status?: string;
-}
-
-export interface OnboardingEventPayload {
-  action: string;
-  elementId?: string;
-}
+export type OnboardingRenderPayload = z.infer<typeof onboardingRenderPayloadSchema>;
+export type OnboardingBody = z.infer<typeof onboardingBodySchema>;
+export type OnboardingEventPayload = z.infer<typeof onboardingEventPayloadSchema>;

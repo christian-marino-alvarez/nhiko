@@ -9,11 +9,11 @@
   - `OffscreenPiper` (`@nhiko/capability-piper` en Offscreen)
   - `OffscreenWebSpeech` (`@nhiko/capability-web-speech` en Offscreen)
   - `PagesWebSpeech` (`@nhiko/capability-web-speech` en Pages)
-- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.4`, `@nhiko/capability-piper@*`, `@nhiko/capability-web-speech@*`, `zod`
-- **AIM**: Orquestador cognitivo de síntesis de voz que desacopla drivers de audio, priorizando el motor neuronal Piper VITS en WASM con modelo propio empaquetado de Nhiko (`nhiko.onnx`, 100% local, cero backend ni llamadas de red), con fallback automático a Web Speech restringido estrictamente a voces locales (`localOnly: true`) si Piper no está disponible
+- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`, `@nhiko/capability-piper@*`, `@nhiko/capability-web-speech@*`, `zod`
+- **AIM**: Orquestador cognitivo de síntesis de voz que desacopla drivers de audio, priorizando el motor neuronal Piper VITS en WASM con modelo propio empaquetado de Nhiko (`nhiko-medium.onnx`, 100% local, cero backend ni llamadas de red), con fallback automático a Web Speech restringido estrictamente a voces locales (`localOnly: true`) si Piper no está disponible
 
 ## Drivers Soportados
-- `VoiceDriver.PIPER` (`'piper'`): Driver principal por defecto en Offscreen mediante Piper VITS neural acelerado por WASM SIMD y modelo empaquetado `nhiko.onnx`.
+- `VoiceDriver.PIPER` (`'piper'`): Driver principal por defecto en Offscreen mediante Piper VITS neural acelerado por WASM SIMD y modelo empaquetado `nhiko-medium.onnx`.
 - `VoiceDriver.WEB_SPEECH` (`'web-speech'`): Driver de respaldo en Offscreen (con `localOnly: true`) y driver primario en Pages (donde no existe contexto de audio offscreen).
 
 ## Scopes
@@ -40,6 +40,7 @@
 - **`voice.suitability`**: Reporte de compatibilidad y soporte del driver de voz.
 - **`voice.error`**: Notificación de errores del driver o del pipeline de voz.
 
-## Invariante 1 Handler = 1 Pulso y Fallback Automático
-- Cada handler comanda estrictamente un pulso hacia el driver catalogado o propaga un único pulso de respuesta hacia el bus reactivo.
-- Si Piper arroja un error (`piper.error`), `handlePiperError` actualiza la disposición (`driver: VoiceDriver.WEB_SPEECH`) y el decorador `@onDispositionEqual('driver', VoiceDriver.WEB_SPEECH)` conmuta y reconfigura Web Speech con `localOnly: true`, mientras `@onDispositionChanged('lastDriverError')` emite `voice.error` garantizando que ningún handler viole el invariante.
+## Invariante 1 Handler = 1 Pulso, Single Return y Estado `speaking`
+- Cada handler comanda estrictamente un pulso hacia el driver catalogado o muta `disposition` delegando en reactores `@onDisposition*` sin `return;` anticipados.
+- `handlePiperSpeaking` muta `{ speaking: true, paused: false, speakingEventId: next }` (disparando `@onDispositionChanged('speakingEventId')` -> `voice.speaking` incluso cuando una nueva locución solapa e interrumpe la anterior sin `piper.spoken`/`piper.stopped`), mientras `handlePiperSpoken`, `handleDriverSpoken`, `handleDriverStopped`, `handlePiperError` y `handleDriverError` restablecen `{ speaking: false, paused: false }` junto a `lastSpoken` / `lastStopped` / `lastDriverError`. Todos los handlers mantienen `1 Handler = 1 Pulso` (`multiPulse: 0`).
+- Si Piper arroja un error (`piper.error`), `handlePiperError` actualiza la disposición (`speaking: false, driver: VoiceDriver.WEB_SPEECH, lastDriverError`) y el decorador `@onDispositionEqual('driver', VoiceDriver.WEB_SPEECH)` conmuta y reconfigura Web Speech con `localOnly: true`, mientras `@onDispositionChanged('lastDriverError')` emite `voice.error`.

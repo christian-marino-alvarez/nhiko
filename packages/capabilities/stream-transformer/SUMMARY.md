@@ -5,24 +5,13 @@
 - **Package**: `@nhiko/capability-stream-transformer`
 - **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/json-demux.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`
 - **Scopes**: Engine / Offscreen (`./engine`, `./engine/offscreen`, `./constants`, `./types`, `./schema`)
-- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.4`, `zod`
-- **AIM**: Transformar streams de texto o JSON en objetos validados chunk por chunk mediante Zod, aislando fallbacks de function calling en Engine y Offscreen
-
-## Scopes
-- **`./engine` (`StreamTransformer`)**: En Service Worker.
-- **`./engine/offscreen` (`OffscreenStreamTransformer`)**: En documento Offscreen.
+- **AIM**: Demultiplex incremental JSON streams (`{ navigation?, reasoning?, speech, navigationAim?, dispatcherAim? }` and legacy `{ speech, stateUpdate }`) in real time into live `speechStream` / `chatStream` Web Streams (with `MAX_SPEECH_FIELD_CHARS = 1200`, inline repetition-loop abort, and newline-triggered `LEAKED_FIELD_PREFIXES` guard) and flat single-state turn intents (`{ speech?, navigation?: boolean, reasoning?: boolean, navigationAim?, dispatcherAim?, stateUpdate }`), normalizing null-like aim strings (`"none"`, `"null"`, `"ninguno"`, `"nada"`, `"n/a"`) to `null`.
 
 ## Signal Contract (`SignalType`)
 ### Inputs:
-- `SignalType.TRANSFORM` = `"stream-transformer.transform"`: Procesa y normaliza un `ReadableStream<string>` completo.
+- `stream-transformer.transform`: `{ stream, streamId?, expectIntent? }`
 
 ### Outputs:
-- `SignalType.TRANSFORMED` = `"stream-transformer.transformed"`: Emite el `ReadableStream<string>` transformado de forma continua (normalizando deltas y aislando bucles degenerativos) junto con la demultiplexación incremental `{ stream, speechStream, chatStream, actions, streamId }`.
-- `SignalType.ERROR` = `"stream-transformer.error"`: Notifica errores en el procesamiento del stream.
-
-## Helper Functions & Web Streams
-- `createJsonStreamDemux(sourceStream, signal)`: Parser incremental en Web Streams que despieza en tiempo real las respuestas estructuradas (`{ speech, chat, actions }`):
-  - `speechStream`: contenido oral limpio (desescapado) emitido inmediatamente a Piper VITS, cerrándose en cuanto finaliza el campo `"speech"` sin esperar al resto del stream.
-  - `chatStream`: contenido visual en Markdown emitido hacia Document PiP / UI.
-  - `actionsPromise`: array estructurado de llamadas a herramientas WebMCP resuelto al completarse el bloque `"actions"`.
-  - Modo passthrough automático si los primeros caracteres no corresponden a sintaxis JSON.
+- `stream-transformer.transformed`: `{ stream, speechStream, chatStream, streamId }`
+- `stream-transformer.intent`: `{ speech?, navigation?: boolean, reasoning?: boolean, navigationAim?: string | null, stateUpdate: { navigation?: boolean, reasoning?: boolean, navigationAim?: string | null } }`
+- `stream-transformer.error`: `{ operation, message, code?, streamId? }`

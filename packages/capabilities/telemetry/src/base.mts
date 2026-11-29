@@ -26,7 +26,7 @@ export abstract class BaseTelemetry extends Capability<Body> {
   public static readonly __ID__: string = __ID__;
   public static readonly AIM: string = AIM;
 
-  protected abstract readonly runtimeScope: string;
+  protected abstract getRuntimeScope(): string;
 
   private static readonly loggedSignals = new WeakSet<Signal>();
 
@@ -99,18 +99,32 @@ export abstract class BaseTelemetry extends Capability<Body> {
   }
 
   private isAllowedSignal(property: string): boolean {
-    const {
-      filter = DEFAULT_FILTER,
-    } = this.body ?? {};
-    return filter.some((pattern) => this.matchesPattern(property, pattern));
+    const isError = property.endsWith('.error') || property === 'error';
+    let allowed = isError;
+    if (!allowed) {
+      const {
+        filter = DEFAULT_FILTER,
+      } = this.body ?? {};
+      const positivePatterns = filter.filter((p) => !p.startsWith('!'));
+      const negativePatterns = filter
+        .filter((p) => p.startsWith('!'))
+        .map((p) => p.slice(1));
+      const matchesPositive =
+        positivePatterns.length === 0 ||
+        positivePatterns.some((pattern) => this.matchesPattern(property, pattern));
+      const matchesNegative = negativePatterns.some((pattern) =>
+        this.matchesPattern(property, pattern),
+      );
+      allowed = matchesPositive && !matchesNegative;
+    }
+    return allowed;
   }
 
   private matchesPattern(property: string, pattern: string): boolean {
-    if (pattern === '*' || pattern === property) {
-      return true;
-    }
     return (
-      pattern.endsWith('*') && property.startsWith(pattern.slice(0, -1))
+      pattern === '*' ||
+      pattern === property ||
+      (pattern.endsWith('*') && property.startsWith(pattern.slice(0, -1)))
     );
   }
 
@@ -147,7 +161,7 @@ export abstract class BaseTelemetry extends Capability<Body> {
     return {
       payload: value,
       property,
-      scope: this.runtimeScope,
+      scope: this.getRuntimeScope(),
       sessionId,
       source,
       sourceKind: (sourceKind as any) ?? 'UCA',
@@ -185,20 +199,16 @@ export abstract class BaseTelemetry extends Capability<Body> {
     property: string,
     type: TelemetryEvent['type'],
   ): string {
-    if (type === 'error') {
-      return '❌';
-    }
-    if (property === 'innervated') {
-      return '⚡';
-    }
-    if (property === 'updated') {
-      return '🔄';
-    }
-    if (property === 'denervated') {
-      return '🔌';
-    }
     const [domain = ''] = property.split('.');
-    return DOMAIN_ICONS[domain] ?? '📡';
+    return type === 'error'
+      ? '❌'
+      : property === 'innervated'
+        ? '⚡'
+        : property === 'updated'
+          ? '🔄'
+          : property === 'denervated'
+            ? '🔌'
+            : (DOMAIN_ICONS[domain] ?? '📡');
   }
 
   private resolveSourceBadgeStyle(
@@ -220,10 +230,9 @@ export abstract class BaseTelemetry extends Capability<Body> {
   }
 
   private resolveSourceColor(source: string): string {
-    if (source in SOURCE_COLORS) {
-      return SOURCE_COLORS[source];
-    }
-    return this.hashSourceColor(source);
+    return source in SOURCE_COLORS
+      ? SOURCE_COLORS[source]
+      : this.hashSourceColor(source);
   }
 
   private hashSourceColor(source: string): string {

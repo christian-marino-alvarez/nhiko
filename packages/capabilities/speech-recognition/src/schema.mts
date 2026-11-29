@@ -6,6 +6,7 @@ export const speechRecognitionStartPayloadSchema = z
     continuous: z.boolean().optional(),
     interimResults: z.boolean().optional(),
     maxAlternatives: z.number().optional(),
+    skipMicProbe: z.boolean().optional(),
   })
   .optional();
 
@@ -15,7 +16,12 @@ export const speechRecognitionAbortPayloadSchema = z.object({}).optional();
 
 export const speechRecognitionSuspendPayloadSchema = z.object({}).optional();
 
-export const speechRecognitionResumePayloadSchema = z.object({}).optional();
+export const speechRecognitionResumePayloadSchema = z
+  .object({
+    force: z.boolean().optional(),
+    reason: z.string().optional(),
+  })
+  .optional();
 
 export const speechRecognitionRawChunkResultSchema = z.object({
   delta: z.string(),

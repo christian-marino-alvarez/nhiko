@@ -24,7 +24,7 @@
 
 ## Disposition Inputs (`inputs`)
 - `SignalType.RENDER`: Renderizar la página de exploración en el contenedor especificado
-- `SignalType.UPDATE`: Actualizar estado de exploración o disponibilidad de modelo
+- `SignalType.UPDATE`: Actualizar estado de exploración o transmitir transcripciones de habla (`assistantText`, `statusText`, `transcriptChunk`) hacia Document PiP de forma atómica respetando 1 handler = 1 pulso
 - `card.created`: Tarjeta creada en el DOM, continuar con renderizado de logo
 - `picture.created`: Logotipo de Nhiko creado en el DOM, continuar con encabezado
 - `heading.created`: Encabezado creado en el DOM, continuar con párrafo de la aplicación
@@ -61,6 +61,7 @@
 - **Reapertura Reactiva de PiP desde Explore**: Al pulsar "Explorar" estando la ventana cerrada, `handleActionEvent` pulsa de inmediato `document-pip.open` en ese gesto de usuario, reabriendo la ventana flotante y transitando el botón a "Ventana flotante activa".
 - **Utilización Estricta de Material Design 3 y Tokens CSS**: Todos los componentes hijos (`Picture`, `Heading`, `Paragraph`, `Action`) se montan dentro de `#explore-card` mediante `parentTo: '#explore-card'`, aplicando las mismas cualidades de Material Design 3 utilizadas en Setup (`Picture` 56x56 con shape medium; `Heading` importance 2, text light centrado; `Paragraph` text light centrado, size medium; `Action` full shape, surface brand/muted y disabled reactivo).
 - **Comprobación de Modelo Activo**: `ExploreUca` verifica que el modelo local esté activo (`isModelActive !== false`) antes de abrir la ventana flotante.
-- **Regla estricta 1 Handler = 1 Pulso**: Cada método handler o decorador de disposición emite estrictamente a lo sumo una señal `pulse` o actualiza su disposición interna sin encadenar múltiples llamadas `pulse`.
+- **Propagación de Idioma y Requisitos de Sesión**: `ExploreRenderPayload`, `ExploreBody` y `ExploreUpdatePayload` conservan y propagan `language` y `requirements` hacia `DocumentPip` (`document-pip.open` / `document-pip.update`) incluso si llegan cuando PiP está cerrado.
+- **1 Handler = 1 Pulso & Single Return**: Cada método handler o decorador (`onRenderCardPipOpen`, `onRenderCardMount`) actualiza `disposition.aim.body` sin retornos tempranos y emite una única señal `pulse` reactiva.
 - **Cero manipulación directa del DOM (Zero Direct DOM)**: La manipulación visual se delega íntegramente a `Card`, `Picture`, `Heading`, `Paragraph`, `Action` y `DocumentPip`.
 

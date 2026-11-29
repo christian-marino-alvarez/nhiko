@@ -4,6 +4,8 @@ export const exploreRenderPayloadSchema = z.object({
   parentTo: z.string().optional(),
   title: z.string().optional(),
   message: z.string().optional(),
+  language: z.string().optional(),
+  requirements: z.record(z.string(), z.unknown()).nullable().optional(),
   isModelActive: z.boolean().optional(),
   openPipImmediate: z.boolean().optional(),
 });
@@ -12,12 +14,19 @@ export const exploreUpdatePayloadSchema = z.object({
   isModelActive: z.boolean().optional(),
   status: z.string().optional(),
   message: z.string().optional(),
+  language: z.string().optional(),
+  assistantText: z.string().optional(),
+  statusText: z.string().optional(),
+  transcriptChunk: z.unknown().optional(),
+  requirements: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const exploreBodySchema = z.object({
   parentTo: z.string().optional(),
   title: z.string().optional(),
   message: z.string().optional(),
+  language: z.string().optional(),
+  requirements: z.record(z.string(), z.unknown()).nullable().optional(),
   status: z.string().optional(),
   isModelActive: z.boolean().optional(),
   isPipActive: z.boolean().optional(),

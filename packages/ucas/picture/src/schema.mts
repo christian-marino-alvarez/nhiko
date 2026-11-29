@@ -18,6 +18,12 @@ export const bodySchema = z.object({
   qualities: qualitiesSchema,
   events: z.array(z.string()).optional(),
   source: z.string().optional(),
+  isUpdating: z.boolean().optional(),
+  isMounting: z.boolean().optional(),
+  cssMountEventId: z.number().int().optional(),
+  materialResolveEventId: z.number().int().optional(),
+  cssAppliedEventId: z.number().int().optional(),
+  lastAppliedSignalType: z.string().optional(),
 });
 
 export const eventContextSchema = z.object({

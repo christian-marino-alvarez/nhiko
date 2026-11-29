@@ -1,17 +1,17 @@
 # WebSpeech (`@nhiko/capability-web-speech`)
 
 - **Kind**: Capability (`Capability<WebSpeechBody>`)
-- **ID**: `web-speech` (Pages) / `offscreen-web-speech` (Offscreen)
+- **ID**: `offscreen-web-speech` (Offscreen)
 - **Package**: `@nhiko/capability-web-speech`
-- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`
-- **Scopes**: Pages / Engine Offscreen (`./pages`, `./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
-- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.4`, `zod`
+- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/engine/offscreen.mts`
+- **Scopes**: Engine Offscreen (`./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
+- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`, `zod`
+- **Invariants**: Estado runtime (`config`, voces seleccionadas, `activeUtterances`, watchdog, `AbortController`) encapsulado en `WeakMap<OffscreenWebSpeech, WebSpeechRuntime>` (cero campos de instancia), tipos Zod-first (`z.infer`), Single Return y `1 Handler = 1 Pulso`.
 - **AIM**: Sintetizar voz hablada nativa mediante Web Speech API procesando streams de texto en tiempo real (`ReadableStream<string>`) mediante una canalización Web Streams con `TransformStream` y `WritableStream` directamente en la API de Offscreen (`engine/offscreen.mts`) sin helpers externos, extrayendo chunks reproducibles y seleccionando voces de alta calidad o restringidas a voces locales del sistema (`localOnly: true`) para garantizar cero tráfico hacia servidores remotos
 - **Catalogs**: Ninguno
 
 ## Scopes
 - **`./engine/offscreen` / `./offscreen` (`OffscreenWebSpeech`)**: Implementación directa y autónoma de la API Web Speech en el documento Offscreen con la razón `AUDIO_PLAYBACK` (ID: `offscreen-web-speech`).
-- **`./pages` (`PagesWebSpeech`)**: En páginas y ventanas visibles de la extensión heredando directamente de la API unificada (ID: `web-speech`).
 
 ## Signals
 ### Inputs

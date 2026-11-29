@@ -41,7 +41,6 @@ export const DataType = {
 
 export type DataTypeValue = (typeof DataType)[keyof typeof DataType];
 
-export const VAD_MODEL_PATH = 'vendor/vad/silero_vad.onnx';
 export const VAD_WORKER_PATH = 'app/offscreen/workers/silero-vad.worker.js';
 export const VAD_WORKLET_PATH = 'app/offscreen/workers/vad-capture.worklet.js';
 export const VAD_TARGET_SAMPLE_RATE = 16000;

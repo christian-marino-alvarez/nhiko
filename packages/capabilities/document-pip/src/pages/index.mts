@@ -1,12 +1,18 @@
 import {
   Capability,
+  onDispositionChanged,
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
+import { GOOGLE_FONTS_STYLESHEET_URL } from '@nhiko/capability-css/constants';
 import {
   __ID__,
   DataType,
+  DEFAULT_PIP_LANGUAGE,
   NHIKO_LOGO_DATA_URI,
+  PIP_OPEN_NATIVE_SIDE_PANEL_MESSAGE,
+  PIP_REQUIREMENTS_LABELS_BY_LANGUAGE,
+  PIP_SAVED_PROPERTIES_STORAGE_KEY,
   SignalType,
 } from '../constants.mts';
 import {
@@ -184,6 +190,16 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         isOpen: false,
         lines: [],
         currentInterim: '',
+        activePipWindow: null,
+        pipLines: [],
+        pipCurrentInterim: '',
+        pipPreview: '',
+        pipAssistantText: '',
+        pipRequirements: null,
+        language: DEFAULT_PIP_LANGUAGE,
+        transcriptInputController: null,
+        transcriptInputStream: null,
+        pipelineAbortController: null,
       },
     },
     inputs: [
@@ -237,235 +253,260 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     ],
   };
 
-  private activePipWindow: Window | null = null;
-  private pipLines: string[] = [];
-  private pipCurrentInterim: string = '';
-  private pipPreview: string = '';
+  public constructor(id: string = __ID__) {
+    super(id);
+  }
 
-  private transcriptInputController: ReadableStreamDefaultController<TranscriptDelta> | null = null;
-  private transcriptInputStream: ReadableStream<TranscriptDelta> | null = null;
-  private pipelineAbortController: AbortController | null = null;
-
-  public constructor() {
-    super(__ID__);
+  private resolveActivePipWindow(): Window | null {
+    const bodyWindow = this.body?.activePipWindow ?? null;
+    const browserWindow =
+      typeof window !== 'undefined' && 'documentPictureInPicture' in window
+        ? ((window as any).documentPictureInPicture?.window as Window | null)
+        : null;
+    const candidate = bodyWindow && !bodyWindow.closed ? bodyWindow : browserWindow;
+    return candidate && !candidate.closed ? candidate : null;
   }
 
   public isOpen(): boolean {
-    const candidate =
-      this.activePipWindow ??
-      (typeof window !== 'undefined' && 'documentPictureInPicture' in window
-        ? (window as any).documentPictureInPicture?.window
-        : null);
-    return Boolean(candidate && !candidate.closed);
+    return Boolean(this.resolveActivePipWindow());
   }
 
-  private initTranscriptPipeline(): void {
+  private createTranscriptPipelineState(pipWindow: Window): {
+    pipelineAbortController: AbortController;
+    transcriptInputStream: ReadableStream<TranscriptDelta>;
+    transcriptInputController: ReadableStreamDefaultController<TranscriptDelta> | null;
+  } {
     this.teardownTranscriptPipeline();
 
     const abortController = new AbortController();
-    this.pipelineAbortController = abortController;
-
+    let capturedController: ReadableStreamDefaultController<TranscriptDelta> | null = null;
     const transform = new TranscriptSlidingWindowTransform();
-    const sink = createPipRenderSink(() => this.activePipWindow, escapeHtml);
+    const sink = createPipRenderSink(() => this.resolveActivePipWindow() ?? pipWindow, escapeHtml);
 
-    this.transcriptInputStream = new ReadableStream<TranscriptDelta>({
+    const inputStream = new ReadableStream<TranscriptDelta>({
       start: (controller) => {
-        this.transcriptInputController = controller;
+        capturedController = controller;
       },
       cancel: (reason) => {
         console.log('[DocumentPip] transcriptInputStream cancelado:', reason);
       },
     });
 
-    this.transcriptInputStream
+    inputStream
       .pipeThrough(transform)
       .pipeTo(sink, { signal: abortController.signal })
       .catch((err) => {
-        if (
+        const isAbort =
           abortController.signal.aborted ||
           (err instanceof DOMException && err.name === 'AbortError') ||
-          (err as any)?.name === 'AbortError'
-        ) {
-          return;
+          (err as any)?.name === 'AbortError';
+        if (!isAbort) {
+          const errorName = (err as any)?.name || 'Error';
+          const errorMessage = (err as any)?.message || String(err);
+          console.warn(
+            `[DocumentPip] Error en pipeline de transcripción (${errorName}): ${errorMessage}`,
+            err
+          );
         }
-        const errorName = (err as any)?.name || 'Error';
-        const errorMessage = (err as any)?.message || String(err);
-        console.warn(
-          `[DocumentPip] Error en pipeline de transcripción (${errorName}): ${errorMessage}`,
-          err
-        );
       });
+
+    return {
+      pipelineAbortController: abortController,
+      transcriptInputStream: inputStream,
+      transcriptInputController: capturedController,
+    };
   }
 
   private teardownTranscriptPipeline(): void {
-    if (this.pipelineAbortController) {
-      this.pipelineAbortController.abort();
-      this.pipelineAbortController = null;
+    const abortCtrl = this.body?.pipelineAbortController;
+    if (abortCtrl) {
+      abortCtrl.abort();
     }
-    if (this.transcriptInputController) {
+    const inputCtrl = this.body?.transcriptInputController;
+    if (inputCtrl) {
       try {
-        this.transcriptInputController.close();
+        inputCtrl.close();
       } catch {
         // Ignorar si ya estaba cerrado
       }
-      this.transcriptInputController = null;
     }
-    this.transcriptInputStream = null;
   }
 
   public bindTranscriptStream(stream: ReadableStream<TranscriptDelta>): void {
     const transform = new TranscriptSlidingWindowTransform();
-    const sink = createPipRenderSink(() => this.activePipWindow, escapeHtml);
-    const abortSignal = this.pipelineAbortController?.signal;
+    const sink = createPipRenderSink(() => this.resolveActivePipWindow(), escapeHtml);
+    const abortSignal = this.body?.pipelineAbortController?.signal;
     stream
       .pipeThrough(transform)
       .pipeTo(sink, abortSignal ? { signal: abortSignal } : {})
       .catch((err) => {
-        if (
+        const isAbort =
           abortSignal?.aborted ||
           (err instanceof DOMException && err.name === 'AbortError') ||
-          (err as any)?.name === 'AbortError'
-        ) {
-          return;
+          (err as any)?.name === 'AbortError';
+        if (!isAbort) {
+          const errorName = (err as any)?.name || 'Error';
+          const errorMessage = (err as any)?.message || String(err);
+          console.warn(
+            `[DocumentPip] Error en bindTranscriptStream pipeline (${errorName}): ${errorMessage}`,
+            err
+          );
         }
-        const errorName = (err as any)?.name || 'Error';
-        const errorMessage = (err as any)?.message || String(err);
-        console.warn(
-          `[DocumentPip] Error en bindTranscriptStream pipeline (${errorName}): ${errorMessage}`,
-          err
-        );
       });
   }
 
   private handleOpen(signal: Signal): void {
     console.log('[DocumentPip] 🚀 handleOpen ejecutado, solicitando PiP...');
-    if (typeof window === 'undefined' || !('documentPictureInPicture' in window)) {
-      console.warn('[DocumentPip] ⚠️ Document Picture-in-Picture API no disponible en este navegador');
-      this.pulse(SignalType.ERROR, {
-        error:
-          'Document Picture-in-Picture API no está soportada en este entorno.',
-      });
-      return;
-    }
-
-    const existingWindow: Window | null =
-      this.activePipWindow && !this.activePipWindow.closed
-        ? this.activePipWindow
-        : typeof window !== 'undefined' && 'documentPictureInPicture' in window
-          ? (window as any).documentPictureInPicture?.window
-          : null;
-
-    if (existingWindow && !existingWindow.closed) {
-      console.log(
-        '[DocumentPip] 🔄 Ventana PiP ya existente en el navegador, re-vinculando y enfocando...'
-      );
-      this.activePipWindow = existingWindow;
-      existingWindow.focus();
-      const payload = Capability.extractPayload<DocumentPipOpenPayload>(
-        signal.value
-      );
-      const title = payload?.title ?? 'Nhiko Assistant';
-      const greeting =
-        payload?.assistantGreeting ??
-        '¡Hola! Soy Nhiko. Estoy escuchándote para ayudarte a buscar y comparar pisos en tiempo real.';
-      this.setupPipDom(existingWindow, title, greeting);
-      this.updateDisposition({ isOpen: true });
-      this.pulse(SignalType.OPENED, {
-        width: existingWindow.innerWidth,
-        height: existingWindow.innerHeight,
-      });
-      return;
-    }
-
-    const payload = Capability.extractPayload<DocumentPipOpenPayload>(
-      signal.value
-    );
-    const width = Math.round(Number(payload?.width ?? 380));
-    const height = Math.round(Number(payload?.height ?? 480));
+    const hasPipApi =
+      typeof window !== 'undefined' && 'documentPictureInPicture' in window;
+    const existingWindow = hasPipApi ? this.resolveActivePipWindow() : null;
+    const payload = Capability.extractPayload<DocumentPipOpenPayload>(signal.value);
+    const nextLanguage =
+      payload?.language ?? this.body?.language ?? DEFAULT_PIP_LANGUAGE;
+    const labels = this.resolveLabels(nextLanguage);
     const title = payload?.title ?? 'Nhiko Assistant';
     const greeting =
       payload?.assistantGreeting ??
-      '¡Hola! Soy Nhiko. Estoy escuchándote para ayudarte a buscar y comparar pisos en tiempo real.';
+      (this.body?.pipAssistantText || labels.greetingFallback);
+    const nextRequirements = payload?.requirements ?? this.body?.pipRequirements ?? null;
 
-    this.pipPreview = '';
-    this.pipCurrentInterim = '';
-
-    try {
+    if (!hasPipApi) {
+      console.warn('[DocumentPip] ⚠️ Document Picture-in-Picture API no disponible en este navegador');
+      this.updateDisposition({
+        lastErrorPayload: {
+          error: 'Document Picture-in-Picture API no está soportada en este entorno.',
+        },
+        errorEventId: ((this.body as any)?.errorEventId ?? 0) + 1,
+      } as any);
+    } else if (existingWindow) {
       console.log(
-        '[DocumentPip] Invocando documentPictureInPicture.requestWindow({ width, height })...',
-        { width, height }
+        '[DocumentPip] 🔄 Ventana PiP ya existente en el navegador, re-vinculando y enfocando...'
       );
-      const pipPromise = (window as any).documentPictureInPicture.requestWindow({
-        width,
-        height,
-      });
-
-      pipPromise
-        .then((pip: Window) => {
-          console.log('[DocumentPip] ✅ Ventana PiP obtenida con éxito');
-          this.activePipWindow = pip;
-          this.setupPipDom(pip, title, greeting);
-
-          pip.addEventListener('pagehide', () => {
-            console.log('[DocumentPip] Evento pagehide detectado en PiP');
-            this.teardownTranscriptPipeline();
-            this.activePipWindow = null;
-            this.updateDisposition({ isOpen: false });
-            this.pulse(SignalType.CLOSED, {
-              reason: 'pagehide',
-            });
-          });
-
-          this.updateDisposition({ isOpen: true });
-          this.pulse(SignalType.OPENED, {
-            width,
-            height,
-          });
-        })
-        .catch((err: unknown) => {
-          const domError = err as
-            | (DOMException & { message?: string; name?: string })
-            | undefined;
-          const errorName = domError?.name || 'DOMException';
-          const errorMessage = domError?.message || String(err);
-          const userActivationState =
-            typeof navigator !== 'undefined' &&
-            (navigator as any)?.userActivation
-              ? {
-                  isActive: (navigator as any).userActivation.isActive,
-                  hasBeenActive: (navigator as any).userActivation.hasBeenActive,
-                }
-              : 'not supported';
-
-          console.error(
-            `[DocumentPip] ❌ Error en promesa requestWindow (${errorName}): ${errorMessage}`,
-            {
-              errorName,
-              errorMessage,
-              userActivationState,
-              existingPipWindow: Boolean(
-                (window as any)?.documentPictureInPicture?.window
-              ),
-              err,
-            }
-          );
-          this.pulse(SignalType.ERROR, {
-            error: `${errorName}: ${errorMessage}`,
-          });
+      existingWindow.focus();
+      const pipelineState = this.setupPipDom(
+        existingWindow,
+        title,
+        greeting,
+        nextRequirements,
+        nextLanguage,
+      );
+      this.updateDisposition({
+        activePipWindow: existingWindow,
+        pipRequirements: nextRequirements,
+        language: nextLanguage,
+        ...pipelineState,
+        isOpen: true,
+        lastOpenedPayload: {
+          width: existingWindow.innerWidth,
+          height: existingWindow.innerHeight,
+        },
+        openedEventId: ((this.body as any)?.openedEventId ?? 0) + 1,
+      } as any);
+    } else {
+      const width = Math.round(Number(payload?.width ?? 380));
+      const height = Math.round(Number(payload?.height ?? 480));
+      try {
+        console.log(
+          '[DocumentPip] Invocando documentPictureInPicture.requestWindow({ width, height })...',
+          { width, height }
+        );
+        const pipPromise = (window as any).documentPictureInPicture.requestWindow({
+          width,
+          height,
         });
-    } catch (err: unknown) {
-      const domError = err as
-        | (DOMException & { message?: string; name?: string })
-        | undefined;
-      const errorName = domError?.name || 'DOMException';
-      const errorMessage = domError?.message || String(err);
-      console.error(
-        `[DocumentPip] ❌ Excepción al invocar requestWindow (${errorName}): ${errorMessage}`,
-        err
-      );
-      this.pulse(SignalType.ERROR, {
-        error: `${errorName}: ${errorMessage}`,
-      });
+
+        pipPromise
+          .then((pip: Window) => {
+            console.log('[DocumentPip] ✅ Ventana PiP obtenida con éxito');
+            const liveLanguage =
+              payload?.language ?? this.body?.language ?? DEFAULT_PIP_LANGUAGE;
+            const liveLabels = this.resolveLabels(liveLanguage);
+            const liveGreeting =
+              payload?.assistantGreeting ??
+              (this.body?.pipAssistantText || liveLabels.greetingFallback);
+            const liveRequirements =
+              payload?.requirements ?? this.body?.pipRequirements ?? null;
+            const pipelineState = this.setupPipDom(
+              pip,
+              title,
+              liveGreeting,
+              liveRequirements,
+              liveLanguage,
+            );
+
+            pip.addEventListener('pagehide', () => {
+              console.log('[DocumentPip] Evento pagehide detectado en PiP');
+              this.teardownTranscriptPipeline();
+              this.updateDisposition({
+                activePipWindow: null,
+                pipelineAbortController: null,
+                transcriptInputController: null,
+                transcriptInputStream: null,
+                isOpen: false,
+                lastClosedPayload: { reason: 'pagehide' },
+                closedEventId: ((this.body as any)?.closedEventId ?? 0) + 1,
+              } as any);
+            });
+
+            this.updateDisposition({
+              activePipWindow: pip,
+              pipPreview: '',
+              pipCurrentInterim: '',
+              pipRequirements: liveRequirements,
+              language: liveLanguage,
+              ...pipelineState,
+              isOpen: true,
+              lastOpenedPayload: { width, height },
+              openedEventId: ((this.body as any)?.openedEventId ?? 0) + 1,
+            } as any);
+          })
+          .catch((err: unknown) => {
+            const domError = err as
+              | (DOMException & { message?: string; name?: string })
+              | undefined;
+            const errorName = domError?.name || 'DOMException';
+            const errorMessage = domError?.message || String(err);
+            const userActivationState =
+              typeof navigator !== 'undefined' &&
+              (navigator as any)?.userActivation
+                ? {
+                    isActive: (navigator as any).userActivation.isActive,
+                    hasBeenActive: (navigator as any).userActivation.hasBeenActive,
+                  }
+                : 'not supported';
+
+            console.error(
+              `[DocumentPip] ❌ Error en promesa requestWindow (${errorName}): ${errorMessage}`,
+              {
+                errorName,
+                errorMessage,
+                userActivationState,
+                existingPipWindow: Boolean(
+                  (window as any)?.documentPictureInPicture?.window
+                ),
+                err,
+              }
+            );
+            this.updateDisposition({
+              lastErrorPayload: { error: `${errorName}: ${errorMessage}` },
+              errorEventId: ((this.body as any)?.errorEventId ?? 0) + 1,
+            } as any);
+          });
+      } catch (err: unknown) {
+        const domError = err as
+          | (DOMException & { message?: string; name?: string })
+          | undefined;
+        const errorName = domError?.name || 'DOMException';
+        const errorMessage = domError?.message || String(err);
+        console.error(
+          `[DocumentPip] ❌ Excepción al invocar requestWindow (${errorName}): ${errorMessage}`,
+          err
+        );
+        this.updateDisposition({
+          lastErrorPayload: { error: `${errorName}: ${errorMessage}` },
+          errorEventId: ((this.body as any)?.errorEventId ?? 0) + 1,
+        } as any);
+      }
     }
   }
 
@@ -473,41 +514,51 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     const payload = Capability.extractPayload<DocumentPipUpdatePayload>(
       signal.value
     );
+    const pipWindow = this.resolveActivePipWindow();
+    let nextPipLines = [...(this.body?.pipLines ?? [])];
+    let nextInterim = this.body?.pipCurrentInterim ?? '';
+    let nextPreview = this.body?.pipPreview ?? '';
+    const nextAssistantText =
+      payload?.assistantText !== undefined
+        ? payload.assistantText
+        : (this.body?.pipAssistantText ?? '');
+    const nextRequirements =
+      payload?.requirements !== undefined
+        ? payload.requirements
+        : (this.body?.pipRequirements ?? null);
+    const nextLanguage =
+      payload?.language ?? this.body?.language ?? DEFAULT_PIP_LANGUAGE;
 
     if (payload?.transcriptChunk) {
       const chunk = payload.transcriptChunk;
       const textCandidate = (chunk.accumulated || chunk.delta || '').trim();
 
       if (!chunk.isFinal) {
-        this.pipCurrentInterim = textCandidate;
-        this.pipPreview = (chunk.preview ?? '').trim();
+        nextInterim = textCandidate;
+        nextPreview = (chunk.preview ?? '').trim();
       } else {
-        const completed = (textCandidate || this.pipCurrentInterim).trim();
-        this.pipCurrentInterim = '';
-        this.pipPreview = '';
+        const completed = (textCandidate || nextInterim).trim();
+        nextInterim = '';
+        nextPreview = '';
 
         if (completed.length > 0) {
-          this.pipLines.push(completed);
-          while (this.pipLines.length > 5) {
-            this.pipLines.shift();
+          nextPipLines.push(completed);
+          if (nextPipLines.length > 5) {
+            nextPipLines = nextPipLines.slice(-5);
           }
         }
       }
 
-      this.updateDisposition({
-        lines: [...this.pipLines],
-        currentInterim: this.pipCurrentInterim,
-      });
-
-      if (this.transcriptInputController) {
+      const inputController = this.body?.transcriptInputController;
+      if (inputController) {
         try {
-          this.transcriptInputController.enqueue(chunk);
+          inputController.enqueue(chunk);
         } catch (err) {
           console.warn('[DocumentPip] Error encolando chunk en pipeline reactivo:', err);
-          this.renderTranscriptView();
+          this.renderTranscriptView(pipWindow, nextPipLines, nextInterim, nextPreview);
         }
       } else {
-        this.renderTranscriptView();
+        this.renderTranscriptView(pipWindow, nextPipLines, nextInterim, nextPreview);
       }
     }
 
@@ -515,45 +566,129 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       this.bindTranscriptStream(payload.transcriptStream);
     }
 
-    if (payload?.assistantText !== undefined && this.activePipWindow && !this.activePipWindow.closed) {
-      const assistantEl = this.activePipWindow.document.getElementById(
+    if (payload?.assistantText !== undefined && pipWindow) {
+      const assistantEl = pipWindow.document.getElementById(
         'assistant-message-bubble'
       );
       if (assistantEl) {
         assistantEl.textContent = payload.assistantText;
+        assistantEl.scrollTop = assistantEl.scrollHeight;
       }
     }
 
-    if (payload?.statusText && this.activePipWindow && !this.activePipWindow.closed) {
-      const statusTextEl = this.activePipWindow.document.getElementById(
-        'status-text'
-      );
+    if (payload?.requirements !== undefined || payload?.language !== undefined) {
+      this.renderRequirementsBar(pipWindow, nextRequirements, nextLanguage);
+    }
+
+    if (payload?.statusText && pipWindow) {
+      const statusTextEl = pipWindow.document.getElementById('status-text');
       if (statusTextEl) {
         statusTextEl.textContent = payload.statusText;
       }
+      const statusPillEl = pipWindow.document.getElementById('status-pill');
+      if (statusPillEl) {
+        const normalizedStatus = payload.statusText.toLowerCase();
+        const isSpeakingStatus =
+          normalizedStatus.includes('hablando') ||
+          normalizedStatus.includes('speaking') ||
+          normalizedStatus.includes('spricht') ||
+          normalizedStatus.includes('parler');
+        const isLoadingStatus =
+          normalizedStatus.includes('preparando') ||
+          normalizedStatus.includes('pensando') ||
+          normalizedStatus.includes('preparing') ||
+          normalizedStatus.includes('vorbereitet') ||
+          normalizedStatus.includes('préparation');
+        statusPillEl.dataset.state = isSpeakingStatus
+          ? 'speaking'
+          : isLoadingStatus
+            ? 'loading'
+            : 'listening';
+      }
     }
 
-    this.pulse(SignalType.UPDATED, {
-      lines: [...this.pipLines],
-      activeText: this.pipCurrentInterim.trim(),
-    });
+    this.updateDisposition({
+      lines: nextPipLines,
+      pipLines: nextPipLines,
+      currentInterim: nextInterim,
+      pipCurrentInterim: nextInterim,
+      pipPreview: nextPreview,
+      pipAssistantText: nextAssistantText,
+      pipRequirements: nextRequirements,
+      language: nextLanguage,
+      lastUpdatedPayload: {
+        lines: nextPipLines,
+        activeText: nextInterim.trim(),
+      },
+      updatedEventId: ((this.body as any)?.updatedEventId ?? 0) + 1,
+    } as any);
   }
 
   private handleClose(): void {
     this.teardownTranscriptPipeline();
-    this.pipPreview = '';
-    this.pipCurrentInterim = '';
-    if (this.activePipWindow && !this.activePipWindow.closed) {
-      this.activePipWindow.close();
-      this.activePipWindow = null;
+    const pipWindow = this.body?.activePipWindow;
+    if (pipWindow && !pipWindow.closed) {
+      pipWindow.close();
     }
-    this.updateDisposition({ isOpen: false });
-    this.pulse(SignalType.CLOSED, {
-      reason: 'manual-close',
-    });
+    this.updateDisposition({
+      activePipWindow: null,
+      pipelineAbortController: null,
+      transcriptInputController: null,
+      transcriptInputStream: null,
+      pipPreview: '',
+      pipCurrentInterim: '',
+      currentInterim: '',
+      pipAssistantText: '',
+      isOpen: false,
+      lastClosedPayload: { reason: 'manual-close' },
+      closedEventId: ((this.body as any)?.closedEventId ?? 0) + 1,
+    } as any);
   }
 
-  private setupPipDom(pip: Window, title: string, greeting: string): void {
+  @onDispositionChanged<number>('openedEventId' as any)
+  private onPipOpenedEvent(): void {
+    const payload = (this.body as any)?.lastOpenedPayload;
+    if (payload) {
+      this.pulse(SignalType.OPENED, payload);
+    }
+  }
+
+  @onDispositionChanged<number>('closedEventId' as any)
+  private onPipClosedEvent(): void {
+    const payload = (this.body as any)?.lastClosedPayload;
+    if (payload) {
+      this.pulse(SignalType.CLOSED, payload);
+    }
+  }
+
+  @onDispositionChanged<number>('updatedEventId' as any)
+  private onPipUpdatedEvent(): void {
+    const payload = (this.body as any)?.lastUpdatedPayload;
+    if (payload) {
+      this.pulse(SignalType.UPDATED, payload);
+    }
+  }
+
+  @onDispositionChanged<number>('errorEventId' as any)
+  private onPipErrorEvent(): void {
+    const payload = (this.body as any)?.lastErrorPayload;
+    if (payload) {
+      this.pulse(SignalType.ERROR, payload);
+    }
+  }
+
+  private setupPipDom(
+    pip: Window,
+    title: string,
+    greeting: string,
+    requirements: Record<string, unknown> | null = this.body?.pipRequirements ?? null,
+    language: string = this.body?.language ?? DEFAULT_PIP_LANGUAGE,
+  ): {
+    pipelineAbortController: AbortController;
+    transcriptInputStream: ReadableStream<TranscriptDelta>;
+    transcriptInputController: ReadableStreamDefaultController<TranscriptDelta> | null;
+  } {
+    const pipLabels = this.resolveLabels(language);
     const doc = pip.document;
     doc.title = title;
 
@@ -565,6 +700,15 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     }
     favicon.type = 'image/svg+xml';
     favicon.href = NHIKO_LOGO_DATA_URI;
+
+    let fontsLink = doc.querySelector('link[data-nhiko-fonts="true"]') as HTMLLinkElement | null;
+    if (!fontsLink) {
+      fontsLink = doc.createElement('link');
+      fontsLink.rel = 'stylesheet';
+      fontsLink.href = GOOGLE_FONTS_STYLESHEET_URL;
+      fontsLink.setAttribute('data-nhiko-fonts', 'true');
+      doc.head.appendChild(fontsLink);
+    }
 
     const styleEl = doc.createElement('style');
     styleEl.textContent = `
@@ -583,6 +727,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         display: flex;
         align-items: center;
         justify-content: space-between;
+        flex-shrink: 0;
         padding: 10px 14px;
         background: #ffffff;
         border-bottom: 1px solid rgba(20, 33, 61, 0.08);
@@ -602,6 +747,58 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         font-weight: 700;
         color: #14213d;
       }
+      .header-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .saved-panel-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 3px 8px;
+        border-radius: 9999px;
+        border: 1px solid rgba(20, 33, 61, 0.14);
+        background: #faf8f5;
+        color: #14213d;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.12s ease;
+      }
+      .saved-panel-btn:hover {
+        background: #f4ece0;
+        border-color: rgba(200, 155, 94, 0.55);
+      }
+      .saved-panel-btn:active {
+        transform: scale(0.97);
+      }
+      .saved-panel-btn[data-has-items="true"] {
+        background: #fdf6ec;
+        border-color: rgba(200, 155, 94, 0.52);
+      }
+      .saved-star {
+        color: #c89b5e;
+        font-size: 12px;
+        line-height: 1;
+      }
+      .saved-count {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 16px;
+        height: 16px;
+        padding: 0 4px;
+        border-radius: 9999px;
+        background: rgba(20, 33, 61, 0.08);
+        color: #14213d;
+        font-size: 10px;
+        font-weight: 700;
+      }
+      .saved-panel-btn[data-has-items="true"] .saved-count {
+        background: #14213d;
+        color: #faf8f5;
+      }
       .status-pill {
         display: flex;
         align-items: center;
@@ -612,20 +809,120 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         border-radius: 9999px;
         background: #e8f5e9;
         color: #2e7d32;
+        transition: background-color 0.2s ease, color 0.2s ease;
+      }
+      .status-pill[data-state="loading"] {
+        background: #fdf6ec;
+        color: #9a6b24;
+      }
+      .status-pill[data-state="speaking"] {
+        background: #eef2ff;
+        color: #14213d;
       }
       .status-dot {
         width: 6px;
         height: 6px;
         border-radius: 50%;
-        background: #2e7d32;
+        background: currentColor;
         animation: pulse 1.5s infinite ease-in-out;
       }
       @keyframes pulse {
         0%, 100% { opacity: 1; transform: scale(1); }
         50% { opacity: 0.4; transform: scale(1.2); }
       }
+      .assistant-loading {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        color: rgba(20, 33, 61, 0.72);
+      }
+      .loading-dots {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+      }
+      .loading-dots span {
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: #c89b5e;
+        animation: dotBounce 1.2s infinite ease-in-out;
+      }
+      .loading-dots span:nth-child(2) { animation-delay: 0.15s; }
+      .loading-dots span:nth-child(3) { animation-delay: 0.3s; }
+      @keyframes dotBounce {
+        0%, 80%, 100% { opacity: 0.35; transform: scale(0.8); }
+        40% { opacity: 1; transform: scale(1.15); }
+      }
+      .requirements-bar {
+        display: flex;
+        flex-direction: column;
+        flex-shrink: 0;
+        gap: 6px;
+        padding: 8px 14px;
+        background: rgba(255, 255, 255, 0.78);
+        border-bottom: 1px solid rgba(20, 33, 61, 0.08);
+        max-height: 112px;
+        overflow-y: auto;
+      }
+      .requirements-bar[hidden] {
+        display: none;
+      }
+      .req-header {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 10px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: rgba(20, 33, 61, 0.62);
+      }
+      .req-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+      }
+      .req-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 3px 8px;
+        border-radius: 9999px;
+        background: #ffffff;
+        border: 1px solid rgba(20, 33, 61, 0.12);
+        color: #14213d;
+        font-size: 11px;
+        font-weight: 500;
+        line-height: 1.25;
+        box-shadow: 0 1px 2px rgba(20, 33, 61, 0.04);
+      }
+      .req-chip--empty {
+        background: rgba(20, 33, 61, 0.03);
+        border-style: dashed;
+        color: rgba(20, 33, 61, 0.58);
+        box-shadow: none;
+      }
+      .req-chip--avoid {
+        background: rgba(198, 40, 40, 0.05);
+        border-color: rgba(198, 40, 40, 0.22);
+        color: #7f1d1d;
+      }
+      .req-chip--avoid .material-symbols-outlined {
+        color: #c62828;
+      }
+      .req-chip .material-symbols-outlined,
+      .req-header .material-symbols-outlined {
+        font-family: "Material Symbols Outlined", sans-serif;
+        font-variation-settings: "FILL" 0, "wght" 500, "GRAD" 0, "opsz" 20;
+        font-size: 14px;
+        line-height: 1;
+        color: #c89b5e;
+        flex-shrink: 0;
+      }
       .dialog-container {
         flex: 1;
+        min-height: 0;
         display: flex;
         flex-direction: column;
         justify-content: flex-end;
@@ -645,6 +942,9 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         line-height: 1.45;
         box-shadow: 0 2px 8px rgba(20, 33, 61, 0.04);
         max-width: 88%;
+        max-height: 220px;
+        overflow-y: auto;
+        word-break: break-word;
       }
       .user-container {
         align-self: flex-end;
@@ -715,20 +1015,43 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     `;
     doc.head.appendChild(styleEl);
 
+    const isInitiallyReady = Boolean(this.body?.pipAssistantText);
+    const initialStatusState = isInitiallyReady ? 'listening' : 'loading';
+    const initialStatusText = isInitiallyReady
+      ? pipLabels.listeningStatus
+      : pipLabels.preparingStatus;
+    const initialBubbleHtml = isInitiallyReady
+      ? this.escapeHtml(greeting)
+      : `<span class="assistant-loading"><span class="loading-dots" aria-hidden="true"><span></span><span></span><span></span></span><span>${this.escapeHtml(greeting)}</span></span>`;
+
     doc.body.innerHTML = `
       <header>
         <div class="brand">
           <img src="${NHIKO_LOGO_DATA_URI}" alt="Nhiko" />
           <span class="brand-name">${title}</span>
         </div>
-        <div class="status-pill">
-          <span class="status-dot"></span>
-          <span id="status-text">Escuchando...</span>
+        <div class="header-actions">
+          <button
+            type="button"
+            class="saved-panel-btn"
+            id="open-side-panel-btn"
+            data-has-items="false"
+            title="${this.escapeHtml(pipLabels.savedPropertiesTooltip)}"
+          >
+            <span class="saved-star" aria-hidden="true">★</span>
+            <span>${this.escapeHtml(pipLabels.savedPropertiesLabel)}</span>
+            <span class="saved-count" id="saved-panel-count">0</span>
+          </button>
+          <div class="status-pill" id="status-pill" data-state="${initialStatusState}">
+            <span class="status-dot"></span>
+            <span id="status-text">${initialStatusText}</span>
+          </div>
         </div>
       </header>
+      <section class="requirements-bar" id="requirements-bar"></section>
       <div class="dialog-container">
         <div class="bubble-assistant" id="assistant-message-bubble">
-          ${greeting}
+          ${initialBubbleHtml}
         </div>
         <div class="user-container">
           <span class="user-label">Tú</span>
@@ -739,72 +1062,342 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       </div>
     `;
 
-    this.initTranscriptPipeline();
-    this.renderTranscriptView();
+    const pipelineState = this.createTranscriptPipelineState(pip);
+    this.renderTranscriptView(
+      pip,
+      this.body?.pipLines ?? [],
+      this.body?.pipCurrentInterim ?? '',
+      this.body?.pipPreview ?? '',
+    );
+    this.renderRequirementsBar(pip, requirements, language);
+    this.setupSavedPropertiesButton(pip);
+    return pipelineState;
   }
 
-  private renderTranscriptView(): void {
-    if (!this.activePipWindow || this.activePipWindow.closed) return;
-    const bubble = this.activePipWindow.document.getElementById(
-      'user-transcript-bubble'
+  private countSavedProperties(raw: unknown): number {
+    let count = 0;
+    if (Array.isArray(raw)) {
+      count = raw.filter(
+        (item) =>
+          item &&
+          typeof item === 'object' &&
+          (item as { status?: string }).status !== 'discarded' &&
+          (item as { status?: string }).status !== 'seen',
+      ).length;
+    }
+    return count;
+  }
+
+  private setupSavedPropertiesButton(pip: Window): void {
+    const button = pip.document.getElementById('open-side-panel-btn');
+    const countEl = pip.document.getElementById('saved-panel-count');
+    if (button && countEl) {
+      let targetWindowId: number | null = null;
+      const updateBadge = (raw: unknown): void => {
+        const count = this.countSavedProperties(raw);
+        countEl.textContent = String(count);
+        button.setAttribute('data-has-items', count > 0 ? 'true' : 'false');
+      };
+
+      const chromeApi = typeof chrome !== 'undefined' ? chrome : undefined;
+      if (chromeApi?.windows?.getLastFocused) {
+        void chromeApi.windows
+          .getLastFocused({ windowTypes: ['normal'] })
+          .then((win) => {
+            if (typeof win?.id === 'number') {
+              targetWindowId = win.id;
+            }
+          })
+          .catch(() => {});
+      }
+
+      if (chromeApi?.storage?.local) {
+        void chromeApi.storage.local
+          .get(PIP_SAVED_PROPERTIES_STORAGE_KEY)
+          .then((result) => {
+            updateBadge(result?.[PIP_SAVED_PROPERTIES_STORAGE_KEY]);
+          })
+          .catch(() => {});
+      }
+
+      const handleStorageChange = (
+        changes: Record<string, chrome.storage.StorageChange>,
+        areaName: string,
+      ): void => {
+        if (areaName === 'local' && PIP_SAVED_PROPERTIES_STORAGE_KEY in changes) {
+          updateBadge(changes[PIP_SAVED_PROPERTIES_STORAGE_KEY]?.newValue);
+        }
+      };
+
+      if (chromeApi?.storage?.onChanged) {
+        chromeApi.storage.onChanged.addListener(handleStorageChange);
+        pip.addEventListener(
+          'pagehide',
+          () => {
+            chromeApi.storage.onChanged.removeListener(handleStorageChange);
+          },
+          { once: true },
+        );
+      }
+
+      button.addEventListener('click', () => {
+        const sidePanelApi = (
+          chromeApi as unknown as {
+            sidePanel?: { open?: (options: { windowId?: number }) => Promise<void> };
+          }
+        )?.sidePanel;
+        const sendFallback = (): void => {
+          if (chromeApi?.runtime?.sendMessage) {
+            void chromeApi.runtime
+              .sendMessage({ type: PIP_OPEN_NATIVE_SIDE_PANEL_MESSAGE })
+              .catch(() => {});
+          }
+        };
+        if (sidePanelApi?.open && targetWindowId !== null) {
+          void sidePanelApi.open({ windowId: targetWindowId }).catch(() => {
+            sendFallback();
+          });
+        } else {
+          sendFallback();
+        }
+      });
+    }
+  }
+
+  private resolveLabels(
+    language: string = this.body?.language ?? DEFAULT_PIP_LANGUAGE,
+  ) {
+    const normalized = (language || DEFAULT_PIP_LANGUAGE)
+      .split('-')[0]
+      .toLowerCase();
+    return (
+      PIP_REQUIREMENTS_LABELS_BY_LANGUAGE[normalized] ??
+      PIP_REQUIREMENTS_LABELS_BY_LANGUAGE.es
     );
-    if (!bubble) return;
+  }
 
-    const activeText = this.pipCurrentInterim.trim();
-    const previewText = this.pipPreview.trim();
-    const hasActiveContent = activeText.length > 0 || previewText.length > 0;
+  private renderRequirementsBar(
+    pipWindow: Window | null = this.resolveActivePipWindow(),
+    req: Record<string, unknown> | null = this.body?.pipRequirements ?? null,
+    language: string = this.body?.language ?? DEFAULT_PIP_LANGUAGE,
+  ): void {
+    const bar =
+      pipWindow && !pipWindow.closed
+        ? pipWindow.document.getElementById('requirements-bar')
+        : null;
 
-    let fullActiveHtml = '';
-    if (activeText.length > 0) {
-      fullActiveHtml += this.escapeHtml(activeText);
+    if (bar) {
+      const labels = this.resolveLabels(language);
+      const chips: Array<{ icon: string; label: string; avoid?: boolean }> = [];
+
+      if (req && typeof req === 'object') {
+        const opCode = typeof req.operation === 'string' ? req.operation.trim() : '';
+        const opLabel = opCode ? (labels.operation[opCode] ?? opCode) : '';
+        const buildingTypeCode =
+          typeof req.buildingType === 'string' ? req.buildingType.trim() : '';
+        const buildingType = buildingTypeCode
+          ? (labels.buildingType[buildingTypeCode] ?? buildingTypeCode.replace(/_/g, ' '))
+          : '';
+        const types = Array.isArray(req.propertyTypes)
+          ? req.propertyTypes.map((t) => String(t).trim()).filter(Boolean)
+          : [];
+        if (opLabel || types.length > 0) {
+          const label = [opLabel, types.join(', ')].filter(Boolean).join(' · ');
+          chips.push({ icon: 'home_work', label });
+        }
+        if (buildingType) {
+          chips.push({
+            icon: buildingTypeCode === 'new_build' ? 'apartment' : 'domain',
+            label: buildingType,
+          });
+        }
+
+        const zones = Array.isArray(req.zones)
+          ? req.zones.map((z) => String(z).trim()).filter(Boolean)
+          : [];
+        if (zones.length > 0) {
+          chips.push({ icon: 'location_on', label: zones.slice(0, 3).join(', ') });
+        }
+
+        const minPrice = typeof req.minPrice === 'number' ? req.minPrice : undefined;
+        const maxPrice = typeof req.maxPrice === 'number' ? req.maxPrice : undefined;
+        if (minPrice !== undefined || maxPrice !== undefined) {
+          const fmt = (n: number) => `${n.toLocaleString(labels.locale)} €`;
+          const label =
+            minPrice !== undefined && maxPrice !== undefined
+              ? `${fmt(minPrice)} – ${fmt(maxPrice)}`
+              : maxPrice !== undefined
+                ? `${labels.upTo} ${fmt(maxPrice)}`
+                : `${labels.from} ${fmt(minPrice!)}`;
+          chips.push({ icon: 'euro', label });
+        }
+
+        if (typeof req.minRooms === 'number' && req.minRooms > 0) {
+          chips.push({ icon: 'bed', label: `${req.minRooms}${labels.roomsSuffix}` });
+        }
+        if (typeof req.minBathrooms === 'number' && req.minBathrooms > 0) {
+          chips.push({ icon: 'bathtub', label: `${req.minBathrooms}${labels.bathroomsSuffix}` });
+        }
+        if (typeof req.minAreaM2 === 'number' && req.minAreaM2 > 0) {
+          chips.push({ icon: 'straighten', label: `${req.minAreaM2}+ ${labels.areaSuffix}` });
+        }
+        if (typeof req.minFloor === 'number' && req.minFloor > 0) {
+          chips.push({ icon: 'stairs', label: `${labels.minFloorPrefix} ${req.minFloor}` });
+        }
+
+        const mustHave = Array.isArray(req.mustHave)
+          ? req.mustHave.map((m) => String(m).trim()).filter(Boolean)
+          : [];
+        for (const extra of mustHave.slice(0, 4)) {
+          chips.push({ icon: 'check_circle', label: extra });
+        }
+
+        const dealBreakers = Array.isArray(req.dealBreakers)
+          ? req.dealBreakers.map((d) => String(d).trim()).filter(Boolean)
+          : [];
+        for (const excluded of dealBreakers.slice(0, 3)) {
+          chips.push({
+            icon: 'block',
+            label: `${labels.dealBreakerPrefix} ${excluded}`,
+            avoid: true,
+          });
+        }
+
+        const newBuild =
+          req.newBuild && typeof req.newBuild === 'object'
+            ? (req.newBuild as Record<string, unknown>)
+            : null;
+        if (newBuild) {
+          if (typeof newBuild.constructionPhase === 'string' && newBuild.constructionPhase.trim()) {
+            const phaseCode = newBuild.constructionPhase.trim();
+            chips.push({
+              icon: 'construction',
+              label: labels.constructionPhase[phaseCode] ?? phaseCode.replace(/_/g, ' '),
+            });
+          }
+          if (typeof newBuild.energyRating === 'string' && newBuild.energyRating.trim()) {
+            chips.push({ icon: 'bolt', label: `${labels.energyPrefix} ${newBuild.energyRating.trim()}` });
+          }
+          if (typeof newBuild.maxDeliveryYear === 'number') {
+            chips.push({ icon: 'event', label: `${labels.deliveryPrefix} ${newBuild.maxDeliveryYear}` });
+          }
+          if (newBuild.includesGarageAndStorage === true) {
+            chips.push({ icon: 'garage', label: labels.garageAndStorage });
+          }
+          const amenities = Array.isArray(newBuild.commonAmenities)
+            ? newBuild.commonAmenities.map((a) => String(a).trim()).filter(Boolean)
+            : [];
+          for (const amenity of amenities.slice(0, 2)) {
+            chips.push({ icon: 'pool', label: amenity });
+          }
+        }
+
+        const resale =
+          req.resale && typeof req.resale === 'object'
+            ? (req.resale as Record<string, unknown>)
+            : null;
+        if (resale) {
+          if (typeof resale.condition === 'string' && resale.condition.trim()) {
+            const condCode = resale.condition.trim();
+            chips.push({
+              icon: 'handyman',
+              label: labels.condition[condCode] ?? condCode.replace(/_/g, ' '),
+            });
+          }
+          if (resale.requiresElevator === true) {
+            chips.push({ icon: 'elevator', label: labels.elevator });
+          }
+          if (typeof resale.orientation === 'string' && resale.orientation.trim()) {
+            chips.push({ icon: 'wb_sunny', label: resale.orientation.trim() });
+          }
+        }
+      }
+
+      bar.hidden = false;
+      bar.innerHTML = `
+        <div class="req-header">
+          <span class="material-symbols-outlined">tune</span>
+          <span>${this.escapeHtml(labels.title)}</span>
+        </div>
+        <div class="req-chips">
+          ${
+            chips.length > 0
+              ? chips
+                  .map(
+                    (c) =>
+                      `<span class="req-chip${c.avoid ? ' req-chip--avoid' : ''}"><span class="material-symbols-outlined">${this.escapeHtml(c.icon)}</span><span>${this.escapeHtml(c.label)}</span></span>`,
+                  )
+                  .join('')
+              : `<span class="req-chip req-chip--empty"><span class="material-symbols-outlined">edit_note</span><span>${this.escapeHtml(labels.emptyCriteria)}</span></span>`
+          }
+        </div>
+      `;
     }
-    if (previewText.length > 0) {
-      if (fullActiveHtml.length > 0) {
-        fullActiveHtml += ' ';
-      }
-      fullActiveHtml += `<span class="transcript-preview">${this.escapeHtml(previewText)}</span>`;
-    }
+  }
 
-    if (hasActiveContent) {
-      const pastLine =
-        this.pipLines.length > 0
-          ? this.pipLines[this.pipLines.length - 1]
-          : null;
+  private renderTranscriptView(
+    pipWindow: Window | null = this.resolveActivePipWindow(),
+    pipLines: readonly string[] = this.body?.pipLines ?? [],
+    currentInterim: string = this.body?.pipCurrentInterim ?? '',
+    preview: string = this.body?.pipPreview ?? '',
+  ): void {
+    const bubble =
+      pipWindow && !pipWindow.closed
+        ? pipWindow.document.getElementById('user-transcript-bubble')
+        : null;
 
-      let html = '<div class="transcript-viewport" id="transcript-viewport"><div class="transcript-content">';
-      if (pastLine) {
-        html += `<div class="transcript-row past">${this.escapeHtml(pastLine)}</div>`;
-      }
-      html += `<div class="transcript-row active">${fullActiveHtml}</div>`;
-      html += '</div></div>';
-      bubble.innerHTML = html;
+    if (bubble) {
+      const activeText = currentInterim.trim();
+      const previewText = preview.trim();
+      const hasActiveContent = activeText.length > 0 || previewText.length > 0;
 
-      // Mantener siempre visibles las 2 últimas líneas haciendo scroll automático al fondo
-      const viewport = bubble.querySelector('#transcript-viewport') as HTMLElement | null;
-      if (viewport) {
-        viewport.scrollTop = viewport.scrollHeight;
+      let fullActiveHtml = '';
+      if (activeText.length > 0) {
+        fullActiveHtml += this.escapeHtml(activeText);
       }
-    } else if (this.pipLines.length > 0) {
-      const pastLine =
-        this.pipLines.length > 1
-          ? this.pipLines[this.pipLines.length - 2]
-          : null;
-      const latestLine = this.pipLines[this.pipLines.length - 1];
+      if (previewText.length > 0) {
+        if (fullActiveHtml.length > 0) {
+          fullActiveHtml += ' ';
+        }
+        fullActiveHtml += `<span class="transcript-preview">${this.escapeHtml(previewText)}</span>`;
+      }
 
-      let html = '<div class="transcript-viewport" id="transcript-viewport"><div class="transcript-content">';
-      if (pastLine) {
-        html += `<div class="transcript-row past">${this.escapeHtml(pastLine)}</div>`;
-      }
-      html += `<div class="transcript-row active">${this.escapeHtml(latestLine)}</div>`;
-      html += '</div></div>';
-      bubble.innerHTML = html;
+      if (hasActiveContent) {
+        const pastLine =
+          pipLines.length > 0 ? pipLines[pipLines.length - 1] : null;
 
-      const viewport = bubble.querySelector('#transcript-viewport') as HTMLElement | null;
-      if (viewport) {
-        viewport.scrollTop = viewport.scrollHeight;
+        let html = '<div class="transcript-viewport" id="transcript-viewport"><div class="transcript-content">';
+        if (pastLine) {
+          html += `<div class="transcript-row past">${this.escapeHtml(pastLine)}</div>`;
+        }
+        html += `<div class="transcript-row active">${fullActiveHtml}</div>`;
+        html += '</div></div>';
+        bubble.innerHTML = html;
+
+        const viewport = bubble.querySelector('#transcript-viewport') as HTMLElement | null;
+        if (viewport) {
+          viewport.scrollTop = viewport.scrollHeight;
+        }
+      } else if (pipLines.length > 0) {
+        const pastLine =
+          pipLines.length > 1 ? pipLines[pipLines.length - 2] : null;
+        const latestLine = pipLines[pipLines.length - 1];
+
+        let html = '<div class="transcript-viewport" id="transcript-viewport"><div class="transcript-content">';
+        if (pastLine) {
+          html += `<div class="transcript-row past">${this.escapeHtml(pastLine)}</div>`;
+        }
+        html += `<div class="transcript-row active">${this.escapeHtml(latestLine)}</div>`;
+        html += '</div></div>';
+        bubble.innerHTML = html;
+
+        const viewport = bubble.querySelector('#transcript-viewport') as HTMLElement | null;
+        if (viewport) {
+          viewport.scrollTop = viewport.scrollHeight;
+        }
+      } else {
+        bubble.innerHTML = `<div class="transcript-empty">Esperando voz...</div>`;
       }
-    } else {
-      bubble.innerHTML = `<div class="transcript-empty">Esperando voz...</div>`;
     }
   }
 
@@ -819,9 +1412,12 @@ export class DocumentPip extends Capability<DocumentPipBody> {
 
   protected override onDenervated(): void {
     this.teardownTranscriptPipeline();
-    if (this.activePipWindow && !this.activePipWindow.closed) {
-      this.activePipWindow = null;
-    }
+    this.updateDisposition({
+      activePipWindow: null,
+      pipelineAbortController: null,
+      transcriptInputController: null,
+      transcriptInputStream: null,
+    });
   }
 }
 

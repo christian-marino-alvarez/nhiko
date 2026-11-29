@@ -3,8 +3,8 @@
 - **Kind**: Capability (`Capability<MediaBody>`)
 - **ID**: `media`
 - **Package**: `@nhiko/capability-media`
-- **Source Files**: `src/base.mts`, `src/pages/index.mts`, `src/engine/offscreen.mts`, `src/schema.mts`, `src/types.mts`, `src/constants.mts`
-- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.4`
+- **Source Files**: `src/base.mts`, `src/pages/index.mts`, `src/schema.mts`, `src/types.mts`, `src/constants.mts`
+- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`
 - **AIM**: Gestionar el hardware multimedia del navegador (permisos de audio/video, enumeración de dispositivos y selección)
 - **Invariants**:
   - **1 Handler = 1 Pulse**: Cada handler emite estrictamente un único pulso hacia el bus (`SignalType.STATUS`, `SignalType.DEVICES`, `SignalType.SELECTED`, etc.). Se erradican dobles emisiones causadas por llamadas redundantes a `updateDisposition` en la Capability.
@@ -18,7 +18,7 @@
     - `releaseMediaStream(stream)`: Detención y descarte seguro de tracks para no retener el hardware.
     - `executeMediaRequest(payload)`: Composición del estado final `MediaStatus` (`audio?: granted | denied`, `video?: granted | denied`) con blindaje de errores.
     - `queryPermission(name)`: Consulta no intrusiva de permisos mediante Permissions API (`microphone` o `camera`).
-  - **Lifecycle Symmetrical Cleanup**: En `onInnervated()` se registra el listener nativo de `devicechange` mediante una referencia estable (`this.onDeviceChange`), y se desuscribe limpiamente en `onDenervated()` para evitar fugas de memoria.
+  - **Lifecycle Symmetrical Cleanup**: En `onInnervated()` se registra el listener nativo de `devicechange` encapsulado en `WeakMap` (cero campos de instancia), y se desuscribe limpiamente en `onDenervated()` para evitar fugas de memoria.
 
 ## Signal Contract (`SignalType`)
 - `SignalType.QUERY` = `"media.query"`

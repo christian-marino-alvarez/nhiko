@@ -3,8 +3,9 @@
 - **Kind**: Capability (`Capability<Body>`)
 - **ID**: `communication`
 - **Package**: `@nhiko/capability-communication`
-- **Source Files**: `src/base.mts`, `src/schema.mts`, `src/types.mts`, `src/decorators.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`, `src/shard/index.mts`
-- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.1`
+- **Source Files**: `src/base.mts`, `src/schema.mts`, `src/types.mts`, `src/decorators.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`
+- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`
+- **Invariants**: Estado runtime de listeners y namespaces encapsulado en `WeakMap` (cero campos de instancia), Single Return y `1 Handler = 1 Pulso`.
 - **AIM**: Reactively coordinate and synchronize state across extension execution contexts (ServiceWorker, Offscreen, Pages, Shards) via Chrome Session Storage bridge
 
 ## Signal Contract (`SignalType`)
@@ -50,7 +51,7 @@
 
 ## Helper Functions & Methods
 - `writeSignal(event: string, value: unknown, writerId?: string): Promise<void>`: Persiste directamente una señal con clave `signal::<event>` y envelope `{ event, key, value, writerId, timestamp }` en Session Storage utilizando el bridge multiplataforma.
-- `consumeStreamToStorage(event: string, stream: ReadableStream, writerId?: string): Promise<void>`: Drena asíncronamente un `ReadableStream` persistiendo chunks y acumulado hacia Session Storage mediante un `WritableStream` con throttling adaptativo (100ms o 20 caracteres para texto, inmediato para deltas de objetos), emitiendo `{ chunk, accumulated, done }` hacia `communication.changed`.
+- `consumeStreamToStorage(event: string, stream: ReadableStream, writerId?: string): Promise<void>`: Drena asíncronamente un `ReadableStream` persistiendo chunks y acumulado hacia Session Storage mediante un `WritableStream` con throttling adaptativo (250ms o 48 caracteres para texto, inmediato para deltas de objetos), emitiendo `{ chunk, accumulated, done }` hacia `communication.changed`.
 - `readSignal<T = unknown>(event: string): Promise<T | undefined>`: Lee de forma reactiva o en frío el valor persistido de una señal `signal::<event>`.
 - `Communication.addSignalListener<T = unknown>(event: string, callback: (value: T, envelope: StoredSignalEnvelope<T>) => void): () => void`: Suscripción directa y desacoplada a cambios en Session Storage por clave de evento, retornando función de desuscripción.
 - `Communication.prototype.set(event, value)` y `Communication.prototype.get(event)`: Métodos de instancia para interacción directa con storage.

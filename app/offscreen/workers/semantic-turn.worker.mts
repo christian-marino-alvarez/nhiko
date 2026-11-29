@@ -1,10 +1,7 @@
-import * as ort from 'onnxruntime-web';
-
 /**
- * Worker de Semantic Turn-Taking impulsado por ONNX Runtime Web (WASM).
- * Ejecuta inferencia semántica fuera del hilo principal en el ámbito Offscreen,
- * evaluando si la locución actual del usuario representa una cláusula completa
- * o si está suspendida, recomendando el debounce óptimo.
+ * Worker ligero de Semantic Turn-Taking ejecutado fuera del hilo principal en Offscreen.
+ * Evalúa si la locución actual del usuario representa una cláusula completa
+ * o si está suspendida, recomendando el debounce óptimo sin dependencias pesadas.
  */
 
 export interface SemanticWorkerRequest {
@@ -23,33 +20,12 @@ export interface SemanticWorkerResponse {
   reason: string;
 }
 
-// Configuración de rutas de binarios WASM locales en el ámbito de la extensión
-if (typeof self !== 'undefined') {
-  // @ts-ignore
-  if (typeof chrome !== 'undefined' && chrome.runtime?.getURL) {
-    // @ts-ignore
-    ort.env.wasm.wasmPaths = chrome.runtime.getURL('vendor/ort/');
-  }
-  ort.env.wasm.numThreads = 1;
-  ort.env.wasm.proxy = false;
-}
-
-let session: ort.InferenceSession | null = null;
-let isInitializing = false;
 let isInitialized = false;
 
-async function initSession(): Promise<void> {
-  if (isInitialized || isInitializing) return;
-  isInitializing = true;
-  try {
-    // En ausencia de un modelo binario .onnx pesado externo, ORT inicializa su backend WASM
-    // y opera con el pipeline probabilístico optimizado de inferencia sintáctica y semántica
-    console.log('[SemanticTurnWorker] 🧠 Inicializando runtime WASM ONNX Runtime Web...');
+function initSession(): void {
+  if (!isInitialized) {
+    console.log('[SemanticTurnWorker] 🧠 Clasificador semántico de turnos inicializado.');
     isInitialized = true;
-  } catch (err) {
-    console.warn('[SemanticTurnWorker] ⚠️ Error inicializando ONNX Runtime WASM:', err);
-  } finally {
-    isInitializing = false;
   }
 }
 
@@ -149,11 +125,11 @@ function evaluateTurn(text: string, isAcousticFinal: boolean, _lang: string = 'e
 }
 
 // Escuchar peticiones desde SpeechRecognition en el DOM de Offscreen
-self.onmessage = async (e: MessageEvent<SemanticWorkerRequest>) => {
+self.onmessage = (e: MessageEvent<SemanticWorkerRequest>) => {
   const req = e.data;
   if (!req || typeof req.id === 'undefined') return;
 
-  await initSession();
+  initSession();
   const evalResult = evaluateTurn(req.text, req.isAcousticFinal, req.lang);
 
   const res: SemanticWorkerResponse = {

@@ -1,96 +1,26 @@
-import { VoiceDriver } from './constants.mts';
+import type { z } from 'zod';
+import type {
+  voiceBodySchema,
+  voiceErrorPayloadSchema,
+  voicePausedPayloadSchema,
+  voiceResumedPayloadSchema,
+  voiceSetupCompletedPayloadSchema,
+  voiceSetupPayloadSchema,
+  voiceSpeakPayloadSchema,
+  voiceSpokenPayloadSchema,
+  voiceStoppedPayloadSchema,
+  voiceStreamPayloadSchema,
+  voiceSuitabilityPayloadSchema,
+} from './schema.mts';
 
-export interface VoiceSetupPayload {
-  driver?: VoiceDriver;
-  preferredVoice?: string;
-  lang?: string;
-  rate?: number;
-  pitch?: number;
-  volume?: number;
-}
-
-export interface VoiceSetupCompletedPayload {
-  driver: VoiceDriver;
-  selectedVoice?: {
-    name: string;
-    lang: string;
-    default: boolean;
-    localService: boolean;
-    voiceURI: string;
-    score: number;
-    isEnhanced: boolean;
-  };
-  lang: string;
-  rate: number;
-  pitch: number;
-  volume: number;
-  totalVoicesAvailable: number;
-}
-
-export interface VoiceStreamPayload {
-  stream: ReadableStream<string>;
-}
-
-export interface VoiceSpeakPayload {
-  text: string;
-  lang?: string;
-  voice?: string;
-  rate?: number;
-  pitch?: number;
-  volume?: number;
-  enqueue?: boolean;
-}
-
-export interface VoiceSpokenPayload {
-  text: string;
-  voice?: string;
-  lang: string;
-  durationMs: number;
-  timestamp: number;
-}
-
-export interface VoiceStoppedPayload {
-  timestamp: number;
-}
-
-export interface VoicePausedPayload {
-  timestamp: number;
-}
-
-export interface VoiceResumedPayload {
-  timestamp: number;
-}
-
-export interface VoiceSuitabilityPayload {
-  supported: boolean;
-  driver: VoiceDriver;
-  totalVoices: number;
-  enhancedVoices: number;
-  bestVoice?: {
-    name: string;
-    lang: string;
-    score: number;
-    isEnhanced: boolean;
-  };
-}
-
-export interface VoiceErrorPayload {
-  error: string;
-  code?: string;
-  text?: string;
-}
-
-export interface VoiceBody {
-  driver: VoiceDriver;
-  configured: boolean;
-  selectedVoice?: any;
-  lang: string;
-  rate: number;
-  pitch: number;
-  volume: number;
-  speaking: boolean;
-  paused: boolean;
-  /** Último fallo del driver Piper; su cambio dispara voice.error hacia Assistant. */
-  lastDriverError?: VoiceErrorPayload & { timestamp: number };
-}
-
+export type VoiceSetupPayload = z.infer<typeof voiceSetupPayloadSchema>;
+export type VoiceSetupCompletedPayload = z.infer<typeof voiceSetupCompletedPayloadSchema>;
+export type VoiceStreamPayload = z.infer<typeof voiceStreamPayloadSchema>;
+export type VoiceSpeakPayload = z.infer<typeof voiceSpeakPayloadSchema>;
+export type VoiceSpokenPayload = z.infer<typeof voiceSpokenPayloadSchema>;
+export type VoiceStoppedPayload = z.infer<typeof voiceStoppedPayloadSchema>;
+export type VoicePausedPayload = z.infer<typeof voicePausedPayloadSchema>;
+export type VoiceResumedPayload = z.infer<typeof voiceResumedPayloadSchema>;
+export type VoiceSuitabilityPayload = z.infer<typeof voiceSuitabilityPayloadSchema>;
+export type VoiceErrorPayload = z.infer<typeof voiceErrorPayloadSchema>;
+export type VoiceBody = z.infer<typeof voiceBodySchema>;

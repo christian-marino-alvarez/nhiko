@@ -3,9 +3,10 @@
 - **Kind**: Capability (`Capability<SileroVadBody>`)
 - **ID**: `silero-vad` (Pages) / `offscreen-silero-vad` (Offscreen)
 - **Package**: `@nhiko/capability-silero-vad`
-- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/base.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`, `assets/silero_vad.onnx`
-- **Scopes**: Pages / Engine Offscreen (`./pages`, `./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
-- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.4`, `zod`
+- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/base.mts`, `src/engine/offscreen.mts`, `assets/silero_vad.onnx`
+- **Scopes**: Engine Offscreen (`./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
+- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`, `zod`
+- **Invariants**: Estado runtime (Worker ONNX, `MediaStream`, `AudioContext`, `AudioWorkletNode`) encapsulado en `WeakMap<SileroVad, SileroVadRuntime>` (cero campos de instancia en la Capability), Single Return y `1 Handler = 1 Pulso`.
 - **AIM**: Detectar actividad de voz humana y barge-in acústico en tiempo real a 16 kHz mediante Silero VAD v5 ONNX WASM local (`silero_vad.onnx`, 2.2 MB, cero red) sobre `getUserMedia` con WebRTC AEC3 y remuestreo antialiasing en `AudioWorklet`
 
 ## Signals

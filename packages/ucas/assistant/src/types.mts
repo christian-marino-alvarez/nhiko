@@ -1,205 +1,187 @@
-import type { AssistantStatusValue } from './constants.mjs';
 import type { z } from 'zod';
 import type {
-  rulesSchema,
-  sessionSchema,
-  navigationSessionSchema,
-  NavigationGeolocation,
-  NavigationWindowInfo,
-  NavigationOpenTab,
-  ContextualRules,
-  ConversationalState,
+  SessionMemoryRotateQuotaPayload,
+  SessionMemoryRotationReadyResult,
+  SessionStateName,
+  SessionTurn,
+} from '@nhiko/capability-session-memory/types';
+import type {
+  BrainCancelPayload,
+  BrainDialogEntry,
+  BrainSetSyncPayload,
+  BrainTurnPayload,
+} from '@nhiko/uca-brain/types';
+import type {
+  NavigationSessionData,
+} from '@nhiko/uca-navigation/types';
+import type { AssistantStatusValue } from './constants.mjs';
+import type {
+  assistantAppendPayloadSchema,
+  assistantAvailableResultSchema,
+  assistantCheckSuitabilityPayloadSchema,
+  assistantConfigurePayloadSchema,
+  assistantDownloadPayloadSchema,
+  assistantErrorSchema,
+  assistantInitialPromptMessageSchema,
+  assistantListenPayloadSchema,
+  assistantListenResultSchema,
+  assistantPreparePayloadSchema,
+  assistantProgressResultSchema,
+  assistantResponseResultSchema,
+  assistantSetupResponseSchema,
+  assistantSpeakPayloadSchema,
+  assistantSpeakResultSchema,
+  assistantStatusResultSchema,
+  assistantStreamResultSchema,
+  assistantSuitabilityResultSchema,
+  assistantThinkPayloadSchema,
+  assistantThinkResultSchema,
+  assistantTurnResponseSchema,
+  assistantTypePayloadSchema,
+  assistantTypeResultSchema,
+  assistantWaitPayloadSchema,
+  pendingBrainReactionItemSchema,
   ResolveContextualSystemInstructionOptions,
-  assistantActionItemSchema,
-  assistantResponseSchema,
+  sessionSchema,
 } from './schema.mjs';
-import type { PageActionCatalog } from '@nhiko/capability-dom/types';
 
 export type AssistantStatus = AssistantStatusValue;
 
-export interface AssistantInitialPromptMessage {
-  role: 'system' | 'user' | 'assistant';
-  content: string;
-}
+export type AssistantInitialPromptMessage = z.infer<typeof assistantInitialPromptMessageSchema>;
+
+export type AssistantSetupResponse = z.infer<typeof assistantSetupResponseSchema>;
+export type AssistantTurnResponse = z.infer<typeof assistantTurnResponseSchema>;
+
+export type AssistantDownloadPayload = z.infer<typeof assistantDownloadPayloadSchema>;
+export type AssistantPreparePayload = z.infer<typeof assistantPreparePayloadSchema>;
+export type AssistantSpeakPayload = z.infer<typeof assistantSpeakPayloadSchema>;
+export type AssistantThinkPayload = z.infer<typeof assistantThinkPayloadSchema>;
+export type AssistantWaitPayload = z.infer<typeof assistantWaitPayloadSchema>;
+export type AssistantTypePayload = z.infer<typeof assistantTypePayloadSchema>;
+export type AssistantListenPayload = z.infer<typeof assistantListenPayloadSchema>;
+export type AssistantConfigurePayload = z.infer<typeof assistantConfigurePayloadSchema>;
+export type AssistantCheckSuitabilityPayload = z.infer<typeof assistantCheckSuitabilityPayloadSchema>;
+export type AssistantAppendPayload = z.infer<typeof assistantAppendPayloadSchema>;
+
+export type AssistantStatusResult = z.infer<typeof assistantStatusResultSchema>;
+export type AssistantSpeakResult = z.infer<typeof assistantSpeakResultSchema>;
+export type AssistantThinkResult = z.infer<typeof assistantThinkResultSchema>;
+export type AssistantTypeResult = z.infer<typeof assistantTypeResultSchema>;
+export type AssistantListenResult = z.infer<typeof assistantListenResultSchema>;
+export type AssistantErrorResult = z.infer<typeof assistantErrorSchema>;
+export type AssistantProgressResult = z.infer<typeof assistantProgressResultSchema>;
+export type AssistantAvailableResult = z.infer<typeof assistantAvailableResultSchema>;
+export type AssistantSuitabilityResult = z.infer<typeof assistantSuitabilityResultSchema>;
+export type AssistantResponseResult = z.infer<typeof assistantResponseResultSchema>;
+
+export type AssistantStreamResult = z.infer<typeof assistantStreamResultSchema>;
+
+export type PendingBrainReactionItem = z.infer<typeof pendingBrainReactionItemSchema>;
+
+export type ConversationSession = z.infer<typeof sessionSchema>;
+export type AssistantSessionStatus = SessionStateName;
+export type { ResolveContextualSystemInstructionOptions };
 
 export interface AssistantBody {
   status: AssistantStatus;
   systemInstruction?: string;
   initialPrompts?: AssistantInitialPromptMessage[];
+  configuredPolicy?: 'auto' | 'local-only' | 'local-first' | 'remote-first' | 'remote-only';
+  configuredIntent?: 'auto' | 'fast' | 'conversational' | 'reasoning' | 'tooling' | 'private';
+  configureRequestId?: number;
+  isExploring?: boolean;
+  isPipClosed?: boolean;
+  activeExpectIntent?: boolean;
+  downloadModel?: string;
+  downloadRequestId?: number;
   sessionRequested?: boolean;
+  sessionRequestId?: number;
+  sessionRotateRequestId?: number;
+  sessionRecreateMode?: 'clone' | 'reset';
+  hasInitializedExploreSession?: boolean;
+  pendingSeedPrompts?: AssistantInitialPromptMessage[];
+  assistantSession?: ConversationSession;
+  conversationTurns?: SessionTurn[];
+  sessionSummary?: string;
+  quotaRotateEventId?: number;
+  pendingQuotaRotatePayload?: SessionMemoryRotateQuotaPayload | null;
+  pendingQuotaRotation?: SessionMemoryRotationReadyResult | null;
+  pendingQuotaRotationOverflow?: boolean;
+  sessionRotationConfirmedId?: number;
+  sessionRotationResetId?: number;
+  summaryInjectRequestId?: number;
+  pendingSummaryInject?: boolean;
+  thinkRequestId?: number;
+  speakRequestId?: number;
+  appendRequestId?: number;
+  pendingAppendPayload?: { content: string; role: 'system' | 'user' | 'assistant' };
+  responseId?: number;
+  suitabilityCheckId?: number;
+  availableSyncId?: number;
+  startupSyncId?: number;
   speechText?: string;
+  pendingPriorSpokenText?: string;
+  thoughtPriorSpokenText?: string;
   thoughtPrompt?: string;
   thoughtResult?: string;
   typedText?: string;
-  navigationUrl?: string;
-  navigationTarget?: string;
   waitReason?: string;
   listenLanguage?: string;
   listenContinuous?: boolean;
+  listenDeviceId?: string;
+  hearingStartRequestId?: number;
   configuredVoiceLanguage?: string;
+  voiceSetupRequestId?: number;
+  voiceStopRequestId?: number;
   listenedTranscript?: string;
+  lastUserTranscript?: string;
+  lastUserTranscriptAt?: number;
+  lastAssistantQuestion?: string;
+  lastAssistantSpeech?: string;
   suitability?: AssistantSuitabilityResult;
   hasIntroduced?: boolean;
+  hasSavedUserData?: boolean;
   interrupted?: boolean;
-  activeStreamAbortController?: AbortController | null;
+  isUserSpeaking?: boolean;
+  lastUserVoiceAt?: number;
+  pendingHearingLlmStream?: ReadableStream<unknown> | null;
+  pendingHearingUiStream?: ReadableStream<unknown> | null;
+  hearingStreamId?: number;
+  pendingVoiceStream?: ReadableStream<string> | null;
+  pendingPipStream?: ReadableStream<string> | null;
+  pendingHearingFeedStream?: ReadableStream<string> | null;
+  llmStreamedId?: number;
   speakingTimestamp?: number;
   spokenTimestamp?: number;
   lastVoiceError?: string;
   lastError?: { operation: string; message: string };
   availableResult?: AssistantAvailableResult;
   progressResult?: AssistantProgressResult;
-  navigatedResult?: AssistantNavigateResult;
-  navigationSession?: NavigationSession;
-  pageActionCatalog?: PageActionCatalog;
-  lastCall?: AssistantCallResult;
-  lastInjectedTabsSummary?: string;
+  requirements?: Record<string, unknown>;
+  activePageTitle?: string;
+  hasNavigated?: boolean;
+  stagedBrainTurnPayload?: {
+    turnId: string;
+    language: string;
+    userMessage: string;
+    previousAssistantQuestion?: string;
+    activePageTitle?: string;
+    requirements?: Record<string, unknown>;
+    recentDialogs?: BrainDialogEntry[];
+    timestamp: number;
+  } | null;
+  pendingBrainTurnPayload?: BrainTurnPayload | null;
+  brainTurnEventId?: number;
+  pendingBrainCancelPayload?: BrainCancelPayload | null;
+  brainCancelEventId?: number;
+  pendingBrainSetSyncPayload?: BrainSetSyncPayload | null;
+  brainSetSyncEventId?: number;
+  brainPendingCount?: number;
+  pendingBrainQueue?: PendingBrainReactionItem[];
+  pendingBargeInAppendContent?: string | null;
+  navigationSession?: NavigationSessionData | null;
+  pendingNavigationInference?: boolean;
+  pendingNavigationSyncReason?: string | null;
+  lastAppendedNavigationSignature?: string | null;
+  hearingTurnResetToken?: number;
 }
-
-export interface AssistantDownloadPayload {
-  model?: string;
-}
-
-export interface AssistantPreparePayload {
-  language?: string;
-  systemInstruction?: string;
-}
-
-export interface AssistantSpeakPayload {
-  text: string;
-  voice?: string;
-  rate?: number;
-}
-
-export interface AssistantThinkPayload {
-  prompt: string;
-  context?: Record<string, unknown>;
-}
-
-export interface AssistantWaitPayload {
-  reason?: string;
-}
-
-export interface AssistantTypePayload {
-  text: string;
-}
-
-export interface AssistantNavigatePayload {
-  url: string;
-  target?: string;
-}
-
-export interface AssistantListenPayload {
-  language?: string;
-  continuous?: boolean;
-  deviceId?: string;
-}
-
-export interface AssistantStatusResult {
-  status: AssistantStatus;
-  timestamp: number;
-}
-
-export interface AssistantSpeakResult {
-  text: string;
-  status: 'speaking' | 'spoken';
-}
-
-export interface AssistantThinkResult {
-  prompt: string;
-  result?: string;
-  status: 'thinking' | 'thought';
-}
-
-export interface AssistantTypeResult {
-  text: string;
-  status: 'typing' | 'typed';
-}
-
-export interface AssistantNavigateResult {
-  url: string;
-  title?: string;
-  target?: string;
-  status: 'navigating' | 'navigated';
-}
-
-export interface AssistantListenResult {
-  status: 'listening' | 'listened';
-  language?: string;
-  transcript?: string;
-}
-
-export interface AssistantErrorResult {
-  operation: string;
-  message: string;
-}
-
-export interface AssistantConfigurePayload {
-  intent?: 'auto' | 'fast' | 'conversational' | 'reasoning' | 'tooling' | 'private';
-  policy?: 'auto' | 'local-only' | 'local-first' | 'remote-only';
-  systemInstruction?: string;
-  language?: string;
-}
-
-export interface AssistantAppendPayload {
-  content: string;
-  role?: 'system' | 'user' | 'assistant';
-}
-
-export interface AssistantProgressResult {
-  percentage: number;
-  loaded?: number;
-  total?: number;
-}
-
-export interface AssistantAvailableResult {
-  available: boolean;
-  status: string;
-  isLocalFeasible?: boolean;
-}
-
-export interface AssistantStreamResult {
-  chunk: string;
-  accumulated: string;
-  done: boolean;
-}
-
-export interface AssistantCallResult {
-  callId: string;
-  tool: string;
-  arguments: Record<string, unknown>;
-  supported: boolean;
-  rawCallText?: string;
-}
-
-export interface AssistantCheckSuitabilityPayload {}
-
-export interface AssistantSuitabilityResult {
-  score: string;
-  isLocalFeasible: boolean;
-  promptApiStatus: string;
-  hasWebGpu: boolean;
-  ramGb: number;
-  freeStorageMb: number;
-  recommendation: string;
-}
-
-export interface AssistantResponseResult {
-  speakText: string;
-  status: AssistantStatus;
-  call?: AssistantCallResult;
-}
-
-export type RulesConfig = z.infer<typeof rulesSchema>;
-export type ConversationSession = z.infer<typeof sessionSchema>;
-export type NavigationSession = z.infer<typeof navigationSessionSchema>;
-export type {
-  NavigationGeolocation,
-  NavigationWindowInfo,
-  NavigationOpenTab,
-  ContextualRules,
-  ConversationalState,
-  ResolveContextualSystemInstructionOptions,
-};
-export type AssistantActionItem = z.infer<typeof assistantActionItemSchema>;
-export type AssistantResponse = z.infer<typeof assistantResponseSchema>;
-

@@ -1,5 +1,6 @@
 import {
   Capability,
+  onDispositionChanged,
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
@@ -97,8 +98,8 @@ export class Stepper extends Capability<StepperBody> {
     ],
   };
 
-  public constructor() {
-    super(__ID__);
+  public constructor(id: string = __ID__) {
+    super(id);
   }
 
   public handleRender(signal: Signal): void {
@@ -123,13 +124,19 @@ export class Stepper extends Capability<StepperBody> {
       activeStep,
       steps: resolvedSteps,
       isMounted: true,
-    });
+      renderEventId: ((this.body as any)?.renderEventId ?? 0) + 1,
+    } as any);
+  }
 
-    const result: RenderedResult = {
-      containerId,
-      activeStep,
-    };
-    this.pulse(SignalType.RENDERED, result);
+  @onDispositionChanged<number>('renderEventId' as any)
+  private onStepperMounted(eventId?: number): void {
+    if (eventId) {
+      const result: RenderedResult = {
+        containerId: this.body?.containerId ?? '',
+        activeStep: this.body?.activeStep ?? 1,
+      };
+      this.pulse(SignalType.RENDERED, result);
+    }
   }
 
   public handleUpdate(signal: Signal): void {
@@ -175,25 +182,38 @@ export class Stepper extends Capability<StepperBody> {
     this.updateDisposition({
       activeStep: nextActive,
       steps: nextSteps,
-    });
+      updateEventId: ((this.body as any)?.updateEventId ?? 0) + 1,
+    } as any);
+  }
 
-    const result: UpdatedResult = {
-      activeStep: nextActive,
-      steps: nextSteps,
-    };
-    this.pulse(SignalType.UPDATED, result);
+  @onDispositionChanged<number>('updateEventId' as any)
+  private onStepperUpdated(eventId: number): void {
+    if (eventId) {
+      const result: UpdatedResult = {
+        activeStep: this.body?.activeStep ?? 1,
+        steps: this.body?.steps ?? [],
+      };
+      this.pulse(SignalType.UPDATED, result);
+    }
   }
 
   public handleRemove(_signal: Signal): void {
-    const containerId = this.body?.containerId ?? '';
     if (typeof document !== 'undefined') {
       const el = document.getElementById(STEPPER_CONTAINER_ID);
       el?.remove();
     }
     this.updateDisposition({
       isMounted: false,
-    });
-    this.pulse(SignalType.REMOVED, { containerId });
+      removeEventId: ((this.body as any)?.removeEventId ?? 0) + 1,
+    } as any);
+  }
+
+  @onDispositionChanged<number>('removeEventId' as any)
+  private onStepperRemoved(eventId?: number): void {
+    if (eventId) {
+      const containerId = this.body?.containerId ?? '';
+      this.pulse(SignalType.REMOVED, { containerId });
+    }
   }
 
   private setStepState(stepIndex: number, state: StepState): void {
@@ -230,12 +250,10 @@ export class Stepper extends Capability<StepperBody> {
   }
 
   private ensureStylesMounted(): void {
-    if (typeof document === 'undefined') return;
-    if (document.getElementById(STEPPER_STYLE_ID)) return;
-
-    const style = document.createElement('style');
-    style.id = STEPPER_STYLE_ID;
-    style.textContent = `
+    if (typeof document !== 'undefined' && !document.getElementById(STEPPER_STYLE_ID)) {
+      const style = document.createElement('style');
+      style.id = STEPPER_STYLE_ID;
+      style.textContent = `
       @keyframes md3-step-spin {
         0% { transform: rotate(0deg); }
         100% { transform: rotate(360deg); }
@@ -337,7 +355,8 @@ export class Stepper extends Capability<StepperBody> {
         background: rgba(20, 33, 61, 0.12);
       }
     `;
-    document.head.appendChild(style);
+      document.head.appendChild(style);
+    }
   }
 
   private mountDom(
@@ -347,46 +366,51 @@ export class Stepper extends Capability<StepperBody> {
     activeStep: number = 1,
     allCompleted: boolean = false
   ): void {
-    if (typeof document === 'undefined') return;
-    const parent = containerId ? document.getElementById(containerId) : document.body;
-    if (!parent) return;
+    if (typeof document !== 'undefined') {
+      const parent = containerId ? document.getElementById(containerId) : document.body;
+      if (parent) {
+        let container = document.getElementById(STEPPER_CONTAINER_ID);
+        if (!container) {
+          container = document.createElement('div');
+          container.id = STEPPER_CONTAINER_ID;
+          container.className = 'md3-stepper';
 
-    let container = document.getElementById(STEPPER_CONTAINER_ID);
-    if (!container) {
-      container = document.createElement('div');
-      container.id = STEPPER_CONTAINER_ID;
-      container.className = 'md3-stepper';
-
-      let html = '';
-      steps.forEach((step, idx) => {
-        html += `
+          let html = '';
+          steps.forEach((step, idx) => {
+            html += `
           <div class="md3-step-item" id="md3-step-item-${step.index}">
             <div class="md3-step-circle" id="md3-step-circle-${step.index}">${step.index}</div>
             <span class="md3-step-label" id="md3-step-label-${step.index}">${step.label}</span>
           </div>
         `;
-        if (idx < steps.length - 1) {
-          html += `<div class="md3-step-line" id="md3-step-line-${step.index}"></div>`;
-        }
-      });
-      container.innerHTML = html;
+            if (idx < steps.length - 1) {
+              html += `<div class="md3-step-line" id="md3-step-line-${step.index}"></div>`;
+            }
+          });
+          container.innerHTML = html;
 
-      const afterEl = afterElementId ? document.getElementById(afterElementId) : null;
-      if (afterEl && afterEl.nextSibling) {
-        parent.insertBefore(container, afterEl.nextSibling);
-      } else {
-        parent.appendChild(container);
+          const afterEl = afterElementId ? document.getElementById(afterElementId) : null;
+          if (afterEl && afterEl.nextSibling) {
+            parent.insertBefore(container, afterEl.nextSibling);
+          } else {
+            parent.appendChild(container);
+          }
+        }
+
+        const resolvedSteps = steps.map((s) => ({
+          ...s,
+          state: (allCompleted || s.index < activeStep
+            ? 'completed'
+            : s.index === activeStep
+              ? s.state === 'loading'
+                ? 'loading'
+                : 'active'
+              : 'pending') as StepState,
+        }));
+
+        this.renderStepStatesInDom(resolvedSteps);
       }
     }
-
-    const resolvedSteps = steps.map((s) => {
-      if (allCompleted) return { ...s, state: 'completed' as StepState };
-      if (s.index < activeStep) return { ...s, state: 'completed' as StepState };
-      if (s.index === activeStep) return { ...s, state: (s.state === 'loading' ? 'loading' : 'active') as StepState };
-      return { ...s, state: 'pending' as StepState };
-    });
-
-    this.renderStepStatesInDom(resolvedSteps);
   }
 
   private renderStepStatesInDom(steps: StepDefinition[]): void {

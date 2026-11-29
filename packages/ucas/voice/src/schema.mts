@@ -3,18 +3,28 @@ import { VoiceDriver } from './constants.mts';
 
 export const voiceDriverSchema = z.nativeEnum(VoiceDriver);
 
+export const voiceSelectedDescriptorSchema = z.object({
+  name: z.string(),
+  lang: z.string(),
+  default: z.boolean(),
+  localService: z.boolean(),
+  voiceURI: z.string(),
+  score: z.number(),
+  isEnhanced: z.boolean(),
+});
+
 export const voiceSetupPayloadSchema = z.object({
   driver: voiceDriverSchema.optional(),
   preferredVoice: z.string().optional(),
   lang: z.string().optional(),
-  rate: z.number().min(0.1).max(10).optional(),
-  pitch: z.number().min(0).max(2).optional(),
-  volume: z.number().min(0).max(1).optional(),
+  rate: z.number().optional(),
+  pitch: z.number().optional(),
+  volume: z.number().optional(),
 });
 
 export const voiceSetupCompletedPayloadSchema = z.object({
   driver: voiceDriverSchema,
-  selectedVoice: z.any().optional(),
+  selectedVoice: voiceSelectedDescriptorSchema.optional(),
   lang: z.string(),
   rate: z.number(),
   pitch: z.number(),
@@ -23,16 +33,18 @@ export const voiceSetupCompletedPayloadSchema = z.object({
 });
 
 export const voiceStreamPayloadSchema = z.object({
-  stream: z.instanceof(ReadableStream),
+  stream: z.custom<ReadableStream<string>>(
+    (val) => typeof val === 'object' && val !== null && 'getReader' in val,
+  ),
 });
 
 export const voiceSpeakPayloadSchema = z.object({
-  text: z.string().min(1),
+  text: z.string(),
   lang: z.string().optional(),
   voice: z.string().optional(),
-  rate: z.number().min(0.1).max(10).optional(),
-  pitch: z.number().min(0).max(2).optional(),
-  volume: z.number().min(0).max(1).optional(),
+  rate: z.number().optional(),
+  pitch: z.number().optional(),
+  volume: z.number().optional(),
   enqueue: z.boolean().optional(),
 });
 
@@ -61,7 +73,14 @@ export const voiceSuitabilityPayloadSchema = z.object({
   driver: voiceDriverSchema,
   totalVoices: z.number(),
   enhancedVoices: z.number(),
-  bestVoice: z.any().optional(),
+  bestVoice: z
+    .object({
+      name: z.string(),
+      lang: z.string(),
+      score: z.number(),
+      isEnhanced: z.boolean(),
+    })
+    .optional(),
 });
 
 export const voiceErrorPayloadSchema = z.object({
@@ -80,6 +99,8 @@ export const voiceBodySchema = z.object({
   volume: z.number(),
   speaking: z.boolean(),
   paused: z.boolean(),
+  speakingEventId: z.number().optional(),
+  lastSpoken: voiceSpokenPayloadSchema.optional(),
+  lastStopped: voiceStoppedPayloadSchema.optional(),
   lastDriverError: voiceErrorPayloadSchema.extend({ timestamp: z.number() }).optional(),
 });
-

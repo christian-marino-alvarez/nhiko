@@ -1,39 +1,142 @@
-export interface ParsedStreamAction {
-  tool: string;
-  params: Record<string, unknown>;
+import { NULL_LIKE_NAVIGATION_VALUES } from './constants.mjs';
+import { streamStateUpdateSchema } from './schema.mjs';
+import type { StreamStateUpdate } from './types.mjs';
+
+export interface ParsedStreamIntent {
+  speech?: string;
+  navigation?: boolean;
+  reasoning?: boolean;
+  navigationAim?: string | null;
+  dispatcherAim?: string | null;
+  stateUpdate: StreamStateUpdate;
 }
 
 export interface StreamDemuxResult {
   speechStream: ReadableStream<string>;
   chatStream: ReadableStream<string>;
-  actionsPromise: Promise<ParsedStreamAction[]>;
+  intentPromise: Promise<ParsedStreamIntent | null>;
   fullRawTextPromise: Promise<string>;
 }
 
-/**
- * Demultiplexor incremental de streams JSON estructurados ({ speech, chat, actions }).
- * 
- * Separa en tiempo real:
- * - speechStream: contenido oral limpio (desescapado) para síntesis de audio (Piper VITS).
- *   Se CIERRA inmediatamente cuando se detecta el cierre del campo "speech", sin esperar al resto del JSON.
- * - chatStream: contenido visual en Markdown emitido hacia Document PiP / UI.
- * - actionsPromise: array estructurado de acciones resuelto al completarse el array "actions".
- * 
- * Fallback automático: si los primeros caracteres no son JSON (no empiezan por '{'),
- * conmuta a modo passthrough enviando el texto íntegro a speechStream y chatStream.
- */
+const MAX_SPEECH_FIELD_CHARS = 1200;
+const MAX_CHAT_FIELD_CHARS = 1200;
+const MAX_NAVIGATION_AIM_CHARS = 480;
+const LEAKED_FIELD_PREFIXES = [
+  '\nnavigation:',
+  '\n"navigation"',
+  '\r\nnavigation:',
+  '\r\n"navigation"',
+  '\nreasoning:',
+  '\n"reasoning"',
+  '\r\nreasoning:',
+  '\r\n"reasoning"',
+  '\nnavigationaim:',
+  '\n"navigationaim"',
+  '\nnavigation_aim:',
+  '\n"navigation_aim"',
+  '\r\nnavigationaim:',
+  '\r\n"navigationaim"',
+  '\ndispatcheraim:',
+  '\n"dispatcheraim"',
+  '\ndispatcher_aim:',
+  '\n"dispatcher_aim"',
+  '\r\ndispatcheraim:',
+  '\r\n"dispatcheraim"',
+];
+
+function isLeakedFieldPrefix(candidate: string): boolean {
+  const lower = candidate.toLowerCase();
+  return LEAKED_FIELD_PREFIXES.some((prefix) => prefix.startsWith(lower));
+}
+
+function isLeakedFieldMatch(candidate: string): boolean {
+  const lower = candidate.toLowerCase();
+  return LEAKED_FIELD_PREFIXES.some((prefix) => lower.startsWith(prefix));
+}
+
+function hasInlineRepetitionLoop(tail: string): boolean {
+  let detected = false;
+  for (let len = 18; len <= 48 && !detected; len++) {
+    if (tail.length >= len * 3) {
+      const c = tail.slice(tail.length - len);
+      const b = tail.slice(tail.length - len * 2, tail.length - len);
+      const a = tail.slice(tail.length - len * 3, tail.length - len * 2);
+      if (a === b && b === c && c.trim().length > 0) {
+        detected = true;
+      }
+    }
+  }
+  return detected;
+}
+
+function parseBooleanFlag(raw: string): boolean | undefined {
+  const lower = raw.trim().toLowerCase();
+  return lower === 'true' ? true : lower === 'false' ? false : undefined;
+}
+
+function normalizeNavigationAimValue(raw: unknown): string | null | undefined {
+  let normalized: string | null | undefined;
+  if (raw === null) {
+    normalized = null;
+  } else if (typeof raw === 'string') {
+    const trimmedNav = raw.trim();
+    const isNullLike =
+      trimmedNav.length === 0 || NULL_LIKE_NAVIGATION_VALUES.includes(trimmedNav.toLowerCase());
+    normalized = isNullLike ? null : trimmedNav;
+  }
+  return normalized;
+}
+
+function normalizeParsedStateUpdate(raw: unknown): StreamStateUpdate {
+  let result: StreamStateUpdate = {};
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const rec = raw as Record<string, unknown>;
+    const candidate: Record<string, unknown> = {};
+    const rawNavValue =
+      rec.navigationAim !== undefined
+        ? rec.navigationAim
+        : rec.navigationContext !== undefined
+          ? rec.navigationContext
+          : rec.navigation;
+    const normalizedNav = normalizeNavigationAimValue(rawNavValue);
+    if (normalizedNav !== undefined) {
+      candidate.navigationAim = normalizedNav;
+    }
+    const rawDispValue =
+      rec.dispatcherAim !== undefined ? rec.dispatcherAim : rec.dispatcher;
+    const normalizedDisp = normalizeNavigationAimValue(rawDispValue);
+    if (normalizedDisp !== undefined) {
+      candidate.dispatcherAim = normalizedDisp;
+    }
+    const validated = streamStateUpdateSchema.safeParse(candidate);
+    if (validated.success) {
+      result = validated.data;
+    }
+  }
+  return result;
+}
+
+export type JsonDemuxCancelReason = 'JSON_COMPLETE' | 'JSON_LOOP_ABORT';
+
+export interface JsonStreamDemuxOptions {
+  expectIntent?: boolean;
+}
+
 export function createJsonStreamDemux(
   sourceStream: ReadableStream<string>,
   signal?: AbortSignal,
+  onComplete?: (reason: JsonDemuxCancelReason) => void,
+  options?: JsonStreamDemuxOptions,
 ): StreamDemuxResult {
+  const expectIntent = options?.expectIntent !== false;
   let speechController: ReadableStreamDefaultController<string> | null = null;
   let chatController: ReadableStreamDefaultController<string> | null = null;
   let speechClosed = false;
   let chatClosed = false;
 
-  let resolveActions: (actions: ParsedStreamAction[]) => void;
-  const actionsPromise = new Promise<ParsedStreamAction[]>((resolve) => {
-    resolveActions = resolve;
+  let resolveIntent: (intent: ParsedStreamIntent | null) => void;
+  const intentPromise = new Promise<ParsedStreamIntent | null>((resolve) => {
+    resolveIntent = resolve;
   });
 
   let resolveRaw: (raw: string) => void;
@@ -45,7 +148,7 @@ export function createJsonStreamDemux(
     start(controller) {
       speechController = controller;
     },
-    cancel(_reason) {
+    cancel() {
       speechClosed = true;
     },
   });
@@ -54,37 +157,65 @@ export function createJsonStreamDemux(
     start(controller) {
       chatController = controller;
     },
-    cancel(_reason) {
+    cancel() {
       chatClosed = true;
     },
   });
 
-  // Procesamiento asíncrono en segundo plano del sourceStream
   void (async () => {
     const reader = sourceStream.getReader();
     let accumulatedRaw = '';
+    let accumulatedSpeech = '';
 
-    // Estado del parser
     let mode: 'DETECTING' | 'PASSTHROUGH' | 'JSON' = 'DETECTING';
-    let currentKey: 'speech' | 'chat' | 'actions' | 'other' | null = null;
+    let currentKey:
+      | 'speech'
+      | 'chat'
+      | 'navigation'
+      | 'reasoning'
+      | 'navigationAim'
+      | 'dispatcherAim'
+      | 'stateUpdate'
+      | 'other'
+      | null = null;
     let inString = false;
     let escapeActive = false;
     let unicodeBuffer = '';
     let readingUnicode = false;
 
-    // Buffers para JSON
     let keyBuffer = '';
     let readingKey = false;
-    let actionsBuffer = '';
-    let inActions = false;
-    let actionsBracketDepth = 0;
+    let rootBraceDepth = 0;
+    let rootBraceSeen = false;
+    let postChatWhitespaceCount = 0;
+    let speechChars = 0;
+    let chatChars = 0;
+    let speechTail = '';
+    let chatTail = '';
+    let speechHoldBuffer = '';
+    let navigationBoolBuffer = '';
+    let reasoningBoolBuffer = '';
+    let navigationAimBuffer = '';
+    let hasTopLevelNavigationAimString = false;
+    let topLevelNavigationAimNull = false;
+    let dispatcherAimBuffer = '';
+    let hasTopLevelDispatcherAimString = false;
+    let topLevelDispatcherAimNull = false;
+    let earlyCompleted = false;
+    let earlyCancelKind: JsonDemuxCancelReason = 'JSON_COMPLETE';
+    let streamAborted = Boolean(signal?.aborted);
+    let stateUpdateBuffer = '';
+    let inStateUpdate = false;
+    let stateUpdateBraceDepth = 0;
+    let stateUpdateInString = false;
+    let stateUpdateEscape = false;
 
     const closeSpeech = () => {
       if (!speechClosed && speechController) {
         try {
           speechController.close();
         } catch {
-          // Ignorar si ya estaba cerrado
+          // Ignore if already closed
         }
         speechClosed = true;
       }
@@ -95,41 +226,371 @@ export function createJsonStreamDemux(
         try {
           chatController.close();
         } catch {
-          // Ignorar si ya estaba cerrado
+          // Ignore if already closed
         }
         chatClosed = true;
       }
     };
 
+    const stripUnexpectedScripts = (text: string): string =>
+      text.replace(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu, '');
+
     const enqueueSpeech = (text: string) => {
-      if (!speechClosed && speechController && text.length > 0) {
-        try {
-          speechController.enqueue(text);
-        } catch {
-          speechClosed = true;
+      const sanitized = stripUnexpectedScripts(text);
+      if (sanitized.length > 0) {
+        accumulatedSpeech += sanitized;
+        if (!speechClosed && speechController) {
+          try {
+            speechController.enqueue(sanitized);
+          } catch {
+            speechClosed = true;
+          }
         }
       }
     };
 
     const enqueueChat = (text: string) => {
-      if (!chatClosed && chatController && text.length > 0) {
+      const sanitized = stripUnexpectedScripts(text);
+      if (!chatClosed && chatController && sanitized.length > 0) {
         try {
-          chatController.enqueue(text);
+          chatController.enqueue(sanitized);
         } catch {
           chatClosed = true;
         }
       }
     };
 
+    function processJsonTokens(tokens: string) {
+      let speechPending = '';
+      let chatPending = '';
+
+      const appendFieldChar = (valueChar: string): boolean => {
+        let stopped = false;
+        if (currentKey === 'speech') {
+          if (speechHoldBuffer.length > 0 || valueChar === '\n' || valueChar === '\r') {
+            speechHoldBuffer += valueChar;
+            if (isLeakedFieldMatch(speechHoldBuffer)) {
+              speechHoldBuffer = '';
+              if (speechPending.length > 0) {
+                enqueueSpeech(speechPending);
+                speechPending = '';
+              }
+              closeSpeech();
+              earlyCompleted = true;
+              earlyCancelKind = 'JSON_COMPLETE';
+              stopped = true;
+            } else if (!isLeakedFieldPrefix(speechHoldBuffer)) {
+              speechPending += speechHoldBuffer;
+              speechChars += speechHoldBuffer.length;
+              speechTail = (speechTail + speechHoldBuffer).slice(-160);
+              speechHoldBuffer = '';
+            }
+          } else {
+            speechPending += valueChar;
+            speechChars += valueChar.length;
+            speechTail = (speechTail + valueChar).slice(-160);
+          }
+
+          if (!stopped && (speechChars >= MAX_SPEECH_FIELD_CHARS || hasInlineRepetitionLoop(speechTail))) {
+            if (speechHoldBuffer.length > 0 && !isLeakedFieldPrefix(speechHoldBuffer)) {
+              speechPending += speechHoldBuffer;
+            }
+            speechHoldBuffer = '';
+            if (speechPending.length > 0) {
+              enqueueSpeech(speechPending);
+              speechPending = '';
+            }
+            closeSpeech();
+            earlyCompleted = true;
+            earlyCancelKind = 'JSON_LOOP_ABORT';
+            stopped = true;
+          }
+        } else if (currentKey === 'chat') {
+          chatPending += valueChar;
+          chatChars += valueChar.length;
+          chatTail = (chatTail + valueChar).slice(-160);
+          if (chatChars >= MAX_CHAT_FIELD_CHARS || hasInlineRepetitionLoop(chatTail)) {
+            if (chatPending.length > 0) {
+              enqueueChat(chatPending);
+              chatPending = '';
+            }
+            closeChat();
+            earlyCompleted = true;
+            earlyCancelKind = 'JSON_LOOP_ABORT';
+            stopped = true;
+          }
+        } else if (currentKey === 'navigation') {
+          if (navigationBoolBuffer.length < 8) {
+            navigationBoolBuffer += valueChar;
+          }
+        } else if (currentKey === 'reasoning') {
+          if (reasoningBoolBuffer.length < 8) {
+            reasoningBoolBuffer += valueChar;
+          }
+        } else if (currentKey === 'navigationAim') {
+          if (navigationAimBuffer.length < MAX_NAVIGATION_AIM_CHARS) {
+            navigationAimBuffer += valueChar;
+          }
+          hasTopLevelNavigationAimString = true;
+        } else if (currentKey === 'dispatcherAim') {
+          if (dispatcherAimBuffer.length < MAX_NAVIGATION_AIM_CHARS) {
+            dispatcherAimBuffer += valueChar;
+          }
+          hasTopLevelDispatcherAimString = true;
+        }
+        return stopped;
+      };
+
+      for (let i = 0; i < tokens.length; i++) {
+        const char = tokens[i];
+
+        if (readingKey) {
+          if (char === '"') {
+            readingKey = false;
+            const normKey = keyBuffer.trim();
+            const lowerKey = normKey.toLowerCase();
+            if (lowerKey === 'speech' || lowerKey === 'speak') {
+              currentKey = 'speech';
+            } else if (lowerKey === 'chat') {
+              currentKey = 'chat';
+            } else if (lowerKey === 'navigation') {
+              currentKey = 'navigation';
+            } else if (lowerKey === 'reasoning') {
+              currentKey = 'reasoning';
+            } else if (
+              normKey === 'navigationAim' ||
+              lowerKey === 'navigationaim' ||
+              lowerKey === 'navigationcontext'
+            ) {
+              currentKey = 'navigationAim';
+            } else if (normKey === 'dispatcherAim' || lowerKey === 'dispatcheraim') {
+              currentKey = 'dispatcherAim';
+            } else if (normKey === 'stateUpdate' || lowerKey === 'stateupdate') {
+              currentKey = 'stateUpdate';
+            } else {
+              currentKey = 'other';
+            }
+            keyBuffer = '';
+          } else {
+            keyBuffer += char;
+          }
+          continue;
+        }
+
+        if (inStateUpdate) {
+          stateUpdateBuffer += char;
+          if (stateUpdateEscape) {
+            stateUpdateEscape = false;
+          } else if (stateUpdateInString) {
+            if (char === '\\') stateUpdateEscape = true;
+            else if (char === '"') stateUpdateInString = false;
+          } else if (char === '"') {
+            stateUpdateInString = true;
+          } else if (char === '{') {
+            stateUpdateBraceDepth++;
+          } else if (char === '}') {
+            stateUpdateBraceDepth--;
+            if (stateUpdateBraceDepth <= 0) {
+              inStateUpdate = false;
+              currentKey = null;
+            }
+          }
+          continue;
+        }
+
+        if (inString) {
+          if (escapeActive) {
+            if (readingUnicode) {
+              unicodeBuffer += char;
+              if (unicodeBuffer.length === 4) {
+                const code = parseInt(unicodeBuffer, 16);
+                const unescaped = isNaN(code) ? '' : String.fromCharCode(code);
+                readingUnicode = false;
+                unicodeBuffer = '';
+                escapeActive = false;
+                if (appendFieldChar(unescaped)) {
+                  break;
+                }
+              }
+            } else if (char === 'u') {
+              readingUnicode = true;
+              unicodeBuffer = '';
+            } else {
+              let unescaped = char;
+              if (char === 'n') unescaped = '\n';
+              else if (char === 'r') unescaped = '\r';
+              else if (char === 't') unescaped = '\t';
+              else if (char === '"') unescaped = '"';
+              else if (char === '\\') unescaped = '\\';
+              else if (char === '/') unescaped = '/';
+
+              escapeActive = false;
+              if (appendFieldChar(unescaped)) {
+                break;
+              }
+            }
+            continue;
+          }
+
+          if (char === '\\') {
+            escapeActive = true;
+            continue;
+          }
+
+          if (char === '"') {
+            inString = false;
+            if (currentKey === 'speech') {
+              if (speechHoldBuffer.length > 0 && !isLeakedFieldMatch(speechHoldBuffer)) {
+                speechPending += speechHoldBuffer;
+              }
+              speechHoldBuffer = '';
+              if (speechPending.length > 0) {
+                enqueueSpeech(speechPending);
+                speechPending = '';
+              }
+              closeSpeech();
+              currentKey = null;
+            } else if (currentKey === 'chat') {
+              if (chatPending.length > 0) {
+                enqueueChat(chatPending);
+                chatPending = '';
+              }
+              closeChat();
+              currentKey = null;
+            } else {
+              currentKey = null;
+            }
+            continue;
+          }
+
+          if (appendFieldChar(char)) {
+            break;
+          }
+          continue;
+        }
+
+        if (
+          (currentKey === 'navigation' || currentKey === 'reasoning') &&
+          /[a-z]/i.test(char)
+        ) {
+          if (currentKey === 'navigation' && navigationBoolBuffer.length < 8) {
+            navigationBoolBuffer += char;
+          } else if (currentKey === 'reasoning' && reasoningBoolBuffer.length < 8) {
+            reasoningBoolBuffer += char;
+          }
+          continue;
+        }
+
+        if (char === '"' && currentKey === 'navigationAim') {
+          hasTopLevelNavigationAimString = true;
+          topLevelNavigationAimNull = false;
+          navigationAimBuffer = '';
+          inString = true;
+          continue;
+        }
+
+        if (char === 'n' && currentKey === 'navigationAim' && !hasTopLevelNavigationAimString) {
+          topLevelNavigationAimNull = true;
+          continue;
+        }
+
+        if (char === '"' && currentKey === 'dispatcherAim') {
+          hasTopLevelDispatcherAimString = true;
+          topLevelDispatcherAimNull = false;
+          dispatcherAimBuffer = '';
+          inString = true;
+          continue;
+        }
+
+        if (char === 'n' && currentKey === 'dispatcherAim' && !hasTopLevelDispatcherAimString) {
+          topLevelDispatcherAimNull = true;
+          continue;
+        }
+
+        if (char === '"') {
+          if (currentKey !== null) {
+            inString = true;
+          } else {
+            readingKey = true;
+            keyBuffer = '';
+          }
+          continue;
+        }
+
+        if (char === ',' && rootBraceDepth === 1) {
+          currentKey = null;
+          continue;
+        }
+
+        if (char === '{' && currentKey === 'stateUpdate') {
+          inStateUpdate = true;
+          stateUpdateBraceDepth = 1;
+          stateUpdateInString = false;
+          stateUpdateEscape = false;
+          stateUpdateBuffer = '{';
+          postChatWhitespaceCount = 0;
+          continue;
+        }
+
+        if (char === '{') {
+          rootBraceDepth++;
+          rootBraceSeen = true;
+          postChatWhitespaceCount = 0;
+          continue;
+        }
+
+        if (char === '}') {
+          postChatWhitespaceCount = 0;
+          if (rootBraceSeen) {
+            rootBraceDepth--;
+            if (rootBraceDepth <= 0) {
+              earlyCompleted = true;
+              break;
+            }
+          }
+          continue;
+        }
+
+        if ((speechClosed || chatClosed) && rootBraceDepth === 1 && currentKey === null) {
+          if (/\s/.test(char)) {
+            postChatWhitespaceCount++;
+            if (postChatWhitespaceCount >= 32) {
+              earlyCompleted = true;
+              earlyCancelKind = 'JSON_LOOP_ABORT';
+              break;
+            }
+          } else {
+            postChatWhitespaceCount = 0;
+          }
+        }
+      }
+
+      if (speechPending.length > 0) {
+        enqueueSpeech(speechPending);
+      }
+      if (chatPending.length > 0) {
+        enqueueChat(chatPending);
+      }
+    }
+
     try {
       while (true) {
         if (signal?.aborted) {
+          if (!earlyCompleted) {
+            streamAborted = true;
+          }
           void reader.cancel('Aborted');
           break;
         }
 
         const { done, value } = await reader.read();
-        if (done || signal?.aborted) {
+        if (signal?.aborted) {
+          if (!earlyCompleted) {
+            streamAborted = true;
+          }
+          break;
+        }
+        if (done) {
           break;
         }
 
@@ -139,26 +600,27 @@ export function createJsonStreamDemux(
         if (mode === 'DETECTING') {
           const trimmed = accumulatedRaw.trimStart();
           if (trimmed.length === 0) {
-            // Aún solo espacios en blanco, seguir acumulando
             continue;
           }
 
           const jsonStartIndex = accumulatedRaw.indexOf('{');
           if (jsonStartIndex !== -1) {
             mode = 'JSON';
-            // Procesamos todo el acumulado desde el inicio del JSON
             const toProcess = accumulatedRaw.slice(jsonStartIndex);
             processJsonTokens(toProcess);
+            if (earlyCompleted) {
+              onComplete?.(earlyCancelKind);
+              await reader.cancel(earlyCancelKind).catch(() => {});
+              break;
+            }
           } else if (trimmed.startsWith('`') || trimmed.startsWith('json')) {
-            // Podría ser el inicio de un bloque ```json antes del {
             if (trimmed.length < 15) {
-              continue; // Esperar siguientes chunks antes de descartar JSON
+              continue;
             }
             mode = 'PASSTHROUGH';
             enqueueSpeech(accumulatedRaw);
             enqueueChat(accumulatedRaw);
           } else {
-            // No es JSON, conmutar a passthrough
             mode = 'PASSTHROUGH';
             enqueueSpeech(accumulatedRaw);
             enqueueChat(accumulatedRaw);
@@ -174,171 +636,130 @@ export function createJsonStreamDemux(
 
         if (mode === 'JSON') {
           processJsonTokens(chunk);
+          if (earlyCompleted) {
+            onComplete?.(earlyCancelKind);
+            await reader.cancel(earlyCancelKind).catch(() => {});
+            break;
+          }
         }
       }
-    } catch {
-      // Ignorar cancelaciones o errores de lectura
+    } catch (err: unknown) {
+      const errObj = err as { name?: string } | undefined;
+      if (signal?.aborted || errObj?.name === 'AbortError' || err === 'Aborted') {
+        if (!earlyCompleted) {
+          streamAborted = true;
+        }
+      }
     } finally {
       closeSpeech();
       closeChat();
 
-      // Resolver actions si quedaron acumuladas
-      if (actionsBuffer.trim().length > 0) {
+      let parsedStateUpdate: StreamStateUpdate = {};
+      if (stateUpdateBuffer.trim().length > 0) {
         try {
-          const parsed = JSON.parse(actionsBuffer);
-          if (Array.isArray(parsed)) {
-            resolveActions!(parsed as ParsedStreamAction[]);
-          } else {
-            resolveActions!([]);
-          }
+          parsedStateUpdate = normalizeParsedStateUpdate(JSON.parse(stateUpdateBuffer));
         } catch {
-          resolveActions!([]);
+          parsedStateUpdate = {};
         }
+      }
+
+      const topLevelNavAim = hasTopLevelNavigationAimString
+        ? normalizeNavigationAimValue(navigationAimBuffer)
+        : topLevelNavigationAimNull
+          ? null
+          : undefined;
+      const resolvedNavigationAim =
+        topLevelNavAim !== undefined ? topLevelNavAim : parsedStateUpdate.navigationAim;
+
+      const topLevelDispatcherAim = hasTopLevelDispatcherAimString
+        ? normalizeNavigationAimValue(dispatcherAimBuffer)
+        : topLevelDispatcherAimNull
+          ? null
+          : undefined;
+      const resolvedDispatcherAim =
+        topLevelDispatcherAim !== undefined
+          ? topLevelDispatcherAim
+          : parsedStateUpdate.dispatcherAim;
+
+      const resolvedNavigation = parseBooleanFlag(navigationBoolBuffer);
+      const resolvedReasoning = parseBooleanFlag(reasoningBoolBuffer);
+
+      const mergedStateUpdate: StreamStateUpdate = {
+        ...parsedStateUpdate,
+        ...(resolvedNavigation !== undefined ? { navigation: resolvedNavigation } : {}),
+        ...(resolvedReasoning !== undefined ? { reasoning: resolvedReasoning } : {}),
+        ...(resolvedNavigationAim !== undefined ? { navigationAim: resolvedNavigationAim } : {}),
+        ...(resolvedDispatcherAim !== undefined ? { dispatcherAim: resolvedDispatcherAim } : {}),
+      };
+
+      if (streamAborted || !expectIntent) {
+        resolveIntent!(null);
       } else {
-        resolveActions!([]);
+        const trimmedSpeech = accumulatedSpeech.trim();
+        resolveIntent!({
+          ...(trimmedSpeech.length > 0 ? { speech: trimmedSpeech } : {}),
+          ...(resolvedNavigation !== undefined ? { navigation: resolvedNavigation } : {}),
+          ...(resolvedReasoning !== undefined ? { reasoning: resolvedReasoning } : {}),
+          ...(resolvedNavigationAim !== undefined ? { navigationAim: resolvedNavigationAim } : {}),
+          ...(resolvedDispatcherAim !== undefined ? { dispatcherAim: resolvedDispatcherAim } : {}),
+          stateUpdate: mergedStateUpdate,
+        });
       }
 
       resolveRaw!(accumulatedRaw);
-    }
-
-    function processJsonTokens(tokens: string) {
-      let speechPending = '';
-      let chatPending = '';
-
-      for (let i = 0; i < tokens.length; i++) {
-        const char = tokens[i];
-
-        if (readingKey) {
-          if (char === '"') {
-            readingKey = false;
-            const normKey = keyBuffer.trim().toLowerCase();
-            if (normKey === 'speech' || normKey === 'speak') currentKey = 'speech';
-            else if (normKey === 'chat') currentKey = 'chat';
-            else if (normKey === 'actions') currentKey = 'actions';
-            else currentKey = 'other';
-            keyBuffer = '';
-          } else {
-            keyBuffer += char;
-          }
-          continue;
-        }
-
-        if (inActions) {
-          actionsBuffer += char;
-          if (char === '[') {
-            actionsBracketDepth++;
-          } else if (char === ']') {
-            actionsBracketDepth--;
-            if (actionsBracketDepth <= 0) {
-              inActions = false;
-              currentKey = null;
-            }
-          }
-          continue;
-        }
-
-        if (inString) {
-          if (escapeActive) {
-            if (readingUnicode) {
-              unicodeBuffer += char;
-              if (unicodeBuffer.length === 4) {
-                const code = parseInt(unicodeBuffer, 16);
-                const unescaped = isNaN(code) ? '' : String.fromCharCode(code);
-                if (currentKey === 'speech') speechPending += unescaped;
-                else if (currentKey === 'chat') chatPending += unescaped;
-                readingUnicode = false;
-                unicodeBuffer = '';
-                escapeActive = false;
-              }
-            } else if (char === 'u') {
-              readingUnicode = true;
-              unicodeBuffer = '';
-            } else {
-              let unescaped = char;
-              if (char === 'n') unescaped = '\n';
-              else if (char === 'r') unescaped = '\r';
-              else if (char === 't') unescaped = '\t';
-              else if (char === '"') unescaped = '"';
-              else if (char === '\\') unescaped = '\\';
-              else if (char === '/') unescaped = '/';
-
-              if (currentKey === 'speech') speechPending += unescaped;
-              else if (currentKey === 'chat') chatPending += unescaped;
-              escapeActive = false;
-            }
-            continue;
-          }
-
-          if (char === '\\') {
-            escapeActive = true;
-            continue;
-          }
-
-          if (char === '"') {
-            // Fin de la cadena actual
-            inString = false;
-            if (currentKey === 'speech') {
-              if (speechPending.length > 0) {
-                enqueueSpeech(speechPending);
-                speechPending = '';
-              }
-              closeSpeech(); // 🎯 Cierre inmediato del stream de voz
-              currentKey = null;
-            } else if (currentKey === 'chat') {
-              if (chatPending.length > 0) {
-                enqueueChat(chatPending);
-                chatPending = '';
-              }
-              closeChat(); // 🎯 Cierre del stream de chat
-              currentKey = null;
-            }
-            continue;
-          }
-
-          // Carácter ordinario dentro del string
-          if (currentKey === 'speech') {
-            speechPending += char;
-          } else if (currentKey === 'chat') {
-            chatPending += char;
-          }
-          continue;
-        }
-
-        // Fuera de strings
-        if (char === '"') {
-          if (currentKey === 'speech' || currentKey === 'chat') {
-            // Inicio del valor string del campo
-            inString = true;
-          } else {
-            // Inicio de una clave
-            readingKey = true;
-            keyBuffer = '';
-          }
-          continue;
-        }
-
-        if (char === '[' && currentKey === 'actions') {
-          inActions = true;
-          actionsBracketDepth = 1;
-          actionsBuffer = '[';
-          continue;
-        }
-      }
-
-      if (speechPending.length > 0) {
-        enqueueSpeech(speechPending);
-      }
-      if (chatPending.length > 0) {
-        enqueueChat(chatPending);
-      }
     }
   })();
 
   return {
     speechStream,
     chatStream,
-    actionsPromise,
+    intentPromise,
     fullRawTextPromise,
   };
 }
 
+/**
+ * Wraps a text ReadableStream to observe all emitted chunks and invoke `onFinish(rawResponse)`
+ * exactly once upon normal completion or cancellation, keeping async stream I/O inside
+ * StreamTransformer Capability rather than in UCAs.
+ */
+export function createObservedTextStream(
+  sourceStream: ReadableStream<string>,
+  onFinish: (rawResponse: string) => void,
+): ReadableStream<string> {
+  let reader: ReadableStreamDefaultReader<string> | null = null;
+  let rawResponse = '';
+  let finished = false;
+  const finalize = () => {
+    if (!finished) {
+      finished = true;
+      onFinish(rawResponse);
+    }
+  };
+  return new ReadableStream<string>({
+    start() {
+      reader = sourceStream.getReader();
+    },
+    async pull(controller) {
+      if (!reader) {
+        finalize();
+        controller.close();
+      } else {
+        const { done, value } = await reader.read();
+        if (done) {
+          finalize();
+          controller.close();
+        } else {
+          rawResponse += String(value ?? '');
+          controller.enqueue(value);
+        }
+      }
+    },
+    async cancel(reason) {
+      finalize();
+      if (reader) {
+        await reader.cancel(reason).catch(() => {});
+      }
+    },
+  });
+}

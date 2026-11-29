@@ -9,124 +9,84 @@ import {
 } from '@christian-marino-alvarez/uca-core';
 import {
   Communication,
-  SignalType as CommunicationSignalType,
   DataType as CommunicationDataType,
+  SignalType as CommunicationSignalType,
 } from '@nhiko/capability-communication/engine';
 import {
-  LlmUca,
-} from '@nhiko/uca-llm/engine';
-import {
-  EngineNavigationUca,
-} from '@nhiko/uca-navigation/engine';
-import {
-  EngineDom,
-} from '@nhiko/capability-dom/engine';
-import {
-  SignalType as DomSignalType,
-  DataType as DomDataType,
-  type PageActionCatalog,
-} from '@nhiko/capability-dom/types';
-import {
-  pageActionCatalogSchema,
-  formatPageCatalogForPrompt,
-} from '@nhiko/capability-dom/schema';
-import {
-  SignalType as NavigationSignalType,
-  DataType as NavigationDataType,
-} from '@nhiko/uca-navigation/types';
-import {
-  SignalType as LlmSignalType,
   DataType as LlmDataType,
-  LlmRoutingPolicy,
   LlmIntent,
+  LlmRoutingPolicy,
+  SignalType as LlmSignalType,
 } from '@nhiko/uca-llm/constants';
+import { LlmUca } from '@nhiko/uca-llm/engine';
+import { llmStreamedResultSchema } from '@nhiko/uca-llm/schema';
 import type {
   LlmProgressResult,
-  LlmStreamedResult,
   LlmResponseResult,
-  LlmToolCall,
+  LlmStreamedResult,
 } from '@nhiko/uca-llm/types';
 import {
-  llmStreamedResultSchema,
-} from '@nhiko/uca-llm/schema';
-import {
   __ID__,
-  SignalType,
+  AIM,
   DataType,
-  DEFAULT_LANGUAGE,
   DEFAULT_ASSISTANT_BODY,
-  DEFAULT_ASSISTANT_TEMPERATURE,
-  DEFAULT_ASSISTANT_TOP_K,
-  resolveSystemInstruction,
-  resolveInitialPrompts,
-  type AssistantStatusValue,
+  DEFAULT_INITIAL_PROMPTS,
+  DEFAULT_LANGUAGE,
+  SignalType,
+  SPOKEN_LANGUAGE_NAMES,
 } from '../constants.mjs';
-import { assistantResponseSchema, ASSISTANT_RESPONSE_JSON_SCHEMA } from '../schema.mjs';
 import {
-  assistantConfigurePayloadSchema,
-  assistantCheckSuitabilityPayloadSchema,
-  assistantSuitabilityResultSchema,
-  assistantDownloadPayloadSchema,
-  assistantPreparePayloadSchema,
-  assistantSpeakPayloadSchema,
-  assistantThinkPayloadSchema,
-  assistantWaitPayloadSchema,
-  assistantTypePayloadSchema,
-  assistantNavigatePayloadSchema,
-  assistantListenPayloadSchema,
+  ASSISTANT_RESPONSE_SCHEMA_PROMPT_BLOCK,
+  ASSISTANT_SETUP_RESPONSE_JSON_SCHEMA,
+  ASSISTANT_SETUP_RESPONSE_SCHEMA_PROMPT_BLOCK,
+  ASSISTANT_TURN_RESPONSE_JSON_SCHEMA,
   assistantAppendPayloadSchema,
-  assistantProgressResultSchema,
   assistantAvailableResultSchema,
-  assistantStreamResultSchema,
-  assistantResponseResultSchema,
-  assistantCallResultSchema,
-  assistantStatusResultSchema,
-  assistantSpeakResultSchema,
-  assistantThinkResultSchema,
-  assistantTypeResultSchema,
-  assistantNavigateResultSchema,
-  assistantListenResultSchema,
+  assistantCheckSuitabilityPayloadSchema,
+  assistantConfigurePayloadSchema,
+  assistantDownloadPayloadSchema,
   assistantErrorSchema,
-  navigationSessionSchema,
+  assistantListenPayloadSchema,
+  assistantListenResultSchema,
+  assistantPreparePayloadSchema,
+  assistantProgressResultSchema,
+  assistantResponseResultSchema,
+  assistantSpeakPayloadSchema,
+  assistantSpeakResultSchema,
+  assistantStatusResultSchema,
+  assistantStreamResultSchema,
+  assistantSuitabilityResultSchema,
+  assistantThinkPayloadSchema,
+  assistantThinkResultSchema,
+  assistantTypePayloadSchema,
+  assistantTypeResultSchema,
+  assistantWaitPayloadSchema,
+  buildAssistantRulesPromptBlock,
 } from '../schema.mjs';
 import type {
+  AssistantAppendPayload,
+  AssistantAvailableResult,
   AssistantBody,
   AssistantConfigurePayload,
-  AssistantCheckSuitabilityPayload,
-  AssistantSuitabilityResult,
   AssistantDownloadPayload,
-  AssistantPreparePayload,
-  AssistantSpeakPayload,
-  AssistantThinkPayload,
-  AssistantWaitPayload,
-  AssistantTypePayload,
-  AssistantNavigatePayload,
   AssistantListenPayload,
-  AssistantAppendPayload,
-  AssistantCallResult,
-  AssistantAvailableResult,
+  AssistantPreparePayload,
   AssistantProgressResult,
-  AssistantNavigateResult,
-  NavigationSession,
+  AssistantSpeakPayload,
+  AssistantSuitabilityResult,
+  AssistantThinkPayload,
+  AssistantTypePayload,
+  AssistantWaitPayload,
 } from '../types.mjs';
 
-/**
- * Assistant UCA (`@nhiko/uca-assistant`).
- * Administra el estado y las operaciones del asistente conversacional
- * con estados explícitos (downloaded, ready, speaking, thinking, waiting, typing, navigating)
- * gobernados por verbos de entrada y reacciones reactivas al LLM inervado.
- */
 export class AssistantUca extends Uca<AssistantBody> {
   static readonly __ID__: string = __ID__;
-  static readonly AIM: string =
-    'Gestionar las acciones, habla, navegación y pensamiento del asistente cognitivo';
+  static readonly AIM: string = AIM;
 
   protected override catalog(): Cooky {
     return [
       this.addToCatalog(Communication, { source: `${this.id}:${Communication.__ID__}` }),
       this.addToCatalog(LlmUca, { source: `${this.id}:${LlmUca.__ID__}` }),
-      this.addToCatalog(EngineNavigationUca, { source: `${this.id}:${EngineNavigationUca.__ID__}` }),
-      this.addToCatalog(EngineDom, { source: `${this.id}:${EngineDom.__ID__}` }),
     ];
   }
 
@@ -135,6 +95,31 @@ export class AssistantUca extends Uca<AssistantBody> {
       description: AssistantUca.AIM,
       body: {
         ...DEFAULT_ASSISTANT_BODY,
+        configureRequestId: 0,
+        downloadRequestId: 0,
+        sessionRequestId: 0,
+        sessionRotateRequestId: 0,
+        thinkRequestId: 0,
+        speakRequestId: 0,
+        appendRequestId: 0,
+        responseId: 0,
+        suitabilityCheckId: 0,
+        availableSyncId: 0,
+        hearingStartRequestId: 0,
+        voiceSetupRequestId: 0,
+        hearingStreamId: 0,
+        llmStreamedId: 0,
+        isPipClosed: false,
+        pendingBrainQueue: [],
+        pendingBargeInAppendContent: null,
+        pendingQuotaRotation: null,
+        pendingQuotaRotationOverflow: false,
+        brainTurnEventId: 0,
+        brainCancelEventId: 0,
+        brainSetSyncEventId: 0,
+        brainPendingCount: 0,
+        pendingNavigationInference: false,
+        hearingTurnResetToken: 0,
       },
     },
     reactTo: [
@@ -146,175 +131,122 @@ export class AssistantUca extends Uca<AssistantBody> {
       SignalType.THINK,
       SignalType.WAIT,
       SignalType.TYPE,
-      SignalType.NAVIGATE,
       SignalType.LISTEN,
       SignalType.APPEND,
       LlmSignalType.STATUS,
       LlmSignalType.PROGRESS,
+      LlmSignalType.SESSION_CREATED,
       LlmSignalType.RESPONSE,
       LlmSignalType.STREAMED,
-      LlmSignalType.CALL,
       LlmSignalType.ERROR,
-      NavigationSignalType.NAVIGATED,
-      NavigationSignalType.LOADED,
-      NavigationSignalType.SNAPSHOT_RESULT,
-      NavigationSignalType.SESSION,
-      NavigationSignalType.ERROR,
-      DomSignalType.ACTIONS,
     ],
     inputs: [
       {
         signal: SignalType.CONFIGURE,
         type: DataType.CONFIGURE_PAYLOAD,
         schema: assistantConfigurePayloadSchema,
-        description: 'Configurar política e intención del asistente para el LLM',
+        description: 'Configure assistant policy, intent, and language',
         handler: AssistantUca.prototype.handleConfigure,
       },
       {
         signal: SignalType.CHECK_SUITABILITY,
         type: DataType.CHECK_SUITABILITY_PAYLOAD,
         schema: assistantCheckSuitabilityPayloadSchema,
-        description: 'Verificar la viabilidad y compatibilidad de hardware del sistema',
+        description: 'Check hardware suitability for local inference',
         handler: AssistantUca.prototype.handleCheckSuitability,
       },
       {
         signal: SignalType.DOWNLOAD,
         type: DataType.DOWNLOAD_PAYLOAD,
         schema: assistantDownloadPayloadSchema,
-        description: 'Verbo de entrada para iniciar o marcar la descarga del asistente',
+        description: 'Initiate or report model download',
         handler: AssistantUca.prototype.handleDownload,
       },
       {
         signal: SignalType.PREPARE,
         type: DataType.PREPARE_PAYLOAD,
         schema: assistantPreparePayloadSchema,
-        description: 'Verbo de entrada para preparar y poner a punto al asistente',
+        description: 'Prepare and warm up assistant LLM session',
         handler: AssistantUca.prototype.handlePrepare,
       },
       {
         signal: SignalType.SPEAK,
         type: DataType.SPEAK_PAYLOAD,
         schema: assistantSpeakPayloadSchema,
-        description: 'Verbo de entrada para emitir locución o habla',
+        description: 'Emit discrete speech utterance',
         handler: AssistantUca.prototype.handleSpeak,
       },
       {
         signal: SignalType.THINK,
         type: DataType.THINK_PAYLOAD,
         schema: assistantThinkPayloadSchema,
-        description: 'Verbo de entrada para procesar o razonar una consulta',
+        description: 'Trigger streaming inference on a discrete prompt',
         handler: AssistantUca.prototype.handleThink,
       },
       {
         signal: SignalType.WAIT,
         type: DataType.WAIT_PAYLOAD,
         schema: assistantWaitPayloadSchema,
-        description: 'Verbo de entrada para poner al asistente en espera activa',
+        description: 'Place assistant in waiting state',
         handler: AssistantUca.prototype.handleWait,
       },
       {
         signal: SignalType.TYPE,
         type: DataType.TYPE_PAYLOAD,
         schema: assistantTypePayloadSchema,
-        description: 'Verbo de entrada para simular o indicar mecanografía/tipeo',
+        description: 'Indicate typing activity',
         handler: AssistantUca.prototype.handleType,
-      },
-      {
-        signal: SignalType.NAVIGATE,
-        type: DataType.NAVIGATE_PAYLOAD,
-        schema: assistantNavigatePayloadSchema,
-        description: 'Verbo de entrada para ordenar una navegación web',
-        handler: AssistantUca.prototype.handleNavigate,
       },
       {
         signal: SignalType.LISTEN,
         type: DataType.LISTEN_PAYLOAD,
         schema: assistantListenPayloadSchema,
-        description: 'Verbo de entrada para activar la escucha del asistente',
+        description: 'Activate voice listening',
         handler: AssistantUca.prototype.handleListen,
       },
       {
         signal: SignalType.APPEND,
         type: DataType.APPEND_PAYLOAD,
         schema: assistantAppendPayloadSchema,
-        description: 'Añadir contexto previo a la sesión de LLM antes de inferir',
+        description: 'Append context to active LLM session without triggering inference',
         handler: AssistantUca.prototype.handleAppend,
       },
-      // Reacciones al LLM inervado
       {
         signal: LlmSignalType.STATUS,
         type: LlmDataType.STATUS_RESULT,
-        description: 'Reaccionar al estado de disponibilidad reportado por el LLM',
+        description: 'React to LLM status updates',
         handler: AssistantUca.prototype.handleLlmStatus,
       },
       {
         signal: LlmSignalType.PROGRESS,
         type: LlmDataType.PROGRESS_RESULT,
-        description: 'Reaccionar al progreso de descarga reportado por el LLM',
+        description: 'React to LLM model download progress',
         handler: AssistantUca.prototype.handleLlmProgress,
       },
       {
         signal: LlmSignalType.RESPONSE,
         type: LlmDataType.RESPONSE_RESULT,
-        description: 'Reaccionar a la respuesta final completa generada por el LLM',
+        description: 'React to single-shot LLM text response',
         handler: AssistantUca.prototype.handleLlmResponse,
       },
       {
         signal: LlmSignalType.STREAMED,
         type: LlmDataType.STREAMED_RESULT,
         schema: llmStreamedResultSchema,
-        description: 'Reaccionar al ReadableStream transformado emitido por el LLM',
-        handler: (AssistantUca.prototype as any).handleLlmStreamed,
-      },
-      {
-        signal: LlmSignalType.CALL,
-        type: LlmDataType.CALL_RESULT,
-        description: 'Reaccionar a una llamada de herramienta emitida o simulada por LLM',
-        handler: AssistantUca.prototype.handleLlmCall,
+        description: 'React to transformed LLM ReadableStream',
+        handler: AssistantUca.prototype.handleLlmStreamed,
       },
       {
         signal: LlmSignalType.ERROR,
         type: LlmDataType.ERROR_RESULT,
-        description: 'Reaccionar a un fallo del LLM regresando a estado waiting',
+        description: 'React to LLM operational error',
         handler: AssistantUca.prototype.handleLlmError,
       },
       {
         signal: LlmSignalType.SESSION_CREATED,
         type: LlmDataType.SESSION_CREATED_RESULT,
-        description: 'Reacción a la confirmación de sesión creada en LLM',
+        description: 'React to LLM session creation confirmation',
         handler: AssistantUca.prototype.handleLlmSessionCreated,
-      },
-      {
-        signal: NavigationSignalType.NAVIGATED,
-        type: NavigationDataType.NAVIGATED,
-        description: 'Reaccionar al inicio o progreso de navegación reportado por Navigation UCA',
-        handler: AssistantUca.prototype.handleNavigationNavigated,
-      },
-      {
-        signal: NavigationSignalType.LOADED,
-        type: NavigationDataType.LOADED,
-        description: 'Reaccionar a la finalización de carga de página web reportada por Navigation UCA',
-        handler: AssistantUca.prototype.handleNavigationLoaded,
-      },
-      {
-        signal: NavigationSignalType.SNAPSHOT_RESULT,
-        type: NavigationDataType.SNAPSHOT_RESULT,
-        description: 'Reaccionar al resultado de snapshot de página web',
-        handler: AssistantUca.prototype.handleNavigationSnapshotResult,
-      },
-      {
-        signal: NavigationSignalType.SESSION,
-        type: NavigationDataType.SESSION,
-        schema: navigationSessionSchema,
-        description: 'Sincronizar sesión de navegación y geolocalización',
-        handler: AssistantUca.prototype.handleNavigationSession,
-      },
-      {
-        signal: DomSignalType.ACTIONS,
-        type: DomDataType.ACTIONS,
-        schema: pageActionCatalogSchema,
-        description: 'Recibir catálogo de acciones de página desde Dom',
-        handler: AssistantUca.prototype.handleDomActions,
       },
     ],
     outputs: [
@@ -322,157 +254,139 @@ export class AssistantUca extends Uca<AssistantBody> {
         signal: SignalType.SUITABILITY,
         type: DataType.SUITABILITY_RESULT,
         schema: assistantSuitabilityResultSchema,
-        description: 'Reporte de viabilidad y compatibilidad de hardware del sistema',
+        description: 'Hardware suitability diagnostic report',
       },
       {
         signal: SignalType.PROGRESS,
         type: DataType.PROGRESS_RESULT,
         schema: assistantProgressResultSchema,
-        description: 'Notificación de avance de preparación o descarga',
+        description: 'Model download progress update',
       },
       {
         signal: SignalType.AVAILABLE,
         type: DataType.AVAILABLE_RESULT,
         schema: assistantAvailableResultSchema,
-        description: 'Notificación de disponibilidad del asistente y modelo',
+        description: 'Assistant availability update',
       },
       {
         signal: SignalType.STREAM,
         type: DataType.STREAM_RESULT,
         schema: assistantStreamResultSchema,
-        description: 'Emisión continua del stream de texto para interfaces consumidoras',
+        description: 'Continuous text stream for UI consumers',
       },
       {
         signal: SignalType.TRANSCRIPT,
         type: DataType.STREAM_RESULT,
         schema: assistantStreamResultSchema,
-        description: 'Compartir ReadableStream de transcripción en tiempo real de la voz del usuario',
+        description: 'Real-time user voice transcript stream',
       },
       {
         signal: SignalType.RESPONSE,
         type: DataType.RESPONSE_RESULT,
         schema: assistantResponseResultSchema,
-        description: 'Respuesta estructurada final del asistente (speakText, status, call)',
+        description: 'Final structured assistant response',
       },
       {
         signal: SignalType.DOWNLOADED,
         type: DataType.DOWNLOADED_RESULT,
         schema: assistantStatusResultSchema,
-        description: 'Notificación de que el asistente o modelo está descargado',
+        description: 'Model downloaded notification',
       },
       {
         signal: SignalType.READY,
         type: DataType.READY_RESULT,
         schema: assistantStatusResultSchema,
-        description: 'Notificación de que el asistente está listo para interactuar',
+        description: 'Assistant ready notification',
       },
       {
         signal: SignalType.SPEAKING,
         type: DataType.SPEAKING_RESULT,
         schema: assistantSpeakResultSchema,
-        description: 'Notificación de que el asistente está hablando activamente',
+        description: 'Assistant speaking notification',
       },
       {
         signal: SignalType.SPOKEN,
         type: DataType.SPOKEN_RESULT,
         schema: assistantSpeakResultSchema,
-        description: 'Notificación de que la locución ha finalizado',
+        description: 'Assistant speech finished notification',
       },
       {
         signal: SignalType.THINKING,
         type: DataType.THINKING_RESULT,
         schema: assistantThinkResultSchema,
-        description: 'Notificación de que el asistente está pensando o esperando inferencia',
+        description: 'Assistant thinking notification',
       },
       {
         signal: SignalType.THOUGHT,
         type: DataType.THOUGHT_RESULT,
         schema: assistantThinkResultSchema,
-        description: 'Notificación de que el proceso de pensamiento ha concluido',
+        description: 'Assistant thought completed notification',
       },
       {
         signal: SignalType.WAITING,
         type: DataType.WAITING_RESULT,
         schema: assistantStatusResultSchema,
-        description: 'Notificación de que el asistente está en reposo / espera',
+        description: 'Assistant waiting notification',
       },
       {
         signal: SignalType.TYPING,
         type: DataType.TYPING_RESULT,
         schema: assistantTypeResultSchema,
-        description: 'Notificación de que el asistente está escribiendo',
+        description: 'Assistant typing notification',
       },
       {
         signal: SignalType.TYPED,
         type: DataType.TYPED_RESULT,
         schema: assistantTypeResultSchema,
-        description: 'Notificación de que la escritura ha finalizado',
-      },
-      {
-        signal: SignalType.NAVIGATING,
-        type: DataType.NAVIGATING_RESULT,
-        schema: assistantNavigateResultSchema,
-        description: 'Notificación de que el asistente está ejecutando navegación',
-      },
-      {
-        signal: SignalType.NAVIGATED,
-        type: DataType.NAVIGATED_RESULT,
-        schema: assistantNavigateResultSchema,
-        description: 'Notificación de que la navegación ha concluido',
+        description: 'Assistant typed notification',
       },
       {
         signal: SignalType.LISTENING,
         type: DataType.LISTENING_RESULT,
         schema: assistantListenResultSchema,
-        description: 'Notificación de que el asistente está escuchando activamente',
+        description: 'Assistant listening notification',
       },
       {
         signal: SignalType.LISTENED,
         type: DataType.LISTENED_RESULT,
         schema: assistantListenResultSchema,
-        description: 'Notificación de que la escucha ha concluido',
-      },
-      {
-        signal: SignalType.CALL,
-        type: DataType.CALL_RESULT,
-        schema: assistantCallResultSchema,
-        description: 'Llamada estructurada a herramienta detectada',
+        description: 'Assistant listened notification',
       },
       {
         signal: SignalType.ERROR,
         type: DataType.ERROR_RESULT,
         schema: assistantErrorSchema,
-        description: 'Notificación de error en alguna operación del asistente',
+        description: 'Assistant operational error notification',
       },
       {
         signal: CommunicationSignalType.SET,
         type: CommunicationDataType.SET_PAYLOAD,
-        description: 'Persistir estado del asistente en Session Storage',
+        description: 'Synchronize assistant state to Session Storage',
+      },
+      {
+        signal: LlmSignalType.CONFIGURE,
+        type: LlmDataType.CONFIGURE_PAYLOAD,
+        description: 'Configure policy and directives in LLM UCA',
+      },
+      {
+        signal: LlmSignalType.DOWNLOAD,
+        type: LlmDataType.DOWNLOAD_PAYLOAD,
+        description: 'Request model download in LLM UCA',
       },
       {
         signal: LlmSignalType.STREAM,
-        type: 'llm.stream.payload',
-        description: 'Compartir ReadableStream de voz o disparar inferencia streaming en LLM',
+        type: LlmDataType.STREAM_PAYLOAD,
+        description: 'Dispatch streaming inference to LLM UCA',
+      },
+      {
+        signal: LlmSignalType.APPEND,
+        type: LlmDataType.APPEND_PAYLOAD,
+        description: 'Append incremental context to LLM UCA',
       },
       {
         signal: LlmSignalType.CREATE_SESSION,
         type: LlmDataType.CREATE_SESSION_PAYLOAD,
-        description: 'Solicitar creación explícita de sesión de LLM',
-      },
-      {
-        signal: NavigationSignalType.NAVIGATE,
-        type: NavigationDataType.NAVIGATE,
-        description: 'Ordenar navegación a URL a Navigation UCA',
-      },
-      {
-        signal: NavigationSignalType.SEARCH,
-        type: NavigationDataType.SEARCH,
-        description: 'Ordenar búsqueda web a Navigation UCA',
-      },
-      {
-        signal: NavigationSignalType.SNAPSHOT,
-        type: NavigationDataType.SNAPSHOT,
-        description: 'Solicitar snapshot semántico o visual a Navigation UCA',
+        description: 'Create or rotate LLM session',
       },
     ],
   };
@@ -481,18 +395,18 @@ export class AssistantUca extends Uca<AssistantBody> {
     super(id);
   }
 
-  // --- Handlers de entrada (1 Handler = 1 Pulso vía updateDisposition) ---
-
-  private handleCheckSuitability(_signal: Signal): void {
+  protected handleCheckSuitability(_signal: Signal): void {
     const hasWebGpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
     const ramGb =
       typeof navigator !== 'undefined' && 'deviceMemory' in navigator
-        ? Number((navigator as any).deviceMemory)
+        ? Number((navigator as unknown as { deviceMemory?: number }).deviceMemory)
         : 8;
+    const reportedStatus = String(this.body?.availableResult?.status ?? '').toLowerCase();
     const promptApiStatus: string =
-      typeof (globalThis as any).LanguageModel?.availability === 'function' ||
-      typeof (globalThis as any).ai?.languageModel?.availability === 'function'
-        ? 'readily'
+      reportedStatus === 'readily' ||
+      reportedStatus === 'available' ||
+      reportedStatus === 'after-download'
+        ? reportedStatus
         : 'after-download';
     const isLocalFeasible = promptApiStatus !== 'no' && (ramGb >= 4 || hasWebGpu);
     const score = isLocalFeasible ? 'ideal' : 'adequate';
@@ -509,77 +423,147 @@ export class AssistantUca extends Uca<AssistantBody> {
 
     this.updateDisposition({
       suitability: suitabilityResult,
+      suitabilityCheckId: (this.body?.suitabilityCheckId ?? 0) + 1,
     });
   }
 
-  private handleConfigure(signal: Signal): void {
-    const payload = this.extractPayload<AssistantConfigurePayload>(signal.value);
+  protected resolveVoiceSetupPatch(
+    lang?: string,
+    forceReset: boolean = false,
+  ): Partial<AssistantBody> {
+    const targetLang = (lang ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE)
+      .split('-')[0]
+      .toLowerCase();
+    const needsSetup = forceReset || this.body?.configuredVoiceLanguage !== targetLang;
+    return needsSetup
+      ? {
+          configuredVoiceLanguage: targetLang,
+          voiceSetupRequestId: (this.body?.voiceSetupRequestId ?? 0) + 1,
+        }
+      : {};
+  }
+
+  protected resolveInitialPrompts(_lang?: string) {
+    return DEFAULT_INITIAL_PROMPTS;
+  }
+
+  protected resolveResponseConstraint(expectIntent?: boolean): Record<string, unknown> {
+    const shouldExpectIntent =
+      typeof expectIntent === 'boolean'
+        ? expectIntent
+        : Boolean(this.body?.isExploring && this.body?.activeExpectIntent !== false);
+    return shouldExpectIntent
+      ? ASSISTANT_TURN_RESPONSE_JSON_SCHEMA
+      : ASSISTANT_SETUP_RESPONSE_JSON_SCHEMA;
+  }
+
+  protected resolveSystemInstruction(
+    lang?: string,
+    isExploring: boolean = Boolean(this.body?.isExploring),
+    hasIntroduced: boolean = Boolean(this.body?.hasIntroduced),
+  ): string {
+    const langCode = (lang ?? DEFAULT_LANGUAGE).split('-')[0]?.toLowerCase() ?? DEFAULT_LANGUAGE;
+    const spokenLanguage = SPOKEN_LANGUAGE_NAMES[langCode] ?? 'Spanish';
+
+    const sections = [
+      buildAssistantRulesPromptBlock(`${spokenLanguage} (${langCode})`, isExploring, hasIntroduced),
+      isExploring
+        ? ASSISTANT_RESPONSE_SCHEMA_PROMPT_BLOCK
+        : ASSISTANT_SETUP_RESPONSE_SCHEMA_PROMPT_BLOCK,
+    ];
+
+    return sections.join('\n##\n');
+  }
+
+  protected buildConfigureDispositionPatch(
+    payload?: AssistantConfigurePayload,
+    forceVoiceReset: boolean = false,
+  ): Partial<AssistantBody> {
     const effectiveLang = payload?.language ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
     const systemInstruction =
-      payload?.systemInstruction ?? resolveSystemInstruction(effectiveLang);
-    const initialPrompts = resolveInitialPrompts(effectiveLang);
+      payload?.systemInstruction?.trim() || this.resolveSystemInstruction(effectiveLang);
+    const initialPrompts = this.resolveInitialPrompts(effectiveLang);
 
-    this.updateDisposition({
+    return {
       listenLanguage: effectiveLang,
       systemInstruction,
       initialPrompts,
-    });
-
-    // Pulso a LLM UCA resolviendo por intención y política (sin hardcodear driver ni provider)
-    this.pulse(LlmSignalType.CONFIGURE, {
-      policy: payload?.policy ?? LlmRoutingPolicy.LOCAL_ONLY,
-      intent: payload?.intent ?? LlmIntent.FAST,
-      systemInstruction: this.body?.systemInstruction,
-      language: this.body?.listenLanguage,
-    });
+      configuredPolicy: payload?.policy ?? LlmRoutingPolicy.LOCAL_ONLY,
+      configuredIntent: payload?.intent ?? LlmIntent.FAST,
+      configureRequestId: (this.body?.configureRequestId ?? 0) + 1,
+      ...this.resolveVoiceSetupPatch(effectiveLang, forceVoiceReset),
+    };
   }
 
-  private handleDownload(signal: Signal): void {
+  protected handleConfigure(signal: Signal): void {
+    const payload = this.extractPayload<AssistantConfigurePayload>(signal.value);
+    this.updateDisposition(this.buildConfigureDispositionPatch(payload));
+  }
+
+  protected handleDownload(signal: Signal): void {
     const payload = this.extractPayload<AssistantDownloadPayload>(signal.value);
-    this.pulse(LlmSignalType.DOWNLOAD, {
-      model: payload?.model,
+    this.updateDisposition({
+      status: 'downloading',
+      downloadModel: payload?.model,
+      downloadRequestId: (this.body?.downloadRequestId ?? 0) + 1,
+      ...this.resolveVoiceSetupPatch(),
     });
   }
 
-  private handlePrepare(signal: Signal): void {
+  protected handlePrepare(signal: Signal): void {
     const payload = this.extractPayload<AssistantPreparePayload>(signal.value);
     const effectiveLang = payload?.language ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
     const systemInstruction =
-      payload?.systemInstruction ?? this.body?.systemInstruction ?? resolveSystemInstruction(effectiveLang);
-    const initialPrompts = this.body?.initialPrompts ?? resolveInitialPrompts(effectiveLang);
+      payload?.systemInstruction?.trim() ||
+      this.body?.systemInstruction?.trim() ||
+      this.resolveSystemInstruction(effectiveLang);
+    const initialPrompts = this.body?.initialPrompts ?? this.resolveInitialPrompts(effectiveLang);
+    const alreadyWarmingSameSession =
+      Boolean(this.body?.sessionRequested) &&
+      this.body?.systemInstruction === systemInstruction &&
+      (this.body?.listenLanguage ?? DEFAULT_LANGUAGE) === effectiveLang;
 
     this.updateDisposition({
+      status: 'preparing',
       listenLanguage: effectiveLang,
       systemInstruction,
       initialPrompts,
       sessionRequested: true,
+      ...(alreadyWarmingSameSession
+        ? {}
+        : { sessionRequestId: (this.body?.sessionRequestId ?? 0) + 1 }),
+      ...this.resolveVoiceSetupPatch(effectiveLang),
     });
   }
 
-  @onDispositionEqual('sessionRequested', true)
-  private onSessionRequested(): void {
-    console.log('[AssistantUca] 🏗️ Preparando asistente en Step 1: solicitando CREATE_SESSION a LLM...');
-    this.pulse(LlmSignalType.CREATE_SESSION, {
-      systemInstruction: this.body?.systemInstruction,
-      initialPrompts: this.body?.initialPrompts,
-      language: this.body?.listenLanguage,
-    });
-  }
-
-  private handleLlmSessionCreated(_signal: Signal): void {
-    console.log('[AssistantUca] ✅ Sesión de LLM confirmada y precalentada. Marcando asistente como READY.');
+  protected handleLlmSessionCreated(_signal: Signal): void {
+    const isConversationalActive =
+      this.body?.status === 'speaking' ||
+      this.body?.status === 'listening' ||
+      this.body?.status === 'thinking';
     this.updateDisposition({
-      status: 'ready',
-      sessionRequested: undefined,
+      ...(isConversationalActive ? {} : { status: 'ready', ...this.resolveVoiceSetupPatch() }),
+      sessionRequested: false,
     });
   }
 
   protected handleSpeak(signal: Signal): void {
     const payload = this.extractPayload<AssistantSpeakPayload>(signal.value);
-    this.updateDisposition({
-      status: 'speaking',
-      speechText: payload?.text,
-    });
+    const text = payload?.text;
+    if (text?.trim()) {
+      const trimmed = text.trim();
+      this.updateDisposition({
+        status: 'speaking',
+        speechText: text,
+        pendingPriorSpokenText: trimmed,
+        hasIntroduced: true,
+        speakRequestId: (this.body?.speakRequestId ?? 0) + 1,
+      });
+    }
+  }
+
+  protected resolveEffectiveSystemInstruction(): string | undefined {
+    return this.body?.systemInstruction;
   }
 
   protected handleThink(signal: Signal): void {
@@ -587,43 +571,23 @@ export class AssistantUca extends Uca<AssistantBody> {
     const promptText = payload?.prompt ?? '';
     this.updateDisposition({
       status: 'thinking',
+      activeExpectIntent: Boolean(this.body?.isExploring),
       thoughtPrompt: promptText,
-    });
-    // Disparar stream en LLM mediante un ReadableStream con chunk final (contrato de LlmUca.handleStream)
-    const stream = new ReadableStream<{ isFinal: boolean; delta: string; accumulated?: string }>({
-      start(controller) {
-        controller.enqueue({
-          isFinal: true,
-          delta: promptText,
-          accumulated: promptText,
-        });
-        controller.close();
-      },
-    });
-
-    this.pulse(LlmSignalType.STREAM, {
-      stream,
-      intent: LlmIntent.CONVERSATIONAL,
-      systemInstruction: this.body?.systemInstruction,
-      initialPrompts: this.body?.initialPrompts,
-      language: this.body?.listenLanguage,
-      temperature: DEFAULT_ASSISTANT_TEMPERATURE,
-      topK: DEFAULT_ASSISTANT_TOP_K,
-      responseConstraint: ASSISTANT_RESPONSE_JSON_SCHEMA,
-      omitResponseConstraintInput: true,
+      thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
     });
   }
 
-  private handleAppend(signal: Signal): void {
+  protected handleAppend(signal: Signal): void {
     const payload = this.extractPayload<AssistantAppendPayload>(signal.value);
-    if (!payload?.content) return;
-    const stream = new ReadableStream({
-      start(controller) {
-        controller.enqueue({ isFinal: false, delta: payload.content });
-        controller.close();
-      },
-    });
-    this.pulse(LlmSignalType.STREAM, { stream });
+    if (payload?.content) {
+      this.updateDisposition({
+        pendingAppendPayload: {
+          content: payload.content,
+          role: payload.role ?? 'user',
+        },
+        appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
+      });
+    }
   }
 
   private handleWait(signal: Signal): void {
@@ -642,82 +606,43 @@ export class AssistantUca extends Uca<AssistantBody> {
     });
   }
 
-  private handleNavigate(signal: Signal): void {
-    const payload = this.extractPayload<AssistantNavigatePayload>(signal.value);
-    this.updateDisposition({
-      status: 'navigating',
-      navigationUrl: payload?.url,
-      navigationTarget: payload?.target,
-    });
-    if (payload?.url) {
-      this.pulse(NavigationSignalType.NAVIGATE, { url: payload.url });
-    }
-  }
-
-  private handleNavigationNavigated(signal: Signal): void {
-    const payload = signal.value as { url?: string; title?: string };
-    if (payload?.url) {
-      this.updateDisposition({
-        status: 'navigating',
-        navigationUrl: payload.url,
-      });
-    }
-  }
-
-  private handleNavigationLoaded(signal: Signal): void {
-    const payload = signal.value as { url?: string; title?: string };
-    if (payload?.url) {
-      this.updateDisposition({
-        status: 'ready',
-        navigationUrl: payload.url,
-        navigatedResult: {
-          url: payload.url,
-          status: 'navigated',
-        },
-      });
-    }
-  }
-
-  private handleNavigationSnapshotResult(signal: Signal): void {
-    const payload = signal.value as { title?: string; url?: string };
-    console.log('[AssistantUca] 📸 Snapshot recibido de Navigation UCA:', payload?.title || payload?.url);
-  }
-
-  private handleNavigationSession(signal: Signal): void {
-    const session = signal.value as NavigationSession | undefined;
-    if (!session) return;
-    this.updateDisposition({ navigationSession: session });
-  }
-
-  private handleDomActions(signal: Signal): void {
-    const catalog = signal.value as PageActionCatalog | undefined;
-    if (!catalog?.url) return;
-    console.log('[AssistantUca] 🎯 Catálogo de acciones de página recibido en Engine:', catalog.url);
-    this.updateDisposition({ pageActionCatalog: catalog });
-  }
-
-  private handleListen(signal: Signal): void {
-    const payload = this.extractPayload<AssistantListenPayload>(signal.value);
+  protected buildListenDispositionPatch(
+    payload?: AssistantListenPayload,
+  ): Partial<AssistantBody> {
     const lang = payload?.language ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
-    const isCurrentlySpeaking = this.body?.status === 'speaking' || this.body?.status === 'thinking';
+    const isCurrentlySpeaking =
+      this.body?.status === 'speaking' || this.body?.status === 'thinking';
     const updates: Partial<AssistantBody> = {
       ...(isCurrentlySpeaking ? {} : { status: 'listening' }),
       listenLanguage: lang,
       listenContinuous: payload?.continuous,
+      listenDeviceId: payload?.deviceId,
+      ...this.resolveVoiceSetupPatch(lang),
     };
     if (payload?.language && payload.language !== this.body?.listenLanguage) {
-      updates.systemInstruction = resolveSystemInstruction(lang);
-      updates.initialPrompts = resolveInitialPrompts(lang);
+      updates.systemInstruction = this.resolveSystemInstruction(lang);
+      updates.initialPrompts = this.resolveInitialPrompts(lang);
     }
-    this.updateDisposition(updates);
+    return updates;
   }
 
-  // --- Reacciones al LLM inervado ---
+  protected handleListen(signal: Signal): void {
+    const payload = this.extractPayload<AssistantListenPayload>(signal.value);
+    this.updateDisposition(this.buildListenDispositionPatch(payload));
+  }
 
-  private handleLlmStatus(signal: Signal): void {
-    const payload = signal.value as { status?: string; suitability?: { isLocalFeasible?: boolean } } | undefined;
+  protected handleLlmStatus(signal: Signal): void {
+    const payload = signal.value as
+      | { status?: string; suitability?: { isLocalFeasible?: boolean } }
+      | undefined;
     const isReady = payload?.status === 'ready';
     const isAvailable = payload?.status === 'available' || isReady;
+    const isBusyOrPreparing =
+      this.body?.status === 'downloading' ||
+      this.body?.status === 'preparing' ||
+      this.body?.status === 'speaking' ||
+      this.body?.status === 'listening' ||
+      this.body?.status === 'thinking';
 
     this.updateDisposition({
       availableResult: {
@@ -725,7 +650,10 @@ export class AssistantUca extends Uca<AssistantBody> {
         status: payload?.status ?? 'unknown',
         isLocalFeasible: payload?.suitability?.isLocalFeasible,
       },
-      ...(isReady ? { status: 'ready' } : {}),
+      availableSyncId: (this.body?.availableSyncId ?? 0) + 1,
+      ...(isReady && !isBusyOrPreparing
+        ? { status: 'ready', ...this.resolveVoiceSetupPatch() }
+        : {}),
     });
   }
 
@@ -745,15 +673,13 @@ export class AssistantUca extends Uca<AssistantBody> {
 
   protected handleLlmStreamed(signal: Signal): void {
     const payload = this.extractPayload<LlmStreamedResult>(signal.value);
-    if (!payload?.stream) return;
-
-    const chatStream = payload.chatStream ?? payload.stream;
-
-    // Compartir el stream directamente con Communication para Session Storage y UI/PiP
-    this.pulse(CommunicationSignalType.SET, {
-      event: SignalType.STREAM,
-      stream: chatStream,
-    });
+    if (payload?.stream) {
+      const chatStream = payload.speechStream ?? payload.chatStream ?? payload.stream;
+      this.pulse(CommunicationSignalType.SET, {
+        event: SignalType.STREAM,
+        stream: chatStream,
+      });
+    }
   }
 
   private handleLlmResponse(signal: Signal): void {
@@ -764,44 +690,135 @@ export class AssistantUca extends Uca<AssistantBody> {
       status: 'speaking',
       speechText: text,
       thoughtResult: text,
+      responseId: (this.body?.responseId ?? 0) + 1,
     });
-
-    this.pulse(SignalType.RESPONSE, {
-      speakText: text,
-      status: 'speaking',
-    });
-  }
-
-  private handleLlmCall(signal: Signal): void {
-    const payload = this.extractPayload<LlmToolCall>(signal.value);
-    if (!payload) return;
-
-    const callResult: AssistantCallResult = {
-      callId: payload.callId,
-      tool: payload.tool,
-      arguments: payload.arguments,
-      supported: payload.supported ?? true,
-      rawCallText: payload.rawCallText,
-    };
-
-    this.updateDisposition({
-      lastCall: callResult,
-    });
-    this.pulse(SignalType.CALL, callResult);
   }
 
   private handleLlmError(signal: Signal): void {
     const payload = signal.value as { operation?: string; message?: string } | undefined;
     this.updateDisposition({
       status: 'waiting',
+      sessionRequested: false,
       lastError: {
         operation: payload?.operation ?? 'llm',
-        message: payload?.message ?? 'Error reportado por el LLM',
+        message: payload?.message ?? 'LLM reported an error',
       },
     });
   }
 
-  // --- Encadenamiento Causal Reactivo (1 Handler = 1 Pulso con decoradores) ---
+  @onDispositionChanged<number>('configureRequestId')
+  private onConfigureRequestIdChanged(requestId?: number): void {
+    if (requestId) {
+      this.pulse(LlmSignalType.CONFIGURE, {
+        policy: this.body?.configuredPolicy ?? LlmRoutingPolicy.LOCAL_ONLY,
+        intent: this.body?.configuredIntent ?? LlmIntent.FAST,
+        systemInstruction: this.body?.systemInstruction,
+        language: this.body?.listenLanguage,
+      });
+    }
+  }
+
+  @onDispositionChanged<number>('downloadRequestId')
+  private onDownloadRequestIdChanged(requestId?: number): void {
+    if (requestId) {
+      this.pulse(LlmSignalType.DOWNLOAD, {
+        model: this.body?.downloadModel,
+      });
+    }
+  }
+
+  @onDispositionChanged<number>('sessionRequestId')
+  private onSessionRequestIdChanged(requestId?: number): void {
+    if (requestId) {
+      this.pulse(LlmSignalType.CREATE_SESSION, {
+        systemInstruction: this.body?.systemInstruction,
+        initialPrompts: this.body?.initialPrompts,
+        language: this.body?.listenLanguage,
+      });
+    }
+  }
+
+  @onDispositionChanged<number>('sessionRotateRequestId')
+  private onSessionRotateRequestIdChanged(requestId?: number): void {
+    if (requestId) {
+      const mode = this.body?.sessionRecreateMode ?? 'clone';
+      this.pulse(LlmSignalType.CREATE_SESSION, {
+        ...(this.body?.configuredPolicy ? { policy: this.body.configuredPolicy } : {}),
+        systemInstruction: this.resolveEffectiveSystemInstruction(),
+        initialPrompts: this.body?.initialPrompts,
+        ...(this.body?.pendingSeedPrompts?.length
+          ? { seedPrompts: this.body.pendingSeedPrompts }
+          : {}),
+        language: this.body?.listenLanguage,
+        force: true,
+        cloneFromBase: mode === 'clone',
+        resetBase: mode === 'reset',
+      });
+    }
+  }
+
+  @onDispositionChanged<number>('appendRequestId')
+  private onAppendRequestIdChanged(requestId?: number): void {
+    if (requestId && this.body?.pendingAppendPayload) {
+      this.pulse(LlmSignalType.APPEND, this.body.pendingAppendPayload);
+    }
+  }
+
+  @onDispositionChanged<number>('thinkRequestId')
+  private onThinkRequestIdChanged(requestId?: number): void {
+    if (requestId) {
+      const promptText = this.body?.thoughtPrompt ?? '';
+      const isSetupOrWindowEvent =
+        promptText.startsWith('CURRENT SETUP STEP:') ||
+        promptText.startsWith('FLOATING WINDOW EVENT:');
+      const expectIntent =
+        typeof this.body?.activeExpectIntent === 'boolean'
+          ? this.body.activeExpectIntent
+          : Boolean(this.body?.isExploring && !isSetupOrWindowEvent);
+
+      const priorSpoken = this.body?.thoughtPriorSpokenText?.trim();
+      const finalPrompt = promptText;
+
+      const stream = new ReadableStream<{ isFinal: boolean; delta: string; prompt?: string }>({
+        start(controller) {
+          if (priorSpoken) {
+            controller.enqueue({
+              isFinal: false,
+              delta: `[PRIOR_ASSISTANT_UTTERANCE]: ${priorSpoken}`,
+            });
+          }
+          controller.enqueue({
+            isFinal: true,
+            delta: finalPrompt,
+            prompt: finalPrompt,
+          });
+          controller.close();
+        },
+      });
+
+      console.info(`[Assistant] 📝 think prompt:\n${finalPrompt}`);
+      this.pulse(LlmSignalType.STREAM, {
+        stream,
+        intent: LlmIntent.CONVERSATIONAL,
+        systemInstruction: this.resolveEffectiveSystemInstruction(),
+        initialPrompts: this.body?.initialPrompts,
+        language: this.body?.listenLanguage,
+        responseConstraint: this.resolveResponseConstraint(expectIntent),
+        omitResponseConstraintInput: true,
+        expectIntent,
+      });
+    }
+  }
+
+  @onDispositionChanged<number>('responseId')
+  private onResponseIdChanged(responseId?: number): void {
+    if (responseId) {
+      this.pulse(SignalType.RESPONSE, {
+        speakText: this.body?.thoughtResult ?? '',
+        status: 'speaking',
+      });
+    }
+  }
 
   @onDispositionEqual('status', 'downloaded')
   private onStatusDownloaded(): void {
@@ -830,17 +847,21 @@ export class AssistantUca extends Uca<AssistantBody> {
     });
   }
 
-  @onDispositionPresent<AssistantSuitabilityResult>('suitability')
-  private onSuitabilityPresent(suitability: AssistantSuitabilityResult): void {
-    this.pulse(SignalType.SUITABILITY, suitability);
+  @onDispositionChanged<number>('suitabilityCheckId')
+  private onSuitabilityCheckIdChanged(checkId?: number): void {
+    if (checkId && this.body?.suitability) {
+      this.pulse(SignalType.SUITABILITY, this.body.suitability);
+    }
   }
 
-  @onDispositionChanged<AssistantSuitabilityResult>('suitability')
-  private onSuitabilityChanged(suitability: AssistantSuitabilityResult): void {
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'assistant.suitability',
-      value: suitability,
-    });
+  @onDispositionChanged<number>('suitabilityCheckId')
+  private onSuitabilityCheckSync(checkId?: number): void {
+    if (checkId && this.body?.suitability) {
+      this.pulse(CommunicationSignalType.SET, {
+        event: 'assistant.suitability',
+        value: this.body.suitability,
+      });
+    }
   }
 
   @onDispositionPresent<AssistantAvailableResult>('availableResult')
@@ -848,12 +869,17 @@ export class AssistantUca extends Uca<AssistantBody> {
     this.pulse(SignalType.AVAILABLE, result);
   }
 
-  @onDispositionChanged<AssistantAvailableResult>('availableResult')
-  private onAvailableResultChanged(result: AssistantAvailableResult): void {
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'assistant.available',
-      value: result,
-    });
+  @onDispositionChanged<number>('availableSyncId')
+  private onAvailableSyncIdChanged(syncId?: number): void {
+    if (syncId && this.body?.availableResult) {
+      this.pulse(CommunicationSignalType.SET, {
+        event: 'assistant.available',
+        value: {
+          ...this.body.availableResult,
+          timestamp: Date.now(),
+        },
+      });
+    }
   }
 
   @onDispositionPresent<AssistantProgressResult>('progressResult')
@@ -867,11 +893,6 @@ export class AssistantUca extends Uca<AssistantBody> {
       event: 'assistant.progress',
       value: progress,
     });
-  }
-
-  @onDispositionPresent<AssistantNavigateResult>('navigatedResult')
-  private onNavigatedResultPresent(result: AssistantNavigateResult): void {
-    this.pulse(SignalType.NAVIGATED, result);
   }
 
   @onDispositionChanged<{ operation: string; message: string }>('lastError')
@@ -911,15 +932,6 @@ export class AssistantUca extends Uca<AssistantBody> {
     this.pulse(SignalType.TYPING, {
       text: this.body?.typedText ?? this.body?.speechText ?? '',
       status: 'typing',
-    });
-  }
-
-  @onDispositionEqual('status', 'navigating')
-  private onStatusNavigating(): void {
-    this.pulse(SignalType.NAVIGATING, {
-      url: this.body?.navigationUrl ?? '',
-      target: this.body?.navigationTarget,
-      status: 'navigating',
     });
   }
 

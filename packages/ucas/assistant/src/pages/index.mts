@@ -24,7 +24,6 @@ import {
   assistantThinkPayloadSchema,
   assistantWaitPayloadSchema,
   assistantTypePayloadSchema,
-  assistantNavigatePayloadSchema,
   assistantListenPayloadSchema,
   assistantAppendPayloadSchema,
   assistantSuitabilityResultSchema,
@@ -45,7 +44,6 @@ import type {
   AssistantThinkPayload,
   AssistantWaitPayload,
   AssistantTypePayload,
-  AssistantNavigatePayload,
   AssistantListenPayload,
   AssistantAppendPayload,
   AssistantSuitabilityResult,
@@ -75,9 +73,7 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
   static override disposition: Disposition<AssistantBody> = {
     aim: {
       description: PagesAssistantUca.AIM,
-      body: {
-        status: 'waiting',
-      },
+      body: {} as AssistantBody,
     },
     reactTo: [
       SignalType.CONFIGURE,
@@ -88,7 +84,6 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
       SignalType.THINK,
       SignalType.WAIT,
       SignalType.TYPE,
-      SignalType.NAVIGATE,
       SignalType.LISTEN,
       SignalType.APPEND,
       CommunicationSignalType.CHANGED,
@@ -149,13 +144,6 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
         schema: assistantTypePayloadSchema,
         description: 'Reenviar comando de mecanografía a Offscreen',
         handler: PagesAssistantUca.prototype.handleType,
-      },
-      {
-        signal: SignalType.NAVIGATE,
-        type: DataType.NAVIGATE_PAYLOAD,
-        schema: assistantNavigatePayloadSchema,
-        description: 'Reenviar comando de navegación a Offscreen',
-        handler: PagesAssistantUca.prototype.handleNavigate,
       },
       {
         signal: SignalType.LISTEN,
@@ -225,6 +213,11 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
         signal: SignalType.SPEAKING,
         type: DataType.SPEAKING_RESULT,
         description: 'Emitir inicio de locución del asistente hacia la página',
+      },
+      {
+        signal: SignalType.TRANSCRIPT,
+        type: DataType.TRANSCRIPT_RESULT,
+        description: 'Emitir chunk de transcripción de escucha activa hacia la página',
       },
       {
         signal: CommunicationSignalType.SET,
@@ -307,14 +300,6 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
     });
   }
 
-  private handleNavigate(signal: Signal): void {
-    const payload = this.extractPayload<AssistantNavigatePayload>(signal.value);
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'assistant.navigate',
-      value: payload ?? {},
-    });
-  }
-
   private handleListen(signal: Signal): void {
     const payload = this.extractPayload<AssistantListenPayload>(signal.value);
     this.pulse(CommunicationSignalType.SET, {
@@ -333,24 +318,39 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
 
   // --- Reacciones desde Storage emitidas por Offscreen ---
 
-  private readonly storageHandlers: Record<string, (signal: Signal) => void> = {
-    'assistant.suitability': (s) => this.handleStorageSuitability(s),
-    'assistant.progress': (s) => this.handleStorageProgress(s),
-    'assistant.available': (s) => this.handleStorageAvailable(s),
-    'assistant.ready': (s) => this.handleStorageReady(s),
-    'assistant.stream': (s) => this.handleStorageStream(s),
-    'assistant.response': (s) => this.handleStorageResponse(s),
-    'assistant.spoken': (s) => this.handleStorageSpoken(s),
-    'assistant.speaking': (s) => this.handleStorageSpeaking(s),
-  };
-
   private handleCommunicationChanged(signal: Signal): void {
     const payload = signal?.value as ChangedPayload | undefined;
-    const event = payload?.event ?? (payload as any)?.key;
-    if (!event) return;
-    const handler = this.storageHandlers[event];
-    if (handler) {
-      handler(signal);
+    const event = payload?.event ?? (payload as { key?: string } | undefined)?.key;
+    switch (event) {
+      case 'assistant.suitability':
+        this.handleStorageSuitability(signal);
+        break;
+      case 'assistant.progress':
+        this.handleStorageProgress(signal);
+        break;
+      case 'assistant.available':
+        this.handleStorageAvailable(signal);
+        break;
+      case 'assistant.ready':
+        this.handleStorageReady(signal);
+        break;
+      case 'assistant.stream':
+        this.handleStorageStream(signal);
+        break;
+      case 'assistant.response':
+        this.handleStorageResponse(signal);
+        break;
+      case 'assistant.spoken':
+        this.handleStorageSpoken(signal);
+        break;
+      case 'assistant.speaking':
+        this.handleStorageSpeaking(signal);
+        break;
+      case 'assistant.transcript':
+        this.handleStorageTranscript(signal);
+        break;
+      default:
+        break;
     }
   }
 
@@ -406,6 +406,14 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
     const value = payload?.value as AssistantSpeakResult;
     console.log('[PagesAssistant] Locución completada en Offscreen:', value);
     this.pulse(SignalType.SPOKEN, value ?? { success: true });
+  }
+
+  private handleStorageTranscript(signal: Signal): void {
+    const payload = signal?.value as ChangedPayload | undefined;
+    const value = payload?.value;
+    if (value) {
+      this.pulse(SignalType.TRANSCRIPT, value);
+    }
   }
 }
 

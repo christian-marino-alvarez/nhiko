@@ -46,6 +46,37 @@ export interface PhraseExtractionResult {
   remaining: string;
 }
 
+interface WebSpeechRuntime {
+  config: WebSpeechConfig;
+  selectedVoice?: VoiceDescriptor;
+  nativeVoice?: SpeechSynthesisVoice;
+  activeUtterances: Set<SpeechSynthesisUtterance>;
+  isManuallyPaused: boolean;
+  watchdogTimer?: ReturnType<typeof setInterval>;
+  activeStreamAbortController?: AbortController;
+}
+
+const WEB_SPEECH_RUNTIME = new WeakMap<OffscreenWebSpeech, WebSpeechRuntime>();
+
+function getWebSpeechRuntime(instance: OffscreenWebSpeech): WebSpeechRuntime {
+  let rt = WEB_SPEECH_RUNTIME.get(instance);
+  if (!rt) {
+    rt = {
+      config: {
+        lang: DEFAULT_LANG,
+        preferredVoice: DEFAULT_PREFERRED_VOICE,
+        rate: DEFAULT_RATE,
+        pitch: DEFAULT_PITCH,
+        volume: DEFAULT_VOLUME,
+      },
+      activeUtterances: new Set<SpeechSynthesisUtterance>(),
+      isManuallyPaused: false,
+    };
+    WEB_SPEECH_RUNTIME.set(instance, rt);
+  }
+  return rt;
+}
+
 export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
   public static readonly __ID__: string = OFFSCREEN_CAPABILITY_ID;
   public static readonly __OFFSCREEN_REASONS__ = __OFFSCREEN_REASONS__;
@@ -130,27 +161,6 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
     ],
   };
 
-  // State
-  protected config: WebSpeechConfig = {
-    lang: DEFAULT_LANG,
-    preferredVoice: DEFAULT_PREFERRED_VOICE,
-    rate: DEFAULT_RATE,
-    pitch: DEFAULT_PITCH,
-    volume: DEFAULT_VOLUME,
-  };
-  protected selectedVoice?: VoiceDescriptor;
-  protected nativeVoice?: SpeechSynthesisVoice;
-
-  // Active utterance references to prevent Chromium V8 garbage collection mid-speech
-  protected activeUtterances: Set<SpeechSynthesisUtterance> = new Set();
-  protected isManuallyPaused = false;
-
-  // Watchdog timer reference
-  protected watchdogTimer?: ReturnType<typeof setInterval>;
-
-  // Stream cancellation controller
-  protected activeStreamAbortController?: AbortController;
-
   public constructor(id: string = OFFSCREEN_CAPABILITY_ID) {
     super(id);
   }
@@ -175,32 +185,33 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
    * Emits exactly 1 pulse: SETUP_COMPLETED (or ERROR).
    */
   public async handleSetup(signal: Signal): Promise<void> {
+    const rt = getWebSpeechRuntime(this);
     try {
       const payload = Capability.extractPayload<WebSpeechSetupPayload>(signal.value) ?? {};
-      const targetLang = payload.lang ?? this.config.lang ?? DEFAULT_LANG;
-      const preferredVoice = payload.preferredVoice ?? this.config.preferredVoice;
+      const targetLang = payload.lang ?? rt.config.lang ?? DEFAULT_LANG;
+      const preferredVoice = payload.preferredVoice ?? rt.config.preferredVoice;
 
-      this.config = {
+      rt.config = {
         preferredVoice,
         lang: targetLang,
-        rate: payload.rate ?? this.config.rate ?? DEFAULT_RATE,
-        pitch: payload.pitch ?? this.config.pitch ?? DEFAULT_PITCH,
-        volume: payload.volume ?? this.config.volume ?? DEFAULT_VOLUME,
-        localOnly: payload.localOnly ?? this.config.localOnly ?? false,
+        rate: payload.rate ?? rt.config.rate ?? DEFAULT_RATE,
+        pitch: payload.pitch ?? rt.config.pitch ?? DEFAULT_PITCH,
+        volume: payload.volume ?? rt.config.volume ?? DEFAULT_VOLUME,
+        localOnly: payload.localOnly ?? rt.config.localOnly ?? false,
       };
 
       const systemVoices = await this.loadSystemVoices();
       const selection = this.selectBestVoice(systemVoices, targetLang, preferredVoice);
 
-      this.selectedVoice = selection.selectedVoice;
-      this.nativeVoice = selection.nativeVoice;
+      rt.selectedVoice = selection.selectedVoice;
+      rt.nativeVoice = selection.nativeVoice;
 
       const response: WebSpeechSetupCompletedPayload = {
-        selectedVoice: this.selectedVoice,
-        lang: this.config.lang!,
-        rate: this.config.rate!,
-        pitch: this.config.pitch!,
-        volume: this.config.volume!,
+        selectedVoice: rt.selectedVoice,
+        lang: rt.config.lang!,
+        rate: rt.config.rate!,
+        pitch: rt.config.pitch!,
+        volume: rt.config.volume!,
         totalVoicesAvailable: systemVoices.length,
       };
 
@@ -216,6 +227,7 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
    * Emits exactly 1 pulse: SPOKEN (or ERROR) when the full stream completes.
    */
   public async handleStream(signal: Signal): Promise<void> {
+    const rt = getWebSpeechRuntime(this);
     try {
       const rawPayload = Capability.extractPayload<WebSpeechStreamPayload | ReadableStream<string>>(
         signal.value
@@ -232,11 +244,11 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
         throw new Error('ReadableStream not provided in stream payload');
       }
 
-      if (this.activeStreamAbortController) {
-        this.activeStreamAbortController.abort();
+      if (rt.activeStreamAbortController) {
+        rt.activeStreamAbortController.abort();
       }
       const abortController = new AbortController();
-      this.activeStreamAbortController = abortController;
+      rt.activeStreamAbortController = abortController;
 
       const streamStartTime = Date.now();
       let fullAccumulatedText = '';
@@ -252,8 +264,8 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
 
       const spokenPayload: WebSpeechSpokenPayload = {
         text: fullAccumulatedText,
-        voice: this.nativeVoice?.name ?? this.selectedVoice?.name,
-        lang: this.config.lang!,
+        voice: rt.nativeVoice?.name ?? rt.selectedVoice?.name,
+        lang: rt.config.lang!,
         durationMs: Date.now() - streamStartTime,
         timestamp: Date.now(),
       };
@@ -266,9 +278,9 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
         error?.message?.includes('abort')
       ) {
         console.log('[OffscreenWebSpeech] ⏹️ Stream de voz finalizado o abortado limpiamente.');
-        return;
+      } else {
+        this.emitError(error, 'STREAM_FAILED');
       }
-      this.emitError(error, 'STREAM_FAILED');
     }
   }
 
@@ -318,10 +330,11 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
    * Emits exactly 1 pulse: PAUSED.
    */
   public handlePause(_signal: Signal): void {
+    const rt = getWebSpeechRuntime(this);
     if (typeof window !== 'undefined' && window.speechSynthesis) {
       window.speechSynthesis.pause();
     }
-    this.isManuallyPaused = true;
+    rt.isManuallyPaused = true;
     const pausedPayload: WebSpeechPausedPayload = {
       timestamp: Date.now(),
     };
@@ -333,7 +346,8 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
    * Emits exactly 1 pulse: RESUMED.
    */
   public handleResume(_signal: Signal): void {
-    this.isManuallyPaused = false;
+    const rt = getWebSpeechRuntime(this);
+    rt.isManuallyPaused = false;
     if (typeof window !== 'undefined' && window.speechSynthesis) {
       window.speechSynthesis.resume();
     }
@@ -348,12 +362,13 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
    * Emits exactly 1 pulse: VOICES_RESULT (or ERROR).
    */
   public async handleVoices(signal: Signal): Promise<void> {
+    const rt = getWebSpeechRuntime(this);
     try {
       const payload = Capability.extractPayload<{ lang?: string; preferredVoice?: string }>(
         signal.value
       );
-      const targetLang = payload?.lang ?? this.config.lang ?? DEFAULT_LANG;
-      const preferred = payload?.preferredVoice ?? this.config.preferredVoice;
+      const targetLang = payload?.lang ?? rt.config.lang ?? DEFAULT_LANG;
+      const preferred = payload?.preferredVoice ?? rt.config.preferredVoice;
 
       const systemVoices = await this.loadSystemVoices();
       const selection = this.selectBestVoice(systemVoices, targetLang, preferred);
@@ -374,6 +389,7 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
    * Emits exactly 1 pulse: SUITABILITY (or ERROR).
    */
   public async handleCheckSuitability(_signal: Signal): Promise<void> {
+    const rt = getWebSpeechRuntime(this);
     try {
       const supported =
         typeof window !== 'undefined' &&
@@ -387,7 +403,7 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
       if (supported) {
         const voices = await this.loadSystemVoices();
         totalVoices = voices.length;
-        const selection = this.selectBestVoice(voices, this.config.lang ?? DEFAULT_LANG);
+        const selection = this.selectBestVoice(voices, rt.config.lang ?? DEFAULT_LANG);
         bestVoice = selection.selectedVoice;
         enhancedVoices = selection.rankedVoices.filter((v) => v.isEnhanced).length;
       }
@@ -542,6 +558,7 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
     targetLang: string = DEFAULT_LANG,
     preferredVoice?: string
   ): { score: number; isEnhanced: boolean } {
+    const rt = getWebSpeechRuntime(this);
     let score = 0;
     const name = voice.name.toLowerCase();
     const uri = (voice.voiceURI || '').toLowerCase();
@@ -554,13 +571,13 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
     const isEnhanced = isGoogle || isEnhancedTier;
 
     // 1. Preferencia explícita o por defecto (Google)
-    const pref = preferredVoice || this.config.preferredVoice;
+    const pref = preferredVoice || rt.config.preferredVoice;
     if (pref && (name.includes(pref.toLowerCase()) || uri.includes(pref.toLowerCase()))) {
       score += 1000;
     }
 
     // 2. Prioridad máxima para voces avanzadas/red de Google (menos robóticas, solo si no forzamos localOnly)
-    if (isGoogle && !this.config.localOnly) {
+    if (isGoogle && !rt.config.localOnly) {
       score += 600;
     }
 
@@ -590,7 +607,7 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
 
     // 7. Voces remotas/red: bonificar en modo normal, pero descalificar completamente si se exige localOnly
     if (!voice.localService) {
-      if (this.config.localOnly) {
+      if (rt.config.localOnly) {
         score -= 5000;
       } else {
         score += 200;
@@ -622,42 +639,42 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
   }
 
   public async loadSystemVoices(timeoutMs: number = 800): Promise<SpeechSynthesisVoice[]> {
-    if (typeof window === 'undefined' || !window.speechSynthesis) {
-      return [];
+    let result: SpeechSynthesisVoice[] = [];
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      const immediate = window.speechSynthesis.getVoices();
+      if (immediate && immediate.length > 0) {
+        result = immediate;
+      } else {
+        result = await new Promise<SpeechSynthesisVoice[]>((resolve) => {
+          let resolved = false;
+
+          const cleanup = () => {
+            if (window.speechSynthesis) {
+              window.speechSynthesis.onvoiceschanged = null;
+            }
+          };
+
+          const timer = setTimeout(() => {
+            if (!resolved) {
+              resolved = true;
+              cleanup();
+              resolve(window.speechSynthesis?.getVoices() ?? []);
+            }
+          }, timeoutMs);
+
+          window.speechSynthesis.onvoiceschanged = () => {
+            if (!resolved) {
+              resolved = true;
+              clearTimeout(timer);
+              const voices = window.speechSynthesis?.getVoices() ?? [];
+              cleanup();
+              resolve(voices);
+            }
+          };
+        });
+      }
     }
-
-    const immediate = window.speechSynthesis.getVoices();
-    if (immediate && immediate.length > 0) {
-      return immediate;
-    }
-
-    return new Promise<SpeechSynthesisVoice[]>((resolve) => {
-      let resolved = false;
-
-      const cleanup = () => {
-        if (window.speechSynthesis) {
-          window.speechSynthesis.onvoiceschanged = null;
-        }
-      };
-
-      const timer = setTimeout(() => {
-        if (!resolved) {
-          resolved = true;
-          cleanup();
-          resolve(window.speechSynthesis?.getVoices() ?? []);
-        }
-      }, timeoutMs);
-
-      window.speechSynthesis.onvoiceschanged = () => {
-        if (!resolved) {
-          resolved = true;
-          clearTimeout(timer);
-          const voices = window.speechSynthesis?.getVoices() ?? [];
-          cleanup();
-          resolve(voices);
-        }
-      };
-    });
+    return result;
   }
 
   public selectBestVoice(
@@ -669,32 +686,36 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
     rankedVoices: VoiceDescriptor[];
     nativeVoice?: SpeechSynthesisVoice;
   } {
-    if (!voices || voices.length === 0) {
-      return { rankedVoices: [] };
-    }
+    let outcome: {
+      selectedVoice?: VoiceDescriptor;
+      rankedVoices: VoiceDescriptor[];
+      nativeVoice?: SpeechSynthesisVoice;
+    } = { rankedVoices: [] };
 
-    let candidates = voices;
-    if (this.config.localOnly) {
-      const localCandidates = voices.filter((v) => v.localService);
-      if (localCandidates.length > 0) {
-        candidates = localCandidates;
+    if (voices && voices.length > 0) {
+      const rt = getWebSpeechRuntime(this);
+      let candidates = voices;
+      if (rt.config.localOnly) {
+        const localCandidates = voices.filter((v) => v.localService);
+        if (localCandidates.length > 0) {
+          candidates = localCandidates;
+        }
       }
+
+      const descriptors = candidates.map((v) => this.toVoiceDescriptor(v, targetLang, preferredVoice));
+      const rankedIndices = descriptors
+        .map((d, index) => ({ descriptor: d, index }))
+        .sort((a, b) => b.descriptor.score - a.descriptor.score);
+
+      const best = rankedIndices[0];
+      outcome = {
+        selectedVoice: best ? best.descriptor : undefined,
+        rankedVoices: rankedIndices.map((item) => item.descriptor),
+        nativeVoice: best ? candidates[best.index] : undefined,
+      };
     }
 
-    const descriptors = candidates.map((v) => this.toVoiceDescriptor(v, targetLang, preferredVoice));
-    const rankedIndices = descriptors
-      .map((d, index) => ({ descriptor: d, index }))
-      .sort((a, b) => b.descriptor.score - a.descriptor.score);
-
-    const best = rankedIndices[0];
-    const selectedVoice = best ? best.descriptor : undefined;
-    const nativeVoice = best ? candidates[best.index] : undefined;
-
-    return {
-      selectedVoice,
-      rankedVoices: rankedIndices.map((item) => item.descriptor),
-      nativeVoice,
-    };
+    return outcome;
   }
 
   // --------------------------------------------------
@@ -735,13 +756,14 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
       voice?: string;
     }
   ): Promise<WebSpeechSpokenPayload> {
+    const rt = getWebSpeechRuntime(this);
     return new Promise<WebSpeechSpokenPayload>((resolve, reject) => {
       const sanitized = this.sanitizeForSpeech(text);
       const trimmed = sanitized;
       if (trimmed.length === 0) {
         resolve({
           text: '',
-          lang: this.config.lang ?? DEFAULT_LANG,
+          lang: rt.config.lang ?? DEFAULT_LANG,
           durationMs: 0,
           timestamp: Date.now(),
         });
@@ -751,7 +773,7 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
       if (typeof window === 'undefined' || !window.speechSynthesis) {
         resolve({
           text: trimmed,
-          lang: this.config.lang ?? DEFAULT_LANG,
+          lang: rt.config.lang ?? DEFAULT_LANG,
           durationMs: 0,
           timestamp: Date.now(),
         });
@@ -759,26 +781,26 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
       }
 
       const utterance = new SpeechSynthesisUtterance(trimmed);
-      const lang = overrides?.lang ?? this.config.lang ?? DEFAULT_LANG;
+      const lang = overrides?.lang ?? rt.config.lang ?? DEFAULT_LANG;
       utterance.lang = lang;
-      utterance.rate = overrides?.rate ?? this.config.rate ?? DEFAULT_RATE;
-      utterance.pitch = overrides?.pitch ?? this.config.pitch ?? DEFAULT_PITCH;
-      utterance.volume = overrides?.volume ?? this.config.volume ?? DEFAULT_VOLUME;
+      utterance.rate = overrides?.rate ?? rt.config.rate ?? DEFAULT_RATE;
+      utterance.pitch = overrides?.pitch ?? rt.config.pitch ?? DEFAULT_PITCH;
+      utterance.volume = overrides?.volume ?? rt.config.volume ?? DEFAULT_VOLUME;
 
-      if (!this.nativeVoice && typeof window !== 'undefined' && window.speechSynthesis) {
+      if (!rt.nativeVoice && typeof window !== 'undefined' && window.speechSynthesis) {
         const availableVoices = window.speechSynthesis.getVoices();
         if (availableVoices.length > 0) {
           const selection = this.selectBestVoice(availableVoices, lang);
-          this.nativeVoice = selection.nativeVoice;
-          this.selectedVoice = selection.selectedVoice;
+          rt.nativeVoice = selection.nativeVoice;
+          rt.selectedVoice = selection.selectedVoice;
         }
       }
 
-      if (this.nativeVoice) {
-        utterance.voice = this.nativeVoice;
+      if (rt.nativeVoice) {
+        utterance.voice = rt.nativeVoice;
       }
 
-      this.activeUtterances.add(utterance);
+      rt.activeUtterances.add(utterance);
       this.startWatchdog();
 
       const startTime = Date.now();
@@ -788,13 +810,13 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
       };
 
       utterance.onend = () => {
-        this.activeUtterances.delete(utterance);
-        if (this.activeUtterances.size === 0) {
+        rt.activeUtterances.delete(utterance);
+        if (rt.activeUtterances.size === 0) {
           this.stopWatchdog();
         }
         resolve({
           text: trimmed,
-          voice: utterance.voice?.name ?? this.selectedVoice?.name,
+          voice: utterance.voice?.name ?? rt.selectedVoice?.name,
           lang: utterance.lang,
           durationMs: Date.now() - startTime,
           timestamp: Date.now(),
@@ -802,14 +824,14 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
       };
 
       utterance.onerror = (event: SpeechSynthesisErrorEvent) => {
-        this.activeUtterances.delete(utterance);
-        if (this.activeUtterances.size === 0) {
+        rt.activeUtterances.delete(utterance);
+        if (rt.activeUtterances.size === 0) {
           this.stopWatchdog();
         }
         if (event.error === 'canceled' || event.error === 'interrupted') {
           resolve({
             text: trimmed,
-            voice: utterance.voice?.name ?? this.selectedVoice?.name,
+            voice: utterance.voice?.name ?? rt.selectedVoice?.name,
             lang: utterance.lang,
             durationMs: Date.now() - startTime,
             timestamp: Date.now(),
@@ -837,8 +859,8 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
             console.log(
               `[OffscreenWebSpeech] 🔄 Conmutando a voz local del sistema: '${fallbackLocalVoice.name}' (${fallbackLocalVoice.lang})`
             );
-            this.nativeVoice = fallbackLocalVoice;
-            this.selectedVoice = this.toVoiceDescriptor(fallbackLocalVoice, lang);
+            rt.nativeVoice = fallbackLocalVoice;
+            rt.selectedVoice = this.toVoiceDescriptor(fallbackLocalVoice, lang);
             const retryUtterance = new SpeechSynthesisUtterance(trimmed);
             retryUtterance.voice = fallbackLocalVoice;
             retryUtterance.lang = fallbackLocalVoice.lang;
@@ -853,8 +875,8 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
               );
             };
             retryUtterance.onend = () => {
-              this.activeUtterances.delete(retryUtterance);
-              if (this.activeUtterances.size === 0) this.stopWatchdog();
+              rt.activeUtterances.delete(retryUtterance);
+              if (rt.activeUtterances.size === 0) this.stopWatchdog();
               resolve({
                 text: trimmed,
                 voice: fallbackLocalVoice.name,
@@ -864,8 +886,8 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
               });
             };
             retryUtterance.onerror = (retryEvent) => {
-              this.activeUtterances.delete(retryUtterance);
-              if (this.activeUtterances.size === 0) this.stopWatchdog();
+              rt.activeUtterances.delete(retryUtterance);
+              if (rt.activeUtterances.size === 0) this.stopWatchdog();
               console.warn(
                 `[OffscreenWebSpeech] ⚠️ Error en voz fallback local ('${retryEvent.error}'):`,
                 trimmed.slice(0, 50)
@@ -880,7 +902,7 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
               });
             };
 
-            this.activeUtterances.add(retryUtterance);
+            rt.activeUtterances.add(retryUtterance);
             try {
               window.speechSynthesis.speak(retryUtterance);
               return;
@@ -893,7 +915,7 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
         // Si no hay voz local disponible o el error fue irrecuperable, resolver de forma segura para no tumbar el stream
         resolve({
           text: trimmed,
-          voice: utterance.voice?.name ?? this.selectedVoice?.name,
+          voice: utterance.voice?.name ?? rt.selectedVoice?.name,
           lang: utterance.lang,
           durationMs: Date.now() - startTime,
           timestamp: Date.now(),
@@ -914,41 +936,44 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
   // --------------------------------------------------
 
   protected startWatchdog(): void {
-    if (this.watchdogTimer) return;
-
-    this.watchdogTimer = setInterval(() => {
-      if (typeof window === 'undefined' || !window.speechSynthesis) return;
-
-      if (
-        window.speechSynthesis.speaking &&
-        window.speechSynthesis.paused &&
-        !this.isManuallyPaused
-      ) {
-        window.speechSynthesis.resume();
-      }
-    }, WATCHDOG_INTERVAL_MS);
+    const rt = getWebSpeechRuntime(this);
+    if (!rt.watchdogTimer) {
+      rt.watchdogTimer = setInterval(() => {
+        if (
+          typeof window !== 'undefined' &&
+          window.speechSynthesis &&
+          window.speechSynthesis.speaking &&
+          window.speechSynthesis.paused &&
+          !rt.isManuallyPaused
+        ) {
+          window.speechSynthesis.resume();
+        }
+      }, WATCHDOG_INTERVAL_MS);
+    }
   }
 
   protected stopWatchdog(): void {
-    if (this.watchdogTimer) {
-      clearInterval(this.watchdogTimer);
-      this.watchdogTimer = undefined;
+    const rt = getWebSpeechRuntime(this);
+    if (rt.watchdogTimer) {
+      clearInterval(rt.watchdogTimer);
+      rt.watchdogTimer = undefined;
     }
   }
 
   protected cancelAll(): void {
-    if (this.activeStreamAbortController) {
-      this.activeStreamAbortController.abort();
-      this.activeStreamAbortController = undefined;
+    const rt = getWebSpeechRuntime(this);
+    if (rt.activeStreamAbortController) {
+      rt.activeStreamAbortController.abort();
+      rt.activeStreamAbortController = undefined;
     }
 
-    this.isManuallyPaused = false;
+    rt.isManuallyPaused = false;
     this.stopWatchdog();
 
     if (typeof window !== 'undefined' && window.speechSynthesis && window.speechSynthesis.speaking) {
       window.speechSynthesis.cancel();
     }
-    this.activeUtterances.clear();
+    rt.activeUtterances.clear();
   }
 
   protected emitError(err: unknown, code?: string, text?: string): void {

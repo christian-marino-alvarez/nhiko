@@ -5,7 +5,6 @@ export const __ID__ = 'setup';
 export const CARD_ELEMENT_ID = 'setup-card';
 export const LOGO_ELEMENT_ID = 'setup-logo';
 export const HEADING_ELEMENT_ID = 'setup-heading';
-export const STEPS_CONTAINER_ELEMENT_ID = 'setup-steps-container';
 export const PARAGRAPH_ELEMENT_ID = 'setup-paragraph';
 export const ACTION_ELEMENT_ID = 'setup-action';
 
@@ -32,10 +31,36 @@ export const STEP1_READY_MESSAGE =
 export const STEP2_MIC_MESSAGE =
   'Estamos en el paso 2: acceso al micrófono. Como tu asistente inmobiliario personal, necesito acceso a tu micrófono para que podamos conversar en tiempo real con privacidad 100% local.';
 export const STEP2_MIC_GRANTED_MESSAGE =
-  '¡Micrófono configurado correctamente! Todo está listo para comenzar a explorar.';
-export const STEP3_READY_MESSAGE =
-  'La configuración ha finalizado con éxito. Pulsa en "Comenzar a explorar" para abrir la ventana flotante de Nhiko.';
-export const DEFAULT_EXPLORING_TITLE = 'Modo Exploración';
+  '¡Micrófono configurado correctamente! Pulsa en "Continuar" para realizar una breve prueba de voz.';
+export const STEP3_TEST_PHRASE = 'Hola Nhiko, busca un piso luminoso en el centro';
+
+export const STEP3_VOICE_CHECK_MESSAGE =
+  `<div style="color: var(--md-sys-color-on-surface-variant, #49454F); margin-bottom: 12px; font-size: 0.95rem; text-align: center;">` +
+  `Lee en voz alta la siguiente frase para comprobar tu pronunciación:` +
+  `</div>` +
+  `<div style="background: rgba(20, 33, 61, 0.04); border: 1.5px solid rgba(20, 33, 61, 0.15); border-radius: 14px; padding: 16px 20px; font-size: 1.15rem; line-height: 1.5; text-align: center; letter-spacing: 0.2px;">` +
+  `«<span style="color: rgba(20, 33, 61, 0.35); font-weight: 400;">${STEP3_TEST_PHRASE}</span>»` +
+  `<div style="margin-top: 12px; font-size: 0.88rem; color: #14213D; font-weight: 500; display: flex; align-items: center; justify-content: center; gap: 6px;">` +
+  `🎙️ Esperando que comiences a hablar...` +
+  `</div>` +
+  `</div>`;
+
+export const STEP3_READY_MESSAGE = STEP3_VOICE_CHECK_MESSAGE;
+
+export const STEP3_VALIDATED_MESSAGE =
+  `<div style="color: var(--md-sys-color-on-surface-variant, #49454F); margin-bottom: 12px; font-size: 0.95rem; text-align: center;">` +
+  `¡Prueba de voz superada con éxito! Te he entendido a la perfección.` +
+  `</div>` +
+  `<div style="background: rgba(46, 125, 50, 0.08); border: 2px solid #2e7d32; border-radius: 14px; padding: 16px 20px; font-size: 1.15rem; line-height: 1.5; text-align: center; letter-spacing: 0.2px;">` +
+  `«<span style="color: #2e7d32; font-weight: 700;">${STEP3_TEST_PHRASE}</span>»` +
+  `<div style="margin-top: 12px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 1rem; font-weight: 700; color: #2e7d32;">` +
+  `<span>✅</span> OK — Frase reconocida correctamente` +
+  `</div>` +
+  `</div>` +
+  `<div style="margin-top: 12px; font-size: 0.88rem; color: var(--md-sys-color-on-surface-variant, #49454F); text-align: center;">` +
+  `Pulsa en <strong>"Comenzar a explorar"</strong> para abrir la ventana flotante.` +
+  `</div>`;
+export const DEFAULT_EXPLORING_TITLE = 'Prueba de voz';
 export const STEP3_EXPLORING_MESSAGE =
   'La ventana flotante de Nhiko está activa. Puedes navegar por cualquier web inmobiliaria y conversar por voz en tiempo real.';
 export const STEP3_PIP_CLOSED_MESSAGE =
@@ -59,10 +84,10 @@ export const DEFAULT_SETUP_STEPS: ReadonlyArray<SetupStep> = [
     status: 'waiting',
   },
   {
-    id: 'explore',
-    titulo: 'Apertura de exploración en Picture-in-Picture',
-    description: 'Lanzar la ventana flotante Document PiP y activar la escucha interactiva y exploración asistida.',
-    goal: 'Iniciar la experiencia interactiva multimodal de búsqueda de viviendas en segundo plano.',
+    id: 'voice-check',
+    titulo: 'Prueba de voz',
+    description: 'Comprobar la captación y transcripción de voz para asegurar que Nhiko comprende correctamente.',
+    goal: 'Verificar la correcta vocalización del usuario y transcripción antes de abrir el modo exploración.',
     done: false,
     status: 'waiting',
   },
@@ -96,6 +121,7 @@ export const SetupStatus = {
   MIC_HEADING: 'mic-heading',
   MIC_PARAGRAPH: 'mic-paragraph',
   MIC_ACTION: 'mic-action',
+  READY_TO_REQUEST_MIC_STEPPER: 'ready-to-request-mic-stepper',
   READY_TO_REQUEST_MIC: 'ready-to-request-mic',
   REQUESTING_MIC_ACTION: 'requesting-mic-action',
   REQUESTING_MIC: 'requesting-mic',
@@ -104,10 +130,20 @@ export const SetupStatus = {
   RENDERING_DEVICE_SELECTOR: 'rendering-device-selector',
   UPDATING_DEVICE_SELECTOR: 'updating-device-selector',
   MIC_GRANTED_ACTION: 'mic-granted-action',
+  READY_TO_CONTINUE_STEP3: 'ready-to-continue-step3',
   MIC_DENIED_PARAGRAPH: 'mic-denied-paragraph',
   MIC_DENIED_ACTION: 'mic-denied-action',
   SELECTING_DEVICE: 'selecting-device',
   REMOVING_DEVICE_SELECTOR: 'removing-device-selector',
+  VOICE_CHECK_STEPPER: 'voice-check-stepper',
+  VOICE_CHECK_HEADING: 'voice-check-heading',
+  VOICE_CHECK_PARAGRAPH: 'voice-check-paragraph',
+  VOICE_CHECK_ACTION: 'voice-check-action',
+  VOICE_CHECK_LISTENING_STEPPER: 'voice-check-listening-stepper',
+  VOICE_CHECK_LISTENING: 'voice-check-listening',
+  VOICE_CHECK_VALIDATED: 'voice-check-validated',
+  VOICE_CHECK_VALIDATED_PARAGRAPH: 'voice-check-validated-paragraph',
+  VOICE_CHECK_VALIDATED_ACTION: 'voice-check-validated-action',
   EXPLORE_STEPPER: 'explore-stepper',
   EXPLORE_HEADING: 'explore-heading',
   EXPLORE_PARAGRAPH: 'explore-paragraph',
@@ -124,14 +160,20 @@ export const STEPPER_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.START_DOWNLOAD_STEPPER]: SetupStatus.DOWNLOADING_MODEL,
   [SetupStatus.MODEL_AVAILABLE]: SetupStatus.MODEL_SPEAKING_PARAGRAPH,
   [SetupStatus.MODEL_SPEAKING_STEPPER]: SetupStatus.MODEL_SPEAKING_PARAGRAPH,
+  [SetupStatus.MODEL_SPOKEN]: SetupStatus.MODEL_READY_PARAGRAPH,
   [SetupStatus.MODEL_READY_STEPPER]: SetupStatus.MODEL_READY_PARAGRAPH,
   [SetupStatus.MIC_STEPPER]: SetupStatus.MIC_HEADING,
+  [SetupStatus.READY_TO_REQUEST_MIC_STEPPER]: SetupStatus.READY_TO_REQUEST_MIC,
   [SetupStatus.MIC_GRANTED_STEPPER]: SetupStatus.MIC_GRANTED_PARAGRAPH,
+  [SetupStatus.VOICE_CHECK_STEPPER]: SetupStatus.VOICE_CHECK_HEADING,
+  [SetupStatus.VOICE_CHECK_LISTENING_STEPPER]: SetupStatus.VOICE_CHECK_LISTENING,
+  [SetupStatus.VOICE_CHECK_VALIDATED]: SetupStatus.VOICE_CHECK_VALIDATED_PARAGRAPH,
   [SetupStatus.EXPLORE_STEPPER]: SetupStatus.EXPLORE_HEADING,
 } as const;
 
 export const HEADING_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.MIC_HEADING]: SetupStatus.MIC_PARAGRAPH,
+  [SetupStatus.VOICE_CHECK_HEADING]: SetupStatus.VOICE_CHECK_PARAGRAPH,
   [SetupStatus.EXPLORE_HEADING]: SetupStatus.EXPLORE_PARAGRAPH,
 } as const;
 
@@ -143,6 +185,8 @@ export const PARAGRAPH_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.MIC_PARAGRAPH]: SetupStatus.RENDERING_DEVICE_SELECTOR,
   [SetupStatus.MIC_GRANTED_PARAGRAPH]: SetupStatus.UPDATING_DEVICE_SELECTOR,
   [SetupStatus.MIC_DENIED_PARAGRAPH]: SetupStatus.MIC_DENIED_ACTION,
+  [SetupStatus.VOICE_CHECK_PARAGRAPH]: SetupStatus.VOICE_CHECK_ACTION,
+  [SetupStatus.VOICE_CHECK_VALIDATED_PARAGRAPH]: SetupStatus.VOICE_CHECK_VALIDATED_ACTION,
   [SetupStatus.EXPLORE_PARAGRAPH]: SetupStatus.EXPLORE_ACTION,
 } as const;
 
@@ -153,14 +197,5 @@ export const ACTION_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.MODEL_READY_ACTION]: SetupStatus.READY_MODEL,
   [SetupStatus.MODEL_SPOKEN]: SetupStatus.READY_MODEL,
   [SetupStatus.REQUESTING_MIC_ACTION]: SetupStatus.REQUESTING_MIC,
-  [SetupStatus.EXPLORE_ACTION]: SetupStatus.READY_TO_START_EXPLORE,
-} as const;
-
-export const CLICK_TRANSITIONS: Readonly<Record<string, string>> = {
-  [SetupStatus.READY_TO_DOWNLOAD]: SetupStatus.START_DOWNLOAD_ACTION,
-  [SetupStatus.READY_MODEL]: SetupStatus.MIC_STEPPER,
-  [SetupStatus.MODEL_SPOKEN]: SetupStatus.MIC_STEPPER,
-  [SetupStatus.READY_TO_REQUEST_MIC]: SetupStatus.REQUESTING_MIC_ACTION,
-  [SetupStatus.READY_TO_EXPLORE]: SetupStatus.UNMOUNTING_SETUP,
-  [SetupStatus.READY_TO_START_EXPLORE]: SetupStatus.UNMOUNTING_SETUP,
+  [SetupStatus.VOICE_CHECK_ACTION]: SetupStatus.VOICE_CHECK_LISTENING,
 } as const;

@@ -1,8 +1,18 @@
 import {
   Uca,
+  onDispositionChanged,
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
+import {
+  SignalType as SemanticTurnSignalType,
+  DataType as SemanticTurnDataType,
+} from '@nhiko/capability-semantic-turn/constants';
+import { isPureHesitationFiller } from '@nhiko/capability-semantic-turn/pipeline';
+import type {
+  SemanticTurnStreamResult,
+  SemanticTurnWatchdogResumeResult,
+} from '@nhiko/capability-semantic-turn/types';
 import {
   SignalType as SileroVadSignalType,
   DataType as SileroVadDataType,
@@ -16,7 +26,6 @@ import {
   DataType as SpeechRecognitionDataType,
 } from '@nhiko/capability-speech-recognition/constants';
 import type {
-  SpeechRecognitionSegmentEvent,
   SpeechRecognitionStreamResult,
   SpeechRecognitionErrorResult,
 } from '@nhiko/capability-speech-recognition/types';
@@ -29,7 +38,6 @@ import {
   DEFAULT_CONTINUOUS,
   DEFAULT_INTERIM_RESULTS,
   DEFAULT_MAX_ALTERNATIVES,
-  REVERB_TAIL_SETTLE_MS,
 } from './constants.mjs';
 import {
   hearingStartPayloadSchema,
@@ -47,530 +55,14 @@ import type {
   HearingStartPayload,
   HearingFeedSpokenPayload,
   HearingFeedStreamPayload,
-  TranscriptDelta,
 } from './types.mjs';
 
-export { __ID__, AIM, SignalType, DataType };
-
-type CleanSegmentEvent =
-  | {
-      readonly kind: 'clean';
-      readonly final: string;
-      readonly interim: string;
-      readonly hasFinal: boolean;
-      readonly bargeIn: boolean;
-      readonly timestamp: number;
-    }
-  | { readonly kind: 'reset' }
-  | { readonly kind: 'discard' };
-
-const normalizeWord = (text: string): string =>
-  text
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9\s]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-const splitWords = (text: string): string[] => text.trim().split(/\s+/).filter(Boolean);
+export { __ID__, AIM, SignalType, DataType, isPureHesitationFiller };
 
 /**
- * Defensa en profundidad léxica y posicional sobre segmentos de Web Speech:
- * actúa como red de seguridad secundaria tras la puerta Half-Duplex de Silero VAD + AEC3,
- * y como respaldo autónomo si el entorno carece de AudioWorklet.
- */
-class EchoCancelTransformer implements Transformer<SpeechRecognitionSegmentEvent, CleanSegmentEvent> {
-  private readonly SPEECH_COOLDOWN_MS = 600;
-  private readonly MAX_SPOKEN_TEXTS = 6;
-  private recentSpokenTexts: string[] = [];
-  private isAssistantSpeaking = false;
-  private lastSpeechEndTime = 0;
-  private hasBargedIn = false;
-  private consumedPrefixWords: string[] = [];
-  private inFlightRawText = '';
-  private lastFinalized = '';
-
-  private static readonly INTENTIONAL_STOP_COMMANDS = new Set([
-    'para',
-    'parate',
-    'espera',
-    'esperate',
-    'stop',
-    'alto',
-    'callate',
-    'calla',
-    'silencio',
-    'basta',
-    'corta',
-  ]);
-
-  transform(
-    event: SpeechRecognitionSegmentEvent,
-    controller: TransformStreamDefaultController<CleanSegmentEvent>
-  ): void {
-    if (event.kind === 'segment') {
-      controller.enqueue(this.cancelSegmentEcho(event));
-    } else {
-      this.resetHypothesis();
-      controller.enqueue(event);
-    }
-  }
-
-  beginAssistantSpeech(): void {
-    this.isAssistantSpeaking = true;
-    this.hasBargedIn = false;
-    this.resetHypothesis();
-  }
-
-  setAssistantSpeaking(isSpeaking: boolean): void {
-    this.isAssistantSpeaking = isSpeaking;
-    if (!isSpeaking) {
-      this.lastSpeechEndTime = Date.now();
-    } else {
-      this.resetHypothesis();
-    }
-  }
-
-  confirmAcousticBargeIn(): void {
-    this.isAssistantSpeaking = false;
-    this.hasBargedIn = true;
-    this.lastSpeechEndTime = Date.now();
-    this.resetHypothesis();
-  }
-
-  extendSpeechEnd(durationMs: number): void {
-    this.lastSpeechEndTime = Date.now() + durationMs;
-  }
-
-  recordSpokenPhrase(text: string): void {
-    const normalized = normalizeWord(text);
-    if (normalized) {
-      const existingIndex = this.recentSpokenTexts.findIndex(
-        (existing) => existing.includes(normalized) || normalized.includes(existing)
-      );
-      if (existingIndex !== -1) {
-        if (normalized.length > this.recentSpokenTexts[existingIndex].length) {
-          this.recentSpokenTexts[existingIndex] = normalized;
-        }
-      } else {
-        this.recentSpokenTexts.push(normalized);
-        if (this.recentSpokenTexts.length > this.MAX_SPOKEN_TEXTS) {
-          this.recentSpokenTexts.shift();
-        }
-      }
-    }
-  }
-
-  consumeInFlightHypothesis(sealedText?: string): void {
-    if (sealedText) {
-      this.lastFinalized = sealedText.trim().toLowerCase();
-    }
-    this.consumedPrefixWords = [
-      ...this.consumedPrefixWords,
-      ...splitWords(this.inFlightRawText).map(normalizeWord),
-    ];
-    this.inFlightRawText = '';
-  }
-
-  resetHypothesis(): void {
-    this.consumedPrefixWords = [];
-    this.inFlightRawText = '';
-  }
-
-  isSpeaking(): boolean {
-    return this.isAssistantSpeaking;
-  }
-
-  private cancelSegmentEcho(
-    segment: Extract<SpeechRecognitionSegmentEvent, { kind: 'segment' }>
-  ): CleanSegmentEvent {
-    const final = segment.hasFinal ? this.stripConsumedPrefix(segment.final) : '';
-    let interim = segment.hasFinal ? segment.interim : this.stripConsumedPrefix(segment.interim);
-    if (segment.hasFinal) {
-      this.consumedPrefixWords = [];
-    }
-
-    const cleanFinal = this.cancelEcho(final, false);
-    const cleanInterim = this.cancelEcho(interim, true);
-    if (this.isEchoActive() && interim.length > 0) {
-      const leadingEcho = this.extractEchoPrefixWords(interim);
-      if (leadingEcho.length > 0) {
-        this.consumedPrefixWords = [...this.consumedPrefixWords, ...leadingEcho];
-        interim = splitWords(interim).slice(leadingEcho.length).join(' ');
-      }
-    }
-    this.inFlightRawText = interim;
-    const bargeIn = this.detectFallbackBargeIn(cleanFinal || cleanInterim);
-
-    const suppressResidual = (this.isAssistantSpeaking || (!bargeIn && this.isEchoActive())) && !bargeIn;
-    const effectiveFinal = suppressResidual ? '' : cleanFinal;
-    const effectiveInterim = suppressResidual ? '' : cleanInterim;
-
-    return {
-      kind: 'clean',
-      final: effectiveFinal,
-      interim: effectiveInterim,
-      hasFinal: effectiveFinal.length > 0,
-      bargeIn,
-      timestamp: segment.timestamp,
-    };
-  }
-
-  private stripConsumedPrefix(text: string): string {
-    const words = splitWords(text);
-    const prefix = this.consumedPrefixWords;
-    let matched = 0;
-    while (
-      matched < prefix.length &&
-      matched < words.length &&
-      normalizeWord(words[matched]) === prefix[matched]
-    ) {
-      matched++;
-    }
-    if (prefix.length > 0 && matched === 0 && words.length > 0) {
-      this.consumedPrefixWords = [];
-    }
-    return words.slice(matched).join(' ');
-  }
-
-  private cancelEcho(text: string, isInterim: boolean): string {
-    let result = text;
-    if (this.isEchoActive() && text.length > 0) {
-      const ttsWords = this.getTtsWords();
-      const words = splitWords(text);
-      const residual = words.filter(
-        (word, index) => !this.isEchoWord(word, ttsWords, isInterim && index === words.length - 1)
-      );
-      result = residual.join(' ');
-    }
-    return result;
-  }
-
-  private isEchoActive(): boolean {
-    return (
-      this.isAssistantSpeaking ||
-      (!this.hasBargedIn && Date.now() - this.lastSpeechEndTime <= this.SPEECH_COOLDOWN_MS)
-    );
-  }
-
-  private isEchoWord(word: string, ttsWords: Set<string>, isDecodingWord: boolean): boolean {
-    const normalized = normalizeWord(word);
-    const isPartialTtsWord =
-      isDecodingWord && [...ttsWords].some((ttsWord) => ttsWord.startsWith(normalized));
-    return normalized.length <= 1 || ttsWords.has(normalized) || isPartialTtsWord;
-  }
-
-  private detectFallbackBargeIn(userText: string): boolean {
-    let isBargeIn = false;
-    if (this.isAssistantSpeaking && userText && userText.trim()) {
-      const normalized = userText.trim().toLowerCase();
-      const isStaleFinal = Boolean(
-        this.lastFinalized &&
-          (this.lastFinalized === normalized || this.lastFinalized.includes(normalized))
-      );
-
-      if (!isStaleFinal) {
-        const ttsWords = this.getTtsWords();
-        const words = splitWords(userText)
-          .map(normalizeWord)
-          .filter((w) => w.length > 1 && !ttsWords.has(w));
-
-        if (words.length > 0) {
-          const hasExplicitStop = words.some(
-            (word) => EchoCancelTransformer.INTENTIONAL_STOP_COMMANDS.has(word) && !ttsWords.has(word)
-          );
-          isBargeIn = hasExplicitStop;
-
-          if (isBargeIn) {
-            this.isAssistantSpeaking = false;
-            this.hasBargedIn = true;
-            this.lastSpeechEndTime = Date.now();
-          }
-        }
-      }
-    }
-    return isBargeIn;
-  }
-
-  private extractEchoPrefixWords(rawText: string): string[] {
-    const ttsWords = this.getTtsWords();
-    const words = splitWords(rawText).map(normalizeWord);
-    const firstUserIndex = words.findIndex((word) => word.length > 1 && !ttsWords.has(word));
-    return firstUserIndex === -1 ? words : words.slice(0, firstUserIndex);
-  }
-
-  private getTtsWords(): Set<string> {
-    return new Set(splitWords(this.recentSpokenTexts.join(' ')));
-  }
-}
-
-interface TurnAccumulatorOptions {
-  readonly canSeal: () => boolean;
-  readonly onAnalyze: (text: string, isAcousticFinal: boolean) => void;
-  readonly onTurnSealed: (candidate: string) => void;
-}
-
-/**
- * Acumulador cognitivo de turno: combina estabilidad de segmentos finales, preview en vivo,
- * endpointing semántico (`semantic-turn.worker.js`) y retención física de fonación (`SileroVad`).
- */
-class TurnAccumulatorTransformer implements Transformer<CleanSegmentEvent, TranscriptDelta> {
-  private static readonly MAX_PHYSICAL_HOLD_MS = 4000;
-
-  private controller: TransformStreamDefaultController<TranscriptDelta> | null = null;
-  private accumulated = '';
-  private preview = '';
-  private lastFinalized = '';
-  private silenceTimer: ReturnType<typeof setTimeout> | null = null;
-  private silenceTimerStartTime = 0;
-  private pendingDebounceMs: number | null = null;
-  private pendingBargeIn = false;
-  private isDiscarded = false;
-  private isPhysicalSpeechActive = false;
-  private physicalHoldStartedAt = 0;
-  private deferredSealPending = false;
-  private promotedWords: string[] = [];
-
-  constructor(private readonly options: TurnAccumulatorOptions) {}
-
-  start(controller: TransformStreamDefaultController<TranscriptDelta>): void {
-    this.controller = controller;
-  }
-
-  transform(event: CleanSegmentEvent): void {
-    if (event.kind === 'clean') {
-      this.pendingBargeIn = event.bargeIn;
-      if (event.hasFinal) {
-        const finalText = this.stripPromotedWords(event.final);
-        this.promotedWords = [];
-        this.commitFinal(finalText);
-      }
-      this.updatePreview(this.stripPromotedWords(event.interim));
-      this.flushPendingBargeIn();
-    } else if (event.kind === 'discard') {
-      this.discard();
-    }
-  }
-
-  flush(): void {
-    this.clearSilenceTimer();
-    const pending = this.composeCandidate();
-    if (!this.isDiscarded && pending.length > 0) {
-      this.emit({ delta: '', accumulated: pending, preview: '', isFinal: true, timestamp: Date.now() });
-    }
-    this.controller = null;
-  }
-
-  applyDebounceRecommendation(debounceMs: number): void {
-    this.pendingDebounceMs = debounceMs;
-    if (this.silenceTimer && this.silenceTimerStartTime > 0) {
-      const elapsed = Date.now() - this.silenceTimerStartTime;
-      clearTimeout(this.silenceTimer);
-      this.silenceTimer = setTimeout(() => this.sealTurn(), Math.max(50, debounceMs - elapsed));
-    }
-  }
-
-  resetAccumulated(): void {
-    this.clearSilenceTimer();
-    this.accumulated = '';
-    this.preview = '';
-    this.promotedWords = [];
-    this.deferredSealPending = false;
-  }
-
-  emitImmediateBargeIn(): void {
-    this.pendingBargeIn = true;
-    this.emit({
-      delta: '',
-      accumulated: this.accumulated,
-      preview: this.preview,
-      isFinal: false,
-      timestamp: Date.now(),
-    });
-  }
-
-  setPhysicalSpeechActive(active: boolean): void {
-    this.isPhysicalSpeechActive = active;
-    if (active) {
-      if (this.physicalHoldStartedAt === 0) {
-        this.physicalHoldStartedAt = Date.now();
-      }
-    } else {
-      this.physicalHoldStartedAt = 0;
-      const candidate = this.composeCandidate();
-      const words = splitWords(candidate);
-      if (this.deferredSealPending && candidate.length > 0) {
-        this.deferredSealPending = false;
-        this.clearSilenceTimer();
-        this.silenceTimerStartTime = Date.now();
-        this.silenceTimer = setTimeout(() => this.sealTurn(), 220);
-      } else if (words.length > 0 && words.length <= 2 && this.silenceTimer) {
-        // En respuestas breves ("sí", "no", "vale", "adelante"), acelerar sellado a 400ms tras silencio físico
-        this.clearSilenceTimer();
-        this.silenceTimerStartTime = Date.now();
-        this.silenceTimer = setTimeout(() => this.sealTurn(), 400);
-      }
-    }
-  }
-
-  private commitFinal(finalText: string): void {
-    const normalized = finalText.toLowerCase();
-    if (finalText.length === 0 && this.preview.length > 0) {
-      this.promotePreview();
-    } else if (finalText.length === 0 || (this.lastFinalized && this.lastFinalized === normalized)) {
-      this.preview = '';
-    } else {
-      this.lastFinalized = normalized;
-      const delta = (this.accumulated.length > 0 ? ' ' : '') + finalText;
-      this.accumulated += delta;
-      this.preview = '';
-      this.emit({ delta, accumulated: this.accumulated, preview: '', isFinal: false, timestamp: Date.now() });
-      this.scheduleSilenceTimer(true);
-    }
-  }
-
-  private promotePreview(): void {
-    const delta = (this.accumulated.length > 0 ? ' ' : '') + this.preview;
-    this.accumulated += delta;
-    this.promotedWords = splitWords(this.preview).map(normalizeWord);
-    this.preview = '';
-    this.emit({ delta, accumulated: this.accumulated, preview: '', isFinal: false, timestamp: Date.now() });
-    this.scheduleSilenceTimer(true);
-  }
-
-  private stripPromotedWords(text: string): string {
-    const words = splitWords(text);
-    let matched = 0;
-    while (
-      matched < this.promotedWords.length &&
-      matched < words.length &&
-      normalizeWord(words[matched]) === this.promotedWords[matched]
-    ) {
-      matched++;
-    }
-    if (this.promotedWords.length > 0 && matched === 0 && words.length > 0) {
-      this.promotedWords = [];
-    }
-    return words.slice(matched).join(' ');
-  }
-
-  private updatePreview(interimText: string): void {
-    if (interimText.length > 0 && interimText !== this.preview) {
-      this.preview = interimText;
-      this.emit({
-        delta: '',
-        accumulated: this.accumulated,
-        preview: interimText,
-        isFinal: false,
-        timestamp: Date.now(),
-      });
-      this.scheduleSilenceTimer(false);
-    }
-  }
-
-  private flushPendingBargeIn(): void {
-    if (this.pendingBargeIn) {
-      this.emit({
-        delta: '',
-        accumulated: this.accumulated,
-        preview: this.preview,
-        isFinal: false,
-        timestamp: Date.now(),
-      });
-    }
-  }
-
-  private emit(delta: TranscriptDelta): void {
-    const chunk = this.pendingBargeIn ? { ...delta, bargeIn: true } : delta;
-    this.pendingBargeIn = false;
-    try {
-      this.controller?.enqueue(chunk);
-    } catch {}
-  }
-
-  private scheduleSilenceTimer(isAcousticFinal: boolean): void {
-    this.clearSilenceTimer();
-    const candidate = this.composeCandidate();
-    if (candidate.length > 0) {
-      this.options.onAnalyze(candidate, isAcousticFinal);
-    }
-    const words = splitWords(candidate);
-    const isBriefUtterance = words.length > 0 && words.length <= 2 && !this.isPhysicalSpeechActive;
-    const baseDebounce = isBriefUtterance
-      ? 450
-      : isAcousticFinal
-        ? 850
-        : 1800;
-    const debounceMs = this.pendingDebounceMs ?? baseDebounce;
-    this.silenceTimerStartTime = Date.now();
-    this.silenceTimer = setTimeout(() => this.sealTurn(), debounceMs);
-  }
-
-  private sealTurn(): void {
-    if (this.options.canSeal()) {
-      const candidate = this.composeCandidate();
-      const shouldHoldForVoice =
-        candidate.length > 0 &&
-        this.isPhysicalSpeechActive &&
-        this.physicalHoldStartedAt > 0 &&
-        Date.now() - this.physicalHoldStartedAt < TurnAccumulatorTransformer.MAX_PHYSICAL_HOLD_MS;
-
-      if (shouldHoldForVoice) {
-        this.deferredSealPending = true;
-        this.silenceTimerStartTime = Date.now();
-        this.silenceTimer = setTimeout(() => this.sealTurn(), 350);
-      } else {
-        this.deferredSealPending = false;
-        if (candidate.length > 0) {
-          console.log(
-            `[HearingUca] ⚡ Silencio conversacional confirmado. Sellando turno (${candidate.length} caracteres)...`
-          );
-          this.lastFinalized = candidate.toLowerCase();
-          this.emit({
-            delta: this.preview,
-            accumulated: candidate,
-            preview: '',
-            isFinal: true,
-            timestamp: Date.now(),
-          });
-          this.accumulated = '';
-          this.preview = '';
-          this.promotedWords = [];
-          this.options.onTurnSealed(candidate);
-        }
-        this.silenceTimer = null;
-        this.silenceTimerStartTime = 0;
-        this.pendingDebounceMs = null;
-      }
-    }
-  }
-
-  private discard(): void {
-    this.clearSilenceTimer();
-    this.accumulated = '';
-    this.preview = '';
-    this.isDiscarded = true;
-  }
-
-  private clearSilenceTimer(): void {
-    if (this.silenceTimer) {
-      clearTimeout(this.silenceTimer);
-    }
-    this.silenceTimer = null;
-    this.silenceTimerStartTime = 0;
-  }
-
-  private composeCandidate(): string {
-    return (this.accumulated + (this.preview ? ' ' + this.preview : '')).trim();
-  }
-}
-
-/**
- * Hearing UCA (`@nhiko/uca-hearing`).
- * Orquesta de forma simétrica a `@nhiko/uca-voice` las capacidades `SileroVad` y `SpeechRecognition`,
- * gobernando la puerta Half-Duplex durante la locución TTS, el barge-in acústico neuronal sobre AEC3
- * y la consolidación semántica de turnos con invariante estricto `1 Handler = 1 Pulso`.
+ * Pure synchronous Hearing UCA (`@nhiko/uca-hearing`).
+ * Coordinates `SileroVad`, `SpeechRecognition`, and `SemanticTurn` leaf Capabilities
+ * exclusively through `disposition.aim.body` with zero class fields, zero timers, and zero `async`.
  */
 export class HearingUca extends Uca<HearingBody> {
   static readonly __ID__: string = __ID__;
@@ -579,10 +71,7 @@ export class HearingUca extends Uca<HearingBody> {
   static override disposition: Disposition<HearingBody> = {
     aim: {
       description: AIM,
-      body: {
-        status: 'idle',
-        vadActive: false,
-      },
+      body: {} as HearingBody,
     },
     reactTo: [
       SignalType.START,
@@ -600,102 +89,123 @@ export class HearingUca extends Uca<HearingBody> {
       SpeechRecognitionSignalType.STREAM,
       SpeechRecognitionSignalType.STOPPED,
       SpeechRecognitionSignalType.ERROR,
+      SemanticTurnSignalType.STREAM,
+      SemanticTurnSignalType.RESUME_READY,
+      SemanticTurnSignalType.WATCHDOG_RESUME,
     ],
     inputs: [
       {
         signal: SignalType.START,
         type: DataType.START_PAYLOAD,
         schema: hearingStartPayloadSchema,
-        description: 'Iniciar escucha activa coordinando Silero VAD y Web Speech API',
+        description: 'Start active listening coordinating SileroVad, SpeechRecognition, and SemanticTurn',
         handler: HearingUca.prototype.handleStart,
       },
       {
         signal: SignalType.STOP,
         type: DataType.STOP_PAYLOAD,
         schema: hearingStopPayloadSchema,
-        description: 'Detener escucha activa limpiamente',
+        description: 'Stop active listening cleanly',
         handler: HearingUca.prototype.handleStop,
       },
       {
         signal: SignalType.ABORT,
         type: DataType.ABORT_PAYLOAD,
         schema: hearingAbortPayloadSchema,
-        description: 'Abortar escucha activa inmediatamente',
+        description: 'Abort active listening immediately',
         handler: HearingUca.prototype.handleAbort,
       },
       {
         signal: SignalType.FEED_STREAM,
         type: DataType.FEED_STREAM_PAYLOAD,
         schema: hearingFeedStreamPayloadSchema,
-        description: 'Recibir stream de locución del asistente y activar guardia Half-Duplex',
+        description: 'Forward assistant speech stream to SemanticTurn echo filter',
         handler: HearingUca.prototype.handleFeedStream,
       },
       {
         signal: SignalType.FEED_SPOKEN,
         type: DataType.FEED_SPOKEN_PAYLOAD,
         schema: hearingFeedSpokenPayloadSchema,
-        description: 'Actualizar estado de locución del asistente para puerta Half-Duplex y eco',
+        description: 'Update assistant speaking status for Half-Duplex gate and echo filter',
         handler: HearingUca.prototype.handleFeedSpoken,
       },
       {
         signal: SileroVadSignalType.STARTED,
         type: SileroVadDataType.STARTED_RESULT,
-        description: 'Reaccionar al arranque de Silero VAD iniciando SpeechRecognition',
+        description: 'Start SpeechRecognition after SileroVad initialization',
         handler: HearingUca.prototype.handleVadStarted,
       },
       {
         signal: SileroVadSignalType.STOPPED,
         type: SileroVadDataType.STOPPED_RESULT,
-        description: 'Reaccionar a la parada de Silero VAD deteniendo SpeechRecognition',
+        description: 'Stop SpeechRecognition after SileroVad stops',
         handler: HearingUca.prototype.handleVadStopped,
       },
       {
         signal: SileroVadSignalType.MODE_CHANGED,
         type: SileroVadDataType.MODE_CHANGED_RESULT,
-        description: 'Aplicar suspensión o reanudación Half-Duplex en SpeechRecognition tras cambio de modo VAD',
+        description: 'Apply Half-Duplex suspend or reverb-delayed resume on SpeechRecognition',
         handler: HearingUca.prototype.handleVadModeChanged,
       },
       {
         signal: SileroVadSignalType.SPEECH_START,
         type: SileroVadDataType.SPEECH_EVENT_RESULT,
-        description: 'Registrar inicio físico de fonación en el acumulador de turno',
+        description: 'Forward physical speech start to SemanticTurn',
         handler: HearingUca.prototype.handleVadSpeechStart,
       },
       {
         signal: SileroVadSignalType.SPEECH_END,
         type: SileroVadDataType.SPEECH_EVENT_RESULT,
-        description: 'Registrar fin físico de fonación en el acumulador de turno',
+        description: 'Forward physical speech end to SemanticTurn',
         handler: HearingUca.prototype.handleVadSpeechEnd,
       },
       {
         signal: SileroVadSignalType.BARGE_IN,
         type: SileroVadDataType.SPEECH_EVENT_RESULT,
-        description: 'Confirmar barge-in acústico neuronal, señalizar stream y reanudar Web Speech',
+        description: 'Confirm neural acoustic barge-in and resume Web Speech',
         handler: HearingUca.prototype.handleVadBargeIn,
       },
       {
         signal: SileroVadSignalType.ERROR,
         type: SileroVadDataType.ERROR_RESULT,
-        description: 'Conmutar a escucha directa en SpeechRecognition si Silero VAD falla',
+        description: 'Fallback to direct SpeechRecognition when SileroVad is unavailable',
         handler: HearingUca.prototype.handleVadError,
       },
       {
         signal: SpeechRecognitionSignalType.STREAM,
         type: SpeechRecognitionDataType.STREAM_RESULT,
-        description: 'Encadenar stream de segmentos de SpeechRecognition al pipeline de eco y turnos',
+        description: 'Attach SpeechRecognition segment stream to SemanticTurn pipeline',
         handler: HearingUca.prototype.handleSpeechRecognitionStream,
       },
       {
         signal: SpeechRecognitionSignalType.STOPPED,
         type: SpeechRecognitionDataType.STOPPED_RESULT,
-        description: 'Notificar detención efectiva de la escucha',
+        description: 'Notify Assistant that listening has stopped',
         handler: HearingUca.prototype.handleSpeechRecognitionStopped,
       },
       {
         signal: SpeechRecognitionSignalType.ERROR,
         type: SpeechRecognitionDataType.ERROR_RESULT,
-        description: 'Propagar errores fatales de reconocimiento',
+        description: 'Propagate fatal SpeechRecognition errors',
         handler: HearingUca.prototype.handleSpeechRecognitionError,
+      },
+      {
+        signal: SemanticTurnSignalType.STREAM,
+        type: SemanticTurnDataType.STREAM_RESULT,
+        description: 'Emit cleaned TranscriptDelta stream to Assistant',
+        handler: HearingUca.prototype.handleSemanticTurnStream,
+      },
+      {
+        signal: SemanticTurnSignalType.RESUME_READY,
+        type: SemanticTurnDataType.RESUME_READY_RESULT,
+        description: 'Resume Web Speech after reverb tail settle timer completes',
+        handler: HearingUca.prototype.handleSemanticTurnResumeReady,
+      },
+      {
+        signal: SemanticTurnSignalType.WATCHDOG_RESUME,
+        type: SemanticTurnDataType.WATCHDOG_RESUME_RESULT,
+        description: 'Force-recycle stale Web Speech session on VAD-to-STT watchdog trigger',
+        handler: HearingUca.prototype.handleSemanticTurnWatchdogResume,
       },
     ],
     outputs: [
@@ -703,369 +213,520 @@ export class HearingUca extends Uca<HearingBody> {
         signal: SignalType.STREAM,
         type: DataType.STREAM_RESULT,
         schema: hearingStreamResultSchema,
-        description: 'ReadableStream de TranscriptDelta limpio y consolidado por turnos',
+        description: 'Cleaned and turn-sealed TranscriptDelta ReadableStream',
       },
       {
         signal: SignalType.STARTED,
         type: DataType.STARTED_RESULT,
         schema: hearingStartedResultSchema,
-        description: 'Notificación de escucha activa iniciada',
+        description: 'Active listening started notification',
       },
       {
         signal: SignalType.STOPPED,
         type: DataType.STOPPED_RESULT,
         schema: hearingStoppedResultSchema,
-        description: 'Notificación de escucha finalizada',
+        description: 'Active listening stopped notification',
       },
       {
         signal: SignalType.ERROR,
         type: DataType.ERROR_RESULT,
         schema: hearingErrorResultSchema,
-        description: 'Error en la orquestación de escucha',
+        description: 'Hearing orchestration error notification',
       },
       {
         signal: SileroVadSignalType.START,
         type: SileroVadDataType.START_PAYLOAD,
-        description: 'Iniciar captura acústica neuronal en SileroVad',
+        description: 'Start neural acoustic capture in SileroVad',
       },
       {
         signal: SileroVadSignalType.STOP,
         type: SileroVadDataType.STOP_PAYLOAD,
-        description: 'Detener captura acústica neuronal en SileroVad',
+        description: 'Stop neural acoustic capture in SileroVad',
       },
       {
         signal: SileroVadSignalType.SET_MODE,
         type: SileroVadDataType.SET_MODE_PAYLOAD,
-        description: 'Actualizar modo TTS en SileroVad',
+        description: 'Update TTS mode in SileroVad',
       },
       {
         signal: SpeechRecognitionSignalType.START,
         type: SpeechRecognitionDataType.START_PAYLOAD,
-        description: 'Iniciar sesión en SpeechRecognition',
+        description: 'Start SpeechRecognition session',
       },
       {
         signal: SpeechRecognitionSignalType.STOP,
         type: SpeechRecognitionDataType.STOP_PAYLOAD,
-        description: 'Detener sesión en SpeechRecognition',
+        description: 'Stop SpeechRecognition session',
       },
       {
         signal: SpeechRecognitionSignalType.ABORT,
         type: SpeechRecognitionDataType.ABORT_PAYLOAD,
-        description: 'Abortar sesión en SpeechRecognition',
+        description: 'Abort SpeechRecognition session',
       },
       {
         signal: SpeechRecognitionSignalType.SUSPEND,
         type: SpeechRecognitionDataType.SUSPEND_PAYLOAD,
-        description: 'Suspender temporalmente SpeechRecognition durante TTS',
+        description: 'Suspend SpeechRecognition during TTS playback',
       },
       {
         signal: SpeechRecognitionSignalType.RESUME,
         type: SpeechRecognitionDataType.RESUME_PAYLOAD,
-        description: 'Reanudar SpeechRecognition tras TTS o barge-in',
+        description: 'Resume SpeechRecognition after TTS or barge-in',
+      },
+      {
+        signal: SemanticTurnSignalType.CONFIGURE,
+        type: SemanticTurnDataType.CONFIGURE_PAYLOAD,
+        description: 'Synchronize listening and suspension state to SemanticTurn',
+      },
+      {
+        signal: SemanticTurnSignalType.ATTACH_STREAM,
+        type: SemanticTurnDataType.ATTACH_STREAM_PAYLOAD,
+        description: 'Attach raw STT stream to SemanticTurn transformers',
+      },
+      {
+        signal: SemanticTurnSignalType.FEED_STREAM,
+        type: SemanticTurnDataType.FEED_STREAM_PAYLOAD,
+        description: 'Feed assistant speech stream into SemanticTurn echo filter',
+      },
+      {
+        signal: SemanticTurnSignalType.FEED_SPOKEN,
+        type: SemanticTurnDataType.FEED_SPOKEN_PAYLOAD,
+        description: 'Feed assistant spoken phrase and status to SemanticTurn',
+      },
+      {
+        signal: SemanticTurnSignalType.VAD_SPEECH_START,
+        type: SemanticTurnDataType.VAD_SPEECH_EVENT_PAYLOAD,
+        description: 'Notify SemanticTurn of VAD speech start',
+      },
+      {
+        signal: SemanticTurnSignalType.VAD_SPEECH_END,
+        type: SemanticTurnDataType.VAD_SPEECH_EVENT_PAYLOAD,
+        description: 'Notify SemanticTurn of VAD speech end',
+      },
+      {
+        signal: SemanticTurnSignalType.VAD_BARGE_IN,
+        type: SemanticTurnDataType.VAD_SPEECH_EVENT_PAYLOAD,
+        description: 'Notify SemanticTurn of acoustic barge-in',
+      },
+      {
+        signal: SemanticTurnSignalType.SCHEDULE_RESUME,
+        type: SemanticTurnDataType.SCHEDULE_RESUME_PAYLOAD,
+        description: 'Schedule reverb tail settle timer in SemanticTurn',
+      },
+      {
+        signal: SemanticTurnSignalType.CANCEL_RESUME,
+        type: SemanticTurnDataType.EMPTY_PAYLOAD,
+        description: 'Cancel reverb tail settle timer in SemanticTurn',
+      },
+      {
+        signal: SemanticTurnSignalType.STOP,
+        type: SemanticTurnDataType.EMPTY_PAYLOAD,
+        description: 'Stop and reset SemanticTurn timers and accumulator',
       },
     ],
   };
-
-  private readonly echoCancel = new EchoCancelTransformer();
-  private turnAccumulator: TurnAccumulatorTransformer | null = null;
-  private semanticWorker: Worker | null = null;
-  private workerRequestId: number = 0;
-
-  private isListening: boolean = false;
-  private pendingStart: boolean = false;
-  private isVadActive: boolean = false;
-  private currentVadTtsMode: boolean = false;
-  private isWebSpeechSuspended: boolean = false;
-  private stopMode: 'stop' | 'abort' = 'stop';
-  private resumeTimer: ReturnType<typeof setTimeout> | null = null;
-
-  private requestedLang: string = DEFAULT_LANGUAGE;
-  private requestedContinuous: boolean = DEFAULT_CONTINUOUS;
-  private requestedInterimResults: boolean = DEFAULT_INTERIM_RESULTS;
-  private requestedMaxAlternatives: number = DEFAULT_MAX_ALTERNATIVES;
-  private requestedDeviceId: string | undefined = undefined;
 
   constructor(id: string = HearingUca.__ID__) {
     super(id);
   }
 
-  protected override onInnervated(): void {
-    super.onInnervated();
-    this.initSemanticWorker();
-  }
-
-  private initSemanticWorker(): void {
-    if (typeof Worker !== 'undefined' && typeof window !== 'undefined') {
-      try {
-        const workerUrl =
-          typeof chrome !== 'undefined' && chrome.runtime?.getURL
-            ? chrome.runtime.getURL('app/offscreen/workers/semantic-turn.worker.js')
-            : './workers/semantic-turn.worker.js';
-
-        const worker = new Worker(workerUrl, { type: 'module' });
-        worker.onmessage = (e: MessageEvent) => {
-          const data = e.data;
-          if (data && typeof data.recommendedDebounceMs === 'number') {
-            this.turnAccumulator?.applyDebounceRecommendation(data.recommendedDebounceMs);
-          }
-        };
-        this.semanticWorker = worker;
-      } catch (err) {
-        console.warn('[HearingUca] ⚠️ No se pudo inicializar SemanticTurnWorker:', err);
-      }
-    }
-  }
-
-  private clearResumeTimer(): void {
-    if (this.resumeTimer) {
-      clearTimeout(this.resumeTimer);
-      this.resumeTimer = null;
-    }
-  }
-
-  private requestSemanticAnalysis(text: string, isAcousticFinal: boolean): void {
-    if (this.semanticWorker) {
-      this.workerRequestId += 1;
-      this.semanticWorker.postMessage({
-        id: this.workerRequestId,
-        text,
-        isAcousticFinal,
-        lang: this.requestedLang,
-      });
-    }
-  }
-
   public handleStart(signal: Signal): void {
     const payload = this.extractPayload<HearingStartPayload>(signal.value);
-    this.requestedLang = payload?.lang ?? DEFAULT_LANGUAGE;
-    this.requestedContinuous = payload?.continuous ?? DEFAULT_CONTINUOUS;
-    this.requestedInterimResults = payload?.interimResults ?? DEFAULT_INTERIM_RESULTS;
-    this.requestedMaxAlternatives = payload?.maxAlternatives ?? DEFAULT_MAX_ALTERNATIVES;
-    this.requestedDeviceId = payload?.deviceId;
+    const requestedLang = payload?.lang ?? DEFAULT_LANGUAGE;
+    const requestedContinuous = payload?.continuous ?? DEFAULT_CONTINUOUS;
+    const requestedInterimResults = payload?.interimResults ?? DEFAULT_INTERIM_RESULTS;
+    const requestedMaxAlternatives = payload?.maxAlternatives ?? DEFAULT_MAX_ALTERNATIVES;
+    const requestedDeviceId = payload?.deviceId;
+    const currentVadTtsMode = Boolean(
+      this.body?.currentVadTtsMode || this.body?.isAssistantSpeaking,
+    );
 
-    this.clearResumeTimer();
-    this.isListening = true;
-    this.pendingStart = true;
-    this.isWebSpeechSuspended = false;
-    this.currentVadTtsMode = this.currentVadTtsMode || this.echoCancel.isSpeaking();
-
-    this.pulse(SileroVadSignalType.START, {
-      ttsActive: this.currentVadTtsMode,
-      deviceId: this.requestedDeviceId,
+    this.updateDisposition({
+      status: 'listening',
+      lang: requestedLang,
+      requestedLang,
+      requestedContinuous,
+      requestedInterimResults,
+      requestedMaxAlternatives,
+      requestedDeviceId,
+      isListening: true,
+      pendingStart: true,
+      isWebSpeechSuspended: false,
+      currentVadTtsMode,
+      pendingSemanticConfig: {
+        isListening: true,
+        lang: requestedLang,
+        isWebSpeechSuspended: false,
+        resetTimers: true,
+      },
+      semanticConfigId: (this.body?.semanticConfigId ?? 0) + 1,
+      pendingVadStart: {
+        ttsActive: currentVadTtsMode,
+        ...(requestedDeviceId ? { deviceId: requestedDeviceId } : {}),
+      },
+      vadStartId: (this.body?.vadStartId ?? 0) + 1,
     });
   }
 
   public handleVadStarted(_signal: Signal): void {
-    this.isVadActive = true;
-    if (this.pendingStart && this.isListening) {
-      this.pulse(SpeechRecognitionSignalType.START, {
-        lang: this.requestedLang,
-        continuous: this.requestedContinuous,
-        interimResults: this.requestedInterimResults,
-        maxAlternatives: this.requestedMaxAlternatives,
-      });
-    }
+    const shouldStartStt = Boolean(this.body?.pendingStart && this.body?.isListening);
+    this.updateDisposition({
+      vadActive: true,
+      ...(shouldStartStt
+        ? {
+            pendingSttStart: {
+              lang: this.body?.requestedLang ?? DEFAULT_LANGUAGE,
+              continuous: this.body?.requestedContinuous ?? DEFAULT_CONTINUOUS,
+              interimResults: this.body?.requestedInterimResults ?? DEFAULT_INTERIM_RESULTS,
+              maxAlternatives: this.body?.requestedMaxAlternatives ?? DEFAULT_MAX_ALTERNATIVES,
+              skipMicProbe: true,
+            },
+            sttStartId: (this.body?.sttStartId ?? 0) + 1,
+          }
+        : {}),
+    });
   }
 
   public handleVadError(signal: Signal): void {
-    console.warn('[HearingUca] ⚠️ SileroVad no disponible, operando con SpeechRecognition + filtro léxico:', signal.value);
-    this.isVadActive = false;
-    if (this.pendingStart && this.isListening) {
-      this.pulse(SpeechRecognitionSignalType.START, {
-        lang: this.requestedLang,
-        continuous: this.requestedContinuous,
-        interimResults: this.requestedInterimResults,
-        maxAlternatives: this.requestedMaxAlternatives,
-      });
-    }
+    console.warn(
+      '[HearingUca] ⚠️ SileroVad unavailable, operating with SpeechRecognition + lexical echo filter:',
+      signal.value,
+    );
+    const shouldStartStt = Boolean(this.body?.pendingStart && this.body?.isListening);
+    this.updateDisposition({
+      vadActive: false,
+      ...(shouldStartStt
+        ? {
+            pendingSttStart: {
+              lang: this.body?.requestedLang ?? DEFAULT_LANGUAGE,
+              continuous: this.body?.requestedContinuous ?? DEFAULT_CONTINUOUS,
+              interimResults: this.body?.requestedInterimResults ?? DEFAULT_INTERIM_RESULTS,
+              maxAlternatives: this.body?.requestedMaxAlternatives ?? DEFAULT_MAX_ALTERNATIVES,
+            },
+            sttStartId: (this.body?.sttStartId ?? 0) + 1,
+          }
+        : {}),
+    });
   }
 
   public handleSpeechRecognitionStream(signal: Signal): void {
     const payload = signal.value as SpeechRecognitionStreamResult | undefined;
-    const rawStream = payload?.stream as ReadableStream<SpeechRecognitionSegmentEvent> | undefined;
-
+    const rawStream = payload?.stream;
     if (rawStream) {
-      this.pendingStart = false;
-      this.echoCancel.resetHypothesis();
-
-      const accumulator = new TurnAccumulatorTransformer({
-        canSeal: () => this.isListening && !this.echoCancel.isSpeaking(),
-        onAnalyze: (text, isAcousticFinal) => this.requestSemanticAnalysis(text, isAcousticFinal),
-        onTurnSealed: (candidate) => this.echoCancel.consumeInFlightHypothesis(candidate),
+      this.updateDisposition({
+        pendingStart: false,
+        pendingAttachStream: {
+          stream: rawStream,
+          lang: payload?.lang ?? this.body?.requestedLang ?? DEFAULT_LANGUAGE,
+        },
+        attachStreamId: (this.body?.attachStreamId ?? 0) + 1,
       });
-      this.turnAccumulator = accumulator;
+    }
+  }
 
-      const cleanStream = rawStream
-        .pipeThrough(new TransformStream<SpeechRecognitionSegmentEvent, CleanSegmentEvent>(this.echoCancel))
-        .pipeThrough(new TransformStream<CleanSegmentEvent, TranscriptDelta>(accumulator));
-
+  public handleSemanticTurnStream(signal: Signal): void {
+    const payload = signal.value as SemanticTurnStreamResult | undefined;
+    if (payload?.stream) {
       this.pulse(SignalType.STREAM, {
-        stream: cleanStream,
-        lang: payload?.lang ?? this.requestedLang,
+        stream: payload.stream,
+        lang: payload.lang ?? this.body?.requestedLang ?? DEFAULT_LANGUAGE,
       });
     }
   }
 
   public handleStop(_signal: Signal): void {
-    this.isListening = false;
-    this.pendingStart = false;
-    this.isWebSpeechSuspended = false;
-    this.stopMode = 'stop';
-    this.clearResumeTimer();
-
-    if (this.isVadActive) {
-      this.pulse(SileroVadSignalType.STOP, {});
-    } else {
-      this.pulse(SpeechRecognitionSignalType.STOP, {});
-    }
+    const vadActive = Boolean(this.body?.vadActive);
+    this.updateDisposition({
+      status: 'stopped',
+      isListening: false,
+      pendingStart: false,
+      isWebSpeechSuspended: false,
+      stopMode: 'stop',
+      semanticStopId: (this.body?.semanticStopId ?? 0) + 1,
+      ...(vadActive
+        ? { vadStopId: (this.body?.vadStopId ?? 0) + 1 }
+        : { sttStopMode: 'stop', sttStopId: (this.body?.sttStopId ?? 0) + 1 }),
+    });
   }
 
   public handleAbort(_signal: Signal): void {
-    this.isListening = false;
-    this.pendingStart = false;
-    this.isWebSpeechSuspended = false;
-    this.stopMode = 'abort';
-    this.clearResumeTimer();
-
-    if (this.isVadActive) {
-      this.pulse(SileroVadSignalType.STOP, {});
-    } else {
-      this.pulse(SpeechRecognitionSignalType.ABORT, {});
-    }
+    const vadActive = Boolean(this.body?.vadActive);
+    this.updateDisposition({
+      status: 'stopped',
+      isListening: false,
+      pendingStart: false,
+      isWebSpeechSuspended: false,
+      stopMode: 'abort',
+      semanticStopId: (this.body?.semanticStopId ?? 0) + 1,
+      ...(vadActive
+        ? { vadStopId: (this.body?.vadStopId ?? 0) + 1 }
+        : { sttStopMode: 'abort', sttStopId: (this.body?.sttStopId ?? 0) + 1 }),
+    });
   }
 
   public handleVadStopped(_signal: Signal): void {
-    this.isVadActive = false;
-    if (!this.isListening) {
-      const nextSignal =
-        this.stopMode === 'abort'
-          ? SpeechRecognitionSignalType.ABORT
-          : SpeechRecognitionSignalType.STOP;
-      this.pulse(nextSignal, {});
-    }
+    const shouldStopStt = !this.body?.isListening;
+    this.updateDisposition({
+      vadActive: false,
+      ...(shouldStopStt
+        ? {
+            sttStopMode: this.body?.stopMode ?? 'stop',
+            sttStopId: (this.body?.sttStopId ?? 0) + 1,
+          }
+        : {}),
+    });
   }
 
   public handleSpeechRecognitionStopped(_signal: Signal): void {
-    this.turnAccumulator = null;
     this.pulse(SignalType.STOPPED, {
-      reason: this.stopMode,
+      reason: this.body?.stopMode ?? 'stop',
     });
   }
 
   public handleSpeechRecognitionError(signal: Signal): void {
     const payload = signal.value as SpeechRecognitionErrorResult | undefined;
-    this.isListening = false;
-    this.pendingStart = false;
-    this.pulse(SignalType.ERROR, {
-      error: payload?.error ?? 'speech-recognition-error',
-      message: payload?.message,
+    const error = payload?.error ?? 'speech-recognition-error';
+    this.updateDisposition({
+      status: 'error',
+      lastError: error,
+      isListening: false,
+      pendingStart: false,
+      lastErrorPayload: {
+        error,
+        message: payload?.message,
+      },
+      errorEventId: (this.body?.errorEventId ?? 0) + 1,
     });
   }
 
   public handleFeedStream(signal: Signal): void {
     const payload = this.extractPayload<HearingFeedStreamPayload>(signal.value);
-    const stream = payload?.stream;
-
-    if (stream) {
-      this.clearResumeTimer();
-      this.echoCancel.beginAssistantSpeech();
-      this.turnAccumulator?.resetAccumulated();
-
-      void (async () => {
-        let accumulated = '';
-        try {
-          const reader = stream.getReader();
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            accumulated += String(value ?? '');
-            this.echoCancel.recordSpokenPhrase(accumulated);
-          }
-        } catch {
-          if (accumulated) {
-            this.echoCancel.recordSpokenPhrase(accumulated);
-          }
-        }
-      })();
-
-      if (this.isVadActive && !this.currentVadTtsMode) {
-        this.currentVadTtsMode = true;
-        this.pulse(SileroVadSignalType.SET_MODE, { ttsActive: true });
-      }
+    if (payload?.stream) {
+      this.pulse(SemanticTurnSignalType.FEED_STREAM, { stream: payload.stream });
     }
   }
 
   public handleFeedSpoken(signal: Signal): void {
     const payload = this.extractPayload<HearingFeedSpokenPayload>(signal.value);
     if (payload) {
-      if (payload.text) {
-        this.echoCancel.recordSpokenPhrase(payload.text);
-      }
-      if (payload.durationMs && payload.durationMs > 0) {
-        this.echoCancel.extendSpeechEnd(payload.durationMs);
-      }
-      if (payload.isSpeaking !== undefined) {
-        this.echoCancel.setAssistantSpeaking(payload.isSpeaking);
-        if (payload.isSpeaking) {
-          this.clearResumeTimer();
-          this.turnAccumulator?.resetAccumulated();
-        }
-        if (this.isVadActive && payload.isSpeaking !== this.currentVadTtsMode) {
-          this.currentVadTtsMode = payload.isSpeaking;
-          this.pulse(SileroVadSignalType.SET_MODE, { ttsActive: payload.isSpeaking });
-        }
-      }
+      const vadActive = Boolean(this.body?.vadActive);
+      const currentVadTtsMode = Boolean(this.body?.currentVadTtsMode);
+      const shouldUpdateVadMode =
+        vadActive &&
+        payload.isSpeaking !== undefined &&
+        payload.isSpeaking !== currentVadTtsMode;
+
+      this.updateDisposition({
+        ...(payload.isSpeaking !== undefined ? { isAssistantSpeaking: payload.isSpeaking } : {}),
+        pendingFeedSpoken: payload as Record<string, unknown>,
+        feedSpokenId: (this.body?.feedSpokenId ?? 0) + 1,
+        ...(shouldUpdateVadMode
+          ? {
+              currentVadTtsMode: payload.isSpeaking,
+              pendingVadMode: { ttsActive: Boolean(payload.isSpeaking) },
+              vadModeId: (this.body?.vadModeId ?? 0) + 1,
+            }
+          : {}),
+      });
     }
   }
 
   public handleVadModeChanged(signal: Signal): void {
     const payload = signal.value as SileroVadModeChangedResult | undefined;
     const ttsActive = Boolean(payload?.ttsActive);
+    const isListening = Boolean(this.body?.isListening);
+    const vadActive = Boolean(this.body?.vadActive);
+    const isWebSpeechSuspended = Boolean(this.body?.isWebSpeechSuspended);
 
-    if (this.isListening && this.isVadActive) {
-      if (ttsActive && !this.isWebSpeechSuspended) {
-        this.clearResumeTimer();
-        this.isWebSpeechSuspended = true;
-        this.pulse(SpeechRecognitionSignalType.SUSPEND, {});
-      } else if (!ttsActive && this.isWebSpeechSuspended) {
-        this.clearResumeTimer();
-        this.resumeTimer = setTimeout(() => {
-          this.resumeTimer = null;
-          if (this.isListening && !this.echoCancel.isSpeaking() && this.isWebSpeechSuspended) {
-            this.isWebSpeechSuspended = false;
-            this.pulse(SpeechRecognitionSignalType.RESUME, {});
-          }
-        }, REVERB_TAIL_SETTLE_MS);
+    if (isListening && vadActive) {
+      if (ttsActive && !isWebSpeechSuspended) {
+        this.updateDisposition({
+          isWebSpeechSuspended: true,
+          pendingSemanticConfig: { isWebSpeechSuspended: true },
+          semanticConfigId: (this.body?.semanticConfigId ?? 0) + 1,
+          cancelResumeId: (this.body?.cancelResumeId ?? 0) + 1,
+          sttSuspendId: (this.body?.sttSuspendId ?? 0) + 1,
+        });
+      } else if (!ttsActive && isWebSpeechSuspended) {
+        this.updateDisposition({
+          scheduleResumeId: (this.body?.scheduleResumeId ?? 0) + 1,
+        });
       }
+    }
+  }
+
+  public handleSemanticTurnResumeReady(_signal: Signal): void {
+    if (
+      this.body?.isListening &&
+      !this.body?.isAssistantSpeaking &&
+      this.body?.isWebSpeechSuspended
+    ) {
+      this.updateDisposition({
+        isWebSpeechSuspended: false,
+        pendingSttResume: {},
+        sttResumeId: (this.body?.sttResumeId ?? 0) + 1,
+      });
+    }
+  }
+
+  public handleSemanticTurnWatchdogResume(signal: Signal): void {
+    const payload = signal.value as SemanticTurnWatchdogResumeResult | undefined;
+    if (payload?.reason) {
+      this.pulse(SpeechRecognitionSignalType.RESUME, {
+        force: true,
+        reason: payload.reason,
+      });
     }
   }
 
   public handleVadBargeIn(signal: Signal): void {
     const payload = signal.value as SileroVadSpeechEventResult | undefined;
-    if (this.isListening && this.echoCancel.isSpeaking()) {
-      console.log(
-        `[HearingUca] ⚡ Barge-in acústico neuronal confirmado por SileroVad (prob=${(payload?.probability ?? 0).toFixed(2)}, rms=${(payload?.rms ?? 0).toFixed(4)})`
-      );
-      this.clearResumeTimer();
-      this.currentVadTtsMode = false;
-      this.echoCancel.confirmAcousticBargeIn();
-      this.turnAccumulator?.resetAccumulated();
-      this.turnAccumulator?.setPhysicalSpeechActive(true);
-      this.turnAccumulator?.emitImmediateBargeIn();
-
-      if (this.isWebSpeechSuspended) {
-        this.isWebSpeechSuspended = false;
-        this.pulse(SpeechRecognitionSignalType.RESUME, {});
-      }
+    if (this.body?.isListening && this.body?.isAssistantSpeaking) {
+      const wasSuspended = Boolean(this.body?.isWebSpeechSuspended);
+      this.updateDisposition({
+        currentVadTtsMode: false,
+        isAssistantSpeaking: false,
+        isWebSpeechSuspended: false,
+        pendingBargeIn: (payload ?? {}) as Record<string, unknown>,
+        bargeInId: (this.body?.bargeInId ?? 0) + 1,
+        ...(wasSuspended
+          ? {
+              pendingSttResume: {},
+              sttResumeId: (this.body?.sttResumeId ?? 0) + 1,
+            }
+          : {}),
+      });
     }
   }
 
-  public handleVadSpeechStart(_signal: Signal): void {
-    this.turnAccumulator?.setPhysicalSpeechActive(true);
+  public handleVadSpeechStart(signal: Signal): void {
+    this.pulse(SemanticTurnSignalType.VAD_SPEECH_START, signal.value ?? {});
   }
 
-  public handleVadSpeechEnd(_signal: Signal): void {
-    this.turnAccumulator?.setPhysicalSpeechActive(false);
+  public handleVadSpeechEnd(signal: Signal): void {
+    this.pulse(SemanticTurnSignalType.VAD_SPEECH_END, signal.value ?? {});
+  }
+
+  // --------------------------------------------------
+  // Reactive disposition pulse emitters (1 decorator = 1 pulse)
+  // --------------------------------------------------
+
+  @onDispositionChanged<number>('semanticConfigId')
+  private onSemanticConfigRequested(eventId?: number): void {
+    const pending = this.body?.pendingSemanticConfig;
+    if (eventId && pending) {
+      this.pulse(SemanticTurnSignalType.CONFIGURE, pending);
+    }
+  }
+
+  @onDispositionChanged<number>('vadStartId')
+  private onVadStartRequested(eventId?: number): void {
+    const pending = this.body?.pendingVadStart;
+    if (eventId && pending) {
+      this.pulse(SileroVadSignalType.START, pending);
+    }
+  }
+
+  @onDispositionChanged<number>('vadStopId')
+  private onVadStopRequested(eventId?: number): void {
+    if (eventId) {
+      this.pulse(SileroVadSignalType.STOP, {});
+    }
+  }
+
+  @onDispositionChanged<number>('vadModeId')
+  private onVadModeRequested(eventId?: number): void {
+    const pending = this.body?.pendingVadMode;
+    if (eventId && pending) {
+      this.pulse(SileroVadSignalType.SET_MODE, pending);
+    }
+  }
+
+  @onDispositionChanged<number>('sttStartId')
+  private onSttStartRequested(eventId?: number): void {
+    const pending = this.body?.pendingSttStart;
+    if (eventId && pending) {
+      this.pulse(SpeechRecognitionSignalType.START, pending);
+    }
+  }
+
+  @onDispositionChanged<number>('sttStopId')
+  private onSttStopRequested(eventId?: number): void {
+    if (eventId) {
+      const nextSignal =
+        this.body?.sttStopMode === 'abort'
+          ? SpeechRecognitionSignalType.ABORT
+          : SpeechRecognitionSignalType.STOP;
+      this.pulse(nextSignal, {});
+    }
+  }
+
+  @onDispositionChanged<number>('sttSuspendId')
+  private onSttSuspendRequested(eventId?: number): void {
+    if (eventId) {
+      this.pulse(SpeechRecognitionSignalType.SUSPEND, {});
+    }
+  }
+
+  @onDispositionChanged<number>('sttResumeId')
+  private onSttResumeRequested(eventId?: number): void {
+    const pending = this.body?.pendingSttResume;
+    if (eventId && pending) {
+      this.pulse(SpeechRecognitionSignalType.RESUME, pending);
+    }
+  }
+
+  @onDispositionChanged<number>('attachStreamId')
+  private onAttachStreamRequested(eventId?: number): void {
+    const pending = this.body?.pendingAttachStream;
+    if (eventId && pending) {
+      this.pulse(SemanticTurnSignalType.ATTACH_STREAM, pending);
+    }
+  }
+
+  @onDispositionChanged<number>('feedSpokenId')
+  private onFeedSpokenRequested(eventId?: number): void {
+    const pending = this.body?.pendingFeedSpoken;
+    if (eventId && pending) {
+      this.pulse(SemanticTurnSignalType.FEED_SPOKEN, pending);
+    }
+  }
+
+  @onDispositionChanged<number>('bargeInId')
+  private onBargeInRequested(eventId?: number): void {
+    const pending = this.body?.pendingBargeIn;
+    if (eventId && pending) {
+      this.pulse(SemanticTurnSignalType.VAD_BARGE_IN, pending);
+    }
+  }
+
+  @onDispositionChanged<number>('scheduleResumeId')
+  private onScheduleResumeRequested(eventId?: number): void {
+    if (eventId) {
+      this.pulse(SemanticTurnSignalType.SCHEDULE_RESUME, {});
+    }
+  }
+
+  @onDispositionChanged<number>('cancelResumeId')
+  private onCancelResumeRequested(eventId?: number): void {
+    if (eventId) {
+      this.pulse(SemanticTurnSignalType.CANCEL_RESUME, {});
+    }
+  }
+
+  @onDispositionChanged<number>('semanticStopId')
+  private onSemanticStopRequested(eventId?: number): void {
+    if (eventId) {
+      this.pulse(SemanticTurnSignalType.STOP, {});
+    }
+  }
+
+  @onDispositionChanged<number>('errorEventId')
+  private onErrorRecorded(eventId?: number): void {
+    const payload = this.body?.lastErrorPayload;
+    if (eventId && payload) {
+      this.pulse(SignalType.ERROR, payload);
+    }
   }
 }
 

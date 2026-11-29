@@ -10,14 +10,16 @@ export const voiceDescriptorSchema = z.object({
   isEnhanced: z.boolean(),
 });
 
-export const webSpeechSetupPayloadSchema = z.object({
+export const webSpeechConfigSchema = z.object({
   preferredVoice: z.string().optional(),
   lang: z.string().optional(),
-  rate: z.number().min(0.1).max(10).optional(),
-  pitch: z.number().min(0).max(2).optional(),
-  volume: z.number().min(0).max(1).optional(),
+  rate: z.number().optional(),
+  pitch: z.number().optional(),
+  volume: z.number().optional(),
   localOnly: z.boolean().optional(),
 });
+
+export const webSpeechSetupPayloadSchema = webSpeechConfigSchema;
 
 export const webSpeechSetupCompletedPayloadSchema = z.object({
   selectedVoice: voiceDescriptorSchema.optional(),
@@ -29,17 +31,19 @@ export const webSpeechSetupCompletedPayloadSchema = z.object({
 });
 
 export const webSpeechSpeakPayloadSchema = z.object({
-  text: z.string().min(1),
+  text: z.string(),
   lang: z.string().optional(),
   voice: z.string().optional(),
-  rate: z.number().min(0.1).max(10).optional(),
-  pitch: z.number().min(0).max(2).optional(),
-  volume: z.number().min(0).max(1).optional(),
+  rate: z.number().optional(),
+  pitch: z.number().optional(),
+  volume: z.number().optional(),
   enqueue: z.boolean().optional(),
 });
 
 export const webSpeechStreamPayloadSchema = z.object({
-  stream: z.instanceof(ReadableStream),
+  stream: z.custom<ReadableStream<string>>(
+    (val) => typeof val === 'object' && val !== null && 'getReader' in val,
+  ),
 });
 
 export const webSpeechStartedPayloadSchema = z.object({
@@ -98,4 +102,3 @@ export const webSpeechBodySchema = z.object({
   paused: z.boolean(),
   queueLength: z.number(),
 });
-

@@ -13,5 +13,6 @@ export class OffscreenStreamTransformer extends BaseStreamTransformer {
   }
 }
 
+export { createObservedTextStream } from '../json-demux.mjs';
 export { SignalType, DataType } from '../constants.mjs';
 export default OffscreenStreamTransformer;

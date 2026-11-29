@@ -13,9 +13,17 @@
   "peerDependencies": {
     "@christian-marino-alvarez/uca-core": "*",
     "@nhiko/capability-communication": "*",
+    "@nhiko/capability-firebase-ai": "*",
     "@nhiko/capability-stream-transformer": "*",
-    "@nhiko/uca-prompt-api": "*",
+    "@nhiko/capability-prompt-api": "*",
     "zod": "*"
+  },
+  "dependencies": {
+    "@christian-marino-alvarez/uca-core": "^0.1.5",
+    "@nhiko/capability-communication": "*",
+    "@nhiko/capability-firebase-ai": "*",
+    "@nhiko/capability-prompt-api": "*",
+    "@nhiko/capability-stream-transformer": "*",
+    "zod": "^3.24.0"
   }
 }
-

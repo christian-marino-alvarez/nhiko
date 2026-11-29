@@ -11,7 +11,7 @@
         "code": "es"
     },
     "inference": {
-        "noise_scale": 0.46,
+        "noise_scale": 0.52,
         "length_scale": 1.03,
         "noise_w": 0.58
     },

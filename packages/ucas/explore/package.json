@@ -7,6 +7,15 @@
     "./constants": "./src/constants.mts",
     "./schema": "./src/schema.mts",
     "./types": "./src/types.mts"
+  },
+  "dependencies": {
+    "@christian-marino-alvarez/uca-core": "^0.1.5",
+    "@nhiko/capability-document-pip": "*",
+    "@nhiko/uca-action": "*",
+    "@nhiko/uca-card": "*",
+    "@nhiko/uca-heading": "*",
+    "@nhiko/uca-paragraph": "*",
+    "@nhiko/uca-picture": "*",
+    "zod": "^3.24.0"
   }
 }
-

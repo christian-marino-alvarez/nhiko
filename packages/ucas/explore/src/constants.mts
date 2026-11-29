@@ -10,18 +10,10 @@ export const DEFAULT_PARENT_TO = '#app';
 export const DEFAULT_TITLE = 'Modo Exploración';
 export const DEFAULT_MESSAGE =
   'Esta es la página de la aplicación. Por favor, evita cerrarla.';
-export const EXPLORING_START_MESSAGE = DEFAULT_MESSAGE;
-export const EXPLORING_ACTIVE_MESSAGE = DEFAULT_MESSAGE;
-export const EXPLORING_CLOSED_MESSAGE = DEFAULT_MESSAGE;
-export const PIP_ERROR_MESSAGE =
-  'No se pudo abrir la ventana flotante. Asegúrate de otorgar permisos o interactuar con el botón para reintentar.';
 
 export const ACTION_LABEL_EXPLORE = 'Explorar';
-export const ACTION_LABEL_START = 'Explorar';
 export const ACTION_LABEL_ACTIVE = 'Ventana flotante activa';
-export const ACTION_LABEL_CLOSED = 'Explorar';
 export const ACTION_LABEL_WAITING = 'Preparando a Nhiko...';
-export const ACTION_LABEL_RETRY = 'Reintentar apertura';
 
 export const ExploreStatus = {
   RENDERING_CARD: 'rendering-card',

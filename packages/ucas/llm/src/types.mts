@@ -1,84 +1,102 @@
+import type { z } from 'zod';
 import {
-  LlmStatus,
-  LlmProvider,
   LlmDriver,
-  LlmRoutingPolicy,
   LlmIntent,
-  LlmSuitabilityScore,
   LlmPromptApiAvailability,
+  LlmProvider,
   LlmRecommendation,
-  type LlmStatusValue,
-  type LlmProviderValue,
+  LlmRoutingPolicy,
+  LlmStatus,
+  LlmSuitabilityScore,
+  LlmThinkingLevel,
   type LlmDriverValue,
-  type LlmRoutingPolicyValue,
   type LlmIntentValue,
-  type LlmSuitabilityScoreValue,
   type LlmPromptApiAvailabilityValue,
+  type LlmProviderValue,
   type LlmRecommendationValue,
+  type LlmRoutingPolicyValue,
+  type LlmStatusValue,
+  type LlmSuitabilityScoreValue,
+  type LlmThinkingLevelValue,
 } from './constants.mjs';
+import type {
+  llmAppendPayloadSchema,
+  llmAvailablePayloadSchema,
+  llmCancelPayloadSchema,
+  llmClearPayloadSchema,
+  llmConfigurePayloadSchema,
+  llmCreateSessionPayloadSchema,
+  llmDestroyPayloadSchema,
+  llmDownloadPayloadSchema,
+  llmErrorDetailSchema,
+  llmErrorResultSchema,
+  llmInferPayloadSchema,
+  llmInitialMessageSchema,
+  llmIntentResultSchema,
+  llmProgressResultSchema,
+  llmQuotaResultSchema,
+  llmResponseResultSchema,
+  llmSessionCreatedResultSchema,
+  llmStatusResultSchema,
+  llmStreamedResultSchema,
+  llmStreamPayloadSchema,
+  llmStreamResultSchema,
+  llmSuitabilitySchema,
+  llmTokensResultSchema,
+  llmTokenUsageSchema,
+  llmToolDefinitionSchema,
+} from './schema.mjs';
 
 export {
-  LlmStatus,
-  LlmProvider,
   LlmDriver,
-  LlmRoutingPolicy,
   LlmIntent,
-  LlmSuitabilityScore,
   LlmPromptApiAvailability,
+  LlmProvider,
   LlmRecommendation,
+  LlmRoutingPolicy,
+  LlmStatus,
+  LlmSuitabilityScore,
+  LlmThinkingLevel,
 };
 export type {
-  LlmStatusValue,
-  LlmProviderValue,
   LlmDriverValue,
-  LlmRoutingPolicyValue,
   LlmIntentValue,
-  LlmSuitabilityScoreValue,
   LlmPromptApiAvailabilityValue,
+  LlmProviderValue,
   LlmRecommendationValue,
+  LlmRoutingPolicyValue,
+  LlmStatusValue,
+  LlmSuitabilityScoreValue,
+  LlmThinkingLevelValue,
 };
 
-export interface LlmSuitability {
-  score: LlmSuitabilityScoreValue;
-  isLocalFeasible: boolean;
-  promptApiStatus: LlmPromptApiAvailabilityValue;
-  hasWebGpu: boolean;
-  ramGb: number;
-  freeStorageMb: number;
-  recommendation: LlmRecommendationValue;
-}
+export type LlmSuitability = z.infer<typeof llmSuitabilitySchema>;
+export type LlmToolDefinition = z.infer<typeof llmToolDefinitionSchema>;
+export type LlmTokenUsage = z.infer<typeof llmTokenUsageSchema>;
+export type LlmErrorDetail = z.infer<typeof llmErrorDetailSchema>;
+export type LlmInitialMessage = z.infer<typeof llmInitialMessageSchema>;
 
-export interface LlmToolDefinition {
-  name: string;
-  description: string;
-  parameters?: Record<string, unknown>;
-}
+export type LlmConfigurePayload = z.infer<typeof llmConfigurePayloadSchema>;
+export type LlmAvailablePayload = z.infer<typeof llmAvailablePayloadSchema>;
+export type LlmDownloadPayload = z.infer<typeof llmDownloadPayloadSchema>;
+export type LlmCreateSessionPayload = z.infer<typeof llmCreateSessionPayloadSchema>;
+export type LlmInferPayload = z.infer<typeof llmInferPayloadSchema>;
+export type LlmStreamPayload = z.infer<typeof llmStreamPayloadSchema>;
+export type LlmAppendPayload = z.infer<typeof llmAppendPayloadSchema>;
+export type LlmCancelPayload = z.infer<typeof llmCancelPayloadSchema>;
+export type LlmClearPayload = z.infer<typeof llmClearPayloadSchema>;
+export type LlmDestroyPayload = z.infer<typeof llmDestroyPayloadSchema>;
 
-export interface LlmToolCall {
-  callId: string;
-  tool: string;
-  arguments: Record<string, unknown>;
-  supported?: boolean;
-  rawCallText?: string;
-}
-
-export interface LlmTokenUsage {
-  promptTokens?: number;
-  completionTokens?: number;
-  totalTokens?: number;
-  tokensLeft?: number;
-}
-
-export interface LlmErrorDetail {
-  operation: string;
-  message: string;
-  code?: string;
-}
-
-export interface LlmInitialMessage {
-  role: 'system' | 'user' | 'assistant';
-  content: string;
-}
+export type LlmStatusResult = z.infer<typeof llmStatusResultSchema>;
+export type LlmProgressResult = z.infer<typeof llmProgressResultSchema>;
+export type LlmSessionCreatedResult = z.infer<typeof llmSessionCreatedResultSchema>;
+export type LlmResponseResult = z.infer<typeof llmResponseResultSchema>;
+export type LlmStreamResult = z.infer<typeof llmStreamResultSchema>;
+export type LlmStreamedResult = z.infer<typeof llmStreamedResultSchema>;
+export type LlmIntentResult = z.infer<typeof llmIntentResultSchema>;
+export type LlmTokensResult = z.infer<typeof llmTokensResultSchema>;
+export type LlmQuotaResult = z.infer<typeof llmQuotaResultSchema>;
+export type LlmErrorResult = z.infer<typeof llmErrorResultSchema>;
 
 export interface LlmBody {
   status: LlmStatusValue;
@@ -93,169 +111,66 @@ export interface LlmBody {
   endpoint?: string;
   systemInstruction?: string;
   initialPrompts?: LlmInitialMessage[];
+  seedPrompts?: LlmInitialMessage[];
   language?: string;
   temperature?: number;
   topK?: number;
+  thinkingLevel?: LlmThinkingLevelValue;
   sessionRequested?: boolean;
+  sessionCreationId?: number;
+  forceRecreateSession?: boolean;
+  cloneFromBaseSession?: boolean;
+  resetBaseSession?: boolean;
   sessionCreated?: boolean;
+  pendingStreamPrompt?: string;
+  retriedLastPromptOnError?: boolean;
+  pendingAppends?: string[];
+  pendingAppendFlushText?: string;
+  pendingAppendFlushRole?: 'system' | 'user' | 'assistant';
+  pendingAppendFlushUseFreshClone?: boolean;
+  pendingAppendFlushResetDraftClone?: boolean;
+  appendFlushId?: number;
+  pendingStreamedResult?: LlmStreamedResult | null;
+  streamedEventId?: number;
   downloadProgress?: number;
   downloadLoaded?: number;
   downloadTotal?: number;
   lastPrompt?: string;
   lastResponse?: string;
+  responseEventId?: number;
   activeStreamAccumulated?: string;
-  activeToolCall?: LlmToolCall;
   tokenUsage?: LlmTokenUsage;
   lastError?: LlmErrorDetail;
+  errorEventId?: number;
   hasActiveSession?: boolean;
   isCreatingSession?: boolean;
+  isolatedBridge?: boolean;
+  activeInferExecutionId?: number;
+  pendingInferPayload?: LlmInferPayload | null;
+  pendingResolvedIntent?: LlmIntentResult | null;
+  resolvedIntentEventId?: number;
+  availabilityCheckId?: number;
   activeStreamExecutionId?: number;
+  cancelExecutionId?: number;
   activePromptApiStreamReader?: ReadableStreamDefaultReader<string> | null;
   responseConstraint?: Record<string, unknown>;
   omitResponseConstraintInput?: boolean;
+  lastUseFreshClone?: boolean;
+  lastAdoptDraftClone?: boolean;
+  lastFallbackPrompt?: string;
+  expectIntent?: boolean;
+  firebaseConfigured?: boolean;
+  firebaseReady?: boolean;
+  firebaseOnline?: boolean;
+  firebaseConfigureExecutionId?: number;
+  firebaseInferExecutionId?: number;
+  firebaseStreamExecutionId?: number;
+  firebaseCancelExecutionId?: number;
+  pendingFirebaseOperation?: 'infer' | 'stream' | null;
+  lastIntent?: LlmIntentValue;
+  lastInferenceSource?: 'on_device' | 'in_cloud';
+  lastModel?: string;
+  cloudHistory?: LlmInitialMessage[];
+  lastFirebaseTurnPrompt?: string;
+  sessionCreatedEventId?: number;
 }
-
-// Payloads de Entrada
-export interface LlmConfigurePayload {
-  provider?: LlmProviderValue;
-  driver?: LlmDriverValue;
-  policy?: LlmRoutingPolicyValue;
-  model?: string;
-  apiKey?: string;
-  endpoint?: string;
-  systemInstruction?: string;
-  initialPrompts?: LlmInitialMessage[];
-  language?: string;
-  temperature?: number;
-  topK?: number;
-}
-
-export interface LlmAvailablePayload {
-  driver?: LlmDriverValue;
-  checkHardware?: boolean;
-}
-
-export interface LlmDownloadPayload {
-  model?: string;
-}
-
-export interface LlmCreateSessionPayload {
-  systemInstruction?: string;
-  initialPrompts?: LlmInitialMessage[];
-  language?: string;
-  temperature?: number;
-  topK?: number;
-  force?: boolean;
-}
-
-export interface LlmInferPayload {
-  prompt: string;
-  intent?: LlmIntentValue;
-  systemInstruction?: string;
-  initialPrompts?: LlmInitialMessage[];
-  language?: string;
-  tools?: LlmToolDefinition[];
-  temperature?: number;
-  topK?: number;
-  maxTokens?: number;
-  responseConstraint?: Record<string, unknown>;
-  omitResponseConstraintInput?: boolean;
-}
-
-export interface LlmStreamPayload {
-  prompt?: string;
-  stream?: ReadableStream<any>;
-  intent?: LlmIntentValue;
-  systemInstruction?: string;
-  initialPrompts?: LlmInitialMessage[];
-  language?: string;
-  tools?: LlmToolDefinition[];
-  temperature?: number;
-  topK?: number;
-  maxTokens?: number;
-  responseConstraint?: Record<string, unknown>;
-  omitResponseConstraintInput?: boolean;
-}
-
-export interface LlmAppendPayload {
-  role: 'user' | 'assistant' | 'system';
-  content: string;
-}
-
-export interface LlmToolResultPayload {
-  callId: string;
-  result: unknown;
-  error?: string;
-}
-
-export interface LlmCancelPayload {
-  reason?: string;
-}
-
-export interface LlmClearPayload {
-  preserveSystem?: boolean;
-}
-
-export interface LlmDestroyPayload {
-  reason?: string;
-}
-
-// Resultados de Salida
-export interface LlmStatusResult {
-  status: LlmStatusValue;
-  driver: LlmDriverValue;
-  provider: LlmProviderValue;
-  policy: LlmRoutingPolicyValue;
-  suitability?: LlmSuitability;
-  resolvedDriver?: LlmDriverValue;
-  resolvedProvider?: LlmProviderValue;
-  timestamp: number;
-}
-
-export interface LlmProgressResult {
-  percentage: number;
-  loaded?: number;
-  total?: number;
-}
-
-export interface LlmSessionCreatedResult {
-  created: boolean;
-  driver: LlmDriverValue;
-  timestamp: number;
-}
-
-export interface LlmResponseResult {
-  text: string;
-  status: 'complete';
-  usage?: LlmTokenUsage;
-}
-
-export interface LlmStreamResult {
-  chunk: string;
-  accumulated: string;
-  done: boolean;
-}
-
-export interface LlmStreamedResult {
-  stream: ReadableStream<string>;
-  speechStream?: ReadableStream<string>;
-  chatStream?: ReadableStream<string>;
-  actions?: Promise<any[]>;
-}
-
-export interface LlmToolCallResult {
-  callId: string;
-  tool: string;
-  arguments: Record<string, unknown>;
-}
-
-export interface LlmTokensResult {
-  usage: LlmTokenUsage;
-}
-
-export interface LlmErrorResult {
-  operation: string;
-  message: string;
-  code?: string;
-}
-

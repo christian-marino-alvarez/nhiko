@@ -61,9 +61,18 @@ export const DEFAULT_RATE = 1.0;
 export const DEFAULT_PITCH = 1.0;
 export const DEFAULT_VOLUME = 1.0;
 
-export const DEFAULT_VITS_NOISE_SCALE = 0.46;
+export const DEFAULT_VITS_NOISE_SCALE = 0.52;
 export const DEFAULT_VITS_LENGTH_SCALE = 1.03;
-export const DEFAULT_VITS_NOISE_W = 0.58;
+export const DEFAULT_VITS_NOISE_W = 0.62;
+
+/** Perfiles prosódicos adaptativos VITS [noiseScale, lengthScale, noiseW] por intención entonativa. */
+export const QUESTION_VITS_SCALES: readonly [number, number, number] = [0.5, 0.99, 0.68];
+export const NUMERIC_VITS_SCALES: readonly [number, number, number] = [0.5, 1.07, 0.58];
+
+/** Pausas respiratorias prosódicas entre segmentos programados en AudioContext (segundos). */
+export const PROSODY_PAUSE_CLAUSE_SEC = 0.095;
+export const PROSODY_PAUSE_SENTENCE_SEC = 0.21;
+export const PROSODY_PAUSE_BEFORE_QUESTION_SEC = 0.25;
 
 /**
  * Umbral de IDs fonéticos por debajo del cual un tensor oracional cae fuera de la distribución
@@ -73,8 +82,8 @@ export const DEFAULT_VITS_NOISE_W = 0.58;
  */
 export const SHORT_SENTENCE_PHONEME_THRESHOLD = 42;
 export const DEFAULT_SHORT_VITS_NOISE_SCALE = 0.44;
-export const DEFAULT_SHORT_VITS_LENGTH_SCALE = 1.3;
-export const DEFAULT_SHORT_VITS_NOISE_W = 0.36;
+export const DEFAULT_SHORT_VITS_LENGTH_SCALE = 1.28;
+export const DEFAULT_SHORT_VITS_NOISE_W = 0.48;
 
 /** Silencio preparatorio mínimo (45 ms) antes del primer ataque consonántico/vocálico. */
 export const MIN_PCM_LEADING_PREROLL_SEC = 0.045;
@@ -93,6 +102,7 @@ export const PIPER_ASSETS_PATH = 'vendor/piper/';
 export const PIPER_WASM_FILE = 'piper_phonemize.wasm';
 export const PIPER_DATA_FILE = 'piper_phonemize.data';
 export const ORT_WASM_PATH = 'vendor/ort/';
+export const PIPER_VITS_WORKER_PATH = 'app/offscreen/workers/piper-vits.worker.js';
 
 /** Tokens de puntuación y delimitadores de secuencia resueltos dinámicamente desde config.phoneme_id_map */
 export interface ModelPunctuationTokens {
@@ -104,103 +114,141 @@ export interface ModelPunctuationTokens {
   readonly eos: number;
 }
 
-/**
- * Resuelve dinámicamente los IDs fonéticos de puntuación a partir del config JSON del modelo ONNX.
- * Elimina cualquier dependencia de IDs fijos ("8", "10", "13") permitiendo usar modelos de cualquier idioma.
- */
-export function resolveModelPunctuation(config: any): ModelPunctuationTokens {
-  const map = config?.phoneme_id_map ?? {};
-  return {
-    comma: Array.isArray(map[',']) ? map[','][0] : 8,
-    period: Array.isArray(map['.']) ? map['.'][0] : 10,
-    question: Array.isArray(map['?']) ? map['?'][0] : 13,
-    space: Array.isArray(map[' ']) ? map[' '][0] : 3,
-    bos: Array.isArray(map['^']) ? map['^'][0] : 1,
-    eos: Array.isArray(map['$']) ? map['$'][0] : 2,
-  };
-}
-
-/** Adaptador de normalización léxica y limpieza de artefactos por idioma / locale */
-export interface LocaleTextAdapter {
+/** Reglas declarativas puras de normalización léxica y limpieza de artefactos por idioma / locale */
+export interface LocaleTextRules {
   readonly lang: string;
-  normalizeUnits?(text: string): string;
-  stripLanguageSpecificArtifacts?(text: string): string;
+  readonly unitRules: ReadonlyArray<readonly [RegExp, string]>;
+  readonly accentRules?: ReadonlyArray<readonly [RegExp, string, string]>;
+  readonly artifactRules: ReadonlyArray<readonly [RegExp, string]>;
+  readonly trailingIncompletePattern?: RegExp;
 }
 
-export const LOCALE_TEXT_ADAPTERS: Readonly<Record<string, LocaleTextAdapter>> = {
+export const LOCALE_TEXT_RULES: Readonly<Record<string, LocaleTextRules>> = {
   es: {
     lang: 'es',
-    normalizeUnits: (t) =>
-      t
-        .replace(/€\s*\/mes/gi, ' euros al mes')
-        .replace(/€/g, ' euros')
-        .replace(/m²|m2/gi, ' metros cuadrados')
-        .replace(/\bhab\./gi, 'habitaciones')
-        .replace(/%/g, ' por ciento'),
-    stripLanguageSpecificArtifacts: (t) =>
-      t
-        .replace(/^(?:¡?\s*(?:ajá|aja|ah|eh)\s*[!,.:]?\s*)+/gi, '')
-        .replace(/([^\s¡¿])([¡¿])/g, '$1 $2')
-        .replace(/([¡¿])\s+/g, '$1'),
+    unitRules: [
+      [/€\s*\/\s*(?:m²|m2)/gi, ' euros por metro cuadrado'],
+      [/€\s*\/\s*mes/gi, ' euros al mes'],
+      [/€/g, ' euros'],
+      [/m²|m2/gi, ' metros cuadrados'],
+      [/\b(veinti)uno(?=\s+(?:mil|mill[oó]n(?:es)?)\b)/gi, '$1ún'],
+      [/\buno(?=\s+(?:mil|mill[oó]n(?:es)?)\b)/gi, 'un'],
+      [/\bhab\./gi, 'habitaciones'],
+      [/\baprox\./gi, 'aproximadamente'],
+      [/\bCYPE\b/gi, 'Cipe'],
+      [/\bAEDAS\b/g, 'Aedas'],
+      [/\bHomes\b/gi, 'Joms'],
+      [/\bbuild[\s-]?to[\s-]?rent\b/gi, 'bilt tu rent'],
+      [/\bhome[\s-]?staging\b/gi, 'jom esteiyin'],
+      [/\bopen[\s-]?space\b/gi, 'open espéis'],
+      [/\bchill[\s-]?out\b/gi, 'chil aut'],
+      [/\bcoworking\b/gi, 'coworquin'],
+      [/\bparking\b/gi, 'parquin'],
+      [/\bonline\b/gi, 'onlain'],
+      [/\bliving\b/gi, 'livin'],
+      [/\bhall\b/gi, 'jol'],
+      [/\bsuite\b/gi, 'suit'],
+      [/\bGoogle\b/gi, 'Guguel'],
+      [/\bWhatsApp\b/gi, 'Guasap'],
+      [/\be-?mail\b/gi, 'imeil'],
+      [/\bMIVAU\b/g, 'Ministerio de Vivienda'],
+      [/\bAHE\b/g, 'Asociación Hipotecaria'],
+      [/\bBCE\b/g, 'Banco Central Europeo'],
+      [/\bINE\b/g, 'Instituto Nacional de Estadística'],
+      [/\bITP\b/g, 'impuesto de transmisiones'],
+      [/\bAJD\b/g, 'actos jurídicos documentados'],
+      [/\bCIE\b/g, 'boletín eléctrico'],
+      [/\bITE\b/g, 'inspección técnica'],
+      [/\bTAE\b/g, 'tae'],
+      [/\bTIN\b/g, 'tin'],
+      [/%/g, ' por ciento'],
+    ],
+    accentRules: [
+      [/\beuribor\b/gi, 'Euríbor', 'euríbor'],
+      [/\bcredito(s)?\b/gi, 'Crédito', 'crédito'],
+      [/\bprestamo(s)?\b/gi, 'Préstamo', 'préstamo'],
+      [/\bpoliza(s)?\b/gi, 'Póliza', 'póliza'],
+      [/\bmicrofono(s)?\b/gi, 'Micrófono', 'micrófono'],
+      [/\btelefono(s)?\b/gi, 'Teléfono', 'teléfono'],
+      [/\batico(s)?\b/gi, 'Ático', 'ático'],
+      [/\bsotano(s)?\b/gi, 'Sótano', 'sótano'],
+      [/\bduplex\b/gi, 'Dúplex', 'dúplex'],
+      [/\bcodigo(s)?\b/gi, 'Código', 'código'],
+      [/\bnumero(s)?\b/gi, 'Número', 'número'],
+      [/\bpagina(s)?\b/gi, 'Página', 'página'],
+      [/\bbusqueda(s)?\b/gi, 'Búsqueda', 'búsqueda'],
+      [/\bkilometro(s)?\b/gi, 'Kilómetro', 'kilómetro'],
+      [/\bcentimetro(s)?\b/gi, 'Centímetro', 'centímetro'],
+    ],
+    artifactRules: [
+      [/^(?:¡?\s*(?:ajá|aja|ah|eh)(?!\p{L})\s*[!,.:]?\s*)+/giu, ''],
+      [/([^\s¡¿])([¡¿])/g, '$1 $2'],
+      [/([¡¿])\s+/g, '$1'],
+    ],
+    trailingIncompletePattern:
+      /(?:\b(?:el|la|los|las|lo|le|les|me|te|se|nos|os|un|una|unos|unas|de|del|al|con|en|por|para|que|y|e|o|u|a|su|sus|mi|mis|tu|tus|nuestro|nuestra|nuestros|nuestras|vuestro|vuestra|vuestros|vuestras|este|esta|estos|estas|ese|esa|esos|esas|aquel|aquella|aquellos|aquellas|muy|tan|entre|hasta|desde|sobre|sin|más|menos|\d+(?:[.,]\d+)?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|veinte|treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa|cien|ciento|mil)\s*)+$/iu,
   },
   en: {
     lang: 'en',
-    normalizeUnits: (t) =>
-      t
-        .replace(/\$\s*(\d+(?:[.,]\d+)?)\s*\/\s*mo(?:nth)?/gi, '$1 dollars a month')
-        .replace(/(\d+(?:[.,]\d+)?)\s*\$\s*\/\s*mo(?:nth)?/gi, '$1 dollars a month')
-        .replace(/\$\s*\/mo(?:nth)?/gi, ' dollars a month')
-        .replace(/\$\s*(\d+(?:[.,]\d+)?)/gi, '$1 dollars')
-        .replace(/(\d+(?:[.,]\d+)?)\s*\$/gi, '$1 dollars')
-        .replace(/\$/g, ' dollars ')
-        .replace(/€\s*(\d+(?:[.,]\d+)?)\s*\/\s*mo(?:nth)?/gi, '$1 euros a month')
-        .replace(/(\d+(?:[.,]\d+)?)\s*€\s*\/\s*mo(?:nth)?/gi, '$1 euros a month')
-        .replace(/€\s*\/mo(?:nth)?/gi, ' euros a month')
-        .replace(/€\s*(\d+(?:[.,]\d+)?)/gi, '$1 euros')
-        .replace(/(\d+(?:[.,]\d+)?)\s*€/gi, '$1 euros')
-        .replace(/€/g, ' euros ')
-        .replace(/sq\s*ft|sqft/gi, ' square feet')
-        .replace(/m²|m2/gi, ' square meters')
-        .replace(/\bbr\./gi, 'bedrooms')
-        .replace(/%/g, ' percent'),
-    stripLanguageSpecificArtifacts: (t) =>
-      t.replace(/^(?:(?:uh-huh|uh|ah|um)\s*[!,.:]?\s*)+/gi, ''),
+    unitRules: [
+      [/\$\s*(\d+(?:[.,]\d+)?)\s*\/\s*mo(?:nth)?/gi, '$1 dollars a month'],
+      [/(\d+(?:[.,]\d+)?)\s*\$\s*\/\s*mo(?:nth)?/gi, '$1 dollars a month'],
+      [/\$\s*\/mo(?:nth)?/gi, ' dollars a month'],
+      [/\$\s*(\d+(?:[.,]\d+)?)/gi, '$1 dollars'],
+      [/(\d+(?:[.,]\d+)?)\s*\$/gi, '$1 dollars'],
+      [/\$/g, ' dollars '],
+      [/€\s*(\d+(?:[.,]\d+)?)\s*\/\s*mo(?:nth)?/gi, '$1 euros a month'],
+      [/(\d+(?:[.,]\d+)?)\s*€\s*\/\s*mo(?:nth)?/gi, '$1 euros a month'],
+      [/€\s*\/mo(?:nth)?/gi, ' euros a month'],
+      [/€\s*(\d+(?:[.,]\d+)?)/gi, '$1 euros'],
+      [/(\d+(?:[.,]\d+)?)\s*€/gi, '$1 euros'],
+      [/€/g, ' euros '],
+      [/sq\s*ft|sqft/gi, ' square feet'],
+      [/m²|m2/gi, ' square meters'],
+      [/\bbr\./gi, 'bedrooms'],
+      [/%/g, ' percent'],
+    ],
+    artifactRules: [
+      [/^(?:(?:uh-huh|uh|ah|um)(?!\p{L})\s*[!,.:]?\s*)+/giu, ''],
+    ],
+    trailingIncompletePattern:
+      /\b(?:the|a|an|of|to|in|on|at|for|with|from|by|about|between|up|into|over|under|and|or|but|that|this|these|those|my|your|our|their|\d+(?:[.,]\d+)?|hundred|thousand|million)\s*$/iu,
   },
   fr: {
     lang: 'fr',
-    normalizeUnits: (t) =>
-      t
-        .replace(/(\d+(?:[.,]\d+)?)\s*€\s*\/\s*mois/gi, '$1 euros par mois')
-        .replace(/€\s*\/mois/gi, ' euros par mois')
-        .replace(/(\d+(?:[.,]\d+)?)\s*€/gi, '$1 euros')
-        .replace(/€/g, ' euros ')
-        .replace(/m²|m2/gi, ' mètres carrés')
-        .replace(/\bch\./gi, 'chambres')
-        .replace(/%/g, ' pour cent'),
-    stripLanguageSpecificArtifacts: (t) =>
-      t.replace(/^(?:(?:ouais|ah|euh)\s*[!,.:]?\s*)+/gi, ''),
+    unitRules: [
+      [/(\d+(?:[.,]\d+)?)\s*€\s*\/\s*mois/gi, '$1 euros par mois'],
+      [/€\s*\/mois/gi, ' euros par mois'],
+      [/(\d+(?:[.,]\d+)?)\s*€/gi, '$1 euros'],
+      [/€/g, ' euros '],
+      [/m²|m2/gi, ' mètres carrés'],
+      [/\bch\./gi, 'chambres'],
+      [/%/g, ' pour cent'],
+    ],
+    artifactRules: [
+      [/^(?:(?:ouais|ah|euh)(?!\p{L})\s*[!,.:]?\s*)+/giu, ''],
+    ],
+    trailingIncompletePattern:
+      /\b(?:le|la|les|un|une|des|du|de|au|aux|en|dans|avec|pour|par|sur|sans|entre|vers|jusqu|et|ou|que|qui|son|sa|ses|mon|ma|mes|\d+(?:[.,]\d+)?|cent|cents|mille)\s*$/iu,
   },
   de: {
     lang: 'de',
-    normalizeUnits: (t) =>
-      t
-        .replace(/(\d+(?:[.,]\d+)?)\s*€\s*\/\s*Monat/gi, '$1 Euro im Monat')
-        .replace(/€\s*\/Monat/gi, ' Euro im Monat')
-        .replace(/(\d+(?:[.,]\d+)?)\s*€/gi, '$1 Euro')
-        .replace(/€/g, ' Euro ')
-        .replace(/m²|m2/gi, ' Quadratmeter')
-        .replace(/\bZi\./gi, 'Zimmer')
-        .replace(/%/g, ' Prozent'),
-    stripLanguageSpecificArtifacts: (t) =>
-      t.replace(/^(?:(?:äh|hm|ach)\s*[!,.:]?\s*)+/gi, ''),
+    unitRules: [
+      [/(\d+(?:[.,]\d+)?)\s*€\s*\/\s*Monat/gi, '$1 Euro im Monat'],
+      [/€\s*\/Monat/gi, ' Euro im Monat'],
+      [/(\d+(?:[.,]\d+)?)\s*€/gi, '$1 Euro'],
+      [/€/g, ' Euro '],
+      [/m²|m2/gi, ' Quadratmeter'],
+      [/\bZi\./gi, 'Zimmer'],
+      [/%/g, ' Prozent'],
+    ],
+    artifactRules: [
+      [/^(?:(?:äh|hm|ach)(?!\p{L})\s*[!,.:]?\s*)+/giu, ''],
+    ],
+    trailingIncompletePattern:
+      /\b(?:der|die|das|den|dem|des|ein|eine|einen|einem|einer|in|im|an|am|auf|aus|bei|mit|nach|von|vom|zu|zum|zur|für|über|unter|zwischen|ohne|und|oder|dass|\d+(?:[.,]\d+)?|hundert|tausend)\s*$/iu,
   },
 };
-
-export function resolveLocaleTextAdapter(lang?: string): LocaleTextAdapter {
-  if (!lang) return LOCALE_TEXT_ADAPTERS['es'];
-  const subtag = lang.toLowerCase().split(/[-_]/)[0];
-  return LOCALE_TEXT_ADAPTERS[subtag] ?? LOCALE_TEXT_ADAPTERS['es'];
-}
 
 export interface NeuralVoiceDescriptor {
   readonly id: string;
@@ -238,13 +286,13 @@ export const NEURAL_VOICE_BY_SUBTAG: Readonly<
     onnxFile: 'nhiko-medium.onnx',
     sampleRate: 22050,
     applyAllophoneMap: true,
-    noiseScale: 0.46,
+    noiseScale: 0.52,
     lengthScale: 1.03,
-    noiseW: 0.58,
+    noiseW: 0.62,
     shortPhonemeThreshold: 42,
     shortNoiseScale: 0.44,
-    shortLengthScale: 1.3,
-    shortNoiseW: 0.36,
+    shortLengthScale: 1.28,
+    shortNoiseW: 0.48,
   },
 } as const;
 
@@ -354,4 +402,5 @@ export const SPANISH_ALLOPHONE_ID_MAP: ReadonlyMap<number, number> = new Map<
   [29, 23],  // q -> k
   [155, 31], // ʦ -> s
 ]);
+
 

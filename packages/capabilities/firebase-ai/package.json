@@ -1,0 +1,24 @@
+{
+  "name": "@nhiko/capability-firebase-ai",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    "./engine": "./src/engine/index.mts",
+    "./engine/offscreen": "./src/engine/offscreen.mts",
+    "./constants": "./src/constants.mts",
+    "./schema": "./src/schema.mts",
+    "./types": "./src/types.mts"
+  },
+  "peerDependencies": {
+    "@christian-marino-alvarez/uca-core": "*",
+    "firebase": "*",
+    "zod": "*"
+  },
+  "dependencies": {
+    "@christian-marino-alvarez/uca-core": "^0.1.5",
+    "firebase": "^13.4.0",
+    "zod": "^3.24.0"
+  }
+}

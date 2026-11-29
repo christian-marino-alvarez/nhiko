@@ -42,3 +42,7 @@ export const DEFAULT_LANGUAGE = 'es-ES';
 export const DEFAULT_CONTINUOUS = true;
 export const DEFAULT_INTERIM_RESULTS = true;
 export const DEFAULT_MAX_ALTERNATIVES = 1;
+export const AUDIO_START_WATCHDOG_MS = 2500;
+export const RESTART_BACKOFF_MS = 150;
+export const RETRY_BACKOFF_MS = 250;
+export const RESUME_AFTER_ABORT_SETTLE_MS = 60;

@@ -41,7 +41,7 @@
 ## 3 Pasos Canónicos e Iconografía Material Design 3
 1. **Paso 1 - Nhiko (`model`)**: Icono Material `person`. Inicialización y configuración de Nhiko como compañero de IA local.
 2. **Paso 2 - Micrófono (`mic`)**: Icono Material `mic`. Presentación del asistente, explicación por voz y selección de hardware de micrófono.
-3. **Paso 3 - Explorar (`explore`)**: Icono Material `picture_in_picture_alt`. Apertura de la ventana flotante Document PiP.
+3. **Paso 3 - Voz (`voice-check`)**: Icono Material `record_voice_over`. Prueba y comprobación de vocalización y transcripción en tiempo real antes de abrir la exploración.
 
 ## Mandatory Invariants
 - **1 Handler = 1 Pulse**: Cada método handler emite estrictamente a lo sumo una señal `pulse` o actualiza su disposición.

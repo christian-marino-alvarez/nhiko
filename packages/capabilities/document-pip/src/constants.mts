@@ -31,3 +31,268 @@ export const NHIKO_LOGO_SVG = `<svg viewBox="0 0 120 120" fill="none" xmlns="htt
 
 export const NHIKO_LOGO_DATA_URI = `data:image/svg+xml;utf8,${encodeURIComponent(NHIKO_LOGO_SVG)}`;
 
+export const DEFAULT_PIP_LANGUAGE = 'es';
+
+export const PIP_SAVED_PROPERTIES_STORAGE_KEY = 'nhiko:user-data:properties:index';
+
+export const PIP_OPEN_NATIVE_SIDE_PANEL_MESSAGE = 'nhiko:side-panel:open-native';
+
+export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
+  string,
+  {
+    readonly title: string;
+    readonly locale: string;
+    readonly emptyCriteria: string;
+    readonly greetingFallback: string;
+    readonly defaultStatus: string;
+    readonly preparingStatus: string;
+    readonly speakingStatus: string;
+    readonly listeningStatus: string;
+    readonly savedPropertiesLabel: string;
+    readonly savedPropertiesTooltip: string;
+    readonly operation: Record<string, string>;
+    readonly buildingType: Record<string, string>;
+    readonly constructionPhase: Record<string, string>;
+    readonly condition: Record<string, string>;
+    readonly upTo: string;
+    readonly from: string;
+    readonly roomsSuffix: string;
+    readonly bathroomsSuffix: string;
+    readonly areaPrefix: string;
+    readonly areaSuffix: string;
+    readonly minFloorPrefix: string;
+    readonly elevator: string;
+    readonly garageAndStorage: string;
+    readonly dealBreakerPrefix: string;
+    readonly energyPrefix: string;
+    readonly deliveryPrefix: string;
+  }
+> = {
+  es: {
+    title: 'Requisitos de búsqueda',
+    locale: 'es-ES',
+    emptyCriteria: 'Dime qué buscas y verás tus filtros aquí',
+    greetingFallback: '¡Hola! Soy Nhiko. Preparando presentación...',
+    defaultStatus: 'Nhiko listo',
+    preparingStatus: 'Preparando...',
+    speakingStatus: 'Hablando...',
+    listeningStatus: 'Escuchando...',
+    savedPropertiesLabel: 'Pisos',
+    savedPropertiesTooltip: 'Abrir panel lateral de pisos guardados',
+    operation: {
+      buy: 'Compra',
+      rent: 'Alquiler',
+      new_build: 'Obra nueva',
+      investment: 'Inversión',
+    },
+    buildingType: {
+      new_build: 'Obra nueva',
+      resale: 'Segunda mano',
+      indifferent: 'Obra nueva / 2ª mano',
+    },
+    constructionPhase: {
+      off_plan: 'Sobre plano',
+      under_construction: 'En construcción',
+      key_ready: 'Llave en mano',
+    },
+    condition: {
+      renovated: 'Reformado',
+      good: 'Buen estado',
+      needs_renovation: 'A reformar',
+    },
+    upTo: 'Hasta',
+    from: 'Desde',
+    roomsSuffix: '+ hab.',
+    bathroomsSuffix: '+ baños',
+    areaPrefix: '≥',
+    areaSuffix: 'm²',
+    minFloorPrefix: 'Planta ≥',
+    elevator: 'Ascensor',
+    garageAndStorage: 'Garaje y trastero',
+    dealBreakerPrefix: 'Sin:',
+    energyPrefix: 'Energía',
+    deliveryPrefix: 'Entrega ≤',
+  },
+  en: {
+    title: 'Search requirements',
+    locale: 'en-US',
+    emptyCriteria: 'Tell me what you want to filter here',
+    greetingFallback: 'Hi! I am Nhiko. Getting ready...',
+    defaultStatus: 'Nhiko ready',
+    preparingStatus: 'Preparing...',
+    speakingStatus: 'Speaking...',
+    listeningStatus: 'Listening...',
+    savedPropertiesLabel: 'Saved',
+    savedPropertiesTooltip: 'Open saved properties side panel',
+    operation: {
+      buy: 'Buy',
+      rent: 'Rent',
+      new_build: 'New build',
+      investment: 'Investment',
+    },
+    buildingType: {
+      new_build: 'New build',
+      resale: 'Resale',
+      indifferent: 'New build / Resale',
+    },
+    constructionPhase: {
+      off_plan: 'Off-plan',
+      under_construction: 'Under construction',
+      key_ready: 'Key ready',
+    },
+    condition: {
+      renovated: 'Renovated',
+      good: 'Good condition',
+      needs_renovation: 'Needs renovation',
+    },
+    upTo: 'Up to',
+    from: 'From',
+    roomsSuffix: '+ beds',
+    bathroomsSuffix: '+ baths',
+    areaPrefix: '≥',
+    areaSuffix: 'm²',
+    minFloorPrefix: 'Floor ≥',
+    elevator: 'Elevator',
+    garageAndStorage: 'Garage & storage',
+    dealBreakerPrefix: 'No:',
+    energyPrefix: 'Energy',
+    deliveryPrefix: 'Delivery ≤',
+  },
+  de: {
+    title: 'Suchkriterien',
+    locale: 'de-DE',
+    emptyCriteria: 'Sag mir, wonach du suchst',
+    greetingFallback: 'Hallo! Ich bin Nhiko. Wird vorbereitet...',
+    defaultStatus: 'Nhiko bereit',
+    preparingStatus: 'Wird vorbereitet...',
+    speakingStatus: 'Spricht...',
+    listeningStatus: 'Hört zu...',
+    savedPropertiesLabel: 'Merkliste',
+    savedPropertiesTooltip: 'Gespeicherte Immobilien im Seitenpanel öffnen',
+    operation: {
+      buy: 'Kaufen',
+      rent: 'Mieten',
+      new_build: 'Neubau',
+      investment: 'Investment',
+    },
+    buildingType: {
+      new_build: 'Neubau',
+      resale: 'Bestand',
+      indifferent: 'Neubau / Bestand',
+    },
+    constructionPhase: {
+      off_plan: 'Vom Plan',
+      under_construction: 'Im Bau',
+      key_ready: 'Schlüsselfertig',
+    },
+    condition: {
+      renovated: 'Renoviert',
+      good: 'Guter Zustand',
+      needs_renovation: 'Renovierungsbedürftig',
+    },
+    upTo: 'Bis',
+    from: 'Ab',
+    roomsSuffix: '+ Zi.',
+    bathroomsSuffix: '+ Bäder',
+    areaPrefix: '≥',
+    areaSuffix: 'm²',
+    minFloorPrefix: 'Etage ≥',
+    elevator: 'Aufzug',
+    garageAndStorage: 'Garage & Keller',
+    dealBreakerPrefix: 'Ohne:',
+    energyPrefix: 'Energie',
+    deliveryPrefix: 'Übergabe ≤',
+  },
+  fr: {
+    title: 'Critères de recherche',
+    locale: 'fr-FR',
+    emptyCriteria: 'Dites-moi ce que vous recherchez',
+    greetingFallback: 'Bonjour ! Je suis Nhiko. Préparation en cours...',
+    defaultStatus: 'Nhiko prêt',
+    preparingStatus: 'Préparation...',
+    speakingStatus: 'En train de parler...',
+    listeningStatus: 'À l’écoute...',
+    savedPropertiesLabel: 'Favoris',
+    savedPropertiesTooltip: 'Ouvrir le panneau des biens enregistrés',
+    operation: {
+      buy: 'Acheter',
+      rent: 'Louer',
+      new_build: 'Neuf',
+      investment: 'Investissement',
+    },
+    buildingType: {
+      new_build: 'Neuf',
+      resale: 'Ancien',
+      indifferent: 'Neuf / Ancien',
+    },
+    constructionPhase: {
+      off_plan: 'Sur plan',
+      under_construction: 'En construction',
+      key_ready: 'Clés en main',
+    },
+    condition: {
+      renovated: 'Rénové',
+      good: 'Bon état',
+      needs_renovation: 'À rénover',
+    },
+    upTo: 'Jusqu’à',
+    from: 'À partir de',
+    roomsSuffix: '+ ch.',
+    bathroomsSuffix: '+ sdb',
+    areaPrefix: '≥',
+    areaSuffix: 'm²',
+    minFloorPrefix: 'Étage ≥',
+    elevator: 'Ascenseur',
+    garageAndStorage: 'Garage & cave',
+    dealBreakerPrefix: 'Sans :',
+    energyPrefix: 'Énergie',
+    deliveryPrefix: 'Livraison ≤',
+  },
+  ja: {
+    title: '検索条件',
+    locale: 'ja-JP',
+    emptyCriteria: '希望条件を話すとここに表示されます',
+    greetingFallback: 'こんにちは、Nhikoです。準備しています...',
+    defaultStatus: 'Nhiko 準備完了',
+    preparingStatus: '準備中...',
+    speakingStatus: '発話中...',
+    listeningStatus: '聞き取り中...',
+    savedPropertiesLabel: '保存済み',
+    savedPropertiesTooltip: '保存した物件パネルを開く',
+    operation: {
+      buy: '購入',
+      rent: '賃貸',
+      new_build: '新築',
+      investment: '投資',
+    },
+    buildingType: {
+      new_build: '新築',
+      resale: '中古',
+      indifferent: '新築・中古',
+    },
+    constructionPhase: {
+      off_plan: '未着工・青田売り',
+      under_construction: '建築中',
+      key_ready: '即入居可',
+    },
+    condition: {
+      renovated: 'リフォーム済',
+      good: '良好',
+      needs_renovation: '要リフォーム',
+    },
+    upTo: '上限',
+    from: '下限',
+    roomsSuffix: '部屋以上',
+    bathroomsSuffix: '浴室以上',
+    areaPrefix: '≥',
+    areaSuffix: 'm²',
+    minFloorPrefix: '階数 ≥',
+    elevator: 'エレベーター',
+    garageAndStorage: '駐車場・倉庫付',
+    dealBreakerPrefix: '除外:',
+    energyPrefix: '省エネ',
+    deliveryPrefix: '引渡 ≤',
+  },
+};
+
+

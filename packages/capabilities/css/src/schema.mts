@@ -55,12 +55,6 @@ const maximumDimensionSchema = tokenSchema(
   'Token de dimensión máxima abstracta',
 );
 
-export const designTokenSchema = z.object({
-  $value: z.unknown(),
-  $type: z.string().optional(),
-  $description: z.string().optional(),
-});
-
 export const qualitiesSchema = z.object({
   width: dimensionSchema.optional().describe('Ancho preferido de este elemento; no selecciona un layout para los hijos'),
   height: heightDimensionSchema.optional().describe('Alto preferido de este elemento'),

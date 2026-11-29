@@ -5,7 +5,6 @@
   "type": "module",
   "sideEffects": false,
   "exports": {
-    "./pages": "./src/pages/index.mts",
     "./engine/offscreen": "./src/engine/offscreen.mts",
     "./offscreen": "./src/engine/offscreen.mts",
     "./constants": "./src/constants.mts",
@@ -15,6 +14,9 @@
   "peerDependencies": {
     "@christian-marino-alvarez/uca-core": "*",
     "zod": "*"
+  },
+  "dependencies": {
+    "@christian-marino-alvarez/uca-core": "^0.1.5",
+    "zod": "^3.24.0"
   }
 }
-

@@ -5,52 +5,12 @@
 - **Package**: `@nhiko/uca-llm`
 - **Source Files**: `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/constants.mts`, `src/schema.mts`, `src/types.mts`
 - **Scopes**: Engine / Offscreen (`./engine`, `./engine/offscreen`, `./constants`, `./types`, `./schema`)
-- **Catalogs**:
-  - `Communication` (`@nhiko/capability-communication/engine` o `engine/offscreen`)
-  - `StreamTransformer` (`@nhiko/capability-stream-transformer/engine` o `engine/offscreen`)
-  - `PromptApiUca` (`@nhiko/uca-prompt-api/engine` o `engine/offscreen`)
-- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.3`, `@nhiko/capability-communication@*`, `@nhiko/capability-stream-transformer@*`, `@nhiko/uca-prompt-api@*`
-- **AIM**: Orquestar modelos de lenguaje locales y remotos tanto en Engine como directamente en Offscreen
+- **Catalogs**: `Communication`, `StreamTransformer`, `PromptApi` (`@nhiko/capability-prompt-api`), `FirebaseAi` (`@nhiko/capability-firebase-ai`)
+- **AIM**: Orchestrate local (`PromptApi`) and Firebase AI Logic hybrid (`FirebaseAi` with `PREFER_IN_CLOUD` for non-tool Explore streaming, page analysis, and reasoning, `PREFER_ON_DEVICE` for local-first/auto hybrid paths, `ONLY_ON_DEVICE` for private/local-only, and strict `ONLY_IN_CLOUD` for native `functionDeclarations` tool calling) language models as the **sole owner of model parameters** via `LLM_INTENT_PARAMETER_PROFILES` (`TOOLING` -> `thinkingLevel: 'MINIMAL'`, `fastModel` / `DEFAULT_FIREBASE_FAST_MODEL`, `maxTokens: 512`, `temperature: 0, topK: 1`; `FAST` -> `thinkingLevel: 'MINIMAL'`, `fastModel`, `maxTokens: 320`, `temperature: 0.2, topK: 16`; `REASONING` -> `thinkingLevel: 'MEDIUM'`, `maxTokens: 1024`; `CONVERSATIONAL` -> `fastModel` / `DEFAULT_FIREBASE_FAST_MODEL` (`gemini-3.5-flash-lite`) with `thinkingLevel: 'MINIMAL'`, `maxTokens: 512`, `temperature: 0.72, topK: 32` for sub-second (~0.8s TTFT) real-time voice streaming and spoken page commentary; `AUTO`/`PRIVATE` -> `temperature: 0.62, topK: 30`) and `LlmRoutingPolicy` (`auto`, `local-only`, `local-first`, `remote-first`, `remote-only`, supported both on `llm.configure` and atomically on `llm.create-session`), maintaining normalized alternating `cloudHistory` (capped at `MAX_CLOUD_HISTORY_MESSAGES = 12` messages / 6 turn pairs and compacted on commit via `compactCloudHistoryPrompt`, stripping historical `<directive>`, stale `<context>`, and `<requirements_updated>` blocks and collapsing verbose `[NAVIGATION_SESSION_UPDATE]` JSON to `[NAV]: <title>` while preserving `[PAGE_LOADED_SUMMARY]`, tool results, and `<user>` turns for append-only prefix stability and lower token burn) across stateless `FirebaseAi` streaming turns while consuming queued `pendingAppends` into each turn and falling back automatically to local `PromptApi` when offline or on cloud error. Also exports shared Zod prompt-formatting helpers (`toolDescriptorSchema`, `formatEnumsForPrompt`, `formatDescribedEnumsForPrompt`, `formatJsonSchemaTemplateForPrompt`, `formatZodSchemaDescriptionsForPrompt`) from `./schema` and delegates stream observation (`createObservedTextStream`) to `StreamTransformer` so `LlmUca` stays 100% synchronous (`0` `async`). Supports reactive `WritableStream` ingestion of incremental partial appends (`!chunk.isFinal && chunk.delta` -> `prompt-api.append` preserving `role`, supporting both `activeSession` FIFO `pendingAppends` and per-turn ephemeral `draftCloneSession` appends via `useFreshClone` / `resetDraftClone` without mixing queues, deduplicating `[NAVIGATION_SESSION_UPDATE]:` entries, supporting atomic `llm.cancel({ appendAfterCancel })` for barge-in directives without losing queued items, including on `prompt-api.session-created` after quota rotation, and automatic `pendingAppends` forwarding to `FirebaseAi` or `PromptApi` FIFO flush/inline on non-`useFreshClone` `llm.infer`), final turn-closing inference forwarding `useFreshClone` / `adoptDraftClone` / `fallbackPrompt` per chunk without full-transcript re-sending, live `{ reasoning?, speech }` demultiplexing, cloud-first/remote-only `tooling`/`reasoning` inference with native `FunctionCallingMode.ANY` tools on Firebase AI Gemini Flash (serializing multi-tool `functionCalls` as `{"actions":[{"tool","args"},...]}` when `calls.length > 1` and preserving `{"tool","args"}` when `length === 1`), and `remote-first` cloud streaming for Explore with automatic local `PromptApi` fallback.
 
 ## Signal Contract (`SignalType`)
 ### Inputs:
-- `SignalType.CONFIGURE` = `"llm.configure"`
-- `SignalType.AVAILABLE` = `"llm.available"`
-- `SignalType.DOWNLOAD` = `"llm.download"`
-- `SignalType.CREATE_SESSION` = `"llm.create-session"` (crear explícitamente la sesión del modelo de lenguaje)
-- `SignalType.INFER` = `"llm.infer"`
-- `SignalType.STREAM` = `"llm.stream"` (recibe exclusivamente `ReadableStream` de entrada propagando `initialPrompts`, `systemInstruction`, `temperature: 0.62`, `topK: 30` y `responseConstraint` hacia PromptApi con aborto reactivo de streams previos en curso ante nuevos chunks finales)
-- `SignalType.TOOL_RESULT` = `"llm.tool-result"`
-- `SignalType.CANCEL` = `"llm.cancel"`
-- `SignalType.CLEAR` = `"llm.clear"`
-- `SignalType.DESTROY` = `"llm.destroy"`
+- `llm.configure`, `llm.available`, `llm.download`, `llm.create-session`, `llm.infer`, `llm.stream`, `llm.append`, `llm.cancel`, `llm.clear`, `llm.destroy`, `prompt-api.*`, `firebase-ai.*`, `stream-transformer.transformed`, `stream-transformer.intent`
 
 ### Outputs:
-- `SignalType.STATUS` = `"llm.status"`
-- `SignalType.PROGRESS` = `"llm.progress"`
-- `SignalType.SESSION_CREATED` = `"llm.session-created"` (notificación de sesión creada y lista)
-- `SignalType.RESPONSE` = `"llm.response"`
-- `SignalType.STREAM_CHUNK` = `"llm.stream-chunk"`
-- `SignalType.STREAMED` = `"llm.streamed"` (ReadableStream continuo transformado hacia AssistantUca, conteniendo `stream`, `speechStream`, `chatStream` y `actions` resueltos por StreamTransformer)
-- `SignalType.CALL` = `"llm.call"`
-- `SignalType.TOKENS` = `"llm.tokens"`
-- `SignalType.ERROR` = `"llm.error"`
-
-## Scopes
-- **`./engine` (`LlmUca`)**:
-  - Corre en el Service Worker.
-  - Inerva `Communication`, `StreamTransformer` y `PromptApiUca`.
-  - **Cero variables de clase**: Toda la data y estado de sesión y streaming (`hasActiveSession`, `isCreatingSession`, `activeStreamExecutionId`, `activePromptApiStreamReader`) reside exclusivamente en `disposition.aim.body` (`LlmBody`), actualizándose mediante mutación atómica con `this.updateDisposition({ ... })`.
-  - **Invariante 1 Handler = 1 Pulso**: Handlers despachan un único pulso hacia el bus UCA; las emisiones derivadas se encadenan mediante decoradores `@onDisposition*` de `uca-core`. En particular, `handleStreamTransformerTransformed` emite únicamente `llm.streamed` con `{ stream, speechStream, chatStream, actions }`, eliminando loops asíncronos y bifurcaciones concurrentes.
-  - **Single Return per Method**: Ningún método ni función contiene retornos tempranos (`return;`), garantizando un único punto de salida mediante guardas lógicas positivas.
-  - **Aislamiento de Dominio**: No realiza llamadas directas a `writeSignal`; la sincronización a Session Storage se efectúa exclusivamente mediante pulsos `communication.set` (`CommunicationSignalType.SET`).
-  - Reacciona a `llm.create-session` (emitido en Step 1 por Assistant durante la preparación) despachando `prompt-api.create-session` con `systemInstruction`, `initialPrompts`, idioma y parámetros calibrados, evitando creaciones prematuras con directivas vacías durante la descarga.
-  - Reacciona a `prompt-api.session-created` marcando la sesión activa como lista (`sessionCreated: true`, `status: LlmStatus.READY`) y notificando `llm.session-created` hacia Assistant.
-  - Reacciona a `llm.stream`: consume exclusivamente el `ReadableStream` de entrada iterativamente. Por cada chunk parcial (`!chunk.isFinal`), efectúa un append al contexto (`prompt-api.append`); al recibir el chunk final (`chunk.isFinal === true`), ejecuta la inferencia en streaming (`prompt-api.stream`). Cada disparo de inferencia incrementa `activeStreamExecutionId`, activando `@onDispositionChanged('activeStreamExecutionId')` para despachar `prompt-api.stream` con garantías de reactividad en cada turno independientemente del estado previo. Al completarse el stream en `StreamTransformer`, un pipeline de seguimiento (`TransformStream.flush`) conectado a `speechStream` (o `stream` fallback) transiciona `status` de vuelta a `LlmStatus.READY` en cuanto el audio finaliza su consumo, garantizando que el estado READY se restaure inmediatamente sin bloquear llamadas append posteriores. Si ya existe un stream en ejecución, aborta reactivamente la inferencia previa mediante `prompt-api.abort` y cancelación de reader antes de iniciar la nueva.
-  - Reacciona a `prompt-api.streamed` canalizando el `ReadableStream` nativo hacia `StreamTransformer` (`stream-transformer.transform`).
-  - Reacciona a `stream-transformer.transformed` emitiendo un único pulso `llm.streamed` con el `ReadableStream<string>` transformado hacia `AssistantUca` (1 Handler = 1 Pulso), eliminando por completo la saturación del bus UCA con pulsos por token.
-- **`./engine/offscreen` (`OffscreenLlmUca`)**:
-  - Corre directamente en el documento Offscreen.
-  - Inerva `Communication`, `OffscreenStreamTransformer` y `OffscreenPromptApiUca` sin necesidad de saltos IPC entre Service Worker y Offscreen para el ciclo LLM.
-  - Hereda el consumo reactivo de stream y la gestión sin variables de clase de `LlmUca`, procesando chunks parciales como appends y chunks finales como inferencia streaming.
-  - Reacciona a `prompt-api.streamed` canalizando hacia `StreamTransformer` y entregando el `ReadableStream` transformado hacia `AssistantUca` vía `llm.streamed`.
+- `llm.status`, `llm.progress`, `llm.session-created`, `llm.response`, `llm.stream-chunk`, `llm.streamed`, `llm.intent` (`{ speech?, navigation?, reasoning?, navigationAim?, stateUpdate }`), `llm.tokens`, `llm.quota`, `llm.error`, `prompt-api.*`, `firebase-ai.*`, `stream-transformer.transform`, `communication.set`

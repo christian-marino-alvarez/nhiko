@@ -9,6 +9,13 @@ export const INTERCEPTED_SIGNALS: readonly string[] = [
 
 export const DEFAULT_FILTER: readonly string[] = [
   '*',
+  '!communication.changed',
+  '!communication.set-completed',
+  '!assistant.stream',
+  '!speech-recognition.chunk',
+  '!prompt-api.progress',
+  '!assistant.progress',
+  '!llm.status',
 ] as const;
 
 export const SOURCE_COLORS: Readonly<Record<string, string>> = {

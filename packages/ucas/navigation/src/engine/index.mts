@@ -1,1231 +1,1301 @@
-import { type Cooky, type Disposition, type Signal, onDispositionChanged } from '@christian-marino-alvarez/uca-core';
-import { NavigationUca } from '../base.mjs';
-import { SignalType, DataType, type NavigationBody, type NavigationSnapshotResult, type NavigationSession, type NavigationStatus, type NavigationGeolocation, type NavigationWindowInfo, type NavigationOpenTab } from '../types.mjs';
 import {
-  navigateInputSchema,
-  getCurrentInputSchema,
-  backInputSchema,
-  nextInputSchema,
-  searchInputSchema,
-  openInputSchema,
-  closeInputSchema,
-  snapshotInputSchema,
-  reloadInputSchema,
-  scrollInputSchema,
-  focusInputSchema,
-  openWindowInputSchema,
-  getTabsInputSchema,
-  getWindowsInputSchema,
-  navigationTabsResultSchema,
-  navigationWindowsResultSchema,
-  navigationWindowInfoSchema,
-  navigationStateSchema,
-  navigationSnapshotResultSchema,
-  navigationSessionSchema,
-  navigationErrorSchema,
-} from '../schema.mjs';
+  Uca,
+  onDispositionChanged,
+  type Cooky,
+  type Disposition,
+  type Signal,
+} from '@christian-marino-alvarez/uca-core';
+import { onStorageChanged } from '@nhiko/capability-communication/decorators';
 import {
-  DEFAULT_SEARCH_ENGINE_URL,
-  DEFAULT_MAX_HISTORY_LENGTH,
-} from '../constants.mjs';
-
+  Communication,
+  DataType as CommunicationDataType,
+  SignalType as CommunicationSignalType,
+} from '@nhiko/capability-communication/engine';
 import { EngineTabs } from '@nhiko/capability-tabs/engine';
-import { Communication, SignalType as CommunicationSignalType, DataType as CommunicationDataType, onStorageChanged } from '@nhiko/capability-communication/engine';
-
 import { SignalType as TabsSignalType } from '@nhiko/capability-tabs/types';
+import { SignalType as WindowsSignalType } from '@nhiko/capability-windows/constants';
+import { EngineWindows } from '@nhiko/capability-windows/engine';
+import {
+  AIM,
+  ENGINE_ID,
+  MAX_CANCELLED_CALL_IDS,
+  NAVIGATION_INTERNAL_CALL_NAMES,
+  NAVIGATION_STORAGE_EVENTS,
+} from '../constants.mjs';
+import {
+  buildSearchUrlFromQuery,
+  extractSearchQueryFromUrl,
+  isNavigableHttpUrl,
+  navigationCallPayloadSchema,
+  normalizeDestinationUrl,
+} from '../schema.mjs';
+import type {
+  EngineNavigationBody,
+  NavigationCallPayload,
+  NavigationEngineEvent,
+  NavigationEngineResult,
+  RawBrowserTab,
+  RawBrowserWindow,
+} from '../types.mjs';
 
-export class EngineNavigationUca extends NavigationUca {
-  static override readonly __ID__ = 'engine-navigation';
-  static override readonly AIM =
-    'Gestionar sesión de navegación web en Engine con Tabs y Communication de forma determinista y reactiva';
+function toPositiveInt(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : null;
+}
 
-  static override disposition: Disposition<NavigationBody> = {
+function extractTabId(tab?: RawBrowserTab | null): number | null {
+  return toPositiveInt(tab?.id);
+}
+
+function extractTabWindowId(tab?: RawBrowserTab | null): number | null {
+  return toPositiveInt(tab?.windowId);
+}
+
+function extractBrowserWindowId(win?: RawBrowserWindow | null): number | null {
+  return toPositiveInt(win?.id);
+}
+
+function resolveTabUrl(tab?: RawBrowserTab | null): string {
+  const primary = typeof tab?.url === 'string' ? tab.url.trim() : '';
+  const pending = typeof tab?.pendingUrl === 'string' ? tab.pendingUrl.trim() : '';
+  return isNavigableHttpUrl(primary) ? primary : isNavigableHttpUrl(pending) ? pending : primary;
+}
+
+export class EngineNavigationUca extends Uca<EngineNavigationBody> {
+  static readonly __ID__: string = ENGINE_ID;
+  static readonly AIM: string = AIM;
+
+  static override disposition: Disposition<EngineNavigationBody> = {
     aim: {
       description: EngineNavigationUca.AIM,
-      body: {
-        currentUrl: '',
-        title: '',
-        status: 'idle',
-        history: [],
-        historyIndex: -1,
-        searchEngine: DEFAULT_SEARCH_ENGINE_URL,
-      },
+      body: {} as EngineNavigationBody,
     },
     reactTo: [
-      SignalType.NAVIGATE,
-      SignalType.GET_CURRENT,
-      SignalType.BACK,
-      SignalType.NEXT,
-      SignalType.SEARCH,
-      SignalType.OPEN,
-      SignalType.CLOSE,
-      SignalType.SNAPSHOT,
-      SignalType.RELOAD,
-      SignalType.SCROLL,
-      SignalType.FOCUS,
-      SignalType.OPEN_WINDOW,
-      SignalType.GET_TABS,
-      SignalType.GET_WINDOWS,
-
-      // Tabs capability signals
-      TabsSignalType.OPENED,
-      TabsSignalType.NAVIGATED,
-      TabsSignalType.CURRENT,
-      TabsSignalType.UPDATED,
-      TabsSignalType.CLOSED,
-      TabsSignalType.CAPTURED,
-      TabsSignalType.DOM_EXTRACTED,
-      TabsSignalType.FOCUSED,
-      TabsSignalType.WINDOW_OPENED,
-      TabsSignalType.QUERIED,
-      TabsSignalType.WINDOWS_QUERIED,
-      TabsSignalType.ERROR,
-
-      // Communication Session Storage changes
       CommunicationSignalType.CHANGED,
-
-      // Assistant tool calls
-      'assistant.call',
-      'navigation.exploring',
+      TabsSignalType.CREATED,
+      TabsSignalType.GOT,
+      TabsSignalType.QUERIED,
+      TabsSignalType.UPDATED,
+      TabsSignalType.REMOVED,
+      TabsSignalType.RELOADED,
+      TabsSignalType.DUPLICATED,
+      TabsSignalType.WENT_BACK,
+      TabsSignalType.WENT_FORWARD,
+      TabsSignalType.GROUPED,
+      TabsSignalType.ERROR,
+      TabsSignalType.ON_UPDATED,
+      TabsSignalType.ON_ACTIVATED,
+      TabsSignalType.ON_REMOVED,
+      WindowsSignalType.GOT,
+      WindowsSignalType.CURRENT,
+      WindowsSignalType.ALL,
+      WindowsSignalType.CREATED,
+      WindowsSignalType.UPDATED,
+      WindowsSignalType.REMOVED,
+      WindowsSignalType.ERROR,
+      WindowsSignalType.ON_FOCUS_CHANGED,
+      WindowsSignalType.ON_REMOVED,
     ],
     inputs: [
       {
-        signal: 'navigation.exploring',
-        type: 'navigation.exploring.event',
-        description: 'Activar el modo de exploración web cuando el usuario pulsa en explorar',
-        handler: EngineNavigationUca.prototype.handleExploringEvent,
+        signal: CommunicationSignalType.CHANGED,
+        type: CommunicationDataType.CHANGED_PAYLOAD,
+        description: 'Receive navigation.call commands from OffscreenNavigationUca via Session Storage',
+        handler: EngineNavigationUca.prototype.handleCommunicationChanged,
       },
       {
-        signal: SignalType.NAVIGATE,
-        type: DataType.NAVIGATE,
-        schema: navigateInputSchema,
-        description: 'Navegar a URL específica',
-        handler: EngineNavigationUca.prototype.handleNavigate,
-      },
-      {
-        signal: SignalType.GET_CURRENT,
-        type: DataType.GET_CURRENT,
-        schema: getCurrentInputSchema,
-        description: 'Obtener la pestaña y página actual',
-        handler: EngineNavigationUca.prototype.handleGetCurrent,
-      },
-      {
-        signal: SignalType.BACK,
-        type: DataType.BACK,
-        schema: backInputSchema,
-        description: 'Retroceder página',
-        handler: EngineNavigationUca.prototype.handleBack,
-      },
-      {
-        signal: SignalType.NEXT,
-        type: DataType.NEXT,
-        schema: nextInputSchema,
-        description: 'Avanzar página',
-        handler: EngineNavigationUca.prototype.handleNext,
-      },
-      {
-        signal: SignalType.SEARCH,
-        type: DataType.SEARCH,
-        schema: searchInputSchema,
-        description: 'Buscar términos en buscador web',
-        handler: EngineNavigationUca.prototype.handleSearch,
-      },
-      {
-        signal: SignalType.OPEN,
-        type: DataType.OPEN,
-        schema: openInputSchema,
-        description: 'Abrir nueva pestaña de navegación',
-        handler: EngineNavigationUca.prototype.handleOpen,
-      },
-      {
-        signal: SignalType.CLOSE,
-        type: DataType.CLOSE,
-        schema: closeInputSchema,
-        description: 'Cerrar pestaña de navegación',
-        handler: EngineNavigationUca.prototype.handleClose,
-      },
-      {
-        signal: SignalType.SNAPSHOT,
-        type: DataType.SNAPSHOT,
-        schema: snapshotInputSchema,
-        description: 'Tomar snapshot semántico o visual de la página',
-        handler: EngineNavigationUca.prototype.handleSnapshot,
-      },
-      {
-        signal: SignalType.RELOAD,
-        type: DataType.RELOAD,
-        schema: reloadInputSchema,
-        description: 'Recargar página actual',
-        handler: EngineNavigationUca.prototype.handleReload,
-      },
-      {
-        signal: SignalType.SCROLL,
-        type: DataType.SCROLL,
-        schema: scrollInputSchema,
-        description: 'Desplazar scroll vertical',
-        handler: EngineNavigationUca.prototype.handleScroll,
-      },
-      {
-        signal: SignalType.GET_TABS,
-        type: DataType.GET_TABS,
-        schema: getTabsInputSchema,
-        description: 'Consultar pestañas abiertas en el navegador',
-        handler: EngineNavigationUca.prototype.handleGetTabs,
-      },
-      {
-        signal: SignalType.GET_WINDOWS,
-        type: DataType.GET_WINDOWS,
-        schema: getWindowsInputSchema,
-        description: 'Consultar ventanas abiertas en el navegador con sus pestañas',
-        handler: EngineNavigationUca.prototype.handleGetWindows,
-      },
-
-      // Handlers for Tabs signals
-      {
-        signal: TabsSignalType.OPENED,
-        type: TabsSignalType.OPENED,
-        description: 'Recepción de pestaña abierta',
-        handler: EngineNavigationUca.prototype.handleTabsOpened,
-      },
-      {
-        signal: TabsSignalType.NAVIGATED,
-        type: TabsSignalType.NAVIGATED,
-        description: 'Recepción de pestaña navegada',
-        handler: EngineNavigationUca.prototype.handleTabsNavigated,
-      },
-      {
-        signal: TabsSignalType.CURRENT,
-        type: TabsSignalType.CURRENT,
-        description: 'Recepción de pestaña actual',
-        handler: EngineNavigationUca.prototype.handleTabsCurrent,
+        signal: TabsSignalType.CREATED,
+        type: TabsSignalType.CREATED,
+        description: 'Complete tab-creating navigation actions',
+        handler: EngineNavigationUca.prototype.handleTabMutated,
       },
       {
         signal: TabsSignalType.UPDATED,
         type: TabsSignalType.UPDATED,
-        description: 'Recepción de actualización o carga completa de pestaña',
-        handler: EngineNavigationUca.prototype.handleTabsUpdated,
+        description: 'Complete tab-updating navigation actions',
+        handler: EngineNavigationUca.prototype.handleTabMutated,
       },
       {
-        signal: TabsSignalType.CLOSED,
-        type: TabsSignalType.CLOSED,
-        description: 'Recepción de pestaña cerrada',
-        handler: EngineNavigationUca.prototype.handleTabsClosed,
+        signal: TabsSignalType.DUPLICATED,
+        type: TabsSignalType.DUPLICATED,
+        description: 'Complete tab duplication actions',
+        handler: EngineNavigationUca.prototype.handleTabMutated,
       },
       {
-        signal: TabsSignalType.CAPTURED,
-        type: TabsSignalType.CAPTURED,
-        description: 'Recepción de captura visual',
-        handler: EngineNavigationUca.prototype.handleTabsCaptured,
-      },
-      {
-        signal: TabsSignalType.DOM_EXTRACTED,
-        type: TabsSignalType.DOM_EXTRACTED,
-        description: 'Recepción de DOM semántico extraído',
-        handler: EngineNavigationUca.prototype.handleTabsDomExtracted,
-      },
-      {
-        signal: TabsSignalType.ERROR,
-        type: TabsSignalType.ERROR,
-        description: 'Recepción de error en tabs',
-        handler: EngineNavigationUca.prototype.handleTabsError,
-      },
-
-      {
-        signal: 'assistant.call',
-        type: 'assistant.call.result',
-        description: 'Interpretar y ejecutar llamadas a herramientas de navegación emitidas por Assistant',
-        handler: EngineNavigationUca.prototype.handleAssistantCall,
-      },
-      {
-        signal: SignalType.FOCUS,
-        type: DataType.FOCUS,
-        schema: focusInputSchema,
-        description: 'Enfocar pestaña y ventana en el navegador',
-        handler: EngineNavigationUca.prototype.handleFocus,
-      },
-      {
-        signal: SignalType.OPEN_WINDOW,
-        type: DataType.OPEN_WINDOW,
-        schema: openWindowInputSchema,
-        description: 'Abrir nueva ventana de navegador para gestión multi-ventana',
-        handler: EngineNavigationUca.prototype.handleOpenWindow,
-      },
-      {
-        signal: TabsSignalType.FOCUSED,
-        type: TabsSignalType.FOCUSED,
-        description: 'Recepción de foco en pestaña/ventana desde EngineTabs',
-        handler: EngineNavigationUca.prototype.handleTabsFocused,
-      },
-      {
-        signal: TabsSignalType.WINDOW_OPENED,
-        type: TabsSignalType.WINDOW_OPENED,
-        description: 'Recepción de ventana abierta desde EngineTabs',
-        handler: EngineNavigationUca.prototype.handleTabsWindowOpened,
+        signal: TabsSignalType.GOT,
+        type: TabsSignalType.GOT,
+        description: 'Handle live tabs.get results for get_active_tab or activation probe',
+        handler: EngineNavigationUca.prototype.handleTabGot,
       },
       {
         signal: TabsSignalType.QUERIED,
         type: TabsSignalType.QUERIED,
-        description: 'Recepción de listado de pestañas abiertas desde EngineTabs',
+        description: 'Handle live tabs.query results for get_tabs or get_active_tab',
         handler: EngineNavigationUca.prototype.handleTabsQueried,
       },
       {
-        signal: TabsSignalType.WINDOWS_QUERIED,
-        type: TabsSignalType.WINDOWS_QUERIED,
-        description: 'Recepción de ventanas abiertas desde EngineTabs',
-        handler: EngineNavigationUca.prototype.handleTabsWindowsQueried,
+        signal: TabsSignalType.REMOVED,
+        type: TabsSignalType.REMOVED,
+        description: 'Complete close_tab action',
+        handler: EngineNavigationUca.prototype.handleSimpleTabActionCompleted,
       },
       {
-        signal: CommunicationSignalType.CHANGED,
-        type: CommunicationDataType.CHANGED_PAYLOAD,
-        description: 'Recibir llamadas de herramientas y cambios de sesión sincronizados desde Session Storage',
-        handler: EngineNavigationUca.prototype.handleCommunicationChanged,
+        signal: TabsSignalType.RELOADED,
+        type: TabsSignalType.RELOADED,
+        description: 'Complete reload action',
+        handler: EngineNavigationUca.prototype.handleSimpleTabActionCompleted,
+      },
+      {
+        signal: TabsSignalType.WENT_BACK,
+        type: TabsSignalType.WENT_BACK,
+        description: 'Complete back action',
+        handler: EngineNavigationUca.prototype.handleSimpleTabActionCompleted,
+      },
+      {
+        signal: TabsSignalType.WENT_FORWARD,
+        type: TabsSignalType.WENT_FORWARD,
+        description: 'Complete forward action',
+        handler: EngineNavigationUca.prototype.handleSimpleTabActionCompleted,
+      },
+      {
+        signal: TabsSignalType.GROUPED,
+        type: TabsSignalType.GROUPED,
+        description: 'Complete group_tabs action',
+        handler: EngineNavigationUca.prototype.handleSimpleTabActionCompleted,
+      },
+      {
+        signal: TabsSignalType.ERROR,
+        type: TabsSignalType.ERROR,
+        description: 'Handle chrome.tabs errors with safe fallback-create when updating stale tab',
+        handler: EngineNavigationUca.prototype.handleTabsError,
+      },
+      {
+        signal: TabsSignalType.ON_UPDATED,
+        type: TabsSignalType.ON_UPDATED,
+        description: 'Observe settled page loads on http(s) tabs',
+        handler: EngineNavigationUca.prototype.handleTabOnUpdated,
+      },
+      {
+        signal: TabsSignalType.ON_ACTIVATED,
+        type: TabsSignalType.ON_ACTIVATED,
+        description: 'Observe manual user tab switches and probe active http(s) tab',
+        handler: EngineNavigationUca.prototype.handleTabOnActivated,
+      },
+      {
+        signal: TabsSignalType.ON_REMOVED,
+        type: TabsSignalType.ON_REMOVED,
+        description: 'Clear currentTabId immediately when tracked tab closes',
+        handler: EngineNavigationUca.prototype.handleTabOnRemoved,
+      },
+      {
+        signal: WindowsSignalType.GOT,
+        type: WindowsSignalType.GOT,
+        description: 'Handle chrome.windows.get probe or query',
+        handler: EngineNavigationUca.prototype.handleWindowGot,
+      },
+      {
+        signal: WindowsSignalType.CURRENT,
+        type: WindowsSignalType.CURRENT,
+        description: 'Complete get_current_window tool',
+        handler: EngineNavigationUca.prototype.handleWindowSingleResult,
+      },
+      {
+        signal: WindowsSignalType.ALL,
+        type: WindowsSignalType.ALL,
+        description: 'Complete get_windows tool',
+        handler: EngineNavigationUca.prototype.handleWindowsAllResult,
+      },
+      {
+        signal: WindowsSignalType.CREATED,
+        type: WindowsSignalType.CREATED,
+        description: 'Complete open_window tool',
+        handler: EngineNavigationUca.prototype.handleWindowSingleResult,
+      },
+      {
+        signal: WindowsSignalType.UPDATED,
+        type: WindowsSignalType.UPDATED,
+        description: 'Complete focus_window tool',
+        handler: EngineNavigationUca.prototype.handleWindowSingleResult,
+      },
+      {
+        signal: WindowsSignalType.REMOVED,
+        type: WindowsSignalType.REMOVED,
+        description: 'Complete close_window tool',
+        handler: EngineNavigationUca.prototype.handleWindowRemovedResult,
+      },
+      {
+        signal: WindowsSignalType.ERROR,
+        type: WindowsSignalType.ERROR,
+        description: 'Handle chrome.windows operation errors',
+        handler: EngineNavigationUca.prototype.handleWindowsError,
+      },
+      {
+        signal: WindowsSignalType.ON_FOCUS_CHANGED,
+        type: WindowsSignalType.ON_FOCUS_CHANGED,
+        description: 'Track normal Chrome window focus while ignoring PiP and non-normal windows',
+        handler: EngineNavigationUca.prototype.handleWindowOnFocusChanged,
+      },
+      {
+        signal: WindowsSignalType.ON_REMOVED,
+        type: WindowsSignalType.ON_REMOVED,
+        description: 'Clear active window/tab references when tracked Chrome window closes',
+        handler: EngineNavigationUca.prototype.handleWindowOnRemoved,
       },
     ],
     outputs: [
-      { signal: SignalType.NAVIGATED, type: DataType.NAVIGATED, schema: navigationStateSchema, description: 'Navegación confirmada' },
-      { signal: SignalType.CURRENT, type: DataType.CURRENT, schema: navigationStateSchema, description: 'Estado actual de navegación' },
-      { signal: SignalType.LOADED, type: DataType.LOADED, schema: navigationStateSchema, description: 'Página web cargada completamente' },
-      { signal: SignalType.SNAPSHOT_RESULT, type: DataType.SNAPSHOT_RESULT, schema: navigationSnapshotResultSchema, description: 'Resultado de snapshot' },
-      { signal: SignalType.CLOSED, type: DataType.CLOSED, schema: navigationStateSchema, description: 'Pestaña cerrada' },
-      { signal: SignalType.SESSION, type: DataType.SESSION, schema: navigationSessionSchema, description: 'Estado de sesión de navegación para Assistant' },
-      { signal: SignalType.FOCUSED, type: DataType.FOCUSED, description: 'Foco en pestaña o ventana confirmado' },
-      { signal: SignalType.WINDOW_OPENED, type: DataType.WINDOW_OPENED, schema: navigationWindowInfoSchema, description: 'Ventana abierta confirmada' },
-      { signal: SignalType.TABS, type: DataType.TABS, schema: navigationTabsResultSchema, description: 'Lista de pestañas abiertas' },
-      { signal: SignalType.WINDOWS, type: DataType.WINDOWS, schema: navigationWindowsResultSchema, description: 'Lista de ventanas abiertas' },
-      { signal: SignalType.ERROR, type: DataType.ERROR, schema: navigationErrorSchema, description: 'Error en navegación' },
-
-      // Dispatched to child capabilities
-      { signal: TabsSignalType.OPEN, type: TabsSignalType.OPEN, description: 'Abrir pestaña' },
-      { signal: TabsSignalType.NAVIGATE, type: TabsSignalType.NAVIGATE, description: 'Navegar pestaña' },
-      { signal: TabsSignalType.GET_CURRENT, type: TabsSignalType.GET_CURRENT, description: 'Consultar pestaña' },
-      { signal: TabsSignalType.GO_BACK, type: TabsSignalType.GO_BACK, description: 'Atrás' },
-      { signal: TabsSignalType.GO_FORWARD, type: TabsSignalType.GO_FORWARD, description: 'Adelante' },
-      { signal: TabsSignalType.RELOAD, type: TabsSignalType.RELOAD, description: 'Recargar' },
-      { signal: TabsSignalType.CLOSE, type: TabsSignalType.CLOSE, description: 'Cerrar' },
-      { signal: TabsSignalType.CAPTURE, type: TabsSignalType.CAPTURE, description: 'Capturar pantalla' },
-      { signal: TabsSignalType.EXTRACT_DOM, type: TabsSignalType.EXTRACT_DOM, description: 'Extraer DOM' },
-      { signal: TabsSignalType.SCROLL, type: TabsSignalType.SCROLL, description: 'Scroll' },
-      { signal: TabsSignalType.FOCUS, type: TabsSignalType.FOCUS, description: 'Enfocar pestaña o ventana' },
-      { signal: TabsSignalType.OPEN_WINDOW, type: TabsSignalType.OPEN_WINDOW, description: 'Abrir ventana' },
-      { signal: TabsSignalType.QUERY, type: TabsSignalType.QUERY, description: 'Consultar todas las pestañas abiertas' },
-      { signal: TabsSignalType.QUERY_WINDOWS, type: TabsSignalType.QUERY_WINDOWS, description: 'Consultar todas las ventanas abiertas' },
-
-      // Dispatched to Communication
-      { signal: CommunicationSignalType.SET, type: CommunicationDataType.SET_PAYLOAD, description: 'Sincronizar sesión de navegación hacia Session Storage' },
+      {
+        signal: CommunicationSignalType.SET,
+        type: CommunicationDataType.SET_PAYLOAD,
+        description: 'Publish navigation.result and navigation.event snapshots to OffscreenNavigationUca',
+      },
+      {
+        signal: TabsSignalType.CREATE,
+        type: TabsSignalType.CREATE,
+        description: 'Create browser tab via EngineTabs',
+      },
+      {
+        signal: TabsSignalType.GET,
+        type: TabsSignalType.GET,
+        description: 'Inspect a single browser tab via EngineTabs',
+      },
+      {
+        signal: TabsSignalType.QUERY,
+        type: TabsSignalType.QUERY,
+        description: 'Query live browser tabs via EngineTabs',
+      },
+      {
+        signal: TabsSignalType.UPDATE,
+        type: TabsSignalType.UPDATE,
+        description: 'Update or focus a browser tab via EngineTabs',
+      },
+      {
+        signal: TabsSignalType.REMOVE,
+        type: TabsSignalType.REMOVE,
+        description: 'Close a browser tab via EngineTabs',
+      },
+      {
+        signal: TabsSignalType.RELOAD,
+        type: TabsSignalType.RELOAD,
+        description: 'Reload a browser tab via EngineTabs',
+      },
+      {
+        signal: TabsSignalType.DUPLICATE,
+        type: TabsSignalType.DUPLICATE,
+        description: 'Duplicate a browser tab via EngineTabs',
+      },
+      {
+        signal: TabsSignalType.GO_BACK,
+        type: TabsSignalType.GO_BACK,
+        description: 'Go back in tab history via EngineTabs',
+      },
+      {
+        signal: TabsSignalType.GO_FORWARD,
+        type: TabsSignalType.GO_FORWARD,
+        description: 'Go forward in tab history via EngineTabs',
+      },
+      {
+        signal: TabsSignalType.GROUP,
+        type: TabsSignalType.GROUP,
+        description: 'Group browser tabs via EngineTabs',
+      },
+      {
+        signal: WindowsSignalType.GET,
+        type: WindowsSignalType.GET,
+        description: 'Inspect a single Chrome window via EngineWindows',
+      },
+      {
+        signal: WindowsSignalType.GET_CURRENT,
+        type: WindowsSignalType.GET_CURRENT,
+        description: 'Query active Chrome window via EngineWindows',
+      },
+      {
+        signal: WindowsSignalType.GET_ALL,
+        type: WindowsSignalType.GET_ALL,
+        description: 'Query all open normal Chrome windows via EngineWindows',
+      },
+      {
+        signal: WindowsSignalType.CREATE,
+        type: WindowsSignalType.CREATE,
+        description: 'Create a normal Chrome window via EngineWindows',
+      },
+      {
+        signal: WindowsSignalType.UPDATE,
+        type: WindowsSignalType.UPDATE,
+        description: 'Focus or update a Chrome window via EngineWindows',
+      },
+      {
+        signal: WindowsSignalType.REMOVE,
+        type: WindowsSignalType.REMOVE,
+        description: 'Close a Chrome window via EngineWindows',
+      },
     ],
   };
 
-  constructor(id: string = EngineNavigationUca.__ID__) {
+  protected override catalog(): Cooky {
+    return [
+      this.addToCatalog(Communication, { source: `${this.id}:${Communication.__ID__}` }),
+      this.addToCatalog(EngineTabs, { source: `${this.id}:engine-tabs` }),
+      this.addToCatalog(EngineWindows, { source: `${this.id}:engine-windows` }),
+    ];
+  }
+
+  public constructor(id: string = EngineNavigationUca.__ID__) {
     super(id);
   }
 
-  protected override catalog(): Cooky {
-    return [
-      this.addToCatalog(EngineTabs, { source: `${this.id}:${EngineTabs.__ID__}` }),
-      this.addToCatalog(Communication, { source: `${this.id}:${Communication.__ID__}` }),
-    ];
+  private handleCommunicationChanged(signal: Signal): void {
+    this.handleNavigationCallStorageChanged(signal as Signal<NavigationCallPayload>);
   }
 
-  protected override onReady(): void {
-    console.log('[EngineNavigationUca] 🚀 Inicializando Navigation en onReady: consultando ventanas y pestañas abiertas...');
-    this.pulse(TabsSignalType.QUERY_WINDOWS, { populate: true });
-  }
-
-  private handleNavigate(signal: Signal): void {
-    if (!this.body?.isExploring) {
-      console.warn('[EngineNavigationUca] ⏸️ Navegación bloqueada: el foco se mantiene en Nhiko hasta que el usuario pulse explorar');
-      return;
-    }
-    const parsed = navigateInputSchema.safeParse(this.extractPayload(signal.value));
-    if (!parsed.success) {
-      this.fail('navigation.navigate', parsed.error);
-      return;
-    }
-    this.updateDisposition({ status: 'navigating' });
-    const targetUrl = parsed.data.url;
-
-    // Si ya existe una pestaña abierta con esa URL o dominio principal y no se pidió newTab explícito, poner foco en ella
-    if (!parsed.data.newTab && this.body?.openTabs && targetUrl) {
-      try {
-        const targetDomain = new URL(targetUrl).hostname.replace(/^www\./, '');
-        const existingTab = this.body.openTabs.find((t) => {
-          if (!t.url) return false;
-          try {
-            return new URL(t.url).hostname.replace(/^www\./, '') === targetDomain;
-          } catch {
-            return false;
-          }
-        });
-        if (existingTab?.id !== undefined && existingTab.id !== this.body?.nhikoTabId) {
-          console.log(`[EngineNavigationUca] 🎯 Pestaña existente encontrada para "${targetDomain}" (tabId=${existingTab.id}). Conmutando foco...`);
-          this.pulse(TabsSignalType.FOCUS, { tabId: existingTab.id, windowId: existingTab.windowId });
-          return;
+  @onStorageChanged<NavigationCallPayload>(NAVIGATION_STORAGE_EVENTS.CALL)
+  private handleNavigationCallStorageChanged(signal: Signal<NavigationCallPayload>): void {
+    const parsed = navigationCallPayloadSchema.safeParse(signal?.value);
+    if (parsed.success) {
+      const call = parsed.data;
+      if (call.name === NAVIGATION_INTERNAL_CALL_NAMES.CANCEL_NAVIGATION) {
+        const nextCancelled = [...(this.body?.cancelledCallIds ?? [])];
+        if (this.body?.activeCall?.callId) {
+          nextCancelled.push(this.body.activeCall.callId);
         }
-      } catch {}
-    }
-
-    const targetTabId = parsed.data.tabId ?? (this.body?.tabId !== this.body?.nhikoTabId ? this.body?.tabId : undefined);
-    const shouldOpenNewTab = Boolean(parsed.data.newTab) || targetTabId === undefined;
-    if (shouldOpenNewTab) {
-      this.pulse(TabsSignalType.OPEN, {
-        url: targetUrl,
-        active: true,
-      });
-    } else {
-      this.pulse(TabsSignalType.NAVIGATE, {
-        url: targetUrl,
-        tabId: targetTabId,
-      });
-    }
-  }
-
-  private handleGetCurrent(signal: Signal): void {
-    const parsed = getCurrentInputSchema.safeParse(this.extractPayload(signal.value));
-    this.pulse(TabsSignalType.GET_CURRENT, {
-      tabId: parsed.success ? parsed.data.tabId : this.body?.tabId,
-    });
-  }
-
-  private handleBack(signal: Signal): void {
-    const parsed = backInputSchema.safeParse(this.extractPayload(signal.value));
-    this.updateDisposition({ status: 'navigating' });
-    this.pulse(TabsSignalType.GO_BACK, {
-      tabId: parsed.success ? parsed.data.tabId : this.body?.tabId,
-    });
-  }
-
-  private handleNext(signal: Signal): void {
-    const parsed = nextInputSchema.safeParse(this.extractPayload(signal.value));
-    this.updateDisposition({ status: 'navigating' });
-    this.pulse(TabsSignalType.GO_FORWARD, {
-      tabId: parsed.success ? parsed.data.tabId : this.body?.tabId,
-    });
-  }
-
-  private handleSearch(signal: Signal): void {
-    if (!this.body?.isExploring) {
-      console.warn('[EngineNavigationUca] ⏸️ Búsqueda bloqueada: el foco se mantiene en Nhiko hasta que el usuario pulse explorar');
-      return;
-    }
-    const parsed = searchInputSchema.safeParse(this.extractPayload(signal.value));
-    if (!parsed.success) {
-      this.fail('navigation.search', parsed.error);
-      return;
-    }
-    const query = parsed.data.query;
-    // Extraer localidad si el usuario busca "en <ciudad/barrio>"
-    const match = query.match(/(?:en|de|por)\s+([A-Za-zÁÉÍÓÚáéíóúñÑüÜ\s]{3,30})/i);
-    if (match && match[1]) {
-      const candidate = match[1].trim().split(/\s+(?:con|de|y|para|que)\s+/i)[0];
-      if (candidate && !['venta', 'alquiler', 'fotocasa', 'idealista', 'habitaclia'].includes(candidate.toLowerCase())) {
+        if (this.body?.pendingAssistedCallId) {
+          nextCancelled.push(this.body.pendingAssistedCallId);
+        }
         this.updateDisposition({
-          geolocation: {
-            city: candidate,
-            source: 'portal-url',
+          activeCall: null,
+          activeCallStage: 'idle',
+          pendingAssistedTabId: null,
+          pendingAssistedCallId: null,
+          pendingAssistedQuery: null,
+          cancelledCallIds: nextCancelled.slice(-MAX_CANCELLED_CALL_IDS),
+          pendingResultPublish: {
+            callId: call.callId,
+            requestId: call.requestId,
+            name: call.name,
+            ok: true,
+            data: { cancelled: true },
+            tabId: this.body?.currentTabId ?? null,
+            windowId: this.body?.currentWindowId ?? null,
+            timestamp: Date.now(),
           },
+          resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
         });
+      } else if (call.name === NAVIGATION_INTERNAL_CALL_NAMES.RESET_EXPLORE_CONTEXT) {
+        this.updateDisposition({
+          currentTabId: null,
+          currentWindowId: null,
+          probingTabId: null,
+          probingWindowId: null,
+          pendingAssistedTabId: null,
+          pendingAssistedCallId: null,
+          pendingAssistedQuery: null,
+          lastReportedTabId: null,
+          lastReportedUrl: null,
+          lastReportedTitle: null,
+          activeCall: call,
+          activeCallStage: 'executing',
+          pendingWindowCommand: {
+            signal: WindowsSignalType.GET_ALL,
+            payload: { populate: true, windowTypes: ['normal'] },
+          },
+          windowCommandId: (this.body?.windowCommandId ?? 0) + 1,
+        });
+      } else {
+        this.dispatchNavigationCall(call);
       }
     }
-    const engineUrl = parsed.data.engine || this.body?.searchEngine || DEFAULT_SEARCH_ENGINE_URL;
-    const searchUrl = `${engineUrl}${encodeURIComponent(query)}`;
-    this.updateDisposition({ status: 'navigating' });
-    const targetTabId = parsed.data.tabId ?? (this.body?.tabId !== this.body?.nhikoTabId ? this.body?.tabId : undefined);
-    if (targetTabId === undefined) {
-      this.pulse(TabsSignalType.OPEN, {
-        url: searchUrl,
-        active: true,
-      });
+  }
+
+  private dispatchNavigationCall(call: NavigationCallPayload): void {
+    const currentTabId = this.body?.currentTabId ?? null;
+    const currentWindowId = this.body?.currentWindowId ?? null;
+    const args = call.args ?? {};
+    let tabCommand: { signal: string; payload: Record<string, unknown> } | null = null;
+    let windowCommand: { signal: string; payload: Record<string, unknown> } | null = null;
+    let immediateError: string | null = null;
+    let assistedQuery: string | null = null;
+
+    if (call.name === 'get_tabs') {
+      const winFilter =
+        typeof args.windowId === 'number' && Number.isInteger(args.windowId)
+          ? { windowId: args.windowId }
+          : {};
+      tabCommand = { signal: TabsSignalType.QUERY, payload: winFilter };
+    } else if (call.name === 'get_active_tab') {
+      tabCommand =
+        currentTabId !== null
+          ? { signal: TabsSignalType.GET, payload: { tabId: currentTabId } }
+          : { signal: TabsSignalType.QUERY, payload: { active: true } };
+    } else if (call.name === 'get_windows') {
+      windowCommand = {
+        signal: WindowsSignalType.GET_ALL,
+        payload: { populate: true, windowTypes: ['normal'] },
+      };
+    } else if (call.name === 'get_current_window') {
+      windowCommand = {
+        signal: WindowsSignalType.GET_CURRENT,
+        payload: { populate: true },
+      };
+    } else if (call.name === 'search') {
+      const queryText = typeof args.query === 'string' ? args.query.trim() : '';
+      if (!queryText) {
+        immediateError = 'Missing search query';
+      } else {
+        const searchUrl = buildSearchUrlFromQuery(queryText);
+        const openInNewTab = args.newTab === true || currentTabId === null;
+        const targetWindowId = toPositiveInt(args.windowId) ?? currentWindowId;
+        assistedQuery = queryText;
+        tabCommand = openInNewTab
+          ? {
+              signal: TabsSignalType.CREATE,
+              payload: {
+                url: searchUrl,
+                active: true,
+                ...(targetWindowId !== null ? { windowId: targetWindowId } : {}),
+              },
+            }
+          : {
+              signal: TabsSignalType.UPDATE,
+              payload: { tabId: currentTabId, url: searchUrl, active: true },
+            };
+      }
+    } else if (call.name === 'navigate') {
+      const url = normalizeDestinationUrl(typeof args.url === 'string' ? args.url : '');
+      if (!url) {
+        immediateError = 'Invalid or protected destination URL';
+      } else {
+        const openInNewTab = args.newTab === true || currentTabId === null;
+        const targetWindowId = toPositiveInt(args.windowId) ?? currentWindowId;
+        assistedQuery = extractSearchQueryFromUrl(url);
+        tabCommand = openInNewTab
+          ? {
+              signal: TabsSignalType.CREATE,
+              payload: {
+                url,
+                active: true,
+                ...(targetWindowId !== null ? { windowId: targetWindowId } : {}),
+              },
+            }
+          : {
+              signal: TabsSignalType.UPDATE,
+              payload: { tabId: currentTabId, url, active: true },
+            };
+      }
+    } else if (call.name === 'open_tab') {
+      const url = normalizeDestinationUrl(typeof args.url === 'string' ? args.url : '');
+      if (!url) {
+        immediateError = 'Invalid or protected URL for open_tab';
+      } else {
+        const targetWindowId = toPositiveInt(args.windowId) ?? currentWindowId;
+        assistedQuery = extractSearchQueryFromUrl(url);
+        tabCommand = {
+          signal: TabsSignalType.CREATE,
+          payload: {
+            url,
+            active: args.active !== false,
+            ...(targetWindowId !== null ? { windowId: targetWindowId } : {}),
+          },
+        };
+      }
+    } else if (call.name === 'close_tab') {
+      const targetTabId =
+        typeof args.tabId === 'number' && Number.isInteger(args.tabId)
+          ? args.tabId
+          : currentTabId;
+      if (targetTabId === null) {
+        immediateError = 'No active tab available to close';
+      } else {
+        tabCommand = { signal: TabsSignalType.REMOVE, payload: { tabIds: targetTabId } };
+      }
+    } else if (call.name === 'focus_tab') {
+      const targetTabId =
+        typeof args.tabId === 'number' && Number.isInteger(args.tabId) ? args.tabId : null;
+      if (targetTabId === null) {
+        immediateError = 'Missing tabId for focus_tab';
+      } else {
+        tabCommand = { signal: TabsSignalType.UPDATE, payload: { tabId: targetTabId, active: true } };
+      }
+    } else if (call.name === 'back') {
+      const targetTabId =
+        typeof args.tabId === 'number' && Number.isInteger(args.tabId)
+          ? args.tabId
+          : currentTabId;
+      if (targetTabId === null) {
+        immediateError = 'No active tab available for back navigation';
+      } else {
+        tabCommand = { signal: TabsSignalType.GO_BACK, payload: { tabId: targetTabId } };
+      }
+    } else if (call.name === 'forward') {
+      const targetTabId =
+        typeof args.tabId === 'number' && Number.isInteger(args.tabId)
+          ? args.tabId
+          : currentTabId;
+      if (targetTabId === null) {
+        immediateError = 'No active tab available for forward navigation';
+      } else {
+        tabCommand = { signal: TabsSignalType.GO_FORWARD, payload: { tabId: targetTabId } };
+      }
+    } else if (call.name === 'reload') {
+      const targetTabId =
+        typeof args.tabId === 'number' && Number.isInteger(args.tabId)
+          ? args.tabId
+          : currentTabId;
+      if (targetTabId === null) {
+        immediateError = 'No active tab available to reload';
+      } else {
+        tabCommand = { signal: TabsSignalType.RELOAD, payload: { tabId: targetTabId } };
+      }
+    } else if (call.name === 'duplicate_tab') {
+      const targetTabId =
+        typeof args.tabId === 'number' && Number.isInteger(args.tabId)
+          ? args.tabId
+          : currentTabId;
+      if (targetTabId === null) {
+        immediateError = 'No active tab available to duplicate';
+      } else {
+        tabCommand = { signal: TabsSignalType.DUPLICATE, payload: { tabId: targetTabId } };
+      }
+    } else if (call.name === 'group_tabs') {
+      const rawIds = Array.isArray(args.tabIds)
+        ? args.tabIds.filter((id): id is number => typeof id === 'number' && Number.isInteger(id))
+        : [];
+      if (rawIds.length === 0) {
+        immediateError = 'Missing tabIds for group_tabs';
+      } else {
+        tabCommand = { signal: TabsSignalType.GROUP, payload: { tabIds: rawIds } };
+      }
+    } else if (call.name === 'open_window') {
+      const rawUrl = typeof args.url === 'string' ? args.url.trim() : '';
+      const url = rawUrl ? normalizeDestinationUrl(rawUrl) : undefined;
+      windowCommand = {
+        signal: WindowsSignalType.CREATE,
+        payload: { ...(url ? { url } : {}), focused: true },
+      };
+    } else if (call.name === 'focus_window') {
+      const targetWindowId = toPositiveInt(args.windowId);
+      if (targetWindowId === null) {
+        immediateError = 'Missing windowId for focus_window';
+      } else {
+        windowCommand = {
+          signal: WindowsSignalType.UPDATE,
+          payload: { windowId: targetWindowId, focused: true },
+        };
+      }
+    } else if (call.name === 'close_window') {
+      const targetWindowId = toPositiveInt(args.windowId);
+      if (targetWindowId === null) {
+        immediateError = 'Missing windowId for close_window';
+      } else {
+        windowCommand = {
+          signal: WindowsSignalType.REMOVE,
+          payload: { windowId: targetWindowId },
+        };
+      }
     } else {
-      this.pulse(TabsSignalType.NAVIGATE, {
-        url: searchUrl,
-        tabId: targetTabId,
-      });
-    }
-  }
-
-  private handleOpen(signal: Signal): void {
-    if (!this.body?.isExploring) {
-      console.warn('[EngineNavigationUca] ⏸️ Apertura bloqueada: el foco se mantiene en Nhiko hasta que el usuario pulse explorar');
-      return;
-    }
-    const parsed = openInputSchema.safeParse(this.extractPayload(signal.value));
-    this.updateDisposition({ status: 'navigating' });
-    this.pulse(TabsSignalType.OPEN, {
-      url: parsed.success ? parsed.data.url : undefined,
-      active: parsed.success ? parsed.data.active : true,
-    });
-  }
-
-  private handleClose(signal: Signal): void {
-    const parsed = closeInputSchema.safeParse(this.extractPayload(signal.value));
-    const targetTabId = parsed.success && parsed.data.tabId !== undefined ? parsed.data.tabId : this.body?.tabId;
-    if (targetTabId !== undefined && targetTabId === this.body?.nhikoTabId) {
-      console.warn('[EngineNavigationUca] 🛡️ Ignorando intento de cerrar la pestaña de Nhiko.');
-      return;
-    }
-    this.pulse(TabsSignalType.CLOSE, {
-      tabId: targetTabId,
-    });
-  }
-
-  private handleSnapshot(signal: Signal): void {
-    const parsed = snapshotInputSchema.safeParse(this.extractPayload(signal.value));
-    const type = parsed.success && parsed.data.type ? parsed.data.type : 'dom';
-    const tabId = parsed.success ? parsed.data.tabId ?? this.body?.tabId : this.body?.tabId;
-
-    if (type === 'visual') {
-      this.pulse(TabsSignalType.CAPTURE, { tabId });
-    } else {
-      this.pulse(TabsSignalType.EXTRACT_DOM, {
-        tabId,
-        maxLength: parsed.success ? parsed.data.maxLength : undefined,
-      });
-      if (type === 'all') {
-        this.pulse(TabsSignalType.CAPTURE, { tabId });
-      }
-    }
-  }
-
-  private handleReload(signal: Signal): void {
-    const parsed = reloadInputSchema.safeParse(this.extractPayload(signal.value));
-    this.updateDisposition({ status: 'loading' });
-    this.pulse(TabsSignalType.RELOAD, {
-      tabId: parsed.success ? parsed.data.tabId : this.body?.tabId,
-      bypassCache: parsed.success ? parsed.data.bypassCache : false,
-    });
-  }
-
-  private handleScroll(signal: Signal): void {
-    const parsed = scrollInputSchema.safeParse(this.extractPayload(signal.value));
-    this.pulse(TabsSignalType.SCROLL, {
-      direction: parsed.success ? parsed.data.direction : 'down',
-      amount: parsed.success ? parsed.data.amount : 500,
-      tabId: parsed.success ? parsed.data.tabId : this.body?.tabId,
-    });
-  }
-
-  private handleFocus(signal: Signal): void {
-    const parsed = focusInputSchema.safeParse(this.extractPayload(signal.value));
-    let tabId = parsed.success && parsed.data.tabId !== undefined ? parsed.data.tabId : undefined;
-    let windowId = parsed.success && parsed.data.windowId !== undefined ? parsed.data.windowId : undefined;
-    const query = parsed.success ? (parsed.data.query || parsed.data.url || parsed.data.title) : undefined;
-
-    if (tabId === undefined && query && this.body?.openTabs) {
-      const q = query.toLowerCase();
-      const match = this.body.openTabs.find(
-        (t) => (t.url && t.url.toLowerCase().includes(q)) || (t.title && t.title.toLowerCase().includes(q))
-      );
-      if (match?.id !== undefined) {
-        tabId = match.id;
-        windowId = match.windowId;
-        console.log(`[EngineNavigationUca] 🎯 Foco resuelto por búsqueda "${query}": tabId=${tabId}, windowId=${windowId}`);
-      }
+      immediateError = `Unsupported navigation tool: ${call.name}`;
     }
 
-    if (tabId === undefined && windowId === undefined) {
-      tabId = this.body?.tabId;
-      windowId = this.body?.windowId;
-    }
-
-    this.pulse(TabsSignalType.FOCUS, { tabId, windowId, query });
-  }
-
-  private handleOpenWindow(signal: Signal): void {
-    if (!this.body?.isExploring) {
-      console.warn('[EngineNavigationUca] ⏸️ Apertura de ventana bloqueada: el foco se mantiene en Nhiko hasta que el usuario pulse explorar');
-      return;
-    }
-    const parsed = openWindowInputSchema.safeParse(this.extractPayload(signal.value));
-    const url = parsed.success && parsed.data.url ? parsed.data.url : undefined;
-    const focused = parsed.success && parsed.data.focused !== undefined ? parsed.data.focused : true;
-    this.pulse(TabsSignalType.OPEN_WINDOW, {
-      url,
-      focused,
-      type: parsed.success ? parsed.data.type : 'normal',
-      width: parsed.success ? parsed.data.width : undefined,
-      height: parsed.success ? parsed.data.height : undefined,
-    });
-  }
-
-  // --- Handlers de Tabs ---
-
-  private handleTabsOpened(signal: Signal): void {
-    const tab = signal.value as { tabId: number; url: string; title?: string; windowId?: number };
-    const prevHistory = this.body?.history ?? [];
-    const history = [...prevHistory, tab.url].slice(-DEFAULT_MAX_HISTORY_LENGTH);
-    this.updateDisposition({
-      tabId: tab.tabId,
-      windowId: tab.windowId ?? this.body?.windowId,
-      currentUrl: tab.url,
-      title: tab.title || '',
-      status: 'loading',
-      history,
-      historyIndex: history.length - 1,
-    });
-    this.pulse(SignalType.NAVIGATED, this.getCurrentState());
-  }
-
-  private handleTabsNavigated(signal: Signal): void {
-    const tab = signal.value as { tabId: number; url: string; title?: string; windowId?: number };
-    const prevHistory = this.body?.history ?? [];
-    const history = [...prevHistory, tab.url].slice(-DEFAULT_MAX_HISTORY_LENGTH);
-    this.updateDisposition({
-      tabId: tab.tabId,
-      windowId: tab.windowId ?? this.body?.windowId,
-      currentUrl: tab.url,
-      title: tab.title || '',
-      status: 'loading',
-      history,
-      historyIndex: history.length - 1,
-    });
-    this.pulse(SignalType.NAVIGATED, this.getCurrentState());
-  }
-
-  private handleTabsCurrent(signal: Signal): void {
-    const tab = signal.value as { tabId: number; url: string; title?: string; windowId?: number };
-    this.updateDisposition({
-      tabId: tab.tabId,
-      windowId: tab.windowId ?? this.body?.windowId,
-      currentUrl: tab.url,
-      title: tab.title || '',
-    });
-    this.pulse(SignalType.CURRENT, this.getCurrentState());
-  }
-
-  private handleTabsUpdated(signal: Signal): void {
-    const tab = signal.value as { tabId: number; url: string; title?: string; status?: string; windowId?: number; active?: boolean };
-    const updatedTabs = this.body?.openTabs?.map((t) =>
-      t.id === tab.tabId
-        ? {
-            ...t,
-            url: tab.url || t.url,
-            title: tab.title || t.title,
-            status: tab.status || t.status,
-            active: tab.active ?? t.active,
-          }
-        : t
-    );
-
-    const isExploring = this.body?.isExploring ?? false;
-    const extensionId = typeof chrome !== 'undefined' && chrome.runtime?.id ? chrome.runtime.id : '';
-    const isNhikoTab =
-      tab.tabId === this.body?.nhikoTabId ||
-      Boolean(tab.url && (tab.url.includes('app/pages/index.html') || (extensionId && tab.url.includes(extensionId))));
-
-    if (!isExploring && isNhikoTab && this.body?.nhikoTabId === undefined) {
+    if (immediateError) {
       this.updateDisposition({
-        nhikoTabId: tab.tabId,
-        nhikoWindowId: tab.windowId,
-        tabId: tab.tabId,
-        windowId: tab.windowId,
-        currentUrl: tab.url || this.body?.currentUrl || '',
-        title: tab.title || this.body?.title || '',
-        ...(updatedTabs ? { openTabs: updatedTabs } : {}),
+        activeCall: null,
+        activeCallStage: 'idle',
+        pendingResultPublish: {
+          callId: call.callId,
+          requestId: call.requestId,
+          name: call.name,
+          ok: false,
+          error: immediateError,
+          tabId: currentTabId,
+          windowId: currentWindowId,
+          timestamp: Date.now(),
+        },
+        resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
       });
-      this.pulse(TabsSignalType.FOCUS, { tabId: tab.tabId, windowId: tab.windowId });
-      return;
+    } else if (tabCommand) {
+      this.updateDisposition({
+        activeCall: call,
+        activeCallStage: 'executing',
+        pendingAssistedCallId: call.callId,
+        pendingAssistedQuery: assistedQuery ?? call.query ?? null,
+        pendingTabCommand: tabCommand,
+        tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
+      });
+    } else if (windowCommand) {
+      this.updateDisposition({
+        activeCall: call,
+        activeCallStage: 'executing',
+        pendingAssistedCallId: call.callId,
+        pendingAssistedQuery: assistedQuery ?? call.query ?? null,
+        pendingWindowCommand: windowCommand,
+        windowCommandId: (this.body?.windowCommandId ?? 0) + 1,
+      });
     }
+  }
 
-    if (tab.status === 'complete') {
-      // Si aún no se ha pulsado explorar y la pestaña no es la de Nhiko, no adoptamos la página externa
-      if (!isExploring && !isNhikoTab) {
-        if (updatedTabs) {
-          this.updateDisposition({ openTabs: updatedTabs });
-          this.syncSession();
-        }
-        return;
-      }
+  private handleTabMutated(signal: Signal): void {
+    const activeCall = this.body?.activeCall;
+    const tab = (signal?.value ?? null) as RawBrowserTab | null;
+    if (activeCall && tab) {
+      const tabId = extractTabId(tab);
+      const windowId = extractTabWindowId(tab) ?? this.body?.currentWindowId ?? null;
+      const url = resolveTabUrl(tab);
+      const title = typeof tab.title === 'string' && tab.title.trim() ? tab.title.trim() : url;
+      const query = this.body?.pendingAssistedQuery ?? extractSearchQueryFromUrl(url);
+      const isNavigable = isNavigableHttpUrl(url);
+
+      const shouldFocusWindow =
+        activeCall.name === 'focus_tab' &&
+        windowId !== null &&
+        windowId !== this.body?.currentWindowId;
 
       this.updateDisposition({
-        windowId: tab.windowId ?? this.body?.windowId,
-        currentUrl: tab.url || this.body?.currentUrl || '',
-        title: tab.title || this.body?.title || '',
-        status: 'ready',
-        ...(updatedTabs ? { openTabs: updatedTabs } : {}),
+        ...(tabId !== null && isNavigable ? { currentTabId: tabId } : {}),
+        ...(windowId !== null && isNavigable ? { currentWindowId: windowId } : {}),
+        pendingAssistedTabId: tabId,
+        activeCall: null,
+        activeCallStage: 'idle',
+        ...(shouldFocusWindow
+          ? {
+              pendingWindowCommand: {
+                signal: WindowsSignalType.UPDATE,
+                payload: { windowId, focused: true },
+              },
+              windowCommandId: (this.body?.windowCommandId ?? 0) + 1,
+            }
+          : {}),
+        pendingResultPublish: {
+          callId: activeCall.callId,
+          requestId: activeCall.requestId,
+          name: activeCall.name,
+          ok: true,
+          tabId,
+          windowId,
+          ...(isNavigable ? { url, title } : {}),
+          query,
+          data: {
+            tabId,
+            windowId,
+            ...(isNavigable ? { url, title } : {}),
+            status: tab.status ?? 'loading',
+          },
+          timestamp: Date.now(),
+        },
+        resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
       });
-      this.pulse(SignalType.LOADED, this.getCurrentState());
-    } else if (updatedTabs) {
-      this.updateDisposition({ openTabs: updatedTabs });
     }
   }
 
-  private handleTabsFocused(signal: Signal): void {
-    const payload = signal.value as { tabId?: number; windowId?: number; focused: boolean };
-    this.updateDisposition({
-      ...(payload.tabId !== undefined ? { tabId: payload.tabId } : {}),
-      ...(payload.windowId !== undefined ? { windowId: payload.windowId } : {}),
-    });
-    this.pulse(SignalType.FOCUSED, payload);
-  }
+  private handleTabGot(signal: Signal): void {
+    const tab = (signal?.value ?? null) as RawBrowserTab | null;
+    const activeCall = this.body?.activeCall;
+    const tabId = extractTabId(tab);
+    const windowId = extractTabWindowId(tab);
+    const url = resolveTabUrl(tab);
+    const title = typeof tab?.title === 'string' && tab.title.trim() ? tab.title.trim() : url;
+    const isNavigable = isNavigableHttpUrl(url);
 
-  private handleTabsWindowOpened(signal: Signal): void {
-    const payload = signal.value as { windowId: number; tabId?: number; url?: string; focused?: boolean; type?: string };
-    const prevWindows = this.body?.managedWindows ?? [];
-    const updatedWindows = [
-      ...prevWindows.filter((w) => w.windowId !== payload.windowId),
-      {
-        windowId: payload.windowId,
-        tabId: payload.tabId,
-        url: payload.url,
-        focused: payload.focused,
-      },
-    ];
-    this.updateDisposition({
-      windowId: payload.windowId,
-      tabId: payload.tabId ?? this.body?.tabId,
-      currentUrl: payload.url || this.body?.currentUrl,
-      managedWindows: updatedWindows,
-    });
-    this.pulse(SignalType.WINDOW_OPENED, payload);
+    if (activeCall && activeCall.name === 'get_active_tab') {
+      this.updateDisposition({
+        ...(tabId !== null && isNavigable ? { currentTabId: tabId } : {}),
+        ...(windowId !== null && isNavigable ? { currentWindowId: windowId } : {}),
+        activeCall: null,
+        activeCallStage: 'idle',
+        pendingResultPublish: {
+          callId: activeCall.callId,
+          requestId: activeCall.requestId,
+          name: activeCall.name,
+          ok: true,
+          tabId: isNavigable ? tabId : null,
+          windowId: isNavigable ? windowId : this.body?.currentWindowId ?? null,
+          ...(isNavigable ? { url, title } : {}),
+          query: isNavigable ? extractSearchQueryFromUrl(url) : null,
+          data: {
+            activeTab: isNavigable
+              ? { id: tabId, windowId, url, title, status: tab?.status ?? 'complete' }
+              : null,
+          },
+          timestamp: Date.now(),
+        },
+        resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
+      });
+    } else if (typeof this.body?.probingTabId === 'number' && tabId === this.body.probingTabId) {
+      const sameAsLast =
+        tabId === this.body?.lastReportedTabId &&
+        url === this.body?.lastReportedUrl &&
+        title === this.body?.lastReportedTitle;
+
+      if (isNavigable && tabId !== null && !sameAsLast) {
+        const query = extractSearchQueryFromUrl(url);
+        this.updateDisposition({
+          probingTabId: null,
+          currentTabId: tabId,
+          ...(windowId !== null ? { currentWindowId: windowId } : {}),
+          lastReportedTabId: tabId,
+          lastReportedUrl: url,
+          lastReportedTitle: title,
+          pendingEventPublish: {
+            kind: 'page-changed',
+            tabId,
+            windowId: windowId ?? this.body?.currentWindowId ?? null,
+            url,
+            title,
+            query,
+            source: 'manual',
+            timestamp: Date.now(),
+          },
+          eventPublishId: (this.body?.eventPublishId ?? 0) + 1,
+        });
+      } else {
+        this.updateDisposition({ probingTabId: null });
+      }
+    }
   }
 
   private handleTabsQueried(signal: Signal): void {
-    const rawTabs = signal.value as Array<{
-      tabId?: number;
-      id?: number;
-      url?: string;
-      title?: string;
-      active?: boolean;
-      windowId?: number;
-      status?: string;
-    }>;
-    if (!Array.isArray(rawTabs)) return;
-
-    const openTabs: NavigationOpenTab[] = rawTabs.map((t) => ({
-      id: t.tabId ?? t.id,
-      windowId: t.windowId,
-      url: t.url,
-      title: t.title,
-      active: t.active,
-      status: t.status,
-    }));
-
-    const extensionId = typeof chrome !== 'undefined' && chrome.runtime?.id ? chrome.runtime.id : '';
-    const nhikoTab = openTabs.find(
-      (t) => Boolean(t.url && (t.url.includes('app/pages/index.html') || (extensionId && t.url.includes(extensionId))))
-    );
-
-    const isExploring = this.body?.isExploring ?? false;
-    const updates: Partial<NavigationBody> = {
-      openTabs,
-      ...(nhikoTab?.id !== undefined ? { nhikoTabId: nhikoTab.id } : {}),
-      ...(nhikoTab?.windowId !== undefined ? { nhikoWindowId: nhikoTab.windowId } : {}),
-    };
-
-    if (!isExploring) {
-      // Al arrancar, el foco DEBE permanecer estrictamente en la página de Nhiko hasta que el usuario pulse explorar
-      if (nhikoTab?.id !== undefined) {
-        updates.tabId = nhikoTab.id;
-        if (nhikoTab.windowId !== undefined) updates.windowId = nhikoTab.windowId;
-        if (nhikoTab.url) updates.currentUrl = nhikoTab.url;
-        if (nhikoTab.title) updates.title = nhikoTab.title;
-
-        console.log(`[EngineNavigationUca] 🎯 Foco asegurado en la página de Nhiko (tabId=${nhikoTab.id}) al inicio`);
-        this.pulse(TabsSignalType.FOCUS, { tabId: nhikoTab.id, windowId: nhikoTab.windowId });
-      }
-    } else {
-      const activeTab = openTabs.find((t) => t.active);
-      if (activeTab && this.body?.tabId === undefined) {
-        if (activeTab.id !== undefined) updates.tabId = activeTab.id;
-        if (activeTab.windowId !== undefined) updates.windowId = activeTab.windowId;
-        if (activeTab.url) updates.currentUrl = activeTab.url;
-        if (activeTab.title) updates.title = activeTab.title;
-      }
-    }
-
-    this.updateDisposition(updates);
-    console.log(
-      `[EngineNavigationUca] 📑 ${openTabs.length} pestañas abiertas detectadas y sincronizadas. Modo explorar: ${isExploring}`
-    );
-    this.syncSession();
-    this.pulse(SignalType.TABS, { tabs: openTabs });
-  }
-
-  private handleGetTabs(_signal?: Signal): void {
-    console.log('[EngineNavigationUca] 📑 Consultando pestañas abiertas en el navegador...');
-    this.pulse(TabsSignalType.QUERY, {});
-  }
-
-  private handleGetWindows(_signal?: Signal): void {
-    console.log('[EngineNavigationUca] 🪟 Consultando ventanas y pestañas abiertas en el navegador...');
-    this.pulse(TabsSignalType.QUERY_WINDOWS, { populate: true });
-  }
-
-  private handleTabsWindowsQueried(signal: Signal): void {
-    const rawPayload = signal.value;
-    const rawWindows = Array.isArray(rawPayload)
-      ? (rawPayload as Array<{
-          id?: number;
-          focused?: boolean;
-          type?: string;
-          state?: string;
-          tabs?: Array<{
-            tabId?: number;
-            id?: number;
-            windowId?: number;
-            url?: string;
-            title?: string;
-            active?: boolean;
-            status?: string;
-          }>;
-        }>)
-      : (rawPayload as {
-          windows?: Array<{
-            id?: number;
-            focused?: boolean;
-            type?: string;
-            state?: string;
-            tabs?: Array<{
-              tabId?: number;
-              id?: number;
-              windowId?: number;
-              url?: string;
-              title?: string;
-              active?: boolean;
-              status?: string;
-            }>;
-          }>;
-        })?.windows;
-    if (!Array.isArray(rawWindows)) return;
-
-    const allTabs: NavigationOpenTab[] = [];
-    const managedWindows: NavigationWindowInfo[] = [];
-
-    for (const win of rawWindows) {
-      if (win.id !== undefined) {
-        const activeTab = win.tabs?.find((t) => t.active);
-        managedWindows.push({
-          windowId: win.id,
-          tabId: activeTab?.tabId ?? activeTab?.id,
-          url: activeTab?.url,
-          title: activeTab?.title,
-          focused: win.focused,
+    const activeCall = this.body?.activeCall;
+    if (activeCall && (activeCall.name === 'get_tabs' || activeCall.name === 'get_active_tab')) {
+      const rawTabs = Array.isArray(signal?.value) ? (signal.value as RawBrowserTab[]) : [];
+      const webTabs = rawTabs
+        .filter((tab) => isNavigableHttpUrl(resolveTabUrl(tab)))
+        .map((tab) => {
+          const url = resolveTabUrl(tab);
+          return {
+            id: extractTabId(tab),
+            windowId: extractTabWindowId(tab),
+            url,
+            title: typeof tab.title === 'string' && tab.title.trim() ? tab.title.trim() : url,
+            active: Boolean(tab.active),
+            index: typeof tab.index === 'number' ? tab.index : 0,
+          };
         });
-      }
-      if (Array.isArray(win.tabs)) {
-        for (const t of win.tabs) {
-          allTabs.push({
-            id: t.tabId ?? t.id,
-            windowId: t.windowId ?? win.id,
-            url: t.url,
-            title: t.title,
-            active: t.active,
-            status: t.status,
-          });
-        }
-      }
-    }
+      const activeWebTab = webTabs.find((t) => t.active) ?? webTabs[0] ?? null;
+      const nextTabId = activeWebTab?.id ?? this.body?.currentTabId ?? null;
+      const nextWindowId = activeWebTab?.windowId ?? this.body?.currentWindowId ?? null;
 
-    const extensionId = typeof chrome !== 'undefined' && chrome.runtime?.id ? chrome.runtime.id : '';
-    const nhikoTab = allTabs.find(
-      (t) => Boolean(t.url && (t.url.includes('app/pages/index.html') || (extensionId && t.url.includes(extensionId))))
-    );
-
-    const isExploring = this.body?.isExploring ?? false;
-    const updates: Partial<NavigationBody> = {
-      openTabs: allTabs,
-      managedWindows,
-      ...(nhikoTab?.id !== undefined ? { nhikoTabId: nhikoTab.id } : {}),
-      ...(nhikoTab?.windowId !== undefined ? { nhikoWindowId: nhikoTab.windowId } : {}),
-    };
-
-    if (!isExploring) {
-      // Al arrancar, el foco DEBE permanecer estrictamente en la página de Nhiko hasta que el usuario pulse explorar
-      if (nhikoTab?.id !== undefined) {
-        updates.tabId = nhikoTab.id;
-        if (nhikoTab.windowId !== undefined) updates.windowId = nhikoTab.windowId;
-        if (nhikoTab.url) updates.currentUrl = nhikoTab.url;
-        if (nhikoTab.title) updates.title = nhikoTab.title;
-
-        console.log(`[EngineNavigationUca] 🎯 Foco asegurado en la página de Nhiko (tabId=${nhikoTab.id}) al inicio`);
-        this.pulse(TabsSignalType.FOCUS, { tabId: nhikoTab.id, windowId: nhikoTab.windowId });
-      }
-    } else {
-      const focusedWin = managedWindows.find((w) => w.focused) ?? managedWindows[0];
-      const activeTab =
-        allTabs.find((t) => t.active && (!focusedWin || t.windowId === focusedWin.windowId)) ??
-        allTabs.find((t) => t.active);
-      if (activeTab && this.body?.tabId === undefined) {
-        if (activeTab.id !== undefined) updates.tabId = activeTab.id;
-        if (activeTab.windowId !== undefined) updates.windowId = activeTab.windowId;
-        if (activeTab.url) updates.currentUrl = activeTab.url;
-        if (activeTab.title) updates.title = activeTab.title;
-      }
-    }
-
-    this.updateDisposition(updates);
-    console.log(
-      `[EngineNavigationUca] 🪟 ${managedWindows.length} ventanas y ${allTabs.length} pestañas detectadas y sincronizadas. Modo explorar: ${isExploring}`
-    );
-    this.syncSession();
-    this.pulse(SignalType.WINDOWS, { windows: managedWindows, tabs: allTabs });
-  }
-
-  private handleTabsClosed(signal: Signal): void {
-    const payload = signal.value as { tabId: number };
-    const remainingTabs = this.body?.openTabs?.filter((t) => t.id !== payload.tabId);
-    if (this.body?.tabId === payload.tabId) {
       this.updateDisposition({
-        tabId: undefined,
-        status: 'idle',
-        ...(remainingTabs ? { openTabs: remainingTabs } : {}),
+        ...(activeWebTab?.id ? { currentTabId: activeWebTab.id } : {}),
+        ...(activeWebTab?.windowId ? { currentWindowId: activeWebTab.windowId } : {}),
+        activeCall: null,
+        activeCallStage: 'idle',
+        pendingResultPublish: {
+          callId: activeCall.callId,
+          requestId: activeCall.requestId,
+          name: activeCall.name,
+          ok: true,
+          tabId: nextTabId,
+          windowId: nextWindowId,
+          ...(activeWebTab ? { url: activeWebTab.url, title: activeWebTab.title } : {}),
+          data:
+            activeCall.name === 'get_active_tab'
+              ? { activeTab: activeWebTab }
+              : { tabs: webTabs, count: webTabs.length },
+          timestamp: Date.now(),
+        },
+        resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
       });
-      this.pulse(SignalType.CLOSED, this.getCurrentState());
-    } else if (remainingTabs) {
-      this.updateDisposition({ openTabs: remainingTabs });
     }
-    this.syncSession();
   }
 
-  private handleTabsCaptured(signal: Signal): void {
-    const payload = signal.value as { tabId?: number; dataUrl: string; format: string };
-    const result: NavigationSnapshotResult = {
-      tabId: payload.tabId ?? this.body?.tabId,
-      url: this.body?.currentUrl ?? '',
-      title: this.body?.title ?? '',
-      visual: {
-        dataUrl: payload.dataUrl,
-        format: payload.format,
-      },
-      dom: this.body?.lastSnapshot?.dom,
-    };
-    this.updateDisposition({ lastSnapshot: result });
-    this.pulse(SignalType.SNAPSHOT_RESULT, result);
-  }
+  private handleSimpleTabActionCompleted(signal: Signal): void {
+    const activeCall = this.body?.activeCall;
+    if (activeCall) {
+      const isCloseTab = activeCall.name === 'close_tab';
+      const isPageReloadOrHistory =
+        activeCall.name === 'back' ||
+        activeCall.name === 'forward' ||
+        activeCall.name === 'reload';
+      const explicitTabId = toPositiveInt(activeCall.args.tabId);
+      const closedTabId = isCloseTab ? explicitTabId ?? this.body?.currentTabId ?? null : null;
+      const clearingCurrent =
+        closedTabId !== null && closedTabId === this.body?.currentTabId;
+      const targetTabId = !isCloseTab
+        ? explicitTabId ?? this.body?.currentTabId ?? null
+        : null;
+      const valueObj =
+        signal?.value && typeof signal.value === 'object'
+          ? (signal.value as Record<string, unknown>)
+          : {};
 
-  private handleTabsDomExtracted(signal: Signal): void {
-    const payload = signal.value as {
-      tabId: number;
-      url: string;
-      title: string;
-      text: string;
-      links: Array<{ text: string; href: string }>;
-      headings: string[];
-    };
-    const result: NavigationSnapshotResult = {
-      tabId: payload.tabId,
-      url: payload.url,
-      title: payload.title,
-      dom: {
-        text: payload.text,
-        links: payload.links,
-        headings: payload.headings,
-      },
-      visual: this.body?.lastSnapshot?.visual,
-    };
-    this.updateDisposition({
-      currentUrl: payload.url,
-      title: payload.title,
-      lastSnapshot: result,
-    });
-    this.pulse(SignalType.SNAPSHOT_RESULT, result);
+      this.updateDisposition({
+        ...(clearingCurrent
+          ? {
+              currentTabId: null,
+              lastReportedTabId: null,
+              lastReportedUrl: null,
+              lastReportedTitle: null,
+            }
+          : targetTabId !== null
+            ? {
+                currentTabId: targetTabId,
+                ...(isPageReloadOrHistory ? { pendingAssistedTabId: targetTabId } : {}),
+              }
+            : {}),
+        activeCall: null,
+        activeCallStage: 'idle',
+        pendingResultPublish: {
+          callId: activeCall.callId,
+          requestId: activeCall.requestId,
+          name: activeCall.name,
+          ok: true,
+          tabId: clearingCurrent ? null : targetTabId,
+          windowId: this.body?.currentWindowId ?? null,
+          data: valueObj,
+          timestamp: Date.now(),
+        },
+        resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
+      });
+    }
   }
 
   private handleTabsError(signal: Signal): void {
-    const err = signal.value as { operation: string; message: string };
-    this.updateDisposition({ status: 'error' });
-    this.pulse(SignalType.ERROR, err);
-  }
+    const err = signal?.value as { operation?: string; message?: string } | undefined;
+    const message = err?.message ?? 'Chrome tabs operation failed';
+    const activeCall = this.body?.activeCall;
 
-  private resolveGeolocation(): NavigationGeolocation | undefined {
-    if (this.body?.geolocation) {
-      return this.body.geolocation;
-    }
-    try {
-      const tz =
-        typeof Intl !== 'undefined'
-          ? Intl.DateTimeFormat().resolvedOptions().timeZone
-          : undefined;
-      const lang = typeof navigator !== 'undefined' ? navigator.language : undefined;
-      if (tz) {
-        const parts = tz.split('/');
-        const region = parts.length > 1 ? parts[1].replace(/_/g, ' ') : parts[0];
-        const isSpain =
-          lang?.toLowerCase().startsWith('es') ||
-          tz.startsWith('Europe/Madrid') ||
-          tz.startsWith('Atlantic/Canary');
-        return {
-          region,
-          timezone: tz,
-          country: isSpain ? 'España' : undefined,
-          source: 'browser-locale',
-        };
+    if (typeof this.body?.probingTabId === 'number' && !activeCall) {
+      this.updateDisposition({ probingTabId: null });
+    } else if (activeCall) {
+      const shouldFallbackCreate =
+        this.body?.activeCallStage === 'executing' &&
+        (activeCall.name === 'search' || activeCall.name === 'navigate') &&
+        this.body?.pendingTabCommand?.signal === TabsSignalType.UPDATE;
+      const shouldRetryCreateWithoutWindowId =
+        this.body?.activeCallStage === 'executing' &&
+        this.body?.pendingTabCommand?.signal === TabsSignalType.CREATE &&
+        this.body?.pendingTabCommand?.payload?.windowId !== undefined;
+
+      if (shouldFallbackCreate) {
+        const fallbackUrl =
+          activeCall.name === 'search'
+            ? buildSearchUrlFromQuery(String(activeCall.args.query ?? ''))
+            : normalizeDestinationUrl(String(activeCall.args.url ?? ''));
+
+        if (fallbackUrl) {
+          this.updateDisposition({
+            currentTabId: null,
+            activeCallStage: 'fallback-create',
+            pendingTabCommand: {
+              signal: TabsSignalType.CREATE,
+              payload: {
+                url: fallbackUrl,
+                active: true,
+                ...(typeof this.body?.currentWindowId === 'number'
+                  ? { windowId: this.body.currentWindowId }
+                  : {}),
+              },
+            },
+            tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
+          });
+        } else {
+          this.updateDisposition({
+            activeCall: null,
+            activeCallStage: 'idle',
+            pendingResultPublish: {
+              callId: activeCall.callId,
+              requestId: activeCall.requestId,
+              name: activeCall.name,
+              ok: false,
+              error: message,
+              tabId: this.body?.currentTabId ?? null,
+              windowId: this.body?.currentWindowId ?? null,
+              timestamp: Date.now(),
+            },
+            resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
+          });
+        }
+      } else if (shouldRetryCreateWithoutWindowId && this.body?.pendingTabCommand) {
+        const { windowId: _staleWindowId, ...payloadWithoutWindowId } =
+          this.body.pendingTabCommand.payload;
+        this.updateDisposition({
+          currentWindowId: null,
+          activeCallStage: 'fallback-create',
+          pendingTabCommand: {
+            signal: TabsSignalType.CREATE,
+            payload: payloadWithoutWindowId,
+          },
+          tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
+        });
+      } else {
+        this.updateDisposition({
+          activeCall: null,
+          activeCallStage: 'idle',
+          pendingResultPublish: {
+            callId: activeCall.callId,
+            requestId: activeCall.requestId,
+            name: activeCall.name,
+            ok: false,
+            error: message,
+            tabId: this.body?.currentTabId ?? null,
+            windowId: this.body?.currentWindowId ?? null,
+            timestamp: Date.now(),
+          },
+          resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
+        });
       }
-    } catch {
-      // Ignorar si el entorno no dispone de Intl
     }
-    return undefined;
   }
 
-  // --- Handlers de LLM ---
-
-  public getNavigationSession(): NavigationSession {
-    return {
-      sessionId: `nav_${this.body?.tabId ?? 'main'}`,
-      currentUrl: this.body?.currentUrl ?? '',
-      title: this.body?.title ?? '',
-      urlsVisited: this.body?.history ?? [],
-      status: this.body?.status,
-      tabId: this.body?.tabId,
-      windowId: this.body?.windowId,
-      lastSnapshot: this.body?.lastSnapshot,
-      geolocation: this.resolveGeolocation(),
-      managedWindows: this.body?.managedWindows,
-      openTabs: this.body?.openTabs,
-      isExploring: this.body?.isExploring ?? false,
+  private handleTabOnUpdated(signal: Signal): void {
+    const raw = (signal?.value ?? {}) as {
+      tabId?: number;
+      changeInfo?: { status?: string; url?: string; title?: string };
+      tab?: RawBrowserTab;
     };
-  }
+    const tab = raw.tab;
+    const tabId = toPositiveInt(raw.tabId) ?? extractTabId(tab);
+    const windowId = extractTabWindowId(tab) ?? this.body?.currentWindowId ?? null;
+    const url = resolveTabUrl(tab);
+    const title = typeof tab?.title === 'string' && tab.title.trim() ? tab.title.trim() : url;
+    const isSettled =
+      raw.changeInfo?.status === 'complete' ||
+      (Boolean(raw.changeInfo?.url) && tab?.status === 'complete');
+    const isRelevantTab =
+      tabId !== null &&
+      (tabId === this.body?.pendingAssistedTabId ||
+        tabId === this.body?.currentTabId ||
+        Boolean(tab?.active));
 
-  private syncSession(): void {
-    const session = this.getNavigationSession();
-    const sessionKey = `${session.tabId ?? ''}:${session.currentUrl}:${session.status ?? ''}:${session.isExploring ?? false}:${session.openTabs?.length ?? 0}:${session.title ?? ''}`;
-    if (sessionKey === this.body?.lastSyncedSessionKey) {
-      return;
-    }
-    this.updateDisposition({ lastSyncedSessionKey: sessionKey });
-    this.pulse(SignalType.SESSION, session);
-    this.pulse(CommunicationSignalType.SET, {
-      event: SignalType.SESSION,
-      value: session,
-    });
-  }
-
-  @onDispositionChanged<string>('currentUrl')
-  private onNavigationCurrentUrlChanged(currentUrl: string): void {
-    if (!currentUrl) return;
-    this.syncSession();
-  }
-
-  @onDispositionChanged<NavigationStatus>('status')
-  private onNavigationStatusChanged(): void {
-    this.syncSession();
-  }
-
-  @onStorageChanged<{ exploring?: boolean }>('navigation.exploring')
-  private handleExploringStorageChanged(signal: Signal<any>): void {
-    const payload = signal.value as { exploring?: boolean } | undefined;
-    console.log('[EngineNavigationUca] 🌟 navigation.exploring recibido desde Communication:', payload);
-    if (payload?.exploring) {
-      this.updateDisposition({ isExploring: true });
-      this.syncSession();
-    }
-  }
-
-  private handleExploringEvent(signal: Signal): void {
-    const payload = signal.value as { exploring?: boolean } | undefined;
-    console.log('[EngineNavigationUca] 🌟 navigation.exploring recibido por señal directa:', payload);
-    if (payload?.exploring !== false) {
-      this.updateDisposition({ isExploring: true });
-      this.syncSession();
-    }
-  }
-
-  @onStorageChanged<{ tool?: string; arguments?: Record<string, unknown>; callId?: string }>('assistant.call')
-  private handleAssistantCallStorageChanged(signal: Signal<any>): void {
-    console.log('[EngineNavigationUca] 🚀 assistant.call recibido directamente desde Communication:', signal.value);
-    this.handleAssistantCall(signal);
-  }
-
-  private handleCommunicationChanged(signal: Signal): void {
-    this.handleAssistantCallStorageChanged(signal);
-    this.handleExploringStorageChanged(signal);
-  }
-
-  private handleAssistantCall(signal: Signal): void {
-    const payload = signal.value as { tool?: string; arguments?: Record<string, unknown> } | undefined;
-    if (!payload?.tool) return;
-
-    if (!this.body?.isExploring) {
-      console.warn(
-        `[EngineNavigationUca] ⏸️ Ignorando comando "${payload.tool}" de Assistant: el foco se mantiene en Nhiko hasta que el usuario haga clic en explorar.`
+    if (tabId !== null && isSettled && isRelevantTab && isNavigableHttpUrl(url)) {
+      const assistedCallId =
+        tabId === this.body?.pendingAssistedTabId ? this.body?.pendingAssistedCallId : null;
+      const isCancelledAssisted = Boolean(
+        assistedCallId && (this.body?.cancelledCallIds ?? []).includes(assistedCallId),
       );
-      return;
+      const sameAsLast =
+        tabId === this.body?.lastReportedTabId &&
+        url === this.body?.lastReportedUrl &&
+        title === this.body?.lastReportedTitle;
+
+      if (!isCancelledAssisted && !sameAsLast) {
+        const isAssisted = Boolean(assistedCallId);
+        const query = isAssisted
+          ? (this.body?.pendingAssistedQuery ?? extractSearchQueryFromUrl(url))
+          : extractSearchQueryFromUrl(url);
+
+        this.updateDisposition({
+          currentTabId: tabId,
+          ...(windowId !== null ? { currentWindowId: windowId } : {}),
+          ...(isAssisted
+            ? {
+                pendingAssistedTabId: null,
+                pendingAssistedCallId: null,
+                pendingAssistedQuery: null,
+              }
+            : {}),
+          lastReportedTabId: tabId,
+          lastReportedUrl: url,
+          lastReportedTitle: title,
+          pendingEventPublish: {
+            kind: 'page-changed',
+            tabId,
+            windowId,
+            url,
+            title,
+            query,
+            source: isAssisted ? 'assisted' : 'manual',
+            ...(assistedCallId ? { assistedCallId } : {}),
+            timestamp: Date.now(),
+          },
+          eventPublishId: (this.body?.eventPublishId ?? 0) + 1,
+        });
+      }
     }
+  }
 
-    const tool = payload.tool;
-    const params = payload.arguments ?? {};
-    console.log(`[EngineNavigationUca] 🧭 Ejecutando llamada de herramienta "${tool}":`, params);
-
-    if (
-      tool === 'open_tab' ||
-      tool === 'new_tab' ||
-      tool === 'open' ||
-      params.newTab === true
-    ) {
-      let url = (params.url || params.targetUrl || params.link || params.site || params.website || params.query) as string;
-      if (url) {
-        const lowerUrl = url.toLowerCase().trim();
-        if (!url.startsWith('http://') && !url.startsWith('https://')) {
-          if (lowerUrl === 'fotocasa' || lowerUrl.startsWith('fotocasa.')) {
-            url = 'https://www.fotocasa.es';
-          } else if (lowerUrl === 'idealista' || lowerUrl.startsWith('idealista.')) {
-            url = 'https://www.idealista.com';
-          } else if (lowerUrl === 'habitaclia' || lowerUrl.startsWith('habitaclia.')) {
-            url = 'https://www.habitaclia.com';
-          } else if (lowerUrl.includes('.') && !lowerUrl.includes(' ')) {
-            url = `https://${url}`;
-          } else {
-            const engineUrl = this.body?.searchEngine || DEFAULT_SEARCH_ENGINE_URL;
-            url = `${engineUrl}${encodeURIComponent(url)}`;
-          }
-        }
-        this.handleOpen({ ...signal, value: { url, active: true } });
-      } else {
-        this.handleOpen({ ...signal, value: { url: undefined, active: true } });
-      }
-    } else if (
-      tool === 'navigate' ||
-      tool === 'open_url' ||
-      tool === 'open_website' ||
-      tool === 'open_site' ||
-      tool === 'open_page' ||
-      tool === 'browse' ||
-      tool === 'portal'
-    ) {
-      let url = (params.url || params.targetUrl || params.link || params.site || params.website || params.query) as string;
-      if (url) {
-        const lowerUrl = url.toLowerCase().trim();
-        if (!url.startsWith('http://') && !url.startsWith('https://')) {
-          if (lowerUrl === 'fotocasa' || lowerUrl.startsWith('fotocasa.')) {
-            url = 'https://www.fotocasa.es';
-          } else if (lowerUrl === 'idealista' || lowerUrl.startsWith('idealista.')) {
-            url = 'https://www.idealista.com';
-          } else if (lowerUrl === 'habitaclia' || lowerUrl.startsWith('habitaclia.')) {
-            url = 'https://www.habitaclia.com';
-          } else if (lowerUrl.includes('.') && !lowerUrl.includes(' ')) {
-            url = `https://${url}`;
-          } else {
-            // Si el valor no es una URL reconocible sino términos de búsqueda, redirigir a search
-            this.handleSearch({ ...signal, value: { query: url } });
-            return;
-          }
-        }
-        this.handleNavigate({ ...signal, value: { url, newTab: params.newTab } });
-      } else {
-        this.handleOpen({ ...signal, value: { url: undefined } });
-      }
-    } else if (
-      tool === 'search' ||
-      tool === 'search_google' ||
-      tool === 'search_details' ||
-      tool === 'search_properties' ||
-      tool === 'search_portal' ||
-      tool === 'find'
-    ) {
-      const query = (params.query || params.terms || params.q || params.search || params.details || params.location || '') as string;
-      if (query) {
-        this.handleSearch({ ...signal, value: { query } });
-      } else if (params.url || params.targetUrl || params.link || params.site) {
-        let url = (params.url || params.targetUrl || params.link || params.site) as string;
-        if (!url.startsWith('http://') && !url.startsWith('https://')) {
-          url = `https://${url}`;
-        }
-        this.handleNavigate({ ...signal, value: { url } });
-      }
-    } else if (tool === 'filter_properties' || tool === 'filter') {
-      const parts: string[] = [];
-      if (params.location) parts.push(String(params.location));
-      if (params.minRooms) parts.push(`${params.minRooms} habitaciones`);
-      if (params.maxPrice) parts.push(`hasta ${params.maxPrice} euros`);
-      const query = parts.length > 0 ? `pisos ${parts.join(' ')}` : 'pisos venta';
-      this.handleSearch({ ...signal, value: { query } });
-    } else if (tool === 'snapshot') {
-      this.handleSnapshot({
-        ...signal,
-        value: { type: (params.type as 'dom' | 'visual' | 'all') || 'dom' },
+  private handleTabOnActivated(signal: Signal): void {
+    const raw = (signal?.value ?? {}) as { tabId?: number; windowId?: number };
+    const tabId = typeof raw.tabId === 'number' && Number.isInteger(raw.tabId) ? raw.tabId : null;
+    if (tabId !== null && !this.body?.activeCall && tabId !== this.body?.currentTabId) {
+      this.updateDisposition({
+        probingTabId: tabId,
+        pendingTabCommand: { signal: TabsSignalType.GET, payload: { tabId } },
+        tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
       });
-    } else if (tool === 'scroll') {
-      this.handleScroll({
-        ...signal,
-        value: {
-          direction: (params.direction as 'up' | 'down') || 'down',
-          amount: (params.amount as number) || 500,
+    }
+  }
+
+  private handleTabOnRemoved(signal: Signal): void {
+    const raw = (signal?.value ?? {}) as { tabId?: number };
+    const tabId = typeof raw.tabId === 'number' && Number.isInteger(raw.tabId) ? raw.tabId : null;
+    if (tabId !== null && tabId === this.body?.currentTabId) {
+      this.updateDisposition({
+        currentTabId: null,
+        ...(tabId === this.body?.pendingAssistedTabId
+          ? {
+              pendingAssistedTabId: null,
+              pendingAssistedCallId: null,
+              pendingAssistedQuery: null,
+            }
+          : {}),
+        lastReportedTabId: null,
+        lastReportedUrl: null,
+        lastReportedTitle: null,
+        pendingEventPublish: {
+          kind: 'tab-removed',
+          tabId: null,
+          windowId: this.body?.currentWindowId ?? null,
+          source: 'manual',
+          timestamp: Date.now(),
         },
+        eventPublishId: (this.body?.eventPublishId ?? 0) + 1,
       });
-    } else if (tool === 'back' || tool === 'go_back') {
-      this.handleBack(signal);
-    } else if (tool === 'reload') {
-      this.handleReload(signal);
-    } else if (tool === 'close_tab' || tool === 'close') {
-      let targetTabId = typeof params.tabId === 'number' ? params.tabId : undefined;
-      if (targetTabId === undefined) {
-        targetTabId = this.body?.tabId;
-      }
-      if (targetTabId !== undefined) {
-        if (targetTabId === this.body?.nhikoTabId) {
-          console.warn('[EngineNavigationUca] 🛡️ Ignorando intento de cerrar la pestaña de Nhiko.');
-          return;
-        }
-        this.handleClose({ ...signal, value: { tabId: targetTabId } });
-      } else {
-        this.handleClose(signal);
-      }
-    } else if (
-      tool === 'close_tabs' ||
-      tool === 'close_all_tabs' ||
-      tool === 'close_all'
-    ) {
-      console.log('[EngineNavigationUca] 🧹 Cerrando todas las pestañas externas...');
-      const openTabs = this.body?.openTabs ?? [];
-      const nhikoTabId = this.body?.nhikoTabId;
-      const tabsToClose = openTabs.filter((t) => t.id !== undefined && t.id !== nhikoTabId);
-
-      if (tabsToClose.length > 0) {
-        for (const t of tabsToClose) {
-          if (t.id !== undefined) {
-            this.pulse(TabsSignalType.CLOSE, { tabId: t.id });
-          }
-        }
-      } else if (this.body?.tabId && this.body.tabId !== nhikoTabId) {
-        this.handleClose({ ...signal, value: { tabId: this.body.tabId } });
-      }
-    } else if (
-      tool === 'get_tabs' ||
-      tool === 'list_tabs' ||
-      tool === 'query_tabs' ||
-      tool === 'tabs' ||
-      tool === 'open_tabs'
-    ) {
-      this.handleGetTabs(signal);
-    } else if (
-      tool === 'get_windows' ||
-      tool === 'list_windows' ||
-      tool === 'query_windows' ||
-      tool === 'windows'
-    ) {
-      this.handleGetWindows(signal);
-    } else if (tool === 'focus' || tool === 'focus_tab' || tool === 'focus_window') {
-      const tabId = typeof params.tabId === 'number' ? params.tabId : undefined;
-      const windowId = typeof params.windowId === 'number' ? params.windowId : undefined;
-      const query = (params.query || params.url || params.targetUrl || params.name || params.site || params.portal || params.terms || '') as string;
-      this.handleFocus({ ...signal, value: { tabId, windowId, query } });
-    } else if (tool === 'open_window' || tool === 'new_window') {
-      let url = (params.url || params.targetUrl || params.link || params.site) as string;
-      if (url && !url.startsWith('http://') && !url.startsWith('https://')) {
-        url = `https://${url}`;
-      }
-      this.handleOpenWindow({ ...signal, value: { url, focused: params.focused ?? true } });
     }
   }
 
-  private getCurrentState() {
-    return {
-      url: this.body?.currentUrl ?? '',
-      title: this.body?.title ?? '',
-      tabId: this.body?.tabId,
-      windowId: this.body?.windowId,
-      status: this.body?.status ?? 'idle',
-      history: this.body?.history ?? [],
-    };
+  private handleWindowGot(signal: Signal): void {
+    const win = (signal?.value ?? null) as RawBrowserWindow | null;
+    const windowId = extractBrowserWindowId(win);
+    if (typeof this.body?.probingWindowId === 'number' && windowId === this.body.probingWindowId) {
+      const isNormal = !win?.type || win.type === 'normal';
+      const webTabs = (win?.tabs ?? []).filter((t) => isNavigableHttpUrl(resolveTabUrl(t)));
+      const activeWebTab = webTabs.find((t) => t.active) ?? null;
+      const activeTabId = extractTabId(activeWebTab);
+      this.updateDisposition({
+        probingWindowId: null,
+        ...(isNormal && windowId !== null ? { currentWindowId: windowId } : {}),
+        ...(isNormal && activeTabId !== null ? { currentTabId: activeTabId } : {}),
+      });
+    }
   }
 
-  private fail(operation: string, error: unknown): void {
-    this.updateDisposition({ status: 'error' });
-    this.pulse(SignalType.ERROR, {
-      operation,
-      message: error instanceof Error ? error.message : String(error),
-    });
+  private handleWindowSingleResult(signal: Signal): void {
+    const activeCall = this.body?.activeCall;
+    const win = (signal?.value ?? null) as RawBrowserWindow | null;
+    if (activeCall) {
+      const windowId = extractBrowserWindowId(win);
+      const isNormal = !win?.type || win.type === 'normal';
+      const webTabs = (win?.tabs ?? []).filter((t) => isNavigableHttpUrl(resolveTabUrl(t)));
+      const activeWebTab = webTabs.find((t) => t.active) ?? webTabs[0];
+      const activeWebTabId = extractTabId(activeWebTab);
+      const tabId = activeWebTabId ?? this.body?.currentTabId ?? null;
+
+      this.updateDisposition({
+        ...(isNormal && windowId !== null ? { currentWindowId: windowId } : {}),
+        ...(isNormal && activeWebTabId !== null ? { currentTabId: activeWebTabId } : {}),
+        activeCall: null,
+        activeCallStage: 'idle',
+        pendingResultPublish: {
+          callId: activeCall.callId,
+          requestId: activeCall.requestId,
+          name: activeCall.name,
+          ok: true,
+          tabId,
+          windowId: isNormal ? windowId : this.body?.currentWindowId ?? null,
+          data: {
+            window: win
+              ? {
+                  id: windowId,
+                  type: win.type ?? 'normal',
+                  focused: Boolean(win.focused),
+                  state: win.state ?? 'normal',
+                  tabCount: (win.tabs ?? []).filter((t) => isNavigableHttpUrl(resolveTabUrl(t))).length,
+                }
+              : null,
+          },
+          timestamp: Date.now(),
+        },
+        resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
+      });
+    }
+  }
+
+  private handleWindowsAllResult(signal: Signal): void {
+    const activeCall = this.body?.activeCall;
+    if (activeCall && activeCall.name === 'get_windows') {
+      const rawWindows = Array.isArray(signal?.value) ? (signal.value as RawBrowserWindow[]) : [];
+      const normalWindows = rawWindows
+        .filter((win) => !win.type || win.type === 'normal')
+        .map((win) => {
+          const webTabs = (win.tabs ?? []).filter((t) => isNavigableHttpUrl(resolveTabUrl(t)));
+          const activeTab = webTabs.find((t) => t.active) ?? webTabs[0];
+          return {
+            id: extractBrowserWindowId(win),
+            focused: Boolean(win.focused),
+            state: win.state ?? 'normal',
+            tabCount: webTabs.length,
+            activeTab: activeTab
+              ? {
+                  id: extractTabId(activeTab),
+                  url: resolveTabUrl(activeTab),
+                  title: activeTab.title ?? resolveTabUrl(activeTab),
+                }
+              : null,
+          };
+        });
+      const focusedWindow = normalWindows.find((w) => w.focused) ?? normalWindows[0] ?? null;
+
+      this.updateDisposition({
+        ...(focusedWindow?.id ? { currentWindowId: focusedWindow.id } : {}),
+        activeCall: null,
+        activeCallStage: 'idle',
+        pendingResultPublish: {
+          callId: activeCall.callId,
+          requestId: activeCall.requestId,
+          name: activeCall.name,
+          ok: true,
+          tabId: focusedWindow?.activeTab?.id ?? this.body?.currentTabId ?? null,
+          windowId: focusedWindow?.id ?? this.body?.currentWindowId ?? null,
+          data: { windows: normalWindows, count: normalWindows.length },
+          timestamp: Date.now(),
+        },
+        resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
+      });
+    } else if (
+      activeCall &&
+      activeCall.name === NAVIGATION_INTERNAL_CALL_NAMES.RESET_EXPLORE_CONTEXT
+    ) {
+      const rawWindows = Array.isArray(signal?.value) ? (signal.value as RawBrowserWindow[]) : [];
+      const normalWindows = rawWindows.filter((win) => !win.type || win.type === 'normal');
+      const isExtTab = (tab: RawBrowserTab): boolean =>
+        (tab.url ?? tab.pendingUrl ?? '').startsWith('chrome-extension://');
+      const activeExtWin = normalWindows.find((win) =>
+        (win.tabs ?? []).some((t) => Boolean(t.active) && isExtTab(t)),
+      );
+      const anyExtWin = normalWindows.find((win) => (win.tabs ?? []).some((t) => isExtTab(t)));
+      const focusedWin = normalWindows.find((win) => Boolean(win.focused)) ?? normalWindows[0] ?? null;
+      const anchorWindowId = extractBrowserWindowId(activeExtWin ?? anyExtWin ?? focusedWin);
+
+      this.updateDisposition({
+        currentTabId: null,
+        currentWindowId: anchorWindowId,
+        activeCall: null,
+        activeCallStage: 'idle',
+        pendingEventPublish: {
+          kind: 'window-focused',
+          tabId: null,
+          windowId: anchorWindowId,
+          source: 'assisted',
+          timestamp: Date.now(),
+        },
+        eventPublishId: (this.body?.eventPublishId ?? 0) + 1,
+      });
+    }
+  }
+
+  private handleWindowRemovedResult(_signal: Signal): void {
+    const activeCall = this.body?.activeCall;
+    if (activeCall) {
+      const closedWindowId = toPositiveInt(activeCall.args.windowId);
+      const clearingCurrent =
+        closedWindowId !== null && closedWindowId === this.body?.currentWindowId;
+
+      this.updateDisposition({
+        ...(clearingCurrent ? { currentWindowId: null, currentTabId: null } : {}),
+        activeCall: null,
+        activeCallStage: 'idle',
+        pendingResultPublish: {
+          callId: activeCall.callId,
+          requestId: activeCall.requestId,
+          name: activeCall.name,
+          ok: true,
+          tabId: clearingCurrent ? null : this.body?.currentTabId ?? null,
+          windowId: clearingCurrent ? null : this.body?.currentWindowId ?? null,
+          data: { closedWindowId },
+          timestamp: Date.now(),
+        },
+        resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
+      });
+    }
+  }
+
+  private handleWindowsError(signal: Signal): void {
+    const err = signal?.value as { message?: string } | undefined;
+    const message = err?.message ?? 'Chrome windows operation failed';
+    const activeCall = this.body?.activeCall;
+
+    if (typeof this.body?.probingWindowId === 'number' && !activeCall) {
+      this.updateDisposition({ probingWindowId: null });
+    } else if (activeCall) {
+      this.updateDisposition({
+        activeCall: null,
+        activeCallStage: 'idle',
+        pendingResultPublish: {
+          callId: activeCall.callId,
+          requestId: activeCall.requestId,
+          name: activeCall.name,
+          ok: false,
+          error: message,
+          tabId: this.body?.currentTabId ?? null,
+          windowId: this.body?.currentWindowId ?? null,
+          timestamp: Date.now(),
+        },
+        resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
+      });
+    }
+  }
+
+  private handleWindowOnFocusChanged(signal: Signal): void {
+    const raw = (signal?.value ?? {}) as { windowId?: number };
+    const windowId = toPositiveInt(raw.windowId);
+    if (windowId !== null && !this.body?.activeCall && windowId !== this.body?.currentWindowId) {
+      this.updateDisposition({
+        probingWindowId: windowId,
+        pendingWindowCommand: {
+          signal: WindowsSignalType.GET,
+          payload: { windowId, populate: true },
+        },
+        windowCommandId: (this.body?.windowCommandId ?? 0) + 1,
+      });
+    }
+  }
+
+  private handleWindowOnRemoved(signal: Signal): void {
+    const raw = (signal?.value ?? {}) as { windowId?: number };
+    const windowId = toPositiveInt(raw.windowId);
+    if (windowId !== null && windowId === this.body?.currentWindowId) {
+      this.updateDisposition({
+        currentWindowId: null,
+        currentTabId: null,
+        lastReportedTabId: null,
+        lastReportedUrl: null,
+        lastReportedTitle: null,
+        pendingEventPublish: {
+          kind: 'window-removed',
+          tabId: null,
+          windowId: null,
+          source: 'manual',
+          timestamp: Date.now(),
+        },
+        eventPublishId: (this.body?.eventPublishId ?? 0) + 1,
+      });
+    }
+  }
+
+  @onDispositionChanged<number>('tabCommandId')
+  private onTabCommandIdChanged(commandId?: number): void {
+    const command = this.body?.pendingTabCommand;
+    if (commandId && command) {
+      this.pulse(command.signal, command.payload);
+    }
+  }
+
+  @onDispositionChanged<number>('windowCommandId')
+  private onWindowCommandIdChanged(commandId?: number): void {
+    const command = this.body?.pendingWindowCommand;
+    if (commandId && command) {
+      this.pulse(command.signal, command.payload);
+    }
+  }
+
+  @onDispositionChanged<number>('resultPublishId')
+  private onResultPublishIdChanged(publishId?: number): void {
+    const result = this.body?.pendingResultPublish;
+    if (publishId && result) {
+      this.pulse(CommunicationSignalType.SET, {
+        event: NAVIGATION_STORAGE_EVENTS.RESULT,
+        value: result,
+      });
+    }
+  }
+
+  @onDispositionChanged<number>('eventPublishId')
+  private onEventPublishIdChanged(publishId?: number): void {
+    const event = this.body?.pendingEventPublish;
+    if (publishId && event) {
+      this.pulse(CommunicationSignalType.SET, {
+        event: NAVIGATION_STORAGE_EVENTS.EVENT,
+        value: event,
+      });
+    }
   }
 }
 
-export { SignalType, DataType } from '../types.mjs';
+export default EngineNavigationUca;

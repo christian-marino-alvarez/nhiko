@@ -1,9 +1,130 @@
 import { z } from 'zod';
-import { ALL_ASSISTANT_STATUSES } from './constants.mjs';
+import {
+  sessionActiveContextSchema,
+  sessionStateNameSchema,
+  sessionTurnSchema as assistantTurnSchema,
+} from '@nhiko/capability-session-memory/schema';
+import { formatZodSchemaDescriptionsForPrompt } from '@nhiko/uca-llm/schema';
+import {
+  ALL_ASSISTANT_STATUSES,
+} from './constants.mjs';
+
+export { assistantTurnSchema, sessionActiveContextSchema, sessionStateNameSchema };
 
 export const assistantStatusSchema = z.enum(
   ALL_ASSISTANT_STATUSES as [string, ...string[]],
 );
+
+export const assistantSetupResponseSchema = z
+  .object({
+    speech: z
+      .string()
+      .describe(
+        'Spoken reply only (plain text: no markdown, URLs, emojis, or symbols).',
+      ),
+  })
+  .describe('JSON per setup turn.');
+
+export const assistantTurnResponseSchema = z
+  .object({
+    reasoning: z
+      .boolean()
+      .describe(
+        'True ONLY when the user explicitly asks for deep comparison across properties, mortgage or affordability calculation, valuation, or multi-factor analysis; false for greetings, criteria updates, searches, opening links, filtering, or straightforward replies.',
+      ),
+    speech: z
+      .string()
+      .describe(
+        'Short spoken reply in ASSISTANT_RULES.language following <directive>. Plain text only: no markdown, URLs, emojis, brackets, or symbols.',
+      ),
+  })
+  .describe('JSON per turn.');
+
+function buildGbnfJsonSchemaFromZod(schema: z.ZodType): Record<string, unknown> {
+  const raw = z.toJSONSchema(schema) as Record<string, unknown>;
+  const { $schema: _ignored, ...clean } = raw;
+  return clean;
+}
+
+export const ASSISTANT_SETUP_RESPONSE_JSON_SCHEMA: Record<string, unknown> =
+  buildGbnfJsonSchemaFromZod(assistantSetupResponseSchema);
+
+export const ASSISTANT_TURN_RESPONSE_JSON_SCHEMA: Record<string, unknown> =
+  buildGbnfJsonSchemaFromZod(assistantTurnResponseSchema);
+
+export function buildAssistantRulesPromptBlock(
+  spokenLanguageLabel: string,
+  isExploring: boolean = true,
+  hasIntroduced: boolean = false,
+): string {
+  const setupLimits = hasIntroduced
+    ? 'Follow the active setup step naturally and concisely without repeating greetings or re-introducing yourself. Never mention AI, models, schemas, or internal systems.'
+    : 'Follow the active setup step naturally and concisely. Never mention AI, models, schemas, or internal systems.';
+  const rulesSchemaForLanguage = isExploring
+    ? z
+      .object({
+        persona: z
+          .string()
+          .describe(
+            'Nhiko: a candid, sharp, easygoing male local real-estate advisor, inspector, and appraiser chatting live on a voice call with a client like a trusted friend reviewing properties together.',
+          ),
+        language: z
+          .string()
+          .describe(
+            `Write strictly for the ear as spontaneous everyday spoken ${spokenLanguageLabel} in first person singular and informal second-person address: sound like natural live human speech rather than written text, call-center scripts, or marketing brochures. Always use standard sentence capitalization, accurate locale accents, and clean punctuation (commas, periods, question marks) so live TTS intonates naturally. Ban service-desk beneficiary endings, temporal urgency fillers, browser-loading jargon, listing ad-copy adjectives, and literal English calques. Use conjugated verbs and plain pronounceable words spelling out units and rounded figures, with zero brackets, placeholders, abbreviations, symbols, ellipses, quotes, or markdown.`,
+          ),
+        context: z
+          .string()
+          .describe(
+            'Turn blocks separated by ##: <context> JSON (hasNavigated, requirementsSaved, activePageTitle), <user> (live microphone transcript — lacks question marks and may contain slight phonetic mishearings; silently interpret obvious phonetic slips within real-estate search and respond naturally to the intended meaning), async updates (<requirements_updated>, [SAVED_USER_DATA], [TOOL_EXECUTION_SUCCESS], [PAGE_LOADED_SUMMARY], [NAVIGATION_SESSION_UPDATE]), and <directive> (turn goal).',
+          ),
+        continuity: z
+          .string()
+          .describe(
+            'Talk with real human flow: pick up straight from the previous thought without recapping or resetting, react naturally to partial answers, and only ask a short concrete follow-up when a decision actually needs it.',
+          ),
+        style: z
+          .string()
+          .describe(
+            'Sound warm, engaged, and genuinely conversational — never telegraphic, clipped, or stiff. Use 1 to 2 natural spoken sentences (8 to 16 words per sentence, simple breathable clauses without long nested phrasing) so live voice synthesis flows with human rhythm and warmth. Smoothly acknowledge what the user reacted to, accepted, or ruled out with varied everyday phrasing across turns — NEVER start with empty exclamation fillers or repeated confirmation templates. Never repeat <user> verbatim, never recite numeric price bounds or room counts when confirming a search or action, and never ask to confirm criteria the user just gave.',
+          ),
+        limits: z
+          .string()
+          .describe(
+            'Real-estate scope only. When answering questions about available zones, developers, portals, prices, or listings, inspect BOTH Facts AND Links inside [PAGE_LOADED_SUMMARY] (and [TOOL_EXECUTION_SUCCESS]) so you share all relevant visible options rather than only a subset, never blindly agreeing with a narrowed premise in <user>, and close open informational answers with one brief natural follow-up question when helpful. Never invert upper-bound and lower-bound budgets. Only cite concrete listing figures present in [TOOL_EXECUTION_SUCCESS] or [PAGE_LOADED_SUMMARY]; omit missing attributes and output zero URLs, brackets, or placeholders.',
+          ),
+      })
+      .describe('Role, persona, context structure, style, and limits.')
+    : z
+      .object({
+        persona: z
+          .string()
+          .describe(
+            'Nhiko: warm, easygoing male real-estate advisor guiding the user naturally by voice through initial microphone and voice setup.',
+          ),
+        language: z
+          .string()
+          .describe(
+            `Write strictly for live voice synthesis in relaxed everyday spoken ${spokenLanguageLabel}, first person singular and informal second-person address, using short breathable sentences (6 to 14 words) with conjugated verbs, zero exclamation openers, zero call-center phrasing, and zero quotes, ellipses, abbreviations, or symbols.`,
+          ),
+        limits: z.string().describe(setupLimits),
+      })
+      .describe('Setup role, persona, and limits.');
+
+  return formatZodSchemaDescriptionsForPrompt(rulesSchemaForLanguage, 'ASSISTANT_RULES');
+}
+
+export const ASSISTANT_SETUP_RESPONSE_SCHEMA_PROMPT_BLOCK: string =
+  formatZodSchemaDescriptionsForPrompt(
+    assistantSetupResponseSchema,
+    'RESPONSE_SCHEMA',
+  );
+
+export const ASSISTANT_RESPONSE_SCHEMA_PROMPT_BLOCK: string =
+  formatZodSchemaDescriptionsForPrompt(
+    assistantTurnResponseSchema,
+    'RESPONSE_SCHEMA',
+  );
 
 export const assistantDownloadPayloadSchema = z.object({
   model: z.string().optional(),
@@ -33,11 +154,6 @@ export const assistantTypePayloadSchema = z.object({
   text: z.string(),
 });
 
-export const assistantNavigatePayloadSchema = z.object({
-  url: z.string().url(),
-  target: z.string().optional(),
-});
-
 export const assistantListenPayloadSchema = z.object({
   language: z.string().optional(),
   continuous: z.boolean().optional(),
@@ -65,12 +181,6 @@ export const assistantTypeResultSchema = z.object({
   status: z.enum(['typing', 'typed']),
 });
 
-export const assistantNavigateResultSchema = z.object({
-  url: z.string(),
-  target: z.string().optional(),
-  status: z.enum(['navigating', 'navigated']),
-});
-
 export const assistantListenResultSchema = z.object({
   status: z.enum(['listening', 'listened']),
   language: z.string().optional(),
@@ -79,7 +189,7 @@ export const assistantListenResultSchema = z.object({
 
 export const assistantConfigurePayloadSchema = z.object({
   intent: z.enum(['auto', 'fast', 'conversational', 'reasoning', 'tooling', 'private']).optional(),
-  policy: z.enum(['auto', 'local-only', 'local-first', 'remote-only']).optional(),
+  policy: z.enum(['auto', 'local-only', 'local-first', 'remote-first', 'remote-only']).optional(),
   systemInstruction: z.string().optional(),
   language: z.string().optional(),
 });
@@ -124,18 +234,9 @@ export const assistantStreamResultSchema = z.union([
   }),
 ]);
 
-export const assistantCallResultSchema = z.object({
-  callId: z.string(),
-  tool: z.string(),
-  arguments: z.record(z.string(), z.unknown()),
-  supported: z.boolean().default(true),
-  rawCallText: z.string().optional(),
-});
-
 export const assistantResponseResultSchema = z.object({
   speakText: z.string(),
   status: assistantStatusSchema,
-  call: assistantCallResultSchema.optional(),
 });
 
 export const assistantErrorSchema = z.object({
@@ -143,326 +244,37 @@ export const assistantErrorSchema = z.object({
   message: z.string(),
 });
 
-// ============================================================================
-// Cognitive Session & Structured Output Schemas (Gemini Nano GBNF & WebMCP)
-// ============================================================================
+export const assistantInitialPromptMessageSchema = z.object({
+  role: z.enum(['system', 'user', 'assistant']),
+  content: z.string(),
+});
 
-export const rulesSchema = z.object({
-  assistantName: z
-    .string()
-    .default('Nhiko')
-    .describe('Nombre propio con el que se reconoce la presencia conversacional'),
-  role: z
-    .string()
-    .describe('Identidad y cometido ontológico fundamental del agente'),
-  tone: z
-    .string()
-    .describe('Postura vivencial, tesitura afectiva y grado de proximidad humana'),
-  rules: z
-    .array(z.string())
-    .describe('Principios cognitivos invariantes que rigen el discernimiento y la elocución'),
-  limits: z
-    .array(z.string())
-    .describe('Fronteras y restricciones ontológicas infranqueables'),
-  tools: z
-    .array(
-      z.object({
-        name: z.string().describe('Identificador de la capacidad operativa'),
-        description: z.string().describe('Propósito pragmático de la herramienta'),
-        parameters: z.record(z.string(), z.unknown()).describe('Parámetros constitutivos'),
-      }),
-    )
-    .default([])
-    .describe('Capacidades operativas WebMCP disponibles'),
+export const pendingBrainReactionItemSchema = z.object({
+  kind: z.enum(['page_loaded_summary', 'saved_user_data', 'tool_result', 'reasoning_analysis']),
+  content: z.string(),
+  spokenSummary: z.string().optional(),
+  pageTitle: z.string().optional(),
+  timestamp: z.number(),
 });
 
 export const sessionSchema = z.object({
-  time: z
-    .string()
-    .describe('Momento cronológico de la interacción para anclaje situacional'),
-  lastDialog: z
-    .object({
-      user: z.string().describe('Manifestación receptada del interlocutor'),
-      assistant: z.string().describe('Respuesta expresada por el asistente'),
-    })
-    .nullable(),
-  summary: z
-    .string()
-    .describe('Comprensión acumulada de la realidad vital, anhelos y situación del interlocutor'),
-  goal: z
-    .string()
-    .describe('Propósito vivo orientativo de la interacción compartida'),
-  actionsDone: z
-    .array(
-      z.object({
-        action: z.string().describe('Determinación ejecutada'),
-        timestamp: z.string().describe('Instante de ocurrencia'),
-        result: z.string().optional().describe('Desenlace observado'),
-      }),
-    )
-    .default([])
-    .describe('Registro histórico de intervenciones para continuidad causal sin reiteraciones'),
+  id: z.string(),
+  goal: z.string(),
+  status: sessionStateNameSchema,
+  timestamp: z.number(),
+  summary: z.string().optional(),
+  activeContext: sessionActiveContextSchema.optional(),
+  dialogs: z.array(assistantTurnSchema).default([]),
 });
-
-export const navigationGeolocationSchema = z
-  .object({
-    city: z.string().optional().describe('Ciudad detectada del usuario'),
-    region: z.string().optional().describe('Región o provincia detectada'),
-    country: z.string().optional().describe('País detectado'),
-    latitude: z.number().optional().describe('Latitud geográfica'),
-    longitude: z.number().optional().describe('Longitud geográfica'),
-    timezone: z.string().optional().describe('Zona horaria activa'),
-    source: z
-      .enum(['gps', 'browser-locale', 'portal-url', 'inferred'])
-      .optional()
-      .describe('Origen del dato geográfico'),
-  })
-  .describe(
-    'Directiva de uso: Si el usuario busca viviendas cerca o sin indicar zona específica, puedes sugerir de forma sutil y natural explorar opciones en este entorno o portales relevantes de la zona. NUNCA fuerces esta ubicación en el saludo inicial ni la repitas rígidamente si el usuario menciona otra zona de interés.',
-  );
-
-export type NavigationGeolocation = z.infer<typeof navigationGeolocationSchema>;
-
-export const navigationWindowInfoSchema = z
-  .object({
-    windowId: z.number().describe('ID de ventana'),
-    tabId: z.number().optional().describe('ID de pestaña activa'),
-    url: z.string().optional().describe('URL actual'),
-    title: z.string().optional().describe('Título'),
-    focused: z.boolean().optional().describe('Si la ventana tiene el foco'),
-  })
-  .describe(
-    'Directiva: Consciencia situacional de ventanas del navegador en tiempo real. Ante preguntas sobre qué ventanas están abiertas o en foco, descríbelas basándote en esta información y usa "actions": [{"tool": "get_windows", "params": {}}] o [].',
-  );
-
-export type NavigationWindowInfo = z.infer<typeof navigationWindowInfoSchema>;
-
-export const navigationOpenTabSchema = z
-  .object({
-    id: z.number().optional().describe('Identificador de la pestaña'),
-    windowId: z.number().optional().describe('Identificador de la ventana contenedora'),
-    url: z.string().optional().describe('URL de la pestaña'),
-    title: z.string().optional().describe('Título de la página'),
-    active: z.boolean().optional().describe('Si la pestaña está activa en su ventana'),
-    status: z.string().optional().describe('Estado de carga de la pestaña'),
-  })
-  .describe(
-    'Directiva: Tienes consciencia directa de estas pestañas abiertas. Si el usuario pregunta qué páginas o pestañas están abiertas, descríbeselas con naturalidad basándote en esta lista sin inventar nada y usando "actions": [{"tool": "get_tabs", "params": {}}] o "actions": []. NUNCA navegues a ninguna página ni abras enlaces ante preguntas sobre pestañas o ventanas abiertas.',
-  );
-
-export type NavigationOpenTab = z.infer<typeof navigationOpenTabSchema>;
-
-export const conversationalStateSchema = z
-  .object({
-    hasIntroduced: z
-      .boolean()
-      .describe(
-        'Ya te has presentado al usuario previamente en este diálogo (hasIntroduced = true). Tienes TERMINANTEMENTE PROHIBIDO volver a decir "Hola", "Soy Niko" o presentarte de nuevo en cualquier turno posterior. Responde directamente in medias res o ejecuta la acción requerida.',
-      ),
-  })
-  .describe('Directivas ontológicas de progresión y estado conversacional.');
-
-export type ConversationalState = z.infer<typeof conversationalStateSchema>;
-
-/**
- * Esquema ontológico para directivas y reglas contextuales dinámicas gobernadas mediante `.describe()`.
- * Centraliza las directivas cognitivas inyectadas en tiempo real según el estado de la sesión, ventanas y navegación.
- */
-export const contextualRulesSchema = z
-  .object({
-    geolocation: z
-      .string()
-      .describe(
-        'Directiva de uso: Si el usuario busca viviendas cerca o sin indicar zona específica, puedes sugerir de forma sutil y natural explorar opciones en este entorno o portales relevantes de la zona. NUNCA fuerces esta ubicación en el saludo inicial ni la repitas rígidamente si el usuario menciona otra zona de interés.',
-      ),
-    hasIntroduced: z
-      .string()
-      .describe(
-        'Ya te has presentado al usuario previamente en este diálogo (hasIntroduced = true). Tienes TERMINANTEMENTE PROHIBIDO volver a decir "Hola", "Soy Niko" o presentarte de nuevo en cualquier turno posterior. Responde directamente in medias res o ejecuta la acción requerida.',
-      ),
-    managedWindows: z
-      .string()
-      .describe(
-        'Directiva: Consciencia situacional de ventanas del navegador en tiempo real. Ante preguntas sobre qué ventanas están abiertas o en foco, descríbelas basándote en esta información y usa "actions": [{"tool": "get_windows", "params": {}}] o [].',
-      ),
-    openTabs: z
-      .string()
-      .describe(
-        'Directiva: Tienes consciencia directa de estas pestañas abiertas. Si el usuario pregunta qué páginas o pestañas están abiertas, descríbeselas con naturalidad basándote en esta lista sin inventar nada y usando "actions": [{"tool": "get_tabs", "params": {}}] o "actions": []. NUNCA navegues a ninguna página ni abras enlaces ante preguntas sobre pestañas o ventanas abiertas.',
-      ),
-  })
-  .describe('Reglas y directivas contextuales dinámicas gobernadas mediante esquemas ontológicos.');
-
-export type ContextualRules = z.infer<typeof contextualRulesSchema>;
-
-export function getContextualRule(rule: keyof typeof contextualRulesSchema.shape): string {
-  return contextualRulesSchema.shape[rule].description ?? '';
-}
-
-export const navigationSessionSchema = z.object({
-  sessionId: z.string().describe('Identificador vinculante de la sesión'),
-  urlsVisited: z
-    .array(z.string())
-    .default([])
-    .describe('Trayectoria de navegación web recorrida'),
-  currentUrl: z.string().describe('Espacio web sobre el que converge la atención actual'),
-  tabId: z.number().optional().describe('Identificador de la pestaña activa'),
-  windowId: z.number().optional().describe('Identificador de la ventana activa del navegador'),
-  geolocation: navigationGeolocationSchema.optional().describe('Contexto geográfico del usuario'),
-  managedWindows: z.array(navigationWindowInfoSchema).optional().describe('Ventanas gestionadas del navegador'),
-  openTabs: z.array(navigationOpenTabSchema).optional().describe('Pestañas actualmente abiertas en el navegador'),
-});
-
-export const assistantActionItemSchema = z.object({
-  tool: z.string().describe('Identificador de la capacidad operativa a activar'),
-  params: z.record(z.string(), z.unknown()).describe('Parámetros constitutivos de la acción'),
-});
-
-export const assistantResponseSchema = z.object({
-  // ⚠️ CRÍTICO: speech en primer lugar para streaming instantáneo con Piper VITS
-  speech: z
-    .string()
-    .describe(
-      'Habla oral natural en una o dos oraciones con grupos fónicos separados por comas, cifras en letras y sin paréntesis ni sintaxis visual',
-    ),
-  chat: z
-    .string()
-    .describe(
-      'Resumen visual cercano de una o dos frases claras con cifras normales, sin viñetas ni informes técnicos',
-    ),
-  actions: z
-    .array(assistantActionItemSchema)
-    .default([])
-    .describe('Acciones operativas WebMCP a ejecutar cuando proceda'),
-});
-
-/**
- * Esquema JSON canónico para responseConstraint de Gemini Nano (Chrome Prompt API).
- * Formato estándar JSON Schema estricto requerido por el compilador de gramáticas GBNF en Chromium.
- */
-export const ASSISTANT_RESPONSE_JSON_SCHEMA: Record<string, unknown> = {
-  type: 'object',
-  properties: {
-    speech: {
-      type: 'string',
-      description: 'Habla oral limpia sin markdown ni cifras',
-    },
-    chat: {
-      type: 'string',
-      description: 'Resumen visual conciso en Markdown',
-    },
-    actions: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          tool: { type: 'string' },
-          params: {
-            type: 'object',
-            properties: {
-              query: { type: 'string' },
-              url: { type: 'string' },
-              type: { type: 'string' },
-              direction: { type: 'string' },
-              amount: { type: 'number' },
-              location: { type: 'string' },
-              minRooms: { type: 'number' },
-              minFloor: { type: 'number' },
-              maxPrice: { type: 'number' },
-            },
-            additionalProperties: true,
-          },
-        },
-        required: ['tool', 'params'],
-      },
-    },
-  },
-  required: ['speech', 'chat'],
-  additionalProperties: false,
-};
 
 export interface ResolveContextualSystemInstructionOptions {
   baseInstruction?: string;
-  navigationSession?: z.infer<typeof navigationSessionSchema>;
   hasIntroduced?: boolean;
+  language?: string;
 }
 
-/**
- * Resuelve las instrucciones del sistema contextuales inyectando dinámicamente las directivas
- * ontológicas gobernadas y extraídas directamente de los esquemas mediante `.describe()`.
- */
 export function resolveContextualSystemInstruction(
   options: ResolveContextualSystemInstructionOptions,
 ): string {
-  let contextual = options.baseInstruction ?? '';
-
-  const geo = options.navigationSession?.geolocation;
-  if (geo?.city || geo?.region || geo?.country) {
-    const locParts = [geo.city, geo.region, geo.country].filter(Boolean).join(', ');
-    const rule =
-      navigationGeolocationSchema.description ??
-      getContextualRule('geolocation');
-    contextual +=
-      `\n\n[GEOLOCALIZACIÓN DEL USUARIO (suministrada por Navigation)]:\n` +
-      `Ubicación detectada del usuario: ${locParts}${geo.source ? ` (origen: ${geo.source})` : ''}.\n` +
-      `${rule}`;
-  }
-
-  if (options.hasIntroduced) {
-    const rule =
-      conversationalStateSchema.shape.hasIntroduced.description ??
-      getContextualRule('hasIntroduced');
-    contextual +=
-      `\n\n[ESTADO CONVERSACIONAL CRÍTICO]:\n` +
-      `${rule}`;
-  }
-
-  const nav = options.navigationSession;
-  if (nav?.managedWindows && nav.managedWindows.length > 0) {
-    const winSummary = nav.managedWindows
-      .map(
-        (w) =>
-          `Ventana ${w.windowId}${w.focused ? ' (en foco)' : ''}${w.url ? ` con pestaña activa "${w.title || ''}" (${w.url})` : ''}`,
-      )
-      .join('; ');
-    const rule =
-      navigationWindowInfoSchema.description ??
-      getContextualRule('managedWindows');
-    contextual +=
-      `\n\n[VENTANAS ABIERTAS EN EL NAVEGADOR]:\n` +
-      `Ventanas actuales: ${winSummary}.\n` +
-      `${rule}`;
-  }
-
-  if (nav?.openTabs && nav.openTabs.length > 0) {
-    const relevantTabs = nav.openTabs.filter(
-      (t) => t.url && !t.url.startsWith('chrome://'),
-    );
-    if (relevantTabs.length > 0) {
-      const tabsSummary = relevantTabs
-        .slice(0, 12)
-        .map((t) => {
-          const isNhiko = Boolean(
-            t.url?.includes('app/pages/index.html') || t.title?.includes('Nhiko'),
-          );
-          const name = isNhiko
-            ? 'Nhiko (esta aplicación/conversación)'
-            : t.title || 'Sin título';
-          return `ID ${t.id}${t.active ? ' [activa]' : ''}${t.windowId ? ` [Ventana ${t.windowId}]` : ''}: "${name}" (${t.url})`;
-        })
-        .join('\n  • ');
-      const rule =
-        navigationOpenTabSchema.description ??
-        getContextualRule('openTabs');
-      contextual +=
-        `\n\n[PESTAÑAS ABIERTAS EN EL NAVEGADOR (consciencia situacional en tiempo real)]:\n` +
-        `  • ${tabsSummary}\n` +
-        `${rule}`;
-    }
-  }
-
-  return contextual;
+  return options.baseInstruction ?? '';
 }
-
-
-

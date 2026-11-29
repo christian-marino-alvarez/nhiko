@@ -20,6 +20,6 @@ offscreenBrowser.innervate(bus);
 const offscreenMedia = new OffscreenMedia();
 offscreenMedia.innervate(bus);
 
-// OffscreenAssistantUca innerva OffscreenLlmUca, que a su vez innerva OffscreenStreamTransformer y OffscreenPromptApiUca
+// OffscreenAssistantUca innerva OffscreenNavigationUca y OffscreenDispatcherUca
 const offscreenAssistant = new OffscreenAssistantUca();
 offscreenAssistant.innervate(bus);

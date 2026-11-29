@@ -36,4 +36,10 @@ export const DEFAULT_CONTINUOUS = true;
 export const DEFAULT_INTERIM_RESULTS = true;
 export const DEFAULT_MAX_ALTERNATIVES = 1;
 export const REVERB_TAIL_SETTLE_MS = 140;
+export const STT_WATCHDOG_SPEECH_MS = 2600;
+export const STT_WATCHDOG_MIN_UTTERANCE_MS = 1200;
+export const STT_WATCHDOG_COOLDOWN_MS = 4000;
+export const HESITATION_FILLER_HOLD_MS = 1400;
+export const PURE_HESITATION_FILLER_PATTERN =
+  /^(?:(?:eh+|em+|ah+|oh+|uh+|um+|hm+|mm+|m+|pues|este|o\s+sea|eee+)(?:\s+|$))+$/i;
 

@@ -4,10 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    ".": "./src/base.mts",
     "./engine": "./src/engine/index.mts",
-    "./engine/offscreen": "./src/engine/offscreen.mts",
-    "./pages": "./src/pages/index.mts",
-    "./shard": "./src/shard/index.mts",
     "./constants": "./src/constants.mts",
     "./types": "./src/types.mts",
     "./schema": "./src/schema.mts"
@@ -18,5 +16,9 @@
   },
   "devDependencies": {
     "@types/chrome": "*"
+  },
+  "dependencies": {
+    "@christian-marino-alvarez/uca-core": "^0.1.5",
+    "zod": "^3.24.0"
   }
 }
