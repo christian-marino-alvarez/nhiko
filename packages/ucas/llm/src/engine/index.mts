@@ -57,6 +57,7 @@ import type {
 } from '@nhiko/uca-prompt-api/types';
 import {
   __ID__,
+  MAX_CLOUD_HISTORY_MESSAGES,
   SignalType,
   DataType,
   LlmStatus,
@@ -537,13 +538,55 @@ export class LlmUca extends Uca<LlmBody> {
   }
 
   private resolveFirebaseMode(
-    _intent?: LlmIntentValue,
-    _hasTools?: boolean,
+    intent?: LlmIntentValue,
+    hasTools?: boolean,
   ): (typeof FirebaseAiInferenceMode)[keyof typeof FirebaseAiInferenceMode] {
-    // FirebaseAi is strictly the cloud driver; local Gemini Nano is owned exclusively by PromptApiUca
-    // so cloud calls never contend for Chrome's single-threaded on-device LanguageModel queue.
-    const mode = FirebaseAiInferenceMode.ONLY_IN_CLOUD;
+    const policy = this.body?.policy ?? LlmRoutingPolicy.AUTO;
+    let mode: (typeof FirebaseAiInferenceMode)[keyof typeof FirebaseAiInferenceMode] =
+      FirebaseAiInferenceMode.PREFER_IN_CLOUD;
+
+    if (hasTools || intent === LlmIntent.TOOLING) {
+      // Native Gemini functionDeclarations require cloud execution (Chrome on-device Nano lacks tool declarations).
+      mode = FirebaseAiInferenceMode.ONLY_IN_CLOUD;
+    } else if (policy === LlmRoutingPolicy.LOCAL_ONLY || intent === LlmIntent.PRIVATE) {
+      mode = FirebaseAiInferenceMode.ONLY_ON_DEVICE;
+    } else if (policy === LlmRoutingPolicy.LOCAL_FIRST || policy === LlmRoutingPolicy.AUTO) {
+      // Native Firebase AI Logic hybrid mode: prefer Chrome on-device Gemini Nano with automatic cloud fallback.
+      mode = FirebaseAiInferenceMode.PREFER_ON_DEVICE;
+    } else {
+      // REMOTE_FIRST / REMOTE_ONLY non-tool inference (Explore streaming, page analysis, reasoning):
+      // prefer Gemini cloud with zero on-device queue contention online and automatic Firebase AI Logic on-device fallback offline.
+      mode = FirebaseAiInferenceMode.PREFER_IN_CLOUD;
+    }
+
     return mode;
+  }
+
+  private compactCloudHistoryPrompt(rawPrompt: string): string {
+    const compacted = rawPrompt
+      .replace(/<directive>[\s\S]*?<\/directive>/gi, '')
+      .replace(/<context>[\s\S]*?<\/context>/gi, '')
+      .replace(/<requirements_updated>[\s\S]*?<\/requirements_updated>/gi, '')
+      .replace(
+        /\[NAVIGATION_SESSION_UPDATE\]:\s*(\{[^\n]*\})/g,
+        (_match, jsonText: string) => {
+          let label = '';
+          try {
+            const parsed = JSON.parse(jsonText) as { title?: string; query?: string };
+            label = parsed.title?.trim() || parsed.query?.trim() || '';
+          } catch {
+            label = '';
+          }
+          return label ? `[NAV]: ${label}` : '';
+        },
+      )
+      .split(/\n?##\n?/)
+      .map((section) => section.trim())
+      .filter((section) => section.length > 0)
+      .join('\n##\n')
+      .trim();
+
+    return compacted || rawPrompt.trim();
   }
 
   private normalizeCloudHistory(entries?: LlmInitialMessage[]): LlmInitialMessage[] {
@@ -559,7 +602,7 @@ export class LlmUca extends Uca<LlmBody> {
         merged.push({ role, content });
       }
     }
-    const trimmed = merged.slice(-16);
+    const trimmed = merged.slice(-MAX_CLOUD_HISTORY_MESSAGES);
     const firstUserIdx = trimmed.findIndex((item) => item.role === 'user');
     return firstUserIdx >= 0 ? trimmed.slice(firstUserIdx) : [];
   }
@@ -1534,7 +1577,7 @@ export class LlmUca extends Uca<LlmBody> {
               ? {
                   cloudHistory: this.normalizeCloudHistory([
                     ...(this.body?.cloudHistory ?? []),
-                    { role: 'user', content: completedTurnPrompt },
+                    { role: 'user', content: this.compactCloudHistoryPrompt(completedTurnPrompt) },
                     { role: 'assistant', content: trimmedReply },
                   ]),
                 }
@@ -2137,20 +2180,21 @@ export class LlmUca extends Uca<LlmBody> {
       const language = payload.language ?? this.body?.language;
       const selectedModel = this.resolveFirebaseModel(effectiveIntent);
 
+      const resolvedMode = this.resolveFirebaseMode(effectiveIntent, hasTools);
       const ownerTag = this.resolveOwnerTag();
       const historyBlock =
         history && history.length > 0
           ? `\n[HISTORY]:\n${history.map((turn) => `${turn.role}: ${turn.content}`).join('\n')}`
           : '';
       console.info(
-        `[LlmUca][${ownerTag}] 📝 INFER PROMPT (firebase-ai | executionId=${executionId} | model=${selectedModel ?? 'default'} | intent=${effectiveIntent ?? 'auto'} | tools=${tools?.map((tool) => tool.name).join(',') || 'none'} | thinking=${thinkingLevel ?? 'default'} | history=${history?.length ?? 0} | systemChars=${systemInstruction?.length ?? 0}):${executionId === 1 && systemInstruction ? `\n[SYSTEM_INSTRUCTION]:\n${systemInstruction}` : ''}${historyBlock}\n[PROMPT]:\n${payload.prompt}`,
+        `[LlmUca][${ownerTag}] 📝 INFER PROMPT (firebase-ai | executionId=${executionId} | model=${selectedModel ?? 'default'} | mode=${resolvedMode} | intent=${effectiveIntent ?? 'auto'} | tools=${tools?.map((tool) => tool.name).join(',') || 'none'} | thinking=${thinkingLevel ?? 'default'} | history=${history?.length ?? 0} | systemChars=${systemInstruction?.length ?? 0}):${executionId === 1 && systemInstruction ? `\n[SYSTEM_INSTRUCTION]:\n${systemInstruction}` : ''}${historyBlock}\n[PROMPT]:\n${payload.prompt}`,
       );
       this.pulse(FirebaseAiSignalType.INFER, {
         prompt: payload.prompt,
         ...(systemInstruction ? { systemInstruction } : {}),
         ...(history ? { history } : {}),
         ...(selectedModel ? { model: selectedModel } : {}),
-        mode: this.resolveFirebaseMode(effectiveIntent, hasTools),
+        mode: resolvedMode,
         ...(temperature !== undefined ? { temperature } : {}),
         ...(topK !== undefined ? { topK } : {}),
         ...(thinkingLevel ? { thinkingLevel } : {}),
@@ -2187,20 +2231,21 @@ export class LlmUca extends Uca<LlmBody> {
       const history = this.toFirebaseHistory(
         this.body?.cloudHistory?.length ? this.body.cloudHistory : this.body?.initialPrompts,
       );
+      const resolvedMode = this.resolveFirebaseMode(effectiveIntent, false);
       const ownerTag = this.resolveOwnerTag();
       const historyBlock =
         history && history.length > 0
           ? `\n[HISTORY]:\n${history.map((turn) => `${turn.role}: ${turn.content}`).join('\n')}`
           : '';
       console.info(
-        `[LlmUca][${ownerTag}] 📝 STREAM PROMPT (firebase-ai | executionId=${executionId} | model=${selectedModel ?? 'default'} | intent=${effectiveIntent ?? 'auto'} | thinking=${effectiveThinkingLevel ?? 'default'} | history=${history?.length ?? 0}):${historyBlock}\n[PROMPT]:\n${prompt}`,
+        `[LlmUca][${ownerTag}] 📝 STREAM PROMPT (firebase-ai | executionId=${executionId} | model=${selectedModel ?? 'default'} | mode=${resolvedMode} | intent=${effectiveIntent ?? 'auto'} | thinking=${effectiveThinkingLevel ?? 'default'} | history=${history?.length ?? 0}):${historyBlock}\n[PROMPT]:\n${prompt}`,
       );
       this.pulse(FirebaseAiSignalType.STREAM, {
         prompt,
         ...(this.body?.systemInstruction ? { systemInstruction: this.body.systemInstruction } : {}),
         ...(history ? { history } : {}),
         ...(selectedModel ? { model: selectedModel } : {}),
-        mode: this.resolveFirebaseMode(effectiveIntent, false),
+        mode: resolvedMode,
         ...(effectiveTemperature !== undefined ? { temperature: effectiveTemperature } : {}),
         ...(effectiveTopK !== undefined ? { topK: effectiveTopK } : {}),
         ...(effectiveThinkingLevel ? { thinkingLevel: effectiveThinkingLevel } : {}),

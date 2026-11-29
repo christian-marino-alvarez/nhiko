@@ -61,9 +61,18 @@ export const DEFAULT_RATE = 1.0;
 export const DEFAULT_PITCH = 1.0;
 export const DEFAULT_VOLUME = 1.0;
 
-export const DEFAULT_VITS_NOISE_SCALE = 0.56;
+export const DEFAULT_VITS_NOISE_SCALE = 0.52;
 export const DEFAULT_VITS_LENGTH_SCALE = 1.03;
-export const DEFAULT_VITS_NOISE_W = 0.64;
+export const DEFAULT_VITS_NOISE_W = 0.62;
+
+/** Perfiles prosódicos adaptativos VITS [noiseScale, lengthScale, noiseW] por intención entonativa. */
+export const QUESTION_VITS_SCALES: readonly [number, number, number] = [0.5, 0.99, 0.68];
+export const NUMERIC_VITS_SCALES: readonly [number, number, number] = [0.5, 1.07, 0.58];
+
+/** Pausas respiratorias prosódicas entre segmentos programados en AudioContext (segundos). */
+export const PROSODY_PAUSE_CLAUSE_SEC = 0.095;
+export const PROSODY_PAUSE_SENTENCE_SEC = 0.21;
+export const PROSODY_PAUSE_BEFORE_QUESTION_SEC = 0.25;
 
 /**
  * Umbral de IDs fonéticos por debajo del cual un tensor oracional cae fuera de la distribución
@@ -122,9 +131,26 @@ export const LOCALE_TEXT_RULES: Readonly<Record<string, LocaleTextRules>> = {
       [/€\s*\/\s*mes/gi, ' euros al mes'],
       [/€/g, ' euros'],
       [/m²|m2/gi, ' metros cuadrados'],
+      [/\b(veinti)uno(?=\s+(?:mil|mill[oó]n(?:es)?)\b)/gi, '$1ún'],
+      [/\buno(?=\s+(?:mil|mill[oó]n(?:es)?)\b)/gi, 'un'],
       [/\bhab\./gi, 'habitaciones'],
       [/\baprox\./gi, 'aproximadamente'],
       [/\bCYPE\b/gi, 'Cipe'],
+      [/\bAEDAS\b/g, 'Aedas'],
+      [/\bHomes\b/gi, 'Joms'],
+      [/\bbuild[\s-]?to[\s-]?rent\b/gi, 'bilt tu rent'],
+      [/\bhome[\s-]?staging\b/gi, 'jom esteiyin'],
+      [/\bopen[\s-]?space\b/gi, 'open espéis'],
+      [/\bchill[\s-]?out\b/gi, 'chil aut'],
+      [/\bcoworking\b/gi, 'coworquin'],
+      [/\bparking\b/gi, 'parquin'],
+      [/\bonline\b/gi, 'onlain'],
+      [/\bliving\b/gi, 'livin'],
+      [/\bhall\b/gi, 'jol'],
+      [/\bsuite\b/gi, 'suit'],
+      [/\bGoogle\b/gi, 'Guguel'],
+      [/\bWhatsApp\b/gi, 'Guasap'],
+      [/\be-?mail\b/gi, 'imeil'],
       [/\bMIVAU\b/g, 'Ministerio de Vivienda'],
       [/\bAHE\b/g, 'Asociación Hipotecaria'],
       [/\bBCE\b/g, 'Banco Central Europeo'],
@@ -260,9 +286,9 @@ export const NEURAL_VOICE_BY_SUBTAG: Readonly<
     onnxFile: 'nhiko-medium.onnx',
     sampleRate: 22050,
     applyAllophoneMap: true,
-    noiseScale: 0.56,
+    noiseScale: 0.52,
     lengthScale: 1.03,
-    noiseW: 0.64,
+    noiseW: 0.62,
     shortPhonemeThreshold: 42,
     shortNoiseScale: 0.44,
     shortLengthScale: 1.28,

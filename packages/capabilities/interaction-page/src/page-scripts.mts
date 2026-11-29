@@ -724,8 +724,76 @@ export function pageListLinksScript(args: PageListLinksScriptArgs): LinksListedR
   const anchors = Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href]')).filter(
     (anchor) => isVisible(anchor) && (Boolean(rootSelector) || !anchor.closest('nav, header, [role="navigation"]')),
   );
+  const scoreContentLink = (
+    anchor: HTMLAnchorElement,
+    rawText: string,
+    rawHref: string,
+  ): number => {
+    let score = 0;
+    const isSidebarOrFilter = Boolean(
+      anchor.closest(
+        'aside, footer, [role="complementary"], [role="contentinfo"], [class*="sidebar"], [class*="side-bar"], [class*="filter"], [class*="facet"], [id*="filter"], [id*="sidebar"], [id*="aside"]',
+      ),
+    );
+    const isListingCard = Boolean(
+      anchor.closest(
+        'article, [class*="item-info"], [class*="item-link"], [class*="listing"], [class*="property"], [class*="promo"], [class*="card"], [data-element-id], [data-adid], [data-property-id]',
+      ),
+    );
+    const isMainContent = Boolean(anchor.closest('main, [role="main"], #search, #rso'));
+    const hasHeadingContext =
+      Boolean(anchor.querySelector('h1, h2, h3, h4')) || Boolean(anchor.closest('h1, h2, h3, h4'));
+    const hrefTarget = rawHref || anchor.href || '';
+    const isDetailPath =
+      /\/(?:obra-nueva|inmueble|promocion(?:es)?|vivienda(?:s)?|piso(?:s)?|casa(?:s)?|atico(?:s)?|chalet(?:s)?|property|listing|detail|detalle|project|proyecto)\b/i.test(
+        hrefTarget,
+      );
+    const hasDeepDetailSlug =
+      /\/(?:obra-nueva|inmueble|promocion(?:es)?|vivienda(?:s)?|piso(?:s)?|property|listing)\/[^/?#]{2,}/i.test(
+        hrefTarget,
+      );
+
+    if (isSidebarOrFilter) {
+      score -= 60;
+    }
+    if (anchor.closest('form') && !isListingCard) {
+      score -= 20;
+    }
+    if (/^[\d.,\s€$%+\-<>]+$/.test(rawText)) {
+      score -= 30;
+    }
+    if (rawText.length <= 16 && !isListingCard && !isDetailPath) {
+      score -= 10;
+    }
+    if (isListingCard) {
+      score += 45;
+    }
+    if (isMainContent && !isSidebarOrFilter) {
+      score += 25;
+    }
+    if (hasHeadingContext) {
+      score += 25;
+    }
+    if (isDetailPath) {
+      score += 25;
+    }
+    if (hasDeepDetailSlug) {
+      score += 15;
+    }
+    if (rawText.length >= 20) {
+      score += 10;
+    }
+    return score;
+  };
+
   const rawCounts = new Map<string, number>();
-  const prepared: Array<{ anchor: HTMLAnchorElement; rawText: string; rawHref: string }> = [];
+  const prepared: Array<{
+    anchor: HTMLAnchorElement;
+    rawText: string;
+    rawHref: string;
+    score: number;
+    domIndex: number;
+  }> = [];
   for (const anchor of anchors) {
     const rawText = (
       anchor.innerText ||
@@ -740,7 +808,17 @@ export function pageListLinksScript(args: PageListLinksScriptArgs): LinksListedR
     const rawHref = (anchor.getAttribute('href') ?? '').trim();
     const rawKey = rawText.toLowerCase();
     rawCounts.set(rawKey, (rawCounts.get(rawKey) ?? 0) + 1);
-    prepared.push({ anchor, rawText, rawHref });
+    prepared.push({
+      anchor,
+      rawText,
+      rawHref,
+      score: rootSelector ? 0 : scoreContentLink(anchor, rawText, rawHref),
+      domIndex: prepared.length,
+    });
+  }
+
+  if (!rootSelector) {
+    prepared.sort((a, b) => b.score - a.score || a.domIndex - b.domIndex);
   }
 
   const seen = new Set<string>();
@@ -1679,8 +1757,76 @@ export function extractPageMapScript(): PageMap {
   const anchorCandidates = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]')).filter(
     (a) => isVisible(a) && !a.closest('nav, header, [role="navigation"]'),
   );
+  const scoreContentLink = (
+    anchor: HTMLAnchorElement,
+    rawText: string,
+    rawHref: string,
+  ): number => {
+    let score = 0;
+    const isSidebarOrFilter = Boolean(
+      anchor.closest(
+        'aside, footer, [role="complementary"], [role="contentinfo"], [class*="sidebar"], [class*="side-bar"], [class*="filter"], [class*="facet"], [id*="filter"], [id*="sidebar"], [id*="aside"]',
+      ),
+    );
+    const isListingCard = Boolean(
+      anchor.closest(
+        'article, [class*="item-info"], [class*="item-link"], [class*="listing"], [class*="property"], [class*="promo"], [class*="card"], [data-element-id], [data-adid], [data-property-id]',
+      ),
+    );
+    const isMainContent = Boolean(anchor.closest('main, [role="main"], #search, #rso'));
+    const hasHeadingContext =
+      Boolean(anchor.querySelector('h1, h2, h3, h4')) || Boolean(anchor.closest('h1, h2, h3, h4'));
+    const hrefTarget = rawHref || anchor.href || '';
+    const isDetailPath =
+      /\/(?:obra-nueva|inmueble|promocion(?:es)?|vivienda(?:s)?|piso(?:s)?|casa(?:s)?|atico(?:s)?|chalet(?:s)?|property|listing|detail|detalle|project|proyecto)\b/i.test(
+        hrefTarget,
+      );
+    const hasDeepDetailSlug =
+      /\/(?:obra-nueva|inmueble|promocion(?:es)?|vivienda(?:s)?|piso(?:s)?|property|listing)\/[^/?#]{2,}/i.test(
+        hrefTarget,
+      );
+
+    if (isSidebarOrFilter) {
+      score -= 60;
+    }
+    if (anchor.closest('form') && !isListingCard) {
+      score -= 20;
+    }
+    if (/^[\d.,\s€$%+\-<>]+$/.test(rawText)) {
+      score -= 30;
+    }
+    if (rawText.length <= 16 && !isListingCard && !isDetailPath) {
+      score -= 10;
+    }
+    if (isListingCard) {
+      score += 45;
+    }
+    if (isMainContent && !isSidebarOrFilter) {
+      score += 25;
+    }
+    if (hasHeadingContext) {
+      score += 25;
+    }
+    if (isDetailPath) {
+      score += 25;
+    }
+    if (hasDeepDetailSlug) {
+      score += 15;
+    }
+    if (rawText.length >= 20) {
+      score += 10;
+    }
+    return score;
+  };
+
   const rawLinkCounts = new Map<string, number>();
-  const preparedAnchors: Array<{ anchor: HTMLAnchorElement; rawText: string; rawHref: string }> = [];
+  const preparedAnchors: Array<{
+    anchor: HTMLAnchorElement;
+    rawText: string;
+    rawHref: string;
+    score: number;
+    domIndex: number;
+  }> = [];
   for (const anchor of anchorCandidates) {
     const rawText = (
       anchor.innerText ||
@@ -1695,8 +1841,16 @@ export function extractPageMapScript(): PageMap {
     const rawHref = (anchor.getAttribute('href') ?? '').trim();
     const rawKey = rawText.toLowerCase();
     rawLinkCounts.set(rawKey, (rawLinkCounts.get(rawKey) ?? 0) + 1);
-    preparedAnchors.push({ anchor, rawText, rawHref });
+    preparedAnchors.push({
+      anchor,
+      rawText,
+      rawHref,
+      score: scoreContentLink(anchor, rawText, rawHref),
+      domIndex: preparedAnchors.length,
+    });
   }
+
+  preparedAnchors.sort((a, b) => b.score - a.score || a.domIndex - b.domIndex);
 
   for (const { anchor, rawText, rawHref } of preparedAnchors) {
     if (links.length >= 20) break;

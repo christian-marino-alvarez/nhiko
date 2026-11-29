@@ -419,7 +419,11 @@ export async function executeFirebaseInfer(
       text = '';
     }
 
-    const chosenMode = resolveInferenceMode(payload.mode, state.config.defaultMode);
+    const requestedMode = resolveInferenceMode(payload.mode, state.config.defaultMode);
+    const chosenMode =
+      payload.tools && payload.tools.length > 0
+        ? FirebaseAiInferenceMode.ONLY_IN_CLOUD
+        : requestedMode;
     const chosenModel =
       payload.model ??
       (payload.tools && payload.tools.length > 0 ? state.config.fastModel : state.config.defaultModel);
@@ -437,9 +441,11 @@ export async function executeFirebaseInfer(
     const usageSummary = usage
       ? `, tokens: ${usage.promptTokenCount ?? 0}in (${usage.cachedContentTokenCount ?? 0} cached) / ${usage.thoughtsTokenCount ?? 0}think / ${usage.candidatesTokenCount ?? 0}out`
       : '';
+    const sourceBadge =
+      inferenceSource === FirebaseAiInferenceSource.ON_DEVICE ? '⚡ on-device' : '☁️ in-cloud';
 
     console.info(
-      `[FirebaseAi] ☁️ infer completada (model: ${chosenModel}, mode: ${chosenMode}, source: ${inferenceSource ?? 'unknown'}, ms: ${Date.now() - startedAt}${usageSummary})`,
+      `[FirebaseAi] ${sourceBadge} infer completada (model: ${chosenModel}, mode: ${chosenMode}, source: ${inferenceSource ?? 'unknown'}, ms: ${Date.now() - startedAt}${usageSummary})`,
     );
 
     const inferred: FirebaseAiInferredResult = {
@@ -552,8 +558,12 @@ export async function executeFirebaseStream(
       const usageSummary = usage
         ? `, tokens: ${usage.promptTokenCount ?? 0}in (${usage.cachedContentTokenCount ?? 0} cached) / ${usage.thoughtsTokenCount ?? 0}think / ${usage.candidatesTokenCount ?? 0}out`
         : '';
+      const sourceBadge =
+        meta.inferenceSource === FirebaseAiInferenceSource.ON_DEVICE
+          ? '⚡ on-device'
+          : '☁️ in-cloud';
       console.info(
-        `[FirebaseAi] ☁️ stream completado (model: ${chosenModel}, mode: ${chosenMode}, source: ${meta.inferenceSource ?? 'unknown'}, ms: ${Date.now() - startedAt}${usageSummary})`,
+        `[FirebaseAi] ${sourceBadge} stream completado (model: ${chosenModel}, mode: ${chosenMode}, source: ${meta.inferenceSource ?? 'unknown'}, ms: ${Date.now() - startedAt}${usageSummary})`,
       );
       onComplete?.(meta);
     },

@@ -65,7 +65,11 @@ import type {
   PiperStreamMetrics,
 } from './types.mjs';
 import { createPiperPhonemize } from './vendor/piper-phonemize.mjs';
-import { createPhraseTransformStream } from './phrase-stream.mts';
+import {
+  createPhraseTransformStream,
+  resolveInterPhrasePauseSec,
+  resolvePhraseVitsScales,
+} from './phrase-stream.mts';
 import {
   applyEdgeMicroFade,
   ensureLeadingPreRoll,
@@ -1028,13 +1032,19 @@ export class Piper extends Capability<PiperBody> {
     speakerId: number | undefined,
     generation: number,
     applyPostProcess: boolean,
+    scalesOverride?: readonly [number, number, number],
   ): Promise<Float32Array | null> {
     let resultPcm: Float32Array | null = null;
-    const noiseScale =
+    const baseNoiseScale =
       descriptor.noiseScale ?? voice.config.inference?.noise_scale ?? DEFAULT_VITS_NOISE_SCALE;
-    const lengthScale =
+    const baseLengthScale =
       descriptor.lengthScale ?? voice.config.inference?.length_scale ?? DEFAULT_VITS_LENGTH_SCALE;
-    const noiseW = descriptor.noiseW ?? voice.config.inference?.noise_w ?? DEFAULT_VITS_NOISE_W;
+    const baseNoiseW = descriptor.noiseW ?? voice.config.inference?.noise_w ?? DEFAULT_VITS_NOISE_W;
+    const [noiseScale, lengthScale, noiseW] = scalesOverride ?? [
+      baseNoiseScale,
+      baseLengthScale,
+      baseNoiseW,
+    ];
     const shortThreshold = descriptor.shortPhonemeThreshold ?? SHORT_SENTENCE_PHONEME_THRESHOLD;
     const shortNoiseScale = descriptor.shortNoiseScale ?? DEFAULT_SHORT_VITS_NOISE_SCALE;
     const shortLengthScale = descriptor.shortLengthScale ?? DEFAULT_SHORT_VITS_LENGTH_SCALE;
@@ -1162,6 +1172,12 @@ export class Piper extends Capability<PiperBody> {
         shortThreshold,
         voice.punct,
       );
+      const baseScales: readonly [number, number, number] = [
+        descriptor.noiseScale ?? voice.config.inference?.noise_scale ?? DEFAULT_VITS_NOISE_SCALE,
+        descriptor.lengthScale ?? voice.config.inference?.length_scale ?? DEFAULT_VITS_LENGTH_SCALE,
+        descriptor.noiseW ?? voice.config.inference?.noise_w ?? DEFAULT_VITS_NOISE_W,
+      ];
+      const phraseScales = resolvePhraseVitsScales(text, baseScales);
       resultPcm = await this.synthesizePhonemeBlocks(
         voice,
         descriptor,
@@ -1169,6 +1185,7 @@ export class Piper extends Capability<PiperBody> {
         speakerId,
         generation,
         true,
+        phraseScales,
       );
     }
 
@@ -1303,7 +1320,10 @@ export class Piper extends Capability<PiperBody> {
 
               if (abortController.signal.aborted) return;
 
-              const scheduleResult = await this.schedulePcm(pcm, sampleRate);
+              const prevSpokenText =
+                spokenPhrases.length > 0 ? spokenPhrases[spokenPhrases.length - 1] : undefined;
+              const leadingPauseSec = resolveInterPhrasePauseSec(prevSpokenText, item.text);
+              const scheduleResult = await this.schedulePcm(pcm, sampleRate, leadingPauseSec);
               if (!scheduleResult || abortController.signal.aborted) return;
               lastSegmentEndedPromise = scheduleResult.endedPromise;
 
@@ -1338,7 +1358,7 @@ export class Piper extends Capability<PiperBody> {
               } else {
                 metrics.interSegmentGapsMs.push(scheduleResult.gapMs);
                 console.log(
-                  `[Piper][Metrics] 📏 Silencio entre segmentos ${spokenPhrases.length - 1} y ${spokenPhrases.length}: ${scheduleResult.gapMs.toFixed(1)} ms (${scheduleResult.gapMs < 1 ? '✅ Continuidad perfecta (Gapless sin huecos)' : '⚠️ Esperando inferencia'})`,
+                  `[Piper][Metrics] 📏 Silencio entre segmentos ${spokenPhrases.length - 1} y ${spokenPhrases.length}: ${scheduleResult.gapMs.toFixed(1)} ms (pausa prosódica: ${(leadingPauseSec * 1000).toFixed(0)} ms | ${scheduleResult.gapMs < 1 ? '✅ Continuidad perfecta (Gapless sin huecos)' : '⚠️ Esperando inferencia'})`,
                 );
               }
 
@@ -1580,6 +1600,7 @@ export class Piper extends Capability<PiperBody> {
   private async schedulePcm(
     pcm: Float32Array,
     sampleRate: number,
+    leadingPauseSec = 0,
   ): Promise<{ startTime: number; durationSec: number; gapMs: number; endedPromise: Promise<void> } | null> {
     const audioCtx = Piper.getOrCreateAudioContext();
     if (!audioCtx) return null;
@@ -1598,14 +1619,16 @@ export class Piper extends Capability<PiperBody> {
     source.connect(dspInput);
 
     const now = audioCtx.currentTime;
-    // Si no hay nada programado previamente o el búfer anterior ya finalizó, arrancamos inmediatamente.
-    // Si la frase anterior aún está sonando, programamos el inicio en el instante exacto en que termina.
-    const isFirstInSequence = Piper.nextScheduleTime === 0 || Piper.nextScheduleTime < now - 0.005;
-    const startTime = isFirstInSequence ? now : Piper.nextScheduleTime;
+    // Si no hay nada programado previamente o la pausa planificada ya pasó, arrancamos inmediatamente.
+    // Si la frase anterior aún está sonando, aplicamos la pausa prosódica exacta en reloj de hardware.
+    const plannedStartTime =
+      Piper.nextScheduleTime > 0 ? Piper.nextScheduleTime + Math.max(0, leadingPauseSec) : 0;
+    const isFirstInSequence = Piper.nextScheduleTime === 0 || plannedStartTime < now - 0.005;
+    const startTime = isFirstInSequence ? now : plannedStartTime;
     const gapMs = !isFirstInSequence
       ? 0
-      : Piper.nextScheduleTime > 0
-        ? Math.max(0, (now - Piper.nextScheduleTime) * 1000)
+      : plannedStartTime > 0
+        ? Math.max(0, (now - plannedStartTime) * 1000)
         : 0;
 
     let resolveEnded!: () => void;

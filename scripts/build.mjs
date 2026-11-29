@@ -85,7 +85,7 @@ const firebaseBuildConfig = hasFirebaseBuildConfig
         'prefer_in_cloud',
       ].includes(getEnv('NHIKO_FIREBASE_INFERENCE_MODE'))
         ? getEnv('NHIKO_FIREBASE_INFERENCE_MODE')
-        : 'only_in_cloud',
+        : 'prefer_in_cloud',
     }
   : null;
 

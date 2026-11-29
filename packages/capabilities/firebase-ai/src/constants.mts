@@ -95,7 +95,7 @@ export const DEFAULT_FIREBASE_AI_BODY = {
   backend: FirebaseAiBackendKind.GOOGLE_AI,
   defaultModel: DEFAULT_FIREBASE_CLOUD_MODEL,
   fastModel: DEFAULT_FIREBASE_FAST_MODEL,
-  defaultMode: FirebaseAiInferenceMode.ONLY_IN_CLOUD,
+  defaultMode: FirebaseAiInferenceMode.PREFER_IN_CLOUD,
   language: DEFAULT_FIREBASE_AI_LANGUAGE,
   appCheckMode: FirebaseAiAppCheckMode.NONE,
   uid: null,

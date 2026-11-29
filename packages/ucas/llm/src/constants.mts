@@ -1,6 +1,7 @@
 export const __ID__: string = 'llm';
 export const AIM: string =
   'Orchestrate local and remote language models with incremental context appends, streaming, and decoupled tooling';
+export const MAX_CLOUD_HISTORY_MESSAGES = 12;
 
 export enum LlmStatus {
   NOT_AVAILABLE = 'not-available',

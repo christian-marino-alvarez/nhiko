@@ -326,7 +326,7 @@ export function buildBrainPageAnalysisSystemInstruction(language?: string): stri
       grounding: z
         .string()
         .describe(
-          'Cite ONLY concrete zones, promotions, bedrooms, sizes, taxes, delivery status, features, prices, and controls explicitly present in visibleText or toolData; NEVER invent figures or copy unstated attributes from userRequirements. On multi-listing search pages, note the lowest entry price alongside a standout higher option when both appear, and mention extra taxes when explicitly listed. Strip promotional marketing adjectives from listing descriptions and give one brief, honest advisor take on a real trade-off or standout detail visible here.',
+          'Cite ONLY concrete zones, promotions, bedrooms, sizes, taxes, delivery status, features, prices, and controls explicitly present in visibleText or toolData; NEVER invent figures or copy unstated attributes from userRequirements. On multi-listing search pages, note the lowest entry price alongside a standout higher option when both appear, and mention extra taxes when explicitly listed. When visible matching units clearly exceed userRequirements maxPrice, flag the budget gap candidly in one brief clause. Strip promotional marketing adjectives from listing descriptions and give one brief, honest advisor take on a real trade-off or standout detail visible here.',
         ),
       continuity: z
         .string()
@@ -336,7 +336,7 @@ export function buildBrainPageAnalysisSystemInstruction(language?: string): stri
       style: z
         .string()
         .describe(
-          `Write RESPONSE_SCHEMA.spoken strictly in everyday colloquial spoken ${langLabel} for live voice synthesis in 2 to 3 crisp, breathable sentences (30 to 52 words total, keeping every sentence between 8 and 16 words with clean simple clauses — NEVER long 25+ word nested sentences) using standard sentence capitalization, accurate locale accents, and clean punctuation for natural TTS prosody. Use first person singular and informal second-person address, banning service-desk beneficiary endings, exclamation openers, temporal urgency adverbs, and brochure fluff. Use plain rounded spoken prices on listing search pages (exact prices only on single-property detail pages), keep every number spelled out in ${langLabel}, pick at most 2 to 3 standout items (noting briefly when additional neighborhoods or portals also appear), and output zero brackets, placeholders, symbols, abbreviations, quotes, or URLs.`,
+          `Write RESPONSE_SCHEMA.spoken strictly in everyday colloquial spoken ${langLabel} for live voice synthesis in 2 to 3 crisp, breathable sentences (30 to 52 words total, keeping every sentence between 8 and 16 words with clean simple clauses — NEVER long 25+ word nested sentences) using standard sentence capitalization, accurate locale accents, and complete paired locale punctuation including opening question marks when required by the language for natural TTS prosody. Use first person singular and informal second-person address, banning service-desk beneficiary endings, exclamation openers, temporal urgency adverbs, and brochure fluff. Use plain rounded spoken prices on listing search pages (exact prices only on single-property detail pages), keep every number spelled out in ${langLabel}, pick at most 2 to 3 standout items (noting briefly when additional neighborhoods or portals also appear), and output zero brackets, placeholders, symbols, abbreviations, quotes, or URLs.`,
         ),
       limits: z
         .string()
@@ -441,7 +441,7 @@ const SEARCH_ENGINE_SERP_URL_PATTERN =
   /^https?:\/\/(?:www\.)?(?:google\.[^/]+|bing\.com|duckduckgo\.com)\/search\b/i;
 
 const CONTACT_FORM_INPUT_LABEL_PATTERN =
-  /\b(?:nombre|apellidos?|e-?mail|correo|tel[eé]fono|m[oó]vil|mensaje|comentario|informaci[oó]n|pol[ií]tica de privacidad|privacidad|protecci[oó]n de datos|condiciones|t[eé]rminos|acept[oa]|newsletter|comunicaciones comerciales|dni|nif|contrase[ñn]a|password|phone|first name|last name|your name|full name|privacy policy)\b/i;
+  /\b(?:nombre|apellidos?|e-?mail|correo|tel[eé]fono|m[oó]vil|mensaje|comentario|informaci[oó]n|pol[ií]tica de privacidad|privacidad|protecci[oó]n de datos|condiciones|t[eé]rminos|acept[oa]|newsletter|comunicaciones comerciales|recibir\s+(?:inmuebles|alertas|avisos|novedades)|inmuebles\s+similares|recommendations?|contact[-_]?(?:mail|email|phone|tel|name|msg|message)|contactar|dni|nif|contrase[ñn]a|password|phone|first name|last name|your name|full name|privacy policy)\b/i;
 
 const NAV_TOOL_SET = new Set<string>(BRAIN_NAVIGATION_TOOL_NAMES);
 const INITIAL_NAV_TOOL_SET = new Set<string>(BRAIN_INITIAL_NAVIGATION_TOOL_NAMES);
@@ -550,56 +550,40 @@ export function resolveBrainFollowupToolDescriptors(language?: string): Array<{
   return [noopTool, ...navTools];
 }
 
-export function buildBrainSystemInstruction(
-  tools: ReadonlyArray<{ name: string; description: string }>,
-  includePageTools: boolean,
-): string {
-  const filteredEnums: Record<string, readonly string[]> = {
-    OperationType: BRAIN_ENUMS.OperationType,
-    BuildingType: BRAIN_ENUMS.BuildingType,
-    PropertyStatus: BRAIN_ENUMS.PropertyStatus,
-    AppointmentStatus: BRAIN_ENUMS.AppointmentStatus,
-    FavoritePageCategory: BRAIN_ENUMS.FavoritePageCategory,
-    ...(includePageTools
-      ? {
-          ScrollDirection: BRAIN_ENUMS.ScrollDirection,
-          ScrollBehavior: BRAIN_ENUMS.ScrollBehavior,
-        }
-      : {}),
-  };
-  const enumsBlock = formatEnumsForPrompt(filteredEnums);
-  const compactTools: Record<string, string> = {};
-  for (const tool of tools) {
-    if (tool.name !== BRAIN_NOOP_TOOL_NAME) {
-      compactTools[tool.name] = tool.description;
-    }
-  }
-  const toolsBlock = `TOOLS (Authorized native function names and purposes; invoke multiple functions in parallel when needed):\n${JSON.stringify(compactTools, null, 2)}`;
+const BRAIN_ALL_ENUMS_PROMPT_BLOCK: string = formatEnumsForPrompt({
+  OperationType: BRAIN_ENUMS.OperationType,
+  BuildingType: BRAIN_ENUMS.BuildingType,
+  PropertyStatus: BRAIN_ENUMS.PropertyStatus,
+  AppointmentStatus: BRAIN_ENUMS.AppointmentStatus,
+  FavoritePageCategory: BRAIN_ENUMS.FavoritePageCategory,
+  ScrollDirection: BRAIN_ENUMS.ScrollDirection,
+  ScrollBehavior: BRAIN_ENUMS.ScrollBehavior,
+});
 
-  return [
-    BRAIN_RULES_PROMPT_BLOCK,
-    enumsBlock,
-    toolsBlock,
-    BRAIN_INPUT_PROMPT_BLOCK,
-  ].join('\n\n');
+const BRAIN_STATIC_SYSTEM_INSTRUCTION: string = [
+  BRAIN_RULES_PROMPT_BLOCK,
+  BRAIN_ALL_ENUMS_PROMPT_BLOCK,
+  'TOOLS: Invoke authorized functions from the attached native functionDeclarations (invoke multiple functions in parallel when needed, or literal "none" with {}).',
+  BRAIN_INPUT_PROMPT_BLOCK,
+].join('\n\n');
+
+const BRAIN_STATIC_FOLLOWUP_SYSTEM_INSTRUCTION: string = [
+  BRAIN_FOLLOWUP_RULES_PROMPT_BLOCK,
+  'TOOLS: Invoke an authorized navigation function from the attached native functionDeclarations (or literal "none" with {}).',
+  BRAIN_INPUT_PROMPT_BLOCK,
+].join('\n\n');
+
+export function buildBrainSystemInstruction(
+  _tools?: ReadonlyArray<{ name: string; description: string }>,
+  _includePageTools?: boolean,
+): string {
+  return BRAIN_STATIC_SYSTEM_INSTRUCTION;
 }
 
 export function buildBrainFollowupSystemInstruction(
-  tools: ReadonlyArray<{ name: string; description: string }>,
+  _tools?: ReadonlyArray<{ name: string; description: string }>,
 ): string {
-  const compactTools: Record<string, string> = {};
-  for (const tool of tools) {
-    if (tool.name !== BRAIN_NOOP_TOOL_NAME) {
-      compactTools[tool.name] = tool.description;
-    }
-  }
-  const toolsBlock = `TOOLS (Authorized navigation functions):\n${JSON.stringify(compactTools, null, 2)}`;
-
-  return [
-    BRAIN_FOLLOWUP_RULES_PROMPT_BLOCK,
-    toolsBlock,
-    BRAIN_INPUT_PROMPT_BLOCK,
-  ].join('\n\n');
+  return BRAIN_STATIC_FOLLOWUP_SYSTEM_INSTRUCTION;
 }
 
 function sanitizeSummaryLinkText(raw: string): string {
@@ -649,7 +633,10 @@ export function extractCompactPageControls(pageMap: PageMap): {
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, 40);
-      if (!label || isContactFormInputLabel(label, type)) continue;
+      const name = typeof item?.name === 'string' ? item.name.trim() : '';
+      const id = typeof item?.id === 'string' ? item.id.trim() : '';
+      const contactProbe = [label, name, id].filter(Boolean).join(' ');
+      if (!label || isContactFormInputLabel(contactProbe, type)) continue;
       const key = label.toLowerCase();
       if (filterSeen.has(key)) continue;
       filterSeen.add(key);
@@ -660,7 +647,7 @@ export function extractCompactPageControls(pageMap: PageMap): {
   const linkSeen = new Set<string>();
   const links: string[] = [];
   for (const item of rawLinks) {
-    if (links.length >= 6) break;
+    if (links.length >= 8) break;
     const text = sanitizeSummaryLinkText(String(item?.text ?? '')).slice(0, 65);
     if (!text) continue;
     const key = text.toLowerCase();
@@ -730,34 +717,40 @@ export function buildBrainStructuralPageMap(pageMap: PageMap): Record<string, un
           const label = typeof item?.label === 'string' ? item.label.trim().slice(0, 60) : '';
           const placeholder =
             typeof item?.placeholder === 'string' ? item.placeholder.trim().slice(0, 60) : '';
+          const name = typeof item?.name === 'string' ? item.name.trim() : '';
+          const id = typeof item?.id === 'string' ? item.id.trim() : '';
           const type = typeof item?.type === 'string' ? item.type.trim() : '';
           const selector = typeof item?.selector === 'string' ? item.selector.trim() : '';
-          return label || placeholder || selector
-            ? {
-                ...(label ? { label } : {}),
-                ...(placeholder ? { placeholder } : {}),
-                ...(type ? { type } : {}),
-                ...(selector ? { selector } : {}),
-              }
-            : null;
+          const descriptor = label || placeholder || selector;
+          const contactProbe = [label, placeholder, name, id, selector].filter(Boolean).join(' ');
+          if (!descriptor || isContactFormInputLabel(contactProbe, type)) {
+            return null;
+          }
+          return {
+            ...(label ? { label } : {}),
+            ...(placeholder ? { placeholder } : {}),
+            ...(type ? { type } : {}),
+            ...(selector ? { selector } : {}),
+          };
         })
         .filter((item): item is Record<string, string> => item !== null)
         .slice(0, 10);
 
-  const compactForms = isSerp
-    ? []
-    : rawForms
-        .map((item) => {
-          const id = typeof item?.id === 'string' ? item.id.trim() : '';
-          const selector = typeof item?.selector === 'string' ? item.selector.trim() : '';
-          const fieldsCount = Array.isArray(item?.fields) ? item.fields.length : 0;
-          return {
-            ...(id ? { id } : {}),
-            ...(selector ? { selector } : {}),
-            fieldsCount,
-          };
-        })
-        .slice(0, 4);
+  const compactForms =
+    isSerp || compactInputs.length === 0
+      ? []
+      : rawForms
+          .map((item) => {
+            const id = typeof item?.id === 'string' ? item.id.trim() : '';
+            const selector = typeof item?.selector === 'string' ? item.selector.trim() : '';
+            const fieldsCount = Array.isArray(item?.fields) ? item.fields.length : 0;
+            return {
+              ...(id ? { id } : {}),
+              ...(selector ? { selector } : {}),
+              fieldsCount,
+            };
+          })
+          .slice(0, 4);
 
   return {
     title: pageMap.title,

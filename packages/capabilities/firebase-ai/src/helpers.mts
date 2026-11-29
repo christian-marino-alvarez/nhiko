@@ -302,15 +302,15 @@ export function resolveInferenceMode(
   requested?: string,
   configuredDefault?: string,
 ): InferenceMode {
-  const candidate = requested ?? configuredDefault ?? FirebaseAiInferenceMode.ONLY_IN_CLOUD;
-  let resolved: InferenceMode = InferenceMode.ONLY_IN_CLOUD;
+  const candidate = requested ?? configuredDefault ?? FirebaseAiInferenceMode.PREFER_IN_CLOUD;
+  let resolved: InferenceMode = InferenceMode.PREFER_IN_CLOUD;
 
   if (candidate === FirebaseAiInferenceMode.ONLY_ON_DEVICE) {
     resolved = InferenceMode.ONLY_ON_DEVICE;
   } else if (candidate === FirebaseAiInferenceMode.PREFER_ON_DEVICE) {
     resolved = InferenceMode.PREFER_ON_DEVICE;
-  } else if (candidate === FirebaseAiInferenceMode.PREFER_IN_CLOUD) {
-    resolved = InferenceMode.PREFER_IN_CLOUD;
+  } else if (candidate === FirebaseAiInferenceMode.ONLY_IN_CLOUD) {
+    resolved = InferenceMode.ONLY_IN_CLOUD;
   }
 
   return resolved;
@@ -422,11 +422,12 @@ export function buildGenerativeModelParams(options: {
       : {}),
   };
 
+  const effectiveMode = hasTools ? InferenceMode.ONLY_IN_CLOUD : mode;
   const result: HybridParams | ModelParams =
-    mode === InferenceMode.ONLY_IN_CLOUD
+    effectiveMode === InferenceMode.ONLY_IN_CLOUD
       ? inCloudParams
       : {
-          mode,
+          mode: effectiveMode,
           inCloudParams,
           onDeviceParams,
         };

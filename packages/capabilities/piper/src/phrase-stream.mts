@@ -3,7 +3,15 @@
  * Convierte deltas de texto del LLM en frases pronunciables (TransformStream<string, string>).
  */
 
-import { LOCALE_TEXT_RULES, type LocaleTextRules } from './constants.mts';
+import {
+  LOCALE_TEXT_RULES,
+  NUMERIC_VITS_SCALES,
+  PROSODY_PAUSE_BEFORE_QUESTION_SEC,
+  PROSODY_PAUSE_CLAUSE_SEC,
+  PROSODY_PAUSE_SENTENCE_SEC,
+  QUESTION_VITS_SCALES,
+  type LocaleTextRules,
+} from './constants.mts';
 
 export const FIRST_PHRASE_CLAUSE_MIN_CHARS = 28;
 export const FIRST_PHRASE_MAX_CHARS = 92;
@@ -17,6 +25,51 @@ export const MIN_FIRST_PHRASE_TAIL_CHARS = 18;
 const SENTENCE_END = /[.!?]+["»)]?\s+|\n+/g;
 const TERMINAL_SENTENCE_END = /[.!?]+["»)]?\s*$/;
 const CLAUSE_END = /[,;:—–]\s+/g;
+const NUMERIC_PROSODY_PATTERN =
+  /\d|\b(?:euros?|d[oó]lares?|mil|mill[oó]n(?:es)?|doscientos|trescientos|cuatrocientos|quinientos|seiscientos|setecientos|ochocientos|novecientos|metros\s+cuadrados|por\s+ciento|eur[ií]bor|hipoteca)\b/i;
+
+/**
+ * Calcula la pausa respiratoria natural (en segundos) que debe insertarse en AudioContext
+ * entre dos segmentos consecutivos según su puntuación prosódica.
+ * El primer segmento (sin frase previa) siempre inicia con 0 s para no añadir latencia al TTFA.
+ */
+export function resolveInterPhrasePauseSec(prevText: string | undefined, nextText: string): number {
+  const prev = prevText?.trim() ?? '';
+  const next = nextText.trim();
+  let pauseSec = 0;
+
+  if (prev.length > 0 && next.length > 0) {
+    if (next.startsWith('¿') || next.endsWith('?')) {
+      pauseSec = PROSODY_PAUSE_BEFORE_QUESTION_SEC;
+    } else if (/[.!?]["»)]?$/.test(prev)) {
+      pauseSec = PROSODY_PAUSE_SENTENCE_SEC;
+    } else {
+      pauseSec = PROSODY_PAUSE_CLAUSE_SEC;
+    }
+  }
+
+  return pauseSec;
+}
+
+/**
+ * Selecciona escalas VITS adaptativas [noiseScale, lengthScale, noiseW] según la intención
+ * prosódica de la frase: preguntas más ágiles/expresivas, cifras/precios más pausados y nítidos.
+ */
+export function resolvePhraseVitsScales(
+  text: string,
+  baseScales: readonly [number, number, number],
+): readonly [number, number, number] {
+  const trimmed = text.trim();
+  let selected: readonly [number, number, number] = baseScales;
+
+  if (trimmed.includes('¿') || trimmed.endsWith('?')) {
+    selected = QUESTION_VITS_SCALES;
+  } else if (NUMERIC_PROSODY_PATTERN.test(trimmed)) {
+    selected = NUMERIC_VITS_SCALES;
+  }
+
+  return selected;
+}
 const UNIVERSAL_TRAILING_NUMBER = /\b\d+(?:[.,]\d+)?\s*$/;
 const LEADING_MICRO_SENTENCE =
   /^((?:[^.!?\n¿¡]+,\s+)*)¡?([\p{L}\p{N}][^.!?\n¿¡,;:]{0,27}?)[.!]+["»)]?\s+(?=[¡¿\p{L}\p{N}])/u;
@@ -76,6 +129,34 @@ function applyLocaleTextRules(text: string, rules: LocaleTextRules): string {
   return result;
 }
 
+const SPANISH_QUESTION_STARTER =
+  /^(?:o|y|te|le|nos|os|me|se|prefieres|quieres|buscas|necesitas|tienes|vas|podemos|vamos|abrimos|miramos|filtramos|buscamos|revisamos|comparamos|entramos|seguimos|cambiamos|hay|es|son|est[aá]s?|qu[eé]|cu[aá]l(?:es)?|c[oó]mo|d[oó]nde|cu[aá]nt[oa]s?|por\s+qu[eé]|para\s+qu[eé]|a\s+qu[eé])\b/i;
+
+/**
+ * Restaura el signo de apertura '¿' en preguntas españolas que terminan en '?' sin '¿'
+ * para que espeak-ng y Piper VITS apliquen la curva entonativa interrogativa completa.
+ */
+function restoreSpanishOpeningQuestionMarks(text: string): string {
+  const restored = text.replace(/(^|[.!]\s+)([^.!?\n]+?\?)/g, (_full, prefix: string, body: string) => {
+    let segment = body;
+    if (!body.includes('¿')) {
+      const trimmedBody = body.trimStart();
+      if (SPANISH_QUESTION_STARTER.test(trimmedBody)) {
+        segment = `¿${trimmedBody}`;
+      } else {
+        const lastComma = trimmedBody.lastIndexOf(', ');
+        if (lastComma >= 0 && lastComma + 2 < trimmedBody.length) {
+          segment = `${trimmedBody.slice(0, lastComma + 2)}¿${trimmedBody.slice(lastComma + 2)}`;
+        } else {
+          segment = `¿${trimmedBody}`;
+        }
+      }
+    }
+    return `${prefix}${segment}`;
+  });
+  return restored;
+}
+
 /** Limpia emojis, Markdown y notas entre paréntesis para que el TTS solo pronuncie texto natural. */
 export function sanitizeForSpeech(text: string, lang?: string): string {
   const rules = resolveLocaleTextRules(lang);
@@ -116,6 +197,10 @@ export function sanitizeForSpeech(text: string, lang?: string): string {
     .trim()
     // Re-capitalize leading letter when artifactRules strips a leading interjection
     .replace(/^\p{Ll}/u, (ch) => ch.toUpperCase());
+
+  if (rules.lang === 'es') {
+    cleaned = restoreSpanishOpeningQuestionMarks(cleaned);
+  }
 
   return bridgeLeadingMicroSentences(cleaned);
 }
