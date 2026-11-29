@@ -135,6 +135,22 @@ export function pageClickScript(args: PageClickScriptArgs): ClickedResult {
     /\b(cuenta de google|iniciar sesion|accesibilidad|sign in|google account|menu|acceder|idioma)\b/i.test(
       targetText,
     );
+  const asksNextImage =
+    /\b(siguiente|next|otra foto|otra imagen|pasar foto|pasar imagen|avanzar|derecha|slide next|next photo|next image)\b/i.test(
+      targetText,
+    );
+  const asksPrevImage =
+    /\b(anterior|prev|previous|foto anterior|imagen anterior|izquierda|slide prev|previous photo|previous image)\b/i.test(
+      targetText,
+    );
+  const resolveClickLabel = (el: HTMLElement): string =>
+    el.innerText ||
+    el.textContent ||
+    el.getAttribute('aria-label') ||
+    el.getAttribute('title') ||
+    el.querySelector('img[alt]')?.getAttribute('alt') ||
+    el.querySelector('svg title')?.textContent ||
+    '';
 
   const isGoogleUtilityElement = (el: Element): boolean => {
     const anchor = el.tagName === 'A' ? (el as HTMLAnchorElement) : (el.closest('a[href]') as HTMLAnchorElement | null);
@@ -163,9 +179,7 @@ export function pageClickScript(args: PageClickScriptArgs): ClickedResult {
         const pool = contentMatches.length > 0 ? contentMatches : asksForAccountOrNav ? matches : [];
         if (targetText && pool.length > 0) {
           const textFiltered = pool.filter((el) => {
-            const label = normalize(
-              el.innerText || el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '',
-            );
+            const label = normalize(resolveClickLabel(el));
             return label === targetText || label.includes(targetText) || targetText.includes(label);
           });
           target = textFiltered[targetIndex] ?? textFiltered[0] ?? null;
@@ -269,9 +283,7 @@ export function pageClickScript(args: PageClickScriptArgs): ClickedResult {
       const headingFallback: HTMLElement[] = [];
 
       for (const el of candidates) {
-        const label = normalize(
-          el.innerText || el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '',
-        );
+        const label = normalize(resolveClickLabel(el));
         const labelNorm = normalizePunct(label);
         const interactive = isInteractiveElement(el);
 
@@ -372,6 +384,46 @@ export function pageClickScript(args: PageClickScriptArgs): ClickedResult {
       pool = preferNonChrome(genericExact.length > 0 ? genericExact : genericPartial);
     }
 
+    if (pool.length === 0 && (asksNextImage || asksPrevImage)) {
+      const dirPattern = asksNextImage
+        ? /\b(next|siguiente|arrow[-_]?right|chevron[-_]?right|right[-_]?arrow|slide[-_]?next|carousel[-_]?next|gallery[-_]?next|swiper[-_]?button[-_]?next|slick[-_]?next|icon[-_]?arrow[-_]?right|forward|adelante)\b/i
+        : /\b(prev(?:ious)?|anterior|arrow[-_]?left|chevron[-_]?left|left[-_]?arrow|slide[-_]?prev|carousel[-_]?prev|gallery[-_]?prev|swiper[-_]?button[-_]?prev|slick[-_]?prev|icon[-_]?arrow[-_]?left|atras)\b/i;
+      const galleryRootSel =
+        '[role="dialog"], [aria-modal="true"], dialog[open], [class*="modal" i], [class*="lightbox" i], [class*="gallery" i], [id*="gallery" i], [class*="multimedia" i], [id*="multimedia" i], [class*="carousel" i], [class*="slider" i], [class*="swiper" i], [class*="viewer" i]';
+      const arrowCandidates = Array.from(
+        document.querySelectorAll<HTMLElement>('button, [role="button"], a, div, span'),
+      ).filter((el) => {
+        if (!isVisible(el) || el.closest('header, nav, [role="navigation"], footer')) return false;
+        const iconChild = el.querySelector(
+          '[class*="arrow" i], [class*="chevron" i], [class*="next" i], [class*="prev" i]',
+        );
+        const probe = normalize(
+          [
+            el.getAttribute('aria-label') ?? '',
+            el.getAttribute('title') ?? '',
+            el.getAttribute('class') ?? '',
+            el.getAttribute('id') ?? '',
+            el.getAttribute('data-direction') ?? '',
+            el.getAttribute('data-action') ?? '',
+            el.getAttribute('data-testid') ?? '',
+            iconChild?.getAttribute('class') ?? '',
+          ].join(' '),
+        );
+        if (!dirPattern.test(probe)) return false;
+        const style = window.getComputedStyle(el);
+        return (
+          el.tagName === 'BUTTON' ||
+          el.tagName === 'A' ||
+          el.getAttribute('role') === 'button' ||
+          style.cursor === 'pointer' ||
+          el.tabIndex >= 0 ||
+          typeof el.onclick === 'function'
+        );
+      });
+      const galleryArrows = arrowCandidates.filter((el) => Boolean(el.closest(galleryRootSel)));
+      pool = galleryArrows.length > 0 ? galleryArrows : arrowCandidates;
+    }
+
     const chosen = pool[targetIndex] ?? pool[0] ?? null;
     if (chosen) {
       target =
@@ -394,17 +446,37 @@ export function pageClickScript(args: PageClickScriptArgs): ClickedResult {
     target.focus?.();
     target.click();
     clicked = true;
-    matchedText = (
-      target.innerText ||
-      target.textContent ||
-      target.getAttribute('aria-label') ||
-      ''
-    )
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 120);
+    matchedText = resolveClickLabel(target).replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (!matchedText && (asksNextImage || asksPrevImage)) {
+      matchedText = asksNextImage ? 'Siguiente foto' : 'Foto anterior';
+    }
     matchedSelector = buildSelector(target);
     tagName = target.tagName.toLowerCase();
+  } else if (asksNextImage || asksPrevImage) {
+    const galleryActive =
+      Boolean(
+        document.querySelector(
+          '[role="dialog"], [aria-modal="true"], dialog[open], [class*="lightbox" i], [class*="gallery" i], [id*="gallery" i], [class*="multimedia" i], [id*="multimedia" i], [class*="carousel" i], [class*="swiper" i]',
+        ),
+      ) ||
+      Array.from(document.querySelectorAll('img')).filter(isVisible).length >= 2;
+    if (galleryActive) {
+      const key = asksNextImage ? 'ArrowRight' : 'ArrowLeft';
+      const keyCode = asksNextImage ? 39 : 37;
+      const dispatchTarget = (document.activeElement as HTMLElement | null) ?? document.body;
+      dispatchTarget?.dispatchEvent(
+        new KeyboardEvent('keydown', { key, code: key, keyCode, which: keyCode, bubbles: true }),
+      );
+      dispatchTarget?.dispatchEvent(
+        new KeyboardEvent('keyup', { key, code: key, keyCode, which: keyCode, bubbles: true }),
+      );
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key, code: key, keyCode, which: keyCode, bubbles: true }),
+      );
+      clicked = true;
+      matchedText = key;
+      tagName = 'keyboard';
+    }
   }
 
   return {
@@ -1792,7 +1864,19 @@ export function extractPageMapScript(): PageMap {
     /\b(filtrar|filtros?|ordenar|habs?|habitaciones?|banos?|precio|superficie|obra nueva|mapa|comarca|guardar busqueda|borrar|borrar filtros|filter|filters|sort|bedrooms?|bathrooms?|price)\b/i;
 
   const secondaryActionPattern =
-    /\b(compartir|descartar|favorito|siguiente|volver|sugerir precio|obtener valoracion|calcular hipoteca|fotos|pedir mas datos|contactar|llamar|ver telefono|acceder|iniciar sesion|idioma|menu|cookies|aceptar|rechazar|share|discard|favorite|next|back|sign in|login)\b/i;
+    /\b(compartir|descartar|favorito|volver|sugerir precio|obtener valoracion|calcular hipoteca|pedir mas datos|contactar|llamar|ver telefono|acceder|iniciar sesion|idioma|menu|cookies|aceptar|rechazar|share|discard|favorite|back|sign in|login)\b/i;
+
+  const galleryContainerSelector =
+    '[class*="gallery" i], [id*="gallery" i], [class*="lightbox" i], [id*="lightbox" i], [class*="multimedia" i], [id*="multimedia" i], [class*="carousel" i], [class*="slider" i], [class*="swiper" i], [class*="viewer" i], [class*="photo" i], [id*="photo" i]';
+
+  const galleryNavLabelPattern =
+    /\b(siguiente(?:\s+foto|\s+imagen)?|foto\s+anterior|imagen\s+anterior|anterior|next(?:\s+photo|\s+image|\s+slide)?|prev(?:ious)?(?:\s+photo|\s+image|\s+slide)?|\d+\s*fotos?|fotos?|planos?|floor\s*plans?|galeria|gallery|virtual\s*tour|video)\b/i;
+
+  const galleryNextAttrPattern =
+    /\b(next|siguiente|arrow[-_]?right|chevron[-_]?right|right[-_]?arrow|slide[-_]?next|carousel[-_]?next|gallery[-_]?next|swiper[-_]?button[-_]?next|slick[-_]?next|icon[-_]?arrow[-_]?right|forward|adelante)\b/i;
+
+  const galleryPrevAttrPattern =
+    /\b(prev(?:ious)?|anterior|arrow[-_]?left|chevron[-_]?left|left[-_]?arrow|slide[-_]?prev|carousel[-_]?prev|gallery[-_]?prev|swiper[-_]?button[-_]?prev|slick[-_]?prev|icon[-_]?arrow[-_]?left|atras)\b/i;
 
   const modalOverlaySelector =
     '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open], [class*="modal" i], [id*="modal" i], [class*="popup" i], [class*="dialog" i], [class*="overlay" i], [id*="didomi" i], [class*="cookie" i]';
@@ -1807,6 +1891,7 @@ export function extractPageMapScript(): PageMap {
     const norm = normalizeButtonText(text);
     let score = 0;
     const inModal = Boolean(el.closest(modalOverlaySelector));
+    const inGallery = Boolean(el.closest(galleryContainerSelector));
     const inChrome = Boolean(
       el.closest('header, nav, [role="navigation"], footer, [role="contentinfo"]'),
     );
@@ -1824,13 +1909,21 @@ export function extractPageMapScript(): PageMap {
     const isExpander =
       expanderLabelPattern.test(norm) || el.hasAttribute('aria-expanded') || el.tagName === 'SUMMARY';
     const isFilterControl = filterControlPattern.test(norm);
+    const isGalleryNav =
+      galleryNavLabelPattern.test(norm) ||
+      galleryNextAttrPattern.test(attrProbe) ||
+      galleryPrevAttrPattern.test(attrProbe);
     const isSecondaryAction = secondaryActionPattern.test(norm);
 
     if (inModal) {
       score += 95;
       if (isModalClose) {
         score += 45;
+      } else if (isGalleryNav) {
+        score += 40;
       }
+    } else if (inGallery && !inChrome) {
+      score += 40;
     }
     if (inChrome && !inModal) {
       score -= 80;
@@ -1841,10 +1934,13 @@ export function extractPageMapScript(): PageMap {
     if (isExpander && !inChrome) {
       score += 55;
     }
+    if (isGalleryNav && !inChrome && !inModal) {
+      score += 50;
+    }
     if (isFilterControl && !inChrome) {
       score += 25;
     }
-    if (isSecondaryAction && !isExpander && !inModal) {
+    if (isSecondaryAction && !isExpander && !isGalleryNav && !inModal) {
       score -= 15;
     }
     return score;
@@ -1920,6 +2016,50 @@ export function extractPageMapScript(): PageMap {
     }
   }
 
+  // Also capture icon-only or non-button gallery/carousel next & previous navigation controls
+  const galleryArrowCandidates = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '[class*="next" i], [class*="prev" i], [class*="arrow-right" i], [class*="arrow-left" i], [class*="chevron-right" i], [class*="chevron-left" i], [data-direction]',
+    ),
+  );
+  for (const el of galleryArrowCandidates) {
+    if (
+      buttonCandidateSet.has(el) ||
+      !isVisible(el) ||
+      el.closest('header, nav, [role="navigation"], footer')
+    ) {
+      continue;
+    }
+    const style = window.getComputedStyle(el);
+    const looksClickable =
+      el.tagName === 'BUTTON' ||
+      el.tagName === 'A' ||
+      el.getAttribute('role') === 'button' ||
+      style.cursor === 'pointer' ||
+      el.tabIndex >= 0 ||
+      typeof el.onclick === 'function';
+    if (!looksClickable) continue;
+    const probe = normalizeButtonText(
+      [
+        el.getAttribute('aria-label') ?? '',
+        el.getAttribute('title') ?? '',
+        el.getAttribute('class') ?? '',
+        el.getAttribute('id') ?? '',
+        el.getAttribute('data-direction') ?? '',
+        el.getAttribute('data-action') ?? '',
+        el.getAttribute('data-testid') ?? '',
+      ].join(' '),
+    );
+    if (galleryNextAttrPattern.test(probe) || galleryPrevAttrPattern.test(probe)) {
+      const clickableTarget =
+        (el.closest('button, a, [role="button"]') as HTMLElement | null) ?? el;
+      if (!buttonCandidateSet.has(clickableTarget)) {
+        buttonCandidateSet.add(clickableTarget);
+        rawButtonCandidates.push(clickableTarget);
+      }
+    }
+  }
+
   const preparedButtons: Array<{
     el: HTMLElement;
     text: string;
@@ -1934,6 +2074,8 @@ export function extractPageMapScript(): PageMap {
       el.getAttribute('aria-label') ||
       el.getAttribute('title') ||
       (el as HTMLInputElement).value ||
+      el.querySelector('img[alt]')?.getAttribute('alt') ||
+      el.querySelector('svg title')?.textContent ||
       ''
     )
       .replace(/\s+/g, ' ')
@@ -1945,6 +2087,26 @@ export function extractPageMapScript(): PageMap {
       );
       if (modalCloseAttrPattern.test(closeAttrProbe)) {
         text = 'Cerrar modal';
+      }
+    }
+    if (!text) {
+      const iconChild = el.querySelector(
+        '[class*="arrow" i], [class*="chevron" i], [class*="next" i], [class*="prev" i]',
+      );
+      const galleryAttrProbe = normalizeButtonText(
+        [
+          el.getAttribute('class') ?? '',
+          el.getAttribute('id') ?? '',
+          el.getAttribute('data-direction') ?? '',
+          el.getAttribute('data-action') ?? '',
+          el.getAttribute('data-testid') ?? '',
+          iconChild?.getAttribute('class') ?? '',
+        ].join(' '),
+      );
+      if (galleryNextAttrPattern.test(galleryAttrProbe)) {
+        text = 'Siguiente foto';
+      } else if (galleryPrevAttrPattern.test(galleryAttrProbe)) {
+        text = 'Foto anterior';
       }
     }
     if (!text) continue;

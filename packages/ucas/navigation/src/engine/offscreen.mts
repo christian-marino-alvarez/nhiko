@@ -46,6 +46,7 @@ import {
   navigationSyncUpdatedResultSchema,
   normalizeNavigationSession,
   normalizeNavigationSyncState,
+  resolvePreviousHistoryUrl,
   summarizeNavigationActionOutcome,
   summarizeNavigationPageUpdate,
 } from '../schema.mjs';
@@ -405,13 +406,20 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       params.payload.tool === 'search' && typeof params.payload.args.query === 'string'
         ? params.payload.args.query.trim()
         : null;
+    const fallbackUrl =
+      params.payload.tool === 'back' && typeof params.payload.args.fallbackUrl !== 'string'
+        ? resolvePreviousHistoryUrl(params.session)
+        : null;
+    const effectiveArgs: Record<string, unknown> = fallbackUrl
+      ? { ...params.payload.args, fallbackUrl }
+      : params.payload.args;
     const sessionWithAim: NavigationSessionData = {
       ...params.session,
       aim: visitContext,
     };
     console.info(
       `[OffscreenNavigation] ⚡ execute ${params.payload.tool}:`,
-      JSON.stringify(params.payload.args),
+      JSON.stringify(effectiveArgs),
     );
     return {
       language: params.lang,
@@ -421,14 +429,14 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       pendingQueue: params.remainingQueue,
       activeCallId: callId,
       activeTool: params.payload.tool,
-      activeArgs: params.payload.args,
+      activeArgs: effectiveArgs,
       pendingVisitContext: visitContext,
       pendingQuery: query,
       pendingEngineCall: {
         callId,
         requestId: params.payload.requestId,
         name: params.payload.tool,
-        args: params.payload.args,
+        args: effectiveArgs,
         context: visitContext,
         query,
         timestamp: Date.now(),
@@ -811,6 +819,8 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
             result.windowId !== undefined ? result.windowId : session.currentWindowId,
         };
         const remainingQueue = [...(this.body?.pendingQueue ?? [])];
+        const awaitsPageLoad =
+          isPageLoadingTool(activeTool) && result.data?.immediateComplete !== true;
         const patch = !result.ok
           ? this.buildEngineFailurePatch(
               result,
@@ -819,7 +829,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
               remainingQueue,
               nextSession,
             )
-          : isPageLoadingTool(activeTool)
+          : awaitsPageLoad
             ? {
                 session: nextSession,
                 ...this.buildDispatchOrQueuePatch(

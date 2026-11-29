@@ -23,6 +23,7 @@ import {
   DEFAULT_FIREBASE_STREAM_CHUNK_TIMEOUT_MS,
   DEFAULT_FIREBASE_STREAM_START_TIMEOUT_MS,
   FIREBASE_AI_CALLER_ABORT_REASON,
+  FIREBASE_HYBRID_STATUS_STORAGE_KEY,
   FirebaseAiAppCheckMode,
   FirebaseAiBackendKind,
   FirebaseAiInferenceMode,
@@ -419,6 +420,27 @@ function raceAttemptTimeout<T>(
   });
 }
 
+function publishHybridRuntimeStatus(
+  source: (typeof FirebaseAiInferenceSource)[keyof typeof FirebaseAiInferenceSource],
+  model: string,
+  mode: string,
+): void {
+  if (typeof chrome !== 'undefined' && chrome.storage?.local?.set) {
+    void chrome.storage.local
+      .set({
+        [FIREBASE_HYBRID_STATUS_STORAGE_KEY]: {
+          source,
+          engine:
+            source === FirebaseAiInferenceSource.ON_DEVICE ? 'gemini-nano' : 'firebase-ai',
+          model,
+          mode,
+          updatedAt: Date.now(),
+        },
+      })
+      .catch(() => {});
+  }
+}
+
 /**
  * Runs a single-turn Firebase AI generation supporting structured output, native tool calling,
  * tier-aware watchdog timeouts, and 1 automatic retry on transient stalls/errors.
@@ -538,6 +560,11 @@ export async function executeFirebaseInfer(
       : '';
     const sourceBadge =
       inferenceSource === FirebaseAiInferenceSource.ON_DEVICE ? '⚡ on-device' : '☁️ in-cloud';
+    const resolvedHybridSource =
+      inferenceSource === FirebaseAiInferenceSource.ON_DEVICE
+        ? FirebaseAiInferenceSource.ON_DEVICE
+        : FirebaseAiInferenceSource.IN_CLOUD;
+    publishHybridRuntimeStatus(resolvedHybridSource, chosenModel, chosenMode);
 
     console.info(
       `[FirebaseAi] ${sourceBadge} infer completada (model: ${chosenModel}, mode: ${chosenMode}, source: ${inferenceSource ?? 'unknown'}, ms: ${Date.now() - startedAt}${usageSummary})`,
@@ -681,6 +708,13 @@ export async function executeFirebaseStream(
     throw new Error(`Firebase AI stream failed to initialize (${chosenModel})`);
   }
 
+  const initialChunkSource =
+    firstChunk?.inferenceSource === FirebaseAiInferenceSource.ON_DEVICE ||
+    chosenMode === FirebaseAiInferenceMode.ONLY_ON_DEVICE
+      ? FirebaseAiInferenceSource.ON_DEVICE
+      : FirebaseAiInferenceSource.IN_CLOUD;
+  publishHybridRuntimeStatus(initialChunkSource, chosenModel, chosenMode);
+
   const stream = createFirebaseTextReadableStream(
     streamResult.stream,
     streamResult.response,
@@ -699,8 +733,13 @@ export async function executeFirebaseStream(
       const usageSummary = usage
         ? `, tokens: ${usage.promptTokenCount ?? 0}in (${usage.cachedContentTokenCount ?? 0} cached) / ${usage.thoughtsTokenCount ?? 0}think / ${usage.candidatesTokenCount ?? 0}out`
         : '';
-      const sourceBadge =
+      const resolvedStreamSource =
         meta.inferenceSource === FirebaseAiInferenceSource.ON_DEVICE
+          ? FirebaseAiInferenceSource.ON_DEVICE
+          : FirebaseAiInferenceSource.IN_CLOUD;
+      publishHybridRuntimeStatus(resolvedStreamSource, chosenModel, chosenMode);
+      const sourceBadge =
+        resolvedStreamSource === FirebaseAiInferenceSource.ON_DEVICE
           ? '⚡ on-device'
           : '☁️ in-cloud';
       console.info(

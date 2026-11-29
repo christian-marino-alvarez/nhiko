@@ -14,6 +14,7 @@ export const DEFAULT_FIREBASE_INFER_TIMEOUT_MS = 18000;
 export const DEFAULT_FIREBASE_MAX_RETRY_ATTEMPTS = 1;
 export const DEFAULT_FIREBASE_RETRY_BACKOFF_MS = 350;
 export const FIREBASE_AI_CALLER_ABORT_REASON = 'firebase-ai:caller-abort';
+export const FIREBASE_HYBRID_STATUS_STORAGE_KEY = 'nhiko:hybrid:runtime-status';
 export const DEFAULT_APP_CHECK_TOKEN_TTL_MS = 3600000;
 
 export const SUPPORTED_FIREBASE_AI_LANGUAGES = ['de', 'en', 'es', 'fr', 'ja'] as const;

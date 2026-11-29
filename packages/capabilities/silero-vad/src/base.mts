@@ -306,16 +306,16 @@ export class SileroVad extends Capability<SileroVadBody> {
     rt.isCapturing = false;
     try {
       rt.workletNode?.port.postMessage({ type: 'reset' });
-    } catch {}
+    } catch { }
     try {
       rt.micSource?.disconnect();
-    } catch {}
+    } catch { }
     try {
       rt.workletNode?.disconnect();
-    } catch {}
+    } catch { }
     try {
       rt.silentGain?.disconnect();
-    } catch {}
+    } catch { }
     rt.micSource = null;
     rt.workletNode = null;
     rt.silentGain = null;
@@ -323,7 +323,7 @@ export class SileroVad extends Capability<SileroVadBody> {
     rt.worker?.postMessage({ type: 'vad-reset' });
 
     if (rt.audioContext && rt.audioContext.state !== 'closed') {
-      void rt.audioContext.close().catch(() => {});
+      void rt.audioContext.close().catch(() => { });
     }
     rt.audioContext = null;
     rt.workletLoaded = false;
@@ -333,7 +333,7 @@ export class SileroVad extends Capability<SileroVadBody> {
         for (const track of rt.mediaStream.getTracks()) {
           track.stop();
         }
-      } catch {}
+      } catch { }
       rt.mediaStream = null;
     }
   }

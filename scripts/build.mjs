@@ -41,52 +41,52 @@ const hasFirebaseBuildConfig = Boolean(firebaseApiKey && firebaseProjectId && fi
 
 const firebaseBuildConfig = hasFirebaseBuildConfig
   ? {
-      firebaseConfig: {
-        apiKey: firebaseApiKey,
-        ...(getEnv('NHIKO_FIREBASE_AUTH_DOMAIN')
-          ? { authDomain: getEnv('NHIKO_FIREBASE_AUTH_DOMAIN') }
-          : {}),
-        projectId: firebaseProjectId,
-        ...(getEnv('NHIKO_FIREBASE_STORAGE_BUCKET')
-          ? { storageBucket: getEnv('NHIKO_FIREBASE_STORAGE_BUCKET') }
-          : {}),
-        ...(getEnv('NHIKO_FIREBASE_MESSAGING_SENDER_ID')
-          ? { messagingSenderId: getEnv('NHIKO_FIREBASE_MESSAGING_SENDER_ID') }
-          : {}),
-        appId: firebaseAppId,
-        ...(getEnv('NHIKO_FIREBASE_MEASUREMENT_ID')
-          ? { measurementId: getEnv('NHIKO_FIREBASE_MEASUREMENT_ID') }
-          : {}),
-      },
-      backend:
-        getEnv('NHIKO_FIREBASE_BACKEND') === 'agent-platform' ? 'agent-platform' : 'google-ai',
-      appCheck: {
-        mode: ['none', 'debug', 'custom'].includes(getEnv('NHIKO_FIREBASE_APP_CHECK_MODE'))
-          ? getEnv('NHIKO_FIREBASE_APP_CHECK_MODE')
-          : 'none',
-        ...(getEnv('NHIKO_FIREBASE_APP_CHECK_DEBUG_TOKEN')
-          ? {
-              debugToken:
-                getEnv('NHIKO_FIREBASE_APP_CHECK_DEBUG_TOKEN') === 'true'
-                  ? true
-                  : getEnv('NHIKO_FIREBASE_APP_CHECK_DEBUG_TOKEN'),
-            }
-          : {}),
-        ...(getEnv('NHIKO_FIREBASE_APP_CHECK_ENDPOINT')
-          ? { tokenEndpoint: getEnv('NHIKO_FIREBASE_APP_CHECK_ENDPOINT') }
-          : {}),
-      },
-      defaultModel: getEnv('NHIKO_FIREBASE_MODEL') || 'gemini-3.8-flash',
-      fastModel: getEnv('NHIKO_FIREBASE_FAST_MODEL') || 'gemini-3.5-flash-lite',
-      defaultMode: [
-        'prefer_on_device',
-        'only_on_device',
-        'only_in_cloud',
-        'prefer_in_cloud',
-      ].includes(getEnv('NHIKO_FIREBASE_INFERENCE_MODE'))
-        ? getEnv('NHIKO_FIREBASE_INFERENCE_MODE')
-        : 'prefer_in_cloud',
-    }
+    firebaseConfig: {
+      apiKey: firebaseApiKey,
+      ...(getEnv('NHIKO_FIREBASE_AUTH_DOMAIN')
+        ? { authDomain: getEnv('NHIKO_FIREBASE_AUTH_DOMAIN') }
+        : {}),
+      projectId: firebaseProjectId,
+      ...(getEnv('NHIKO_FIREBASE_STORAGE_BUCKET')
+        ? { storageBucket: getEnv('NHIKO_FIREBASE_STORAGE_BUCKET') }
+        : {}),
+      ...(getEnv('NHIKO_FIREBASE_MESSAGING_SENDER_ID')
+        ? { messagingSenderId: getEnv('NHIKO_FIREBASE_MESSAGING_SENDER_ID') }
+        : {}),
+      appId: firebaseAppId,
+      ...(getEnv('NHIKO_FIREBASE_MEASUREMENT_ID')
+        ? { measurementId: getEnv('NHIKO_FIREBASE_MEASUREMENT_ID') }
+        : {}),
+    },
+    backend:
+      getEnv('NHIKO_FIREBASE_BACKEND') === 'agent-platform' ? 'agent-platform' : 'google-ai',
+    appCheck: {
+      mode: ['none', 'debug', 'custom'].includes(getEnv('NHIKO_FIREBASE_APP_CHECK_MODE'))
+        ? getEnv('NHIKO_FIREBASE_APP_CHECK_MODE')
+        : 'none',
+      ...(getEnv('NHIKO_FIREBASE_APP_CHECK_DEBUG_TOKEN')
+        ? {
+          debugToken:
+            getEnv('NHIKO_FIREBASE_APP_CHECK_DEBUG_TOKEN') === 'true'
+              ? true
+              : getEnv('NHIKO_FIREBASE_APP_CHECK_DEBUG_TOKEN'),
+        }
+        : {}),
+      ...(getEnv('NHIKO_FIREBASE_APP_CHECK_ENDPOINT')
+        ? { tokenEndpoint: getEnv('NHIKO_FIREBASE_APP_CHECK_ENDPOINT') }
+        : {}),
+    },
+    defaultModel: getEnv('NHIKO_FIREBASE_MODEL') || 'gemini-3.8-flash',
+    fastModel: getEnv('NHIKO_FIREBASE_FAST_MODEL') || 'gemini-3.5-flash-lite',
+    defaultMode: [
+      'prefer_on_device',
+      'only_on_device',
+      'only_in_cloud',
+      'prefer_in_cloud',
+    ].includes(getEnv('NHIKO_FIREBASE_INFERENCE_MODE'))
+      ? getEnv('NHIKO_FIREBASE_INFERENCE_MODE')
+      : 'prefer_in_cloud',
+  }
   : null;
 
 const watch = process.argv.includes('--watch');
@@ -186,10 +186,10 @@ const manifest = {
 
   ...(hasSidePanel
     ? {
-        side_panel: {
-          default_path: 'app/sidepanel/index.html',
-        },
-      }
+      side_panel: {
+        default_path: 'app/sidepanel/index.html',
+      },
+    }
     : {}),
 
   content_security_policy: {

@@ -10,6 +10,7 @@ import {
   DataType,
   DEFAULT_PIP_LANGUAGE,
   NHIKO_LOGO_DATA_URI,
+  PIP_HYBRID_STATUS_STORAGE_KEY,
   PIP_OPEN_NATIVE_SIDE_PANEL_MESSAGE,
   PIP_REQUIREMENTS_LABELS_BY_LANGUAGE,
   PIP_SAVED_PROPERTIES_STORAGE_KEY,
@@ -747,6 +748,27 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         font-weight: 700;
         color: #14213d;
       }
+      .hybrid-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        padding: 2px 7px;
+        border-radius: 9999px;
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.02em;
+        white-space: nowrap;
+        flex-shrink: 0;
+        background: #e6f4ea;
+        color: #137333;
+        border: 1px solid rgba(19, 115, 51, 0.22);
+        transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+      }
+      .hybrid-badge[data-source="in_cloud"] {
+        background: #e8f0fe;
+        color: #174ea6;
+        border-color: rgba(23, 78, 166, 0.24);
+      }
       .header-actions {
         display: flex;
         align-items: center;
@@ -1029,6 +1051,12 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         <div class="brand">
           <img src="${NHIKO_LOGO_DATA_URI}" alt="Nhiko" />
           <span class="brand-name">${title}</span>
+          <span
+            class="hybrid-badge"
+            id="hybrid-mode-badge"
+            data-source="on_device"
+            title="Chrome Built-in AI · On-Device · TTS: Local Piper VITS"
+          >⚡ ${this.escapeHtml(pipLabels.hybridOnDeviceLabel)}</span>
         </div>
         <div class="header-actions">
           <button
@@ -1071,7 +1099,65 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     );
     this.renderRequirementsBar(pip, requirements, language);
     this.setupSavedPropertiesButton(pip);
+    this.setupHybridStatusBadge(pip, language);
     return pipelineState;
+  }
+
+  private setupHybridStatusBadge(pip: Window, language: string): void {
+    const badgeEl = pip.document.getElementById('hybrid-mode-badge');
+    if (badgeEl) {
+      const labels = this.resolveLabels(language);
+      const applyHybridStatus = (raw: unknown): void => {
+        const record =
+          raw && typeof raw === 'object' && !Array.isArray(raw)
+            ? (raw as { source?: string; model?: string; mode?: string; engine?: string })
+            : null;
+        const isCloud = record?.source === 'in_cloud';
+        const sourceAttr = isCloud ? 'in_cloud' : 'on_device';
+        const label = isCloud ? labels.hybridCloudLabel : labels.hybridOnDeviceLabel;
+        const modelSuffix = record?.model ? ` (${record.model}${record.mode ? ` · ${record.mode}` : ''})` : '';
+        badgeEl.setAttribute('data-source', sourceAttr);
+        badgeEl.textContent = isCloud ? `☁️ ${label}` : `⚡ ${label}`;
+        badgeEl.setAttribute(
+          'title',
+          isCloud
+            ? `Firebase AI Logic · Cloud${modelSuffix} · TTS: Local Piper VITS`
+            : `Chrome Built-in AI · On-Device${modelSuffix} · TTS: Local Piper VITS`,
+        );
+      };
+
+      const chromeApi = typeof chrome !== 'undefined' ? chrome : undefined;
+      if (chromeApi?.storage?.local) {
+        void chromeApi.storage.local
+          .get(PIP_HYBRID_STATUS_STORAGE_KEY)
+          .then((result) => {
+            if (result && PIP_HYBRID_STATUS_STORAGE_KEY in result) {
+              applyHybridStatus(result[PIP_HYBRID_STATUS_STORAGE_KEY]);
+            }
+          })
+          .catch(() => {});
+      }
+
+      const handleHybridChange = (
+        changes: Record<string, chrome.storage.StorageChange>,
+        areaName: string,
+      ): void => {
+        if (areaName === 'local' && PIP_HYBRID_STATUS_STORAGE_KEY in changes) {
+          applyHybridStatus(changes[PIP_HYBRID_STATUS_STORAGE_KEY]?.newValue);
+        }
+      };
+
+      if (chromeApi?.storage?.onChanged) {
+        chromeApi.storage.onChanged.addListener(handleHybridChange);
+        pip.addEventListener(
+          'pagehide',
+          () => {
+            chromeApi.storage.onChanged.removeListener(handleHybridChange);
+          },
+          { once: true },
+        );
+      }
+    }
   }
 
   private countSavedProperties(raw: unknown): number {

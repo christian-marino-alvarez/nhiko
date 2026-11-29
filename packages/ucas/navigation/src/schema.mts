@@ -185,6 +185,25 @@ export function getLatestSearchQuery(
   return latest;
 }
 
+export function resolvePreviousHistoryUrl(
+  session: z.infer<typeof navigationSessionSchema>,
+  currentUrl?: string | null,
+): string | null {
+  let previousUrl: string | null = null;
+  const trimmedCurrent = typeof currentUrl === 'string' ? currentUrl.trim() : '';
+  const latestHistoryUrl = session.history[session.history.length - 1]?.url?.trim() ?? '';
+  const referenceUrl = isNavigableHttpUrl(trimmedCurrent) ? trimmedCurrent : latestHistoryUrl;
+
+  for (let i = session.history.length - 1; i >= 0; i--) {
+    const candidate = session.history[i]?.url?.trim() ?? '';
+    if (isNavigableHttpUrl(candidate) && candidate !== referenceUrl) {
+      previousUrl = candidate;
+      break;
+    }
+  }
+  return previousUrl;
+}
+
 export function formatCompactNavigationSessionForPrompt(
   session: z.infer<typeof navigationSessionSchema>,
   maxEntries: number = MAX_PROMPT_HISTORY_ENTRIES,
@@ -355,8 +374,17 @@ export const rawBrowserWindowSchema = z.object({
 export const engineNavigationBodySchema = z.object({
   currentTabId: z.number().int().nullable(),
   currentWindowId: z.number().int().nullable(),
+  previousTabId: z.number().int().nullable(),
+  previousUrl: z.string().nullable(),
   activeCall: navigationCallPayloadSchema.nullable(),
-  activeCallStage: z.enum(['idle', 'executing', 'fallback-create']),
+  activeCallStage: z.enum([
+    'idle',
+    'executing',
+    'resolving-tab',
+    'fallback-create',
+    'fallback-back',
+    'fallback-focus-previous',
+  ]),
   probingTabId: z.number().int().nullable(),
   probingWindowId: z.number().int().nullable(),
   pendingAssistedTabId: z.number().int().nullable(),

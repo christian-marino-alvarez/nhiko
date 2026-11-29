@@ -15,6 +15,7 @@ import {
   DataType,
   PromptApiAvailability,
   PROMPT_API_BRIDGE_EVENTS,
+  PROMPT_API_HYBRID_STATUS_STORAGE_KEY,
   PROMPT_API_QUOTA_WARNING_RATIO,
   DEFAULT_PROMPT_API_BODY,
 } from '../constants.mjs';
@@ -1245,6 +1246,7 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
         text: responseText,
         requestId: payload.requestId,
       };
+      this.publishLocalHybridStatus();
 
       this.updateDisposition({
         lastInferredResult: inferredRes,
@@ -1847,6 +1849,7 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
         stream,
         requestId: payload.requestId,
       };
+      this.publishLocalHybridStatus();
       this.updateDisposition({
         isStreamingActive: true,
         activeAbortController: abortController,
@@ -1857,6 +1860,22 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       destroyEphemeralClone();
       this.notifyStreamIdle();
       await this.handleStreamError(err, payload.requestId, abortController?.signal);
+    }
+  }
+
+  private publishLocalHybridStatus(): void {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local?.set) {
+      void chrome.storage.local
+        .set({
+          [PROMPT_API_HYBRID_STATUS_STORAGE_KEY]: {
+            source: 'on_device',
+            engine: 'gemini-nano',
+            model: 'gemini-nano',
+            mode: 'on_device',
+            updatedAt: Date.now(),
+          },
+        })
+        .catch(() => {});
     }
   }
 

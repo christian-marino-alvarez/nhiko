@@ -1530,12 +1530,16 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const blocks = this.formatQueuedBrainContent(items);
     const hasPageSummary = items.some((entry) => entry.kind === 'page_loaded_summary');
     const hasToolOrSaved = items.some((entry) => entry.kind !== 'page_loaded_summary');
+    const hasToolError = items.some((entry) => entry.content.startsWith('[TOOL_EXECUTION_ERROR]'));
     const latestPageTitle = [...items]
       .reverse()
       .find((entry) => Boolean(entry.pageTitle))?.pageTitle;
     let directive: string;
 
-    if (isPostSpeechContinuation) {
+    if (hasToolError && !hasPageSummary) {
+      directive =
+        'Explain naturally in ONE short spoken sentence that the requested action could not be completed based on [TOOL_EXECUTION_ERROR] (zero technical jargon, API names, or raw error codes) and offer one brief concrete alternative, following ASSISTANT_RULES.language and ASSISTANT_RULES.style.';
+    } else if (isPostSpeechContinuation) {
       directive =
         hasPageSummary && hasToolOrSaved
           ? 'Connect casually from what you just said without repeating it, apologizing, or mentioning browser loading; share ONLY the concrete stated findings from [PAGE_LOADED_SUMMARY], [TOOL_EXECUTION_SUCCESS], and [SAVED_USER_DATA] in 2 to 3 crisp spoken sentences following ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits (omit missing figures, zero placeholders or brackets), ending with one very short concrete question.'
@@ -1808,14 +1812,14 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     }
   }
 
-  private isBackgroundBrainFailure(failed: BrainFailedResult): boolean {
-    const isBusyOrUserSpeaking = this.isAssistantBusy() || Boolean(this.body?.isUserSpeaking);
-    const isBackgroundEvaluation =
+  private isSilentBackgroundBrainFailure(failed: BrainFailedResult): boolean {
+    return (
+      Boolean(this.body?.isUserSpeaking) ||
       failed.purpose === BRAIN_EVALUATE_TURN_PURPOSE ||
       failed.purpose === BRAIN_PAGE_LOAD_SUMMARY_PURPOSE ||
       failed.purpose === 'save_requirements' ||
-      failed.tool === 'save_requirements';
-    return isBusyOrUserSpeaking || isBackgroundEvaluation;
+      failed.tool === 'save_requirements'
+    );
   }
 
   private resolveBrainFailedPatch(
@@ -1825,7 +1829,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const errorContent = `[TOOL_EXECUTION_ERROR]: (${failed.operation}) ${failed.message}`;
     let patch: Partial<AssistantBody>;
 
-    if (this.isBackgroundBrainFailure(failed)) {
+    if (this.isSilentBackgroundBrainFailure(failed)) {
       console.warn(
         `[OffscreenAssistant] ⚠️ Brain failed in background (${failed.operation}); keeping active TTS uninterrupted:`,
         failed.message,
@@ -1839,13 +1843,25 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
       };
     } else {
-      patch = {
-        brainPendingCount: nextPendingCount,
-        status: 'thinking',
-        activeExpectIntent: false,
-        thoughtPrompt: this.buildContextPrefixedPrompt(errorContent),
-        thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
-      };
+      const isBusy = this.isAssistantBusy();
+      if (isBusy) {
+        console.warn(
+          `[OffscreenAssistant] ⚠️ Brain action failed while speaking (${failed.operation}); queuing post-TTS explanation:`,
+          failed.message,
+        );
+      }
+      patch = this.buildBrainReactionDeliveryPatch({
+        item: {
+          kind: 'tool_result',
+          content: errorContent,
+          timestamp: Date.now(),
+        },
+        appendOnly: false,
+        isBusy,
+        basePatch: {
+          brainPendingCount: nextPendingCount,
+        },
+      });
     }
 
     return patch;

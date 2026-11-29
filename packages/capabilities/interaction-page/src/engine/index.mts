@@ -68,7 +68,7 @@ import type {
 interface InteractionPageTabListeners {
   onUpdated: (
     tabId: number,
-    changeInfo: { status?: string },
+    changeInfo: { status?: string; url?: string },
     tab: chrome.tabs.Tab,
   ) => void;
   onActivated: (activeInfo: { tabId: number }) => void;
@@ -139,8 +139,11 @@ export class EngineInteractionPage extends InteractionPage {
         changeInfo,
         tab,
       ) => {
+        const isSettled =
+          changeInfo.status === 'complete' ||
+          (Boolean(changeInfo.url) && tab?.status === 'complete');
         if (
-          changeInfo.status === 'complete' &&
+          isSettled &&
           tab?.active &&
           tab.url &&
           /^https?:\/\//i.test(tab.url)

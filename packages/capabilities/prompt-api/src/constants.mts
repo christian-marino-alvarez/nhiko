@@ -1,4 +1,5 @@
 export const __ID__ = 'prompt-api';
+export const PROMPT_API_HYBRID_STATUS_STORAGE_KEY = 'nhiko:hybrid:runtime-status';
 
 export enum PromptApiAvailability {
   READILY = 'readily',

@@ -35,6 +35,8 @@ export const DEFAULT_PIP_LANGUAGE = 'es';
 
 export const PIP_SAVED_PROPERTIES_STORAGE_KEY = 'nhiko:user-data:properties:index';
 
+export const PIP_HYBRID_STATUS_STORAGE_KEY = 'nhiko:hybrid:runtime-status';
+
 export const PIP_OPEN_NATIVE_SIDE_PANEL_MESSAGE = 'nhiko:side-panel:open-native';
 
 export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
@@ -50,6 +52,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     readonly listeningStatus: string;
     readonly savedPropertiesLabel: string;
     readonly savedPropertiesTooltip: string;
+    readonly hybridOnDeviceLabel: string;
+    readonly hybridCloudLabel: string;
     readonly operation: Record<string, string>;
     readonly buildingType: Record<string, string>;
     readonly constructionPhase: Record<string, string>;
@@ -79,6 +83,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     listeningStatus: 'Escuchando...',
     savedPropertiesLabel: 'Pisos',
     savedPropertiesTooltip: 'Abrir panel lateral de pisos guardados',
+    hybridOnDeviceLabel: 'Local',
+    hybridCloudLabel: 'Cloud',
     operation: {
       buy: 'Compra',
       rent: 'Alquiler',
@@ -124,6 +130,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     listeningStatus: 'Listening...',
     savedPropertiesLabel: 'Saved',
     savedPropertiesTooltip: 'Open saved properties side panel',
+    hybridOnDeviceLabel: 'On-Device',
+    hybridCloudLabel: 'Cloud',
     operation: {
       buy: 'Buy',
       rent: 'Rent',
@@ -169,6 +177,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     listeningStatus: 'Hört zu...',
     savedPropertiesLabel: 'Merkliste',
     savedPropertiesTooltip: 'Gespeicherte Immobilien im Seitenpanel öffnen',
+    hybridOnDeviceLabel: 'Lokal',
+    hybridCloudLabel: 'Cloud',
     operation: {
       buy: 'Kaufen',
       rent: 'Mieten',
@@ -214,6 +224,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     listeningStatus: 'À l’écoute...',
     savedPropertiesLabel: 'Favoris',
     savedPropertiesTooltip: 'Ouvrir le panneau des biens enregistrés',
+    hybridOnDeviceLabel: 'Local',
+    hybridCloudLabel: 'Cloud',
     operation: {
       buy: 'Acheter',
       rent: 'Louer',
@@ -259,6 +271,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     listeningStatus: '聞き取り中...',
     savedPropertiesLabel: '保存済み',
     savedPropertiesTooltip: '保存した物件パネルを開く',
+    hybridOnDeviceLabel: 'ローカル',
+    hybridCloudLabel: 'クラウド',
     operation: {
       buy: '購入',
       rent: '賃貸',
