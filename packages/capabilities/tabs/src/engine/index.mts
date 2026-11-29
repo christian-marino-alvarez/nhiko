@@ -483,7 +483,17 @@ export class EngineTabs extends Tabs {
 
   private pulseError(operation: string, error: unknown, tabId?: number): void {
     const message = error instanceof Error ? error.message : String(error);
-    console.error(`[EngineTabs] Error in operation '${operation}':`, message);
+    const isExpectedHistoryBoundary =
+      (operation === 'goBack' || operation === 'goForward') &&
+      /cannot find a (?:next|previous) page in history/i.test(message);
+    if (isExpectedHistoryBoundary) {
+      console.info(
+        `[EngineTabs] ℹ️ '${operation}' reached tab history boundary (fallback recovery will run):`,
+        message,
+      );
+    } else {
+      console.error(`[EngineTabs] Error in operation '${operation}':`, message);
+    }
     this.pulse(SignalType.ERROR, { operation, message, tabId });
   }
 

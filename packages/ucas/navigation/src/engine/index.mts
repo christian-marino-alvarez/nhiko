@@ -30,6 +30,7 @@ import {
   isNavigableHttpUrl,
   navigationCallPayloadSchema,
   normalizeDestinationUrl,
+  normalizeNavigationHistoryUrl,
 } from '../schema.mjs';
 import type {
   EngineNavigationBody,
@@ -539,21 +540,36 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
         immediateError = 'Invalid or protected destination URL';
       } else {
         const openInNewTab = args.newTab === true || currentTabId === null;
-        const targetWindowId = toPositiveInt(args.windowId) ?? currentWindowId;
-        assistedQuery = extractSearchQueryFromUrl(url);
-        tabCommand = openInNewTab
-          ? {
-              signal: TabsSignalType.CREATE,
-              payload: {
-                url,
-                active: true,
-                ...(targetWindowId !== null ? { windowId: targetWindowId } : {}),
-              },
-            }
-          : {
-              signal: TabsSignalType.UPDATE,
-              payload: { tabId: currentTabId, url, active: true },
-            };
+        const currentReportedUrl = this.body?.lastReportedUrl ?? null;
+        const isSameActiveUrl =
+          !openInNewTab &&
+          Boolean(currentReportedUrl) &&
+          normalizeNavigationHistoryUrl(url) ===
+            normalizeNavigationHistoryUrl(currentReportedUrl as string);
+        if (isSameActiveUrl) {
+          immediateSkipData = {
+            url,
+            title: this.body?.lastReportedTitle ?? url,
+            sameUrl: true,
+            immediateComplete: true,
+          };
+        } else {
+          const targetWindowId = toPositiveInt(args.windowId) ?? currentWindowId;
+          assistedQuery = extractSearchQueryFromUrl(url);
+          tabCommand = openInNewTab
+            ? {
+                signal: TabsSignalType.CREATE,
+                payload: {
+                  url,
+                  active: true,
+                  ...(targetWindowId !== null ? { windowId: targetWindowId } : {}),
+                },
+              }
+            : {
+                signal: TabsSignalType.UPDATE,
+                payload: { tabId: currentTabId, url, active: true },
+              };
+        }
       }
     } else if (call.name === 'open_tab') {
       const url = normalizeDestinationUrl(typeof args.url === 'string' ? args.url : '');
@@ -739,6 +755,11 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
         activeCall.name === 'back' &&
         (this.body?.activeCallStage === 'fallback-back' ||
           this.body?.activeCallStage === 'fallback-create');
+      const shouldResetLastReported =
+        isBackUrlFallback ||
+        activeCall.name === 'navigate' ||
+        activeCall.name === 'search' ||
+        activeCall.name === 'open_tab';
 
       const shouldFocusWindow =
         (activeCall.name === 'focus_tab' || isBackFocusFallback) &&
@@ -753,7 +774,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
             }
           : {}),
         ...(windowId !== null && isNavigable ? { currentWindowId: windowId } : {}),
-        ...(isBackUrlFallback ? { lastReportedUrl: null, lastReportedTitle: null } : {}),
+        ...(shouldResetLastReported ? { lastReportedUrl: null, lastReportedTitle: null } : {}),
         pendingAssistedTabId: isBackFocusFallback ? null : tabId,
         activeCall: null,
         activeCallStage: 'idle',
