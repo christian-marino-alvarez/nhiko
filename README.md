@@ -1,6 +1,6 @@
 # Nhiko — Hybrid AI Voice Real-Estate Advisor (Chrome MV3)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Chrome Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/develop/migrate/what-is-mv3)
 [![Firebase AI Logic](https://img.shields.io/badge/Firebase%20AI%20Logic-Hybrid%20Inference-FFCA28?logo=firebase&logoColor=black)](https://firebase.google.com/docs/ai-logic)
 [![UCA Core](https://img.shields.io/badge/Architecture-UCA%200.1.5-14213D)](SUMMARIES.md)
@@ -187,11 +187,11 @@ nhiko/
 ├── SUMMARIES.md                  # Master architectural contract catalog of all 42 packages
 ├── train_nhiko_piper.ipynb       # Custom Piper VITS voice fine-tuning notebook (Colab)
 ├── train_nhiko_piper_kaggle.ipynb# Custom Piper VITS voice fine-tuning notebook (Kaggle)
-└── LICENSE                       # MIT License
+└── LICENSE                       # GNU AGPL-3.0 License
 ```
 
 ---
 
 ## License
 
-This project is open-source and licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
+This project is open-source and licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0-only)** — Copyright (C) 2026 Christian Mariño Álvarez. See the [LICENSE](LICENSE) file for details.

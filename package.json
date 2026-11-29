@@ -11,7 +11,7 @@
     "type": "git",
     "url": "git+https://github.com/christian-marino-alvarez/nhiko.git"
   },
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "author": "christianmaf80 <christianmaf80@gmail.com>",
   "type": "module",
   "workspaces": [
