@@ -5,7 +5,6 @@
   "type": "module",
   "sideEffects": false,
   "exports": {
-    "./pages": "./src/pages/index.mts",
     "./engine/offscreen": "./src/engine/offscreen.mts",
     "./offscreen": "./src/engine/offscreen.mts",
     "./constants": "./src/constants.mts",
@@ -17,4 +16,3 @@
     "zod": "*"
   }
 }
-

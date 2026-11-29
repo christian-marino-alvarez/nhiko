@@ -5,9 +5,6 @@
   "type": "module",
   "exports": {
     "./engine": "./src/engine/index.mts",
-    "./engine/offscreen": "./src/engine/offscreen.mts",
-    "./pages": "./src/pages/index.mts",
-    "./shard": "./src/shard/index.mts",
     "./constants": "./src/constants.mts",
     "./types": "./src/types.mts",
     "./schema": "./src/schema.mts"
@@ -20,4 +17,3 @@
     "@types/chrome": "*"
   }
 }
-

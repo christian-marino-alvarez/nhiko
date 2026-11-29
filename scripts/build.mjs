@@ -92,12 +92,9 @@ const firebaseBuildConfig = hasFirebaseBuildConfig
 const watch = process.argv.includes('--watch');
 const entry = (path) => join(root, path);
 
-const SCOPES = ['engine', 'page', 'shard', 'offscreen'];
-
 const app = {
   engine: entry('app/engine/index.mts'),
   pages: entry('app/pages/index.mts'),
-  shards: entry('app/shards/index.mts'),
   offscreen: entry('app/offscreen/index.mts'),
   sidepanel: entry('app/sidepanel/index.mts'),
 };
@@ -106,57 +103,10 @@ const app = {
 // Validation
 // --------------------------------------------------
 
-for (const scope of ['engine', 'pages', 'shards']) {
+for (const scope of ['engine', 'pages']) {
   if (!existsSync(app[scope])) {
     throw new Error(`Missing ${scope} entry: ${app[scope]}`);
   }
-}
-
-// --------------------------------------------------
-// Package entries
-// --------------------------------------------------
-
-function packageEntries(group) {
-  const base = entry(`packages/${group}`);
-
-  if (!existsSync(base)) {
-    return {};
-  }
-
-  const result = {};
-
-  for (const item of readdirSync(base, { withFileTypes: true })) {
-    if (!item.isDirectory()) continue;
-
-    const packageRoot = join(base, item.name);
-    const sourceRoot = join(packageRoot, 'src');
-
-    const prefix = `packages/${group}/${item.name}`;
-
-    // Main package entry
-    const index = join(sourceRoot, 'index.mts');
-
-    if (existsSync(index)) {
-      result[`${prefix}/index`] = index;
-    }
-
-    // Package scope domain entries
-    const domainEntries = [
-      ['engine/index', 'engine/index.mts'],
-      ['engine/offscreen', 'engine/offscreen.mts'],
-      ['pages/index', 'pages/index.mts'],
-      ['shard/index', 'shard/index.mts'],
-    ];
-
-    for (const [subpath, relativePath] of domainEntries) {
-      const source = join(sourceRoot, relativePath);
-      if (existsSync(source)) {
-        result[`${prefix}/${subpath}`] = source;
-      }
-    }
-  }
-
-  return result;
 }
 
 // --------------------------------------------------
@@ -276,14 +226,6 @@ const manifest = {
       '128': 'icons/icon-128.png',
     },
   },
-
-  content_scripts: [
-    {
-      matches: ['https://*/*'],
-      js: ['app/shards/index.js'],
-      run_at: 'document_idle',
-    },
-  ],
 };
 
 // --------------------------------------------------
@@ -331,11 +273,6 @@ const modular = {
       ? { 'app/sidepanel/index': app.sidepanel }
       : {}),
 
-    ...packageEntries('ucas'),
-    ...packageEntries('capabilities'),
-
-    'vendor/zod': 'zod',
-    'vendor/uca/core': '@christian-marino-alvarez/uca-core',
     'app/offscreen/workers/semantic-turn.worker': entry('app/offscreen/workers/semantic-turn.worker.mts'),
     'app/offscreen/workers/silero-vad.worker': entry('app/offscreen/workers/silero-vad.worker.mts'),
     'app/offscreen/workers/piper-vits.worker': entry('app/offscreen/workers/piper-vits.worker.mts'),
@@ -368,25 +305,6 @@ const engine = {
   outdir,
 
   format: 'esm',
-  splitting: false,
-
-  entryNames: '[dir]/[name]',
-};
-
-// --------------------------------------------------
-// Shard build
-// --------------------------------------------------
-
-const shards = {
-  ...common,
-
-  entryPoints: {
-    'app/shards/index': app.shards,
-  },
-
-  outdir,
-
-  format: 'iife',
   splitting: false,
 
   entryNames: '[dir]/[name]',
@@ -942,7 +860,6 @@ function validateBuild() {
     'app/engine/index.js',
     'app/pages/index.js',
     'app/pages/index.html',
-    'app/shards/index.js',
   ];
 
   if (hasSidePanel) {
@@ -983,7 +900,6 @@ function validateBuild() {
 const configs = [
   modular,
   engine,
-  shards,
   worklets,
 ];
 

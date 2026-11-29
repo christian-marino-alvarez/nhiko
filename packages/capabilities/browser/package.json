@@ -8,7 +8,6 @@
     "./engine": "./src/engine/index.mts",
     "./engine/offscreen": "./src/engine/offscreen.mts",
     "./pages": "./src/pages/index.mts",
-    "./shard": "./src/shard/index.mts",
     "./constants": "./src/constants.mts",
     "./schema": "./src/schema.mts",
     "./types": "./src/types.mts"

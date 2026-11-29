@@ -5,7 +5,6 @@
   "type": "module",
   "sideEffects": false,
   "exports": {
-    "./engine": "./src/engine/index.mts",
     "./engine/offscreen": "./src/engine/offscreen.mts",
     "./constants": "./src/constants.mts",
     "./schema": "./src/schema.mts",

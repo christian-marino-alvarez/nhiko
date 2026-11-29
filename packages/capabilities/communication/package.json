@@ -7,7 +7,6 @@
     "./engine": "./src/engine/index.mts",
     "./engine/offscreen": "./src/engine/offscreen.mts",
     "./pages": "./src/pages/index.mts",
-    "./shard": "./src/shard/index.mts",
     "./types": "./src/types.mts",
     "./schema": "./src/schema.mts",
     "./decorators": "./src/decorators.mts"

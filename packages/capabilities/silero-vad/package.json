@@ -7,7 +7,6 @@
   "exports": {
     "./engine/offscreen": "./src/engine/offscreen.mts",
     "./offscreen": "./src/engine/offscreen.mts",
-    "./pages": "./src/pages/index.mts",
     "./constants": "./src/constants.mts",
     "./schema": "./src/schema.mts",
     "./types": "./src/types.mts"
@@ -17,4 +16,3 @@
     "zod": "*"
   }
 }
-
