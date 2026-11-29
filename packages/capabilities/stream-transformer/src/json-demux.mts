@@ -717,3 +717,49 @@ export function createJsonStreamDemux(
     fullRawTextPromise,
   };
 }
+
+/**
+ * Wraps a text ReadableStream to observe all emitted chunks and invoke `onFinish(rawResponse)`
+ * exactly once upon normal completion or cancellation, keeping async stream I/O inside
+ * StreamTransformer Capability rather than in UCAs.
+ */
+export function createObservedTextStream(
+  sourceStream: ReadableStream<string>,
+  onFinish: (rawResponse: string) => void,
+): ReadableStream<string> {
+  let reader: ReadableStreamDefaultReader<string> | null = null;
+  let rawResponse = '';
+  let finished = false;
+  const finalize = () => {
+    if (!finished) {
+      finished = true;
+      onFinish(rawResponse);
+    }
+  };
+  return new ReadableStream<string>({
+    start() {
+      reader = sourceStream.getReader();
+    },
+    async pull(controller) {
+      if (!reader) {
+        finalize();
+        controller.close();
+      } else {
+        const { done, value } = await reader.read();
+        if (done) {
+          finalize();
+          controller.close();
+        } else {
+          rawResponse += String(value ?? '');
+          controller.enqueue(value);
+        }
+      }
+    },
+    async cancel(reason) {
+      finalize();
+      if (reader) {
+        await reader.cancel(reason).catch(() => {});
+      }
+    },
+  });
+}

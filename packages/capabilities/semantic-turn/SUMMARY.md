@@ -1,0 +1,18 @@
+# SemanticTurn (`@nhiko/capability-semantic-turn`)
+
+- **Kind**: Capability (`Capability<SemanticTurnBody>`)
+- **ID**: `offscreen-semantic-turn` (Offscreen)
+- **Package**: `@nhiko/capability-semantic-turn`
+- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/pipeline.mts`, `src/engine/offscreen.mts`
+- **Scopes**: Engine Offscreen (`./engine/offscreen`, `./pipeline`, `./constants`, `./schema`, `./types`)
+- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`, `@nhiko/capability-runtime@*`, `@nhiko/capability-speech-recognition@*`, `zod`
+- **AIM**: Encapsular el pipeline asíncrono de cancelación de eco léxico (`EchoCancelTransformer`), acumulación semántica de turnos (`TurnAccumulatorTransformer`, retención de muletillas `HESITATION_FILLER_HOLD_MS = 1400 ms` y descarte de duplicados tardíos), Web Worker (`semantic-turn.worker.js`), temporizador de reverberación post-TTS (`REVERB_TAIL_SETTLE_MS = 140 ms`) y watchdog cruzado VAD→STT (`2600 ms` / `1200 ms`) como Capability hoja pura con cero campos de instancia (`WeakMap`), permitiendo que `@nhiko/uca-hearing` permanezca 100% síncrono y libre de timers/Workers.
+
+## Signal Contract (`SignalType`)
+### Inputs:
+- `semantic-turn.configure`, `semantic-turn.attach-stream`, `semantic-turn.feed-stream`, `semantic-turn.feed-spoken`, `semantic-turn.vad-speech-start`, `semantic-turn.vad-speech-end`, `semantic-turn.vad-barge-in`, `semantic-turn.schedule-resume`, `semantic-turn.cancel-resume`, `semantic-turn.stop`
+
+### Outputs:
+- `semantic-turn.stream`: `{ stream: ReadableStream<TranscriptDelta>, lang }`
+- `semantic-turn.resume-ready`: `{ timestamp }`
+- `semantic-turn.watchdog-resume`: `{ force: true, reason }`

@@ -186,7 +186,19 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Inputs**: `firebase-ai.configure`, `firebase-ai.check-availability`, `firebase-ai.infer`, `firebase-ai.stream`, `firebase-ai.abort`, `firebase-ai.destroy`
 - **Outputs**: `firebase-ai.ready`, `firebase-ai.availability`, `firebase-ai.inferred`, `firebase-ai.streamed`, `firebase-ai.aborted`, `firebase-ai.error`
 
+### [PromptApi](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/prompt-api/SUMMARY.md) (`@nhiko/capability-prompt-api`)
+- **ID**: `prompt-api` (Engine) / `prompt-api:offscreen` (Offscreen)
+- **Scopes**: Engine / Offscreen (`./engine`, `./engine/offscreen`, `./constants`, `./types`, `./schema`)
+- **AIM**: Encapsular el acceso nativo asíncrono a Chrome Built-in AI (Gemini Nano / `LanguageModel`) como Capability hoja simétrica a `@nhiko/capability-firebase-ai` (inyectando siempre `systemInstruction` como `{ role: 'system' }` en `initialPrompts`, serializando `append`, `stream` e `infer` vía `applyQueueTransition` + `WeakMap` `latestQueueState`, soportando pre-calentamiento incremental `draftCloneSession` y recuperación automática de sesiones y cuota con `AbortController`)
+- **Inputs**: `prompt-api.check-availability`, `prompt-api.download`, `prompt-api.create-session`, `prompt-api.infer`, `prompt-api.stream`, `prompt-api.append`, `prompt-api.abort`, `prompt-api.destroy`, `communication.changed`
+- **Outputs**: `prompt-api.availability`, `prompt-api.progress`, `prompt-api.session-created`, `prompt-api.inferred`, `prompt-api.streamed`, `prompt-api.quota`, `prompt-api.error`, `communication.set`
 
+### [SemanticTurn](file:///Users/milos/Documents/workspace/nhiko/packages/capabilities/semantic-turn/SUMMARY.md) (`@nhiko/capability-semantic-turn`)
+- **ID**: `offscreen-semantic-turn` (Offscreen)
+- **Scopes**: Engine Offscreen (`./engine/offscreen`, `./pipeline`, `./constants`, `./schema`, `./types`)
+- **AIM**: Encapsular el pipeline asíncrono de cancelación de eco léxico (`EchoCancelTransformer`), acumulación semántica de turnos (`TurnAccumulatorTransformer`), Web Worker (`semantic-turn.worker.js`), temporizador de reverberación post-TTS (`140 ms`) y watchdog cruzado VAD→STT (`2600 ms` / `1200 ms`) como Capability hoja pura con cero campos de instancia (`WeakMap`)
+- **Inputs**: `semantic-turn.configure`, `semantic-turn.attach-stream`, `semantic-turn.feed-stream`, `semantic-turn.feed-spoken`, `semantic-turn.vad-speech-start`, `semantic-turn.vad-speech-end`, `semantic-turn.vad-barge-in`, `semantic-turn.schedule-resume`, `semantic-turn.cancel-resume`, `semantic-turn.stop`
+- **Outputs**: `semantic-turn.stream`, `semantic-turn.resume-ready`, `semantic-turn.watchdog-resume`
 
 ---
 
@@ -271,14 +283,6 @@ This master catalog documents all Capabilities and UCAs present in the `@nhiko` 
 - **Inputs**: `hearing.start` (`handleStart`), `hearing.stop` (`handleStop`), `hearing.abort` (`handleAbort`), `hearing.feed-stream` (`handleFeedStream`), `hearing.feed-spoken` (`handleFeedSpoken`), y reacciones a los hijos (`silero-vad.*`, `speech-recognition.*`)
 - **Outputs**: `hearing.stream` (`ReadableStream<TranscriptDelta>` con `bargeIn: true` ante interrupción vocal), `hearing.started`, `hearing.stopped`, `hearing.error`, y comandos hacia `silero-vad.*` y `speech-recognition.*`
 
-
-### [Prompt API UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/prompt-api/SUMMARY.md) (`@nhiko/uca-prompt-api`)
-- **ID**: `prompt-api`
-- **Scopes**: Engine / Offscreen / Pages (`./engine`, `./engine/offscreen`, `./pages`, `./constants`, `./types`, `./schema`)
-- **AIM**: Orquestar el acceso a Chrome Built-in AI (Gemini Nano / LanguageModel) como UCA coordinando Service Worker y Offscreen íntegramente a través de `disposition` (`updateDisposition` + `@onDispositionChanged` + `@onStorageChanged` vía `Communication`), inyectando siempre `systemInstruction` como `{ role: 'system' }` en `initialPrompts`, serializando `append`, `stream` e `infer` de forma 100% reactiva por eventos sobre `disposition` mediante `applyQueueTransition` + sombra síncrona `latestQueueState` (`WeakMap`, inmune a sobrescrituras de `pendingAppends` cuando `prompt-api.append` y `prompt-api.stream` llegan en el mismo tick; `pendingAppends` → `pendingStreamPayload` → `pendingInferPayload` sin promesas manuales `IN_FLIGHT_APPENDS`/`streamIdleResolvers`), soportando pre-calentamiento incremental por turno sobre `draftCloneSession` (`append({ useFreshClone, resetDraftClone })` protegido por `draftCloneEpoch` y adoptado en `stream({ useFreshClone, adoptDraftClone, fallbackPrompt })` con recuperación automática sobre clon fresco y destrucción limpia en `abort`/`destroy`/`createSession`), y creaciones vía `runTrackedCreateSession` + `inFlightCreateSessions` + `isCreatingSession` (saneando preventivamente URLs crudas con `sanitizeConversationalUrls`, hidratando `activeSession` con `seedPrompts` antes de emitir `prompt-api.session-created` sin tragar `InvalidStateError`, omitiendo el warmup `warmClone` cuando ya existen `seedPrompts` o en recuperaciones silenciosas, forzando `preferFullRecreate = true` tanto en `InvalidStateError` como en `UnknownError`, conservando `lastSeedPrompts` en `recoverStreamReaderAfterFailure`, limpiando `lastQuotaResult` al instalar nueva sesión y deduplicando en `emitQuotaSnapshot` eventos simultáneos `quotaoverflow`/`contextoverflow` y sesiones no activas) con cancelación inmediata por `abortSignal` y cumpliendo estrictamente Cero Variables de Clase, Single Return y 1 Handler = 1 Pulso
-- **Catalogs**: `Communication` (`@nhiko/capability-communication/engine`, `engine/offscreen`, `pages`)
-- **Inputs**: `prompt-api.check-availability`, `prompt-api.download`, `prompt-api.create-session`, `prompt-api.infer`, `prompt-api.stream`, `prompt-api.append`, `prompt-api.abort`, `prompt-api.destroy`, `communication.changed`
-- **Outputs**: `prompt-api.availability`, `prompt-api.progress`, `prompt-api.session-created`, `prompt-api.inferred`, `prompt-api.streamed`, `prompt-api.quota`, `prompt-api.error`, `communication.set`
 
 ### [Onboarding UCA](file:///Users/milos/Documents/workspace/nhiko/packages/ucas/onboarding/SUMMARY.md) (`@nhiko/uca-onboarding`)
 - **ID**: `onboarding`

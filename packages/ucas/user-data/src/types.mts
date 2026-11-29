@@ -35,6 +35,7 @@ import {
   userDataCompletedResultSchema,
   userDataFailedResultSchema,
   userDataStoreCommandSchema,
+  userDataSnapshotSchema,
   userDataBodySchema,
 } from './schema.mts';
 
@@ -78,13 +79,4 @@ export type UserDataCompletedResult = z.infer<typeof userDataCompletedResultSche
 export type UserDataFailedResult = z.infer<typeof userDataFailedResultSchema>;
 export type UserDataStoreCommand = z.infer<typeof userDataStoreCommandSchema>;
 export type UserDataBody = z.infer<typeof userDataBodySchema>;
-
-export interface UserDataSnapshot {
-  requirements: UserRequirements | null;
-  propertiesCount: number;
-  favoritesCount: number;
-  appointmentsCount: number;
-  favoritePagesCount: number;
-  requirementsSummary: string;
-  updatedAt: number;
-}
+export type UserDataSnapshot = z.infer<typeof userDataSnapshotSchema>;

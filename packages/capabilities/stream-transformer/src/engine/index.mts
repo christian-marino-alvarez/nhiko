@@ -218,5 +218,6 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
   }
 }
 
+export { createObservedTextStream } from '../json-demux.mjs';
 export { SignalType, DataType } from '../constants.mjs';
 export default StreamTransformer;

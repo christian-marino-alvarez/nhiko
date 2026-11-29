@@ -14,6 +14,7 @@ import {
 } from '@nhiko/capability-communication/engine';
 import {
   StreamTransformer,
+  createObservedTextStream,
   SignalType as StreamTransformerSignalType,
   DataType as StreamTransformerDataType,
 } from '@nhiko/capability-stream-transformer/engine';
@@ -40,12 +41,12 @@ import type {
   FirebaseAiStreamedResult,
 } from '@nhiko/capability-firebase-ai/types';
 import {
-  PromptApiUca,
-} from '@nhiko/uca-prompt-api/engine';
+  EnginePromptApi,
+} from '@nhiko/capability-prompt-api/engine';
 import {
   SignalType as PromptApiSignalType,
   DataType as PromptApiDataType,
-} from '@nhiko/uca-prompt-api/constants';
+} from '@nhiko/capability-prompt-api/constants';
 import type {
   PromptApiAvailabilityResult,
   PromptApiProgressResult,
@@ -54,7 +55,7 @@ import type {
   PromptApiSessionCreatedResult,
   PromptApiQuotaResult,
   PromptApiErrorResult,
-} from '@nhiko/uca-prompt-api/types';
+} from '@nhiko/capability-prompt-api/types';
 import {
   __ID__,
   MAX_CLOUD_HISTORY_MESSAGES,
@@ -142,7 +143,7 @@ export class LlmUca extends Uca<LlmBody> {
     return [
       this.addToCatalog(Communication, { source: `${this.id}:${Communication.__ID__}` }),
       this.addToCatalog(StreamTransformer, { source: `${this.id}:${StreamTransformer.__ID__}` }),
-      this.addToCatalog(PromptApiUca, { source: `${this.id}:${PromptApiUca.__ID__}` }),
+      this.addToCatalog(EnginePromptApi, { source: `${this.id}:${EnginePromptApi.__ID__}` }),
       this.addToCatalog(EngineFirebaseAi, { source: `${this.id}:${EngineFirebaseAi.__ID__}` }),
     ];
   }
@@ -1551,68 +1552,36 @@ export class LlmUca extends Uca<LlmBody> {
     executionId?: number,
     isFirebase = false,
   ): ReadableStream<string> {
-    let completed = false;
-    let rawResponse = '';
-    let reader: ReadableStreamDefaultReader<string> | null = null;
     const ownerTag = this.resolveOwnerTag();
-    const finalize = () => {
-      if (!completed) {
-        completed = true;
-        console.info(
-          `[LlmUca][${ownerTag}] 🤖 STREAM RESPONSE (${isFirebase ? 'firebase-ai' : 'prompt-api'} | executionId=${executionId ?? 0} | chars=${rawResponse.length}):\n${rawResponse}`,
-        );
-        const currentExecutionId = isFirebase
-          ? this.body?.firebaseStreamExecutionId
-          : this.body?.activeStreamExecutionId;
-        const isCurrentStream = executionId === undefined || currentExecutionId === executionId;
-        if (isCurrentStream && this.body?.status === LlmStatus.STREAMING) {
-          console.log(`[LlmUca][${ownerTag}] ✅ Stream completado. Transicionando status a READY.`);
-          const completedTurnPrompt = (
-            this.body?.lastFirebaseTurnPrompt ?? this.body?.lastPrompt ?? ''
-          ).trim();
-          const trimmedReply = rawResponse.trim();
-          const cloudHistoryPatch: Partial<LlmBody> =
-            isFirebase && completedTurnPrompt && trimmedReply
-              ? {
-                  cloudHistory: this.normalizeCloudHistory([
-                    ...(this.body?.cloudHistory ?? []),
-                    { role: 'user', content: this.compactCloudHistoryPrompt(completedTurnPrompt) },
-                    { role: 'assistant', content: trimmedReply },
-                  ]),
-                }
-              : {};
-          this.updateDisposition({
-            ...this.buildReadyStatusUpdate(),
-            ...cloudHistoryPatch,
-          });
-        }
+    return createObservedTextStream(sourceStream, (rawResponse: string) => {
+      console.info(
+        `[LlmUca][${ownerTag}] 🤖 STREAM RESPONSE (${isFirebase ? 'firebase-ai' : 'prompt-api'} | executionId=${executionId ?? 0} | chars=${rawResponse.length}):\n${rawResponse}`,
+      );
+      const currentExecutionId = isFirebase
+        ? this.body?.firebaseStreamExecutionId
+        : this.body?.activeStreamExecutionId;
+      const isCurrentStream = executionId === undefined || currentExecutionId === executionId;
+      if (isCurrentStream && this.body?.status === LlmStatus.STREAMING) {
+        console.log(`[LlmUca][${ownerTag}] ✅ Stream completado. Transicionando status a READY.`);
+        const completedTurnPrompt = (
+          this.body?.lastFirebaseTurnPrompt ?? this.body?.lastPrompt ?? ''
+        ).trim();
+        const trimmedReply = rawResponse.trim();
+        const cloudHistoryPatch: Partial<LlmBody> =
+          isFirebase && completedTurnPrompt && trimmedReply
+            ? {
+                cloudHistory: this.normalizeCloudHistory([
+                  ...(this.body?.cloudHistory ?? []),
+                  { role: 'user', content: this.compactCloudHistoryPrompt(completedTurnPrompt) },
+                  { role: 'assistant', content: trimmedReply },
+                ]),
+              }
+            : {};
+        this.updateDisposition({
+          ...this.buildReadyStatusUpdate(),
+          ...cloudHistoryPatch,
+        });
       }
-    };
-    return new ReadableStream<string>({
-      start() {
-        reader = sourceStream.getReader();
-      },
-      async pull(controller) {
-        if (!reader) {
-          finalize();
-          controller.close();
-        } else {
-          const { done, value } = await reader.read();
-          if (done) {
-            finalize();
-            controller.close();
-          } else {
-            rawResponse += String(value ?? '');
-            controller.enqueue(value);
-          }
-        }
-      },
-      async cancel(reason) {
-        finalize();
-        if (reader) {
-          await reader.cancel(reason).catch(() => {});
-        }
-      },
     });
   }
 

@@ -1,12 +1,10 @@
 import {
-  Uca,
+  Capability,
   onDispositionChanged,
-  type Cooky,
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
 import {
-  Communication,
   SignalType as CommunicationSignalType,
   DataType as CommunicationDataType,
 } from '@nhiko/capability-communication/engine';
@@ -56,20 +54,14 @@ import type {
  * íntegramente a través de disposition (`updateDisposition` + `@onDispositionChanged`
  * + `@onStorageChanged`), respetando Cero Variables de Clase y 1 Handler = 1 Pulso.
  */
-export class PromptApiUca extends Uca<PromptApiBody> {
+export class EnginePromptApi extends Capability<PromptApiBody> {
   static readonly __ID__: string = __ID__;
   static readonly AIM: string =
-    'Orquestar peticiones a Chrome Built-in AI LanguageModel desde Service Worker hacia Offscreen';
-
-  protected override catalog(): Cooky {
-    return [
-      this.addToCatalog(Communication, { source: `${this.id}:${Communication.__ID__}` }),
-    ];
-  }
+    'Execute Chrome Built-in AI LanguageModel requests from Service Worker via Offscreen bridge';
 
   static override disposition: Disposition<PromptApiBody> = {
     aim: {
-      description: PromptApiUca.AIM,
+      description: EnginePromptApi.AIM,
       body: {} as PromptApiBody,
     },
     reactTo: [
@@ -89,62 +81,62 @@ export class PromptApiUca extends Uca<PromptApiBody> {
         type: DataType.CHECK_AVAILABILITY_PAYLOAD,
         schema: promptApiCheckAvailabilityPayloadSchema,
         description: 'Verificar disponibilidad de Prompt API vía Offscreen',
-        handler: PromptApiUca.prototype.handleCheckAvailability,
+        handler: EnginePromptApi.prototype.handleCheckAvailability,
       },
       {
         signal: SignalType.DOWNLOAD,
         type: DataType.DOWNLOAD_PAYLOAD,
         schema: promptApiDownloadPayloadSchema,
         description: 'Solicitar descarga/warmup del modelo a Offscreen',
-        handler: PromptApiUca.prototype.handleDownload,
+        handler: EnginePromptApi.prototype.handleDownload,
       },
       {
         signal: SignalType.CREATE_SESSION,
         type: DataType.CREATE_SESSION_PAYLOAD,
         schema: promptApiCreateSessionPayloadSchema,
         description: 'Despachar creación explícita de sesión de LanguageModel a Offscreen',
-        handler: PromptApiUca.prototype.handleCreateSession,
+        handler: EnginePromptApi.prototype.handleCreateSession,
       },
       {
         signal: SignalType.INFER,
         type: DataType.INFER_PAYLOAD,
         schema: promptApiInferPayloadSchema,
         description: 'Despachar inferencia puntual a Offscreen',
-        handler: PromptApiUca.prototype.handleInfer,
+        handler: EnginePromptApi.prototype.handleInfer,
       },
       {
         signal: SignalType.STREAM,
         type: DataType.STREAM_PAYLOAD,
         schema: promptApiStreamPayloadSchema,
         description: 'Despachar inferencia con streaming a Offscreen',
-        handler: PromptApiUca.prototype.handleStream,
+        handler: EnginePromptApi.prototype.handleStream,
       },
       {
         signal: SignalType.APPEND,
         type: DataType.APPEND_PAYLOAD,
         schema: promptApiAppendPayloadSchema,
         description: 'Añadir delta o contexto a la sesión de LanguageModel vía Offscreen',
-        handler: PromptApiUca.prototype.handleAppend,
+        handler: EnginePromptApi.prototype.handleAppend,
       },
       {
         signal: SignalType.ABORT,
         type: DataType.ABORT_PAYLOAD,
         schema: promptApiAbortPayloadSchema,
         description: 'Abortar inferencia en curso',
-        handler: PromptApiUca.prototype.handleAbort,
+        handler: EnginePromptApi.prototype.handleAbort,
       },
       {
         signal: SignalType.DESTROY,
         type: DataType.DESTROY_PAYLOAD,
         schema: promptApiDestroyPayloadSchema,
         description: 'Destruir sesión en Offscreen',
-        handler: PromptApiUca.prototype.handleDestroy,
+        handler: EnginePromptApi.prototype.handleDestroy,
       },
       {
         signal: CommunicationSignalType.CHANGED,
         type: CommunicationDataType.CHANGED_PAYLOAD,
         description: 'Reaccionar a resultados de Prompt API sincronizados desde Offscreen vía Session Storage',
-        handler: PromptApiUca.prototype.handleCommunicationChanged,
+        handler: EnginePromptApi.prototype.handleCommunicationChanged,
       },
     ],
     outputs: [
@@ -198,7 +190,7 @@ export class PromptApiUca extends Uca<PromptApiBody> {
     ],
   };
 
-  constructor(id: string = PromptApiUca.__ID__) {
+  constructor(id: string = EnginePromptApi.__ID__) {
     super(id);
   }
 
@@ -398,4 +390,4 @@ export class PromptApiUca extends Uca<PromptApiBody> {
   }
 }
 
-export default PromptApiUca;
+export default EnginePromptApi;

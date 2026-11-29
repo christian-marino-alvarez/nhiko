@@ -1,5 +1,5 @@
 {
-  "name": "@nhiko/uca-prompt-api",
+  "name": "@nhiko/capability-prompt-api",
   "version": "1.0.0",
   "private": true,
   "type": "module",
@@ -12,9 +12,8 @@
     "./schema": "./src/schema.mts"
   },
   "peerDependencies": {
-    "@christian-marino-alvarez/uca-core": "^0.1.4",
+    "@christian-marino-alvarez/uca-core": "^0.1.5",
     "@nhiko/capability-communication": "*",
-    "@nhiko/capability-runtime": "*",
     "zod": "*"
   },
   "dependencies": {

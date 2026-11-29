@@ -1,12 +1,10 @@
 import {
-  Uca,
+  Capability,
   onDispositionChanged,
-  type Cooky,
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
 import {
-  Communication,
   SignalType as CommunicationSignalType,
   DataType as CommunicationDataType,
 } from '@nhiko/capability-communication/engine/offscreen';
@@ -62,20 +60,14 @@ function sanitizeConversationalUrls(text: string): string {
  * y a la API Chrome Built-in AI (`window.ai.languageModel`).
  * Cataloga Communication para persistir y sincronizar señales entre scopes.
  */
-export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
+export class OffscreenPromptApi extends Capability<PromptApiBody> {
   static readonly __ID__: string = `${__ID__}:offscreen`;
   static readonly AIM: string =
-    'Ejecutar Chrome Built-in AI LanguageModel en el contexto DOM del documento Offscreen';
-
-  protected override catalog(): Cooky {
-    return [
-      this.addToCatalog(Communication, { source: `${this.id}:${Communication.__ID__}` }),
-    ];
-  }
+    'Execute Chrome Built-in AI LanguageModel in Offscreen DOM context';
 
   static override disposition: Disposition<PromptApiBody> = {
     aim: {
-      description: OffscreenPromptApiUca.AIM,
+      description: OffscreenPromptApi.AIM,
       body: {} as PromptApiBody,
     },
     reactTo: [
@@ -95,62 +87,62 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
         type: DataType.CHECK_AVAILABILITY_PAYLOAD,
         schema: promptApiCheckAvailabilityPayloadSchema,
         description: 'Consultar disponibilidad de LanguageModel en el DOM Offscreen',
-        handler: OffscreenPromptApiUca.prototype.handleCheckAvailability,
+        handler: OffscreenPromptApi.prototype.handleCheckAvailability,
       },
       {
         signal: SignalType.DOWNLOAD,
         type: DataType.DOWNLOAD_PAYLOAD,
         schema: promptApiDownloadPayloadSchema,
         description: 'Descargar o calentar el modelo Gemini Nano',
-        handler: OffscreenPromptApiUca.prototype.handleDownload,
+        handler: OffscreenPromptApi.prototype.handleDownload,
       },
       {
         signal: SignalType.CREATE_SESSION,
         type: DataType.CREATE_SESSION_PAYLOAD,
         schema: promptApiCreateSessionPayloadSchema,
         description: 'Crear explícitamente una sesión de LanguageModel coordinada por LLM',
-        handler: OffscreenPromptApiUca.prototype.handleCreateSession,
+        handler: OffscreenPromptApi.prototype.handleCreateSession,
       },
       {
         signal: SignalType.INFER,
         type: DataType.INFER_PAYLOAD,
         schema: promptApiInferPayloadSchema,
         description: 'Inferencia puntual en Offscreen',
-        handler: OffscreenPromptApiUca.prototype.handleInfer,
+        handler: OffscreenPromptApi.prototype.handleInfer,
       },
       {
         signal: SignalType.STREAM,
         type: DataType.STREAM_PAYLOAD,
         schema: promptApiStreamPayloadSchema,
         description: 'Inferencia con streaming en Offscreen',
-        handler: OffscreenPromptApiUca.prototype.handleStream,
+        handler: OffscreenPromptApi.prototype.handleStream,
       },
       {
         signal: SignalType.APPEND,
         type: DataType.APPEND_PAYLOAD,
         schema: promptApiAppendPayloadSchema,
         description: 'Añadir delta o contexto a la sesión de LanguageModel',
-        handler: OffscreenPromptApiUca.prototype.handleAppend,
+        handler: OffscreenPromptApi.prototype.handleAppend,
       },
       {
         signal: SignalType.ABORT,
         type: DataType.ABORT_PAYLOAD,
         schema: promptApiAbortPayloadSchema,
         description: 'Abortar inferencia en curso',
-        handler: OffscreenPromptApiUca.prototype.handleAbort,
+        handler: OffscreenPromptApi.prototype.handleAbort,
       },
       {
         signal: SignalType.DESTROY,
         type: DataType.DESTROY_PAYLOAD,
         schema: promptApiDestroyPayloadSchema,
         description: 'Destruir la sesión activa en Offscreen',
-        handler: OffscreenPromptApiUca.prototype.handleDestroy,
+        handler: OffscreenPromptApi.prototype.handleDestroy,
       },
       {
         signal: CommunicationSignalType.CHANGED,
         type: CommunicationDataType.CHANGED_PAYLOAD,
         description: 'Reaccionar a peticiones de Prompt API recibidas desde Service Worker vía Session Storage',
-        handler: OffscreenPromptApiUca.prototype.handleCommunicationChanged,
+        handler: OffscreenPromptApi.prototype.handleCommunicationChanged,
       },
     ],
     outputs: [
@@ -204,7 +196,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     ],
   };
 
-  constructor(id: string = OffscreenPromptApiUca.__ID__) {
+  constructor(id: string = OffscreenPromptApi.__ID__) {
     super(id);
   }
 
@@ -213,7 +205,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   }
 
   private static readonly latestQueueState = new WeakMap<
-    OffscreenPromptApiUca,
+    OffscreenPromptApi,
     Pick<
       PromptApiBody,
       | 'isCreatingSession'
@@ -229,12 +221,12 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
   public override denervate(): void {
     this.notifyStreamIdle();
-    OffscreenPromptApiUca.latestQueueState.delete(this);
+    OffscreenPromptApi.latestQueueState.delete(this);
     super.denervate();
   }
 
   private getEffectiveQueueState(): PromptApiBody {
-    const shadow = OffscreenPromptApiUca.latestQueueState.get(this);
+    const shadow = OffscreenPromptApi.latestQueueState.get(this);
     return {
       ...(this.body ?? {}),
       ...(shadow ?? {}),
@@ -347,7 +339,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   private applyQueueTransition(basePatch: Partial<PromptApiBody>): void {
     const { patch, nextState, nextAppend, nextStream, nextInfer } =
       this.resolveQueueTransition(basePatch);
-    OffscreenPromptApiUca.latestQueueState.set(this, this.extractQueueSnapshot(nextState));
+    OffscreenPromptApi.latestQueueState.set(this, this.extractQueueSnapshot(nextState));
     this.updateDisposition(patch);
     if (nextAppend) {
       void this.executePromptAppend(nextAppend);
@@ -1008,7 +1000,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   }
 
   private static readonly inFlightCreateSessions = new WeakMap<
-    OffscreenPromptApiUca,
+    OffscreenPromptApi,
     { key: string; promise: Promise<void> }
   >();
 
@@ -1024,7 +1016,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     emitSignals: boolean,
   ): Promise<void> {
     const createKey = this.buildCreateKey(payload);
-    const existing = OffscreenPromptApiUca.inFlightCreateSessions.get(this);
+    const existing = OffscreenPromptApi.inFlightCreateSessions.get(this);
     let waitedMatching = false;
 
     if (existing) {
@@ -1043,7 +1035,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
     }
 
     if (!waitedMatching || !this.body?.activeSession) {
-      const concurrent = OffscreenPromptApiUca.inFlightCreateSessions.get(this);
+      const concurrent = OffscreenPromptApi.inFlightCreateSessions.get(this);
       if (concurrent) {
         await concurrent.promise.catch(() => {});
       }
@@ -1053,12 +1045,12 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
           this.applyQueueTransition({
             isCreatingSession: false,
           });
-          const current = OffscreenPromptApiUca.inFlightCreateSessions.get(this);
+          const current = OffscreenPromptApi.inFlightCreateSessions.get(this);
           if (current?.promise === createPromise) {
-            OffscreenPromptApiUca.inFlightCreateSessions.delete(this);
+            OffscreenPromptApi.inFlightCreateSessions.delete(this);
           }
         });
-        OffscreenPromptApiUca.inFlightCreateSessions.set(this, {
+        OffscreenPromptApi.inFlightCreateSessions.set(this, {
           key: createKey,
           promise: createPromise,
         });
@@ -1069,7 +1061,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
 
   private async executeCreateSession(payload: PromptApiCreateSessionPayload): Promise<void> {
     try {
-      const hadInFlight = Boolean(OffscreenPromptApiUca.inFlightCreateSessions.get(this));
+      const hadInFlight = Boolean(OffscreenPromptApi.inFlightCreateSessions.get(this));
       await this.runTrackedCreateSession(payload, true);
       if (hadInFlight && this.body?.activeSession && !this.body?.sessionCreatedEventId) {
         const res: PromptApiSessionCreatedResult = {
@@ -1378,7 +1370,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
       throw new DOMException('Aborted', 'AbortError');
     }
 
-    const inFlightCreate = OffscreenPromptApiUca.inFlightCreateSessions.get(this);
+    const inFlightCreate = OffscreenPromptApi.inFlightCreateSessions.get(this);
     if (inFlightCreate) {
       await inFlightCreate.promise.catch(() => {});
       if (abortSignal?.aborted) {
@@ -2041,7 +2033,7 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   }
 
   private destroyActiveSession(): void {
-    OffscreenPromptApiUca.latestQueueState.delete(this);
+    OffscreenPromptApi.latestQueueState.delete(this);
     const prevActive = this.body?.activeSession;
     const prevBase = this.body?.baseSession;
     const prevDraft = this.body?.draftCloneSession;
@@ -2094,4 +2086,4 @@ export class OffscreenPromptApiUca extends Uca<PromptApiBody> {
   }
 }
 
-export default OffscreenPromptApiUca;
+export default OffscreenPromptApi;

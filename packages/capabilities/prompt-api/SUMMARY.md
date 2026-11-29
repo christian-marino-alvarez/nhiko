@@ -1,14 +1,12 @@
-# Prompt API UCA (`@nhiko/uca-prompt-api`)
+# Prompt API Capability (`@nhiko/capability-prompt-api`)
 
-- **Kind**: UCA (`Uca<PromptApiBody>`)
-- **ID**: `prompt-api`
-- **Package**: `@nhiko/uca-prompt-api`
-- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`
-- **Scopes**: Engine / Offscreen / Pages (`./engine`, `./engine/offscreen`, `./pages`, `./constants`, `./types`, `./schema`)
-- **Catalogs**:
-  - `Communication` (`@nhiko/capability-communication/engine`)
-- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`, `@nhiko/capability-communication@^1.0.0`, `@nhiko/capability-runtime@^0.1.0`
-- **AIM**: Orquestar el acceso a Chrome Built-in AI (Gemini Nano / LanguageModel) como UCA coordinando Service Worker y Offscreen a través de Communication
+- **Kind**: Capability (`Capability<PromptApiBody>`)
+- **ID**: `prompt-api` (Engine) / `prompt-api:offscreen` (Offscreen)
+- **Package**: `@nhiko/capability-prompt-api`
+- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`
+- **Scopes**: Engine / Offscreen (`./engine`, `./engine/offscreen`, `./constants`, `./types`, `./schema`)
+- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`, `@nhiko/capability-communication@*`, `zod`
+- **AIM**: Encapsular el acceso nativo asíncrono a Chrome Built-in AI (Gemini Nano / `LanguageModel`) como Capability hoja simétrica a `@nhiko/capability-firebase-ai` para inferencia y fallback local en `OffscreenLlmUca`
 
 ## Catalogs
 - `Communication` (`@nhiko/capability-communication/engine`)

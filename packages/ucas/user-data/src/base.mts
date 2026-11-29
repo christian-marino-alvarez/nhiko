@@ -4,7 +4,10 @@ import {
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
-import { storage } from '@nhiko/capability-storage/facade';
+import {
+  SignalType as StorageSignalType,
+  DataType as StorageDataType,
+} from '@nhiko/capability-storage/constants';
 import { evaluatePropertyRequirementsMatch } from '@nhiko/capability-side-panel/scoring';
 import {
   USER_DATA_UCA_ID,
@@ -68,7 +71,7 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
   public static override disposition: Disposition<UserDataBody> = {
     aim: {
       description: BaseUserDataUca.purpose,
-      body: DEFAULT_USER_DATA_BODY,
+      body: {} as UserDataBody,
     },
     reactTo: [
       SignalType.SAVE_REQUIREMENTS,
@@ -85,6 +88,9 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
       SignalType.QUERY_ADVISOR_KNOWLEDGE,
       SignalType.SAVE_ADVISOR_KNOWLEDGE,
       SignalType.CALL,
+      StorageSignalType.GOT,
+      StorageSignalType.SET_COMPLETED,
+      StorageSignalType.ERROR,
     ],
     inputs: [
       {
@@ -183,6 +189,24 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
         handler: BaseUserDataUca.prototype.handleToolCall as any,
         description: 'Ejecutar herramienta canónica del dominio userData despachada por Actions UCA',
       },
+      {
+        signal: StorageSignalType.GOT,
+        type: StorageDataType.GOT,
+        handler: BaseUserDataUca.prototype.handleStorageGot as any,
+        description: 'Recibir datos hidratados o fichas detalladas desde Storage Capability',
+      },
+      {
+        signal: StorageSignalType.SET_COMPLETED,
+        type: StorageDataType.SET_COMPLETED,
+        handler: BaseUserDataUca.prototype.handleStorageWriteSettled as any,
+        description: 'Avanzar cola FIFO de persistencia en Storage Capability',
+      },
+      {
+        signal: StorageSignalType.ERROR,
+        type: StorageDataType.ERROR,
+        handler: BaseUserDataUca.prototype.handleStorageError as any,
+        description: 'Gestionar errores reactivos de lectura/escritura en Storage Capability',
+      },
     ],
     outputs: [
       {
@@ -207,6 +231,16 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
         type: 'communication.set.payload',
         description: 'Sincronización reactiva de snapshot y resultados en Session Storage',
       },
+      {
+        signal: StorageSignalType.GET,
+        type: StorageDataType.GET,
+        description: 'Solicitar lectura reactiva de claves a Storage Capability',
+      },
+      {
+        signal: StorageSignalType.SET,
+        type: StorageDataType.SET,
+        description: 'Solicitar escritura reactiva de entradas a Storage Capability',
+      },
     ],
   };
 
@@ -214,47 +248,150 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
     super(id);
   }
 
-  protected override async onReady(): Promise<void> {
-    await this.hydrateFromLocalStorage();
+  protected override onReady(): void {
+    this.updateDisposition({
+      pendingStorageRead: {
+        kind: 'hydrate',
+        keys: [
+          USER_DATA_REQUIREMENTS_KEY,
+          USER_DATA_PROFILE_KEY,
+          USER_DATA_PROPERTIES_INDEX_KEY,
+          USER_DATA_APPOINTMENTS_KEY,
+          USER_DATA_FAVORITE_PAGES_KEY,
+          USER_DATA_ADVISOR_KNOWLEDGE_KEY,
+        ],
+      },
+      storageReadEventId: (this.body?.storageReadEventId ?? 0) + 1,
+    });
   }
 
-  protected async hydrateFromLocalStorage(): Promise<void> {
-    try {
-      const entries = (await storage.getMultiple<Record<string, unknown>>([
-        USER_DATA_REQUIREMENTS_KEY,
-        USER_DATA_PROFILE_KEY,
-        USER_DATA_PROPERTIES_INDEX_KEY,
-        USER_DATA_APPOINTMENTS_KEY,
-        USER_DATA_FAVORITE_PAGES_KEY,
-        USER_DATA_ADVISOR_KNOWLEDGE_KEY,
-      ])) as Record<string, unknown>;
+  protected buildStorageWritePatch(entries: Record<string, unknown>): Partial<UserDataBody> {
+    const existing = this.body?.pendingStorageWrites ?? [];
+    const nextQueue = [...existing, entries];
+    return {
+      pendingStorageWrites: nextQueue,
+      ...(existing.length === 0
+        ? { storageWriteEventId: (this.body?.storageWriteEventId ?? 0) + 1 }
+        : {}),
+    };
+  }
+
+  @onDispositionChanged<number>('storageReadEventId')
+  protected onStorageReadRequested(eventId?: number): void {
+    const pending = this.body?.pendingStorageRead;
+    if (eventId && pending && pending.keys.length > 0) {
+      this.pulse(StorageSignalType.GET, { keys: pending.keys });
+    }
+  }
+
+  @onDispositionChanged<number>('storageWriteEventId')
+  protected onStorageWriteRequested(eventId?: number): void {
+    const head = this.body?.pendingStorageWrites?.[0];
+    if (eventId && head) {
+      this.pulse(StorageSignalType.SET, { entries: head });
+    }
+  }
+
+  protected handleStorageGot(signal: Signal): void {
+    const pending = this.body?.pendingStorageRead;
+    const payload = (signal?.value ?? {}) as { entries?: Record<string, unknown> };
+    const entries = payload.entries ?? {};
+    if (pending?.kind === 'hydrate') {
       const rawReq = entries[USER_DATA_REQUIREMENTS_KEY] as UserRequirements | undefined;
       const rawProfile = entries[USER_DATA_PROFILE_KEY] as UserProfile | undefined;
       const rawProps = entries[USER_DATA_PROPERTIES_INDEX_KEY] as UserPropertySummary[] | undefined;
       const rawAppts = entries[USER_DATA_APPOINTMENTS_KEY] as UserAppointment[] | undefined;
       const rawFavs = entries[USER_DATA_FAVORITE_PAGES_KEY] as UserFavoritePage[] | undefined;
       const rawKnowledge = entries[USER_DATA_ADVISOR_KNOWLEDGE_KEY] as AdvisorKnowledgeEntry[] | undefined;
-      const seededKnowledge =
-        Array.isArray(rawKnowledge) && rawKnowledge.length > 0
-          ? rawKnowledge
-          : [...DEFAULT_ADVISOR_KNOWLEDGE];
-
-      if (!Array.isArray(rawKnowledge) || rawKnowledge.length === 0) {
-        void storage.set(USER_DATA_ADVISOR_KNOWLEDGE_KEY, seededKnowledge).catch(() => {});
-      }
+      const needsSeedKnowledge = !Array.isArray(rawKnowledge) || rawKnowledge.length === 0;
+      const seededKnowledge = needsSeedKnowledge ? [...DEFAULT_ADVISOR_KNOWLEDGE] : rawKnowledge;
+      const seedWritePatch = needsSeedKnowledge
+        ? this.buildStorageWritePatch({ [USER_DATA_ADVISOR_KNOWLEDGE_KEY]: seededKnowledge })
+        : {};
 
       this.updateDisposition({
+        pendingStorageRead: null,
         hydrated: true,
-        requirements: rawReq ?? null,
-        userProfile: rawProfile ?? null,
-        propertiesIndex: Array.isArray(rawProps) ? rawProps : [],
-        appointments: Array.isArray(rawAppts) ? rawAppts : [],
-        favoritePages: Array.isArray(rawFavs) ? rawFavs : [],
+        requirements: this.body?.requirements ?? rawReq ?? null,
+        userProfile: this.body?.userProfile ?? rawProfile ?? null,
+        propertiesIndex:
+          (this.body?.propertiesIndex?.length ?? 0) > 0
+            ? this.body!.propertiesIndex
+            : Array.isArray(rawProps)
+              ? rawProps
+              : [],
+        appointments:
+          (this.body?.appointments?.length ?? 0) > 0
+            ? this.body!.appointments
+            : Array.isArray(rawAppts)
+              ? rawAppts
+              : [],
+        favoritePages:
+          (this.body?.favoritePages?.length ?? 0) > 0
+            ? this.body!.favoritePages
+            : Array.isArray(rawFavs)
+              ? rawFavs
+              : [],
         advisorKnowledge: seededKnowledge,
         snapshotEventId: (this.body?.snapshotEventId ?? 0) + 1,
+        ...seedWritePatch,
       });
-    } catch (err) {
-      this.emitValidationOrStorageError('hydrate', err);
+    } else if (pending?.kind === 'query-properties-details') {
+      const filtered = pending.filtered ?? [];
+      const totalStored = pending.totalStored ?? (this.body?.propertiesIndex ?? []).length;
+      const detailsById = entries as Record<string, UserPropertyDetail>;
+      const result = this.buildQueryPropertiesResult(filtered, totalStored, pending.callId, detailsById);
+      this.updateDisposition({
+        pendingStorageRead: null,
+        ...(pending.callId ? { lastProcessedCallId: pending.callId } : {}),
+        lastResult: result,
+        resultEventId: (this.body?.resultEventId ?? 0) + 1,
+      });
+    }
+  }
+
+  protected handleStorageWriteSettled(_signal: Signal): void {
+    const queue = this.body?.pendingStorageWrites ?? [];
+    if (queue.length > 0) {
+      const remaining = queue.slice(1);
+      this.updateDisposition({
+        pendingStorageWrites: remaining,
+        ...(remaining.length > 0
+          ? { storageWriteEventId: (this.body?.storageWriteEventId ?? 0) + 1 }
+          : {}),
+      });
+    }
+  }
+
+  protected handleStorageError(signal: Signal): void {
+    const err = (signal?.value ?? {}) as { operation?: string; message?: string };
+    const pendingRead = this.body?.pendingStorageRead;
+    const queue = this.body?.pendingStorageWrites ?? [];
+    if (pendingRead?.kind === 'query-properties-details') {
+      const filtered = pendingRead.filtered ?? [];
+      const totalStored = pendingRead.totalStored ?? (this.body?.propertiesIndex ?? []).length;
+      const result = this.buildQueryPropertiesResult(filtered, totalStored, pendingRead.callId, {});
+      this.updateDisposition({
+        pendingStorageRead: null,
+        ...(pendingRead.callId ? { lastProcessedCallId: pendingRead.callId } : {}),
+        lastResult: result,
+        resultEventId: (this.body?.resultEventId ?? 0) + 1,
+      });
+    } else if (pendingRead?.kind === 'hydrate') {
+      this.updateDisposition({
+        pendingStorageRead: null,
+        hydrated: true,
+        lastError: { operation: err.operation ?? 'hydrate', message: err.message ?? 'Storage error' },
+        errorEventId: (this.body?.errorEventId ?? 0) + 1,
+      });
+    } else if (queue.length > 0) {
+      const remaining = queue.slice(1);
+      this.updateDisposition({
+        pendingStorageWrites: remaining,
+        ...(remaining.length > 0
+          ? { storageWriteEventId: (this.body?.storageWriteEventId ?? 0) + 1 }
+          : {}),
+      });
     }
   }
 
@@ -299,12 +436,11 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
   @onDispositionChanged<number>('snapshotEventId')
   protected onSnapshotEventIdChanged(eventId?: number): void {
     if (eventId) {
-      const body = this.body ?? DEFAULT_USER_DATA_BODY;
       const snapshot = this.buildSnapshot(
-        body.requirements,
-        body.propertiesIndex,
-        body.appointments,
-        body.favoritePages,
+        this.body?.requirements ?? null,
+        this.body?.propertiesIndex ?? [],
+        this.body?.appointments ?? [],
+        this.body?.favoritePages ?? [],
       );
       this.pulse(SignalType.SNAPSHOT, snapshot);
     }
@@ -313,12 +449,11 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
   @onDispositionChanged<number>('snapshotEventId')
   protected onSnapshotSyncStorage(eventId?: number): void {
     if (eventId) {
-      const body = this.body ?? DEFAULT_USER_DATA_BODY;
       const snapshot = this.buildSnapshot(
-        body.requirements,
-        body.propertiesIndex,
-        body.appointments,
-        body.favoritePages,
+        this.body?.requirements ?? null,
+        this.body?.propertiesIndex ?? [],
+        this.body?.appointments ?? [],
+        this.body?.favoritePages ?? [],
       );
       this.pulse('communication.set', {
         event: SignalType.SNAPSHOT,
@@ -418,13 +553,13 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
         timestamp: Date.now(),
       };
 
-      void storage.set(USER_DATA_REQUIREMENTS_KEY, nextReq).catch(() => {});
       this.updateDisposition({
         requirements: nextReq,
         ...(input.callId ? { lastProcessedCallId: input.callId } : {}),
         lastResult: result,
         resultEventId: (this.body?.resultEventId ?? 0) + 1,
         snapshotEventId: (this.body?.snapshotEventId ?? 0) + 1,
+        ...this.buildStorageWritePatch({ [USER_DATA_REQUIREMENTS_KEY]: nextReq }),
       });
     }
   }
@@ -518,13 +653,6 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
         updatedAt: now,
       };
 
-      void storage
-        .setMultiple({
-          [USER_DATA_PROPERTIES_INDEX_KEY]: nextList,
-          [`${USER_DATA_PROPERTY_DETAIL_PREFIX}${summary.id}`]: detail,
-        })
-        .catch(() => {});
-
       const priceLabel = typeof summary.price === 'number' ? `${summary.price.toLocaleString('es-ES')} €` : 'precio no indicado';
       const ratingNote = `${evaluation.effectiveRating}/5 ★, ${evaluation.matchScore}% ajuste`;
       const result: UserDataResult = {
@@ -543,6 +671,10 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
         lastResult: result,
         resultEventId: (this.body?.resultEventId ?? 0) + 1,
         snapshotEventId: (this.body?.snapshotEventId ?? 0) + 1,
+        ...this.buildStorageWritePatch({
+          [USER_DATA_PROPERTIES_INDEX_KEY]: nextList,
+          [`${USER_DATA_PROPERTY_DETAIL_PREFIX}${summary.id}`]: detail,
+        }),
       });
     }
   }
@@ -612,126 +744,136 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .slice(0, MAX_STORED_PROPERTIES);
 
-      void storage
-        .setMultiple({
-          [USER_DATA_PROPERTIES_INDEX_KEY]: nextList,
-          ...detailEntries,
-        })
-        .catch(() => {});
-
       this.updateDisposition({
         propertiesIndex: nextList,
         snapshotEventId: (this.body?.snapshotEventId ?? 0) + 1,
+        ...this.buildStorageWritePatch({
+          [USER_DATA_PROPERTIES_INDEX_KEY]: nextList,
+          ...detailEntries,
+        }),
       });
     }
   }
 
+  protected buildQueryPropertiesResult(
+    filtered: readonly UserPropertySummary[],
+    totalStored: number,
+    callId: string | undefined,
+    detailsById: Record<string, UserPropertyDetail>,
+  ): UserDataResult {
+    const lines = filtered.map((p, idx) => {
+      const priceTxt =
+        typeof p.price === 'number'
+          ? `${p.price.toLocaleString('es-ES')} €`
+          : p.rawPriceText || 'precio s/d';
+      const roomsTxt = typeof p.rooms === 'number' ? `, ${p.rooms} hab` : '';
+      const areaTxt = typeof p.areaM2 === 'number' ? `, ${p.areaM2} m²` : '';
+      const detail = detailsById[`${USER_DATA_PROPERTY_DETAIL_PREFIX}${p.id}`];
+      const noteTxt = detail?.notes ? ` [Nota: ${detail.notes}]` : '';
+      return `${idx + 1}. [${p.status}] ${p.title} — ${priceTxt}${roomsTxt}${areaTxt}${p.portal ? ` (${p.portal})` : ''}${noteTxt}`;
+    });
+
+    const summaryText =
+      lines.length > 0
+        ? `Pisos encontrados en base de datos (${filtered.length} de ${totalStored} totales):\n${lines.join('\n')}`
+        : 'No se encontraron pisos guardados en la base de datos con esos criterios.';
+
+    return {
+      operation: 'query_properties',
+      callId,
+      isQuery: true,
+      count: filtered.length,
+      summaryText,
+      data: { properties: [...filtered], totalStored },
+      timestamp: Date.now(),
+    };
+  }
+
   public handleQueryProperties(signal: Signal): void {
     const parsed = queryPropertiesInputSchema.safeParse(this.extractPayload(signal?.value) ?? {});
-    void (async () => {
-      if (!parsed.success) {
-        this.emitValidationOrStorageError('query_properties', parsed.error.message);
-      } else {
-        const q = parsed.data;
-        const limit = q.limit ?? DEFAULT_QUERY_LIMIT;
-        const allProps = this.body?.propertiesIndex ?? [];
-        const normZone = normalizeTextForMatch(q.zone);
-        const normPortal = normalizeTextForMatch(q.portal);
-        const queryTokens = normalizeTextForMatch(q.query)
-          .split(' ')
-          .filter((t) => t.length >= 2);
+    if (!parsed.success) {
+      this.emitValidationOrStorageError('query_properties', parsed.error.message);
+    } else {
+      const q = parsed.data;
+      const limit = q.limit ?? DEFAULT_QUERY_LIMIT;
+      const allProps = this.body?.propertiesIndex ?? [];
+      const normZone = normalizeTextForMatch(q.zone);
+      const normPortal = normalizeTextForMatch(q.portal);
+      const queryTokens = normalizeTextForMatch(q.query)
+        .split(' ')
+        .filter((t) => t.length >= 2);
 
-        const filtered = allProps
-          .filter((p) => {
-            const statusOk =
-              !q.status || q.status === 'all'
-                ? p.status !== 'discarded' || q.status === 'all'
-                : p.status === q.status;
-            const maxPriceOk =
-              typeof q.maxPrice !== 'number' ||
-              typeof p.price !== 'number' ||
-              p.price <= q.maxPrice;
-            const minPriceOk =
-              typeof q.minPrice !== 'number' ||
-              typeof p.price !== 'number' ||
-              p.price >= q.minPrice;
-            const roomsOk =
-              typeof q.minRooms !== 'number' ||
-              (typeof p.rooms === 'number' && p.rooms >= q.minRooms);
-            const areaOk =
-              typeof q.minAreaM2 !== 'number' ||
-              (typeof p.areaM2 === 'number' && p.areaM2 >= q.minAreaM2);
-            const elevOk =
-              typeof q.hasElevator !== 'boolean' || p.hasElevator === q.hasElevator;
-            const terrOk =
-              typeof q.hasTerrace !== 'boolean' || p.hasTerrace === q.hasTerrace;
-            const haystack = normalizeTextForMatch(`${p.title} ${p.zone ?? ''} ${p.portal ?? ''}`);
-            const zoneOk = !normZone || haystack.includes(normZone);
-            const portalOk = !normPortal || haystack.includes(normPortal);
-            const tokensOk =
-              queryTokens.length === 0 || queryTokens.every((tok) => haystack.includes(tok));
-            return (
-              statusOk &&
-              maxPriceOk &&
-              minPriceOk &&
-              roomsOk &&
-              areaOk &&
-              elevOk &&
-              terrOk &&
-              zoneOk &&
-              portalOk &&
-              tokensOk
-            );
-          })
-          .sort((a, b) => {
-            const weight = (s: UserPropertySummary['status']): number =>
-              s === 'favorite' ? 4 : s === 'comparing' ? 3 : s === 'visited' ? 2 : s === 'seen' ? 1 : 0;
-            const diff = weight(b.status) - weight(a.status);
-            return diff !== 0 ? diff : (a.price ?? Number.MAX_SAFE_INTEGER) - (b.price ?? Number.MAX_SAFE_INTEGER);
-          })
-          .slice(0, limit);
+      const filtered = allProps
+        .filter((p) => {
+          const statusOk =
+            !q.status || q.status === 'all'
+              ? p.status !== 'discarded' || q.status === 'all'
+              : p.status === q.status;
+          const maxPriceOk =
+            typeof q.maxPrice !== 'number' ||
+            typeof p.price !== 'number' ||
+            p.price <= q.maxPrice;
+          const minPriceOk =
+            typeof q.minPrice !== 'number' ||
+            typeof p.price !== 'number' ||
+            p.price >= q.minPrice;
+          const roomsOk =
+            typeof q.minRooms !== 'number' ||
+            (typeof p.rooms === 'number' && p.rooms >= q.minRooms);
+          const areaOk =
+            typeof q.minAreaM2 !== 'number' ||
+            (typeof p.areaM2 === 'number' && p.areaM2 >= q.minAreaM2);
+          const elevOk =
+            typeof q.hasElevator !== 'boolean' || p.hasElevator === q.hasElevator;
+          const terrOk =
+            typeof q.hasTerrace !== 'boolean' || p.hasTerrace === q.hasTerrace;
+          const haystack = normalizeTextForMatch(`${p.title} ${p.zone ?? ''} ${p.portal ?? ''}`);
+          const zoneOk = !normZone || haystack.includes(normZone);
+          const portalOk = !normPortal || haystack.includes(normPortal);
+          const tokensOk =
+            queryTokens.length === 0 || queryTokens.every((tok) => haystack.includes(tok));
+          return (
+            statusOk &&
+            maxPriceOk &&
+            minPriceOk &&
+            roomsOk &&
+            areaOk &&
+            elevOk &&
+            terrOk &&
+            zoneOk &&
+            portalOk &&
+            tokensOk
+          );
+        })
+        .sort((a, b) => {
+          const weight = (s: UserPropertySummary['status']): number =>
+            s === 'favorite' ? 4 : s === 'comparing' ? 3 : s === 'visited' ? 2 : s === 'seen' ? 1 : 0;
+          const diff = weight(b.status) - weight(a.status);
+          return diff !== 0 ? diff : (a.price ?? Number.MAX_SAFE_INTEGER) - (b.price ?? Number.MAX_SAFE_INTEGER);
+        })
+        .slice(0, limit);
 
-        let detailsById: Record<string, UserPropertyDetail> = {};
-        if (q.includeDetails && filtered.length > 0) {
-          const detailKeys = filtered.map((p) => `${USER_DATA_PROPERTY_DETAIL_PREFIX}${p.id}`);
-          const loaded = await storage.getMultiple<UserPropertyDetail>(detailKeys).catch(() => ({}));
-          detailsById = loaded as Record<string, UserPropertyDetail>;
-        }
-
-        const lines = filtered.map((p, idx) => {
-          const priceTxt =
-            typeof p.price === 'number'
-              ? `${p.price.toLocaleString('es-ES')} €`
-              : p.rawPriceText || 'precio s/d';
-          const roomsTxt = typeof p.rooms === 'number' ? `, ${p.rooms} hab` : '';
-          const areaTxt = typeof p.areaM2 === 'number' ? `, ${p.areaM2} m²` : '';
-          const detail = detailsById[`${USER_DATA_PROPERTY_DETAIL_PREFIX}${p.id}`];
-          const noteTxt = detail?.notes ? ` [Nota: ${detail.notes}]` : '';
-          return `${idx + 1}. [${p.status}] ${p.title} — ${priceTxt}${roomsTxt}${areaTxt}${p.portal ? ` (${p.portal})` : ''}${noteTxt}`;
+      if (q.includeDetails && filtered.length > 0) {
+        const detailKeys = filtered.map((p) => `${USER_DATA_PROPERTY_DETAIL_PREFIX}${p.id}`);
+        this.updateDisposition({
+          pendingStorageRead: {
+            kind: 'query-properties-details',
+            keys: detailKeys,
+            callId: q.callId,
+            filtered,
+            totalStored: allProps.length,
+          },
+          storageReadEventId: (this.body?.storageReadEventId ?? 0) + 1,
         });
-
-        const summaryText =
-          lines.length > 0
-            ? `Pisos encontrados en base de datos (${filtered.length} de ${allProps.length} totales):\n${lines.join('\n')}`
-            : 'No se encontraron pisos guardados en la base de datos con esos criterios.';
-
-        const result: UserDataResult = {
-          operation: 'query_properties',
-          callId: q.callId,
-          isQuery: true,
-          count: filtered.length,
-          summaryText,
-          data: { properties: filtered, totalStored: allProps.length },
-          timestamp: Date.now(),
-        };
-
+      } else {
+        const result = this.buildQueryPropertiesResult(filtered, allProps.length, q.callId, {});
         this.updateDisposition({
           ...(q.callId ? { lastProcessedCallId: q.callId } : {}),
           lastResult: result,
           resultEventId: (this.body?.resultEventId ?? 0) + 1,
         });
       }
-    })();
+    }
   }
 
   public handleSaveAppointment(signal: Signal): void {
@@ -769,7 +911,6 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
         0,
         MAX_STORED_APPOINTMENTS,
       );
-      void storage.set(USER_DATA_APPOINTMENTS_KEY, nextList).catch(() => {});
 
       const result: UserDataResult = {
         operation: 'save_appointment',
@@ -787,6 +928,7 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
         lastResult: result,
         resultEventId: (this.body?.resultEventId ?? 0) + 1,
         snapshotEventId: (this.body?.snapshotEventId ?? 0) + 1,
+        ...this.buildStorageWritePatch({ [USER_DATA_APPOINTMENTS_KEY]: nextList }),
       });
     }
   }
@@ -870,7 +1012,6 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
         0,
         MAX_STORED_FAVORITE_PAGES,
       );
-      void storage.set(USER_DATA_FAVORITE_PAGES_KEY, nextList).catch(() => {});
 
       const result: UserDataResult = {
         operation: 'save_favorite_page',
@@ -888,6 +1029,7 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
         lastResult: result,
         resultEventId: (this.body?.resultEventId ?? 0) + 1,
         snapshotEventId: (this.body?.snapshotEventId ?? 0) + 1,
+        ...this.buildStorageWritePatch({ [USER_DATA_FAVORITE_PAGES_KEY]: nextList }),
       });
     }
   }
@@ -948,11 +1090,14 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
     } else {
       const q = parsed.data;
       const limit = q.limit ?? 5;
-      const body = this.body ?? DEFAULT_USER_DATA_BODY;
-      const reqSummary = formatRequirementsSummary(body.requirements);
+      const requirements = this.body?.requirements ?? null;
+      const propertiesIndex = this.body?.propertiesIndex ?? [];
+      const appointments = this.body?.appointments ?? [];
+      const favoritePages = this.body?.favoritePages ?? [];
+      const reqSummary = formatRequirementsSummary(requirements);
       const normZone = normalizeTextForMatch(q.zone);
 
-      const activeProps = body.propertiesIndex
+      const activeProps = propertiesIndex
         .filter(
           (p) =>
             p.status !== 'discarded' &&
@@ -968,15 +1113,15 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
         })
         .slice(0, limit);
 
-      const scheduledAppts = body.appointments
+      const scheduledAppts = appointments
         .filter((a) => a.status === 'scheduled')
         .slice(0, 5);
-      const topFavPages = body.favoritePages.slice(0, 4);
+      const topFavPages = favoritePages.slice(0, 4);
 
       const sections: string[] = [
         `REQUISITOS ACTIVOS: ${reqSummary}`,
         activeProps.length > 0
-          ? `PISOS DESTACADOS (${activeProps.length} de ${body.propertiesIndex.length} registrados):\n` +
+          ? `PISOS DESTACADOS (${activeProps.length} de ${propertiesIndex.length} registrados):\n` +
             activeProps
               .map((p, idx) => {
                 const priceTxt =
@@ -1007,7 +1152,7 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
         count: activeProps.length + scheduledAppts.length,
         summaryText: sections.join('\n\n'),
         data: {
-          requirements: body.requirements,
+          requirements,
           properties: activeProps,
           appointments: scheduledAppts,
           favoritePages: topFavPages,
@@ -1109,7 +1254,6 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
         0,
         MAX_STORED_KNOWLEDGE,
       );
-      void storage.set(USER_DATA_ADVISOR_KNOWLEDGE_KEY, nextList).catch(() => {});
 
       const result: UserDataResult = {
         operation: 'save_advisor_knowledge',
@@ -1126,6 +1270,7 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
         ...(input.callId ? { lastProcessedCallId: input.callId } : {}),
         lastResult: result,
         resultEventId: (this.body?.resultEventId ?? 0) + 1,
+        ...this.buildStorageWritePatch({ [USER_DATA_ADVISOR_KNOWLEDGE_KEY]: nextList }),
       });
     }
   }
@@ -1145,8 +1290,6 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
         ...(input.notes?.trim() ? { notes: input.notes.trim() } : prev?.notes ? { notes: prev.notes } : {}),
         updatedAt: now,
       };
-      void storage.set(USER_DATA_PROFILE_KEY, nextProfile).catch(() => {});
-
       const result: UserDataResult = {
         operation: 'save_user_data',
         callId: input.callId,
@@ -1162,6 +1305,7 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
         ...(input.callId ? { lastProcessedCallId: input.callId } : {}),
         lastResult: result,
         resultEventId: (this.body?.resultEventId ?? 0) + 1,
+        ...this.buildStorageWritePatch({ [USER_DATA_PROFILE_KEY]: nextProfile }),
       });
     }
   }

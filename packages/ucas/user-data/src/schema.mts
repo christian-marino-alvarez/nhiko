@@ -416,6 +416,24 @@ export const userDataStoreCommandSchema = z.object({
   value: z.record(z.string(), z.unknown()),
 });
 
+export const userDataSnapshotSchema = z.object({
+  requirements: userRequirementsSchema.nullable(),
+  propertiesCount: z.number().int().nonnegative(),
+  favoritesCount: z.number().int().nonnegative(),
+  appointmentsCount: z.number().int().nonnegative(),
+  favoritePagesCount: z.number().int().nonnegative(),
+  requirementsSummary: z.string(),
+  updatedAt: z.number().int(),
+});
+
+export const userDataPendingStorageReadSchema = z.object({
+  kind: z.enum(['hydrate', 'query-properties-details']),
+  keys: z.array(z.string()),
+  callId: z.string().optional(),
+  filtered: z.array(userPropertySummarySchema).optional(),
+  totalStored: z.number().int().optional(),
+});
+
 export const userDataBodySchema = z.object({
   hydrated: z.boolean(),
   requirements: userRequirementsSchema.nullable(),
@@ -430,6 +448,10 @@ export const userDataBodySchema = z.object({
   lastError: userDataErrorSchema.optional(),
   errorEventId: z.number().int(),
   lastProcessedCallId: z.string().optional(),
+  pendingStorageRead: userDataPendingStorageReadSchema.nullable().optional(),
+  storageReadEventId: z.number().int().optional(),
+  pendingStorageWrites: z.array(z.record(z.string(), z.unknown())).optional(),
+  storageWriteEventId: z.number().int().optional(),
   llmSessionReady: z.boolean().optional(),
   llmInferEventId: z.number().int().optional(),
   llmCancelEventId: z.number().int().optional(),
