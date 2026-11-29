@@ -1,170 +1,47 @@
+import type { z } from 'zod';
 import {
   PromptApiAvailability,
   type PromptApiAvailabilityValue,
 } from './constants.mjs';
+import type {
+  promptApiAbortPayloadSchema,
+  promptApiAppendPayloadSchema,
+  promptApiAvailabilityResultSchema,
+  promptApiBodySchema,
+  promptApiBridgeRequestSchema,
+  promptApiCheckAvailabilityPayloadSchema,
+  promptApiCreateSessionPayloadSchema,
+  promptApiDestroyPayloadSchema,
+  promptApiDownloadPayloadSchema,
+  promptApiErrorResultSchema,
+  promptApiInferredResultSchema,
+  promptApiInferPayloadSchema,
+  promptApiInitialMessageSchema,
+  promptApiProgressResultSchema,
+  promptApiQuotaResultSchema,
+  promptApiSessionCreatedResultSchema,
+  promptApiStreamedResultSchema,
+  promptApiStreamPayloadSchema,
+} from './schema.mjs';
 
 export { PromptApiAvailability };
 export type { PromptApiAvailabilityValue };
 
-export interface PromptApiBridgeRequest {
-  event: string;
-  value?: unknown;
-}
-
-export interface PromptApiBody {
-  availability?: PromptApiAvailabilityValue;
-  downloadProgress?: number;
-  availabilityEventId?: number;
-  lastAvailabilityResult?: PromptApiAvailabilityResult;
-  progressEventId?: number;
-  lastProgressResult?: PromptApiProgressResult;
-  activeSession?: any;
-  baseSession?: any;
-  draftCloneSession?: any;
-  draftCloneEpoch?: number;
-  systemInstruction?: string;
-  initialPromptsSignature?: string;
-  lastSeedPrompts?: PromptApiInitialMessage[];
-  sessionLanguage?: string;
-  sessionCreatedEventId?: number;
-  lastSessionCreatedResult?: PromptApiSessionCreatedResult;
-  inferredEventId?: number;
-  lastInferredResult?: PromptApiInferredResult;
-  quotaEventId?: number;
-  lastQuotaResult?: PromptApiQuotaResult;
-  streamedEventId?: number;
-  pendingStreamedResult?: PromptApiStreamedResult;
-  errorEventId?: number;
-  bridgeRequestId?: number;
-  pendingBridgeRequest?: PromptApiBridgeRequest;
-  activeAbortController?: AbortController | null;
-  lastAppendKey?: string | null;
-  isStreamingActive?: boolean;
-  isAppendingActive?: boolean;
-  isInferringActive?: boolean;
-  isCreatingSession?: boolean;
-  pendingAppends?: readonly PromptApiAppendPayload[];
-  pendingStreamPayload?: PromptApiStreamPayload | null;
-  pendingInferPayload?: PromptApiInferPayload | null;
-  isolatedBridge?: boolean;
-  lastError?: PromptApiErrorResult;
-}
-
-export interface PromptApiInitialMessage {
-  role: 'system' | 'user' | 'assistant';
-  content: string;
-}
-
-// Payloads de Entrada
-export interface PromptApiCheckAvailabilityPayload {
-  force?: boolean;
-}
-
-export interface PromptApiDownloadPayload {
-  signalId?: string;
-}
-
-export interface PromptApiCreateSessionPayload {
-  systemInstruction?: string;
-  initialPrompts?: PromptApiInitialMessage[];
-  language?: string;
-  temperature?: number;
-  topK?: number;
-  force?: boolean;
-  cloneFromBase?: boolean;
-  resetBase?: boolean;
-  seedPrompts?: PromptApiInitialMessage[];
-  isolatedBridge?: boolean;
-  requestId?: string;
-}
-
-export interface PromptApiQuotaResult {
-  inputUsage: number;
-  inputQuota: number;
-  ratio: number;
-  overflow: boolean;
-  timestamp: number;
-}
-
-export interface PromptApiInferPayload {
-  prompt: string;
-  systemInstruction?: string;
-  initialPrompts?: PromptApiInitialMessage[];
-  language?: string;
-  temperature?: number;
-  topK?: number;
-  responseConstraint?: Record<string, unknown>;
-  omitResponseConstraintInput?: boolean;
-  useFreshClone?: boolean;
-  imageDataUrl?: string;
-  requestId?: string;
-}
-
-export interface PromptApiStreamPayload {
-  prompt: string;
-  fallbackPrompt?: string;
-  systemInstruction?: string;
-  initialPrompts?: PromptApiInitialMessage[];
-  language?: string;
-  temperature?: number;
-  topK?: number;
-  responseConstraint?: Record<string, unknown>;
-  omitResponseConstraintInput?: boolean;
-  useFreshClone?: boolean;
-  adoptDraftClone?: boolean;
-  requestId?: string;
-}
-
-export interface PromptApiAppendPayload {
-  content: string;
-  role?: 'user' | 'assistant' | 'system';
-  useFreshClone?: boolean;
-  resetDraftClone?: boolean;
-}
-
-export interface PromptApiAbortPayload {
-  requestId?: string;
-  reason?: string;
-}
-
-export interface PromptApiDestroyPayload {
-  reason?: string;
-}
-
-// Resultados de Salida
-export interface PromptApiAvailabilityResult {
-  availability: PromptApiAvailabilityValue;
-  supported: boolean;
-  timestamp: number;
-}
-
-export interface PromptApiProgressResult {
-  loaded: number;
-  total: number;
-  percentage: number;
-}
-
-export interface PromptApiSessionCreatedResult {
-  created: boolean;
-  timestamp: number;
-  requestId?: string;
-}
-
-export interface PromptApiInferredResult {
-  text: string;
-  requestId?: string;
-  promptTokens?: number;
-  completionTokens?: number;
-}
-
-export interface PromptApiStreamedResult {
-  stream: ReadableStream<string> | AsyncIterable<string>;
-  requestId?: string;
-}
-
-export interface PromptApiErrorResult {
-  operation: string;
-  message: string;
-  code?: string;
-  requestId?: string;
-}
+export type PromptApiBridgeRequest = z.infer<typeof promptApiBridgeRequestSchema>;
+export type PromptApiInitialMessage = z.infer<typeof promptApiInitialMessageSchema>;
+export type PromptApiCheckAvailabilityPayload = z.infer<typeof promptApiCheckAvailabilityPayloadSchema>;
+export type PromptApiDownloadPayload = z.infer<typeof promptApiDownloadPayloadSchema>;
+export type PromptApiCreateSessionPayload = z.infer<typeof promptApiCreateSessionPayloadSchema>;
+export type PromptApiQuotaResult = z.infer<typeof promptApiQuotaResultSchema>;
+export type PromptApiInferPayload = z.infer<typeof promptApiInferPayloadSchema>;
+export type PromptApiStreamPayload = z.infer<typeof promptApiStreamPayloadSchema>;
+export type PromptApiAppendPayload = z.infer<typeof promptApiAppendPayloadSchema>;
+export type PromptApiAbortPayload = z.infer<typeof promptApiAbortPayloadSchema>;
+export type PromptApiDestroyPayload = z.infer<typeof promptApiDestroyPayloadSchema>;
+export type PromptApiAvailabilityResult = z.infer<typeof promptApiAvailabilityResultSchema>;
+export type PromptApiProgressResult = z.infer<typeof promptApiProgressResultSchema>;
+export type PromptApiSessionCreatedResult = z.infer<typeof promptApiSessionCreatedResultSchema>;
+export type PromptApiInferredResult = z.infer<typeof promptApiInferredResultSchema>;
+export type PromptApiStreamedResult = z.infer<typeof promptApiStreamedResultSchema>;
+export type PromptApiErrorResult = z.infer<typeof promptApiErrorResultSchema>;
+export type PromptApiBody = z.infer<typeof promptApiBodySchema>;

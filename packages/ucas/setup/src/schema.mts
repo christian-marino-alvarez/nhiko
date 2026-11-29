@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { MediaDevice } from '@nhiko/capability-media/types';
 
 export const setupStepStatusSchema = z.enum(['waiting', 'error', 'success']);
 export type SetupStepStatus = z.infer<typeof setupStepStatusSchema>;
@@ -28,7 +29,7 @@ export const setupUpdatePayloadSchema = z.object({
   message: z.string().optional(),
   title: z.string().optional(),
   actionLabel: z.string().optional(),
-  devices: z.array(z.any()).optional(),
+  devices: z.array(z.custom<MediaDevice>()).optional(),
   selectedDeviceId: z.string().optional(),
   userSelectedDeviceId: z.string().optional(),
 });
@@ -49,7 +50,8 @@ export const setupBodySchema = z.object({
   actionEventPending: z.string().optional(),
   pipOpenedPending: z.boolean().optional(),
   isPipActive: z.boolean().optional(),
-  devices: z.array(z.any()).optional(),
+  pipClosed: z.boolean().optional(),
+  devices: z.array(z.custom<MediaDevice>()).optional(),
   selectedDeviceId: z.string().optional(),
   userSelectedDeviceId: z.string().optional(),
 });

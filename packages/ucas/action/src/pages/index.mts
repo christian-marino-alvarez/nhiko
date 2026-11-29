@@ -12,6 +12,7 @@ import { WebComponent } from '@nhiko/capability-web-component/pages';
 import { SignalType as WebComponentSignalType } from '@nhiko/capability-web-component/types';
 import {
   Uca,
+  onDispositionChanged,
   DispositionSignal,
   type CapabilityConstructor,
   type Cooky,
@@ -40,8 +41,6 @@ import {
 export class Action extends Uca<Body> {
   public static readonly __ID__ = __ID__;
   public static override purpose: string = DEFAULT_PURPOSE;
-  private isUpdating = false;
-  private isMounting = false;
 
   public static override disposition: Disposition<Body> = {
     aim: {
@@ -244,10 +243,10 @@ export class Action extends Uca<Body> {
       value,
     } = signal;
     const payload = this.extractPayload<Body>(value);
-    this.isUpdating = false;
-    this.isMounting = true;
     this.updateDisposition({
       ...payload,
+      isUpdating: false,
+      isMounting: true,
       source,
     });
   }
@@ -258,11 +257,11 @@ export class Action extends Uca<Body> {
       value,
     } = signal;
     const payload = this.extractPayload<Body>(value);
-    this.isUpdating = true;
-    this.isMounting = true;
     this.updateDisposition({
       ...this.body,
       ...payload,
+      isUpdating: true,
+      isMounting: true,
       source,
     });
   }
@@ -287,69 +286,101 @@ export class Action extends Uca<Body> {
   private handleWebComponentRendered(signal: Signal): void {
     const payload = this.extractPayload<{ elementId?: string }>(signal?.value);
     const targetId = this.body?.elementId ?? this.id;
-    if (payload?.elementId && payload.elementId !== targetId) return;
-    this.isMounting = true;
-    this.pulse(CssSignalType.MOUNT, {});
+    if (!payload?.elementId || payload.elementId === targetId) {
+      this.updateDisposition({
+        isMounting: true,
+        cssMountEventId: (this.body?.cssMountEventId ?? 0) + 1,
+        source: this.id,
+      });
+    }
   }
 
   private handleWebComponentModified(signal: Signal): void {
     const payload = this.extractPayload<{ elementId?: string }>(signal?.value);
     const targetId = this.body?.elementId ?? this.id;
-    if (payload?.elementId && payload.elementId !== targetId) return;
-    this.isMounting = true;
-    this.pulse(CssSignalType.MOUNT, {});
+    if (!payload?.elementId || payload.elementId === targetId) {
+      this.updateDisposition({
+        isMounting: true,
+        cssMountEventId: (this.body?.cssMountEventId ?? 0) + 1,
+        source: this.id,
+      });
+    }
+  }
+
+  @onDispositionChanged<number>('cssMountEventId')
+  private onCssMountRequested(eventId?: number): void {
+    if (eventId) {
+      this.pulse(CssSignalType.MOUNT, {});
+    }
   }
 
   private handleCssMounted(): void {
-    if (!this.isMounting || !this.body?.elementId) return;
-    this.isMounting = false;
-    const {
-      qualities,
-    } = this.body ?? {};
-    this.pulse(MaterialSignalType.RESOLVE, {
-      component: __ID__,
-      elementId: this.body.elementId,
-      qualities,
-    });
+    if (this.body?.isMounting && this.body?.elementId) {
+      this.updateDisposition({
+        isMounting: false,
+        materialResolveEventId: (this.body?.materialResolveEventId ?? 0) + 1,
+        source: this.id,
+      });
+    }
+  }
+
+  @onDispositionChanged<number>('materialResolveEventId')
+  private onMaterialResolveRequested(eventId?: number): void {
+    if (eventId && this.body?.elementId) {
+      const { qualities } = this.body;
+      this.pulse(MaterialSignalType.RESOLVE, {
+        component: __ID__,
+        elementId: this.body.elementId,
+        qualities,
+      });
+    }
   }
 
   private handleMaterialResolved(signal: Signal): void {
-    const {
-      value,
-    } = signal;
+    const { value } = signal;
     const payload = this.extractPayload<ResolvedQualities & { component?: string; elementId?: string }>(value);
     const targetId = this.body?.elementId ?? this.id;
-    if (payload?.component && payload.component !== __ID__) return;
-    if (payload?.elementId && payload.elementId !== targetId) return;
-    const {
-      qualities,
-    } = payload ?? {};
-    const {
-      elementId = this.id,
-    } = this.body ?? {};
-    this.pulse(CssSignalType.RESOLVE, {
-      elementId,
-      qualities,
-    });
+    const matchesComponent = !payload?.component || payload.component === __ID__;
+    const matchesElement = !payload?.elementId || payload.elementId === targetId;
+    if (matchesComponent && matchesElement) {
+      const { qualities } = payload ?? {};
+      const { elementId = this.id } = this.body ?? {};
+      this.pulse(CssSignalType.RESOLVE, {
+        elementId,
+        qualities,
+      });
+    }
   }
 
   private handleCssResolved(signal: Signal): void {
-    const {
-      value,
-    } = signal;
+    const { value } = signal;
     const payload = this.extractPayload<ResolvedResult>(value);
     const targetId = this.body?.elementId ?? this.id;
-    if (payload?.elementId && payload.elementId !== targetId) return;
-    this.pulse(CssSignalType.APPLY, payload);
+    if (!payload?.elementId || payload.elementId === targetId) {
+      this.pulse(CssSignalType.APPLY, payload);
+    }
   }
 
   private handleCssApplied(signal: Signal): void {
     const payload = this.extractPayload<{ elementId?: string }>(signal?.value);
     const targetId = this.body?.elementId ?? this.id;
-    if (payload?.elementId && payload.elementId !== targetId) return;
-    const signalType = this.isUpdating ? SignalType.UPDATED : SignalType.CREATED;
-    this.isUpdating = false;
-    this.pulse(signalType, this.body);
+    if (!payload?.elementId || payload.elementId === targetId) {
+      const signalType = this.body?.isUpdating ? SignalType.UPDATED : SignalType.CREATED;
+      this.updateDisposition({
+        isUpdating: false,
+        lastAppliedSignalType: signalType,
+        cssAppliedEventId: (this.body?.cssAppliedEventId ?? 0) + 1,
+        source: this.id,
+      });
+    }
+  }
+
+  @onDispositionChanged<number>('cssAppliedEventId')
+  private onCssAppliedEmitted(eventId?: number): void {
+    const signalType = this.body?.lastAppliedSignalType;
+    if (eventId && signalType) {
+      this.pulse(signalType, this.body);
+    }
   }
 
   private handleCssRemoved(signal: Signal): void {

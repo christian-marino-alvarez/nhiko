@@ -14,8 +14,22 @@ const STRICT_RULES = new Set([
   'ON_DISPOSITION_UPDATE',
   'UCA_NO_HANDLE_INNERVATED',
   'UCA_NO_DIRECT_CHROME_API',
+  'UCA_NO_INSTANCE_FIELDS',
+  'CAPABILITY_NO_INSTANCE_FIELDS',
+  'UCA_NO_ASYNC_OR_TIMER',
+  'UCA_CHILD_NON_EMPTY_BODY',
+  'UCA_REACTTO_INPUTS_MISMATCH',
+  'MULTI_PULSE',
+  'SINGLE_RETURN',
   'MISSING_SUMMARY_MD',
   'MISSING_IN_MASTER_SUMMARIES',
+]);
+
+const ROOT_UCA_CLASSES = new Set([
+  'AppUca',
+  'PageAppUca',
+  'AssistantUca',
+  'OffscreenAssistantUca',
 ]);
 
 function collectMtsFiles(dir, acc = []) {
@@ -194,6 +208,11 @@ function checkNonConstantsFile(filePath, sourceFile) {
   const rel = path.relative(ROOT_DIR, filePath);
   const isTransform = rel.includes('/transforms/') || rel.includes('demux') || rel.includes('phrase-stream');
   const isUcaSource = rel.startsWith('packages/ucas/') && !isTransform;
+  const isCapabilitySource =
+    rel.startsWith('packages/capabilities/') &&
+    !isTransform &&
+    !rel.endsWith('pipeline.mts') &&
+    !rel.endsWith('facade.mts');
 
   function visit(node) {
     if (isUcaSource && ts.isPropertyAccessExpression(node)) {
@@ -204,6 +223,36 @@ function checkNonConstantsFile(filePath, sourceFile) {
           line: getLine(sourceFile, node),
           rule: 'UCA_NO_DIRECT_CHROME_API',
           message: `Acceso directo a API de navegador (${exprText}) dentro de UCA; delegar en Capability.`,
+        });
+      }
+    }
+
+    if (isUcaSource) {
+      if (
+        (ts.isMethodDeclaration(node) ||
+          ts.isFunctionDeclaration(node) ||
+          ts.isArrowFunction(node) ||
+          ts.isFunctionExpression(node)) &&
+        node.modifiers?.some((mod) => mod.kind === ts.SyntaxKind.AsyncKeyword)
+      ) {
+        const fnName = 'name' in node && node.name ? node.name.getText(sourceFile) : '<arrow>';
+        issues.push({
+          file: rel,
+          line: getLine(sourceFile, node),
+          rule: 'UCA_NO_ASYNC_OR_TIMER',
+          message: `Función asíncrona (${fnName}) dentro de UCA; delegar I/O asíncrono en Capability.`,
+        });
+      }
+      if (
+        ts.isCallExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        (node.expression.text === 'setTimeout' || node.expression.text === 'setInterval')
+      ) {
+        issues.push({
+          file: rel,
+          line: getLine(sourceFile, node),
+          rule: 'UCA_NO_ASYNC_OR_TIMER',
+          message: `Temporizador (${node.expression.text}) dentro de UCA; delegar en Capability.`,
         });
       }
     }
@@ -228,6 +277,7 @@ function checkNonConstantsFile(filePath, sourceFile) {
         isUcaSource &&
         (/\bUca\b|EngineNavigationUca|OffscreenNavigationUca|NavigationSessionUca|OffscreenNavigationSessionUca|BaseUserDataUca|AssistantUca/.test(heritage) ||
           heritage.includes('extends'));
+      const isCapabilityClass = isCapabilitySource && /\bextends\b/.test(heritage);
 
       const helperMap = new Map();
       for (const member of node.members) {
@@ -248,6 +298,75 @@ function checkNonConstantsFile(filePath, sourceFile) {
 
       for (const member of node.members) {
         if (
+          ts.isPropertyDeclaration(member) &&
+          member.modifiers?.some((mod) => mod.kind === ts.SyntaxKind.StaticKeyword) &&
+          member.name?.getText(sourceFile) === 'disposition' &&
+          member.initializer &&
+          ts.isObjectLiteralExpression(member.initializer)
+        ) {
+          let reactToProp = null;
+          let inputsProp = null;
+          let aimProp = null;
+          for (const prop of member.initializer.properties) {
+            if (ts.isPropertyAssignment(prop) && prop.name) {
+              const pname = prop.name.getText(sourceFile);
+              if (pname === 'reactTo') reactToProp = prop.initializer;
+              if (pname === 'inputs') inputsProp = prop.initializer;
+              if (pname === 'aim') aimProp = prop.initializer;
+            }
+          }
+
+          if (isUcaClass && !ROOT_UCA_CLASSES.has(className) && aimProp && ts.isObjectLiteralExpression(aimProp)) {
+            for (const ap of aimProp.properties) {
+              if (ts.isPropertyAssignment(ap) && ap.name?.getText(sourceFile) === 'body') {
+                let bodyExpr = ap.initializer;
+                while (ts.isAsExpression(bodyExpr) || ts.isSatisfiesExpression(bodyExpr) || ts.isParenthesizedExpression(bodyExpr)) {
+                  bodyExpr = bodyExpr.expression;
+                }
+                const isEmptyObj = ts.isObjectLiteralExpression(bodyExpr) && bodyExpr.properties.length === 0;
+                if (!isEmptyObj) {
+                  issues.push({
+                    file: rel,
+                    line: getLine(sourceFile, ap),
+                    rule: 'UCA_CHILD_NON_EMPTY_BODY',
+                    message: `${className} declara static disposition.aim.body no vacío (riesgo de reset por syncCatalog() en uca-core@0.1.5; usar {}).`,
+                  });
+                }
+              }
+            }
+          }
+
+          if (reactToProp && inputsProp && ts.isArrayLiteralExpression(reactToProp) && ts.isArrayLiteralExpression(inputsProp)) {
+            const hasSpread =
+              reactToProp.elements.some((el) => ts.isSpreadElement(el)) ||
+              inputsProp.elements.some((el) => ts.isSpreadElement(el));
+            if (!hasSpread) {
+              const reactToSigs = reactToProp.elements.map((el) => el.getText(sourceFile));
+              const inputSigs = new Set();
+              for (const el of inputsProp.elements) {
+                if (ts.isObjectLiteralExpression(el)) {
+                  for (const p of el.properties) {
+                    if (ts.isPropertyAssignment(p) && p.name?.getText(sourceFile) === 'signal') {
+                      inputSigs.add(p.initializer.getText(sourceFile));
+                    }
+                  }
+                }
+              }
+              for (const sig of reactToSigs) {
+                if (sig !== 'DispositionSignal.UPDATED' && !inputSigs.has(sig)) {
+                  issues.push({
+                    file: rel,
+                    line: getLine(sourceFile, reactToProp),
+                    rule: 'UCA_REACTTO_INPUTS_MISMATCH',
+                    message: `${className} declara ${sig} en reactTo sin handler equivalente en inputs.`,
+                  });
+                }
+              }
+            }
+          }
+        }
+
+        if (
           isUcaClass &&
           ts.isPropertyDeclaration(member) &&
           !member.modifiers?.some((mod) => mod.kind === ts.SyntaxKind.StaticKeyword)
@@ -258,6 +377,20 @@ function checkNonConstantsFile(filePath, sourceFile) {
             line: getLine(sourceFile, member),
             rule: 'UCA_NO_INSTANCE_FIELDS',
             message: `${className}.${propName} usa campo de instancia en UCA (usar disposition.aim.body).`,
+          });
+        }
+
+        if (
+          isCapabilityClass &&
+          ts.isPropertyDeclaration(member) &&
+          !member.modifiers?.some((mod) => mod.kind === ts.SyntaxKind.StaticKeyword)
+        ) {
+          const propName = member.name ? member.name.getText(sourceFile) : '<prop>';
+          issues.push({
+            file: rel,
+            line: getLine(sourceFile, member),
+            rule: 'CAPABILITY_NO_INSTANCE_FIELDS',
+            message: `${className}.${propName} usa campo de instancia en Capability (usar WeakMap de runtime o disposition.aim.body).`,
           });
         }
 

@@ -124,7 +124,7 @@ export class Piper extends Capability<PiperBody> {
   private static readonly activeSources: Set<AudioBufferSourceNode> = new Set();
   private static nextScheduleTime = 0;
   private static lastInterruptionLatencyMs: number | null = null;
-  private activeStreamAbortController: AbortController | null = null;
+  private static readonly activeStreamAbortControllers = new WeakMap<Piper, AbortController | null>();
   private static phonemizeMutex: Promise<any> = Promise.resolve();
   private static inferenceMutex: Promise<any> = Promise.resolve();
   private static phonemizeStdoutHandler: ((output: string) => void) | null = null;
@@ -319,8 +319,9 @@ export class Piper extends Capability<PiperBody> {
   }
 
   private static checkWasmSimdSupport(): boolean {
+    let supported = false;
     try {
-      return (
+      supported =
         typeof WebAssembly === 'object' &&
         typeof WebAssembly.validate === 'function' &&
         WebAssembly.validate(
@@ -330,11 +331,11 @@ export class Piper extends Capability<PiperBody> {
             0xfd, 0x0c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0b,
           ])
-        )
-      );
+        );
     } catch {
-      return false;
+      supported = false;
     }
+    return supported;
   }
 
   private resolveDescriptor(lang?: string): NeuralVoiceDescriptor {
@@ -380,16 +381,16 @@ export class Piper extends Capability<PiperBody> {
   }
 
   private async preloadRuntimes(): Promise<void> {
-    if (Piper.preloadPromise) return Piper.preloadPromise;
-
-    Piper.preloadPromise = (async () => {
-      console.log('[Piper] 🚀 Cargando Piper Phonemize y ONNX WASM empaquetados...');
-      await Piper.instantiatePhonemizer();
-      console.log('[Piper] ✅ Piper Phonemize inicializado correctamente.');
-    })().catch((err) => {
-      Piper.preloadPromise = null;
-      throw err;
-    });
+    if (!Piper.preloadPromise) {
+      Piper.preloadPromise = (async () => {
+        console.log('[Piper] 🚀 Cargando Piper Phonemize y ONNX WASM empaquetados...');
+        await Piper.instantiatePhonemizer();
+        console.log('[Piper] ✅ Piper Phonemize inicializado correctamente.');
+      })().catch((err) => {
+        Piper.preloadPromise = null;
+        throw err;
+      });
+    }
     return Piper.preloadPromise;
   }
 
@@ -502,79 +503,85 @@ export class Piper extends Capability<PiperBody> {
   }
 
   private async loadVoiceSession(descriptor: NeuralVoiceDescriptor): Promise<CachedVoiceSession> {
+    let resolvedSession: CachedVoiceSession;
     const cached = Piper.voiceSessionCache.get(descriptor.id);
-    if (cached) return cached;
-
     const pending = Piper.voiceSessionPending.get(descriptor.id);
-    if (pending) return pending;
 
-    const loadPromise = (async (): Promise<CachedVoiceSession> => {
-      const worker = Piper.getOrCreateVitsWorker();
-      if (worker) {
-        const requestId = (Piper.vitsWorkerRequestId += 1);
-        const [configBuffer] = await Promise.all([
-          Piper.fetchBundled(PIPER_ASSETS_PATH + descriptor.configFile),
-          Piper.sendWorkerRequest(worker, {
-            type: 'init-voice',
-            requestId,
+    if (cached) {
+      resolvedSession = cached;
+    } else if (pending) {
+      resolvedSession = await pending;
+    } else {
+      const loadPromise = (async (): Promise<CachedVoiceSession> => {
+        const worker = Piper.getOrCreateVitsWorker();
+        if (worker) {
+          const requestId = (Piper.vitsWorkerRequestId += 1);
+          const [configBuffer] = await Promise.all([
+            Piper.fetchBundled(PIPER_ASSETS_PATH + descriptor.configFile),
+            Piper.sendWorkerRequest(worker, {
+              type: 'init-voice',
+              requestId,
+              voiceId: descriptor.id,
+              voiceName: descriptor.name,
+              onnxUrl: Piper.assetUrl(PIPER_ASSETS_PATH + descriptor.onnxFile),
+              ortWasmPath: Piper.assetUrl(ORT_WASM_PATH),
+            }),
+          ]);
+          const configText = new TextDecoder('utf-8').decode(configBuffer);
+          const config = JSON.parse(configText);
+          const punct = this.resolveModelPunctuation(config);
+          const voiceSession: CachedVoiceSession = {
             voiceId: descriptor.id,
-            voiceName: descriptor.name,
-            onnxUrl: Piper.assetUrl(PIPER_ASSETS_PATH + descriptor.onnxFile),
-            ortWasmPath: Piper.assetUrl(ORT_WASM_PATH),
-          }),
+            executionMode: 'worker',
+            session: null,
+            config,
+            punct,
+          };
+          Piper.voiceSessionCache.set(descriptor.id, voiceSession);
+          return voiceSession;
+        }
+
+        console.log(`[Piper] 📥 Inicializando sesión ONNX local para voz "${descriptor.name}" (${descriptor.id})...`);
+        const [ort, onnxBuffer, configBuffer] = await Promise.all([
+          Piper.loadInlineOrt(),
+          Piper.fetchBundled(PIPER_ASSETS_PATH + descriptor.onnxFile),
+          Piper.fetchBundled(PIPER_ASSETS_PATH + descriptor.configFile),
         ]);
+
         const configText = new TextDecoder('utf-8').decode(configBuffer);
         const config = JSON.parse(configText);
+
+        ort.env.wasm.wasmPaths = Piper.assetUrl(ORT_WASM_PATH);
+        ort.env.wasm.numThreads = 1;
+        ort.env.wasm.proxy = false;
+
+        const session = await ort.InferenceSession.create(new Uint8Array(onnxBuffer), {
+          executionProviders: ['wasm'],
+          graphOptimizationLevel: 'all',
+        });
+
         const punct = this.resolveModelPunctuation(config);
         const voiceSession: CachedVoiceSession = {
           voiceId: descriptor.id,
-          executionMode: 'worker',
-          session: null,
+          executionMode: 'inline',
+          session,
           config,
           punct,
         };
         Piper.voiceSessionCache.set(descriptor.id, voiceSession);
+        console.log(`[Piper] ✅ Sesión ONNX local lista para voz "${descriptor.name}".`);
         return voiceSession;
+      })();
+
+      Piper.voiceSessionPending.set(descriptor.id, loadPromise);
+      try {
+        resolvedSession = await loadPromise;
+      } finally {
+        Piper.voiceSessionPending.delete(descriptor.id);
       }
-
-      console.log(`[Piper] 📥 Inicializando sesión ONNX local para voz "${descriptor.name}" (${descriptor.id})...`);
-      const [ort, onnxBuffer, configBuffer] = await Promise.all([
-        Piper.loadInlineOrt(),
-        Piper.fetchBundled(PIPER_ASSETS_PATH + descriptor.onnxFile),
-        Piper.fetchBundled(PIPER_ASSETS_PATH + descriptor.configFile),
-      ]);
-
-      const configText = new TextDecoder('utf-8').decode(configBuffer);
-      const config = JSON.parse(configText);
-
-      ort.env.wasm.wasmPaths = Piper.assetUrl(ORT_WASM_PATH);
-      ort.env.wasm.numThreads = 1;
-      ort.env.wasm.proxy = false;
-
-      const session = await ort.InferenceSession.create(new Uint8Array(onnxBuffer), {
-        executionProviders: ['wasm'],
-        graphOptimizationLevel: 'all',
-      });
-
-      const punct = this.resolveModelPunctuation(config);
-      const voiceSession: CachedVoiceSession = {
-        voiceId: descriptor.id,
-        executionMode: 'inline',
-        session,
-        config,
-        punct,
-      };
-      Piper.voiceSessionCache.set(descriptor.id, voiceSession);
-      console.log(`[Piper] ✅ Sesión ONNX local lista para voz "${descriptor.name}".`);
-      return voiceSession;
-    })();
-
-    Piper.voiceSessionPending.set(descriptor.id, loadPromise);
-    try {
-      return await loadPromise;
-    } finally {
-      Piper.voiceSessionPending.delete(descriptor.id);
     }
+
+    return resolvedSession;
   }
 
   private resolveModelPunctuation(config: any): ModelPunctuationTokens {
@@ -907,21 +914,23 @@ export class Piper extends Capability<PiperBody> {
     espeakVoice: string,
     descriptor: NeuralVoiceDescriptor,
   ): Promise<number[]> {
-    if (!Piper.phonemizeInstance) return [];
-
-    // Serializar llamadas al runtime Emscripten y reciclar preventivamente el heap WASM antes del límite C++ (~79 llamadas)
-    return (Piper.phonemizeMutex = Piper.phonemizeMutex.then(async () => {
-      if (Piper.phonemizeCallCount >= MAX_PHONEMIZE_CALLS_BEFORE_RESET) {
-        await Piper.instantiatePhonemizer();
-      }
-      try {
-        return await Piper.runSinglePhonemizeCall(text, espeakVoice, descriptor);
-      } catch (err) {
-        console.warn('[Piper] ♻️ Reciclando instancia WASM de piper_phonemize tras fallo de heap y reintentando:', err);
-        await Piper.instantiatePhonemizer();
-        return await Piper.runSinglePhonemizeCall(text, espeakVoice, descriptor);
-      }
-    }));
+    let ids: number[] = [];
+    if (Piper.phonemizeInstance) {
+      // Serializar llamadas al runtime Emscripten y reciclar preventivamente el heap WASM antes del límite C++ (~79 llamadas)
+      ids = await (Piper.phonemizeMutex = Piper.phonemizeMutex.then(async () => {
+        if (Piper.phonemizeCallCount >= MAX_PHONEMIZE_CALLS_BEFORE_RESET) {
+          await Piper.instantiatePhonemizer();
+        }
+        try {
+          return await Piper.runSinglePhonemizeCall(text, espeakVoice, descriptor);
+        } catch (err) {
+          console.warn('[Piper] ♻️ Reciclando instancia WASM de piper_phonemize tras fallo de heap y reintentando:', err);
+          await Piper.instantiatePhonemizer();
+          return await Piper.runSinglePhonemizeCall(text, espeakVoice, descriptor);
+        }
+      }));
+    }
+    return ids;
   }
 
   private static runSerializedInference(
@@ -982,47 +991,50 @@ export class Piper extends Capability<PiperBody> {
     shortThreshold: number,
     punct: ModelPunctuationTokens,
   ): number[][] {
-    if (blocks.length <= 1) return blocks;
-    const merged: number[][] = [];
-    let acc: number[] | null = null;
+    let result = blocks;
+    if (blocks.length > 1) {
+      const merged: number[][] = [];
+      let acc: number[] | null = null;
 
-    for (let i = 0; i < blocks.length; i += 1) {
-      const block = blocks[i];
-      const base: number[] = acc ?? block;
+      for (let i = 0; i < blocks.length; i += 1) {
+        const block = blocks[i];
+        const base: number[] = acc ?? block;
 
-      const len = base.length;
-      const punctBeforeEos = len >= 3 ? base[len - 3] : -1;
-      const isQuestion = punctBeforeEos === punct.question;
-      const hasNext = i + 1 < blocks.length;
+        const len = base.length;
+        const punctBeforeEos = len >= 3 ? base[len - 3] : -1;
+        const isQuestion = punctBeforeEos === punct.question;
+        const hasNext = i + 1 < blocks.length;
 
-      if (hasNext && len < shortThreshold && !isQuestion) {
-        const next = blocks[i + 1];
-        const prefixEnd =
-          punctBeforeEos === punct.period || punctBeforeEos === punct.comma
-            ? len - 3
-            : Math.max(0, len - 2);
-        let nextStart = 0;
-        if (next[0] === punct.bos) {
-          nextStart = next[1] === 0 ? 2 : 1;
+        if (hasNext && len < shortThreshold && !isQuestion) {
+          const next = blocks[i + 1];
+          const prefixEnd =
+            punctBeforeEos === punct.period || punctBeforeEos === punct.comma
+              ? len - 3
+              : Math.max(0, len - 2);
+          let nextStart = 0;
+          if (next[0] === punct.bos) {
+            nextStart = next[1] === 0 ? 2 : 1;
+          }
+          acc = [
+            ...base.slice(0, prefixEnd),
+            punct.comma,
+            0,
+            punct.space,
+            0,
+            ...next.slice(nextStart),
+          ];
+        } else {
+          merged.push(base);
+          acc = null;
         }
-        acc = [
-          ...base.slice(0, prefixEnd),
-          punct.comma,
-          0,
-          punct.space,
-          0,
-          ...next.slice(nextStart),
-        ];
-      } else {
-        merged.push(base);
-        acc = null;
       }
-    }
 
-    if (acc) {
-      merged.push(acc);
+      if (acc) {
+        merged.push(acc);
+      }
+      result = merged;
     }
-    return merged;
+    return result;
   }
 
   private async synthesizePhonemeBlocks(
@@ -1208,15 +1220,16 @@ export class Piper extends Capability<PiperBody> {
     const lang = raw instanceof ReadableStream ? undefined : raw?.lang;
     const descriptor = this.resolveDescriptor(lang);
 
-    if (this.activeStreamAbortController) {
+    const prevController = Piper.activeStreamAbortControllers.get(this);
+    if (prevController) {
       try {
-        this.activeStreamAbortController.abort();
+        prevController.abort();
       } catch {}
     }
     Piper.stopActivePlayback();
     const streamGeneration = Piper.activeSynthesisGeneration;
     const abortController = new AbortController();
-    this.activeStreamAbortController = abortController;
+    Piper.activeStreamAbortControllers.set(this, abortController);
 
     const startedAt = Date.now();
     const spokenPhrases: string[] = [];
@@ -1477,11 +1490,12 @@ export class Piper extends Capability<PiperBody> {
 
   public handleStop(signal: Signal): void {
     const payload = signal.value as PiperStopPayload | undefined;
-    if (this.activeStreamAbortController) {
+    const activeController = Piper.activeStreamAbortControllers.get(this);
+    if (activeController) {
       try {
-        this.activeStreamAbortController.abort();
+        activeController.abort();
       } catch {}
-      this.activeStreamAbortController = null;
+      Piper.activeStreamAbortControllers.set(this, null);
     }
     const stopElapsedMs = Piper.stopActivePlayback(payload?.interruptedAt);
     this.pulse(SignalType.STOPPED, {
@@ -1602,65 +1616,67 @@ export class Piper extends Capability<PiperBody> {
     sampleRate: number,
     leadingPauseSec = 0,
   ): Promise<{ startTime: number; durationSec: number; gapMs: number; endedPromise: Promise<void> } | null> {
+    let scheduled: { startTime: number; durationSec: number; gapMs: number; endedPromise: Promise<void> } | null = null;
     const audioCtx = Piper.getOrCreateAudioContext();
-    if (!audioCtx) return null;
-    if (audioCtx.state === 'suspended') {
-      await audioCtx.resume();
+    if (audioCtx) {
+      if (audioCtx.state === 'suspended') {
+        await audioCtx.resume();
+      }
+
+      const dspInput = Piper.ensureAudioGraph(audioCtx);
+      const durationSec = pcm.length / sampleRate;
+
+      const audioBuffer = audioCtx.createBuffer(1, pcm.length, sampleRate);
+      audioBuffer.getChannelData(0).set(pcm);
+
+      const source = audioCtx.createBufferSource();
+      source.buffer = audioBuffer;
+      source.connect(dspInput);
+
+      const now = audioCtx.currentTime;
+      const plannedStartTime =
+        Piper.nextScheduleTime > 0 ? Piper.nextScheduleTime + Math.max(0, leadingPauseSec) : 0;
+      const isFirstInSequence = Piper.nextScheduleTime === 0 || plannedStartTime < now - 0.005;
+      const startTime = isFirstInSequence ? now : plannedStartTime;
+      const gapMs = !isFirstInSequence
+        ? 0
+        : plannedStartTime > 0
+          ? Math.max(0, (now - plannedStartTime) * 1000)
+          : 0;
+
+      let resolveEnded!: () => void;
+      const endedPromise = new Promise<void>((resolve) => {
+        resolveEnded = resolve;
+      });
+
+      source.onended = () => {
+        Piper.activeSources.delete(source);
+        try {
+          source.disconnect();
+        } catch {}
+        resolveEnded();
+      };
+
+      source.start(startTime);
+      Piper.nextScheduleTime = startTime + durationSec;
+      Piper.activeSources.add(source);
+
+      scheduled = { startTime, durationSec, gapMs, endedPromise };
     }
 
-    const dspInput = Piper.ensureAudioGraph(audioCtx);
-    const durationSec = pcm.length / sampleRate;
-
-    const audioBuffer = audioCtx.createBuffer(1, pcm.length, sampleRate);
-    audioBuffer.getChannelData(0).set(pcm);
-
-    const source = audioCtx.createBufferSource();
-    source.buffer = audioBuffer;
-    source.connect(dspInput);
-
-    const now = audioCtx.currentTime;
-    // Si no hay nada programado previamente o la pausa planificada ya pasó, arrancamos inmediatamente.
-    // Si la frase anterior aún está sonando, aplicamos la pausa prosódica exacta en reloj de hardware.
-    const plannedStartTime =
-      Piper.nextScheduleTime > 0 ? Piper.nextScheduleTime + Math.max(0, leadingPauseSec) : 0;
-    const isFirstInSequence = Piper.nextScheduleTime === 0 || plannedStartTime < now - 0.005;
-    const startTime = isFirstInSequence ? now : plannedStartTime;
-    const gapMs = !isFirstInSequence
-      ? 0
-      : plannedStartTime > 0
-        ? Math.max(0, (now - plannedStartTime) * 1000)
-        : 0;
-
-    let resolveEnded!: () => void;
-    const endedPromise = new Promise<void>((resolve) => {
-      resolveEnded = resolve;
-    });
-
-    source.onended = () => {
-      Piper.activeSources.delete(source);
-      try {
-        source.disconnect();
-      } catch {}
-      resolveEnded();
-    };
-
-    source.start(startTime);
-    Piper.nextScheduleTime = startTime + durationSec;
-    Piper.activeSources.add(source);
-
-    return { startTime, durationSec, gapMs, endedPromise };
+    return scheduled;
   }
 
   private async playPcm(pcm: Float32Array, sampleRate: number): Promise<void> {
     const audioCtx = Piper.getOrCreateAudioContext();
-    if (!audioCtx) return;
-    Piper.stopActivePlayback();
-
-    const scheduled = await this.schedulePcm(pcm, sampleRate);
-    if (!scheduled) return;
-
-    const remainingSec = scheduled.startTime + scheduled.durationSec - audioCtx.currentTime;
-    const waitMs = Math.max(0, Math.ceil(remainingSec * 1000) + 50);
-    await new Promise((resolve) => setTimeout(resolve, waitMs));
+    if (audioCtx) {
+      Piper.stopActivePlayback();
+      const scheduled = await this.schedulePcm(pcm, sampleRate);
+      if (scheduled) {
+        const remainingSec = scheduled.startTime + scheduled.durationSec - audioCtx.currentTime;
+        const waitMs = Math.max(0, Math.ceil(remainingSec * 1000) + 50);
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+      }
+    }
   }
 }

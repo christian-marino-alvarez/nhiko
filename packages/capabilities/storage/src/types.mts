@@ -1,62 +1,46 @@
+import type { z } from 'zod';
+import type {
+  changedPayloadSchema,
+  clearedPayloadSchema,
+  clearPayloadSchema,
+  errorPayloadSchema,
+  gotPayloadSchema,
+  removedPayloadSchema,
+  setCompletedPayloadSchema,
+  storageChangeItemSchema,
+} from './schema.mts';
+
 export type StorageBody = Record<string, never>;
 
 export type StorageGetPayload =
   | { key: string; keys?: never }
   | { keys: readonly string[]; key?: never };
 
-export interface StorageGotPayload {
-  key?: string;
-  value?: unknown;
-  entries?: Record<string, unknown>;
-}
+export type StorageGotPayload = z.infer<typeof gotPayloadSchema>;
 
 export type StorageSetPayload =
   | { key: string; value: unknown; entries?: never }
   | { entries: Record<string, unknown>; key?: never; value?: never };
 
-export interface StorageSetCompletedPayload {
-  key?: string;
-  entries?: Record<string, unknown>;
-  timestamp: number;
-}
+export type StorageSetCompletedPayload = z.infer<typeof setCompletedPayloadSchema>;
 
 export type StorageRemovePayload =
   | { key: string; keys?: never }
   | { keys: readonly string[]; key?: never };
 
-export interface StorageRemovedPayload {
-  key?: string;
-  keys?: readonly string[];
-  timestamp: number;
-}
-
-export interface StorageClearPayload {
-  readonly timestamp?: number;
-}
-
-export interface StorageClearedPayload {
-  timestamp: number;
-}
-
-export interface StorageChangeItem<T = unknown> {
+export type StorageRemovedPayload = z.infer<typeof removedPayloadSchema>;
+export type StorageClearPayload = NonNullable<z.infer<typeof clearPayloadSchema>>;
+export type StorageClearedPayload = z.infer<typeof clearedPayloadSchema>;
+export type StorageChangeItem<T = unknown> = Omit<
+  z.infer<typeof storageChangeItemSchema>,
+  'oldValue' | 'newValue'
+> & {
   oldValue?: T;
   newValue?: T;
-}
-
+};
 export type StorageChanges = Record<string, StorageChangeItem>;
-
-export interface StorageChangedPayload {
-  key?: string;
-  oldValue?: unknown;
-  newValue?: unknown;
-  changes?: StorageChanges;
-  areaName: 'local' | 'session' | 'sync' | 'managed';
-}
-
-export interface StorageErrorPayload {
-  operation: string;
-  message: string;
-}
+export type StorageChangedPayload = z.infer<typeof changedPayloadSchema>;
+export type StorageErrorPayload = z.infer<typeof errorPayloadSchema>;
 
 export interface IStorageFacade {
   get<T = unknown>(key: string, defaultValue?: T): Promise<T | undefined>;

@@ -57,7 +57,7 @@
 1. **Pure Facade Pattern**: Facade reactivo y asíncrono tipado unificado (`StorageFacade`) sobre `chrome.storage.local` (con fallback a `localStorage` y en memoria) sin estado acoplado en disposition body.
 2. **Single Pulse per Handler (`1 handler = 1 pulse`)**: Cero pulsos duales. Cada comando emite exactamente un pulso (`GOT`, `SET_COMPLETED`, `REMOVED`, `CLEARED` o `ERROR`). En eventos de cambio reactivo (`onStorageChanged`), emite exactamente una señal `SignalType.CHANGED` con los cambios atómicos.
 3. **Single Return**: Todos los métodos de `BaseStorage` y `StorageFacade` (`handleGet`, `handleSet`, `handleRemove`, `handleClear`, `get`, `getMultiple`, `set`, `setMultiple`, `remove`, `clear`, `has`, `onChanged`, `start`, `stop`) siguen **Positive Branching** con un único punto de retorno al final.
-4. **Lifecycle Hooks & Cleanup**: Suscripción reactiva mediante named listener (`this.onStorageChanged`) en `onInnervated()` (`start()`) y desvinculación limpia en `denervate()` / `onDenervated()` (`stop()`) para garantizar simetría de ciclo de vida sin memory leaks.
+4. **Lifecycle Hooks & Cleanup**: Suscripción reactiva encapsulada en `WeakMap` (cero campos de instancia en la Capability) en `onInnervated()` (`start()`) y desvinculación limpia en `denervate()` / `onDenervated()` (`stop()`) para garantizar simetría de ciclo de vida sin memory leaks.
 
 ## Facade API (`StorageFacade` / standalone functions)
 Provee acceso directo asíncrono tipado sin necesidad de emitir señales:

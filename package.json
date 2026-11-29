@@ -19,9 +19,9 @@
     "packages/ucas/*"
   ],
   "scripts": {
-    "build": "node scripts/check-uca.mjs --strict && node scripts/build.mjs",
+    "build": "node scripts/check-uca.mjs --strict-all && node scripts/build.mjs",
     "dev": "node scripts/build.mjs --watch",
-    "check:uca": "node scripts/check-uca.mjs",
+    "check:uca": "node scripts/check-uca.mjs --strict-all",
     "clean": "rm -rf dist"
   },
   "devDependencies": {

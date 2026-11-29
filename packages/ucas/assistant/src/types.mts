@@ -32,6 +32,7 @@ import type {
   assistantSpeakPayloadSchema,
   assistantSpeakResultSchema,
   assistantStatusResultSchema,
+  assistantStreamResultSchema,
   assistantSuitabilityResultSchema,
   assistantThinkPayloadSchema,
   assistantThinkResultSchema,
@@ -73,11 +74,7 @@ export type AssistantAvailableResult = z.infer<typeof assistantAvailableResultSc
 export type AssistantSuitabilityResult = z.infer<typeof assistantSuitabilityResultSchema>;
 export type AssistantResponseResult = z.infer<typeof assistantResponseResultSchema>;
 
-export interface AssistantStreamResult {
-  chunk: string;
-  accumulated: string;
-  done: boolean;
-}
+export type AssistantStreamResult = z.infer<typeof assistantStreamResultSchema>;
 
 export type PendingBrainReactionItem = z.infer<typeof pendingBrainReactionItemSchema>;
 

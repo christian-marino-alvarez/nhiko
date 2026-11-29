@@ -34,6 +34,26 @@ import {
 } from './schema.mts';
 import { storage } from './facade.mts';
 
+interface StorageRuntime {
+  unsubscribeStorageWatcher?: () => void;
+  listening: boolean;
+  onStorageChanged: (changes: StorageChanges) => void;
+}
+
+const STORAGE_RUNTIME = new WeakMap<BaseStorage, StorageRuntime>();
+
+function getStorageRuntime(instance: BaseStorage, pulseChanged: (changes: StorageChanges) => void): StorageRuntime {
+  let rt = STORAGE_RUNTIME.get(instance);
+  if (!rt) {
+    rt = {
+      listening: false,
+      onStorageChanged: pulseChanged,
+    };
+    STORAGE_RUNTIME.set(instance, rt);
+  }
+  return rt;
+}
+
 export abstract class BaseStorage extends Capability<StorageBody> {
   public static override disposition: Disposition<StorageBody> = {
     aim: {
@@ -117,10 +137,11 @@ export abstract class BaseStorage extends Capability<StorageBody> {
     ],
   };
 
-  private unsubscribeStorageWatcher?: () => void;
-  private listening: boolean = false;
+  public constructor(id: string = STORAGE_CAPABILITY_ID) {
+    super(id);
+  }
 
-  private readonly onStorageChanged = (changes: StorageChanges): void => {
+  private emitStorageChanged(changes: StorageChanges): void {
     const keys = Object.keys(changes);
     if (keys.length === 1) {
       const key = keys[0];
@@ -138,24 +159,22 @@ export abstract class BaseStorage extends Capability<StorageBody> {
         areaName: 'local',
       });
     }
-  };
-
-  public constructor(id: string = STORAGE_CAPABILITY_ID) {
-    super(id);
   }
 
   public start(): void {
-    if (!this.listening) {
-      this.unsubscribeStorageWatcher = storage.onChanged(this.onStorageChanged);
-      this.listening = true;
+    const rt = getStorageRuntime(this, (changes) => this.emitStorageChanged(changes));
+    if (!rt.listening) {
+      rt.unsubscribeStorageWatcher = storage.onChanged(rt.onStorageChanged);
+      rt.listening = true;
     }
   }
 
   public stop(): void {
-    if (this.listening) {
-      this.unsubscribeStorageWatcher?.();
-      this.unsubscribeStorageWatcher = undefined;
-      this.listening = false;
+    const rt = STORAGE_RUNTIME.get(this);
+    if (rt?.listening) {
+      rt.unsubscribeStorageWatcher?.();
+      rt.unsubscribeStorageWatcher = undefined;
+      rt.listening = false;
     }
   }
 

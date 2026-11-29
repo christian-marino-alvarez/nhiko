@@ -36,6 +36,8 @@ import type {
   UpdatedResult,
 } from '../types.mts';
 
+const ABORT_CONTROLLERS = new WeakMap<DeviceSelector, AbortController>();
+
 export class DeviceSelector extends Capability<DeviceSelectorBody> {
   public static readonly __ID__ = __ID__;
 
@@ -105,8 +107,6 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
     ],
   };
 
-  private abortController?: AbortController;
-
   public constructor(id: string = __ID__) {
     super(id);
   }
@@ -169,8 +169,8 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
   }
 
   public handleRemove(_signal: Signal): void {
-    this.abortController?.abort();
-    this.abortController = undefined;
+    ABORT_CONTROLLERS.get(this)?.abort();
+    ABORT_CONTROLLERS.delete(this);
 
     if (typeof document !== 'undefined') {
       const el = document.getElementById(DEVICE_SELECTOR_CONTAINER_ID);
@@ -200,12 +200,10 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
   }
 
   private ensureStylesMounted(): void {
-    if (typeof document === 'undefined') return;
-    if (document.getElementById(DEVICE_SELECTOR_STYLE_ID)) return;
-
-    const style = document.createElement('style');
-    style.id = DEVICE_SELECTOR_STYLE_ID;
-    style.textContent = `
+    if (typeof document !== 'undefined' && !document.getElementById(DEVICE_SELECTOR_STYLE_ID)) {
+      const style = document.createElement('style');
+      style.id = DEVICE_SELECTOR_STYLE_ID;
+      style.textContent = `
       .nhiko-device-selector-wrap {
         width: 100%;
         display: flex;
@@ -271,7 +269,8 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
         justify-content: center;
       }
     `;
-    document.head.appendChild(style);
+      document.head.appendChild(style);
+    }
   }
 
   private mountDom(
@@ -306,8 +305,9 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
 
     this.populateSelectOptions(select, devices, selectedDeviceId);
 
-    this.abortController?.abort();
-    this.abortController = new AbortController();
+    ABORT_CONTROLLERS.get(this)?.abort();
+    const controller = new AbortController();
+    ABORT_CONTROLLERS.set(this, controller);
 
     select.addEventListener(
       'change',
@@ -320,7 +320,7 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
           changeEventId: ((this.body as any)?.changeEventId ?? 0) + 1,
         } as any);
       },
-      { signal: this.abortController.signal },
+      { signal: controller.signal },
     );
 
     const arrow = document.createElement('div');
@@ -349,10 +349,12 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
   }
 
   private updateOptionsInDom(devices: DeviceOption[], selectedDeviceId?: string): void {
-    if (typeof document === 'undefined') return;
-    const select = document.getElementById(DEVICE_SELECTOR_SELECT_ID) as HTMLSelectElement | null;
-    if (!select) return;
-    this.populateSelectOptions(select, devices, selectedDeviceId);
+    if (typeof document !== 'undefined') {
+      const select = document.getElementById(DEVICE_SELECTOR_SELECT_ID) as HTMLSelectElement | null;
+      if (select) {
+        this.populateSelectOptions(select, devices, selectedDeviceId);
+      }
+    }
   }
 
   private populateSelectOptions(

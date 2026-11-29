@@ -250,12 +250,10 @@ export class Stepper extends Capability<StepperBody> {
   }
 
   private ensureStylesMounted(): void {
-    if (typeof document === 'undefined') return;
-    if (document.getElementById(STEPPER_STYLE_ID)) return;
-
-    const style = document.createElement('style');
-    style.id = STEPPER_STYLE_ID;
-    style.textContent = `
+    if (typeof document !== 'undefined' && !document.getElementById(STEPPER_STYLE_ID)) {
+      const style = document.createElement('style');
+      style.id = STEPPER_STYLE_ID;
+      style.textContent = `
       @keyframes md3-step-spin {
         0% { transform: rotate(0deg); }
         100% { transform: rotate(360deg); }
@@ -357,7 +355,8 @@ export class Stepper extends Capability<StepperBody> {
         background: rgba(20, 33, 61, 0.12);
       }
     `;
-    document.head.appendChild(style);
+      document.head.appendChild(style);
+    }
   }
 
   private mountDom(
@@ -367,46 +366,51 @@ export class Stepper extends Capability<StepperBody> {
     activeStep: number = 1,
     allCompleted: boolean = false
   ): void {
-    if (typeof document === 'undefined') return;
-    const parent = containerId ? document.getElementById(containerId) : document.body;
-    if (!parent) return;
+    if (typeof document !== 'undefined') {
+      const parent = containerId ? document.getElementById(containerId) : document.body;
+      if (parent) {
+        let container = document.getElementById(STEPPER_CONTAINER_ID);
+        if (!container) {
+          container = document.createElement('div');
+          container.id = STEPPER_CONTAINER_ID;
+          container.className = 'md3-stepper';
 
-    let container = document.getElementById(STEPPER_CONTAINER_ID);
-    if (!container) {
-      container = document.createElement('div');
-      container.id = STEPPER_CONTAINER_ID;
-      container.className = 'md3-stepper';
-
-      let html = '';
-      steps.forEach((step, idx) => {
-        html += `
+          let html = '';
+          steps.forEach((step, idx) => {
+            html += `
           <div class="md3-step-item" id="md3-step-item-${step.index}">
             <div class="md3-step-circle" id="md3-step-circle-${step.index}">${step.index}</div>
             <span class="md3-step-label" id="md3-step-label-${step.index}">${step.label}</span>
           </div>
         `;
-        if (idx < steps.length - 1) {
-          html += `<div class="md3-step-line" id="md3-step-line-${step.index}"></div>`;
-        }
-      });
-      container.innerHTML = html;
+            if (idx < steps.length - 1) {
+              html += `<div class="md3-step-line" id="md3-step-line-${step.index}"></div>`;
+            }
+          });
+          container.innerHTML = html;
 
-      const afterEl = afterElementId ? document.getElementById(afterElementId) : null;
-      if (afterEl && afterEl.nextSibling) {
-        parent.insertBefore(container, afterEl.nextSibling);
-      } else {
-        parent.appendChild(container);
+          const afterEl = afterElementId ? document.getElementById(afterElementId) : null;
+          if (afterEl && afterEl.nextSibling) {
+            parent.insertBefore(container, afterEl.nextSibling);
+          } else {
+            parent.appendChild(container);
+          }
+        }
+
+        const resolvedSteps = steps.map((s) => ({
+          ...s,
+          state: (allCompleted || s.index < activeStep
+            ? 'completed'
+            : s.index === activeStep
+              ? s.state === 'loading'
+                ? 'loading'
+                : 'active'
+              : 'pending') as StepState,
+        }));
+
+        this.renderStepStatesInDom(resolvedSteps);
       }
     }
-
-    const resolvedSteps = steps.map((s) => {
-      if (allCompleted) return { ...s, state: 'completed' as StepState };
-      if (s.index < activeStep) return { ...s, state: 'completed' as StepState };
-      if (s.index === activeStep) return { ...s, state: (s.state === 'loading' ? 'loading' : 'active') as StepState };
-      return { ...s, state: 'pending' as StepState };
-    });
-
-    this.renderStepStatesInDom(resolvedSteps);
   }
 
   private renderStepStatesInDom(steps: StepDefinition[]): void {

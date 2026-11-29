@@ -34,6 +34,45 @@ import type {
 
 export { __ID__, AIM, SignalType, DataType };
 
+interface SileroVadRuntime {
+  worker: Worker | null;
+  workerReadyPromise: Promise<boolean> | null;
+  resolveWorkerReady: ((ready: boolean) => void) | null;
+  mediaStream: MediaStream | null;
+  requestedDeviceId: string | undefined;
+  audioContext: AudioContext | null;
+  workletLoaded: boolean;
+  micSource: MediaStreamAudioSourceNode | null;
+  workletNode: AudioWorkletNode | null;
+  silentGain: GainNode | null;
+  isCapturing: boolean;
+  ttsActive: boolean;
+}
+
+const SILERO_VAD_RUNTIME = new WeakMap<SileroVad, SileroVadRuntime>();
+
+function getSileroVadRuntime(instance: SileroVad): SileroVadRuntime {
+  let rt = SILERO_VAD_RUNTIME.get(instance);
+  if (!rt) {
+    rt = {
+      worker: null,
+      workerReadyPromise: null,
+      resolveWorkerReady: null,
+      mediaStream: null,
+      requestedDeviceId: undefined,
+      audioContext: null,
+      workletLoaded: false,
+      micSource: null,
+      workletNode: null,
+      silentGain: null,
+      isCapturing: false,
+      ttsActive: false,
+    };
+    SILERO_VAD_RUNTIME.set(instance, rt);
+  }
+  return rt;
+}
+
 /**
  * Capability SileroVad (`@nhiko/capability-silero-vad`).
  * Encapsula la captura acústica de micrófono con WebRTC AEC3 (`getUserMedia`),
@@ -155,19 +194,6 @@ export class SileroVad extends Capability<SileroVadBody> {
     ],
   };
 
-  private worker: Worker | null = null;
-  private workerReadyPromise: Promise<boolean> | null = null;
-  private resolveWorkerReady: ((ready: boolean) => void) | null = null;
-  private mediaStream: MediaStream | null = null;
-  private requestedDeviceId: string | undefined = undefined;
-  private audioContext: AudioContext | null = null;
-  private workletLoaded: boolean = false;
-  private micSource: MediaStreamAudioSourceNode | null = null;
-  private workletNode: AudioWorkletNode | null = null;
-  private silentGain: GainNode | null = null;
-  private isCapturing: boolean = false;
-  private ttsActive: boolean = false;
-
   constructor(id: string = SileroVad.__ID__) {
     super(id);
   }
@@ -183,71 +209,72 @@ export class SileroVad extends Capability<SileroVadBody> {
   }
 
   private ensureWorker(): Promise<boolean> {
-    if (this.worker && this.workerReadyPromise) {
-      return this.workerReadyPromise;
-    }
+    const rt = getSileroVadRuntime(this);
+    let result: Promise<boolean>;
+    if (rt.worker && rt.workerReadyPromise) {
+      result = rt.workerReadyPromise;
+    } else if (typeof Worker === 'undefined' || typeof window === 'undefined') {
+      result = Promise.resolve(false);
+    } else {
+      rt.workerReadyPromise = new Promise<boolean>((resolve) => {
+        rt.resolveWorkerReady = resolve;
+        try {
+          const workerUrl = SileroVad.resolveAssetUrl(VAD_WORKER_PATH);
+          const instance = new Worker(workerUrl, { type: 'module' });
 
-    if (typeof Worker === 'undefined' || typeof window === 'undefined') {
-      return Promise.resolve(false);
-    }
-
-    this.workerReadyPromise = new Promise<boolean>((resolve) => {
-      this.resolveWorkerReady = resolve;
-      try {
-        const workerUrl = SileroVad.resolveAssetUrl(VAD_WORKER_PATH);
-        const instance = new Worker(workerUrl, { type: 'module' });
-
-        instance.onmessage = (event: MessageEvent) => {
-          const data = event.data;
-          if (data && typeof data.type === 'string') {
-            if (data.type === 'vad-ready') {
-              this.resolveWorkerReady?.(true);
-              this.resolveWorkerReady = null;
-            } else if (data.type === 'vad-barge-in' && this.isCapturing) {
-              this.pulse(SignalType.BARGE_IN, {
-                probability: Number(data.probability ?? 0),
-                rms: Number(data.rms ?? 0),
-                timestamp: Number(data.timestamp ?? Date.now()),
-              });
-            } else if (data.type === 'vad-speech-start' && this.isCapturing) {
-              this.pulse(SignalType.SPEECH_START, {
-                probability: Number(data.probability ?? 0),
-                rms: Number(data.rms ?? 0),
-                timestamp: Number(data.timestamp ?? Date.now()),
-              });
-            } else if (data.type === 'vad-speech-end' && this.isCapturing) {
-              this.pulse(SignalType.SPEECH_END, {
-                timestamp: Number(data.timestamp ?? Date.now()),
-              });
+          instance.onmessage = (event: MessageEvent) => {
+            const data = event.data;
+            if (data && typeof data.type === 'string') {
+              if (data.type === 'vad-ready') {
+                rt.resolveWorkerReady?.(true);
+                rt.resolveWorkerReady = null;
+              } else if (data.type === 'vad-barge-in' && rt.isCapturing) {
+                this.pulse(SignalType.BARGE_IN, {
+                  probability: Number(data.probability ?? 0),
+                  rms: Number(data.rms ?? 0),
+                  timestamp: Number(data.timestamp ?? Date.now()),
+                });
+              } else if (data.type === 'vad-speech-start' && rt.isCapturing) {
+                this.pulse(SignalType.SPEECH_START, {
+                  probability: Number(data.probability ?? 0),
+                  rms: Number(data.rms ?? 0),
+                  timestamp: Number(data.timestamp ?? Date.now()),
+                });
+              } else if (data.type === 'vad-speech-end' && rt.isCapturing) {
+                this.pulse(SignalType.SPEECH_END, {
+                  timestamp: Number(data.timestamp ?? Date.now()),
+                });
+              }
             }
-          }
-        };
+          };
 
-        instance.onerror = (err) => {
-          console.warn('[SileroVad] ⚠️ Error en Worker ONNX:', err);
-          this.resolveWorkerReady?.(false);
-          this.resolveWorkerReady = null;
-        };
+          instance.onerror = (err) => {
+            console.warn('[SileroVad] ⚠️ Error en Worker ONNX:', err);
+            rt.resolveWorkerReady?.(false);
+            rt.resolveWorkerReady = null;
+          };
 
-        this.worker = instance;
-      } catch (err) {
-        console.warn('[SileroVad] ⚠️ No se pudo instanciar SileroVadWorker:', err);
-        this.resolveWorkerReady = null;
-        resolve(false);
-      }
-    });
-
-    return this.workerReadyPromise;
+          rt.worker = instance;
+        } catch (err) {
+          console.warn('[SileroVad] ⚠️ No se pudo instanciar SileroVadWorker:', err);
+          rt.resolveWorkerReady = null;
+          resolve(false);
+        }
+      });
+      result = rt.workerReadyPromise;
+    }
+    return result;
   }
 
   private async ensureMicrophoneStream(): Promise<MediaStream | null> {
+    const rt = getSileroVadRuntime(this);
     let result: MediaStream | null = null;
-    if (this.mediaStream && this.mediaStream.active) {
-      const liveTracks = this.mediaStream
+    if (rt.mediaStream && rt.mediaStream.active) {
+      const liveTracks = rt.mediaStream
         .getAudioTracks()
         .filter((track) => track.readyState === 'live');
       if (liveTracks.length > 0) {
-        result = this.mediaStream;
+        result = rt.mediaStream;
       }
     }
 
@@ -257,14 +284,14 @@ export class SileroVad extends Capability<SileroVadBody> {
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
-          ...(this.requestedDeviceId && this.requestedDeviceId !== 'default'
-            ? { deviceId: { exact: this.requestedDeviceId } }
+          ...(rt.requestedDeviceId && rt.requestedDeviceId !== 'default'
+            ? { deviceId: { exact: rt.requestedDeviceId } }
             : {}),
         };
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: audioConstraints,
         });
-        this.mediaStream = stream;
+        rt.mediaStream = stream;
         result = stream;
       } catch (err) {
         console.warn('[SileroVad] ⚠️ Error solicitando getUserMedia:', err);
@@ -275,38 +302,39 @@ export class SileroVad extends Capability<SileroVadBody> {
   }
 
   private releaseResources(): void {
-    this.isCapturing = false;
+    const rt = getSileroVadRuntime(this);
+    rt.isCapturing = false;
     try {
-      this.workletNode?.port.postMessage({ type: 'reset' });
+      rt.workletNode?.port.postMessage({ type: 'reset' });
     } catch {}
     try {
-      this.micSource?.disconnect();
+      rt.micSource?.disconnect();
     } catch {}
     try {
-      this.workletNode?.disconnect();
+      rt.workletNode?.disconnect();
     } catch {}
     try {
-      this.silentGain?.disconnect();
+      rt.silentGain?.disconnect();
     } catch {}
-    this.micSource = null;
-    this.workletNode = null;
-    this.silentGain = null;
+    rt.micSource = null;
+    rt.workletNode = null;
+    rt.silentGain = null;
 
-    this.worker?.postMessage({ type: 'vad-reset' });
+    rt.worker?.postMessage({ type: 'vad-reset' });
 
-    if (this.audioContext && this.audioContext.state !== 'closed') {
-      void this.audioContext.close().catch(() => {});
+    if (rt.audioContext && rt.audioContext.state !== 'closed') {
+      void rt.audioContext.close().catch(() => {});
     }
-    this.audioContext = null;
-    this.workletLoaded = false;
+    rt.audioContext = null;
+    rt.workletLoaded = false;
 
-    if (this.mediaStream) {
+    if (rt.mediaStream) {
       try {
-        for (const track of this.mediaStream.getTracks()) {
+        for (const track of rt.mediaStream.getTracks()) {
           track.stop();
         }
       } catch {}
-      this.mediaStream = null;
+      rt.mediaStream = null;
     }
   }
 
@@ -351,12 +379,13 @@ export class SileroVad extends Capability<SileroVadBody> {
   }
 
   public handleStart(signal: Signal): void {
+    const rt = getSileroVadRuntime(this);
     const payload = this.extractPayload<SileroVadStartPayload>(signal.value);
     if (payload?.ttsActive !== undefined) {
-      this.ttsActive = payload.ttsActive;
+      rt.ttsActive = payload.ttsActive;
     }
     if (payload?.deviceId !== undefined) {
-      this.requestedDeviceId = payload.deviceId;
+      rt.requestedDeviceId = payload.deviceId;
     }
 
     void (async () => {
@@ -368,64 +397,64 @@ export class SileroVad extends Capability<SileroVadBody> {
             ? window.AudioContext || (window as any).webkitAudioContext
             : undefined;
 
-        if (!workerReady || !this.worker || !stream || !AudioCtx) {
+        if (!workerReady || !rt.worker || !stream || !AudioCtx) {
           this.releaseResources();
           this.pulse(SignalType.ERROR, {
             error: 'Pipeline acústico Silero VAD no disponible en este contexto',
             operation: 'silero-vad.start',
           });
         } else {
-          if (!this.audioContext || this.audioContext.state === 'closed') {
+          if (!rt.audioContext || rt.audioContext.state === 'closed') {
             // Frecuencia nativa del hardware para evitar fallos en CoreAudio/WASAPI
-            this.audioContext = new AudioCtx();
-            this.workletLoaded = false;
+            rt.audioContext = new AudioCtx();
+            rt.workletLoaded = false;
           }
 
-          if (this.audioContext.state === 'suspended') {
-            await this.audioContext.resume();
+          if (rt.audioContext.state === 'suspended') {
+            await rt.audioContext.resume();
           }
 
-          if (!this.workletLoaded) {
+          if (!rt.workletLoaded) {
             const workletUrl = SileroVad.resolveAssetUrl(VAD_WORKLET_PATH);
-            await this.audioContext.audioWorklet.addModule(workletUrl);
-            this.workletLoaded = true;
+            await rt.audioContext.audioWorklet.addModule(workletUrl);
+            rt.workletLoaded = true;
           }
 
-          if (!this.isCapturing || !this.micSource || !this.workletNode) {
-            const micSource = this.audioContext.createMediaStreamSource(stream);
+          if (!rt.isCapturing || !rt.micSource || !rt.workletNode) {
+            const micSource = rt.audioContext.createMediaStreamSource(stream);
             const workletNode = new AudioWorkletNode(
-              this.audioContext,
+              rt.audioContext,
               'nhiko-vad-capture-processor'
             );
-            const silentGain = this.audioContext.createGain();
+            const silentGain = rt.audioContext.createGain();
             silentGain.gain.value = 0;
 
             const channel = new MessageChannel();
             workletNode.port.postMessage({ type: 'connect-worker' }, [channel.port1]);
-            this.worker.postMessage({ type: 'connect-worklet' }, [channel.port2]);
-            this.worker.postMessage({
+            rt.worker.postMessage({ type: 'connect-worklet' }, [channel.port2]);
+            rt.worker.postMessage({
               type: 'tts-state',
-              isSpeaking: this.ttsActive,
+              isSpeaking: rt.ttsActive,
               timestamp: Date.now(),
             });
 
             micSource.connect(workletNode);
             workletNode.connect(silentGain);
-            silentGain.connect(this.audioContext.destination);
+            silentGain.connect(rt.audioContext.destination);
 
-            this.micSource = micSource;
-            this.workletNode = workletNode;
-            this.silentGain = silentGain;
-            this.isCapturing = true;
+            rt.micSource = micSource;
+            rt.workletNode = workletNode;
+            rt.silentGain = silentGain;
+            rt.isCapturing = true;
           }
 
           console.log(
-            `[SileroVad] 🛡️ Captura acústica neuronal activa (${this.audioContext.sampleRate}Hz → ${VAD_TARGET_SAMPLE_RATE}Hz)`
+            `[SileroVad] 🛡️ Captura acústica neuronal activa (${rt.audioContext.sampleRate}Hz → ${VAD_TARGET_SAMPLE_RATE}Hz)`
           );
 
           this.pulse(SignalType.STARTED, {
             started: true,
-            hardwareSampleRate: this.audioContext.sampleRate,
+            hardwareSampleRate: rt.audioContext.sampleRate,
             targetSampleRate: VAD_TARGET_SAMPLE_RATE,
           });
         }
@@ -448,10 +477,11 @@ export class SileroVad extends Capability<SileroVadBody> {
   }
 
   public handleSetMode(signal: Signal): void {
+    const rt = getSileroVadRuntime(this);
     const payload = this.extractPayload<SileroVadSetModePayload>(signal.value);
     const nextTtsActive = Boolean(payload?.ttsActive);
-    this.ttsActive = nextTtsActive;
-    this.worker?.postMessage({
+    rt.ttsActive = nextTtsActive;
+    rt.worker?.postMessage({
       type: 'tts-state',
       isSpeaking: nextTtsActive,
       timestamp: Date.now(),

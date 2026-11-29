@@ -99,10 +99,9 @@ function bridgeLeadingMicroSentences(text: string): string {
 function hasUnclosedExpressivePunctuation(slice: string): boolean {
   const openQ = (slice.match(/¿/g) ?? []).length;
   const closeQ = (slice.match(/\?/g) ?? []).length;
-  if (openQ > closeQ) return true;
   const openE = (slice.match(/¡/g) ?? []).length;
   const closeE = (slice.match(/!/g) ?? []).length;
-  return openE > closeE;
+  return openQ > closeQ || openE > closeE;
 }
 
 function resolveLocaleTextRules(lang?: string): LocaleTextRules {

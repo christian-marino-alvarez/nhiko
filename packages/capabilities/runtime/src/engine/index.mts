@@ -68,6 +68,14 @@ function extensionApi(): typeof chrome {
   return chrome;
 }
 
+interface EngineRuntimeState {
+  listening: boolean;
+  onIconClicked: (tab: chrome.tabs.Tab) => void;
+  onInstalled: (details: chrome.runtime.InstalledDetails) => void;
+}
+
+const ENGINE_RUNTIME_STATE = new WeakMap<EngineRuntime, EngineRuntimeState>();
+
 /** Engine-only Chrome events, page navigation, and offscreen management. */
 export class EngineRuntime extends Runtime {
   static readonly __ID__ = 'engine-runtime';
@@ -98,25 +106,32 @@ export class EngineRuntime extends Runtime {
     ],
   };
 
-  private listening = false;
-
   constructor(id: string = EngineRuntime.__ID__) {
     super(id);
   }
 
-  private readonly onIconClicked = (tab: chrome.tabs.Tab): void => {
-    this.pulse(SignalType.ICON_CLICKED, { tabId: tab.id, windowId: tab.windowId });
-  };
-
-  private readonly onInstalled = (details: chrome.runtime.InstalledDetails): void => {
-    if (details.reason === 'install') {
-      this.pulse(SignalType.INSTALLED, { reason: details.reason });
-    } else if (details.reason === 'update') {
-      this.pulse(SignalType.UPDATED, {
-        reason: details.reason, previousVersion: details.previousVersion,
-      });
+  private getRuntime(): EngineRuntimeState {
+    let rt = ENGINE_RUNTIME_STATE.get(this);
+    if (!rt) {
+      rt = {
+        listening: false,
+        onIconClicked: (tab: chrome.tabs.Tab): void => {
+          this.pulse(SignalType.ICON_CLICKED, { tabId: tab.id, windowId: tab.windowId });
+        },
+        onInstalled: (details: chrome.runtime.InstalledDetails): void => {
+          if (details.reason === 'install') {
+            this.pulse(SignalType.INSTALLED, { reason: details.reason });
+          } else if (details.reason === 'update') {
+            this.pulse(SignalType.UPDATED, {
+              reason: details.reason, previousVersion: details.previousVersion,
+            });
+          }
+        },
+      };
+      ENGINE_RUNTIME_STATE.set(this, rt);
     }
-  };
+    return rt;
+  }
 
   /** Called by the current UCA Core runtime when the capability is innervated. */
   protected override onInnervated(): void {
@@ -129,19 +144,23 @@ export class EngineRuntime extends Runtime {
   }
 
   public start(): void {
-    if (this.listening) return;
-    const api = extensionApi();
-    api.action.onClicked.addListener(this.onIconClicked);
-    api.runtime.onInstalled.addListener(this.onInstalled);
-    this.listening = true;
+    const rt = this.getRuntime();
+    if (!rt.listening) {
+      const api = extensionApi();
+      api.action.onClicked.addListener(rt.onIconClicked);
+      api.runtime.onInstalled.addListener(rt.onInstalled);
+      rt.listening = true;
+    }
   }
 
   public stop(): void {
-    if (!this.listening) return;
-    const api = extensionApi();
-    api.action.onClicked.removeListener(this.onIconClicked);
-    api.runtime.onInstalled.removeListener(this.onInstalled);
-    this.listening = false;
+    const rt = this.getRuntime();
+    if (rt.listening) {
+      const api = extensionApi();
+      api.action.onClicked.removeListener(rt.onIconClicked);
+      api.runtime.onInstalled.removeListener(rt.onInstalled);
+      rt.listening = false;
+    }
   }
 
   private handleOpenPage(signal: Signal): void {

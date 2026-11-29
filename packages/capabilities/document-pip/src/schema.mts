@@ -67,3 +67,11 @@ export const documentPipBodySchema = z.object({
   pipelineAbortController: z.custom<AbortController | null>().nullable().optional(),
 });
 
+export const pipViewModelSchema = z.object({
+  pastLine: z.string().nullable(),
+  activeLine: z.string(),
+  preview: z.string(),
+  isFinal: z.boolean(),
+  isEmpty: z.boolean(),
+});
+

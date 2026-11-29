@@ -101,7 +101,9 @@ export const promptApiInferredResultSchema = z.object({
 });
 
 export const promptApiStreamedResultSchema = z.object({
-  stream: z.custom<any>((val) => val !== null && (typeof val === 'object' || typeof val === 'function')),
+  stream: z.custom<ReadableStream<string> | AsyncIterable<string>>(
+    (val) => val !== null && (typeof val === 'object' || typeof val === 'function'),
+  ),
   requestId: z.string().optional(),
 });
 
@@ -123,4 +125,43 @@ export const promptApiErrorResultSchema = z.object({
 export const promptApiBridgeRequestSchema = z.object({
   event: z.string().min(1),
   value: z.unknown().optional(),
+});
+
+export const promptApiBodySchema = z.object({
+  availability: promptApiAvailabilitySchema.optional(),
+  downloadProgress: z.number().optional(),
+  availabilityEventId: z.number().optional(),
+  lastAvailabilityResult: promptApiAvailabilityResultSchema.optional(),
+  progressEventId: z.number().optional(),
+  lastProgressResult: promptApiProgressResultSchema.optional(),
+  activeSession: z.any().optional(),
+  baseSession: z.any().optional(),
+  draftCloneSession: z.any().optional(),
+  draftCloneEpoch: z.number().optional(),
+  systemInstruction: z.string().optional(),
+  initialPromptsSignature: z.string().optional(),
+  lastSeedPrompts: z.array(promptApiInitialMessageSchema).optional(),
+  sessionLanguage: z.string().optional(),
+  sessionCreatedEventId: z.number().optional(),
+  lastSessionCreatedResult: promptApiSessionCreatedResultSchema.optional(),
+  inferredEventId: z.number().optional(),
+  lastInferredResult: promptApiInferredResultSchema.optional(),
+  quotaEventId: z.number().optional(),
+  lastQuotaResult: promptApiQuotaResultSchema.optional(),
+  streamedEventId: z.number().optional(),
+  pendingStreamedResult: promptApiStreamedResultSchema.optional(),
+  errorEventId: z.number().optional(),
+  bridgeRequestId: z.number().optional(),
+  pendingBridgeRequest: promptApiBridgeRequestSchema.optional(),
+  activeAbortController: z.custom<AbortController | null>().nullable().optional(),
+  lastAppendKey: z.string().nullable().optional(),
+  isStreamingActive: z.boolean().optional(),
+  isAppendingActive: z.boolean().optional(),
+  isInferringActive: z.boolean().optional(),
+  isCreatingSession: z.boolean().optional(),
+  pendingAppends: z.array(promptApiAppendPayloadSchema).readonly().optional(),
+  pendingStreamPayload: promptApiStreamPayloadSchema.nullable().optional(),
+  pendingInferPayload: promptApiInferPayloadSchema.nullable().optional(),
+  isolatedBridge: z.boolean().optional(),
+  lastError: promptApiErrorResultSchema.optional(),
 });

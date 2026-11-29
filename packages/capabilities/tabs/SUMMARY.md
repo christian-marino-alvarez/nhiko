@@ -84,4 +84,4 @@
 1. **Pure Facade Pattern**: Facade reactivo 1:1 de `chrome.tabs`, sin gestión de estado interno en disposition.
 2. **Single Pulse per Handler (`1 handler = 1 pulse`)**: Cero emisiones duales (`updateDisposition` + `pulse`). Cada comando o evento emite exactamente un pulso (`SignalType.*` o `SignalType.ERROR`).
 3. **Single Return**: Todos los métodos y handlers implementan Positive Branching con exactamente un único punto de retorno (`return`) al final.
-4. **Lifecycle Hooks & Cleanup**: Registro de eventos nativos en `onInnervated()` vía named listeners (`start()`) y desvinculación limpia en `denervate()` (`stop()`) para evitar memory leaks.
+4. **Lifecycle Hooks & Cleanup**: Registro de eventos nativos en `onInnervated()` vía listeners encapsulados en `WeakMap` (`start()`, cero campos de instancia) y desvinculación limpia en `denervate()` (`stop()`) para evitar memory leaks.

@@ -34,4 +34,4 @@
 1. **Pure Facade Pattern**: Facade reactivo 1:1 de `chrome.windows`, sin estado interno en disposition (`WindowsBody = Record<string, never>`).
 2. **Single Pulse per Handler (`1 handler = 1 pulse`)**: Cero emisiones duales.
 3. **Single Return**: Todos los handlers y métodos implementan un único `return` al final.
-4. **Lifecycle Hooks & Cleanup**: Listeners registrados en `onInnervated()` y limpiados en `denervate()`.
+4. **Lifecycle Hooks & Cleanup**: Listeners y estado de foco encapsulados en `WeakMap` (cero campos de instancia), registrados en `onInnervated()` y limpiados en `denervate()`.

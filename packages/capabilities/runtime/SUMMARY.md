@@ -3,8 +3,9 @@
 - **Kind**: Capability (`Capability<Body>`)
 - **ID**: `runtime`
 - **Package**: `@nhiko/capability-runtime`
-- **Source Files**: `src/base.mts`, `src/schema.mts`, `src/types.mts`, `src/constants.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`, `src/shard/index.mts`
-- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.1`
+- **Source Files**: `src/base.mts`, `src/schema.mts`, `src/types.mts`, `src/constants.mts`, `src/engine/index.mts`
+- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`
+- **Invariants**: Listeners nativos y flag `listening` encapsulados en `WeakMap<EngineRuntime, EngineRuntimeState>` (cero campos de instancia), Single Return y `1 Handler = 1 Pulso`.
 - **AIM**: Monitor and dispatch extension lifecycle events, action clicks, and page navigation
 
 ## Signal Contract (`SignalType`)

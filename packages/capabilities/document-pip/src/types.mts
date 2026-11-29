@@ -9,6 +9,7 @@ import type {
   closedResultSchema,
   errorSchema,
   documentPipBodySchema,
+  pipViewModelSchema,
 } from './schema.mts';
 
 export type TranscriptDelta = z.infer<typeof transcriptDeltaSchema>;
@@ -20,12 +21,5 @@ export type DocumentPipUpdatedResult = z.infer<typeof updatedResultSchema>;
 export type DocumentPipClosedResult = z.infer<typeof closedResultSchema>;
 export type DocumentPipErrorResult = z.infer<typeof errorSchema>;
 export type DocumentPipBody = z.infer<typeof documentPipBodySchema>;
-
-export interface PipViewModel {
-  pastLine: string | null;
-  activeLine: string;
-  preview: string;
-  isFinal: boolean;
-  isEmpty: boolean;
-}
+export type PipViewModel = z.infer<typeof pipViewModelSchema>;
 

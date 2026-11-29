@@ -20,32 +20,56 @@ import type {
   WindowsError,
 } from '../types.mts';
 
+interface EngineWindowsRuntime {
+  isListening: boolean;
+  lastFocusWindowId: number | undefined;
+  lastFocusTimestamp: number;
+  onWindowCreatedListener: (win: chrome.windows.Window) => void;
+  onWindowRemovedListener: (windowId: number) => void;
+  onWindowFocusChangedListener: (windowId: number) => void;
+}
+
+const WINDOWS_RUNTIME = new WeakMap<EngineWindows, EngineWindowsRuntime>();
+
 export class EngineWindows extends WindowsCapability {
-  public override readonly id: string = ENGINE_CAPABILITY_ID;
-
+  public static readonly __ID__: string = ENGINE_CAPABILITY_ID;
   private static activeOwner: EngineWindows | null = null;
-  private isListening = false;
-  private lastFocusWindowId: number | undefined;
-  private lastFocusTimestamp = 0;
 
-  private readonly onWindowCreatedListener = (win: chrome.windows.Window): void => {
-    this.pulse(SignalType.ON_CREATED, this.mapWindow(win));
-  };
+  public constructor(id: string = ENGINE_CAPABILITY_ID) {
+    super(id);
+  }
 
-  private readonly onWindowRemovedListener = (windowId: number): void => {
-    this.pulse(SignalType.ON_REMOVED, { windowId });
-  };
-
-  private readonly onWindowFocusChangedListener = (windowId: number): void => {
-    const now = Date.now();
-    const isDuplicateBurst =
-      this.lastFocusWindowId === windowId && now - this.lastFocusTimestamp < 50;
-    if (!isDuplicateBurst) {
-      this.lastFocusWindowId = windowId;
-      this.lastFocusTimestamp = now;
-      this.pulse(SignalType.ON_FOCUS_CHANGED, { windowId });
+  private getRuntime(): EngineWindowsRuntime {
+    let rt = WINDOWS_RUNTIME.get(this);
+    if (!rt) {
+      rt = {
+        isListening: false,
+        lastFocusWindowId: undefined,
+        lastFocusTimestamp: 0,
+        onWindowCreatedListener: (win: chrome.windows.Window) => {
+          this.pulse(SignalType.ON_CREATED, this.mapWindow(win));
+        },
+        onWindowRemovedListener: (windowId: number) => {
+          this.pulse(SignalType.ON_REMOVED, { windowId });
+        },
+        onWindowFocusChangedListener: (windowId: number) => {
+          const state = WINDOWS_RUNTIME.get(this);
+          const now = Date.now();
+          const isDuplicateBurst =
+            state !== undefined &&
+            state.lastFocusWindowId === windowId &&
+            now - state.lastFocusTimestamp < 50;
+          if (!isDuplicateBurst && state) {
+            state.lastFocusWindowId = windowId;
+            state.lastFocusTimestamp = now;
+            this.pulse(SignalType.ON_FOCUS_CHANGED, { windowId });
+          }
+        },
+      };
+      WINDOWS_RUNTIME.set(this, rt);
     }
-  };
+    return rt;
+  }
 
   protected override onInnervated(): void {
     this.start();
@@ -57,24 +81,26 @@ export class EngineWindows extends WindowsCapability {
   }
 
   private start(): void {
-    if (!this.isListening && typeof chrome !== 'undefined' && chrome.windows) {
+    const rt = this.getRuntime();
+    if (!rt.isListening && typeof chrome !== 'undefined' && chrome.windows) {
       if (EngineWindows.activeOwner && EngineWindows.activeOwner !== this) {
         EngineWindows.activeOwner.stop();
       }
-      chrome.windows.onCreated.addListener(this.onWindowCreatedListener);
-      chrome.windows.onRemoved.addListener(this.onWindowRemovedListener);
-      chrome.windows.onFocusChanged.addListener(this.onWindowFocusChangedListener);
-      this.isListening = true;
+      chrome.windows.onCreated.addListener(rt.onWindowCreatedListener);
+      chrome.windows.onRemoved.addListener(rt.onWindowRemovedListener);
+      chrome.windows.onFocusChanged.addListener(rt.onWindowFocusChangedListener);
+      rt.isListening = true;
       EngineWindows.activeOwner = this;
     }
   }
 
   private stop(): void {
-    if (this.isListening && typeof chrome !== 'undefined' && chrome.windows) {
-      chrome.windows.onCreated.removeListener(this.onWindowCreatedListener);
-      chrome.windows.onRemoved.removeListener(this.onWindowRemovedListener);
-      chrome.windows.onFocusChanged.removeListener(this.onWindowFocusChangedListener);
-      this.isListening = false;
+    const rt = WINDOWS_RUNTIME.get(this);
+    if (rt?.isListening && typeof chrome !== 'undefined' && chrome.windows) {
+      chrome.windows.onCreated.removeListener(rt.onWindowCreatedListener);
+      chrome.windows.onRemoved.removeListener(rt.onWindowRemovedListener);
+      chrome.windows.onFocusChanged.removeListener(rt.onWindowFocusChangedListener);
+      rt.isListening = false;
       if (EngineWindows.activeOwner === this) {
         EngineWindows.activeOwner = null;
       }

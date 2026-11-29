@@ -3,9 +3,9 @@
 - **Kind**: Capability (`Capability<Body>`)
 - **ID**: `telemetry`
 - **Package**: `@nhiko/capability-telemetry`
-- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/base.mts`, `src/engine/index.mts`, `src/pages/index.mts`, `src/shard/index.mts`
-- **Scopes**: Engine / Pages / Shard (`./engine`, `./pages`, `./shard`, `./constants`, `./types`, `./schema`)
-- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.4`, `zod`
+- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/base.mts`, `src/engine/index.mts`, `src/pages/index.mts`
+- **Scopes**: Engine / Pages (`./engine`, `./pages`, `./constants`, `./types`, `./schema`)
+- **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`, `zod`
 - **AIM**: Interceptar, trazar y registrar en consola todas las señales y actividad de cada UCA y Capability en el bus reactivo
 
 ## Signal Contract (`SignalType`)

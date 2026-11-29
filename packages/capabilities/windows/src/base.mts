@@ -24,7 +24,9 @@ import type {
 } from './types.mts';
 
 export abstract class WindowsCapability extends Capability<WindowsBody> {
-  public readonly id: string = CAPABILITY_ID;
+  public constructor(id: string = CAPABILITY_ID) {
+    super(id);
+  }
 
   public static override disposition: Disposition<WindowsBody> = {
     aim: {

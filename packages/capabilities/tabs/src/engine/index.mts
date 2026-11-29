@@ -67,6 +67,21 @@ function extensionApi(): typeof chrome {
   return chrome;
 }
 
+interface EngineTabsRuntime {
+  listening: boolean;
+  onCreated: (tab: chrome.tabs.Tab) => void;
+  onUpdated: (...args: Parameters<Parameters<typeof chrome.tabs.onUpdated.addListener>[0]>) => void;
+  onMoved: (...args: Parameters<Parameters<typeof chrome.tabs.onMoved.addListener>[0]>) => void;
+  onActivated: (...args: Parameters<Parameters<typeof chrome.tabs.onActivated.addListener>[0]>) => void;
+  onHighlighted: (...args: Parameters<Parameters<typeof chrome.tabs.onHighlighted.addListener>[0]>) => void;
+  onDetached: (...args: Parameters<Parameters<typeof chrome.tabs.onDetached.addListener>[0]>) => void;
+  onAttached: (...args: Parameters<Parameters<typeof chrome.tabs.onAttached.addListener>[0]>) => void;
+  onRemoved: (...args: Parameters<Parameters<typeof chrome.tabs.onRemoved.addListener>[0]>) => void;
+  onReplaced: (...args: Parameters<Parameters<typeof chrome.tabs.onReplaced.addListener>[0]>) => void;
+}
+
+const ENGINE_TABS_RUNTIME = new WeakMap<EngineTabs, EngineTabsRuntime>();
+
 /**
  * EngineTabs (`@nhiko/capability-tabs/engine`).
  * Facade reactivo puro de la API `chrome.tabs` para Service Worker.
@@ -370,70 +385,54 @@ export class EngineTabs extends Tabs {
     ],
   };
 
-  private listening: boolean = false;
-
-  private readonly onCreated = (tab: chrome.tabs.Tab): void => {
-    this.pulse(SignalType.ON_CREATED, tab);
-  };
-
-  private readonly onUpdated = (
-    ...args: Parameters<Parameters<typeof chrome.tabs.onUpdated.addListener>[0]>
-  ): void => {
-    const [tabId, changeInfo, tab] = args;
-    this.pulse(SignalType.ON_UPDATED, { tabId, changeInfo, tab });
-  };
-
-  private readonly onMoved = (
-    ...args: Parameters<Parameters<typeof chrome.tabs.onMoved.addListener>[0]>
-  ): void => {
-    const [tabId, moveInfo] = args;
-    this.pulse(SignalType.ON_MOVED, { tabId, moveInfo });
-  };
-
-  private readonly onActivated = (
-    ...args: Parameters<Parameters<typeof chrome.tabs.onActivated.addListener>[0]>
-  ): void => {
-    const [activeInfo] = args;
-    this.pulse(SignalType.ON_ACTIVATED, activeInfo);
-  };
-
-  private readonly onHighlighted = (
-    ...args: Parameters<Parameters<typeof chrome.tabs.onHighlighted.addListener>[0]>
-  ): void => {
-    const [highlightInfo] = args;
-    this.pulse(SignalType.ON_HIGHLIGHTED, highlightInfo);
-  };
-
-  private readonly onDetached = (
-    ...args: Parameters<Parameters<typeof chrome.tabs.onDetached.addListener>[0]>
-  ): void => {
-    const [tabId, detachInfo] = args;
-    this.pulse(SignalType.ON_DETACHED, { tabId, detachInfo });
-  };
-
-  private readonly onAttached = (
-    ...args: Parameters<Parameters<typeof chrome.tabs.onAttached.addListener>[0]>
-  ): void => {
-    const [tabId, attachInfo] = args;
-    this.pulse(SignalType.ON_ATTACHED, { tabId, attachInfo });
-  };
-
-  private readonly onRemoved = (
-    ...args: Parameters<Parameters<typeof chrome.tabs.onRemoved.addListener>[0]>
-  ): void => {
-    const [tabId, removeInfo] = args;
-    this.pulse(SignalType.ON_REMOVED, { tabId, removeInfo });
-  };
-
-  private readonly onReplaced = (
-    ...args: Parameters<Parameters<typeof chrome.tabs.onReplaced.addListener>[0]>
-  ): void => {
-    const [addedTabId, removedTabId] = args;
-    this.pulse(SignalType.ON_REPLACED, { addedTabId, removedTabId });
-  };
-
   constructor(id: string = EngineTabs.__ID__) {
     super(id);
+  }
+
+  private getRuntime(): EngineTabsRuntime {
+    let rt = ENGINE_TABS_RUNTIME.get(this);
+    if (!rt) {
+      rt = {
+        listening: false,
+        onCreated: (tab: chrome.tabs.Tab): void => {
+          this.pulse(SignalType.ON_CREATED, tab);
+        },
+        onUpdated: (...args): void => {
+          const [tabId, changeInfo, tab] = args;
+          this.pulse(SignalType.ON_UPDATED, { tabId, changeInfo, tab });
+        },
+        onMoved: (...args): void => {
+          const [tabId, moveInfo] = args;
+          this.pulse(SignalType.ON_MOVED, { tabId, moveInfo });
+        },
+        onActivated: (...args): void => {
+          const [activeInfo] = args;
+          this.pulse(SignalType.ON_ACTIVATED, activeInfo);
+        },
+        onHighlighted: (...args): void => {
+          const [highlightInfo] = args;
+          this.pulse(SignalType.ON_HIGHLIGHTED, highlightInfo);
+        },
+        onDetached: (...args): void => {
+          const [tabId, detachInfo] = args;
+          this.pulse(SignalType.ON_DETACHED, { tabId, detachInfo });
+        },
+        onAttached: (...args): void => {
+          const [tabId, attachInfo] = args;
+          this.pulse(SignalType.ON_ATTACHED, { tabId, attachInfo });
+        },
+        onRemoved: (...args): void => {
+          const [tabId, removeInfo] = args;
+          this.pulse(SignalType.ON_REMOVED, { tabId, removeInfo });
+        },
+        onReplaced: (...args): void => {
+          const [addedTabId, removedTabId] = args;
+          this.pulse(SignalType.ON_REPLACED, { addedTabId, removedTabId });
+        },
+      };
+      ENGINE_TABS_RUNTIME.set(this, rt);
+    }
+    return rt;
   }
 
   /** Called by the UCA Core runtime when the capability is innervated. */
@@ -447,32 +446,34 @@ export class EngineTabs extends Tabs {
   }
 
   public start(): void {
-    if (!this.listening && typeof chrome !== 'undefined' && chrome.tabs) {
-      chrome.tabs.onCreated.addListener(this.onCreated);
-      chrome.tabs.onUpdated.addListener(this.onUpdated);
-      chrome.tabs.onMoved.addListener(this.onMoved);
-      chrome.tabs.onActivated.addListener(this.onActivated);
-      chrome.tabs.onHighlighted.addListener(this.onHighlighted);
-      chrome.tabs.onDetached.addListener(this.onDetached);
-      chrome.tabs.onAttached.addListener(this.onAttached);
-      chrome.tabs.onRemoved.addListener(this.onRemoved);
-      chrome.tabs.onReplaced.addListener(this.onReplaced);
-      this.listening = true;
+    const rt = this.getRuntime();
+    if (!rt.listening && typeof chrome !== 'undefined' && chrome.tabs) {
+      chrome.tabs.onCreated.addListener(rt.onCreated);
+      chrome.tabs.onUpdated.addListener(rt.onUpdated);
+      chrome.tabs.onMoved.addListener(rt.onMoved);
+      chrome.tabs.onActivated.addListener(rt.onActivated);
+      chrome.tabs.onHighlighted.addListener(rt.onHighlighted);
+      chrome.tabs.onDetached.addListener(rt.onDetached);
+      chrome.tabs.onAttached.addListener(rt.onAttached);
+      chrome.tabs.onRemoved.addListener(rt.onRemoved);
+      chrome.tabs.onReplaced.addListener(rt.onReplaced);
+      rt.listening = true;
     }
   }
 
   public stop(): void {
-    if (this.listening && typeof chrome !== 'undefined' && chrome.tabs) {
-      chrome.tabs.onCreated.removeListener(this.onCreated);
-      chrome.tabs.onUpdated.removeListener(this.onUpdated);
-      chrome.tabs.onMoved.removeListener(this.onMoved);
-      chrome.tabs.onActivated.removeListener(this.onActivated);
-      chrome.tabs.onHighlighted.removeListener(this.onHighlighted);
-      chrome.tabs.onDetached.removeListener(this.onDetached);
-      chrome.tabs.onAttached.removeListener(this.onAttached);
-      chrome.tabs.onRemoved.removeListener(this.onRemoved);
-      chrome.tabs.onReplaced.removeListener(this.onReplaced);
-      this.listening = false;
+    const rt = this.getRuntime();
+    if (rt.listening && typeof chrome !== 'undefined' && chrome.tabs) {
+      chrome.tabs.onCreated.removeListener(rt.onCreated);
+      chrome.tabs.onUpdated.removeListener(rt.onUpdated);
+      chrome.tabs.onMoved.removeListener(rt.onMoved);
+      chrome.tabs.onActivated.removeListener(rt.onActivated);
+      chrome.tabs.onHighlighted.removeListener(rt.onHighlighted);
+      chrome.tabs.onDetached.removeListener(rt.onDetached);
+      chrome.tabs.onAttached.removeListener(rt.onAttached);
+      chrome.tabs.onRemoved.removeListener(rt.onRemoved);
+      chrome.tabs.onReplaced.removeListener(rt.onReplaced);
+      rt.listening = false;
     }
   }
 
