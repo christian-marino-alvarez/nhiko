@@ -64,9 +64,9 @@ Inspect the implementation directly in:
 
 ---
 
-## Architecture: Unitary Cognitive Architecture (UCA)
+## Architecture: UCA (Artificial Cognitive Unit)
 
-Nhiko is structured as a TypeScript monorepo of **42 workspace packages** (**25 Capabilities** + **17 UCAs**) powered by `@christian-marino-alvarez/uca-core@0.1.5` (vendored locally in [`vendor/uca-core-0.1.5.tgz`](vendor/uca-core-0.1.5.tgz) for reproducible builds):
+Nhiko is structured as a TypeScript monorepo of **42 workspace packages** (**25 Capabilities** + **17 UCAs**) powered by [`@christian-marino-alvarez/uca-core@0.1.5`](https://github.com/christian-marino-alvarez/uca-specification) (vendored locally in [`vendor/uca-core-0.1.5.tgz`](vendor/uca-core-0.1.5.tgz) for reproducible builds):
 
 - **`app/engine`** (Service Worker): Lifecycle, `EngineNavigationUca`, `EngineInteractionPage` (DOM scripting & `PageMap` extraction), `EngineUserDataUca` (local RAG), and `EngineSidePanel`.
 - **`app/offscreen`** (Offscreen Document): `OffscreenAssistantUca` (System 1), `OffscreenBrainUca` (System 2), `OffscreenLlmUca`, `OffscreenFirebaseAi`, `OffscreenPromptApi`, `OffscreenVoiceUca` (`Piper` Worker + `WebSpeech`), `OffscreenHearingUca` (`SileroVad` Worker + `SemanticTurn` + `SpeechRecognition`), and `OffscreenSessionMemory`.
