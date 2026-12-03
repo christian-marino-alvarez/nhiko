@@ -1,0 +1,16 @@
+{
+  "uca-architecture-guard": {
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node scripts/check-uca.mjs --strict-all",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

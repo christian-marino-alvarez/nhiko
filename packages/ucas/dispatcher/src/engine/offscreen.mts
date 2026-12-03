@@ -19,14 +19,16 @@ import {
   SignalType,
 } from '../constants.mjs';
 import {
-  dispatcherCancelPayloadSchema,
-  dispatcherCompletedResultSchema,
-  dispatcherExecutePayloadSchema,
-  dispatcherFailedResultSchema,
   isPersistenceTool,
   resolveDispatcherTargetEvent,
   sanitizeDispatcherToolArgs,
   summarizeDispatcherResultPayload,
+} from '../helpers.mjs';
+import {
+  dispatcherCancelPayloadSchema,
+  dispatcherCompletedResultSchema,
+  dispatcherExecutePayloadSchema,
+  dispatcherFailedResultSchema,
 } from '../schema.mjs';
 import type {
   DispatcherActiveCall,
@@ -76,7 +78,13 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
         signal: SignalType.COMPLETED,
         type: DataType.COMPLETED_RESULT,
         schema: dispatcherCompletedResultSchema,
-        description: 'Emit completed deterministic UserData or InteractionPage outcome back to Brain',
+        description: 'Emit completed deterministic InteractionPage or SidePanel outcome back to Brain',
+      },
+      {
+        signal: SignalType.USER_DATA_COMPLETED,
+        type: DataType.USER_DATA_COMPLETED_RESULT,
+        schema: dispatcherCompletedResultSchema,
+        description: 'Emit completed deterministic UserData outcome back to Brain',
       },
       {
         signal: SignalType.FAILED,
@@ -102,36 +110,30 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
     ];
   }
 
+  private buildExecutePatch(payload: DispatcherExecutePayload): Partial<DispatcherBody> {
+    const existingQueue = [...(this.body?.pendingQueue ?? [])];
+    const boundedQueue =
+      existingQueue.length >= MAX_DISPATCHER_QUEUE
+        ? [...existingQueue.slice(-(MAX_DISPATCHER_QUEUE - 1)), payload]
+        : [...existingQueue, payload];
+    return this.body?.activeToolCall
+      ? { pendingQueue: boundedQueue }
+      : this.buildStartExecutionPatch(payload, existingQueue);
+  }
+
   private handleExecute(signal: Signal): void {
     const parsed = dispatcherExecutePayloadSchema.safeParse(signal?.value);
-    if (parsed.success) {
-      const payload = parsed.data;
-      const isBusy = Boolean(this.body?.activeToolCall);
-
-      if (isBusy) {
-        const existingQueue = [...(this.body?.pendingQueue ?? [])];
-        const boundedQueue =
-          existingQueue.length >= MAX_DISPATCHER_QUEUE
-            ? [...existingQueue.slice(-(MAX_DISPATCHER_QUEUE - 1)), payload]
-            : [...existingQueue, payload];
-        this.updateDisposition({
-          pendingQueue: boundedQueue,
-        });
-      } else {
-        this.updateDisposition(
-          this.buildStartExecutionPatch(payload, [...(this.body?.pendingQueue ?? [])]),
-        );
-      }
-    } else {
-      this.updateDisposition({
-        pendingFailedResult: {
-          operation: 'dispatcher.execute',
-          message: parsed.error.message,
-          timestamp: Date.now(),
-        },
-        failedEventId: (this.body?.failedEventId ?? 0) + 1,
-      });
-    }
+    const patch: Partial<DispatcherBody> = parsed.success
+      ? this.buildExecutePatch(parsed.data)
+      : {
+          pendingFailedResult: {
+            operation: 'dispatcher.execute',
+            message: parsed.error.message,
+            timestamp: Date.now(),
+          },
+          failedEventId: (this.body?.failedEventId ?? 0) + 1,
+        };
+    this.updateDisposition(patch);
   }
 
   private handleCancel(signal: Signal): void {
@@ -172,25 +174,43 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
     this.onSidePanelError(signal);
   }
 
+  private buildCompletedResultPayload(
+    activeCall: DispatcherActiveCall,
+    value: Record<string, unknown>,
+  ) {
+    return {
+      callId: activeCall.callId,
+      requestId: activeCall.requestId,
+      purpose: activeCall.purpose,
+      tool: activeCall.tool,
+      targetEvent: activeCall.targetEvent,
+      args: activeCall.args,
+      state: activeCall.state,
+      result: value,
+      summary: summarizeDispatcherResultPayload(activeCall.tool, value),
+      timestamp: Date.now(),
+    };
+  }
+
   private buildCompletedResultPatch(
     activeCall: DispatcherActiveCall,
     value: Record<string, unknown>,
   ): Partial<DispatcherBody> {
     return {
       ...this.buildAdvanceQueuePatch(),
-      pendingCompletedResult: {
-        callId: activeCall.callId,
-        requestId: activeCall.requestId,
-        purpose: activeCall.purpose,
-        tool: activeCall.tool,
-        targetEvent: activeCall.targetEvent,
-        args: activeCall.args,
-        state: activeCall.state,
-        result: value,
-        summary: summarizeDispatcherResultPayload(activeCall.tool, value),
-        timestamp: Date.now(),
-      },
+      pendingCompletedResult: this.buildCompletedResultPayload(activeCall, value),
       completedEventId: (this.body?.completedEventId ?? 0) + 1,
+    };
+  }
+
+  private buildUserDataCompletedResultPatch(
+    activeCall: DispatcherActiveCall,
+    value: Record<string, unknown>,
+  ): Partial<DispatcherBody> {
+    return {
+      ...this.buildAdvanceQueuePatch(),
+      pendingUserDataCompletedResult: this.buildCompletedResultPayload(activeCall, value),
+      userDataCompletedEventId: (this.body?.userDataCompletedEventId ?? 0) + 1,
     };
   }
 
@@ -220,7 +240,7 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
     const activeCall = this.body?.activeToolCall;
     if (activeCall && activeCall.targetEvent === DISPATCHER_STORAGE_EVENTS.USER_DATA_CALL) {
       const value = (signal?.value ?? {}) as Record<string, unknown>;
-      this.updateDisposition(this.buildCompletedResultPatch(activeCall, value));
+      this.updateDisposition(this.buildUserDataCompletedResultPatch(activeCall, value));
     }
   }
 
@@ -286,7 +306,7 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
     );
     return {
       ...this.buildAdvanceQueueFromList(remainingQueue),
-      pendingCompletedResult: {
+      pendingUserDataCompletedResult: {
         callId,
         requestId: payload.requestId,
         purpose: payload.purpose,
@@ -298,7 +318,7 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
         summary: '',
         timestamp: Date.now(),
       },
-      completedEventId: (this.body?.completedEventId ?? 0) + 1,
+      userDataCompletedEventId: (this.body?.userDataCompletedEventId ?? 0) + 1,
     };
   }
 
@@ -397,6 +417,14 @@ export class OffscreenDispatcherUca extends Uca<DispatcherBody> {
     const result = this.body?.pendingCompletedResult;
     if (eventId && result) {
       this.pulse(SignalType.COMPLETED, result);
+    }
+  }
+
+  @onDispositionChanged<number>('userDataCompletedEventId')
+  private onUserDataCompletedEventIdChanged(eventId?: number): void {
+    const result = this.body?.pendingUserDataCompletedResult;
+    if (eventId && result) {
+      this.pulse(SignalType.USER_DATA_COMPLETED, result);
     }
   }
 

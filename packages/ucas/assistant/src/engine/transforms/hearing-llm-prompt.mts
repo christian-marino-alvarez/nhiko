@@ -64,12 +64,16 @@ export function createHearingLlmPromptTransform(
         }
       } else {
         const finalDelta = (chunk.delta ?? '').trim();
+        const fallbackAccumulated =
+          !turnOpened && finalDelta.length === 0 ? (chunk.accumulated ?? '').trim() : '';
+        const effectiveFinalDelta = finalDelta.length > 0 ? finalDelta : fallbackAccumulated;
         const hasNewFinalDelta =
-          finalDelta.length > 0 && !appendedParts.join(' ').endsWith(finalDelta);
+          effectiveFinalDelta.length > 0 &&
+          !appendedParts.join(' ').endsWith(effectiveFinalDelta);
 
         if (turnOpened || hasNewFinalDelta) {
           const fullUserText = (
-            hasNewFinalDelta ? [...appendedParts, finalDelta] : appendedParts
+            hasNewFinalDelta ? [...appendedParts, effectiveFinalDelta] : appendedParts
           )
             .join(' ')
             .trim();
@@ -85,9 +89,9 @@ export function createHearingLlmPromptTransform(
               const stateCtx = !turnOpened && exploring ? options.formatStateContext().trim() : '';
               const payloadDelta = exploring
                 ? !turnOpened && stateCtx
-                  ? `${stateCtx}\n##\n<user>\n${finalDelta}\n</user>`
-                  : `<user>\n${finalDelta}\n</user>`
-                : finalDelta;
+                  ? `${stateCtx}\n##\n<user>\n${effectiveFinalDelta}\n</user>`
+                  : `<user>\n${effectiveFinalDelta}\n</user>`
+                : effectiveFinalDelta;
               finalPrompt = `${payloadDelta}\n##\n${directivePrompt}`;
             }
 

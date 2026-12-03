@@ -103,25 +103,33 @@ export abstract class Media extends Capability<MediaBody> {
     super(id);
   }
 
+  private attachDeviceChangeListener(): void {
+    let listener = DEVICE_CHANGE_LISTENERS.get(this);
+    if (!listener) {
+      listener = () => {
+        this.pulse(SignalType.DEVICE_CHANGED, {});
+      };
+      DEVICE_CHANGE_LISTENERS.set(this, listener);
+    }
+    navigator.mediaDevices.addEventListener('devicechange', listener);
+  }
+
+  private enumerateInitialDevicesIfSupported(): void {
+    if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
+      this.queryEnumerateDevices('audio')
+        .then((devices) => {
+          this.pulse(SignalType.DEVICES, devices);
+        })
+        .catch(() => {
+          // Ignore enumeration errors on initial load
+        });
+    }
+  }
+
   protected override onInnervated(): void {
     if (typeof navigator !== 'undefined' && navigator.mediaDevices) {
-      let listener = DEVICE_CHANGE_LISTENERS.get(this);
-      if (!listener) {
-        listener = () => {
-          this.pulse(SignalType.DEVICE_CHANGED, {});
-        };
-        DEVICE_CHANGE_LISTENERS.set(this, listener);
-      }
-      navigator.mediaDevices.addEventListener('devicechange', listener);
-      if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
-        this.queryEnumerateDevices('audio')
-          .then((devices) => {
-            this.pulse(SignalType.DEVICES, devices);
-          })
-          .catch(() => {
-            // Ignore enumeration errors on initial load
-          });
-      }
+      this.attachDeviceChangeListener();
+      this.enumerateInitialDevicesIfSupported();
     }
   }
 

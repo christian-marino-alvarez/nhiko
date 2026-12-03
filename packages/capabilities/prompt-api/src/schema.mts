@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { PromptApiAvailability } from './constants.mjs';
+import { isPromptApiStreamLike } from './helpers.mjs';
 
 export const promptApiAvailabilitySchema = z.nativeEnum(PromptApiAvailability);
 
@@ -101,9 +102,7 @@ export const promptApiInferredResultSchema = z.object({
 });
 
 export const promptApiStreamedResultSchema = z.object({
-  stream: z.custom<ReadableStream<string> | AsyncIterable<string>>(
-    (val) => val !== null && (typeof val === 'object' || typeof val === 'function'),
-  ),
+  stream: z.custom<ReadableStream<string> | AsyncIterable<string>>(isPromptApiStreamLike),
   requestId: z.string().optional(),
 });
 

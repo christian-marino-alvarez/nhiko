@@ -588,19 +588,22 @@ export class ExploreUca extends Uca<ExploreBody> {
   }
 
   private handleActionUpdated(): void {
-    const currentStatus = this.body?.status;
-    if (currentStatus === ExploreStatus.PIP_OPENED_ACTION) {
-      this.updateDisposition({
-        status: ExploreStatus.MOUNTED,
-        pipOpenedEventId: ((this.body as any)?.pipOpenedEventId ?? 0) + 1,
-      } as any);
-    } else if (currentStatus === ExploreStatus.PIP_CLOSED_ACTION) {
-      this.updateDisposition({
-        status: ExploreStatus.MOUNTED,
-        pipClosedEventId: ((this.body as any)?.pipClosedEventId ?? 0) + 1,
-      } as any);
-    } else if (currentStatus === ExploreStatus.PIP_ERROR_ACTION) {
-      this.updateDisposition({ status: ExploreStatus.MOUNTED });
+    switch (this.body?.status) {
+      case ExploreStatus.PIP_OPENED_ACTION:
+        this.updateDisposition({
+          status: ExploreStatus.MOUNTED,
+          pipOpenedEventId: ((this.body as any)?.pipOpenedEventId ?? 0) + 1,
+        } as any);
+        break;
+      case ExploreStatus.PIP_CLOSED_ACTION:
+        this.updateDisposition({
+          status: ExploreStatus.MOUNTED,
+          pipClosedEventId: ((this.body as any)?.pipClosedEventId ?? 0) + 1,
+        } as any);
+        break;
+      case ExploreStatus.PIP_ERROR_ACTION:
+        this.updateDisposition({ status: ExploreStatus.MOUNTED });
+        break;
     }
   }
 

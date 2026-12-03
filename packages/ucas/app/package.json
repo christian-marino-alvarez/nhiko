@@ -19,6 +19,7 @@
     "@nhiko/capability-runtime": "*",
     "@nhiko/capability-side-panel": "*",
     "@nhiko/capability-speech-recognition": "*",
+    "@nhiko/capability-storage": "*",
     "@nhiko/capability-telemetry": "*",
     "@nhiko/uca-assistant": "*",
     "@nhiko/uca-explore": "1.0.0",

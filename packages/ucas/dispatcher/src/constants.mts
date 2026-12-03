@@ -21,6 +21,7 @@ export const SignalType = {
   EXECUTE: 'dispatcher.execute',
   CANCEL: 'dispatcher.cancel',
   COMPLETED: 'dispatcher.completed',
+  USER_DATA_COMPLETED: 'dispatcher.user-data.completed',
   FAILED: 'dispatcher.failed',
 } as const;
 
@@ -28,6 +29,7 @@ export const DataType = {
   EXECUTE_PAYLOAD: 'dispatcher.execute.payload',
   CANCEL_PAYLOAD: 'dispatcher.cancel.payload',
   COMPLETED_RESULT: 'dispatcher.completed.result',
+  USER_DATA_COMPLETED_RESULT: 'dispatcher.user-data.completed.result',
   FAILED_RESULT: 'dispatcher.failed.result',
 } as const;
 
@@ -92,6 +94,8 @@ export const DEFAULT_DISPATCHER_BODY = {
   storeDispatchEventId: 0,
   pendingCompletedResult: null,
   completedEventId: 0,
+  pendingUserDataCompletedResult: null,
+  userDataCompletedEventId: 0,
   pendingFailedResult: null,
   failedEventId: 0,
 } as const;

@@ -531,36 +531,16 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       payload?.language ?? this.body?.language ?? DEFAULT_PIP_LANGUAGE;
 
     if (payload?.transcriptChunk) {
-      const chunk = payload.transcriptChunk;
-      const textCandidate = (chunk.accumulated || chunk.delta || '').trim();
-
-      if (!chunk.isFinal) {
-        nextInterim = textCandidate;
-        nextPreview = (chunk.preview ?? '').trim();
-      } else {
-        const completed = (textCandidate || nextInterim).trim();
-        nextInterim = '';
-        nextPreview = '';
-
-        if (completed.length > 0) {
-          nextPipLines.push(completed);
-          if (nextPipLines.length > 5) {
-            nextPipLines = nextPipLines.slice(-5);
-          }
-        }
-      }
-
-      const inputController = this.body?.transcriptInputController;
-      if (inputController) {
-        try {
-          inputController.enqueue(chunk);
-        } catch (err) {
-          console.warn('[DocumentPip] Error encolando chunk en pipeline reactivo:', err);
-          this.renderTranscriptView(pipWindow, nextPipLines, nextInterim, nextPreview);
-        }
-      } else {
-        this.renderTranscriptView(pipWindow, nextPipLines, nextInterim, nextPreview);
-      }
+      const updatedTranscript = this.applyTranscriptChunkToPip(
+        pipWindow,
+        payload.transcriptChunk,
+        nextPipLines,
+        nextInterim,
+        nextPreview,
+      );
+      nextPipLines = updatedTranscript.lines;
+      nextInterim = updatedTranscript.interim;
+      nextPreview = updatedTranscript.preview;
     }
 
     if (payload?.transcriptStream) {
@@ -568,13 +548,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     }
 
     if (payload?.assistantText !== undefined && pipWindow) {
-      const assistantEl = pipWindow.document.getElementById(
-        'assistant-message-bubble'
-      );
-      if (assistantEl) {
-        assistantEl.textContent = payload.assistantText;
-        assistantEl.scrollTop = assistantEl.scrollHeight;
-      }
+      this.updateAssistantBubbleInDom(pipWindow, payload.assistantText);
     }
 
     if (payload?.requirements !== undefined || payload?.language !== undefined) {
@@ -582,30 +556,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     }
 
     if (payload?.statusText && pipWindow) {
-      const statusTextEl = pipWindow.document.getElementById('status-text');
-      if (statusTextEl) {
-        statusTextEl.textContent = payload.statusText;
-      }
-      const statusPillEl = pipWindow.document.getElementById('status-pill');
-      if (statusPillEl) {
-        const normalizedStatus = payload.statusText.toLowerCase();
-        const isSpeakingStatus =
-          normalizedStatus.includes('hablando') ||
-          normalizedStatus.includes('speaking') ||
-          normalizedStatus.includes('spricht') ||
-          normalizedStatus.includes('parler');
-        const isLoadingStatus =
-          normalizedStatus.includes('preparando') ||
-          normalizedStatus.includes('pensando') ||
-          normalizedStatus.includes('preparing') ||
-          normalizedStatus.includes('vorbereitet') ||
-          normalizedStatus.includes('préparation');
-        statusPillEl.dataset.state = isSpeakingStatus
-          ? 'speaking'
-          : isLoadingStatus
-            ? 'loading'
-            : 'listening';
-      }
+      this.updateStatusPillInDom(pipWindow, payload.statusText);
     }
 
     this.updateDisposition({
@@ -1106,58 +1057,152 @@ export class DocumentPip extends Capability<DocumentPipBody> {
   private setupHybridStatusBadge(pip: Window, language: string): void {
     const badgeEl = pip.document.getElementById('hybrid-mode-badge');
     if (badgeEl) {
-      const labels = this.resolveLabels(language);
-      const applyHybridStatus = (raw: unknown): void => {
-        const record =
-          raw && typeof raw === 'object' && !Array.isArray(raw)
-            ? (raw as { source?: string; model?: string; mode?: string; engine?: string })
-            : null;
-        const isCloud = record?.source === 'in_cloud';
-        const sourceAttr = isCloud ? 'in_cloud' : 'on_device';
-        const label = isCloud ? labels.hybridCloudLabel : labels.hybridOnDeviceLabel;
-        const modelSuffix = record?.model ? ` (${record.model}${record.mode ? ` · ${record.mode}` : ''})` : '';
-        badgeEl.setAttribute('data-source', sourceAttr);
-        badgeEl.textContent = isCloud ? `☁️ ${label}` : `⚡ ${label}`;
-        badgeEl.setAttribute(
-          'title',
-          isCloud
-            ? `Firebase AI Logic · Cloud${modelSuffix} · TTS: Local Piper VITS`
-            : `Chrome Built-in AI · On-Device${modelSuffix} · TTS: Local Piper VITS`,
-        );
-      };
-
-      const chromeApi = typeof chrome !== 'undefined' ? chrome : undefined;
-      if (chromeApi?.storage?.local) {
-        void chromeApi.storage.local
-          .get(PIP_HYBRID_STATUS_STORAGE_KEY)
-          .then((result) => {
-            if (result && PIP_HYBRID_STATUS_STORAGE_KEY in result) {
-              applyHybridStatus(result[PIP_HYBRID_STATUS_STORAGE_KEY]);
-            }
-          })
-          .catch(() => {});
-      }
-
-      const handleHybridChange = (
-        changes: Record<string, chrome.storage.StorageChange>,
-        areaName: string,
-      ): void => {
-        if (areaName === 'local' && PIP_HYBRID_STATUS_STORAGE_KEY in changes) {
-          applyHybridStatus(changes[PIP_HYBRID_STATUS_STORAGE_KEY]?.newValue);
-        }
-      };
-
-      if (chromeApi?.storage?.onChanged) {
-        chromeApi.storage.onChanged.addListener(handleHybridChange);
-        pip.addEventListener(
-          'pagehide',
-          () => {
-            chromeApi.storage.onChanged.removeListener(handleHybridChange);
-          },
-          { once: true },
-        );
-      }
+      this.attachHybridBadgeListeners(pip, badgeEl, language);
     }
+  }
+
+  private applyTranscriptChunkToPip(
+    pipWindow: Window | null,
+    chunk: NonNullable<DocumentPipUpdatePayload['transcriptChunk']>,
+    currentLines: string[],
+    currentInterim: string,
+    currentPreview: string,
+  ): { lines: string[]; interim: string; preview: string } {
+    const textCandidate = (chunk.accumulated || chunk.delta || '').trim();
+    const lines = [...currentLines];
+    const interim = !chunk.isFinal ? textCandidate : '';
+    const preview = !chunk.isFinal ? (chunk.preview ?? '').trim() : '';
+    const completed = chunk.isFinal ? (textCandidate || currentInterim).trim() : '';
+    if (completed.length > 0) {
+      lines.push(completed);
+    }
+
+    const trimmedLines = lines.length > 5 ? lines.slice(-5) : lines;
+    this.enqueueOrRenderTranscriptChunk(pipWindow, chunk, trimmedLines, interim, preview);
+    return { lines: trimmedLines, interim, preview };
+  }
+
+  private enqueueOrRenderTranscriptChunk(
+    pipWindow: Window | null,
+    chunk: NonNullable<DocumentPipUpdatePayload['transcriptChunk']>,
+    lines: string[],
+    interim: string,
+    preview: string,
+  ): void {
+    const inputController = this.body?.transcriptInputController;
+    if (inputController) {
+      try {
+        inputController.enqueue(chunk);
+      } catch (err) {
+        console.warn('[DocumentPip] Error encolando chunk en pipeline reactivo:', err);
+        this.renderTranscriptView(pipWindow, lines, interim, preview);
+      }
+    } else {
+      this.renderTranscriptView(pipWindow, lines, interim, preview);
+    }
+  }
+
+  private updateAssistantBubbleInDom(pipWindow: Window, assistantText: string): void {
+    const assistantEl = pipWindow.document.getElementById('assistant-message-bubble');
+    if (assistantEl) {
+      assistantEl.textContent = assistantText;
+      assistantEl.scrollTop = assistantEl.scrollHeight;
+    }
+  }
+
+  private updateStatusPillInDom(pipWindow: Window, statusText: string): void {
+    const statusTextEl = pipWindow.document.getElementById('status-text');
+    if (statusTextEl) {
+      statusTextEl.textContent = statusText;
+    }
+    const statusPillEl = pipWindow.document.getElementById('status-pill');
+    if (statusPillEl) {
+      const normalizedStatus = statusText.toLowerCase();
+      const isSpeakingStatus =
+        normalizedStatus.includes('hablando') ||
+        normalizedStatus.includes('speaking') ||
+        normalizedStatus.includes('spricht') ||
+        normalizedStatus.includes('parler');
+      const isLoadingStatus =
+        normalizedStatus.includes('preparando') ||
+        normalizedStatus.includes('pensando') ||
+        normalizedStatus.includes('preparing') ||
+        normalizedStatus.includes('vorbereitet') ||
+        normalizedStatus.includes('préparation');
+      statusPillEl.dataset.state = isSpeakingStatus
+        ? 'speaking'
+        : isLoadingStatus
+          ? 'loading'
+          : 'listening';
+    }
+  }
+
+  private attachHybridBadgeListeners(
+    pip: Window,
+    badgeEl: HTMLElement,
+    language: string,
+  ): void {
+    const labels = this.resolveLabels(language);
+    const chromeApi = typeof chrome !== 'undefined' ? chrome : undefined;
+    if (chromeApi?.storage?.local) {
+      void chromeApi.storage.local
+        .get(PIP_HYBRID_STATUS_STORAGE_KEY)
+        .then((result) => {
+          if (result && PIP_HYBRID_STATUS_STORAGE_KEY in result) {
+            this.applyHybridStatusToBadge(badgeEl, labels, result[PIP_HYBRID_STATUS_STORAGE_KEY]);
+          }
+        })
+        .catch(() => {});
+    }
+
+    const handleHybridChange = (
+      changes: Record<string, chrome.storage.StorageChange>,
+      areaName: string,
+    ): void => {
+      if (areaName === 'local' && PIP_HYBRID_STATUS_STORAGE_KEY in changes) {
+        this.applyHybridStatusToBadge(
+          badgeEl,
+          labels,
+          changes[PIP_HYBRID_STATUS_STORAGE_KEY]?.newValue,
+        );
+      }
+    };
+
+    if (chromeApi?.storage?.onChanged) {
+      chromeApi.storage.onChanged.addListener(handleHybridChange);
+      pip.addEventListener(
+        'pagehide',
+        () => {
+          chromeApi.storage.onChanged.removeListener(handleHybridChange);
+        },
+        { once: true },
+      );
+    }
+  }
+
+  private applyHybridStatusToBadge(
+    badgeEl: HTMLElement,
+    labels: ReturnType<DocumentPip['resolveLabels']>,
+    raw: unknown,
+  ): void {
+    const record =
+      raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? (raw as { source?: string; model?: string; mode?: string; engine?: string })
+        : null;
+    const isCloud = record?.source === 'in_cloud';
+    const sourceAttr = isCloud ? 'in_cloud' : 'on_device';
+    const label = isCloud ? labels.hybridCloudLabel : labels.hybridOnDeviceLabel;
+    const modelSuffix = record?.model
+      ? ` (${record.model}${record.mode ? ` · ${record.mode}` : ''})`
+      : '';
+    badgeEl.setAttribute('data-source', sourceAttr);
+    badgeEl.textContent = isCloud ? `☁️ ${label}` : `⚡ ${label}`;
+    badgeEl.setAttribute(
+      'title',
+      isCloud
+        ? `Firebase AI Logic · Cloud${modelSuffix} · TTS: Local Piper VITS`
+        : `Chrome Built-in AI · On-Device${modelSuffix} · TTS: Local Piper VITS`,
+    );
   }
 
   private countSavedProperties(raw: unknown): number {
@@ -1178,75 +1223,90 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     const button = pip.document.getElementById('open-side-panel-btn');
     const countEl = pip.document.getElementById('saved-panel-count');
     if (button && countEl) {
-      let targetWindowId: number | null = null;
-      const updateBadge = (raw: unknown): void => {
-        const count = this.countSavedProperties(raw);
-        countEl.textContent = String(count);
-        button.setAttribute('data-has-items', count > 0 ? 'true' : 'false');
-      };
+      this.attachSavedPropertiesPanelTrigger(pip, button, countEl);
+    }
+  }
 
-      const chromeApi = typeof chrome !== 'undefined' ? chrome : undefined;
-      if (chromeApi?.windows?.getLastFocused) {
-        void chromeApi.windows
-          .getLastFocused({ windowTypes: ['normal'] })
-          .then((win) => {
-            if (typeof win?.id === 'number') {
-              targetWindowId = win.id;
-            }
-          })
+  private attachSavedPropertiesPanelTrigger(
+    pip: Window,
+    button: HTMLElement,
+    countEl: HTMLElement,
+  ): void {
+    let targetWindowId: number | null = null;
+    const updateBadge = (raw: unknown): void => {
+      const count = this.countSavedProperties(raw);
+      countEl.textContent = String(count);
+      button.setAttribute('data-has-items', count > 0 ? 'true' : 'false');
+    };
+
+    const chromeApi = typeof chrome !== 'undefined' ? chrome : undefined;
+    if (chromeApi?.windows?.getLastFocused) {
+      void chromeApi.windows
+        .getLastFocused({ windowTypes: ['normal'] })
+        .then((win) => {
+          if (typeof win?.id === 'number') {
+            targetWindowId = win.id;
+          }
+        })
+        .catch(() => {});
+    }
+
+    if (chromeApi?.storage?.local) {
+      void chromeApi.storage.local
+        .get(PIP_SAVED_PROPERTIES_STORAGE_KEY)
+        .then((result) => {
+          updateBadge(result?.[PIP_SAVED_PROPERTIES_STORAGE_KEY]);
+        })
+        .catch(() => {});
+    }
+
+    const handleStorageChange = (
+      changes: Record<string, chrome.storage.StorageChange>,
+      areaName: string,
+    ): void => {
+      if (areaName === 'local' && PIP_SAVED_PROPERTIES_STORAGE_KEY in changes) {
+        updateBadge(changes[PIP_SAVED_PROPERTIES_STORAGE_KEY]?.newValue);
+      }
+    };
+
+    if (chromeApi?.storage?.onChanged) {
+      chromeApi.storage.onChanged.addListener(handleStorageChange);
+      pip.addEventListener(
+        'pagehide',
+        () => {
+          chromeApi.storage.onChanged.removeListener(handleStorageChange);
+        },
+        { once: true },
+      );
+    }
+
+    button.addEventListener('click', () => {
+      this.triggerSidePanelOpen(chromeApi, targetWindowId);
+    });
+  }
+
+  private triggerSidePanelOpen(
+    chromeApi: typeof chrome | undefined,
+    targetWindowId: number | null,
+  ): void {
+    const sidePanelApi = (
+      chromeApi as unknown as {
+        sidePanel?: { open?: (options: { windowId?: number }) => Promise<void> };
+      }
+    )?.sidePanel;
+    const sendFallback = (): void => {
+      if (chromeApi?.runtime?.sendMessage) {
+        void chromeApi.runtime
+          .sendMessage({ type: PIP_OPEN_NATIVE_SIDE_PANEL_MESSAGE })
           .catch(() => {});
       }
-
-      if (chromeApi?.storage?.local) {
-        void chromeApi.storage.local
-          .get(PIP_SAVED_PROPERTIES_STORAGE_KEY)
-          .then((result) => {
-            updateBadge(result?.[PIP_SAVED_PROPERTIES_STORAGE_KEY]);
-          })
-          .catch(() => {});
-      }
-
-      const handleStorageChange = (
-        changes: Record<string, chrome.storage.StorageChange>,
-        areaName: string,
-      ): void => {
-        if (areaName === 'local' && PIP_SAVED_PROPERTIES_STORAGE_KEY in changes) {
-          updateBadge(changes[PIP_SAVED_PROPERTIES_STORAGE_KEY]?.newValue);
-        }
-      };
-
-      if (chromeApi?.storage?.onChanged) {
-        chromeApi.storage.onChanged.addListener(handleStorageChange);
-        pip.addEventListener(
-          'pagehide',
-          () => {
-            chromeApi.storage.onChanged.removeListener(handleStorageChange);
-          },
-          { once: true },
-        );
-      }
-
-      button.addEventListener('click', () => {
-        const sidePanelApi = (
-          chromeApi as unknown as {
-            sidePanel?: { open?: (options: { windowId?: number }) => Promise<void> };
-          }
-        )?.sidePanel;
-        const sendFallback = (): void => {
-          if (chromeApi?.runtime?.sendMessage) {
-            void chromeApi.runtime
-              .sendMessage({ type: PIP_OPEN_NATIVE_SIDE_PANEL_MESSAGE })
-              .catch(() => {});
-          }
-        };
-        if (sidePanelApi?.open && targetWindowId !== null) {
-          void sidePanelApi.open({ windowId: targetWindowId }).catch(() => {
-            sendFallback();
-          });
-        } else {
-          sendFallback();
-        }
+    };
+    if (sidePanelApi?.open && targetWindowId !== null) {
+      void sidePanelApi.open({ windowId: targetWindowId }).catch(() => {
+        sendFallback();
       });
+    } else {
+      sendFallback();
     }
   }
 
@@ -1274,130 +1334,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
 
     if (bar) {
       const labels = this.resolveLabels(language);
-      const chips: Array<{ icon: string; label: string; avoid?: boolean }> = [];
-
-      if (req && typeof req === 'object') {
-        const opCode = typeof req.operation === 'string' ? req.operation.trim() : '';
-        const opLabel = opCode ? (labels.operation[opCode] ?? opCode) : '';
-        const buildingTypeCode =
-          typeof req.buildingType === 'string' ? req.buildingType.trim() : '';
-        const buildingType = buildingTypeCode
-          ? (labels.buildingType[buildingTypeCode] ?? buildingTypeCode.replace(/_/g, ' '))
-          : '';
-        const types = Array.isArray(req.propertyTypes)
-          ? req.propertyTypes.map((t) => String(t).trim()).filter(Boolean)
-          : [];
-        if (opLabel || types.length > 0) {
-          const label = [opLabel, types.join(', ')].filter(Boolean).join(' · ');
-          chips.push({ icon: 'home_work', label });
-        }
-        if (buildingType) {
-          chips.push({
-            icon: buildingTypeCode === 'new_build' ? 'apartment' : 'domain',
-            label: buildingType,
-          });
-        }
-
-        const zones = Array.isArray(req.zones)
-          ? req.zones.map((z) => String(z).trim()).filter(Boolean)
-          : [];
-        if (zones.length > 0) {
-          chips.push({ icon: 'location_on', label: zones.slice(0, 3).join(', ') });
-        }
-
-        const minPrice = typeof req.minPrice === 'number' ? req.minPrice : undefined;
-        const maxPrice = typeof req.maxPrice === 'number' ? req.maxPrice : undefined;
-        if (minPrice !== undefined || maxPrice !== undefined) {
-          const fmt = (n: number) => `${n.toLocaleString(labels.locale)} €`;
-          const label =
-            minPrice !== undefined && maxPrice !== undefined
-              ? `${fmt(minPrice)} – ${fmt(maxPrice)}`
-              : maxPrice !== undefined
-                ? `${labels.upTo} ${fmt(maxPrice)}`
-                : `${labels.from} ${fmt(minPrice!)}`;
-          chips.push({ icon: 'euro', label });
-        }
-
-        if (typeof req.minRooms === 'number' && req.minRooms > 0) {
-          chips.push({ icon: 'bed', label: `${req.minRooms}${labels.roomsSuffix}` });
-        }
-        if (typeof req.minBathrooms === 'number' && req.minBathrooms > 0) {
-          chips.push({ icon: 'bathtub', label: `${req.minBathrooms}${labels.bathroomsSuffix}` });
-        }
-        if (typeof req.minAreaM2 === 'number' && req.minAreaM2 > 0) {
-          chips.push({ icon: 'straighten', label: `${req.minAreaM2}+ ${labels.areaSuffix}` });
-        }
-        if (typeof req.minFloor === 'number' && req.minFloor > 0) {
-          chips.push({ icon: 'stairs', label: `${labels.minFloorPrefix} ${req.minFloor}` });
-        }
-
-        const mustHave = Array.isArray(req.mustHave)
-          ? req.mustHave.map((m) => String(m).trim()).filter(Boolean)
-          : [];
-        for (const extra of mustHave.slice(0, 4)) {
-          chips.push({ icon: 'check_circle', label: extra });
-        }
-
-        const dealBreakers = Array.isArray(req.dealBreakers)
-          ? req.dealBreakers.map((d) => String(d).trim()).filter(Boolean)
-          : [];
-        for (const excluded of dealBreakers.slice(0, 3)) {
-          chips.push({
-            icon: 'block',
-            label: `${labels.dealBreakerPrefix} ${excluded}`,
-            avoid: true,
-          });
-        }
-
-        const newBuild =
-          req.newBuild && typeof req.newBuild === 'object'
-            ? (req.newBuild as Record<string, unknown>)
-            : null;
-        if (newBuild) {
-          if (typeof newBuild.constructionPhase === 'string' && newBuild.constructionPhase.trim()) {
-            const phaseCode = newBuild.constructionPhase.trim();
-            chips.push({
-              icon: 'construction',
-              label: labels.constructionPhase[phaseCode] ?? phaseCode.replace(/_/g, ' '),
-            });
-          }
-          if (typeof newBuild.energyRating === 'string' && newBuild.energyRating.trim()) {
-            chips.push({ icon: 'bolt', label: `${labels.energyPrefix} ${newBuild.energyRating.trim()}` });
-          }
-          if (typeof newBuild.maxDeliveryYear === 'number') {
-            chips.push({ icon: 'event', label: `${labels.deliveryPrefix} ${newBuild.maxDeliveryYear}` });
-          }
-          if (newBuild.includesGarageAndStorage === true) {
-            chips.push({ icon: 'garage', label: labels.garageAndStorage });
-          }
-          const amenities = Array.isArray(newBuild.commonAmenities)
-            ? newBuild.commonAmenities.map((a) => String(a).trim()).filter(Boolean)
-            : [];
-          for (const amenity of amenities.slice(0, 2)) {
-            chips.push({ icon: 'pool', label: amenity });
-          }
-        }
-
-        const resale =
-          req.resale && typeof req.resale === 'object'
-            ? (req.resale as Record<string, unknown>)
-            : null;
-        if (resale) {
-          if (typeof resale.condition === 'string' && resale.condition.trim()) {
-            const condCode = resale.condition.trim();
-            chips.push({
-              icon: 'handyman',
-              label: labels.condition[condCode] ?? condCode.replace(/_/g, ' '),
-            });
-          }
-          if (resale.requiresElevator === true) {
-            chips.push({ icon: 'elevator', label: labels.elevator });
-          }
-          if (typeof resale.orientation === 'string' && resale.orientation.trim()) {
-            chips.push({ icon: 'wb_sunny', label: resale.orientation.trim() });
-          }
-        }
-      }
+      const chips = this.collectRequirementChips(req, labels);
 
       bar.hidden = false;
       bar.innerHTML = `
@@ -1421,6 +1358,172 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     }
   }
 
+  private collectRequirementChips(
+    req: Record<string, unknown> | null,
+    labels: ReturnType<DocumentPip['resolveLabels']>,
+  ): Array<{ icon: string; label: string; avoid?: boolean }> {
+    const chips: Array<{ icon: string; label: string; avoid?: boolean }> = [];
+    if (req && typeof req === 'object') {
+      this.appendCoreRequirementChips(req, labels, chips);
+      this.appendNumericRequirementChips(req, labels, chips);
+      this.appendFeatureRequirementChips(req, labels, chips);
+      this.appendNewBuildRequirementChips(
+        req.newBuild && typeof req.newBuild === 'object'
+          ? (req.newBuild as Record<string, unknown>)
+          : {},
+        labels,
+        chips,
+      );
+      this.appendResaleRequirementChips(
+        req.resale && typeof req.resale === 'object'
+          ? (req.resale as Record<string, unknown>)
+          : {},
+        labels,
+        chips,
+      );
+    }
+    return chips;
+  }
+
+  private appendCoreRequirementChips(
+    req: Record<string, unknown>,
+    labels: ReturnType<DocumentPip['resolveLabels']>,
+    chips: Array<{ icon: string; label: string; avoid?: boolean }>,
+  ): void {
+    const opCode = typeof req.operation === 'string' ? req.operation.trim() : '';
+    const opLabel = opCode ? (labels.operation[opCode] ?? opCode) : '';
+    const buildingTypeCode =
+      typeof req.buildingType === 'string' ? req.buildingType.trim() : '';
+    const buildingType = buildingTypeCode
+      ? (labels.buildingType[buildingTypeCode] ?? buildingTypeCode.replace(/_/g, ' '))
+      : '';
+    const types = Array.isArray(req.propertyTypes)
+      ? req.propertyTypes.map((t) => String(t).trim()).filter(Boolean)
+      : [];
+    if (opLabel || types.length > 0) {
+      const label = [opLabel, types.join(', ')].filter(Boolean).join(' · ');
+      chips.push({ icon: 'home_work', label });
+    }
+    if (buildingType) {
+      chips.push({
+        icon: buildingTypeCode === 'new_build' ? 'apartment' : 'domain',
+        label: buildingType,
+      });
+    }
+
+    const zones = Array.isArray(req.zones)
+      ? req.zones.map((z) => String(z).trim()).filter(Boolean)
+      : [];
+    if (zones.length > 0) {
+      chips.push({ icon: 'location_on', label: zones.slice(0, 3).join(', ') });
+    }
+
+    const minPrice = typeof req.minPrice === 'number' ? req.minPrice : undefined;
+    const maxPrice = typeof req.maxPrice === 'number' ? req.maxPrice : undefined;
+    if (minPrice !== undefined || maxPrice !== undefined) {
+      const fmt = (n: number) => `${n.toLocaleString(labels.locale)} €`;
+      const label =
+        minPrice !== undefined && maxPrice !== undefined
+          ? `${fmt(minPrice)} – ${fmt(maxPrice)}`
+          : maxPrice !== undefined
+            ? `${labels.upTo} ${fmt(maxPrice)}`
+            : `${labels.from} ${fmt(minPrice!)}`;
+      chips.push({ icon: 'euro', label });
+    }
+  }
+
+  private appendNumericRequirementChips(
+    req: Record<string, unknown>,
+    labels: ReturnType<DocumentPip['resolveLabels']>,
+    chips: Array<{ icon: string; label: string; avoid?: boolean }>,
+  ): void {
+    if (typeof req.minRooms === 'number' && req.minRooms > 0) {
+      chips.push({ icon: 'bed', label: `${req.minRooms}${labels.roomsSuffix}` });
+    }
+    if (typeof req.minBathrooms === 'number' && req.minBathrooms > 0) {
+      chips.push({ icon: 'bathtub', label: `${req.minBathrooms}${labels.bathroomsSuffix}` });
+    }
+    if (typeof req.minAreaM2 === 'number' && req.minAreaM2 > 0) {
+      chips.push({ icon: 'straighten', label: `${req.minAreaM2}+ ${labels.areaSuffix}` });
+    }
+    if (typeof req.minFloor === 'number' && req.minFloor > 0) {
+      chips.push({ icon: 'stairs', label: `${labels.minFloorPrefix} ${req.minFloor}` });
+    }
+  }
+
+  private appendFeatureRequirementChips(
+    req: Record<string, unknown>,
+    labels: ReturnType<DocumentPip['resolveLabels']>,
+    chips: Array<{ icon: string; label: string; avoid?: boolean }>,
+  ): void {
+    const mustHave = Array.isArray(req.mustHave)
+      ? req.mustHave.map((m) => String(m).trim()).filter(Boolean)
+      : [];
+    for (const extra of mustHave.slice(0, 4)) {
+      chips.push({ icon: 'check_circle', label: extra });
+    }
+
+    const dealBreakers = Array.isArray(req.dealBreakers)
+      ? req.dealBreakers.map((d) => String(d).trim()).filter(Boolean)
+      : [];
+    for (const excluded of dealBreakers.slice(0, 3)) {
+      chips.push({
+        icon: 'block',
+        label: `${labels.dealBreakerPrefix} ${excluded}`,
+        avoid: true,
+      });
+    }
+  }
+
+  private appendNewBuildRequirementChips(
+    newBuild: Record<string, unknown>,
+    labels: ReturnType<DocumentPip['resolveLabels']>,
+    chips: Array<{ icon: string; label: string; avoid?: boolean }>,
+  ): void {
+    if (typeof newBuild.constructionPhase === 'string' && newBuild.constructionPhase.trim()) {
+      const phaseCode = newBuild.constructionPhase.trim();
+      chips.push({
+        icon: 'construction',
+        label: labels.constructionPhase[phaseCode] ?? phaseCode.replace(/_/g, ' '),
+      });
+    }
+    if (typeof newBuild.energyRating === 'string' && newBuild.energyRating.trim()) {
+      chips.push({ icon: 'bolt', label: `${labels.energyPrefix} ${newBuild.energyRating.trim()}` });
+    }
+    if (typeof newBuild.maxDeliveryYear === 'number') {
+      chips.push({ icon: 'event', label: `${labels.deliveryPrefix} ${newBuild.maxDeliveryYear}` });
+    }
+    if (newBuild.includesGarageAndStorage === true) {
+      chips.push({ icon: 'garage', label: labels.garageAndStorage });
+    }
+    const amenities = Array.isArray(newBuild.commonAmenities)
+      ? newBuild.commonAmenities.map((a) => String(a).trim()).filter(Boolean)
+      : [];
+    for (const amenity of amenities.slice(0, 2)) {
+      chips.push({ icon: 'pool', label: amenity });
+    }
+  }
+
+  private appendResaleRequirementChips(
+    resale: Record<string, unknown>,
+    labels: ReturnType<DocumentPip['resolveLabels']>,
+    chips: Array<{ icon: string; label: string; avoid?: boolean }>,
+  ): void {
+    if (typeof resale.condition === 'string' && resale.condition.trim()) {
+      const condCode = resale.condition.trim();
+      chips.push({
+        icon: 'handyman',
+        label: labels.condition[condCode] ?? condCode.replace(/_/g, ' '),
+      });
+    }
+    if (resale.requiresElevator === true) {
+      chips.push({ icon: 'elevator', label: labels.elevator });
+    }
+    if (typeof resale.orientation === 'string' && resale.orientation.trim()) {
+      chips.push({ icon: 'wb_sunny', label: resale.orientation.trim() });
+    }
+  }
+
   private renderTranscriptView(
     pipWindow: Window | null = this.resolveActivePipWindow(),
     pipLines: readonly string[] = this.body?.pipLines ?? [],
@@ -1433,57 +1536,55 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         : null;
 
     if (bubble) {
-      const activeText = currentInterim.trim();
-      const previewText = preview.trim();
-      const hasActiveContent = activeText.length > 0 || previewText.length > 0;
+      this.renderTranscriptBubbleHtml(bubble, pipLines, currentInterim, preview);
+    }
+  }
 
-      let fullActiveHtml = '';
-      if (activeText.length > 0) {
-        fullActiveHtml += this.escapeHtml(activeText);
-      }
-      if (previewText.length > 0) {
-        if (fullActiveHtml.length > 0) {
-          fullActiveHtml += ' ';
-        }
-        fullActiveHtml += `<span class="transcript-preview">${this.escapeHtml(previewText)}</span>`;
-      }
+  private renderTranscriptBubbleHtml(
+    bubble: HTMLElement,
+    pipLines: readonly string[],
+    currentInterim: string,
+    preview: string,
+  ): void {
+    const activeText = currentInterim.trim();
+    const previewText = preview.trim();
+    const hasActiveContent = activeText.length > 0 || previewText.length > 0;
+    const activeParts = [
+      ...(activeText.length > 0 ? [this.escapeHtml(activeText)] : []),
+      ...(previewText.length > 0
+        ? [`<span class="transcript-preview">${this.escapeHtml(previewText)}</span>`]
+        : []),
+    ];
+    const fullActiveHtml = activeParts.join(' ');
 
-      if (hasActiveContent) {
-        const pastLine =
-          pipLines.length > 0 ? pipLines[pipLines.length - 1] : null;
+    if (hasActiveContent) {
+      const pastLine = pipLines.length > 0 ? pipLines[pipLines.length - 1] : null;
+      this.renderViewportTranscriptHtml(bubble, pastLine, fullActiveHtml);
+    } else if (pipLines.length > 0) {
+      const pastLine = pipLines.length > 1 ? pipLines[pipLines.length - 2] : null;
+      const latestLine = pipLines[pipLines.length - 1];
+      this.renderViewportTranscriptHtml(bubble, pastLine, this.escapeHtml(latestLine));
+    } else {
+      bubble.innerHTML = `<div class="transcript-empty">Esperando voz...</div>`;
+    }
+  }
 
-        let html = '<div class="transcript-viewport" id="transcript-viewport"><div class="transcript-content">';
-        if (pastLine) {
-          html += `<div class="transcript-row past">${this.escapeHtml(pastLine)}</div>`;
-        }
-        html += `<div class="transcript-row active">${fullActiveHtml}</div>`;
-        html += '</div></div>';
-        bubble.innerHTML = html;
+  private renderViewportTranscriptHtml(
+    bubble: HTMLElement,
+    pastLine: string | null,
+    activeHtml: string,
+  ): void {
+    let html = '<div class="transcript-viewport" id="transcript-viewport"><div class="transcript-content">';
+    if (pastLine) {
+      html += `<div class="transcript-row past">${this.escapeHtml(pastLine)}</div>`;
+    }
+    html += `<div class="transcript-row active">${activeHtml}</div>`;
+    html += '</div></div>';
+    bubble.innerHTML = html;
 
-        const viewport = bubble.querySelector('#transcript-viewport') as HTMLElement | null;
-        if (viewport) {
-          viewport.scrollTop = viewport.scrollHeight;
-        }
-      } else if (pipLines.length > 0) {
-        const pastLine =
-          pipLines.length > 1 ? pipLines[pipLines.length - 2] : null;
-        const latestLine = pipLines[pipLines.length - 1];
-
-        let html = '<div class="transcript-viewport" id="transcript-viewport"><div class="transcript-content">';
-        if (pastLine) {
-          html += `<div class="transcript-row past">${this.escapeHtml(pastLine)}</div>`;
-        }
-        html += `<div class="transcript-row active">${this.escapeHtml(latestLine)}</div>`;
-        html += '</div></div>';
-        bubble.innerHTML = html;
-
-        const viewport = bubble.querySelector('#transcript-viewport') as HTMLElement | null;
-        if (viewport) {
-          viewport.scrollTop = viewport.scrollHeight;
-        }
-      } else {
-        bubble.innerHTML = `<div class="transcript-empty">Esperando voz...</div>`;
-      }
+    const viewport = bubble.querySelector('#transcript-viewport') as HTMLElement | null;
+    if (viewport) {
+      viewport.scrollTop = viewport.scrollHeight;
     }
   }
 

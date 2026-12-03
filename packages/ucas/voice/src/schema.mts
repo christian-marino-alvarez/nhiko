@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { VoiceDriver } from './constants.mts';
+import { isReadableStreamLike } from './helpers.mjs';
 
 export const voiceDriverSchema = z.nativeEnum(VoiceDriver);
 
@@ -33,9 +34,7 @@ export const voiceSetupCompletedPayloadSchema = z.object({
 });
 
 export const voiceStreamPayloadSchema = z.object({
-  stream: z.custom<ReadableStream<string>>(
-    (val) => typeof val === 'object' && val !== null && 'getReader' in val,
-  ),
+  stream: z.custom<ReadableStream<string>>(isReadableStreamLike),
 });
 
 export const voiceSpeakPayloadSchema = z.object({

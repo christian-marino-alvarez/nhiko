@@ -12,9 +12,12 @@ import type {
   navigationFailedResultSchema,
   navigationGetSessionPayloadSchema,
   navigationHistoryEntrySchema,
+  navigationPageActionItemSchema,
   navigationPageChangedResultSchema,
+  navigationPageInterpretationSchema,
   navigationPageSnapshotSchema,
   navigationQueuedStorageOpSchema,
+  navigationRecordInterpretationPayloadSchema,
   navigationSessionSchema,
   navigationSessionUpdatedResultSchema,
   navigationSetSyncPayloadSchema,
@@ -26,6 +29,11 @@ import type {
   rawBrowserWindowSchema,
 } from './schema.mjs';
 
+export type NavigationPageActionItem = z.infer<typeof navigationPageActionItemSchema>;
+export type NavigationPageInterpretation = z.infer<typeof navigationPageInterpretationSchema>;
+export type NavigationRecordInterpretationPayload = z.infer<
+  typeof navigationRecordInterpretationPayloadSchema
+>;
 export type NavigationHistoryEntry = z.infer<typeof navigationHistoryEntrySchema>;
 export type NavigationSessionData = z.infer<typeof navigationSessionSchema>;
 export type NavigationSyncState = z.infer<typeof navigationSyncStateSchema>;

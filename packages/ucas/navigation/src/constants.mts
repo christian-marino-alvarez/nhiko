@@ -29,6 +29,7 @@ export const SignalType = {
   CANCEL: 'navigation.cancel',
   SET_SYNC: 'navigation.set-sync',
   GET_SESSION: 'navigation.get-session',
+  RECORD_INTERPRETATION: 'navigation.record-interpretation',
 
   COMPLETED: 'navigation.completed',
   PAGE_CHANGED: 'navigation.page-changed',
@@ -44,6 +45,7 @@ export const DataType = {
   CANCEL_PAYLOAD: 'navigation.cancel.payload',
   SET_SYNC_PAYLOAD: 'navigation.set-sync.payload',
   GET_SESSION_PAYLOAD: 'navigation.get-session.payload',
+  RECORD_INTERPRETATION_PAYLOAD: 'navigation.record-interpretation.payload',
 
   COMPLETED_RESULT: 'navigation.completed.result',
   PAGE_CHANGED_RESULT: 'navigation.page-changed.result',
@@ -57,6 +59,7 @@ export const NAVIGATION_STORAGE_EVENTS = {
   CALL: 'navigation.call',
   RESULT: 'navigation.result',
   EVENT: 'navigation.event',
+  TOOLS: 'navigation.tools',
 } as const;
 
 export const NAVIGATION_TOOL_NAMES = [
@@ -90,6 +93,23 @@ export const NAVIGATION_INSPECTION_TOOL_NAMES = [
   'get_navigation_history',
   'capture_screen',
 ] as const;
+
+export const NAVIGATION_TOOL_METADATA: Record<
+  string,
+  { scopes: readonly ('initial' | 'active' | 'serp' | 'followup_nav' | 'followup_portal')[]; priority: number }
+> = {
+  search: { scopes: ['initial', 'active', 'followup_nav', 'followup_portal'], priority: 20 },
+  navigate: { scopes: ['initial', 'active', 'followup_nav', 'followup_portal'], priority: 20 },
+  open_tab: { scopes: ['initial', 'active', 'followup_nav', 'followup_portal'], priority: 20 },
+  capture_screen: { scopes: ['active'], priority: 35 },
+  back: { scopes: ['active', 'followup_portal'], priority: 40 },
+  forward: { scopes: ['active'], priority: 60 },
+  reload: { scopes: ['active'], priority: 60 },
+  focus_tab: { scopes: ['active'], priority: 60 },
+  close_tab: { scopes: ['active'], priority: 60 },
+  get_tabs: { scopes: ['initial', 'active'], priority: 70 },
+  get_navigation_history: { scopes: ['initial', 'active'], priority: 70 },
+} as const;
 
 export const NAVIGATION_INTERNAL_CALL_NAMES = {
   CANCEL_NAVIGATION: 'cancel_navigation',
@@ -259,14 +279,14 @@ export const DEFAULT_NAVIGATION_TOOLS = {
     {
       name: 'capture_screen',
       description:
-        'Capture a live screenshot of the visible browser page, photo, floor plan, map, or modal for multimodal visual analysis.',
+        'Capture a live screenshot of the visible browser viewport or active visual element for multimodal visual analysis.',
       inputSchema: {
         type: 'object',
         properties: {
           focus: {
             type: 'string',
             description:
-              'Optional visual question or detail requested by the user such as layout, finishes, light, floor plan, or visible dialog.',
+              'Optional visual question or detail requested by the user about the active viewport.',
           },
         },
         additionalProperties: false,
@@ -323,13 +343,15 @@ export const DEFAULT_NAVIGATION_TOOLS = {
     },
     {
       name: 'open_tab',
-      description: 'Create a new http(s) browser tab in the active or specified normal Chrome window.',
+      description:
+        'Create a new browser tab (with an optional http(s) URL, or a clean blank new tab when url is omitted) in the active or specified normal Chrome window.',
       inputSchema: {
         type: 'object',
         properties: {
           url: {
             type: 'string',
-            description: 'Target http(s) URL to open in the new tab.',
+            description:
+              'Optional target http(s) URL to open in the new tab. Leave empty or omit to open a clean new tab.',
           },
           active: {
             type: 'boolean',
@@ -340,7 +362,6 @@ export const DEFAULT_NAVIGATION_TOOLS = {
             description: 'Optional normal Chrome window ID where the new tab should be created.',
           },
         },
-        required: ['url'],
         additionalProperties: false,
       },
       annotations: { readOnlyHint: false },
@@ -576,14 +597,14 @@ export const DEFAULT_NAVIGATION_TOOLS = {
     {
       name: 'capture_screen',
       description:
-        'Capture a live screenshot of the visible browser page, photo, floor plan, map, or modal for multimodal visual analysis.',
+        'Capture a live screenshot of the visible browser viewport or active visual element for multimodal visual analysis.',
       inputSchema: {
         type: 'object',
         properties: {
           focus: {
             type: 'string',
             description:
-              'Optional visual question or detail requested by the user such as layout, finishes, light, floor plan, or visible dialog.',
+              'Optional visual question or detail requested by the user about the active viewport.',
           },
         },
         additionalProperties: false,
@@ -640,13 +661,15 @@ export const DEFAULT_NAVIGATION_TOOLS = {
     },
     {
       name: 'open_tab',
-      description: 'Create a new http(s) browser tab in the active or specified normal Chrome window.',
+      description:
+        'Create a new browser tab (with an optional http(s) URL, or a clean blank new tab when url is omitted) in the active or specified normal Chrome window.',
       inputSchema: {
         type: 'object',
         properties: {
           url: {
             type: 'string',
-            description: 'Target http(s) URL to open in the new tab.',
+            description:
+              'Optional target http(s) URL to open in the new tab. Leave empty or omit to open a clean new tab.',
           },
           active: {
             type: 'boolean',
@@ -657,7 +680,6 @@ export const DEFAULT_NAVIGATION_TOOLS = {
             description: 'Optional normal Chrome window ID where the new tab should be created.',
           },
         },
-        required: ['url'],
         additionalProperties: false,
       },
       annotations: { readOnlyHint: false },

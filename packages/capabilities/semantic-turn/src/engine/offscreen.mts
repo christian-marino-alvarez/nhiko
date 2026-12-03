@@ -363,31 +363,51 @@ export class OffscreenSemanticTurn extends Capability<SemanticTurnBody> {
     }
   }
 
+  private applySpokenPayload(rt: ReturnType<typeof getRuntime>, payload: SemanticTurnFeedSpokenPayload): void {
+    if (payload.text) {
+      rt.echoCancel.recordSpokenPhrase(payload.text);
+    }
+    if (payload.durationMs && payload.durationMs > 0) {
+      rt.echoCancel.extendSpeechEnd(payload.durationMs);
+    }
+    if (payload.isSpeaking !== undefined) {
+      rt.echoCancel.setAssistantSpeaking(payload.isSpeaking);
+    }
+    if (payload.isSpeaking === true) {
+      clearResumeTimer(rt);
+      clearVadWatchdogTimer(rt);
+      rt.vadSpeechStartedAt = 0;
+      rt.turnAccumulator?.resetAccumulated();
+    }
+  }
+
   private handleFeedSpoken(signal: Signal): void {
     const payload = signal.value as SemanticTurnFeedSpokenPayload | undefined;
     if (payload) {
-      const rt = getRuntime(this);
-      if (payload.text) {
-        rt.echoCancel.recordSpokenPhrase(payload.text);
-      }
-      if (payload.durationMs && payload.durationMs > 0) {
-        rt.echoCancel.extendSpeechEnd(payload.durationMs);
-      }
-      if (payload.isSpeaking !== undefined) {
-        rt.echoCancel.setAssistantSpeaking(payload.isSpeaking);
-        if (payload.isSpeaking) {
-          clearResumeTimer(rt);
-          clearVadWatchdogTimer(rt);
-          rt.vadSpeechStartedAt = 0;
-          rt.turnAccumulator?.resetAccumulated();
-        }
-      }
+      this.applySpokenPayload(getRuntime(this), payload);
     }
+  }
+
+  private acceleratePendingResumeIfNeeded(rt: SemanticTurnRuntime): boolean {
+    const canAccelerate =
+      !rt.echoCancel.isSpeaking() &&
+      rt.isListening &&
+      rt.isWebSpeechSuspended &&
+      Boolean(rt.resumeTimer);
+    if (canAccelerate) {
+      clearResumeTimer(rt);
+      rt.isWebSpeechSuspended = false;
+      this.updateDisposition({
+        resumeEventId: (this.body?.resumeEventId ?? 0) + 1,
+      });
+    }
+    return canAccelerate;
   }
 
   private handleVadSpeechStart(_signal: Signal): void {
     const rt = getRuntime(this);
     rt.turnAccumulator?.setPhysicalSpeechActive(true);
+    this.acceleratePendingResumeIfNeeded(rt);
     if (rt.isListening && !rt.isWebSpeechSuspended && !rt.echoCancel.isSpeaking()) {
       clearVadWatchdogTimer(rt);
       rt.vadSpeechStartedAt = Date.now();

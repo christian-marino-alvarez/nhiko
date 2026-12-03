@@ -80,12 +80,22 @@ export class EngineWindows extends WindowsCapability {
     super.denervate();
   }
 
+  private stopPreviousActiveOwner(): void {
+    if (EngineWindows.activeOwner && EngineWindows.activeOwner !== this) {
+      EngineWindows.activeOwner.stop();
+    }
+  }
+
+  private clearActiveOwnerIfSelf(): void {
+    if (EngineWindows.activeOwner === this) {
+      EngineWindows.activeOwner = null;
+    }
+  }
+
   private start(): void {
     const rt = this.getRuntime();
     if (!rt.isListening && typeof chrome !== 'undefined' && chrome.windows) {
-      if (EngineWindows.activeOwner && EngineWindows.activeOwner !== this) {
-        EngineWindows.activeOwner.stop();
-      }
+      this.stopPreviousActiveOwner();
       chrome.windows.onCreated.addListener(rt.onWindowCreatedListener);
       chrome.windows.onRemoved.addListener(rt.onWindowRemovedListener);
       chrome.windows.onFocusChanged.addListener(rt.onWindowFocusChangedListener);
@@ -101,9 +111,7 @@ export class EngineWindows extends WindowsCapability {
       chrome.windows.onRemoved.removeListener(rt.onWindowRemovedListener);
       chrome.windows.onFocusChanged.removeListener(rt.onWindowFocusChangedListener);
       rt.isListening = false;
-      if (EngineWindows.activeOwner === this) {
-        EngineWindows.activeOwner = null;
-      }
+      this.clearActiveOwnerIfSelf();
     }
   }
 

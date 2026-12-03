@@ -276,65 +276,119 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
         mergedBase.isStreamingActive ||
         mergedBase.isInferringActive,
     );
-    let queueUpdates: Partial<PromptApiBody> = {};
-    let nextAppend: PromptApiAppendPayload | null = null;
-    let nextStream: PromptApiStreamPayload | null = null;
-    let nextInfer: PromptApiInferPayload | null = null;
-
-    if (!isBusy) {
-      const remaining = [...(mergedBase.pendingAppends ?? [])];
-      let nextAppendKey: string | null = null;
-
-      while (remaining.length > 0 && !nextAppend) {
-        const candidate = remaining.shift()!;
-        const candidateKey = candidate.resetDraftClone
-          ? `draft-reset:${Date.now()}:${candidate.role ?? 'user'}:${candidate.content}`
-          : `${candidate.useFreshClone ? 'draft' : 'active'}:${candidate.role ?? 'user'}:${candidate.content}`;
-        if (!candidate.resetDraftClone && candidateKey === mergedBase.lastAppendKey) {
-          console.log('[OffscreenPromptApi] 🧹 Descartando append duplicado en cola');
-        } else {
-          nextAppend = candidate;
-          nextAppendKey = candidateKey;
+    const idleTransition = isBusy
+      ? {
+          queueUpdates: {} as Partial<PromptApiBody>,
+          nextAppend: null as PromptApiAppendPayload | null,
+          nextStream: null as PromptApiStreamPayload | null,
+          nextInfer: null as PromptApiInferPayload | null,
         }
-      }
-
-      if (nextAppend && nextAppendKey) {
-        queueUpdates = {
-          isAppendingActive: true,
-          lastAppendKey: nextAppendKey,
-          pendingAppends: remaining,
-        };
-      } else if (mergedBase.pendingStreamPayload) {
-        nextStream = mergedBase.pendingStreamPayload;
-        queueUpdates = {
-          pendingAppends: remaining,
-          isStreamingActive: true,
-          pendingStreamPayload: null,
-        };
-      } else if (mergedBase.pendingInferPayload) {
-        nextInfer = mergedBase.pendingInferPayload;
-        queueUpdates = {
-          pendingAppends: remaining,
-          isInferringActive: true,
-          pendingInferPayload: null,
-        };
-      } else if (remaining.length !== (mergedBase.pendingAppends ?? []).length) {
-        queueUpdates = {
-          pendingAppends: remaining,
-        };
-      }
-    }
+      : this.resolveIdleQueueTransition(mergedBase);
 
     const nextState: PromptApiBody = {
       ...mergedBase,
-      ...queueUpdates,
+      ...idleTransition.queueUpdates,
     };
     const patch: Partial<PromptApiBody> = {
       ...basePatch,
       ...this.extractQueueSnapshot(nextState),
     };
 
-    return { patch, nextState, nextAppend, nextStream, nextInfer };
+    return {
+      patch,
+      nextState,
+      nextAppend: idleTransition.nextAppend,
+      nextStream: idleTransition.nextStream,
+      nextInfer: idleTransition.nextInfer,
+    };
+  }
+
+  private resolveIdleQueueTransition(mergedBase: PromptApiBody): {
+    queueUpdates: Partial<PromptApiBody>;
+    nextAppend: PromptApiAppendPayload | null;
+    nextStream: PromptApiStreamPayload | null;
+    nextInfer: PromptApiInferPayload | null;
+  } {
+    const { remaining, nextAppend, nextAppendKey } = this.pickNextQueuedAppend(
+      mergedBase.pendingAppends ?? [],
+      mergedBase.lastAppendKey ?? null,
+    );
+    let queueUpdates: Partial<PromptApiBody> = {};
+    let nextStream: PromptApiStreamPayload | null = null;
+    let nextInfer: PromptApiInferPayload | null = null;
+
+    if (nextAppend && nextAppendKey) {
+      queueUpdates = {
+        isAppendingActive: true,
+        lastAppendKey: nextAppendKey,
+        pendingAppends: remaining,
+      };
+    } else if (mergedBase.pendingStreamPayload) {
+      nextStream = mergedBase.pendingStreamPayload;
+      queueUpdates = {
+        pendingAppends: remaining,
+        isStreamingActive: true,
+        pendingStreamPayload: null,
+      };
+    } else {
+      const fallback = this.resolveIdleInferOrTrimUpdates(mergedBase, remaining);
+      queueUpdates = fallback.queueUpdates;
+      nextInfer = fallback.nextInfer;
+    }
+
+    return { queueUpdates, nextAppend, nextStream, nextInfer };
+  }
+
+  private pickNextQueuedAppend(
+    pendingAppends: readonly PromptApiAppendPayload[],
+    lastAppendKey: string | null,
+  ): {
+    remaining: PromptApiAppendPayload[];
+    nextAppend: PromptApiAppendPayload | null;
+    nextAppendKey: string | null;
+  } {
+    const remaining = [...pendingAppends];
+    let nextAppend: PromptApiAppendPayload | null = null;
+    let nextAppendKey: string | null = null;
+
+    while (remaining.length > 0 && !nextAppend) {
+      const candidate = remaining.shift()!;
+      const candidateKey = candidate.resetDraftClone
+        ? `draft-reset:${Date.now()}:${candidate.role ?? 'user'}:${candidate.content}`
+        : `${candidate.useFreshClone ? 'draft' : 'active'}:${candidate.role ?? 'user'}:${candidate.content}`;
+      if (!candidate.resetDraftClone && candidateKey === lastAppendKey) {
+        console.log('[OffscreenPromptApi] 🧹 Descartando append duplicado en cola');
+      } else {
+        nextAppend = candidate;
+        nextAppendKey = candidateKey;
+      }
+    }
+
+    return { remaining, nextAppend, nextAppendKey };
+  }
+
+  private resolveIdleInferOrTrimUpdates(
+    mergedBase: PromptApiBody,
+    remaining: PromptApiAppendPayload[],
+  ): {
+    queueUpdates: Partial<PromptApiBody>;
+    nextInfer: PromptApiInferPayload | null;
+  } {
+    let queueUpdates: Partial<PromptApiBody> = {};
+    let nextInfer: PromptApiInferPayload | null = null;
+
+    if (mergedBase.pendingInferPayload) {
+      nextInfer = mergedBase.pendingInferPayload;
+      queueUpdates = {
+        pendingAppends: remaining,
+        isInferringActive: true,
+        pendingInferPayload: null,
+      };
+    } else if (remaining.length !== (mergedBase.pendingAppends ?? []).length) {
+      queueUpdates = { pendingAppends: remaining };
+    }
+
+    return { queueUpdates, nextInfer };
   }
 
   private applyQueueTransition(basePatch: Partial<PromptApiBody>): void {
@@ -342,38 +396,41 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       this.resolveQueueTransition(basePatch);
     OffscreenPromptApi.latestQueueState.set(this, this.extractQueueSnapshot(nextState));
     this.updateDisposition(patch);
-    if (nextAppend) {
-      void this.executePromptAppend(nextAppend);
-    } else if (nextStream) {
-      void this.executePromptStream(nextStream);
-    } else if (nextInfer) {
-      void this.executePromptInfer(nextInfer);
+    const dispatchNext = nextAppend
+      ? () => this.executePromptAppend(nextAppend)
+      : nextStream
+        ? () => this.executePromptStream(nextStream)
+        : nextInfer
+          ? () => this.executePromptInfer(nextInfer)
+          : null;
+    if (dispatchNext) {
+      void dispatchNext();
     }
   }
 
   private enqueueAppendRequest(payload: PromptApiAppendPayload): void {
     const cleanContent = sanitizeConversationalUrls(payload.content ?? '').trim();
     if (cleanContent) {
-      const normalizedPayload: PromptApiAppendPayload = {
-        ...payload,
-        content: cleanContent,
-      };
-      const existing = this.getEffectiveQueueState().pendingAppends ?? [];
-      const lastQueued = existing[existing.length - 1];
-      const isDuplicateOfTail = Boolean(
-        !normalizedPayload.resetDraftClone &&
-          lastQueued &&
-          Boolean(lastQueued.useFreshClone) === Boolean(normalizedPayload.useFreshClone) &&
-          (lastQueued.role ?? 'user') === (normalizedPayload.role ?? 'user') &&
-          lastQueued.content === normalizedPayload.content,
-      );
-      if (isDuplicateOfTail) {
-        console.log('[OffscreenPromptApi] 🧹 Descartando append duplicado consecutivo en cola');
-      } else {
-        this.applyQueueTransition({
-          pendingAppends: [...existing, normalizedPayload],
-        });
-      }
+      this.enqueueNormalizedAppend({ ...payload, content: cleanContent });
+    }
+  }
+
+  private enqueueNormalizedAppend(normalizedPayload: PromptApiAppendPayload): void {
+    const existing = this.getEffectiveQueueState().pendingAppends ?? [];
+    const lastQueued = existing[existing.length - 1];
+    const isDuplicateOfTail = Boolean(
+      !normalizedPayload.resetDraftClone &&
+        lastQueued &&
+        Boolean(lastQueued.useFreshClone) === Boolean(normalizedPayload.useFreshClone) &&
+        (lastQueued.role ?? 'user') === (normalizedPayload.role ?? 'user') &&
+        lastQueued.content === normalizedPayload.content,
+    );
+    if (isDuplicateOfTail) {
+      console.log('[OffscreenPromptApi] 🧹 Descartando append duplicado consecutivo en cola');
+    } else {
+      this.applyQueueTransition({
+        pendingAppends: [...existing, normalizedPayload],
+      });
     }
   }
 
@@ -398,17 +455,21 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     if (usesEphemeralSession) {
       void this.executePromptInfer(payload);
     } else {
-      if (this.body?.activeAbortController) {
-        try {
-          this.body.activeAbortController.abort();
-        } catch {
-          // Ignore abort errors on already-settled controller
-        }
-      }
-      this.applyQueueTransition({
-        pendingInferPayload: payload,
-      });
+      this.abortActiveAndQueueInfer(payload);
     }
+  }
+
+  private abortActiveAndQueueInfer(payload: PromptApiInferPayload): void {
+    if (this.body?.activeAbortController) {
+      try {
+        this.body.activeAbortController.abort();
+      } catch {
+        // Ignore abort errors on already-settled controller
+      }
+    }
+    this.applyQueueTransition({
+      pendingInferPayload: payload,
+    });
   }
 
   private notifyStreamIdle(): void {
@@ -747,31 +808,45 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     }
 
     if (normalizedSeeds.length > 0 && typeof sessionInstance?.append === 'function') {
+      await this.appendSeedBatchWithFallback(sessionInstance, normalizedSeeds);
+    }
+  }
+
+  private async appendSeedBatchWithFallback(
+    sessionInstance: any,
+    normalizedSeeds: Array<{ role: 'user' | 'assistant'; content: string }>,
+  ): Promise<void> {
+    try {
+      await sessionInstance.append(normalizedSeeds);
+    } catch (batchErr: any) {
+      if (batchErr?.name === 'InvalidStateError') {
+        throw batchErr;
+      }
+      for (const msg of normalizedSeeds) {
+        await this.appendSingleSeedWithFallback(sessionInstance, msg);
+      }
+    }
+  }
+
+  private async appendSingleSeedWithFallback(
+    sessionInstance: any,
+    msg: { role: 'user' | 'assistant'; content: string },
+  ): Promise<void> {
+    try {
+      await sessionInstance.append([msg]);
+    } catch (singleErr: any) {
+      if (singleErr?.name === 'InvalidStateError') {
+        throw singleErr;
+      }
       try {
-        await sessionInstance.append(normalizedSeeds);
-      } catch (batchErr: any) {
-        if (batchErr?.name === 'InvalidStateError') {
-          throw batchErr;
+        await sessionInstance.append(msg);
+      } catch (finalErr: any) {
+        if (finalErr?.name === 'InvalidStateError') {
+          throw finalErr;
         }
-        for (const msg of normalizedSeeds) {
-          try {
-            await sessionInstance.append([msg]);
-          } catch (singleErr: any) {
-            if (singleErr?.name === 'InvalidStateError') {
-              throw singleErr;
-            }
-            try {
-              await sessionInstance.append(msg);
-            } catch (finalErr: any) {
-              if (finalErr?.name === 'InvalidStateError') {
-                throw finalErr;
-              }
-              console.warn(
-                `[OffscreenPromptApi] ⚠️ No se pudo hidratar seedPrompt (${finalErr?.name ?? singleErr?.name ?? 'DOMException'}: ${finalErr?.message ?? singleErr?.message ?? 'append failed'})`,
-              );
-            }
-          }
-        }
+        console.warn(
+          `[OffscreenPromptApi] ⚠️ No se pudo hidratar seedPrompt (${finalErr?.name ?? singleErr?.name ?? 'DOMException'}: ${finalErr?.message ?? singleErr?.message ?? 'append failed'})`,
+        );
       }
     }
   }
@@ -801,177 +876,33 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       !payload.resetBase &&
       (!payload.systemInstruction || this.body?.systemInstruction === payload.systemInstruction);
 
-    let clonedFromBaseOk = false;
-    if (canCloneFromBase) {
-      const prevActive = this.body?.activeSession;
-      const base = this.body!.baseSession;
-
-      console.log('[OffscreenPromptApi] 🧬 Clonando sesión limpia desde baseSession inmaculada...');
-      try {
-        const clonedSession = await base.clone();
-        await this.appendSeedPromptsToSession(clonedSession, payload.seedPrompts);
-        this.attachQuotaListener(clonedSession);
-
-        if (prevActive && prevActive !== base) {
-          try {
-            prevActive.destroy?.();
-          } catch {
-            // Ignorar error al destruir sesión activa previa
-          }
-        }
-
-        const sessionCreatedRes: PromptApiSessionCreatedResult | undefined = emitSignals
-          ? {
-              created: true,
-              timestamp: Date.now(),
-              requestId: payload.requestId,
-            }
-          : undefined;
-
-        this.updateDisposition({
-          activeSession: clonedSession,
-          lastSeedPrompts: payload.seedPrompts ?? [],
-          lastAppendKey: null,
-          lastQuotaResult: undefined,
-          ...(sessionCreatedRes
-            ? {
-                lastSessionCreatedResult: sessionCreatedRes,
-                sessionCreatedEventId: (this.body?.sessionCreatedEventId ?? 0) + 1,
-              }
-            : {}),
-        });
-        clonedFromBaseOk = true;
-      } catch (cloneErr) {
-        console.warn(
-          '[OffscreenPromptApi] ⚠️ baseSession destruida al intentar clonar; se recreará desde cero:',
-          cloneErr,
-        );
-        this.updateDisposition({
-          activeSession: null,
-          baseSession: null,
-        });
-      }
-    }
+    const clonedFromBaseOk = canCloneFromBase
+      ? await this.tryCloneSessionFromBase(payload, emitSignals)
+      : false;
 
     if (canReuseSession) {
-      console.log(
-        '[OffscreenPromptApi] ℹ️ Sesión ya activa en LanguageModel con directivas compatibles. Reutilizando instancia existente sin recrear.',
-      );
-      if (emitSignals) {
-        const res: PromptApiSessionCreatedResult = {
-          created: true,
-          timestamp: Date.now(),
-          requestId: payload.requestId,
-        };
-        this.updateDisposition({
-          lastSessionCreatedResult: res,
-          sessionCreatedEventId: (this.body?.sessionCreatedEventId ?? 0) + 1,
-        });
-      }
+      this.reuseActiveSession(payload, emitSignals);
     } else if (!clonedFromBaseOk) {
-      const prevActive = this.body?.activeSession;
-      const prevBase = this.body?.baseSession;
-      const prevDraft = this.body?.draftCloneSession;
-      this.updateDisposition({
-        activeSession: null,
-        baseSession: null,
-        draftCloneSession: null,
-        draftCloneEpoch: (this.body?.draftCloneEpoch ?? 0) + 1,
-      });
-      this.destroySessionInstance(prevDraft);
-      if (prevActive) {
-        try {
-          prevActive.destroy?.();
-        } catch {
-          // Ignorar error al destruir sesión previa
-        }
-      }
-      if (prevBase && prevBase !== prevActive) {
-        try {
-          prevBase.destroy?.();
-        } catch {
-          // Ignorar error al destruir baseSession previa
-        }
-      }
+      await this.recreateBaseAndActiveSession(payload, targetLang, incomingSignature, emitSignals);
+    }
+  }
 
-      const lmApi = this.getLanguageModelApi();
-      if (!lmApi?.create) {
-        throw new Error('Chrome Built-in AI LanguageModel no está disponible en este entorno');
-      }
+  private async tryCloneSessionFromBase(
+    payload: PromptApiCreateSessionPayload,
+    emitSignals: boolean,
+  ): Promise<boolean> {
+    let clonedFromBaseOk = false;
+    const prevActive = this.body?.activeSession;
+    const base = this.body!.baseSession;
 
-      const baseOptions = {
-        expectedInputs: [{ type: 'text', languages: [targetLang] }],
-        expectedOutputs: [{ type: 'text', languages: [targetLang] }],
-        temperature: payload.temperature ?? 0.62,
-        topK: payload.topK ?? 30,
-      };
+    console.log('[OffscreenPromptApi] 🧬 Clonando sesión limpia desde baseSession inmaculada...');
+    try {
+      const clonedSession = await base.clone();
+      await this.appendSeedPromptsToSession(clonedSession, payload.seedPrompts);
+      this.attachQuotaListener(clonedSession);
 
-      const fewShotTurns = (payload.initialPrompts ?? []).filter((m) => m.role !== 'system');
-      const systemTurns = payload.systemInstruction
-        ? [{ role: 'system' as const, content: payload.systemInstruction }]
-        : [];
-      const combinedInitialPrompts = [...systemTurns, ...fewShotTurns];
-
-      console.log('[OffscreenPromptApi] 🏗️ Creando sesión de LanguageModel coordinada por LLM:', {
-        language: targetLang,
-        temperature: baseOptions.temperature,
-        topK: baseOptions.topK,
-        fewShotCount: fewShotTurns.length,
-        hasSystemInstruction: systemTurns.length > 0,
-      });
-
-      let baseSession: any;
-      if (combinedInitialPrompts.length > 0) {
-        try {
-          baseSession = await lmApi.create({
-            ...baseOptions,
-            initialPrompts: combinedInitialPrompts,
-          });
-        } catch {
-          try {
-            baseSession = await lmApi.create({
-              ...baseOptions,
-              systemPrompt: payload.systemInstruction,
-              ...(fewShotTurns.length > 0 ? { initialPrompts: fewShotTurns } : {}),
-            });
-          } catch {
-            baseSession = await lmApi.create({
-              ...baseOptions,
-              systemPrompt: payload.systemInstruction,
-            });
-          }
-        }
-      } else {
-        baseSession = await lmApi.create(baseOptions);
-      }
-
-      const sessionInstance =
-        typeof baseSession.clone === 'function' ? await baseSession.clone() : baseSession;
-      await this.appendSeedPromptsToSession(sessionInstance, payload.seedPrompts);
-      this.attachQuotaListener(sessionInstance);
-
-      const hasSeedHydration = (payload.seedPrompts?.length ?? 0) > 0;
-      if (emitSignals && !hasSeedHydration) {
-        try {
-          console.log('[OffscreenPromptApi] 🔥 Calentando sesión de LanguageModel sobre clon efímero...');
-          if (typeof baseSession.clone === 'function') {
-            const warmClone = await baseSession.clone();
-            try {
-              if (typeof warmClone.append === 'function') {
-                await warmClone.append([{ role: 'user', content: 'Hola' }]);
-              }
-            } finally {
-              try {
-                warmClone.destroy?.();
-              } catch {
-                // Ignorar error al destruir clon de warmup
-              }
-            }
-          }
-          console.log('[OffscreenPromptApi] ⚡ Sesión calentada con historial inmaculado');
-        } catch (warmupErr) {
-          console.warn('[OffscreenPromptApi] Advertencia en warmup de sesión:', warmupErr);
-        }
+      if (prevActive && prevActive !== base) {
+        this.destroySessionInstance(prevActive);
       }
 
       const sessionCreatedRes: PromptApiSessionCreatedResult | undefined = emitSignals
@@ -983,12 +914,9 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
         : undefined;
 
       this.updateDisposition({
-        activeSession: sessionInstance,
-        baseSession,
-        systemInstruction: payload.systemInstruction,
-        initialPromptsSignature: incomingSignature,
+        activeSession: clonedSession,
         lastSeedPrompts: payload.seedPrompts ?? [],
-        sessionLanguage: targetLang,
+        lastAppendKey: null,
         lastQuotaResult: undefined,
         ...(sessionCreatedRes
           ? {
@@ -997,6 +925,193 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
             }
           : {}),
       });
+      clonedFromBaseOk = true;
+    } catch (cloneErr) {
+      console.warn(
+        '[OffscreenPromptApi] ⚠️ baseSession destruida al intentar clonar; se recreará desde cero:',
+        cloneErr,
+      );
+      this.updateDisposition({
+        activeSession: null,
+        baseSession: null,
+      });
+    }
+    return clonedFromBaseOk;
+  }
+
+  private reuseActiveSession(
+    payload: PromptApiCreateSessionPayload,
+    emitSignals: boolean,
+  ): void {
+    console.log(
+      '[OffscreenPromptApi] ℹ️ Sesión ya activa en LanguageModel con directivas compatibles. Reutilizando instancia existente sin recrear.',
+    );
+    if (emitSignals) {
+      const res: PromptApiSessionCreatedResult = {
+        created: true,
+        timestamp: Date.now(),
+        requestId: payload.requestId,
+      };
+      this.updateDisposition({
+        lastSessionCreatedResult: res,
+        sessionCreatedEventId: (this.body?.sessionCreatedEventId ?? 0) + 1,
+      });
+    }
+  }
+
+  private async recreateBaseAndActiveSession(
+    payload: PromptApiCreateSessionPayload,
+    targetLang: string,
+    incomingSignature: string | undefined,
+    emitSignals: boolean,
+  ): Promise<void> {
+    const prevActive = this.body?.activeSession;
+    const prevBase = this.body?.baseSession;
+    const prevDraft = this.body?.draftCloneSession;
+    this.updateDisposition({
+      activeSession: null,
+      baseSession: null,
+      draftCloneSession: null,
+      draftCloneEpoch: (this.body?.draftCloneEpoch ?? 0) + 1,
+    });
+    this.destroySessionInstance(prevDraft);
+    this.destroySessionInstance(prevActive);
+    if (prevBase && prevBase !== prevActive) {
+      this.destroySessionInstance(prevBase);
+    }
+
+    const lmApi = this.getLanguageModelApi();
+    if (!lmApi?.create) {
+      throw new Error('Chrome Built-in AI LanguageModel no está disponible en este entorno');
+    }
+
+    const baseOptions = {
+      expectedInputs: [{ type: 'text', languages: [targetLang] }],
+      expectedOutputs: [{ type: 'text', languages: [targetLang] }],
+      temperature: payload.temperature ?? 0.62,
+      topK: payload.topK ?? 30,
+    };
+
+    const fewShotTurns = (payload.initialPrompts ?? []).filter((m) => m.role !== 'system');
+    const systemTurns = payload.systemInstruction
+      ? [{ role: 'system' as const, content: payload.systemInstruction }]
+      : [];
+
+    console.log('[OffscreenPromptApi] 🏗️ Creando sesión de LanguageModel coordinada por LLM:', {
+      language: targetLang,
+      temperature: baseOptions.temperature,
+      topK: baseOptions.topK,
+      fewShotCount: fewShotTurns.length,
+      hasSystemInstruction: systemTurns.length > 0,
+    });
+
+    const baseSession = await this.createBaseModelSession(
+      lmApi,
+      baseOptions,
+      payload.systemInstruction,
+      fewShotTurns,
+      [...systemTurns, ...fewShotTurns],
+    );
+
+    const sessionInstance =
+      typeof baseSession.clone === 'function' ? await baseSession.clone() : baseSession;
+    await this.appendSeedPromptsToSession(sessionInstance, payload.seedPrompts);
+    this.attachQuotaListener(sessionInstance);
+
+    const hasSeedHydration = (payload.seedPrompts?.length ?? 0) > 0;
+    if (emitSignals && !hasSeedHydration) {
+      await this.warmupClonedBaseSessionIfNeeded(baseSession);
+    }
+
+    const sessionCreatedRes: PromptApiSessionCreatedResult | undefined = emitSignals
+      ? {
+          created: true,
+          timestamp: Date.now(),
+          requestId: payload.requestId,
+        }
+      : undefined;
+
+    this.updateDisposition({
+      activeSession: sessionInstance,
+      baseSession,
+      systemInstruction: payload.systemInstruction,
+      initialPromptsSignature: incomingSignature,
+      lastSeedPrompts: payload.seedPrompts ?? [],
+      sessionLanguage: targetLang,
+      lastQuotaResult: undefined,
+      ...(sessionCreatedRes
+        ? {
+            lastSessionCreatedResult: sessionCreatedRes,
+            sessionCreatedEventId: (this.body?.sessionCreatedEventId ?? 0) + 1,
+          }
+        : {}),
+    });
+  }
+
+  private async createBaseModelSession(
+    lmApi: any,
+    baseOptions: Record<string, unknown>,
+    systemInstruction: string | undefined,
+    fewShotTurns: PromptApiInitialMessage[],
+    combinedInitialPrompts: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+  ): Promise<any> {
+    let baseSession: any;
+    if (combinedInitialPrompts.length > 0) {
+      try {
+        baseSession = await lmApi.create({
+          ...baseOptions,
+          initialPrompts: combinedInitialPrompts,
+        });
+      } catch {
+        baseSession = await this.createBaseSessionWithSystemPromptFallback(
+          lmApi,
+          baseOptions,
+          systemInstruction,
+          fewShotTurns,
+        );
+      }
+    } else {
+      baseSession = await lmApi.create(baseOptions);
+    }
+    return baseSession;
+  }
+
+  private async createBaseSessionWithSystemPromptFallback(
+    lmApi: any,
+    baseOptions: Record<string, unknown>,
+    systemInstruction: string | undefined,
+    fewShotTurns: PromptApiInitialMessage[],
+  ): Promise<any> {
+    let baseSession: any;
+    try {
+      baseSession = await lmApi.create({
+        ...baseOptions,
+        systemPrompt: systemInstruction,
+        ...(fewShotTurns.length > 0 ? { initialPrompts: fewShotTurns } : {}),
+      });
+    } catch {
+      baseSession = await lmApi.create({
+        ...baseOptions,
+        systemPrompt: systemInstruction,
+      });
+    }
+    return baseSession;
+  }
+
+  private async warmupClonedBaseSessionIfNeeded(baseSession: any): Promise<void> {
+    try {
+      console.log('[OffscreenPromptApi] 🔥 Calentando sesión de LanguageModel sobre clon efímero...');
+      if (typeof baseSession.clone === 'function') {
+        const warmClone = await baseSession.clone();
+        try {
+          await warmClone.append?.([{ role: 'user', content: 'Hola' }]);
+        } finally {
+          this.destroySessionInstance(warmClone);
+        }
+      }
+      console.log('[OffscreenPromptApi] ⚡ Sesión calentada con historial inmaculado');
+    } catch (warmupErr) {
+      console.warn('[OffscreenPromptApi] Advertencia en warmup de sesión:', warmupErr);
     }
   }
 
@@ -1017,46 +1132,58 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     emitSignals: boolean,
   ): Promise<void> {
     const createKey = this.buildCreateKey(payload);
+    const waitedMatching = await this.waitForExistingCreateSession(createKey);
+
+    if (!waitedMatching || !this.body?.activeSession) {
+      await this.launchTrackedCreateSession(payload, createKey, emitSignals, waitedMatching);
+    }
+  }
+
+  private async waitForExistingCreateSession(createKey: string): Promise<boolean> {
     const existing = OffscreenPromptApi.inFlightCreateSessions.get(this);
     let waitedMatching = false;
 
-    if (existing) {
-      if (existing.key === createKey) {
-        console.log(
-          '[OffscreenPromptApi] ⏳ Sesión ya creándose en vuelo con las mismas directivas. Reutilizando promesa...',
-        );
-        await existing.promise;
-        waitedMatching = true;
-      } else {
-        console.log(
-          '[OffscreenPromptApi] ⏳ Esperando a que finalice creación de sesión en curso antes de recrear...',
-        );
-        await existing.promise.catch(() => {});
-      }
+    if (existing && existing.key === createKey) {
+      console.log(
+        '[OffscreenPromptApi] ⏳ Sesión ya creándose en vuelo con las mismas directivas. Reutilizando promesa...',
+      );
+      await existing.promise;
+      waitedMatching = true;
+    } else if (existing) {
+      console.log(
+        '[OffscreenPromptApi] ⏳ Esperando a que finalice creación de sesión en curso antes de recrear...',
+      );
+      await existing.promise.catch(() => {});
     }
+    return waitedMatching;
+  }
 
+  private async launchTrackedCreateSession(
+    payload: PromptApiCreateSessionPayload,
+    createKey: string,
+    emitSignals: boolean,
+    waitedMatching: boolean,
+  ): Promise<void> {
+    const concurrent = OffscreenPromptApi.inFlightCreateSessions.get(this);
+    if (concurrent) {
+      await concurrent.promise.catch(() => {});
+    }
     if (!waitedMatching || !this.body?.activeSession) {
-      const concurrent = OffscreenPromptApi.inFlightCreateSessions.get(this);
-      if (concurrent) {
-        await concurrent.promise.catch(() => {});
-      }
-      if (!waitedMatching || !this.body?.activeSession) {
-        this.applyQueueTransition({ isCreatingSession: true });
-        const createPromise = this.createSession(payload, emitSignals).finally(() => {
-          this.applyQueueTransition({
-            isCreatingSession: false,
-          });
-          const current = OffscreenPromptApi.inFlightCreateSessions.get(this);
-          if (current?.promise === createPromise) {
-            OffscreenPromptApi.inFlightCreateSessions.delete(this);
-          }
+      this.applyQueueTransition({ isCreatingSession: true });
+      const createPromise = this.createSession(payload, emitSignals).finally(() => {
+        this.applyQueueTransition({
+          isCreatingSession: false,
         });
-        OffscreenPromptApi.inFlightCreateSessions.set(this, {
-          key: createKey,
-          promise: createPromise,
-        });
-        await createPromise;
-      }
+        const current = OffscreenPromptApi.inFlightCreateSessions.get(this);
+        if (current?.promise === createPromise) {
+          OffscreenPromptApi.inFlightCreateSessions.delete(this);
+        }
+      });
+      OffscreenPromptApi.inFlightCreateSessions.set(this, {
+        key: createKey,
+        promise: createPromise,
+      });
+      await createPromise;
     }
   }
 
@@ -1111,9 +1238,9 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     };
     if (payload.responseConstraint) {
       options.responseConstraint = payload.responseConstraint;
-      if (payload.omitResponseConstraintInput !== undefined) {
-        options.omitResponseConstraintInput = payload.omitResponseConstraintInput;
-      }
+    }
+    if (payload.responseConstraint && payload.omitResponseConstraintInput !== undefined) {
+      options.omitResponseConstraintInput = payload.omitResponseConstraintInput;
     }
     return options;
   }
@@ -1174,111 +1301,150 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       abortController = this.abortPreviousController();
       this.updateDisposition({ activeAbortController: abortController });
 
-      let cloneMs = 0;
-      const isMultimodalImage = Boolean(payload.imageDataUrl);
-      if (isMultimodalImage) {
-        const lmApi = this.getLanguageModelApi();
-        if (!lmApi?.create) {
-          throw new Error('Chrome Built-in AI LanguageModel no está disponible para visión');
-        }
-        const targetLang = (payload.language ?? this.body?.sessionLanguage ?? 'es')
-          .split('-')[0]
-          .toLowerCase();
-        const createStart = performance.now();
-        inferSession = await lmApi.create({
-          expectedInputs: [{ type: 'text', languages: [targetLang] }, { type: 'image' }],
-          expectedOutputs: [{ type: 'text', languages: [targetLang] }],
-          temperature: payload.temperature ?? 0.2,
-          topK: payload.topK ?? 10,
-          ...(payload.systemInstruction
-            ? { initialPrompts: [{ role: 'system', content: payload.systemInstruction }] }
-            : {}),
-        });
-        cloneMs = performance.now() - createStart;
-        ephemeralClone = true;
-      } else if (payload.useFreshClone && typeof this.body?.baseSession?.clone === 'function') {
-        console.log('[OffscreenPromptApi] 🧬 Clonando sesión efímera desde baseSession para inferencia puntual...');
-        const cloneStart = performance.now();
-        inferSession = await this.body.baseSession.clone();
-        cloneMs = performance.now() - cloneStart;
-        ephemeralClone = true;
-      } else {
-        this.assertActiveSession();
-        inferSession = this.body!.activeSession;
-      }
+      const resolved = await this.resolveInferSession(payload);
+      inferSession = resolved.session;
+      ephemeralClone = resolved.ephemeralClone;
 
-      const options: Record<string, unknown> = {
-        signal: abortController.signal,
-      };
-      if (payload.responseConstraint) {
-        options.responseConstraint = payload.responseConstraint;
-        if (payload.omitResponseConstraintInput !== undefined) {
-          options.omitResponseConstraintInput = payload.omitResponseConstraintInput;
-        }
-      }
-
+      const options = this.buildInferOptions(payload, abortController.signal);
       const promptStart = performance.now();
-      let responseText: string;
-      if (isMultimodalImage && payload.imageDataUrl) {
-        const imageBlob = await (await fetch(payload.imageDataUrl)).blob();
-        responseText = await inferSession.prompt(
-          [
-            {
-              role: 'user',
-              content: [
-                { type: 'text', value: payload.prompt },
-                { type: 'image', value: imageBlob },
-              ],
-            },
-          ],
-          options,
-        );
-      } else {
-        responseText = await inferSession.prompt(payload.prompt, options);
-      }
+      const responseText = await this.runInferPromptCall(inferSession, payload, options);
       const promptMs = performance.now() - promptStart;
 
       console.log(
-        `[OffscreenPromptApi] ⏱️ Métricas inferencia puntual: cloneMs=${cloneMs.toFixed(1)}ms | promptMs=${promptMs.toFixed(1)}ms | totalMs=${(cloneMs + promptMs).toFixed(1)}ms | chars=${responseText.length} | text=${responseText.replace(/\s+/g, ' ').slice(0, 160)}`,
+        `[OffscreenPromptApi] ⏱️ Métricas inferencia puntual: cloneMs=${resolved.cloneMs.toFixed(1)}ms | promptMs=${promptMs.toFixed(1)}ms | totalMs=${(resolved.cloneMs + promptMs).toFixed(1)}ms | chars=${responseText.length} | text=${responseText.replace(/\s+/g, ' ').slice(0, 160)}`,
       );
 
-      const inferredRes: PromptApiInferredResult = {
-        text: responseText,
-        requestId: payload.requestId,
-      };
       this.publishLocalHybridStatus();
-
       this.updateDisposition({
-        lastInferredResult: inferredRes,
+        lastInferredResult: { text: responseText, requestId: payload.requestId },
         inferredEventId: (this.body?.inferredEventId ?? 0) + 1,
       });
     } catch (err: any) {
-      if (err?.name === 'AbortError' || abortController?.signal?.aborted) {
-        console.log('[OffscreenPromptApi] ⏹️ Inferencia puntual abortada intencionadamente.');
-      } else {
-        this.publishError({
-          operation: 'infer',
-          message: err?.message ?? 'Error ejecutando inferencia en Prompt API',
-          code: 'INFER_FAILED',
-          requestId: payload.requestId,
-        });
-      }
+      this.handleInferError(err, payload.requestId, abortController?.signal);
     } finally {
-      if (ephemeralClone && inferSession) {
-        try {
-          inferSession.destroy?.();
-        } catch {
-          // Ignorar error al destruir clon efímero
-        }
-      }
-      if (this.body?.activeAbortController === abortController) {
-        this.updateDisposition({ activeAbortController: null });
-      }
-      if (!ephemeralClone && this.body?.isInferringActive) {
-        this.applyQueueTransition({
-          isInferringActive: false,
-        });
-      }
+      this.cleanupInferSession(ephemeralClone, inferSession, abortController);
+    }
+  }
+
+  private async resolveInferSession(
+    payload: PromptApiInferPayload,
+  ): Promise<{ session: any; ephemeralClone: boolean; cloneMs: number }> {
+    let resolved: { session: any; ephemeralClone: boolean; cloneMs: number };
+
+    if (payload.imageDataUrl) {
+      resolved = await this.createMultimodalVisionSession(payload);
+    } else if (payload.useFreshClone && typeof this.body?.baseSession?.clone === 'function') {
+      console.log('[OffscreenPromptApi] 🧬 Clonando sesión efímera desde baseSession para inferencia puntual...');
+      const cloneStart = performance.now();
+      const session = await this.body.baseSession.clone();
+      resolved = { session, ephemeralClone: true, cloneMs: performance.now() - cloneStart };
+    } else {
+      this.assertActiveSession();
+      resolved = { session: this.body!.activeSession, ephemeralClone: false, cloneMs: 0 };
+    }
+
+    return resolved;
+  }
+
+  private async createMultimodalVisionSession(
+    payload: PromptApiInferPayload,
+  ): Promise<{ session: any; ephemeralClone: boolean; cloneMs: number }> {
+    const lmApi = this.getLanguageModelApi();
+    if (!lmApi?.create) {
+      throw new Error('Chrome Built-in AI LanguageModel no está disponible para visión');
+    }
+    const targetLang = (payload.language ?? this.body?.sessionLanguage ?? 'es')
+      .split('-')[0]
+      .toLowerCase();
+    const createStart = performance.now();
+    const session = await lmApi.create({
+      expectedInputs: [{ type: 'text', languages: [targetLang] }, { type: 'image' }],
+      expectedOutputs: [{ type: 'text', languages: [targetLang] }],
+      temperature: payload.temperature ?? 0.2,
+      topK: payload.topK ?? 10,
+      ...(payload.systemInstruction
+        ? { initialPrompts: [{ role: 'system', content: payload.systemInstruction }] }
+        : {}),
+    });
+    return {
+      session,
+      ephemeralClone: true,
+      cloneMs: performance.now() - createStart,
+    };
+  }
+
+  private buildInferOptions(
+    payload: PromptApiInferPayload,
+    signal: AbortSignal,
+  ): Record<string, unknown> {
+    const options: Record<string, unknown> = { signal };
+    if (payload.responseConstraint) {
+      options.responseConstraint = payload.responseConstraint;
+    }
+    if (payload.responseConstraint && payload.omitResponseConstraintInput !== undefined) {
+      options.omitResponseConstraintInput = payload.omitResponseConstraintInput;
+    }
+    return options;
+  }
+
+  private async runInferPromptCall(
+    inferSession: any,
+    payload: PromptApiInferPayload,
+    options: Record<string, unknown>,
+  ): Promise<string> {
+    let responseText: string;
+    if (payload.imageDataUrl) {
+      const imageBlob = await (await fetch(payload.imageDataUrl)).blob();
+      responseText = await inferSession.prompt(
+        [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', value: payload.prompt },
+              { type: 'image', value: imageBlob },
+            ],
+          },
+        ],
+        options,
+      );
+    } else {
+      responseText = await inferSession.prompt(payload.prompt, options);
+    }
+    return responseText;
+  }
+
+  private handleInferError(
+    err: any,
+    requestId?: string,
+    abortSignal?: AbortSignal,
+  ): void {
+    if (err?.name === 'AbortError' || abortSignal?.aborted) {
+      console.log('[OffscreenPromptApi] ⏹️ Inferencia puntual abortada intencionadamente.');
+    } else {
+      this.publishError({
+        operation: 'infer',
+        message: err?.message ?? 'Error ejecutando inferencia en Prompt API',
+        code: 'INFER_FAILED',
+        requestId,
+      });
+    }
+  }
+
+  private cleanupInferSession(
+    ephemeralClone: boolean,
+    inferSession: any,
+    abortController: AbortController | null,
+  ): void {
+    if (ephemeralClone && inferSession) {
+      this.destroySessionInstance(inferSession);
+    }
+    if (this.body?.activeAbortController === abortController) {
+      this.updateDisposition({ activeAbortController: null });
+    }
+    if (!ephemeralClone && this.body?.isInferringActive) {
+      this.applyQueueTransition({
+        isInferringActive: false,
+      });
     }
   }
 
@@ -1286,70 +1452,97 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     const cleanContent = sanitizeConversationalUrls(payload.content).trim() || payload.content;
     try {
       if (payload.useFreshClone) {
-        if (typeof this.body?.baseSession?.clone === 'function') {
-          const startEpoch = this.body?.draftCloneEpoch ?? 0;
-          let draftSession = this.body?.draftCloneSession;
-          if (payload.resetDraftClone && draftSession) {
-            this.destroySessionInstance(draftSession);
-            draftSession = null;
-            this.updateDisposition({ draftCloneSession: null });
-          }
-          if (!draftSession) {
-            console.log(
-              '[OffscreenPromptApi] 🧬 Clonando draftCloneSession desde baseSession para append incremental...',
-            );
-            const clonedDraft = await this.body.baseSession.clone();
-            if ((this.body?.draftCloneEpoch ?? 0) !== startEpoch) {
-              this.destroySessionInstance(clonedDraft);
-              draftSession = null;
-            } else {
-              draftSession = clonedDraft;
-              this.updateDisposition({ draftCloneSession: draftSession });
-            }
-          }
-          if (draftSession && typeof draftSession.append === 'function') {
-            console.log('[OffscreenPromptApi] ➕ draftCloneSession.append con contenido:', cleanContent);
-            try {
-              await draftSession.append([{ role: payload.role ?? 'user', content: cleanContent }]);
-            } catch {
-              await draftSession.append({ role: payload.role ?? 'user', content: cleanContent });
-            }
-          }
-        }
+        await this.executeDraftCloneAppend(payload, cleanContent);
       } else {
-        this.assertActiveSession();
-
-        console.log('[OffscreenPromptApi] ➕ session.append con contenido:', cleanContent);
-        if (typeof this.body?.activeSession?.append === 'function') {
-          try {
-            await this.body.activeSession.append([
-              { role: payload.role ?? 'user', content: cleanContent },
-            ]);
-          } catch {
-            await this.body.activeSession.append({
-              role: payload.role ?? 'user',
-              content: cleanContent,
-            });
-          }
-          this.emitQuotaSnapshot(false);
-        }
+        await this.executeActiveSessionAppend(payload, cleanContent);
       }
     } catch (err: any) {
-      if (payload.useFreshClone) {
-        console.warn('[OffscreenPromptApi] ⚠️ Error ejecutando append en draftCloneSession; descartando clon borrador:', err);
-        this.destroySessionInstance(this.body?.draftCloneSession);
-        this.updateDisposition({ draftCloneSession: null });
-      } else {
-        console.warn('[OffscreenPromptApi] Error ejecutando append en session:', err);
-        this.publishError({
-          operation: 'append',
-          message: err?.message ?? 'Fallo en append de session',
-          code: 'SESSION_APPEND_FAILED',
-        });
-      }
+      this.handlePromptAppendError(err, Boolean(payload.useFreshClone));
     } finally {
       this.applyQueueTransition({
         isAppendingActive: false,
+      });
+    }
+  }
+
+  private async executeDraftCloneAppend(
+    payload: PromptApiAppendPayload,
+    cleanContent: string,
+  ): Promise<void> {
+    const draftSession =
+      typeof this.body?.baseSession?.clone === 'function'
+        ? await this.ensureDraftCloneSessionForAppend(Boolean(payload.resetDraftClone))
+        : null;
+    if (draftSession && typeof draftSession.append === 'function') {
+      console.log('[OffscreenPromptApi] ➕ draftCloneSession.append con contenido:', cleanContent);
+      await this.appendTurnWithFallback(draftSession, payload.role ?? 'user', cleanContent);
+    }
+  }
+
+  private async ensureDraftCloneSessionForAppend(resetDraftClone: boolean): Promise<any> {
+    const startEpoch = this.body?.draftCloneEpoch ?? 0;
+    let draftSession = this.body?.draftCloneSession ?? null;
+    if (resetDraftClone && draftSession) {
+      this.destroySessionInstance(draftSession);
+      draftSession = null;
+      this.updateDisposition({ draftCloneSession: null });
+    }
+    if (!draftSession && this.body?.baseSession?.clone) {
+      console.log(
+        '[OffscreenPromptApi] 🧬 Clonando draftCloneSession desde baseSession para append incremental...',
+      );
+      const clonedDraft = await this.body.baseSession.clone();
+      draftSession = this.adoptClonedDraftIfEpochMatches(clonedDraft, startEpoch);
+    }
+    return draftSession;
+  }
+
+  private adoptClonedDraftIfEpochMatches(clonedDraft: any, startEpoch: number): any {
+    let result: any = null;
+    if ((this.body?.draftCloneEpoch ?? 0) !== startEpoch) {
+      this.destroySessionInstance(clonedDraft);
+    } else {
+      result = clonedDraft;
+      this.updateDisposition({ draftCloneSession: clonedDraft });
+    }
+    return result;
+  }
+
+  private async executeActiveSessionAppend(
+    payload: PromptApiAppendPayload,
+    cleanContent: string,
+  ): Promise<void> {
+    this.assertActiveSession();
+    console.log('[OffscreenPromptApi] ➕ session.append con contenido:', cleanContent);
+    if (typeof this.body?.activeSession?.append === 'function') {
+      await this.appendTurnWithFallback(this.body.activeSession, payload.role ?? 'user', cleanContent);
+      this.emitQuotaSnapshot(false);
+    }
+  }
+
+  private async appendTurnWithFallback(
+    sessionInstance: any,
+    role: string,
+    cleanContent: string,
+  ): Promise<void> {
+    try {
+      await sessionInstance.append([{ role, content: cleanContent }]);
+    } catch {
+      await sessionInstance.append({ role, content: cleanContent });
+    }
+  }
+
+  private handlePromptAppendError(err: any, useFreshClone: boolean): void {
+    if (useFreshClone) {
+      console.warn('[OffscreenPromptApi] ⚠️ Error ejecutando append en draftCloneSession; descartando clon borrador:', err);
+      this.destroySessionInstance(this.body?.draftCloneSession);
+      this.updateDisposition({ draftCloneSession: null });
+    } else {
+      console.warn('[OffscreenPromptApi] Error ejecutando append en session:', err);
+      this.publishError({
+        operation: 'append',
+        message: err?.message ?? 'Fallo en append de session',
+        code: 'SESSION_APPEND_FAILED',
       });
     }
   }
@@ -1363,11 +1556,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     reader: ReadableStreamDefaultReader<string>;
     firstRead: ReadableStreamReadResult<string>;
   }> {
-    let result: {
-      reader: ReadableStreamDefaultReader<string>;
-      firstRead: ReadableStreamReadResult<string>;
-    } | null = null;
-
     if (abortSignal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }
@@ -1375,70 +1563,290 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     const inFlightCreate = OffscreenPromptApi.inFlightCreateSessions.get(this);
     if (inFlightCreate) {
       await inFlightCreate.promise.catch(() => {});
-      if (abortSignal?.aborted) {
-        throw new DOMException('Aborted', 'AbortError');
-      }
+    }
+    if (abortSignal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
     }
 
     const sanitizedRetryPrompt = prompt.replace(/https?:\/\/\S+/gi, '').trim() || prompt;
+    const canTryClone = !preferFullRecreate && typeof this.body?.baseSession?.clone === 'function';
+    const clonedResult = canTryClone
+      ? await this.tryRecoverStreamViaClone(sanitizedRetryPrompt, options, abortSignal)
+      : null;
 
-    if (!preferFullRecreate && typeof this.body?.baseSession?.clone === 'function') {
-      let cloneReader: ReadableStreamDefaultReader<string> | null = null;
-      const onAbortCloneRead = () => {
-        void cloneReader?.cancel('ABORTED').catch(() => {});
-      };
-      abortSignal?.addEventListener('abort', onAbortCloneRead, { once: true });
-      try {
-        const prevActive = this.body?.activeSession;
-        const base = this.body.baseSession;
-        if (prevActive && prevActive !== base) {
-          try {
-            prevActive.destroy?.();
-          } catch {
-            // Ignore cleanup errors on damaged session
-          }
-        }
-        const clonedSession = await base.clone();
-        if (abortSignal?.aborted) {
-          try {
-            clonedSession.destroy?.();
-          } catch {
-            // Ignore cleanup errors on aborted clone
-          }
-          throw new DOMException('Aborted', 'AbortError');
-        }
-        await this.appendSeedPromptsToSession(clonedSession, this.body?.lastSeedPrompts);
-        if (abortSignal?.aborted) {
-          try {
-            clonedSession.destroy?.();
-          } catch {
-            // Ignore cleanup errors on aborted clone
-          }
-          throw new DOMException('Aborted', 'AbortError');
-        }
-        this.attachQuotaListener(clonedSession);
-        this.updateDisposition({ activeSession: clonedSession, lastQuotaResult: undefined });
-        cloneReader = this.dispatchNativeStream(sanitizedRetryPrompt, options).getReader();
-        const firstRead = await cloneReader.read();
-        result = { reader: cloneReader, firstRead };
-      } catch (cloneErr: any) {
-        void cloneReader?.cancel('ABORTED').catch(() => {});
-        if (abortSignal?.aborted || cloneErr?.name === 'AbortError') {
-          throw cloneErr;
-        }
-        console.warn('[OffscreenPromptApi] ⚠️ clone() falló durante recuperación de stream:', cloneErr);
-        result = null;
-      } finally {
-        abortSignal?.removeEventListener('abort', onAbortCloneRead);
+    const result =
+      clonedResult ??
+      (await this.recreateAndDispatchStreamReader(sanitizedRetryPrompt, options, abortSignal));
+    return result;
+  }
+
+  private async tryRecoverStreamViaClone(
+    sanitizedRetryPrompt: string,
+    options: Record<string, unknown>,
+    abortSignal?: AbortSignal,
+  ): Promise<{
+    reader: ReadableStreamDefaultReader<string>;
+    firstRead: ReadableStreamReadResult<string>;
+  } | null> {
+    let result: {
+      reader: ReadableStreamDefaultReader<string>;
+      firstRead: ReadableStreamReadResult<string>;
+    } | null = null;
+    let cloneReader: ReadableStreamDefaultReader<string> | null = null;
+    const onAbortCloneRead = () => {
+      void cloneReader?.cancel('ABORTED').catch(() => {});
+    };
+    abortSignal?.addEventListener('abort', onAbortCloneRead, { once: true });
+
+    try {
+      const prevActive = this.body?.activeSession;
+      const base = this.body!.baseSession;
+      if (prevActive && prevActive !== base) {
+        this.destroySessionInstance(prevActive);
       }
+      const clonedSession = await base.clone();
+      this.throwIfAbortedAndDestroy(abortSignal, clonedSession);
+      await this.appendSeedPromptsToSession(clonedSession, this.body?.lastSeedPrompts);
+      this.throwIfAbortedAndDestroy(abortSignal, clonedSession);
+      this.attachQuotaListener(clonedSession);
+      this.updateDisposition({ activeSession: clonedSession, lastQuotaResult: undefined });
+      cloneReader = this.dispatchNativeStream(sanitizedRetryPrompt, options).getReader();
+      const firstRead = await cloneReader.read();
+      result = { reader: cloneReader, firstRead };
+    } catch (cloneErr: any) {
+      void cloneReader?.cancel('ABORTED').catch(() => {});
+      if (abortSignal?.aborted || cloneErr?.name === 'AbortError') {
+        throw cloneErr;
+      }
+      console.warn('[OffscreenPromptApi] ⚠️ clone() falló durante recuperación de stream:', cloneErr);
+      result = null;
+    } finally {
+      abortSignal?.removeEventListener('abort', onAbortCloneRead);
     }
+    return result;
+  }
 
-    if (!result) {
-      if (abortSignal?.aborted) {
+  private throwIfAbortedAndDestroy(abortSignal: AbortSignal | undefined, session: any): void {
+    if (abortSignal?.aborted) {
+      this.destroySessionInstance(session);
+      throw new DOMException('Aborted', 'AbortError');
+    }
+  }
+
+  private async recreateAndDispatchStreamReader(
+    sanitizedRetryPrompt: string,
+    options: Record<string, unknown>,
+    abortSignal?: AbortSignal,
+  ): Promise<{
+    reader: ReadableStreamDefaultReader<string>;
+    firstRead: ReadableStreamReadResult<string>;
+  }> {
+    if (abortSignal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    console.warn(
+      '[OffscreenPromptApi] 🛠️ Recreando baseSession completa en caliente para recuperar el turno...',
+    );
+    await this.runTrackedCreateSession(
+      {
+        systemInstruction: this.body?.systemInstruction,
+        language: this.body?.sessionLanguage,
+        force: true,
+        resetBase: true,
+        ...(this.body?.lastSeedPrompts?.length ? { seedPrompts: this.body.lastSeedPrompts } : {}),
+      },
+      false,
+    );
+    if (abortSignal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const freshReader = this.dispatchNativeStream(sanitizedRetryPrompt, options).getReader();
+    const firstRead = await freshReader.read();
+    return { reader: freshReader, firstRead };
+  }
+
+  private async executePromptStream(payload: PromptApiStreamPayload): Promise<void> {
+    let abortController: AbortController | null = null;
+    const state: {
+      payload: PromptApiStreamPayload;
+      abortController: AbortController | null;
+      ephemeralCloneSession: any;
+      useFreshClone: boolean;
+      adoptedDraftClone: boolean;
+      effectivePrompt: string;
+      fallbackFullPrompt: string;
+      options: Record<string, unknown>;
+      cloneRetried: boolean;
+      preRecoveredRead: ReadableStreamReadResult<string> | null;
+      activeReader: ReadableStreamDefaultReader<string> | null;
+      emittedChunks: number;
+      streamTerminated: boolean;
+      nativeStreamDone: boolean;
+    } = {
+      payload,
+      abortController: null,
+      ephemeralCloneSession: null,
+      useFreshClone: false,
+      adoptedDraftClone: false,
+      effectivePrompt: payload.prompt,
+      fallbackFullPrompt: payload.fallbackPrompt ?? payload.prompt,
+      options: {},
+      cloneRetried: false,
+      preRecoveredRead: null,
+      activeReader: null,
+      emittedChunks: 0,
+      streamTerminated: false,
+      nativeStreamDone: false,
+    };
+
+    try {
+      abortController = this.abortPreviousController();
+      state.abortController = abortController;
+      this.updateDisposition({ activeAbortController: abortController });
+      if (abortController.signal.aborted) {
         throw new DOMException('Aborted', 'AbortError');
       }
+
+      const sessionPrep = await this.prepareStreamSessionForExecution(
+        payload,
+        abortController.signal,
+      );
+      state.useFreshClone = sessionPrep.useFreshClone;
+      state.adoptedDraftClone = sessionPrep.adoptedDraftClone;
+      state.ephemeralCloneSession = sessionPrep.ephemeralCloneSession;
+      state.effectivePrompt = sessionPrep.adoptedDraftClone
+        ? payload.prompt
+        : (payload.fallbackPrompt ?? payload.prompt);
+      state.options = this.resolveStreamingOptions(payload, abortController.signal);
+
+      console.log(
+        '[OffscreenPromptApi] 🚀 Despachando promptStreaming nativo con prompt:',
+        state.effectivePrompt,
+      );
+      console.log('[OffscreenPromptApi] 📋 Stream preflight:', {
+        constraintKeys: Object.keys(
+          (state.options.responseConstraint as { properties?: Record<string, unknown> })
+            ?.properties ?? {},
+        ),
+        promptChars: state.effectivePrompt.length,
+        useFreshClone: state.useFreshClone,
+        adoptedDraftClone: state.adoptedDraftClone,
+        inputUsage: state.useFreshClone
+          ? (state.ephemeralCloneSession?.inputUsage ?? 0)
+          : (this.body?.activeSession?.inputUsage ?? null),
+        inputQuota: this.body?.activeSession?.inputQuota ?? null,
+      });
+
+      this.bindStreamAbortSignalListener(abortController.signal, state);
+      await this.openInitialStreamReader(state);
+
+      const stream = new ReadableStream<string>({
+        pull: (controller) => this.pullNextStreamChunk(controller, state),
+        cancel: (reason) => this.cancelStreamExecution(reason, state),
+      });
+
+      this.publishLocalHybridStatus();
+      this.updateDisposition({
+        isStreamingActive: true,
+        activeAbortController: abortController,
+        pendingStreamedResult: {
+          stream,
+          requestId: payload.requestId,
+        },
+        streamedEventId: (this.body?.streamedEventId ?? 0) + 1,
+      });
+    } catch (err: any) {
+      this.destroyStreamCloneRef(state);
+      this.notifyStreamIdle();
+      await this.handleStreamError(err, payload.requestId, abortController?.signal);
+    }
+  }
+
+  private destroyStreamCloneRef(state: { ephemeralCloneSession: any }): void {
+    if (state.ephemeralCloneSession) {
+      this.destroySessionInstance(state.ephemeralCloneSession);
+      state.ephemeralCloneSession = null;
+    }
+  }
+
+  private async prepareStreamSessionForExecution(
+    payload: PromptApiStreamPayload,
+    abortSignal: AbortSignal,
+  ): Promise<{
+    useFreshClone: boolean;
+    adoptedDraftClone: boolean;
+    ephemeralCloneSession: any;
+  }> {
+    const useFreshClone = Boolean(
+      payload.useFreshClone && typeof this.body?.baseSession?.clone === 'function',
+    );
+    let result = {
+      useFreshClone,
+      adoptedDraftClone: false,
+      ephemeralCloneSession: null as any,
+    };
+
+    if (useFreshClone) {
+      const freshPrep = await this.prepareFreshCloneStreamSession(payload, abortSignal);
+      result = {
+        useFreshClone,
+        adoptedDraftClone: freshPrep.adoptedDraftClone,
+        ephemeralCloneSession: freshPrep.ephemeralCloneSession,
+      };
+    } else {
+      this.assertActiveSession();
+    }
+
+    return result;
+  }
+
+  private async prepareFreshCloneStreamSession(
+    payload: PromptApiStreamPayload,
+    abortSignal: AbortSignal,
+  ): Promise<{ adoptedDraftClone: boolean; ephemeralCloneSession: any }> {
+    let result: { adoptedDraftClone: boolean; ephemeralCloneSession: any };
+    if (payload.adoptDraftClone && this.body?.draftCloneSession) {
+      console.log(
+        '[OffscreenPromptApi] ⚡ Adoptando draftCloneSession pre-calentada para streaming...',
+      );
+      const adopted = this.body.draftCloneSession;
+      this.updateDisposition({
+        draftCloneSession: null,
+        lastAppendKey: null,
+      });
+      result = { adoptedDraftClone: true, ephemeralCloneSession: adopted };
+    } else {
+      this.clearStaleDraftCloneIfPresent();
+      const cloned = await this.cloneBaseSessionForStreamWithFallback(abortSignal);
+      result = { adoptedDraftClone: false, ephemeralCloneSession: cloned };
+    }
+    return result;
+  }
+
+  private clearStaleDraftCloneIfPresent(): void {
+    if (this.body?.draftCloneSession) {
+      this.destroySessionInstance(this.body.draftCloneSession);
+      this.updateDisposition({
+        draftCloneSession: null,
+        lastAppendKey: null,
+      });
+    }
+  }
+
+  private async cloneBaseSessionForStreamWithFallback(abortSignal: AbortSignal): Promise<any> {
+    let clonedSession: any;
+    console.log('[OffscreenPromptApi] 🧬 Clonando sesión efímera desde baseSession para streaming...');
+    try {
+      clonedSession = await this.body!.baseSession.clone({
+        signal: abortSignal,
+      });
+    } catch (cloneErr: any) {
+      if (abortSignal.aborted || cloneErr?.name === 'AbortError') {
+        throw cloneErr;
+      }
       console.warn(
-        '[OffscreenPromptApi] 🛠️ Recreando baseSession completa en caliente para recuperar el turno...',
+        '[OffscreenPromptApi] 🔄 Error clonando baseSession para streaming; recreando baseSession...',
+        cloneErr,
       );
       await this.runTrackedCreateSession(
         {
@@ -1450,416 +1858,580 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
         },
         false,
       );
-      if (abortSignal?.aborted) {
+      if (abortSignal.aborted) {
         throw new DOMException('Aborted', 'AbortError');
       }
-      const freshReader = this.dispatchNativeStream(sanitizedRetryPrompt, options).getReader();
-      const firstRead = await freshReader.read();
-      result = { reader: freshReader, firstRead };
+      clonedSession = await this.body!.baseSession.clone({
+        signal: abortSignal,
+      });
     }
-
-    return result;
+    return clonedSession;
   }
 
-  private async executePromptStream(payload: PromptApiStreamPayload): Promise<void> {
-    let abortController: AbortController | null = null;
-    let ephemeralCloneSession: any = null;
-    const destroyEphemeralClone = () => {
-      if (ephemeralCloneSession) {
-        try {
-          ephemeralCloneSession.destroy?.();
-        } catch {
-          // Ignore destroy errors on already-settled clone
+  private bindStreamAbortSignalListener(
+    abortSignal: AbortSignal,
+    state: {
+      activeReader: ReadableStreamDefaultReader<string> | null;
+      ephemeralCloneSession: any;
+      streamTerminated: boolean;
+    },
+  ): void {
+    abortSignal.addEventListener(
+      'abort',
+      () => {
+        state.streamTerminated = true;
+        if (state.activeReader) {
+          void state.activeReader
+            .cancel('ABORTED')
+            .catch(() => {})
+            .finally(() => {
+              this.destroyStreamCloneRef(state);
+              this.notifyStreamIdle();
+            });
+        } else {
+          this.destroyStreamCloneRef(state);
+          this.notifyStreamIdle();
         }
-        ephemeralCloneSession = null;
-      }
-    };
+      },
+      { once: true },
+    );
+  }
 
+  private async openInitialStreamReader(state: {
+    abortController: AbortController | null;
+    ephemeralCloneSession: any;
+    useFreshClone: boolean;
+    adoptedDraftClone: boolean;
+    effectivePrompt: string;
+    fallbackFullPrompt: string;
+    options: Record<string, unknown>;
+    cloneRetried: boolean;
+    preRecoveredRead: ReadableStreamReadResult<string> | null;
+    activeReader: ReadableStreamDefaultReader<string> | null;
+  }): Promise<void> {
     try {
-      abortController = this.abortPreviousController();
-      this.updateDisposition({ activeAbortController: abortController });
-      if (abortController.signal.aborted) {
+      const rawStream = this.dispatchNativeStream(
+        state.effectivePrompt,
+        state.options,
+        state.ephemeralCloneSession ?? undefined,
+      );
+      state.activeReader = rawStream.getReader();
+    } catch (openErr: any) {
+      await this.recoverInitialStreamOpen(openErr, state);
+    }
+  }
+
+  private async recoverInitialStreamOpen(
+    openErr: any,
+    state: {
+      abortController: AbortController | null;
+      ephemeralCloneSession: any;
+      useFreshClone: boolean;
+      adoptedDraftClone: boolean;
+      fallbackFullPrompt: string;
+      options: Record<string, unknown>;
+      cloneRetried: boolean;
+      preRecoveredRead: ReadableStreamReadResult<string> | null;
+      activeReader: ReadableStreamDefaultReader<string> | null;
+    },
+  ): Promise<void> {
+    const aborted = Boolean(state.abortController?.signal.aborted);
+    const isAbortErr = openErr?.name === 'AbortError';
+    const canRecoverDraft =
+      state.adoptedDraftClone &&
+      !aborted &&
+      !isAbortErr &&
+      typeof this.body?.baseSession?.clone === 'function';
+    const canRecoverActive = !state.useFreshClone && !aborted && !isAbortErr;
+
+    if (canRecoverDraft) {
+      console.warn(
+        `[OffscreenPromptApi] 🔄 Error abriendo stream en draftCloneSession (${openErr?.name ?? 'Error'}). Reintentando en clon fresco con prompt completo...`,
+      );
+      this.destroyStreamCloneRef(state);
+      state.ephemeralCloneSession = await this.body!.baseSession.clone({
+        signal: state.abortController?.signal,
+      });
+      const retryStream = this.dispatchNativeStream(
+        state.fallbackFullPrompt,
+        state.options,
+        state.ephemeralCloneSession ?? undefined,
+      );
+      state.activeReader = retryStream.getReader();
+    } else if (!canRecoverActive) {
+      this.destroyStreamCloneRef(state);
+      throw openErr;
+    } else {
+      await this.recoverActiveReaderOnOpenFailure(openErr, state);
+    }
+  }
+
+  private async recoverActiveReaderOnOpenFailure(
+    openErr: any,
+    state: {
+      abortController: AbortController | null;
+      fallbackFullPrompt: string;
+      options: Record<string, unknown>;
+      cloneRetried: boolean;
+      preRecoveredRead: ReadableStreamReadResult<string> | null;
+      activeReader: ReadableStreamDefaultReader<string> | null;
+    },
+  ): Promise<void> {
+    state.cloneRetried = true;
+    console.warn(
+      `[OffscreenPromptApi] 🔄 Sesión destruida o inválida al abrir promptStreaming (${openErr?.name ?? 'Error'}). Recuperando sesión y reintentando...`,
+    );
+    try {
+      const recovered = await this.recoverStreamReaderAfterFailure(
+        state.fallbackFullPrompt,
+        state.options,
+        openErr?.name === 'InvalidStateError',
+        state.abortController?.signal,
+      );
+      state.activeReader = recovered.reader;
+      state.preRecoveredRead = recovered.firstRead;
+    } catch (recoverErr: any) {
+      if (!state.abortController?.signal.aborted && recoverErr?.name !== 'AbortError') {
+        this.updateDisposition({
+          activeSession: null,
+          baseSession: null,
+        });
+      }
+      throw recoverErr;
+    }
+  }
+
+  private safeCloseStreamController(
+    controller: ReadableStreamDefaultController<string>,
+    state: { streamTerminated: boolean },
+  ): void {
+    if (!state.streamTerminated) {
+      state.streamTerminated = true;
+      try {
+        controller.close();
+      } catch {
+        // Ignorar si ya fue cerrado o cancelado aguas abajo
+      }
+    }
+  }
+
+  private safeEnqueueStreamChunk(
+    controller: ReadableStreamDefaultController<string>,
+    state: { streamTerminated: boolean },
+    chunk: string,
+  ): boolean {
+    let enqueued = false;
+    if (!state.streamTerminated) {
+      try {
+        controller.enqueue(chunk);
+        enqueued = true;
+      } catch {
+        state.streamTerminated = true;
+      }
+    }
+    return enqueued;
+  }
+
+  private safeErrorStreamController(
+    controller: ReadableStreamDefaultController<string>,
+    state: { streamTerminated: boolean },
+    err: unknown,
+  ): void {
+    if (!state.streamTerminated) {
+      state.streamTerminated = true;
+      try {
+        controller.error(err);
+      } catch {
+        // Ignorar si ya fue cerrado o cancelado aguas abajo
+      }
+    }
+  }
+
+  private async pullNextStreamChunk(
+    controller: ReadableStreamDefaultController<string>,
+    state: {
+      payload: PromptApiStreamPayload;
+      abortController: AbortController | null;
+      ephemeralCloneSession: any;
+      useFreshClone: boolean;
+      options: Record<string, unknown>;
+      cloneRetried: boolean;
+      preRecoveredRead: ReadableStreamReadResult<string> | null;
+      activeReader: ReadableStreamDefaultReader<string> | null;
+      emittedChunks: number;
+      streamTerminated: boolean;
+      nativeStreamDone: boolean;
+    },
+  ): Promise<void> {
+    if (!state.streamTerminated) {
+      await this.readAndApplyNextChunk(controller, state);
+    }
+  }
+
+  private async readAndApplyNextChunk(
+    controller: ReadableStreamDefaultController<string>,
+    state: {
+      payload: PromptApiStreamPayload;
+      abortController: AbortController | null;
+      ephemeralCloneSession: any;
+      useFreshClone: boolean;
+      options: Record<string, unknown>;
+      cloneRetried: boolean;
+      preRecoveredRead: ReadableStreamReadResult<string> | null;
+      activeReader: ReadableStreamDefaultReader<string> | null;
+      emittedChunks: number;
+      streamTerminated: boolean;
+      nativeStreamDone: boolean;
+    },
+  ): Promise<void> {
+    try {
+      if (!state.activeReader) {
         throw new DOMException('Aborted', 'AbortError');
       }
-      const useFreshClone = Boolean(
-        payload.useFreshClone && typeof this.body?.baseSession?.clone === 'function',
-      );
-      let adoptedDraftClone = false;
-      if (useFreshClone) {
-        if (payload.adoptDraftClone && this.body?.draftCloneSession) {
-          console.log(
-            '[OffscreenPromptApi] ⚡ Adoptando draftCloneSession pre-calentada para streaming...',
-          );
-          ephemeralCloneSession = this.body.draftCloneSession;
-          adoptedDraftClone = true;
-          this.updateDisposition({
-            draftCloneSession: null,
-            lastAppendKey: null,
-          });
-        } else {
-          if (this.body?.draftCloneSession) {
-            this.destroySessionInstance(this.body.draftCloneSession);
-            this.updateDisposition({
-              draftCloneSession: null,
-              lastAppendKey: null,
-            });
-          }
-          console.log('[OffscreenPromptApi] 🧬 Clonando sesión efímera desde baseSession para streaming...');
-          try {
-            ephemeralCloneSession = await this.body!.baseSession.clone({
-              signal: abortController.signal,
-            });
-          } catch (cloneErr: any) {
-            if (abortController.signal.aborted || cloneErr?.name === 'AbortError') {
-              throw cloneErr;
-            }
-            console.warn(
-              '[OffscreenPromptApi] 🔄 Error clonando baseSession para streaming; recreando baseSession...',
-              cloneErr,
-            );
-            await this.runTrackedCreateSession(
-              {
-                systemInstruction: this.body?.systemInstruction,
-                language: this.body?.sessionLanguage,
-                force: true,
-                resetBase: true,
-                ...(this.body?.lastSeedPrompts?.length ? { seedPrompts: this.body.lastSeedPrompts } : {}),
-              },
-              false,
-            );
-            if (abortController.signal.aborted) {
-              throw new DOMException('Aborted', 'AbortError');
-            }
-            ephemeralCloneSession = await this.body!.baseSession.clone({
-              signal: abortController.signal,
-            });
-          }
-        }
-      } else {
-        this.assertActiveSession();
-      }
-
-      const effectivePrompt = adoptedDraftClone
-        ? payload.prompt
-        : (payload.fallbackPrompt ?? payload.prompt);
-      const fallbackFullPrompt = payload.fallbackPrompt ?? payload.prompt;
-
-      console.log('[OffscreenPromptApi] 🚀 Despachando promptStreaming nativo con prompt:', effectivePrompt);
-      const options = this.resolveStreamingOptions(payload, abortController.signal);
-      console.log('[OffscreenPromptApi] 📋 Stream preflight:', {
-        constraintKeys: Object.keys(
-          (options.responseConstraint as { properties?: Record<string, unknown> })?.properties ?? {},
-        ),
-        promptChars: effectivePrompt.length,
-        useFreshClone,
-        adoptedDraftClone,
-        inputUsage: useFreshClone
-          ? (ephemeralCloneSession?.inputUsage ?? 0)
-          : (this.body?.activeSession?.inputUsage ?? null),
-        inputQuota: this.body?.activeSession?.inputQuota ?? null,
-      });
-      let cloneRetried = false;
-      let preRecoveredRead: ReadableStreamReadResult<string> | null = null;
-      let activeReader: ReadableStreamDefaultReader<string> | null = null;
-      let emittedChunks = 0;
-      let streamTerminated = false;
-      let nativeStreamDone = false;
-
-      abortController.signal.addEventListener(
-        'abort',
-        () => {
-          streamTerminated = true;
-          if (activeReader) {
-            void activeReader
-              .cancel('ABORTED')
-              .catch(() => {})
-              .finally(() => {
-                destroyEphemeralClone();
-                this.notifyStreamIdle();
-              });
-          } else {
-            destroyEphemeralClone();
-            this.notifyStreamIdle();
-          }
-        },
-        { once: true },
-      );
-
-      try {
-        const rawStream = this.dispatchNativeStream(
-          effectivePrompt,
-          options,
-          ephemeralCloneSession ?? undefined,
-        );
-        activeReader = rawStream.getReader();
-      } catch (openErr: any) {
-        const canRecoverDraft =
-          adoptedDraftClone &&
-          !abortController.signal.aborted &&
-          openErr?.name !== 'AbortError' &&
-          typeof this.body?.baseSession?.clone === 'function';
-        const canRecover =
-          !useFreshClone &&
-          !abortController.signal.aborted &&
-          openErr?.name !== 'AbortError';
-        if (canRecoverDraft) {
-          console.warn(
-            `[OffscreenPromptApi] 🔄 Error abriendo stream en draftCloneSession (${openErr?.name ?? 'Error'}). Reintentando en clon fresco con prompt completo...`,
-          );
-          destroyEphemeralClone();
-          ephemeralCloneSession = await this.body!.baseSession.clone({
-            signal: abortController.signal,
-          });
-          const retryStream = this.dispatchNativeStream(
-            fallbackFullPrompt,
-            options,
-            ephemeralCloneSession ?? undefined,
-          );
-          activeReader = retryStream.getReader();
-        } else if (!canRecover) {
-          destroyEphemeralClone();
-          throw openErr;
-        } else {
-          cloneRetried = true;
-          console.warn(
-            `[OffscreenPromptApi] 🔄 Sesión destruida o inválida al abrir promptStreaming (${openErr?.name ?? 'Error'}). Recuperando sesión y reintentando...`,
-          );
-          try {
-            const recovered = await this.recoverStreamReaderAfterFailure(
-              fallbackFullPrompt,
-              options,
-              openErr?.name === 'InvalidStateError',
-              abortController.signal,
-            );
-            activeReader = recovered.reader;
-            preRecoveredRead = recovered.firstRead;
-          } catch (recoverErr: any) {
-            if (!abortController.signal.aborted && recoverErr?.name !== 'AbortError') {
-              this.updateDisposition({
-                activeSession: null,
-                baseSession: null,
-              });
-            }
-            throw recoverErr;
-          }
-        }
-      }
-
-      const safeClose = (controller: ReadableStreamDefaultController<string>) => {
-        if (!streamTerminated) {
-          streamTerminated = true;
-          try {
-            controller.close();
-          } catch {
-            // Ignorar si ya fue cerrado o cancelado aguas abajo
-          }
-        }
-      };
-
-      const safeEnqueue = (
-        controller: ReadableStreamDefaultController<string>,
-        chunk: string,
-      ): boolean => {
-        let enqueued = false;
-        if (!streamTerminated) {
-          try {
-            controller.enqueue(chunk);
-            enqueued = true;
-          } catch {
-            streamTerminated = true;
-          }
-        }
-        return enqueued;
-      };
-
-      const safeError = (
-        controller: ReadableStreamDefaultController<string>,
-        err: unknown,
-      ) => {
-        if (!streamTerminated) {
-          streamTerminated = true;
-          try {
-            controller.error(err);
-          } catch {
-            // Ignorar si ya fue cerrado o cancelado aguas abajo
-          }
-        }
-      };
-
-      const drainRemainingTokensGracefully = async () => {
-        if (nativeStreamDone) {
-          if (!useFreshClone) {
-            this.emitQuotaSnapshot(false);
-          }
-          destroyEphemeralClone();
-          this.notifyStreamIdle();
-        } else {
-          let tailChars = 0;
-          const startedAt = Date.now();
-          let draining = true;
-          try {
-            while (draining && activeReader && !abortController?.signal.aborted) {
-              const { done, value } = await activeReader.read();
-              if (done) {
-                nativeStreamDone = true;
-                draining = false;
-              } else {
-                tailChars += String(value ?? '').length;
-                if (tailChars > 320 || Date.now() - startedAt > 2200) {
-                  draining = false;
-                  await activeReader.cancel('TAIL_LIMIT').catch(() => {});
-                }
-              }
-            }
-          } catch {
-            // Ignorar cierre/aborto de drenaje residual
-          } finally {
-            console.log('[OffscreenPromptApi] 🏁 Stream nativo cerrado limpiamente tras JSON.');
-            if (!useFreshClone) {
-              this.emitQuotaSnapshot(false);
-            }
-            destroyEphemeralClone();
-            this.notifyStreamIdle();
-          }
-        }
-      };
-
-      const stream = new ReadableStream<string>({
-        pull: async (controller) => {
-          if (!streamTerminated) {
-            try {
-              if (!activeReader) {
-                throw new DOMException('Aborted', 'AbortError');
-              }
-              const readResult = preRecoveredRead ?? (await activeReader.read());
-              preRecoveredRead = null;
-              const { done, value } = readResult;
-              if (done) {
-                nativeStreamDone = true;
-              }
-              if (!streamTerminated) {
-                if (done) {
-                  this.notifyStreamIdle();
-                  if (!useFreshClone) {
-                    this.emitQuotaSnapshot(false);
-                  }
-                  destroyEphemeralClone();
-                  safeClose(controller);
-                } else if (safeEnqueue(controller, value)) {
-                  emittedChunks++;
-                }
-              }
-            } catch (err: any) {
-              if (streamTerminated) {
-                destroyEphemeralClone();
-                this.notifyStreamIdle();
-              } else {
-                const isOutputTruncated =
-                  err?.name === 'QuotaExceededError' &&
-                  emittedChunks > 0 &&
-                  /output limits|truncated/i.test(String(err?.message ?? ''));
-                const canRetryViaRecovery =
-                  !useFreshClone &&
-                  !isOutputTruncated &&
-                  emittedChunks === 0 &&
-                  !cloneRetried &&
-                  !abortController?.signal.aborted &&
-                  err?.name !== 'AbortError';
-
-                if (isOutputTruncated) {
-                  nativeStreamDone = true;
-                  this.notifyStreamIdle();
-                  console.warn(
-                    '[OffscreenPromptApi] ⚠️ Respuesta truncada por límite de salida de Chrome tras emitir chunks. Cerrando stream limpiamente.',
-                  );
-                  if (!useFreshClone) {
-                    this.emitQuotaSnapshot(true);
-                  }
-                  destroyEphemeralClone();
-                  safeClose(controller);
-                } else if (canRetryViaRecovery) {
-                  cloneRetried = true;
-                  const preferFullRecreate = err?.name === 'InvalidStateError';
-                  console.warn(
-                    `[OffscreenPromptApi] 🔄 Error transitorio sin salida (${err?.name ?? 'Error'}). ${preferFullRecreate ? 'Recreando baseSession' : 'Clonando baseSession / recreando'} y reintentando turno...`,
-                  );
-                  try {
-                    const recovered = await this.recoverStreamReaderAfterFailure(
-                      payload.prompt,
-                      options,
-                      preferFullRecreate,
-                      abortController?.signal,
-                    );
-                    activeReader = recovered.reader;
-                    const { done: retryDone, value: retryValue } = recovered.firstRead;
-                    if (retryDone) {
-                      nativeStreamDone = true;
-                    }
-                    if (!streamTerminated) {
-                      if (retryDone) {
-                        this.notifyStreamIdle();
-                        this.emitQuotaSnapshot(false);
-                        safeClose(controller);
-                      } else if (safeEnqueue(controller, retryValue)) {
-                        emittedChunks++;
-                      }
-                    }
-                  } catch (retryErr: any) {
-                    if (
-                      retryErr?.name === 'InvalidStateError' &&
-                      !abortController?.signal.aborted
-                    ) {
-                      this.updateDisposition({
-                        activeSession: null,
-                        baseSession: null,
-                      });
-                    }
-                    this.notifyStreamIdle();
-                    if (!streamTerminated) {
-                      await this.handleStreamError(retryErr, payload.requestId, abortController?.signal);
-                      safeError(controller, retryErr);
-                    }
-                  }
-                } else {
-                  destroyEphemeralClone();
-                  this.notifyStreamIdle();
-                  await this.handleStreamError(err, payload.requestId, abortController?.signal);
-                  safeError(controller, err);
-                }
-              }
-            }
-          }
-        },
-        cancel: async (reason) => {
-          streamTerminated = true;
-          if (reason === 'JSON_COMPLETE') {
-            void drainRemainingTokensGracefully();
-          } else {
-            await activeReader?.cancel(reason).catch(() => {});
-            destroyEphemeralClone();
-            this.notifyStreamIdle();
-            if (!abortController?.signal.aborted) {
-              abortController?.abort();
-            }
-          }
-        },
-      });
-
-      const streamedRes: PromptApiStreamedResult = {
-        stream,
-        requestId: payload.requestId,
-      };
-      this.publishLocalHybridStatus();
-      this.updateDisposition({
-        isStreamingActive: true,
-        activeAbortController: abortController,
-        pendingStreamedResult: streamedRes,
-        streamedEventId: (this.body?.streamedEventId ?? 0) + 1,
-      });
+      const readResult = state.preRecoveredRead ?? (await state.activeReader.read());
+      state.preRecoveredRead = null;
+      this.applyStreamReadOutcome(controller, state, readResult);
     } catch (err: any) {
-      destroyEphemeralClone();
+      await this.handleStreamPullFailure(err, controller, state);
+    }
+  }
+
+  private applyStreamReadOutcome(
+    controller: ReadableStreamDefaultController<string>,
+    state: {
+      ephemeralCloneSession: any;
+      useFreshClone: boolean;
+      emittedChunks: number;
+      streamTerminated: boolean;
+      nativeStreamDone: boolean;
+    },
+    readResult: ReadableStreamReadResult<string>,
+  ): void {
+    if (readResult.done) {
+      state.nativeStreamDone = true;
+    }
+    if (!state.streamTerminated) {
+      this.commitNonTerminatedReadResult(controller, state, readResult);
+    }
+  }
+
+  private commitNonTerminatedReadResult(
+    controller: ReadableStreamDefaultController<string>,
+    state: {
+      ephemeralCloneSession: any;
+      useFreshClone: boolean;
+      emittedChunks: number;
+      streamTerminated: boolean;
+    },
+    readResult: ReadableStreamReadResult<string>,
+  ): void {
+    if (readResult.done) {
+      this.finalizeCompletedStreamRead(controller, state);
+    } else if (this.safeEnqueueStreamChunk(controller, state, readResult.value)) {
+      state.emittedChunks += 1;
+    }
+  }
+
+  private finalizeCompletedStreamRead(
+    controller: ReadableStreamDefaultController<string>,
+    state: {
+      ephemeralCloneSession: any;
+      useFreshClone: boolean;
+      streamTerminated: boolean;
+    },
+  ): void {
+    this.notifyStreamIdle();
+    if (!state.useFreshClone) {
+      this.emitQuotaSnapshot(false);
+    }
+    this.destroyStreamCloneRef(state);
+    this.safeCloseStreamController(controller, state);
+  }
+
+  private async handleStreamPullFailure(
+    err: any,
+    controller: ReadableStreamDefaultController<string>,
+    state: {
+      payload: PromptApiStreamPayload;
+      abortController: AbortController | null;
+      ephemeralCloneSession: any;
+      useFreshClone: boolean;
+      options: Record<string, unknown>;
+      cloneRetried: boolean;
+      activeReader: ReadableStreamDefaultReader<string> | null;
+      emittedChunks: number;
+      streamTerminated: boolean;
+      nativeStreamDone: boolean;
+    },
+  ): Promise<void> {
+    if (state.streamTerminated) {
+      this.destroyStreamCloneRef(state);
       this.notifyStreamIdle();
-      await this.handleStreamError(err, payload.requestId, abortController?.signal);
+    } else {
+      await this.handleLiveStreamPullError(err, controller, state);
+    }
+  }
+
+  private async handleLiveStreamPullError(
+    err: any,
+    controller: ReadableStreamDefaultController<string>,
+    state: {
+      payload: PromptApiStreamPayload;
+      abortController: AbortController | null;
+      ephemeralCloneSession: any;
+      useFreshClone: boolean;
+      options: Record<string, unknown>;
+      cloneRetried: boolean;
+      activeReader: ReadableStreamDefaultReader<string> | null;
+      emittedChunks: number;
+      streamTerminated: boolean;
+      nativeStreamDone: boolean;
+    },
+  ): Promise<void> {
+    const isOutputTruncated =
+      err?.name === 'QuotaExceededError' &&
+      state.emittedChunks > 0 &&
+      /output limits|truncated/i.test(String(err?.message ?? ''));
+    const canRetryViaRecovery =
+      !state.useFreshClone &&
+      !isOutputTruncated &&
+      state.emittedChunks === 0 &&
+      !state.cloneRetried &&
+      !state.abortController?.signal.aborted &&
+      err?.name !== 'AbortError';
+    const failureKind = isOutputTruncated ? 'truncated' : canRetryViaRecovery ? 'retry' : 'fatal';
+
+    switch (failureKind) {
+      case 'truncated':
+        state.nativeStreamDone = true;
+        this.notifyStreamIdle();
+        console.warn(
+          '[OffscreenPromptApi] ⚠️ Respuesta truncada por límite de salida de Chrome tras emitir chunks. Cerrando stream limpiamente.',
+        );
+        if (!state.useFreshClone) {
+          this.emitQuotaSnapshot(true);
+        }
+        this.destroyStreamCloneRef(state);
+        this.safeCloseStreamController(controller, state);
+        break;
+      case 'retry':
+        await this.retryStreamPullViaRecovery(err, controller, state);
+        break;
+      default:
+        this.destroyStreamCloneRef(state);
+        this.notifyStreamIdle();
+        await this.handleStreamError(err, state.payload.requestId, state.abortController?.signal);
+        this.safeErrorStreamController(controller, state, err);
+        break;
+    }
+  }
+
+  private async retryStreamPullViaRecovery(
+    err: any,
+    controller: ReadableStreamDefaultController<string>,
+    state: {
+      payload: PromptApiStreamPayload;
+      abortController: AbortController | null;
+      options: Record<string, unknown>;
+      cloneRetried: boolean;
+      activeReader: ReadableStreamDefaultReader<string> | null;
+      emittedChunks: number;
+      streamTerminated: boolean;
+      nativeStreamDone: boolean;
+    },
+  ): Promise<void> {
+    state.cloneRetried = true;
+    const preferFullRecreate = err?.name === 'InvalidStateError';
+    console.warn(
+      `[OffscreenPromptApi] 🔄 Error transitorio sin salida (${err?.name ?? 'Error'}). ${preferFullRecreate ? 'Recreando baseSession' : 'Clonando baseSession / recreando'} y reintentando turno...`,
+    );
+    try {
+      const recovered = await this.recoverStreamReaderAfterFailure(
+        state.payload.prompt,
+        state.options,
+        preferFullRecreate,
+        state.abortController?.signal,
+      );
+      state.activeReader = recovered.reader;
+      this.commitRecoveredFirstRead(controller, state, recovered.firstRead);
+    } catch (retryErr: any) {
+      await this.handleStreamRetryError(retryErr, controller, state);
+    }
+  }
+
+  private commitRecoveredFirstRead(
+    controller: ReadableStreamDefaultController<string>,
+    state: {
+      emittedChunks: number;
+      streamTerminated: boolean;
+      nativeStreamDone: boolean;
+    },
+    firstRead: ReadableStreamReadResult<string>,
+  ): void {
+    if (firstRead.done) {
+      state.nativeStreamDone = true;
+    }
+    if (!state.streamTerminated) {
+      this.commitRecoveredNonTerminatedRead(controller, state, firstRead);
+    }
+  }
+
+  private commitRecoveredNonTerminatedRead(
+    controller: ReadableStreamDefaultController<string>,
+    state: {
+      emittedChunks: number;
+      streamTerminated: boolean;
+    },
+    firstRead: ReadableStreamReadResult<string>,
+  ): void {
+    if (firstRead.done) {
+      this.notifyStreamIdle();
+      this.emitQuotaSnapshot(false);
+      this.safeCloseStreamController(controller, state);
+    } else if (this.safeEnqueueStreamChunk(controller, state, firstRead.value)) {
+      state.emittedChunks += 1;
+    }
+  }
+
+  private async handleStreamRetryError(
+    retryErr: any,
+    controller: ReadableStreamDefaultController<string>,
+    state: {
+      payload: PromptApiStreamPayload;
+      abortController: AbortController | null;
+      streamTerminated: boolean;
+    },
+  ): Promise<void> {
+    if (retryErr?.name === 'InvalidStateError' && !state.abortController?.signal.aborted) {
+      this.updateDisposition({
+        activeSession: null,
+        baseSession: null,
+      });
+    }
+    this.notifyStreamIdle();
+    if (!state.streamTerminated) {
+      await this.handleStreamError(
+        retryErr,
+        state.payload.requestId,
+        state.abortController?.signal,
+      );
+      this.safeErrorStreamController(controller, state, retryErr);
+    }
+  }
+
+  private async cancelStreamExecution(
+    reason: unknown,
+    state: {
+      abortController: AbortController | null;
+      ephemeralCloneSession: any;
+      useFreshClone: boolean;
+      activeReader: ReadableStreamDefaultReader<string> | null;
+      streamTerminated: boolean;
+      nativeStreamDone: boolean;
+    },
+  ): Promise<void> {
+    state.streamTerminated = true;
+    if (reason === 'JSON_COMPLETE') {
+      void this.drainRemainingTokensGracefully(state);
+    } else {
+      await this.abortCancelledStreamReader(reason, state);
+    }
+  }
+
+  private async abortCancelledStreamReader(
+    reason: unknown,
+    state: {
+      abortController: AbortController | null;
+      ephemeralCloneSession: any;
+      activeReader: ReadableStreamDefaultReader<string> | null;
+    },
+  ): Promise<void> {
+    await state.activeReader?.cancel(reason).catch(() => {});
+    this.destroyStreamCloneRef(state);
+    this.notifyStreamIdle();
+    if (!state.abortController?.signal.aborted) {
+      state.abortController?.abort();
+    }
+  }
+
+  private async drainRemainingTokensGracefully(state: {
+    abortController: AbortController | null;
+    ephemeralCloneSession: any;
+    useFreshClone: boolean;
+    activeReader: ReadableStreamDefaultReader<string> | null;
+    nativeStreamDone: boolean;
+  }): Promise<void> {
+    if (state.nativeStreamDone) {
+      this.finishDrainedNativeStream(state);
+    } else {
+      await this.drainRemainingTailTokenLoop(state);
+    }
+  }
+
+  private finishDrainedNativeStream(state: {
+    ephemeralCloneSession: any;
+    useFreshClone: boolean;
+  }): void {
+    if (!state.useFreshClone) {
+      this.emitQuotaSnapshot(false);
+    }
+    this.destroyStreamCloneRef(state);
+    this.notifyStreamIdle();
+  }
+
+  private async drainRemainingTailTokenLoop(state: {
+    abortController: AbortController | null;
+    ephemeralCloneSession: any;
+    useFreshClone: boolean;
+    activeReader: ReadableStreamDefaultReader<string> | null;
+    nativeStreamDone: boolean;
+  }): Promise<void> {
+    const drainAcc = { tailChars: 0, draining: true };
+    const startedAt = Date.now();
+    try {
+      while (drainAcc.draining && state.activeReader && !state.abortController?.signal.aborted) {
+        const readStep = await state.activeReader.read();
+        await this.processDrainReadStep(state, readStep, startedAt, drainAcc);
+      }
+    } catch {
+      // Ignorar cierre/aborto de drenaje residual
+    } finally {
+      console.log('[OffscreenPromptApi] 🏁 Stream nativo cerrado limpiamente tras JSON.');
+      if (!state.useFreshClone) {
+        this.emitQuotaSnapshot(false);
+      }
+      this.destroyStreamCloneRef(state);
+      this.notifyStreamIdle();
+    }
+  }
+
+  private async processDrainReadStep(
+    state: {
+      activeReader: ReadableStreamDefaultReader<string> | null;
+      nativeStreamDone: boolean;
+    },
+    readStep: ReadableStreamReadResult<string>,
+    startedAt: number,
+    drainAcc: { tailChars: number; draining: boolean },
+  ): Promise<void> {
+    if (readStep.done) {
+      state.nativeStreamDone = true;
+      drainAcc.draining = false;
+    } else {
+      await this.advanceDrainTailCounter(state, String(readStep.value ?? ''), startedAt, drainAcc);
+    }
+  }
+
+  private async advanceDrainTailCounter(
+    state: { activeReader: ReadableStreamDefaultReader<string> | null },
+    chunkText: string,
+    startedAt: number,
+    drainAcc: { tailChars: number; draining: boolean },
+  ): Promise<void> {
+    drainAcc.tailChars += chunkText.length;
+    if (drainAcc.tailChars > 320 || Date.now() - startedAt > 2200) {
+      drainAcc.draining = false;
+      await state.activeReader?.cancel('TAIL_LIMIT').catch(() => {});
     }
   }
 
@@ -2004,50 +2576,53 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       session && (!targetSession || !this.body?.activeSession || targetSession === this.body.activeSession),
     );
     if (session && isCurrentSession) {
-      const inputUsage = Number(session.inputUsage ?? session.contextUsage ?? session.tokensSoFar ?? 0);
-      const inputQuota = Number(session.inputQuota ?? session.contextWindow ?? session.maxTokens ?? 0);
-      const ratio = inputQuota > 0 ? inputUsage / inputQuota : 0;
-      const now = Date.now();
-      const prevQuota = this.body?.lastQuotaResult;
-      const isDuplicateOverflow = Boolean(
-        overflow && prevQuota?.overflow && now - prevQuota.timestamp < 10000,
-      );
-      const isDuplicateRatio = Boolean(
-        !overflow &&
-          prevQuota &&
-          !prevQuota.overflow &&
-          prevQuota.inputUsage === inputUsage &&
-          now - prevQuota.timestamp < 5000,
-      );
+      this.publishQuotaSnapshotIfNeeded(session, overflow);
+    }
+  }
 
-      if (overflow && !isDuplicateOverflow) {
-        console.log(
-          '[OffscreenPromptApi] 🔄 Evento quotaoverflow/contextoverflow detectado en LanguageModel (rotando sesión)',
-        );
-      }
-      if (inputQuota > 0 && !isDuplicateOverflow && !isDuplicateRatio) {
-        console.log(
-          `[OffscreenPromptApi] 📊 Cuota de sesión: ${inputUsage} / ${inputQuota} tokens (${Math.round(ratio * 100)}%)`,
-        );
-      }
+  private publishQuotaSnapshotIfNeeded(session: any, overflow: boolean): void {
+    const inputUsage = Number(session.inputUsage ?? session.contextUsage ?? session.tokensSoFar ?? 0);
+    const inputQuota = Number(session.inputQuota ?? session.contextWindow ?? session.maxTokens ?? 0);
+    const ratio = inputQuota > 0 ? inputUsage / inputQuota : 0;
+    const now = Date.now();
+    const prevQuota = this.body?.lastQuotaResult;
+    const isDuplicateOverflow = Boolean(
+      overflow && prevQuota?.overflow && now - prevQuota.timestamp < 10000,
+    );
+    const isDuplicateRatio = Boolean(
+      !overflow &&
+        prevQuota &&
+        !prevQuota.overflow &&
+        prevQuota.inputUsage === inputUsage &&
+        now - prevQuota.timestamp < 5000,
+    );
 
-      if (
-        !isDuplicateOverflow &&
-        !isDuplicateRatio &&
-        (overflow || (inputQuota > 0 && ratio >= PROMPT_API_QUOTA_WARNING_RATIO))
-      ) {
-        const quotaRes: PromptApiQuotaResult = {
+    if (overflow && !isDuplicateOverflow) {
+      console.log(
+        '[OffscreenPromptApi] 🔄 Evento quotaoverflow/contextoverflow detectado en LanguageModel (rotando sesión)',
+      );
+    }
+    if (inputQuota > 0 && !isDuplicateOverflow && !isDuplicateRatio) {
+      console.log(
+        `[OffscreenPromptApi] 📊 Cuota de sesión: ${inputUsage} / ${inputQuota} tokens (${Math.round(ratio * 100)}%)`,
+      );
+    }
+
+    if (
+      !isDuplicateOverflow &&
+      !isDuplicateRatio &&
+      (overflow || (inputQuota > 0 && ratio >= PROMPT_API_QUOTA_WARNING_RATIO))
+    ) {
+      this.updateDisposition({
+        lastQuotaResult: {
           inputUsage,
           inputQuota,
           ratio,
           overflow,
           timestamp: now,
-        };
-        this.updateDisposition({
-          lastQuotaResult: quotaRes,
-          quotaEventId: (this.body?.quotaEventId ?? 0) + 1,
-        });
-      }
+        },
+        quotaEventId: (this.body?.quotaEventId ?? 0) + 1,
+      });
     }
   }
 

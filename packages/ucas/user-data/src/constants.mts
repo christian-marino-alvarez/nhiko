@@ -122,6 +122,7 @@ export const USER_DATA_STORAGE_EVENTS = {
   USER_DATA_CALL: 'user-data.call',
   USER_DATA_RESULT: 'user-data.result',
   USER_DATA_ERROR: 'user-data.error',
+  TOOLS: 'user-data.tools',
 } as const;
 
 export const USER_DATA_REQUIREMENTS_KEY = 'nhiko:user-data:requirements';
@@ -165,6 +166,7 @@ export const DEFAULT_USER_DATA_BODY: UserDataBody = {
   pendingCompletedResult: null,
   failedEventId: 0,
   pendingFailedResult: null,
+  toolsPublishId: 0,
 };
 
 export const DEFAULT_ADVISOR_KNOWLEDGE: readonly AdvisorKnowledgeEntry[] = [

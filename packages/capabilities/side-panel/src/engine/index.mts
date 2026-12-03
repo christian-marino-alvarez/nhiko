@@ -12,11 +12,15 @@ import { SidePanel } from '../base.mts';
 import {
   DEFAULT_SIDE_PANEL_BODY,
   ENGINE_SIDE_PANEL_CAPABILITY_ID,
+  SIDE_PANEL_CALL_DEDUPE_MS,
   SIDE_PANEL_DEFAULT_LANGUAGE,
   SIDE_PANEL_HOST_ELEMENT_ID,
   SIDE_PANEL_HTML_PATH,
+  SIDE_PANEL_OPEN_DEDUPE_MS,
   SIDE_PANEL_OPEN_NATIVE_MESSAGE_TYPE,
+  SIDE_PANEL_POST_OPEN_SYNC_COOLDOWN_MS,
   SIDE_PANEL_RUNTIME_MESSAGE_TYPE,
+  SIDE_PANEL_SNAPSHOT_DEDUPE_MS,
   SIDE_PANEL_STATE_STORAGE_KEY,
   SIDE_PANEL_STORAGE_EVENTS,
   SIDE_PANEL_TOOL_TO_SIGNAL,
@@ -31,13 +35,16 @@ import {
 } from '../drawer-script.mts';
 import { buildRequirementChips } from '../renderer.mts';
 import {
+  buildSidePanelToolsCatalog,
   parseSidePanelCall,
+  summarizeSidePanelResultPayload,
+} from '../helpers.mjs';
+import {
   sidePanelClosePayloadSchema,
   sidePanelOpenPayloadSchema,
   sidePanelRatePayloadSchema,
   sidePanelRemovePayloadSchema,
   sidePanelSyncPayloadSchema,
-  summarizeSidePanelResultPayload,
 } from '../schema.mts';
 import {
   buildSidePanelPropertyItems,
@@ -51,6 +58,7 @@ import type {
   SidePanelPropertyItem,
   SidePanelResult,
   SidePanelState,
+  SidePanelSyncPayload,
   SidePanelToolName,
 } from '../types.mts';
 
@@ -73,6 +81,9 @@ interface SidePanelDedupeState {
   lastResultAt: number;
   lastSnapshotKey: string;
   lastSnapshotAt: number;
+  lastOpenedPropertyId: string;
+  lastOpenedAt: number;
+  lastOpenDispatchedAt: number;
 }
 
 const sidePanelDedupe = new WeakMap<EngineSidePanel, SidePanelDedupeState>();
@@ -87,6 +98,9 @@ function getSidePanelDedupe(host: EngineSidePanel): SidePanelDedupeState {
       lastResultAt: 0,
       lastSnapshotKey: '',
       lastSnapshotAt: 0,
+      lastOpenedPropertyId: '',
+      lastOpenedAt: 0,
+      lastOpenDispatchedAt: 0,
     };
     sidePanelDedupe.set(host, state);
   }
@@ -213,6 +227,9 @@ export class EngineSidePanel extends SidePanel {
       chrome.tabs?.onActivated?.addListener(onActivated);
       chrome.runtime?.onMessage?.addListener(onMessage);
       sidePanelListeners.set(this, { onUpdated, onActivated, onMessage });
+      this.updateDisposition({
+        toolsPublishEventId: (this.body?.toolsPublishEventId ?? 0) + 1,
+      });
     }
   }
 
@@ -222,20 +239,8 @@ export class EngineSidePanel extends SidePanel {
 
   private async openNativeSidePanel(explicitWindowId?: number): Promise<boolean> {
     let opened = false;
-    if (typeof chrome !== 'undefined' && chrome.sidePanel?.open) {
-      try {
-        let targetWindowId = explicitWindowId;
-        if (!targetWindowId && chrome.windows?.getLastFocused) {
-          const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] });
-          targetWindowId = win?.id;
-        }
-        if (targetWindowId) {
-          await chrome.sidePanel.open({ windowId: targetWindowId });
-          opened = true;
-        }
-      } catch (err) {
-        console.warn('[EngineSidePanel] ⚠️ chrome.sidePanel.open failed, falling back to docked drawer:', err);
-      }
+    if (typeof chrome !== 'undefined' && typeof chrome.sidePanel?.open === 'function') {
+      opened = await this.tryOpenNativePanelOnWindow(explicitWindowId);
     }
     if (!opened) {
       await this.executeOpen({});
@@ -244,28 +249,59 @@ export class EngineSidePanel extends SidePanel {
     return opened;
   }
 
+  private async tryOpenNativePanelOnWindow(explicitWindowId?: number): Promise<boolean> {
+    let opened = false;
+    try {
+      const targetWindowId = await this.resolveNativePanelWindowId(explicitWindowId);
+      if (targetWindowId) {
+        await chrome.sidePanel.open({ windowId: targetWindowId });
+        opened = true;
+      }
+    } catch (err) {
+      console.warn('[EngineSidePanel] ⚠️ chrome.sidePanel.open failed, falling back to docked drawer:', err);
+    }
+    return opened;
+  }
+
+  private async resolveNativePanelWindowId(explicitWindowId?: number): Promise<number | undefined> {
+    let targetWindowId = explicitWindowId;
+    if (!targetWindowId && chrome.windows?.getLastFocused) {
+      const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] });
+      targetWindowId = win?.id;
+    }
+    return targetWindowId;
+  }
+
   private async handleUiMessageAction(msg: {
     action?: string;
     propertyId?: string;
     rating?: number | null;
   }): Promise<boolean> {
     let ok = false;
-    if (msg.action === 'close') {
-      await this.executeClose({ reason: 'user-closed-drawer' });
-      ok = true;
-    } else if (msg.action === 'rate' && typeof msg.propertyId === 'string' && msg.propertyId.trim()) {
-      await this.executeRate({
-        propertyId: msg.propertyId.trim(),
-        rating: msg.rating === null ? null : Number(msg.rating),
-      });
-      ok = true;
-    } else if (
-      msg.action === 'remove' &&
-      typeof msg.propertyId === 'string' &&
-      msg.propertyId.trim()
-    ) {
-      await this.executeRemove({ propertyId: msg.propertyId.trim() });
-      ok = true;
+    const propertyId = typeof msg.propertyId === 'string' ? msg.propertyId.trim() : '';
+
+    switch (msg.action) {
+      case 'close':
+        await this.executeClose({ reason: 'user-closed-drawer' });
+        ok = true;
+        break;
+      case 'rate':
+        if (propertyId) {
+          await this.executeRate({
+            propertyId,
+            rating: msg.rating === null ? null : Number(msg.rating),
+          });
+          ok = true;
+        }
+        break;
+      case 'remove':
+        if (propertyId) {
+          await this.executeRemove({ propertyId });
+          ok = true;
+        }
+        break;
+      default:
+        break;
     }
     return ok;
   }
@@ -274,56 +310,77 @@ export class EngineSidePanel extends SidePanel {
     items: SidePanelPropertyItem[];
     requirements: RawStoredRequirements | null;
   }> {
+    const stored =
+      typeof chrome !== 'undefined' && chrome.storage?.local
+        ? await this.readStoredIndexAndDetails()
+        : { rawProperties: [] as RawStoredPropertyRecord[], requirements: null, detailsById: {} };
+
+    const items = buildSidePanelPropertyItems(
+      stored.rawProperties,
+      stored.requirements,
+      language ?? this.body?.language ?? SIDE_PANEL_DEFAULT_LANGUAGE,
+      stored.detailsById,
+    );
+
+    return { items, requirements: stored.requirements };
+  }
+
+  private async readStoredIndexAndDetails(): Promise<{
+    rawProperties: RawStoredPropertyRecord[];
+    requirements: RawStoredRequirements | null;
+    detailsById: Record<string, { notes?: string; description?: string; pros?: string[]; cons?: string[] }>;
+  }> {
     let rawProperties: RawStoredPropertyRecord[] = [];
     let requirements: RawStoredRequirements | null = null;
-    const detailsById: Record<
+    let detailsById: Record<
       string,
       { notes?: string; description?: string; pros?: string[]; cons?: string[] }
     > = {};
 
-    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-      try {
-        const stored = await chrome.storage.local.get([
-          SIDE_PANEL_USER_PROPERTIES_INDEX_KEY,
-          SIDE_PANEL_USER_REQUIREMENTS_KEY,
-        ]);
-        if (Array.isArray(stored[SIDE_PANEL_USER_PROPERTIES_INDEX_KEY])) {
-          rawProperties = stored[SIDE_PANEL_USER_PROPERTIES_INDEX_KEY] as RawStoredPropertyRecord[];
-        }
-        if (
-          stored[SIDE_PANEL_USER_REQUIREMENTS_KEY] &&
-          typeof stored[SIDE_PANEL_USER_REQUIREMENTS_KEY] === 'object'
-        ) {
-          requirements = stored[SIDE_PANEL_USER_REQUIREMENTS_KEY] as RawStoredRequirements;
-        }
-
-        const detailKeys = rawProperties
-          .slice(0, 30)
-          .map((prop) => `${SIDE_PANEL_USER_PROPERTY_DETAIL_PREFIX}${prop.id}`);
-        if (detailKeys.length > 0) {
-          const detailMap = await chrome.storage.local.get(detailKeys);
-          for (const prop of rawProperties.slice(0, 30)) {
-            const detail = detailMap[`${SIDE_PANEL_USER_PROPERTY_DETAIL_PREFIX}${prop.id}`] as
-              | { notes?: string; description?: string; pros?: string[]; cons?: string[] }
-              | undefined;
-            if (detail && typeof detail === 'object') {
-              detailsById[prop.id] = detail;
-            }
-          }
-        }
-      } catch (err) {
-        console.warn('[EngineSidePanel] ⚠️ Failed to load properties from storage.local:', err);
+    try {
+      const stored = await chrome.storage.local.get([
+        SIDE_PANEL_USER_PROPERTIES_INDEX_KEY,
+        SIDE_PANEL_USER_REQUIREMENTS_KEY,
+      ]);
+      if (Array.isArray(stored[SIDE_PANEL_USER_PROPERTIES_INDEX_KEY])) {
+        rawProperties = stored[SIDE_PANEL_USER_PROPERTIES_INDEX_KEY] as RawStoredPropertyRecord[];
       }
+      if (
+        stored[SIDE_PANEL_USER_REQUIREMENTS_KEY] &&
+        typeof stored[SIDE_PANEL_USER_REQUIREMENTS_KEY] === 'object'
+      ) {
+        requirements = stored[SIDE_PANEL_USER_REQUIREMENTS_KEY] as RawStoredRequirements;
+      }
+      detailsById = await this.readStoredPropertyDetailsMap(rawProperties);
+    } catch (err) {
+      console.warn('[EngineSidePanel] ⚠️ Failed to load properties from storage.local:', err);
     }
 
-    const items = buildSidePanelPropertyItems(
-      rawProperties,
-      requirements,
-      language ?? this.body?.language ?? SIDE_PANEL_DEFAULT_LANGUAGE,
-      detailsById,
-    );
+    return { rawProperties, requirements, detailsById };
+  }
 
-    return { items, requirements };
+  private async readStoredPropertyDetailsMap(
+    rawProperties: RawStoredPropertyRecord[],
+  ): Promise<
+    Record<string, { notes?: string; description?: string; pros?: string[]; cons?: string[] }>
+  > {
+    const detailsById: Record<
+      string,
+      { notes?: string; description?: string; pros?: string[]; cons?: string[] }
+    > = {};
+    const sliced = rawProperties.slice(0, 30);
+    const detailKeys = sliced.map((prop) => `${SIDE_PANEL_USER_PROPERTY_DETAIL_PREFIX}${prop.id}`);
+
+    const detailMap = detailKeys.length > 0 ? await chrome.storage.local.get(detailKeys) : {};
+    for (const prop of sliced) {
+      const detail = detailMap[`${SIDE_PANEL_USER_PROPERTY_DETAIL_PREFIX}${prop.id}`] as
+        | { notes?: string; description?: string; pros?: string[]; cons?: string[] }
+        | undefined;
+      if (detail && typeof detail === 'object') {
+        detailsById[prop.id] = detail;
+      }
+    }
+    return detailsById;
   }
 
   private async persistState(state: SidePanelState): Promise<void> {
@@ -339,32 +396,36 @@ export class EngineSidePanel extends SidePanel {
   private async resolveTargetHttpTabId(explicitTabId?: number): Promise<number | null> {
     let targetTabId: number | null = null;
     if (typeof chrome !== 'undefined' && chrome.tabs) {
-      const isHttp = (url?: string): boolean => Boolean(url && /^https?:\/\//i.test(url));
-      if (typeof explicitTabId === 'number' && explicitTabId > 0) {
-        try {
-          const tab = await chrome.tabs.get(explicitTabId);
-          if (tab?.id && isHttp(tab.url)) {
-            targetTabId = tab.id;
-          }
-        } catch {
-          targetTabId = null;
-        }
+      const explicitResolved = await this.queryExplicitHttpTabId(explicitTabId);
+      targetTabId = explicitResolved ?? (await this.queryFallbackHttpTabId());
+    }
+    return targetTabId;
+  }
+
+  private async queryExplicitHttpTabId(explicitTabId?: number): Promise<number | null> {
+    let targetTabId: number | null = null;
+    if (typeof explicitTabId === 'number' && explicitTabId > 0) {
+      try {
+        const tab = await chrome.tabs.get(explicitTabId);
+        targetTabId = tab?.id && tab.url && /^https?:\/\//i.test(tab.url) ? tab.id : null;
+      } catch {
+        targetTabId = null;
       }
-      if (targetTabId === null) {
-        try {
-          const focusedActive = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-          const matchFocused = focusedActive.find((tab) => tab.id && isHttp(tab.url));
-          if (matchFocused?.id) {
-            targetTabId = matchFocused.id;
-          } else {
-            const allActive = await chrome.tabs.query({ active: true });
-            const matchAny = allActive.find((tab) => tab.id && isHttp(tab.url));
-            targetTabId = matchAny?.id ?? null;
-          }
-        } catch {
-          targetTabId = null;
-        }
-      }
+    }
+    return targetTabId;
+  }
+
+  private async queryFallbackHttpTabId(): Promise<number | null> {
+    const isHttp = (url?: string): boolean => Boolean(url && /^https?:\/\//i.test(url));
+    let targetTabId: number | null = null;
+    try {
+      const focusedActive = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      const matchFocused = focusedActive.find((tab) => tab.id && isHttp(tab.url));
+      const allActive = matchFocused?.id ? [] : await chrome.tabs.query({ active: true });
+      const matchAny = allActive.find((tab) => tab.id && isHttp(tab.url));
+      targetTabId = matchFocused?.id ?? matchAny?.id ?? null;
+    } catch {
+      targetTabId = null;
     }
     return targetTabId;
   }
@@ -500,6 +561,27 @@ export class EngineSidePanel extends SidePanel {
     };
   }
 
+  private buildOpenResultData(
+    items: SidePanelPropertyItem[],
+    highlightedPropertyId: string | null,
+    mode: 'docked' | 'native' | 'hybrid',
+  ): Record<string, unknown> {
+    return {
+      isOpen: true,
+      count: items.length,
+      highlightedPropertyId,
+      mode,
+      properties: items.slice(0, 10).map((item) => ({
+        id: item.id,
+        title: item.title,
+        price: item.price,
+        zone: item.zone,
+        effectiveRating: item.effectiveRating,
+        matchScore: item.matchScore,
+      })),
+    };
+  }
+
   private async executeOpen(input: {
     callId?: string;
     tabId?: number;
@@ -510,7 +592,9 @@ export class EngineSidePanel extends SidePanel {
   }): Promise<void> {
     const lang = input.language?.trim() || this.body?.language || SIDE_PANEL_DEFAULT_LANGUAGE;
     const { items, requirements } = await this.loadStoredDataset(lang);
-    const highlighted = input.highlightPropertyId?.trim() || null;
+    const highlighted =
+      input.highlightPropertyId?.trim() ||
+      (this.body?.isOpen ? (this.body.highlightedPropertyId ?? null) : null);
     const targetTabId = await this.resolveTargetHttpTabId(input.tabId);
     const dockedRendered =
       targetTabId !== null
@@ -522,15 +606,20 @@ export class EngineSidePanel extends SidePanel {
     const mode: 'docked' | 'native' | 'hybrid' =
       dockedRendered && nativeOpened ? 'hybrid' : nativeOpened ? 'native' : 'docked';
 
+    const now = Date.now();
     const state: SidePanelState = {
       isOpen: true,
       language: lang,
       highlightedPropertyId: highlighted,
       items,
       requirements,
-      updatedAt: Date.now(),
+      updatedAt: now,
     };
     await this.persistState(state);
+
+    const dedupe = getSidePanelDedupe(this);
+    dedupe.lastOpenedPropertyId = highlighted ?? '';
+    dedupe.lastOpenedAt = now;
 
     const openedResult = {
       ...(input.callId ? { callId: input.callId } : {}),
@@ -539,7 +628,7 @@ export class EngineSidePanel extends SidePanel {
       highlightedPropertyId: highlighted,
       ...(targetTabId !== null ? { tabId: targetTabId } : {}),
       mode,
-      timestamp: Date.now(),
+      timestamp: now,
     };
 
     this.updateDisposition({
@@ -553,20 +642,7 @@ export class EngineSidePanel extends SidePanel {
       ...this.buildUnifiedResultPatch(
         'open_saved_properties',
         true,
-        {
-          isOpen: true,
-          count: items.length,
-          highlightedPropertyId: highlighted,
-          mode,
-          properties: items.slice(0, 10).map((item) => ({
-            id: item.id,
-            title: item.title,
-            price: item.price,
-            zone: item.zone,
-            effectiveRating: item.effectiveRating,
-            matchScore: item.matchScore,
-          })),
-        },
+        this.buildOpenResultData(items, highlighted, mode),
         input.callId,
       ),
     });
@@ -574,6 +650,11 @@ export class EngineSidePanel extends SidePanel {
 
   private async executeClose(input: { callId?: string; reason?: string }): Promise<void> {
     await this.closeDockedDrawerOnAllHttpTabs();
+    const dedupe = getSidePanelDedupe(this);
+    dedupe.lastOpenedPropertyId = '';
+    dedupe.lastOpenedAt = 0;
+    dedupe.lastOpenDispatchedAt = 0;
+
     const lang = this.body?.language || SIDE_PANEL_DEFAULT_LANGUAGE;
     const items = this.body?.items ?? [];
     const requirements = this.body?.requirements ?? null;
@@ -613,52 +694,21 @@ export class EngineSidePanel extends SidePanel {
     rating: number | null;
   }): Promise<void> {
     const lang = this.body?.language || SIDE_PANEL_DEFAULT_LANGUAGE;
-    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-      try {
-        const stored = await chrome.storage.local.get(SIDE_PANEL_USER_PROPERTIES_INDEX_KEY);
-        const list = Array.isArray(stored[SIDE_PANEL_USER_PROPERTIES_INDEX_KEY])
-          ? (stored[SIDE_PANEL_USER_PROPERTIES_INDEX_KEY] as RawStoredPropertyRecord[])
-          : [];
-        const updatedList = list.map((prop) => {
-          if (prop.id !== input.propertyId) return prop;
-          const next = { ...prop, updatedAt: Date.now() };
-          if (input.rating === null) {
-            delete next.rating;
-          } else {
-            next.rating = input.rating;
-          }
-          return next;
-        });
-        await chrome.storage.local.set({ [SIDE_PANEL_USER_PROPERTIES_INDEX_KEY]: updatedList });
-      } catch (err) {
-        console.warn('[EngineSidePanel] ⚠️ Failed to persist property rating:', err);
-      }
-    }
+    await this.persistPropertyRating(input.propertyId, input.rating);
 
     const { items, requirements } = await this.loadStoredDataset(lang);
     const updatedItem = items.find((item) => item.id === input.propertyId);
+    const highlighted = this.body?.highlightedPropertyId ?? null;
     const state: SidePanelState = {
       isOpen: Boolean(this.body?.isOpen),
       language: lang,
-      highlightedPropertyId: this.body?.highlightedPropertyId ?? null,
+      highlightedPropertyId: highlighted,
       items,
       requirements,
       updatedAt: Date.now(),
     };
     await this.persistState(state);
-
-    if (this.body?.isOpen) {
-      const targetTabId = await this.resolveTargetHttpTabId();
-      if (targetTabId !== null) {
-        await this.renderDockedDrawerOnTab(
-          targetTabId,
-          items,
-          requirements,
-          this.body.highlightedPropertyId ?? null,
-          lang,
-        );
-      }
-    }
+    await this.refreshOpenDrawerIfNeeded(Boolean(this.body?.isOpen), items, requirements, highlighted, lang);
 
     this.updateDisposition({
       items,
@@ -673,21 +723,47 @@ export class EngineSidePanel extends SidePanel {
     });
   }
 
-  private async executeRemove(input: { propertyId: string }): Promise<void> {
-    const lang = this.body?.language || SIDE_PANEL_DEFAULT_LANGUAGE;
+  private async persistPropertyRating(propertyId: string, rating: number | null): Promise<void> {
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
       try {
         const stored = await chrome.storage.local.get(SIDE_PANEL_USER_PROPERTIES_INDEX_KEY);
         const list = Array.isArray(stored[SIDE_PANEL_USER_PROPERTIES_INDEX_KEY])
           ? (stored[SIDE_PANEL_USER_PROPERTIES_INDEX_KEY] as RawStoredPropertyRecord[])
           : [];
-        const filtered = list.filter((prop) => prop.id !== input.propertyId);
-        await chrome.storage.local.set({ [SIDE_PANEL_USER_PROPERTIES_INDEX_KEY]: filtered });
-        await chrome.storage.local.remove(`${SIDE_PANEL_USER_PROPERTY_DETAIL_PREFIX}${input.propertyId}`);
+        const updatedList = list.map((prop) => {
+          if (prop.id !== propertyId) return prop;
+          const next = { ...prop, updatedAt: Date.now() };
+          if (rating === null) {
+            delete next.rating;
+          } else {
+            next.rating = rating;
+          }
+          return next;
+        });
+        await chrome.storage.local.set({ [SIDE_PANEL_USER_PROPERTIES_INDEX_KEY]: updatedList });
       } catch (err) {
-        console.warn('[EngineSidePanel] ⚠️ Failed to remove property:', err);
+        console.warn('[EngineSidePanel] ⚠️ Failed to persist property rating:', err);
       }
     }
+  }
+
+  private async refreshOpenDrawerIfNeeded(
+    shouldRender: boolean,
+    items: SidePanelPropertyItem[],
+    requirements: RawStoredRequirements | null,
+    highlighted: string | null,
+    lang: string,
+    explicitTabId?: number,
+  ): Promise<void> {
+    const targetTabId = shouldRender ? await this.resolveTargetHttpTabId(explicitTabId) : null;
+    if (targetTabId !== null) {
+      await this.renderDockedDrawerOnTab(targetTabId, items, requirements, highlighted, lang);
+    }
+  }
+
+  private async executeRemove(input: { propertyId: string }): Promise<void> {
+    const lang = this.body?.language || SIDE_PANEL_DEFAULT_LANGUAGE;
+    await this.deletePropertyFromStorage(input.propertyId);
 
     const { items, requirements } = await this.loadStoredDataset(lang);
     const highlighted =
@@ -703,13 +779,7 @@ export class EngineSidePanel extends SidePanel {
       updatedAt: Date.now(),
     };
     await this.persistState(state);
-
-    if (this.body?.isOpen) {
-      const targetTabId = await this.resolveTargetHttpTabId();
-      if (targetTabId !== null) {
-        await this.renderDockedDrawerOnTab(targetTabId, items, requirements, highlighted, lang);
-      }
-    }
+    await this.refreshOpenDrawerIfNeeded(Boolean(this.body?.isOpen), items, requirements, highlighted, lang);
 
     this.updateDisposition({
       items,
@@ -724,6 +794,22 @@ export class EngineSidePanel extends SidePanel {
     });
   }
 
+  private async deletePropertyFromStorage(propertyId: string): Promise<void> {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      try {
+        const stored = await chrome.storage.local.get(SIDE_PANEL_USER_PROPERTIES_INDEX_KEY);
+        const list = Array.isArray(stored[SIDE_PANEL_USER_PROPERTIES_INDEX_KEY])
+          ? (stored[SIDE_PANEL_USER_PROPERTIES_INDEX_KEY] as RawStoredPropertyRecord[])
+          : [];
+        const filtered = list.filter((prop) => prop.id !== propertyId);
+        await chrome.storage.local.set({ [SIDE_PANEL_USER_PROPERTIES_INDEX_KEY]: filtered });
+        await chrome.storage.local.remove(`${SIDE_PANEL_USER_PROPERTY_DETAIL_PREFIX}${propertyId}`);
+      } catch (err) {
+        console.warn('[EngineSidePanel] ⚠️ Failed to remove property:', err);
+      }
+    }
+  }
+
   private handleCommunicationChanged(signal: Signal): void {
     this.onSidePanelCall(signal);
     this.onUserDataResult(signal);
@@ -734,28 +820,98 @@ export class EngineSidePanel extends SidePanel {
   private onSidePanelCall(signal: Signal): void {
     const parsed = parseSidePanelCall(signal?.value);
     if (parsed) {
-      const mappedSignal = SIDE_PANEL_TOOL_TO_SIGNAL[parsed.name];
-      const now = Date.now();
-      const dedupe = getSidePanelDedupe(this);
-      const callKey = parsed.callId || `${parsed.name}:${JSON.stringify(parsed.args ?? {})}`;
-      const isDuplicate =
-        dedupe.lastCallKey === callKey && now - dedupe.lastCallAt < 2000;
-      if (mappedSignal && !isDuplicate) {
-        dedupe.lastCallKey = callKey;
-        dedupe.lastCallAt = now;
-        this.updateDisposition({
-          pendingCallDispatch: {
-            signal: mappedSignal,
-            payload: {
-              ...(parsed.callId ? { callId: parsed.callId } : {}),
-              ...(parsed.language ? { language: parsed.language } : {}),
-              ...(parsed.tabId ? { tabId: parsed.tabId } : {}),
-              ...parsed.args,
-            },
+      this.dispatchParsedSidePanelCall(parsed);
+    }
+  }
+
+  private dispatchParsedSidePanelCall(parsed: NonNullable<ReturnType<typeof parseSidePanelCall>>): void {
+    const mappedSignal = SIDE_PANEL_TOOL_TO_SIGNAL[parsed.name];
+    const now = Date.now();
+    const dedupe = getSidePanelDedupe(this);
+    const callKey = parsed.callId || `${parsed.name}:${JSON.stringify(parsed.args ?? {})}`;
+    const isDuplicate =
+      dedupe.lastCallKey === callKey && now - dedupe.lastCallAt < SIDE_PANEL_CALL_DEDUPE_MS;
+    if (mappedSignal && !isDuplicate) {
+      dedupe.lastCallKey = callKey;
+      dedupe.lastCallAt = now;
+      this.applySidePanelCallDispatch(mappedSignal, parsed, now, dedupe);
+    }
+  }
+
+  private shouldConvertOpenCallToSync(
+    parsed: NonNullable<ReturnType<typeof parseSidePanelCall>>,
+    now: number,
+    dedupe: SidePanelDedupeState,
+  ): boolean {
+    const requestedHighlight =
+      typeof parsed.args?.highlightPropertyId === 'string'
+        ? parsed.args.highlightPropertyId.trim()
+        : '';
+    const isRecentOpenInFlight = now - dedupe.lastOpenDispatchedAt < SIDE_PANEL_OPEN_DEDUPE_MS;
+    const isAlreadyOpenSameTarget =
+      Boolean(this.body?.isOpen) &&
+      (!requestedHighlight || requestedHighlight === (this.body?.highlightedPropertyId ?? ''));
+    return isRecentOpenInFlight || isAlreadyOpenSameTarget;
+  }
+
+  private recordOpenDispatchIfNeeded(
+    mappedSignal: string,
+    args: Record<string, unknown> | undefined,
+    now: number,
+    dedupe: SidePanelDedupeState,
+  ): void {
+    if (mappedSignal === SignalType.OPEN) {
+      const requestedHighlight =
+        typeof args?.highlightPropertyId === 'string' ? args.highlightPropertyId.trim() : '';
+      dedupe.lastOpenDispatchedAt = now;
+      dedupe.lastOpenedAt = now;
+      dedupe.lastOpenedPropertyId = requestedHighlight || dedupe.lastOpenedPropertyId;
+    }
+  }
+
+  private applySidePanelCallDispatch(
+    mappedSignal: string,
+    parsed: NonNullable<ReturnType<typeof parseSidePanelCall>>,
+    now: number,
+    dedupe: SidePanelDedupeState,
+  ): void {
+    const basePayload = {
+      ...(parsed.callId ? { callId: parsed.callId } : {}),
+      ...(parsed.language ? { language: parsed.language } : {}),
+      ...(parsed.tabId ? { tabId: parsed.tabId } : {}),
+      ...parsed.args,
+    };
+
+    if (mappedSignal === SignalType.OPEN && this.shouldConvertOpenCallToSync(parsed, now, dedupe)) {
+      const requestedHighlight =
+        typeof parsed.args?.highlightPropertyId === 'string'
+          ? parsed.args.highlightPropertyId.trim()
+          : '';
+      const resolvedHighlight =
+        requestedHighlight ||
+        this.body?.highlightedPropertyId ||
+        dedupe.lastOpenedPropertyId ||
+        undefined;
+      this.updateDisposition({
+        pendingCallDispatch: {
+          signal: SignalType.SYNC,
+          payload: {
+            ...basePayload,
+            ...(resolvedHighlight ? { highlightPropertyId: resolvedHighlight } : {}),
+            openIfSaved: true,
           },
-          callDispatchEventId: (this.body?.callDispatchEventId ?? 0) + 1,
-        });
-      }
+        },
+        callDispatchEventId: (this.body?.callDispatchEventId ?? 0) + 1,
+      });
+    } else {
+      this.recordOpenDispatchIfNeeded(mappedSignal, parsed.args, now, dedupe);
+      this.updateDisposition({
+        pendingCallDispatch: {
+          signal: mappedSignal,
+          payload: basePayload,
+        },
+        callDispatchEventId: (this.body?.callDispatchEventId ?? 0) + 1,
+      });
     }
   }
 
@@ -771,49 +927,117 @@ export class EngineSidePanel extends SidePanel {
       | undefined;
     const savedPropertyId = value?.data?.property?.id;
     if (value?.operation === 'save_property' && typeof savedPropertyId === 'string' && savedPropertyId) {
-      const now = Date.now();
-      const dedupe = getSidePanelDedupe(this);
-      const resultKey = `${value.callId ?? ''}:${savedPropertyId}:${value.timestamp ?? ''}`;
-      const isDuplicate =
-        dedupe.lastResultKey === resultKey && now - dedupe.lastResultAt < 2000;
-      if (!isDuplicate) {
-        dedupe.lastResultKey = resultKey;
-        dedupe.lastResultAt = now;
-        console.info('[EngineSidePanel] ⭐ Auto-opening saved properties side panel for:', savedPropertyId);
-        this.updateDisposition({
-          pendingCallDispatch: {
-            signal: SignalType.OPEN,
-            payload: {
-              highlightPropertyId: savedPropertyId,
-              reason: 'property-saved',
-            },
+      this.dispatchAutoOpenSavedProperty(value.callId ?? '', savedPropertyId, value.timestamp);
+    }
+  }
+
+  private resolveAutoOpenAction(
+    callId: string,
+    savedPropertyId: string,
+    timestamp: number | undefined,
+    now: number,
+    dedupe: SidePanelDedupeState,
+  ): 'open' | 'sync' | 'skip' {
+    const resultKey = `${callId}:${savedPropertyId}:${timestamp ?? ''}`;
+    const isDuplicateEvent =
+      dedupe.lastResultKey === resultKey && now - dedupe.lastResultAt < SIDE_PANEL_CALL_DEDUPE_MS;
+    const isAlreadyHighlighted =
+      Boolean(this.body?.isOpen) && this.body?.highlightedPropertyId === savedPropertyId;
+    const isSameRecentProperty =
+      dedupe.lastOpenedPropertyId === savedPropertyId &&
+      (Boolean(this.body?.isOpen) || now - dedupe.lastOpenedAt < SIDE_PANEL_OPEN_DEDUPE_MS);
+    const isRecentOpenInFlight = now - dedupe.lastOpenDispatchedAt < SIDE_PANEL_OPEN_DEDUPE_MS;
+
+    let action: 'open' | 'sync' | 'skip' = 'open';
+    if (isDuplicateEvent || isAlreadyHighlighted || isSameRecentProperty) {
+      action = 'skip';
+    } else if (isRecentOpenInFlight) {
+      action = 'sync';
+    }
+    return action;
+  }
+
+  private applyAutoOpenDispatch(
+    action: 'open' | 'sync',
+    savedPropertyId: string,
+    now: number,
+    dedupe: SidePanelDedupeState,
+  ): void {
+    dedupe.lastOpenedPropertyId = savedPropertyId;
+    dedupe.lastOpenedAt = now;
+
+    if (action === 'open') {
+      dedupe.lastOpenDispatchedAt = now;
+      console.info('[EngineSidePanel] ⭐ Auto-opening saved properties side panel for:', savedPropertyId);
+      this.updateDisposition({
+        pendingCallDispatch: {
+          signal: SignalType.OPEN,
+          payload: {
+            highlightPropertyId: savedPropertyId,
+            reason: 'property-saved',
           },
-          callDispatchEventId: (this.body?.callDispatchEventId ?? 0) + 1,
-        });
-      }
+        },
+        callDispatchEventId: (this.body?.callDispatchEventId ?? 0) + 1,
+      });
+    } else {
+      this.updateDisposition({
+        pendingCallDispatch: {
+          signal: SignalType.SYNC,
+          payload: {
+            highlightPropertyId: savedPropertyId,
+            openIfSaved: true,
+          },
+        },
+        callDispatchEventId: (this.body?.callDispatchEventId ?? 0) + 1,
+      });
+    }
+  }
+
+  private dispatchAutoOpenSavedProperty(
+    callId: string,
+    savedPropertyId: string,
+    timestamp: number | undefined,
+  ): void {
+    const now = Date.now();
+    const dedupe = getSidePanelDedupe(this);
+    const action = this.resolveAutoOpenAction(callId, savedPropertyId, timestamp, now, dedupe);
+    const resultKey = `${callId}:${savedPropertyId}:${timestamp ?? ''}`;
+
+    if (action !== 'skip') {
+      dedupe.lastResultKey = resultKey;
+      dedupe.lastResultAt = now;
+      this.applyAutoOpenDispatch(action, savedPropertyId, now, dedupe);
     }
   }
 
   @onStorageChanged(SIDE_PANEL_STORAGE_EVENTS.USER_DATA_SNAPSHOT)
   private onUserDataSnapshot(signal: Signal): void {
     if (this.body?.isOpen) {
-      const value = signal?.value as { updatedAt?: number } | undefined;
-      const now = Date.now();
-      const dedupe = getSidePanelDedupe(this);
-      const snapKey = String(value?.updatedAt ?? '');
-      const isDuplicate =
-        Boolean(snapKey) && dedupe.lastSnapshotKey === snapKey && now - dedupe.lastSnapshotAt < 1000;
-      if (!isDuplicate) {
-        dedupe.lastSnapshotKey = snapKey;
-        dedupe.lastSnapshotAt = now;
-        this.updateDisposition({
-          pendingCallDispatch: {
-            signal: SignalType.SYNC,
-            payload: {},
-          },
-          callDispatchEventId: (this.body?.callDispatchEventId ?? 0) + 1,
-        });
-      }
+      this.dispatchSyncOnSnapshot(signal);
+    }
+  }
+
+  private dispatchSyncOnSnapshot(signal: Signal): void {
+    const value = signal?.value as { updatedAt?: number } | undefined;
+    const now = Date.now();
+    const dedupe = getSidePanelDedupe(this);
+    const snapKey = String(value?.updatedAt ?? '');
+    const isDuplicate =
+      Boolean(snapKey) &&
+      dedupe.lastSnapshotKey === snapKey &&
+      now - dedupe.lastSnapshotAt < SIDE_PANEL_SNAPSHOT_DEDUPE_MS;
+    const justDispatchedOpen =
+      now - dedupe.lastOpenDispatchedAt < SIDE_PANEL_POST_OPEN_SYNC_COOLDOWN_MS;
+    if (!isDuplicate && !justDispatchedOpen) {
+      dedupe.lastSnapshotKey = snapKey;
+      dedupe.lastSnapshotAt = now;
+      this.updateDisposition({
+        pendingCallDispatch: {
+          signal: SignalType.SYNC,
+          payload: {},
+        },
+        callDispatchEventId: (this.body?.callDispatchEventId ?? 0) + 1,
+      });
     }
   }
 
@@ -855,45 +1079,67 @@ export class EngineSidePanel extends SidePanel {
     }
   }
 
+  private async executeSync(input: SidePanelSyncPayload): Promise<void> {
+    const lang = input.language?.trim() || this.body?.language || SIDE_PANEL_DEFAULT_LANGUAGE;
+    const { items, requirements } = await this.loadStoredDataset(lang);
+    const shouldOpen = Boolean(input.openIfSaved || this.body?.isOpen);
+    const highlighted = input.highlightPropertyId ?? this.body?.highlightedPropertyId ?? null;
+    const now = Date.now();
+    const state: SidePanelState = {
+      isOpen: shouldOpen,
+      language: lang,
+      highlightedPropertyId: highlighted,
+      items,
+      requirements,
+      updatedAt: now,
+    };
+    await this.persistState(state);
+
+    await this.refreshOpenDrawerIfNeeded(
+      shouldOpen,
+      items,
+      requirements,
+      highlighted,
+      lang,
+      input.tabId,
+    );
+
+    if (shouldOpen) {
+      const dedupe = getSidePanelDedupe(this);
+      dedupe.lastOpenedPropertyId = highlighted ?? '';
+      dedupe.lastOpenedAt = now;
+    }
+
+    const resultPatch = input.callId
+      ? this.buildUnifiedResultPatch(
+          'open_saved_properties',
+          true,
+          this.buildOpenResultData(items, highlighted, 'docked'),
+          input.callId,
+        )
+      : {};
+
+    this.updateDisposition({
+      isOpen: shouldOpen,
+      language: lang,
+      highlightedPropertyId: highlighted,
+      items,
+      requirements,
+      pendingSynced: {
+        count: items.length,
+        isOpen: shouldOpen,
+        highlightedPropertyId: highlighted,
+        timestamp: now,
+      },
+      syncedEventId: (this.body?.syncedEventId ?? 0) + 1,
+      ...resultPatch,
+    });
+  }
+
   protected override async onSync(signal: Signal): Promise<void> {
     const parsed = sidePanelSyncPayloadSchema.safeParse(signal?.value ?? {});
     if (parsed.success) {
-      const lang = parsed.data.language?.trim() || this.body?.language || SIDE_PANEL_DEFAULT_LANGUAGE;
-      const { items, requirements } = await this.loadStoredDataset(lang);
-      const shouldOpen = Boolean(parsed.data.openIfSaved || this.body?.isOpen);
-      const highlighted =
-        parsed.data.highlightPropertyId ?? this.body?.highlightedPropertyId ?? null;
-      const state: SidePanelState = {
-        isOpen: shouldOpen,
-        language: lang,
-        highlightedPropertyId: highlighted,
-        items,
-        requirements,
-        updatedAt: Date.now(),
-      };
-      await this.persistState(state);
-
-      if (shouldOpen) {
-        const targetTabId = await this.resolveTargetHttpTabId();
-        if (targetTabId !== null) {
-          await this.renderDockedDrawerOnTab(targetTabId, items, requirements, highlighted, lang);
-        }
-      }
-
-      this.updateDisposition({
-        isOpen: shouldOpen,
-        language: lang,
-        highlightedPropertyId: highlighted,
-        items,
-        requirements,
-        pendingSynced: {
-          count: items.length,
-          isOpen: shouldOpen,
-          highlightedPropertyId: highlighted,
-          timestamp: Date.now(),
-        },
-        syncedEventId: (this.body?.syncedEventId ?? 0) + 1,
-      });
+      await this.executeSync(parsed.data);
     }
   }
 
@@ -977,6 +1223,16 @@ export class EngineSidePanel extends SidePanel {
     const cmd = this.body?.pendingStorePublish;
     if (eventId && cmd) {
       this.pulse(CommunicationSignalType.SET, cmd);
+    }
+  }
+
+  @onDispositionChanged<number>('toolsPublishEventId')
+  private onToolsPublishEventIdChanged(eventId?: number): void {
+    if (eventId) {
+      this.pulse(CommunicationSignalType.SET, {
+        event: SIDE_PANEL_STORAGE_EVENTS.TOOLS,
+        value: buildSidePanelToolsCatalog(),
+      });
     }
   }
 }

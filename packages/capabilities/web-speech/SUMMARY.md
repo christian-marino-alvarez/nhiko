@@ -3,7 +3,7 @@
 - **Kind**: Capability (`Capability<WebSpeechBody>`)
 - **ID**: `offscreen-web-speech` (Offscreen)
 - **Package**: `@nhiko/capability-web-speech`
-- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/engine/offscreen.mts`
+- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/helpers.mts`, `src/engine/offscreen.mts`
 - **Scopes**: Engine Offscreen (`./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`, `zod`
 - **Invariants**: Estado runtime (`config`, voces seleccionadas, `activeUtterances`, watchdog, `AbortController`) encapsulado en `WeakMap<OffscreenWebSpeech, WebSpeechRuntime>` (cero campos de instancia), tipos Zod-first (`z.infer`), Single Return y `1 Handler = 1 Pulso`.

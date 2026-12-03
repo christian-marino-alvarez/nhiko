@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isReadableStreamLike } from './helpers.mjs';
 
 export const semanticTurnTranscriptDeltaSchema = z.object({
   delta: z.string(),
@@ -18,7 +19,7 @@ export const semanticTurnConfigurePayloadSchema = z.object({
 
 export const semanticTurnAttachStreamPayloadSchema = z.object({
   stream: z.custom<ReadableStream>(
-    (val) => typeof val === 'object' && val !== null && 'getReader' in val,
+    isReadableStreamLike,
     { message: 'Must be a ReadableStream instance' },
   ),
   lang: z.string().optional(),
@@ -26,7 +27,7 @@ export const semanticTurnAttachStreamPayloadSchema = z.object({
 
 export const semanticTurnFeedStreamPayloadSchema = z.object({
   stream: z.custom<ReadableStream<string>>(
-    (val) => typeof val === 'object' && val !== null && 'getReader' in val,
+    isReadableStreamLike,
     { message: 'Must be a ReadableStream<string> instance' },
   ),
 });
@@ -56,7 +57,7 @@ export const semanticTurnEmptyPayloadSchema = z.object({}).optional();
 
 export const semanticTurnStreamResultSchema = z.object({
   stream: z.custom<ReadableStream>(
-    (val) => typeof val === 'object' && val !== null && 'getReader' in val,
+    isReadableStreamLike,
     { message: 'Must be a ReadableStream instance' },
   ),
   lang: z.string(),

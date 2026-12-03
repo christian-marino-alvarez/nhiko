@@ -12,6 +12,10 @@ export const SIDE_PANEL_HOST_ELEMENT_ID = 'nhiko-saved-properties-drawer-host';
 export const SIDE_PANEL_RUNTIME_MESSAGE_TYPE = 'nhiko:side-panel:action';
 export const SIDE_PANEL_OPEN_NATIVE_MESSAGE_TYPE = 'nhiko:side-panel:open-native';
 export const SIDE_PANEL_HTML_PATH = 'app/sidepanel/index.html';
+export const SIDE_PANEL_CALL_DEDUPE_MS = 2000;
+export const SIDE_PANEL_OPEN_DEDUPE_MS = 2000;
+export const SIDE_PANEL_SNAPSHOT_DEDUPE_MS = 1000;
+export const SIDE_PANEL_POST_OPEN_SYNC_COOLDOWN_MS = 500;
 
 export const SignalType = {
   OPEN: 'side-panel.open',
@@ -49,6 +53,7 @@ export const SIDE_PANEL_STORAGE_EVENTS = {
   RESULT: 'side-panel.result',
   ERROR: 'side-panel.error',
   STATE: 'side-panel.state',
+  TOOLS: 'side-panel.tools',
   USER_DATA_RESULT: 'user-data.result',
   USER_DATA_SNAPSHOT: 'user-data.snapshot',
 } as const;
@@ -368,4 +373,5 @@ export const DEFAULT_SIDE_PANEL_BODY = {
   storePublishEventId: 0,
   pendingCallDispatch: null,
   callDispatchEventId: 0,
+  toolsPublishEventId: 0,
 } as const;

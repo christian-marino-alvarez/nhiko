@@ -1,0 +1,85 @@
+import { z } from 'zod';
+import { TASK_PLANNER_MAX_STEP_DELAY_MS } from './constants.mjs';
+
+export const taskStepSchema = z.object({
+  id: z.string().min(1),
+  action: z.string().min(1),
+  args: z.record(z.string(), z.unknown()).default({}),
+  mutex: z.string().optional(),
+  resource: z.string().optional(),
+  mutates: z.boolean().optional(),
+  persistOnCancel: z.boolean().optional(),
+  delayMs: z.number().int().min(0).max(TASK_PLANNER_MAX_STEP_DELAY_MS).optional(),
+});
+
+export const taskStepResultSchema = z.object({
+  stepId: z.string().min(1),
+  action: z.string().min(1),
+  ok: z.boolean(),
+  summary: z.string(),
+  data: z.record(z.string(), z.unknown()).optional(),
+  mediaDataUrl: z.string().optional(),
+  hasPresentableOutput: z.boolean().optional(),
+  shortCircuit: z.boolean().optional(),
+});
+
+export const taskPlannerCommitPayloadSchema = z.object({
+  taskId: z.string().min(1),
+  goal: z.string(),
+  steps: z.array(taskStepSchema),
+});
+
+export const taskPlannerRecordResultPayloadSchema = z.object({
+  taskId: z.string().min(1),
+  stepId: z.string().min(1),
+  action: z.string().min(1),
+  ok: z.boolean(),
+  summary: z.string(),
+  data: z.record(z.string(), z.unknown()).optional(),
+  mediaDataUrl: z.string().optional(),
+  hasPresentableOutput: z.boolean().optional(),
+  shortCircuit: z.boolean().optional(),
+});
+
+export const taskPlannerCancelPayloadSchema = z.object({
+  taskId: z.string().optional(),
+  reason: z.string().optional(),
+  keepPersistent: z.boolean().optional(),
+});
+
+export const taskPlannerNextBatchSchema = z.object({
+  taskId: z.string().min(1),
+  goal: z.string(),
+  steps: z.array(taskStepSchema),
+  timestamp: z.number(),
+});
+
+export const taskPlannerCompletedSchema = z.object({
+  taskId: z.string().min(1),
+  goal: z.string(),
+  status: z.enum(['completed', 'short_circuited', 'failed', 'empty']),
+  results: z.array(taskStepResultSchema),
+  timestamp: z.number(),
+});
+
+export const taskPlannerCancelledSchema = z.object({
+  taskId: z.string(),
+  reason: z.string().optional(),
+  retainedSteps: z.array(taskStepSchema),
+  timestamp: z.number(),
+});
+
+export const taskPlannerBodySchema = z.object({
+  taskId: z.string().nullable(),
+  goal: z.string().nullable(),
+  phase: z.enum(['idle', 'executing', 'completed']),
+  inFlightSteps: z.array(taskStepSchema),
+  pendingSteps: z.array(taskStepSchema),
+  collectedResults: z.array(taskStepResultSchema),
+  pendingNextBatch: taskPlannerNextBatchSchema.nullable(),
+  nextBatchEventId: z.number(),
+  pendingCompleted: taskPlannerCompletedSchema.nullable(),
+  completedEventId: z.number(),
+  pendingCancelled: taskPlannerCancelledSchema.nullable(),
+  cancelledEventId: z.number(),
+});

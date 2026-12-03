@@ -478,75 +478,109 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
     let remaining = buffer;
 
     while (remaining.length > 0) {
-      // 1. Complete sentence boundary (. ! ? followed by space, line break or end of segment)
-      // Requerir una longitud mínima (ej. MIN_PHRASE_LENGTH_CHARS) para oraciones muy cortas (como "¡Hola!"),
-      // permitiendo agruparlas de forma fluida y natural sin fragmentar en múltiples locuciones discretas de 1 palabra.
-      const sentenceMatch = remaining.match(/^([\s\S]*?[.!?])(?:\s+|$)([\s\S]*)$/);
-      if (sentenceMatch) {
-        const candidate = sentenceMatch[1].trim();
-        const rest = sentenceMatch[2];
-
-        if (candidate.length > 0) {
-          // Si la frase es extremadamente corta (< 18 caracteres) y todavía queda texto en el buffer sin ser isFinal,
-          // no fragmentar de inmediato; esperar a que se acumule más contexto para una locución fluida.
-          if (candidate.length < 18 && rest.length > 0 && !isFinal) {
-            // Intentar buscar el siguiente delimitador de oración en rest
-            const nextMatch = rest.match(/^([\s\S]*?[.!?])(?:\s+|$)([\s\S]*)$/);
-            if (nextMatch) {
-              const combinedCandidate = `${candidate} ${nextMatch[1].trim()}`;
-              phrases.push(combinedCandidate);
-              remaining = nextMatch[2];
-              continue;
-            }
-            break;
-          }
-
-          phrases.push(candidate);
-          remaining = rest;
-          continue;
-        }
+      const sentenceStep = this.tryConsumeSentencePhrase(remaining, isFinal);
+      if (sentenceStep.status === 'consumed' && sentenceStep.phrase) {
+        phrases.push(sentenceStep.phrase);
+        remaining = sentenceStep.nextRemaining;
+        continue;
+      }
+      if (sentenceStep.status === 'wait') {
+        break;
       }
 
-      // 2. Clause boundary (, ; : or line break) when buffer length exceeds minimum
-      if (remaining.length >= MIN_PHRASE_LENGTH_CHARS) {
-        const clauseMatch = remaining.match(/^([\s\S]*?[,;:\n])(?:\s+)([\s\S]*)$/);
-        if (clauseMatch) {
-          const candidate = clauseMatch[1].trim();
-          const rest = clauseMatch[2];
-
-          if (candidate.length >= MIN_PHRASE_LENGTH_CHARS / 2) {
-            phrases.push(candidate);
-            remaining = rest;
-            continue;
-          }
-        }
+      const clauseStep = this.tryConsumeClausePhrase(remaining);
+      if (clauseStep) {
+        phrases.push(clauseStep.phrase);
+        remaining = clauseStep.nextRemaining;
+        continue;
       }
 
-      // 3. Fallback: split on last whitespace if buffer exceeds maximum
-      if (remaining.length >= MAX_PHRASE_LENGTH_CHARS) {
-        const spaceIdx = remaining.lastIndexOf(' ', MAX_PHRASE_LENGTH_CHARS);
-        if (spaceIdx > MIN_PHRASE_LENGTH_CHARS) {
-          const candidate = remaining.slice(0, spaceIdx).trim();
-          if (candidate.length > 0) {
-            phrases.push(candidate);
-            remaining = remaining.slice(spaceIdx + 1);
-            continue;
-          }
-        }
+      const fallbackStep = this.tryConsumeWhitespacePhrase(remaining);
+      if (fallbackStep) {
+        phrases.push(fallbackStep.phrase);
+        remaining = fallbackStep.nextRemaining;
+        continue;
       }
 
       break;
     }
 
-    if (isFinal) {
-      const finalChunk = remaining.trim();
-      if (finalChunk.length > 0) {
-        phrases.push(finalChunk);
-        remaining = '';
-      }
+    const finalChunk = isFinal ? remaining.trim() : '';
+    if (finalChunk.length > 0) {
+      phrases.push(finalChunk);
+      remaining = '';
     }
 
     return { phrases, remaining };
+  }
+
+  private tryConsumeSentencePhrase(
+    remaining: string,
+    isFinal: boolean
+  ): { status: 'consumed' | 'wait' | 'none'; phrase?: string; nextRemaining: string } {
+    let result: { status: 'consumed' | 'wait' | 'none'; phrase?: string; nextRemaining: string } = {
+      status: 'none',
+      nextRemaining: remaining,
+    };
+    const sentenceMatch = remaining.match(/^([\s\S]*?[.!?])(?:\s+|$)([\s\S]*)$/);
+    const candidate = sentenceMatch ? sentenceMatch[1].trim() : '';
+    const rest = sentenceMatch ? sentenceMatch[2] : '';
+
+    if (candidate.length > 0 && candidate.length < 18 && rest.length > 0 && !isFinal) {
+      result = this.tryConsumeShortSentenceCombo(candidate, rest, remaining);
+    } else if (candidate.length > 0) {
+      result = { status: 'consumed', phrase: candidate, nextRemaining: rest };
+    }
+
+    return result;
+  }
+
+  private tryConsumeShortSentenceCombo(
+    candidate: string,
+    rest: string,
+    remaining: string
+  ): { status: 'consumed' | 'wait'; phrase?: string; nextRemaining: string } {
+    let result: { status: 'consumed' | 'wait'; phrase?: string; nextRemaining: string } = {
+      status: 'wait',
+      nextRemaining: remaining,
+    };
+    const nextMatch = rest.match(/^([\s\S]*?[.!?])(?:\s+|$)([\s\S]*)$/);
+    if (nextMatch) {
+      result = {
+        status: 'consumed',
+        phrase: `${candidate} ${nextMatch[1].trim()}`,
+        nextRemaining: nextMatch[2],
+      };
+    }
+    return result;
+  }
+
+  private tryConsumeClausePhrase(
+    remaining: string
+  ): { phrase: string; nextRemaining: string } | null {
+    let result: { phrase: string; nextRemaining: string } | null = null;
+    const clauseMatch = remaining.length >= MIN_PHRASE_LENGTH_CHARS
+      ? remaining.match(/^([\s\S]*?[,;:\n])(?:\s+)([\s\S]*)$/)
+      : null;
+    const candidate = clauseMatch ? clauseMatch[1].trim() : '';
+    if (clauseMatch && candidate.length >= MIN_PHRASE_LENGTH_CHARS / 2) {
+      result = { phrase: candidate, nextRemaining: clauseMatch[2] };
+    }
+    return result;
+  }
+
+  private tryConsumeWhitespacePhrase(
+    remaining: string
+  ): { phrase: string; nextRemaining: string } | null {
+    let result: { phrase: string; nextRemaining: string } | null = null;
+    const spaceIdx = remaining.length >= MAX_PHRASE_LENGTH_CHARS
+      ? remaining.lastIndexOf(' ', MAX_PHRASE_LENGTH_CHARS)
+      : -1;
+    const candidate = spaceIdx > MIN_PHRASE_LENGTH_CHARS ? remaining.slice(0, spaceIdx).trim() : '';
+    if (candidate.length > 0) {
+      result = { phrase: candidate, nextRemaining: remaining.slice(spaceIdx + 1) };
+    }
+    return result;
   }
 
   // --------------------------------------------------
@@ -600,25 +634,32 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
       score -= 800;
     }
 
-    // 6. Penalizar voces locales no mejoradas (voces compactas y formantes sintéticas de macOS que suenan como robot)
-    if (voice.localService && !isEnhancedTier) {
-      score -= 300;
-    }
-
-    // 7. Voces remotas/red: bonificar en modo normal, pero descalificar completamente si se exige localOnly
-    if (!voice.localService) {
-      if (rt.config.localOnly) {
-        score -= 5000;
-      } else {
-        score += 200;
-      }
-    }
+    // 6-7. Ajuste por voz local no mejorada vs voz remota/red
+    score += this.computeVoiceServiceScoreAdjustment(
+      voice.localService,
+      isEnhancedTier,
+      Boolean(rt.config.localOnly)
+    );
 
     if (voice.default) {
       score += 50;
     }
 
     return { score, isEnhanced };
+  }
+
+  private computeVoiceServiceScoreAdjustment(
+    localService: boolean,
+    isEnhancedTier: boolean,
+    localOnly: boolean
+  ): number {
+    let delta = 0;
+    if (localService && !isEnhancedTier) {
+      delta -= 300;
+    } else if (!localService) {
+      delta += localOnly ? -5000 : 200;
+    }
+    return delta;
   }
 
   public toVoiceDescriptor(
@@ -642,39 +683,41 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
     let result: SpeechSynthesisVoice[] = [];
     if (typeof window !== 'undefined' && window.speechSynthesis) {
       const immediate = window.speechSynthesis.getVoices();
-      if (immediate && immediate.length > 0) {
-        result = immediate;
-      } else {
-        result = await new Promise<SpeechSynthesisVoice[]>((resolve) => {
-          let resolved = false;
-
-          const cleanup = () => {
-            if (window.speechSynthesis) {
-              window.speechSynthesis.onvoiceschanged = null;
-            }
-          };
-
-          const timer = setTimeout(() => {
-            if (!resolved) {
-              resolved = true;
-              cleanup();
-              resolve(window.speechSynthesis?.getVoices() ?? []);
-            }
-          }, timeoutMs);
-
-          window.speechSynthesis.onvoiceschanged = () => {
-            if (!resolved) {
-              resolved = true;
-              clearTimeout(timer);
-              const voices = window.speechSynthesis?.getVoices() ?? [];
-              cleanup();
-              resolve(voices);
-            }
-          };
-        });
-      }
+      result =
+        immediate && immediate.length > 0
+          ? immediate
+          : await this.waitForSystemVoicesChanged(timeoutMs);
     }
     return result;
+  }
+
+  private waitForSystemVoicesChanged(timeoutMs: number): Promise<SpeechSynthesisVoice[]> {
+    return new Promise<SpeechSynthesisVoice[]>((resolve) => {
+      let resolved = false;
+      const cleanup = () => {
+        if (window.speechSynthesis) {
+          window.speechSynthesis.onvoiceschanged = null;
+        }
+      };
+
+      const timer = setTimeout(() => {
+        if (!resolved) {
+          resolved = true;
+          cleanup();
+          resolve(window.speechSynthesis?.getVoices() ?? []);
+        }
+      }, timeoutMs);
+
+      window.speechSynthesis.onvoiceschanged = () => {
+        if (!resolved) {
+          resolved = true;
+          clearTimeout(timer);
+          const voices = window.speechSynthesis?.getVoices() ?? [];
+          cleanup();
+          resolve(voices);
+        }
+      };
+    });
   }
 
   public selectBestVoice(
@@ -694,13 +737,7 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
 
     if (voices && voices.length > 0) {
       const rt = getWebSpeechRuntime(this);
-      let candidates = voices;
-      if (rt.config.localOnly) {
-        const localCandidates = voices.filter((v) => v.localService);
-        if (localCandidates.length > 0) {
-          candidates = localCandidates;
-        }
-      }
+      const candidates = this.resolveCandidateVoices(voices, Boolean(rt.config.localOnly));
 
       const descriptors = candidates.map((v) => this.toVoiceDescriptor(v, targetLang, preferredVoice));
       const rankedIndices = descriptors
@@ -716,6 +753,15 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
     }
 
     return outcome;
+  }
+
+  private resolveCandidateVoices(
+    voices: SpeechSynthesisVoice[],
+    localOnly: boolean
+  ): SpeechSynthesisVoice[] {
+    const localCandidates = localOnly ? voices.filter((v) => v.localService) : [];
+    const candidates = localCandidates.length > 0 ? localCandidates : voices;
+    return candidates;
   }
 
   // --------------------------------------------------

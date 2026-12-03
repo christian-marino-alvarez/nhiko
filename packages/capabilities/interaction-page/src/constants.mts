@@ -12,14 +12,13 @@ export const INTERACTION_PAGE_DEFAULT_TEXT_MAX_LENGTH = 4_000;
 export const INTERACTION_PAGE_MAPS_STORAGE_KEY = 'nhiko:interaction-page:maps';
 export const MAX_STORED_PAGE_MAPS = 30;
 export const INTERACTION_PAGE_TAB_ACTIVATION_DEBOUNCE_MS = 350;
+export const INTERACTION_PAGE_MAP_COALESCE_MS = 250;
+export const INTERACTION_PAGE_MAP_DEDUPE_WINDOW_MS = 600;
+export const INTERACTION_PAGE_POST_ACTION_REFRESH_MS = 450;
 export const INTERACTION_PAGE_SCREENSHOT_QUALITY = 55;
 export const INTERACTION_PAGE_SCREENSHOT_MAX_DIMENSION = 1024;
 export const INTERACTION_PAGE_SCREENSHOT_DOWNSCALE_QUALITY = 0.65;
 export const INTERACTION_PAGE_SCREENSHOT_MIN_INTERVAL_MS = 1800;
-export const INTERACTION_PAGE_SERP_URL_PATTERN =
-  /^https?:\/\/(?:www\.)?(?:google\.|bing\.com\/search|duckduckgo\.com|search\.yahoo\.com)/i;
-export const INTERACTION_PAGE_PHOTO_PATH_SUFFIX_PATTERN =
-  /\/(?:fotos?|imagenes?|photos?|images?|multimedia|galeria|gallery)\/\d+\/?$/i;
 
 export const SignalType = {
   CLICK: 'interaction.page.click',
@@ -82,6 +81,7 @@ export const INTERACTION_PAGE_STORAGE_EVENTS = {
   RESULT: 'interaction.page.result',
   ERROR: 'interaction.page.error',
   MAP: 'interaction.page.map',
+  TOOLS: 'interaction.page.tools',
 } as const;
 
 export const INTERACTION_PAGE_SCROLL_DIRECTIONS = ['up', 'down', 'top', 'bottom'] as const;
@@ -119,6 +119,20 @@ export const INTERACTION_PAGE_READ_ONLY_TOOLS = [
   'page_list_menu_items',
   'page_list_form_items',
 ] as const;
+
+export const INTERACTION_PAGE_TOOL_METADATA: Record<
+  string,
+  { scopes: readonly ('initial' | 'active' | 'serp' | 'followup_nav' | 'followup_portal')[]; priority: number }
+> = {
+  page_click: { scopes: ['active', 'serp', 'followup_portal'], priority: 30 },
+  page_read_text: { scopes: ['active', 'serp'], priority: 50 },
+  page_list_links: { scopes: ['active', 'serp'], priority: 50 },
+  page_scroll: { scopes: ['active', 'serp'], priority: 50 },
+  page_select_dropdown: { scopes: ['active', 'followup_portal'], priority: 50 },
+  page_fill_field: { scopes: ['active', 'followup_portal'], priority: 50 },
+  page_fill_form: { scopes: ['active'], priority: 55 },
+  page_list_form_items: { scopes: ['active'], priority: 55 },
+} as const;
 
 export const DEFAULT_INTERACTION_PAGE_TOOLS = {
   es: [
@@ -640,10 +654,12 @@ export const DEFAULT_INTERACTION_PAGE_BODY = {
   pendingPostActionMapTabId: null,
   postActionMapEventId: 0,
   lastMappedTabUrlKey: null,
+  lastMappedAt: 0,
   pendingResult: null,
   resultEventId: 0,
   pendingError: null,
   errorEventId: 0,
   pendingStorePublish: null,
   storePublishEventId: 0,
+  toolsPublishEventId: 0,
 } as const;

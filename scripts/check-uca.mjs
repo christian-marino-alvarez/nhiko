@@ -10,10 +10,13 @@ const TARGET_ROOTS = [
 
 const STRICT_RULES = new Set([
   'CONSTANTS_NO_LOGIC',
+  'SCHEMA_NO_LOGIC',
+  'TYPES_NO_LOGIC',
   'NO_MIX_UPDATE_AND_PULSE',
   'ON_DISPOSITION_UPDATE',
   'UCA_NO_HANDLE_INNERVATED',
   'UCA_NO_DIRECT_CHROME_API',
+  'UCA_NO_DIRECT_DOM',
   'UCA_NO_INSTANCE_FIELDS',
   'CAPABILITY_NO_INSTANCE_FIELDS',
   'UCA_NO_ASYNC_OR_TIMER',
@@ -21,9 +24,15 @@ const STRICT_RULES = new Set([
   'UCA_REACTTO_INPUTS_MISMATCH',
   'MULTI_PULSE',
   'SINGLE_RETURN',
+  'MAX_BRANCH_DEPTH',
   'MISSING_SUMMARY_MD',
   'MISSING_IN_MASTER_SUMMARIES',
 ]);
+
+const STRICT_BRANCH_DEPTH_PREFIXES = [
+  'packages/ucas/',
+  'packages/capabilities/',
+];
 
 const ROOT_UCA_CLASSES = new Set([
   'AppUca',
@@ -168,7 +177,22 @@ function analyzeMethodPaths(node, helperMap, visited = new Set()) {
   return result;
 }
 
-function checkConstantsFile(filePath, sourceFile) {
+const STATIC_FILE_RULES = {
+  'constants.mts': {
+    rule: 'CONSTANTS_NO_LOGIC',
+    message: 'constants.mts no debe contener funciones ni lógica (solo constantes puras).',
+  },
+  'schema.mts': {
+    rule: 'SCHEMA_NO_LOGIC',
+    message: 'schema.mts no debe contener funciones ni lógica (solo esquemas Zod estáticos).',
+  },
+  'types.mts': {
+    rule: 'TYPES_NO_LOGIC',
+    message: 'types.mts no debe contener funciones ni lógica (solo tipos derivados vía z.infer).',
+  },
+};
+
+function checkStaticDefinitionFile(filePath, sourceFile, ruleConfig) {
   const issues = [];
   function visit(node) {
     if (
@@ -179,8 +203,8 @@ function checkConstantsFile(filePath, sourceFile) {
       issues.push({
         file: path.relative(ROOT_DIR, filePath),
         line: getLine(sourceFile, node),
-        rule: 'CONSTANTS_NO_LOGIC',
-        message: 'constants.mts no debe contener funciones ni lógica (solo constantes puras).',
+        rule: ruleConfig.rule,
+        message: ruleConfig.message,
       });
     }
     ts.forEachChild(node, visit);
@@ -203,6 +227,53 @@ function countDirectReturns(body) {
   return count;
 }
 
+function measureMethodBranching(methodNode) {
+  let maxIfDepth = 0;
+  let maxElseIfChain = 0;
+
+  function countChain(ifNode) {
+    let chain = 0;
+    let cur = ifNode;
+    while (cur.elseStatement && ts.isIfStatement(cur.elseStatement)) {
+      chain += 1;
+      cur = cur.elseStatement;
+    }
+    return chain;
+  }
+
+  function visit(node, depth) {
+    if (node !== methodNode.body && ts.isFunctionLike(node)) {
+      return;
+    }
+    if (ts.isIfStatement(node)) {
+      const nextDepth = depth + 1;
+      if (nextDepth > maxIfDepth) {
+        maxIfDepth = nextDepth;
+      }
+      const chain = countChain(node);
+      if (chain > maxElseIfChain) {
+        maxElseIfChain = chain;
+      }
+      visit(node.thenStatement, nextDepth);
+      if (node.elseStatement) {
+        if (ts.isIfStatement(node.elseStatement)) {
+          visit(node.elseStatement, depth);
+        } else {
+          visit(node.elseStatement, nextDepth);
+        }
+      }
+      return;
+    }
+    ts.forEachChild(node, (child) => visit(child, depth));
+  }
+
+  if (methodNode.body) {
+    visit(methodNode.body, 0);
+  }
+
+  return { maxIfDepth, maxElseIfChain };
+}
+
 function checkNonConstantsFile(filePath, sourceFile) {
   const issues = [];
   const rel = path.relative(ROOT_DIR, filePath);
@@ -223,6 +294,14 @@ function checkNonConstantsFile(filePath, sourceFile) {
           line: getLine(sourceFile, node),
           rule: 'UCA_NO_DIRECT_CHROME_API',
           message: `Acceso directo a API de navegador (${exprText}) dentro de UCA; delegar en Capability.`,
+        });
+      }
+      if (/^(globalThis\.|self\.)?(window|document)\./.test(exprText)) {
+        issues.push({
+          file: rel,
+          line: getLine(sourceFile, node),
+          rule: 'UCA_NO_DIRECT_DOM',
+          message: `Acceso directo al DOM/Window (${exprText}) dentro de UCA; delegar en Capability.`,
         });
       }
     }
@@ -431,6 +510,21 @@ function checkNonConstantsFile(filePath, sourceFile) {
               message: `${className}.${methodName}() muta disposition dentro de @onDisposition*.`,
             });
           }
+
+          const enforceBranchDepth =
+            STRICT_BRANCH_DEPTH_PREFIXES.some((prefix) => rel.startsWith(prefix)) ||
+            process.argv.includes('--strict-branching');
+          if ((isUcaClass || isCapabilityClass) && enforceBranchDepth) {
+            const { maxIfDepth, maxElseIfChain } = measureMethodBranching(member);
+            if (maxIfDepth >= 2 || maxElseIfChain >= 2) {
+              issues.push({
+                file: rel,
+                line: getLine(sourceFile, member),
+                rule: 'MAX_BRANCH_DEPTH',
+                message: `${className}.${methodName}() supera el límite de ramificación (depth=${maxIfDepth}, elseIf=${maxElseIfChain}); extraer cada caso en un método helper dedicado.`,
+              });
+            }
+          }
         }
       }
     }
@@ -483,8 +577,9 @@ const allIssues = [];
 for (const filePath of files) {
   const content = fs.readFileSync(filePath, 'utf8');
   const sourceFile = ts.createSourceFile(filePath, content, ts.ScriptTarget.ES2022, true);
-  if (path.basename(filePath) === 'constants.mts') {
-    allIssues.push(...checkConstantsFile(filePath, sourceFile));
+  const staticRule = STATIC_FILE_RULES[path.basename(filePath)];
+  if (staticRule) {
+    allIssues.push(...checkStaticDefinitionFile(filePath, sourceFile, staticRule));
   } else {
     allIssues.push(...checkNonConstantsFile(filePath, sourceFile));
   }

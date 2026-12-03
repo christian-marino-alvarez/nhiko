@@ -1,5 +1,9 @@
 import { z } from 'zod';
 import { streamStateUpdateSchema } from '@nhiko/capability-stream-transformer/schema';
+import {
+  hasPromptOrStream,
+  isReadableStreamLike,
+} from './helpers.mjs';
 export const llmStatusSchema = z.enum([
   'not-available',
   'available',
@@ -141,7 +145,7 @@ export const llmStreamPayloadSchema = z
     fallbackPrompt: z.string().optional(),
     stream: z
       .custom<ReadableStream<unknown>>(
-        (val) => typeof val === 'object' && val !== null && 'getReader' in val,
+        isReadableStreamLike,
         { message: 'Must be a ReadableStream instance' },
       )
       .optional(),
@@ -161,7 +165,7 @@ export const llmStreamPayloadSchema = z
     adoptDraftClone: z.boolean().optional(),
     expectIntent: z.boolean().optional(),
   })
-  .refine((data) => Boolean(data.prompt?.trim() || data.stream), {
+  .refine(hasPromptOrStream, {
     message: 'Must provide prompt or stream',
   });
 
@@ -264,101 +268,3 @@ export const toolDescriptorSchema = z.object({
   description: z.string().min(1),
   inputSchema: z.record(z.string(), z.unknown()).optional(),
 });
-
-function resolveEnumTypeName(
-  enumValues: readonly string[],
-  enumRegistry?: Record<string, readonly string[]>,
-): string | null {
-  let matchedName: string | null = null;
-  if (enumRegistry && enumValues.length > 0) {
-    for (const [enumName, registeredValues] of Object.entries(enumRegistry)) {
-      if (
-        registeredValues.length === enumValues.length &&
-        registeredValues.every((value, index) => value === enumValues[index])
-      ) {
-        matchedName = enumName;
-        break;
-      }
-    }
-  }
-  return matchedName;
-}
-
-export function formatEnumsForPrompt(
-  enums: Record<string, readonly string[]>,
-  title: string = 'ENUMS',
-): string {
-  const normalized: Record<string, string[]> = {};
-  for (const [key, values] of Object.entries(enums)) {
-    normalized[key] = [...values];
-  }
-  return `${title}:\n${JSON.stringify(normalized, null, 2)}`;
-}
-
-export function formatDescribedEnumsForPrompt(
-  enums: Record<string, Record<string, string>>,
-  title: string = 'ENUMS',
-  description?: string,
-): string {
-  const header = description ? `${title} (${description}):` : `${title}:`;
-  return `${header}\n${JSON.stringify(enums, null, 2)}`;
-}
-
-export function formatJsonSchemaTemplateForPrompt(
-  node: Record<string, unknown>,
-  enumRegistry?: Record<string, readonly string[]>,
-): unknown {
-  const description = typeof node.description === 'string' ? node.description.trim() : '';
-  const enumValues = Array.isArray(node.enum)
-    ? node.enum.filter((v): v is string => typeof v === 'string')
-    : [];
-  let result: unknown = description || String(node.type ?? 'any');
-
-  if (node.properties && typeof node.properties === 'object') {
-    const obj: Record<string, unknown> = {};
-    for (const [key, child] of Object.entries(node.properties as Record<string, unknown>)) {
-      if (child && typeof child === 'object') {
-        obj[key] = formatJsonSchemaTemplateForPrompt(
-          child as Record<string, unknown>,
-          enumRegistry,
-        );
-      }
-    }
-    result = obj;
-  } else if (node.items && typeof node.items === 'object' && !Array.isArray(node.items)) {
-    const itemsNode = node.items as Record<string, unknown>;
-    if (itemsNode.properties && typeof itemsNode.properties === 'object') {
-      result = [formatJsonSchemaTemplateForPrompt(itemsNode, enumRegistry)];
-    } else {
-      const itemEnum = Array.isArray(itemsNode.enum)
-        ? itemsNode.enum.filter((v): v is string => typeof v === 'string')
-        : [];
-      const itemEnumRef = resolveEnumTypeName(itemEnum, enumRegistry);
-      const itemHint = itemEnumRef
-        ? itemEnumRef
-        : itemEnum.length > 0
-          ? itemEnum.join('|')
-          : String(itemsNode.type ?? 'string');
-      result = description ? `[${itemHint}] - ${description}` : `[${itemHint}]`;
-    }
-  } else if (enumValues.length > 0) {
-    const enumRef = resolveEnumTypeName(enumValues, enumRegistry);
-    const enumHint = enumRef ?? enumValues.join('|');
-    result = description ? `${enumHint} - ${description}` : enumHint;
-  }
-
-  return result;
-}
-
-export function formatZodSchemaDescriptionsForPrompt(
-  schema: z.ZodType,
-  title: string,
-  enumRegistry?: Record<string, readonly string[]>,
-): string {
-  const rawJsonSchema = z.toJSONSchema(schema) as Record<string, unknown>;
-  const rootDescription =
-    typeof rawJsonSchema.description === 'string' ? rawJsonSchema.description.trim() : '';
-  const template = formatJsonSchemaTemplateForPrompt(rawJsonSchema, enumRegistry);
-  const header = rootDescription ? `${title} (${rootDescription}):` : `${title}:`;
-  return `${header}\n${JSON.stringify(template, null, 2)}`;
-}

@@ -266,17 +266,19 @@ export class SileroVad extends Capability<SileroVadBody> {
     return result;
   }
 
+  private resolveExistingLiveStream(
+    rt: ReturnType<typeof getSileroVadRuntime>,
+  ): MediaStream | null {
+    const liveTracks =
+      rt.mediaStream && rt.mediaStream.active
+        ? rt.mediaStream.getAudioTracks().filter((track) => track.readyState === 'live')
+        : [];
+    return liveTracks.length > 0 ? rt.mediaStream : null;
+  }
+
   private async ensureMicrophoneStream(): Promise<MediaStream | null> {
     const rt = getSileroVadRuntime(this);
-    let result: MediaStream | null = null;
-    if (rt.mediaStream && rt.mediaStream.active) {
-      const liveTracks = rt.mediaStream
-        .getAudioTracks()
-        .filter((track) => track.readyState === 'live');
-      if (liveTracks.length > 0) {
-        result = rt.mediaStream;
-      }
-    }
+    let result: MediaStream | null = this.resolveExistingLiveStream(rt);
 
     if (!result && typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
       try {

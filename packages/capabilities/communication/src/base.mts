@@ -374,42 +374,61 @@ export class Communication extends Capability<Body> {
     };
   }
 
+  private static dispatchEnvelopeToSignalListeners(
+    event: string,
+    envelope: StoredSignalEnvelope,
+  ): void {
+    const listeners = Communication.signalListeners.get(event);
+    if (listeners) {
+      for (const listener of listeners) {
+        try {
+          listener(envelope.value, envelope);
+        } catch (e) {
+          console.error('[Communication] Error in signal listener for event:', event, e);
+        }
+      }
+    }
+  }
+
+  private static createStorageChangeDispatcher(): StorageChangeListener {
+    return (changes, areaName) => {
+      if (areaName === SESSION_AREA) {
+        for (const instance of Communication.activeInstances) {
+          instance.onSessionStorageChanged(changes);
+        }
+        for (const [key, change] of Object.entries(changes)) {
+          const event = Communication.parseSignalEvent(key);
+          if (event && change?.newValue) {
+            Communication.dispatchEnvelopeToSignalListeners(
+              event,
+              change.newValue as StoredSignalEnvelope,
+            );
+          }
+        }
+      }
+    };
+  }
+
+  private static registerStorageListenerByRuntime(
+    api: ReturnType<typeof resolveExtensionApi>,
+    dispatchChanges: StorageChangeListener,
+  ): void {
+    if (hasNativeSessionStorage() && api.storage?.onChanged) {
+      api.storage.onChanged.addListener(dispatchChanges);
+    } else if (isOffscreenRuntimeContext()) {
+      offscreenListeners.add(dispatchChanges);
+    } else {
+      memoryListeners.add(dispatchChanges);
+    }
+  }
+
   private static ensureStorageListener(): void {
     if (!Communication.storageListenerRegistered) {
       Communication.storageListenerRegistered = true;
       initSessionStorageBridge();
       const api = resolveExtensionApi();
-      const dispatchChanges: StorageChangeListener = (changes, areaName) => {
-        if (areaName === SESSION_AREA) {
-          for (const instance of Communication.activeInstances) {
-            instance.onSessionStorageChanged(changes);
-          }
-          for (const [key, change] of Object.entries(changes)) {
-            const event = Communication.parseSignalEvent(key);
-            if (event && change?.newValue) {
-              const envelope = change.newValue as StoredSignalEnvelope;
-              const listeners = Communication.signalListeners.get(event);
-              if (listeners) {
-                for (const listener of listeners) {
-                  try {
-                    listener(envelope.value, envelope);
-                  } catch (e) {
-                    console.error('[Communication] Error in signal listener for event:', event, e);
-                  }
-                }
-              }
-            }
-          }
-        }
-      };
-
-      if (hasNativeSessionStorage() && api.storage?.onChanged) {
-        api.storage.onChanged.addListener(dispatchChanges);
-      } else if (isOffscreenRuntimeContext()) {
-        offscreenListeners.add(dispatchChanges);
-      } else {
-        memoryListeners.add(dispatchChanges);
-      }
+      const dispatchChanges = Communication.createStorageChangeDispatcher();
+      Communication.registerStorageListenerByRuntime(api, dispatchChanges);
     }
   }
 
@@ -506,21 +525,21 @@ export class Communication extends Capability<Body> {
     }
   }
 
-  private handleSet(signal: Signal): void {
-    const {
-      value,
-    } = signal;
-    const payload = this.extractPayload<SetPayload>(value);
-    if (payload?.event) {
-      const stream =
-        payload.stream ??
-        (this.isReadableStream(payload.value) ? (payload.value as ReadableStream) : undefined);
+  private dispatchSetPayload(payload: SetPayload): void {
+    const stream =
+      payload.stream ??
+      (this.isReadableStream(payload.value) ? (payload.value as ReadableStream) : undefined);
+    if (stream) {
+      void this.consumeStreamToStorage(payload.event, stream);
+    } else {
+      void this.persistSignal(payload);
+    }
+  }
 
-      if (stream) {
-        void this.consumeStreamToStorage(payload.event, stream);
-      } else {
-        void this.persistSignal(payload);
-      }
+  private handleSet(signal: Signal): void {
+    const payload = this.extractPayload<SetPayload>(signal.value);
+    if (payload?.event) {
+      this.dispatchSetPayload(payload);
     }
   }
 

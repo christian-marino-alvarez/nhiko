@@ -34,9 +34,9 @@ export const DataType = {
 } as const;
 
 export const DEFAULT_LANGUAGE = 'es-ES';
-export const REVERB_TAIL_SETTLE_MS = 140;
-export const STT_WATCHDOG_SPEECH_MS = 2600;
-export const STT_WATCHDOG_MIN_UTTERANCE_MS = 1200;
+export const REVERB_TAIL_SETTLE_MS = 40;
+export const STT_WATCHDOG_SPEECH_MS = 1800;
+export const STT_WATCHDOG_MIN_UTTERANCE_MS = 450;
 export const STT_WATCHDOG_COOLDOWN_MS = 4000;
 export const HESITATION_FILLER_HOLD_MS = 1400;
 export const PURE_HESITATION_FILLER_PATTERN =

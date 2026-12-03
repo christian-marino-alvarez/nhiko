@@ -158,6 +158,29 @@ export abstract class BaseFirebaseAi extends Capability<FirebaseAiBody> {
     void destroyFirebaseRuntime(this);
   }
 
+  private applyConfigureIfChanged(data: (typeof configurePayloadSchema)['_output']): void {
+    const isDuplicateConfigure = Boolean(
+      !data.requestId &&
+        (this.body?.status === FirebaseAiStatus.CONFIGURING ||
+          (this.body?.configured && this.body?.status === FirebaseAiStatus.READY)) &&
+        this.body?.backend === data.backend &&
+        this.body?.defaultModel === data.defaultModel &&
+        this.body?.fastModel === data.fastModel,
+    );
+    if (!isDuplicateConfigure) {
+      this.updateDisposition({
+        status: FirebaseAiStatus.CONFIGURING,
+        backend: data.backend,
+        defaultModel: data.defaultModel,
+        fastModel: data.fastModel,
+        defaultMode: data.defaultMode,
+        language: data.language,
+        appCheckMode: data.appCheck?.mode ?? FirebaseAiAppCheckMode.NONE,
+      });
+      void this.runConfigure(data);
+    }
+  }
+
   protected handleConfigure(signal: Signal): void {
     const raw = this.extractPayload<unknown>(signal.value);
     const parsed = configurePayloadSchema.safeParse(raw);
@@ -169,26 +192,7 @@ export abstract class BaseFirebaseAi extends Capability<FirebaseAiBody> {
         errorEventId: (this.body?.errorEventId ?? 0) + 1,
       });
     } else {
-      const isDuplicateConfigure = Boolean(
-        !parsed.data.requestId &&
-          (this.body?.status === FirebaseAiStatus.CONFIGURING ||
-            (this.body?.configured && this.body?.status === FirebaseAiStatus.READY)) &&
-          this.body?.backend === parsed.data.backend &&
-          this.body?.defaultModel === parsed.data.defaultModel &&
-          this.body?.fastModel === parsed.data.fastModel,
-      );
-      if (!isDuplicateConfigure) {
-        this.updateDisposition({
-          status: FirebaseAiStatus.CONFIGURING,
-          backend: parsed.data.backend,
-          defaultModel: parsed.data.defaultModel,
-          fastModel: parsed.data.fastModel,
-          defaultMode: parsed.data.defaultMode,
-          language: parsed.data.language,
-          appCheckMode: parsed.data.appCheck?.mode ?? FirebaseAiAppCheckMode.NONE,
-        });
-        void this.runConfigure(parsed.data);
-      }
+      this.applyConfigureIfChanged(parsed.data);
     }
   }
 
@@ -445,14 +449,12 @@ export abstract class BaseFirebaseAi extends Capability<FirebaseAiBody> {
   @onDispositionChanged('streamedEventId')
   protected onStreamedEventChanged(): void {
     const meta = this.body?.lastStreamed;
-    if (meta) {
-      const stream = consumePendingStream(this, meta.streamId);
-      if (stream) {
-        this.pulse(SignalType.STREAMED, {
-          ...meta,
-          stream,
-        });
-      }
+    const stream = meta ? consumePendingStream(this, meta.streamId) : undefined;
+    if (meta && stream) {
+      this.pulse(SignalType.STREAMED, {
+        ...meta,
+        stream,
+      });
     }
   }
 

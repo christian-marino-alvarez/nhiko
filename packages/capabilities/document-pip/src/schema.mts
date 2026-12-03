@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isReadableStreamLike } from './helpers.mts';
 
 export const transcriptDeltaSchema = z.object({
   delta: z.string(),
@@ -20,9 +21,7 @@ export const openPayloadSchema = z.object({
 
 export const updatePayloadSchema = z.object({
   transcriptChunk: transcriptDeltaSchema.optional(),
-  transcriptStream: z.custom<ReadableStream<any>>((val) => {
-    return Boolean(val && typeof val === 'object' && 'getReader' in (val as any));
-  }).optional(),
+  transcriptStream: z.custom<ReadableStream<z.infer<typeof transcriptDeltaSchema>>>(isReadableStreamLike).optional(),
   assistantText: z.string().optional(),
   statusText: z.string().optional(),
   requirements: z.record(z.string(), z.unknown()).optional(),

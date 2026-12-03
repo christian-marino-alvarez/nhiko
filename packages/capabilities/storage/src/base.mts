@@ -191,119 +191,124 @@ export abstract class BaseStorage extends Capability<StorageBody> {
     super.denervate();
   }
 
-  public async handleGet(signal: Signal<StorageGetPayload>): Promise<void> {
-    const rawPayload = signal?.value;
-    const parsed = getPayloadSchema.safeParse(rawPayload);
-
-    if (!parsed.success) {
-      const errPayload: StorageErrorPayload = {
-        operation: 'get',
-        message: `Invalid get payload: ${parsed.error.message}`,
-      };
-      this.pulse(SignalType.ERROR, errPayload);
-    } else {
-      const payload = parsed.data;
-      try {
-        if ('key' in payload && payload.key) {
-          const val = await storage.get(payload.key);
-          const gotPayload: StorageGotPayload = {
-            key: payload.key,
-            value: val,
-          };
-          this.pulse(SignalType.GOT, gotPayload);
-        } else if ('keys' in payload && Array.isArray(payload.keys)) {
-          const entries = await storage.getMultiple(payload.keys);
-          const gotPayload: StorageGotPayload = {
-            entries,
-          };
-          this.pulse(SignalType.GOT, gotPayload);
-        }
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-        const errPayload: StorageErrorPayload = {
-          operation: 'get',
-          message,
-        };
-        this.pulse(SignalType.ERROR, errPayload);
+  private async resolveGetSignalOutcome(
+    payload: StorageGetPayload,
+  ): Promise<{ signal: string; value: StorageGotPayload | StorageErrorPayload } | null> {
+    let outcome: { signal: string; value: StorageGotPayload | StorageErrorPayload } | null = null;
+    try {
+      if ('key' in payload && payload.key) {
+        const val = await storage.get(payload.key);
+        outcome = { signal: SignalType.GOT, value: { key: payload.key, value: val } };
+      } else if ('keys' in payload && Array.isArray(payload.keys)) {
+        const entries = await storage.getMultiple(payload.keys);
+        outcome = { signal: SignalType.GOT, value: { entries } };
       }
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      outcome = { signal: SignalType.ERROR, value: { operation: 'get', message } };
+    }
+    return outcome;
+  }
+
+  private async resolveSetSignalOutcome(
+    payload: StorageSetPayload,
+  ): Promise<{ signal: string; value: StorageSetCompletedPayload | StorageErrorPayload } | null> {
+    let outcome:
+      | { signal: string; value: StorageSetCompletedPayload | StorageErrorPayload }
+      | null = null;
+    try {
+      if ('key' in payload && payload.key) {
+        await storage.set(payload.key, payload.value);
+        outcome = {
+          signal: SignalType.SET_COMPLETED,
+          value: { key: payload.key, timestamp: Date.now() },
+        };
+      } else if ('entries' in payload && payload.entries) {
+        await storage.setMultiple(payload.entries);
+        outcome = {
+          signal: SignalType.SET_COMPLETED,
+          value: { entries: payload.entries, timestamp: Date.now() },
+        };
+      }
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      outcome = { signal: SignalType.ERROR, value: { operation: 'set', message } };
+    }
+    return outcome;
+  }
+
+  private async resolveRemoveSignalOutcome(
+    payload: StorageRemovePayload,
+  ): Promise<{ signal: string; value: StorageRemovedPayload | StorageErrorPayload } | null> {
+    let outcome:
+      | { signal: string; value: StorageRemovedPayload | StorageErrorPayload }
+      | null = null;
+    try {
+      if ('key' in payload && payload.key) {
+        await storage.remove(payload.key);
+        outcome = {
+          signal: SignalType.REMOVED,
+          value: { key: payload.key, timestamp: Date.now() },
+        };
+      } else if ('keys' in payload && Array.isArray(payload.keys)) {
+        await storage.remove(payload.keys);
+        outcome = {
+          signal: SignalType.REMOVED,
+          value: { keys: payload.keys, timestamp: Date.now() },
+        };
+      }
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      outcome = { signal: SignalType.ERROR, value: { operation: 'remove', message } };
+    }
+    return outcome;
+  }
+
+  public async handleGet(signal: Signal<StorageGetPayload>): Promise<void> {
+    const parsed = getPayloadSchema.safeParse(signal?.value);
+    const outcome = parsed.success
+      ? await this.resolveGetSignalOutcome(parsed.data)
+      : {
+          signal: SignalType.ERROR,
+          value: {
+            operation: 'get',
+            message: `Invalid get payload: ${parsed.error.message}`,
+          } satisfies StorageErrorPayload,
+        };
+    if (outcome) {
+      this.pulse(outcome.signal, outcome.value);
     }
   }
 
   public async handleSet(signal: Signal<StorageSetPayload>): Promise<void> {
-    const rawPayload = signal?.value;
-    const parsed = setPayloadSchema.safeParse(rawPayload);
-
-    if (!parsed.success) {
-      const errPayload: StorageErrorPayload = {
-        operation: 'set',
-        message: `Invalid set payload: ${parsed.error.message}`,
-      };
-      this.pulse(SignalType.ERROR, errPayload);
-    } else {
-      const payload = parsed.data;
-      try {
-        if ('key' in payload && payload.key) {
-          await storage.set(payload.key, payload.value);
-          const completedPayload: StorageSetCompletedPayload = {
-            key: payload.key,
-            timestamp: Date.now(),
-          };
-          this.pulse(SignalType.SET_COMPLETED, completedPayload);
-        } else if ('entries' in payload && payload.entries) {
-          await storage.setMultiple(payload.entries);
-          const completedPayload: StorageSetCompletedPayload = {
-            entries: payload.entries,
-            timestamp: Date.now(),
-          };
-          this.pulse(SignalType.SET_COMPLETED, completedPayload);
-        }
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-        const errPayload: StorageErrorPayload = {
-          operation: 'set',
-          message,
+    const parsed = setPayloadSchema.safeParse(signal?.value);
+    const outcome = parsed.success
+      ? await this.resolveSetSignalOutcome(parsed.data)
+      : {
+          signal: SignalType.ERROR,
+          value: {
+            operation: 'set',
+            message: `Invalid set payload: ${parsed.error.message}`,
+          } satisfies StorageErrorPayload,
         };
-        this.pulse(SignalType.ERROR, errPayload);
-      }
+    if (outcome) {
+      this.pulse(outcome.signal, outcome.value);
     }
   }
 
   public async handleRemove(signal: Signal<StorageRemovePayload>): Promise<void> {
-    const rawPayload = signal?.value;
-    const parsed = removePayloadSchema.safeParse(rawPayload);
-
-    if (!parsed.success) {
-      const errPayload: StorageErrorPayload = {
-        operation: 'remove',
-        message: `Invalid remove payload: ${parsed.error.message}`,
-      };
-      this.pulse(SignalType.ERROR, errPayload);
-    } else {
-      const payload = parsed.data;
-      try {
-        if ('key' in payload && payload.key) {
-          await storage.remove(payload.key);
-          const removedPayload: StorageRemovedPayload = {
-            key: payload.key,
-            timestamp: Date.now(),
-          };
-          this.pulse(SignalType.REMOVED, removedPayload);
-        } else if ('keys' in payload && Array.isArray(payload.keys)) {
-          await storage.remove(payload.keys);
-          const removedPayload: StorageRemovedPayload = {
-            keys: payload.keys,
-            timestamp: Date.now(),
-          };
-          this.pulse(SignalType.REMOVED, removedPayload);
-        }
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-        const errPayload: StorageErrorPayload = {
-          operation: 'remove',
-          message,
+    const parsed = removePayloadSchema.safeParse(signal?.value);
+    const outcome = parsed.success
+      ? await this.resolveRemoveSignalOutcome(parsed.data)
+      : {
+          signal: SignalType.ERROR,
+          value: {
+            operation: 'remove',
+            message: `Invalid remove payload: ${parsed.error.message}`,
+          } satisfies StorageErrorPayload,
         };
-        this.pulse(SignalType.ERROR, errPayload);
-      }
+    if (outcome) {
+      this.pulse(outcome.signal, outcome.value);
     }
   }
 

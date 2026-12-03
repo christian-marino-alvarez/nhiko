@@ -489,6 +489,22 @@ export class LlmUca extends Uca<LlmBody> {
 
   // --- Métodos de Enrutamiento e Idoneidad de Hardware ---
 
+  private resolveHardwareScoreAndRecommendation(
+    ramGb: number,
+    hasWebGpu: boolean,
+  ): { score: LlmSuitabilityScoreValue; recommendation: LlmRecommendationValue } {
+    const isIdeal = ramGb >= 16 && hasWebGpu;
+    const isAdequate = ramGb >= 8 || hasWebGpu;
+    return isIdeal
+      ? { score: LlmSuitabilityScore.IDEAL, recommendation: LlmRecommendation.PROMPT_API }
+      : isAdequate
+        ? { score: LlmSuitabilityScore.ADEQUATE, recommendation: LlmRecommendation.PROMPT_API }
+        : {
+            score: LlmSuitabilityScore.INSUFFICIENT,
+            recommendation: LlmRecommendation.REMOTE_FALLBACK,
+          };
+  }
+
   private assessHardwareSuitability(
     reportedPromptApiStatus?: LlmSuitability['promptApiStatus'],
   ): LlmSuitability {
@@ -502,24 +518,8 @@ export class LlmUca extends Uca<LlmBody> {
       this.body?.suitability?.promptApiStatus ??
       'after-download';
     const freeStorageMb = 10240; // 10 GB estimados por defecto
-
     const isLocalFeasible = ramGb >= 8 || hasWebGpu;
-    let score: LlmSuitabilityScoreValue = LlmSuitabilityScore.ADEQUATE;
-    let recommendation: LlmRecommendationValue = LlmRecommendation.PROMPT_API;
-
-    if (ramGb >= 16 && hasWebGpu) {
-      score = LlmSuitabilityScore.IDEAL;
-      recommendation = LlmRecommendation.PROMPT_API;
-    } else if (ramGb >= 8) {
-      score = LlmSuitabilityScore.ADEQUATE;
-      recommendation = LlmRecommendation.PROMPT_API;
-    } else if (hasWebGpu) {
-      score = LlmSuitabilityScore.ADEQUATE;
-      recommendation = LlmRecommendation.PROMPT_API;
-    } else {
-      score = LlmSuitabilityScore.INSUFFICIENT;
-      recommendation = LlmRecommendation.REMOTE_FALLBACK;
-    }
+    const { score, recommendation } = this.resolveHardwareScoreAndRecommendation(ramGb, hasWebGpu);
 
     return {
       score,
@@ -542,24 +542,13 @@ export class LlmUca extends Uca<LlmBody> {
     hasTools?: boolean,
   ): (typeof FirebaseAiInferenceMode)[keyof typeof FirebaseAiInferenceMode] {
     const policy = this.body?.policy ?? LlmRoutingPolicy.AUTO;
-    let mode: (typeof FirebaseAiInferenceMode)[keyof typeof FirebaseAiInferenceMode] =
-      FirebaseAiInferenceMode.PREFER_IN_CLOUD;
-
-    if (hasTools || intent === LlmIntent.TOOLING) {
-      // Native Gemini functionDeclarations require cloud execution (Chrome on-device Nano lacks tool declarations).
-      mode = FirebaseAiInferenceMode.ONLY_IN_CLOUD;
-    } else if (policy === LlmRoutingPolicy.LOCAL_ONLY || intent === LlmIntent.PRIVATE) {
-      mode = FirebaseAiInferenceMode.ONLY_ON_DEVICE;
-    } else if (policy === LlmRoutingPolicy.LOCAL_FIRST || policy === LlmRoutingPolicy.AUTO) {
-      // Native Firebase AI Logic hybrid mode: prefer Chrome on-device Gemini Nano with automatic cloud fallback.
-      mode = FirebaseAiInferenceMode.PREFER_ON_DEVICE;
-    } else {
-      // REMOTE_FIRST / REMOTE_ONLY non-tool inference (Explore streaming, page analysis, reasoning):
-      // prefer Gemini cloud with zero on-device queue contention online and automatic Firebase AI Logic on-device fallback offline.
-      mode = FirebaseAiInferenceMode.PREFER_IN_CLOUD;
-    }
-
-    return mode;
+    return hasTools || intent === LlmIntent.TOOLING
+      ? FirebaseAiInferenceMode.ONLY_IN_CLOUD
+      : policy === LlmRoutingPolicy.LOCAL_ONLY || intent === LlmIntent.PRIVATE
+        ? FirebaseAiInferenceMode.ONLY_ON_DEVICE
+        : policy === LlmRoutingPolicy.LOCAL_FIRST || policy === LlmRoutingPolicy.AUTO
+          ? FirebaseAiInferenceMode.PREFER_ON_DEVICE
+          : FirebaseAiInferenceMode.PREFER_IN_CLOUD;
   }
 
   private compactCloudHistoryPrompt(rawPrompt: string): string {
@@ -613,23 +602,46 @@ export class LlmUca extends Uca<LlmBody> {
     appendContext?: string[],
   ): Array<{ role: 'user' | 'model' | 'system'; content: string }> | undefined {
     const turns: Array<{ role: 'user' | 'model' | 'system'; content: string }> = [];
-    if (initialPrompts?.length) {
-      for (const turn of initialPrompts) {
-        turns.push({
-          role: turn.role === 'assistant' ? 'model' : turn.role,
-          content: turn.content,
-        });
-      }
+    for (const turn of initialPrompts ?? []) {
+      turns.push({
+        role: turn.role === 'assistant' ? 'model' : turn.role,
+        content: turn.content,
+      });
     }
-    if (appendContext?.length) {
-      for (const text of appendContext) {
-        if (text.trim()) {
-          turns.push({ role: 'user', content: text });
-        }
+    for (const text of appendContext ?? []) {
+      if (text.trim()) {
+        turns.push({ role: 'user', content: text });
       }
     }
     const result = turns.length > 0 ? turns : undefined;
     return result;
+  }
+
+  private resolveDefaultPolicyRouting(
+    requestedIntent: LlmIntentValue,
+    hasTools: boolean | undefined,
+    canUseFirebase: boolean,
+    promptApiStatus: string | undefined,
+  ): { driver: LlmDriverValue; provider: LlmProviderValue } {
+    const isCloudIntent =
+      requestedIntent === LlmIntent.TOOLING || requestedIntent === LlmIntent.REASONING || hasTools;
+    const isFastLocalIntent =
+      requestedIntent === LlmIntent.FAST ||
+      requestedIntent === LlmIntent.CONVERSATIONAL ||
+      requestedIntent === LlmIntent.AUTO;
+    const currentRouting = {
+      driver: this.body?.driver ?? LlmDriver.PROMPT_API,
+      provider: this.body?.provider ?? LlmProvider.LOCAL,
+    };
+    return isCloudIntent
+      ? canUseFirebase
+        ? { driver: LlmDriver.GEMINI, provider: LlmProvider.REMOTE }
+        : { driver: LlmDriver.PROMPT_API, provider: LlmProvider.LOCAL }
+      : isFastLocalIntent
+        ? promptApiStatus === 'no' && canUseFirebase
+          ? { driver: LlmDriver.GEMINI, provider: LlmProvider.REMOTE }
+          : { driver: LlmDriver.PROMPT_API, provider: LlmProvider.LOCAL }
+        : currentRouting;
   }
 
   private resolveRouting(
@@ -647,46 +659,47 @@ export class LlmUca extends Uca<LlmBody> {
     const canUseCloudFirst = Boolean(
       (this.body?.firebaseReady || this.body?.firebaseConfigured) && isOnline,
     );
-    let routing: { driver: LlmDriverValue; provider: LlmProviderValue };
 
-    // 1. LOCAL_ONLY or PRIVATE intent -> local models only
-    if (policy === LlmRoutingPolicy.LOCAL_ONLY || requestedIntent === LlmIntent.PRIVATE) {
-      routing = { driver: LlmDriver.PROMPT_API, provider: LlmProvider.LOCAL };
-    } else if (policy === LlmRoutingPolicy.REMOTE_ONLY) {
-      // 2. REMOTE_ONLY -> cloud Firebase AI / Gemini
-      routing = { driver: LlmDriver.GEMINI, provider: LlmProvider.REMOTE };
-    } else if (policy === LlmRoutingPolicy.REMOTE_FIRST) {
-      // 3. REMOTE_FIRST -> cloud Gemini Flash primary with automatic local Prompt API fallback offline
-      routing = canUseCloudFirst
+    return policy === LlmRoutingPolicy.LOCAL_ONLY || requestedIntent === LlmIntent.PRIVATE
+      ? { driver: LlmDriver.PROMPT_API, provider: LlmProvider.LOCAL }
+      : policy === LlmRoutingPolicy.REMOTE_ONLY
         ? { driver: LlmDriver.GEMINI, provider: LlmProvider.REMOTE }
-        : { driver: LlmDriver.PROMPT_API, provider: LlmProvider.LOCAL };
-    } else if (
-      requestedIntent === LlmIntent.TOOLING ||
-      requestedIntent === LlmIntent.REASONING ||
-      hasTools
-    ) {
-      // 4. Tooling and reasoning -> cloud-first with local fallback
-      routing = canUseFirebase
-        ? { driver: LlmDriver.GEMINI, provider: LlmProvider.REMOTE }
-        : { driver: LlmDriver.PROMPT_API, provider: LlmProvider.LOCAL };
-    } else if (
-      requestedIntent === LlmIntent.FAST ||
-      requestedIntent === LlmIntent.CONVERSATIONAL ||
-      requestedIntent === LlmIntent.AUTO
-    ) {
-      // 5. Local-first conversational/fast with cloud fallback when Prompt API is unavailable
-      routing =
-        promptApiStatus === 'no' && canUseFirebase
-          ? { driver: LlmDriver.GEMINI, provider: LlmProvider.REMOTE }
-          : { driver: LlmDriver.PROMPT_API, provider: LlmProvider.LOCAL };
-    } else {
-      routing = {
-        driver: this.body?.driver ?? LlmDriver.PROMPT_API,
-        provider: this.body?.provider ?? LlmProvider.LOCAL,
-      };
-    }
+        : policy === LlmRoutingPolicy.REMOTE_FIRST
+          ? canUseCloudFirst
+            ? { driver: LlmDriver.GEMINI, provider: LlmProvider.REMOTE }
+            : { driver: LlmDriver.PROMPT_API, provider: LlmProvider.LOCAL }
+          : this.resolveDefaultPolicyRouting(
+              requestedIntent,
+              hasTools,
+              canUseFirebase,
+              promptApiStatus,
+            );
+  }
 
-    return routing;
+  private resolveConfiguredDriverAndProvider(
+    payload: LlmConfigurePayload | undefined,
+    policy: LlmRoutingPolicyValue,
+    canUseCloudFirst: boolean,
+    firebaseFallbackActive: boolean,
+  ): { provider: LlmProviderValue; driver: LlmDriverValue } {
+    const fallbackProvider = payload?.provider ?? this.body?.provider ?? LlmProvider.LOCAL;
+    const fallbackDriver = payload?.driver ?? this.body?.driver ?? LlmDriver.PROMPT_API;
+    const shouldForceRemote =
+      policy === LlmRoutingPolicy.REMOTE_ONLY ||
+      canUseCloudFirst ||
+      (!payload?.driver && firebaseFallbackActive);
+    const shouldForceLocalFirst = policy === LlmRoutingPolicy.LOCAL_FIRST && !payload?.driver;
+
+    return policy === LlmRoutingPolicy.LOCAL_ONLY
+      ? {
+          provider: payload?.provider ?? LlmProvider.LOCAL,
+          driver: payload?.driver ?? LlmDriver.PROMPT_API,
+        }
+      : shouldForceRemote
+        ? { provider: LlmProvider.REMOTE, driver: LlmDriver.GEMINI }
+        : shouldForceLocalFirst
+          ? { provider: LlmProvider.LOCAL, driver: LlmDriver.PROMPT_API }
+          : { provider: fallbackProvider, driver: fallbackDriver };
   }
 
   // --- Handlers de entrada (1 Handler = 1 Pulso vía updateDisposition atómico) ---
@@ -705,23 +718,12 @@ export class LlmUca extends Uca<LlmBody> {
       promptApiStatus === 'no' &&
       Boolean(this.body?.firebaseReady) &&
       isOnline;
-
-    let provider = payload?.provider ?? this.body?.provider ?? LlmProvider.LOCAL;
-    let driver = payload?.driver ?? this.body?.driver ?? LlmDriver.PROMPT_API;
-    if (policy === LlmRoutingPolicy.LOCAL_ONLY) {
-      provider = payload?.provider ?? LlmProvider.LOCAL;
-      driver = payload?.driver ?? LlmDriver.PROMPT_API;
-    } else if (
-      policy === LlmRoutingPolicy.REMOTE_ONLY ||
-      canUseCloudFirst ||
-      (!payload?.driver && firebaseFallbackActive)
-    ) {
-      provider = LlmProvider.REMOTE;
-      driver = LlmDriver.GEMINI;
-    } else if (policy === LlmRoutingPolicy.LOCAL_FIRST && !payload?.driver) {
-      provider = LlmProvider.LOCAL;
-      driver = LlmDriver.PROMPT_API;
-    }
+    const { provider, driver } = this.resolveConfiguredDriverAndProvider(
+      payload,
+      policy,
+      canUseCloudFirst,
+      firebaseFallbackActive,
+    );
 
     const isGeminiReady = driver === LlmDriver.GEMINI && Boolean(this.body?.firebaseReady);
     const switchingAwayFromActiveFirebase =
@@ -1051,6 +1053,80 @@ export class LlmUca extends Uca<LlmBody> {
     });
   }
 
+  private enqueueOrSkipAppend(delta: string, queueIfBusy: boolean, skipLog: string): void {
+    if (queueIfBusy) {
+      this.enqueuePendingAppend(delta);
+    } else {
+      console.log(skipLog);
+    }
+  }
+
+  private flushStandardAppend(delta: string, role: 'system' | 'user' | 'assistant'): void {
+    const queued = this.body?.pendingAppends ?? [];
+    const combined = queued.length > 0 ? [...queued, delta].join('\n') : delta;
+    const flushRole = queued.length > 0 ? 'user' : role;
+    console.log('[LlmUca] ➡️ Inyectando chunk parcial al contexto del modelo (append):', combined);
+    this.updateDisposition({
+      ...(queued.length > 0 ? { pendingAppends: [] } : {}),
+      pendingAppendFlushText: combined,
+      pendingAppendFlushRole: flushRole,
+      pendingAppendFlushUseFreshClone: false,
+      pendingAppendFlushResetDraftClone: false,
+      appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
+    });
+  }
+
+  private processDraftAppend(
+    delta: string,
+    role: 'system' | 'user' | 'assistant',
+    resetDraftClone: boolean,
+  ): boolean {
+    let appended = false;
+    const isGeminiPrimary =
+      this.body?.driver === LlmDriver.GEMINI || this.body?.resolvedDriver === LlmDriver.GEMINI;
+    if (!isGeminiPrimary && this.body?.hasActiveSession) {
+      console.log('[LlmUca] ➡️ Inyectando chunk parcial al clon borrador (draft append):', delta);
+      this.updateDisposition({
+        pendingAppendFlushText: delta,
+        pendingAppendFlushRole: role,
+        pendingAppendFlushUseFreshClone: true,
+        pendingAppendFlushResetDraftClone: resetDraftClone,
+        appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
+      });
+      appended = true;
+    }
+    return appended;
+  }
+
+  private processNonDraftAppend(
+    delta: string,
+    queueIfBusy: boolean,
+    role: 'system' | 'user' | 'assistant',
+  ): boolean {
+    let appended = false;
+    const isBusy =
+      this.body?.status === LlmStatus.STREAMING || this.body?.status === LlmStatus.INFERRING;
+    const isGeminiPrimary =
+      this.body?.driver === LlmDriver.GEMINI || this.body?.resolvedDriver === LlmDriver.GEMINI;
+    if (isGeminiPrimary || !this.body?.hasActiveSession) {
+      this.enqueueOrSkipAppend(
+        delta,
+        queueIfBusy,
+        '[LlmUca] ⏳ Omitiendo append parcial mientras la sesión de LanguageModel aún no está activa.',
+      );
+    } else if (isBusy) {
+      this.enqueueOrSkipAppend(
+        delta,
+        queueIfBusy,
+        '[LlmUca] ⏳ Ignorando append durante streaming para evitar colisión en LanguageModel',
+      );
+    } else {
+      this.flushStandardAppend(delta, role);
+      appended = true;
+    }
+    return appended;
+  }
+
   private processPartialChunk(
     delta: string,
     queueIfBusy = false,
@@ -1058,51 +1134,10 @@ export class LlmUca extends Uca<LlmBody> {
     options?: { useFreshClone?: boolean; resetDraftClone?: boolean },
   ): boolean {
     let appended = false;
-    if (delta) {
-      const useFreshClone = Boolean(options?.useFreshClone);
-      const resetDraftClone = Boolean(options?.resetDraftClone);
-      const isBusy = this.body?.status === LlmStatus.STREAMING || this.body?.status === LlmStatus.INFERRING;
-      const isGeminiPrimary =
-        this.body?.driver === LlmDriver.GEMINI || this.body?.resolvedDriver === LlmDriver.GEMINI;
-      if (useFreshClone) {
-        if (!isGeminiPrimary && this.body?.hasActiveSession) {
-          console.log('[LlmUca] ➡️ Inyectando chunk parcial al clon borrador (draft append):', delta);
-          this.updateDisposition({
-            pendingAppendFlushText: delta,
-            pendingAppendFlushRole: role,
-            pendingAppendFlushUseFreshClone: true,
-            pendingAppendFlushResetDraftClone: resetDraftClone,
-            appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
-          });
-          appended = true;
-        }
-      } else if (isGeminiPrimary || !this.body?.hasActiveSession) {
-        if (queueIfBusy) {
-          this.enqueuePendingAppend(delta);
-        } else {
-          console.log('[LlmUca] ⏳ Omitiendo append parcial mientras la sesión de LanguageModel aún no está activa.');
-        }
-      } else if (isBusy) {
-        if (queueIfBusy) {
-          this.enqueuePendingAppend(delta);
-        } else {
-          console.warn('[LlmUca] ⏳ Ignorando append durante streaming para evitar colisión en LanguageModel');
-        }
-      } else {
-        const queued = this.body?.pendingAppends ?? [];
-        const combined = queued.length > 0 ? [...queued, delta].join('\n') : delta;
-        const flushRole = queued.length > 0 ? 'user' : role;
-        console.log('[LlmUca] ➡️ Inyectando chunk parcial al contexto del modelo (append):', combined);
-        this.updateDisposition({
-          ...(queued.length > 0 ? { pendingAppends: [] } : {}),
-          pendingAppendFlushText: combined,
-          pendingAppendFlushRole: flushRole,
-          pendingAppendFlushUseFreshClone: false,
-          pendingAppendFlushResetDraftClone: false,
-          appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
-        });
-        appended = true;
-      }
+    if (delta && options?.useFreshClone) {
+      appended = this.processDraftAppend(delta, role, Boolean(options?.resetDraftClone));
+    } else if (delta) {
+      appended = this.processNonDraftAppend(delta, queueIfBusy, role);
     }
     return appended;
   }
@@ -1111,17 +1146,8 @@ export class LlmUca extends Uca<LlmBody> {
     chunk: { delta: string; accumulated: string; prompt?: string },
     appendedInCurrentTurn: boolean,
   ): string {
-    let prompt: string;
-    if (chunk.prompt) {
-      prompt = chunk.prompt;
-    } else if (chunk.delta) {
-      prompt = chunk.delta;
-    } else if (!appendedInCurrentTurn && chunk.accumulated) {
-      prompt = chunk.accumulated;
-    } else {
-      prompt = '[END_OF_TURN]';
-    }
-    return prompt;
+    const fallbackPrompt = !appendedInCurrentTurn && chunk.accumulated ? chunk.accumulated : '[END_OF_TURN]';
+    return chunk.prompt || chunk.delta || fallbackPrompt;
   }
 
   private processFinalChunk(
@@ -1317,6 +1343,39 @@ export class LlmUca extends Uca<LlmBody> {
     this.updateDisposition(patch);
   }
 
+  private buildBusyCancelPatch(afterCancelDirective: string): Partial<LlmBody> {
+    const isGemini =
+      (this.body?.resolvedDriver ?? this.body?.driver ?? LlmDriver.PROMPT_API) === LlmDriver.GEMINI;
+    const existingQueued = this.body?.pendingAppends ?? [];
+    const nextQueuedWithDirective = afterCancelDirective
+      ? [...existingQueued.filter((item) => item !== afterCancelDirective), afterCancelDirective].slice(
+          -8,
+        )
+      : existingQueued;
+    const readyPatch = afterCancelDirective
+      ? {
+          status: LlmStatus.READY,
+          pendingAppends: nextQueuedWithDirective,
+        }
+      : this.buildReadyStatusUpdate();
+    if (afterCancelDirective) {
+      console.info(
+        `[LlmUca][${this.resolveOwnerTag()}] 📥 APPEND QUEUED AFTER CANCEL (${nextQueuedWithDirective.length} en cola):\n${afterCancelDirective}`,
+      );
+    }
+    return {
+      ...(isGemini
+        ? { firebaseCancelExecutionId: (this.body?.firebaseCancelExecutionId ?? 0) + 1 }
+        : { cancelExecutionId: (this.body?.cancelExecutionId ?? 0) + 1 }),
+      pendingFirebaseOperation: null,
+      pendingStreamPrompt: undefined,
+      activePromptApiStreamReader: null,
+      activeStreamAccumulated: '',
+      ...(readyPatch.pendingAppendFlushText ? {} : { pendingAppendFlushText: undefined }),
+      ...readyPatch,
+    };
+  }
+
   private handleCancel(signal: Signal): void {
     const payload = this.extractPayload<LlmCancelPayload>(signal.value);
     const afterCancelDirective = payload?.appendAfterCancel?.content?.trim() ?? '';
@@ -1330,36 +1389,7 @@ export class LlmUca extends Uca<LlmBody> {
       );
     if (wasBusy) {
       this.cancelActiveStreamReader();
-      const isGemini =
-        (this.body?.resolvedDriver ?? this.body?.driver ?? LlmDriver.PROMPT_API) === LlmDriver.GEMINI;
-      const existingQueued = this.body?.pendingAppends ?? [];
-      const nextQueuedWithDirective = afterCancelDirective
-        ? [...existingQueued.filter((item) => item !== afterCancelDirective), afterCancelDirective].slice(
-            -8,
-          )
-        : existingQueued;
-      const readyPatch = afterCancelDirective
-        ? {
-            status: LlmStatus.READY,
-            pendingAppends: nextQueuedWithDirective,
-          }
-        : this.buildReadyStatusUpdate();
-      if (afterCancelDirective) {
-        console.info(
-          `[LlmUca][${this.resolveOwnerTag()}] 📥 APPEND QUEUED AFTER CANCEL (${nextQueuedWithDirective.length} en cola):\n${afterCancelDirective}`,
-        );
-      }
-      this.updateDisposition({
-        ...(isGemini
-          ? { firebaseCancelExecutionId: (this.body?.firebaseCancelExecutionId ?? 0) + 1 }
-          : { cancelExecutionId: (this.body?.cancelExecutionId ?? 0) + 1 }),
-        pendingFirebaseOperation: null,
-        pendingStreamPrompt: undefined,
-        activePromptApiStreamReader: null,
-        activeStreamAccumulated: '',
-        ...(readyPatch.pendingAppendFlushText ? {} : { pendingAppendFlushText: undefined }),
-        ...readyPatch,
-      });
+      this.updateDisposition(this.buildBusyCancelPatch(afterCancelDirective));
     } else if (afterCancelDirective) {
       this.enqueuePendingAppend(afterCancelDirective);
     }
@@ -1842,137 +1872,139 @@ export class LlmUca extends Uca<LlmBody> {
     });
   }
 
+  private cancelStaleFirebaseStream(stream?: ReadableStream<unknown>): void {
+    if (stream && typeof stream.cancel === 'function') {
+      void stream.cancel('Stale Firebase AI stream after driver switch').catch(() => undefined);
+    }
+  }
+
   private handleFirebaseAiStreamed(signal: Signal): void {
     const payload = signal.value as FirebaseAiStreamedResult | undefined;
     const isStaleFirebaseStream =
       !this.body?.pendingFirebaseOperation && this.body?.driver !== LlmDriver.GEMINI;
-    if (isStaleFirebaseStream) {
-      if (payload?.stream && typeof payload.stream.cancel === 'function') {
-        void payload.stream.cancel('Stale Firebase AI stream after driver switch').catch(() => undefined);
-      }
+    if (!isStaleFirebaseStream) {
+      this.pipeIncomingStreamToTransformer(payload?.stream, 'Firebase AI', true);
+    } else {
+      this.cancelStaleFirebaseStream(payload?.stream);
       console.info(
         `[LlmUca][${this.resolveOwnerTag()}] ℹ️ Ignorando stream tardío de Firebase AI tras cambio de driver.`,
       );
-    } else {
-      this.pipeIncomingStreamToTransformer(payload?.stream, 'Firebase AI', true);
     }
   }
 
-  private handleFirebaseAiError(signal: Signal): void {
-    const payload = this.extractPayload<FirebaseAiErrorResult>(signal.value);
-    const operation = payload?.operation ?? this.body?.pendingFirebaseOperation ?? 'firebase-ai';
+  private buildFirebaseConfigureErrorPatch(
+    operation: string,
+    payload: FirebaseAiErrorResult | undefined,
+    policy: LlmRoutingPolicyValue,
+    promptApiStatus: LlmSuitability['promptApiStatus'] | undefined,
+  ): Partial<LlmBody> {
+    const blockingConfigureError =
+      policy === LlmRoutingPolicy.REMOTE_ONLY || promptApiStatus === 'no';
+    return {
+      firebaseReady: false,
+      pendingFirebaseOperation: null,
+      ...(blockingConfigureError
+        ? {
+            isCreatingSession: false,
+            sessionRequested: false,
+            lastError: {
+              operation,
+              message: payload?.message ?? 'Unknown Firebase AI configuration error',
+              code: payload?.code ?? 'FIREBASE_AI_ERROR',
+            },
+            errorEventId: (this.body?.errorEventId ?? 0) + 1,
+            status: LlmStatus.ERROR,
+          }
+        : {}),
+    };
+  }
+
+  private buildFirebaseStreamFallbackPatch(): Partial<LlmBody> {
+    const hasSession = Boolean(this.body?.hasActiveSession);
+    const needsSession = !hasSession && !this.body?.isCreatingSession;
+    return {
+      resolvedDriver: LlmDriver.PROMPT_API,
+      resolvedProvider: LlmProvider.LOCAL,
+      pendingFirebaseOperation: null,
+      status: LlmStatus.STREAMING,
+      ...(hasSession
+        ? {
+            activeStreamExecutionId: (this.body?.activeStreamExecutionId ?? 0) + 1,
+          }
+        : {
+            pendingStreamPrompt: this.body?.lastPrompt,
+            ...(needsSession
+              ? {
+                  forceRecreateSession: true,
+                  sessionCreated: false,
+                  sessionRequested: true,
+                  isCreatingSession: true,
+                  sessionCreationId: (this.body?.sessionCreationId ?? 0) + 1,
+                }
+              : {}),
+          }),
+    };
+  }
+
+  private resolveFirebaseAiErrorPatch(
+    operation: string,
+    payload: FirebaseAiErrorResult | undefined,
+  ): Partial<LlmBody> | null {
     const policy = this.body?.policy ?? LlmRoutingPolicy.AUTO;
     const promptApiStatus = this.body?.suitability?.promptApiStatus;
     const canFallbackToPromptApi =
       policy !== LlmRoutingPolicy.REMOTE_ONLY && promptApiStatus !== 'no';
-
     const isConfigureError =
       operation === 'configure' ||
       operation === FirebaseAiSignalType.CONFIGURE ||
       operation === 'check-availability' ||
       operation === FirebaseAiSignalType.CHECK_AVAILABILITY;
-    const isInferError = operation === 'infer' || operation === FirebaseAiSignalType.INFER;
-    const isStreamError = operation === 'stream' || operation === FirebaseAiSignalType.STREAM;
-    const isStaleFirebaseRuntimeError =
+    const isInferFallback =
+      canFallbackToPromptApi &&
+      (operation === 'infer' || operation === FirebaseAiSignalType.INFER) &&
+      Boolean(this.body?.pendingInferPayload);
+    const isStreamFallback =
+      canFallbackToPromptApi &&
+      (operation === 'stream' || operation === FirebaseAiSignalType.STREAM) &&
+      Boolean(this.body?.lastPrompt?.trim()) &&
+      !this.body?.activeStreamAccumulated;
+    const isStaleError =
       !isConfigureError &&
       !this.body?.pendingFirebaseOperation &&
       this.body?.driver !== LlmDriver.GEMINI;
 
-    let patch: Partial<LlmBody> | null = null;
-    if (isStaleFirebaseRuntimeError) {
-      console.info(
-        `[LlmUca][${this.resolveOwnerTag()}] ℹ️ Ignorando error tardío de Firebase AI (${operation}) tras cambio de driver:`,
-        payload?.message ?? 'unknown',
-      );
-    } else if (isConfigureError) {
-      const promptApiUnavailable = promptApiStatus === 'no';
-      const blockingConfigureError =
-        policy === LlmRoutingPolicy.REMOTE_ONLY || promptApiUnavailable;
-      patch = {
-        firebaseReady: false,
-        pendingFirebaseOperation: null,
-        ...(blockingConfigureError
+    return isStaleError
+      ? null
+      : isConfigureError
+        ? this.buildFirebaseConfigureErrorPatch(operation, payload, policy, promptApiStatus)
+        : isInferFallback
           ? {
-              isCreatingSession: false,
-              sessionRequested: false,
-              lastError: {
-                operation,
-                message: payload?.message ?? 'Unknown Firebase AI configuration error',
-                code: payload?.code ?? 'FIREBASE_AI_ERROR',
-              },
-              errorEventId: (this.body?.errorEventId ?? 0) + 1,
-              status: LlmStatus.ERROR,
+              resolvedDriver: LlmDriver.PROMPT_API,
+              resolvedProvider: LlmProvider.LOCAL,
+              pendingFirebaseOperation: null,
+              activeInferExecutionId: (this.body?.activeInferExecutionId ?? 0) + 1,
+              status: LlmStatus.INFERRING,
             }
-          : {}),
-      };
-    } else if (
-      canFallbackToPromptApi &&
-      isInferError &&
-      Boolean(this.body?.pendingInferPayload)
-    ) {
-      console.warn(
-        `[LlmUca] ⚠️ Firebase AI infer falló (${payload?.code ?? 'ERROR'}: ${payload?.message ?? 'unknown'}); fallback automático a Prompt API local:`,
-        payload,
-      );
-      patch = {
-        resolvedDriver: LlmDriver.PROMPT_API,
-        resolvedProvider: LlmProvider.LOCAL,
-        pendingFirebaseOperation: null,
-        activeInferExecutionId: (this.body?.activeInferExecutionId ?? 0) + 1,
-        status: LlmStatus.INFERRING,
-      };
-    } else if (
-      canFallbackToPromptApi &&
-      isStreamError &&
-      Boolean(this.body?.lastPrompt?.trim()) &&
-      !this.body?.activeStreamAccumulated
-    ) {
-      console.warn(
-        `[LlmUca] ⚠️ Firebase AI stream falló (${payload?.code ?? 'ERROR'}: ${payload?.message ?? 'unknown'}); fallback automático a Prompt API local:`,
-        payload,
-      );
-      const hasSession = Boolean(this.body?.hasActiveSession);
-      const needsSession = !hasSession && !this.body?.isCreatingSession;
-      patch = {
-        resolvedDriver: LlmDriver.PROMPT_API,
-        resolvedProvider: LlmProvider.LOCAL,
-        pendingFirebaseOperation: null,
-        status: LlmStatus.STREAMING,
-        ...(hasSession
-          ? {
-              activeStreamExecutionId: (this.body?.activeStreamExecutionId ?? 0) + 1,
-            }
-          : {
-              pendingStreamPrompt: this.body?.lastPrompt,
-              ...(needsSession
-                ? {
-                    forceRecreateSession: true,
-                    sessionCreated: false,
-                    sessionRequested: true,
-                    isCreatingSession: true,
-                    sessionCreationId: (this.body?.sessionCreationId ?? 0) + 1,
-                  }
-                : {}),
-            }),
-      };
-    } else {
-      console.warn(
-        `[LlmUca][${this.resolveOwnerTag()}] ❌ Firebase AI ${operation} error (${payload?.code ?? 'ERROR'}): ${payload?.message ?? 'Unknown Firebase AI error'}`,
-      );
-      patch = {
-        pendingFirebaseOperation: null,
-        isCreatingSession: false,
-        sessionRequested: false,
-        lastError: {
-          operation,
-          message: payload?.message ?? 'Unknown Firebase AI error',
-          code: payload?.code ?? 'FIREBASE_AI_ERROR',
-        },
-        errorEventId: (this.body?.errorEventId ?? 0) + 1,
-        status: LlmStatus.ERROR,
-      };
-    }
+          : isStreamFallback
+            ? this.buildFirebaseStreamFallbackPatch()
+            : {
+                pendingFirebaseOperation: null,
+                isCreatingSession: false,
+                sessionRequested: false,
+                lastError: {
+                  operation,
+                  message: payload?.message ?? 'Unknown Firebase AI error',
+                  code: payload?.code ?? 'FIREBASE_AI_ERROR',
+                },
+                errorEventId: (this.body?.errorEventId ?? 0) + 1,
+                status: LlmStatus.ERROR,
+              };
+  }
 
+  private handleFirebaseAiError(signal: Signal): void {
+    const payload = this.extractPayload<FirebaseAiErrorResult>(signal.value);
+    const operation = payload?.operation ?? this.body?.pendingFirebaseOperation ?? 'firebase-ai';
+    const patch = this.resolveFirebaseAiErrorPatch(operation, payload);
     if (patch) {
       this.updateDisposition(patch);
     }

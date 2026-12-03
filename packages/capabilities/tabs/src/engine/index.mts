@@ -553,29 +553,55 @@ export class EngineTabs extends Tabs {
     }
   }
 
+  private buildChromeTabUpdateProperties(payload: UpdateTab): chrome.tabs.UpdateProperties {
+    return {
+      ...(payload.url !== undefined ? { url: payload.url } : {}),
+      ...(payload.active !== undefined ? { active: payload.active } : {}),
+      ...(payload.highlighted !== undefined ? { highlighted: payload.highlighted } : {}),
+      ...(payload.pinned !== undefined ? { pinned: payload.pinned } : {}),
+      ...(payload.muted !== undefined ? { muted: payload.muted } : {}),
+      ...(payload.openerTabId !== undefined ? { openerTabId: payload.openerTabId } : {}),
+      ...(payload.autoDiscardable !== undefined
+        ? { autoDiscardable: payload.autoDiscardable }
+        : {}),
+    };
+  }
+
+  private async updateChromeTab(payload: UpdateTab): Promise<void> {
+    try {
+      const api = extensionApi();
+      const updateProps = this.buildChromeTabUpdateProperties(payload);
+      const tab =
+        payload.tabId !== undefined
+          ? await api.tabs.update(payload.tabId, updateProps)
+          : await api.tabs.update(updateProps);
+      this.pulse(SignalType.UPDATED, tab);
+    } catch (err) {
+      this.pulseError('update', err, payload.tabId);
+    }
+  }
+
   private async handleUpdate(signal: Signal): Promise<void> {
     const payload = this.extractPayload<UpdateTab>(signal.value);
     if (!payload) {
       this.pulseError('update', 'payload is required');
     } else {
-      try {
-        const api = extensionApi();
-        const updateProps: chrome.tabs.UpdateProperties = {};
-        if (payload.url !== undefined) updateProps.url = payload.url;
-        if (payload.active !== undefined) updateProps.active = payload.active;
-        if (payload.highlighted !== undefined) updateProps.highlighted = payload.highlighted;
-        if (payload.pinned !== undefined) updateProps.pinned = payload.pinned;
-        if (payload.muted !== undefined) updateProps.muted = payload.muted;
-        if (payload.openerTabId !== undefined) updateProps.openerTabId = payload.openerTabId;
-        if (payload.autoDiscardable !== undefined) updateProps.autoDiscardable = payload.autoDiscardable;
+      await this.updateChromeTab(payload);
+    }
+  }
 
-        const tab = payload.tabId !== undefined
-          ? await api.tabs.update(payload.tabId, updateProps)
-          : await api.tabs.update(updateProps);
-        this.pulse(SignalType.UPDATED, tab);
-      } catch (err) {
-        this.pulseError('update', err, payload.tabId);
+  private async removeChromeTabs(payload: RemoveTab): Promise<void> {
+    try {
+      const api = extensionApi();
+      if (Array.isArray(payload.tabIds)) {
+        await api.tabs.remove(payload.tabIds);
+      } else {
+        await api.tabs.remove(payload.tabIds);
       }
+      const tabIds = Array.isArray(payload.tabIds) ? payload.tabIds : [payload.tabIds];
+      this.pulse(SignalType.REMOVED, { tabIds });
+    } catch (err) {
+      this.pulseError('remove', err);
     }
   }
 
@@ -584,18 +610,7 @@ export class EngineTabs extends Tabs {
     if (!payload) {
       this.pulseError('remove', 'payload is required');
     } else {
-      try {
-        const api = extensionApi();
-        if (Array.isArray(payload.tabIds)) {
-          await api.tabs.remove(payload.tabIds);
-        } else {
-          await api.tabs.remove(payload.tabIds);
-        }
-        const tabIds = Array.isArray(payload.tabIds) ? payload.tabIds : [payload.tabIds];
-        this.pulse(SignalType.REMOVED, { tabIds });
-      } catch (err) {
-        this.pulseError('remove', err);
-      }
+      await this.removeChromeTabs(payload);
     }
   }
 
@@ -769,16 +784,14 @@ export class EngineTabs extends Tabs {
   ): Promise<string> {
     let result = rawDataUrl;
     const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(rawDataUrl.trim());
-
-    if (
-      match &&
-      match[1] &&
-      match[2] &&
+    const canDownscale =
+      Boolean(match?.[1] && match?.[2]) &&
       typeof createImageBitmap === 'function' &&
       typeof OffscreenCanvas !== 'undefined' &&
       typeof atob === 'function' &&
-      typeof btoa === 'function'
-    ) {
+      typeof btoa === 'function';
+
+    if (canDownscale && match?.[1] && match[2]) {
       try {
         const binary = atob(match[2]);
         const bytes = new Uint8Array(binary.length);
@@ -788,28 +801,7 @@ export class EngineTabs extends Tabs {
         const blob = new Blob([bytes], { type: match[1] });
         const bitmap = await createImageBitmap(blob);
         try {
-          const maxSide = Math.max(bitmap.width, bitmap.height);
-          if (maxSide > TABS_CAPTURE_VISIBLE_MAX_DIMENSION) {
-            const scale = TABS_CAPTURE_VISIBLE_MAX_DIMENSION / maxSide;
-            const targetWidth = Math.max(1, Math.round(bitmap.width * scale));
-            const targetHeight = Math.max(1, Math.round(bitmap.height * scale));
-            const canvas = new OffscreenCanvas(targetWidth, targetHeight);
-            const ctx = canvas.getContext('2d');
-            if (ctx) {
-              ctx.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
-              const outputMime = format === 'png' ? 'image/png' : 'image/jpeg';
-              const normalizedQuality =
-                typeof quality === 'number' && quality > 0 && quality <= 100
-                  ? Math.min(TABS_CAPTURE_VISIBLE_DOWNSCALE_QUALITY, quality / 100)
-                  : TABS_CAPTURE_VISIBLE_DOWNSCALE_QUALITY;
-              const resizedBlob = await canvas.convertToBlob({
-                type: outputMime,
-                ...(outputMime === 'image/jpeg' ? { quality: normalizedQuality } : {}),
-              });
-              const resizedBytes = new Uint8Array(await resizedBlob.arrayBuffer());
-              result = `data:${outputMime};base64,${this.encodeBytesToBase64(resizedBytes)}`;
-            }
-          }
+          result = await this.renderResizedBitmapDataUrl(bitmap, format, quality, rawDataUrl);
         } finally {
           bitmap.close();
         }
@@ -818,6 +810,40 @@ export class EngineTabs extends Tabs {
       }
     }
 
+    return result;
+  }
+
+  private async renderResizedBitmapDataUrl(
+    bitmap: ImageBitmap,
+    format: 'jpeg' | 'png',
+    quality: number | undefined,
+    fallbackDataUrl: string,
+  ): Promise<string> {
+    let result = fallbackDataUrl;
+    const maxSide = Math.max(bitmap.width, bitmap.height);
+    const scale = maxSide > TABS_CAPTURE_VISIBLE_MAX_DIMENSION
+      ? TABS_CAPTURE_VISIBLE_MAX_DIMENSION / maxSide
+      : 0;
+    const targetWidth = scale > 0 ? Math.max(1, Math.round(bitmap.width * scale)) : 0;
+    const targetHeight = scale > 0 ? Math.max(1, Math.round(bitmap.height * scale)) : 0;
+    const ctx = scale > 0
+      ? new OffscreenCanvas(targetWidth, targetHeight).getContext('2d')
+      : null;
+
+    if (ctx && targetWidth > 0 && targetHeight > 0) {
+      ctx.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
+      const outputMime = format === 'png' ? 'image/png' : 'image/jpeg';
+      const normalizedQuality =
+        typeof quality === 'number' && quality > 0 && quality <= 100
+          ? Math.min(TABS_CAPTURE_VISIBLE_DOWNSCALE_QUALITY, quality / 100)
+          : TABS_CAPTURE_VISIBLE_DOWNSCALE_QUALITY;
+      const resizedBlob = await ctx.canvas.convertToBlob({
+        type: outputMime,
+        ...(outputMime === 'image/jpeg' ? { quality: normalizedQuality } : {}),
+      });
+      const resizedBytes = new Uint8Array(await resizedBlob.arrayBuffer());
+      result = `data:${outputMime};base64,${this.encodeBytesToBase64(resizedBytes)}`;
+    }
     return result;
   }
 

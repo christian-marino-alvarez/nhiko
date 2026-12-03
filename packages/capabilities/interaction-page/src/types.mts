@@ -26,7 +26,9 @@ import type {
   pageFormDescriptorSchema,
   pageFormFieldItemSchema,
   pageLinkItemSchema,
+  pageMapHeadingItemSchema,
   pageMapSchema,
+  pageMapTextBlockItemSchema,
   pageMenuItemSchema,
   readTextPayloadSchema,
   scrollPayloadSchema,
@@ -49,6 +51,8 @@ export type FillFormPayload = z.infer<typeof fillFormPayloadSchema>;
 export type FillFieldPayload = z.infer<typeof fillFieldPayloadSchema>;
 export type GetMapPayload = z.infer<typeof getMapPayloadSchema>;
 export type PageMap = z.infer<typeof pageMapSchema>;
+export type PageMapHeadingItem = z.infer<typeof pageMapHeadingItemSchema>;
+export type PageMapTextBlockItem = z.infer<typeof pageMapTextBlockItemSchema>;
 
 export type PageLinkItem = z.infer<typeof pageLinkItemSchema>;
 export type PageMenuItem = z.infer<typeof pageMenuItemSchema>;

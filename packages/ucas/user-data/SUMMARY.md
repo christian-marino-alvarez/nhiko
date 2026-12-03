@@ -3,7 +3,7 @@
 - **Kind**: UCA (`Uca<UserDataBody>`)
 - **ID**: `user-data` / `engine-user-data` (Engine) / `pages-user-data` (Pages)
 - **Package**: `@nhiko/uca-user-data`
-- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/base.mts`, `src/engine/index.mts`
+- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/helpers.mts`, `src/base.mts`, `src/engine/index.mts`
 - **Scopes**: Engine (`./engine`, `./constants`, `./types`, `./schema`)
 - **Catalogs**:
   - En Engine: `Communication` (`@nhiko/capability-communication/engine`) + `EngineStorage` (`@nhiko/capability-storage/engine`)
@@ -24,5 +24,5 @@ OWNER único de las 12 herramientas del dominio `userData` con descriptores est�
 ## Signal Contract (`SignalType`)
 - **Inputs**:
   - Engine/Base: `user-data.save-requirements`, `user-data.save-user-data`, `user-data.get-requirements`, `user-data.save-property`, `user-data.ingest-listings`, `user-data.query-properties`, `user-data.save-appointment`, `user-data.query-appointments`, `user-data.save-favorite-page`, `user-data.query-favorite-pages`, `user-data.build-report`, `user-data.query-advisor-knowledge`, `user-data.save-advisor-knowledge`, `user-data.call`, `communication.changed`
-- **Outputs**: `user-data.result`, `user-data.snapshot`, `user-data.error`, `communication.set`
+- **Outputs**: `user-data.result`, `user-data.snapshot`, `user-data.error`, `communication.set` (including `user-data.tools` published on `EngineUserDataUca.onReady()` via `buildUserDataToolsCatalog()`)
 - **Invariants**: Código y enums canónicos 100% en inglés, resúmenes de usuario localizados al idioma de la sesión (`formatRequirementsSummary`), cero variables de clase, `Single Return`, `1 Handler = 1 Pulso` estricto y `constants.mts` 100% libre de funciones.

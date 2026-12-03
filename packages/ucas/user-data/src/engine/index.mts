@@ -1,7 +1,13 @@
-import { type Cooky, type Signal } from '@christian-marino-alvarez/uca-core';
-import { Communication, onStorageChanged } from '@nhiko/capability-communication/engine';
+import { type Cooky, type Signal, onDispositionChanged } from '@christian-marino-alvarez/uca-core';
+import {
+  Communication,
+  SignalType as CommunicationSignalType,
+  onStorageChanged,
+} from '@nhiko/capability-communication/engine';
 import { EngineStorage } from '@nhiko/capability-storage/engine';
 import { BaseUserDataUca } from '../base.mts';
+import { USER_DATA_STORAGE_EVENTS } from '../constants.mts';
+import { buildUserDataToolsCatalog } from '../helpers.mts';
 import { SignalType } from '../types.mts';
 
 export class EngineUserDataUca extends BaseUserDataUca {
@@ -35,6 +41,13 @@ export class EngineUserDataUca extends BaseUserDataUca {
     ];
   }
 
+  protected override onReady(): void {
+    this.updateDisposition({
+      ...this.buildInitialHydratePatch(),
+      toolsPublishId: (this.body?.toolsPublishId ?? 0) + 1,
+    });
+  }
+
   private handleCommunicationChanged(signal: Signal): void {
     this.handleUserDataCallFromStorage(signal as any);
   }
@@ -43,6 +56,16 @@ export class EngineUserDataUca extends BaseUserDataUca {
   private handleUserDataCallFromStorage(signal: Signal<Record<string, unknown>>): void {
     if (signal?.value) {
       this.handleToolCall(signal as any);
+    }
+  }
+
+  @onDispositionChanged<number>('toolsPublishId')
+  private onToolsPublishIdChanged(publishId?: number): void {
+    if (publishId) {
+      this.pulse(CommunicationSignalType.SET, {
+        event: USER_DATA_STORAGE_EVENTS.TOOLS,
+        value: buildUserDataToolsCatalog(),
+      });
     }
   }
 }

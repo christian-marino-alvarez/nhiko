@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isReadableStreamLike } from './helpers.mjs';
 
 export const speechRecognitionStartPayloadSchema = z
   .object({
@@ -48,7 +49,7 @@ export const speechRecognitionSegmentEventSchema = z.discriminatedUnion('kind', 
 
 export const speechRecognitionStreamResultSchema = z.object({
   stream: z.custom<ReadableStream>(
-    (val) => typeof val === 'object' && val !== null && 'getReader' in val,
+    isReadableStreamLike,
     { message: 'Debe ser una instancia de ReadableStream' }
   ),
   lang: z.string().optional(),

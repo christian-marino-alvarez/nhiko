@@ -157,14 +157,12 @@ export class AppUca extends Uca<EngineBody> {
   }
 
   private resolveSupportedLanguage(rawLanguage?: string): SupportedLanguage {
-    let result: SupportedLanguage = DEFAULT_LANGUAGE;
-    if (rawLanguage) {
-      const primary = rawLanguage.split('-')[0].toLowerCase() as SupportedLanguage;
-      if ((SUPPORTED_LANGUAGES as readonly string[]).includes(primary)) {
-        result = primary;
-      }
-    }
-    return result;
+    const primary = rawLanguage
+      ? (rawLanguage.split('-')[0].toLowerCase() as SupportedLanguage)
+      : undefined;
+    return primary && (SUPPORTED_LANGUAGES as readonly string[]).includes(primary)
+      ? primary
+      : DEFAULT_LANGUAGE;
   }
 
   private handleBrowserDetected(signal: Signal): void {

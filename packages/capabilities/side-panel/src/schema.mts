@@ -72,6 +72,7 @@ export const sidePanelClosePayloadSchema = z.object({
 
 export const sidePanelSyncPayloadSchema = z.object({
   callId: z.string().optional(),
+  tabId: z.number().int().positive().optional(),
   highlightPropertyId: z.string().optional(),
   language: z.string().optional(),
   openIfSaved: z.boolean().optional(),
@@ -188,30 +189,5 @@ export const sidePanelBodySchema = z.object({
     .nullable()
     .default(null),
   callDispatchEventId: z.number().int().nonnegative().default(0),
+  toolsPublishEventId: z.number().int().nonnegative().default(0),
 });
-
-export function parseSidePanelCall(
-  raw: unknown,
-): z.infer<typeof sidePanelCallPayloadSchema> | null {
-  const parsed = sidePanelCallPayloadSchema.safeParse(raw);
-  return parsed.success ? parsed.data : null;
-}
-
-export function summarizeSidePanelResultPayload(
-  action: string,
-  payload: Record<string, unknown>,
-): string {
-  let summary = `Side panel action "${action}" completed.`;
-  if (typeof payload.summary === 'string' && payload.summary.trim().length > 0) {
-    summary = payload.summary.trim();
-  } else if (action === 'open_saved_properties') {
-    const count = typeof payload.count === 'number' ? payload.count : 0;
-    summary =
-      count > 0
-        ? `Opened saved properties side panel with ${count} saved listing(s).`
-        : 'Opened saved properties side panel (no saved listings yet).';
-  } else if (action === 'close_saved_properties') {
-    summary = 'Closed saved properties side panel.';
-  }
-  return summary;
-}

@@ -27,6 +27,13 @@ import {
   DEFAULT_QUERY_LIMIT,
 } from './constants.mts';
 import {
+  buildStableEntityId,
+  extractListingMetricsFromText,
+  formatRequirementsSummary,
+  mergeUniqueStrings,
+  normalizeTextForMatch,
+} from './helpers.mts';
+import {
   saveRequirementsInputSchema,
   saveUserProfileInputSchema,
   savePropertyInputSchema,
@@ -41,11 +48,6 @@ import {
   saveAdvisorKnowledgeInputSchema,
   userDataResultSchema,
   userDataErrorSchema,
-  normalizeTextForMatch,
-  buildStableEntityId,
-  extractListingMetricsFromText,
-  mergeUniqueStrings,
-  formatRequirementsSummary,
 } from './schema.mts';
 import {
   SignalType,
@@ -248,8 +250,8 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
     super(id);
   }
 
-  protected override onReady(): void {
-    this.updateDisposition({
+  protected buildInitialHydratePatch(): Partial<UserDataBody> {
+    return {
       pendingStorageRead: {
         kind: 'hydrate',
         keys: [
@@ -262,7 +264,11 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
         ],
       },
       storageReadEventId: (this.body?.storageReadEventId ?? 0) + 1,
-    });
+    };
+  }
+
+  protected override onReady(): void {
+    this.updateDisposition(this.buildInitialHydratePatch());
   }
 
   protected buildStorageWritePatch(entries: Record<string, unknown>): Partial<UserDataBody> {
@@ -363,27 +369,38 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
     }
   }
 
-  protected handleStorageError(signal: Signal): void {
-    const err = (signal?.value ?? {}) as { operation?: string; message?: string };
-    const pendingRead = this.body?.pendingStorageRead;
-    const queue = this.body?.pendingStorageWrites ?? [];
-    if (pendingRead?.kind === 'query-properties-details') {
+  private buildPendingReadErrorPatch(
+    pendingRead: NonNullable<UserDataBody['pendingStorageRead']>,
+    err: { operation?: string; message?: string },
+  ): Partial<UserDataBody> {
+    let patch: Partial<UserDataBody>;
+    if (pendingRead.kind === 'query-properties-details') {
       const filtered = pendingRead.filtered ?? [];
       const totalStored = pendingRead.totalStored ?? (this.body?.propertiesIndex ?? []).length;
       const result = this.buildQueryPropertiesResult(filtered, totalStored, pendingRead.callId, {});
-      this.updateDisposition({
+      patch = {
         pendingStorageRead: null,
         ...(pendingRead.callId ? { lastProcessedCallId: pendingRead.callId } : {}),
         lastResult: result,
         resultEventId: (this.body?.resultEventId ?? 0) + 1,
-      });
-    } else if (pendingRead?.kind === 'hydrate') {
-      this.updateDisposition({
+      };
+    } else {
+      patch = {
         pendingStorageRead: null,
         hydrated: true,
         lastError: { operation: err.operation ?? 'hydrate', message: err.message ?? 'Storage error' },
         errorEventId: (this.body?.errorEventId ?? 0) + 1,
-      });
+      };
+    }
+    return patch;
+  }
+
+  protected handleStorageError(signal: Signal): void {
+    const err = (signal?.value ?? {}) as { operation?: string; message?: string };
+    const pendingRead = this.body?.pendingStorageRead;
+    const queue = this.body?.pendingStorageWrites ?? [];
+    if (pendingRead?.kind === 'query-properties-details' || pendingRead?.kind === 'hydrate') {
+      this.updateDisposition(this.buildPendingReadErrorPatch(pendingRead, err));
     } else if (queue.length > 0) {
       const remaining = queue.slice(1);
       this.updateDisposition({
@@ -679,6 +696,77 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
     }
   }
 
+  private resolveIngestedPortal(portal?: string, sourceUrl?: string): string | undefined {
+    let resolved = portal;
+    if (!resolved && sourceUrl) {
+      try {
+        resolved = new URL(sourceUrl).hostname.replace(/^www\./i, '');
+      } catch {
+        resolved = undefined;
+      }
+    }
+    return resolved;
+  }
+
+  private attachListingDetailIfMissing(
+    details: string | undefined,
+    prev: UserPropertySummary | undefined,
+    id: string,
+    now: number,
+    detailEntries: Record<string, UserPropertyDetail>,
+  ): void {
+    if (details && !prev) {
+      detailEntries[`${USER_DATA_PROPERTY_DETAIL_PREFIX}${id}`] = {
+        id,
+        detailsText: details,
+        pros: [],
+        cons: [],
+        updatedAt: now,
+      };
+    }
+  }
+
+  private ingestSingleListing(
+    raw: { title: string; href?: string; price?: string; details?: string },
+    byId: Map<string, UserPropertySummary>,
+    detailEntries: Record<string, UserPropertyDetail>,
+    params: { resolvedPortal?: string; zone?: string; now: number },
+  ): void {
+    const cleanTitle = raw.title.trim();
+    if (cleanTitle.length >= 6) {
+      const itemUrl = raw.href?.trim() || undefined;
+      const id = buildStableEntityId('prop', itemUrl || `${params.resolvedPortal ?? ''}:${cleanTitle}`);
+      const prev = byId.get(id);
+      const metrics = extractListingMetricsFromText(raw.price, raw.details);
+      const merged: UserPropertySummary = {
+        id,
+        url: itemUrl ?? prev?.url,
+        title: cleanTitle,
+        portal: params.resolvedPortal ?? prev?.portal,
+        zone: params.zone ?? prev?.zone,
+        price: metrics.price ?? prev?.price,
+        rawPriceText: raw.price ?? prev?.rawPriceText,
+        rooms: metrics.rooms ?? prev?.rooms,
+        bathrooms: metrics.bathrooms ?? prev?.bathrooms,
+        areaM2: metrics.areaM2 ?? prev?.areaM2,
+        floor: metrics.floor ?? prev?.floor,
+        hasElevator: metrics.hasElevator ?? prev?.hasElevator,
+        hasTerrace: metrics.hasTerrace ?? prev?.hasTerrace,
+        hasGarage: prev?.hasGarage,
+        isExterior: metrics.isExterior ?? prev?.isExterior,
+        status: prev?.status ?? 'seen',
+        rating: prev?.rating,
+        matchScore: prev?.matchScore,
+        matchStars: prev?.matchStars,
+        notes: prev?.notes,
+        createdAt: prev?.createdAt ?? params.now,
+        updatedAt: params.now,
+      };
+      byId.set(id, merged);
+      this.attachListingDetailIfMissing(raw.details, prev, id, params.now, detailEntries);
+    }
+  }
+
   public handleIngestListings(signal: Signal): void {
     const parsed = ingestListingsInputSchema.safeParse(this.extractPayload(signal?.value));
     if (parsed.success && parsed.data.listings.length > 0) {
@@ -687,57 +775,10 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
       const existingList = [...(this.body?.propertiesIndex ?? [])];
       const byId = new Map<string, UserPropertySummary>(existingList.map((p) => [p.id, p]));
       const detailEntries: Record<string, UserPropertyDetail> = {};
-      let resolvedPortal = portal;
-      if (!resolvedPortal && sourceUrl) {
-        try {
-          resolvedPortal = new URL(sourceUrl).hostname.replace(/^www\./i, '');
-        } catch {
-          resolvedPortal = undefined;
-        }
-      }
+      const resolvedPortal = this.resolveIngestedPortal(portal, sourceUrl);
 
       for (const raw of listings.slice(0, 15)) {
-        const cleanTitle = raw.title.trim();
-        if (cleanTitle.length >= 6) {
-          const itemUrl = raw.href?.trim() || undefined;
-          const id = buildStableEntityId('prop', itemUrl || `${resolvedPortal ?? ''}:${cleanTitle}`);
-          const prev = byId.get(id);
-          const metrics = extractListingMetricsFromText(raw.price, raw.details);
-          const merged: UserPropertySummary = {
-            id,
-            url: itemUrl ?? prev?.url,
-            title: cleanTitle,
-            portal: resolvedPortal ?? prev?.portal,
-            zone: zone ?? prev?.zone,
-            price: metrics.price ?? prev?.price,
-            rawPriceText: raw.price ?? prev?.rawPriceText,
-            rooms: metrics.rooms ?? prev?.rooms,
-            bathrooms: metrics.bathrooms ?? prev?.bathrooms,
-            areaM2: metrics.areaM2 ?? prev?.areaM2,
-            floor: metrics.floor ?? prev?.floor,
-            hasElevator: metrics.hasElevator ?? prev?.hasElevator,
-            hasTerrace: metrics.hasTerrace ?? prev?.hasTerrace,
-            hasGarage: prev?.hasGarage,
-            isExterior: metrics.isExterior ?? prev?.isExterior,
-            status: prev?.status ?? 'seen',
-            rating: prev?.rating,
-            matchScore: prev?.matchScore,
-            matchStars: prev?.matchStars,
-            notes: prev?.notes,
-            createdAt: prev?.createdAt ?? now,
-            updatedAt: now,
-          };
-          byId.set(id, merged);
-          if (raw.details && !prev) {
-            detailEntries[`${USER_DATA_PROPERTY_DETAIL_PREFIX}${id}`] = {
-              id,
-              detailsText: raw.details,
-              pros: [],
-              cons: [],
-              updatedAt: now,
-            };
-          }
-        }
+        this.ingestSingleListing(raw, byId, detailEntries, { resolvedPortal, zone, now });
       }
 
       const nextList = Array.from(byId.values())
@@ -789,90 +830,95 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
     };
   }
 
+  private filterAndSortProperties(q: (typeof queryPropertiesInputSchema)['_output']): UserPropertySummary[] {
+    const limit = q.limit ?? DEFAULT_QUERY_LIMIT;
+    const allProps = this.body?.propertiesIndex ?? [];
+    const normZone = normalizeTextForMatch(q.zone);
+    const normPortal = normalizeTextForMatch(q.portal);
+    const queryTokens = normalizeTextForMatch(q.query)
+      .split(' ')
+      .filter((t) => t.length >= 2);
+
+    return allProps
+      .filter((p) => {
+        const statusOk =
+          !q.status || q.status === 'all'
+            ? p.status !== 'discarded' || q.status === 'all'
+            : p.status === q.status;
+        const maxPriceOk =
+          typeof q.maxPrice !== 'number' ||
+          typeof p.price !== 'number' ||
+          p.price <= q.maxPrice;
+        const minPriceOk =
+          typeof q.minPrice !== 'number' ||
+          typeof p.price !== 'number' ||
+          p.price >= q.minPrice;
+        const roomsOk =
+          typeof q.minRooms !== 'number' ||
+          (typeof p.rooms === 'number' && p.rooms >= q.minRooms);
+        const areaOk =
+          typeof q.minAreaM2 !== 'number' ||
+          (typeof p.areaM2 === 'number' && p.areaM2 >= q.minAreaM2);
+        const elevOk = typeof q.hasElevator !== 'boolean' || p.hasElevator === q.hasElevator;
+        const terrOk = typeof q.hasTerrace !== 'boolean' || p.hasTerrace === q.hasTerrace;
+        const haystack = normalizeTextForMatch(`${p.title} ${p.zone ?? ''} ${p.portal ?? ''}`);
+        const zoneOk = !normZone || haystack.includes(normZone);
+        const portalOk = !normPortal || haystack.includes(normPortal);
+        const tokensOk =
+          queryTokens.length === 0 || queryTokens.every((tok) => haystack.includes(tok));
+        return (
+          statusOk &&
+          maxPriceOk &&
+          minPriceOk &&
+          roomsOk &&
+          areaOk &&
+          elevOk &&
+          terrOk &&
+          zoneOk &&
+          portalOk &&
+          tokensOk
+        );
+      })
+      .sort((a, b) => {
+        const weight = (s: UserPropertySummary['status']): number =>
+          s === 'favorite' ? 4 : s === 'comparing' ? 3 : s === 'visited' ? 2 : s === 'seen' ? 1 : 0;
+        const diff = weight(b.status) - weight(a.status);
+        return diff !== 0 ? diff : (a.price ?? Number.MAX_SAFE_INTEGER) - (b.price ?? Number.MAX_SAFE_INTEGER);
+      })
+      .slice(0, limit);
+  }
+
+  private executeQueryProperties(q: (typeof queryPropertiesInputSchema)['_output']): void {
+    const allProps = this.body?.propertiesIndex ?? [];
+    const filtered = this.filterAndSortProperties(q);
+    if (q.includeDetails && filtered.length > 0) {
+      const detailKeys = filtered.map((p) => `${USER_DATA_PROPERTY_DETAIL_PREFIX}${p.id}`);
+      this.updateDisposition({
+        pendingStorageRead: {
+          kind: 'query-properties-details',
+          keys: detailKeys,
+          callId: q.callId,
+          filtered,
+          totalStored: allProps.length,
+        },
+        storageReadEventId: (this.body?.storageReadEventId ?? 0) + 1,
+      });
+    } else {
+      const result = this.buildQueryPropertiesResult(filtered, allProps.length, q.callId, {});
+      this.updateDisposition({
+        ...(q.callId ? { lastProcessedCallId: q.callId } : {}),
+        lastResult: result,
+        resultEventId: (this.body?.resultEventId ?? 0) + 1,
+      });
+    }
+  }
+
   public handleQueryProperties(signal: Signal): void {
     const parsed = queryPropertiesInputSchema.safeParse(this.extractPayload(signal?.value) ?? {});
     if (!parsed.success) {
       this.emitValidationOrStorageError('query_properties', parsed.error.message);
     } else {
-      const q = parsed.data;
-      const limit = q.limit ?? DEFAULT_QUERY_LIMIT;
-      const allProps = this.body?.propertiesIndex ?? [];
-      const normZone = normalizeTextForMatch(q.zone);
-      const normPortal = normalizeTextForMatch(q.portal);
-      const queryTokens = normalizeTextForMatch(q.query)
-        .split(' ')
-        .filter((t) => t.length >= 2);
-
-      const filtered = allProps
-        .filter((p) => {
-          const statusOk =
-            !q.status || q.status === 'all'
-              ? p.status !== 'discarded' || q.status === 'all'
-              : p.status === q.status;
-          const maxPriceOk =
-            typeof q.maxPrice !== 'number' ||
-            typeof p.price !== 'number' ||
-            p.price <= q.maxPrice;
-          const minPriceOk =
-            typeof q.minPrice !== 'number' ||
-            typeof p.price !== 'number' ||
-            p.price >= q.minPrice;
-          const roomsOk =
-            typeof q.minRooms !== 'number' ||
-            (typeof p.rooms === 'number' && p.rooms >= q.minRooms);
-          const areaOk =
-            typeof q.minAreaM2 !== 'number' ||
-            (typeof p.areaM2 === 'number' && p.areaM2 >= q.minAreaM2);
-          const elevOk =
-            typeof q.hasElevator !== 'boolean' || p.hasElevator === q.hasElevator;
-          const terrOk =
-            typeof q.hasTerrace !== 'boolean' || p.hasTerrace === q.hasTerrace;
-          const haystack = normalizeTextForMatch(`${p.title} ${p.zone ?? ''} ${p.portal ?? ''}`);
-          const zoneOk = !normZone || haystack.includes(normZone);
-          const portalOk = !normPortal || haystack.includes(normPortal);
-          const tokensOk =
-            queryTokens.length === 0 || queryTokens.every((tok) => haystack.includes(tok));
-          return (
-            statusOk &&
-            maxPriceOk &&
-            minPriceOk &&
-            roomsOk &&
-            areaOk &&
-            elevOk &&
-            terrOk &&
-            zoneOk &&
-            portalOk &&
-            tokensOk
-          );
-        })
-        .sort((a, b) => {
-          const weight = (s: UserPropertySummary['status']): number =>
-            s === 'favorite' ? 4 : s === 'comparing' ? 3 : s === 'visited' ? 2 : s === 'seen' ? 1 : 0;
-          const diff = weight(b.status) - weight(a.status);
-          return diff !== 0 ? diff : (a.price ?? Number.MAX_SAFE_INTEGER) - (b.price ?? Number.MAX_SAFE_INTEGER);
-        })
-        .slice(0, limit);
-
-      if (q.includeDetails && filtered.length > 0) {
-        const detailKeys = filtered.map((p) => `${USER_DATA_PROPERTY_DETAIL_PREFIX}${p.id}`);
-        this.updateDisposition({
-          pendingStorageRead: {
-            kind: 'query-properties-details',
-            keys: detailKeys,
-            callId: q.callId,
-            filtered,
-            totalStored: allProps.length,
-          },
-          storageReadEventId: (this.body?.storageReadEventId ?? 0) + 1,
-        });
-      } else {
-        const result = this.buildQueryPropertiesResult(filtered, allProps.length, q.callId, {});
-        this.updateDisposition({
-          ...(q.callId ? { lastProcessedCallId: q.callId } : {}),
-          lastResult: result,
-          resultEventId: (this.body?.resultEventId ?? 0) + 1,
-        });
-      }
+      this.executeQueryProperties(parsed.data);
     }
   }
 
@@ -1310,6 +1356,47 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
     }
   }
 
+  private dispatchToolCallByName(toolName: string, signal: Signal): void {
+    switch (toolName) {
+      case 'save_requirements':
+        this.handleSaveRequirements(signal);
+        break;
+      case 'save_user_data':
+        this.handleSaveUserData(signal);
+        break;
+      case 'get_requirements':
+        this.handleGetRequirements(signal);
+        break;
+      case 'save_property':
+        this.handleSaveProperty(signal);
+        break;
+      case 'query_properties':
+        this.handleQueryProperties(signal);
+        break;
+      case 'save_appointment':
+        this.handleSaveAppointment(signal);
+        break;
+      case 'query_appointments':
+        this.handleQueryAppointments(signal);
+        break;
+      case 'save_favorite_page':
+        this.handleSaveFavoritePage(signal);
+        break;
+      case 'query_favorite_pages':
+        this.handleQueryFavoritePages(signal);
+        break;
+      case 'build_user_report':
+        this.handleBuildReport(signal);
+        break;
+      case 'query_advisor_knowledge':
+        this.handleQueryAdvisorKnowledge(signal);
+        break;
+      case 'save_advisor_knowledge':
+        this.handleSaveAdvisorKnowledge(signal);
+        break;
+    }
+  }
+
   public handleToolCall(signal: Signal): void {
     const raw = (this.extractPayload(signal?.value) ?? {}) as {
       callId?: string;
@@ -1323,31 +1410,7 @@ export abstract class BaseUserDataUca extends Uca<UserDataBody> {
     const isDuplicate = Boolean(raw.callId && raw.callId === this.body?.lastProcessedCallId);
 
     if (!isDuplicate && toolName) {
-      if (toolName === 'save_requirements') {
-        this.handleSaveRequirements({ ...signal, value: args });
-      } else if (toolName === 'save_user_data') {
-        this.handleSaveUserData({ ...signal, value: args });
-      } else if (toolName === 'get_requirements') {
-        this.handleGetRequirements({ ...signal, value: args });
-      } else if (toolName === 'save_property') {
-        this.handleSaveProperty({ ...signal, value: args });
-      } else if (toolName === 'query_properties') {
-        this.handleQueryProperties({ ...signal, value: args });
-      } else if (toolName === 'save_appointment') {
-        this.handleSaveAppointment({ ...signal, value: args });
-      } else if (toolName === 'query_appointments') {
-        this.handleQueryAppointments({ ...signal, value: args });
-      } else if (toolName === 'save_favorite_page') {
-        this.handleSaveFavoritePage({ ...signal, value: args });
-      } else if (toolName === 'query_favorite_pages') {
-        this.handleQueryFavoritePages({ ...signal, value: args });
-      } else if (toolName === 'build_user_report') {
-        this.handleBuildReport({ ...signal, value: args });
-      } else if (toolName === 'query_advisor_knowledge') {
-        this.handleQueryAdvisorKnowledge({ ...signal, value: args });
-      } else if (toolName === 'save_advisor_knowledge') {
-        this.handleSaveAdvisorKnowledge({ ...signal, value: args });
-      }
+      this.dispatchToolCallByName(toolName, { ...signal, value: args });
     }
   }
 }

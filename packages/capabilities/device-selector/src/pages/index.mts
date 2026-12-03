@@ -273,6 +273,19 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
     }
   }
 
+  private insertDeviceSelectorIntoTarget(
+    targetContainer: HTMLElement,
+    container: HTMLDivElement,
+    afterElementId?: string,
+  ): void {
+    const afterEl = afterElementId ? document.getElementById(afterElementId) : null;
+    if (afterEl && afterEl.nextSibling) {
+      targetContainer.insertBefore(container, afterEl.nextSibling);
+    } else {
+      targetContainer.appendChild(container);
+    }
+  }
+
   private mountDom(
     containerId: string,
     afterElementId?: string,
@@ -281,7 +294,7 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
   ): void {
     if (typeof document === 'undefined') return;
 
-    let existing = document.getElementById(DEVICE_SELECTOR_CONTAINER_ID);
+    const existing = document.getElementById(DEVICE_SELECTOR_CONTAINER_ID);
     if (existing) {
       existing.remove();
     }
@@ -333,27 +346,17 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
 
     const targetContainer = document.getElementById(containerId);
     if (targetContainer) {
-      if (afterElementId) {
-        const afterEl = document.getElementById(afterElementId);
-        if (afterEl && afterEl.nextSibling) {
-          targetContainer.insertBefore(container, afterEl.nextSibling);
-        } else if (afterEl) {
-          targetContainer.appendChild(container);
-        } else {
-          targetContainer.appendChild(container);
-        }
-      } else {
-        targetContainer.appendChild(container);
-      }
+      this.insertDeviceSelectorIntoTarget(targetContainer, container, afterElementId);
     }
   }
 
   private updateOptionsInDom(devices: DeviceOption[], selectedDeviceId?: string): void {
-    if (typeof document !== 'undefined') {
-      const select = document.getElementById(DEVICE_SELECTOR_SELECT_ID) as HTMLSelectElement | null;
-      if (select) {
-        this.populateSelectOptions(select, devices, selectedDeviceId);
-      }
+    const select =
+      typeof document !== 'undefined'
+        ? (document.getElementById(DEVICE_SELECTOR_SELECT_ID) as HTMLSelectElement | null)
+        : null;
+    if (select) {
+      this.populateSelectOptions(select, devices, selectedDeviceId);
     }
   }
 

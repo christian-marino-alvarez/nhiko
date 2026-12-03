@@ -32,6 +32,14 @@ import {
   createDefaultNavigationSyncState,
   createEmptyNavigationSession,
   getLatestSearchQuery,
+  normalizeNavigationSession,
+  normalizeNavigationSyncState,
+  recordNavigationHistoryInterpretation,
+  resolvePreviousHistoryUrl,
+  summarizeNavigationActionOutcome,
+  summarizeNavigationPageUpdate,
+} from '../helpers.mjs';
+import {
   navigationCancelPayloadSchema,
   navigationCancelledResultSchema,
   navigationCompletedResultSchema,
@@ -41,14 +49,10 @@ import {
   navigationFailedResultSchema,
   navigationGetSessionPayloadSchema,
   navigationPageChangedResultSchema,
+  navigationRecordInterpretationPayloadSchema,
   navigationSessionUpdatedResultSchema,
   navigationSetSyncPayloadSchema,
   navigationSyncUpdatedResultSchema,
-  normalizeNavigationSession,
-  normalizeNavigationSyncState,
-  resolvePreviousHistoryUrl,
-  summarizeNavigationActionOutcome,
-  summarizeNavigationPageUpdate,
 } from '../schema.mjs';
 import type {
   NavigationCancelPayload,
@@ -56,6 +60,7 @@ import type {
   NavigationEngineResult,
   NavigationExecutePayload,
   NavigationQueuedStorageOp,
+  NavigationRecordInterpretationPayload,
   NavigationSessionData,
   NavigationSetSyncPayload,
   NavigationSyncState,
@@ -88,6 +93,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       SignalType.CANCEL,
       SignalType.SET_SYNC,
       SignalType.GET_SESSION,
+      SignalType.RECORD_INTERPRETATION,
       StorageSignalType.GOT,
       StorageSignalType.SET_COMPLETED,
       StorageSignalType.ERROR,
@@ -121,6 +127,13 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
         schema: navigationGetSessionPayloadSchema,
         description: 'Emit current NavigationSession and sync state snapshot',
         handler: OffscreenNavigationUca.prototype.handleGetSession,
+      },
+      {
+        signal: SignalType.RECORD_INTERPRETATION,
+        type: DataType.RECORD_INTERPRETATION_PAYLOAD,
+        schema: navigationRecordInterpretationPayloadSchema,
+        description: 'Persist visual and DOM interpretation into the matching NavigationSession history entry',
+        handler: OffscreenNavigationUca.prototype.handleRecordInterpretation,
       },
       {
         signal: StorageSignalType.GOT,
@@ -280,32 +293,27 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     this.updateDisposition(this.buildDispatchOrQueuePatch(op));
   }
 
+  private buildExecutePatch(payload: NavigationExecutePayload): Partial<OffscreenNavigationBody> {
+    return this.body?.activeCallId
+      ? { pendingQueue: [...(this.body?.pendingQueue ?? []), payload] }
+      : this.buildStartExecutionPatch(payload, [...(this.body?.pendingQueue ?? [])]);
+  }
+
   private handleExecute(signal: Signal): void {
     const parsed = navigationExecutePayloadSchema.safeParse(signal?.value);
-    if (parsed.success) {
-      const payload = parsed.data;
-      const isBusy = Boolean(this.body?.activeCallId);
-      if (isBusy) {
-        this.updateDisposition({
-          pendingQueue: [...(this.body?.pendingQueue ?? []), payload],
-        });
-      } else {
-        this.updateDisposition(
-          this.buildStartExecutionPatch(payload, [...(this.body?.pendingQueue ?? [])]),
-        );
-      }
-    } else {
-      const session = this.body?.session ?? createEmptyNavigationSession();
-      this.updateDisposition({
-        pendingFailedResult: {
-          operation: 'navigation.execute',
-          message: parsed.error.message,
-          session,
-          timestamp: Date.now(),
-        },
-        failedEventId: (this.body?.failedEventId ?? 0) + 1,
-      });
-    }
+    const session = this.body?.session ?? createEmptyNavigationSession();
+    const patch: Partial<OffscreenNavigationBody> = parsed.success
+      ? this.buildExecutePatch(parsed.data)
+      : {
+          pendingFailedResult: {
+            operation: 'navigation.execute',
+            message: parsed.error.message,
+            session,
+            timestamp: Date.now(),
+          },
+          failedEventId: (this.body?.failedEventId ?? 0) + 1,
+        };
+    this.updateDisposition(patch);
   }
 
   private isDuplicateActiveSearch(
@@ -454,52 +462,43 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     const nextToken = (this.body?.requestToken ?? 0) + 1;
     const session = sessionOverride ?? this.body?.session ?? createEmptyNavigationSession();
     const sync = this.body?.sync ?? createDefaultNavigationSyncState();
-    let patch: Partial<OffscreenNavigationBody>;
 
-    if (payload.tool === 'none') {
-      patch = this.buildSkippedNavigationPatch({
-        payload,
-        lang,
-        nextToken,
-        remainingQueue,
-        session,
-        sync,
-        data: { skipped: true },
-      });
-    } else if (payload.tool === 'get_navigation_history') {
-      patch = this.buildHistoryQueryPatch({
-        payload,
-        lang,
-        nextToken,
-        remainingQueue,
-        session,
-        sync,
-      });
-    } else if (this.isDuplicateActiveSearch(payload, session)) {
-      console.info(
-        '[OffscreenNavigation] ⏭️ skipping duplicate active search query:',
-        payload.args.query,
-      );
-      patch = this.buildSkippedNavigationPatch({
-        payload,
-        lang,
-        nextToken,
-        remainingQueue,
-        session,
-        sync,
-        data: { skipped: true, duplicateSearch: true },
-      });
-    } else {
-      patch = this.buildEngineCallExecutionPatch({
-        payload,
-        lang,
-        nextToken,
-        remainingQueue,
-        session,
-      });
-    }
-
-    return patch;
+    return payload.tool === 'none'
+      ? this.buildSkippedNavigationPatch({
+          payload,
+          lang,
+          nextToken,
+          remainingQueue,
+          session,
+          sync,
+          data: { skipped: true },
+        })
+      : payload.tool === 'get_navigation_history'
+        ? this.buildHistoryQueryPatch({
+            payload,
+            lang,
+            nextToken,
+            remainingQueue,
+            session,
+            sync,
+          })
+        : this.isDuplicateActiveSearch(payload, session)
+          ? this.buildSkippedNavigationPatch({
+              payload,
+              lang,
+              nextToken,
+              remainingQueue,
+              session,
+              sync,
+              data: { skipped: true, duplicateSearch: true },
+            })
+          : this.buildEngineCallExecutionPatch({
+              payload,
+              lang,
+              nextToken,
+              remainingQueue,
+              session,
+            });
   }
 
   private buildAdvanceExecutionQueuePatch(
@@ -526,7 +525,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
   }
 
   private buildPersistSessionOp(
-    operation: 'update-active-ref' | 'record-visit',
+    operation: 'update-active-ref' | 'record-visit' | 'record-interpretation',
     session: NavigationSessionData,
   ): NavigationQueuedStorageOp {
     const sessionKey = this.body?.sessionKey ?? NAVIGATION_SESSION_STORAGE_KEY;
@@ -601,69 +600,75 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     });
   }
 
+  private buildSetSyncPatch(payload: NavigationSetSyncPayload): Partial<OffscreenNavigationBody> {
+    const currentSync = this.body?.sync ?? createDefaultNavigationSyncState();
+    const timestamp = Date.now();
+    const isPipOpened = payload.reason === 'pip-opened';
+    const nextToken = (this.body?.requestToken ?? 0) + 1;
+    const nextSync: NavigationSyncState = {
+      pendingAssistantInference: payload.pendingAssistantInference,
+      revision: currentSync.revision + 1,
+      reason: payload.reason !== undefined ? payload.reason : currentSync.reason,
+      updatedAt: timestamp,
+    };
+    const syncOp = this.buildPersistSyncOp(nextSync, timestamp);
+    let patch: Partial<OffscreenNavigationBody>;
+
+    if (isPipOpened) {
+      const currentSession = this.body?.session ?? createEmptyNavigationSession();
+      const resetSession: NavigationSessionData = {
+        ...currentSession,
+        aim: null,
+        currentTabId: null,
+        currentWindowId: null,
+        history: [],
+      };
+      const sessionOp = this.buildPersistSessionOp('update-active-ref', resetSession);
+      const hasActiveOp = Boolean(this.body?.activeStorageOp);
+      const currentQueue = this.body?.pendingStorageQueue ?? [];
+      const storagePatch: Partial<OffscreenNavigationBody> = hasActiveOp
+        ? { pendingStorageQueue: [...currentQueue, syncOp, sessionOp] }
+        : {
+            activeStorageOp: syncOp,
+            pendingStorageQueue: [...currentQueue, sessionOp],
+            pendingStorageSetPayload: syncOp.storagePayload,
+            storageSetEventId: (this.body?.storageSetEventId ?? 0) + 1,
+          };
+
+      patch = {
+        session: resetSession,
+        sync: nextSync,
+        requestToken: nextToken,
+        ...storagePatch,
+        pendingEngineCall: {
+          callId: `nav_reset_${timestamp}_${nextToken}`,
+          name: NAVIGATION_INTERNAL_CALL_NAMES.RESET_EXPLORE_CONTEXT,
+          args: { reason: 'pip-opened' },
+          timestamp,
+        },
+        engineCallEventId: (this.body?.engineCallEventId ?? 0) + 1,
+        pendingSessionUpdatedResult: {
+          session: resetSession,
+          sync: nextSync,
+          reason: 'pip-opened',
+          timestamp,
+        },
+        sessionUpdatedEventId: (this.body?.sessionUpdatedEventId ?? 0) + 1,
+      };
+    } else {
+      patch = {
+        sync: nextSync,
+        ...this.buildDispatchOrQueuePatch(syncOp),
+      };
+    }
+
+    return patch;
+  }
+
   private handleSetSync(signal: Signal): void {
     const parsed = navigationSetSyncPayloadSchema.safeParse(signal?.value);
     if (parsed.success) {
-      const payload = parsed.data as NavigationSetSyncPayload;
-      const currentSync = this.body?.sync ?? createDefaultNavigationSyncState();
-      const timestamp = Date.now();
-      const isPipOpened = payload.reason === 'pip-opened';
-      const nextToken = (this.body?.requestToken ?? 0) + 1;
-      const nextSync: NavigationSyncState = {
-        pendingAssistantInference: payload.pendingAssistantInference,
-        revision: currentSync.revision + 1,
-        reason: payload.reason !== undefined ? payload.reason : currentSync.reason,
-        updatedAt: timestamp,
-      };
-      const syncOp = this.buildPersistSyncOp(nextSync, timestamp);
-
-      if (isPipOpened) {
-        const currentSession = this.body?.session ?? createEmptyNavigationSession();
-        const resetSession: NavigationSessionData = {
-          ...currentSession,
-          aim: null,
-          currentTabId: null,
-          currentWindowId: null,
-          history: [],
-        };
-        const sessionOp = this.buildPersistSessionOp('update-active-ref', resetSession);
-        const hasActiveOp = Boolean(this.body?.activeStorageOp);
-        const currentQueue = this.body?.pendingStorageQueue ?? [];
-        const storagePatch: Partial<OffscreenNavigationBody> = hasActiveOp
-          ? { pendingStorageQueue: [...currentQueue, syncOp, sessionOp] }
-          : {
-              activeStorageOp: syncOp,
-              pendingStorageQueue: [...currentQueue, sessionOp],
-              pendingStorageSetPayload: syncOp.storagePayload,
-              storageSetEventId: (this.body?.storageSetEventId ?? 0) + 1,
-            };
-
-        this.updateDisposition({
-          session: resetSession,
-          sync: nextSync,
-          requestToken: nextToken,
-          ...storagePatch,
-          pendingEngineCall: {
-            callId: `nav_reset_${timestamp}_${nextToken}`,
-            name: NAVIGATION_INTERNAL_CALL_NAMES.RESET_EXPLORE_CONTEXT,
-            args: { reason: 'pip-opened' },
-            timestamp,
-          },
-          engineCallEventId: (this.body?.engineCallEventId ?? 0) + 1,
-          pendingSessionUpdatedResult: {
-            session: resetSession,
-            sync: nextSync,
-            reason: 'pip-opened',
-            timestamp,
-          },
-          sessionUpdatedEventId: (this.body?.sessionUpdatedEventId ?? 0) + 1,
-        });
-      } else {
-        this.updateDisposition({
-          sync: nextSync,
-          ...this.buildDispatchOrQueuePatch(syncOp),
-        });
-      }
+      this.updateDisposition(this.buildSetSyncPatch(parsed.data as NavigationSetSyncPayload));
     }
   }
 
@@ -679,6 +684,40 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       },
       sessionUpdatedEventId: (this.body?.sessionUpdatedEventId ?? 0) + 1,
     });
+  }
+
+  private buildRecordInterpretationPatch(
+    payload: NavigationRecordInterpretationPayload,
+  ): Partial<OffscreenNavigationBody> | null {
+    const session = this.body?.session ?? createEmptyNavigationSession();
+    const sync = this.body?.sync ?? createDefaultNavigationSyncState();
+    const { session: nextSession, updated } = recordNavigationHistoryInterpretation(
+      session,
+      payload,
+    );
+    return updated
+      ? {
+          session: nextSession,
+          ...this.buildDispatchOrQueuePatch(
+            this.buildPersistSessionOp('record-interpretation', nextSession),
+          ),
+          pendingSessionUpdatedResult: {
+            session: nextSession,
+            sync,
+            reason: 'interpretation-recorded',
+            timestamp: Date.now(),
+          },
+          sessionUpdatedEventId: (this.body?.sessionUpdatedEventId ?? 0) + 1,
+        }
+      : null;
+  }
+
+  private handleRecordInterpretation(signal: Signal): void {
+    const parsed = navigationRecordInterpretationPayloadSchema.safeParse(signal?.value);
+    const patch = parsed.success ? this.buildRecordInterpretationPatch(parsed.data) : null;
+    if (patch) {
+      this.updateDisposition(patch);
+    }
   }
 
   private handleStorageGot(signal: Signal): void {
@@ -719,15 +758,16 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
   private handleStorageSetCompleted(_signal: Signal): void {
     const activeOp = this.body?.activeStorageOp;
     if (activeOp && activeOp.kind === 'set') {
-      if (activeOp.syncUpdatedResult) {
-        this.updateDisposition({
-          pendingSyncUpdatedResult: activeOp.syncUpdatedResult,
-          syncUpdatedEventId: (this.body?.syncUpdatedEventId ?? 0) + 1,
-          ...this.buildAdvanceStorageQueuePatch(),
-        });
-      } else {
-        this.updateDisposition(this.buildAdvanceStorageQueuePatch());
-      }
+      const advancePatch = this.buildAdvanceStorageQueuePatch();
+      this.updateDisposition(
+        activeOp.syncUpdatedResult
+          ? {
+              pendingSyncUpdatedResult: activeOp.syncUpdatedResult,
+              syncUpdatedEventId: (this.body?.syncUpdatedEventId ?? 0) + 1,
+              ...advancePatch,
+            }
+          : advancePatch,
+      );
     }
   }
 
@@ -802,53 +842,55 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     };
   }
 
+  private buildMatchedEngineResultPatch(
+    result: NavigationEngineResult,
+    activeTool: NavigationToolName,
+  ): Partial<OffscreenNavigationBody> {
+    const session = this.body?.session ?? createEmptyNavigationSession();
+    const sync = this.body?.sync ?? createDefaultNavigationSyncState();
+    const nextSession: NavigationSessionData = {
+      ...session,
+      currentTabId: result.tabId !== undefined ? result.tabId : session.currentTabId,
+      currentWindowId:
+        result.windowId !== undefined ? result.windowId : session.currentWindowId,
+    };
+    const remainingQueue = [...(this.body?.pendingQueue ?? [])];
+    const awaitsPageLoad =
+      isPageLoadingTool(activeTool) && result.data?.immediateComplete !== true;
+    return !result.ok
+      ? this.buildEngineFailurePatch(
+          result,
+          activeTool,
+          this.body?.activeExecute,
+          remainingQueue,
+          nextSession,
+        )
+      : awaitsPageLoad
+        ? {
+            session: nextSession,
+            ...this.buildDispatchOrQueuePatch(
+              this.buildPersistSessionOp('update-active-ref', nextSession),
+            ),
+          }
+        : this.buildImmediateActionCompletedPatch(
+            result,
+            activeTool,
+            this.body?.activeExecute,
+            remainingQueue,
+            nextSession,
+            sync,
+          );
+  }
+
   @onStorageChanged<NavigationEngineResult>(NAVIGATION_STORAGE_EVENTS.RESULT)
   private handleEngineResultStorageChanged(signal: Signal<NavigationEngineResult>): void {
     const parsed = navigationEngineResultSchema.safeParse(signal?.value);
-    if (parsed.success) {
-      const result = parsed.data;
-      const activeTool = this.body?.activeTool;
-      const isMatchingCall = Boolean(
-        this.body?.activeCallId && result.callId === this.body.activeCallId,
-      );
-
-      if (isMatchingCall && activeTool) {
-        const session = this.body?.session ?? createEmptyNavigationSession();
-        const sync = this.body?.sync ?? createDefaultNavigationSyncState();
-        const nextSession: NavigationSessionData = {
-          ...session,
-          currentTabId: result.tabId !== undefined ? result.tabId : session.currentTabId,
-          currentWindowId:
-            result.windowId !== undefined ? result.windowId : session.currentWindowId,
-        };
-        const remainingQueue = [...(this.body?.pendingQueue ?? [])];
-        const awaitsPageLoad =
-          isPageLoadingTool(activeTool) && result.data?.immediateComplete !== true;
-        const patch = !result.ok
-          ? this.buildEngineFailurePatch(
-              result,
-              activeTool,
-              this.body?.activeExecute,
-              remainingQueue,
-              nextSession,
-            )
-          : awaitsPageLoad
-            ? {
-                session: nextSession,
-                ...this.buildDispatchOrQueuePatch(
-                  this.buildPersistSessionOp('update-active-ref', nextSession),
-                ),
-              }
-            : this.buildImmediateActionCompletedPatch(
-                result,
-                activeTool,
-                this.body?.activeExecute,
-                remainingQueue,
-                nextSession,
-                sync,
-              );
-        this.updateDisposition(patch);
-      }
+    const activeTool = this.body?.activeTool;
+    const isMatchingCall = Boolean(
+      parsed.success && this.body?.activeCallId && parsed.data.callId === this.body.activeCallId,
+    );
+    if (parsed.success && isMatchingCall && activeTool) {
+      this.updateDisposition(this.buildMatchedEngineResultPatch(parsed.data, activeTool));
     }
   }
 
@@ -936,16 +978,14 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
   @onStorageChanged<NavigationEngineEvent>(NAVIGATION_STORAGE_EVENTS.EVENT)
   private handleEngineEventStorageChanged(signal: Signal<NavigationEngineEvent>): void {
     const parsed = navigationEngineEventSchema.safeParse(signal?.value);
-    if (parsed.success) {
-      const event = parsed.data;
-      const session = this.body?.session ?? createEmptyNavigationSession();
-      const sync = this.body?.sync ?? createDefaultNavigationSyncState();
+    const event = parsed.success ? parsed.data : null;
+    const session = this.body?.session ?? createEmptyNavigationSession();
+    const sync = this.body?.sync ?? createDefaultNavigationSyncState();
 
-      if (event.kind === 'page-changed' && event.url) {
-        this.updateDisposition(this.buildEnginePageChangedPatch(event, session, sync));
-      } else if (event.kind === 'tab-removed' || event.kind === 'window-removed') {
-        this.updateDisposition(this.buildEngineRemovedRefPatch(event, session, sync));
-      }
+    if (event?.kind === 'page-changed' && event.url) {
+      this.updateDisposition(this.buildEnginePageChangedPatch(event, session, sync));
+    } else if (event?.kind === 'tab-removed' || event?.kind === 'window-removed') {
+      this.updateDisposition(this.buildEngineRemovedRefPatch(event, session, sync));
     }
   }
 

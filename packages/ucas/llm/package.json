@@ -8,6 +8,7 @@
     "./engine/offscreen": "./src/engine/offscreen.mts",
     "./constants": "./src/constants.mts",
     "./types": "./src/types.mts",
+    "./helpers": "./src/helpers.mts",
     "./schema": "./src/schema.mts"
   },
   "peerDependencies": {

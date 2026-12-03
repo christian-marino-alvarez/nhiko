@@ -22,8 +22,10 @@ import {
   buildExtractiveFallbackSummary,
   buildQuotaSummarizeTranscript,
   normalizeLegacySessionMemoryPayload,
-  persistedSessionMemorySchema,
   resolveSetupCompletionSummary,
+} from '../helpers.mjs';
+import {
+  persistedSessionMemorySchema,
   sessionMemoryHydratePayloadSchema,
   sessionMemoryPersistPayloadSchema,
   sessionMemoryRotateQuotaPayloadSchema,
@@ -170,55 +172,63 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
       | undefined;
   }
 
+  private async ensureSummarizerInstance(
+    factory: NativeSummarizerFactory,
+    outputLang: string,
+  ): Promise<Awaited<ReturnType<NativeSummarizerFactory['create']>>> {
+    const runtime = getRuntime(this);
+    if (!runtime.summarizer || runtime.summarizerLanguage !== outputLang) {
+      runtime.summarizer?.destroy?.();
+      runtime.summarizer = await factory.create({
+        type: 'tldr',
+        format: 'plain-text',
+        length: 'short',
+        sharedContext: DEFAULT_SUMMARIZER_CONTEXT,
+        expectedInputLanguages: [outputLang],
+        outputLanguage: outputLang,
+      });
+      runtime.summarizerLanguage = outputLang;
+    }
+    return runtime.summarizer;
+  }
+
+  private async tryNativeSummarize(
+    factory: NativeSummarizerFactory,
+    transcript: string,
+    outputLang: string,
+  ): Promise<string> {
+    let generatedSummary = '';
+    try {
+      const availability = factory.availability
+        ? await factory.availability({ outputLanguage: outputLang })
+        : 'available';
+      if (availability === 'available' || availability === 'readily') {
+        const summarizer = await this.ensureSummarizerInstance(factory, outputLang);
+        const generated = await summarizer.summarize(transcript, {
+          context: DEFAULT_SUMMARIZER_CONTEXT,
+        });
+        generatedSummary = generated?.trim() ?? '';
+      }
+    } catch {
+      generatedSummary = '';
+    }
+    return generatedSummary;
+  }
+
   private async summarizeWithFallback(
     transcript: string,
     turns: readonly SessionTurn[],
     priorSummary: string | undefined,
     language: string,
   ): Promise<{ summary: string; usedFallback: boolean }> {
-    let summary = '';
-    let usedFallback = true;
     const factory = this.resolveSummarizerFactory();
     const outputLang = language.split('-')[0].toLowerCase() === 'en' ? 'en' : 'es';
-
-    if (factory && transcript) {
-      try {
-        const availability = factory.availability
-          ? await factory.availability({ outputLanguage: outputLang })
-          : 'available';
-        if (availability === 'available' || availability === 'readily') {
-          const runtime = getRuntime(this);
-          if (!runtime.summarizer || runtime.summarizerLanguage !== outputLang) {
-            runtime.summarizer?.destroy?.();
-            runtime.summarizer = await factory.create({
-              type: 'tldr',
-              format: 'plain-text',
-              length: 'short',
-              sharedContext: DEFAULT_SUMMARIZER_CONTEXT,
-              expectedInputLanguages: [outputLang],
-              outputLanguage: outputLang,
-            });
-            runtime.summarizerLanguage = outputLang;
-          }
-          const generated = await runtime.summarizer.summarize(transcript, {
-            context: DEFAULT_SUMMARIZER_CONTEXT,
-          });
-          if (generated?.trim()) {
-            summary = generated.trim();
-            usedFallback = false;
-          }
-        }
-      } catch {
-        usedFallback = true;
-      }
-    }
-
-    if (!summary) {
-      summary = buildExtractiveFallbackSummary(
-        turns,
-        priorSummary || resolveSetupCompletionSummary(language),
-      );
-    }
+    const generated =
+      factory && transcript ? await this.tryNativeSummarize(factory, transcript, outputLang) : '';
+    const usedFallback = !generated;
+    const summary =
+      generated ||
+      buildExtractiveFallbackSummary(turns, priorSummary || resolveSetupCompletionSummary(language));
 
     return { summary, usedFallback };
   }
@@ -309,105 +319,132 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
 
   private handleRotateQuota(signal: Signal): void {
     const parsed = sessionMemoryRotateQuotaPayloadSchema.safeParse(signal.value);
-    if (parsed.success) {
-      const data = parsed.data;
-      const now = Date.now();
-      const runtime = getRuntime(this);
-      const isCoolingDown =
-        runtime.isRotating ||
-        (runtime.lastRotationAt > 0 &&
-          now - runtime.lastRotationAt < DEFAULT_QUOTA_ROTATION_COOLDOWN_MS);
-      const shouldRotate =
-        !isCoolingDown &&
-        (Boolean(data.overflow) || data.ratio >= DEFAULT_QUOTA_ROTATION_RATIO);
+    const data = parsed.success ? parsed.data : null;
+    const now = Date.now();
+    const runtime = getRuntime(this);
+    const isCoolingDown =
+      runtime.isRotating ||
+      (runtime.lastRotationAt > 0 &&
+        now - runtime.lastRotationAt < DEFAULT_QUOTA_ROTATION_COOLDOWN_MS);
+    const shouldRotate =
+      data !== null &&
+      !isCoolingDown &&
+      (Boolean(data.overflow) || data.ratio >= DEFAULT_QUOTA_ROTATION_RATIO);
 
-      if (shouldRotate) {
-        runtime.isRotating = true;
-        runtime.lastRotationAt = now;
-        const language = data.language ?? 'es';
-        const turns = data.dialogs;
-        const olderTurns =
-          turns.length > DEFAULT_EXPLORE_RETAINED_TURNS
-            ? turns.slice(0, -DEFAULT_EXPLORE_RETAINED_TURNS)
-            : turns;
-        const transcript = buildQuotaSummarizeTranscript(olderTurns, data.priorSummary);
-        const stateContext = {
-          ...(data.goal?.trim() ? { goal: data.goal.trim() } : {}),
-          ...(data.requirements ? { requirements: data.requirements } : {}),
-          ...(data.activeContext ? { activeContext: data.activeContext } : {}),
-        };
-        const seedOptions = {
-          stateContext,
-          isQuotaRotation: true,
-        };
-
-        if (transcript) {
-          void this.summarizeWithFallback(transcript, turns, data.priorSummary, language)
-            .then(({ summary, usedFallback }) => {
-              runtime.isRotating = false;
-              const retainedTurns = turns.slice(-DEFAULT_EXPLORE_RETAINED_TURNS);
-              const seedPrompts = buildExploreRotationSeedPrompts(
-                summary,
-                retainedTurns,
-                language,
-                seedOptions,
-              );
-              this.updateDisposition({
-                pendingRotationResult: {
-                  mode: 'clone',
-                  summary,
-                  retainedTurns,
-                  seedPrompts,
-                  usedFallback,
-                },
-                rotationReadyEventId: (this.body?.rotationReadyEventId ?? 0) + 1,
-              });
-            })
-            .catch(() => {
-              runtime.isRotating = false;
-              const retainedTurns = turns.slice(-DEFAULT_EXPLORE_RETAINED_TURNS);
-              const fallbackSummary = buildExtractiveFallbackSummary(
-                turns,
-                data.priorSummary || resolveSetupCompletionSummary(language),
-              );
-              this.updateDisposition({
-                pendingRotationResult: {
-                  mode: 'clone',
-                  summary: fallbackSummary,
-                  retainedTurns,
-                  seedPrompts: buildExploreRotationSeedPrompts(
-                    fallbackSummary,
-                    retainedTurns,
-                    language,
-                    seedOptions,
-                  ),
-                  usedFallback: true,
-                },
-                rotationReadyEventId: (this.body?.rotationReadyEventId ?? 0) + 1,
-              });
-            });
-        } else {
-          runtime.isRotating = false;
-          const fallbackSummary =
-            data.priorSummary?.trim() || resolveSetupCompletionSummary(language);
-          this.updateDisposition({
-            pendingRotationResult: {
-              mode: 'clone',
-              summary: fallbackSummary,
-              retainedTurns: [],
-              seedPrompts: buildExploreRotationSeedPrompts(
-                fallbackSummary,
-                [],
-                language,
-                seedOptions,
-              ),
-              usedFallback: true,
-            },
-            rotationReadyEventId: (this.body?.rotationReadyEventId ?? 0) + 1,
-          });
-        }
-      }
+    if (shouldRotate && data) {
+      this.executeQuotaRotation(data, now, runtime);
     }
+  }
+
+  private executeQuotaRotation(
+    data: ReturnType<typeof sessionMemoryRotateQuotaPayloadSchema.parse>,
+    now: number,
+    runtime: ReturnType<typeof getRuntime>,
+  ): void {
+    runtime.isRotating = true;
+    runtime.lastRotationAt = now;
+    const language = data.language ?? 'es';
+    const turns = data.dialogs;
+    const olderTurns =
+      turns.length > DEFAULT_EXPLORE_RETAINED_TURNS
+        ? turns.slice(0, -DEFAULT_EXPLORE_RETAINED_TURNS)
+        : turns;
+    const transcript = buildQuotaSummarizeTranscript(olderTurns, data.priorSummary);
+    const stateContext = {
+      ...(data.goal?.trim() ? { goal: data.goal.trim() } : {}),
+      ...(data.requirements ? { requirements: data.requirements } : {}),
+      ...(data.activeContext ? { activeContext: data.activeContext } : {}),
+    };
+    const seedOptions = {
+      stateContext,
+      isQuotaRotation: true,
+    };
+
+    if (transcript) {
+      this.runSummarizeQuotaRotation(transcript, turns, data.priorSummary, language, seedOptions, runtime);
+    } else {
+      this.dispatchEmptyTranscriptRotation(runtime, data.priorSummary, language, seedOptions);
+    }
+  }
+
+  private runSummarizeQuotaRotation(
+    transcript: string,
+    turns: SessionTurn[],
+    priorSummary: string | undefined,
+    language: string,
+    seedOptions: { stateContext: Record<string, unknown>; isQuotaRotation: boolean },
+    runtime: ReturnType<typeof getRuntime>,
+  ): void {
+    void this.summarizeWithFallback(transcript, turns, priorSummary, language)
+      .then(({ summary, usedFallback }) => {
+        runtime.isRotating = false;
+        const retainedTurns = turns.slice(-DEFAULT_EXPLORE_RETAINED_TURNS);
+        const seedPrompts = buildExploreRotationSeedPrompts(
+          summary,
+          retainedTurns,
+          language,
+          seedOptions,
+        );
+        this.updateDisposition({
+          pendingRotationResult: {
+            mode: 'clone',
+            summary,
+            retainedTurns,
+            seedPrompts,
+            usedFallback,
+          },
+          rotationReadyEventId: (this.body?.rotationReadyEventId ?? 0) + 1,
+        });
+      })
+      .catch(() => {
+        runtime.isRotating = false;
+        const retainedTurns = turns.slice(-DEFAULT_EXPLORE_RETAINED_TURNS);
+        const fallbackSummary = buildExtractiveFallbackSummary(
+          turns,
+          priorSummary || resolveSetupCompletionSummary(language),
+        );
+        this.updateDisposition({
+          pendingRotationResult: {
+            mode: 'clone',
+            summary: fallbackSummary,
+            retainedTurns,
+            seedPrompts: buildExploreRotationSeedPrompts(
+              fallbackSummary,
+              retainedTurns,
+              language,
+              seedOptions,
+            ),
+            usedFallback: true,
+          },
+          rotationReadyEventId: (this.body?.rotationReadyEventId ?? 0) + 1,
+        });
+      });
+  }
+
+  private dispatchEmptyTranscriptRotation(
+    runtime: ReturnType<typeof getRuntime>,
+    priorSummary: string | undefined,
+    language: string,
+    seedOptions: { stateContext: Record<string, unknown>; isQuotaRotation: boolean },
+  ): void {
+    runtime.isRotating = false;
+    const fallbackSummary =
+      priorSummary?.trim() || resolveSetupCompletionSummary(language);
+    this.updateDisposition({
+      pendingRotationResult: {
+        mode: 'clone',
+        summary: fallbackSummary,
+        retainedTurns: [],
+        seedPrompts: buildExploreRotationSeedPrompts(
+          fallbackSummary,
+          [],
+          language,
+          seedOptions,
+        ),
+        usedFallback: true,
+      },
+      rotationReadyEventId: (this.body?.rotationReadyEventId ?? 0) + 1,
+    });
   }
 
   private handleConfirmRotated(_signal: Signal): void {

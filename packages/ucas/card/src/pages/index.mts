@@ -224,13 +224,10 @@ export class Card extends Uca<Body> {
   }
 
   private handleUpdated(): void {
-    const {
-      source = this.id,
-    } = this.body ?? {};
-    if (source !== this.id) {
-      if (this.body) {
-        (this.body as { source?: string }).source = this.id;
-      }
+    const body = this.body as { source?: string } | undefined;
+    const source = body?.source ?? this.id;
+    if (body && source !== this.id) {
+      body.source = this.id;
       this.handleSelfUpdated();
     }
   }

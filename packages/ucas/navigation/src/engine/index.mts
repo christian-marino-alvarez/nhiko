@@ -25,13 +25,14 @@ import {
   NAVIGATION_STORAGE_EVENTS,
 } from '../constants.mjs';
 import {
+  buildNavigationToolsCatalog,
   buildSearchUrlFromQuery,
   extractSearchQueryFromUrl,
   isNavigableHttpUrl,
-  navigationCallPayloadSchema,
   normalizeDestinationUrl,
   normalizeNavigationHistoryUrl,
-} from '../schema.mjs';
+} from '../helpers.mjs';
+import { navigationCallPayloadSchema } from '../schema.mjs';
 import type {
   EngineNavigationBody,
   NavigationCallPayload,
@@ -357,8 +358,65 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
     super(id);
   }
 
+  protected override onReady(): void {
+    this.updateDisposition({
+      toolsPublishId: (this.body?.toolsPublishId ?? 0) + 1,
+    });
+  }
+
   private handleCommunicationChanged(signal: Signal): void {
     this.handleNavigationCallStorageChanged(signal as Signal<NavigationCallPayload>);
+  }
+
+  private buildCancelNavigationCallPatch(call: NavigationCallPayload): Partial<EngineNavigationBody> {
+    const nextCancelled = [
+      ...(this.body?.cancelledCallIds ?? []),
+      ...(this.body?.activeCall?.callId ? [this.body.activeCall.callId] : []),
+      ...(this.body?.pendingAssistedCallId ? [this.body.pendingAssistedCallId] : []),
+    ];
+    return {
+      activeCall: null,
+      activeCallStage: 'idle',
+      pendingAssistedTabId: null,
+      pendingAssistedCallId: null,
+      pendingAssistedQuery: null,
+      cancelledCallIds: nextCancelled.slice(-MAX_CANCELLED_CALL_IDS),
+      pendingResultPublish: {
+        callId: call.callId,
+        requestId: call.requestId,
+        name: call.name,
+        ok: true,
+        data: { cancelled: true },
+        tabId: this.body?.currentTabId ?? null,
+        windowId: this.body?.currentWindowId ?? null,
+        timestamp: Date.now(),
+      },
+      resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
+    };
+  }
+
+  private buildResetExploreContextPatch(call: NavigationCallPayload): Partial<EngineNavigationBody> {
+    return {
+      currentTabId: null,
+      currentWindowId: null,
+      previousTabId: null,
+      previousUrl: null,
+      probingTabId: null,
+      probingWindowId: null,
+      pendingAssistedTabId: null,
+      pendingAssistedCallId: null,
+      pendingAssistedQuery: null,
+      lastReportedTabId: null,
+      lastReportedUrl: null,
+      lastReportedTitle: null,
+      activeCall: call,
+      activeCallStage: 'executing',
+      pendingWindowCommand: {
+        signal: WindowsSignalType.GET_ALL,
+        payload: { populate: true, windowTypes: ['normal'] },
+      },
+      windowCommandId: (this.body?.windowCommandId ?? 0) + 1,
+    };
   }
 
   @onStorageChanged<NavigationCallPayload>(NAVIGATION_STORAGE_EVENTS.CALL)
@@ -366,57 +424,16 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
     const parsed = navigationCallPayloadSchema.safeParse(signal?.value);
     if (parsed.success) {
       const call = parsed.data;
-      if (call.name === NAVIGATION_INTERNAL_CALL_NAMES.CANCEL_NAVIGATION) {
-        const nextCancelled = [...(this.body?.cancelledCallIds ?? [])];
-        if (this.body?.activeCall?.callId) {
-          nextCancelled.push(this.body.activeCall.callId);
-        }
-        if (this.body?.pendingAssistedCallId) {
-          nextCancelled.push(this.body.pendingAssistedCallId);
-        }
-        this.updateDisposition({
-          activeCall: null,
-          activeCallStage: 'idle',
-          pendingAssistedTabId: null,
-          pendingAssistedCallId: null,
-          pendingAssistedQuery: null,
-          cancelledCallIds: nextCancelled.slice(-MAX_CANCELLED_CALL_IDS),
-          pendingResultPublish: {
-            callId: call.callId,
-            requestId: call.requestId,
-            name: call.name,
-            ok: true,
-            data: { cancelled: true },
-            tabId: this.body?.currentTabId ?? null,
-            windowId: this.body?.currentWindowId ?? null,
-            timestamp: Date.now(),
-          },
-          resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
-        });
-      } else if (call.name === NAVIGATION_INTERNAL_CALL_NAMES.RESET_EXPLORE_CONTEXT) {
-        this.updateDisposition({
-          currentTabId: null,
-          currentWindowId: null,
-          previousTabId: null,
-          previousUrl: null,
-          probingTabId: null,
-          probingWindowId: null,
-          pendingAssistedTabId: null,
-          pendingAssistedCallId: null,
-          pendingAssistedQuery: null,
-          lastReportedTabId: null,
-          lastReportedUrl: null,
-          lastReportedTitle: null,
-          activeCall: call,
-          activeCallStage: 'executing',
-          pendingWindowCommand: {
-            signal: WindowsSignalType.GET_ALL,
-            payload: { populate: true, windowTypes: ['normal'] },
-          },
-          windowCommandId: (this.body?.windowCommandId ?? 0) + 1,
-        });
-      } else {
-        this.dispatchNavigationCall(call);
+      switch (call.name) {
+        case NAVIGATION_INTERNAL_CALL_NAMES.CANCEL_NAVIGATION:
+          this.updateDisposition(this.buildCancelNavigationCallPatch(call));
+          break;
+        case NAVIGATION_INTERNAL_CALL_NAMES.RESET_EXPLORE_CONTEXT:
+          this.updateDisposition(this.buildResetExploreContextPatch(call));
+          break;
+        default:
+          this.dispatchNavigationCall(call);
+          break;
       }
     }
   }
@@ -451,291 +468,392 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
     return candidate;
   }
 
-  private dispatchNavigationCall(call: NavigationCallPayload): void {
-    const currentTabId = this.body?.currentTabId ?? null;
-    const currentWindowId = this.body?.currentWindowId ?? null;
+  private planCaptureScreenCall(
+    call: NavigationCallPayload,
+    currentTabId: number | null,
+    currentWindowId: number | null,
+  ): {
+    tabCommand?: { signal: string; payload: Record<string, unknown> };
+    nextStage?: EngineNavigationBody['activeCallStage'];
+    immediateSkipData?: Record<string, unknown>;
+  } {
     const args = call.args ?? {};
-    let tabCommand: { signal: string; payload: Record<string, unknown> } | null = null;
-    let windowCommand: { signal: string; payload: Record<string, unknown> } | null = null;
-    let nextStage: EngineNavigationBody['activeCallStage'] = 'executing';
-    let immediateError: string | null = null;
-    let immediateSkipData: Record<string, unknown> | null = null;
-    let assistedQuery: string | null = null;
+    const isAuto = args.auto === true;
+    const lastCaptureAt = this.body?.lastCaptureAt ?? 0;
+    const isThrottled =
+      isAuto && lastCaptureAt > 0 && Date.now() - lastCaptureAt < NAVIGATION_CAPTURE_MIN_INTERVAL_MS;
+    const targetWindowId = toPositiveInt(args.windowId) ?? currentWindowId;
 
-    if (call.name === 'get_tabs') {
-      const winFilter =
-        typeof args.windowId === 'number' && Number.isInteger(args.windowId)
-          ? { windowId: args.windowId }
-          : {};
-      tabCommand = { signal: TabsSignalType.QUERY, payload: winFilter };
-    } else if (call.name === 'get_active_tab') {
-      tabCommand =
-        currentTabId !== null
-          ? { signal: TabsSignalType.GET, payload: { tabId: currentTabId } }
-          : { signal: TabsSignalType.QUERY, payload: { active: true } };
-    } else if (call.name === 'get_windows') {
-      windowCommand = {
-        signal: WindowsSignalType.GET_ALL,
-        payload: { populate: true, windowTypes: ['normal'] },
-      };
-    } else if (call.name === 'get_current_window') {
-      windowCommand = {
-        signal: WindowsSignalType.GET_CURRENT,
-        payload: { populate: true },
-      };
-    } else if (call.name === 'capture_screen') {
-      const isAuto = args.auto === true;
-      const lastCaptureAt = this.body?.lastCaptureAt ?? 0;
-      const isThrottled =
-        isAuto && lastCaptureAt > 0 && Date.now() - lastCaptureAt < NAVIGATION_CAPTURE_MIN_INTERVAL_MS;
-      if (isThrottled) {
-        immediateSkipData = { skipped: true, throttled: true };
-      } else {
-        const targetWindowId = toPositiveInt(args.windowId) ?? currentWindowId;
-        if (targetWindowId !== null) {
-          tabCommand = {
-            signal: TabsSignalType.CAPTURE_VISIBLE,
-            payload: {
-              windowId: targetWindowId,
-              format: 'jpeg',
-              quality: NAVIGATION_CAPTURE_QUALITY,
-              ...(currentTabId !== null ? { tabId: currentTabId } : {}),
-              ...(call.requestId ? { requestId: call.requestId } : {}),
+    return isThrottled
+      ? { immediateSkipData: { skipped: true, throttled: true } }
+      : targetWindowId !== null
+        ? {
+            tabCommand: {
+              signal: TabsSignalType.CAPTURE_VISIBLE,
+              payload: {
+                windowId: targetWindowId,
+                format: 'jpeg',
+                quality: NAVIGATION_CAPTURE_QUALITY,
+                ...(currentTabId !== null ? { tabId: currentTabId } : {}),
+                ...(call.requestId ? { requestId: call.requestId } : {}),
+              },
+            },
+          }
+        : {
+            nextStage: 'resolving-tab',
+            tabCommand: {
+              signal: TabsSignalType.QUERY,
+              payload: { active: true, windowType: 'normal' },
             },
           };
-        } else {
-          nextStage = 'resolving-tab';
-          tabCommand = {
-            signal: TabsSignalType.QUERY,
-            payload: { active: true, windowType: 'normal' },
-          };
-        }
-      }
-    } else if (call.name === 'search') {
-      const queryText = typeof args.query === 'string' ? args.query.trim() : '';
-      if (!queryText) {
-        immediateError = 'Missing search query';
-      } else {
-        const searchUrl = buildSearchUrlFromQuery(queryText);
-        const openInNewTab = args.newTab === true || currentTabId === null;
-        const targetWindowId = toPositiveInt(args.windowId) ?? currentWindowId;
-        assistedQuery = queryText;
-        tabCommand = openInNewTab
-          ? {
-              signal: TabsSignalType.CREATE,
-              payload: {
-                url: searchUrl,
-                active: true,
-                ...(targetWindowId !== null ? { windowId: targetWindowId } : {}),
-              },
-            }
-          : {
-              signal: TabsSignalType.UPDATE,
-              payload: { tabId: currentTabId, url: searchUrl, active: true },
-            };
-      }
-    } else if (call.name === 'navigate') {
-      const url = normalizeDestinationUrl(typeof args.url === 'string' ? args.url : '');
-      if (!url) {
-        immediateError = 'Invalid or protected destination URL';
-      } else {
-        const openInNewTab = args.newTab === true || currentTabId === null;
-        const currentReportedUrl = this.body?.lastReportedUrl ?? null;
-        const isSameActiveUrl =
-          !openInNewTab &&
-          Boolean(currentReportedUrl) &&
-          normalizeNavigationHistoryUrl(url) ===
-            normalizeNavigationHistoryUrl(currentReportedUrl as string);
-        if (isSameActiveUrl) {
-          immediateSkipData = {
-            url,
-            title: this.body?.lastReportedTitle ?? url,
-            sameUrl: true,
-            immediateComplete: true,
-          };
-        } else {
-          const targetWindowId = toPositiveInt(args.windowId) ?? currentWindowId;
-          assistedQuery = extractSearchQueryFromUrl(url);
-          tabCommand = openInNewTab
+  }
+
+  private planSearchCall(
+    args: Record<string, unknown>,
+    currentTabId: number | null,
+    currentWindowId: number | null,
+  ): {
+    tabCommand?: { signal: string; payload: Record<string, unknown> };
+    immediateError?: string;
+    assistedQuery?: string;
+  } {
+    const queryText = typeof args.query === 'string' ? args.query.trim() : '';
+    const searchUrl = queryText ? buildSearchUrlFromQuery(queryText) : '';
+    const openInNewTab = args.newTab === true || currentTabId === null;
+    const targetWindowId = toPositiveInt(args.windowId) ?? currentWindowId;
+
+    return !queryText
+      ? { immediateError: 'Missing search query' }
+      : {
+          assistedQuery: queryText,
+          tabCommand: openInNewTab
             ? {
                 signal: TabsSignalType.CREATE,
                 payload: {
-                  url,
+                  url: searchUrl,
                   active: true,
                   ...(targetWindowId !== null ? { windowId: targetWindowId } : {}),
                 },
               }
             : {
                 signal: TabsSignalType.UPDATE,
-                payload: { tabId: currentTabId, url, active: true },
-              };
-        }
-      }
-    } else if (call.name === 'open_tab') {
-      const url = normalizeDestinationUrl(typeof args.url === 'string' ? args.url : '');
-      if (!url) {
-        immediateError = 'Invalid or protected URL for open_tab';
-      } else {
-        const targetWindowId = toPositiveInt(args.windowId) ?? currentWindowId;
-        assistedQuery = extractSearchQueryFromUrl(url);
-        tabCommand = {
-          signal: TabsSignalType.CREATE,
-          payload: {
-            url,
-            active: args.active !== false,
-            ...(targetWindowId !== null ? { windowId: targetWindowId } : {}),
+                payload: { tabId: currentTabId, url: searchUrl, active: true },
+              },
+        };
+  }
+
+  private planNavigateCall(
+    args: Record<string, unknown>,
+    currentTabId: number | null,
+    currentWindowId: number | null,
+  ): {
+    tabCommand?: { signal: string; payload: Record<string, unknown> };
+    immediateError?: string;
+    assistedQuery?: string | null;
+  } {
+    const url = normalizeDestinationUrl(typeof args.url === 'string' ? args.url : '');
+    const openInNewTab = args.newTab === true || currentTabId === null;
+    const currentReportedUrl = this.body?.lastReportedUrl ?? null;
+    const normalizeExactUrl = (raw: string): string =>
+      raw.replace(/#.*$/, '').replace(/\/+$/, '').toLowerCase();
+    const isSameActiveUrl =
+      Boolean(url) &&
+      !openInNewTab &&
+      currentTabId !== null &&
+      Boolean(currentReportedUrl) &&
+      normalizeExactUrl(url as string) === normalizeExactUrl(currentReportedUrl as string);
+    const targetWindowId = toPositiveInt(args.windowId) ?? currentWindowId;
+
+    return !url
+      ? { immediateError: 'Invalid or protected destination URL' }
+      : isSameActiveUrl && currentTabId !== null
+        ? {
+            tabCommand: {
+              signal: TabsSignalType.UPDATE,
+              payload: { tabId: currentTabId, active: true },
+            },
+          }
+        : {
+            assistedQuery: extractSearchQueryFromUrl(url),
+            tabCommand: openInNewTab
+              ? {
+                  signal: TabsSignalType.CREATE,
+                  payload: {
+                    url,
+                    active: true,
+                    ...(targetWindowId !== null ? { windowId: targetWindowId } : {}),
+                  },
+                }
+              : {
+                  signal: TabsSignalType.UPDATE,
+                  payload: { tabId: currentTabId, url, active: true },
+                },
+          };
+  }
+
+  private planOpenTabCall(
+    args: Record<string, unknown>,
+    currentWindowId: number | null,
+  ): {
+    tabCommand?: { signal: string; payload: Record<string, unknown> };
+    immediateError?: string;
+    assistedQuery?: string | null;
+  } {
+    const rawUrl = typeof args.url === 'string' ? args.url.trim() : '';
+    const url = rawUrl.length > 0 ? normalizeDestinationUrl(rawUrl) : null;
+    const targetWindowId = toPositiveInt(args.windowId) ?? currentWindowId;
+
+    return rawUrl.length > 0 && !url
+      ? { immediateError: 'Invalid or protected URL for open_tab' }
+      : {
+          assistedQuery: url ? extractSearchQueryFromUrl(url) : null,
+          tabCommand: {
+            signal: TabsSignalType.CREATE,
+            payload: {
+              ...(url ? { url } : {}),
+              active: args.active !== false,
+              ...(targetWindowId !== null ? { windowId: targetWindowId } : {}),
+            },
           },
         };
-      }
-    } else if (call.name === 'close_tab') {
-      const targetTabId =
-        typeof args.tabId === 'number' && Number.isInteger(args.tabId)
-          ? args.tabId
-          : currentTabId;
-      if (targetTabId === null) {
-        immediateError = 'No active tab available to close';
-      } else {
-        tabCommand = { signal: TabsSignalType.REMOVE, payload: { tabIds: targetTabId } };
-      }
-    } else if (call.name === 'focus_tab') {
-      const targetTabId =
-        typeof args.tabId === 'number' && Number.isInteger(args.tabId) ? args.tabId : null;
-      if (targetTabId === null) {
-        immediateError = 'Missing tabId for focus_tab';
-      } else {
-        tabCommand = { signal: TabsSignalType.UPDATE, payload: { tabId: targetTabId, active: true } };
-      }
-    } else if (call.name === 'back') {
-      const targetTabId =
-        typeof args.tabId === 'number' && Number.isInteger(args.tabId)
-          ? args.tabId
-          : currentTabId;
-      if (targetTabId === null) {
-        nextStage = 'resolving-tab';
-        tabCommand = { signal: TabsSignalType.QUERY, payload: { active: true } };
-      } else {
-        tabCommand = { signal: TabsSignalType.GO_BACK, payload: { tabId: targetTabId } };
-      }
-    } else if (call.name === 'forward') {
-      const targetTabId =
-        typeof args.tabId === 'number' && Number.isInteger(args.tabId)
-          ? args.tabId
-          : currentTabId;
-      if (targetTabId === null) {
-        immediateError = 'No active tab available for forward navigation';
-      } else {
-        tabCommand = { signal: TabsSignalType.GO_FORWARD, payload: { tabId: targetTabId } };
-      }
-    } else if (call.name === 'reload') {
-      const targetTabId =
-        typeof args.tabId === 'number' && Number.isInteger(args.tabId)
-          ? args.tabId
-          : currentTabId;
-      if (targetTabId === null) {
-        immediateError = 'No active tab available to reload';
-      } else {
-        tabCommand = { signal: TabsSignalType.RELOAD, payload: { tabId: targetTabId } };
-      }
-    } else if (call.name === 'duplicate_tab') {
-      const targetTabId =
-        typeof args.tabId === 'number' && Number.isInteger(args.tabId)
-          ? args.tabId
-          : currentTabId;
-      if (targetTabId === null) {
-        immediateError = 'No active tab available to duplicate';
-      } else {
-        tabCommand = { signal: TabsSignalType.DUPLICATE, payload: { tabId: targetTabId } };
-      }
-    } else if (call.name === 'group_tabs') {
-      const rawIds = Array.isArray(args.tabIds)
-        ? args.tabIds.filter((id): id is number => typeof id === 'number' && Number.isInteger(id))
-        : [];
-      if (rawIds.length === 0) {
-        immediateError = 'Missing tabIds for group_tabs';
-      } else {
-        tabCommand = { signal: TabsSignalType.GROUP, payload: { tabIds: rawIds } };
-      }
-    } else if (call.name === 'open_window') {
-      const rawUrl = typeof args.url === 'string' ? args.url.trim() : '';
-      const url = rawUrl ? normalizeDestinationUrl(rawUrl) : undefined;
-      windowCommand = {
-        signal: WindowsSignalType.CREATE,
-        payload: { ...(url ? { url } : {}), focused: true },
-      };
-    } else if (call.name === 'focus_window') {
-      const targetWindowId = toPositiveInt(args.windowId);
-      if (targetWindowId === null) {
-        immediateError = 'Missing windowId for focus_window';
-      } else {
-        windowCommand = {
-          signal: WindowsSignalType.UPDATE,
-          payload: { windowId: targetWindowId, focused: true },
-        };
-      }
-    } else if (call.name === 'close_window') {
-      const targetWindowId = toPositiveInt(args.windowId);
-      if (targetWindowId === null) {
-        immediateError = 'Missing windowId for close_window';
-      } else {
-        windowCommand = {
-          signal: WindowsSignalType.REMOVE,
-          payload: { windowId: targetWindowId },
-        };
-      }
-    } else {
-      immediateError = `Unsupported navigation tool: ${call.name}`;
-    }
+  }
 
-    if (immediateError) {
-      this.updateDisposition({
-        activeCall: null,
-        activeCallStage: 'idle',
-        pendingResultPublish: {
-          callId: call.callId,
-          requestId: call.requestId,
-          name: call.name,
-          ok: false,
-          error: immediateError,
-          tabId: currentTabId,
-          windowId: currentWindowId,
-          timestamp: Date.now(),
-        },
-        resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
-      });
-    } else if (immediateSkipData) {
-      this.updateDisposition({
-        activeCall: null,
-        activeCallStage: 'idle',
-        pendingResultPublish: {
-          callId: call.callId,
-          requestId: call.requestId,
-          name: call.name,
-          ok: true,
-          data: immediateSkipData,
-          tabId: currentTabId,
-          windowId: currentWindowId,
-          timestamp: Date.now(),
-        },
-        resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
-      });
-    } else if (tabCommand) {
-      this.updateDisposition({
-        activeCall: call,
-        activeCallStage: nextStage,
-        pendingAssistedCallId: call.callId,
-        pendingAssistedQuery: assistedQuery ?? call.query ?? null,
-        pendingTabCommand: tabCommand,
-        tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
-      });
-    } else if (windowCommand) {
-      this.updateDisposition({
-        activeCall: call,
-        activeCallStage: 'executing',
-        pendingAssistedCallId: call.callId,
-        pendingAssistedQuery: assistedQuery ?? call.query ?? null,
-        pendingWindowCommand: windowCommand,
-        windowCommandId: (this.body?.windowCommandId ?? 0) + 1,
-      });
+  private resolveNavigationCallPlan(
+    call: NavigationCallPayload,
+    currentTabId: number | null,
+    currentWindowId: number | null,
+  ): {
+    tabCommand?: { signal: string; payload: Record<string, unknown> };
+    windowCommand?: { signal: string; payload: Record<string, unknown> };
+    nextStage?: EngineNavigationBody['activeCallStage'];
+    immediateError?: string;
+    immediateSkipData?: Record<string, unknown>;
+    assistedQuery?: string | null;
+  } {
+    const args = call.args ?? {};
+    let plan: {
+      tabCommand?: { signal: string; payload: Record<string, unknown> };
+      windowCommand?: { signal: string; payload: Record<string, unknown> };
+      nextStage?: EngineNavigationBody['activeCallStage'];
+      immediateError?: string;
+      immediateSkipData?: Record<string, unknown>;
+      assistedQuery?: string | null;
+    };
+
+    switch (call.name) {
+      case 'get_tabs': {
+        const winFilter =
+          typeof args.windowId === 'number' && Number.isInteger(args.windowId)
+            ? { windowId: args.windowId }
+            : {};
+        plan = { tabCommand: { signal: TabsSignalType.QUERY, payload: winFilter } };
+        break;
+      }
+      case 'get_active_tab':
+        plan = {
+          tabCommand:
+            currentTabId !== null
+              ? { signal: TabsSignalType.GET, payload: { tabId: currentTabId } }
+              : { signal: TabsSignalType.QUERY, payload: { active: true } },
+        };
+        break;
+      case 'get_windows':
+        plan = {
+          windowCommand: {
+            signal: WindowsSignalType.GET_ALL,
+            payload: { populate: true, windowTypes: ['normal'] },
+          },
+        };
+        break;
+      case 'get_current_window':
+        plan = {
+          windowCommand: {
+            signal: WindowsSignalType.GET_CURRENT,
+            payload: { populate: true },
+          },
+        };
+        break;
+      case 'capture_screen':
+        plan = this.planCaptureScreenCall(call, currentTabId, currentWindowId);
+        break;
+      case 'search':
+        plan = this.planSearchCall(args, currentTabId, currentWindowId);
+        break;
+      case 'navigate':
+        plan = this.planNavigateCall(args, currentTabId, currentWindowId);
+        break;
+      case 'open_tab':
+        plan = this.planOpenTabCall(args, currentWindowId);
+        break;
+      case 'close_tab': {
+        const targetTabId = toPositiveInt(args.tabId) ?? currentTabId;
+        plan =
+          targetTabId === null
+            ? { immediateError: 'No active tab available to close' }
+            : { tabCommand: { signal: TabsSignalType.REMOVE, payload: { tabIds: targetTabId } } };
+        break;
+      }
+      case 'focus_tab': {
+        const targetTabId = toPositiveInt(args.tabId) ?? currentTabId;
+        plan =
+          targetTabId === null
+            ? { immediateError: 'No active tab available for focus_tab' }
+            : {
+                tabCommand: {
+                  signal: TabsSignalType.UPDATE,
+                  payload: { tabId: targetTabId, active: true },
+                },
+              };
+        break;
+      }
+      case 'back': {
+        const targetTabId = toPositiveInt(args.tabId) ?? currentTabId;
+        plan =
+          targetTabId === null
+            ? {
+                nextStage: 'resolving-tab',
+                tabCommand: { signal: TabsSignalType.QUERY, payload: { active: true } },
+              }
+            : { tabCommand: { signal: TabsSignalType.GO_BACK, payload: { tabId: targetTabId } } };
+        break;
+      }
+      case 'forward': {
+        const targetTabId = toPositiveInt(args.tabId) ?? currentTabId;
+        plan =
+          targetTabId === null
+            ? { immediateError: 'No active tab available for forward navigation' }
+            : {
+                tabCommand: { signal: TabsSignalType.GO_FORWARD, payload: { tabId: targetTabId } },
+              };
+        break;
+      }
+      case 'reload': {
+        const targetTabId = toPositiveInt(args.tabId) ?? currentTabId;
+        plan =
+          targetTabId === null
+            ? { immediateError: 'No active tab available to reload' }
+            : { tabCommand: { signal: TabsSignalType.RELOAD, payload: { tabId: targetTabId } } };
+        break;
+      }
+      case 'duplicate_tab': {
+        const targetTabId = toPositiveInt(args.tabId) ?? currentTabId;
+        plan =
+          targetTabId === null
+            ? { immediateError: 'No active tab available to duplicate' }
+            : { tabCommand: { signal: TabsSignalType.DUPLICATE, payload: { tabId: targetTabId } } };
+        break;
+      }
+      case 'group_tabs': {
+        const rawIds = Array.isArray(args.tabIds)
+          ? args.tabIds.filter((id): id is number => typeof id === 'number' && Number.isInteger(id))
+          : [];
+        plan =
+          rawIds.length === 0
+            ? { immediateError: 'Missing tabIds for group_tabs' }
+            : { tabCommand: { signal: TabsSignalType.GROUP, payload: { tabIds: rawIds } } };
+        break;
+      }
+      case 'open_window': {
+        const rawUrl = typeof args.url === 'string' ? args.url.trim() : '';
+        const url = rawUrl ? normalizeDestinationUrl(rawUrl) : undefined;
+        plan = {
+          windowCommand: {
+            signal: WindowsSignalType.CREATE,
+            payload: { ...(url ? { url } : {}), focused: true },
+          },
+        };
+        break;
+      }
+      case 'focus_window': {
+        const targetWindowId = toPositiveInt(args.windowId);
+        plan =
+          targetWindowId === null
+            ? { immediateError: 'Missing windowId for focus_window' }
+            : {
+                windowCommand: {
+                  signal: WindowsSignalType.UPDATE,
+                  payload: { windowId: targetWindowId, focused: true },
+                },
+              };
+        break;
+      }
+      case 'close_window': {
+        const targetWindowId = toPositiveInt(args.windowId);
+        plan =
+          targetWindowId === null
+            ? { immediateError: 'Missing windowId for close_window' }
+            : {
+                windowCommand: {
+                  signal: WindowsSignalType.REMOVE,
+                  payload: { windowId: targetWindowId },
+                },
+              };
+        break;
+      }
+      default:
+        plan = { immediateError: `Unsupported navigation tool: ${call.name}` };
+        break;
+    }
+    return plan;
+  }
+
+  private dispatchNavigationCall(call: NavigationCallPayload): void {
+    const currentTabId = this.body?.currentTabId ?? null;
+    const currentWindowId = this.body?.currentWindowId ?? null;
+    const plan = this.resolveNavigationCallPlan(call, currentTabId, currentWindowId);
+    const patch: Partial<EngineNavigationBody> | null = plan.immediateError
+      ? {
+          activeCall: null,
+          activeCallStage: 'idle',
+          pendingResultPublish: {
+            callId: call.callId,
+            requestId: call.requestId,
+            name: call.name,
+            ok: false,
+            error: plan.immediateError,
+            tabId: currentTabId,
+            windowId: currentWindowId,
+            timestamp: Date.now(),
+          },
+          resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
+        }
+      : plan.immediateSkipData
+        ? {
+            activeCall: null,
+            activeCallStage: 'idle',
+            pendingResultPublish: {
+              callId: call.callId,
+              requestId: call.requestId,
+              name: call.name,
+              ok: true,
+              data: plan.immediateSkipData,
+              tabId: currentTabId,
+              windowId: currentWindowId,
+              timestamp: Date.now(),
+            },
+            resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
+          }
+        : plan.tabCommand
+          ? {
+              activeCall: call,
+              activeCallStage: plan.nextStage ?? 'executing',
+              pendingAssistedCallId: call.callId,
+              pendingAssistedQuery: plan.assistedQuery ?? call.query ?? null,
+              pendingTabCommand: plan.tabCommand,
+              tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
+            }
+          : plan.windowCommand
+            ? {
+                activeCall: call,
+                activeCallStage: 'executing',
+                pendingAssistedCallId: call.callId,
+                pendingAssistedQuery: plan.assistedQuery ?? call.query ?? null,
+                pendingWindowCommand: plan.windowCommand,
+                windowCommandId: (this.body?.windowCommandId ?? 0) + 1,
+              }
+            : null;
+    if (patch) {
+      this.updateDisposition(patch);
     }
   }
 
@@ -761,21 +879,32 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
         activeCall.name === 'search' ||
         activeCall.name === 'open_tab';
 
-      const shouldFocusWindow =
-        (activeCall.name === 'focus_tab' || isBackFocusFallback) &&
-        windowId !== null &&
-        windowId !== this.body?.currentWindowId;
+      const isFocusAction = activeCall.name === 'focus_tab' || isBackFocusFallback;
+      const isBlankOpenTab = activeCall.name === 'open_tab' && !isNavigable;
+      const isSameUrlNavigateFocus =
+        activeCall.name === 'navigate' &&
+        tab.status === 'complete' &&
+        isNavigable &&
+        typeof activeCall.args.url === 'string' &&
+        url.replace(/#.*$/, '').replace(/\/+$/, '').toLowerCase() ===
+          activeCall.args.url.replace(/#.*$/, '').replace(/\/+$/, '').toLowerCase();
+      const isImmediateFocus = isFocusAction || isSameUrlNavigateFocus;
+      const isImmediateComplete = isImmediateFocus || isBlankOpenTab;
+      const shouldFocusWindow = isImmediateComplete && windowId !== null;
+      const shouldTrackTab = isNavigable || isBlankOpenTab;
 
       this.updateDisposition({
-        ...(tabId !== null && isNavigable
+        ...(tabId !== null && shouldTrackTab
           ? {
               previousTabId: this.resolveNextPreviousTabId(tabId),
               currentTabId: tabId,
             }
           : {}),
-        ...(windowId !== null && isNavigable ? { currentWindowId: windowId } : {}),
-        ...(shouldResetLastReported ? { lastReportedUrl: null, lastReportedTitle: null } : {}),
-        pendingAssistedTabId: isBackFocusFallback ? null : tabId,
+        ...(windowId !== null && shouldTrackTab ? { currentWindowId: windowId } : {}),
+        ...(shouldResetLastReported && !isImmediateFocus
+          ? { lastReportedUrl: null, lastReportedTitle: null }
+          : {}),
+        pendingAssistedTabId: isImmediateComplete ? null : tabId,
         activeCall: null,
         activeCallStage: 'idle',
         ...(shouldFocusWindow
@@ -800,8 +929,11 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
             tabId,
             windowId,
             ...(isNavigable ? { url, title } : {}),
-            status: tab.status ?? (isBackFocusFallback ? 'complete' : 'loading'),
-            ...(isBackFocusFallback ? { focusedPreviousTab: true, immediateComplete: true } : {}),
+            status: tab.status ?? (isImmediateComplete ? 'complete' : 'loading'),
+            ...(isBackFocusFallback ? { focusedPreviousTab: true } : {}),
+            ...(isSameUrlNavigateFocus ? { sameUrl: true } : {}),
+            ...(isBlankOpenTab ? { blankTab: true } : {}),
+            ...(isImmediateComplete ? { immediateComplete: true } : {}),
           },
           timestamp: Date.now(),
         },
@@ -810,48 +942,53 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
     }
   }
 
-  private handleTabGot(signal: Signal): void {
-    const tab = (signal?.value ?? null) as RawBrowserTab | null;
-    const activeCall = this.body?.activeCall;
-    const tabId = extractTabId(tab);
-    const windowId = extractTabWindowId(tab);
-    const url = resolveTabUrl(tab);
-    const title = typeof tab?.title === 'string' && tab.title.trim() ? tab.title.trim() : url;
-    const isNavigable = isNavigableHttpUrl(url);
-
-    if (activeCall && activeCall.name === 'get_active_tab') {
-      this.updateDisposition({
-        ...(tabId !== null && isNavigable ? { currentTabId: tabId } : {}),
-        ...(windowId !== null && isNavigable ? { currentWindowId: windowId } : {}),
-        activeCall: null,
-        activeCallStage: 'idle',
-        pendingResultPublish: {
-          callId: activeCall.callId,
-          requestId: activeCall.requestId,
-          name: activeCall.name,
-          ok: true,
-          tabId: isNavigable ? tabId : null,
-          windowId: isNavigable ? windowId : this.body?.currentWindowId ?? null,
-          ...(isNavigable ? { url, title } : {}),
-          query: isNavigable ? extractSearchQueryFromUrl(url) : null,
-          data: {
-            activeTab: isNavigable
-              ? { id: tabId, windowId, url, title, status: tab?.status ?? 'complete' }
-              : null,
-          },
-          timestamp: Date.now(),
+  private buildActiveTabGotPatch(
+    activeCall: NavigationCallPayload,
+    tab: RawBrowserTab | null,
+    tabId: number | null,
+    windowId: number | null,
+    url: string,
+    title: string,
+    isNavigable: boolean,
+  ): Partial<EngineNavigationBody> {
+    return {
+      ...(tabId !== null && isNavigable ? { currentTabId: tabId } : {}),
+      ...(windowId !== null && isNavigable ? { currentWindowId: windowId } : {}),
+      activeCall: null,
+      activeCallStage: 'idle',
+      pendingResultPublish: {
+        callId: activeCall.callId,
+        requestId: activeCall.requestId,
+        name: activeCall.name,
+        ok: true,
+        tabId: isNavigable ? tabId : null,
+        windowId: isNavigable ? windowId : this.body?.currentWindowId ?? null,
+        ...(isNavigable ? { url, title } : {}),
+        query: isNavigable ? extractSearchQueryFromUrl(url) : null,
+        data: {
+          activeTab: isNavigable
+            ? { id: tabId, windowId, url, title, status: tab?.status ?? 'complete' }
+            : null,
         },
-        resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
-      });
-    } else if (typeof this.body?.probingTabId === 'number' && tabId === this.body.probingTabId) {
-      const sameAsLast =
-        tabId === this.body?.lastReportedTabId &&
-        url === this.body?.lastReportedUrl &&
-        title === this.body?.lastReportedTitle;
+        timestamp: Date.now(),
+      },
+      resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
+    };
+  }
 
-      if (isNavigable && tabId !== null && !sameAsLast) {
-        const query = extractSearchQueryFromUrl(url);
-        this.updateDisposition({
+  private buildProbedTabGotPatch(
+    tabId: number | null,
+    windowId: number | null,
+    url: string,
+    title: string,
+    isNavigable: boolean,
+  ): Partial<EngineNavigationBody> {
+    const sameAsLast =
+      tabId === this.body?.lastReportedTabId &&
+      url === this.body?.lastReportedUrl &&
+      title === this.body?.lastReportedTitle;
+    return isNavigable && tabId !== null && !sameAsLast
+      ? {
           probingTabId: null,
           previousTabId: this.resolveNextPreviousTabId(tabId),
           previousUrl: this.resolveNextPreviousUrl(url),
@@ -866,27 +1003,131 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
             windowId: windowId ?? this.body?.currentWindowId ?? null,
             url,
             title,
-            query,
+            query: extractSearchQueryFromUrl(url),
             source: 'manual',
             timestamp: Date.now(),
           },
           eventPublishId: (this.body?.eventPublishId ?? 0) + 1,
-        });
-      } else {
-        this.updateDisposition({ probingTabId: null });
-      }
+        }
+      : { probingTabId: null };
+  }
+
+  private handleTabGot(signal: Signal): void {
+    const tab = (signal?.value ?? null) as RawBrowserTab | null;
+    const activeCall = this.body?.activeCall;
+    const tabId = extractTabId(tab);
+    const windowId = extractTabWindowId(tab);
+    const url = resolveTabUrl(tab);
+    const title = typeof tab?.title === 'string' && tab.title.trim() ? tab.title.trim() : url;
+    const isNavigable = isNavigableHttpUrl(url);
+
+    if (activeCall && activeCall.name === 'get_active_tab') {
+      this.updateDisposition(
+        this.buildActiveTabGotPatch(activeCall, tab, tabId, windowId, url, title, isNavigable),
+      );
+    } else if (typeof this.body?.probingTabId === 'number' && tabId === this.body.probingTabId) {
+      this.updateDisposition(
+        this.buildProbedTabGotPatch(tabId, windowId, url, title, isNavigable),
+      );
     }
+  }
+
+  private buildCaptureScreenResolveTabPatch(
+    activeCall: NavigationCallPayload,
+    activeWebTab: { id: number | null; windowId: number | null } | null,
+  ): Partial<EngineNavigationBody> {
+    return activeWebTab?.windowId
+      ? {
+          ...(activeWebTab.id ? { currentTabId: activeWebTab.id } : {}),
+          currentWindowId: activeWebTab.windowId,
+          activeCallStage: 'executing',
+          pendingTabCommand: {
+            signal: TabsSignalType.CAPTURE_VISIBLE,
+            payload: {
+              windowId: activeWebTab.windowId,
+              format: 'jpeg',
+              quality: NAVIGATION_CAPTURE_QUALITY,
+              ...(activeWebTab.id ? { tabId: activeWebTab.id } : {}),
+              ...(activeCall.requestId ? { requestId: activeCall.requestId } : {}),
+            },
+          },
+          tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
+        }
+      : {
+          activeCall: null,
+          activeCallStage: 'idle',
+          pendingResultPublish: {
+            callId: activeCall.callId,
+            requestId: activeCall.requestId,
+            name: activeCall.name,
+            ok: false,
+            error: 'No active web tab window available to capture',
+            tabId: this.body?.currentTabId ?? null,
+            windowId: this.body?.currentWindowId ?? null,
+            timestamp: Date.now(),
+          },
+          resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
+        };
+  }
+
+  private buildBackResolveTabPatch(
+    activeCall: NavigationCallPayload,
+    activeWebTab: { id: number | null; windowId: number | null } | null,
+  ): Partial<EngineNavigationBody> {
+    const fallbackUrl = this.resolveBackFallbackUrl(activeCall);
+    return activeWebTab?.id
+      ? {
+          currentTabId: activeWebTab.id,
+          ...(activeWebTab.windowId ? { currentWindowId: activeWebTab.windowId } : {}),
+          activeCallStage: 'executing',
+          pendingTabCommand: {
+            signal: TabsSignalType.GO_BACK,
+            payload: { tabId: activeWebTab.id },
+          },
+          tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
+        }
+      : fallbackUrl
+        ? {
+            activeCallStage: 'fallback-create',
+            pendingTabCommand: {
+              signal: TabsSignalType.CREATE,
+              payload: {
+                url: fallbackUrl,
+                active: true,
+                ...(typeof this.body?.currentWindowId === 'number'
+                  ? { windowId: this.body.currentWindowId }
+                  : {}),
+              },
+            },
+            tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
+          }
+        : {
+            activeCall: null,
+            activeCallStage: 'idle',
+            pendingResultPublish: {
+              callId: activeCall.callId,
+              requestId: activeCall.requestId,
+              name: activeCall.name,
+              ok: false,
+              error: 'No active tab available for back navigation',
+              tabId: this.body?.currentTabId ?? null,
+              windowId: this.body?.currentWindowId ?? null,
+              timestamp: Date.now(),
+            },
+            resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
+          };
   }
 
   private handleTabsQueried(signal: Signal): void {
     const activeCall = this.body?.activeCall;
-    if (
+    const isRelevantCall = Boolean(
       activeCall &&
-      (activeCall.name === 'get_tabs' ||
-        activeCall.name === 'get_active_tab' ||
-        ((activeCall.name === 'back' || activeCall.name === 'capture_screen') &&
-          this.body?.activeCallStage === 'resolving-tab'))
-    ) {
+        (activeCall.name === 'get_tabs' ||
+          activeCall.name === 'get_active_tab' ||
+          ((activeCall.name === 'back' || activeCall.name === 'capture_screen') &&
+            this.body?.activeCallStage === 'resolving-tab')),
+    );
+    if (isRelevantCall && activeCall) {
       const rawTabs = Array.isArray(signal?.value) ? (signal.value as RawBrowserTab[]) : [];
       const webTabs = rawTabs
         .filter((tab) => isNavigableHttpUrl(resolveTabUrl(tab)))
@@ -902,113 +1143,36 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
           };
         });
       const activeWebTab = webTabs.find((t) => t.active) ?? webTabs[0] ?? null;
+      const nextTabId = activeWebTab?.id ?? this.body?.currentTabId ?? null;
+      const nextWindowId = activeWebTab?.windowId ?? this.body?.currentWindowId ?? null;
 
-      if (activeCall.name === 'capture_screen' && this.body?.activeCallStage === 'resolving-tab') {
-        if (activeWebTab?.windowId) {
-          this.updateDisposition({
-            ...(activeWebTab.id ? { currentTabId: activeWebTab.id } : {}),
-            currentWindowId: activeWebTab.windowId,
-            activeCallStage: 'executing',
-            pendingTabCommand: {
-              signal: TabsSignalType.CAPTURE_VISIBLE,
-              payload: {
-                windowId: activeWebTab.windowId,
-                format: 'jpeg',
-                quality: NAVIGATION_CAPTURE_QUALITY,
-                ...(activeWebTab.id ? { tabId: activeWebTab.id } : {}),
-                ...(activeCall.requestId ? { requestId: activeCall.requestId } : {}),
-              },
-            },
-            tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
-          });
-        } else {
-          this.updateDisposition({
-            activeCall: null,
-            activeCallStage: 'idle',
-            pendingResultPublish: {
-              callId: activeCall.callId,
-              requestId: activeCall.requestId,
-              name: activeCall.name,
-              ok: false,
-              error: 'No active web tab window available to capture',
-              tabId: this.body?.currentTabId ?? null,
-              windowId: this.body?.currentWindowId ?? null,
-              timestamp: Date.now(),
-            },
-            resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
-          });
-        }
-      } else if (activeCall.name === 'back' && this.body?.activeCallStage === 'resolving-tab') {
-        const fallbackUrl = this.resolveBackFallbackUrl(activeCall);
-        if (activeWebTab?.id) {
-          this.updateDisposition({
-            currentTabId: activeWebTab.id,
-            ...(activeWebTab.windowId ? { currentWindowId: activeWebTab.windowId } : {}),
-            activeCallStage: 'executing',
-            pendingTabCommand: {
-              signal: TabsSignalType.GO_BACK,
-              payload: { tabId: activeWebTab.id },
-            },
-            tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
-          });
-        } else if (fallbackUrl) {
-          this.updateDisposition({
-            activeCallStage: 'fallback-create',
-            pendingTabCommand: {
-              signal: TabsSignalType.CREATE,
-              payload: {
-                url: fallbackUrl,
-                active: true,
-                ...(typeof this.body?.currentWindowId === 'number'
-                  ? { windowId: this.body.currentWindowId }
-                  : {}),
-              },
-            },
-            tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
-          });
-        } else {
-          this.updateDisposition({
-            activeCall: null,
-            activeCallStage: 'idle',
-            pendingResultPublish: {
-              callId: activeCall.callId,
-              requestId: activeCall.requestId,
-              name: activeCall.name,
-              ok: false,
-              error: 'No active tab available for back navigation',
-              tabId: this.body?.currentTabId ?? null,
-              windowId: this.body?.currentWindowId ?? null,
-              timestamp: Date.now(),
-            },
-            resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
-          });
-        }
-      } else {
-        const nextTabId = activeWebTab?.id ?? this.body?.currentTabId ?? null;
-        const nextWindowId = activeWebTab?.windowId ?? this.body?.currentWindowId ?? null;
-
-        this.updateDisposition({
-          ...(activeWebTab?.id ? { currentTabId: activeWebTab.id } : {}),
-          ...(activeWebTab?.windowId ? { currentWindowId: activeWebTab.windowId } : {}),
-          activeCall: null,
-          activeCallStage: 'idle',
-          pendingResultPublish: {
-            callId: activeCall.callId,
-            requestId: activeCall.requestId,
-            name: activeCall.name,
-            ok: true,
-            tabId: nextTabId,
-            windowId: nextWindowId,
-            ...(activeWebTab ? { url: activeWebTab.url, title: activeWebTab.title } : {}),
-            data:
-              activeCall.name === 'get_active_tab'
-                ? { activeTab: activeWebTab }
-                : { tabs: webTabs, count: webTabs.length },
-            timestamp: Date.now(),
-          },
-          resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
-        });
-      }
+      const patch =
+        activeCall.name === 'capture_screen' && this.body?.activeCallStage === 'resolving-tab'
+          ? this.buildCaptureScreenResolveTabPatch(activeCall, activeWebTab)
+          : activeCall.name === 'back' && this.body?.activeCallStage === 'resolving-tab'
+            ? this.buildBackResolveTabPatch(activeCall, activeWebTab)
+            : {
+                ...(activeWebTab?.id ? { currentTabId: activeWebTab.id } : {}),
+                ...(activeWebTab?.windowId ? { currentWindowId: activeWebTab.windowId } : {}),
+                activeCall: null,
+                activeCallStage: 'idle' as const,
+                pendingResultPublish: {
+                  callId: activeCall.callId,
+                  requestId: activeCall.requestId,
+                  name: activeCall.name,
+                  ok: true,
+                  tabId: nextTabId,
+                  windowId: nextWindowId,
+                  ...(activeWebTab ? { url: activeWebTab.url, title: activeWebTab.title } : {}),
+                  data:
+                    activeCall.name === 'get_active_tab'
+                      ? { activeTab: activeWebTab }
+                      : { tabs: webTabs, count: webTabs.length },
+                  timestamp: Date.now(),
+                },
+                resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
+              };
+      this.updateDisposition(patch);
     }
   }
 
@@ -1069,6 +1233,14 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
     }
   }
 
+  private logTabCapturedVisible(dataUrl: string, isAuto: boolean): void {
+    if (dataUrl) {
+      console.info(
+        `[EngineNavigation] 📸 Captured visible tab (${Math.round(dataUrl.length / 1024)} KB, mode=${isAuto ? 'auto-page-load' : 'capture_screen'})`,
+      );
+    }
+  }
+
   private handleTabCapturedVisible(signal: Signal): void {
     const activeCall = this.body?.activeCall;
     const raw = (signal?.value ?? {}) as {
@@ -1085,12 +1257,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
       const targetWindowId = toPositiveInt(raw.windowId) ?? this.body?.currentWindowId ?? null;
       const focus = typeof activeCall.args?.focus === 'string' ? activeCall.args.focus.trim() : '';
       const isAuto = activeCall.args?.auto === true;
-
-      if (dataUrl) {
-        console.info(
-          `[EngineNavigation] 📸 Captured visible tab (${Math.round(dataUrl.length / 1024)} KB, mode=${isAuto ? 'auto-page-load' : 'capture_screen'})`,
-        );
-      }
+      this.logTabCapturedVisible(dataUrl, isAuto);
 
       this.updateDisposition({
         ...(dataUrl ? { lastCaptureAt: now } : {}),
@@ -1119,6 +1286,167 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
     }
   }
 
+  private buildTabsErrorFailurePatch(
+    activeCall: NavigationCallPayload,
+    message: string,
+  ): Partial<EngineNavigationBody> {
+    return {
+      activeCall: null,
+      activeCallStage: 'idle',
+      pendingResultPublish: {
+        callId: activeCall.callId,
+        requestId: activeCall.requestId,
+        name: activeCall.name,
+        ok: false,
+        error: message,
+        tabId: this.body?.currentTabId ?? null,
+        windowId: this.body?.currentWindowId ?? null,
+        timestamp: Date.now(),
+      },
+      resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
+    };
+  }
+
+  private buildFallbackCreateTabsErrorPatch(
+    activeCall: NavigationCallPayload,
+    message: string,
+  ): Partial<EngineNavigationBody> {
+    const fallbackUrl =
+      activeCall.name === 'search'
+        ? buildSearchUrlFromQuery(String(activeCall.args.query ?? ''))
+        : normalizeDestinationUrl(String(activeCall.args.url ?? ''));
+    return fallbackUrl
+      ? {
+          currentTabId: null,
+          activeCallStage: 'fallback-create',
+          pendingTabCommand: {
+            signal: TabsSignalType.CREATE,
+            payload: {
+              url: fallbackUrl,
+              active: true,
+              ...(typeof this.body?.currentWindowId === 'number'
+                ? { windowId: this.body.currentWindowId }
+                : {}),
+            },
+          },
+          tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
+        }
+      : this.buildTabsErrorFailurePatch(activeCall, message);
+  }
+
+  private buildRetryCreateWithoutWindowPatch(): Partial<EngineNavigationBody> {
+    const payload = this.body?.pendingTabCommand?.payload ?? {};
+    const { windowId: _staleWindowId, ...payloadWithoutWindowId } = payload;
+    return {
+      currentWindowId: null,
+      activeCallStage: 'fallback-create',
+      pendingTabCommand: {
+        signal: TabsSignalType.CREATE,
+        payload: payloadWithoutWindowId,
+      },
+      tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
+    };
+  }
+
+  private buildActiveCallTabsErrorPatch(
+    activeCall: NavigationCallPayload,
+    message: string,
+  ): Partial<EngineNavigationBody> {
+    const stage = this.body?.activeCallStage;
+    const pendingSignal = this.body?.pendingTabCommand?.signal;
+    const shouldFallbackCreate =
+      stage === 'executing' &&
+      (activeCall.name === 'search' || activeCall.name === 'navigate') &&
+      pendingSignal === TabsSignalType.UPDATE;
+    const shouldRetryCreateWithoutWindowId =
+      (stage === 'executing' || stage === 'fallback-create') &&
+      pendingSignal === TabsSignalType.CREATE &&
+      this.body?.pendingTabCommand?.payload?.windowId !== undefined;
+    const shouldRetryCaptureResolveWindow =
+      activeCall.name === 'capture_screen' &&
+      stage === 'executing' &&
+      pendingSignal === TabsSignalType.CAPTURE_VISIBLE &&
+      this.body?.pendingTabCommand?.payload?.windowId !== undefined;
+    const backFallbackUrl =
+      activeCall.name === 'back' ? this.resolveBackFallbackUrl(activeCall) : null;
+    const backTargetTabId =
+      activeCall.name === 'back'
+        ? (toPositiveInt(activeCall.args.tabId) ?? this.body?.currentTabId ?? null)
+        : null;
+    const previousTabId = this.body?.previousTabId ?? null;
+    const shouldFallbackBackToUrl =
+      activeCall.name === 'back' &&
+      stage === 'executing' &&
+      backFallbackUrl !== null &&
+      backTargetTabId !== null;
+    const shouldFallbackBackCreate =
+      activeCall.name === 'back' &&
+      (stage === 'executing' || stage === 'fallback-back') &&
+      backFallbackUrl !== null &&
+      (stage === 'fallback-back' || backTargetTabId === null);
+    const shouldFallbackBackFocusPrevious =
+      activeCall.name === 'back' &&
+      stage === 'executing' &&
+      backFallbackUrl === null &&
+      previousTabId !== null &&
+      previousTabId !== backTargetTabId;
+
+    return shouldFallbackCreate
+      ? this.buildFallbackCreateTabsErrorPatch(activeCall, message)
+      : shouldFallbackBackToUrl && backFallbackUrl && backTargetTabId !== null
+        ? {
+            activeCallStage: 'fallback-back',
+            pendingAssistedTabId: backTargetTabId,
+            lastReportedUrl: null,
+            lastReportedTitle: null,
+            pendingTabCommand: {
+              signal: TabsSignalType.UPDATE,
+              payload: { tabId: backTargetTabId, url: backFallbackUrl, active: true },
+            },
+            tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
+          }
+        : shouldFallbackBackCreate && backFallbackUrl
+          ? {
+              currentTabId: null,
+              activeCallStage: 'fallback-create',
+              lastReportedUrl: null,
+              lastReportedTitle: null,
+              pendingTabCommand: {
+                signal: TabsSignalType.CREATE,
+                payload: {
+                  url: backFallbackUrl,
+                  active: true,
+                  ...(typeof this.body?.currentWindowId === 'number'
+                    ? { windowId: this.body.currentWindowId }
+                    : {}),
+                },
+              },
+              tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
+            }
+          : shouldFallbackBackFocusPrevious && previousTabId !== null
+            ? {
+                activeCallStage: 'fallback-focus-previous',
+                pendingTabCommand: {
+                  signal: TabsSignalType.UPDATE,
+                  payload: { tabId: previousTabId, active: true },
+                },
+                tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
+              }
+            : shouldRetryCaptureResolveWindow
+              ? {
+                  currentWindowId: null,
+                  activeCallStage: 'resolving-tab',
+                  pendingTabCommand: {
+                    signal: TabsSignalType.QUERY,
+                    payload: { active: true, windowType: 'normal' },
+                  },
+                  tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
+                }
+              : shouldRetryCreateWithoutWindowId && this.body?.pendingTabCommand
+                ? this.buildRetryCreateWithoutWindowPatch()
+                : this.buildTabsErrorFailurePatch(activeCall, message);
+  }
+
   private handleTabsError(signal: Signal): void {
     const err = signal?.value as { operation?: string; message?: string } | undefined;
     const message = err?.message ?? 'Chrome tabs operation failed';
@@ -1127,162 +1455,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
     if (typeof this.body?.probingTabId === 'number' && !activeCall) {
       this.updateDisposition({ probingTabId: null });
     } else if (activeCall) {
-      const shouldFallbackCreate =
-        this.body?.activeCallStage === 'executing' &&
-        (activeCall.name === 'search' || activeCall.name === 'navigate') &&
-        this.body?.pendingTabCommand?.signal === TabsSignalType.UPDATE;
-      const shouldRetryCreateWithoutWindowId =
-        (this.body?.activeCallStage === 'executing' ||
-          this.body?.activeCallStage === 'fallback-create') &&
-        this.body?.pendingTabCommand?.signal === TabsSignalType.CREATE &&
-        this.body?.pendingTabCommand?.payload?.windowId !== undefined;
-      const shouldRetryCaptureResolveWindow =
-        activeCall.name === 'capture_screen' &&
-        this.body?.activeCallStage === 'executing' &&
-        this.body?.pendingTabCommand?.signal === TabsSignalType.CAPTURE_VISIBLE &&
-        this.body?.pendingTabCommand?.payload?.windowId !== undefined;
-      const backFallbackUrl =
-        activeCall.name === 'back' ? this.resolveBackFallbackUrl(activeCall) : null;
-      const backTargetTabId =
-        activeCall.name === 'back'
-          ? (toPositiveInt(activeCall.args.tabId) ?? this.body?.currentTabId ?? null)
-          : null;
-      const previousTabId = this.body?.previousTabId ?? null;
-      const shouldFallbackBackToUrl =
-        activeCall.name === 'back' &&
-        this.body?.activeCallStage === 'executing' &&
-        backFallbackUrl !== null &&
-        backTargetTabId !== null;
-      const shouldFallbackBackCreate =
-        activeCall.name === 'back' &&
-        (this.body?.activeCallStage === 'executing' ||
-          this.body?.activeCallStage === 'fallback-back') &&
-        backFallbackUrl !== null &&
-        (this.body?.activeCallStage === 'fallback-back' || backTargetTabId === null);
-      const shouldFallbackBackFocusPrevious =
-        activeCall.name === 'back' &&
-        this.body?.activeCallStage === 'executing' &&
-        backFallbackUrl === null &&
-        previousTabId !== null &&
-        previousTabId !== backTargetTabId;
-
-      if (shouldFallbackCreate) {
-        const fallbackUrl =
-          activeCall.name === 'search'
-            ? buildSearchUrlFromQuery(String(activeCall.args.query ?? ''))
-            : normalizeDestinationUrl(String(activeCall.args.url ?? ''));
-
-        if (fallbackUrl) {
-          this.updateDisposition({
-            currentTabId: null,
-            activeCallStage: 'fallback-create',
-            pendingTabCommand: {
-              signal: TabsSignalType.CREATE,
-              payload: {
-                url: fallbackUrl,
-                active: true,
-                ...(typeof this.body?.currentWindowId === 'number'
-                  ? { windowId: this.body.currentWindowId }
-                  : {}),
-              },
-            },
-            tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
-          });
-        } else {
-          this.updateDisposition({
-            activeCall: null,
-            activeCallStage: 'idle',
-            pendingResultPublish: {
-              callId: activeCall.callId,
-              requestId: activeCall.requestId,
-              name: activeCall.name,
-              ok: false,
-              error: message,
-              tabId: this.body?.currentTabId ?? null,
-              windowId: this.body?.currentWindowId ?? null,
-              timestamp: Date.now(),
-            },
-            resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
-          });
-        }
-      } else if (shouldFallbackBackToUrl && backFallbackUrl && backTargetTabId !== null) {
-        this.updateDisposition({
-          activeCallStage: 'fallback-back',
-          pendingAssistedTabId: backTargetTabId,
-          lastReportedUrl: null,
-          lastReportedTitle: null,
-          pendingTabCommand: {
-            signal: TabsSignalType.UPDATE,
-            payload: { tabId: backTargetTabId, url: backFallbackUrl, active: true },
-          },
-          tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
-        });
-      } else if (shouldFallbackBackCreate && backFallbackUrl) {
-        this.updateDisposition({
-          currentTabId: null,
-          activeCallStage: 'fallback-create',
-          lastReportedUrl: null,
-          lastReportedTitle: null,
-          pendingTabCommand: {
-            signal: TabsSignalType.CREATE,
-            payload: {
-              url: backFallbackUrl,
-              active: true,
-              ...(typeof this.body?.currentWindowId === 'number'
-                ? { windowId: this.body.currentWindowId }
-                : {}),
-            },
-          },
-          tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
-        });
-      } else if (shouldFallbackBackFocusPrevious && previousTabId !== null) {
-        this.updateDisposition({
-          activeCallStage: 'fallback-focus-previous',
-          pendingTabCommand: {
-            signal: TabsSignalType.UPDATE,
-            payload: { tabId: previousTabId, active: true },
-          },
-          tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
-        });
-      } else if (shouldRetryCaptureResolveWindow) {
-        this.updateDisposition({
-          currentWindowId: null,
-          activeCallStage: 'resolving-tab',
-          pendingTabCommand: {
-            signal: TabsSignalType.QUERY,
-            payload: { active: true, windowType: 'normal' },
-          },
-          tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
-        });
-      } else if (shouldRetryCreateWithoutWindowId && this.body?.pendingTabCommand) {
-        const { windowId: _staleWindowId, ...payloadWithoutWindowId } =
-          this.body.pendingTabCommand.payload;
-        this.updateDisposition({
-          currentWindowId: null,
-          activeCallStage: 'fallback-create',
-          pendingTabCommand: {
-            signal: TabsSignalType.CREATE,
-            payload: payloadWithoutWindowId,
-          },
-          tabCommandId: (this.body?.tabCommandId ?? 0) + 1,
-        });
-      } else {
-        this.updateDisposition({
-          activeCall: null,
-          activeCallStage: 'idle',
-          pendingResultPublish: {
-            callId: activeCall.callId,
-            requestId: activeCall.requestId,
-            name: activeCall.name,
-            ok: false,
-            error: message,
-            tabId: this.body?.currentTabId ?? null,
-            windowId: this.body?.currentWindowId ?? null,
-            timestamp: Date.now(),
-          },
-          resultPublishId: (this.body?.resultPublishId ?? 0) + 1,
-        });
-      }
+      this.updateDisposition(this.buildActiveCallTabsErrorPatch(activeCall, message));
     }
   }
 
@@ -1305,53 +1478,57 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
       (tabId === this.body?.pendingAssistedTabId ||
         tabId === this.body?.currentTabId ||
         Boolean(tab?.active));
+    const assistedCallId =
+      tabId === this.body?.pendingAssistedTabId ? this.body?.pendingAssistedCallId : null;
+    const isCancelledAssisted = Boolean(
+      assistedCallId && (this.body?.cancelledCallIds ?? []).includes(assistedCallId),
+    );
+    const sameAsLast =
+      tabId === this.body?.lastReportedTabId &&
+      url === this.body?.lastReportedUrl &&
+      title === this.body?.lastReportedTitle;
 
-    if (tabId !== null && isSettled && isRelevantTab && isNavigableHttpUrl(url)) {
-      const assistedCallId =
-        tabId === this.body?.pendingAssistedTabId ? this.body?.pendingAssistedCallId : null;
-      const isCancelledAssisted = Boolean(
-        assistedCallId && (this.body?.cancelledCallIds ?? []).includes(assistedCallId),
-      );
-      const sameAsLast =
-        tabId === this.body?.lastReportedTabId &&
-        url === this.body?.lastReportedUrl &&
-        title === this.body?.lastReportedTitle;
+    if (
+      tabId !== null &&
+      isSettled &&
+      isRelevantTab &&
+      isNavigableHttpUrl(url) &&
+      !isCancelledAssisted &&
+      !sameAsLast
+    ) {
+      const isAssisted = Boolean(assistedCallId);
+      const query = isAssisted
+        ? (this.body?.pendingAssistedQuery ?? extractSearchQueryFromUrl(url))
+        : extractSearchQueryFromUrl(url);
 
-      if (!isCancelledAssisted && !sameAsLast) {
-        const isAssisted = Boolean(assistedCallId);
-        const query = isAssisted
-          ? (this.body?.pendingAssistedQuery ?? extractSearchQueryFromUrl(url))
-          : extractSearchQueryFromUrl(url);
-
-        this.updateDisposition({
-          previousTabId: this.resolveNextPreviousTabId(tabId),
-          previousUrl: this.resolveNextPreviousUrl(url),
-          currentTabId: tabId,
-          ...(windowId !== null ? { currentWindowId: windowId } : {}),
-          ...(isAssisted
-            ? {
-                pendingAssistedTabId: null,
-                pendingAssistedCallId: null,
-                pendingAssistedQuery: null,
-              }
-            : {}),
-          lastReportedTabId: tabId,
-          lastReportedUrl: url,
-          lastReportedTitle: title,
-          pendingEventPublish: {
-            kind: 'page-changed',
-            tabId,
-            windowId,
-            url,
-            title,
-            query,
-            source: isAssisted ? 'assisted' : 'manual',
-            ...(assistedCallId ? { assistedCallId } : {}),
-            timestamp: Date.now(),
-          },
-          eventPublishId: (this.body?.eventPublishId ?? 0) + 1,
-        });
-      }
+      this.updateDisposition({
+        previousTabId: this.resolveNextPreviousTabId(tabId),
+        previousUrl: this.resolveNextPreviousUrl(url),
+        currentTabId: tabId,
+        ...(windowId !== null ? { currentWindowId: windowId } : {}),
+        ...(isAssisted
+          ? {
+              pendingAssistedTabId: null,
+              pendingAssistedCallId: null,
+              pendingAssistedQuery: null,
+            }
+          : {}),
+        lastReportedTabId: tabId,
+        lastReportedUrl: url,
+        lastReportedTitle: title,
+        pendingEventPublish: {
+          kind: 'page-changed',
+          tabId,
+          windowId,
+          url,
+          title,
+          query,
+          source: isAssisted ? 'assisted' : 'manual',
+          ...(assistedCallId ? { assistedCallId } : {}),
+          timestamp: Date.now(),
+        },
+        eventPublishId: (this.body?.eventPublishId ?? 0) + 1,
+      });
     }
   }
 
@@ -1656,6 +1833,16 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
       this.pulse(CommunicationSignalType.SET, {
         event: NAVIGATION_STORAGE_EVENTS.EVENT,
         value: event,
+      });
+    }
+  }
+
+  @onDispositionChanged<number>('toolsPublishId')
+  private onToolsPublishIdChanged(publishId?: number): void {
+    if (publishId) {
+      this.pulse(CommunicationSignalType.SET, {
+        event: NAVIGATION_STORAGE_EVENTS.TOOLS,
+        value: buildNavigationToolsCatalog(),
       });
     }
   }

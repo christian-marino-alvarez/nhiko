@@ -41,7 +41,7 @@ import type {
   assistantTypeResultSchema,
   assistantWaitPayloadSchema,
   pendingBrainReactionItemSchema,
-  ResolveContextualSystemInstructionOptions,
+  pendingThinkAfterSessionSchema,
   sessionSchema,
 } from './schema.mjs';
 
@@ -77,10 +77,11 @@ export type AssistantResponseResult = z.infer<typeof assistantResponseResultSche
 export type AssistantStreamResult = z.infer<typeof assistantStreamResultSchema>;
 
 export type PendingBrainReactionItem = z.infer<typeof pendingBrainReactionItemSchema>;
+export type PendingThinkAfterSession = z.infer<typeof pendingThinkAfterSessionSchema>;
 
 export type ConversationSession = z.infer<typeof sessionSchema>;
 export type AssistantSessionStatus = SessionStateName;
-export type { ResolveContextualSystemInstructionOptions };
+export type { ResolveContextualSystemInstructionOptions } from './helpers.mjs';
 
 export interface AssistantBody {
   status: AssistantStatus;
@@ -123,6 +124,7 @@ export interface AssistantBody {
   pendingPriorSpokenText?: string;
   thoughtPriorSpokenText?: string;
   thoughtPrompt?: string;
+  pendingThinkAfterSession?: PendingThinkAfterSession | null;
   thoughtResult?: string;
   typedText?: string;
   waitReason?: string;

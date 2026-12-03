@@ -3,11 +3,11 @@
 - **Kind**: UCA (`Uca<DispatcherBody>`)
 - **ID**: `offscreen-dispatcher`
 - **Package**: `@nhiko/uca-dispatcher`
-- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/engine/offscreen.mts`
+- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/helpers.mts`, `src/engine/offscreen.mts`
 - **Scopes**: Offscreen (`./engine/offscreen`, `./constants`, `./types`, `./schema`)
 - **Catalogs**:
   - `Communication` (`@nhiko/capability-communication/engine/offscreen`)
-- **AIM**: Deterministic **0-LLM** WebMCP tool executor innervated by `OffscreenBrainUca` governing **UserData** (`user-data.call`), **InteractionPage** (`interaction.page.call`), and **SidePanel** (`side-panel.call`). Accepts explicit `{ tool, args }` commands via `dispatcher.execute`, validates tool authorization and grounds `save_requirements` via `sanitizeGroundedSaveRequirementsArgs` against `userMessage`, publishes the corresponding `user-data.call`, `interaction.page.call`, or `side-panel.call` over Chrome Session Storage, tracks FIFO queueing and `cancelledCallIds`, preserves persistence writes (`save_*`) on vocal barge-in (`preservePersistence: true`), and returns compact summarized `dispatcher.completed` (or `dispatcher.failed`) envelopes back to `OffscreenBrainUca`.
+- **AIM**: Deterministic **0-LLM** WebMCP tool executor innervated by `OffscreenBrainUca` governing **UserData** (`user-data.call`), **InteractionPage** (`interaction.page.call`), and **SidePanel** (`side-panel.call`). Accepts explicit `{ tool, args }` commands via `dispatcher.execute`, validates tool authorization and grounds `save_requirements` via `sanitizeGroundedSaveRequirementsArgs` against `userMessage`, publishes the corresponding `user-data.call`, `interaction.page.call`, or `side-panel.call` over Chrome Session Storage, tracks FIFO queueing and `cancelledCallIds`, preserves persistence writes (`save_*`) on vocal barge-in (`preservePersistence: true`), and returns compact summarized `dispatcher.completed` (`InteractionPage`/`SidePanel`), `dispatcher.user-data.completed` (`UserData`), or `dispatcher.failed` envelopes back to `OffscreenBrainUca`.
 
 ## Signal Contract (`SignalType`)
 ### Inputs:
@@ -17,6 +17,7 @@
 
 ### Outputs:
 - `dispatcher.completed`: `{ callId, requestId?, purpose, tool, targetEvent, args, result, summary, timestamp }`
+- `dispatcher.user-data.completed`: `{ callId, requestId?, purpose, tool, targetEvent, args, result, summary, timestamp }`
 - `dispatcher.failed`: `{ callId?, requestId?, purpose?, tool?, operation, message, timestamp }`
 - `communication.set` (`user-data.call`, `interaction.page.call`, `side-panel.call`)
 

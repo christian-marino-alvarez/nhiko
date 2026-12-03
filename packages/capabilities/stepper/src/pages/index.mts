@@ -359,6 +359,39 @@ export class Stepper extends Capability<StepperBody> {
     }
   }
 
+  private createAndInsertStepperElement(
+    parent: HTMLElement,
+    steps: StepDefinition[],
+    afterElementId?: string,
+  ): void {
+    const container = document.createElement('div');
+    container.id = STEPPER_CONTAINER_ID;
+    container.className = 'md3-stepper';
+    const html = steps
+      .map((step, idx) => {
+        const item = `
+          <div class="md3-step-item" id="md3-step-item-${step.index}">
+            <div class="md3-step-circle" id="md3-step-circle-${step.index}">${step.index}</div>
+            <span class="md3-step-label" id="md3-step-label-${step.index}">${step.label}</span>
+          </div>
+        `;
+        const line =
+          idx < steps.length - 1
+            ? `<div class="md3-step-line" id="md3-step-line-${step.index}"></div>`
+            : '';
+        return `${item}${line}`;
+      })
+      .join('');
+    container.innerHTML = html;
+
+    const afterEl = afterElementId ? document.getElementById(afterElementId) : null;
+    if (afterEl && afterEl.nextSibling) {
+      parent.insertBefore(container, afterEl.nextSibling);
+    } else {
+      parent.appendChild(container);
+    }
+  }
+
   private mountDom(
     containerId?: string,
     afterElementId?: string,
@@ -366,50 +399,35 @@ export class Stepper extends Capability<StepperBody> {
     activeStep: number = 1,
     allCompleted: boolean = false
   ): void {
-    if (typeof document !== 'undefined') {
-      const parent = containerId ? document.getElementById(containerId) : document.body;
-      if (parent) {
-        let container = document.getElementById(STEPPER_CONTAINER_ID);
-        if (!container) {
-          container = document.createElement('div');
-          container.id = STEPPER_CONTAINER_ID;
-          container.className = 'md3-stepper';
+    const parent =
+      typeof document !== 'undefined'
+        ? containerId
+          ? document.getElementById(containerId)
+          : document.body
+        : null;
+    if (parent) {
+      this.ensureStepperElementMounted(parent, steps, afterElementId);
+      const resolvedSteps = steps.map((s) => ({
+        ...s,
+        state: (allCompleted || s.index < activeStep
+          ? 'completed'
+          : s.index === activeStep
+            ? s.state === 'loading'
+              ? 'loading'
+              : 'active'
+            : 'pending') as StepState,
+      }));
+      this.renderStepStatesInDom(resolvedSteps);
+    }
+  }
 
-          let html = '';
-          steps.forEach((step, idx) => {
-            html += `
-          <div class="md3-step-item" id="md3-step-item-${step.index}">
-            <div class="md3-step-circle" id="md3-step-circle-${step.index}">${step.index}</div>
-            <span class="md3-step-label" id="md3-step-label-${step.index}">${step.label}</span>
-          </div>
-        `;
-            if (idx < steps.length - 1) {
-              html += `<div class="md3-step-line" id="md3-step-line-${step.index}"></div>`;
-            }
-          });
-          container.innerHTML = html;
-
-          const afterEl = afterElementId ? document.getElementById(afterElementId) : null;
-          if (afterEl && afterEl.nextSibling) {
-            parent.insertBefore(container, afterEl.nextSibling);
-          } else {
-            parent.appendChild(container);
-          }
-        }
-
-        const resolvedSteps = steps.map((s) => ({
-          ...s,
-          state: (allCompleted || s.index < activeStep
-            ? 'completed'
-            : s.index === activeStep
-              ? s.state === 'loading'
-                ? 'loading'
-                : 'active'
-              : 'pending') as StepState,
-        }));
-
-        this.renderStepStatesInDom(resolvedSteps);
-      }
+  private ensureStepperElementMounted(
+    parent: HTMLElement,
+    steps: StepDefinition[],
+    afterElementId?: string,
+  ): void {
+    if (!document.getElementById(STEPPER_CONTAINER_ID)) {
+      this.createAndInsertStepperElement(parent, steps, afterElementId);
     }
   }
 

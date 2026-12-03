@@ -12,13 +12,14 @@ import { InteractionPage } from '../base.mjs';
 import {
   DEFAULT_INTERACTION_PAGE_BODY,
   ENGINE_INTERACTION_PAGE_CAPABILITY_ID,
+  INTERACTION_PAGE_MAP_COALESCE_MS,
+  INTERACTION_PAGE_MAP_DEDUPE_WINDOW_MS,
   INTERACTION_PAGE_MAPS_STORAGE_KEY,
-  INTERACTION_PAGE_PHOTO_PATH_SUFFIX_PATTERN,
+  INTERACTION_PAGE_POST_ACTION_REFRESH_MS,
   INTERACTION_PAGE_SCREENSHOT_DOWNSCALE_QUALITY,
   INTERACTION_PAGE_SCREENSHOT_MAX_DIMENSION,
   INTERACTION_PAGE_SCREENSHOT_MIN_INTERVAL_MS,
   INTERACTION_PAGE_SCREENSHOT_QUALITY,
-  INTERACTION_PAGE_SERP_URL_PATTERN,
   INTERACTION_PAGE_STORAGE_EVENTS,
   INTERACTION_PAGE_TAB_ACTIVATION_DEBOUNCE_MS,
   INTERACTION_PAGE_TOOL_TO_SIGNAL,
@@ -39,6 +40,11 @@ import {
   pageSelectDropdownScript,
 } from '../page-scripts.mjs';
 import {
+  buildInteractionPageToolsCatalog,
+  parseInteractionPageCall,
+  summarizeInteractionPageResultPayload,
+} from '../helpers.mjs';
+import {
   clickPayloadSchema,
   fillFieldPayloadSchema,
   fillFormPayloadSchema,
@@ -47,11 +53,9 @@ import {
   listLinksPayloadSchema,
   listMenuItemsPayloadSchema,
   listenEventPayloadSchema,
-  parseInteractionPageCall,
   readTextPayloadSchema,
   scrollPayloadSchema,
   selectDropdownPayloadSchema,
-  summarizeInteractionPageResultPayload,
 } from '../schema.mjs';
 import type {
   ClickedResult,
@@ -79,8 +83,9 @@ interface InteractionPageTabListeners {
   ) => void;
   onActivated: (activeInfo: { tabId: number }) => void;
   activationTimer: ReturnType<typeof setTimeout> | null;
+  mapRefreshTimer: ReturnType<typeof setTimeout> | null;
   lastScreenshotAt: number;
-  lastScreenshotCanonicalUrl: string;
+  lastScreenshotViewportKey: string;
 }
 
 const interactionPageListeners = new WeakMap<
@@ -128,14 +133,46 @@ export class EngineInteractionPage extends InteractionPage {
   private detachTabListeners(): void {
     const existing = interactionPageListeners.get(this);
     if (existing) {
-      if (existing.activationTimer !== null) {
-        clearTimeout(existing.activationTimer);
-      }
-      if (typeof chrome !== 'undefined') {
-        chrome.tabs?.onUpdated?.removeListener(existing.onUpdated);
-        chrome.tabs?.onActivated?.removeListener(existing.onActivated);
-      }
+      this.clearListenerTimersAndCallbacks(existing);
       interactionPageListeners.delete(this);
+    }
+  }
+
+  private clearListenerTimersAndCallbacks(
+    existing: NonNullable<ReturnType<typeof interactionPageListeners.get>>,
+  ): void {
+    if (existing.activationTimer !== null) {
+      clearTimeout(existing.activationTimer);
+    }
+    if (existing.mapRefreshTimer !== null) {
+      clearTimeout(existing.mapRefreshTimer);
+    }
+    if (typeof chrome !== 'undefined') {
+      chrome.tabs?.onUpdated?.removeListener(existing.onUpdated);
+      chrome.tabs?.onActivated?.removeListener(existing.onActivated);
+    }
+  }
+
+  private schedulePageMapRefresh(
+    tabId: number,
+    tabUrlKey?: string,
+    delayMs: number = INTERACTION_PAGE_MAP_COALESCE_MS,
+    forceScreenshot: boolean = false,
+  ): void {
+    const entry = interactionPageListeners.get(this);
+    if (entry?.mapRefreshTimer !== null && entry?.mapRefreshTimer !== undefined) {
+      clearTimeout(entry.mapRefreshTimer);
+      entry.mapRefreshTimer = null;
+    }
+    const timer = setTimeout(() => {
+      const currentEntry = interactionPageListeners.get(this);
+      if (currentEntry) {
+        currentEntry.mapRefreshTimer = null;
+      }
+      void this.refreshPageMapForTab(tabId, tabUrlKey, forceScreenshot);
+    }, delayMs);
+    if (entry) {
+      entry.mapRefreshTimer = timer;
     }
   }
 
@@ -158,7 +195,7 @@ export class EngineInteractionPage extends InteractionPage {
         ) {
           const key = `${tabId}|${tab.url}|${tab.title ?? ''}`;
           if (key !== this.body?.lastMappedTabUrlKey) {
-            void this.refreshPageMapForTab(tabId, key);
+            this.schedulePageMapRefresh(tabId, key, INTERACTION_PAGE_MAP_COALESCE_MS);
           }
         }
       };
@@ -203,8 +240,13 @@ export class EngineInteractionPage extends InteractionPage {
         onUpdated,
         onActivated,
         activationTimer: null,
+        mapRefreshTimer: null,
         lastScreenshotAt: 0,
-        lastScreenshotCanonicalUrl: '',
+        lastScreenshotViewportKey: '',
+      });
+
+      this.updateDisposition({
+        toolsPublishEventId: (this.body?.toolsPublishEventId ?? 0) + 1,
       });
 
       queueMicrotask(() => {
@@ -274,24 +316,6 @@ export class EngineInteractionPage extends InteractionPage {
     }
   }
 
-  private canonicalizeScreenshotUrl(rawUrl: string): string {
-    const trimmed = rawUrl.trim();
-    let canonical = trimmed;
-    try {
-      const parsed = new URL(trimmed);
-      const cleanedPath = parsed.pathname
-        .replace(INTERACTION_PAGE_PHOTO_PATH_SUFFIX_PATTERN, '')
-        .replace(/\/+$/, '');
-      canonical = `${parsed.origin}${cleanedPath || '/'}${parsed.search}`;
-    } catch {
-      canonical = trimmed
-        .split('#')[0]
-        .replace(INTERACTION_PAGE_PHOTO_PATH_SUFFIX_PATTERN, '')
-        .replace(/\/+$/, '');
-    }
-    return canonical;
-  }
-
   private encodeBytesToBase64(bytes: Uint8Array): string {
     const chunkSize = 0x8000;
     const chunks: string[] = [];
@@ -301,163 +325,236 @@ export class EngineInteractionPage extends InteractionPage {
     return btoa(chunks.join(''));
   }
 
+  private async resizeBitmapToJpeg(bitmap: ImageBitmap): Promise<string | null> {
+    let resized: string | null = null;
+    const maxSide = Math.max(bitmap.width, bitmap.height);
+    const scale = maxSide > INTERACTION_PAGE_SCREENSHOT_MAX_DIMENSION
+      ? INTERACTION_PAGE_SCREENSHOT_MAX_DIMENSION / maxSide
+      : 0;
+    const targetWidth = scale > 0 ? Math.max(1, Math.round(bitmap.width * scale)) : 0;
+    const targetHeight = scale > 0 ? Math.max(1, Math.round(bitmap.height * scale)) : 0;
+    const ctx = scale > 0
+      ? new OffscreenCanvas(targetWidth, targetHeight).getContext('2d')
+      : null;
+
+    if (ctx && targetWidth > 0 && targetHeight > 0) {
+      ctx.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
+      const resizedBlob = await ctx.canvas.convertToBlob({
+        type: 'image/jpeg',
+        quality: INTERACTION_PAGE_SCREENSHOT_DOWNSCALE_QUALITY,
+      });
+      const resizedBytes = new Uint8Array(await resizedBlob.arrayBuffer());
+      resized = `data:image/jpeg;base64,${this.encodeBytesToBase64(resizedBytes)}`;
+    }
+    return resized;
+  }
+
   private async downscaleScreenshotDataUrl(rawDataUrl: string): Promise<string> {
     let result = rawDataUrl;
     const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(rawDataUrl.trim());
-
-    if (
-      match &&
-      match[1] &&
-      match[2] &&
+    const canDownscale =
+      Boolean(match?.[1] && match?.[2]) &&
       typeof createImageBitmap === 'function' &&
       typeof OffscreenCanvas !== 'undefined' &&
       typeof atob === 'function' &&
-      typeof btoa === 'function'
-    ) {
-      try {
-        const binary = atob(match[2]);
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i += 1) {
-          bytes[i] = binary.charCodeAt(i);
-        }
-        const blob = new Blob([bytes], { type: match[1] });
-        const bitmap = await createImageBitmap(blob);
-        try {
-          const maxSide = Math.max(bitmap.width, bitmap.height);
-          if (maxSide > INTERACTION_PAGE_SCREENSHOT_MAX_DIMENSION) {
-            const scale = INTERACTION_PAGE_SCREENSHOT_MAX_DIMENSION / maxSide;
-            const targetWidth = Math.max(1, Math.round(bitmap.width * scale));
-            const targetHeight = Math.max(1, Math.round(bitmap.height * scale));
-            const canvas = new OffscreenCanvas(targetWidth, targetHeight);
-            const ctx = canvas.getContext('2d');
-            if (ctx) {
-              ctx.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
-              const resizedBlob = await canvas.convertToBlob({
-                type: 'image/jpeg',
-                quality: INTERACTION_PAGE_SCREENSHOT_DOWNSCALE_QUALITY,
-              });
-              const resizedBytes = new Uint8Array(await resizedBlob.arrayBuffer());
-              result = `data:image/jpeg;base64,${this.encodeBytesToBase64(resizedBytes)}`;
-            }
-          }
-        } finally {
-          bitmap.close();
-        }
-      } catch {
-        result = rawDataUrl;
-      }
+      typeof btoa === 'function';
+
+    if (canDownscale && match?.[1] && match?.[2]) {
+      result = await this.decodeAndResizeBase64Image(match[1], match[2], rawDataUrl);
     }
 
     return result;
   }
 
-  private async captureTabScreenshotIfEligible(
+  private async decodeAndResizeBase64Image(
+    mimeType: string,
+    base64Body: string,
+    fallbackDataUrl: string,
+  ): Promise<string> {
+    let result = fallbackDataUrl;
+    try {
+      const binary = atob(base64Body);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], { type: mimeType });
+      const bitmap = await createImageBitmap(blob);
+      try {
+        result = (await this.resizeBitmapToJpeg(bitmap)) ?? fallbackDataUrl;
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      result = fallbackDataUrl;
+    }
+    return result;
+  }
+
+  private async captureActiveTabDataUrl(
     tabId: number,
+    viewportKey: string,
     url: string,
   ): Promise<string | undefined> {
     let dataUrl: string | undefined;
-    const isEligibleUrl =
-      /^https?:\/\//i.test(url) && !INTERACTION_PAGE_SERP_URL_PATTERN.test(url);
-
-    if (
-      isEligibleUrl &&
-      typeof chrome !== 'undefined' &&
-      typeof chrome.tabs?.captureVisibleTab === 'function' &&
-      typeof chrome.tabs?.get === 'function'
-    ) {
-      const state = interactionPageListeners.get(this);
-      const canonicalUrl = this.canonicalizeScreenshotUrl(url);
-      const now = Date.now();
-      const withinThrottle =
-        Boolean(state?.lastScreenshotAt) &&
-        now - (state?.lastScreenshotAt ?? 0) < INTERACTION_PAGE_SCREENSHOT_MIN_INTERVAL_MS;
-      const sameCanonicalPage =
-        Boolean(state?.lastScreenshotCanonicalUrl) &&
-        state?.lastScreenshotCanonicalUrl === canonicalUrl;
-
-      if (!withinThrottle && !sameCanonicalPage) {
-        try {
-          const tab = await chrome.tabs.get(tabId);
-          if (tab?.active && typeof tab.windowId === 'number' && tab.windowId > 0) {
-            const captured = await chrome.tabs.captureVisibleTab(tab.windowId, {
-              format: 'jpeg',
-              quality: INTERACTION_PAGE_SCREENSHOT_QUALITY,
-            });
-            if (typeof captured === 'string' && captured.startsWith('data:image/')) {
-              const optimized = await this.downscaleScreenshotDataUrl(captured);
-              dataUrl = optimized;
-              if (state) {
-                state.lastScreenshotAt = Date.now();
-                state.lastScreenshotCanonicalUrl = canonicalUrl;
-              }
-              console.info(
-                `[EngineInteractionPage] 📸 Attached live tab screenshot (${Math.round(optimized.length / 1024)} KB, raw ${Math.round(captured.length / 1024)} KB) for ${url}`,
-              );
-            }
-          }
-        } catch {
-          dataUrl = undefined;
-        }
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      const canCapture = Boolean(tab?.active && typeof tab.windowId === 'number' && tab.windowId > 0);
+      const captured = canCapture
+        ? await chrome.tabs.captureVisibleTab(tab.windowId, {
+            format: 'jpeg',
+            quality: INTERACTION_PAGE_SCREENSHOT_QUALITY,
+          })
+        : '';
+      if (typeof captured === 'string' && captured.startsWith('data:image/')) {
+        dataUrl = await this.finalizeCapturedScreenshot(captured, viewportKey, url);
       }
+    } catch {
+      dataUrl = undefined;
     }
-
     return dataUrl;
   }
 
-  private async refreshPageMapForTab(tabId: number, tabUrlKey?: string): Promise<void> {
+  private async finalizeCapturedScreenshot(
+    captured: string,
+    viewportKey: string,
+    url: string,
+  ): Promise<string> {
+    const optimized = await this.downscaleScreenshotDataUrl(captured);
+    const state = interactionPageListeners.get(this);
+    if (state) {
+      state.lastScreenshotAt = Date.now();
+      state.lastScreenshotViewportKey = viewportKey;
+    }
+    console.info(
+      `[EngineInteractionPage] 📸 Attached live tab screenshot (${Math.round(optimized.length / 1024)} KB, raw ${Math.round(captured.length / 1024)} KB) for ${url}`,
+    );
+    return optimized;
+  }
+
+  private async captureTabScreenshotIfEligible(
+    tabId: number,
+    url: string,
+    scrollY: number,
+    forceRefresh: boolean = false,
+  ): Promise<string | undefined> {
+    const canUseApi = Boolean(
+      /^https?:\/\//i.test(url) &&
+        typeof chrome !== 'undefined' &&
+        typeof chrome.tabs?.captureVisibleTab === 'function' &&
+        typeof chrome.tabs?.get === 'function',
+    );
+    const state = interactionPageListeners.get(this);
+    const viewportKey = `${tabId}|${url}|${Math.round(scrollY / 150)}`;
+    const now = Date.now();
+    const withinThrottle =
+      Boolean(state?.lastScreenshotAt) &&
+      now - (state?.lastScreenshotAt ?? 0) < INTERACTION_PAGE_SCREENSHOT_MIN_INTERVAL_MS;
+    const sameViewportState =
+      Boolean(state?.lastScreenshotViewportKey) &&
+      state?.lastScreenshotViewportKey === viewportKey;
+    const shouldCapture = canUseApi && !withinThrottle && (forceRefresh || !sameViewportState);
+
+    return shouldCapture
+      ? await this.captureActiveTabDataUrl(tabId, viewportKey, url)
+      : undefined;
+  }
+
+  private async refreshPageMapForTab(
+    tabId: number,
+    tabUrlKey?: string,
+    forceScreenshot: boolean = false,
+  ): Promise<void> {
+    const nowBefore = Date.now();
+    const isDuplicateBefore =
+      !forceScreenshot &&
+      Boolean(tabUrlKey) &&
+      tabUrlKey === this.body?.lastMappedTabUrlKey &&
+      nowBefore - (this.body?.lastMappedAt ?? 0) < INTERACTION_PAGE_MAP_DEDUPE_WINDOW_MS;
+
+    if (!isDuplicateBefore) {
+      await this.extractAndPublishPageMap(tabId, tabUrlKey, forceScreenshot);
+    }
+  }
+
+  private async extractAndPublishPageMap(
+    tabId: number,
+    tabUrlKey: string | undefined,
+    forceScreenshot: boolean,
+  ): Promise<void> {
     try {
       const raw = await this.runPageScript(tabId, extractPageMapScript, undefined);
-      const screenshotDataUrl = await this.captureTabScreenshotIfEligible(tabId, raw.url);
-      const mapPayload: PageMap = {
-        ...raw,
-        tabId,
-        ...(screenshotDataUrl ? { screenshotDataUrl } : {}),
-      };
-      await this.persistPageMapByUrl(mapPayload);
-      console.info('[EngineInteractionPage] 🗺️ Extracted PageMap:', mapPayload.url, mapPayload.title);
-      this.updateDisposition({
-        pendingPageMap: mapPayload,
-        pageMapEventId: (this.body?.pageMapEventId ?? 0) + 1,
-        ...(tabUrlKey ? { lastMappedTabUrlKey: tabUrlKey } : {}),
-      });
+      const nowAfter = Date.now();
+      const effectiveKey = tabUrlKey ?? `${tabId}|${raw.url}|${raw.title ?? ''}`;
+      const isDuplicateAfter =
+        !forceScreenshot &&
+        effectiveKey === this.body?.lastMappedTabUrlKey &&
+        nowAfter - (this.body?.lastMappedAt ?? 0) < INTERACTION_PAGE_MAP_DEDUPE_WINDOW_MS;
+
+      if (!isDuplicateAfter) {
+        const screenshotDataUrl = await this.captureTabScreenshotIfEligible(
+          tabId,
+          raw.url,
+          raw.viewport.scrollY,
+          forceScreenshot,
+        );
+        const mapPayload: PageMap = {
+          ...raw,
+          tabId,
+          ...(screenshotDataUrl ? { screenshotDataUrl } : {}),
+        };
+        await this.persistPageMapByUrl(mapPayload);
+        console.info('[EngineInteractionPage] 🗺️ Extracted PageMap:', mapPayload.url, mapPayload.title);
+        this.updateDisposition({
+          pendingPageMap: mapPayload,
+          pageMapEventId: (this.body?.pageMapEventId ?? 0) + 1,
+          lastMappedTabUrlKey: effectiveKey,
+          lastMappedAt: Date.now(),
+        });
+      }
     } catch (error) {
       console.warn('[EngineInteractionPage] ⚠️ Failed to refresh PageMap for tab:', tabId, error);
     }
   }
 
   private async resolveTargetTabId(explicitTabId?: number): Promise<number | null> {
-    let targetTabId: number | null = null;
     const isHttpUrl = (url?: string): boolean => Boolean(url && /^https?:\/\//i.test(url));
+    const explicitResolved =
+      typeof explicitTabId === 'number' && explicitTabId > 0
+        ? await this.resolveExplicitHttpTabId(explicitTabId, isHttpUrl)
+        : null;
+    const targetTabId = explicitResolved ?? (await this.resolveFallbackActiveHttpTabId(isHttpUrl));
+    return targetTabId;
+  }
 
-    if (typeof explicitTabId === 'number' && explicitTabId > 0) {
-      try {
-        const tab = await chrome.tabs.get(explicitTabId);
-        if (tab?.id && isHttpUrl(tab.url)) {
-          targetTabId = tab.id;
-        }
-      } catch {
-        targetTabId = null;
-      }
+  private async resolveExplicitHttpTabId(
+    explicitTabId: number,
+    isHttpUrl: (url?: string) => boolean,
+  ): Promise<number | null> {
+    let targetTabId: number | null = null;
+    try {
+      const tab = await chrome.tabs.get(explicitTabId);
+      targetTabId = tab?.id && isHttpUrl(tab.url) ? tab.id : null;
+    } catch {
+      targetTabId = null;
     }
+    return targetTabId;
+  }
 
-    if (targetTabId === null) {
-      const activeTabs = await chrome.tabs.query({ active: true, currentWindow: true });
-      const activeHttp = activeTabs.find((tab) => tab.id && isHttpUrl(tab.url));
-      if (activeHttp?.id) {
-        targetTabId = activeHttp.id;
-      } else {
-        const allActive = await chrome.tabs.query({ active: true });
-        const anyActiveHttp = allActive.find((tab) => tab.id && isHttpUrl(tab.url));
-        if (anyActiveHttp?.id) {
-          targetTabId = anyActiveHttp.id;
-        } else {
-          const allTabs = await chrome.tabs.query({});
-          const fallbackHttp = allTabs.find((tab) => tab.id && isHttpUrl(tab.url));
-          targetTabId = fallbackHttp?.id ?? null;
-        }
-      }
+  private async resolveFallbackActiveHttpTabId(
+    isHttpUrl: (url?: string) => boolean,
+  ): Promise<number | null> {
+    const activeTabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    const activeHttp = activeTabs.find((tab) => tab.id && isHttpUrl(tab.url));
+    let targetTabId: number | null = activeHttp?.id ?? null;
+
+    if (!targetTabId) {
+      const allActive = await chrome.tabs.query({ active: true });
+      const anyActiveHttp = allActive.find((tab) => tab.id && isHttpUrl(tab.url));
+      const allTabs = anyActiveHttp?.id ? [] : await chrome.tabs.query({});
+      const fallbackHttp = allTabs.find((tab) => tab.id && isHttpUrl(tab.url));
+      targetTabId = anyActiveHttp?.id ?? fallbackHttp?.id ?? null;
     }
-
     return targetTabId;
   }
 
@@ -571,602 +668,451 @@ export class EngineInteractionPage extends InteractionPage {
     }
   }
 
-  protected override async onClick(signal: Signal): Promise<void> {
-    const parsed = clickPayloadSchema.safeParse(signal?.value ?? {});
-    let patch: Partial<InteractionPageBody>;
-
-    if (!parsed.success) {
-      patch = this.buildErrorPatch('page_click', parsed.error.message);
-    } else {
-      const input = parsed.data;
-      try {
-        const tabId = await this.resolveTargetTabId(input.tabId);
-        if (!tabId) {
-          patch = this.buildErrorPatch('page_click', 'No active http(s) web tab found', input.callId);
-        } else {
-          const raw = await this.runPageScript(tabId, pageClickScript, {
-            selector: input.selector ?? '',
-            text: input.text ?? '',
-            role: input.role ?? '',
-            index: input.index ?? 0,
-          });
-          const outcome: ClickedResult = {
-            ...raw,
-            ...(input.callId ? { callId: input.callId } : {}),
-            tabId,
-          };
-          patch = {
-            ...this.buildUnifiedResultPatch(
-              'page_click',
-              outcome.clicked,
-              outcome as unknown as Record<string, unknown>,
-              input.callId,
-              tabId,
-            ),
-            pendingClicked: outcome,
-            clickedEventId: (this.body?.clickedEventId ?? 0) + 1,
-            pendingPostActionMapTabId: tabId,
-            postActionMapEventId: (this.body?.postActionMapEventId ?? 0) + 1,
-          };
-        }
-      } catch (error) {
-        patch = this.buildErrorPatch(
-          'page_click',
-          error instanceof Error ? error.message : String(error),
-          input.callId,
-          input.tabId,
-        );
-      }
-    }
+  private async executePageActionSignal<
+    TInput extends { tabId?: number; callId?: string },
+    TRaw,
+  >(
+    action: InteractionPageToolName,
+    signal: Signal,
+    schema: {
+      safeParse: (
+        value: unknown,
+      ) => { success: true; data: TInput } | { success: false; error: { message: string } };
+    },
+    run: (tabId: number, input: TInput) => Promise<TRaw>,
+    buildSuccessPatch: (raw: TRaw, input: TInput, tabId: number) => Partial<InteractionPageBody>,
+  ): Promise<void> {
+    const parsed = schema.safeParse(signal?.value ?? {});
+    const patch = parsed.success
+      ? await this.runPageActionOnResolvedTab(action, parsed.data, run, buildSuccessPatch)
+      : this.buildErrorPatch(action, parsed.error.message);
 
     this.updateDisposition(patch);
   }
 
+  private async runPageActionOnResolvedTab<
+    TInput extends { tabId?: number; callId?: string },
+    TRaw,
+  >(
+    action: InteractionPageToolName,
+    input: TInput,
+    run: (tabId: number, input: TInput) => Promise<TRaw>,
+    buildSuccessPatch: (raw: TRaw, input: TInput, tabId: number) => Partial<InteractionPageBody>,
+  ): Promise<Partial<InteractionPageBody>> {
+    let patch: Partial<InteractionPageBody>;
+    try {
+      const tabId = await this.resolveTargetTabId(input.tabId);
+      patch = tabId
+        ? buildSuccessPatch(await run(tabId, input), input, tabId)
+        : this.buildErrorPatch(action, 'No active http(s) web tab found', input.callId);
+    } catch (error) {
+      patch = this.buildErrorPatch(
+        action,
+        error instanceof Error ? error.message : String(error),
+        input.callId,
+        input.tabId,
+      );
+    }
+    return patch;
+  }
+
+  protected override async onClick(signal: Signal): Promise<void> {
+    await this.executePageActionSignal(
+      'page_click',
+      signal,
+      clickPayloadSchema,
+      (tabId, input) =>
+        this.runPageScript(tabId, pageClickScript, {
+          selector: input.selector ?? '',
+          text: input.text ?? '',
+          role: input.role ?? '',
+          index: input.index ?? 0,
+        }),
+      (raw, input, tabId) => {
+        const outcome: ClickedResult = {
+          ...raw,
+          ...(input.callId ? { callId: input.callId } : {}),
+          tabId,
+        };
+        const shouldRefreshPostClick = outcome.clicked && !outcome.triggersNavigation;
+        return {
+          ...this.buildUnifiedResultPatch(
+            'page_click',
+            outcome.clicked,
+            outcome as unknown as Record<string, unknown>,
+            input.callId,
+            tabId,
+          ),
+          pendingClicked: outcome,
+          clickedEventId: (this.body?.clickedEventId ?? 0) + 1,
+          ...(shouldRefreshPostClick
+            ? {
+                pendingPostActionMapTabId: tabId,
+                postActionMapEventId: (this.body?.postActionMapEventId ?? 0) + 1,
+              }
+            : {}),
+        };
+      },
+    );
+  }
 
   protected override async onScroll(signal: Signal): Promise<void> {
-    const parsed = scrollPayloadSchema.safeParse(signal?.value ?? {});
-    let patch: Partial<InteractionPageBody>;
-
-    if (!parsed.success) {
-      patch = this.buildErrorPatch('page_scroll', parsed.error.message);
-    } else {
-      const input = parsed.data;
-      try {
-        const tabId = await this.resolveTargetTabId(input.tabId);
-        if (!tabId) {
-          patch = this.buildErrorPatch('page_scroll', 'No active http(s) web tab found', input.callId);
-        } else {
-          const raw = await this.runPageScript(tabId, pageScrollScript, {
-            direction: input.direction,
-            amount: input.amount,
-            selector: input.selector ?? '',
-            behavior: input.behavior,
-          });
-          const outcome: ScrolledResult = {
-            ...raw,
-            ...(input.callId ? { callId: input.callId } : {}),
+    await this.executePageActionSignal(
+      'page_scroll',
+      signal,
+      scrollPayloadSchema,
+      (tabId, input) =>
+        this.runPageScript(tabId, pageScrollScript, {
+          direction: input.direction,
+          amount: input.amount,
+          selector: input.selector ?? '',
+          behavior: input.behavior,
+        }),
+      (raw, input, tabId) => {
+        const outcome: ScrolledResult = {
+          ...raw,
+          ...(input.callId ? { callId: input.callId } : {}),
+          tabId,
+        };
+        return {
+          ...this.buildUnifiedResultPatch(
+            'page_scroll',
+            outcome.scrolled,
+            outcome as unknown as Record<string, unknown>,
+            input.callId,
             tabId,
-          };
-          patch = {
-            ...this.buildUnifiedResultPatch(
-              'page_scroll',
-              outcome.scrolled,
-              outcome as unknown as Record<string, unknown>,
-              input.callId,
-              tabId,
-            ),
-            pendingScrolled: outcome,
-            scrolledEventId: (this.body?.scrolledEventId ?? 0) + 1,
-            pendingPostActionMapTabId: tabId,
-            postActionMapEventId: (this.body?.postActionMapEventId ?? 0) + 1,
-          };
-        }
-      } catch (error) {
-        patch = this.buildErrorPatch(
-          'page_scroll',
-          error instanceof Error ? error.message : String(error),
-          input.callId,
-          input.tabId,
-        );
-      }
-    }
-
-    this.updateDisposition(patch);
+          ),
+          pendingScrolled: outcome,
+          scrolledEventId: (this.body?.scrolledEventId ?? 0) + 1,
+          pendingPostActionMapTabId: tabId,
+          postActionMapEventId: (this.body?.postActionMapEventId ?? 0) + 1,
+        };
+      },
+    );
   }
-
 
   protected override async onListenEvent(signal: Signal): Promise<void> {
-    const parsed = listenEventPayloadSchema.safeParse(signal?.value ?? {});
-    let patch: Partial<InteractionPageBody>;
-
-    if (!parsed.success) {
-      patch = this.buildErrorPatch('page_listen_event', parsed.error.message);
-    } else {
-      const input = parsed.data;
-      try {
-        const tabId = await this.resolveTargetTabId(input.tabId);
-        if (!tabId) {
-          patch = this.buildErrorPatch(
+    await this.executePageActionSignal(
+      'page_listen_event',
+      signal,
+      listenEventPayloadSchema,
+      (tabId, input) =>
+        this.runPageScript(tabId, pageListenEventScript, {
+          eventName: input.eventName,
+          selector: input.selector ?? '',
+          timeoutMs: input.timeoutMs,
+        }),
+      (raw, input, tabId) => {
+        const outcome: EventCapturedResult = {
+          ...raw,
+          ...(input.callId ? { callId: input.callId } : {}),
+          tabId,
+        };
+        return {
+          ...this.buildUnifiedResultPatch(
             'page_listen_event',
-            'No active http(s) web tab found',
+            outcome.fired,
+            outcome as unknown as Record<string, unknown>,
             input.callId,
-          );
-        } else {
-          const raw = await this.runPageScript(tabId, pageListenEventScript, {
-            eventName: input.eventName,
-            selector: input.selector ?? '',
-            timeoutMs: input.timeoutMs,
-          });
-          const outcome: EventCapturedResult = {
-            ...raw,
-            ...(input.callId ? { callId: input.callId } : {}),
             tabId,
-          };
-          patch = {
-            ...this.buildUnifiedResultPatch(
-              'page_listen_event',
-              outcome.fired,
-              outcome as unknown as Record<string, unknown>,
-              input.callId,
-              tabId,
-            ),
-            pendingEventCaptured: outcome,
-            eventCapturedEventId: (this.body?.eventCapturedEventId ?? 0) + 1,
-          };
-        }
-      } catch (error) {
-        patch = this.buildErrorPatch(
-          'page_listen_event',
-          error instanceof Error ? error.message : String(error),
-          input.callId,
-          input.tabId,
-        );
-      }
-    }
-
-    this.updateDisposition(patch);
+          ),
+          pendingEventCaptured: outcome,
+          eventCapturedEventId: (this.body?.eventCapturedEventId ?? 0) + 1,
+        };
+      },
+    );
   }
-
 
   protected override async onSelectDropdown(signal: Signal): Promise<void> {
-    const parsed = selectDropdownPayloadSchema.safeParse(signal?.value ?? {});
-    let patch: Partial<InteractionPageBody>;
-
-    if (!parsed.success) {
-      patch = this.buildErrorPatch('page_select_dropdown', parsed.error.message);
-    } else {
-      const input = parsed.data;
-      try {
-        const tabId = await this.resolveTargetTabId(input.tabId);
-        if (!tabId) {
-          patch = this.buildErrorPatch(
+    await this.executePageActionSignal(
+      'page_select_dropdown',
+      signal,
+      selectDropdownPayloadSchema,
+      (tabId, input) =>
+        this.runPageScript(tabId, pageSelectDropdownScript, {
+          selector: input.selector ?? '',
+          label: input.label ?? '',
+          value: input.value ?? '',
+          optionText: input.optionText ?? '',
+          optionIndex: input.optionIndex ?? -1,
+        }),
+      (raw, input, tabId) => {
+        const outcome: DropdownSelectedResult = {
+          ...raw,
+          ...(input.callId ? { callId: input.callId } : {}),
+          tabId,
+        };
+        return {
+          ...this.buildUnifiedResultPatch(
             'page_select_dropdown',
-            'No active http(s) web tab found',
+            outcome.selected,
+            outcome as unknown as Record<string, unknown>,
             input.callId,
-          );
-        } else {
-          const raw = await this.runPageScript(tabId, pageSelectDropdownScript, {
-            selector: input.selector ?? '',
-            label: input.label ?? '',
-            value: input.value ?? '',
-            optionText: input.optionText ?? '',
-            optionIndex: input.optionIndex ?? -1,
-          });
-          const outcome: DropdownSelectedResult = {
-            ...raw,
-            ...(input.callId ? { callId: input.callId } : {}),
             tabId,
-          };
-          patch = {
-            ...this.buildUnifiedResultPatch(
-              'page_select_dropdown',
-              outcome.selected,
-              outcome as unknown as Record<string, unknown>,
-              input.callId,
-              tabId,
-            ),
-            pendingDropdownSelected: outcome,
-            dropdownSelectedEventId: (this.body?.dropdownSelectedEventId ?? 0) + 1,
-            pendingPostActionMapTabId: tabId,
-            postActionMapEventId: (this.body?.postActionMapEventId ?? 0) + 1,
-          };
-        }
-      } catch (error) {
-        patch = this.buildErrorPatch(
-          'page_select_dropdown',
-          error instanceof Error ? error.message : String(error),
-          input.callId,
-          input.tabId,
-        );
-      }
-    }
-
-    this.updateDisposition(patch);
+          ),
+          pendingDropdownSelected: outcome,
+          dropdownSelectedEventId: (this.body?.dropdownSelectedEventId ?? 0) + 1,
+          pendingPostActionMapTabId: tabId,
+          postActionMapEventId: (this.body?.postActionMapEventId ?? 0) + 1,
+        };
+      },
+    );
   }
-
 
   protected override async onReadText(signal: Signal): Promise<void> {
-    const parsed = readTextPayloadSchema.safeParse(signal?.value ?? {});
-    let patch: Partial<InteractionPageBody>;
-
-    if (!parsed.success) {
-      patch = this.buildErrorPatch('page_read_text', parsed.error.message);
-    } else {
-      const input = parsed.data;
-      try {
-        const tabId = await this.resolveTargetTabId(input.tabId);
-        if (!tabId) {
-          patch = this.buildErrorPatch(
+    await this.executePageActionSignal(
+      'page_read_text',
+      signal,
+      readTextPayloadSchema,
+      (tabId, input) =>
+        this.runPageScript(tabId, pageReadTextScript, {
+          selector: input.selector ?? '',
+          maxLength: input.maxLength,
+        }),
+      (raw, input, tabId) => {
+        const outcome: TextReadResult = {
+          ...raw,
+          ...(input.callId ? { callId: input.callId } : {}),
+          tabId,
+        };
+        return {
+          ...this.buildUnifiedResultPatch(
             'page_read_text',
-            'No active http(s) web tab found',
+            true,
+            outcome as unknown as Record<string, unknown>,
             input.callId,
-          );
-        } else {
-          const raw = await this.runPageScript(tabId, pageReadTextScript, {
-            selector: input.selector ?? '',
-            maxLength: input.maxLength,
-          });
-          const outcome: TextReadResult = {
-            ...raw,
-            ...(input.callId ? { callId: input.callId } : {}),
             tabId,
-          };
-          patch = {
-            ...this.buildUnifiedResultPatch(
-              'page_read_text',
-              true,
-              outcome as unknown as Record<string, unknown>,
-              input.callId,
-              tabId,
-            ),
-            pendingTextRead: outcome,
-            textReadEventId: (this.body?.textReadEventId ?? 0) + 1,
-          };
-        }
-      } catch (error) {
-        patch = this.buildErrorPatch(
-          'page_read_text',
-          error instanceof Error ? error.message : String(error),
-          input.callId,
-          input.tabId,
-        );
-      }
-    }
-
-    this.updateDisposition(patch);
+          ),
+          pendingTextRead: outcome,
+          textReadEventId: (this.body?.textReadEventId ?? 0) + 1,
+        };
+      },
+    );
   }
-
 
   protected override async onListLinks(signal: Signal): Promise<void> {
-    const parsed = listLinksPayloadSchema.safeParse(signal?.value ?? {});
-    let patch: Partial<InteractionPageBody>;
-
-    if (!parsed.success) {
-      patch = this.buildErrorPatch('page_list_links', parsed.error.message);
-    } else {
-      const input = parsed.data;
-      try {
-        const tabId = await this.resolveTargetTabId(input.tabId);
-        if (!tabId) {
-          patch = this.buildErrorPatch(
+    await this.executePageActionSignal(
+      'page_list_links',
+      signal,
+      listLinksPayloadSchema,
+      (tabId, input) =>
+        this.runPageScript(tabId, pageListLinksScript, {
+          selector: input.selector ?? '',
+          filterText: input.filterText ?? '',
+          limit: input.limit,
+          includeHref: input.includeHref,
+        }),
+      (raw, input, tabId) => {
+        const outcome: LinksListedResult = {
+          ...raw,
+          ...(input.callId ? { callId: input.callId } : {}),
+          tabId,
+        };
+        return {
+          ...this.buildUnifiedResultPatch(
             'page_list_links',
-            'No active http(s) web tab found',
+            true,
+            outcome as unknown as Record<string, unknown>,
             input.callId,
-          );
-        } else {
-          const raw = await this.runPageScript(tabId, pageListLinksScript, {
-            selector: input.selector ?? '',
-            filterText: input.filterText ?? '',
-            limit: input.limit,
-            includeHref: input.includeHref,
-          });
-          const outcome: LinksListedResult = {
-            ...raw,
-            ...(input.callId ? { callId: input.callId } : {}),
             tabId,
-          };
-          patch = {
-            ...this.buildUnifiedResultPatch(
-              'page_list_links',
-              true,
-              outcome as unknown as Record<string, unknown>,
-              input.callId,
-              tabId,
-            ),
-            pendingLinksListed: outcome,
-            linksListedEventId: (this.body?.linksListedEventId ?? 0) + 1,
-          };
-        }
-      } catch (error) {
-        patch = this.buildErrorPatch(
-          'page_list_links',
-          error instanceof Error ? error.message : String(error),
-          input.callId,
-          input.tabId,
-        );
-      }
-    }
-
-    this.updateDisposition(patch);
+          ),
+          pendingLinksListed: outcome,
+          linksListedEventId: (this.body?.linksListedEventId ?? 0) + 1,
+        };
+      },
+    );
   }
-
 
   protected override async onListMenuItems(signal: Signal): Promise<void> {
-    const parsed = listMenuItemsPayloadSchema.safeParse(signal?.value ?? {});
-    let patch: Partial<InteractionPageBody>;
-
-    if (!parsed.success) {
-      patch = this.buildErrorPatch('page_list_menu_items', parsed.error.message);
-    } else {
-      const input = parsed.data;
-      try {
-        const tabId = await this.resolveTargetTabId(input.tabId);
-        if (!tabId) {
-          patch = this.buildErrorPatch(
+    await this.executePageActionSignal(
+      'page_list_menu_items',
+      signal,
+      listMenuItemsPayloadSchema,
+      (tabId, input) =>
+        this.runPageScript(tabId, pageListMenuItemsScript, {
+          selector: input.selector ?? '',
+          limit: input.limit,
+        }),
+      (raw, input, tabId) => {
+        const outcome: MenuItemsListedResult = {
+          ...raw,
+          ...(input.callId ? { callId: input.callId } : {}),
+          tabId,
+        };
+        return {
+          ...this.buildUnifiedResultPatch(
             'page_list_menu_items',
-            'No active http(s) web tab found',
+            true,
+            outcome as unknown as Record<string, unknown>,
             input.callId,
-          );
-        } else {
-          const raw = await this.runPageScript(tabId, pageListMenuItemsScript, {
-            selector: input.selector ?? '',
-            limit: input.limit,
-          });
-          const outcome: MenuItemsListedResult = {
-            ...raw,
-            ...(input.callId ? { callId: input.callId } : {}),
             tabId,
-          };
-          patch = {
-            ...this.buildUnifiedResultPatch(
-              'page_list_menu_items',
-              true,
-              outcome as unknown as Record<string, unknown>,
-              input.callId,
-              tabId,
-            ),
-            pendingMenuItemsListed: outcome,
-            menuItemsListedEventId: (this.body?.menuItemsListedEventId ?? 0) + 1,
-          };
-        }
-      } catch (error) {
-        patch = this.buildErrorPatch(
-          'page_list_menu_items',
-          error instanceof Error ? error.message : String(error),
-          input.callId,
-          input.tabId,
-        );
-      }
-    }
-
-    this.updateDisposition(patch);
+          ),
+          pendingMenuItemsListed: outcome,
+          menuItemsListedEventId: (this.body?.menuItemsListedEventId ?? 0) + 1,
+        };
+      },
+    );
   }
-
 
   protected override async onListFormItems(signal: Signal): Promise<void> {
-    const parsed = listFormItemsPayloadSchema.safeParse(signal?.value ?? {});
-    let patch: Partial<InteractionPageBody>;
-
-    if (!parsed.success) {
-      patch = this.buildErrorPatch('page_list_form_items', parsed.error.message);
-    } else {
-      const input = parsed.data;
-      try {
-        const tabId = await this.resolveTargetTabId(input.tabId);
-        if (!tabId) {
-          patch = this.buildErrorPatch(
+    await this.executePageActionSignal(
+      'page_list_form_items',
+      signal,
+      listFormItemsPayloadSchema,
+      (tabId, input) =>
+        this.runPageScript(tabId, pageListFormItemsScript, {
+          selector: input.selector ?? '',
+          limit: input.limit,
+        }),
+      (raw, input, tabId) => {
+        const outcome: FormItemsListedResult = {
+          ...raw,
+          ...(input.callId ? { callId: input.callId } : {}),
+          tabId,
+        };
+        return {
+          ...this.buildUnifiedResultPatch(
             'page_list_form_items',
-            'No active http(s) web tab found',
+            true,
+            outcome as unknown as Record<string, unknown>,
             input.callId,
-          );
-        } else {
-          const raw = await this.runPageScript(tabId, pageListFormItemsScript, {
-            selector: input.selector ?? '',
-            limit: input.limit,
-          });
-          const outcome: FormItemsListedResult = {
-            ...raw,
-            ...(input.callId ? { callId: input.callId } : {}),
             tabId,
-          };
-          patch = {
-            ...this.buildUnifiedResultPatch(
-              'page_list_form_items',
-              true,
-              outcome as unknown as Record<string, unknown>,
-              input.callId,
-              tabId,
-            ),
-            pendingFormItemsListed: outcome,
-            formItemsListedEventId: (this.body?.formItemsListedEventId ?? 0) + 1,
-          };
-        }
-      } catch (error) {
-        patch = this.buildErrorPatch(
-          'page_list_form_items',
-          error instanceof Error ? error.message : String(error),
-          input.callId,
-          input.tabId,
-        );
-      }
-    }
-
-    this.updateDisposition(patch);
+          ),
+          pendingFormItemsListed: outcome,
+          formItemsListedEventId: (this.body?.formItemsListedEventId ?? 0) + 1,
+        };
+      },
+    );
   }
-
 
   protected override async onFillForm(signal: Signal): Promise<void> {
-    const parsed = fillFormPayloadSchema.safeParse(signal?.value ?? {});
-    let patch: Partial<InteractionPageBody>;
-
-    if (!parsed.success) {
-      patch = this.buildErrorPatch('page_fill_form', parsed.error.message);
-    } else {
-      const input = parsed.data;
-      try {
-        const tabId = await this.resolveTargetTabId(input.tabId);
-        if (!tabId) {
-          patch = this.buildErrorPatch(
+    await this.executePageActionSignal(
+      'page_fill_form',
+      signal,
+      fillFormPayloadSchema,
+      (tabId, input) =>
+        this.runPageScript(tabId, pageFillFormScript, {
+          formSelector: input.formSelector ?? '',
+          fields: input.fields.map((field) => ({
+            selector: field.selector ?? '',
+            label: field.label ?? '',
+            name: field.name ?? '',
+            placeholder: field.placeholder ?? '',
+            value: field.value ?? '',
+            hasChecked: typeof field.checked === 'boolean',
+            checked: Boolean(field.checked),
+          })),
+          submit: input.submit,
+        }),
+      (raw, input, tabId) => {
+        const outcome: FormFilledResult = {
+          ...raw,
+          ...(input.callId ? { callId: input.callId } : {}),
+          tabId,
+        };
+        return {
+          ...this.buildUnifiedResultPatch(
             'page_fill_form',
-            'No active http(s) web tab found',
+            outcome.filledCount > 0,
+            outcome as unknown as Record<string, unknown>,
             input.callId,
-          );
-        } else {
-          const raw = await this.runPageScript(tabId, pageFillFormScript, {
-            formSelector: input.formSelector ?? '',
-            fields: input.fields.map((field) => ({
-              selector: field.selector ?? '',
-              label: field.label ?? '',
-              name: field.name ?? '',
-              placeholder: field.placeholder ?? '',
-              value: field.value ?? '',
-              hasChecked: typeof field.checked === 'boolean',
-              checked: Boolean(field.checked),
-            })),
-            submit: input.submit,
-          });
-          const outcome: FormFilledResult = {
-            ...raw,
-            ...(input.callId ? { callId: input.callId } : {}),
             tabId,
-          };
-          patch = {
-            ...this.buildUnifiedResultPatch(
-              'page_fill_form',
-              outcome.filledCount > 0,
-              outcome as unknown as Record<string, unknown>,
-              input.callId,
-              tabId,
-            ),
-            pendingFormFilled: outcome,
-            formFilledEventId: (this.body?.formFilledEventId ?? 0) + 1,
-            pendingPostActionMapTabId: tabId,
-            postActionMapEventId: (this.body?.postActionMapEventId ?? 0) + 1,
-          };
-        }
-      } catch (error) {
-        patch = this.buildErrorPatch(
-          'page_fill_form',
-          error instanceof Error ? error.message : String(error),
-          input.callId,
-          input.tabId,
-        );
-      }
-    }
-
-    this.updateDisposition(patch);
+          ),
+          pendingFormFilled: outcome,
+          formFilledEventId: (this.body?.formFilledEventId ?? 0) + 1,
+          pendingPostActionMapTabId: tabId,
+          postActionMapEventId: (this.body?.postActionMapEventId ?? 0) + 1,
+        };
+      },
+    );
   }
 
-
   protected override async onFillField(signal: Signal): Promise<void> {
-    const parsed = fillFieldPayloadSchema.safeParse(signal?.value ?? {});
-    let patch: Partial<InteractionPageBody>;
-
-    if (!parsed.success) {
-      patch = this.buildErrorPatch('page_fill_field', parsed.error.message);
-    } else {
-      const input = parsed.data;
-      try {
-        const tabId = await this.resolveTargetTabId(input.tabId);
-        if (!tabId) {
-          patch = this.buildErrorPatch(
+    await this.executePageActionSignal(
+      'page_fill_field',
+      signal,
+      fillFieldPayloadSchema,
+      (tabId, input) =>
+        this.runPageScript(tabId, pageFillFieldScript, {
+          selector: input.selector ?? '',
+          label: input.label ?? '',
+          placeholder: input.placeholder ?? '',
+          value: input.value,
+          clearFirst: input.clearFirst,
+          submit: input.submit,
+        }),
+      (raw, input, tabId) => {
+        const outcome: FieldFilledResult = {
+          ...raw,
+          ...(input.callId ? { callId: input.callId } : {}),
+          tabId,
+        };
+        return {
+          ...this.buildUnifiedResultPatch(
             'page_fill_field',
-            'No active http(s) web tab found',
+            outcome.filled,
+            outcome as unknown as Record<string, unknown>,
             input.callId,
-          );
-        } else {
-          const raw = await this.runPageScript(tabId, pageFillFieldScript, {
-            selector: input.selector ?? '',
-            label: input.label ?? '',
-            placeholder: input.placeholder ?? '',
-            value: input.value,
-            clearFirst: input.clearFirst,
-            submit: input.submit,
-          });
-          const outcome: FieldFilledResult = {
-            ...raw,
-            ...(input.callId ? { callId: input.callId } : {}),
             tabId,
-          };
-          patch = {
-            ...this.buildUnifiedResultPatch(
-              'page_fill_field',
-              outcome.filled,
-              outcome as unknown as Record<string, unknown>,
-              input.callId,
-              tabId,
-            ),
-            pendingFieldFilled: outcome,
-            fieldFilledEventId: (this.body?.fieldFilledEventId ?? 0) + 1,
-            pendingPostActionMapTabId: tabId,
-            postActionMapEventId: (this.body?.postActionMapEventId ?? 0) + 1,
-          };
-        }
-      } catch (error) {
-        patch = this.buildErrorPatch(
-          'page_fill_field',
-          error instanceof Error ? error.message : String(error),
-          input.callId,
-          input.tabId,
-        );
-      }
-    }
-
-    this.updateDisposition(patch);
+          ),
+          pendingFieldFilled: outcome,
+          fieldFilledEventId: (this.body?.fieldFilledEventId ?? 0) + 1,
+          pendingPostActionMapTabId: tabId,
+          postActionMapEventId: (this.body?.postActionMapEventId ?? 0) + 1,
+        };
+      },
+    );
   }
 
 
   protected override async onGetMap(signal: Signal): Promise<void> {
     const parsed = getMapPayloadSchema.safeParse(signal?.value ?? {});
-    let patch: Partial<InteractionPageBody>;
-
-    if (!parsed.success) {
-      patch = {
-        pendingError: {
-          action: 'page_get_map',
-          operation: 'page_get_map',
-          message: parsed.error.message,
-          timestamp: Date.now(),
-        },
-        errorEventId: (this.body?.errorEventId ?? 0) + 1,
-      };
-    } else {
-      try {
-        const tabId = await this.resolveTargetTabId(parsed.data.tabId);
-        if (!tabId) {
-          patch = {
-            pendingError: {
-              action: 'page_get_map',
-              operation: 'page_get_map',
-              message: 'No active http(s) web tab found',
-              timestamp: Date.now(),
-            },
-            errorEventId: (this.body?.errorEventId ?? 0) + 1,
-          };
-        } else {
-          const raw = await this.runPageScript(tabId, extractPageMapScript, undefined);
-          const mapPayload: PageMap = { ...raw, tabId };
-          await this.persistPageMapByUrl(mapPayload);
-          patch = {
-            pendingPageMap: mapPayload,
-            pageMapEventId: (this.body?.pageMapEventId ?? 0) + 1,
-            lastMappedTabUrlKey: `${tabId}|${mapPayload.url}`,
-          };
-        }
-      } catch (error) {
-        patch = {
-          pendingError: {
-            action: 'page_get_map',
-            operation: 'page_get_map',
-            message: error instanceof Error ? error.message : String(error),
-            timestamp: Date.now(),
-          },
-          errorEventId: (this.body?.errorEventId ?? 0) + 1,
-        };
-      }
-    }
+    const patch = parsed.success
+      ? await this.fetchAndPersistPageMapPatch(parsed.data.tabId)
+      : this.buildGetMapErrorPatch(parsed.error.message);
 
     this.updateDisposition(patch);
+  }
+
+  private async fetchAndPersistPageMapPatch(
+    explicitTabId?: number,
+  ): Promise<Partial<InteractionPageBody>> {
+    let patch: Partial<InteractionPageBody>;
+    try {
+      const tabId = await this.resolveTargetTabId(explicitTabId);
+      patch = tabId
+        ? await this.extractPageMapForResolvedTab(tabId)
+        : this.buildGetMapErrorPatch('No active http(s) web tab found');
+    } catch (error) {
+      patch = this.buildGetMapErrorPatch(error instanceof Error ? error.message : String(error));
+    }
+    return patch;
+  }
+
+  private async extractPageMapForResolvedTab(
+    tabId: number,
+  ): Promise<Partial<InteractionPageBody>> {
+    const raw = await this.runPageScript(tabId, extractPageMapScript, undefined);
+    const mapPayload: PageMap = { ...raw, tabId };
+    await this.persistPageMapByUrl(mapPayload);
+    return {
+      pendingPageMap: mapPayload,
+      pageMapEventId: (this.body?.pageMapEventId ?? 0) + 1,
+      lastMappedTabUrlKey: `${tabId}|${mapPayload.url}|${mapPayload.title ?? ''}`,
+      lastMappedAt: Date.now(),
+    };
+  }
+
+  private buildGetMapErrorPatch(message: string): Partial<InteractionPageBody> {
+    return {
+      pendingError: {
+        action: 'page_get_map',
+        operation: 'page_get_map',
+        message,
+        timestamp: Date.now(),
+      },
+      errorEventId: (this.body?.errorEventId ?? 0) + 1,
+    };
   }
 
   @onDispositionChanged<number>('callDispatchEventId')
@@ -1290,9 +1236,22 @@ export class EngineInteractionPage extends InteractionPage {
   private onPostActionMapEventIdChanged(eventId?: number): void {
     const tabId = this.body?.pendingPostActionMapTabId;
     if (eventId && tabId) {
-      setTimeout(() => {
-        void this.refreshPageMapForTab(tabId);
-      }, 450);
+      this.schedulePageMapRefresh(
+        tabId,
+        undefined,
+        INTERACTION_PAGE_POST_ACTION_REFRESH_MS,
+        true,
+      );
+    }
+  }
+
+  @onDispositionChanged<number>('toolsPublishEventId')
+  private onToolsPublishEventIdChanged(eventId?: number): void {
+    if (eventId) {
+      this.pulse(CommunicationSignalType.SET, {
+        event: INTERACTION_PAGE_STORAGE_EVENTS.TOOLS,
+        value: buildInteractionPageToolsCatalog(),
+      });
     }
   }
 }

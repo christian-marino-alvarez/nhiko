@@ -20,43 +20,45 @@ export class Browser extends Capability<Body> {
     if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
     this.pulse(SignalType.DETECTED, Browser.detect());
   }
-    static detect(): BrowserContext {
+  private static parseOsMeta(ua: string): { osName: string; osVersion?: string } {
+    return ua.includes('Mac OS X')
+      ? { osName: 'macOS', osVersion: ua.split('Mac OS X ')[1]?.split(')')[0]?.replace(/_/g, '.') }
+      : ua.includes('Windows NT')
+        ? { osName: 'Windows', osVersion: ua.split('Windows NT ')[1]?.split(';')[0] }
+        : ua.includes('Android')
+          ? { osName: 'Android', osVersion: ua.split('Android ')[1]?.split(';')[0] }
+          : ua.includes('Linux')
+            ? { osName: 'Linux' }
+            : { osName: 'Other' };
+  }
+
+  static detect(): BrowserContext {
     const visual = window.visualViewport;
     const ua = navigator.userAgent;
-    let browserName = 'Other';
-    let browserVersion = '0';
-    let majorVersion = '0';
-
-    if (ua.includes('Edg/')) {
-      browserName = 'Edge';
-      browserVersion = ua.split('Edg/')[1]?.split(' ')[0] ?? '0';
-    } else if (ua.includes('Chrome/')) {
-      browserName = 'Chrome';
-      browserVersion = ua.split('Chrome/')[1]?.split(' ')[0] ?? '0';
-    } else if (ua.includes('Safari/') && !ua.includes('Chrome')) {
-      browserName = 'Safari';
-      browserVersion = ua.split('Version/')[1]?.split(' ')[0] ?? '0';
-    } else if (ua.includes('Firefox/')) {
-      browserName = 'Firefox';
-      browserVersion = ua.split('Firefox/')[1]?.split(' ')[0] ?? '0';
-    }
-    majorVersion = browserVersion.split('.')[0] ?? '0';
-
-    let osName = 'Other';
-    let osVersion: string | undefined;
-    if (ua.includes('Mac OS X')) {
-      osName = 'macOS';
-      osVersion = ua.split('Mac OS X ')[1]?.split(')')[0]?.replace(/_/g, '.');
-    } else if (ua.includes('Windows NT')) {
-      osName = 'Windows';
-      osVersion = ua.split('Windows NT ')[1]?.split(';')[0];
-    } else if (ua.includes('Android')) {
-      osName = 'Android';
-      osVersion = ua.split('Android ')[1]?.split(';')[0];
-    } else if (ua.includes('Linux')) {
-      osName = 'Linux';
-    }
-
+    const isEdge = ua.includes('Edg/');
+    const isChrome = !isEdge && ua.includes('Chrome/');
+    const isSafari = !isEdge && !isChrome && ua.includes('Safari/');
+    const isFirefox = !isEdge && !isChrome && !isSafari && ua.includes('Firefox/');
+    const browserName = isEdge
+      ? 'Edge'
+      : isChrome
+        ? 'Chrome'
+        : isSafari
+          ? 'Safari'
+          : isFirefox
+            ? 'Firefox'
+            : 'Other';
+    const browserVersion = isEdge
+      ? (ua.split('Edg/')[1]?.split(' ')[0] ?? '0')
+      : isChrome
+        ? (ua.split('Chrome/')[1]?.split(' ')[0] ?? '0')
+        : isSafari
+          ? (ua.split('Version/')[1]?.split(' ')[0] ?? '0')
+          : isFirefox
+            ? (ua.split('Firefox/')[1]?.split(' ')[0] ?? '0')
+            : '0';
+    const majorVersion = browserVersion.split('.')[0] ?? '0';
+    const { osName, osVersion } = Browser.parseOsMeta(ua);
     const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua);
     const deviceType = isMobile ? (/iPad|tablet/i.test(ua) ? 'tablet' : 'mobile') : 'desktop';
 

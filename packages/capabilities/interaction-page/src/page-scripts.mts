@@ -87,7 +87,7 @@ export interface PageFillFieldScriptArgs {
   submit: boolean;
 }
 
-export function pageClickScript(args: PageClickScriptArgs): ClickedResult {
+export async function pageClickScript(args: PageClickScriptArgs): Promise<ClickedResult> {
   const normalize = (raw: string | null | undefined): string =>
     (raw ?? '')
       .normalize('NFD')
@@ -180,7 +180,17 @@ export function pageClickScript(args: PageClickScriptArgs): ClickedResult {
     try {
       const matches = Array.from(document.querySelectorAll<HTMLElement>(rawSelector)).filter(isVisible);
       if (isNhikoIdSelector) {
-        target = matches[0] ?? null;
+        const candidate = matches[0] ?? null;
+        if (candidate && targetText) {
+          const candidateLabel = normalize(resolveClickLabel(candidate));
+          const labelMatches =
+            candidateLabel === targetText ||
+            candidateLabel.includes(targetText) ||
+            targetText.includes(candidateLabel);
+          target = labelMatches ? candidate : null;
+        } else {
+          target = candidate;
+        }
       } else if (matches.length > 0) {
         const contentMatches = asksForAccountOrNav
           ? matches
@@ -446,21 +456,79 @@ export function pageClickScript(args: PageClickScriptArgs): ClickedResult {
   let matchedText: string | undefined;
   let matchedSelector: string | undefined;
   let tagName: string | undefined;
+  let triggersNavigation = false;
+  let revealedText: string | undefined;
 
   if (target) {
+    const navAnchor = (
+      target.tagName === 'A' ? target : target.closest('a[href]')
+    ) as HTMLAnchorElement | null;
+    const rawHref = (navAnchor?.getAttribute('href') ?? '').trim();
+    triggersNavigation = Boolean(
+      navAnchor &&
+        rawHref.length > 0 &&
+        rawHref !== '#' &&
+        !rawHref.startsWith('#') &&
+        !/^javascript:/i.test(rawHref),
+    );
+    const urlBefore = window.location.href;
+    const revealContainer = (target.closest(
+      'article, section, [role="region"], [role="dialog"], main',
+    ) ??
+      target.parentElement?.parentElement ??
+      target.parentElement) as HTMLElement | null;
+    const textBeforeRaw = revealContainer?.innerText ?? '';
+    const textBefore = textBeforeRaw.replace(/\s+/g, ' ').trim();
+
     if (target.tagName === 'A' && target.getAttribute('target') === '_blank') {
       target.removeAttribute('target');
     }
-    target.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const targetRect = target.getBoundingClientRect();
+    const isTargetInViewport =
+      targetRect.top >= 0 &&
+      targetRect.bottom <= window.innerHeight &&
+      targetRect.left >= 0 &&
+      targetRect.right <= window.innerWidth;
+    if (!isTargetInViewport) {
+      target.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    }
     target.focus?.();
     target.click();
     clicked = true;
     matchedText = resolveClickLabel(target).replace(/\s+/g, ' ').trim().slice(0, 120);
-    if (!matchedText && (asksNextImage || asksPrevImage)) {
-      matchedText = asksNextImage ? 'Siguiente foto' : 'Foto anterior';
+    if (!matchedText && (args.text || asksNextImage || asksPrevImage)) {
+      if (asksNextImage || asksPrevImage) {
+        matchedText = asksNextImage ? 'Siguiente foto' : 'Foto anterior';
+      }
     }
     matchedSelector = buildSelector(target);
     tagName = target.tagName.toLowerCase();
+
+    if (!triggersNavigation && revealContainer) {
+      await new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 180);
+      });
+      if (window.location.href === urlBefore) {
+        const textAfterRaw = revealContainer.innerText ?? '';
+        const textAfter = textAfterRaw.replace(/\s+/g, ' ').trim();
+        if (textAfter.length > textBefore.length + 40) {
+          let delta = '';
+          if (textBefore && textAfter.startsWith(textBefore)) {
+            delta = textAfter.slice(textBefore.length).trim();
+          } else {
+            const beforeLower = textBefore.toLowerCase();
+            const addedLines = textAfterRaw
+              .split(/\n+/)
+              .map((line) => line.replace(/\s+/g, ' ').trim())
+              .filter((line) => line.length > 0 && !beforeLower.includes(line.toLowerCase()));
+            delta = (addedLines.length > 0 ? addedLines.join(' ') : textAfter).trim();
+          }
+          if (delta.length > 0) {
+            revealedText = delta.slice(0, 1000);
+          }
+        }
+      }
+    }
   } else if (asksNextImage || asksPrevImage) {
     const galleryActive =
       Boolean(
@@ -493,6 +561,8 @@ export function pageClickScript(args: PageClickScriptArgs): ClickedResult {
     ...(matchedText ? { matchedText } : {}),
     ...(matchedSelector ? { matchedSelector } : {}),
     ...(tagName ? { tagName } : {}),
+    ...(triggersNavigation ? { triggersNavigation } : {}),
+    ...(revealedText ? { revealedText } : {}),
     url: window.location.href,
     title: document.title,
     timestamp: Date.now(),
@@ -506,7 +576,10 @@ export function pageScrollScript(args: PageScrollScriptArgs): ScrolledResult {
 
   if (selector) {
     try {
-      container = document.querySelector<HTMLElement>(selector);
+      const matched = document.querySelector<HTMLElement>(selector);
+      if (matched && matched.scrollHeight > matched.clientHeight + 20) {
+        container = matched;
+      }
     } catch {
       container = null;
     }
@@ -533,10 +606,12 @@ export function pageScrollScript(args: PageScrollScriptArgs): ScrolledResult {
     (docEl.scrollHeight || document.body.scrollHeight) - window.innerHeight,
   );
 
-  if (!container && windowMaxY <= 0) {
+  if (!container && (windowMaxY <= 0 || Boolean(selector))) {
     let bestArea = 0;
     for (const candidate of Array.from(
-      document.querySelectorAll<HTMLElement>('main, [role="main"], [role="dialog"], section, div'),
+      document.querySelectorAll<HTMLElement>(
+        'main, [role="main"], [role="dialog"], [aria-modal="true"], aside, section, div',
+      ),
     )) {
       if (candidate.scrollHeight <= candidate.clientHeight + 50) continue;
       const style = window.getComputedStyle(candidate);
@@ -867,45 +942,92 @@ export function pageListLinksScript(args: PageListLinksScriptArgs): LinksListedR
     );
   };
 
-  const resolveCardHeading = (el: Element, ownText: string): string => {
-    const ownLower = ownText.toLowerCase();
-    let heading = '';
-    let node = el.parentElement;
-    let depth = 0;
-    while (
-      node &&
-      depth < 4 &&
-      !/^(MAIN|BODY|HTML|NAV|HEADER|FOOTER)$/i.test(node.tagName)
+  const resolveSemanticContainerContext = (el: Element, ownText: string): string => {
+    const container = el.closest(
+      'article, [role="listitem"], [role="dialog"], [role="region"], section',
+    );
+    if (
+      !container ||
+      /^(MAIN|BODY|HTML|NAV|HEADER|FOOTER)$/i.test(container.tagName) ||
+      container.querySelector('main')
     ) {
-      if (node.querySelectorAll('a[href]').length <= 5) {
-        const candidates = Array.from(
-          node.querySelectorAll<HTMLElement>(
-            'h1, h2, h3, h4, [class*="title"], [class*="name"], [class*="heading"], strong',
-          ),
-        );
-        for (const candidate of candidates) {
-          if (!isVisible(candidate) || candidate === el || candidate.contains(el)) continue;
-          const text = (candidate.innerText || candidate.textContent || '')
-            .replace(/\s+/g, ' ')
-            .trim();
-          const textLower = text.toLowerCase();
-          if (
-            text.length >= 3 &&
-            text.length <= 65 &&
-            /[a-zA-Z\u00C0-\u017F]{3,}/.test(text) &&
-            textLower !== ownLower &&
-            !ownLower.includes(textLower)
-          ) {
-            heading = text;
-            break;
-          }
-        }
-        if (heading) break;
-      }
-      node = node.parentElement;
-      depth += 1;
+      return '';
     }
-    return heading;
+
+    const ownLower = ownText.replace(/\s+/g, ' ').trim().toLowerCase();
+    const fragments: string[] = [];
+    const seenLower: string[] = ownLower ? [ownLower] : [];
+
+    const pushFragment = (raw: string): void => {
+      const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, 70);
+      const lower = cleaned.toLowerCase();
+      if (
+        cleaned.length >= 2 &&
+        /[a-zA-Z0-9\u00C0-\u017F]/.test(cleaned) &&
+        !seenLower.some((existing) => existing === lower || existing.includes(lower))
+      ) {
+        fragments.push(cleaned);
+        seenLower.push(lower);
+      }
+    };
+
+    const labelledBy = (container.getAttribute('aria-labelledby') ?? '').trim();
+    if (labelledBy) {
+      const labelText = labelledBy
+        .split(/\s+/)
+        .map((id) => document.getElementById(id)?.textContent ?? '')
+        .join(' ')
+        .trim();
+      pushFragment(labelText);
+    }
+
+    if (fragments.length === 0) {
+      const ariaLabel = (container.getAttribute('aria-label') ?? '').trim();
+      if (ariaLabel) {
+        pushFragment(ariaLabel);
+      }
+    }
+
+    if (fragments.length === 0) {
+      const headings = Array.from(
+        container.querySelectorAll<HTMLElement>(
+          'h1, h2, h3, h4, h5, h6, [role="heading"]',
+        ),
+      );
+      for (const candidate of headings) {
+        if (!isVisible(candidate) || candidate === el || candidate.contains(el) || el.contains(candidate)) {
+          continue;
+        }
+        pushFragment(candidate.innerText || candidate.textContent || '');
+        if (fragments.length > 0) break;
+      }
+    }
+
+    if (container.matches('article, [role="listitem"]') && fragments.length < 2) {
+      const summaryNodes = Array.from(
+        container.querySelectorAll<HTMLElement>('strong, b, p, span, dd, li, div'),
+      );
+      for (const candidate of summaryNodes) {
+        if (fragments.length >= 2) break;
+        if (
+          !isVisible(candidate) ||
+          candidate === el ||
+          candidate.contains(el) ||
+          el.contains(candidate) ||
+          candidate.closest('a, button, nav, form, script, style, h1, h2, h3, h4, h5, h6, [role="heading"]') ||
+          candidate.querySelector('a, button, input, select, textarea, h1, h2, h3, h4, h5, h6, [role="heading"]') ||
+          candidate.children.length > 2
+        ) {
+          continue;
+        }
+        const text = (candidate.innerText || candidate.textContent || '').replace(/\s+/g, ' ').trim();
+        if (text.length >= 2 && text.length <= 50) {
+          pushFragment(text);
+        }
+      }
+    }
+
+    return fragments.join(' · ').slice(0, 100);
   };
 
   const escapeAttrValue = (val: string): string =>
@@ -978,7 +1100,6 @@ export function pageListLinksScript(args: PageListLinksScriptArgs): LinksListedR
     return score;
   };
 
-  const rawCounts = new Map<string, number>();
   const prepared: Array<{
     anchor: HTMLAnchorElement;
     rawText: string;
@@ -998,8 +1119,6 @@ export function pageListLinksScript(args: PageListLinksScriptArgs): LinksListedR
       .trim();
     if (!rawText || (!rootSelector && isUtilityGoogleLink(anchor, rawText))) continue;
     const rawHref = (anchor.getAttribute('href') ?? '').trim();
-    const rawKey = rawText.toLowerCase();
-    rawCounts.set(rawKey, (rawCounts.get(rawKey) ?? 0) + 1);
     prepared.push({
       anchor,
       rawText,
@@ -1015,14 +1134,18 @@ export function pageListLinksScript(args: PageListLinksScriptArgs): LinksListedR
 
   const seen = new Set<string>();
   const hrefSeen = new Set<string>();
-  const links: Array<{ text: string; href?: string; selector: string }> = [];
+  const links: Array<{ text: string; context?: string; href?: string; selector: string }> = [];
   let totalFound = 0;
 
   for (const { anchor, rawText, rawHref } of prepared) {
-    const isRepeatedOrShort = (rawCounts.get(rawText.toLowerCase()) ?? 0) > 1 || rawText.length <= 24;
-    const cardHeading = isRepeatedOrShort ? resolveCardHeading(anchor, rawText) : '';
-    const text = cardHeading ? `${cardHeading} — ${rawText}` : rawText;
-    if (filter && !normalize(text).includes(filter) && !normalize(anchor.href).includes(filter)) {
+    const context = resolveSemanticContainerContext(anchor, rawText);
+    const text = rawText.slice(0, 140);
+    if (
+      filter &&
+      !normalize(text).includes(filter) &&
+      !normalize(context).includes(filter) &&
+      !normalize(anchor.href).includes(filter)
+    ) {
       continue;
     }
     const hasNavigableHref =
@@ -1048,7 +1171,8 @@ export function pageListLinksScript(args: PageListLinksScriptArgs): LinksListedR
               ? `a[href^="${escapeAttrValue(rawHref.slice(0, 140))}"]`
               : 'a';
       links.push({
-        text: text.slice(0, 140),
+        text,
+        ...(context ? { context } : {}),
         ...(args.includeHref ? { href: anchor.href } : {}),
         selector,
       });
@@ -1651,6 +1775,11 @@ export function extractPageMapScript(): PageMap {
     );
   };
 
+  const isInViewport = (el: Element): boolean => {
+    const r = el.getBoundingClientRect();
+    return r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth;
+  };
+
   const getRect = (el: Element) => {
     const r = el.getBoundingClientRect();
     return {
@@ -1659,6 +1788,135 @@ export function extractPageMapScript(): PageMap {
       width: Math.round(r.width),
       height: Math.round(r.height),
     };
+  };
+
+  const resolveSemanticContainerContext = (el: Element, ownText: string): string => {
+    let container = el.closest(
+      'article, [role="listitem"], [role="dialog"], [aria-modal="true"], [role="region"], figure, section',
+    );
+    if (
+      container &&
+      (/^(MAIN|BODY|HTML|NAV|HEADER|FOOTER)$/i.test(container.tagName) || container.querySelector('main'))
+    ) {
+      container = null;
+    }
+
+    // Tier 2 fallback: walk up to 5 ancestors for non-semantic div/li cards or media wrappers
+    if (!container) {
+      let node = el.parentElement;
+      let depth = 0;
+      while (
+        node &&
+        depth < 5 &&
+        !/^(MAIN|BODY|HTML|NAV|HEADER|FOOTER)$/i.test(node.tagName) &&
+        !node.querySelector('main')
+      ) {
+        const interactiveCount = node.querySelectorAll('a, button').length;
+        const hasSemanticSignal = Boolean(
+          node.getAttribute('aria-label') ||
+            node.getAttribute('aria-labelledby') ||
+            node.querySelector('h1, h2, h3, h4, h5, h6, [role="heading"], img'),
+        );
+        if (interactiveCount <= 12 && hasSemanticSignal) {
+          container = node;
+          break;
+        }
+        node = node.parentElement;
+        depth += 1;
+      }
+    }
+
+    if (!container) {
+      return '';
+    }
+
+    const ownLower = ownText.replace(/\s+/g, ' ').trim().toLowerCase();
+    const fragments: string[] = [];
+    const seenLower: string[] = ownLower ? [ownLower] : [];
+
+    const pushFragment = (raw: string): void => {
+      const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, 70);
+      const lower = cleaned.toLowerCase();
+      if (
+        cleaned.length >= 2 &&
+        /[a-zA-Z0-9\u00C0-\u017F]/.test(cleaned) &&
+        !seenLower.some((existing) => existing === lower || existing.includes(lower))
+      ) {
+        fragments.push(cleaned);
+        seenLower.push(lower);
+      }
+    };
+
+    const labelledBy = (container.getAttribute('aria-labelledby') ?? '').trim();
+    if (labelledBy) {
+      const labelText = labelledBy
+        .split(/\s+/)
+        .map((id) => document.getElementById(id)?.textContent ?? '')
+        .join(' ')
+        .trim();
+      pushFragment(labelText);
+    }
+
+    if (fragments.length === 0) {
+      const ariaLabel = (container.getAttribute('aria-label') ?? '').trim();
+      if (ariaLabel) {
+        pushFragment(ariaLabel);
+      }
+    }
+
+    if (fragments.length === 0) {
+      const headingNodes = Array.from(
+        container.querySelectorAll<HTMLElement>(
+          'h1, h2, h3, h4, h5, h6, [role="heading"]',
+        ),
+      );
+      for (const candidate of headingNodes) {
+        if (!isVisible(candidate) || candidate === el || candidate.contains(el) || el.contains(candidate)) {
+          continue;
+        }
+        pushFragment(candidate.innerText || candidate.textContent || '');
+        if (fragments.length > 0) break;
+      }
+    }
+
+    if (fragments.length === 0) {
+      const captionEl = container.querySelector('figcaption');
+      if (captionEl && isVisible(captionEl)) {
+        pushFragment(captionEl.textContent || '');
+      }
+      if (fragments.length === 0) {
+        const imgAlt = container.querySelector<HTMLImageElement>('img[alt]')?.alt ?? '';
+        if (imgAlt.trim()) {
+          pushFragment(imgAlt);
+        }
+      }
+    }
+
+    if (container.matches('article, [role="listitem"], div, li') && fragments.length < 2) {
+      const summaryNodes = Array.from(
+        container.querySelectorAll<HTMLElement>('strong, b, p, span, dd, li, div'),
+      );
+      for (const candidate of summaryNodes) {
+        if (fragments.length >= 2) break;
+        if (
+          !isVisible(candidate) ||
+          candidate === el ||
+          candidate.contains(el) ||
+          el.contains(candidate) ||
+          candidate.closest('a, button, nav, form, script, style, h1, h2, h3, h4, h5, h6, [role="heading"]') ||
+          candidate.querySelector('a, button, input, select, textarea, h1, h2, h3, h4, h5, h6, [role="heading"]') ||
+          candidate.children.length > 2
+        ) {
+          continue;
+        }
+        const text = (candidate.innerText || candidate.textContent || '').replace(/\s+/g, ' ').trim();
+        if (text.length >= 2 && text.length <= 50) {
+          pushFragment(text);
+        }
+      }
+    }
+
+    return fragments.join(' · ').slice(0, 100);
   };
 
   const buildSelector = (el: Element): string => {
@@ -1727,6 +1985,7 @@ export function extractPageMapScript(): PageMap {
 
     const controlName = (control.getAttribute('name') ?? '').trim();
     const controlId = (control.getAttribute('id') ?? '').trim();
+    const context = resolveSemanticContainerContext(control, label || placeholder || '');
 
     return {
       selector: buildSelector(control),
@@ -1735,6 +1994,7 @@ export function extractPageMapScript(): PageMap {
       ...(controlName ? { name: controlName } : {}),
       ...(controlId ? { id: controlId } : {}),
       ...(label ? { label } : {}),
+      ...(context ? { context } : {}),
       ...(placeholder ? { placeholder } : {}),
       visible: isVisible(control),
       ...(control.required ? { required: true } : {}),
@@ -1798,48 +2058,26 @@ export function extractPageMapScript(): PageMap {
     stale.removeAttribute('data-nhiko-id');
   }
 
-  const normalizeInputProbe = (raw: string): string =>
-    raw
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .toLowerCase();
-
-  const priorityHousingFilterInputPattern =
-    /\b(obra nueva|nueva construccion|new build|habitacion|habitaciones|dormitorio|dormitorios|bano|banos|precio|min|max|terraza|garaje|aparcamiento|ascensor|piscina|trastero|aire acondicionado|exterior|amueblado|buen estado|a reformar|ordenar|superficie|tamano|pisos|aticos|duplex|casas|chalets|bedrooms?|bathrooms?|price|terrace|garage|elevator|pool)\b/i;
-
-  const lowPriorityOccupancyFilterPattern =
-    /\b(nuda propiedad|ocupada|okupa|ilegalmente|alquilada|con inquilinos|sin posesion|subasta|restricciones|de banco|inmobiliaria|particular)\b/i;
-
-  const contactInputPenaltyPattern =
-    /\b(email|e-mail|correo|telefono|phone|movil|nombre|apellidos|mensaje|comentario|password|contrasena|newsletter|alerta|alertas|cookies?|privacidad|condiciones|recomendaciones)\b/i;
-
   const scoreInputCandidate = (
+    control: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
     described: ReturnType<typeof describeInput>,
   ): number => {
-    const probe = normalizeInputProbe(
-      [described.label, described.placeholder, described.name, described.id]
-        .filter(Boolean)
-        .join(' '),
-    );
     let score = described.visible ? 100 : -200;
     if (described.visible) {
-      if (/\b(obra nueva|nueva construccion|new build)\b/i.test(probe)) {
-        score += 160;
-      } else if (priorityHousingFilterInputPattern.test(probe)) {
-        score += 110;
+      if (isInViewport(control)) {
+        score += 40;
       }
-      if (lowPriorityOccupancyFilterPattern.test(probe)) {
-        score -= 70;
+      if (control.closest('main, [role="main"], [role="dialog"], [aria-modal="true"]')) {
+        score += 25;
       }
-      if (
-        described.type === 'email' ||
-        described.type === 'tel' ||
-        described.type === 'password' ||
-        contactInputPenaltyPattern.test(probe)
-      ) {
-        score -= 100;
+      if (control.closest('header, nav, [role="navigation"], footer, [role="contentinfo"]')) {
+        score -= 30;
+      }
+      if (described.disabled) {
+        score -= 50;
+      }
+      if (described.type === 'password') {
+        score -= 80;
       }
     }
     return score;
@@ -1857,7 +2095,7 @@ export function extractPageMapScript(): PageMap {
       return {
         control,
         described,
-        score: scoreInputCandidate(described),
+        score: scoreInputCandidate(control, described),
         domIndex,
       };
     })
@@ -1924,22 +2162,7 @@ export function extractPageMapScript(): PageMap {
       .toLowerCase();
 
   const expanderLabelPattern =
-    /\b(leer mas|ver mas|mostrar mas|mostrar tod[oa]s?|ver descripcion|descripcion completa|mostrar etiqueta|memoria de calidades|ver caracteristicas|mas detalles|read more|show more|see more|view more|show all|full description|expand)\b/i;
-
-  const filterControlPattern =
-    /\b(filtrar|filtros?|ordenar|habs?|habitaciones?|banos?|precio|superficie|obra nueva|mapa|comarca|guardar busqueda|borrar|borrar filtros|filter|filters|sort|bedrooms?|bathrooms?|price)\b/i;
-
-  const secondaryActionPattern =
-    /\b(compartir|descartar|favorito|volver|sugerir precio|obtener valoracion|calcular hipoteca|pedir mas datos|contactar|llamar|ver telefono|acceder|iniciar sesion|idioma|menu|cookies|aceptar|rechazar|share|discard|favorite|back|sign in|login)\b/i;
-
-  const galleryContainerSelector =
-    '[class*="gallery" i], [id*="gallery" i], [class*="lightbox" i], [id*="lightbox" i], [class*="multimedia" i], [id*="multimedia" i], [class*="carousel" i], [class*="slider" i], [class*="swiper" i], [class*="viewer" i], [class*="photo" i], [id*="photo" i]';
-
-  const galleryStepLabelPattern =
-    /\b(siguiente(?:\s+foto|\s+imagen)?|foto\s+anterior|imagen\s+anterior|next(?:\s+photo|\s+image|\s+slide)?|prev(?:ious)?(?:\s+photo|\s+image|\s+slide)?|salir\s+de\s+pantalla\s+completa|exit\s+fullscreen)\b/i;
-
-  const galleryNavLabelPattern =
-    /\b(siguiente(?:\s+foto|\s+imagen)?|foto\s+anterior|imagen\s+anterior|anterior|next(?:\s+photo|\s+image|\s+slide)?|prev(?:ious)?(?:\s+photo|\s+image|\s+slide)?|\d+\s*fotos?|fotos?|planos?|floor\s*plans?|galeria|gallery|virtual\s*tour|video)\b/i;
+    /\b(leer mas|ver mas|mostrar mas|mostrar tod[oa]s?|ver descripcion|descripcion completa|mostrar etiqueta|ver caracteristicas|mas detalles|read more|show more|see more|view more|show all|full description|expand)\b/i;
 
   const galleryNextAttrPattern =
     /\b(next|siguiente|arrow[-_]?right|chevron[-_]?right|right[-_]?arrow|slide[-_]?next|carousel[-_]?next|gallery[-_]?next|swiper[-_]?button[-_]?next|slick[-_]?next|icon[-_]?arrow[-_]?right|forward|adelante)\b/i;
@@ -1951,24 +2174,16 @@ export function extractPageMapScript(): PageMap {
     '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open], [class*="modal" i], [id*="modal" i], [class*="popup" i], [class*="dialog" i], [id*="didomi" i], [class*="cookie" i]';
 
   const modalCloseLabelPattern =
-    /^(x|×|✕|✖|cerrar|cerrar modal|cerrar ventana|salir de pantalla completa|exit fullscreen|cancelar|no descartar|deshacer|close|dismiss|ocultar|aceptar|aceptar todo|aceptar y cerrar|rechazar|rechazar todo|solo necesarias|no gracias|ahora no|continuar sin aceptar|saltar|entendido|ok)$/i;
+    /^(x|×|✕|✖|cerrar|cerrar modal|cerrar ventana|salir de pantalla completa|exit fullscreen|cancelar|deshacer|close|dismiss|ocultar|aceptar|aceptar todo|aceptar y cerrar|rechazar|rechazar todo|solo necesarias|no gracias|ahora no|continuar sin aceptar|saltar|entendido|ok)$/i;
 
   const modalCloseAttrPattern =
     /\b(close|cerrar|dismiss|modal[-_]?close|popup[-_]?close|btn[-_]?close|icon[-_]?close|didomi[-_]?notice[-_]?(?:agree|disagree))\b/i;
-
-  const isInPhotoView =
-    /\/(?:fotos?|imagenes?|photos?|images?|multimedia)\/\d+/i.test(window.location.pathname) ||
-    Boolean(
-      document.querySelector(
-        '[aria-label*="Salir de pantalla completa" i], [aria-label*="Next Slide" i], [aria-label*="Previous Slide" i]',
-      ),
-    );
 
   const scoreContentButton = (el: HTMLElement, text: string): number => {
     const norm = normalizeButtonText(text);
     let score = 0;
     const inModal = Boolean(el.closest(modalOverlaySelector));
-    const inGallery = Boolean(el.closest(galleryContainerSelector));
+    const inViewport = isInViewport(el);
     const inChrome = Boolean(
       el.closest('header, nav, [role="navigation"], footer, [role="contentinfo"]'),
     );
@@ -1985,45 +2200,23 @@ export function extractPageMapScript(): PageMap {
       modalCloseLabelPattern.test(norm) || modalCloseAttrPattern.test(attrProbe);
     const isExpander =
       expanderLabelPattern.test(norm) || el.hasAttribute('aria-expanded') || el.tagName === 'SUMMARY';
-    const isFilterControl = filterControlPattern.test(norm);
-    const isGalleryStep =
-      galleryStepLabelPattern.test(norm) ||
-      galleryNextAttrPattern.test(attrProbe) ||
-      galleryPrevAttrPattern.test(attrProbe);
-    const isGalleryNav = galleryNavLabelPattern.test(norm) || isGalleryStep;
-    const isSecondaryAction = secondaryActionPattern.test(norm);
 
     if (inModal && isModalClose) {
       score += 220;
-    } else if (isGalleryStep && isInPhotoView && !inChrome) {
-      score += 175;
-    } else if (isGalleryStep && inGallery && !inChrome) {
-      score += 50;
     } else if (inModal) {
-      score += 95;
-      if (isGalleryNav) {
-        score += isInPhotoView ? 15 : 40;
-      }
-    } else if (inGallery && !inChrome) {
-      score += isInPhotoView ? 20 : 35;
+      score += 90;
+    }
+    if (inViewport && !inChrome) {
+      score += 60;
     }
     if (inChrome && !inModal) {
       score -= 80;
     }
     if (inMain && !inChrome && !(inModal && isModalClose)) {
-      score += 30;
+      score += 35;
     }
     if (isExpander && !inChrome) {
-      score += 55;
-    }
-    if (isGalleryNav && !isGalleryStep && !inChrome && !inModal) {
-      score += isInPhotoView ? 15 : 45;
-    }
-    if (isFilterControl && !inChrome) {
-      score += 25;
-    }
-    if (isSecondaryAction && !isExpander && !isGalleryNav && !inModal) {
-      score -= 15;
+      score += 40;
     }
     return score;
   };
@@ -2142,6 +2335,48 @@ export function extractPageMapScript(): PageMap {
     }
   }
 
+  // Tier-3: generic visible non-semantic clickable controls in viewport (e.g. <div onclick> or cursor:pointer pill/CTA)
+  let nonSemanticClickableAdded = 0;
+  if (document.body) {
+    const tier3Candidates = Array.from(
+      document.body.querySelectorAll<HTMLElement>(
+        'div, span, a:not([href]), a[href^="#"], a[href^="javascript:"]',
+      ),
+    );
+    for (const el of tier3Candidates) {
+      if (nonSemanticClickableAdded >= 20) break;
+      if (
+        buttonCandidateSet.has(el) ||
+        !isVisible(el) ||
+        !isInViewport(el) ||
+        el.closest('header, nav, [role="navigation"], footer') ||
+        el.children.length > 2
+      ) {
+        continue;
+      }
+      const rawText = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (rawText.length < 2 || rawText.length > 36) continue;
+      const hasSameTextChild = Array.from(el.children).some((child) => {
+        const childText = ((child as HTMLElement).innerText || child.textContent || '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        return childText.length > 0 && childText.toLowerCase() === rawText.toLowerCase();
+      });
+      if (hasSameTextChild) continue;
+      const style = window.getComputedStyle(el);
+      const isClickable =
+        style.cursor === 'pointer' || el.tabIndex >= 0 || typeof el.onclick === 'function';
+      if (!isClickable) continue;
+      const clickableTarget =
+        (el.closest('button, [role="button"]') as HTMLElement | null) ?? el;
+      if (!buttonCandidateSet.has(clickableTarget)) {
+        buttonCandidateSet.add(clickableTarget);
+        rawButtonCandidates.push(clickableTarget);
+        nonSemanticClickableAdded += 1;
+      }
+    }
+  }
+
   const preparedButtons: Array<{
     el: HTMLElement;
     text: string;
@@ -2186,9 +2421,9 @@ export function extractPageMapScript(): PageMap {
         ].join(' '),
       );
       if (galleryNextAttrPattern.test(galleryAttrProbe)) {
-        text = 'Siguiente foto';
+        text = 'Next item';
       } else if (galleryPrevAttrPattern.test(galleryAttrProbe)) {
-        text = 'Foto anterior';
+        text = 'Previous item';
       }
     }
     if (!text) continue;
@@ -2206,13 +2441,15 @@ export function extractPageMapScript(): PageMap {
   const buttons: PageMap['buttons'] = [];
   for (const { el, text } of preparedButtons) {
     if (buttons.length >= 30) break;
-    const key = text.toLowerCase();
+    const context = resolveSemanticContainerContext(el, text);
+    const key = context ? `${context.toLowerCase()}|${text.toLowerCase()}` : text.toLowerCase();
     if (buttonSeen.has(key)) continue;
     buttonSeen.add(key);
     const nhikoId = `B${buttons.length + 1}`;
     el.setAttribute('data-nhiko-id', nhikoId);
     buttons.push({
       text,
+      ...(context ? { context } : {}),
       selector: `[data-nhiko-id="${nhikoId}"]`,
       ...(el.getAttribute('role') ? { role: el.getAttribute('role') ?? undefined } : {}),
       visible: true,
@@ -2236,47 +2473,6 @@ export function extractPageMapScript(): PageMap {
     );
   };
 
-  const resolveCardHeading = (el: Element, ownText: string): string => {
-    const ownLower = ownText.toLowerCase();
-    let heading = '';
-    let node = el.parentElement;
-    let depth = 0;
-    while (
-      node &&
-      depth < 4 &&
-      !/^(MAIN|BODY|HTML|NAV|HEADER|FOOTER)$/i.test(node.tagName)
-    ) {
-      if (node.querySelectorAll('a[href]').length <= 5) {
-        const candidates = Array.from(
-          node.querySelectorAll<HTMLElement>(
-            'h1, h2, h3, h4, [class*="title"], [class*="name"], [class*="heading"], strong',
-          ),
-        );
-        for (const candidate of candidates) {
-          if (!isVisible(candidate) || candidate === el || candidate.contains(el)) continue;
-          const text = (candidate.innerText || candidate.textContent || '')
-            .replace(/\s+/g, ' ')
-            .trim();
-          const textLower = text.toLowerCase();
-          if (
-            text.length >= 3 &&
-            text.length <= 65 &&
-            /[a-zA-Z\u00C0-\u017F]{3,}/.test(text) &&
-            textLower !== ownLower &&
-            !ownLower.includes(textLower)
-          ) {
-            heading = text;
-            break;
-          }
-        }
-        if (heading) break;
-      }
-      node = node.parentElement;
-      depth += 1;
-    }
-    return heading;
-  };
-
   const linkSeen = new Set<string>();
   const hrefSeen = new Set<string>();
   const links: PageMap['links'] = [];
@@ -2286,7 +2482,6 @@ export function extractPageMapScript(): PageMap {
   const scoreContentLink = (
     anchor: HTMLAnchorElement,
     rawText: string,
-    rawHref: string,
   ): number => {
     let score = 0;
     const isSidebarOrFilter = Boolean(
@@ -2294,58 +2489,41 @@ export function extractPageMapScript(): PageMap {
         'aside, footer, [role="complementary"], [role="contentinfo"], [class*="sidebar"], [class*="side-bar"], [class*="filter"], [class*="facet"], [id*="filter"], [id*="sidebar"], [id*="aside"]',
       ),
     );
-    const isListingCard = Boolean(
-      anchor.closest(
-        'article, [class*="item-info"], [class*="item-link"], [class*="listing"], [class*="property"], [class*="promo"], [class*="card"], [data-element-id], [data-adid], [data-property-id]',
-      ),
+    const isArticleOrCard = Boolean(
+      anchor.closest('article, [role="listitem"], figure'),
     );
     const isMainContent = Boolean(anchor.closest('main, [role="main"], #search, #rso'));
     const hasHeadingContext =
-      Boolean(anchor.querySelector('h1, h2, h3, h4')) || Boolean(anchor.closest('h1, h2, h3, h4'));
-    const hrefTarget = rawHref || anchor.href || '';
-    const isDetailPath =
-      /\/(?:obra-nueva|inmueble|promocion(?:es)?|vivienda(?:s)?|piso(?:s)?|casa(?:s)?|atico(?:s)?|chalet(?:s)?|property|listing|detail|detalle|project|proyecto)\b/i.test(
-        hrefTarget,
-      );
-    const hasDeepDetailSlug =
-      /\/(?:obra-nueva|inmueble|promocion(?:es)?|vivienda(?:s)?|piso(?:s)?|property|listing)\/[^/?#]{2,}/i.test(
-        hrefTarget,
-      );
+      Boolean(anchor.querySelector('h1, h2, h3, h4, h5, h6, [role="heading"]')) ||
+      Boolean(anchor.closest('h1, h2, h3, h4, h5, h6, [role="heading"]'));
 
+    if (isInViewport(anchor)) {
+      score += 40;
+    }
     if (isSidebarOrFilter) {
       score -= 60;
     }
-    if (anchor.closest('form') && !isListingCard) {
+    if (anchor.closest('form') && !isArticleOrCard) {
       score -= 20;
     }
     if (/^[\d.,\s€$%+\-<>]+$/.test(rawText)) {
-      score -= 30;
+      score -= 20;
     }
-    if (rawText.length <= 16 && !isListingCard && !isDetailPath) {
-      score -= 10;
-    }
-    if (isListingCard) {
-      score += 45;
+    if (isArticleOrCard) {
+      score += 35;
     }
     if (isMainContent && !isSidebarOrFilter) {
-      score += 25;
+      score += 30;
     }
     if (hasHeadingContext) {
       score += 25;
     }
-    if (isDetailPath) {
-      score += 25;
-    }
-    if (hasDeepDetailSlug) {
-      score += 15;
-    }
-    if (rawText.length >= 20) {
+    if (rawText.length >= 16) {
       score += 10;
     }
     return score;
   };
 
-  const rawLinkCounts = new Map<string, number>();
   const preparedAnchors: Array<{
     anchor: HTMLAnchorElement;
     rawText: string;
@@ -2365,13 +2543,11 @@ export function extractPageMapScript(): PageMap {
       .slice(0, 100);
     if (!rawText || isUtilityGoogleLink(anchor, rawText)) continue;
     const rawHref = (anchor.getAttribute('href') ?? '').trim();
-    const rawKey = rawText.toLowerCase();
-    rawLinkCounts.set(rawKey, (rawLinkCounts.get(rawKey) ?? 0) + 1);
     preparedAnchors.push({
       anchor,
       rawText,
       rawHref,
-      score: scoreContentLink(anchor, rawText, rawHref),
+      score: scoreContentLink(anchor, rawText),
       domIndex: preparedAnchors.length,
     });
   }
@@ -2380,10 +2556,8 @@ export function extractPageMapScript(): PageMap {
 
   for (const { anchor, rawText, rawHref } of preparedAnchors) {
     if (links.length >= 20) break;
-    const rawKey = rawText.toLowerCase();
-    const isRepeatedOrShort = (rawLinkCounts.get(rawKey) ?? 0) > 1 || rawText.length <= 24;
-    const cardHeading = isRepeatedOrShort ? resolveCardHeading(anchor, rawText) : '';
-    const text = cardHeading ? `${cardHeading} — ${rawText}`.slice(0, 100) : rawText;
+    const context = resolveSemanticContainerContext(anchor, rawText);
+    const text = rawText;
     const hasNavigableHref =
       rawHref.length > 0 && rawHref !== '#' && !/^javascript:/i.test(rawHref);
     const normalizedHrefKey = hasNavigableHref ? rawHref.slice(0, 160).toLowerCase() : '';
@@ -2406,32 +2580,188 @@ export function extractPageMapScript(): PageMap {
 
     links.push({
       text,
+      ...(context ? { context } : {}),
       selector,
       ...(safeHref ? { href: safeHref } : {}),
     });
   }
 
-  const images: PageMap['images'] = [];
-  const imgCandidates = Array.from(document.querySelectorAll<HTMLImageElement>('img'));
-  for (let i = 0; i < imgCandidates.length && images.length < 20; i += 1) {
-    const img = imgCandidates[i];
-    const visible = isVisible(img);
-    const rect = getRect(img);
-    if (!visible && !img.alt) continue;
-    if (rect.width > 0 && rect.width < 24 && rect.height < 24) continue;
-    const rawSrc = img.currentSrc || img.getAttribute('src') || '';
+  // Tier 1 + Tier 3: Semantic headings (h1..h6, [role="heading"]) + typography fallback
+  const contentRoot = document.querySelector('main, [role="main"]') ?? document.body;
+  const headingSeen = new Set<string>();
+  const headings: NonNullable<PageMap['headings']> = [];
+  const headingCandidates = Array.from(
+    document.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6, [role="heading"]'),
+  );
+  for (const el of headingCandidates) {
+    if (headings.length >= 20) break;
+    if (!isVisible(el) || el.closest('nav, header, footer, [role="navigation"]')) continue;
+    const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (text.length < 2) continue;
+    const key = text.toLowerCase();
+    if (headingSeen.has(key)) continue;
+    headingSeen.add(key);
+    const tagMatch = /^H([1-6])$/i.exec(el.tagName);
+    const ariaLevel = Number.parseInt(el.getAttribute('aria-level') ?? '', 10);
+    const level = tagMatch
+      ? Number.parseInt(tagMatch[1], 10)
+      : Number.isFinite(ariaLevel) && ariaLevel >= 1 && ariaLevel <= 6
+        ? ariaLevel
+        : 2;
+    const context = resolveSemanticContainerContext(el, text);
+    headings.push({
+      level,
+      text,
+      ...(context ? { context } : {}),
+    });
+  }
+
+  if (headings.length < 2 && contentRoot) {
+    const typoCandidates = Array.from(
+      contentRoot.querySelectorAll<HTMLElement>('p, div, span, strong, b'),
+    );
+    for (const el of typoCandidates) {
+      if (headings.length >= 10) break;
+      if (
+        !isVisible(el) ||
+        el.closest('nav, header, footer, [role="navigation"]') ||
+        el.children.length > 2
+      ) {
+        continue;
+      }
+      const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 110);
+      if (text.length < 3) continue;
+      const key = text.toLowerCase();
+      if (headingSeen.has(key)) continue;
+      const style = window.getComputedStyle(el);
+      const fontSize = Number.parseFloat(style.fontSize) || 0;
+      const fontWeight = Number.parseInt(style.fontWeight, 10) || 400;
+      if (fontSize >= 18 || (fontSize >= 15 && fontWeight >= 600)) {
+        headingSeen.add(key);
+        const context = resolveSemanticContainerContext(el, text);
+        headings.push({
+          level: 2,
+          text,
+          ...(context ? { context } : {}),
+        });
+      }
+    }
+  }
+
+  // Tier 1 + Tier 3: Semantic text blocks (p, li, dd, figcaption, blockquote) + leaf fallback
+  const textBlockSeen = new Set<string>();
+  const preparedTextBlocks: Array<{
+    text: string;
+    context: string;
+    inView: number;
+    domIndex: number;
+  }> = [];
+  const textRoot =
+    document.querySelector('main, [role="main"], article, [role="dialog"]') ?? document.body;
+  if (textRoot) {
+    const semanticTextNodes = Array.from(
+      textRoot.querySelectorAll<HTMLElement>('p, li, dd, figcaption, blockquote'),
+    );
+    for (const el of semanticTextNodes) {
+      if (preparedTextBlocks.length >= 40) break;
+      if (
+        !isVisible(el) ||
+        el.closest('nav, header, footer, aside, [role="navigation"], [role="complementary"]')
+      ) {
+        continue;
+      }
+      const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (text.length < 20 || text.length > 240) continue;
+      const key = text.toLowerCase();
+      if (textBlockSeen.has(key)) continue;
+      textBlockSeen.add(key);
+      preparedTextBlocks.push({
+        text,
+        context: resolveSemanticContainerContext(el, text),
+        inView: isInViewport(el) ? 1 : 0,
+        domIndex: preparedTextBlocks.length,
+      });
+    }
+
+    if (preparedTextBlocks.length < 3) {
+      const leafCandidates = Array.from(textRoot.querySelectorAll<HTMLElement>('div, span'));
+      for (const el of leafCandidates) {
+        if (preparedTextBlocks.length >= 10) break;
+        if (
+          !isVisible(el) ||
+          el.children.length > 2 ||
+          el.closest('a, button, nav, header, footer, aside, [role="navigation"]')
+        ) {
+          continue;
+        }
+        const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (text.length < 25 || text.length > 240) continue;
+        const key = text.toLowerCase();
+        if (textBlockSeen.has(key)) continue;
+        textBlockSeen.add(key);
+        preparedTextBlocks.push({
+          text,
+          context: resolveSemanticContainerContext(el, text),
+          inView: isInViewport(el) ? 1 : 0,
+          domIndex: preparedTextBlocks.length,
+        });
+      }
+    }
+  }
+  preparedTextBlocks.sort((a, b) => b.inView - a.inView || a.domIndex - b.domIndex);
+  const textBlocks: NonNullable<PageMap['textBlocks']> = preparedTextBlocks
+    .slice(0, 14)
+    .map(({ text, context }) => ({
+      text,
+      ...(context ? { context } : {}),
+    }));
+
+  // Viewport + area prioritized images with semantic/figcaption context
+  const rawImgCandidates = Array.from(
+    document.querySelectorAll<HTMLElement>('img, [role="img"]'),
+  );
+  const scoredImages: Array<{
+    item: PageMap['images'][number];
+    score: number;
+    domIndex: number;
+  }> = [];
+  for (let i = 0; i < rawImgCandidates.length; i += 1) {
+    const el = rawImgCandidates[i];
+    const isImgTag = el.tagName === 'IMG';
+    const imgEl = isImgTag ? (el as HTMLImageElement) : null;
+    const visible = isVisible(el);
+    const rect = getRect(el);
+    const figcaptionText = (el.closest('figure')?.querySelector('figcaption')?.textContent ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const alt = (
+      (imgEl?.alt || el.getAttribute('aria-label') || figcaptionText || '').trim()
+    ).slice(0, 100);
+    if (!visible && !alt) continue;
+    if (rect.width > 0 && rect.width < 40 && rect.height < 40) continue;
+    const rawSrc = imgEl ? imgEl.currentSrc || imgEl.getAttribute('src') || '' : '';
     const safeSrc =
       /^https?:\/\//i.test(rawSrc) && !rawSrc.startsWith('data:') && rawSrc.length <= 180
         ? rawSrc
         : undefined;
-    images.push({
-      alt: (img.alt || img.getAttribute('aria-label') || '').trim().slice(0, 100),
-      selector: img.id ? `#${CSS.escape(img.id)}` : `img:nth-of-type(${i + 1})`,
-      visible,
-      rect,
-      ...(safeSrc ? { src: safeSrc } : {}),
+    const context = resolveSemanticContainerContext(el, alt);
+    const areaScore = Math.min(80, Math.round((rect.width * rect.height) / 5000));
+    const score = (visible && isInViewport(el) ? 100 : visible ? 20 : 0) + areaScore;
+    scoredImages.push({
+      item: {
+        alt,
+        ...(context ? { context } : {}),
+        selector: el.id ? `#${CSS.escape(el.id)}` : `img:nth-of-type(${i + 1})`,
+        visible,
+        rect,
+        ...(safeSrc ? { src: safeSrc } : {}),
+      },
+      score,
+      domIndex: i,
     });
   }
+  scoredImages.sort((a, b) => b.score - a.score || a.domIndex - b.domIndex);
+  const images: PageMap['images'] = scoredImages.slice(0, 15).map((entry) => entry.item);
 
   return {
     url: window.location.href,
@@ -2443,6 +2773,8 @@ export function extractPageMapScript(): PageMap {
       maxScrollY,
       viewportHeight: Math.round(window.innerHeight),
     },
+    ...(headings.length > 0 ? { headings } : {}),
+    ...(textBlocks.length > 0 ? { textBlocks } : {}),
     forms,
     inputs,
     menu,

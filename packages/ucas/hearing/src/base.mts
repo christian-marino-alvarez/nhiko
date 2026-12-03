@@ -531,27 +531,38 @@ export class HearingUca extends Uca<HearingBody> {
     }
   }
 
+  private resolveVadModeChangedPatch(
+    ttsActive: boolean,
+    isWebSpeechSuspended: boolean,
+  ): Partial<HearingBody> | null {
+    let patch: Partial<HearingBody> | null = null;
+    if (ttsActive && !isWebSpeechSuspended) {
+      patch = {
+        isWebSpeechSuspended: true,
+        pendingSemanticConfig: { isWebSpeechSuspended: true },
+        semanticConfigId: (this.body?.semanticConfigId ?? 0) + 1,
+        cancelResumeId: (this.body?.cancelResumeId ?? 0) + 1,
+        sttSuspendId: (this.body?.sttSuspendId ?? 0) + 1,
+      };
+    } else if (!ttsActive && isWebSpeechSuspended) {
+      patch = {
+        scheduleResumeId: (this.body?.scheduleResumeId ?? 0) + 1,
+      };
+    }
+    return patch;
+  }
+
   public handleVadModeChanged(signal: Signal): void {
     const payload = signal.value as SileroVadModeChangedResult | undefined;
-    const ttsActive = Boolean(payload?.ttsActive);
-    const isListening = Boolean(this.body?.isListening);
-    const vadActive = Boolean(this.body?.vadActive);
-    const isWebSpeechSuspended = Boolean(this.body?.isWebSpeechSuspended);
-
-    if (isListening && vadActive) {
-      if (ttsActive && !isWebSpeechSuspended) {
-        this.updateDisposition({
-          isWebSpeechSuspended: true,
-          pendingSemanticConfig: { isWebSpeechSuspended: true },
-          semanticConfigId: (this.body?.semanticConfigId ?? 0) + 1,
-          cancelResumeId: (this.body?.cancelResumeId ?? 0) + 1,
-          sttSuspendId: (this.body?.sttSuspendId ?? 0) + 1,
-        });
-      } else if (!ttsActive && isWebSpeechSuspended) {
-        this.updateDisposition({
-          scheduleResumeId: (this.body?.scheduleResumeId ?? 0) + 1,
-        });
-      }
+    const patch =
+      this.body?.isListening && this.body?.vadActive
+        ? this.resolveVadModeChangedPatch(
+            Boolean(payload?.ttsActive),
+            Boolean(this.body?.isWebSpeechSuspended),
+          )
+        : null;
+    if (patch) {
+      this.updateDisposition(patch);
     }
   }
 
@@ -585,6 +596,8 @@ export class HearingUca extends Uca<HearingBody> {
       const wasSuspended = Boolean(this.body?.isWebSpeechSuspended);
       this.updateDisposition({
         currentVadTtsMode: false,
+        pendingVadMode: { ttsActive: false },
+        vadModeId: (this.body?.vadModeId ?? 0) + 1,
         isAssistantSpeaking: false,
         isWebSpeechSuspended: false,
         pendingBargeIn: (payload ?? {}) as Record<string, unknown>,

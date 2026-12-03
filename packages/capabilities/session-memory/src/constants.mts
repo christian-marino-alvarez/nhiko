@@ -44,10 +44,10 @@ export const LEGACY_SESSION_STATE_NAMES = [
 ] as const;
 
 export const DEFAULT_SUMMARIZER_CONTEXT =
-  'Conversation between user and Nhiko (real-estate advisor) searching for housing.';
+  'Conversation between the user and the assistant during an active guided session.';
 
 export const SETUP_COMPLETION_SUMMARY =
-  '[SETUP COMPLETION SUMMARY]: Initial setup completed successfully. Local model ready, microphone authorized, and voice check verified. This is a fresh exploration session from scratch; help the user directly with housing search or advice without repeating setup or re-introducing yourself.';
+  '[SETUP COMPLETION SUMMARY]: Initial setup completed successfully. Local model ready, microphone authorized, and voice check verified. This is a fresh exploration session from scratch; help the user directly with their active goal without repeating setup or re-introducing yourself.';
 
 export const EXPLORE_SEED_ACK =
   'Understood, starting this exploration session with setup completed context and continuing directly.';

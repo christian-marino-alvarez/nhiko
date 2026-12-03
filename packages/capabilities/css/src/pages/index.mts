@@ -306,11 +306,9 @@ export class Css extends Capability<Body> {
   ): void {
     const styleId = `${STYLE_PREFIX}${elementId}`;
     const existing = document.getElementById(styleId) as HTMLStyleElement | null;
-    if (existing) {
-      if (existing.textContent !== cssText) {
-        existing.textContent = cssText;
-      }
-    } else {
+    if (existing && existing.textContent !== cssText) {
+      existing.textContent = cssText;
+    } else if (!existing) {
       const style = document.createElement('style');
       style.id = styleId;
       style.textContent = cssText;

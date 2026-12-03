@@ -277,35 +277,45 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
 
   private async ensureMicrophoneStream(forceAcquire: boolean = false): Promise<MediaStream | null> {
     const rt = getSpeechRecognitionRuntime(this);
+    const shouldResolve = !rt.skipMicProbe || forceAcquire;
+    const existingStream = shouldResolve ? this.resolveActiveLiveMicStream(rt) : null;
+    const streamResult = shouldResolve
+      ? (existingStream ?? (await this.acquireFreshMicStream(rt)))
+      : null;
+    return streamResult;
+  }
+
+  private resolveActiveLiveMicStream(
+    rt: ReturnType<typeof getSpeechRecognitionRuntime>,
+  ): MediaStream | null {
+    const activeStream = rt.activeMediaStream;
+    const liveTracks =
+      activeStream && activeStream.active
+        ? activeStream.getAudioTracks().filter((t) => t.readyState === 'live')
+        : [];
+    const streamResult = liveTracks.length > 0 ? activeStream : null;
+    return streamResult;
+  }
+
+  private async acquireFreshMicStream(
+    rt: ReturnType<typeof getSpeechRecognitionRuntime>,
+  ): Promise<MediaStream | null> {
     let streamResult: MediaStream | null = null;
-
-    if (!rt.skipMicProbe || forceAcquire) {
-      if (rt.activeMediaStream && rt.activeMediaStream.active) {
-        const liveTracks = rt.activeMediaStream
-          .getAudioTracks()
-          .filter((t) => t.readyState === 'live');
-        if (liveTracks.length > 0) {
-          streamResult = rt.activeMediaStream;
-        }
-      }
-
-      if (!streamResult && typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
-        try {
-          const stream = await navigator.mediaDevices.getUserMedia({
-            audio: {
-              echoCancellation: true,
-              noiseSuppression: true,
-              autoGainControl: true,
-            },
-          });
-          rt.activeMediaStream = stream;
-          streamResult = stream;
-        } catch (err) {
-          console.warn('[SpeechRecognition] ⚠️ Error adquiriendo micrófono en getUserMedia:', err);
-        }
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+        rt.activeMediaStream = stream;
+        streamResult = stream;
+      } catch (err) {
+        console.warn('[SpeechRecognition] ⚠️ Error adquiriendo micrófono en getUserMedia:', err);
       }
     }
-
     return streamResult;
   }
 
@@ -499,26 +509,34 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
     const forceRestart = Boolean(payload?.force);
     this.clearRestartTimer();
     if (rt.shouldKeepListening && (rt.isSuspended || forceRestart)) {
-      const wasForced = forceRestart && !rt.isSuspended;
-      rt.isSuspended = false;
-      const elapsedSinceAbort = rt.lastAbortedAt > 0 ? Date.now() - rt.lastAbortedAt : RESUME_AFTER_ABORT_SETTLE_MS;
-      const settleDelayMs = Math.max(0, RESUME_AFTER_ABORT_SETTLE_MS - elapsedSinceAbort);
-      if (settleDelayMs > 0) {
-        this.scheduleRestart(settleDelayMs);
-      } else {
-        void this.restartSession();
-      }
-      if (wasForced) {
-        console.warn(
-          `[SpeechRecognition] ♻️ Reciclaje forzado de Web Speech (${payload?.reason ?? 'watchdog'})`
-        );
-      } else {
-        console.log('[SpeechRecognition] 🎙️ API Web Speech reanudada');
-      }
+      this.performResumeSessionRestart(rt, payload, forceRestart);
     }
     this.pulse(SignalType.RESUMED, {
       timestamp: Date.now(),
     });
+  }
+
+  private performResumeSessionRestart(
+    rt: ReturnType<typeof getSpeechRecognitionRuntime>,
+    payload: SpeechRecognitionResumePayload | null,
+    forceRestart: boolean,
+  ): void {
+    const wasForced = forceRestart && !rt.isSuspended;
+    rt.isSuspended = false;
+    const elapsedSinceAbort = rt.lastAbortedAt > 0 ? Date.now() - rt.lastAbortedAt : RESUME_AFTER_ABORT_SETTLE_MS;
+    const settleDelayMs = Math.max(0, RESUME_AFTER_ABORT_SETTLE_MS - elapsedSinceAbort);
+    if (settleDelayMs > 0) {
+      this.scheduleRestart(settleDelayMs);
+    } else {
+      void this.restartSession();
+    }
+    if (wasForced) {
+      console.warn(
+        `[SpeechRecognition] ♻️ Reciclaje forzado de Web Speech (${payload?.reason ?? 'watchdog'})`
+      );
+    } else {
+      console.log('[SpeechRecognition] 🎙️ API Web Speech reanudada');
+    }
   }
 
   private createSegmentStream(): ReadableStream<SpeechRecognitionSegmentEvent> {
@@ -686,28 +704,38 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
       this.detachRecognizer();
       this.enqueueRawEvent({ kind: 'reset' });
       await this.ensureMicrophoneStream();
+      this.initializeAndStartRecognizer(rt);
+    }
+  }
 
+  private initializeAndStartRecognizer(
+    rt: ReturnType<typeof getSpeechRecognitionRuntime>,
+  ): void {
+    if (rt.shouldKeepListening && !rt.isSuspended) {
+      const recognizer = this.initRecognizer(
+        rt.currentLang,
+        rt.currentContinuous,
+        rt.currentInterimResults,
+        rt.currentMaxAlternatives
+      );
+      this.startInitializedRecognizer(rt, recognizer);
+    }
+  }
+
+  private startInitializedRecognizer(
+    rt: ReturnType<typeof getSpeechRecognitionRuntime>,
+    recognizer: ReturnType<SpeechRecognition['initRecognizer']>,
+  ): void {
+    try {
+      recognizer?.start();
+      if (recognizer) {
+        this.armAudioStartWatchdog(rt.sessionGeneration);
+      }
+    } catch (err) {
+      this.clearAudioStartTimer();
+      console.warn('[SpeechRecognition] Reintentando inicio de sesión continua...', err);
       if (rt.shouldKeepListening && !rt.isSuspended) {
-        const recognizer = this.initRecognizer(
-          rt.currentLang,
-          rt.currentContinuous,
-          rt.currentInterimResults,
-          rt.currentMaxAlternatives
-        );
-
-        if (recognizer) {
-          const generation = rt.sessionGeneration;
-          try {
-            recognizer.start();
-            this.armAudioStartWatchdog(generation);
-          } catch (err) {
-            this.clearAudioStartTimer();
-            console.warn('[SpeechRecognition] Reintentando inicio de sesión continua...', err);
-            if (rt.shouldKeepListening && !rt.isSuspended) {
-              this.scheduleRestart(RETRY_BACKOFF_MS);
-            }
-          }
-        }
+        this.scheduleRestart(RETRY_BACKOFF_MS);
       }
     }
   }

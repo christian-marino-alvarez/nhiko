@@ -40,6 +40,9 @@ import {
   ASSISTANT_SETUP_RESPONSE_JSON_SCHEMA,
   ASSISTANT_SETUP_RESPONSE_SCHEMA_PROMPT_BLOCK,
   ASSISTANT_TURN_RESPONSE_JSON_SCHEMA,
+  buildAssistantRulesPromptBlock,
+} from '../helpers.mjs';
+import {
   assistantAppendPayloadSchema,
   assistantAvailableResultSchema,
   assistantCheckSuitabilityPayloadSchema,
@@ -61,7 +64,6 @@ import {
   assistantTypePayloadSchema,
   assistantTypeResultSchema,
   assistantWaitPayloadSchema,
-  buildAssistantRulesPromptBlock,
 } from '../schema.mjs';
 import type {
   AssistantAppendPayload,
@@ -112,6 +114,7 @@ export class AssistantUca extends Uca<AssistantBody> {
         isPipClosed: false,
         pendingBrainQueue: [],
         pendingBargeInAppendContent: null,
+        pendingThinkAfterSession: null,
         pendingQuotaRotation: null,
         pendingQuotaRotationOverflow: false,
         brainTurnEventId: 0,

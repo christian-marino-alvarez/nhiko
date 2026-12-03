@@ -130,6 +130,7 @@ export const pageMapInputItemSchema = z.object({
   name: z.string().optional(),
   id: z.string().optional(),
   label: z.string().optional(),
+  context: z.string().optional(),
   placeholder: z.string().optional(),
   visible: z.boolean(),
   required: z.boolean().optional(),
@@ -156,14 +157,27 @@ export const pageMapMenuItemSchema = z.object({
 
 export const pageMapButtonItemSchema = z.object({
   text: z.string(),
+  context: z.string().optional(),
   selector: z.string(),
   role: z.string().optional(),
   visible: z.boolean(),
   rect: pageRectSchema,
 });
 
+export const pageMapHeadingItemSchema = z.object({
+  level: z.number().int().min(1).max(6),
+  text: z.string(),
+  context: z.string().optional(),
+});
+
+export const pageMapTextBlockItemSchema = z.object({
+  text: z.string(),
+  context: z.string().optional(),
+});
+
 export const pageMapImageItemSchema = z.object({
   alt: z.string(),
+  context: z.string().optional(),
   selector: z.string(),
   visible: z.boolean(),
   rect: pageRectSchema,
@@ -172,6 +186,7 @@ export const pageMapImageItemSchema = z.object({
 
 export const pageMapLinkItemSchema = z.object({
   text: z.string(),
+  context: z.string().optional(),
   selector: z.string(),
   href: z.string().optional(),
 });
@@ -187,6 +202,8 @@ export const pageMapSchema = z.object({
     maxScrollY: z.number(),
     viewportHeight: z.number(),
   }),
+  headings: z.array(pageMapHeadingItemSchema).optional(),
+  textBlocks: z.array(pageMapTextBlockItemSchema).optional(),
   forms: z.array(pageMapFormItemSchema),
   inputs: z.array(pageMapInputItemSchema),
   menu: z.array(pageMapMenuItemSchema),
@@ -199,6 +216,7 @@ export const pageMapSchema = z.object({
 
 export const pageLinkItemSchema = z.object({
   text: z.string(),
+  context: z.string().optional(),
   href: z.string().optional(),
   selector: z.string(),
 });
@@ -243,6 +261,8 @@ export const clickedResultSchema = z.object({
   matchedText: z.string().optional(),
   matchedSelector: z.string().optional(),
   tagName: z.string().optional(),
+  triggersNavigation: z.boolean().optional(),
+  revealedText: z.string().optional(),
   url: z.string().optional(),
   title: z.string().optional(),
   timestamp: z.number(),
@@ -425,6 +445,7 @@ export const interactionPageBodySchema = z.object({
   pendingPostActionMapTabId: z.number().nullable(),
   postActionMapEventId: z.number(),
   lastMappedTabUrlKey: z.string().nullable(),
+  lastMappedAt: z.number(),
   pendingResult: interactionPageResultSchema.nullable(),
   resultEventId: z.number(),
   pendingError: interactionPageErrorSchema.nullable(),
@@ -436,103 +457,5 @@ export const interactionPageBodySchema = z.object({
     })
     .nullable(),
   storePublishEventId: z.number(),
+  toolsPublishEventId: z.number().optional(),
 });
-
-export function parseInteractionPageCall(
-  raw: unknown,
-): {
-  callId: string;
-  toolName: z.infer<typeof interactionPageToolNameSchema>;
-  args: Record<string, unknown>;
-} | null {
-  let result: {
-    callId: string;
-    toolName: z.infer<typeof interactionPageToolNameSchema>;
-    args: Record<string, unknown>;
-  } | null = null;
-
-  const parsed = interactionPageCallEnvelopeSchema.safeParse(raw);
-  if (parsed.success) {
-    const candidateName = (parsed.data.name ?? parsed.data.tool ?? '').trim();
-    const validatedTool = interactionPageToolNameSchema.safeParse(candidateName);
-    if (validatedTool.success) {
-      const rawArgs = (parsed.data.args ?? parsed.data.arguments ?? {}) as Record<string, unknown>;
-      const callId = parsed.data.callId?.trim() || `ip_${Date.now()}`;
-      result = {
-        callId,
-        toolName: validatedTool.data,
-        args: { ...rawArgs, callId },
-      };
-    }
-  }
-
-  return result;
-}
-
-export function summarizeInteractionPageResultPayload(
-  tool: string,
-  rawPayload: Record<string, unknown>,
-): string {
-  const data =
-    rawPayload.data && typeof rawPayload.data === 'object'
-      ? (rawPayload.data as Record<string, unknown>)
-      : rawPayload;
-  let summary = typeof rawPayload.summary === 'string' && rawPayload.summary.trim().length > 0
-    ? rawPayload.summary.trim()
-    : `Completed ${tool}.`;
-
-  if (!rawPayload.summary) {
-    if (tool === 'page_click') {
-      const target = String(data.matchedText ?? data.matchedSelector ?? 'element');
-      summary = data.clicked ? `Clicked "${target}".` : `Could not click "${target}".`;
-    } else if (tool === 'page_scroll') {
-      summary = `Scrolled ${String(data.direction ?? 'down')} to y=${String(data.scrollY ?? 0)}.`;
-    } else if (tool === 'page_listen_event') {
-      const eventName = String(data.eventName ?? 'event');
-      summary = data.fired
-        ? `Captured "${eventName}" event on ${String(data.targetTag ?? 'target')}.`
-        : `Timed out waiting for "${eventName}" event.`;
-    } else if (tool === 'page_select_dropdown') {
-      const choice = String(data.selectedText ?? data.selectedValue ?? 'option');
-      summary = data.selected ? `Selected "${choice}".` : `Could not select "${choice}".`;
-    } else if (tool === 'page_read_text') {
-      const text = String(data.text ?? '').replace(/\s+/g, ' ').trim();
-      summary = text.length > 0 ? text.slice(0, 1500) : 'No visible text found on page.';
-    } else if (tool === 'page_list_links') {
-      const links = Array.isArray(data.links) ? data.links : [];
-      const labels = links
-        .slice(0, 15)
-        .map((item) =>
-          item && typeof item === 'object' ? String((item as { text?: unknown }).text ?? '').trim() : '',
-        )
-        .filter(Boolean);
-      summary =
-        labels.length > 0
-          ? `Visible links (${links.length}): ${labels.join(' | ')}`
-          : `Found ${links.length} visible links.`;
-    } else if (tool === 'page_list_menu_items') {
-      const items = Array.isArray(data.items) ? data.items : [];
-      const labels = items
-        .slice(0, 15)
-        .map((item) =>
-          item && typeof item === 'object' ? String((item as { text?: unknown }).text ?? '').trim() : '',
-        )
-        .filter(Boolean);
-      summary =
-        labels.length > 0
-          ? `Visible menu items (${items.length}): ${labels.join(' | ')}`
-          : `Found ${items.length} menu items.`;
-    } else if (tool === 'page_list_form_items') {
-      const forms = Array.isArray(data.forms) ? data.forms : [];
-      summary = `Found ${forms.length} forms with ${String(data.totalFields ?? 0)} fields.`;
-    } else if (tool === 'page_fill_form') {
-      summary = `Filled ${String(data.filledCount ?? 0)}/${String(data.totalRequested ?? 0)} form fields${data.submitted ? ' and submitted' : ''}.`;
-    } else if (tool === 'page_fill_field') {
-      summary = data.filled
-        ? `Filled field "${String(data.selector ?? data.tagName ?? 'input')}".`
-        : 'Could not find target field to fill.';
-    }
-  }
-
-  return summary;
-}

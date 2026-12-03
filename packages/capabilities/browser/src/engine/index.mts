@@ -85,28 +85,48 @@ export class EngineBrowser extends Browser {
     super.denervate();
   }
 
+  private async createOffscreenDocumentIfNeeded(
+    rt: { offscreenReady: boolean },
+  ): Promise<void> {
+    try {
+      if (!(await chrome.offscreen.hasDocument())) {
+        const url = chrome.runtime.getURL('app/offscreen/index.html');
+        await chrome.offscreen.createDocument({
+          url,
+          reasons: [chrome.offscreen.Reason.DOM_SCRAPING],
+          justification: 'Listen to DOM online/offline events for Browser capability',
+        });
+      }
+      rt.offscreenReady = true;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (!msg.includes('Only a single offscreen document')) {
+        console.error('[EngineBrowser] Failed to create offscreen document:', error);
+      }
+      rt.offscreenReady = true;
+    }
+  }
+
   private async ensureOffscreenDocument(): Promise<void> {
     const rt = this.getRuntime();
     if (typeof chrome === 'undefined' || !chrome.offscreen) {
       console.warn('[EngineBrowser] chrome.offscreen API not available');
     } else {
-      try {
-        if (!(await chrome.offscreen.hasDocument())) {
-          const url = chrome.runtime.getURL('app/offscreen/index.html');
-          await chrome.offscreen.createDocument({
-            url,
-            reasons: [chrome.offscreen.Reason.DOM_SCRAPING],
-            justification: 'Listen to DOM online/offline events for Browser capability',
-          });
-        }
-        rt.offscreenReady = true;
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        if (!msg.includes('Only a single offscreen document')) {
-          console.error('[EngineBrowser] Failed to create offscreen document:', error);
-        }
-        rt.offscreenReady = true;
-      }
+      await this.createOffscreenDocumentIfNeeded(rt);
+    }
+  }
+
+  private pulseOnlineConnectivityState(onlineState: boolean): void {
+    if (onlineState) {
+      this.pulse(SignalType.ONLINE, {
+        online: true,
+        timestamp: Date.now(),
+      });
+    } else {
+      this.pulse(SignalType.OFFLINE, {
+        online: false,
+        timestamp: Date.now(),
+      });
     }
   }
 
@@ -114,55 +134,44 @@ export class EngineBrowser extends Browser {
     changes: { [key: string]: chrome.storage.StorageChange },
     areaName: string,
   ): void {
-    if (areaName === 'session') {
-      const change = changes[STORAGE_SESSION_ONLINE_KEY];
-      if (change && change.newValue !== undefined) {
-        const rawValue = change.newValue;
-        // Value can be { value: { online: boolean } } or { online: boolean }
-        const onlineState = (rawValue && typeof rawValue === 'object' && 'value' in rawValue)
-          ? (rawValue as { value?: { online?: boolean } }).value?.online
-          : (rawValue as { online?: boolean })?.online;
-
-        if (typeof onlineState === 'boolean') {
-          if (onlineState) {
-            this.pulse(SignalType.ONLINE, {
-              online: true,
-              timestamp: Date.now(),
-            });
-          } else {
-            this.pulse(SignalType.OFFLINE, {
-              online: false,
-              timestamp: Date.now(),
-            });
-          }
-        }
-      }
+    const change = areaName === 'session' ? changes[STORAGE_SESSION_ONLINE_KEY] : undefined;
+    const rawValue = change?.newValue;
+    const onlineState =
+      rawValue && typeof rawValue === 'object' && 'value' in rawValue
+        ? (rawValue as { value?: { online?: boolean } }).value?.online
+        : (rawValue as { online?: boolean } | undefined)?.online;
+    if (typeof onlineState === 'boolean') {
+      this.pulseOnlineConnectivityState(onlineState);
     }
   }
 
   private attachStorageBridge(): void {
     const rt = this.getRuntime();
-    if (!rt.storageListenerAttached) {
-      if (typeof chrome !== 'undefined' && chrome.storage?.session?.onChanged) {
-        chrome.storage.session.onChanged.addListener(rt.onStorageChanged as any);
-        rt.storageListenerAttached = true;
-      } else if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
-        chrome.storage.onChanged.addListener(rt.onStorageChanged);
-        rt.storageListenerAttached = true;
-      }
+    const canAttachSession =
+      !rt.storageListenerAttached && typeof chrome !== 'undefined' && Boolean(chrome.storage?.session?.onChanged);
+    const canAttachGlobal =
+      !rt.storageListenerAttached && typeof chrome !== 'undefined' && Boolean(chrome.storage?.onChanged);
+    if (canAttachSession) {
+      chrome.storage.session.onChanged.addListener(rt.onStorageChanged as any);
+      rt.storageListenerAttached = true;
+    } else if (canAttachGlobal) {
+      chrome.storage.onChanged.addListener(rt.onStorageChanged);
+      rt.storageListenerAttached = true;
     }
   }
 
   private detachStorageBridge(): void {
     const rt = this.getRuntime();
-    if (rt.storageListenerAttached) {
-      if (typeof chrome !== 'undefined' && chrome.storage?.session?.onChanged) {
-        chrome.storage.session.onChanged.removeListener(rt.onStorageChanged as any);
-        rt.storageListenerAttached = false;
-      } else if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
-        chrome.storage.onChanged.removeListener(rt.onStorageChanged);
-        rt.storageListenerAttached = false;
-      }
+    const canDetachSession =
+      rt.storageListenerAttached && typeof chrome !== 'undefined' && Boolean(chrome.storage?.session?.onChanged);
+    const canDetachGlobal =
+      rt.storageListenerAttached && typeof chrome !== 'undefined' && Boolean(chrome.storage?.onChanged);
+    if (canDetachSession) {
+      chrome.storage.session.onChanged.removeListener(rt.onStorageChanged as any);
+      rt.storageListenerAttached = false;
+    } else if (canDetachGlobal) {
+      chrome.storage.onChanged.removeListener(rt.onStorageChanged);
+      rt.storageListenerAttached = false;
     }
   }
 }

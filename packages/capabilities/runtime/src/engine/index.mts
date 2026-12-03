@@ -172,6 +172,33 @@ export class EngineRuntime extends Runtime {
     }
   }
 
+  private async activateOrCreatePageTab(
+    api: ReturnType<typeof extensionApi>,
+    url: string,
+  ): Promise<number | undefined> {
+    const existingTabs = await api.tabs.query({ url });
+    const existingTab = existingTabs?.[0];
+    let openedTabId: number | undefined;
+    if (existingTab?.id !== undefined) {
+      await api.tabs.update(existingTab.id, { active: true });
+      await this.focusWindowIfPresent(api, existingTab.windowId);
+      openedTabId = existingTab.id;
+    } else {
+      const tab = await api.tabs.create({ url });
+      openedTabId = tab.id;
+    }
+    return openedTabId;
+  }
+
+  private async focusWindowIfPresent(
+    api: ReturnType<typeof extensionApi>,
+    windowId: number | undefined,
+  ): Promise<void> {
+    if (windowId !== undefined && api.windows?.update) {
+      await api.windows.update(windowId, { focused: true });
+    }
+  }
+
   private async openPage(path: string): Promise<void> {
     let openedTabId: number | undefined;
     let errorToEmit: unknown;
@@ -179,18 +206,7 @@ export class EngineRuntime extends Runtime {
       const api = extensionApi();
       // Prevent external URLs: only packaged extension pages are allowed.
       const url = api.runtime.getURL(path.replace(/^\/+/, ''));
-      const existingTabs = await api.tabs.query({ url });
-      if (existingTabs && existingTabs.length > 0 && existingTabs[0].id !== undefined) {
-        const tab = existingTabs[0];
-        await api.tabs.update(tab.id, { active: true });
-        if (tab.windowId !== undefined && api.windows?.update) {
-          await api.windows.update(tab.windowId, { focused: true });
-        }
-        openedTabId = tab.id;
-      } else {
-        const tab = await api.tabs.create({ url });
-        openedTabId = tab.id;
-      }
+      openedTabId = await this.activateOrCreatePageTab(api, url);
     } catch (error) {
       errorToEmit = error;
     }

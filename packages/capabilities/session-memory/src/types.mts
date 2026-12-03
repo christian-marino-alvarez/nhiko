@@ -1,7 +1,5 @@
 import type { z } from 'zod';
 import type {
-  ExploreTransitionPlan,
-  ExploreTransitionPlanParams,
   persistedSessionMemorySchema,
   sessionActiveContextSchema,
   sessionMemoryBodySchema,
@@ -35,4 +33,4 @@ export type SessionMemoryRotationReadyResult = z.infer<
 export type SessionMemoryError = z.infer<typeof sessionMemoryErrorSchema>;
 export type SessionMemoryBody = z.infer<typeof sessionMemoryBodySchema>;
 
-export type { ExploreTransitionPlan, ExploreTransitionPlanParams };
+export type { ExploreTransitionPlan, ExploreTransitionPlanParams } from './helpers.mjs';

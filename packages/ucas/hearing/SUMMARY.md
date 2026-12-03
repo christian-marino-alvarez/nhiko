@@ -3,7 +3,7 @@
 - **Kind**: UCA (`Uca<HearingBody>`)
 - **ID**: `offscreen-hearing` (Offscreen)
 - **Package**: `@nhiko/uca-hearing`
-- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/base.mts`, `src/engine/offscreen.mts`
+- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/helpers.mts`, `src/base.mts`, `src/engine/offscreen.mts`
 - **Scopes**: Engine Offscreen (`./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
 - **Catalogs**:
   - `OffscreenSileroVad` (`@nhiko/capability-silero-vad/engine/offscreen`)

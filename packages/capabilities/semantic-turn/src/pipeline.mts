@@ -39,7 +39,7 @@ export const isPureHesitationFiller = (text: string): boolean => {
 export class EchoCancelTransformer
   implements Transformer<SpeechRecognitionSegmentEvent, CleanSegmentEvent>
 {
-  private readonly SPEECH_COOLDOWN_MS = 600;
+  private readonly SPEECH_COOLDOWN_MS = 350;
   private readonly MAX_SPOKEN_TEXTS = 6;
   private recentSpokenTexts: string[] = [];
   private isAssistantSpeaking = false;
@@ -48,20 +48,6 @@ export class EchoCancelTransformer
   private consumedPrefixWords: string[] = [];
   private inFlightRawText = '';
   private lastFinalized = '';
-
-  private static readonly INTENTIONAL_STOP_COMMANDS = new Set([
-    'para',
-    'parate',
-    'espera',
-    'esperate',
-    'stop',
-    'alto',
-    'callate',
-    'calla',
-    'silencio',
-    'basta',
-    'corta',
-  ]);
 
   transform(
     event: SpeechRecognitionSegmentEvent,
@@ -192,26 +178,36 @@ export class EchoCancelTransformer
     return words.slice(matched).join(' ');
   }
 
+  private stripAssistantEchoWords(text: string, isInterim: boolean): string {
+    const ttsWords = this.getTtsWords();
+    const words = splitWords(text);
+    const residual = words.filter(
+      (word, index) => !this.isEchoWord(word, ttsWords, isInterim && index === words.length - 1),
+    );
+    return residual.join(' ');
+  }
+
+  private isPostTtsResidualEcho(text: string): boolean {
+    const normalized = normalizeWord(text);
+    const words = splitWords(normalized);
+    const latestSpoken = this.recentSpokenTexts[this.recentSpokenTexts.length - 1] ?? '';
+    const isEcho =
+      words.length >= 4 &&
+      latestSpoken.length > 0 &&
+      (latestSpoken.endsWith(normalized) || latestSpoken.includes(normalized));
+    if (isEcho) {
+      console.log(`[SemanticTurn] 🔇 Dropping post-TTS residual echo (${words.length} words).`);
+    }
+    return isEcho;
+  }
+
   private cancelEcho(text: string, isInterim: boolean): string {
     let result = text;
-    if (this.isEchoActive() && text.length > 0) {
-      if (this.isAssistantSpeaking) {
-        const ttsWords = this.getTtsWords();
-        const words = splitWords(text);
-        const residual = words.filter(
-          (word, index) => !this.isEchoWord(word, ttsWords, isInterim && index === words.length - 1),
-        );
-        result = residual.join(' ');
-      } else {
-        const normalized = normalizeWord(text);
-        const words = splitWords(normalized);
-        if (
-          words.length >= 2 &&
-          this.recentSpokenTexts.some((spoken) => spoken.includes(normalized))
-        ) {
-          result = '';
-        }
-      }
+    const active = this.isEchoActive() && text.length > 0;
+    if (active && this.isAssistantSpeaking) {
+      result = this.stripAssistantEchoWords(text, isInterim);
+    } else if (active && this.isPostTtsResidualEcho(text)) {
+      result = '';
     }
     return result;
   }
@@ -230,35 +226,28 @@ export class EchoCancelTransformer
     return normalized.length <= 1 || ttsWords.has(normalized) || isPartialTtsWord;
   }
 
+  private hasFallbackBargeInTokens(userText: string): boolean {
+    const normalized = userText.trim().toLowerCase();
+    const isStaleFinal = Boolean(
+      this.lastFinalized &&
+        (this.lastFinalized === normalized || this.lastFinalized.includes(normalized)),
+    );
+    const ttsWords = this.getTtsWords();
+    const nonTtsWords = splitWords(userText)
+      .map(normalizeWord)
+      .filter((w) => w.length > 1 && !ttsWords.has(w));
+    return !isStaleFinal && nonTtsWords.length >= 2;
+  }
+
   private detectFallbackBargeIn(userText: string): boolean {
-    let isBargeIn = false;
-    if (this.isAssistantSpeaking && userText && userText.trim()) {
-      const normalized = userText.trim().toLowerCase();
-      const isStaleFinal = Boolean(
-        this.lastFinalized &&
-          (this.lastFinalized === normalized || this.lastFinalized.includes(normalized)),
-      );
-
-      if (!isStaleFinal) {
-        const ttsWords = this.getTtsWords();
-        const words = splitWords(userText)
-          .map(normalizeWord)
-          .filter((w) => w.length > 1 && !ttsWords.has(w));
-
-        if (words.length > 0) {
-          const hasExplicitStop = words.some(
-            (word) =>
-              EchoCancelTransformer.INTENTIONAL_STOP_COMMANDS.has(word) && !ttsWords.has(word),
-          );
-          isBargeIn = hasExplicitStop;
-
-          if (isBargeIn) {
-            this.isAssistantSpeaking = false;
-            this.hasBargedIn = true;
-            this.lastSpeechEndTime = Date.now();
-          }
-        }
-      }
+    const trimmed = userText.trim();
+    const isBargeIn = Boolean(
+      this.isAssistantSpeaking && trimmed && this.hasFallbackBargeInTokens(trimmed),
+    );
+    if (isBargeIn) {
+      this.isAssistantSpeaking = false;
+      this.hasBargedIn = true;
+      this.lastSpeechEndTime = Date.now();
     }
     return isBargeIn;
   }
@@ -613,6 +602,9 @@ export class TurnAccumulatorTransformer
         this.silenceTimerStartTime = 0;
         this.pendingDebounceMs = null;
       }
+    } else {
+      this.silenceTimer = null;
+      this.silenceTimerStartTime = 0;
     }
   }
 

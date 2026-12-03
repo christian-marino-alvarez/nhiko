@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isReadableStreamLike } from './helpers.mjs';
 
 export const hearingStartPayloadSchema = z
   .object({
@@ -25,7 +26,7 @@ export const hearingFeedSpokenPayloadSchema = z
 
 export const hearingFeedStreamPayloadSchema = z.object({
   stream: z.custom<ReadableStream<string>>(
-    (val) => typeof val === 'object' && val !== null && 'getReader' in val,
+    isReadableStreamLike,
     { message: 'Must be a ReadableStream instance' },
   ),
 });
@@ -41,7 +42,7 @@ export const transcriptDeltaSchema = z.object({
 
 export const hearingStreamResultSchema = z.object({
   stream: z.custom<ReadableStream>(
-    (val) => typeof val === 'object' && val !== null && 'getReader' in val,
+    isReadableStreamLike,
     { message: 'Must be a ReadableStream instance' },
   ),
   lang: z.string().optional(),
