@@ -1,0 +1,19 @@
+{
+  "remoteconfig": {
+    "template": "remoteconfig.pro.json"
+  },
+  "auth": {
+    "providers": {
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "Nhiko",
+        "supportEmail": "christianmaf80@gmail.com",
+        "authorizedRedirectUris": [
+          "https://nhiko-9ebd9.firebaseapp.com/__/auth/handler",
+          "https://nhiko.com/__/auth/handler",
+          "https://nhiko.app/__/auth/handler",
+          "https://nhiko.uk/__/auth/handler"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,66 @@
+import { z } from 'zod';
+import {
+  orbStateSchema,
+  siteExtensionStateSchema,
+  siteFlagSourceSchema,
+  siteLanguageSchema,
+  sitePlatformSchema,
+  siteRouteViewSchema,
+} from '@nhiko/capability-site-view/schema';
+
+export const bridgeActionSchema = z.enum([
+  'check-update',
+  'apply-update',
+  'open-app',
+]);
+
+export const siteAuthActionSchema = z.enum([
+  'sign-in',
+  'sign-out',
+  'join-waitlist',
+]);
+
+export const siteBodySchema = z.object({
+  bridgeReady: z.boolean().optional(),
+  configReady: z.boolean().optional(),
+  authReady: z.boolean().optional(),
+  platform: sitePlatformSchema.optional(),
+  extensionState: siteExtensionStateSchema.optional(),
+  currentVersion: z.string().optional(),
+  availableVersion: z.string().optional(),
+  isUpdating: z.boolean().optional(),
+  statusToast: z.string().optional(),
+  domain: z.string().optional(),
+  language: siteLanguageSchema.optional(),
+  view: siteRouteViewSchema.optional(),
+  orbState: orbStateSchema.optional(),
+  activeQuestionIndex: z.number().optional(),
+  activeJourneyStep: z.number().optional(),
+  sidePanelOpen: z.boolean().optional(),
+  manualRatings: z.record(z.string(), z.number()).optional(),
+  chromeStoreUrl: z.string().optional(),
+  siteEnabled: z.boolean().optional(),
+  betaGateEnabled: z.boolean().optional(),
+  betaAuthorized: z.boolean().optional(),
+  betaUserEmail: z.string().optional(),
+  betaUserName: z.string().optional(),
+  betaHasInviteLink: z.boolean().optional(),
+  betaSigningIn: z.boolean().optional(),
+  betaAuthError: z.string().optional(),
+  waitlistSubmitting: z.boolean().optional(),
+  waitlistSubmitted: z.boolean().optional(),
+  waitlistMessage: z.string().optional(),
+  waitlistError: z.string().optional(),
+  waitlistEmail: z.string().optional(),
+  siteFlagSource: siteFlagSourceSchema.optional(),
+  launchBadge: z.string().optional(),
+  launchDate: z.string().optional(),
+  launchCtaUrl: z.string().optional(),
+  renderSeq: z.number().optional(),
+  bridgeAction: bridgeActionSchema.optional(),
+  bridgeActionSeq: z.number().optional(),
+  configFetchSeq: z.number().optional(),
+  authAction: siteAuthActionSchema.optional(),
+  authInviteCode: z.string().optional(),
+  authActionSeq: z.number().optional(),
+});

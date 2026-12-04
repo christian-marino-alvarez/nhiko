@@ -25,3 +25,18 @@ export const offscreenReadySchema = z.object({
 export const errorSchema = z.object({
   operation: z.string(), message: z.string(),
 });
+
+export const externalMessageSchema = z.object({
+  action: z.enum(['nhiko.check-update', 'nhiko.apply-update', 'nhiko.open-app']),
+});
+
+export const updateAvailableSchema = z.object({
+  version: z.string(),
+});
+
+export const updateCheckResponseSchema = z.object({
+  installed: z.literal(true),
+  currentVersion: z.string(),
+  reason: z.enum(['update_available', 'no_update', 'throttled']),
+  availableVersion: z.string().optional(),
+});

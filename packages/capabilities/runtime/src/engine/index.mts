@@ -1,8 +1,31 @@
 import { type Disposition, type Signal } from '@christian-marino-alvarez/uca-core';
 import { Runtime } from '../base.mjs';
-import { SignalType, DataType, type Body } from '../types.mjs';
-import { clickSchema, installSchema, openPageSchema, pageOpenedSchema, ensureOffscreenSchema, offscreenReadySchema, errorSchema } from '../schema.mjs';
-import { DEFAULT_OFFSCREEN_DOCUMENT_PATH, OffscreenReason } from '../constants.mjs';
+import {
+  SignalType,
+  DataType,
+  type Body,
+  type ExternalMessage,
+  type UpdateCheckResponse,
+} from '../types.mjs';
+import {
+  clickSchema,
+  installSchema,
+  openPageSchema,
+  pageOpenedSchema,
+  ensureOffscreenSchema,
+  offscreenReadySchema,
+  updateAvailableSchema,
+  externalMessageSchema,
+  errorSchema,
+} from '../schema.mts';
+import {
+  DEFAULT_APP_PAGE_PATH,
+  DEFAULT_OFFSCREEN_DOCUMENT_PATH,
+  ExternalRuntimeAction,
+  OffscreenReason,
+  RELOAD_FLUSH_DELAY_MS,
+  UpdateCheckReason,
+} from '../constants.mjs';
 
 declare const __ALL_OFFSCREEN_REASONS__: string[] | undefined;
 
@@ -70,8 +93,15 @@ function extensionApi(): typeof chrome {
 
 interface EngineRuntimeState {
   listening: boolean;
+  pendingUpdateVersion?: string;
   onIconClicked: (tab: chrome.tabs.Tab) => void;
   onInstalled: (details: chrome.runtime.InstalledDetails) => void;
+  onUpdateAvailable: (details: chrome.runtime.UpdateAvailableDetails) => void;
+  onMessageExternal: (
+    message: unknown,
+    sender: chrome.runtime.MessageSender,
+    sendResponse: (response?: unknown) => void,
+  ) => boolean;
 }
 
 const ENGINE_RUNTIME_STATE = new WeakMap<EngineRuntime, EngineRuntimeState>();
@@ -102,6 +132,7 @@ export class EngineRuntime extends Runtime {
       { signal: SignalType.UPDATED, type: DataType.INSTALL, schema: installSchema, description: 'Actualización de extensión' },
       { signal: SignalType.PAGE_OPENED, type: DataType.PAGE_OPENED, schema: pageOpenedSchema, description: 'Página abierta' },
       { signal: SignalType.OFFSCREEN_READY, type: DataType.OFFSCREEN_READY, schema: offscreenReadySchema, description: 'Documento offscreen disponible' },
+      { signal: SignalType.UPDATE_AVAILABLE, type: DataType.UPDATE_AVAILABLE, schema: updateAvailableSchema, description: 'Nueva versión detectada por Chrome' },
       { signal: SignalType.ERROR, type: DataType.ERROR, schema: errorSchema, description: 'Error de runtime' },
     ],
   };
@@ -115,22 +146,174 @@ export class EngineRuntime extends Runtime {
     if (!rt) {
       rt = {
         listening: false,
+        pendingUpdateVersion: undefined,
         onIconClicked: (tab: chrome.tabs.Tab): void => {
           this.pulse(SignalType.ICON_CLICKED, { tabId: tab.id, windowId: tab.windowId });
         },
         onInstalled: (details: chrome.runtime.InstalledDetails): void => {
-          if (details.reason === 'install') {
-            this.pulse(SignalType.INSTALLED, { reason: details.reason });
-          } else if (details.reason === 'update') {
-            this.pulse(SignalType.UPDATED, {
-              reason: details.reason, previousVersion: details.previousVersion,
-            });
-          }
+          this.dispatchInstallEvent(details);
         },
+        onUpdateAvailable: (details: chrome.runtime.UpdateAvailableDetails): void => {
+          this.handleUpdateAvailableEvent(details);
+        },
+        onMessageExternal: (
+          message: unknown,
+          _sender: chrome.runtime.MessageSender,
+          sendResponse: (response?: unknown) => void,
+        ): boolean => this.handleExternalMessage(message, sendResponse),
       };
       ENGINE_RUNTIME_STATE.set(this, rt);
     }
     return rt;
+  }
+
+  private dispatchInstallEvent(details: chrome.runtime.InstalledDetails): void {
+    if (details.reason === 'install') {
+      this.pulse(SignalType.INSTALLED, { reason: details.reason });
+    } else if (details.reason === 'update') {
+      this.pulse(SignalType.UPDATED, {
+        reason: details.reason,
+        previousVersion: details.previousVersion,
+      });
+    }
+  }
+
+  private handleUpdateAvailableEvent(details: chrome.runtime.UpdateAvailableDetails): void {
+    const rt = this.getRuntime();
+    rt.pendingUpdateVersion = details.version;
+    this.pulse(SignalType.UPDATE_AVAILABLE, { version: details.version });
+  }
+
+  private handleExternalMessage(
+    message: unknown,
+    sendResponse: (response?: unknown) => void,
+  ): boolean {
+    const parsed = externalMessageSchema.safeParse(message);
+    let asyncPending = false;
+    if (parsed.success) {
+      asyncPending = true;
+      void this.handleExternalAction(parsed.data.action, sendResponse);
+    } else {
+      sendResponse({ ok: false, error: 'Unsupported external runtime action' });
+    }
+    return asyncPending;
+  }
+
+  private async handleExternalAction(
+    action: ExternalMessage['action'],
+    sendResponse: (response?: unknown) => void,
+  ): Promise<void> {
+    const rt = this.getRuntime();
+    switch (action) {
+      case ExternalRuntimeAction.CHECK_UPDATE: {
+        const updateStatus = await this.resolveUpdateCheck(rt);
+        sendResponse(updateStatus);
+        break;
+      }
+      case ExternalRuntimeAction.APPLY_UPDATE: {
+        sendResponse({ reloading: true, targetVersion: rt.pendingUpdateVersion });
+        setTimeout(() => {
+          extensionApi().runtime.reload();
+        }, RELOAD_FLUSH_DELAY_MS);
+        break;
+      }
+      case ExternalRuntimeAction.OPEN_APP: {
+        void this.openPage(DEFAULT_APP_PAGE_PATH);
+        sendResponse({ opened: true });
+        break;
+      }
+      default: {
+        sendResponse({ ok: false });
+        break;
+      }
+    }
+  }
+
+  private async resolveUpdateCheck(rt: EngineRuntimeState): Promise<UpdateCheckResponse> {
+    const api = extensionApi();
+    const manifest = api.runtime.getManifest();
+    const currentVersion = manifest.version ?? '1.0.0';
+    let result: UpdateCheckResponse = {
+      installed: true,
+      currentVersion,
+      reason: UpdateCheckReason.NO_UPDATE,
+    };
+
+    if (rt.pendingUpdateVersion) {
+      result = {
+        installed: true,
+        currentVersion,
+        reason: UpdateCheckReason.UPDATE_AVAILABLE,
+        availableVersion: rt.pendingUpdateVersion,
+      };
+    } else {
+      result = await this.queryChromeUpdateCheck(rt, currentVersion);
+    }
+    return result;
+  }
+
+  private async queryChromeUpdateCheck(
+    rt: EngineRuntimeState,
+    currentVersion: string,
+  ): Promise<UpdateCheckResponse> {
+    let response: UpdateCheckResponse = {
+      installed: true,
+      currentVersion,
+      reason: UpdateCheckReason.NO_UPDATE,
+    };
+    try {
+      const api = extensionApi();
+      const check = await api.runtime.requestUpdateCheck();
+      response = this.mapChromeUpdateResult(rt, currentVersion, check);
+    } catch {
+      response = {
+        installed: true,
+        currentVersion,
+        reason: UpdateCheckReason.NO_UPDATE,
+      };
+    }
+    return response;
+  }
+
+  private mapChromeUpdateResult(
+    rt: EngineRuntimeState,
+    currentVersion: string,
+    check: chrome.runtime.RequestUpdateCheckResult,
+  ): UpdateCheckResponse {
+    let response: UpdateCheckResponse = {
+      installed: true,
+      currentVersion,
+      reason: UpdateCheckReason.NO_UPDATE,
+    };
+    switch (check.status) {
+      case 'update_available': {
+        rt.pendingUpdateVersion = check.version;
+        response = {
+          installed: true,
+          currentVersion,
+          reason: UpdateCheckReason.UPDATE_AVAILABLE,
+          availableVersion: check.version,
+        };
+        break;
+      }
+      case 'throttled': {
+        response = {
+          installed: true,
+          currentVersion,
+          reason: UpdateCheckReason.THROTTLED,
+        };
+        break;
+      }
+      default: {
+        response = {
+          installed: true,
+          currentVersion,
+          reason: UpdateCheckReason.NO_UPDATE,
+        };
+        break;
+      }
+    }
+    return response;
   }
 
   /** Called by the current UCA Core runtime when the capability is innervated. */
@@ -149,6 +332,8 @@ export class EngineRuntime extends Runtime {
       const api = extensionApi();
       api.action.onClicked.addListener(rt.onIconClicked);
       api.runtime.onInstalled.addListener(rt.onInstalled);
+      api.runtime.onUpdateAvailable?.addListener(rt.onUpdateAvailable);
+      api.runtime.onMessageExternal?.addListener(rt.onMessageExternal);
       rt.listening = true;
     }
   }
@@ -159,6 +344,8 @@ export class EngineRuntime extends Runtime {
       const api = extensionApi();
       api.action.onClicked.removeListener(rt.onIconClicked);
       api.runtime.onInstalled.removeListener(rt.onInstalled);
+      api.runtime.onUpdateAvailable?.removeListener(rt.onUpdateAvailable);
+      api.runtime.onMessageExternal?.removeListener(rt.onMessageExternal);
       rt.listening = false;
     }
   }

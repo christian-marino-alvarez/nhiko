@@ -546,6 +546,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           ['min_bathrooms', req!.minBathrooms],
           ['property_types', req!.propertyTypes],
           ['must_have', req!.mustHave],
+          ['deal_breakers', req!.dealBreakers],
         ]
       : [];
     const saved: Array<{ key: string; value: unknown }> = [];
@@ -1284,6 +1285,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       status: 'speaking',
       isUserSpeaking: false,
       speakingTimestamp: Date.now(),
+      hearingTurnResetToken: (this.body?.hearingTurnResetToken ?? 0) + 1,
     });
   }
 
@@ -1298,24 +1300,51 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private buildPostSpeechBrainQueuePatch(
     queuedBrainItems: PendingBrainReactionItem[],
     shouldClearStaleNavSync: boolean,
-  ): { status: 'thinking'; patch: Partial<AssistantBody> } {
+    askedOpenQuestion: boolean,
+  ): { status: 'thinking' | 'listening'; patch: Partial<AssistantBody> } {
     const clearNavPatch = shouldClearStaleNavSync
       ? this.buildClearNavSyncPatch('drained-with-brain-queue')
       : {};
-    const thoughtPrompt = this.buildQueuedBrainReactionPrompt(queuedBrainItems, true);
-    return {
-      status: 'thinking',
-      patch: {
-        pendingBrainQueue: [],
-        ...clearNavPatch,
-        activeExpectIntent: false,
-        thoughtPrompt,
-        thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
-      },
-    };
+    const isPassiveVisualOnly = queuedBrainItems.every(
+      (item) => item.source === 'assisted_visual' || item.source === 'user_scroll',
+    );
+    let result: { status: 'thinking' | 'listening'; patch: Partial<AssistantBody> };
+
+    if (askedOpenQuestion && isPassiveVisualOnly) {
+      const content = queuedBrainItems.map((item) => item.content).join('\n##\n');
+      result = {
+        status: 'listening',
+        patch: {
+          pendingBrainQueue: [],
+          ...clearNavPatch,
+          pendingAppendPayload: {
+            content,
+            role: 'user' as const,
+          },
+          appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
+        },
+      };
+    } else {
+      const thoughtPrompt = this.buildQueuedBrainReactionPrompt(queuedBrainItems, true);
+      result = {
+        status: 'thinking',
+        patch: {
+          pendingBrainQueue: [],
+          ...clearNavPatch,
+          activeExpectIntent: false,
+          thoughtPrompt,
+          thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+        },
+      };
+    }
+
+    return result;
   }
 
-  private buildPostSpeechContinuationPatch(canDrainPostSpeech: boolean): {
+  private buildPostSpeechContinuationPatch(
+    canDrainPostSpeech: boolean,
+    askedOpenQuestion: boolean,
+  ): {
     status: 'speaking' | 'thinking' | 'listening' | 'waiting';
     patch: Partial<AssistantBody>;
   } {
@@ -1327,6 +1356,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         ? this.buildPostSpeechBrainQueuePatch(
             queuedBrainItems,
             Boolean(this.body?.pendingNavigationInference),
+            askedOpenQuestion,
           )
         : this.body?.pendingNavigationInference
           ? {
@@ -1349,7 +1379,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private handleVoiceSpoken(signal: Signal): void {
     const spokenText = (signal?.value as { text?: string } | undefined)?.text?.trim();
     const dialogs = this.getSessionDialogs();
-    const lastTurnRole = dialogs[dialogs.length - 1]?.role;
+    const lastTurn = dialogs[dialogs.length - 1];
+    const lastTurnRole = lastTurn?.role;
+    const askedOpenQuestion = Boolean(
+      spokenText?.endsWith('?') ||
+        (lastTurnRole === 'assistant' && lastTurn?.text.trim().endsWith('?')),
+    );
     const spokenTurnPatch =
       this.body?.isExploring && spokenText && lastTurnRole !== 'assistant'
         ? this.buildRecordedTurnPatch('assistant', spokenText)
@@ -1360,7 +1395,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         !this.body?.interrupted &&
         !this.body?.isUserSpeaking,
     );
-    const continuation = this.buildPostSpeechContinuationPatch(canDrainPostSpeech);
+    const continuation = this.buildPostSpeechContinuationPatch(
+      canDrainPostSpeech,
+      askedOpenQuestion,
+    );
 
     this.updateDisposition({
       ...spokenTurnPatch,
@@ -1523,7 +1561,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   }
 
   private resolveQueuedBrainDirective(params: {
-    variant: 'error' | 'user_scroll' | 'assisted_scroll' | 'page_load' | 'tool';
+    variant: 'error' | 'user_scroll' | 'assisted_visual' | 'page_load' | 'tool';
     hasToolOrSaved: boolean;
     isPostSpeechContinuation: boolean;
   }): string {
@@ -1539,8 +1577,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       case 'user_scroll':
         directive = `The user just scrolled the page: acknowledge naturally and share ONLY the newly visible concrete findings in 1 to 2 crisp spoken sentences without repeating already discussed options. ${groundRule}`;
         break;
-      case 'assisted_scroll':
-        directive = `Continue naturally from what you just said after scrolling: share ONLY the newly visible concrete findings in 1 to 2 crisp spoken sentences without repeating what was already mentioned. ${groundRule}`;
+      case 'assisted_visual':
+        directive = `Continue naturally from what you just said after performing the requested page action: if [PAGE_LOADED_SUMMARY] reports that no visible change occurred, inform the user clearly and naturally without technical jargon; otherwise share ONLY the newly visible concrete findings (opened/closed modals, new content, or visual changes) in 1 to 2 crisp spoken sentences without repeating what was already mentioned. ${groundRule}`;
         break;
       case 'page_load': {
         const lead = params.isPostSpeechContinuation
@@ -1575,7 +1613,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       (entry) => entry.source === 'error' || entry.content.startsWith('[TOOL_EXECUTION_ERROR]'),
     );
     const hasUserScroll = items.some((entry) => entry.source === 'user_scroll');
-    const hasAssistedScroll = items.some((entry) => entry.source === 'assisted_visual');
+    const hasAssistedVisual = items.some((entry) => entry.source === 'assisted_visual');
     const latestPageTitle = [...items]
       .reverse()
       .find((entry) => Boolean(entry.pageTitle))?.pageTitle;
@@ -1584,8 +1622,8 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         ? 'error'
         : hasUserScroll
           ? 'user_scroll'
-          : hasAssistedScroll
-            ? 'assisted_scroll'
+          : hasAssistedVisual
+            ? 'assisted_visual'
             : hasPageSummary
               ? 'page_load'
               : 'tool';
@@ -1681,7 +1719,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         ? 'page_loaded_summary'
         : 'tool_result';
     const itemContent = isVisualSummary
-      ? `[PAGE_LOADED_SUMMARY]\nSource: assisted_scroll\nFacts: ${summary || spokenSummary}`
+      ? `[PAGE_LOADED_SUMMARY]\nSource: assisted_visual\nFacts: ${summary || spokenSummary}`
       : content || `[TOOL_EXECUTION_SUCCESS]:\n${spokenSummary}`;
 
     return !content && !spokenSummary
@@ -1726,7 +1764,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       completed.visualSource === 'user_scroll'
         ? 'user_scroll'
         : completed.visualSource === 'assisted_visual'
-          ? 'assisted_scroll'
+          ? 'assisted_visual'
           : '';
     const lines = [
       '[PAGE_LOADED_SUMMARY]',
@@ -2280,6 +2318,15 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       event: SignalType.SPOKEN,
       value: { status: 'spoken', timestamp },
     });
+  }
+
+  @onDispositionChanged<number>('spokenTimestamp')
+  private onOffscreenSpokenNotifyHearing(timestamp?: number): void {
+    if (timestamp && !this.isAssistantInactive() && this.body?.status !== 'listening') {
+      this.pulse(HearingSignalType.FEED_SPOKEN, {
+        isSpeaking: false,
+      });
+    }
   }
 
   @onDispositionEqual('interrupted', true)

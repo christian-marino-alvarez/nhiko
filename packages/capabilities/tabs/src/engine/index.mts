@@ -504,7 +504,7 @@ export class EngineTabs extends Tabs {
       /cannot find a (?:next|previous) page in history/i.test(message);
     if (isExpectedHistoryBoundary) {
       console.info(
-        `[EngineTabs] ℹ️ '${operation}' reached tab history boundary (fallback recovery will run):`,
+        `[EngineTabs] ℹ️ '${operation}' reached tab history boundary:`,
         message,
       );
     } else {
@@ -889,6 +889,17 @@ export class EngineTabs extends Tabs {
     }
   }
 
+  private async activateSearchTargetTab(
+    api: typeof chrome,
+    tabId?: number,
+  ): Promise<void> {
+    const updated = tabId ? await api.tabs.update(tabId, { active: true }) : undefined;
+    const windowId = updated?.windowId;
+    if (typeof windowId === 'number' && windowId > 0 && api.windows?.update) {
+      await api.windows.update(windowId, { focused: true });
+    }
+  }
+
   private async handleSearch(signal: Signal): Promise<void> {
     const parsed = searchTabSchema.safeParse(signal.value);
     if (parsed.success) {
@@ -900,6 +911,7 @@ export class EngineTabs extends Tabs {
           ? { text, tabId }
           : { text, disposition: resolvedDisposition };
         await api.search.query(queryInfo);
+        await this.activateSearchTargetTab(api, tabId);
         this.pulse(SignalType.SEARCHED, {
           searched: true,
           text,

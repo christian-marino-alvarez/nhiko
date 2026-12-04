@@ -5,8 +5,12 @@ export interface PageSummaryScriptArgs {
 export interface PageClickScriptArgs {
   selector?: string;
   text?: string;
+  context?: string;
   role?: string;
   index?: number;
+  settleQuietMs?: number;
+  settleMaxMs?: number;
+  assistedGuardMs?: number;
 }
 
 export interface PageScrollScriptArgs {
@@ -22,6 +26,7 @@ export interface PagePressKeyScriptArgs {
   key: string;
   repeat: number;
   settleMs?: number;
+  assistedGuardMs?: number;
 }
 
 export interface PageObserveUserScrollScriptArgs {
@@ -51,6 +56,9 @@ export interface PageFillScriptArgs {
   formSelector?: string;
   fields?: PageFillScriptFieldArgs[];
   submit: boolean;
+  settleQuietMs?: number;
+  settleMaxMs?: number;
+  assistedGuardMs?: number;
 }
 
 export interface PageSelectScriptArgs {
@@ -59,6 +67,9 @@ export interface PageSelectScriptArgs {
   value?: string;
   optionText?: string;
   optionIndex?: number;
+  settleQuietMs?: number;
+  settleMaxMs?: number;
+  assistedGuardMs?: number;
 }
 
 export interface PageReadFormScriptArgs {
@@ -269,7 +280,8 @@ export function pageClickScript(args: PageClickScriptArgs) {
     if (idAttr) {
       result = `#${CSS.escape(idAttr)}`;
     } else if (ariaLabel) {
-      result = `${result}[aria-label="${ariaLabel.replace(/"/g, '\\"')}"]`;
+      const escapedLabel = ariaLabel.replace(/"/g, '\\"');
+      result = `${result}[aria-label="${escapedLabel}"]`;
     }
     return result;
   };
@@ -286,23 +298,152 @@ export function pageClickScript(args: PageClickScriptArgs) {
   const normalizeSelector = (raw: string): string =>
     raw.trim().replace(/\\"/g, '"').replace(/\\'/g, "'");
 
-  const collectCandidates = (): Element[] => {
-    let list: Element[] = [];
-    if (args.selector) {
-      try {
-        const normalized = normalizeSelector(args.selector);
-        const nodeList = document.querySelectorAll(normalized);
-        list = Array.from(nodeList).filter(isVisible);
-      } catch {
-        list = [];
+  const collectInRoot = (root: Document | ShadowRoot, selector: string, out: Element[]): void => {
+    const rawMatched = root.querySelectorAll(selector);
+    const matched = Array.from(rawMatched);
+    for (const el of matched) {
+      if (isVisible(el)) {
+        out.push(el);
       }
     }
+    const rawDescendants = root.querySelectorAll('*');
+    const descendants = Array.from(rawDescendants);
+    for (const node of descendants) {
+      if (node.shadowRoot) {
+        collectInRoot(node.shadowRoot, selector, out);
+      }
+    }
+  };
+
+  const collectWithSelector = (rawSelector: string): Element[] => {
+    const collected: Element[] = [];
+    try {
+      const normalized = normalizeSelector(rawSelector);
+      collectInRoot(document, normalized, collected);
+    } catch {
+      // Fallback to semantic interactive role query when selector syntax fails
+    }
+    return collected;
+  };
+
+  const collectCandidates = (): Element[] => {
+    let list: Element[] = args.selector ? collectWithSelector(args.selector) : [];
     if (list.length === 0) {
-      const roleSelector = args.role ? `[role="${args.role}"]` : 'a, button, input[type="button"], input[type="submit"], summary, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [tabindex]';
-      const roleNodeList = document.querySelectorAll(roleSelector);
-      list = Array.from(roleNodeList).filter(isVisible);
+      const roleSelector = args.role
+        ? `[role="${args.role}"]`
+        : 'a, button, input[type="button"], input[type="submit"], summary, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [tabindex]';
+      const roleMatches: Element[] = [];
+      collectInRoot(document, roleSelector, roleMatches);
+      list = roleMatches;
     }
     return list;
+  };
+
+  const isNativeInteractive = (el: Element): boolean => {
+    const tag = el.tagName.toLowerCase();
+    const role = (el.getAttribute('role') ?? '').toLowerCase();
+    const isInteractiveTag = tag === 'button' || tag === 'a' || tag === 'input' || tag === 'summary';
+    const isInteractiveRole =
+      role === 'button' || role === 'link' || role === 'menuitem' || role === 'tab';
+    return isInteractiveTag || isInteractiveRole;
+  };
+
+  const deepElementFromPoint = (x: number, y: number): Element | null => {
+    let current = document.elementFromPoint(x, y);
+    let depth = 0;
+    while (current?.shadowRoot && depth < 8) {
+      const nested = current.shadowRoot.elementFromPoint(x, y);
+      if (!nested || nested === current) {
+        break;
+      }
+      current = nested;
+      depth += 1;
+    }
+    return current;
+  };
+
+  const collectVisibleOverlays = (): Element[] => {
+    const overlaySelector =
+      'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], [class*="modal" i], [id*="modal" i], [class*="popup" i]';
+    const nodes = Array.from(document.querySelectorAll(overlaySelector));
+    return nodes.filter((node) => {
+      const isRoot = node === document.body || node === document.documentElement;
+      const rect = node.getBoundingClientRect();
+      return !isRoot && isVisible(node) && rect.width >= 160 && rect.height >= 100;
+    });
+  };
+
+  const isInViewport = (el: Element): boolean => {
+    const rect = el.getBoundingClientRect();
+    const vw = window.innerWidth || document.documentElement.clientWidth;
+    const vh = window.innerHeight || document.documentElement.clientHeight;
+    return rect.bottom > 0 && rect.right > 0 && rect.top < vh && rect.left < vw;
+  };
+
+  const isInForeground = (el: Element): boolean => {
+    const rect = el.getBoundingClientRect();
+    const vw = window.innerWidth || document.documentElement.clientWidth;
+    const vh = window.innerHeight || document.documentElement.clientHeight;
+    const rawCenterX = rect.left + rect.width / 2;
+    const rawCenterY = rect.top + rect.height / 2;
+    const minX = Math.max(0, rawCenterX);
+    const maxX = Math.max(0, vw - 1);
+    const centerX = Math.min(maxX, minX);
+    const minY = Math.max(0, rawCenterY);
+    const maxY = Math.max(0, vh - 1);
+    const centerY = Math.min(maxY, minY);
+    const hit = deepElementFromPoint(centerX, centerY);
+    return hit === el || el.contains(hit) || Boolean(hit && hit.contains(el));
+  };
+
+  const matchesContext = (el: Element, targetContext: string): boolean => {
+    let matched = false;
+    let current: Element | null = el.parentElement;
+    let depth = 0;
+    while (current && current !== document.body && depth < 6 && !matched) {
+      const containerText = (current.textContent ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+      if (containerText.includes(targetContext)) {
+        matched = true;
+      }
+      current = current.parentElement;
+      depth += 1;
+    }
+    return matched;
+  };
+
+  const scoreCandidate = (
+    el: Element,
+    matches: Element[],
+    targetText: string,
+    targetContext: string,
+    overlays: Element[],
+  ): number => {
+    const rawLabel = readLabelText(el);
+    const label = rawLabel.toLowerCase();
+    const wrapsMatch = matches.some((other) => other !== el && el.contains(other));
+    const isInsideOverlay = overlays.some((overlay) => overlay === el || overlay.contains(el));
+    const inViewport = isInViewport(el);
+    const inForeground = inViewport ? isInForeground(el) : false;
+    const hasContextMatch = targetContext ? matchesContext(el, targetContext) : true;
+    const isNative = isNativeInteractive(el);
+    const wrapperPenalty = wrapsMatch ? 100_000 : 0;
+    const overlayPenalty = overlays.length > 0 && !isInsideOverlay ? 50_000 : 0;
+    const occludedPenalty = inViewport && !inForeground ? 20_000 : 0;
+    const contextPenalty = targetContext && !hasContextMatch ? 10_000 : 0;
+    const viewportPenalty = !inViewport ? 2_000 : 0;
+    const rolePenalty = isNative ? 0 : 1_000;
+    const exactPenalty = label === targetText ? 0 : 100;
+    const lengthPenalty = Math.min(label.length, 999);
+    return (
+      wrapperPenalty +
+      overlayPenalty +
+      occludedPenalty +
+      contextPenalty +
+      viewportPenalty +
+      rolePenalty +
+      exactPenalty +
+      lengthPenalty
+    );
   };
 
   const scrollTargetIfNeeded = (el: HTMLElement): void => {
@@ -314,42 +455,183 @@ export function pageClickScript(args: PageClickScriptArgs) {
     }
   };
 
+  const readTextSignature = (): string => {
+    const bodyText = document.body ? (document.body.innerText ?? '') : '';
+    const clean = bodyText.replace(/\s+/g, ' ').trim();
+    const head = clean.slice(0, 120);
+    const tail = clean.slice(-120);
+    return `${clean.length}:${head}:${tail}`;
+  };
+
+  const resolveOverlayState = (
+    beforeCount: number,
+    afterCount: number,
+  ): 'opened' | 'closed' | 'unchanged' => {
+    let state: 'opened' | 'closed' | 'unchanged' = 'unchanged';
+    if (afterCount > beforeCount) {
+      state = 'opened';
+    } else if (afterCount < beforeCount) {
+      state = 'closed';
+    }
+    return state;
+  };
+
   const candidates = collectCandidates();
   const targetText = (args.text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const targetContext = (args.context ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const overlays = collectVisibleOverlays();
   const filtered = targetText
     ? candidates.filter((el) => readLabelText(el).toLowerCase().includes(targetText))
     : candidates;
+  const ranked = [...filtered].sort((a, b) => {
+    const scoreA = scoreCandidate(a, filtered, targetText, targetContext, overlays);
+    const scoreB = scoreCandidate(b, filtered, targetText, targetContext, overlays);
+    return scoreA - scoreB;
+  });
 
-  const upperBound = Math.max(0, filtered.length - 1);
+  const upperBound = Math.max(0, ranked.length - 1);
   const pickedIndex =
     typeof args.index === 'number' && args.index >= 0 ? Math.min(args.index, upperBound) : 0;
-  const target = filtered[pickedIndex];
+  const target = ranked[pickedIndex];
 
-  let result = {
-    clicked: false,
-    tagName: undefined as string | undefined,
-    matchedText: undefined as string | undefined,
-    matchedSelector: undefined as string | undefined,
-    url: window.location.href,
-    title: document.title || '',
-    timestamp: Date.now(),
+  const executeAndSettle = (el: HTMLElement) => {
+    const guardMs = args.assistedGuardMs ?? 1_000;
+    const quietMs = args.settleQuietMs ?? 280;
+    const maxMs = args.settleMaxMs ?? 750;
+    const winState = window as unknown as Record<string, unknown>;
+    const beforeUrl = window.location.href;
+    const beforeCanonicalUrl = beforeUrl.split('#')[0] ?? beforeUrl;
+    const beforeOverlayCount = overlays.length;
+    const beforeTextSig = readTextSignature();
+    const beforeScrollY = window.scrollY;
+    const opensNewTab =
+      el instanceof HTMLAnchorElement && el.target === '_blank' && Boolean(el.href);
+    const matchedTagName = el.tagName.toLowerCase();
+    const matchedText = readLabelText(el).slice(0, 120);
+    const matchedSelector = describeElement(el);
+
+    winState.__nhikoAssistedScrollUntil = Date.now() + guardMs;
+
+    return new Promise<{
+      clicked: boolean;
+      tagName?: string;
+      matchedText?: string;
+      matchedSelector?: string;
+      domChanged: boolean;
+      overlayState: 'opened' | 'closed' | 'unchanged';
+      urlChanged: boolean;
+      navigationTriggered: boolean;
+      opensNewTab: boolean;
+      source: 'assisted';
+      url: string;
+      title: string;
+      timestamp: number;
+    }>((resolve) => {
+      let settled = false;
+      let mutationCount = 0;
+      let navigationTriggered = false;
+      let quietTimer = 0;
+      let maxTimer = 0;
+
+      const onBeforeUnload = (): void => {
+        navigationTriggered = true;
+        finalize();
+      };
+
+      const scheduleQuiet = (): void => {
+        window.clearTimeout(quietTimer);
+        quietTimer = window.setTimeout(finalize, quietMs);
+      };
+
+      const observer = new MutationObserver(() => {
+        mutationCount += 1;
+        scheduleQuiet();
+      });
+
+      const finalize = (): void => {
+        if (!settled) {
+          settled = true;
+          observer.disconnect();
+          window.clearTimeout(quietTimer);
+          window.clearTimeout(maxTimer);
+          window.removeEventListener('beforeunload', onBeforeUnload);
+          window.removeEventListener('pagehide', onBeforeUnload);
+          winState.__nhikoLastScrollY = window.scrollY;
+          winState.__nhikoAssistedScrollUntil = Date.now() + guardMs;
+          const afterUrl = window.location.href;
+          const afterCanonicalUrl = afterUrl.split('#')[0] ?? afterUrl;
+          const urlChanged = afterCanonicalUrl !== beforeCanonicalUrl;
+          const afterOverlays = collectVisibleOverlays();
+          const overlayState = resolveOverlayState(beforeOverlayCount, afterOverlays.length);
+          const afterTextSig = readTextSignature();
+          const scrollDelta = Math.abs(window.scrollY - beforeScrollY);
+          const domChanged =
+            mutationCount > 0 ||
+            urlChanged ||
+            overlayState !== 'unchanged' ||
+            afterTextSig !== beforeTextSig ||
+            scrollDelta > 10;
+          resolve({
+            clicked: true,
+            tagName: matchedTagName,
+            matchedText,
+            matchedSelector,
+            domChanged,
+            overlayState,
+            urlChanged,
+            navigationTriggered,
+            opensNewTab,
+            source: 'assisted',
+            url: afterUrl,
+            title: document.title || '',
+            timestamp: Date.now(),
+          });
+        }
+      };
+
+      const rootTarget = document.documentElement ?? document.body;
+      if (rootTarget) {
+        observer.observe(rootTarget, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: [
+            'class',
+            'style',
+            'open',
+            'hidden',
+            'aria-hidden',
+            'aria-expanded',
+            'aria-modal',
+          ],
+        });
+      }
+      window.addEventListener('beforeunload', onBeforeUnload, { once: true });
+      window.addEventListener('pagehide', onBeforeUnload, { once: true });
+      scrollTargetIfNeeded(el);
+      el.click();
+      quietTimer = window.setTimeout(finalize, quietMs);
+      maxTimer = window.setTimeout(finalize, maxMs);
+    });
   };
 
-  if (target instanceof HTMLElement) {
-    scrollTargetIfNeeded(target);
-    target.click();
-    result = {
-      clicked: true,
-      tagName: target.tagName.toLowerCase(),
-      matchedText: readLabelText(target).slice(0, 120),
-      matchedSelector: describeElement(target),
-      url: window.location.href,
-      title: document.title || '',
-      timestamp: Date.now(),
-    };
-  }
-
-  return result;
+  return target instanceof HTMLElement
+    ? executeAndSettle(target)
+    : Promise.resolve({
+        clicked: false,
+        tagName: undefined as string | undefined,
+        matchedText: undefined as string | undefined,
+        matchedSelector: undefined as string | undefined,
+        domChanged: false,
+        overlayState: 'unchanged' as const,
+        urlChanged: false,
+        navigationTriggered: false,
+        opensNewTab: false,
+        source: 'assisted' as const,
+        url: window.location.href,
+        title: document.title || '',
+        timestamp: Date.now(),
+      });
 }
 
 export function pageScrollScript(args: PageScrollScriptArgs) {
@@ -406,6 +688,7 @@ export function pageScrollScript(args: PageScrollScriptArgs) {
     ? Math.max(0, container.scrollHeight - container.clientHeight)
     : docMaxScrollY;
   const currentPos = container ? container.scrollTop : window.scrollY;
+  const initialX = container ? container.scrollLeft : window.scrollX;
   const clampedTarget = computeTargetOffset(currentPos, maxScrollY);
   const winState = window as unknown as Record<string, unknown>;
   winState.__nhikoAssistedScrollUntil = Date.now() + guardMs;
@@ -430,6 +713,9 @@ export function pageScrollScript(args: PageScrollScriptArgs) {
     scrollX: number;
     scrollY: number;
     maxScrollY: number;
+    domChanged: boolean;
+    overlayState: 'unchanged';
+    urlChanged: boolean;
     url: string;
     title: string;
     source: 'assisted';
@@ -447,6 +733,9 @@ export function pageScrollScript(args: PageScrollScriptArgs) {
         targetElement.removeEventListener('scrollend', onScrollEnd);
         const finalX = container ? container.scrollLeft : window.scrollX;
         const finalY = container ? container.scrollTop : window.scrollY;
+        const deltaY = Math.abs(finalY - currentPos);
+        const deltaX = Math.abs(finalX - initialX);
+        const domChanged = deltaY > 2 || deltaX > 2;
         const guardNow = Date.now() + guardMs;
         winState.__nhikoLastScrollY = finalY;
         winState.__nhikoAssistedScrollUntil = guardNow;
@@ -457,6 +746,9 @@ export function pageScrollScript(args: PageScrollScriptArgs) {
           scrollX: finalX,
           scrollY: finalY,
           maxScrollY,
+          domChanged,
+          overlayState: 'unchanged',
+          urlChanged: false,
           url: window.location.href,
           title: document.title,
           source: 'assisted',
@@ -597,11 +889,72 @@ export function pagePressKeyScript(args: PagePressKeyScriptArgs) {
     return visible ?? null;
   };
 
+  const countVisibleOverlays = (): number => {
+    const overlaySelector =
+      'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], [class*="modal" i], [id*="modal" i], [class*="popup" i]';
+    const nodes = Array.from(document.querySelectorAll(overlaySelector));
+    const visible = nodes.filter((node) => {
+      const style = window.getComputedStyle(node);
+      const rect = node.getBoundingClientRect();
+      const isRoot = node === document.body || node === document.documentElement;
+      return (
+        !isRoot &&
+        style.display !== 'none' &&
+        style.visibility !== 'hidden' &&
+        style.opacity !== '0' &&
+        rect.width >= 160 &&
+        rect.height >= 100
+      );
+    });
+    return visible.length;
+  };
+
+  const readTextSignature = (): string => {
+    const bodyText = document.body ? (document.body.innerText ?? '') : '';
+    const clean = bodyText.replace(/\s+/g, ' ').trim();
+    const head = clean.slice(0, 120);
+    const tail = clean.slice(-120);
+    return `${clean.length}:${head}:${tail}`;
+  };
+
+  const resolveOverlayState = (
+    beforeCount: number,
+    afterCount: number,
+  ): 'opened' | 'closed' | 'unchanged' => {
+    let state: 'opened' | 'closed' | 'unchanged' = 'unchanged';
+    if (afterCount > beforeCount) {
+      state = 'opened';
+    } else if (afterCount < beforeCount) {
+      state = 'closed';
+    }
+    return state;
+  };
+
   const beforeUrl = window.location.href;
+  const beforeCanonicalUrl = beforeUrl.split('#')[0] ?? beforeUrl;
   const beforeImgSrc = findLargestVisibleImageSrc();
+  const beforeOverlayCount = countVisibleOverlays();
+  const beforeTextSig = readTextSignature();
   const dispatchTarget: EventTarget = document.activeElement ?? document.body ?? document;
   const count = Math.min(10, Math.max(1, args.repeat || 1));
   const settleMs = args.settleMs ?? 300;
+  const guardMs = args.assistedGuardMs ?? 1_000;
+  const winState = window as unknown as Record<string, unknown>;
+  winState.__nhikoAssistedScrollUntil = Date.now() + guardMs;
+
+  let mutationCount = 0;
+  const observer = new MutationObserver(() => {
+    mutationCount += 1;
+  });
+  const rootTarget = document.documentElement ?? document.body;
+  if (rootTarget) {
+    observer.observe(rootTarget, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class', 'style', 'open', 'hidden', 'aria-hidden', 'aria-expanded', 'aria-modal', 'src'],
+    });
+  }
 
   for (let i = 0; i < count; i += 1) {
     const keyDownEvt = new KeyboardEvent('keydown', {
@@ -624,6 +977,9 @@ export function pagePressKeyScript(args: PagePressKeyScriptArgs) {
     pressed: boolean;
     key: string;
     repeat: number;
+    domChanged: boolean;
+    overlayState: 'opened' | 'closed' | 'unchanged';
+    urlChanged: boolean;
     url: string;
     title: string;
     source: 'assisted';
@@ -644,11 +1000,30 @@ export function pagePressKeyScript(args: PagePressKeyScriptArgs) {
         }
       }
       window.setTimeout(() => {
+        observer.disconnect();
+        winState.__nhikoLastScrollY = window.scrollY;
+        winState.__nhikoAssistedScrollUntil = Date.now() + guardMs;
+        const afterUrl = window.location.href;
+        const afterCanonicalUrl = afterUrl.split('#')[0] ?? afterUrl;
+        const urlChanged = afterCanonicalUrl !== beforeCanonicalUrl;
+        const afterOverlayCount = countVisibleOverlays();
+        const overlayState = resolveOverlayState(beforeOverlayCount, afterOverlayCount);
+        const afterImgSrc = findLargestVisibleImageSrc();
+        const afterTextSig = readTextSignature();
+        const domChanged =
+          mutationCount > 0 ||
+          urlChanged ||
+          overlayState !== 'unchanged' ||
+          afterImgSrc !== beforeImgSrc ||
+          afterTextSig !== beforeTextSig;
         resolve({
           pressed: true,
           key: args.key,
           repeat: count,
-          url: window.location.href,
+          domChanged,
+          overlayState,
+          urlChanged,
+          url: afterUrl,
           title: document.title,
           source: 'assisted',
           timestamp: Date.now(),
@@ -796,6 +1171,48 @@ export function pageFillScript(args: PageFillScriptArgs) {
     return { outcome, form };
   };
 
+  const countVisibleOverlays = (): number => {
+    const overlaySelector =
+      'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], [class*="modal" i], [id*="modal" i], [class*="popup" i]';
+    const nodes = Array.from(document.querySelectorAll(overlaySelector));
+    const visible = nodes.filter((node) => {
+      const style = window.getComputedStyle(node);
+      const rect = node.getBoundingClientRect();
+      const isRoot = node === document.body || node === document.documentElement;
+      return (
+        !isRoot &&
+        style.display !== 'none' &&
+        style.visibility !== 'hidden' &&
+        style.opacity !== '0' &&
+        rect.width >= 160 &&
+        rect.height >= 100
+      );
+    });
+    return visible.length;
+  };
+
+  const resolveOverlayState = (
+    beforeCount: number,
+    afterCount: number,
+  ): 'opened' | 'closed' | 'unchanged' => {
+    let state: 'opened' | 'closed' | 'unchanged' = 'unchanged';
+    if (afterCount > beforeCount) {
+      state = 'opened';
+    } else if (afterCount < beforeCount) {
+      state = 'closed';
+    }
+    return state;
+  };
+
+  const guardMs = args.assistedGuardMs ?? 1_000;
+  const quietMs = args.settleQuietMs ?? 280;
+  const maxMs = args.settleMaxMs ?? 750;
+  const winState = window as unknown as Record<string, unknown>;
+  winState.__nhikoAssistedScrollUntil = Date.now() + guardMs;
+  const beforeUrl = window.location.href;
+  const beforeCanonicalUrl = beforeUrl.split('#')[0] ?? beforeUrl;
+  const beforeOverlayCount = countVisibleOverlays();
+
   const root: ParentNode =
     (args.formSelector ? document.querySelector(args.formSelector) : null) ?? document;
   const fieldSpecs: PageFillScriptFieldArgs[] =
@@ -822,6 +1239,21 @@ export function pageFillScript(args: PageFillScriptArgs) {
   }> = [];
   let lastForm: HTMLFormElement | null = null;
 
+  let mutationCount = 0;
+  let navigationTriggered = false;
+  const observer = new MutationObserver(() => {
+    mutationCount += 1;
+  });
+  const docRoot = document.documentElement ?? document.body;
+  if (docRoot) {
+    observer.observe(docRoot, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class', 'style', 'open', 'hidden', 'aria-hidden', 'aria-expanded', 'aria-modal'],
+    });
+  }
+
   for (const spec of fieldSpecs) {
     const step = fillSingleField(root, spec);
     if (step.form) {
@@ -837,15 +1269,127 @@ export function pageFillScript(args: PageFillScriptArgs) {
   }
 
   const filledCount = outcomes.filter((item) => item.filled).length;
-  return {
-    filled: filledCount > 0,
-    filledCount,
-    totalRequested: fieldSpecs.length,
-    submitted,
-    outcomes,
-    url: window.location.href,
-    timestamp: Date.now(),
-  };
+  const settleAndResolve = () =>
+    new Promise<{
+      filled: boolean;
+      filledCount: number;
+      totalRequested: number;
+      submitted: boolean;
+      outcomes: typeof outcomes;
+      domChanged: boolean;
+      overlayState: 'opened' | 'closed' | 'unchanged';
+      urlChanged: boolean;
+      navigationTriggered: boolean;
+      source: 'assisted';
+      url: string;
+      title: string;
+      timestamp: number;
+    }>((resolve) => {
+      let settled = false;
+      let quietTimer = 0;
+      let maxTimer = 0;
+
+      const onBeforeUnload = (): void => {
+        navigationTriggered = true;
+        finalize();
+      };
+
+      const scheduleQuiet = (): void => {
+        window.clearTimeout(quietTimer);
+        quietTimer = window.setTimeout(finalize, quietMs);
+      };
+
+      const bounceObserver = new MutationObserver(() => {
+        mutationCount += 1;
+        scheduleQuiet();
+      });
+
+      const finalize = (): void => {
+        if (!settled) {
+          settled = true;
+          observer.disconnect();
+          bounceObserver.disconnect();
+          window.clearTimeout(quietTimer);
+          window.clearTimeout(maxTimer);
+          window.removeEventListener('beforeunload', onBeforeUnload);
+          window.removeEventListener('pagehide', onBeforeUnload);
+          winState.__nhikoLastScrollY = window.scrollY;
+          winState.__nhikoAssistedScrollUntil = Date.now() + guardMs;
+          const afterUrl = window.location.href;
+          const afterCanonicalUrl = afterUrl.split('#')[0] ?? afterUrl;
+          const urlChanged = afterCanonicalUrl !== beforeCanonicalUrl;
+          const afterOverlayCount = countVisibleOverlays();
+          const overlayState = resolveOverlayState(beforeOverlayCount, afterOverlayCount);
+          const domChanged =
+            filledCount > 0 || mutationCount > 0 || urlChanged || overlayState !== 'unchanged';
+          resolve({
+            filled: filledCount > 0,
+            filledCount,
+            totalRequested: fieldSpecs.length,
+            submitted,
+            outcomes,
+            domChanged,
+            overlayState,
+            urlChanged,
+            navigationTriggered,
+            source: 'assisted',
+            url: afterUrl,
+            title: document.title || '',
+            timestamp: Date.now(),
+          });
+        }
+      };
+
+      if (docRoot) {
+        bounceObserver.observe(docRoot, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['class', 'style', 'open', 'hidden', 'aria-hidden', 'aria-expanded', 'aria-modal'],
+        });
+      }
+      window.addEventListener('beforeunload', onBeforeUnload, { once: true });
+      window.addEventListener('pagehide', onBeforeUnload, { once: true });
+      quietTimer = window.setTimeout(finalize, quietMs);
+      maxTimer = window.setTimeout(finalize, maxMs);
+    });
+
+  let immediateResult: Promise<{
+    filled: boolean;
+    filledCount: number;
+    totalRequested: number;
+    submitted: boolean;
+    outcomes: typeof outcomes;
+    domChanged: boolean;
+    overlayState: 'opened' | 'closed' | 'unchanged';
+    urlChanged: boolean;
+    navigationTriggered: boolean;
+    source: 'assisted';
+    url: string;
+    title: string;
+    timestamp: number;
+  }>;
+  if (filledCount > 0) {
+    immediateResult = settleAndResolve();
+  } else {
+    observer.disconnect();
+    immediateResult = Promise.resolve({
+      filled: false,
+      filledCount: 0,
+      totalRequested: fieldSpecs.length,
+      submitted,
+      outcomes,
+      domChanged: false,
+      overlayState: 'unchanged',
+      urlChanged: false,
+      navigationTriggered: false,
+      source: 'assisted',
+      url: window.location.href,
+      title: document.title || '',
+      timestamp: Date.now(),
+    });
+  }
+  return immediateResult;
 }
 
 export function pageSelectScript(args: PageSelectScriptArgs) {
@@ -933,6 +1477,48 @@ export function pageSelectScript(args: PageSelectScriptArgs) {
     return outcome;
   };
 
+  const countVisibleOverlays = (): number => {
+    const overlaySelector =
+      'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], [class*="modal" i], [id*="modal" i], [class*="popup" i]';
+    const nodes = Array.from(document.querySelectorAll(overlaySelector));
+    const visible = nodes.filter((node) => {
+      const style = window.getComputedStyle(node);
+      const rect = node.getBoundingClientRect();
+      const isRoot = node === document.body || node === document.documentElement;
+      return (
+        !isRoot &&
+        style.display !== 'none' &&
+        style.visibility !== 'hidden' &&
+        style.opacity !== '0' &&
+        rect.width >= 160 &&
+        rect.height >= 100
+      );
+    });
+    return visible.length;
+  };
+
+  const resolveOverlayState = (
+    beforeCount: number,
+    afterCount: number,
+  ): 'opened' | 'closed' | 'unchanged' => {
+    let state: 'opened' | 'closed' | 'unchanged' = 'unchanged';
+    if (afterCount > beforeCount) {
+      state = 'opened';
+    } else if (afterCount < beforeCount) {
+      state = 'closed';
+    }
+    return state;
+  };
+
+  const guardMs = args.assistedGuardMs ?? 1_000;
+  const quietMs = args.settleQuietMs ?? 280;
+  const maxMs = args.settleMaxMs ?? 750;
+  const winState = window as unknown as Record<string, unknown>;
+  winState.__nhikoAssistedScrollUntil = Date.now() + guardMs;
+  const beforeUrl = window.location.href;
+  const beforeCanonicalUrl = beforeUrl.split('#')[0] ?? beforeUrl;
+  const beforeOverlayCount = countVisibleOverlays();
+
   const target = findSelectTarget();
   const matchedSelector = target ? describeElement(target) : undefined;
   let selection: { selected: boolean; selectedValue?: string; selectedText?: string } = {
@@ -945,14 +1531,107 @@ export function pageSelectScript(args: PageSelectScriptArgs) {
     selection = selectAriaOption(target);
   }
 
-  return {
-    selected: selection.selected,
-    ...(selection.selectedValue !== undefined ? { selectedValue: selection.selectedValue } : {}),
-    ...(selection.selectedText !== undefined ? { selectedText: selection.selectedText } : {}),
-    ...(matchedSelector ? { selector: matchedSelector } : {}),
-    url: window.location.href,
-    timestamp: Date.now(),
-  };
+  const settleAndResolve = () =>
+    new Promise<{
+      selected: boolean;
+      selectedValue?: string;
+      selectedText?: string;
+      selector?: string;
+      domChanged: boolean;
+      overlayState: 'opened' | 'closed' | 'unchanged';
+      urlChanged: boolean;
+      navigationTriggered: boolean;
+      source: 'assisted';
+      url: string;
+      title: string;
+      timestamp: number;
+    }>((resolve) => {
+      let settled = false;
+      let mutationCount = 0;
+      let navigationTriggered = false;
+      let quietTimer = 0;
+      let maxTimer = 0;
+
+      const onBeforeUnload = (): void => {
+        navigationTriggered = true;
+        finalize();
+      };
+
+      const scheduleQuiet = (): void => {
+        window.clearTimeout(quietTimer);
+        quietTimer = window.setTimeout(finalize, quietMs);
+      };
+
+      const observer = new MutationObserver(() => {
+        mutationCount += 1;
+        scheduleQuiet();
+      });
+
+      const finalize = (): void => {
+        if (!settled) {
+          settled = true;
+          observer.disconnect();
+          window.clearTimeout(quietTimer);
+          window.clearTimeout(maxTimer);
+          window.removeEventListener('beforeunload', onBeforeUnload);
+          window.removeEventListener('pagehide', onBeforeUnload);
+          winState.__nhikoLastScrollY = window.scrollY;
+          winState.__nhikoAssistedScrollUntil = Date.now() + guardMs;
+          const afterUrl = window.location.href;
+          const afterCanonicalUrl = afterUrl.split('#')[0] ?? afterUrl;
+          const urlChanged = afterCanonicalUrl !== beforeCanonicalUrl;
+          const afterOverlayCount = countVisibleOverlays();
+          const overlayState = resolveOverlayState(beforeOverlayCount, afterOverlayCount);
+          const domChanged =
+            mutationCount > 0 || urlChanged || overlayState !== 'unchanged' || selection.selected;
+          resolve({
+            selected: selection.selected,
+            ...(selection.selectedValue !== undefined ? { selectedValue: selection.selectedValue } : {}),
+            ...(selection.selectedText !== undefined ? { selectedText: selection.selectedText } : {}),
+            ...(matchedSelector ? { selector: matchedSelector } : {}),
+            domChanged,
+            overlayState,
+            urlChanged,
+            navigationTriggered,
+            source: 'assisted',
+            url: afterUrl,
+            title: document.title || '',
+            timestamp: Date.now(),
+          });
+        }
+      };
+
+      const docRoot = document.documentElement ?? document.body;
+      if (docRoot) {
+        observer.observe(docRoot, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['class', 'style', 'open', 'hidden', 'aria-hidden', 'aria-expanded', 'aria-modal'],
+        });
+      }
+      window.addEventListener('beforeunload', onBeforeUnload, { once: true });
+      window.addEventListener('pagehide', onBeforeUnload, { once: true });
+      quietTimer = window.setTimeout(finalize, quietMs);
+      maxTimer = window.setTimeout(finalize, maxMs);
+    });
+
+  return selection.selected
+    ? settleAndResolve()
+    : Promise.resolve({
+        selected: false,
+        ...(selection.selectedValue !== undefined ? { selectedValue: selection.selectedValue } : {}),
+        ...(selection.selectedText !== undefined ? { selectedText: selection.selectedText } : {}),
+        ...(matchedSelector ? { selector: matchedSelector } : {}),
+        domChanged: false,
+        overlayState: 'unchanged' as const,
+        urlChanged: false,
+        navigationTriggered: false,
+        source: 'assisted' as const,
+        url: window.location.href,
+        title: document.title || '',
+        timestamp: Date.now(),
+      });
 }
 
 export function pageReadFormScript(args: PageReadFormScriptArgs) {

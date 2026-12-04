@@ -20,9 +20,11 @@
   ],
   "scripts": {
     "build": "node scripts/check-uca.mjs --strict-all && node scripts/build.mjs",
+    "build:site": "node scripts/check-uca.mjs --strict-all && node scripts/build-site.mjs",
     "dev": "node scripts/build.mjs --watch",
+    "dev:site": "node scripts/build-site.mjs --serve",
     "check:uca": "node scripts/check-uca.mjs --strict-all",
-    "clean": "rm -rf dist nhiko-v*.zip"
+    "clean": "rm -rf dist dist-site nhiko-v*.zip"
   },
   "devDependencies": {
     "@types/chrome": "^0.3.7",
@@ -37,6 +39,9 @@
     "@nhiko/capability-storage": "1.0.0",
     "firebase": "^13.4.0",
     "onnxruntime-web": "^1.31.1"
+  },
+  "overrides": {
+    "zod": "^4.0.0"
   },
   "allowScripts": {
     "esbuild": true

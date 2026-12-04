@@ -162,10 +162,14 @@ export function buildBrainSynthesisSystemInstruction(language?: string): string 
 }
 
 function stripImageDataUrlFromEntry(entry: Record<string, unknown>): Record<string, unknown> {
-  const { imageDataUrl: _ignoredImg, data: rawData, ...rest } = entry;
+  const { imageDataUrl: _ignoredImg, mediaDataUrl: _ignoredMedia, data: rawData, ...rest } = entry;
   let nextData = rawData;
   if (rawData && typeof rawData === 'object' && !Array.isArray(rawData)) {
-    const { imageDataUrl: _ignoredNested, ...cleanData } = rawData as Record<string, unknown>;
+    const {
+      imageDataUrl: _ignoredNested,
+      mediaDataUrl: _ignoredNestedMedia,
+      ...cleanData
+    } = rawData as Record<string, unknown>;
     nextData = cleanData;
   }
   return {

@@ -2,7 +2,7 @@ import {
   Capability,
   type Disposition,
   type Signal,
-  onDispositionChanged,
+  onDispositionPresent,
 } from '@christian-marino-alvarez/uca-core';
 import {
   DEFAULT_TASK_INTERPRETER_BODY,
@@ -19,6 +19,9 @@ import type {
   InterpreterStepResult,
   TaskInterpreterBody,
   TaskInterpreterEvaluatePayload,
+  TaskInterpreterInterpreted,
+  TaskInterpreterNoop,
+  TaskInterpreterReady,
 } from '../types.mjs';
 
 export class OffscreenTaskInterpreter extends Capability<TaskInterpreterBody> {
@@ -70,6 +73,29 @@ export class OffscreenTaskInterpreter extends Capability<TaskInterpreterBody> {
     super(id);
   }
 
+  private handleEvaluate(signal: Signal): void {
+    const parsed = taskInterpreterEvaluatePayloadSchema.safeParse(signal?.value ?? {});
+    if (parsed.success) {
+      const patch = this.resolveEvaluatePatch(parsed.data);
+      this.updateDisposition(patch);
+    }
+  }
+
+  private handleParse(signal: Signal): void {
+    const parsed = taskInterpreterParsePayloadSchema.safeParse(signal?.value ?? {});
+    if (parsed.success) {
+      const { spokenSummary, facts } = parseInterpretedOutput(parsed.data.rawOutput);
+      this.updateDisposition({
+        pendingInterpreted: {
+          taskId: parsed.data.taskId,
+          spokenSummary,
+          facts,
+          timestamp: Date.now(),
+        },
+      });
+    }
+  }
+
   private collectInterpretationSignals(results: InterpreterStepResult[]): {
     combinedSummary: string;
     latestMedia: string;
@@ -80,9 +106,13 @@ export class OffscreenTaskInterpreter extends Capability<TaskInterpreterBody> {
       .filter((line) => line.length > 0)
       .join('\n');
 
+    const lastStep = results[results.length - 1];
+    const supersededByShortCircuit = Boolean(lastStep && lastStep.ok && lastStep.shortCircuit === true);
+    const activeResults = supersededByShortCircuit ? [] : results;
+
     let latestMedia = '';
     let hasPresentable = false;
-    for (const item of results) {
+    for (const item of activeResults) {
       if (item.hasPresentableOutput === true) {
         hasPresentable = true;
       }
@@ -113,7 +143,6 @@ export class OffscreenTaskInterpreter extends Capability<TaskInterpreterBody> {
         results: payload.results,
         timestamp: now,
       },
-      readyEventId: (this.body?.readyEventId ?? 0) + 1,
     };
   }
 
@@ -131,7 +160,6 @@ export class OffscreenTaskInterpreter extends Capability<TaskInterpreterBody> {
         combinedSummary,
         timestamp: now,
       },
-      noopEventId: (this.body?.noopEventId ?? 0) + 1,
     };
   }
 
@@ -147,48 +175,19 @@ export class OffscreenTaskInterpreter extends Capability<TaskInterpreterBody> {
       : this.buildNoopInterpretationPatch(payload, combinedSummary, now);
   }
 
-  private handleEvaluate(signal: Signal): void {
-    const parsed = taskInterpreterEvaluatePayloadSchema.safeParse(signal?.value ?? {});
-    if (parsed.success) {
-      this.updateDisposition(this.resolveEvaluatePatch(parsed.data));
-    }
+  @onDispositionPresent<TaskInterpreterNoop>('pendingNoop')
+  private onPendingNoopPresent(payload: TaskInterpreterNoop): void {
+    this.pulse(SignalType.NOOP, payload);
   }
 
-  private handleParse(signal: Signal): void {
-    const parsed = taskInterpreterParsePayloadSchema.safeParse(signal?.value ?? {});
-    if (parsed.success) {
-      const { spokenSummary, facts } = parseInterpretedOutput(parsed.data.rawOutput);
-      this.updateDisposition({
-        pendingInterpreted: {
-          taskId: parsed.data.taskId,
-          spokenSummary,
-          facts,
-          timestamp: Date.now(),
-        },
-        interpretedEventId: (this.body?.interpretedEventId ?? 0) + 1,
-      });
-    }
+  @onDispositionPresent<TaskInterpreterReady>('pendingReady')
+  private onPendingReadyPresent(payload: TaskInterpreterReady): void {
+    this.pulse(SignalType.READY, payload);
   }
 
-  @onDispositionChanged<number>('noopEventId')
-  private onNoopEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.pendingNoop) {
-      this.pulse(SignalType.NOOP, this.body.pendingNoop);
-    }
-  }
-
-  @onDispositionChanged<number>('readyEventId')
-  private onReadyEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.pendingReady) {
-      this.pulse(SignalType.READY, this.body.pendingReady);
-    }
-  }
-
-  @onDispositionChanged<number>('interpretedEventId')
-  private onInterpretedEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.pendingInterpreted) {
-      this.pulse(SignalType.INTERPRETED, this.body.pendingInterpreted);
-    }
+  @onDispositionPresent<TaskInterpreterInterpreted>('pendingInterpreted')
+  private onPendingInterpretedPresent(payload: TaskInterpreterInterpreted): void {
+    this.pulse(SignalType.INTERPRETED, payload);
   }
 }
 

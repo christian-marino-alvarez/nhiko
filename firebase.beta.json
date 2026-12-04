@@ -1,0 +1,20 @@
+{
+  "remoteconfig": {
+    "template": "remoteconfig.beta.json"
+  },
+  "auth": {
+    "providers": {
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "Nhiko Beta",
+        "supportEmail": "christianmaf80@gmail.com",
+        "authorizedRedirectUris": [
+          "https://nhiko-beta-app.firebaseapp.com/__/auth/handler",
+          "https://beta.nhiko.com/__/auth/handler",
+          "https://beta.nhiko.app/__/auth/handler",
+          "https://beta.nhiko.uk/__/auth/handler",
+          "https://nhiko-site-beta.pages.dev/__/auth/handler"
+        ]
+      }
+    }
+  }
+}

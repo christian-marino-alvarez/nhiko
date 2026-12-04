@@ -15,6 +15,8 @@ import {
   DEFAULT_INTERACTION_PAGE_BODY,
   DataType,
   ENGINE_INTERACTION_PAGE_CAPABILITY_ID,
+  INTERACTION_PAGE_ACTION_SETTLE_MAX_MS,
+  INTERACTION_PAGE_ACTION_SETTLE_QUIET_MS,
   INTERACTION_PAGE_AIM,
   INTERACTION_PAGE_ASSISTED_SCROLL_GUARD_MS,
   INTERACTION_PAGE_INTERNAL_SCHEMA_FIELDS,
@@ -30,6 +32,7 @@ import {
   INTERACTION_PAGE_USER_SCROLL_DEBOUNCE_MS,
   INTERACTION_PAGE_USER_SCROLL_MIN_DELTA_PX,
   INTERACTION_PAGE_USER_SCROLL_STORAGE_KEY,
+  INTERACTION_PAGE_VISUAL_ACTIONS,
   INTERACTION_PAGE_VISUAL_SETTLE_MS,
   SignalType,
 } from '../constants.mjs';
@@ -121,7 +124,7 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         type: DataType.CLICK_PAYLOAD,
         schema: clickPayloadSchema,
         description:
-          'Click an interactive element on the active page matched by CSS selector, visible text, role, or index',
+          'Click an interactive element on the active page matched by CSS selector, visible text, optional nearby context, role, or index',
         handler: EngineInteractionPage.prototype.handleClick,
       },
       {
@@ -281,8 +284,12 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
       const args = this.sanitizeScriptArgs({
         selector: parsed.data.selector,
         text: parsed.data.text,
+        context: parsed.data.context,
         role: parsed.data.role,
         index: parsed.data.index,
+        settleQuietMs: INTERACTION_PAGE_ACTION_SETTLE_QUIET_MS,
+        settleMaxMs: INTERACTION_PAGE_ACTION_SETTLE_MAX_MS,
+        assistedGuardMs: INTERACTION_PAGE_ASSISTED_SCROLL_GUARD_MS,
       });
       void this.executePageTool('page.click', parsed.data.callId, parsed.data.tabId, pageClickScript, args);
     } else {
@@ -316,6 +323,7 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         key: parsed.data.key,
         repeat: parsed.data.repeat,
         settleMs: INTERACTION_PAGE_VISUAL_SETTLE_MS,
+        assistedGuardMs: INTERACTION_PAGE_ASSISTED_SCROLL_GUARD_MS,
       });
       void this.executePageTool('page.press_key', parsed.data.callId, parsed.data.tabId, pagePressKeyScript, args);
     } else {
@@ -337,6 +345,9 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         formSelector: parsed.data.formSelector,
         fields: parsed.data.fields,
         submit: parsed.data.submit,
+        settleQuietMs: INTERACTION_PAGE_ACTION_SETTLE_QUIET_MS,
+        settleMaxMs: INTERACTION_PAGE_ACTION_SETTLE_MAX_MS,
+        assistedGuardMs: INTERACTION_PAGE_ASSISTED_SCROLL_GUARD_MS,
       });
       void this.executePageTool('page.fill', parsed.data.callId, parsed.data.tabId, pageFillScript, args);
     } else {
@@ -354,6 +365,9 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         value: parsed.data.value,
         optionText: parsed.data.optionText,
         optionIndex: parsed.data.optionIndex,
+        settleQuietMs: INTERACTION_PAGE_ACTION_SETTLE_QUIET_MS,
+        settleMaxMs: INTERACTION_PAGE_ACTION_SETTLE_MAX_MS,
+        assistedGuardMs: INTERACTION_PAGE_ASSISTED_SCROLL_GUARD_MS,
       });
       void this.executePageTool('page.select', parsed.data.callId, parsed.data.tabId, pageSelectScript, args);
     } else {
@@ -592,26 +606,80 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     }
   }
 
+  private async readLiveTabState(tabId: number): Promise<chrome.tabs.Tab | undefined> {
+    let tab: chrome.tabs.Tab | undefined;
+    try {
+      tab = await chrome.tabs.get(tabId);
+    } catch {
+      tab = undefined;
+    }
+    return tab;
+  }
+
+  private isTabNavigatingAfterAction(
+    previousUrl: string | undefined,
+    liveTab: chrome.tabs.Tab | undefined,
+    data: Record<string, unknown>,
+  ): boolean {
+    const beforeCanonical = (previousUrl ?? '').split('#')[0] ?? '';
+    const liveCanonical = (liveTab?.url ?? '').split('#')[0] ?? '';
+    const tabUrlChanged = Boolean(beforeCanonical && liveCanonical && liveCanonical !== beforeCanonical);
+    const tabLoading = liveTab?.status === 'loading';
+    return Boolean(
+      tabUrlChanged ||
+        tabLoading ||
+        data.urlChanged === true ||
+        data.navigationTriggered === true ||
+        data.opensNewTab === true,
+    );
+  }
+
+  private async enrichInteractiveVisualData(
+    tab: { id: number; windowId?: number; url?: string; title?: string; active?: boolean },
+    data: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const liveTab = await this.readLiveTabState(tab.id);
+    const navigated = this.isTabNavigatingAfterAction(tab.url, liveTab, data);
+    let enriched: Record<string, unknown>;
+    if (navigated) {
+      enriched = {
+        ...data,
+        navigated: true,
+        source: 'assisted',
+      };
+    } else {
+      const isActive = (liveTab?.active ?? tab.active) === true;
+      const windowId = liveTab?.windowId ?? tab.windowId;
+      const imageDataUrl = isActive ? await this.captureTabScreenshot(windowId) : undefined;
+      enriched = {
+        ...data,
+        navigated: false,
+        source: 'assisted',
+        ...(imageDataUrl ? { imageDataUrl } : {}),
+      };
+    }
+    return enriched;
+  }
+
   private async enrichExecutedActionData(
     action: InteractionPageToolName,
-    tab: { id: number; windowId?: number; url?: string; title?: string },
+    tab: { id: number; windowId?: number; url?: string; title?: string; active?: boolean },
     data: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     let enriched = data;
-    const shouldCaptureVisual =
-      action === 'page' ||
-      (action === 'page.scroll' && Boolean(data.scrolled)) ||
-      (action === 'page.press_key' && Boolean(data.pressed));
+    const isInteractiveVisual =
+      (INTERACTION_PAGE_VISUAL_ACTIONS as readonly string[]).includes(action) &&
+      this.resolveActionOk(action, data);
     if (action === 'page') {
       void this.installUserScrollObserver(tab.id);
-    }
-    if (shouldCaptureVisual) {
-      const imageDataUrl = await this.captureTabScreenshot(tab.windowId);
+      const imageDataUrl =
+        tab.active === true ? await this.captureTabScreenshot(tab.windowId) : undefined;
       enriched = {
         ...data,
-        ...(action !== 'page' ? { source: 'assisted' } : {}),
         ...(imageDataUrl ? { imageDataUrl } : {}),
       };
+    } else if (isInteractiveVisual) {
+      enriched = await this.enrichInteractiveVisualData(tab, data);
     }
     return enriched;
   }
@@ -653,6 +721,62 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     }
   }
 
+  private resolveOkFieldForAction(action: InteractionPageToolName): string {
+    let field = 'ok';
+    switch (action) {
+      case 'page.click':
+        field = 'clicked';
+        break;
+      case 'page.scroll':
+        field = 'scrolled';
+        break;
+      case 'page.press_key':
+        field = 'pressed';
+        break;
+      case 'page.fill':
+        field = 'filled';
+        break;
+      case 'page.select':
+        field = 'selected';
+        break;
+      default:
+        break;
+    }
+    return field;
+  }
+
+  private async resolveExecutionCatchPatch(
+    action: InteractionPageToolName,
+    callId: string | undefined,
+    requestedTabId: number | undefined,
+    previousTab: { id: number; windowId?: number; url?: string; title?: string; active?: boolean } | undefined,
+    error: unknown,
+  ): Promise<Partial<InteractionPageBody>> {
+    const isInteractive = (INTERACTION_PAGE_VISUAL_ACTIONS as readonly string[]).includes(action);
+    const liveTab =
+      isInteractive && previousTab ? await this.readLiveTabState(previousTab.id) : undefined;
+    const navigated = Boolean(
+      isInteractive && previousTab && liveTab && this.isTabNavigatingAfterAction(previousTab.url, liveTab, {}),
+    );
+    let patch: Partial<InteractionPageBody>;
+    if (navigated && previousTab && liveTab) {
+      const okField = this.resolveOkFieldForAction(action);
+      const navData: Record<string, unknown> = {
+        [okField]: true,
+        navigated: true,
+        source: 'assisted',
+        ...(liveTab.url ? { url: liveTab.url } : {}),
+        ...(liveTab.title ? { title: liveTab.title } : {}),
+        timestamp: Date.now(),
+      };
+      patch = this.buildResultPatch(action, callId, previousTab.id, liveTab.url, liveTab.title, navData);
+    } else {
+      const message = error instanceof Error ? error.message : String(error);
+      patch = this.buildExecutionErrorPatch(action, callId, requestedTabId, message);
+    }
+    return patch;
+  }
+
   private async executePageTool<TArgs>(
     action: InteractionPageToolName,
     callId: string | undefined,
@@ -661,20 +785,22 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     scriptArgs?: TArgs,
   ): Promise<void> {
     let patch: Partial<InteractionPageBody>;
+    let targetTab:
+      | { id: number; windowId?: number; url?: string; title?: string; active: boolean }
+      | undefined;
     try {
-      const tab = await this.resolveTargetTab(requestedTabId);
+      targetTab = await this.resolveTargetTab(requestedTabId);
       const argsList = scriptArgs !== undefined ? [scriptArgs] : [];
       const injections = await chrome.scripting.executeScript({
-        target: { tabId: tab.id },
+        target: { tabId: targetTab.id },
         func: scriptFn as (...args: unknown[]) => unknown,
         args: argsList,
       });
       const rawData = (injections[0]?.result ?? {}) as Record<string, unknown>;
-      const data = await this.enrichExecutedActionData(action, tab, rawData);
-      patch = this.buildResultPatch(action, callId, tab.id, tab.url, tab.title, data);
+      const data = await this.enrichExecutedActionData(action, targetTab, rawData);
+      patch = this.buildResultPatch(action, callId, targetTab.id, targetTab.url, targetTab.title, data);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      patch = this.buildExecutionErrorPatch(action, callId, requestedTabId, message);
+      patch = await this.resolveExecutionCatchPatch(action, callId, requestedTabId, targetTab, error);
     }
     this.updateDisposition(patch);
   }
@@ -690,7 +816,7 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
 
   private async resolveTargetTab(
     requestedTabId?: number,
-  ): Promise<{ id: number; windowId?: number; url?: string; title?: string }> {
+  ): Promise<{ id: number; windowId?: number; url?: string; title?: string; active: boolean }> {
     let resolved = await this.resolveTabById(requestedTabId);
     if (!resolved) {
       const activeTabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
@@ -708,6 +834,7 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
       ...(typeof resolved.windowId === 'number' ? { windowId: resolved.windowId } : {}),
       ...(resolved.url ? { url: resolved.url } : {}),
       ...(resolved.title ? { title: resolved.title } : {}),
+      active: Boolean(resolved.active),
     };
   }
 

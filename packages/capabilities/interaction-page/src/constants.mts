@@ -14,9 +14,18 @@ export const INTERACTION_PAGE_SCREENSHOT_MAX_DIMENSION = 1024;
 export const INTERACTION_PAGE_SCREENSHOT_QUALITY = 65;
 export const INTERACTION_PAGE_SCROLL_SETTLE_MS = 380;
 export const INTERACTION_PAGE_VISUAL_SETTLE_MS = 300;
+export const INTERACTION_PAGE_ACTION_SETTLE_QUIET_MS = 280;
+export const INTERACTION_PAGE_ACTION_SETTLE_MAX_MS = 750;
 export const INTERACTION_PAGE_USER_SCROLL_DEBOUNCE_MS = 700;
 export const INTERACTION_PAGE_USER_SCROLL_MIN_DELTA_PX = 180;
 export const INTERACTION_PAGE_ASSISTED_SCROLL_GUARD_MS = 1_000;
+export const INTERACTION_PAGE_VISUAL_ACTIONS = [
+  'page.click',
+  'page.scroll',
+  'page.press_key',
+  'page.fill',
+  'page.select',
+] as const;
 
 export const SignalType = {
   SUMMARY: 'interaction.page.summary',

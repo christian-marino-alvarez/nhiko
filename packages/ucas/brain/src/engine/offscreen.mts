@@ -73,7 +73,7 @@ import type {
   NavigationToolName,
 } from '@nhiko/uca-navigation/types';
 import {
-  BRAIN_ASSISTED_SCROLL_SUMMARY_GOAL,
+  BRAIN_ASSISTED_ACTION_SUMMARY_GOAL,
   BRAIN_DEFAULT_LANGUAGE,
   BRAIN_DOMAIN_CALL_EVENT_MAP,
   BRAIN_DOMAIN_TOOL_EVENTS,
@@ -766,6 +766,9 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     activeTurn: BrainTurnPayload,
     payload: TaskPlannerCompleted,
   ): Partial<BrainBody> {
+    const accumulatedResults = [...(this.body?.priorStepResults ?? []), ...payload.results];
+    const allStepsFailed =
+      accumulatedResults.length > 0 && accumulatedResults.every((item) => item.ok === false);
     const allFollowupEligible =
       payload.results.length > 0 &&
       payload.results.every((item) => this.isPendingFollowupStep(item.action));
@@ -780,10 +783,10 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       currentRound < BRAIN_MAX_PLAN_ROUNDS;
     let patch: Partial<BrainBody>;
     if (shouldReplan) {
-      const accumulatedResults = [...(this.body?.priorStepResults ?? []), ...payload.results];
       patch = this.buildStartPlanPatch(activeTurn, currentRound + 1, accumulatedResults);
+    } else if (allStepsFailed) {
+      patch = this.buildAllStepsFailedPatch(activeTurn, accumulatedResults);
     } else {
-      const accumulatedResults = [...(this.body?.priorStepResults ?? []), ...payload.results];
       patch = {
         taskPhase: 'interpreting',
         priorStepResults: [],
@@ -795,6 +798,26 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       };
     }
     return patch;
+  }
+
+  private buildAllStepsFailedPatch(
+    activeTurn: BrainTurnPayload,
+    results: TaskStepResult[],
+  ): Partial<BrainBody> {
+    const lastFailed = results[results.length - 1];
+    const nextPatch = this.buildIdleOrNextTurnPatch();
+    const now = Date.now();
+    return {
+      ...nextPatch,
+      pendingFailedResult: {
+        requestId: activeTurn.turnId,
+        purpose: activeTurn.reasoning ? BRAIN_REASONING_PURPOSE : BRAIN_EVALUATE_TURN_PURPOSE,
+        tool: lastFailed?.action ?? 'brain',
+        operation: lastFailed?.action ?? 'execute',
+        message: lastFailed?.summary || 'All planned steps failed',
+        timestamp: now,
+      },
+    };
   }
 
   private handleTaskPlannerCompleted(signal: Signal): void {
@@ -873,11 +896,13 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       const nextPatch = this.buildIdleOrNextTurnPatch();
       const currentUrl = this.body?.navigationSession?.currentUrl;
       const currentTitle = this.body?.navigationSession?.currentTitle || currentUrl || '';
-      const shouldUpdateContext = Boolean(last?.hasVisualCapture && currentUrl && payload.facts);
+      const didChangeDom = last?.result?.domChanged !== false;
+      const shouldUpdateContext = Boolean(last?.hasVisualCapture && didChangeDom && currentUrl && payload.facts);
       const updatedContext =
         shouldUpdateContext && currentUrl
           ? this.mergePageContext(currentUrl, currentTitle, payload.facts)
           : undefined;
+      const hasAssistedVisual = Boolean(last?.hasVisualCapture || last?.result?.source === 'assisted');
       const patch: Partial<BrainBody> = {
         ...nextPatch,
         recentDialogs: updatedDialogs,
@@ -894,7 +919,7 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
           summary: payload.facts,
           ...(payload.spokenSummary ? { spokenSummary: payload.spokenSummary } : {}),
           ...(last ? { isReadAnalysis: last.isReadAnalysis, isNavigationAction: last.isNavigationAction } : {}),
-          ...(last?.hasVisualCapture ? { visualSource: 'assisted_visual' as const } : {}),
+          ...(hasAssistedVisual ? { visualSource: 'assisted_visual' as const } : {}),
           timestamp: Date.now(),
         },
       };
@@ -1297,9 +1322,14 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     const nextCall = remainingQueue.shift() ?? null;
     const { imageDataUrl: rawImage, ...cleanData } = outcome.data;
     const imageDataUrl = typeof rawImage === 'string' && rawImage.length > 0 ? rawImage : null;
-    const hasVisualCapture = Boolean(outcome.ok && imageDataUrl);
+    const didNavigate = Boolean(outcome.ok && cleanData.navigated === true);
+    const hasVisualCapture = Boolean(outcome.ok && !didNavigate && imageDataUrl);
+    const isNoVisibleChange = Boolean(
+      outcome.ok && !didNavigate && cleanData.source === 'assisted' && cleanData.domChanged === false,
+    );
     const isReadOnly = isBrainReadOnlyTool(activeCall.tool, this.body?.domainTools);
-    const hasPresentableOutput = isReadOnly || hasVisualCapture || !outcome.ok;
+    const hasPresentableOutput =
+      !didNavigate && (isReadOnly || hasVisualCapture || isNoVisibleChange || !outcome.ok);
     const summaryData: BrainStepResultSummary = {
       tool: activeCall.tool,
       args: activeCall.args,
@@ -1313,6 +1343,7 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       activeStorageCall: nextCall,
       pendingStorageQueue: remainingQueue,
       lastStepResult: summaryData,
+      ...(didNavigate ? { pendingVisualImageDataUrl: null, awaitingSearchPageLoad: true } : {}),
       ...(hasVisualCapture && imageDataUrl ? { pendingVisualImageDataUrl: imageDataUrl } : {}),
       ...(nextCall
         ? {
@@ -1335,6 +1366,8 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
         summary: outcome.summary,
         data: cleanData,
         hasPresentableOutput,
+        ...(hasVisualCapture && imageDataUrl ? { mediaDataUrl: imageDataUrl } : {}),
+        ...(didNavigate ? { shortCircuit: true } : {}),
       },
     };
   }
@@ -1651,10 +1684,11 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       };
     } else {
       const lang = activeTurn.language?.trim() || this.body?.language || BRAIN_DEFAULT_LANGUAGE;
-      const visualImage = this.body?.pendingVisualImageDataUrl ?? undefined;
+      const visualImage = payload.mediaDataUrl ?? this.body?.pendingVisualImageDataUrl ?? undefined;
       const currentUrl = this.body?.navigationSession?.currentUrl;
       const priorPageContext = this.resolveMatchingPageContext(currentUrl);
-      const goal = visualImage ? BRAIN_ASSISTED_SCROLL_SUMMARY_GOAL : payload.goal;
+      const isAssistedAction = this.body?.lastStepResult?.result?.source === 'assisted';
+      const goal = isAssistedAction ? BRAIN_ASSISTED_ACTION_SUMMARY_GOAL : payload.goal;
       const prompt = buildBrainSynthesisPrompt({
         goal,
         combinedSummary: payload.combinedSummary,

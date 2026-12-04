@@ -169,6 +169,18 @@ const hasSidePanel = existsSync(app.sidepanel);
 
 const extensionKey = getEnv('NHIKO_EXTENSION_KEY').trim();
 
+const isDevConnectable = watch || getEnv('NHIKO_DEV_CONNECTABLE') === 'true';
+
+const externallyConnectableMatches = [
+  'https://nhiko.com/*',
+  'https://*.nhiko.com/*',
+  'https://nhiko.app/*',
+  'https://*.nhiko.app/*',
+  'https://nhiko.uk/*',
+  'https://*.nhiko.uk/*',
+  ...(isDevConnectable ? ['http://localhost/*', 'http://127.0.0.1/*'] : []),
+];
+
 const manifest = {
   manifest_version: 3,
 
@@ -210,6 +222,10 @@ const manifest = {
   ],
 
   host_permissions: ['<all_urls>'],
+
+  externally_connectable: {
+    matches: externallyConnectableMatches,
+  },
 
   background: {
     service_worker: 'app/engine/index.js',

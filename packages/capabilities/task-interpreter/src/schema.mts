@@ -50,9 +50,6 @@ export const taskInterpreterBodySchema = z.object({
   activeTaskId: z.string().nullable(),
   activeGoal: z.string().nullable(),
   pendingNoop: taskInterpreterNoopSchema.nullable(),
-  noopEventId: z.number(),
   pendingReady: taskInterpreterReadySchema.nullable(),
-  readyEventId: z.number(),
   pendingInterpreted: taskInterpreterInterpretedSchema.nullable(),
-  interpretedEventId: z.number(),
 });

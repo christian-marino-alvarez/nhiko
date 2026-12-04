@@ -1,0 +1,39 @@
+{
+  "parameters": {
+    "site_enabled": {
+      "defaultValue": {
+        "value": "false"
+      },
+      "valueType": "BOOLEAN",
+      "description": "Enable full Nhiko website (true) or show pre-launch landing (false)"
+    },
+    "site_beta_gate_enabled": {
+      "defaultValue": {
+        "value": "false"
+      },
+      "valueType": "BOOLEAN",
+      "description": "Require private beta invite + Google OAuth gate (false on Pro)"
+    },
+    "site_launch_badge": {
+      "defaultValue": {
+        "value": ""
+      },
+      "valueType": "STRING",
+      "description": "Optional badge shown on the launch landing"
+    },
+    "site_launch_date": {
+      "defaultValue": {
+        "value": ""
+      },
+      "valueType": "STRING",
+      "description": "Optional launch window text shown on the launch landing"
+    },
+    "site_launch_cta_url": {
+      "defaultValue": {
+        "value": ""
+      },
+      "valueType": "STRING",
+      "description": "Optional early-access signup URL on the launch landing"
+    }
+  }
+}

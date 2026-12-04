@@ -5,8 +5,8 @@
 - **Package**: `@nhiko/capability-runtime`
 - **Source Files**: `src/base.mts`, `src/schema.mts`, `src/types.mts`, `src/constants.mts`, `src/engine/index.mts`
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`
-- **Invariants**: Listeners nativos y flag `listening` encapsulados en `WeakMap<EngineRuntime, EngineRuntimeState>` (cero campos de instancia), Single Return y `1 Handler = 1 Pulso`.
-- **AIM**: Monitor and dispatch extension lifecycle events, action clicks, and page navigation
+- **Invariants**: Listeners nativos (`action.onClicked`, `runtime.onInstalled`, `runtime.onUpdateAvailable`, `runtime.onMessageExternal`), `pendingUpdateVersion` y flag `listening` encapsulados en `WeakMap<EngineRuntime, EngineRuntimeState>` (cero campos de instancia), Single Return y `1 Handler = 1 Pulso`.
+- **AIM**: Monitor and dispatch extension lifecycle events, external update checks (`requestUpdateCheck()` + `reload()`), action clicks, and page navigation
 
 ## Signal Contract (`SignalType`)
 - `SignalType.ICON_CLICKED` = `"runtime.icon.clicked"`
@@ -16,6 +16,7 @@
 - `SignalType.PAGE_OPENED` = `"runtime.page-opened"`
 - `SignalType.ENSURE_OFFSCREEN` = `"runtime.ensure-offscreen"`
 - `SignalType.OFFSCREEN_READY` = `"runtime.offscreen-ready"`
+- `SignalType.UPDATE_AVAILABLE` = `"runtime.update-available"`
 - `SignalType.ERROR` = `"runtime.error"`
 
 ## Data Types (`DataType`)
@@ -25,6 +26,7 @@
 - `DataType.PAGE_OPENED` = `"runtime.page-opened.result"`
 - `DataType.ENSURE_OFFSCREEN` = `"runtime.ensure-offscreen.request"`
 - `DataType.OFFSCREEN_READY` = `"runtime.offscreen-ready.result"`
+- `DataType.UPDATE_AVAILABLE` = `"runtime.update-available.event"`
 - `DataType.ERROR` = `"runtime.error.result"`
 
 ## Disposition Inputs (`inputs`)
@@ -41,7 +43,14 @@
 | `SignalType.UPDATED` | `DataType.INSTALL` | `installSchema` | Emitted upon extension version update |
 | `SignalType.PAGE_OPENED` | `DataType.PAGE_OPENED` | `pageOpenedSchema` | Confirmation that requested extension page opened |
 | `SignalType.OFFSCREEN_READY` | `DataType.OFFSCREEN_READY` | `offscreenReadySchema` | Emitted when offscreen document is ready/verified |
+| `SignalType.UPDATE_AVAILABLE` | `DataType.UPDATE_AVAILABLE` | `updateAvailableSchema` | Emitted when Chrome detects a staged extension update (`onUpdateAvailable`) |
 | `SignalType.ERROR` | `DataType.ERROR` | `errorSchema` | Emitted when a runtime operation fails |
+
+## External Web Messaging (`chrome.runtime.onMessageExternal`)
+Authorized origins (`nhiko.com`, `nhiko.app`, `nhiko.uk` via `externally_connectable` in `manifest.json`) can send:
+- `{ action: 'nhiko.check-update' }` → returns `{ installed: true, currentVersion, reason: 'update_available' | 'no_update' | 'throttled', availableVersion? }` via `pendingUpdateVersion` / `chrome.runtime.requestUpdateCheck()`
+- `{ action: 'nhiko.apply-update' }` → responds `{ reloading: true, targetVersion? }` and executes `chrome.runtime.reload()` after `RELOAD_FLUSH_DELAY_MS`
+- `{ action: 'nhiko.open-app' }` → opens `app/pages/index.html` and responds `{ opened: true }`
 
 ## Body Schema (`bodySchema`)
 - `Body`: `Record<string, never>` (`{}`)
@@ -53,5 +62,8 @@
 - `pageOpenedSchema`: `{ path: string, tabId?: number }`
 - `ensureOffscreenSchema`: `{ path?: string, reasons?: string[], justification?: string }`
 - `offscreenReadySchema`: `{ path: string, reasons: string[], created: boolean }`
+- `externalMessageSchema`: `{ action: 'nhiko.check-update' | 'nhiko.apply-update' | 'nhiko.open-app' }`
+- `updateAvailableSchema`: `{ version: string }`
+- `updateCheckResponseSchema`: `{ installed: true, currentVersion: string, reason: 'update_available' | 'no_update' | 'throttled', availableVersion?: string }`
 - `errorSchema`: `{ operation: string, message: string }`
 

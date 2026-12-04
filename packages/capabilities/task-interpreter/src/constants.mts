@@ -27,7 +27,6 @@ export const DEFAULT_TASK_INTERPRETER_BODY = {
     combinedSummary: string;
     timestamp: number;
   } | null,
-  noopEventId: 0,
   pendingReady: null as {
     taskId: string;
     goal: string;
@@ -46,12 +45,10 @@ export const DEFAULT_TASK_INTERPRETER_BODY = {
     }>;
     timestamp: number;
   } | null,
-  readyEventId: 0,
   pendingInterpreted: null as {
     taskId: string;
     spokenSummary: string;
     facts: string;
     timestamp: number;
   } | null,
-  interpretedEventId: 0,
 } as const;

@@ -33,6 +33,12 @@ export const clickPayloadSchema = z.object({
   ...baseRequestFields,
   selector: z.string().optional().describe('Optional CSS selector of the target element.'),
   text: z.string().optional().describe('Optional visible text of the element to click.'),
+  context: z
+    .string()
+    .optional()
+    .describe(
+      'Optional nearby visible text (such as a modal title, card heading, or item name) to disambiguate repeated buttons with the same label.',
+    ),
   role: z.string().optional().describe('Optional ARIA role of the element to click.'),
   index: z.number().int().nonnegative().optional().describe('Optional zero-based match index.'),
 });
