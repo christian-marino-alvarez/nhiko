@@ -699,6 +699,7 @@ export async function executeFirebaseStream(
           attemptController,
           `Firebase AI stream start timed out after ${streamStartTimeoutMs}ms (${chosenModel}, mode=${chosenMode})`,
         );
+        void started.response.catch(() => undefined);
         const iterator = started.stream[Symbol.asyncIterator]();
         const firstStep = await raceAttemptTimeout(
           iterator.next(),

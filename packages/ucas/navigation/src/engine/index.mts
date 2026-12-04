@@ -871,7 +871,10 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
     switch (call.name) {
       case 'navigate': {
         const rawUrl = typeof args.url === 'string' ? args.url.trim() : '';
-        const openNew = args.newTab === true || targetTabId === null;
+        const explicitTabId = this.toPositiveInt(args.tabId);
+        const currentUrl = this.body?.currentUrl ?? '';
+        const reusableTabId = explicitTabId ?? (this.isNavigableHttpUrl(currentUrl) ? targetTabId : null);
+        const openNew = args.newTab === true || reusableTabId === null;
         if (!this.isNavigableHttpUrl(rawUrl)) {
           error = 'Invalid http(s) URL for navigate';
         } else {
@@ -886,7 +889,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
               }
             : {
                 signal: TabsSignalType.UPDATE,
-                payload: { tabId: targetTabId, url: rawUrl, active: true },
+                payload: { tabId: reusableTabId, url: rawUrl, active: true },
               };
         }
         break;
@@ -903,7 +906,10 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
         const reusedTabId =
           !explicitTabId && explicitDisposition !== 'NEW_TAB' ? activeHttpTabId : null;
         const targetTabId = explicitTabId ?? reusedTabId;
-        const disposition = explicitDisposition || 'NEW_TAB';
+        const safeDisposition =
+          !targetTabId && explicitDisposition === 'CURRENT_TAB'
+            ? 'NEW_TAB'
+            : explicitDisposition || 'NEW_TAB';
         if (!queryText) {
           error = 'Missing query for search';
         } else {
@@ -911,7 +917,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
             signal: TabsSignalType.SEARCH,
             payload: {
               text: queryText,
-              ...(targetTabId ? { tabId: targetTabId } : { disposition }),
+              ...(targetTabId ? { tabId: targetTabId } : { disposition: safeDisposition }),
             },
           };
         }

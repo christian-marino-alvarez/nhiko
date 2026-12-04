@@ -26,6 +26,7 @@ export const updatePayloadSchema = z.object({
   statusText: z.string().optional(),
   requirements: z.record(z.string(), z.unknown()).optional(),
   language: z.string().optional(),
+  isMuted: z.boolean().optional(),
 });
 
 export const closePayloadSchema = z.object({
@@ -46,12 +47,18 @@ export const closedResultSchema = z.object({
   reason: z.string().optional(),
 });
 
+export const eventResultSchema = z.object({
+  type: z.enum(['toggle-mute', 'open-side-panel']),
+  muted: z.boolean().optional(),
+});
+
 export const errorSchema = z.object({
   error: z.string(),
 });
 
 export const documentPipBodySchema = z.object({
   isOpen: z.boolean().optional(),
+  isMuted: z.boolean().optional(),
   lines: z.array(z.string()).optional(),
   currentInterim: z.string().optional(),
   activePipWindow: z.custom<Window | null>().nullable().optional(),
@@ -61,6 +68,8 @@ export const documentPipBodySchema = z.object({
   pipAssistantText: z.string().optional(),
   pipRequirements: z.record(z.string(), z.unknown()).nullable().optional(),
   language: z.string().optional(),
+  muteEventId: z.number().optional(),
+  lastEventPayload: eventResultSchema.optional(),
   transcriptInputController: z.custom<ReadableStreamDefaultController<any> | null>().nullable().optional(),
   transcriptInputStream: z.custom<ReadableStream<any> | null>().nullable().optional(),
   pipelineAbortController: z.custom<AbortController | null>().nullable().optional(),

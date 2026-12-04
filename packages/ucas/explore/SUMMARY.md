@@ -34,7 +34,8 @@
 - `action.event`: Interacción con el botón de acción "Explorar" (reapertura de Document PiP)
 - `document-pip.opened`: Ventana flotante abierta; si ya está montado transiciona a `pip-opened-action` para deshabilitar el botón como "Ventana flotante activa" (`surface: 'muted'`), o encola notificación para diferirla tras el montaje
 - `document-pip.closed`: Ventana flotante cerrada; transiciona a `pip-closed-action` para habilitar el botón como "Explorar" (`surface: 'brand'`)
-- `document-pip.error`: Error al abrir ventana flotante; restaura el botón a estado "Explorar"
+- `document-pip.event`: Evento de interacción del PiP (`{ type: 'toggle-mute', muted }`) reenviado hacia `App` vía `explore.event`
+- `document-pip.error`: Error al abrir ventana flotante; restaura el botón a estado "Explorar" (o mantiene "Preparando..." si `isModelActive === false`)
 
 ## Disposition Outputs (`outputs`)
 - `card.render`: Renderizar la tarjeta principal de exploración

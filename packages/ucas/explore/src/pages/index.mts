@@ -21,6 +21,7 @@ import {
   DataType as DocumentPipDataType,
 } from '@nhiko/capability-document-pip/constants';
 import {
+  eventResultSchema as documentPipEventResultSchema,
   openPayloadSchema as documentPipOpenPayloadSchema,
   updatePayloadSchema as documentPipUpdatePayloadSchema,
 } from '@nhiko/capability-document-pip/schema';
@@ -72,6 +73,7 @@ export class ExploreUca extends Uca<ExploreBody> {
       ActionSignalType.EVENT,
       DocumentPipSignalType.OPENED,
       DocumentPipSignalType.CLOSED,
+      DocumentPipSignalType.EVENT,
       DocumentPipSignalType.ERROR,
     ],
     inputs: [
@@ -142,6 +144,13 @@ export class ExploreUca extends Uca<ExploreBody> {
         type: DataType.BODY,
         description: 'Ventana Document PiP cerrada',
         handler: ExploreUca.prototype.handleDocumentPipClosed,
+      },
+      {
+        signal: DocumentPipSignalType.EVENT,
+        type: DocumentPipDataType.EVENT_RESULT,
+        schema: documentPipEventResultSchema,
+        description: 'Evento de interacción desde Document PiP',
+        handler: ExploreUca.prototype.handleDocumentPipEvent,
       },
       {
         signal: DocumentPipSignalType.ERROR,
@@ -269,6 +278,7 @@ export class ExploreUca extends Uca<ExploreBody> {
       payload.statusText !== undefined ||
       payload.transcriptChunk !== undefined ||
       payload.language !== undefined ||
+      payload.isMuted !== undefined ||
       incomingRequirements !== undefined;
 
     if (hasPipUpdate && this.body?.isPipActive) {
@@ -280,17 +290,155 @@ export class ExploreUca extends Uca<ExploreBody> {
           ...(payload.statusText !== undefined ? { statusText: payload.statusText } : {}),
           ...(payload.transcriptChunk !== undefined ? { transcriptChunk: payload.transcriptChunk as any } : {}),
           ...(payload.language !== undefined ? { language: payload.language } : {}),
+          ...(payload.isMuted !== undefined ? { isMuted: payload.isMuted } : {}),
           ...(incomingRequirements !== undefined ? { requirements: incomingRequirements } : {}),
         },
         pipUpdateEventId: ((this.body as any)?.pipUpdateEventId ?? 0) + 1,
       } as any);
     } else {
+      const shouldEnableModelAction = Boolean(
+        payload.isModelActive === true &&
+          !this.body?.isModelActive &&
+          this.body?.isMounted &&
+          !this.body?.isPipActive,
+      );
       this.updateDisposition({
         ...(payload.language ? { language: payload.language } : {}),
         ...(incomingRequirements !== undefined ? { requirements: incomingRequirements } : {}),
         ...(payload.isModelActive !== undefined ? { isModelActive: payload.isModelActive } : {}),
         ...(payload.message ? { message: payload.message } : {}),
         ...(payload.status ? { status: payload.status } : {}),
+        ...(shouldEnableModelAction
+          ? { modelActiveActionId: (this.body?.modelActiveActionId ?? 0) + 1 }
+          : {}),
+      });
+    }
+  }
+
+  private handleCardCreated(): void {
+    if (!this.body?.isMounted) {
+      this.updateDisposition({ status: ExploreStatus.RENDERING_LOGO });
+    }
+  }
+
+  private handleLogoCreated(): void {
+    if (!this.body?.isMounted) {
+      this.updateDisposition({ status: ExploreStatus.RENDERING_HEADING });
+    }
+  }
+
+  private handleHeadingCreated(): void {
+    if (!this.body?.isMounted) {
+      this.updateDisposition({ status: ExploreStatus.RENDERING_PARAGRAPH });
+    }
+  }
+
+  private handleParagraphCreated(): void {
+    if (!this.body?.isMounted) {
+      this.updateDisposition({ status: ExploreStatus.RENDERING_ACTION });
+    }
+  }
+
+  private handleActionCreated(): void {
+    console.log('[ExploreUca] Botón de acción creado en DOM. Montaje finalizado.');
+    this.updateDisposition({
+      isMounted: true,
+      status: ExploreStatus.MOUNTED,
+    });
+  }
+
+  private handleDocumentPipOpened(): void {
+    console.log('[ExploreUca] ✅ Ventana Document PiP abierta correctamente');
+    const isMounted = Boolean(this.body?.isMounted);
+    this.updateDisposition({
+      isPipActive: true,
+      pendingPipOpenedNotification: !isMounted,
+      ...(isMounted ? { status: ExploreStatus.PIP_OPENED_ACTION } : {}),
+    });
+  }
+
+  private handleDocumentPipClosed(): void {
+    console.log('[ExploreUca] 🪟 Ventana Document PiP cerrada');
+    const isMounted = Boolean(this.body?.isMounted);
+    this.updateDisposition({
+      isPipActive: false,
+      pendingPipOpenedNotification: false,
+      ...(isMounted ? { status: ExploreStatus.PIP_CLOSED_ACTION } : {}),
+    });
+  }
+
+  private handleDocumentPipError(signal: Signal): void {
+    console.error('[ExploreUca] ⚠️ Error al abrir Document PiP:', signal.value);
+    const isMounted = Boolean(this.body?.isMounted);
+    this.updateDisposition({
+      isPipActive: false,
+      pendingPipOpenedNotification: false,
+      ...(isMounted ? { status: ExploreStatus.PIP_ERROR_ACTION } : {}),
+    });
+  }
+
+  private handleDocumentPipEvent(signal: Signal): void {
+    const payload = signal?.value as Record<string, unknown> | undefined;
+    if (payload) {
+      this.updateDisposition({
+        lastPipEvent: payload,
+        pipEventId: (this.body?.pipEventId ?? 0) + 1,
+      });
+    }
+  }
+
+  private handleActionUpdated(): void {
+    switch (this.body?.status) {
+      case ExploreStatus.PIP_OPENED_ACTION:
+        this.updateDisposition({
+          status: ExploreStatus.MOUNTED,
+          pipOpenedEventId: ((this.body as any)?.pipOpenedEventId ?? 0) + 1,
+        } as any);
+        break;
+      case ExploreStatus.PIP_CLOSED_ACTION:
+        this.updateDisposition({
+          status: ExploreStatus.MOUNTED,
+          pipClosedEventId: ((this.body as any)?.pipClosedEventId ?? 0) + 1,
+        } as any);
+        break;
+      case ExploreStatus.PIP_ERROR_ACTION:
+        this.updateDisposition({ status: ExploreStatus.MOUNTED });
+        break;
+    }
+  }
+
+  private handleActionEvent(): void {
+    console.log('[ExploreUca] 🖱️ Clic en botón de acción de exploración');
+    const isPipActive = Boolean(this.body?.isPipActive);
+    const isModelActive = this.body?.isModelActive !== false;
+
+    if (!isPipActive && isModelActive) {
+      console.log('[ExploreUca] 🚀 Abriendo ventana Document PiP en gesto de usuario...');
+      this.updateDisposition({
+        status: ExploreStatus.PIP_OPENING,
+      });
+    }
+  }
+
+  @onDispositionChanged<number>('modelActiveActionId')
+  private onModelActiveEnableAction(actionId?: number): void {
+    if (actionId) {
+      console.log('[ExploreUca] Modelo activo en Explore: habilitando botón "Explorar"...');
+      this.pulse(ActionSignalType.UPDATE, {
+        elementId: ACTION_ELEMENT_ID,
+        content: ACTION_LABEL_EXPLORE,
+        icon: 'picture_in_picture_alt',
+        iconPosition: 'start',
+        disabled: false,
+        qualities: {
+          surface: 'brand',
+          textColor: 'dark',
+          shape: 'full',
+        },
+        attributes: {
+          disabled: undefined,
+        },
+        events: ['click'],
       });
     }
   }
@@ -339,12 +487,6 @@ export class ExploreUca extends Uca<ExploreBody> {
     );
   }
 
-  private handleCardCreated(): void {
-    if (!this.body?.isMounted) {
-      this.updateDisposition({ status: ExploreStatus.RENDERING_LOGO });
-    }
-  }
-
   @onDispositionEqual('status', ExploreStatus.RENDERING_LOGO)
   private onRenderLogo(): void {
     console.log('[ExploreUca] Renderizando logo de Nhiko...');
@@ -366,12 +508,6 @@ export class ExploreUca extends Uca<ExploreBody> {
     );
   }
 
-  private handleLogoCreated(): void {
-    if (!this.body?.isMounted) {
-      this.updateDisposition({ status: ExploreStatus.RENDERING_HEADING });
-    }
-  }
-
   @onDispositionEqual('status', ExploreStatus.RENDERING_HEADING)
   private onRenderHeading(): void {
     const content = this.body?.title ?? DEFAULT_TITLE;
@@ -391,12 +527,6 @@ export class ExploreUca extends Uca<ExploreBody> {
     );
   }
 
-  private handleHeadingCreated(): void {
-    if (!this.body?.isMounted) {
-      this.updateDisposition({ status: ExploreStatus.RENDERING_PARAGRAPH });
-    }
-  }
-
   @onDispositionEqual('status', ExploreStatus.RENDERING_PARAGRAPH)
   private onRenderParagraph(): void {
     const content = this.body?.message ?? DEFAULT_MESSAGE;
@@ -414,12 +544,6 @@ export class ExploreUca extends Uca<ExploreBody> {
         },
       }
     );
-  }
-
-  private handleParagraphCreated(): void {
-    if (!this.body?.isMounted) {
-      this.updateDisposition({ status: ExploreStatus.RENDERING_ACTION });
-    }
   }
 
   @onDispositionEqual('status', ExploreStatus.RENDERING_ACTION)
@@ -464,14 +588,6 @@ export class ExploreUca extends Uca<ExploreBody> {
     );
   }
 
-  private handleActionCreated(): void {
-    console.log('[ExploreUca] Botón de acción creado en DOM. Montaje finalizado.');
-    this.updateDisposition({
-      isMounted: true,
-      status: ExploreStatus.MOUNTED,
-    });
-  }
-
   @onDispositionEqual('status', ExploreStatus.MOUNTED)
   private onExploreMounted(): void {
     console.log('[ExploreUca] Vista de exploración montada completamente en DOM. Emitiendo explore.rendered...');
@@ -484,16 +600,6 @@ export class ExploreUca extends Uca<ExploreBody> {
       console.log('[ExploreUca] Notificando explore.pip-opened diferido tras montaje completado...');
       this.pulse(SignalType.PIP_OPENED, {});
     }
-  }
-
-  private handleDocumentPipOpened(): void {
-    console.log('[ExploreUca] ✅ Ventana Document PiP abierta correctamente');
-    const isMounted = Boolean(this.body?.isMounted);
-    this.updateDisposition({
-      isPipActive: true,
-      pendingPipOpenedNotification: !isMounted,
-      ...(isMounted ? { status: ExploreStatus.PIP_OPENED_ACTION } : {}),
-    });
   }
 
   @onDispositionEqual('status', ExploreStatus.PIP_OPENED_ACTION)
@@ -517,16 +623,6 @@ export class ExploreUca extends Uca<ExploreBody> {
         },
       }
     );
-  }
-
-  private handleDocumentPipClosed(): void {
-    console.log('[ExploreUca] 🪟 Ventana Document PiP cerrada');
-    const isMounted = Boolean(this.body?.isMounted);
-    this.updateDisposition({
-      isPipActive: false,
-      pendingPipOpenedNotification: false,
-      ...(isMounted ? { status: ExploreStatus.PIP_CLOSED_ACTION } : {}),
-    });
   }
 
   @onDispositionEqual('status', ExploreStatus.PIP_CLOSED_ACTION)
@@ -553,57 +649,35 @@ export class ExploreUca extends Uca<ExploreBody> {
     );
   }
 
-  private handleDocumentPipError(signal: Signal): void {
-    console.error('[ExploreUca] ⚠️ Error al abrir Document PiP:', signal.value);
-    const isMounted = Boolean(this.body?.isMounted);
-    this.updateDisposition({
-      isPipActive: false,
-      pendingPipOpenedNotification: false,
-      ...(isMounted ? { status: ExploreStatus.PIP_ERROR_ACTION } : {}),
-    });
-  }
-
   @onDispositionEqual('status', ExploreStatus.PIP_ERROR_ACTION)
   private onPipErrorAction(): void {
+    const isModelActive = this.body?.isModelActive !== false;
     console.log('[ExploreUca] Error en apertura de PiP: restaurando botón de exploración...');
     this.pulse(
       ActionSignalType.UPDATE,
       {
         elementId: ACTION_ELEMENT_ID,
-        content: ACTION_LABEL_EXPLORE,
+        content: isModelActive ? ACTION_LABEL_EXPLORE : ACTION_LABEL_WAITING,
         icon: 'picture_in_picture_alt',
         iconPosition: 'start',
-        disabled: false,
+        disabled: !isModelActive,
         qualities: {
-          surface: 'brand',
+          surface: isModelActive ? 'brand' : 'muted',
           textColor: 'dark',
           shape: 'full',
         },
         attributes: {
-          disabled: undefined,
+          disabled: isModelActive ? undefined : 'true',
         },
-        events: ['click'],
+        events: isModelActive ? ['click'] : undefined,
       }
     );
   }
 
-  private handleActionUpdated(): void {
-    switch (this.body?.status) {
-      case ExploreStatus.PIP_OPENED_ACTION:
-        this.updateDisposition({
-          status: ExploreStatus.MOUNTED,
-          pipOpenedEventId: ((this.body as any)?.pipOpenedEventId ?? 0) + 1,
-        } as any);
-        break;
-      case ExploreStatus.PIP_CLOSED_ACTION:
-        this.updateDisposition({
-          status: ExploreStatus.MOUNTED,
-          pipClosedEventId: ((this.body as any)?.pipClosedEventId ?? 0) + 1,
-        } as any);
-        break;
-      case ExploreStatus.PIP_ERROR_ACTION:
-        this.updateDisposition({ status: ExploreStatus.MOUNTED });
-        break;
+  @onDispositionChanged<number>('pipEventId')
+  private onPipEventChanged(eventId?: number): void {
+    if (eventId && this.body?.lastPipEvent) {
+      this.pulse(SignalType.EVENT, this.body.lastPipEvent);
     }
   }
 
@@ -615,19 +689,6 @@ export class ExploreUca extends Uca<ExploreBody> {
   @onDispositionChanged<number>('pipClosedEventId' as any)
   private onPipClosedEvent(): void {
     this.pulse(SignalType.PIP_CLOSED, {});
-  }
-
-  private handleActionEvent(): void {
-    console.log('[ExploreUca] 🖱️ Clic en botón de acción de exploración');
-    const isPipActive = Boolean(this.body?.isPipActive);
-    const isModelActive = this.body?.isModelActive !== false;
-
-    if (!isPipActive && isModelActive) {
-      console.log('[ExploreUca] 🚀 Abriendo ventana Document PiP en gesto de usuario...');
-      this.updateDisposition({
-        status: ExploreStatus.PIP_OPENING,
-      });
-    }
   }
 
   @onDispositionEqual('status', ExploreStatus.PIP_OPENING)

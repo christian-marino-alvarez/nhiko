@@ -454,21 +454,26 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
   private handleCancel(signal: Signal): void {
     const parsed = brainCancelPayloadSchema.safeParse(signal?.value);
     const reason = parsed.success ? (parsed.data?.reason ?? 'cancelled') : 'cancelled';
-    const isPipClosed = reason === 'pip-closed';
+    const shouldSuspend = reason === 'pip-closed' || reason === 'assistant-muted';
     const keepPersistent = Boolean(parsed.success && parsed.data?.preservePersistence);
+    const hasActivePersistentWrite = Boolean(
+      keepPersistent &&
+        this.body?.taskPhase === 'executing' &&
+        this.body?.activeStorageCall?.domain === 'user-data',
+    );
     const now = Date.now();
     const activeTurn = this.body?.activeTurn;
     const patch: Partial<BrainBody> = {
-      ...(isPipClosed ? { isSuspended: true } : {}),
+      ...(shouldSuspend ? { isSuspended: true } : {}),
       llmMode: 'idle',
       pendingLlmCancel: { reason, timestamp: now },
       pendingTaskPlannerCancel: {
         ...(activeTurn ? { taskId: activeTurn.turnId } : {}),
         reason,
-        keepPersistent,
+        keepPersistent: hasActivePersistentWrite,
       },
       pendingNavigationCancel: { reason },
-      ...(keepPersistent
+      ...(hasActivePersistentWrite
         ? {
             pendingTurnQueue: [],
           }
@@ -497,17 +502,14 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
   private handleSetSync(signal: Signal): void {
     const parsed = brainSetSyncPayloadSchema.safeParse(signal?.value);
     if (parsed.success) {
-      const isPipOpened = parsed.data.reason === 'pip-opened';
+      const shouldResume =
+        parsed.data.reason === 'pip-opened' || parsed.data.reason === 'assistant-unmuted';
       const now = Date.now();
       const patch: Partial<BrainBody> = {
-        ...(isPipOpened
+        ...(shouldResume
           ? {
               isSuspended: false,
-              navigationSession: null,
               awaitingSearchPageLoad: false,
-              lastAutoSummarizedPageKey: null,
-              recentAutoSummarizedPageKeys: [],
-              lastPageContext: null,
               pendingVisualImageDataUrl: null,
               lastUserScrollTimestamp: 0,
               activePageSummaryCall: null,
@@ -755,6 +757,11 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     return isBrainReadOnlyTool(action, this.body?.domainTools);
   }
 
+  private isUserDataOnlyStep(action: string): boolean {
+    const desc = findBrainToolDescriptor(action, this.body?.domainTools);
+    return desc?.domain === 'user-data';
+  }
+
   private buildPlannerCompletedPatch(
     activeTurn: BrainTurnPayload,
     payload: TaskPlannerCompleted,
@@ -763,8 +770,14 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       payload.results.length > 0 &&
       payload.results.every((item) => this.isPendingFollowupStep(item.action));
     const currentRound = this.body?.planRound ?? 1;
+    const allUserDataRoundOne =
+      currentRound === 1 &&
+      payload.results.length > 0 &&
+      payload.results.every((item) => this.isUserDataOnlyStep(item.action));
     const shouldReplan =
-      payload.status === 'completed' && allFollowupEligible && currentRound < BRAIN_MAX_PLAN_ROUNDS;
+      payload.status === 'completed' &&
+      (allFollowupEligible || allUserDataRoundOne) &&
+      currentRound < BRAIN_MAX_PLAN_ROUNDS;
     let patch: Partial<BrainBody>;
     if (shouldReplan) {
       const accumulatedResults = [...(this.body?.priorStepResults ?? []), ...payload.results];

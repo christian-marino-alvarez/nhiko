@@ -265,7 +265,7 @@ export class OffscreenSemanticTurn extends Capability<SemanticTurnBody> {
 
     if (hasStaleSpeech) {
       rt.lastSttWatchdogAt = now;
-      console.warn(
+      console.info(
         `[OffscreenSemanticTurn] 🛟 Watchdog VAD→STT (${reason}): SileroVad detected speech without STT transcription; recycling session...`,
       );
       this.updateDisposition({

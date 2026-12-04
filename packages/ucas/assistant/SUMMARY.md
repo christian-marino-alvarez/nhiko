@@ -30,7 +30,7 @@
 - `voice.setup`, `voice.stream`, `voice.speak`, `voice.stop`
 - `session-memory.hydrate`, `session-memory.persist`, `session-memory.rotate-quota`, `session-memory.confirm-rotated`, `session-memory.reset-rotation`
 - `brain.turn`, `brain.cancel`, `brain.set-sync`
-- `communication.set`
+- `communication.get`, `communication.set`
 
 ## Invariants
-- Zero class fields (`UCA_NO_INSTANCE_FIELDS`), zero `async`/`await` inside UCA, `Single Return`, `1 Handler = 1 Pulso` (`NO_MIX_UPDATE_AND_PULSE`), `constants.mts` 100% free of functions (`CONSTANTS_NO_LOGIC`), `types.mts` derived strictly via `z.infer` (`CODE_IN_ENGLISH`), immediate localized `pip_cerrado` farewell via `PIP_CLOSE_FAREWELL_SPEECH_BY_LANGUAGE` (`voice.speak`) while reverting to `LOCAL_FIRST` in the background, stopping `Hearing` (`hearing.stop`), suspending `Brain` (`brain.cancel`), and transitioning to `'waiting'` dormancy upon `voice.spoken` until `pip_abierto` re-opens Explore.
+- Zero class fields (`UCA_NO_INSTANCE_FIELDS`), zero `async`/`await` inside UCA, `Single Return`, `1 Handler = 1 Pulso` (`NO_MIX_UPDATE_AND_PULSE`), `constants.mts` 100% free of functions (`CONSTANTS_NO_LOGIC`), `types.mts` derived strictly via `z.infer` (`CODE_IN_ENGLISH`), startup hydration of `user-data.snapshot` via `communication.get` alongside `session-memory.hydrate` on `startupSyncId`, immediate localized `pip_closed` farewell via `PIP_CLOSE_FAREWELL_SPEECH_BY_LANGUAGE` (`voice.speak`, suppressed if already muted) while reverting to `LOCAL_FIRST` in the background, pause/mute support via `assistant.wait { muted }` (`isMuted` stops `Hearing`, cancels active `Voice`/`LLM`, and suspends `Brain`), contextual resume summary via `PIP_REOPEN_RESUME_DIRECTIVE` on `pip_opened` whenever prior history/requirements exist, and `'waiting'` dormancy until unmuted or reopened.

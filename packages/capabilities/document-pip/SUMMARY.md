@@ -12,6 +12,7 @@
 - `SignalType.OPENED` = `"document-pip.opened"`
 - `SignalType.UPDATED` = `"document-pip.updated"`
 - `SignalType.CLOSED` = `"document-pip.closed"`
+- `SignalType.EVENT` = `"document-pip.event"`
 - `SignalType.ERROR` = `"document-pip.error"`
 
 ## Disposition Inputs (`inputs`)
@@ -27,6 +28,7 @@
 | `SignalType.OPENED` | `DataType.OPENED_RESULT` | `openedResultSchema` | Confirmación de que la ventana Document PiP ha sido abierta con éxito |
 | `SignalType.UPDATED` | `DataType.UPDATED_RESULT` | `updatedResultSchema` | Confirmación de actualización del contenido del diálogo |
 | `SignalType.CLOSED` | `DataType.CLOSED_RESULT` | `closedResultSchema` | Notificación de cierre de la ventana flotante PiP |
+| `SignalType.EVENT` | `DataType.EVENT_RESULT` | `eventResultSchema` | Evento de interacción desde el PiP (`toggle-mute` con `muted` u `open-side-panel` como respaldo sin `sendMessage`) |
 | `SignalType.ERROR` | `DataType.ERROR_RESULT` | `errorSchema` | Error de apertura o soporte de la API de Document Picture-in-Picture |
 
 ## Body Schema (`bodySchema`) & Payload Schemas
@@ -61,6 +63,6 @@
 - **Sincronización en Vivo de Diálogo y Transcripción de Presentación Oral (`#assistant-message-bubble`)**:
   - Al recibir `assistantText` a través de `document-pip.update`, actualiza en tiempo real el contenido textual de la burbuja del asistente `#assistant-message-bubble` y ejecuta auto-scroll continuo (`scrollTop = scrollHeight`), garantizando que la transcripción de la locución reproducida físicamente por el sintetizador (Piper VITS) se proyecte de forma inmediata e idéntica en pantalla.
   - Almacena el último texto en `pipAssistantText` para asegurar que, si la inferencia y locución comienzan antes de completarse la inyección DOM de la ventana flotante, `setupPipDom` pinte directamente la locución viva en lugar del saludo estático por defecto.
-  - Sincroniza dinámicamente el estado del indicador de cabecera `#status-text`, muestra un badge híbrido en tiempo real `#hybrid-mode-badge` (`⚡ Local` / `⚡ On-Device` vs `☁️ Cloud`, sincronizado vía `chrome.storage.local` sobre `nhiko:hybrid:runtime-status` con limpieza en `pagehide`), incorpora un botón interactivo localizado `#open-side-panel-btn` (`★ Pisos` / `★ Saved` con contador `#saved-panel-count` sincronizado vía `chrome.storage.local` sobre `nhiko:user-data:properties:index` y limpieza en `pagehide`) que invoca `chrome.sidePanel.open({ windowId })` dentro del gesto de clic (con fallback a `nhiko:side-panel:open-native`), y renderiza siempre la barra superior de tags `#requirements-bar` (`flex-shrink: 0`) en el idioma de sesión (`language` + `PIP_REQUIREMENTS_LABELS_BY_LANGUAGE`), mostrando un estado neutro cuando aún no hay criterios, resolviendo `pipRequirements` dentro del `.then` de `requestWindow()` para evitar condiciones de carrera, y traduciendo `operation`, `buildingType`, `constructionPhase`, `condition`, `minFloor`, `dealBreakers` y demás filtros a chips localizados.
+  - Sincroniza dinámicamente el estado del indicador de cabecera `#status-text` (con `greetingFallback` neutral de reactivación tras recarga en los 5 idiomas soportados), muestra un badge híbrido en tiempo real `#hybrid-mode-badge` (`⚡ Local` / `⚡ On-Device` vs `☁️ Cloud`, sincronizado vía `chrome.storage.local` sobre `nhiko:hybrid:runtime-status` con limpieza en `pagehide`), incorpora un botón interactivo localizado `#open-side-panel-btn` (`★ Pisos` / `★ Saved` con contador `#saved-panel-count` sincronizado vía `chrome.storage.local` sobre `nhiko:user-data:properties:index` y limpieza en `pagehide`) que invoca `chrome.sidePanel.open({ windowId })` dentro del gesto de clic (con respaldo vía señal UCA `document-pip.event { type: 'open-side-panel' }` → `PageAppUca` → `side-panel.call`, eliminando `chrome.runtime.sendMessage`), y renderiza siempre la barra superior de tags `#requirements-bar` (`flex-shrink: 0`) en el idioma de sesión (`language` + `PIP_REQUIREMENTS_LABELS_BY_LANGUAGE`), mostrando un estado neutro cuando aún no hay criterios, resolviendo `pipRequirements` dentro del `.then` de `requestWindow()` para evitar condiciones de carrera, y traduciendo `operation`, `buildingType`, `constructionPhase`, `condition`, `minFloor`, `dealBreakers` y demás filtros a chips localizados.
 - **Invariants**: Cero variables de clase (estado en `disposition.aim.body`), Single Return, `1 Handler = 1 Pulse` y código estrictamente en inglés con valores de UI localizados al idioma de la sesión.
 

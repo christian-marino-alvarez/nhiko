@@ -19,6 +19,7 @@ export const exploreUpdatePayloadSchema = z.object({
   statusText: z.string().optional(),
   transcriptChunk: z.unknown().optional(),
   requirements: z.record(z.string(), z.unknown()).optional(),
+  isMuted: z.boolean().optional(),
 });
 
 export const exploreBodySchema = z.object({
@@ -33,6 +34,9 @@ export const exploreBodySchema = z.object({
   openPipImmediate: z.boolean().optional(),
   isMounted: z.boolean().optional(),
   pendingPipOpenedNotification: z.boolean().optional(),
+  pipEventId: z.number().optional(),
+  lastPipEvent: z.record(z.string(), z.unknown()).optional(),
+  modelActiveActionId: z.number().optional(),
 });
 
 export const exploreEventPayloadSchema = z.object({

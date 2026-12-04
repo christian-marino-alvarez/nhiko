@@ -120,6 +120,9 @@ export const DEFAULT_INITIAL_PROMPTS: AssistantInitialPromptMessage[] = [];
 export const PIP_OPEN_TRANSITION_SPEECH =
   'Ya estoy por aquí. Cuéntame qué piso tienes en mente, o si prefieres comparar ofertas o echar cuentas de hipoteca.';
 
+export const PIP_REOPEN_RESUME_DIRECTIVE =
+  'Greet the user warmly on their return in 1 to 2 short spoken sentences in the active session language, concisely summarizing the active search requirements or last viewed context from <context> and [SESSION_SUMMARY], and asking how they would like to continue. Plain spoken text only, zero markdown or technical jargon, following ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits.';
+
 export const PIP_CLOSE_FAREWELL_SPEECH_BY_LANGUAGE: Record<string, string> = {
   es: 'Hasta pronto. Me quedo en pausa por aquí; cuando quieras seguir, pulsa en Explorar.',
   en: 'See you soon. I will stay paused here; whenever you want to continue, click Explore.',

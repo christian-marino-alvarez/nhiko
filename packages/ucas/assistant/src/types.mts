@@ -92,6 +92,8 @@ export interface AssistantBody {
   configureRequestId?: number;
   isExploring?: boolean;
   isPipClosed?: boolean;
+  isMuted?: boolean;
+  muteLlmCancelEventId?: number;
   activeExpectIntent?: boolean;
   downloadModel?: string;
   downloadRequestId?: number;

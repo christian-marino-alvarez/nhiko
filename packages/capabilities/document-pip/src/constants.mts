@@ -7,6 +7,7 @@ export enum SignalType {
   OPENED = 'document-pip.opened',
   UPDATED = 'document-pip.updated',
   CLOSED = 'document-pip.closed',
+  EVENT = 'document-pip.event',
   ERROR = 'document-pip.error',
 }
 
@@ -17,6 +18,7 @@ export enum DataType {
   OPENED_RESULT = 'DocumentPipOpenedResult',
   UPDATED_RESULT = 'DocumentPipUpdatedResult',
   CLOSED_RESULT = 'DocumentPipClosedResult',
+  EVENT_RESULT = 'DocumentPipEventResult',
   ERROR_RESULT = 'DocumentPipErrorResult',
   UNKNOWN = 'Unknown',
 }
@@ -37,8 +39,6 @@ export const PIP_SAVED_PROPERTIES_STORAGE_KEY = 'nhiko:user-data:properties:inde
 
 export const PIP_HYBRID_STATUS_STORAGE_KEY = 'nhiko:hybrid:runtime-status';
 
-export const PIP_OPEN_NATIVE_SIDE_PANEL_MESSAGE = 'nhiko:side-panel:open-native';
-
 export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
   string,
   {
@@ -50,6 +50,11 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     readonly preparingStatus: string;
     readonly speakingStatus: string;
     readonly listeningStatus: string;
+    readonly pausedStatus: string;
+    readonly pauseLabel: string;
+    readonly resumeLabel: string;
+    readonly pauseTooltip: string;
+    readonly resumeTooltip: string;
     readonly savedPropertiesLabel: string;
     readonly savedPropertiesTooltip: string;
     readonly hybridOnDeviceLabel: string;
@@ -76,11 +81,16 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     title: 'Requisitos de búsqueda',
     locale: 'es-ES',
     emptyCriteria: 'Dime qué buscas y verás tus filtros aquí',
-    greetingFallback: '¡Hola! Soy Nhiko. Preparando presentación...',
+    greetingFallback: 'Reactivando a Nhiko...',
     defaultStatus: 'Nhiko listo',
     preparingStatus: 'Preparando...',
     speakingStatus: 'Hablando...',
     listeningStatus: 'Escuchando...',
+    pausedStatus: 'En pausa',
+    pauseLabel: 'Pausar',
+    resumeLabel: 'Reanudar',
+    pauseTooltip: 'Pausar micrófono y voz de Nhiko',
+    resumeTooltip: 'Reanudar micrófono y voz de Nhiko',
     savedPropertiesLabel: 'Pisos',
     savedPropertiesTooltip: 'Abrir panel lateral de pisos guardados',
     hybridOnDeviceLabel: 'Local',
@@ -123,11 +133,16 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     title: 'Search requirements',
     locale: 'en-US',
     emptyCriteria: 'Tell me what you want to filter here',
-    greetingFallback: 'Hi! I am Nhiko. Getting ready...',
+    greetingFallback: 'Reconnecting with Nhiko...',
     defaultStatus: 'Nhiko ready',
     preparingStatus: 'Preparing...',
     speakingStatus: 'Speaking...',
     listeningStatus: 'Listening...',
+    pausedStatus: 'Paused',
+    pauseLabel: 'Pause',
+    resumeLabel: 'Resume',
+    pauseTooltip: 'Pause Nhiko microphone and voice',
+    resumeTooltip: 'Resume Nhiko microphone and voice',
     savedPropertiesLabel: 'Saved',
     savedPropertiesTooltip: 'Open saved properties side panel',
     hybridOnDeviceLabel: 'On-Device',
@@ -170,11 +185,16 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     title: 'Suchkriterien',
     locale: 'de-DE',
     emptyCriteria: 'Sag mir, wonach du suchst',
-    greetingFallback: 'Hallo! Ich bin Nhiko. Wird vorbereitet...',
+    greetingFallback: 'Nhiko wird reaktiviert...',
     defaultStatus: 'Nhiko bereit',
     preparingStatus: 'Wird vorbereitet...',
     speakingStatus: 'Spricht...',
     listeningStatus: 'Hört zu...',
+    pausedStatus: 'Pausiert',
+    pauseLabel: 'Pause',
+    resumeLabel: 'Fortsetzen',
+    pauseTooltip: 'Mikrofon und Stimme von Nhiko pausieren',
+    resumeTooltip: 'Mikrofon und Stimme von Nhiko fortsetzen',
     savedPropertiesLabel: 'Merkliste',
     savedPropertiesTooltip: 'Gespeicherte Immobilien im Seitenpanel öffnen',
     hybridOnDeviceLabel: 'Lokal',
@@ -217,11 +237,16 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     title: 'Critères de recherche',
     locale: 'fr-FR',
     emptyCriteria: 'Dites-moi ce que vous recherchez',
-    greetingFallback: 'Bonjour ! Je suis Nhiko. Préparation en cours...',
+    greetingFallback: 'Réactivation de Nhiko...',
     defaultStatus: 'Nhiko prêt',
     preparingStatus: 'Préparation...',
     speakingStatus: 'En train de parler...',
     listeningStatus: 'À l’écoute...',
+    pausedStatus: 'En pause',
+    pauseLabel: 'Pause',
+    resumeLabel: 'Reprendre',
+    pauseTooltip: 'Mettre en pause le micro et la voix de Nhiko',
+    resumeTooltip: 'Réactiver le micro et la voix de Nhiko',
     savedPropertiesLabel: 'Favoris',
     savedPropertiesTooltip: 'Ouvrir le panneau des biens enregistrés',
     hybridOnDeviceLabel: 'Local',
@@ -264,11 +289,16 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     title: '検索条件',
     locale: 'ja-JP',
     emptyCriteria: '希望条件を話すとここに表示されます',
-    greetingFallback: 'こんにちは、Nhikoです。準備しています...',
+    greetingFallback: 'Nhikoを再起動しています...',
     defaultStatus: 'Nhiko 準備完了',
     preparingStatus: '準備中...',
     speakingStatus: '発話中...',
     listeningStatus: '聞き取り中...',
+    pausedStatus: '一時停止',
+    pauseLabel: '一時停止',
+    resumeLabel: '再開',
+    pauseTooltip: 'Nhikoのマイクと音声を一時停止',
+    resumeTooltip: 'Nhikoのマイクと音声を再開',
     savedPropertiesLabel: '保存済み',
     savedPropertiesTooltip: '保存した物件パネルを開く',
     hybridOnDeviceLabel: 'ローカル',

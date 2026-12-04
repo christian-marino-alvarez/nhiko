@@ -627,6 +627,7 @@ export function createFirebaseTextReadableStream(
 ): ReadableStream<string> {
   const chunkTimeoutMs = options?.chunkTimeoutMs ?? DEFAULT_FIREBASE_STREAM_CHUNK_TIMEOUT_MS;
   let accumulated = '';
+  void responsePromise.catch(() => undefined);
   let closed = false;
   let timedOut = false;
 

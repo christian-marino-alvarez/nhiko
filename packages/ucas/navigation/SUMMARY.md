@@ -15,7 +15,7 @@
 - **Cross-domain (`navigation.tools`)**: On `ready = true` (`@onDispositionEqual('ready', true)`), `EngineNavigationUca` projects its 15 `disposition.inputs` Zod schemas directly via `z.toJSONSchema(...)` into `{ id, aim, domain, executor, resource, tools[] }` and publishes over `Communication` with zero manual schema maps.
 
 ## Canonical Primitives (`NAVIGATION_TOOL_NAMES` — 18 Pure Tools)
-1. **Navigation (`5`)**: `navigate`, `search` (`chrome.search.query` via default browser search engine; automatically reuses `currentTabId` when an `http(s)` tab is active unless `NEW_TAB` or explicit `tabId` is requested), `go_back`, `go_forward`, `reload`
+1. **Navigation (`5`)**: `navigate` (solo reutiliza `currentTabId` si `isNavigableHttpUrl(currentUrl)` o si se pasó `tabId` explícito; en otro caso abre `NEW_TAB`), `search` (`chrome.search.query` via default browser search engine; automatically reuses `currentTabId` when an `http(s)` tab is active unless `NEW_TAB` or explicit `tabId` is requested, and forces `NEW_TAB` whenever `targetTabId === null` so `CURRENT_TAB` never navigates an extension/Document-PiP host tab), `go_back`, `go_forward`, `reload`
 2. **Tabs (`5`)**: `open_tab`, `close_tab`, `focus_tab` (activates tab + focuses hosting window), `get_tabs`, `get_active_tab`
 3. **Windows (`5`)**: `open_window`, `close_window`, `focus_window`, `get_windows`, `get_current_window`
 4. **Session (`3`)**: `get_session`, `set_session`, `delete_session`

@@ -531,7 +531,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
       void this.restartSession();
     }
     if (wasForced) {
-      console.warn(
+      console.info(
         `[SpeechRecognition] ♻️ Reciclaje forzado de Web Speech (${payload?.reason ?? 'watchdog'})`
       );
     } else {

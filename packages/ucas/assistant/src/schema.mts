@@ -61,6 +61,8 @@ export const assistantThinkPayloadSchema = z.object({
 
 export const assistantWaitPayloadSchema = z.object({
   reason: z.string().optional(),
+  muted: z.boolean().optional(),
+  timestamp: z.number().optional(),
 });
 
 export const assistantTypePayloadSchema = z.object({

@@ -164,15 +164,6 @@ export class AppUca extends Uca<EngineBody> {
     this.pulse(BrowserSignalType.DETECT, {});
   }
 
-  private resolveSupportedLanguage(rawLanguage?: string): SupportedLanguage {
-    const primary = rawLanguage
-      ? (rawLanguage.split('-')[0].toLowerCase() as SupportedLanguage)
-      : undefined;
-    return primary && (SUPPORTED_LANGUAGES as readonly string[]).includes(primary)
-      ? primary
-      : DEFAULT_LANGUAGE;
-  }
-
   private handleBrowserDetected(signal: Signal): void {
     const context = this.extractPayload<BrowserContext>(signal.value);
     console.log('[AppUca:Engine] Browser DETECTED in Service Worker:', context);
@@ -201,14 +192,6 @@ export class AppUca extends Uca<EngineBody> {
     });
   }
 
-  @onDispositionChanged<boolean>('online')
-  private onOnlineChanged(online: boolean): void {
-    this.pulse(CommunicationSignalType.SET, {
-      event: BrowserSignalType.ONLINE,
-      value: { online },
-    });
-  }
-
   private handleInstalled(signal: Signal): void {
     const rawPayload = this.extractPayload(signal.value);
     const payload = installSchema.parse(rawPayload);
@@ -225,6 +208,34 @@ export class AppUca extends Uca<EngineBody> {
     });
   }
 
+  private handleIconClicked(_signal: Signal): void {
+    this.pulse(RuntimeSignalType.OPEN_PAGE, {
+      path: 'app/pages/index.html',
+    });
+  }
+
+  private handleCommunicationChanged(signal: Signal<any>): void {
+    this.handleBrowserOnlineStorageChanged(signal);
+    this.handleSetupCompletedChanged(signal);
+  }
+
+  private resolveSupportedLanguage(rawLanguage?: string): SupportedLanguage {
+    const primary = rawLanguage
+      ? (rawLanguage.split('-')[0].toLowerCase() as SupportedLanguage)
+      : undefined;
+    return primary && (SUPPORTED_LANGUAGES as readonly string[]).includes(primary)
+      ? primary
+      : DEFAULT_LANGUAGE;
+  }
+
+  @onDispositionChanged<boolean>('online')
+  private onOnlineChanged(online: boolean): void {
+    this.pulse(CommunicationSignalType.SET, {
+      event: BrowserSignalType.ONLINE,
+      value: { online },
+    });
+  }
+
   @onDispositionEqual('reason', 'install')
   private onInstallReason(): void {
     this.pulse(RuntimeSignalType.OPEN_PAGE, {
@@ -237,17 +248,6 @@ export class AppUca extends Uca<EngineBody> {
     this.pulse(RuntimeSignalType.OPEN_PAGE, {
       path: 'app/pages/index.html',
     });
-  }
-
-  private handleIconClicked(_signal: Signal): void {
-    this.pulse(RuntimeSignalType.OPEN_PAGE, {
-      path: 'app/pages/index.html',
-    });
-  }
-
-  private handleCommunicationChanged(signal: Signal<any>): void {
-    this.handleBrowserOnlineStorageChanged(signal);
-    this.handleSetupCompletedChanged(signal);
   }
 
   @onStorageChanged<{ online?: boolean }>(BrowserSignalType.ONLINE)

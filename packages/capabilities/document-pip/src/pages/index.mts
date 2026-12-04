@@ -11,7 +11,6 @@ import {
   DEFAULT_PIP_LANGUAGE,
   NHIKO_LOGO_DATA_URI,
   PIP_HYBRID_STATUS_STORAGE_KEY,
-  PIP_OPEN_NATIVE_SIDE_PANEL_MESSAGE,
   PIP_REQUIREMENTS_LABELS_BY_LANGUAGE,
   PIP_SAVED_PROPERTIES_STORAGE_KEY,
   SignalType,
@@ -21,6 +20,7 @@ import {
   closedResultSchema,
   documentPipBodySchema,
   errorSchema,
+  eventResultSchema,
   openPayloadSchema,
   openedResultSchema,
   updatePayloadSchema,
@@ -189,6 +189,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         'Gestionar la ventana flotante Document Picture-in-Picture con interfaz de diálogo en tiempo real',
       body: {
         isOpen: false,
+        isMuted: false,
         lines: [],
         currentInterim: '',
         activePipWindow: null,
@@ -244,6 +245,12 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         type: DataType.CLOSED_RESULT,
         schema: closedResultSchema,
         description: 'Ventana Document PiP cerrada',
+      },
+      {
+        signal: SignalType.EVENT,
+        type: DataType.EVENT_RESULT,
+        schema: eventResultSchema,
+        description: 'Evento de interacción en Document PiP (pausa/reanudar)',
       },
       {
         signal: SignalType.ERROR,
@@ -397,6 +404,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         language: nextLanguage,
         ...pipelineState,
         isOpen: true,
+        isMuted: false,
         lastOpenedPayload: {
           width: existingWindow.innerWidth,
           height: existingWindow.innerHeight,
@@ -444,6 +452,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
                 transcriptInputController: null,
                 transcriptInputStream: null,
                 isOpen: false,
+                isMuted: false,
                 lastClosedPayload: { reason: 'pagehide' },
                 closedEventId: ((this.body as any)?.closedEventId ?? 0) + 1,
               } as any);
@@ -457,6 +466,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
               language: liveLanguage,
               ...pipelineState,
               isOpen: true,
+              isMuted: false,
               lastOpenedPayload: { width, height },
               openedEventId: ((this.body as any)?.openedEventId ?? 0) + 1,
             } as any);
@@ -529,6 +539,8 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         : (this.body?.pipRequirements ?? null);
     const nextLanguage =
       payload?.language ?? this.body?.language ?? DEFAULT_PIP_LANGUAGE;
+    const nextMuted =
+      payload?.isMuted !== undefined ? payload.isMuted : Boolean(this.body?.isMuted);
 
     if (payload?.transcriptChunk) {
       const updatedTranscript = this.applyTranscriptChunkToPip(
@@ -559,6 +571,10 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       this.updateStatusPillInDom(pipWindow, payload.statusText);
     }
 
+    if (payload?.isMuted !== undefined && pipWindow) {
+      this.applyMuteStateToDom(pipWindow, nextMuted, nextLanguage);
+    }
+
     this.updateDisposition({
       lines: nextPipLines,
       pipLines: nextPipLines,
@@ -568,6 +584,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       pipAssistantText: nextAssistantText,
       pipRequirements: nextRequirements,
       language: nextLanguage,
+      isMuted: nextMuted,
       lastUpdatedPayload: {
         lines: nextPipLines,
         activeText: nextInterim.trim(),
@@ -626,6 +643,14 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     const payload = (this.body as any)?.lastErrorPayload;
     if (payload) {
       this.pulse(SignalType.ERROR, payload);
+    }
+  }
+
+  @onDispositionChanged<number>('muteEventId' as any)
+  private onMuteEventIdChanged(): void {
+    const payload = (this.body as any)?.lastEventPayload;
+    if (payload) {
+      this.pulse(SignalType.EVENT, payload);
     }
   }
 
@@ -802,6 +827,46 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       .status-pill[data-state="speaking"] {
         background: #eef2ff;
         color: #14213d;
+      }
+      .status-pill[data-state="paused"] {
+        background: #f1f3f5;
+        color: #5c6470;
+      }
+      .status-pill[data-state="paused"] .status-dot {
+        animation: none;
+        opacity: 0.7;
+      }
+      .mute-toggle-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        padding: 3px 8px;
+        border-radius: 9999px;
+        border: 1px solid rgba(20, 33, 61, 0.14);
+        background: #faf8f5;
+        color: #14213d;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.12s ease;
+      }
+      .mute-toggle-btn:hover {
+        background: #f4ece0;
+        border-color: rgba(200, 155, 94, 0.55);
+      }
+      .mute-toggle-btn:active {
+        transform: scale(0.97);
+      }
+      .mute-toggle-btn[data-muted="true"] {
+        background: #14213d;
+        border-color: #14213d;
+        color: #faf8f5;
+      }
+      .mute-toggle-btn .material-symbols-outlined {
+        font-family: "Material Symbols Outlined", sans-serif;
+        font-variation-settings: "FILL" 0, "wght" 500, "GRAD" 0, "opsz" 20;
+        font-size: 13px;
+        line-height: 1;
       }
       .status-dot {
         width: 6px;
@@ -1028,6 +1093,16 @@ export class DocumentPip extends Capability<DocumentPipBody> {
             >⚡ ${this.escapeHtml(pipLabels.hybridOnDeviceLabel)}</span>
             <button
               type="button"
+              class="mute-toggle-btn"
+              id="toggle-mute-btn"
+              data-muted="false"
+              title="${this.escapeHtml(pipLabels.pauseTooltip)}"
+            >
+              <span class="material-symbols-outlined" id="toggle-mute-icon">pause</span>
+              <span id="toggle-mute-label">${this.escapeHtml(pipLabels.pauseLabel)}</span>
+            </button>
+            <button
+              type="button"
               class="saved-panel-btn"
               id="open-side-panel-btn"
               data-has-items="false"
@@ -1063,6 +1138,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     );
     this.renderRequirementsBar(pip, requirements, language);
     this.setupSavedPropertiesButton(pip);
+    this.setupMuteToggleButton(pip, language);
     this.setupHybridStatusBadge(pip, language);
     return pipelineState;
   }
@@ -1123,6 +1199,30 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     }
   }
 
+  private resolveStatusPillState(statusText: string): string {
+    const normalized = statusText.toLowerCase();
+    const isPaused =
+      normalized.includes('pausa') ||
+      normalized.includes('paused') ||
+      normalized.includes('pause') ||
+      normalized.includes('pausiert') ||
+      normalized.includes('一時停止');
+    const isSpeaking =
+      normalized.includes('hablando') ||
+      normalized.includes('speaking') ||
+      normalized.includes('spricht') ||
+      normalized.includes('parler') ||
+      normalized.includes('発話');
+    const isLoading =
+      normalized.includes('preparando') ||
+      normalized.includes('pensando') ||
+      normalized.includes('preparing') ||
+      normalized.includes('vorbereitet') ||
+      normalized.includes('préparation') ||
+      normalized.includes('準備');
+    return isPaused ? 'paused' : isSpeaking ? 'speaking' : isLoading ? 'loading' : 'listening';
+  }
+
   private updateStatusPillInDom(pipWindow: Window, statusText: string): void {
     const statusTextEl = pipWindow.document.getElementById('status-text');
     if (statusTextEl) {
@@ -1130,23 +1230,43 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     }
     const statusPillEl = pipWindow.document.getElementById('status-pill');
     if (statusPillEl) {
-      const normalizedStatus = statusText.toLowerCase();
-      const isSpeakingStatus =
-        normalizedStatus.includes('hablando') ||
-        normalizedStatus.includes('speaking') ||
-        normalizedStatus.includes('spricht') ||
-        normalizedStatus.includes('parler');
-      const isLoadingStatus =
-        normalizedStatus.includes('preparando') ||
-        normalizedStatus.includes('pensando') ||
-        normalizedStatus.includes('preparing') ||
-        normalizedStatus.includes('vorbereitet') ||
-        normalizedStatus.includes('préparation');
-      statusPillEl.dataset.state = isSpeakingStatus
-        ? 'speaking'
-        : isLoadingStatus
-          ? 'loading'
-          : 'listening';
+      const nextState = this.resolveStatusPillState(statusText);
+      statusPillEl.dataset.state = nextState;
+    }
+  }
+
+  private applyMuteStateToDom(pip: Window, isMuted: boolean, language: string): void {
+    const labels = this.resolveLabels(language);
+    const btnEl = pip.document.getElementById('toggle-mute-btn');
+    const iconEl = pip.document.getElementById('toggle-mute-icon');
+    const labelEl = pip.document.getElementById('toggle-mute-label');
+    if (btnEl) {
+      btnEl.setAttribute('data-muted', isMuted ? 'true' : 'false');
+      btnEl.title = isMuted ? labels.resumeTooltip : labels.pauseTooltip;
+    }
+    if (iconEl) {
+      iconEl.textContent = isMuted ? 'play_arrow' : 'pause';
+    }
+    if (labelEl) {
+      labelEl.textContent = isMuted ? labels.resumeLabel : labels.pauseLabel;
+    }
+  }
+
+  private setupMuteToggleButton(pip: Window, language: string): void {
+    const btnEl = pip.document.getElementById('toggle-mute-btn');
+    if (btnEl) {
+      btnEl.addEventListener('click', () => {
+        const nextMuted = !Boolean(this.body?.isMuted);
+        const activeLang = this.body?.language ?? language;
+        const labels = this.resolveLabels(activeLang);
+        this.applyMuteStateToDom(pip, nextMuted, activeLang);
+        this.updateStatusPillInDom(pip, nextMuted ? labels.pausedStatus : labels.listeningStatus);
+        this.updateDisposition({
+          isMuted: nextMuted,
+          lastEventPayload: { type: 'toggle-mute', muted: nextMuted },
+          muteEventId: ((this.body as any)?.muteEventId ?? 0) + 1,
+        } as any);
+      });
     }
   }
 
@@ -1307,19 +1427,19 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         sidePanel?: { open?: (options: { windowId?: number }) => Promise<void> };
       }
     )?.sidePanel;
-    const sendFallback = (): void => {
-      if (chromeApi?.runtime?.sendMessage) {
-        void chromeApi.runtime
-          .sendMessage({ type: PIP_OPEN_NATIVE_SIDE_PANEL_MESSAGE })
-          .catch(() => {});
-      }
+    const emitSidePanelEvent = (): void => {
+      const eventPatch = {
+        lastEventPayload: { type: 'open-side-panel' },
+        muteEventId: ((this.body as any)?.muteEventId ?? 0) + 1,
+      };
+      this.updateDisposition(eventPatch as any);
     };
     if (sidePanelApi?.open && targetWindowId !== null) {
       void sidePanelApi.open({ windowId: targetWindowId }).catch(() => {
-        sendFallback();
+        emitSidePanelEvent();
       });
     } else {
-      sendFallback();
+      emitSidePanelEvent();
     }
   }
 

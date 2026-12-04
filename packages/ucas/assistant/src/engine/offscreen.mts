@@ -72,6 +72,7 @@ import {
   DEFAULT_LANGUAGE,
   PIP_CLOSE_FAREWELL_SPEECH_BY_LANGUAGE,
   PIP_OPEN_TRANSITION_SPEECH,
+  PIP_REOPEN_RESUME_DIRECTIVE,
   SignalType,
   USER_DATA_SNAPSHOT_EVENT,
   TURN_INFERENCE_MARKER,
@@ -91,6 +92,7 @@ import type {
   AssistantPreparePayload,
   AssistantSpeakPayload,
   AssistantThinkPayload,
+  AssistantWaitPayload,
   ConversationSession,
   PendingBrainReactionItem,
 } from '../types.mjs';
@@ -391,6 +393,11 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         signal: BrainSignalType.SET_SYNC,
         type: BrainDataType.SET_SYNC_PAYLOAD,
         description: 'Set or clear pendingAssistantInference flag in nhiko:navigation:sync Storage via Brain',
+      },
+      {
+        signal: CommunicationSignalType.GET,
+        type: CommunicationDataType.GET_PAYLOAD,
+        description: 'Hydrate persisted cross-context user-data snapshot on Offscreen startup',
       },
     ],
   };
@@ -835,10 +842,38 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       summary: plan.exploreSummary,
       dialogs: plan.hasExistingExploreSession ? plan.retainedTurns : [],
     });
+    const hasHistory =
+      plan.hasExistingExploreSession ||
+      Boolean(this.body?.sessionSummary?.trim()) ||
+      Boolean(this.body?.assistantSession?.activeContext?.pageTitle) ||
+      this.hasSavedRequirements();
+    const summaryLine = plan.exploreSummary
+      ? `\n[SESSION_SUMMARY]: ${plan.exploreSummary}`
+      : '';
+    const resumePrompt = `${this.formatTurnContext()}${summaryLine}\n##\n<directive>\n${PIP_REOPEN_RESUME_DIRECTIVE}\n</directive>`;
+    const startupPatch: Partial<AssistantBody> = hasHistory
+      ? {
+          status: 'thinking',
+          activeExpectIntent: false,
+          speechText: undefined,
+          pendingPriorSpokenText: undefined,
+          thoughtPriorSpokenText: undefined,
+          pendingThinkAfterSession: { prompt: resumePrompt },
+        }
+      : {
+          status: 'speaking',
+          activeExpectIntent: false,
+          speechText: PIP_OPEN_TRANSITION_SPEECH,
+          pendingPriorSpokenText: PIP_OPEN_TRANSITION_SPEECH,
+          thoughtPriorSpokenText: undefined,
+          pendingThinkAfterSession: null,
+          speakRequestId: (this.body?.speakRequestId ?? 0) + 1,
+        };
 
     return {
       isExploring: true,
       isPipClosed: false,
+      isMuted: false,
       hasIntroduced: true,
       hasInitializedExploreSession: true,
       hasNavigated: Boolean(this.body?.assistantSession?.activeContext?.pageTitle),
@@ -846,7 +881,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       stagedBrainTurnPayload: null,
       pendingBrainQueue: [],
       pendingBargeInAppendContent: null,
-      pendingThinkAfterSession: null,
       pendingQuotaRotation: null,
       pendingQuotaRotationOverflow: false,
       lastAppendedNavigationSignature: null,
@@ -862,13 +896,24 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       ...(plan.hasExistingExploreSession ? {} : { conversationTurns: [] }),
       sessionRecreateMode: plan.recreateMode,
       sessionRotateRequestId: (this.body?.sessionRotateRequestId ?? 0) + 1,
-      status: 'speaking',
-      activeExpectIntent: false,
-      speechText: PIP_OPEN_TRANSITION_SPEECH,
-      pendingPriorSpokenText: PIP_OPEN_TRANSITION_SPEECH,
-      thoughtPriorSpokenText: undefined,
-      speakRequestId: (this.body?.speakRequestId ?? 0) + 1,
+      ...startupPatch,
     };
+  }
+
+  private isAssistantInactive(): boolean {
+    return Boolean(this.body?.isPipClosed || this.body?.isMuted);
+  }
+
+  private hasSavedRequirements(): boolean {
+    const req = this.body?.requirements;
+    let hasSaved = Boolean(this.body?.hasSavedUserData);
+    if (!hasSaved && req && typeof req === 'object') {
+      hasSaved = Object.keys(req).some((key) => {
+        const val = key !== 'updatedAt' ? req[key] : undefined;
+        return Array.isArray(val) ? val.length > 0 : Boolean(val);
+      });
+    }
+    return hasSaved;
   }
 
   private resolvePipCloseFarewellSpeech(lang?: string): string {
@@ -882,17 +927,27 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   }
 
   private buildPipClosedThinkPatch(lang: string): Partial<AssistantBody> {
+    const wasMuted = Boolean(this.body?.isMuted);
     const farewellSpeech = this.resolvePipCloseFarewellSpeech(lang);
+    const speechPatch: Partial<AssistantBody> = wasMuted
+      ? {
+          status: 'waiting',
+          speechText: undefined,
+        }
+      : {
+          status: 'speaking',
+          speechText: farewellSpeech,
+          lastAssistantSpeech: farewellSpeech,
+          speakRequestId: (this.body?.speakRequestId ?? 0) + 1,
+        };
     return {
       isExploring: false,
       isPipClosed: true,
+      isMuted: false,
       interrupted: false,
       isUserSpeaking: false,
-      status: 'speaking',
       activeExpectIntent: false,
-      speechText: farewellSpeech,
-      lastAssistantSpeech: farewellSpeech,
-      speakRequestId: (this.body?.speakRequestId ?? 0) + 1,
+      ...speechPatch,
       systemInstruction: this.resolveSystemInstruction(lang, false, Boolean(this.body?.hasIntroduced)),
       initialPrompts: this.resolveInitialPrompts(lang),
       configuredPolicy: LlmRoutingPolicy.LOCAL_FIRST,
@@ -934,11 +989,11 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const payload = this.extractPayload<AssistantThinkPayload>(signal.value);
     const promptText = payload?.prompt ?? '';
     const isPipClosedPrompt =
-      promptText.includes('"action":"pip_cerrado"') ||
-      promptText.includes('"action": "pip_cerrado"');
+      promptText.includes('"action":"pip_closed"') ||
+      promptText.includes('"action": "pip_closed"');
     const isPipOpenedPrompt =
-      promptText.includes('"action":"pip_abierto"') ||
-      promptText.includes('"action": "pip_abierto"');
+      promptText.includes('"action":"pip_opened"') ||
+      promptText.includes('"action": "pip_opened"');
     const lang = this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
     const priorSpoken = this.body?.pendingPriorSpokenText?.trim();
     const patch =
@@ -959,6 +1014,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     this.handleStorageListen(signal as Signal<AssistantListenPayload>);
     this.handleStorageThink(signal as Signal<AssistantThinkPayload>);
     this.handleStorageSpeak(signal as Signal<AssistantSpeakPayload>);
+    this.handleStorageWait(signal as Signal<AssistantWaitPayload>);
     this.handleStorageUserDataSnapshot(signal);
   }
 
@@ -994,13 +1050,47 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   @onStorageChanged<AssistantListenPayload>(SignalType.LISTEN)
   private handleStorageListen(signal: Signal<AssistantListenPayload>): void {
-    if (!this.body?.isPipClosed) {
+    if (!this.isAssistantInactive()) {
       const listenPatch = this.buildListenDispositionPatch(signal.value);
       this.updateDisposition({
         ...listenPatch,
         hasIntroduced: true,
         hearingStartRequestId: (this.body?.hearingStartRequestId ?? 0) + 1,
       });
+    }
+  }
+
+  @onStorageChanged<AssistantWaitPayload>(SignalType.WAIT)
+  private handleStorageWait(signal: Signal<AssistantWaitPayload>): void {
+    const muted = signal.value?.muted;
+    const isPipOpen = !this.body?.isPipClosed;
+    let patch: Partial<AssistantBody> | null = null;
+
+    if (typeof muted === 'boolean' && isPipOpen && muted) {
+      patch = {
+        isMuted: true,
+        status: 'waiting',
+        interrupted: false,
+        isUserSpeaking: false,
+        voiceStopRequestId: (this.body?.voiceStopRequestId ?? 0) + 1,
+        muteLlmCancelEventId: (this.body?.muteLlmCancelEventId ?? 0) + 1,
+        stagedBrainTurnPayload: null,
+        pendingBrainQueue: [],
+        pendingBargeInAppendContent: null,
+        pendingNavigationInference: false,
+        pendingNavigationSyncReason: null,
+      };
+    } else if (typeof muted === 'boolean' && isPipOpen && this.body?.isExploring) {
+      patch = {
+        isMuted: false,
+        status: 'listening',
+        hearingStartRequestId: (this.body?.hearingStartRequestId ?? 0) + 1,
+        ...this.buildClearNavSyncPatch('assistant-unmuted'),
+      };
+    }
+
+    if (patch) {
+      this.updateDisposition(patch);
     }
   }
 
@@ -1232,7 +1322,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const queuedBrainItems = this.body?.pendingBrainQueue ?? [];
     const pendingRotation = this.body?.pendingQuotaRotation;
     return !canDrainPostSpeech
-      ? { status: this.body?.isPipClosed ? 'waiting' : 'listening', patch: {} }
+      ? { status: this.isAssistantInactive() ? 'waiting' : 'listening', patch: {} }
       : queuedBrainItems.length > 0
         ? this.buildPostSpeechBrainQueuePatch(
             queuedBrainItems,
@@ -1266,7 +1356,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         : {};
     const canDrainPostSpeech = Boolean(
       this.body?.isExploring &&
-        !this.body?.isPipClosed &&
+        !this.isAssistantInactive() &&
         !this.body?.interrupted &&
         !this.body?.isUserSpeaking,
     );
@@ -1290,7 +1380,11 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private handleVoiceError(signal: Signal): void {
     const errorDetails = signal?.value ? JSON.stringify(signal.value) : 'unknown';
     const nextStatus =
-      this.body?.isExploring && !this.body?.isPipClosed ? 'listening' : 'ready';
+      this.body?.isExploring && !this.isAssistantInactive()
+        ? 'listening'
+        : this.body?.isMuted
+          ? 'waiting'
+          : 'ready';
     this.updateDisposition({
       status: nextStatus,
       interrupted: false,
@@ -1313,7 +1407,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const payload = signal?.value as { operation?: string; message?: string } | undefined;
     const operation = payload?.operation ?? 'llm';
     const message = payload?.message ?? 'LLM reported an error';
-    const isActiveExplore = Boolean(this.body?.isExploring && !this.body?.isPipClosed);
+    const isActiveExplore = Boolean(this.body?.isExploring && !this.isAssistantInactive());
     const shouldSpeakRecovery = Boolean(
       isActiveExplore &&
         this.body?.status === 'thinking' &&
@@ -1376,7 +1470,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       }),
     );
 
-    if (!this.body?.interrupted && this.body?.isExploring && !this.body?.isPipClosed) {
+    if (!this.body?.interrupted && this.body?.isExploring && !this.isAssistantInactive()) {
       const now = Date.now();
       const stagedTurn = this.body?.stagedBrainTurnPayload;
       const nextTurnEventId = (this.body?.brainTurnEventId ?? 0) + 1;
@@ -1653,7 +1747,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const spokenSummary = completed.spokenSummary?.trim() ?? '';
     let patch: Partial<AssistantBody> = {};
 
-    if ((facts || spokenSummary) && this.body?.isExploring && !this.body?.isPipClosed) {
+    if ((facts || spokenSummary) && this.body?.isExploring && !this.isAssistantInactive()) {
       const pageTitle =
         typeof completed.result?.title === 'string'
           ? completed.result.title.trim()
@@ -1713,7 +1807,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private handleBrainCompleted(signal: Signal): void {
     const completed = signal?.value as BrainCompletedResult | undefined;
     const patch =
-      completed && !this.body?.isPipClosed
+      completed && !this.isAssistantInactive()
         ? completed.purpose === BRAIN_PAGE_LOAD_SUMMARY_PURPOSE
           ? this.resolvePageLoadedSummaryPatch(completed)
           : this.resolveNonSummaryBrainPatch(
@@ -1780,7 +1874,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   private handleBrainFailed(signal: Signal): void {
     const failed = signal?.value as BrainFailedResult | undefined;
-    if (failed && this.body?.isExploring && !this.body?.isPipClosed) {
+    if (failed && this.body?.isExploring && !this.isAssistantInactive()) {
       const nextPendingCount = Math.max(0, (this.body?.brainPendingCount ?? 0) - 1);
       this.updateDisposition(this.resolveBrainFailedPatch(failed, nextPendingCount));
     }
@@ -1793,7 +1887,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     syncReason: string;
     activePageTitle?: string | null;
   }): void {
-    const isInactive = !this.body?.isExploring || Boolean(this.body?.isPipClosed);
+    const isInactive = !this.body?.isExploring || this.isAssistantInactive();
     const nextPageTitle =
       !isInactive && params.activePageTitle !== undefined
         ? (params.activePageTitle ?? undefined)
@@ -1862,7 +1956,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private handleBrainSessionUpdated(signal: Signal): void {
     const updated = signal?.value as NavigationSessionUpdatedResult | undefined;
     if (updated?.session) {
-      const isExploringActive = Boolean(this.body?.isExploring && !this.body?.isPipClosed);
+      const isExploringActive = Boolean(this.body?.isExploring && !this.isAssistantInactive());
       const clearedTab = updated.session.currentTabId === null;
       const shouldClearPageTitle = isExploringActive && clearedTab;
 
@@ -1878,7 +1972,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const activeFlag = Boolean(
       updated?.sync &&
         this.body?.isExploring &&
-        !this.body?.isPipClosed &&
+        !this.isAssistantInactive() &&
         updated.sync.pendingAssistantInference,
     );
     const nextReason = activeFlag ? (updated?.sync?.reason ?? null) : null;
@@ -2126,6 +2220,15 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     }
   }
 
+  @onDispositionChanged<number>('startupSyncId')
+  private onStartupHydrateUserData(value: number): void {
+    if (value > 0) {
+      this.pulse(CommunicationSignalType.GET, {
+        event: USER_DATA_SNAPSHOT_EVENT,
+      });
+    }
+  }
+
   @onDispositionChanged<ConversationSession>('assistantSession')
   private onAssistantSessionPersist(session?: ConversationSession): void {
     if (session && (session.dialogs.length > 0 || Boolean(session.summary))) {
@@ -2138,7 +2241,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   @onDispositionEqual('status', 'speaking')
   private onOffscreenStatusSpeaking(): void {
-    if (!this.body?.isPipClosed) {
+    if (!this.isAssistantInactive()) {
       this.pulse(HearingSignalType.FEED_SPOKEN, {
         isSpeaking: true,
         ...(this.body?.speechText ? { text: this.body.speechText } : {}),
@@ -2163,7 +2266,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   @onDispositionChanged<number>('speakingTimestamp')
   private onOffscreenSpeakingNotifyHearing(timestamp?: number): void {
-    if (timestamp && !this.body?.isPipClosed) {
+    if (timestamp && !this.isAssistantInactive()) {
       this.pulse(HearingSignalType.FEED_SPOKEN, {
         isSpeaking: true,
         ...(this.body?.speechText ? { text: this.body.speechText } : {}),
@@ -2223,6 +2326,28 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     this.pulse(HearingSignalType.STOP, {});
   }
 
+  @onDispositionEqual('isMuted', true)
+  private onMutedStopHearing(): void {
+    this.pulse(HearingSignalType.STOP, {});
+  }
+
+  @onDispositionEqual('isMuted', true)
+  private onMutedCancelBrain(): void {
+    this.pulse(BrainSignalType.CANCEL, {
+      reason: 'assistant-muted',
+      preservePersistence: false,
+    });
+  }
+
+  @onDispositionChanged<number>('muteLlmCancelEventId')
+  private onMuteCancelLlm(eventId?: number): void {
+    if (eventId) {
+      this.pulse(LlmSignalType.CANCEL, {
+        reason: 'assistant-muted',
+      });
+    }
+  }
+
   @onDispositionChanged<string>('lastVoiceError')
   private onOffscreenVoiceErrorChanged(error: string): void {
     this.pulse(CommunicationSignalType.SET, {
@@ -2233,7 +2358,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   @onDispositionChanged<string>('lastVoiceError')
   private onOffscreenVoiceErrorResumeHearing(): void {
-    if (!this.body?.isPipClosed) {
+    if (!this.isAssistantInactive()) {
       this.pulse(HearingSignalType.FEED_SPOKEN, {
         isSpeaking: false,
       });
@@ -2323,7 +2448,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   @onDispositionChanged<number>('llmStreamedId')
   private onLlmStreamedToHearingFeed(streamedId?: number): void {
-    if (streamedId && this.body?.pendingHearingFeedStream && !this.body?.isPipClosed) {
+    if (streamedId && this.body?.pendingHearingFeedStream && !this.isAssistantInactive()) {
       this.pulse(HearingSignalType.FEED_STREAM, {
         stream: this.body.pendingHearingFeedStream,
       });
