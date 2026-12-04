@@ -105,3 +105,20 @@ export function resolveContextualSystemInstruction(
 ): string {
   return options.baseInstruction ?? '';
 }
+
+export function formatNavigationUpdateForAssistant(params: {
+  source?: string;
+  title?: string;
+  context?: string;
+  summary?: string;
+}): string {
+  const details = [
+    params.title ? `title: "${params.title.trim()}"` : '',
+    params.context ? `context: "${params.context.trim()}"` : '',
+    params.summary ? `summary: "${params.summary.trim()}"` : '',
+  ]
+    .filter((entry) => entry.length > 0)
+    .join(', ');
+  const prefix = params.source === 'assisted' ? '[ASSISTED_PAGE_CHANGE]' : '[MANUAL_PAGE_CHANGE]';
+  return details ? `${prefix}: ${details}` : prefix;
+}

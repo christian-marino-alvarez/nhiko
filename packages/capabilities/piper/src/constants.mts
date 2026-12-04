@@ -279,20 +279,20 @@ export const NEURAL_VOICE_BY_SUBTAG: Readonly<
   Record<string, NeuralVoiceDescriptor>
 > = {
   es: {
-    configFile: 'nhiko-medium.onnx.json',
+    configFile: 'nhiko.onnx-r.json',
     id: 'nhiko-es_ES-medium',
     lang: 'es-ES',
-    name: 'Nhiko (Español Peninsular — VITS Medium Barítono, 300 épocas)',
-    onnxFile: 'nhiko-medium.onnx',
+    name: 'Nhiko (Español Peninsular — VITS Medium Barítono v3)',
+    onnxFile: 'nhiko-r.onnx',
     sampleRate: 22050,
     applyAllophoneMap: true,
     noiseScale: 0.52,
     lengthScale: 1.03,
     noiseW: 0.62,
     shortPhonemeThreshold: 42,
-    shortNoiseScale: 0.44,
-    shortLengthScale: 1.28,
-    shortNoiseW: 0.48,
+    shortNoiseScale: 0.52,
+    shortLengthScale: 1.05,
+    shortNoiseW: 0.60,
   },
 } as const;
 
@@ -402,52 +402,5 @@ export const SPANISH_ALLOPHONE_ID_MAP: ReadonlyMap<number, number> = new Map<
   [29, 23],  // q -> k
   [155, 31], // ʦ -> s
 ]);
-
-/**
- * Vocales y semivocales castellanas (para distinguir R en coda silábica `V + ɾ + C`,
- * ej. "cargando", "puerta", "dormitorios", frente a R intervocálica o en grupo consonántico).
- */
-export const SPANISH_VOWEL_PHONEME_IDS: ReadonlySet<number> = new Set<number>([
-  14, // a
-  18, // e
-  21, // i
-  22, // j
-  27, // o
-  33, // u
-  35, // w
-]);
-
-/**
- * Tokens estructurales, pausas y acentos que no cuentan como consonante siguiente al evaluar coda silábica.
- */
-export const SPANISH_NON_CONSONANT_BOUNDARY_IDS: ReadonlySet<number> =
-  new Set<number>([
-    0,   // _ (blank)
-    1,   // ^ (BOS)
-    2,   // $ (EOS)
-    3,   // espacio léxico
-    8,   // ,
-    10,  // .
-    13,  // ?
-    120, // ˈ (acento primario)
-    121, // ˌ (acento secundario)
-  ]);
-
-export const SPANISH_TAP_R_ID = 92; // ɾ
-export const SPANISH_TRILL_R_ID = 30; // r
-export const SPANISH_VELAR_STOP_K_ID = 23; // k
-
-/**
- * Fortición de aproximantes sonoras tras R en coda silábica (`V + r + {ɣ, ð, β}` -> `{ɡ, d, b}`):
- * en `nhiko-medium.onnx`, la secuencia `r + ɣ` amortigua la vibrante y hace que "carga"/"cargando"
- * suenen como "caga"/"cagando", mientras que tras vibrante en coda (`rɡ`, `rd`, `rb`) el cierre oclusivo
- * devuelve la separación acústica natural entre la vibrante y la consonante siguiente.
- */
-export const SPANISH_POST_R_FORTITION_MAP: ReadonlyMap<number, number> =
-  new Map<number, number>([
-    [68, 66],  // ɣ -> ɡ ("carga", "cargando", "largo", "orgánico")
-    [41, 17],  // ð -> d ("verde", "guardarlo", "tarde")
-    [125, 15], // β -> b ("árbol", "observa", "curva")
-  ]);
 
 

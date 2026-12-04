@@ -26,6 +26,7 @@
 - `SignalType.GROUP` = `"tabs.group"`: Agrupar pestañas (`chrome.tabs.group`)
 - `SignalType.UNGROUP` = `"tabs.ungroup"`: Desagrupar pestañas (`chrome.tabs.ungroup`)
 - `SignalType.CAPTURE_VISIBLE` = `"tabs.capture-visible"`: Capturar pestaña visible (`chrome.tabs.captureVisibleTab`) con redimensionado automático en Service Worker vía `createImageBitmap` + `OffscreenCanvas` a lado máximo `1024 px` (`TABS_CAPTURE_VISIBLE_MAX_DIMENSION`, JPEG `<= 0.65`) para reducir tokens de visión e IPC en pantallas Retina/4K
+- `SignalType.SEARCH` = `"tabs.search"`: Buscar con el buscador por defecto del navegador (`chrome.search.query`) en `NEW_TAB`, `CURRENT_TAB`, `NEW_WINDOW` o `tabId` específico
 
 ### Respuestas a Comandos (Outputs):
 - `SignalType.CREATED` = `"tabs.created"`: Pestaña creada (`tabSchema`)
@@ -44,6 +45,7 @@
 - `SignalType.GROUPED` = `"tabs.grouped"`: Confirmación de agrupación (`tabGroupedResultSchema`)
 - `SignalType.UNGROUPED` = `"tabs.ungrouped"`: Confirmación de desagrupación (`tabUngroupedResultSchema`)
 - `SignalType.CAPTURED_VISIBLE` = `"tabs.captured-visible"`: Captura visual de pestaña visible (`capturedVisibleTabResultSchema`)
+- `SignalType.SEARCHED` = `"tabs.searched"`: Confirmación de búsqueda en buscador por defecto (`tabSearchedResultSchema`)
 - `SignalType.ERROR` = `"tabs.error"`: Error en operación (`tabsErrorSchema`)
 
 ### Eventos Nativos del Navegador (Outputs):

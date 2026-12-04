@@ -9,7 +9,7 @@
 - **AIM**: Render and manage the user's saved real-estate properties in a **hybrid side panel** (an auto-opening right-hand docked Shadow DOM drawer injected on active `http(s)://` tabs for zero-gesture voice triggers, synchronized with an optional native Chrome Side Panel opened from Document PiP's **★ Pisos** button). Computes deterministic (`< 1 ms`, 0-LLM) 0–100% requirement-match scores, automatic 1–5 ★ star ratings, and per-criterion chips (`price`, `zone`, `rooms`, `bathrooms`, `area`, `mustHave`, `dealBreakers`) against `nhiko:user-data:requirements`, while supporting interactive manual 1–5 ★ star overrides (with reset-to-auto `↺`), property removal, and automatic opening whenever `save_property` completes (`@onStorageChanged('user-data.result')`) or when the user asks/confirms via voice (`open_saved_properties` / `close_saved_properties`).
 
 ## Tool Ownership (`DEFAULT_SIDE_PANEL_TOOLS` / `SIDE_PANEL_TOOL_NAMES`)
-Sole owner of the 2 saved-properties panel WebMCP tools dispatched by `OffscreenDispatcherUca` (`side-panel.call` → `side-panel.result` / `side-panel.error`):
+Sole owner of the 2 saved-properties panel WebMCP tools invoked via `Communication` by `OffscreenBrainUca` (`side-panel.call` → `side-panel.result` / `side-panel.error`):
 1. `open_saved_properties`: Open or refresh the docked saved properties side panel sorted by rating and requirement match (`highlightPropertyId?`, `statusFilter?`, `minRating?`).
 2. `close_saved_properties`: Close the docked saved properties side panel.
 

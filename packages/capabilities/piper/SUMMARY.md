@@ -5,14 +5,14 @@
 - **Package**: `@nhiko/capability-piper`
 - **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/base.mts`, `src/phrase-stream.mts`, `src/pcm-postprocess.mts`, `src/engine/offscreen.mts`, `app/offscreen/workers/piper-vits.worker.mts`
 - **Scopes**: Offscreen (`./engine/offscreen`, `./constants`, `./types`, `./schema`, `./phrase-stream`, `./pcm-postprocess`)
-- **AIM**: Sintetizar voz neural local en tiempo real a 22.05 kHz con Piper VITS ONNX + WASM SIMD en un Web Worker dedicado (`nhiko-medium.onnx`), procesando streams de texto mediante `TransformStream` con prefetch concurrente y reproducción *gapless* en `AudioContext`.
+- **AIM**: Sintetizar voz neural local en tiempo real a 22.05 kHz con Piper VITS ONNX + WASM SIMD en un Web Worker dedicado (`nhiko-r.onnx`, conservando `nhiko-medium.onnx` como respaldo en `assets/`), procesando streams de texto mediante `TransformStream` con prefetch concurrente y reproducción *gapless* en `AudioContext`.
 - **Catalogs**: Ninguno.
 
 ## Signal Contract (`SignalType`)
 ### Inputs:
 - `piper.check-suitability`: Valida soporte de WebAssembly SIMD y `AudioContext`. Emite `piper.suitability`.
 - `piper.preload`: Precarga runtimes WASM locales (`piper_phonemize.wasm/.data`, `ort-wasm-simd-threaded`). Emite `piper.preloaded`.
-- `piper.create-session`: Crea sesión ONNX para el modelo empaquetado (`nhiko-medium.onnx`). Emite `piper.session-created`.
+- `piper.create-session`: Crea sesión ONNX para el modelo empaquetado (`nhiko-r.onnx` + `nhiko.onnx-r.json`). Emite `piper.session-created`.
 - `piper.warm`: Ejecuta pase de calentamiento JIT en ONNX. Emite `piper.warmed`.
 - `piper.prepare`: Asegura `preload + create-session + warm`. Emite `piper.ready`.
 - `piper.voices`: Devuelve voces locales disponibles (`piper.voices.result`).

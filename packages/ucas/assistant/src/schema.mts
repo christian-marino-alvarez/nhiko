@@ -164,6 +164,7 @@ export const assistantInitialPromptMessageSchema = z.object({
 
 export const pendingBrainReactionItemSchema = z.object({
   kind: z.enum(['page_loaded_summary', 'saved_user_data', 'tool_result', 'reasoning_analysis']),
+  source: z.enum(['page_load', 'assisted_visual', 'user_scroll', 'error']).optional(),
   content: z.string(),
   spokenSummary: z.string().optional(),
   pageTitle: z.string().optional(),

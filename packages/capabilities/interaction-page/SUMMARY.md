@@ -1,48 +1,39 @@
 # InteractionPage Capability (`@nhiko/capability-interaction-page`)
 
 - **Kind**: Capability (`Capability<InteractionPageBody>`)
-- **ID**: `interaction.page` (Base) / `engine-interaction-page` (Engine) / `offscreen-interaction-page` (Offscreen) / `pages-interaction-page` (Pages) / `shard-interaction-page` (Shard)
+- **ID**: `engine-interaction-page`
 - **Package**: `@nhiko/capability-interaction-page`
-- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/helpers.mts`, `src/page-scripts.mts`, `src/base.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`
-- **Scopes**: Engine / Offscreen / Pages (`./engine`, `./engine/offscreen`, `./pages`, `./constants`, `./types`, `./schema`)
+- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/page-scripts.mts`, `src/engine/index.mts`
+- **Scopes**: Engine (`./engine`, `./constants`, `./types`, `./schema`)
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`, `@nhiko/capability-communication@*`, `zod@*`
-- **AIM**: Provide deterministic web page interaction and DOM query capabilities on the active `http(s)://` tab (invoked via `OffscreenDispatcherUca` under `OffscreenBrainUca`): click, scroll, listen to DOM events, select dropdowns, read visible text, list links, list menu items, list form items, fill multi-field forms, fill text inputs or textareas, and extract `PageMap` snapshots with ephemeral `[data-nhiko-id="..."]` selectors.
+- **AIM**: Execute deterministic on-demand DOM actions, semantic reads, page summary extraction, and DOM event listeners on the active `http(s)://` tab (invoked via `Communication` from `OffscreenBrainUca`).
 
-## Signal Contract (`SignalType`)
+## Signal Contract (`SignalType` — 15 Inputs)
 ### Inputs:
-- `interaction.page.click` (`page_click`): Async click on an interactive element by deterministic `[data-nhiko-id="..."]` fast-path (sanitizing double-escaped quotes like `[data-nhiko-id=\"B10\"]` before `document.querySelectorAll` and verifying `text` match when `text` is also supplied so mismatched IDs fall back to text matching), CSS `selector` (extracting fallback text from `:has-text(...)`/`:contains(...)` pseudo-selectors if `text` is omitted), `text` (resolving child `img[alt]` and `svg title` thumbnails), `role` (falling back across all interactive tags when `role` yields no match), or `index`, excluding Google chrome/utility links like `accounts.google.com`/`support.google.com` and header/nav elements whenever non-chrome matches exist, verifying `targetText` on selector matches before falling back to text matching, resolving card-disambiguated `"Heading — Action"` labels, prioritizing interactive links/buttons over non-interactive sibling headings, falling back to leaf-most clickable `span`/`div`/`label`/`p`/`li` text expanders (`cursor: pointer`, `tabIndex >= 0`, `onclick`, or `<label>`), and resolving next/previous media intents onto icon-only arrows (`class`/`id`/`data-direction` next/prev/arrow-right/arrow-left) with `ArrowRight`/`ArrowLeft` keyboard fallback when a lightbox has no DOM arrows. Checks viewport visibility before calling `scrollIntoView({ block: 'nearest', behavior: 'instant' })` so already-visible controls do not jolt the page away. Emits `triggersNavigation?: boolean` when clicking a navigable `<a href>` (suppressing stale outgoing-page post-click `PageMap` refreshes) and, for same-URL in-page expanders, captures `revealedText?: string` (delta text revealed after `180 ms`, up to `1000` chars) and includes it in `interaction.page.result.summary`.
-- `interaction.page.scroll` (`page_scroll`): Scroll the active page or a scrollable container (`direction`, `amount`, `selector`, `behavior`), validating that a matched `selector` actually has scrollable overflow (`scrollHeight > clientHeight + 20`) and falling back to the largest visible scrollable inner container (`overflowY: auto | scroll`) when `window` has `maxScrollY <= 0` or the explicit `selector` failed to match, reporting expected target `scrollY` when `behavior === 'smooth'` has not yet advanced synchronously.
-- `interaction.page.listen-event` (`page_listen_event`): Listen for a DOM event (`eventName`, optional `selector`, `timeoutMs`) and resolve with event target metadata or timeout.
-- `interaction.page.select-dropdown` (`page_select_dropdown`): Select an option in a native `<select>` or ARIA dropdown (`selector`, `label`, `value`, `optionText`, `optionIndex`).
-- `interaction.page.read-text` (`page_read_text`): Read visible text from the page or a specific element (`selector`, `maxLength`).
-- `interaction.page.list-links` (`page_list_links`): List visible content links (`selector`, `filterText`, `limit`, `includeHref`), excluding `header`/`nav`/`[role="navigation"]` chrome and Google utility links when `selector` is empty, prioritizing `<main>`/`<article>`/listing/detail links ahead of `<aside>`/sidebar/filter/footer links, uniformly attaching structural HTML5/ARIA `context?: string` (`article`/`[role="listitem"]`/`[role="dialog"]`/`[role="region"]`/`section` accessible label, heading, or concise summary fragments, zero length/repetition heuristics), and reusing `[data-nhiko-id="..."]` selectors.
-- `interaction.page.list-menu-items` (`page_list_menu_items`): List visible navigation/menu items (`selector`, `limit`).
-- `interaction.page.list-form-items` (`page_list_form_items`): List visible forms and their interactive fields (`selector`, `limit`).
-- `interaction.page.fill-form` (`page_fill_form`): Fill multiple fields of a form (`formSelector`, `fields[]`, `submit`) with SPA-compatible native value setters and `input`/`change` events.
-- `interaction.page.fill-field` (`page_fill_field`): Fill a single text input or `<textarea>` (`selector`, `label`, `placeholder`, `value`, `clearFirst`, `submit`).
-- `interaction.page.get-map`: Extract a domain-agnostic 3-tier semantic `PageMap` (`url`, `title`, `description`, `textExcerpt`, `viewport`, `headings` (`h1..h6`, `[role="heading"]` + typography fallback), `textBlocks` (`p`/`li`/`dd`/`figcaption`/`blockquote` + leaf fallback prioritized by viewport), `forms` using `getAttribute('id'|'name')` to prevent `HTMLFormElement` DOM clobbering by `<input name="name">`, `inputs` (`I1..` enriched with 3-tier structural `context` and `<select>` `options`, scored generically by visibility/viewport/main-dialog/disabled/password with zero real-estate hardcodings), `menu` with coordinates, visible viewport-prioritized `buttons` (`B1..` including modal close controls at `+220`, icon-only next/prev arrows, `aria-expanded`/`summary` expanders, and Tier-3 short viewport non-semantic clickable controls (`cursor: pointer`/`tabIndex >= 0`/`onclick`) with 3-tier semantic+structural `context` and `(context, text)` deduplication), non-utility content `links` (`L1..` excluding Google chrome links with 3-tier `context`), and viewport+area prioritized `images` with `figcaption`/container `context`), plus transient `screenshotDataUrl` captured on any active `http(s)://` tab (including post-action transitions with `forceScreenshot = true`, throttled `>= 1800 ms`, keyed by `tabId|url|scrollBucket`, downscaled via `createImageBitmap` + `OffscreenCanvas` to `<= 1024 px` JPEG `0.65`, never persisted to `chrome.storage.local`).
-- `communication.changed`: In Engine, listens to `interaction.page.call`; in Offscreen/Pages, listens to `interaction.page.result` and `interaction.page.error`.
+- `interaction.page.summary` (`page`): Extract a structured summary of the active page (`url`, `title`, `description`, `body: { head, content, footer }`) and attach resized visible viewport `imageDataUrl`.
+- `interaction.page.click` (`page.click`): Click an interactive element matched by CSS `selector`, visible `text`, `role`, or `index`.
+- `interaction.page.scroll` (`page.scroll`): Scroll `window` or a matching scrollable container (`direction`, `amount`, `selector`, `behavior`), settle via `scrollend`/timeout, and attach resized visible viewport `imageDataUrl` (`<= 1024 px`, JPEG `0.65`, `source: 'assisted'`).
+- `interaction.page.press-key` (`page.press_key`): Dispatch a keyboard key (`key`, optional `repeat`) on the active page — with structural next/prev fallback for `ArrowRight`/`ArrowLeft` on image galleries/carousels — and attach resized visible viewport `imageDataUrl` (`source: 'assisted'`).
+- `interaction.page.fill` (`page.fill`): Fill one `<input>`/`<textarea>` (`selector`, `label`, `placeholder`, `value`, `checked`, `clearFirst`) or multiple `fields[]` inside `formSelector` with optional `submit`.
+- `interaction.page.select` (`page.select`): Select an option in a native `<select>` or ARIA combobox/listbox (`selector`, `label`, `value`, `optionText`, `optionIndex`).
+- `interaction.page.read-form` (`page.read_form`): Read visible `<form>` elements and their interactive controls (`selector`, `limit`).
+- `interaction.page.read-text` (`page.read_text`): Read visible text from the active page or a matching CSS `selector` (`maxLength`).
+- `interaction.page.read-section` (`page.read_section`): Read `<section>`, `[role="region"]`, or `<main>` blocks (`selector`, `index`, `maxLength`).
+- `interaction.page.read-list` (`page.read_list`): Read `<ul>`, `<ol>`, or `[role="list"]` elements and their items (`selector`, `index`, `limit`).
+- `interaction.page.read-item` (`page.read_item`): Read a single `<li>` or `[role="listitem"]` element (`selector`, `listSelector`, `index`, `maxLength`).
+- `interaction.page.read-article` (`page.read_article`): Read `<article>` or `[role="article"]` blocks (`selector`, `index`, `maxLength`).
+- `interaction.page.read-title` (`page.read_title`): Read `document.title` and the primary `<h1>` heading.
+- `interaction.page.read-titles` (`page.read_titles`): Read heading elements (`levels` default `[1, 2, 3]`, optional `selector`, `limit`).
+- `interaction.page.listen-events` (`page.listen_events`): Wait for one or more DOM events (`events[]` / `eventName`, optional `selector`, `timeoutMs`).
+- `communication.changed`: Receives `interaction.page.call` envelopes and `interaction.page.user-scroll` manual scroll notifications over Session Storage (`@onStorageChanged`).
 
 ### Outputs:
-- `interaction.page.clicked`
-- `interaction.page.scrolled`
-- `interaction.page.event-captured`
-- `interaction.page.dropdown-selected`
-- `interaction.page.text-read`
-- `interaction.page.links-listed`
-- `interaction.page.menu-items-listed`
-- `interaction.page.form-items-listed`
-- `interaction.page.form-filled`
-- `interaction.page.field-filled`
-- `interaction.page.map-extracted`: Emitted on coalesced (`250 ms`) tab load or SPA URL change (`tabs.onUpdated` `status === 'complete'` or `changeInfo.url` with `tab.status === 'complete'`), debounced tab activation (`350 ms` `INTERACTION_PAGE_TAB_ACTIVATION_DEBOUNCE_MS` preventing spurious PageMap extraction on briefly exposed tabs during cross-window tab drags), explicit `interaction.page.get-map`, or same-page post-action DOM refresh (`450 ms`, skipped when `triggersNavigation === true`), deduplicated in `disposition.aim.body` (`lastMappedTabUrlKey` + `lastMappedAt` within `600 ms` `INTERACTION_PAGE_MAP_DEDUPE_WINDOW_MS`), persisting compact `<url>: <page_map>` (`url`, `title`, `description`, visible `links`, visible `menus`, visible `images`) under `nhiko:interaction-page:maps` in `chrome.storage.local` (last 30 URLs).
-- `interaction.page.result`: Unified result envelope `{ callId?, action, ok, data, summary, url?, title?, tabId?, timestamp }` (with real visible text/link/menu excerpts in `summary` for `page_read_text`, `page_list_links` including `context`, and `page_list_menu_items`, plus `revealedText` for `page_click` in-page expanders).
-- `interaction.page.error`: `{ callId?, action?, operation, message, tabId?, timestamp }`
-- `communication.set`: Publishes `interaction.page.result`, `interaction.page.error`, `interaction.page.map`, and `interaction.page.tools` (on `EngineInteractionPage.onInnervated()` via `buildInteractionPageToolsCatalog()`) over Session Storage, or `interaction.page.call` (Offscreen/Pages).
-
-## Tool Ownership (`DEFAULT_INTERACTION_PAGE_TOOLS`)
-- Exports canonical WebMCP descriptors (`page_click`, `page_scroll`, `page_listen_event`, `page_select_dropdown`, `page_read_text`, `page_list_links`, `page_list_menu_items`, `page_list_form_items`, `page_fill_form`, `page_fill_field`) in `constants.mts` (`es` / `en`, `additionalProperties: false`) plus `parseInteractionPageCall` and `summarizeInteractionPageResultPayload` in `schema.mts`.
+- `interaction.page.result`: Unified result envelope `{ callId?, action, ok, data, summary, url?, title?, tabId?, timestamp }` (including post-scroll screenshots for both assisted `page.scroll` and debounced manual `user_scroll_*` events).
+- `interaction.page.error`: Error envelope `{ callId?, action?, operation, message, tabId?, timestamp }`.
+- `communication.set`: Publishes `interaction.page.result`, `interaction.page.error`, and `interaction.page.tools` (projected directly from `EngineInteractionPage.disposition.inputs` via `z.toJSONSchema(..., { io: 'input' })` stripping internal `callId`/`tabId` fields on `ready === true`).
 
 ## Invariants
-- Self-contained serialized page scripts in `src/page-scripts.mts` shared by `EngineInteractionPage` (`chrome.scripting.executeScript` with strictly JSON-serializable arguments, zero `undefined`) and `ShardInteractionPage` (direct DOM execution).
-- Strict `http(s)://` target tab resolution (ignoring `chrome-extension://` Document PiP tabs).
-- Zero class fields (`UCA_NO_INSTANCE_FIELDS` — `chrome.tabs` listeners in `WeakMap`, registered in `onInnervated()` and removed in `onDenervated()`), `Single Return`, `1 Handler = 1 Pulso`, `NO_MIX_UPDATE_AND_PULSE`, and zero functions in `constants.mts` (`CONSTANTS_NO_LOGIC`).
+- Self-contained serialized page scripts in `src/page-scripts.mts` executed on demand via `chrome.scripting.executeScript` (strictly JSON-serializable arguments, zero `undefined`). Passive user-scroll observer (`pageObserveUserScrollScript`) is installed idempotently on `page` inspection and suppressed briefly after assisted `page.scroll`.
+- Strict `http(s)://` target tab resolution; zero automatic `chrome.tabs` listeners, zero `chrome.storage.local` persistence.
+- Zero class instance fields (`CAPABILITY_NO_INSTANCE_FIELDS`) and zero synthetic `*EventId` counters (`@onDispositionPresent`, `@onDispositionEqual`, `@onStorageChanged`).
+- Zero logic/functions in `constants.mts`, `schema.mts`, and `types.mts`; `SINGLE_RETURN`, `MAX_BRANCH_DEPTH <= 1`, `NO_NESTED_CALL_AS_ARG`, `SINGLE_CALL_SITE_AFTER_BRANCH`.

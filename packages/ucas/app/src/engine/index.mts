@@ -72,6 +72,7 @@ export class AppUca extends Uca<EngineBody> {
       BrowserSignalType.OFFLINE,
       CommunicationSignalType.CHANGED,
       RuntimeSignalType.INSTALLED,
+      RuntimeSignalType.UPDATED,
       RuntimeSignalType.ICON_CLICKED,
     ],
     inputs: [
@@ -100,6 +101,13 @@ export class AppUca extends Uca<EngineBody> {
         schema: installSchema,
         description: 'Reaccionar a la instalación de Nhiko',
         handler: AppUca.prototype.handleInstalled,
+      },
+      {
+        signal: RuntimeSignalType.UPDATED,
+        type: RuntimeDataType.INSTALL,
+        schema: installSchema,
+        description: 'Reaccionar a la actualización o recarga de Nhiko',
+        handler: AppUca.prototype.handleRuntimeUpdated,
       },
       {
         signal: RuntimeSignalType.ICON_CLICKED,
@@ -202,9 +210,16 @@ export class AppUca extends Uca<EngineBody> {
   }
 
   private handleInstalled(signal: Signal): void {
-    const payload = installSchema.parse(
-      this.extractPayload(signal.value),
-    );
+    const rawPayload = this.extractPayload(signal.value);
+    const payload = installSchema.parse(rawPayload);
+    this.updateDisposition({
+      reason: payload.reason,
+    });
+  }
+
+  private handleRuntimeUpdated(signal: Signal): void {
+    const rawPayload = this.extractPayload(signal.value);
+    const payload = installSchema.parse(rawPayload);
     this.updateDisposition({
       reason: payload.reason,
     });
@@ -212,6 +227,13 @@ export class AppUca extends Uca<EngineBody> {
 
   @onDispositionEqual('reason', 'install')
   private onInstallReason(): void {
+    this.pulse(RuntimeSignalType.OPEN_PAGE, {
+      path: 'app/pages/index.html',
+    });
+  }
+
+  @onDispositionEqual('reason', 'update')
+  private onUpdateReason(): void {
     this.pulse(RuntimeSignalType.OPEN_PAGE, {
       path: 'app/pages/index.html',
     });

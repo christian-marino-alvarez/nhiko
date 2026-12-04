@@ -76,8 +76,11 @@ Cuando dos componentes viven en el **mismo ámbito de ejecución y árbol de ine
 3. **Causalidad Reactiva Estricta**:
    - **`1 Handler = 1 Pulso` (`MULTI_PULSE`)**: ningún método o handler puede emitir más de un `this.pulse(...)` en una misma ruta de ejecución.
    - **`NO_MIX_UPDATE_AND_PULSE`**: ningún método puede llamar a `this.updateDisposition(...)` y `this.pulse(...)` en la misma ruta. Los handlers de entrada actualizan el estado vía `this.updateDisposition(...)` (o reenvían 1 pulso directo sin mutar estado).
-   - **`ON_DISPOSITION_UPDATE`**: los métodos decorados con `@onDisposition*` tienen **prohibido** llamar a `this.updateDisposition(...)`; su único propósito es validar condiciones/contadores (`*EventId`) y emitir **1 solo `this.pulse(...)`**.
-   - **Decoradores oficiales (`@christian-marino-alvarez/uca-core`)**: `@onDispositionChanged`, `@onDispositionEqual`, `@onDispositionPresent`, `@onDispositionAbsent`, `@onDispositionGreater`, `@onDispositionLess`, `@onDispositionBetween`, `@onDispositionUp`, `@onDispositionDown`.
+   - **`ON_DISPOSITION_UPDATE`**: los métodos decorados con `@onDisposition*` tienen **prohibido** llamar a `this.updateDisposition(...)`; su único propósito es evaluar la transición declarada y emitir **1 solo `this.pulse(...)`**.
+   - **Uso obligatorio de decoradores y primitivas nativas (`UCA_NATIVE_DECORATORS_AND_TOOLS`)**: antes de inventar contadores artificiales (`*EventId`) o buses paralelos, todo componente **DEBE** revisar, cumplir y aprovechar las herramientas nativas de `@christian-marino-alvarez/uca-core`:
+     - **Decoradores oficiales**: `@onDispositionChanged`, `@onDispositionEqual`, `@onDispositionPresent`, `@onDispositionAbsent`, `@onDispositionGreater`, `@onDispositionLess`, `@onDispositionBetween`, `@onDispositionUp`, `@onDispositionDown` (incluyendo múltiples decoradores independientes sobre la misma clave cuando haya más de un pulso causal).
+     - Preferir transiciones semánticas (`@onDispositionPresent`, `@onDispositionEqual`, `@onDispositionAbsent`) frente a contadores numéricos sintéticos siempre que el propio estado porte el cambio.
+     - **Introspección y utilidades nativas**: usar `DispositionSignal.GET` → `DispositionSignal.PROVIDE`, `this.extractPayload(...)`, `this.addToCatalog(...)` y contratos Zod en `disposition.inputs`/`outputs` como fuente única de verdad.
 
 ---
 
@@ -106,3 +109,27 @@ Cuando dos componentes pertenecen a **contextos MV3 distintos** (`Engine` Servic
 - Todo paquete bajo `packages/ucas/*` y `packages/capabilities/*` **debe** tener su `SUMMARY.md` actualizado y estar enlazado en [SUMMARIES.md](file:///Users/milos/Documents/workspace/nhiko/SUMMARIES.md) (`MISSING_SUMMARY_MD`, `MISSING_IN_MASTER_SUMMARIES`).
 - Antes de leer o modificar archivos `.mts`, consultar primero `SUMMARIES.md` y el `SUMMARY.md` del paquete afectado para conocer el contrato exacto sin acoplarse a detalles internos de otros dominios.
 - Siempre que cambien `inputs`, `outputs` o invariantes de una UCA o Capability, actualizar su `SUMMARY.md` y `SUMMARIES.md` en el mismo cambio.
+
+---
+
+## 6. Minimalismo, Fronteras de Dominio y Anti-Overengineering (`NO_OVERENGINEERING`)
+
+El diseño del workspace debe mantenerse fiel a la simplicidad original de `uca-core`: **componentes pequeños, contratos ortogonales y cero lógica cruzada entre dominios**.
+
+### 6.1 Regla Anti-Overengineering y Anti-Sobre-Métodos (`NO_OVERENGINEERING`)
+- **Mínimos métodos y mínimos helpers**: prohibido crear wrappers triviales, cadenas de fallbacks heurísticos, parsers/builders especulativos o código muerto para casos hipotéticos.
+- **Mínimas herramientas WebMCP ortogonales**: exponer solo las primitivas atómicas del dominio real; evitar herramientas solapadas, pipelines ad-hoc o parámetros compensatorios.
+- **Un dominio = un paquete**: si un bloque de lógica pertenece a la percepción DOM, la navegación o los datos de usuario, **no puede** residir dentro de la UCA orquestadora ni duplicarse en otro componente.
+
+### 6.2 Frontera estricta de `Brain` (`BRAIN_PURE_REASONER`)
+- `Brain` (`packages/ucas/brain`) es **exclusivamente una UCA de razonamiento**: reacciona a los resultados devueltos por las Capabilities para construir contexto y tomar decisiones complejas o componer llamadas a herramientas.
+- **Prohibido en `Brain`**:
+  - Leer, recortar, reinterpretar o transformar estructuras internas del DOM / `PageMap` (`buttons`, `inputs`, `links`, selectores CSS).
+  - Validar o reescribir selectores DOM antes de ejecutar o guardar acciones.
+  - Ejecutar o decidir mecánicas de pestañas/ventanas (`chrome.tabs` / `chrome.windows`), apertura de ventanas o reglas de dominio de `UserData` / `Navigation` / `InteractionPage`.
+
+### 6.3 Frontera estricta de Ejecutores Deterministas (`CAPABILITY_PURE_API_EXECUTOR`)
+Toda Capability primitiva o **UCA ejecutora determinista (`UCA como Capability`)** —`InteractionPage`, `Navigation`, `UserData`— es un **ejecutor determinista sin poder de decisión ni razonamiento**, que solo reacciona a estímulos, expone su API (puertos `disposition.inputs` + WebMCP vía proyección de esquema) y devuelve resultados estructurados:
+- **`InteractionPage`** (`packages/capabilities/interaction-page`, **Capability primitiva**): únicamente interactúa con el DOM de una página web y responde a estímulos (`read_page`, click, rellenar, scroll, listar controles), devolviendo exactamente lo leído/ejecutado. **Cero** lógica de decisión ni scoring conversacional.
+- **`Navigation`** (`packages/ucas/navigation`, **UCA ejecutora determinista** sobre `Tabs`, `Windows`, `Storage` y `Communication`): únicamente reacciona a estímulos de navegación y expone APIs deterministas (`navigate`, `open_tab`, `close_tab`, `go_back`, etc.) más persistencia de la sesión de navegación (histórico y página/pestaña activa) para consulta de la UCA. **Prohibido** razonar búsquedas, construir URLs de buscador por heurística o guardar interpretaciones LLM en la sesión.
+- **`UserData`** (`packages/ucas/user-data`, **UCA ejecutora determinista** sobre `Storage` y `Communication`): únicamente expone APIs CRUD deterministas (`get`, `query`, `save`, `delete`) para leer, consultar, crear, modificar o eliminar colecciones de datos de usuario en `Storage`. **Prohibido** decidir qué datos son válidos mediante heurísticas NLP/grounding, construir prompts LLM o disparar efectos secundarios en otros dominios (como abrir paneles laterales).

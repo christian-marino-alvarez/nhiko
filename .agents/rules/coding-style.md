@@ -48,6 +48,9 @@ function resolveLabel(value?: string): string {
 - **Descomposición (SRP)**: extraer cada caso o transformación no trivial en métodos/helpers privados pequeños, cohesivos y de responsabilidad única.
 - **Sin expresiones densas**: prohibido anidar template literals con ternarios, regex, `.slice()` y `.join()` dentro de una sola expresión (`foo ? \`...${bar ? \`...\` : ''}\` : ''`). Extraer un helper limpio con variables intermedias claras.
 - **DRY (No duplicar lógica)**: si dos bloques comparten estructura o construcción de payloads, unificarlos en un helper privado parametrizado.
+- **Minimalismo y Anti-Sobre-Métodos (`NO_OVERENGINEERING`)**: evitar crear wrappers triviales, capas de adaptación redundantes, cadenas largas de fallbacks heurísticos o helpers especulativos. Preferir pocos métodos directos y cohesivos ajustados a la responsabilidad mínima de la UCA o Capability.
+- **Sin llamadas anidadas como argumento (`NO_NESTED_CALL_AS_ARG`)**: prohibido pasar la invocación de un método o función directamente como parámetro de otra llamada (p. ej. `this.updateDisposition(this.buildTabsQueriedPatch(activeCall, tabs))`). Extraer siempre el valor intermedio a una `const` explícita y legible antes de invocar (`const patch = this.buildTabsQueriedPatch(activeCall, tabs); this.updateDisposition(patch);`), salvo callbacks estándar declarativos de arrays (`.map`, `.filter`).
+- **Un único punto de llamada tras ramificación (`SINGLE_CALL_SITE_AFTER_BRANCH`)**: cuando distintas ramas (`if / else if` o `switch / case`) necesitan invocar a la misma función o método (p. ej. `this.createCommand(...)`, `this.updateDisposition(...)`), cada rama debe limitarse a construir sus parámetros o payload de salida, ejecutando la invocación **una sola vez al final del método**.
 - **Nombres autoexplicativos**: verbos claros para acciones (`build*Patch`, `resolve*`, `sanitize*`, `format*`, `summarize*`), sin abreviaturas crípticas ni lógica implícita.
 
 ---

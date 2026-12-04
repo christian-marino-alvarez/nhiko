@@ -10,10 +10,10 @@
   - `OffscreenWebSpeech` (`@nhiko/capability-web-speech` en Offscreen)
   - `PagesWebSpeech` (`@nhiko/capability-web-speech` en Pages)
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`, `@nhiko/capability-piper@*`, `@nhiko/capability-web-speech@*`, `zod`
-- **AIM**: Orquestador cognitivo de síntesis de voz que desacopla drivers de audio, priorizando el motor neuronal Piper VITS en WASM con modelo propio empaquetado de Nhiko (`nhiko-medium.onnx`, 100% local, cero backend ni llamadas de red), con fallback automático a Web Speech restringido estrictamente a voces locales (`localOnly: true`) si Piper no está disponible
+- **AIM**: Orquestador cognitivo de síntesis de voz que desacopla drivers de audio, priorizando el motor neuronal Piper VITS en WASM con modelo propio empaquetado de Nhiko (`nhiko-r.onnx`, 100% local, cero backend ni llamadas de red), con fallback automático a Web Speech restringido estrictamente a voces locales (`localOnly: true`) si Piper no está disponible
 
 ## Drivers Soportados
-- `VoiceDriver.PIPER` (`'piper'`): Driver principal por defecto en Offscreen mediante Piper VITS neural acelerado por WASM SIMD y modelo empaquetado `nhiko-medium.onnx`.
+- `VoiceDriver.PIPER` (`'piper'`): Driver principal por defecto en Offscreen mediante Piper VITS neural acelerado por WASM SIMD y modelo empaquetado `nhiko-r.onnx`.
 - `VoiceDriver.WEB_SPEECH` (`'web-speech'`): Driver de respaldo en Offscreen (con `localOnly: true`) y driver primario en Pages (donde no existe contexto de audio offscreen).
 
 ## Scopes

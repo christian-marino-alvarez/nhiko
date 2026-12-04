@@ -19,7 +19,6 @@
     "@nhiko/uca-hearing": "*",
     "@nhiko/uca-llm": "*",
     "@nhiko/uca-navigation": "*",
-    "@nhiko/uca-user-data": "*",
     "@nhiko/uca-voice": "*",
     "zod": "*"
   },

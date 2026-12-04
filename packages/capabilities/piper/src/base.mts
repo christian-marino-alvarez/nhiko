@@ -25,12 +25,6 @@ import {
   NEURAL_VOICE_BY_SUBTAG,
   TRAINED_SPANISH_PHONEME_IDS,
   SPANISH_ALLOPHONE_ID_MAP,
-  SPANISH_VOWEL_PHONEME_IDS,
-  SPANISH_NON_CONSONANT_BOUNDARY_IDS,
-  SPANISH_TAP_R_ID,
-  SPANISH_TRILL_R_ID,
-  SPANISH_VELAR_STOP_K_ID,
-  SPANISH_POST_R_FORTITION_MAP,
   type ModelPunctuationTokens,
   type NeuralVoiceDescriptor,
 } from './constants.mjs';
@@ -848,63 +842,7 @@ export class Piper extends Capability<PiperBody> {
       sinalefaCleaned.push(curr);
     }
 
-    // 3. Refuerzo de R implosiva en coda (`V + ɾ(92) + C` -> `r(30)`) con fortición de aproximantes
-    //    sonoras siguientes (`ɣ(68)->ɡ(66)`, `ð(41)->d(17)`, `β(125)->b(15)`), y refuerzo del ataque
-    //    velar `k(23) + ɾ(92) + V` -> `k(23) + r(30) + V` ("micrófono", "crédito", "concreto"), donde la
-    //    explosión de `/k/` enmascara la vibrante simple haciendo sonar "micófono"/"quédito".
-    //    Deja intactas la R intervocálica ("garaje"), grupos `pɾ`/`tɾ`/`bɾ` ("precio") y final ("buscar").
-    for (let i = 0; i < sinalefaCleaned.length; i += 1) {
-      if (sinalefaCleaned[i] !== SPANISH_TAP_R_ID) {
-        continue;
-      }
-      let prevIdx = i - 1;
-      while (
-        prevIdx >= 0 &&
-        (sinalefaCleaned[prevIdx] === 0 ||
-          sinalefaCleaned[prevIdx] === 120 ||
-          sinalefaCleaned[prevIdx] === 121)
-      ) {
-        prevIdx -= 1;
-      }
-      let nextIdx = i + 1;
-      while (
-        nextIdx < sinalefaCleaned.length &&
-        (sinalefaCleaned[nextIdx] === 0 ||
-          sinalefaCleaned[nextIdx] === 120 ||
-          sinalefaCleaned[nextIdx] === 121)
-      ) {
-        nextIdx += 1;
-      }
-      const prevId = prevIdx >= 0 ? sinalefaCleaned[prevIdx] : 0;
-      const nextId = nextIdx < sinalefaCleaned.length ? sinalefaCleaned[nextIdx] : 0;
-      const isAfterVowel = SPANISH_VOWEL_PHONEME_IDS.has(prevId);
-      const isBeforeConsonant =
-        nextId > 0 &&
-        !SPANISH_VOWEL_PHONEME_IDS.has(nextId) &&
-        !SPANISH_NON_CONSONANT_BOUNDARY_IDS.has(nextId);
-      const isVelarKCluster =
-        prevId === SPANISH_VELAR_STOP_K_ID && SPANISH_VOWEL_PHONEME_IDS.has(nextId);
-      if (isAfterVowel && isBeforeConsonant) {
-        Piper.applyPostTapFortition(sinalefaCleaned, i, nextIdx, nextId);
-      } else if (isVelarKCluster) {
-        sinalefaCleaned[i] = SPANISH_TRILL_R_ID;
-      }
-    }
-
     return sinalefaCleaned;
-  }
-
-  private static applyPostTapFortition(
-    phonemeIds: number[],
-    index: number,
-    nextIndex: number,
-    nextId: number,
-  ): void {
-    phonemeIds[index] = SPANISH_TRILL_R_ID;
-    const hardenedNextId = SPANISH_POST_R_FORTITION_MAP.get(nextId);
-    if (hardenedNextId !== undefined) {
-      phonemeIds[nextIndex] = hardenedNextId;
-    }
   }
 
   private static runSinglePhonemizeCall(

@@ -120,6 +120,14 @@ export const DEFAULT_INITIAL_PROMPTS: AssistantInitialPromptMessage[] = [];
 export const PIP_OPEN_TRANSITION_SPEECH =
   'Ya estoy por aquí. Cuéntame qué piso tienes en mente, o si prefieres comparar ofertas o echar cuentas de hipoteca.';
 
+export const PIP_CLOSE_FAREWELL_SPEECH_BY_LANGUAGE: Record<string, string> = {
+  es: 'Hasta pronto. Me quedo en pausa por aquí; cuando quieras seguir, pulsa en Explorar.',
+  en: 'See you soon. I will stay paused here; whenever you want to continue, click Explore.',
+  fr: 'À bientôt. Je reste en pause ici ; quand tu voudras reprendre, clique sur Explorer.',
+  de: 'Bis bald. Ich bleibe hier pausiert; wenn du weitermachen möchtest, klicke auf Erkunden.',
+  ja: 'またね。ここで待機しておくので、再開するときはエクスプローラーを押してね。',
+};
+
 export const ASSISTANT_ERROR_RECOVERY_SPEECH_BY_LANGUAGE: Record<string, string> = {
   es: 'Perdona, se me ha cortado un segundo la conexión. ¿Me lo repites?',
   en: 'Sorry, my connection dropped for a second. Could you say that again?',

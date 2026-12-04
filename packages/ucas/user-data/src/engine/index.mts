@@ -1,31 +1,161 @@
-import { type Cooky, type Signal, onDispositionChanged } from '@christian-marino-alvarez/uca-core';
+import {
+  Uca,
+  onDispositionEqual,
+  onDispositionPresent,
+  type Cooky,
+  type Disposition,
+  type Signal,
+} from '@christian-marino-alvarez/uca-core';
 import {
   Communication,
   SignalType as CommunicationSignalType,
   onStorageChanged,
 } from '@nhiko/capability-communication/engine';
+import {
+  DataType as StorageDataType,
+  SignalType as StorageSignalType,
+} from '@nhiko/capability-storage/constants';
 import { EngineStorage } from '@nhiko/capability-storage/engine';
-import { BaseUserDataUca } from '../base.mts';
-import { USER_DATA_STORAGE_EVENTS } from '../constants.mts';
-import { buildUserDataToolsCatalog } from '../helpers.mts';
-import { SignalType } from '../types.mts';
+import { z } from 'zod';
+import {
+  USER_DATA_AIM,
+  USER_DATA_DEFAULT_QUERY_LIMIT,
+  USER_DATA_READ_ONLY_TOOLS,
+  USER_DATA_REQUIREMENTS_COLLECTION,
+  USER_DATA_SIGNAL_TO_TOOL,
+  USER_DATA_STORAGE_EVENTS,
+  USER_DATA_STORAGE_PREFIX,
+  USER_DATA_TOOL_ANNOTATIONS,
+  USER_DATA_TOOL_DESCRIPTIONS,
+  USER_DATA_TOOL_SCOPES,
+  USER_DATA_UCA_ID,
+} from '../constants.mts';
+import {
+  userDataDeleteInputSchema,
+  userDataErrorSchema,
+  userDataGetInputSchema,
+  userDataQueryInputSchema,
+  userDataResultSchema,
+  userDataSaveInputSchema,
+} from '../schema.mts';
+import {
+  DataType,
+  SignalType,
+  type UserDataBody,
+  type UserDataError,
+  type UserDataPendingOperation,
+  type UserDataResult,
+  type UserDataSnapshot,
+  type UserDataStorageRead,
+  type UserDataStorageWrite,
+  type UserDataToolName,
+} from '../types.mts';
 
-export class EngineUserDataUca extends BaseUserDataUca {
-  public static override readonly __ID__: string = 'engine-user-data';
+export class EngineUserDataUca extends Uca<UserDataBody> {
+  public static readonly __ID__: string = USER_DATA_UCA_ID;
+  public static override purpose: string = USER_DATA_AIM;
 
-  public static override disposition = {
-    ...BaseUserDataUca.disposition,
+  public static override disposition: Disposition<UserDataBody> = {
+    aim: {
+      description: USER_DATA_AIM,
+      body: {} as UserDataBody,
+    },
     reactTo: [
-      ...(BaseUserDataUca.disposition.reactTo ?? []),
-      'communication.changed',
+      SignalType.GET,
+      SignalType.QUERY,
+      SignalType.SAVE,
+      SignalType.DELETE,
+      StorageSignalType.GOT,
+      StorageSignalType.SET_COMPLETED,
+      StorageSignalType.ERROR,
+      CommunicationSignalType.CHANGED,
     ],
     inputs: [
-      ...(BaseUserDataUca.disposition.inputs ?? []),
       {
-        signal: 'communication.changed',
+        signal: SignalType.GET,
+        type: DataType.GET_PAYLOAD,
+        schema: userDataGetInputSchema,
+        handler: EngineUserDataUca.prototype.handleGet as never,
+        description: USER_DATA_TOOL_DESCRIPTIONS.get_user_data,
+      },
+      {
+        signal: SignalType.QUERY,
+        type: DataType.QUERY_PAYLOAD,
+        schema: userDataQueryInputSchema,
+        handler: EngineUserDataUca.prototype.handleQuery as never,
+        description: USER_DATA_TOOL_DESCRIPTIONS.query_user_data,
+      },
+      {
+        signal: SignalType.SAVE,
+        type: DataType.SAVE_PAYLOAD,
+        schema: userDataSaveInputSchema,
+        handler: EngineUserDataUca.prototype.handleSave as never,
+        description: USER_DATA_TOOL_DESCRIPTIONS.save_user_data,
+      },
+      {
+        signal: SignalType.DELETE,
+        type: DataType.DELETE_PAYLOAD,
+        schema: userDataDeleteInputSchema,
+        handler: EngineUserDataUca.prototype.handleDelete as never,
+        description: USER_DATA_TOOL_DESCRIPTIONS.delete_user_data,
+      },
+      {
+        signal: StorageSignalType.GOT,
+        type: StorageDataType.GOT,
+        handler: EngineUserDataUca.prototype.handleStorageGot as never,
+        description: 'Receive read entries from Storage Capability',
+      },
+      {
+        signal: StorageSignalType.SET_COMPLETED,
+        type: StorageDataType.SET_COMPLETED,
+        handler: EngineUserDataUca.prototype.handleStorageSetCompleted as never,
+        description: 'Confirm write completion from Storage Capability',
+      },
+      {
+        signal: StorageSignalType.ERROR,
+        type: StorageDataType.ERROR,
+        handler: EngineUserDataUca.prototype.handleStorageError as never,
+        description: 'Handle read or write error from Storage Capability',
+      },
+      {
+        signal: CommunicationSignalType.CHANGED,
         type: 'communication.changed.event',
-        handler: EngineUserDataUca.prototype.handleCommunicationChanged as any,
-        description: 'Escuchar llamadas userData sincronizadas en Session Storage',
+        handler: EngineUserDataUca.prototype.handleCommunicationChanged as never,
+        description: 'Receive cross-context CRUD invocations via Communication',
+      },
+    ],
+    outputs: [
+      {
+        signal: SignalType.RESULT,
+        type: DataType.RESULT_PAYLOAD,
+        schema: userDataResultSchema,
+        description: 'Structured deterministic CRUD result for a user data operation',
+      },
+      {
+        signal: SignalType.SNAPSHOT,
+        type: DataType.SNAPSHOT_PAYLOAD,
+        description: 'Requirements snapshot published when requirements collection changes',
+      },
+      {
+        signal: SignalType.ERROR,
+        type: DataType.ERROR_PAYLOAD,
+        schema: userDataErrorSchema,
+        description: 'Validation or storage error from UserData UCA',
+      },
+      {
+        signal: StorageSignalType.GET,
+        type: StorageDataType.GET,
+        description: 'Request collection read from Storage Capability',
+      },
+      {
+        signal: StorageSignalType.SET,
+        type: StorageDataType.SET,
+        description: 'Request collection write to Storage Capability',
+      },
+      {
+        signal: CommunicationSignalType.SET,
+        type: 'communication.set.payload',
+        description: 'Publish UserData results, snapshots, errors, and tool catalog',
       },
     ],
   };
@@ -42,31 +172,610 @@ export class EngineUserDataUca extends BaseUserDataUca {
   }
 
   protected override onReady(): void {
+    const hydrateOp: UserDataPendingOperation = {
+      tool: 'get_user_data',
+      collection: USER_DATA_REQUIREMENTS_COLLECTION,
+      storageKey: this.resolveStorageKey(USER_DATA_REQUIREMENTS_COLLECTION),
+      phase: 'read',
+      isInitialHydrate: true,
+    };
     this.updateDisposition({
-      ...this.buildInitialHydratePatch(),
-      toolsPublishId: (this.body?.toolsPublishId ?? 0) + 1,
+      ...this.buildEnqueuePatch(hydrateOp),
+      ready: true,
     });
   }
 
+  private handleGet(signal: Signal): void {
+    const patch = this.buildGetPatch(signal?.value);
+    this.updateDisposition(patch);
+  }
+
+  private handleQuery(signal: Signal): void {
+    const patch = this.buildQueryPatch(signal?.value);
+    this.updateDisposition(patch);
+  }
+
+  private handleSave(signal: Signal): void {
+    const patch = this.buildSavePatch(signal?.value);
+    this.updateDisposition(patch);
+  }
+
+  private handleDelete(signal: Signal): void {
+    const patch = this.buildDeletePatch(signal?.value);
+    this.updateDisposition(patch);
+  }
+
   private handleCommunicationChanged(signal: Signal): void {
-    this.handleUserDataCallFromStorage(signal as any);
+    this.handleUserDataCallFromStorage(signal as Signal<Record<string, unknown>>);
+  }
+
+  private handleStorageGot(signal: Signal): void {
+    const queue = this.body?.pendingOperations ?? [];
+    const head = queue[0];
+    if (head && head.phase === 'read') {
+      const payload = (this.extractPayload(signal?.value) ?? {}) as {
+        entries?: Record<string, unknown>;
+      };
+      const stored = (payload.entries ?? {})[head.storageKey];
+      const patch = this.buildStorageGotPatch(queue, head, stored);
+      this.updateDisposition(patch);
+    }
+  }
+
+  private handleStorageSetCompleted(_signal: Signal): void {
+    const queue = this.body?.pendingOperations ?? [];
+    const head = queue[0];
+    if (head && head.phase === 'write') {
+      const patch = this.buildStorageWriteCompletedPatch(queue, head);
+      this.updateDisposition(patch);
+    }
+  }
+
+  private handleStorageError(signal: Signal): void {
+    const queue = this.body?.pendingOperations ?? [];
+    const head = queue[0];
+    if (head) {
+      const err = (this.extractPayload(signal?.value) ?? {}) as { message?: string };
+      const message = err.message ?? 'Storage error';
+      const patch = this.buildStorageFailedPatch(queue, head, message);
+      this.updateDisposition(patch);
+    }
+  }
+
+  private isPlainRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+  }
+
+  private resolveStorageKey(collection: string): string {
+    return `${USER_DATA_STORAGE_PREFIX}${collection.trim()}`;
+  }
+
+  private parsePayloadWithCallId(rawValue: unknown): {
+    callId?: string;
+    args: Record<string, unknown>;
+  } {
+    const extracted = this.extractPayload<Record<string, unknown>>(rawValue);
+    const record: Record<string, unknown> = this.isPlainRecord(extracted) ? extracted : {};
+    const callId = typeof record.callId === 'string' ? record.callId : undefined;
+    const argsSource = this.isPlainRecord(record.args) ? record.args : record;
+    const { callId: _ignored, ...args } = argsSource;
+    return { callId, args };
+  }
+
+  private buildGetPatch(rawValue: unknown): Partial<UserDataBody> {
+    const { callId, args } = this.parsePayloadWithCallId(rawValue);
+    const parsed = userDataGetInputSchema.safeParse(args);
+    let patch: Partial<UserDataBody>;
+    if (parsed.success) {
+      patch = this.buildEnqueuePatch({
+        ...(callId ? { callId } : {}),
+        tool: 'get_user_data',
+        collection: parsed.data.collection,
+        storageKey: this.resolveStorageKey(parsed.data.collection),
+        ...(parsed.data.id ? { id: parsed.data.id } : {}),
+        phase: 'read',
+      });
+    } else {
+      patch = this.buildValidationErrorPatch('get_user_data', parsed.error.message, callId);
+    }
+    return patch;
+  }
+
+  private buildQueryPatch(rawValue: unknown): Partial<UserDataBody> {
+    const { callId, args } = this.parsePayloadWithCallId(rawValue);
+    const parsed = userDataQueryInputSchema.safeParse(args);
+    let patch: Partial<UserDataBody>;
+    if (parsed.success) {
+      patch = this.buildEnqueuePatch({
+        ...(callId ? { callId } : {}),
+        tool: 'query_user_data',
+        collection: parsed.data.collection,
+        storageKey: this.resolveStorageKey(parsed.data.collection),
+        ...(parsed.data.filters ? { filters: parsed.data.filters } : {}),
+        ...(parsed.data.limit ? { limit: parsed.data.limit } : {}),
+        phase: 'read',
+      });
+    } else {
+      patch = this.buildValidationErrorPatch('query_user_data', parsed.error.message, callId);
+    }
+    return patch;
+  }
+
+  private tryParseJsonRecord(rawJson?: string): Record<string, unknown> {
+    let parsed: unknown = null;
+    if (rawJson && rawJson.trim()) {
+      try {
+        parsed = JSON.parse(rawJson);
+      } catch {
+        parsed = null;
+      }
+    }
+    return this.isPlainRecord(parsed) ? parsed : {};
+  }
+
+  private resolveSavePayloadData(
+    data?: Record<string, unknown>,
+    dataJson?: string,
+  ): Record<string, unknown> {
+    const parsedJson = this.tryParseJsonRecord(dataJson);
+    const directData = this.isPlainRecord(data) ? data : {};
+    return { ...parsedJson, ...directData };
+  }
+
+  private buildSavePatch(rawValue: unknown): Partial<UserDataBody> {
+    const { callId, args } = this.parsePayloadWithCallId(rawValue);
+    const parsed = userDataSaveInputSchema.safeParse(args);
+    let patch: Partial<UserDataBody>;
+    if (parsed.success) {
+      const resolvedData = this.resolveSavePayloadData(parsed.data.data, parsed.data.dataJson);
+      const effectiveId =
+        parsed.data.collection === USER_DATA_REQUIREMENTS_COLLECTION ? undefined : parsed.data.id;
+      patch = this.buildEnqueuePatch({
+        ...(callId ? { callId } : {}),
+        tool: 'save_user_data',
+        collection: parsed.data.collection,
+        storageKey: this.resolveStorageKey(parsed.data.collection),
+        ...(effectiveId ? { id: effectiveId } : {}),
+        data: resolvedData,
+        merge: parsed.data.merge,
+        phase: 'read',
+      });
+    } else {
+      patch = this.buildValidationErrorPatch('save_user_data', parsed.error.message, callId);
+    }
+    return patch;
+  }
+
+  private buildDeletePatch(rawValue: unknown): Partial<UserDataBody> {
+    const { callId, args } = this.parsePayloadWithCallId(rawValue);
+    const parsed = userDataDeleteInputSchema.safeParse(args);
+    let patch: Partial<UserDataBody>;
+    if (parsed.success) {
+      patch = this.buildEnqueuePatch({
+        ...(callId ? { callId } : {}),
+        tool: 'delete_user_data',
+        collection: parsed.data.collection,
+        storageKey: this.resolveStorageKey(parsed.data.collection),
+        ...(parsed.data.id ? { id: parsed.data.id } : {}),
+        phase: 'read',
+      });
+    } else {
+      patch = this.buildValidationErrorPatch('delete_user_data', parsed.error.message, callId);
+    }
+    return patch;
+  }
+
+  private buildCallDispatchPatch(rawValue: unknown): Partial<UserDataBody> {
+    const raw = (rawValue ?? {}) as { callId?: unknown; tool?: unknown; args?: unknown };
+    const callId = typeof raw.callId === 'string' ? raw.callId : undefined;
+    const tool = typeof raw.tool === 'string' ? raw.tool : '';
+    const wrapped = { ...(callId ? { callId } : {}), args: raw.args ?? {} };
+    let patch: Partial<UserDataBody>;
+    switch (tool as UserDataToolName) {
+      case 'get_user_data':
+        patch = this.buildGetPatch(wrapped);
+        break;
+      case 'query_user_data':
+        patch = this.buildQueryPatch(wrapped);
+        break;
+      case 'save_user_data':
+        patch = this.buildSavePatch(wrapped);
+        break;
+      case 'delete_user_data':
+        patch = this.buildDeletePatch(wrapped);
+        break;
+      default:
+        patch = this.buildValidationErrorPatch(tool || 'unknown', `Unknown UserData tool: ${tool}`, callId);
+        break;
+    }
+    return patch;
+  }
+
+  private createStorageRead(op: UserDataPendingOperation): UserDataStorageRead {
+    return {
+      token: `${op.storageKey}:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`,
+      keys: [op.storageKey],
+    };
+  }
+
+  private createStorageWrite(storageKey: string, value: unknown): UserDataStorageWrite {
+    return {
+      token: `${storageKey}:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`,
+      entries: { [storageKey]: value },
+    };
+  }
+
+  private buildEnqueuePatch(op: UserDataPendingOperation): Partial<UserDataBody> {
+    const queue = this.body?.pendingOperations ?? [];
+    const nextQueue = [...queue, op];
+    return {
+      pendingOperations: nextQueue,
+      ...(queue.length === 0 ? { pendingStorageRead: this.createStorageRead(op) } : {}),
+    };
+  }
+
+  private buildValidationErrorPatch(
+    operation: string,
+    message: string,
+    callId?: string,
+  ): Partial<UserDataBody> {
+    return {
+      lastError: {
+        ...(callId ? { callId } : {}),
+        operation,
+        message,
+        timestamp: Date.now(),
+      },
+    };
+  }
+
+  private readRecord(stored: unknown, id?: string): unknown {
+    let result: unknown = null;
+    if (id && this.isPlainRecord(stored)) {
+      result = stored[id] ?? null;
+    } else if (!id && stored !== undefined) {
+      result = stored;
+    }
+    return result;
+  }
+
+  private queryRecords(
+    stored: unknown,
+    filters?: Record<string, unknown>,
+    limit: number = USER_DATA_DEFAULT_QUERY_LIMIT,
+  ): Record<string, unknown>[] {
+    let records: Record<string, unknown>[] = [];
+    if (Array.isArray(stored)) {
+      records = stored.filter((item) => this.isPlainRecord(item));
+    } else if (this.isPlainRecord(stored)) {
+      const values = Object.values(stored);
+      const isRecordMap = values.length > 0 && values.every((item) => this.isPlainRecord(item));
+      records = isRecordMap ? values : [stored];
+    }
+    const filterEntries = filters
+      ? Object.entries(filters).filter(([, val]) => val !== undefined)
+      : [];
+    const matched = records.filter((record) =>
+      filterEntries.every(([key, expected]) => this.matchesFilterValue(record[key], expected)),
+    );
+    const safeLimit = Math.max(1, limit);
+    return matched.slice(0, safeLimit);
+  }
+
+  private matchesFilterValue(actual: unknown, expected: unknown): boolean {
+    let matched = actual === expected;
+    if (!matched && typeof actual === 'string' && typeof expected === 'string') {
+      const normalizedTarget = expected.trim().toLowerCase();
+      matched = actual.toLowerCase().includes(normalizedTarget);
+    } else if (!matched && Array.isArray(actual) && typeof expected === 'string') {
+      const target = expected.trim().toLowerCase();
+      matched = actual.some((item) => String(item).toLowerCase().includes(target));
+    }
+    return matched;
+  }
+
+  private buildReadResult(op: UserDataPendingOperation, stored: unknown): UserDataResult {
+    const now = Date.now();
+    let result: UserDataResult;
+    if (op.tool === 'query_user_data') {
+      const items = this.queryRecords(stored, op.filters, op.limit);
+      result = {
+        ...(op.callId ? { callId: op.callId } : {}),
+        tool: op.tool,
+        collection: op.collection,
+        ok: true,
+        items,
+        total: items.length,
+        summary: `Queried ${op.collection}: ${items.length} matching item(s).`,
+        timestamp: now,
+      };
+    } else {
+      const data = this.readRecord(stored, op.id);
+      result = {
+        ...(op.callId ? { callId: op.callId } : {}),
+        tool: op.tool,
+        collection: op.collection,
+        ok: true,
+        data,
+        summary: data ? `Loaded ${op.collection} record.` : `No record found in ${op.collection}.`,
+        timestamp: now,
+      };
+    }
+    return result;
+  }
+
+  private buildWritePlan(
+    op: UserDataPendingOperation,
+    stored: unknown,
+  ): { nextStored: unknown; pendingResult: UserDataResult } {
+    const now = Date.now();
+    let plan: { nextStored: unknown; pendingResult: UserDataResult };
+    if (op.tool === 'delete_user_data') {
+      const { nextStored, deleted } = this.applyDelete(stored, op.id);
+      plan = {
+        nextStored,
+        pendingResult: {
+          ...(op.callId ? { callId: op.callId } : {}),
+          tool: op.tool,
+          collection: op.collection,
+          ok: true,
+          deleted,
+          summary: deleted ? `Deleted from ${op.collection}.` : `Target not present in ${op.collection}.`,
+          timestamp: now,
+        },
+      };
+    } else {
+      const effectiveId =
+        op.collection === USER_DATA_REQUIREMENTS_COLLECTION ? undefined : op.id;
+      const { nextStored, saved } = this.applySave(
+        stored,
+        op.data ?? {},
+        effectiveId,
+        op.merge ?? true,
+        now,
+      );
+      plan = {
+        nextStored,
+        pendingResult: {
+          ...(op.callId ? { callId: op.callId } : {}),
+          tool: op.tool,
+          collection: op.collection,
+          ok: true,
+          data: saved,
+          summary: `Saved to ${op.collection}.`,
+          timestamp: now,
+        },
+      };
+    }
+    return plan;
+  }
+
+  private applySave(
+    stored: unknown,
+    data: Record<string, unknown>,
+    id: string | undefined,
+    merge: boolean,
+    now: number,
+  ): { nextStored: Record<string, unknown>; saved: Record<string, unknown> } {
+    let outcome: { nextStored: Record<string, unknown>; saved: Record<string, unknown> };
+    if (id) {
+      const map = this.isPlainRecord(stored) ? { ...stored } : {};
+      const existing = this.isPlainRecord(map[id]) && merge ? map[id] : {};
+      const saved: Record<string, unknown> = { ...existing, ...data, id, updatedAt: now };
+      map[id] = saved;
+      outcome = { nextStored: map, saved };
+    } else {
+      const existing = this.isPlainRecord(stored) && merge ? stored : {};
+      const saved: Record<string, unknown> = { ...existing, ...data, updatedAt: now };
+      outcome = { nextStored: saved, saved };
+    }
+    return outcome;
+  }
+
+  private applyDelete(
+    stored: unknown,
+    id?: string,
+  ): { nextStored: unknown; deleted: boolean } {
+    let outcome: { nextStored: unknown; deleted: boolean };
+    if (id) {
+      const map = this.isPlainRecord(stored) ? { ...stored } : {};
+      const deleted = Object.prototype.hasOwnProperty.call(map, id);
+      delete map[id];
+      outcome = { nextStored: map, deleted };
+    } else {
+      outcome = { nextStored: null, deleted: stored !== undefined && stored !== null };
+    }
+    return outcome;
+  }
+
+  private buildSnapshot(stored: unknown): UserDataSnapshot {
+    return {
+      requirements: this.isPlainRecord(stored) ? stored : null,
+      updatedAt: Date.now(),
+    };
+  }
+
+  private buildStorageGotPatch(
+    queue: readonly UserDataPendingOperation[],
+    head: UserDataPendingOperation,
+    stored: unknown,
+  ): Partial<UserDataBody> {
+    let patch: Partial<UserDataBody>;
+    if (head.isInitialHydrate) {
+      const remaining = queue.slice(1);
+      patch = {
+        pendingOperations: remaining,
+        pendingStorageRead: remaining[0] ? this.createStorageRead(remaining[0]) : null,
+        lastSnapshot: this.buildSnapshot(stored),
+      };
+    } else if (head.tool === 'get_user_data' || head.tool === 'query_user_data') {
+      const remaining = queue.slice(1);
+      patch = {
+        pendingOperations: remaining,
+        pendingStorageRead: remaining[0] ? this.createStorageRead(remaining[0]) : null,
+        lastResult: this.buildReadResult(head, stored),
+      };
+    } else {
+      const { nextStored, pendingResult } = this.buildWritePlan(head, stored);
+      const writeHead: UserDataPendingOperation = {
+        ...head,
+        phase: 'write',
+        pendingNextStored: nextStored,
+        pendingResult,
+      };
+      patch = {
+        pendingOperations: [writeHead, ...queue.slice(1)],
+        pendingStorageRead: null,
+        pendingStorageWrite: this.createStorageWrite(head.storageKey, nextStored),
+      };
+    }
+    return patch;
+  }
+
+  private buildStorageWriteCompletedPatch(
+    queue: readonly UserDataPendingOperation[],
+    head: UserDataPendingOperation,
+  ): Partial<UserDataBody> {
+    const remaining = queue.slice(1);
+    const isRequirements = head.collection === USER_DATA_REQUIREMENTS_COLLECTION;
+    return {
+      pendingOperations: remaining,
+      pendingStorageWrite: null,
+      pendingStorageRead: remaining[0] ? this.createStorageRead(remaining[0]) : null,
+      lastResult: head.pendingResult ?? this.buildReadResult(head, head.pendingNextStored),
+      ...(isRequirements ? { lastSnapshot: this.buildSnapshot(head.pendingNextStored) } : {}),
+    };
+  }
+
+  private buildStorageFailedPatch(
+    queue: readonly UserDataPendingOperation[],
+    head: UserDataPendingOperation,
+    message: string,
+  ): Partial<UserDataBody> {
+    const remaining = queue.slice(1);
+    const nextRead = remaining[0] ? this.createStorageRead(remaining[0]) : null;
+    let patch: Partial<UserDataBody>;
+    if (head.isInitialHydrate) {
+      patch = {
+        pendingOperations: remaining,
+        pendingStorageRead: nextRead,
+        pendingStorageWrite: null,
+      };
+    } else {
+      patch = {
+        pendingOperations: remaining,
+        pendingStorageRead: nextRead,
+        pendingStorageWrite: null,
+        lastError: {
+          ...(head.callId ? { callId: head.callId } : {}),
+          operation: head.tool,
+          message,
+          timestamp: Date.now(),
+        },
+      };
+    }
+    return patch;
+  }
+
+  private buildToolsCatalog(): Record<string, unknown> {
+    const inputs = EngineUserDataUca.disposition.inputs ?? [];
+    const crudPorts = inputs.filter((port) =>
+      Object.prototype.hasOwnProperty.call(USER_DATA_SIGNAL_TO_TOOL, port.signal),
+    );
+    const tools = crudPorts.map((port) => {
+      const name = USER_DATA_SIGNAL_TO_TOOL[
+        port.signal as keyof typeof USER_DATA_SIGNAL_TO_TOOL
+      ] as UserDataToolName;
+      const { $schema: _ignored, ...inputSchema } = z.toJSONSchema(
+        port.schema as z.ZodType,
+      ) as Record<string, unknown>;
+      const annotations = USER_DATA_TOOL_ANNOTATIONS[name];
+      return {
+        name,
+        signal: port.signal,
+        aim: port.description ?? '',
+        description: port.description ?? '',
+        inputSchema,
+        annotations: { ...annotations },
+        readOnly: (USER_DATA_READ_ONLY_TOOLS as readonly string[]).includes(name),
+        scopes: [...USER_DATA_TOOL_SCOPES],
+        priority: 100,
+      };
+    });
+    return {
+      id: USER_DATA_UCA_ID,
+      aim: USER_DATA_AIM,
+      domain: 'user-data',
+      executor: 'dispatcher',
+      resource: 'user-data',
+      tools,
+    };
   }
 
   @onStorageChanged<Record<string, unknown>>(SignalType.CALL)
   private handleUserDataCallFromStorage(signal: Signal<Record<string, unknown>>): void {
     if (signal?.value) {
-      this.handleToolCall(signal as any);
+      const patch = this.buildCallDispatchPatch(signal.value);
+      this.updateDisposition(patch);
     }
   }
 
-  @onDispositionChanged<number>('toolsPublishId')
-  private onToolsPublishIdChanged(publishId?: number): void {
-    if (publishId) {
-      this.pulse(CommunicationSignalType.SET, {
-        event: USER_DATA_STORAGE_EVENTS.TOOLS,
-        value: buildUserDataToolsCatalog(),
-      });
-    }
+  @onDispositionPresent<UserDataStorageRead>('pendingStorageRead')
+  private onStorageReadRequested(read: UserDataStorageRead): void {
+    this.pulse(StorageSignalType.GET, { keys: read.keys });
+  }
+
+  @onDispositionPresent<UserDataStorageWrite>('pendingStorageWrite')
+  private onStorageWriteRequested(write: UserDataStorageWrite): void {
+    this.pulse(StorageSignalType.SET, { entries: write.entries });
+  }
+
+  @onDispositionPresent<UserDataResult>('lastResult')
+  private onResultPresent(result: UserDataResult): void {
+    this.pulse(SignalType.RESULT, result);
+  }
+
+  @onDispositionPresent<UserDataResult>('lastResult')
+  private onResultSyncCommunication(result: UserDataResult): void {
+    this.pulse(CommunicationSignalType.SET, {
+      event: USER_DATA_STORAGE_EVENTS.USER_DATA_RESULT,
+      value: result,
+    });
+  }
+
+  @onDispositionPresent<UserDataSnapshot>('lastSnapshot')
+  private onSnapshotPresent(snapshot: UserDataSnapshot): void {
+    this.pulse(SignalType.SNAPSHOT, snapshot);
+  }
+
+  @onDispositionPresent<UserDataSnapshot>('lastSnapshot')
+  private onSnapshotSyncCommunication(snapshot: UserDataSnapshot): void {
+    this.pulse(CommunicationSignalType.SET, {
+      event: USER_DATA_STORAGE_EVENTS.USER_DATA_SNAPSHOT,
+      value: snapshot,
+    });
+  }
+
+  @onDispositionPresent<UserDataError>('lastError')
+  private onErrorPresent(error: UserDataError): void {
+    this.pulse(SignalType.ERROR, error);
+  }
+
+  @onDispositionPresent<UserDataError>('lastError')
+  private onErrorSyncCommunication(error: UserDataError): void {
+    this.pulse(CommunicationSignalType.SET, {
+      event: USER_DATA_STORAGE_EVENTS.USER_DATA_ERROR,
+      value: error,
+    });
+  }
+
+  @onDispositionEqual<boolean>('ready', true)
+  private onReadyPublishTools(): void {
+    const toolsCatalog = this.buildToolsCatalog();
+    this.pulse(CommunicationSignalType.SET, {
+      event: USER_DATA_STORAGE_EVENTS.TOOLS,
+      value: toolsCatalog,
+    });
   }
 }
 

@@ -7,7 +7,6 @@
     "./engine": "./src/engine/index.mts",
     "./engine/offscreen": "./src/engine/offscreen.mts",
     "./constants": "./src/constants.mts",
-    "./helpers": "./src/helpers.mts",
     "./schema": "./src/schema.mts",
     "./types": "./src/types.mts"
   },

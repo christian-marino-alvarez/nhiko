@@ -679,6 +679,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         display: flex;
         align-items: center;
         justify-content: space-between;
+        gap: 12px;
         flex-shrink: 0;
         padding: 10px 14px;
         background: #ffffff;
@@ -687,6 +688,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       .brand {
         display: flex;
         align-items: center;
+        flex-shrink: 0;
         gap: 8px;
       }
       .brand img {
@@ -722,7 +724,16 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       }
       .header-actions {
         display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 6px;
+        min-width: 0;
+      }
+      .header-meta-row {
+        display: flex;
         align-items: center;
+        justify-content: flex-end;
+        flex-wrap: wrap;
         gap: 6px;
       }
       .saved-panel-btn {
@@ -831,11 +842,11 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         display: flex;
         flex-direction: column;
         flex-shrink: 0;
-        gap: 6px;
-        padding: 8px 14px;
+        gap: 8px;
+        padding: 10px 14px;
         background: rgba(255, 255, 255, 0.78);
         border-bottom: 1px solid rgba(20, 33, 61, 0.08);
-        max-height: 112px;
+        max-height: 128px;
         overflow-y: auto;
       }
       .requirements-bar[hidden] {
@@ -844,7 +855,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       .req-header {
         display: flex;
         align-items: center;
-        gap: 4px;
+        gap: 5px;
         font-size: 10px;
         font-weight: 700;
         text-transform: uppercase;
@@ -854,13 +865,13 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       .req-chips {
         display: flex;
         flex-wrap: wrap;
-        gap: 5px;
+        gap: 8px;
       }
       .req-chip {
         display: inline-flex;
         align-items: center;
-        gap: 4px;
-        padding: 3px 8px;
+        gap: 5px;
+        padding: 4px 10px;
         border-radius: 9999px;
         background: #ffffff;
         border: 1px solid rgba(20, 33, 61, 0.12);
@@ -1002,28 +1013,30 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         <div class="brand">
           <img src="${NHIKO_LOGO_DATA_URI}" alt="Nhiko" />
           <span class="brand-name">${title}</span>
-          <span
-            class="hybrid-badge"
-            id="hybrid-mode-badge"
-            data-source="on_device"
-            title="Chrome Built-in AI · On-Device · TTS: Local Piper VITS"
-          >⚡ ${this.escapeHtml(pipLabels.hybridOnDeviceLabel)}</span>
         </div>
         <div class="header-actions">
-          <button
-            type="button"
-            class="saved-panel-btn"
-            id="open-side-panel-btn"
-            data-has-items="false"
-            title="${this.escapeHtml(pipLabels.savedPropertiesTooltip)}"
-          >
-            <span class="saved-star" aria-hidden="true">★</span>
-            <span>${this.escapeHtml(pipLabels.savedPropertiesLabel)}</span>
-            <span class="saved-count" id="saved-panel-count">0</span>
-          </button>
           <div class="status-pill" id="status-pill" data-state="${initialStatusState}">
             <span class="status-dot"></span>
             <span id="status-text">${initialStatusText}</span>
+          </div>
+          <div class="header-meta-row">
+            <span
+              class="hybrid-badge"
+              id="hybrid-mode-badge"
+              data-source="on_device"
+              title="Chrome Built-in AI · On-Device · TTS: Local Piper VITS"
+            >⚡ ${this.escapeHtml(pipLabels.hybridOnDeviceLabel)}</span>
+            <button
+              type="button"
+              class="saved-panel-btn"
+              id="open-side-panel-btn"
+              data-has-items="false"
+              title="${this.escapeHtml(pipLabels.savedPropertiesTooltip)}"
+            >
+              <span class="saved-star" aria-hidden="true">★</span>
+              <span>${this.escapeHtml(pipLabels.savedPropertiesLabel)}</span>
+              <span class="saved-count" id="saved-panel-count">0</span>
+            </button>
           </div>
         </div>
       </header>
@@ -1382,7 +1395,24 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         chips,
       );
     }
-    return chips;
+    const uniqueChips = this.deduplicateRequirementChips(chips);
+    return uniqueChips;
+  }
+
+  private deduplicateRequirementChips(
+    chips: Array<{ icon: string; label: string; avoid?: boolean }>,
+  ): Array<{ icon: string; label: string; avoid?: boolean }> {
+    const seen = new Set<string>();
+    const unique: Array<{ icon: string; label: string; avoid?: boolean }> = [];
+    for (const chip of chips) {
+      const normalized = chip.label.trim().toLowerCase();
+      const key = normalized ? `${chip.avoid ? '!' : ''}${normalized}` : '';
+      if (key && !seen.has(key)) {
+        seen.add(key);
+        unique.push(chip);
+      }
+    }
+    return unique;
   }
 
   private appendCoreRequirementChips(

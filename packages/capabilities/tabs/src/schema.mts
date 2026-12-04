@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { TAB_SEARCH_DISPOSITIONS } from './constants.mts';
 
 // ============================================================================
 // Chrome Tabs Primitive Types & Entities
@@ -185,6 +186,14 @@ export const captureVisibleTabSchema = z.object({
 });
 export type CaptureVisibleTab = z.infer<typeof captureVisibleTabSchema>;
 
+/** chrome.search.query(queryInfo) */
+export const searchTabSchema = z.object({
+  text: z.string().min(1),
+  disposition: z.enum(TAB_SEARCH_DISPOSITIONS).optional(),
+  tabId: z.number().int().positive().optional(),
+});
+export type SearchTabPayload = z.infer<typeof searchTabSchema>;
+
 // ============================================================================
 // Output Schemas (Resultados de comandos)
 // ============================================================================
@@ -228,6 +237,14 @@ export const capturedVisibleTabResultSchema = z.object({
   requestId: z.string().optional(),
 });
 export type CapturedVisibleTabResult = z.infer<typeof capturedVisibleTabResultSchema>;
+
+export const tabSearchedResultSchema = z.object({
+  searched: z.boolean(),
+  text: z.string(),
+  disposition: z.enum(TAB_SEARCH_DISPOSITIONS).optional(),
+  tabId: z.number().int().positive().optional(),
+});
+export type TabSearchedResult = z.infer<typeof tabSearchedResultSchema>;
 
 export const tabsErrorSchema = z.object({
   operation: z.string(),

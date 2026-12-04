@@ -21,3 +21,8 @@ Run targeted read-only inspections over `logs.txt` to reconstruct the exact time
 4. Check Brain planning and auto-summary gating:
    `grep -nE "(OffscreenBrain|Auto-summarizing|Extracted PageMap|APPEND QUEUED|PAGE_LOADED_SUMMARY)" logs.txt | tail -n 100`
 5. Report exact line numbers and timestamps observed in `logs.txt`.
+
+## Output Format Rule (Mandatory)
+
+- Every bug or log analysis must clearly and intuitively explain **whether the expected end-to-end flow was followed, where it broke, and why**, contextualized inside the full conversational/system flow rather than only reporting an isolated bug + fix.
+- Keep the explanation **clear, intuitive, and concise** (never verbose or overly long).

@@ -13,7 +13,7 @@
 
 ## Signal Contract
 ### Engine (`AppUca`)
-- **Inputs**: `browser.detected`, `browser.online`, `browser.offline`, `runtime.installed`, `runtime.icon.clicked`, `communication.changed` (`browser.online`, `nhiko.setup.completed`).
+- **Inputs**: `browser.detected`, `browser.online`, `browser.offline`, `runtime.{installed,updated}`, `runtime.icon.clicked`, `communication.changed` (`browser.online`, `nhiko.setup.completed`).
 - **Outputs**: `browser.detect`, `runtime.open-page`, `communication.get`, `communication.set`.
 
 ### Pages (`PageAppUca`)
@@ -26,6 +26,6 @@
 
 ## Invariants
 - **Orquestador central en Pages**: `PageAppUca` es el único owner de `PagesAssistantUca`, `PageMedia`, idiomas soportados (`SUPPORTED_LANGUAGES`) y `buildStateMachine()` / `formatActionPrompt()`; `OnboardingUca`, `SetupUca` y `ExploreUca` son vistas desacopladas.
-- **Sincronización Half-Duplex y prueba de voz**: detiene `SpeechRecognition` durante `assistant.speaking` para evitar auto-escucha y valida la frase del Paso 3 antes de habilitar "Comenzar a explorar".
+- **Sincronización Half-Duplex, prueba de voz y ciclo de vida PiP**: detiene `SpeechRecognition` durante `assistant.speaking` para evitar auto-escucha, valida la frase del Paso 3 antes de habilitar "Comenzar a explorar", rastrea `isPipOpen` en `handleExplorePipOpened`/`handleExplorePipClosed` para suprimir el paso a escucha al finalizar la despedida `pip_cerrado`, y emite `assistant.listen` con `timestamp` en cada reapertura `pip_abierto` para garantizar el despertar de `Hearing`.
 - **Causalidad reactiva (`1 Handler = 1 Pulso`)**: mutaciones vía `this.updateDisposition(...)` y emisiones aisladas en decoradores (`@onDispositionChanged`, `@onDispositionEqual`, `@onDispositionPresent`); sin manipulación directa del DOM.
 - **Puente desacoplado**: estado de sesión y `nhiko.setup.completed` sincronizados exclusivamente vía `Communication` (`communication.set` / `@onStorageChanged`).

@@ -15,6 +15,7 @@ import {
   SignalType,
   STT_WATCHDOG_COOLDOWN_MS,
   STT_WATCHDOG_MIN_UTTERANCE_MS,
+  STT_WATCHDOG_POST_END_GRACE_MS,
   STT_WATCHDOG_SPEECH_MS,
 } from '../constants.mts';
 import {
@@ -424,9 +425,14 @@ export class OffscreenSemanticTurn extends Capability<SemanticTurnBody> {
     clearVadWatchdogTimer(rt);
     const speechDurationMs = rt.vadSpeechStartedAt > 0 ? Date.now() - rt.vadSpeechStartedAt : 0;
     if (speechDurationMs >= STT_WATCHDOG_MIN_UTTERANCE_MS) {
-      this.triggerWatchdogIfStale(rt, 'speech-ended-empty');
+      rt.vadWatchdogTimer = setTimeout(() => {
+        rt.vadWatchdogTimer = null;
+        this.triggerWatchdogIfStale(rt, 'speech-ended-empty');
+        rt.vadSpeechStartedAt = 0;
+      }, STT_WATCHDOG_POST_END_GRACE_MS);
+    } else {
+      rt.vadSpeechStartedAt = 0;
     }
-    rt.vadSpeechStartedAt = 0;
   }
 
   private handleVadBargeIn(signal: Signal): void {

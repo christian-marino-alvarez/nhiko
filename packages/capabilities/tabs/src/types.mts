@@ -17,6 +17,8 @@ import type {
   UngroupTab,
   CaptureVisibleTab,
   CapturedVisibleTabResult,
+  SearchTabPayload,
+  TabSearchedResult,
   TabRemovedResult,
   TabReloadedResult,
   TabNavigatedHistoryResult,
@@ -52,6 +54,7 @@ export const SignalType = {
   GROUP: 'tabs.group',
   UNGROUP: 'tabs.ungroup',
   CAPTURE_VISIBLE: 'tabs.capture-visible',
+  SEARCH: 'tabs.search',
 
   // Respuestas a comandos (outputs)
   CREATED: 'tabs.created',
@@ -70,6 +73,7 @@ export const SignalType = {
   GROUPED: 'tabs.grouped',
   UNGROUPED: 'tabs.ungrouped',
   CAPTURED_VISIBLE: 'tabs.captured-visible',
+  SEARCHED: 'tabs.searched',
   ERROR: 'tabs.error',
 
   // Eventos reactivos de chrome.tabs (listeners nativos hacia outputs)
@@ -104,6 +108,7 @@ export const DataType = {
   GROUP_PAYLOAD: 'tabs.group.payload',
   UNGROUP_PAYLOAD: 'tabs.ungroup.payload',
   CAPTURE_VISIBLE_PAYLOAD: 'tabs.capture-visible.payload',
+  SEARCH_PAYLOAD: 'tabs.search.payload',
 
   // Resultados de comandos
   CREATED_RESULT: 'tabs.created.result',
@@ -122,6 +127,7 @@ export const DataType = {
   GROUPED_RESULT: 'tabs.grouped.result',
   UNGROUPED_RESULT: 'tabs.ungrouped.result',
   CAPTURED_VISIBLE_RESULT: 'tabs.captured-visible.result',
+  SEARCHED_RESULT: 'tabs.searched.result',
   ERROR_RESULT: 'tabs.error.result',
 
   // Eventos nativos
@@ -159,6 +165,8 @@ export type {
   UngroupTab,
   CaptureVisibleTab,
   CapturedVisibleTabResult,
+  SearchTabPayload,
+  TabSearchedResult,
   TabRemovedResult,
   TabReloadedResult,
   TabNavigatedHistoryResult,

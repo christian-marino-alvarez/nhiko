@@ -167,11 +167,14 @@ const hasAppOffscreen = existsSync(app.offscreen);
 const hasOffscreen = hasAppOffscreen || hasOffscreenReasons;
 const hasSidePanel = existsSync(app.sidepanel);
 
+const extensionKey = getEnv('NHIKO_EXTENSION_KEY').trim();
+
 const manifest = {
   manifest_version: 3,
 
   name: 'Nhiko',
   version: pkg.version ?? '1.0.0',
+  ...(extensionKey ? { key: extensionKey } : {}),
 
   description:
     pkg.description ??
@@ -181,6 +184,7 @@ const manifest = {
     'storage',
     'unlimitedStorage',
     'tabs',
+    'search',
     'scripting',
     ...(hasSidePanel ? ['sidePanel'] : []),
     ...(hasOffscreen ? ['offscreen'] : []),
@@ -374,14 +378,21 @@ async function assets() {
     const required = [
       'piper_phonemize.wasm',
       'piper_phonemize.data',
-      'nhiko-medium.onnx',
-      'nhiko-medium.onnx.json',
+      'nhiko-r.onnx',
+      'nhiko.onnx-r.json',
     ];
     const missing = required.filter((file) => !existsSync(join(piperAssetsSrc, file)));
     if (missing.length > 0) {
       console.warn(`[build] ⚠️ Faltan recursos de Piper en ${piperAssetsSrc}: ${missing.join(', ')}`);
     }
-    await cp(piperAssetsSrc, join(outdir, 'vendor/piper'), { recursive: true });
+    const piperOutDir = join(outdir, 'vendor/piper');
+    await mkdir(piperOutDir, { recursive: true });
+    for (const file of required) {
+      const srcFile = join(piperAssetsSrc, file);
+      if (existsSync(srcFile)) {
+        await cp(srcFile, join(piperOutDir, file));
+      }
+    }
   }
 
   // Copiar modelo neuronal local Silero VAD v5 ONNX a dist/vendor/vad/

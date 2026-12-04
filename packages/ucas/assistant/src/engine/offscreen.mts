@@ -56,13 +56,12 @@ import { OffscreenBrainUca } from '@nhiko/uca-brain/engine/offscreen';
 import type {
   BrainCompletedResult,
   BrainFailedResult,
+  BrainSyncUpdatedResult,
 } from '@nhiko/uca-brain/types';
-import { formatNavigationUpdateForAssistant } from '@nhiko/uca-navigation/helpers';
 import type {
   NavigationPageChangedResult,
   NavigationSessionData,
   NavigationSessionUpdatedResult,
-  NavigationSyncUpdatedResult,
 } from '@nhiko/uca-navigation/types';
 import { SignalType as VoiceSignalType } from '@nhiko/uca-voice/constants';
 import { OffscreenVoiceUca } from '@nhiko/uca-voice/engine/offscreen';
@@ -71,6 +70,7 @@ import {
   BARGE_IN_INTERRUPTION_DIRECTIVE,
   DataType,
   DEFAULT_LANGUAGE,
+  PIP_CLOSE_FAREWELL_SPEECH_BY_LANGUAGE,
   PIP_OPEN_TRANSITION_SPEECH,
   SignalType,
   USER_DATA_SNAPSHOT_EVENT,
@@ -79,6 +79,7 @@ import {
 import {
   ASSISTANT_SETUP_RESPONSE_JSON_SCHEMA,
   ASSISTANT_TURN_RESPONSE_JSON_SCHEMA,
+  formatNavigationUpdateForAssistant,
   resolveContextualSystemInstruction,
 } from '../helpers.mjs';
 import { assistantSpeakPayloadSchema } from '../schema.mjs';
@@ -515,8 +516,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const merged: Record<string, unknown> = { ...(prev ?? {}) };
     const entries = next && typeof next === 'object' && !Array.isArray(next) ? Object.entries(next) : [];
     for (const [key, value] of entries) {
-      const isEmptyArray = Array.isArray(value) && value.length === 0;
-      if (value !== undefined && value !== null && value !== '' && !isEmptyArray) {
+      if (value !== undefined && value !== null && value !== '') {
         merged[key] = value;
       }
     }
@@ -871,16 +871,28 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     };
   }
 
-  private buildPipClosedThinkPatch(
-    promptText: string,
-    lang: string,
-    priorSpoken?: string,
-  ): Partial<AssistantBody> {
+  private resolvePipCloseFarewellSpeech(lang?: string): string {
+    const langKey = (lang ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE)
+      .split('-')[0]
+      ?.toLowerCase();
+    return (
+      (langKey ? PIP_CLOSE_FAREWELL_SPEECH_BY_LANGUAGE[langKey] : undefined) ??
+      PIP_CLOSE_FAREWELL_SPEECH_BY_LANGUAGE.es
+    );
+  }
+
+  private buildPipClosedThinkPatch(lang: string): Partial<AssistantBody> {
+    const farewellSpeech = this.resolvePipCloseFarewellSpeech(lang);
     return {
       isExploring: false,
       isPipClosed: true,
-      status: 'preparing',
+      interrupted: false,
+      isUserSpeaking: false,
+      status: 'speaking',
       activeExpectIntent: false,
+      speechText: farewellSpeech,
+      lastAssistantSpeech: farewellSpeech,
+      speakRequestId: (this.body?.speakRequestId ?? 0) + 1,
       systemInstruction: this.resolveSystemInstruction(lang, false, Boolean(this.body?.hasIntroduced)),
       initialPrompts: this.resolveInitialPrompts(lang),
       configuredPolicy: LlmRoutingPolicy.LOCAL_FIRST,
@@ -900,10 +912,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       pendingQuotaRotationOverflow: false,
       sessionRotationResetId: (this.body?.sessionRotationResetId ?? 0) + 1,
       pendingPriorSpokenText: undefined,
-      pendingThinkAfterSession: {
-        prompt: promptText,
-        ...(priorSpoken ? { priorSpoken } : {}),
-      },
+      pendingThinkAfterSession: null,
     };
   }
 
@@ -936,7 +945,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       isPipOpenedPrompt && !this.body?.isExploring
         ? this.buildPipOpenedExplorePatch(lang)
         : isPipClosedPrompt
-          ? this.buildPipClosedThinkPatch(promptText, lang, priorSpoken)
+          ? this.buildPipClosedThinkPatch(lang)
           : this.buildDiscreteThinkPatch(promptText, priorSpoken);
 
     this.updateDisposition(patch);
@@ -951,7 +960,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     this.handleStorageThink(signal as Signal<AssistantThinkPayload>);
     this.handleStorageSpeak(signal as Signal<AssistantSpeakPayload>);
     this.handleStorageUserDataSnapshot(signal);
-    this.handleStorageInteractionPageMap(signal);
   }
 
   @onStorageChanged(SignalType.CHECK_SUITABILITY)
@@ -986,12 +994,14 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   @onStorageChanged<AssistantListenPayload>(SignalType.LISTEN)
   private handleStorageListen(signal: Signal<AssistantListenPayload>): void {
-    const listenPatch = this.buildListenDispositionPatch(signal.value);
-    this.updateDisposition({
-      ...listenPatch,
-      hasIntroduced: true,
-      hearingStartRequestId: (this.body?.hearingStartRequestId ?? 0) + 1,
-    });
+    if (!this.body?.isPipClosed) {
+      const listenPatch = this.buildListenDispositionPatch(signal.value);
+      this.updateDisposition({
+        ...listenPatch,
+        hasIntroduced: true,
+        hearingStartRequestId: (this.body?.hearingStartRequestId ?? 0) + 1,
+      });
+    }
   }
 
   @onStorageChanged<AssistantThinkPayload>(SignalType.THINK)
@@ -1038,30 +1048,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
         ...(hasSavedRequirements && req
           ? { requirements: this.mergeDefinedRequirements(this.body?.requirements, req) }
           : {}),
-      });
-    }
-  }
-
-  @onStorageChanged('interaction.page.map')
-  private handleStorageInteractionPageMap(signal: Signal): void {
-    const raw = signal?.value as
-      | {
-          url?: string;
-          title?: string;
-        }
-      | undefined;
-    const title = raw && typeof raw === 'object' && raw.url ? (raw.title ?? '').trim() : '';
-    if (
-      title &&
-      this.body?.isExploring &&
-      !this.body?.isPipClosed &&
-      title !== this.body?.activePageTitle
-    ) {
-      this.updateDisposition({
-        activePageTitle: title,
-        assistantSession: this.resolveUpdatedAssistantSession({
-          activeContext: { pageTitle: title },
-        }),
       });
     }
   }
@@ -1222,36 +1208,31 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   private buildPostSpeechBrainQueuePatch(
     queuedBrainItems: PendingBrainReactionItem[],
     shouldClearStaleNavSync: boolean,
-  ): { status: 'speaking' | 'thinking'; patch: Partial<AssistantBody> } {
+  ): { status: 'thinking'; patch: Partial<AssistantBody> } {
     const clearNavPatch = shouldClearStaleNavSync
       ? this.buildClearNavSyncPatch('drained-with-brain-queue')
       : {};
-    const directSpeech = this.resolveDirectSpokenQueueText(queuedBrainItems);
-    return directSpeech
-      ? {
-          status: 'speaking',
-          patch: this.buildDirectSpokenBrainPatch(queuedBrainItems, directSpeech, clearNavPatch),
-        }
-      : {
-          status: 'thinking',
-          patch: {
-            pendingBrainQueue: [],
-            ...clearNavPatch,
-            activeExpectIntent: false,
-            thoughtPrompt: this.buildQueuedBrainReactionPrompt(queuedBrainItems, true),
-            thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
-          },
-        };
+    const thoughtPrompt = this.buildQueuedBrainReactionPrompt(queuedBrainItems, true);
+    return {
+      status: 'thinking',
+      patch: {
+        pendingBrainQueue: [],
+        ...clearNavPatch,
+        activeExpectIntent: false,
+        thoughtPrompt,
+        thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+      },
+    };
   }
 
   private buildPostSpeechContinuationPatch(canDrainPostSpeech: boolean): {
-    status: 'speaking' | 'thinking' | 'listening';
+    status: 'speaking' | 'thinking' | 'listening' | 'waiting';
     patch: Partial<AssistantBody>;
   } {
     const queuedBrainItems = this.body?.pendingBrainQueue ?? [];
     const pendingRotation = this.body?.pendingQuotaRotation;
     return !canDrainPostSpeech
-      ? { status: 'listening', patch: {} }
+      ? { status: this.body?.isPipClosed ? 'waiting' : 'listening', patch: {} }
       : queuedBrainItems.length > 0
         ? this.buildPostSpeechBrainQueuePatch(
             queuedBrainItems,
@@ -1425,48 +1406,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     }
   }
 
-  private resolveSaveRequirementsPatch(
-    completed: BrainCompletedResult,
-    nextPendingCount: number,
-  ): Partial<AssistantBody> {
-    const resultData = completed.result?.data as
-      | { requirements?: Record<string, unknown> }
-      | undefined;
-    const savedRequirements =
-      resultData?.requirements ??
-      (completed.result?.requirements as Record<string, unknown> | undefined) ??
-      completed.args;
-    const prevRequirementsSaved = this.buildRequirementsSavedContext(this.body?.requirements);
-    const mergedRequirements = this.mergeDefinedRequirements(
-      this.body?.requirements,
-      savedRequirements,
-    );
-    const requirementsSaved = this.buildRequirementsSavedContext(mergedRequirements);
-    const didRequirementsChange =
-      JSON.stringify(prevRequirementsSaved) !== JSON.stringify(requirementsSaved);
-    const shouldAppendSavedDelta =
-      didRequirementsChange &&
-      !this.body?.interrupted &&
-      Boolean(this.body?.isExploring);
-
-    return {
-      brainPendingCount: nextPendingCount,
-      requirements: mergedRequirements,
-      hasSavedUserData: true,
-      ...(shouldAppendSavedDelta
-        ? {
-            pendingAppendPayload: {
-              content: `<requirements_updated>\n${JSON.stringify({
-                requirementsSaved,
-              })}\n</requirements_updated>`,
-              role: 'user' as const,
-            },
-            appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
-          }
-        : {}),
-    };
-  }
-
   private isAssistantBusy(): boolean {
     return this.body?.status === 'speaking' || this.body?.status === 'thinking';
   }
@@ -1489,66 +1428,46 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       .join('\n##\n');
   }
 
-  private resolveDirectSpokenQueueText(items: PendingBrainReactionItem[]): string {
-    const canSpeakDirectly =
-      items.length > 0 && items.every((entry) => Boolean(entry.spokenSummary?.trim()));
-    return canSpeakDirectly
-      ? items
-          .map((entry) => entry.spokenSummary?.trim() ?? '')
-          .filter((text) => text.length > 0)
-          .join(' ')
-      : '';
-  }
+  private resolveQueuedBrainDirective(params: {
+    variant: 'error' | 'user_scroll' | 'assisted_scroll' | 'page_load' | 'tool';
+    hasToolOrSaved: boolean;
+    isPostSpeechContinuation: boolean;
+  }): string {
+    const groundRule =
+      'Use ONLY concrete findings stated in [PAGE_LOADED_SUMMARY], [TOOL_EXECUTION_SUCCESS], or [SAVED_USER_DATA] (never invent prices, listings, or details), never repeat options or descriptions already stated in recent history, and follow ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits.';
+    let directive: string;
 
-  private buildDirectSpokenBrainPatch(
-    items: PendingBrainReactionItem[],
-    spokenText: string,
-    extraPatch: Partial<AssistantBody> = {},
-  ): Partial<AssistantBody> {
-    const factsBlocks = this.formatQueuedBrainContent(items);
-    const appendContent = factsBlocks
-      ? `${factsBlocks}\n[ASSISTANT_PRESENTED]: ${spokenText}`
-      : `[ASSISTANT_PRESENTED]: ${spokenText}`;
-    const latestPageTitle = [...items]
-      .reverse()
-      .find((entry) => Boolean(entry.pageTitle))?.pageTitle;
-    const latestPageItem = [...items]
-      .reverse()
-      .find(
-        (entry) =>
-          entry.kind === 'page_loaded_summary' ||
-          entry.kind === 'tool_result' ||
-          entry.kind === 'reasoning_analysis',
-      );
-    const latestPageFacts = latestPageItem?.content?.trim();
-    const recordedTurnPatch = this.buildRecordedTurnPatch('assistant', spokenText, {
-      activeContext: {
-        ...(latestPageTitle ? { pageTitle: latestPageTitle } : {}),
-        ...(latestPageFacts ? { pageFacts: latestPageFacts.slice(0, 480) } : {}),
-        openQuestion: spokenText.includes('?') ? spokenText : '',
-      },
-    });
+    switch (params.variant) {
+      case 'error':
+        directive =
+          'Explain naturally in ONE short spoken sentence that the requested action could not be completed based on [TOOL_EXECUTION_ERROR] (zero technical jargon, API names, or raw error codes) and offer one brief concrete alternative, following ASSISTANT_RULES.language and ASSISTANT_RULES.style.';
+        break;
+      case 'user_scroll':
+        directive = `The user just scrolled the page: acknowledge naturally and share ONLY the newly visible concrete findings in 1 to 2 crisp spoken sentences without repeating already discussed options. ${groundRule}`;
+        break;
+      case 'assisted_scroll':
+        directive = `Continue naturally from what you just said after scrolling: share ONLY the newly visible concrete findings in 1 to 2 crisp spoken sentences without repeating what was already mentioned. ${groundRule}`;
+        break;
+      case 'page_load': {
+        const lead = params.isPostSpeechContinuation
+          ? 'Connect smoothly from what you just said without repeating it or mentioning browser loading'
+          : 'React casually to what is now on screen without browser-loading jargon';
+        const extraTag = params.hasToolOrSaved
+          ? ' and [TOOL_EXECUTION_SUCCESS]/[SAVED_USER_DATA]'
+          : '';
+        directive = `${lead}; summarize ONLY new concrete findings from [PAGE_LOADED_SUMMARY]${extraTag} relevant to the user latest turn in 1 to 2 crisp spoken sentences, ending with one brief tailored question if helpful. ${groundRule}`;
+        break;
+      }
+      case 'tool': {
+        const lead = params.isPostSpeechContinuation
+          ? 'Connect smoothly from what you just said without repeating it'
+          : 'Respond directly to the user';
+        directive = `${lead}; share ONLY new concrete findings from [TOOL_EXECUTION_SUCCESS] or [SAVED_USER_DATA] in 1 to 2 crisp spoken sentences. ${groundRule}`;
+        break;
+      }
+    }
 
-    console.info(`[OffscreenAssistant] 🗣️ direct brain speech:\n${spokenText}`);
-
-    return {
-      ...extraPatch,
-      ...recordedTurnPatch,
-      ...(latestPageTitle ? { activePageTitle: latestPageTitle } : {}),
-      pendingBrainQueue: [],
-      pendingBargeInAppendContent: null,
-      status: 'speaking',
-      activeExpectIntent: false,
-      speechText: spokenText,
-      lastAssistantSpeech: spokenText,
-      lastAssistantQuestion: spokenText.includes('?') ? spokenText : undefined,
-      pendingAppendPayload: {
-        content: appendContent,
-        role: 'user' as const,
-      },
-      appendRequestId: (this.body?.appendRequestId ?? 0) + 1,
-      speakRequestId: (this.body?.speakRequestId ?? 0) + 1,
-    };
+    return directive;
   }
 
   private buildQueuedBrainReactionPrompt(
@@ -1558,27 +1477,29 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     const blocks = this.formatQueuedBrainContent(items);
     const hasPageSummary = items.some((entry) => entry.kind === 'page_loaded_summary');
     const hasToolOrSaved = items.some((entry) => entry.kind !== 'page_loaded_summary');
-    const hasToolError = items.some((entry) => entry.content.startsWith('[TOOL_EXECUTION_ERROR]'));
+    const hasToolError = items.some(
+      (entry) => entry.source === 'error' || entry.content.startsWith('[TOOL_EXECUTION_ERROR]'),
+    );
+    const hasUserScroll = items.some((entry) => entry.source === 'user_scroll');
+    const hasAssistedScroll = items.some((entry) => entry.source === 'assisted_visual');
     const latestPageTitle = [...items]
       .reverse()
       .find((entry) => Boolean(entry.pageTitle))?.pageTitle;
-    let directive: string;
-
-    if (hasToolError && !hasPageSummary) {
-      directive =
-        'Explain naturally in ONE short spoken sentence that the requested action could not be completed based on [TOOL_EXECUTION_ERROR] (zero technical jargon, API names, or raw error codes) and offer one brief concrete alternative, following ASSISTANT_RULES.language and ASSISTANT_RULES.style.';
-    } else if (isPostSpeechContinuation) {
-      directive =
-        hasPageSummary && hasToolOrSaved
-          ? 'Connect casually from what you just said without repeating it, apologizing, or mentioning browser loading; share ONLY the concrete stated findings from [PAGE_LOADED_SUMMARY], [TOOL_EXECUTION_SUCCESS], and [SAVED_USER_DATA] in 2 to 3 crisp spoken sentences following ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits (omit missing figures, zero placeholders or brackets), ending with one very short concrete question.'
-          : hasPageSummary
-            ? 'Connect casually from what you just said without repeating it, apologizing, or mentioning browser loading; share ONLY the concrete stated findings from [PAGE_LOADED_SUMMARY] in 2 to 3 crisp spoken sentences following ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits (omit missing figures, zero placeholders or brackets), ending with one very short concrete question.'
-            : 'Connect casually from what you just said without repeating it or apologizing; share ONLY the concrete stated findings from [TOOL_EXECUTION_SUCCESS] or [SAVED_USER_DATA] in 1 to 2 crisp spoken sentences following ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits (omit missing figures, zero placeholders or brackets).';
-    } else {
-      directive = hasPageSummary
-        ? 'React casually to what is on screen without browser-loading jargon; share ONLY the concrete stated findings from [PAGE_LOADED_SUMMARY] in 2 to 3 crisp spoken sentences following ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits (omit missing figures, zero placeholders or brackets), ending with one very short concrete question.'
-        : 'Share ONLY the concrete stated findings from [TOOL_EXECUTION_SUCCESS] or [SAVED_USER_DATA] directly in 1 to 2 crisp spoken sentences following ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits (omit missing figures, zero placeholders or brackets).';
-    }
+    const variant =
+      hasToolError && !hasPageSummary
+        ? 'error'
+        : hasUserScroll
+          ? 'user_scroll'
+          : hasAssistedScroll
+            ? 'assisted_scroll'
+            : hasPageSummary
+              ? 'page_load'
+              : 'tool';
+    const directive = this.resolveQueuedBrainDirective({
+      variant,
+      hasToolOrSaved,
+      isPostSpeechContinuation,
+    });
 
     return this.buildContextPrefixedPrompt(
       `${blocks}\n##\n<directive>\n${directive}\n</directive>`,
@@ -1615,61 +1536,20 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       };
     } else {
       const nextQueue = this.enqueueBrainReaction(params.item);
-      const directSpeech = this.resolveDirectSpokenQueueText(nextQueue);
-      patch = directSpeech
-        ? {
-            ...base,
-            ...nonSpeaking,
-            ...this.buildDirectSpokenBrainPatch(nextQueue, directSpeech),
-          }
-        : {
-            ...base,
-            ...nonDirect,
-            ...nonSpeaking,
-            pendingBrainQueue: [],
-            status: 'thinking',
-            activeExpectIntent: false,
-            thoughtPrompt: this.buildQueuedBrainReactionPrompt(nextQueue, false),
-            thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
-          };
+      const thoughtPrompt = this.buildQueuedBrainReactionPrompt(nextQueue, false);
+      patch = {
+        ...base,
+        ...nonDirect,
+        ...nonSpeaking,
+        pendingBrainQueue: [],
+        status: 'thinking',
+        activeExpectIntent: false,
+        thoughtPrompt,
+        thinkRequestId: (this.body?.thinkRequestId ?? 0) + 1,
+      };
     }
 
     return patch;
-  }
-
-  private resolveGetRequirementsPatch(
-    completed: BrainCompletedResult,
-    nextPendingCount: number,
-    isBusy: boolean,
-    isUserSpeaking: boolean,
-  ): Partial<AssistantBody> {
-    const summaryText = completed.summary?.trim() ?? '';
-    const spokenSummary = completed.spokenSummary?.trim() ?? '';
-    const resultData = completed.result?.data as
-      | { requirements?: Record<string, unknown> }
-      | undefined;
-    const retrievedRequirements =
-      resultData?.requirements ??
-      (completed.result?.requirements as Record<string, unknown> | undefined);
-    const mergedRequirements = retrievedRequirements
-      ? this.mergeDefinedRequirements(this.body?.requirements, retrievedRequirements)
-      : this.body?.requirements;
-
-    return this.buildBrainReactionDeliveryPatch({
-      item: {
-        kind: 'saved_user_data',
-        content: `[SAVED_USER_DATA]:\n${summaryText || spokenSummary}`,
-        ...(spokenSummary ? { spokenSummary } : {}),
-        timestamp: Date.now(),
-      },
-      appendOnly: isUserSpeaking,
-      isBusy,
-      basePatch: {
-        brainPendingCount: nextPendingCount,
-        ...(mergedRequirements ? { requirements: mergedRequirements } : {}),
-        hasSavedUserData: true,
-      },
-    });
   }
 
   private resolveGenericBrainPatch(
@@ -1690,7 +1570,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       ...(isNavAction ? { hasNavigated: true } : {}),
     };
     const pageFactsSessionPatch: Partial<AssistantBody> =
-      (completed.tool === 'page_read_text' || completed.tool === 'capture_screen') && summary
+      isReadAnalysis && summary
         ? {
             assistantSession: this.resolveUpdatedAssistantSession({
               activeContext: {
@@ -1700,13 +1580,23 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
             }),
           }
         : {};
+    const isVisualSummary = completed.visualSource === 'assisted_visual' && isReadAnalysis;
+    const itemKind = isReasoning
+      ? 'reasoning_analysis'
+      : isVisualSummary
+        ? 'page_loaded_summary'
+        : 'tool_result';
+    const itemContent = isVisualSummary
+      ? `[PAGE_LOADED_SUMMARY]\nSource: assisted_scroll\nFacts: ${summary || spokenSummary}`
+      : content || `[TOOL_EXECUTION_SUCCESS]:\n${spokenSummary}`;
 
     return !content && !spokenSummary
       ? basePatch
       : this.buildBrainReactionDeliveryPatch({
           item: {
-            kind: isReasoning ? 'reasoning_analysis' : 'tool_result',
-            content: content || `[TOOL_EXECUTION_SUCCESS]:\n${spokenSummary}`,
+            kind: itemKind,
+            ...(isVisualSummary ? { source: 'assisted_visual' as const } : {}),
+            content: itemContent,
             ...(spokenSummary ? { spokenSummary } : {}),
             timestamp: Date.now(),
           },
@@ -1738,8 +1628,15 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
           .slice(0, 8)
       : [];
 
+    const sourceTag =
+      completed.visualSource === 'user_scroll'
+        ? 'user_scroll'
+        : completed.visualSource === 'assisted_visual'
+          ? 'assisted_scroll'
+          : '';
     const lines = [
       '[PAGE_LOADED_SUMMARY]',
+      ...(sourceTag ? [`Source: ${sourceTag}`] : []),
       ...(pageTitle ? [`Page: ${pageTitle}`] : []),
       `Facts: ${facts || spokenSummary}`,
       ...(pageFilters.length > 0 ? [`Filters: ${pageFilters.join(', ')}`] : []),
@@ -1771,6 +1668,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       patch = this.buildBrainReactionDeliveryPatch({
         item: {
           kind: 'page_loaded_summary',
+          source: completed.visualSource ?? 'page_load',
           content: summaryBlock,
           ...(spokenSummary ? { spokenSummary } : {}),
           ...(pageTitle ? { pageTitle } : {}),
@@ -1806,17 +1704,10 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
   ): Partial<AssistantBody> {
     const isBusy = this.isAssistantBusy();
     const isUserSpeaking = Boolean(this.body?.isUserSpeaking);
-    const isGetRequirements =
-      completed.tool === 'get_requirements' &&
-      Boolean(completed.summary?.trim() || completed.spokenSummary?.trim());
 
     return completed.result?.skipped
       ? { brainPendingCount: nextPendingCount }
-      : completed.tool === 'save_requirements'
-        ? this.resolveSaveRequirementsPatch(completed, nextPendingCount)
-        : isGetRequirements
-          ? this.resolveGetRequirementsPatch(completed, nextPendingCount, isBusy, isUserSpeaking)
-          : this.resolveGenericBrainPatch(completed, nextPendingCount, isBusy, isUserSpeaking);
+      : this.resolveGenericBrainPatch(completed, nextPendingCount, isBusy, isUserSpeaking);
   }
 
   private handleBrainCompleted(signal: Signal): void {
@@ -1839,9 +1730,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     return (
       Boolean(this.body?.isUserSpeaking) ||
       failed.purpose === BRAIN_EVALUATE_TURN_PURPOSE ||
-      failed.purpose === BRAIN_PAGE_LOAD_SUMMARY_PURPOSE ||
-      failed.purpose === 'save_requirements' ||
-      failed.tool === 'save_requirements'
+      failed.purpose === BRAIN_PAGE_LOAD_SUMMARY_PURPOSE
     );
   }
 
@@ -1860,6 +1749,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     return this.buildBrainReactionDeliveryPatch({
       item: {
         kind: 'tool_result',
+        source: 'error',
         content: errorContent,
         timestamp: Date.now(),
       },
@@ -1955,7 +1845,6 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       const contextBlock = formatNavigationUpdateForAssistant({
         source: event.source,
         title: event.title,
-        query: event.query,
         context: event.context,
         summary: event.summary,
       });
@@ -1976,27 +1865,16 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       const isExploringActive = Boolean(this.body?.isExploring && !this.body?.isPipClosed);
       const clearedTab = updated.session.currentTabId === null;
       const shouldClearPageTitle = isExploringActive && clearedTab;
-      const allowHydratedPendingFlag = Boolean(
-        isExploringActive && updated.sync?.pendingAssistantInference,
-      );
 
       this.updateDisposition({
         navigationSession: updated.session,
         ...(shouldClearPageTitle ? { activePageTitle: undefined } : {}),
-        ...(updated.reason === 'hydrated'
-          ? {
-              pendingNavigationInference: allowHydratedPendingFlag,
-              pendingNavigationSyncReason: allowHydratedPendingFlag
-                ? (updated.sync?.reason ?? 'hydrated')
-                : null,
-            }
-          : {}),
       });
     }
   }
 
   private handleBrainSyncUpdated(signal: Signal): void {
-    const updated = signal?.value as NavigationSyncUpdatedResult | undefined;
+    const updated = signal?.value as BrainSyncUpdatedResult | undefined;
     const activeFlag = Boolean(
       updated?.sync &&
         this.body?.isExploring &&
@@ -2149,6 +2027,9 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
       (this.body?.status === 'speaking' ||
         this.body?.status === 'listening' ||
         this.body?.status === 'thinking');
+    const isSpeakingFarewell = Boolean(
+      this.body?.isPipClosed && this.body?.status === 'speaking',
+    );
     const shouldInjectSummary =
       Boolean(this.body?.isExploring) &&
       Boolean(this.body?.sessionSummary) &&
@@ -2163,7 +2044,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
             pendingThinkAfterSession: null,
             ...this.buildDiscreteThinkPatch(deferredThink.prompt, deferredThink.priorSpoken),
           }
-        : isConversationalActive
+        : isConversationalActive || isSpeakingFarewell
           ? {}
           : { status: 'ready', ...this.resolveVoiceSetupPatch() }),
       sessionRequested: false,
@@ -2257,10 +2138,12 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   @onDispositionEqual('status', 'speaking')
   private onOffscreenStatusSpeaking(): void {
-    this.pulse(HearingSignalType.FEED_SPOKEN, {
-      isSpeaking: true,
-      ...(this.body?.speechText ? { text: this.body.speechText } : {}),
-    });
+    if (!this.body?.isPipClosed) {
+      this.pulse(HearingSignalType.FEED_SPOKEN, {
+        isSpeaking: true,
+        ...(this.body?.speechText ? { text: this.body.speechText } : {}),
+      });
+    }
   }
 
   @onDispositionEqual('status', 'listening')
@@ -2280,7 +2163,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   @onDispositionChanged<number>('speakingTimestamp')
   private onOffscreenSpeakingNotifyHearing(timestamp?: number): void {
-    if (timestamp) {
+    if (timestamp && !this.body?.isPipClosed) {
       this.pulse(HearingSignalType.FEED_SPOKEN, {
         isSpeaking: true,
         ...(this.body?.speechText ? { text: this.body.speechText } : {}),
@@ -2335,6 +2218,11 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
     });
   }
 
+  @onDispositionEqual('isPipClosed', true)
+  private onPipClosedStopHearing(): void {
+    this.pulse(HearingSignalType.STOP, {});
+  }
+
   @onDispositionChanged<string>('lastVoiceError')
   private onOffscreenVoiceErrorChanged(error: string): void {
     this.pulse(CommunicationSignalType.SET, {
@@ -2345,9 +2233,11 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   @onDispositionChanged<string>('lastVoiceError')
   private onOffscreenVoiceErrorResumeHearing(): void {
-    this.pulse(HearingSignalType.FEED_SPOKEN, {
-      isSpeaking: false,
-    });
+    if (!this.body?.isPipClosed) {
+      this.pulse(HearingSignalType.FEED_SPOKEN, {
+        isSpeaking: false,
+      });
+    }
   }
 
   @onDispositionChanged<number>('speakRequestId')
@@ -2433,7 +2323,7 @@ export class OffscreenAssistantUca extends BaseAssistantUca {
 
   @onDispositionChanged<number>('llmStreamedId')
   private onLlmStreamedToHearingFeed(streamedId?: number): void {
-    if (streamedId && this.body?.pendingHearingFeedStream) {
+    if (streamedId && this.body?.pendingHearingFeedStream && !this.body?.isPipClosed) {
       this.pulse(HearingSignalType.FEED_STREAM, {
         stream: this.body.pendingHearingFeedStream,
       });

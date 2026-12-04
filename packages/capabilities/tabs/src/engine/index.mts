@@ -45,6 +45,7 @@ import {
   groupTabSchema,
   ungroupTabSchema,
   captureVisibleTabSchema,
+  searchTabSchema,
   tabSchema,
   tabRemovedResultSchema,
   tabReloadedResultSchema,
@@ -53,6 +54,7 @@ import {
   tabGroupedResultSchema,
   tabUngroupedResultSchema,
   capturedVisibleTabResultSchema,
+  tabSearchedResultSchema,
   tabsErrorSchema,
   tabOnUpdatedEventSchema,
   tabOnMovedEventSchema,
@@ -115,6 +117,7 @@ export class EngineTabs extends Tabs {
       SignalType.GROUP,
       SignalType.UNGROUP,
       SignalType.CAPTURE_VISIBLE,
+      SignalType.SEARCH,
     ],
     inputs: [
       {
@@ -229,6 +232,13 @@ export class EngineTabs extends Tabs {
         description: 'Capturar área visible de pestaña activa (chrome.tabs.captureVisibleTab)',
         handler: EngineTabs.prototype.handleCaptureVisible,
       },
+      {
+        signal: SignalType.SEARCH,
+        type: DataType.SEARCH_PAYLOAD,
+        schema: searchTabSchema,
+        description: 'Ejecutar búsqueda con el buscador por defecto del navegador (chrome.search.query)',
+        handler: EngineTabs.prototype.handleSearch,
+      },
     ],
     outputs: [
       {
@@ -324,6 +334,12 @@ export class EngineTabs extends Tabs {
         type: DataType.CAPTURED_VISIBLE_RESULT,
         schema: capturedVisibleTabResultSchema,
         description: 'Captura visual en data URL de pestaña visible',
+      },
+      {
+        signal: SignalType.SEARCHED,
+        type: DataType.SEARCHED_RESULT,
+        schema: tabSearchedResultSchema,
+        description: 'Confirmación de búsqueda en buscador por defecto',
       },
       {
         signal: SignalType.ERROR,
@@ -870,6 +886,30 @@ export class EngineTabs extends Tabs {
       });
     } catch (err) {
       this.pulseError('captureVisible', err, payload.tabId);
+    }
+  }
+
+  private async handleSearch(signal: Signal): Promise<void> {
+    const parsed = searchTabSchema.safeParse(signal.value);
+    if (parsed.success) {
+      try {
+        const api = extensionApi();
+        const { text, disposition, tabId } = parsed.data;
+        const resolvedDisposition = (disposition ?? 'NEW_TAB') as chrome.search.Disposition;
+        const queryInfo: chrome.search.QueryInfo = tabId
+          ? { text, tabId }
+          : { text, disposition: resolvedDisposition };
+        await api.search.query(queryInfo);
+        this.pulse(SignalType.SEARCHED, {
+          searched: true,
+          text,
+          ...(tabId ? { tabId } : { disposition: disposition ?? 'NEW_TAB' }),
+        });
+      } catch (err) {
+        this.pulseError('search', err, parsed.data.tabId);
+      }
+    } else {
+      this.pulseError('search', parsed.error);
     }
   }
 }

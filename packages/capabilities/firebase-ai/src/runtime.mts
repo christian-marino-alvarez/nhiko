@@ -441,6 +441,16 @@ function publishHybridRuntimeStatus(
   }
 }
 
+function readResponseTextSafe(response: { text?: () => string | undefined }): string {
+  let text = '';
+  try {
+    text = response.text?.() ?? '';
+  } catch {
+    text = '';
+  }
+  return text;
+}
+
 /**
  * Runs a single-turn Firebase AI generation supporting structured output, native tool calling,
  * tier-aware watchdog timeouts, and 1 automatic retry on transient stalls/errors.
@@ -461,9 +471,9 @@ export async function executeFirebaseInfer(
   state.activeAbortControllers.set(requestKey, callerController);
 
   const requestedMode = resolveInferenceMode(payload.mode, state.config.defaultMode);
+  const hasTools = Boolean(payload.tools && payload.tools.length > 0);
   const chosenModel =
-    payload.model ??
-    (payload.tools && payload.tools.length > 0 ? state.config.fastModel : state.config.defaultModel);
+    payload.model ?? (hasTools ? state.config.fastModel : state.config.defaultModel);
 
   try {
     const modelParams = buildGenerativeModelParams({
@@ -507,6 +517,15 @@ export async function executeFirebaseInfer(
           `Firebase AI infer timed out after ${inferTimeoutMs}ms (${chosenModel}, mode=${chosenMode})`,
         );
         callerController.signal.removeEventListener('abort', onCallerAbort);
+        const attemptCalls = generation.response.functionCalls?.() ?? [];
+        const attemptText = readResponseTextSafe(generation.response);
+        const attemptFinishReason = generation.response.candidates?.[0]?.finishReason;
+        if (hasTools && attemptCalls.length === 0 && attemptText.trim().length === 0) {
+          const reasonLabel = attemptFinishReason ?? 'unknown';
+          throw new Error(
+            `Empty tool-calling response from ${chosenModel} (finishReason=${reasonLabel})`,
+          );
+        }
         break;
       } catch (error) {
         callerController.signal.removeEventListener('abort', onCallerAbort);
@@ -540,12 +559,8 @@ export async function executeFirebaseInfer(
       args: (call.args ?? {}) as Record<string, unknown>,
     }));
 
-    let text = '';
-    try {
-      text = response.text() ?? '';
-    } catch {
-      text = '';
-    }
+    const text = readResponseTextSafe(response);
+    const finishReason = response.candidates?.[0]?.finishReason;
 
     const inferenceSource =
       response.inferenceSource === FirebaseAiInferenceSource.ON_DEVICE
@@ -571,6 +586,8 @@ export async function executeFirebaseInfer(
     const visionTag = payload.imageDataUrl
       ? `, vision: true (${Math.round(payload.imageDataUrl.length / 1024)} KB)`
       : '';
+    const finishTag =
+      finishReason && finishReason !== 'STOP' ? `, finishReason: ${finishReason}` : '';
     if (
       requestedMode === FirebaseAiInferenceMode.PREFER_IN_CLOUD &&
       inferenceSource === FirebaseAiInferenceSource.ON_DEVICE
@@ -580,7 +597,7 @@ export async function executeFirebaseInfer(
       );
     }
     console.info(
-      `[FirebaseAi] ${sourceBadge} infer completada (model: ${chosenModel}, mode: ${chosenMode}, source: ${inferenceSource ?? 'unknown'}${visionTag}, ms: ${Date.now() - startedAt}${usageSummary})`,
+      `[FirebaseAi] ${sourceBadge} infer completada (model: ${chosenModel}, mode: ${chosenMode}, source: ${inferenceSource ?? 'unknown'}${visionTag}${finishTag}, ms: ${Date.now() - startedAt}${usageSummary})`,
     );
 
     const inferred: FirebaseAiInferredResult = {

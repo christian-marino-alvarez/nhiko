@@ -575,7 +575,7 @@ export function isRetryableFirebaseError(error: unknown, isAbortedByCaller: bool
     const isTransientPattern =
       status === 429 ||
       (status >= 500 && status <= 504) ||
-      /\b(timed out|timeout|429|500|502|503|504|RESOURCE_EXHAUSTED|UNAVAILABLE|DEADLINE_EXCEEDED|INTERNAL|failed to fetch|networkerror|network|econnreset|socket|load failed)\b/i.test(
+      /\b(timed out|timeout|429|500|502|503|504|RESOURCE_EXHAUSTED|UNAVAILABLE|DEADLINE_EXCEEDED|INTERNAL|MALFORMED_FUNCTION_CALL|empty tool-calling|failed to fetch|networkerror|network|econnreset|socket|load failed)\b/i.test(
         combined,
       );
     retryable = !isFatalClientError && isTransientPattern;

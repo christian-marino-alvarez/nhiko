@@ -122,6 +122,7 @@ export interface PageBody {
   modelReady?: boolean;
   hasIntroduced?: boolean;
   isExploring?: boolean;
+  isPipOpen?: boolean;
   isSpeakingPipGreeting?: boolean;
   isRequestingMic?: boolean;
   isSuitabilityRequested?: boolean;
@@ -1079,12 +1080,17 @@ export class PageAppUca extends Uca<PageBody> {
   private resolveAssistantSpokenPatch(): Partial<PageBody> | null {
     const isExplore =
       this.body?.step === 'explore' || this.body?.step === 'ready' || Boolean(this.body?.isExploring);
+    const isPipClosed = this.body?.isPipOpen === false;
     const shouldResumeListen =
       this.body?.readySyncPhase === 'pending-listen' || Boolean(this.body?.isSpeakingPipGreeting);
-    const explorePatch: Partial<PageBody> | null = shouldResumeListen
-      ? { isSpeakingPipGreeting: false, readySyncPhase: 'listen' }
-      : null;
-    return isExplore ? explorePatch : this.buildSpokenSetupPhasePatch();
+    const explorePatch: Partial<PageBody> = {
+      ...(shouldResumeListen ? { isSpeakingPipGreeting: false, readySyncPhase: 'listen' } : {}),
+      lastExploreUpdate: {
+        statusText: 'Escuchando...',
+      },
+      exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
+    };
+    return isExplore && isPipClosed ? null : isExplore ? explorePatch : this.buildSpokenSetupPhasePatch();
   }
 
   private handleAssistantSpoken(_signal: Signal): void {
@@ -1320,7 +1326,9 @@ export class PageAppUca extends Uca<PageBody> {
   private handleExplorePipOpened(): void {
     console.log('[PageAppUca] 🪟 Document PiP abierto desde ExploreUca.');
     this.updateDisposition({
+      isPipOpen: true,
       isSpeakingPipGreeting: true,
+      readySyncPhase: 'pending-listen',
       pendingAssistantThink: 'pip_abierto',
       ...(this.body?.latestUserRequirements
         ? {
@@ -1337,6 +1345,9 @@ export class PageAppUca extends Uca<PageBody> {
   private handleExplorePipClosed(): void {
     console.log('[PageAppUca] 🪟 Document PiP cerrado desde ExploreUca.');
     this.updateDisposition({
+      isPipOpen: false,
+      isSpeakingPipGreeting: false,
+      readySyncPhase: 'render',
       pendingAssistantThink: 'pip_cerrado',
     });
   }
@@ -1562,7 +1573,7 @@ export class PageAppUca extends Uca<PageBody> {
         }
         case 'pip_cerrado': {
           contextDesc =
-            'Comenta con serenidad que la ventana flotante se ha cerrado e indica con naturalidad que pulse en "Volver a explorar" cuando desee reanudar.';
+            'Despídete con brevedad y cercanía confirmando que te quedas en pausa hasta que vuelva, e indica con naturalidad que pulse en "Explorar" cuando quiera reanudar.';
           thinkContext = { step: 'explore', event: 'pip_closed' };
           break;
         }
@@ -1655,6 +1666,7 @@ private onReadySyncListen(): void {
       language: 'es-ES',
       continuous: true,
       deviceId: this.body?.selectedDeviceId,
+      timestamp: Date.now(),
     },
   });
 }

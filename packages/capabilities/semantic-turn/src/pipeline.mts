@@ -293,6 +293,7 @@ export class TurnAccumulatorTransformer
   private isDiscarded = false;
   private isPhysicalSpeechActive = false;
   private physicalHoldStartedAt = 0;
+  private lastPhysicalSpeechEndedAt = 0;
   private deferredSealPending = false;
   private promotedWords: string[] = [];
 
@@ -339,9 +340,15 @@ export class TurnAccumulatorTransformer
   applyDebounceRecommendation(debounceMs: number): void {
     this.pendingDebounceMs = debounceMs;
     if (this.silenceTimer && this.silenceTimerStartTime > 0) {
-      const elapsed = Date.now() - this.silenceTimerStartTime;
+      const candidate = this.composeCandidate();
+      const isPureFiller = isPureHesitationFiller(candidate);
+      const anchorTime =
+        !this.isPhysicalSpeechActive && this.lastPhysicalSpeechEndedAt > 0 && !isPureFiller
+          ? Math.min(this.silenceTimerStartTime, this.lastPhysicalSpeechEndedAt)
+          : this.silenceTimerStartTime;
+      const elapsed = Date.now() - anchorTime;
       clearTimeout(this.silenceTimer);
-      this.silenceTimer = setTimeout(() => this.sealTurn(), Math.max(50, debounceMs - elapsed));
+      this.silenceTimer = setTimeout(() => this.sealTurn(), Math.max(150, debounceMs - elapsed));
     }
   }
 
@@ -351,6 +358,7 @@ export class TurnAccumulatorTransformer
     this.preview = '';
     this.lastFinalized = '';
     this.lastSealedAt = 0;
+    this.lastPhysicalSpeechEndedAt = 0;
     this.promotedWords = [];
     this.deferredSealPending = false;
   }
@@ -369,11 +377,13 @@ export class TurnAccumulatorTransformer
   setPhysicalSpeechActive(active: boolean): void {
     this.isPhysicalSpeechActive = active;
     if (active) {
+      this.lastPhysicalSpeechEndedAt = 0;
       if (this.physicalHoldStartedAt === 0) {
         this.physicalHoldStartedAt = Date.now();
       }
     } else {
       this.physicalHoldStartedAt = 0;
+      this.lastPhysicalSpeechEndedAt = Date.now();
       const candidate = this.composeCandidate();
       const words = splitWords(candidate);
       const isPureFiller = isPureHesitationFiller(candidate);
@@ -545,9 +555,14 @@ export class TurnAccumulatorTransformer
         : isAcousticFinal
           ? 850
           : 1800;
-    const debounceMs = isPureFiller
+    const priorSilenceMs =
+      !this.isPhysicalSpeechActive && this.lastPhysicalSpeechEndedAt > 0
+        ? Math.max(0, Date.now() - this.lastPhysicalSpeechEndedAt)
+        : 0;
+    const rawDebounceMs = isPureFiller
       ? Math.max(this.pendingDebounceMs ?? HESITATION_FILLER_HOLD_MS, HESITATION_FILLER_HOLD_MS)
       : (this.pendingDebounceMs ?? baseDebounce);
+    const debounceMs = isPureFiller ? rawDebounceMs : Math.max(250, rawDebounceMs - priorSilenceMs);
     this.silenceTimerStartTime = Date.now();
     this.silenceTimer = setTimeout(() => this.sealTurn(), debounceMs);
   }
@@ -600,6 +615,7 @@ export class TurnAccumulatorTransformer
         }
         this.silenceTimer = null;
         this.silenceTimerStartTime = 0;
+        this.lastPhysicalSpeechEndedAt = 0;
         this.pendingDebounceMs = null;
       }
     } else {
