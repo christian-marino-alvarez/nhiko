@@ -2189,10 +2189,8 @@ export class LlmUca extends Uca<LlmBody> {
 
   private resolveFirebaseModel(intent?: LlmIntentValue): string | undefined {
     const usesFastModel =
-      intent === LlmIntent.TOOLING ||
       intent === LlmIntent.FAST ||
-      intent === LlmIntent.CONVERSATIONAL ||
-      intent === LlmIntent.REASONING;
+      intent === LlmIntent.CONVERSATIONAL;
     const resolved =
       this.body?.model ??
       (usesFastModel

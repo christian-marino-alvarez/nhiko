@@ -327,7 +327,7 @@ export function resolveInferenceMode(
 
 /**
  * Clamps requested ThinkingLevel to levels supported by the target Gemini 3.x model
- * (non-lite models such as gemini-3.8-flash support LOW/MEDIUM/HIGH and reject MINIMAL with 400).
+ * (non-lite models such as gemini-3.5-flash support LOW/MEDIUM/HIGH and reject MINIMAL with 400).
  */
 export function resolveModelThinkingLevel(
   selectedModel: string,

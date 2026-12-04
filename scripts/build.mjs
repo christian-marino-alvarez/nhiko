@@ -77,7 +77,7 @@ const firebaseBuildConfig = hasFirebaseBuildConfig
         ? { tokenEndpoint: getEnv('NHIKO_FIREBASE_APP_CHECK_ENDPOINT') }
         : {}),
     },
-    defaultModel: getEnv('NHIKO_FIREBASE_MODEL') || 'gemini-3.8-flash',
+    defaultModel: getEnv('NHIKO_FIREBASE_MODEL') || 'gemini-3.5-flash',
     fastModel: getEnv('NHIKO_FIREBASE_FAST_MODEL') || 'gemini-3.5-flash-lite',
     defaultMode: [
       'prefer_on_device',
