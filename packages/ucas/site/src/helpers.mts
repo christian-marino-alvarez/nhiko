@@ -25,7 +25,14 @@ function resolveStoreUrl(): string {
     typeof __NHIKO_CHROME_STORE_URL__ === 'string'
       ? __NHIKO_CHROME_STORE_URL__.trim()
       : '';
-  return configured.length > 0 ? configured : DEFAULT_CHROME_STORE_URL;
+  let safeUrl: string = DEFAULT_CHROME_STORE_URL;
+  try {
+    const parsed = configured.length > 0 ? new URL(configured) : null;
+    safeUrl = parsed?.protocol === 'https:' ? parsed.toString() : DEFAULT_CHROME_STORE_URL;
+  } catch {
+    safeUrl = DEFAULT_CHROME_STORE_URL;
+  }
+  return safeUrl;
 }
 
 export function buildBridgeStatusPatch(

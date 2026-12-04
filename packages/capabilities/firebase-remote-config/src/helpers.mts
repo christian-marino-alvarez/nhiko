@@ -90,8 +90,14 @@ export function sanitizeOptionalText(raw: string): string | undefined {
 
 export function sanitizeOptionalHttpUrl(raw: string): string | undefined {
   const trimmed = raw.trim();
-  const isHttp = trimmed.startsWith('https://') || trimmed.startsWith('http://');
-  return isHttp ? trimmed : undefined;
+  let safeUrl: string | undefined;
+  try {
+    const parsed = trimmed.length > 0 ? new URL(trimmed) : null;
+    safeUrl = parsed?.protocol === 'https:' ? parsed.toString() : undefined;
+  } catch {
+    safeUrl = undefined;
+  }
+  return safeUrl;
 }
 
 function isLocalPreviewHost(): boolean {

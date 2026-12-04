@@ -55,6 +55,8 @@ function resolveExtensionApi(): {
     };
   };
   runtime?: {
+    id?: string;
+    getURL?: (path: string) => string;
     sendMessage?: (message: unknown) => Promise<unknown>;
     onMessage?: {
       addListener: (
@@ -86,6 +88,16 @@ function isOffscreenRuntimeContext(): boolean {
   return !api.storage?.session && Boolean(api.runtime?.sendMessage);
 }
 
+function isTrustedBridgeSender(sender: unknown): boolean {
+  const api = resolveExtensionApi();
+  const candidate = sender as { id?: string; url?: string } | undefined;
+  const extensionOrigin = api.runtime?.getURL ? api.runtime.getURL('') : '';
+  const senderUrl = typeof candidate?.url === 'string' ? candidate.url : '';
+  const sameExtension = Boolean(api.runtime?.id) && candidate?.id === api.runtime?.id;
+  const fromExtensionPage = extensionOrigin.length > 0 && senderUrl.startsWith(extensionOrigin);
+  return sameExtension && fromExtensionPage;
+}
+
 function initSessionStorageBridge(): void {
   const api = resolveExtensionApi();
   if (!bridgeInitialized && api.runtime?.onMessage) {
@@ -95,12 +107,12 @@ function initSessionStorageBridge(): void {
       if (isServiceWorker) {
         if (api.storage?.session?.setAccessLevel) {
           void api.storage.session
-            .setAccessLevel({ accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' })
+            .setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })
             .catch((err) => {
               console.warn('[Communication] Error setting session storage access level:', err);
             });
         }
-        api.runtime.onMessage.addListener((rawMsg, _sender, sendResponse) => {
+        api.runtime.onMessage.addListener((rawMsg, sender, sendResponse) => {
           const msg = rawMsg as
             | {
                 channel?: string;
@@ -110,7 +122,7 @@ function initSessionStorageBridge(): void {
               }
             | undefined;
           let handled = false;
-          if (msg && msg.channel === BRIDGE_CHANNEL && msg.op) {
+          if (msg && msg.channel === BRIDGE_CHANNEL && msg.op && isTrustedBridgeSender(sender)) {
             const sessionArea = api.storage?.session;
             if (sessionArea) {
               handled = true;

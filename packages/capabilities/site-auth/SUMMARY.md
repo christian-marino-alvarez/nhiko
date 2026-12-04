@@ -20,5 +20,5 @@
 
 ## Mandatory Invariants
 - **Cero variables de instancia en clase (`CAPABILITY_NO_INSTANCE_FIELDS`)**: `linkInviteCode` e `inFlight` residen en `SITE_AUTH_RUNTIME` (`WeakMap`).
-- **Seguridad del parámetro `?invite=`**: `captureAndStripInviteParam()` retira `invite` de la URL del navegador mediante `history.replaceState` en cuanto arranca para evitar fugas en el historial/Referer, guardando el código solo en el `WeakMap` en memoria.
+- **Seguridad del parámetro de invitación (`#invite=` / `?invite=`)**: `captureAndStripInviteParam()` prioriza el fragmento `#invite=` (nunca enviado al servidor ni en `Referer`) con respaldo en `?invite=`, retirándolo de la URL del navegador mediante `history.replaceState` al arrancar y guardándolo solo en el `WeakMap` en memoria.
 - **Causalidad reactiva (`NO_MIX_UPDATE_AND_PULSE`)**: ningún handler/runner pulsa directamente; todas las emisiones `site-auth.status` pasan por `@onDispositionChanged('statusEventId')`.

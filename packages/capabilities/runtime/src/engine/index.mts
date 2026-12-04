@@ -19,6 +19,7 @@ import {
   errorSchema,
 } from '../schema.mts';
 import {
+  AUTHORIZED_EXTERNAL_ORIGINS,
   DEFAULT_APP_PAGE_PATH,
   DEFAULT_OFFSCREEN_DOCUMENT_PATH,
   ExternalRuntimeAction,
@@ -158,9 +159,9 @@ export class EngineRuntime extends Runtime {
         },
         onMessageExternal: (
           message: unknown,
-          _sender: chrome.runtime.MessageSender,
+          sender: chrome.runtime.MessageSender,
           sendResponse: (response?: unknown) => void,
-        ): boolean => this.handleExternalMessage(message, sendResponse),
+        ): boolean => this.handleExternalMessage(message, sender, sendResponse),
       };
       ENGINE_RUNTIME_STATE.set(this, rt);
     }
@@ -184,19 +185,57 @@ export class EngineRuntime extends Runtime {
     this.pulse(SignalType.UPDATE_AVAILABLE, { version: details.version });
   }
 
+  private resolveSenderOrigin(sender: chrome.runtime.MessageSender): string {
+    let origin = typeof sender.origin === 'string' ? sender.origin.trim().toLowerCase() : '';
+    if (!origin && typeof sender.url === 'string' && sender.url.trim().length > 0) {
+      try {
+        const parsed = new URL(sender.url);
+        origin = parsed.origin.toLowerCase();
+      } catch {
+        origin = '';
+      }
+    }
+    return origin;
+  }
+
+  private isAuthorizedExternalSender(sender: chrome.runtime.MessageSender): boolean {
+    const origin = this.resolveSenderOrigin(sender);
+    const isProductionOrigin = (AUTHORIZED_EXTERNAL_ORIGINS as readonly string[]).includes(origin);
+    const isLoopbackOrigin = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+    return isProductionOrigin || isLoopbackOrigin;
+  }
+
   private handleExternalMessage(
     message: unknown,
+    sender: chrome.runtime.MessageSender,
     sendResponse: (response?: unknown) => void,
   ): boolean {
-    const parsed = externalMessageSchema.safeParse(message);
-    let asyncPending = false;
-    if (parsed.success) {
-      asyncPending = true;
+    const originAuthorized = this.isAuthorizedExternalSender(sender);
+    const parsed = originAuthorized ? externalMessageSchema.safeParse(message) : null;
+    const isValidRequest = Boolean(originAuthorized && parsed?.success);
+    if (isValidRequest && parsed?.success) {
       void this.handleExternalAction(parsed.data.action, sendResponse);
     } else {
-      sendResponse({ ok: false, error: 'Unsupported external runtime action' });
+      const errorMessage = originAuthorized
+        ? 'Unsupported external runtime action'
+        : 'Unauthorized external origin';
+      sendResponse({ ok: false, error: errorMessage });
     }
-    return asyncPending;
+    return isValidRequest;
+  }
+
+  private applyPendingUpdateIfAvailable(
+    rt: EngineRuntimeState,
+    sendResponse: (response?: unknown) => void,
+  ): void {
+    if (rt.pendingUpdateVersion) {
+      sendResponse({ reloading: true, targetVersion: rt.pendingUpdateVersion });
+      setTimeout(() => {
+        extensionApi().runtime.reload();
+      }, RELOAD_FLUSH_DELAY_MS);
+    } else {
+      sendResponse({ reloading: false, reason: 'no_pending_update' });
+    }
   }
 
   private async handleExternalAction(
@@ -211,10 +250,7 @@ export class EngineRuntime extends Runtime {
         break;
       }
       case ExternalRuntimeAction.APPLY_UPDATE: {
-        sendResponse({ reloading: true, targetVersion: rt.pendingUpdateVersion });
-        setTimeout(() => {
-          extensionApi().runtime.reload();
-        }, RELOAD_FLUSH_DELAY_MS);
+        this.applyPendingUpdateIfAvailable(rt, sendResponse);
         break;
       }
       case ExternalRuntimeAction.OPEN_APP: {

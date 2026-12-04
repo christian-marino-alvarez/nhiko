@@ -10,7 +10,8 @@ function escapeHtml(raw: string): string {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function buildBetaNavControlsHtml(model: SiteViewModel): string {
@@ -184,14 +185,15 @@ function buildStarsRowHtml(
 ): string {
   const manualRating = manualRatings[propId];
   const activeStars = manualRating ?? autoStars;
+  const safePropId = escapeHtml(propId);
   let starsHtml = '';
   for (let i = 1; i <= 5; i += 1) {
     const filled = i <= activeStars ? ' is-filled' : '';
-    starsHtml += `<button type="button" class="nhiko-star-btn${filled}" data-site-action="rate-property" data-site-value="${propId}" data-site-numeric="${i}" aria-label="${i} estrellas">★</button>`;
+    starsHtml += `<button type="button" class="nhiko-star-btn${filled}" data-site-action="rate-property" data-site-value="${safePropId}" data-site-numeric="${i}" aria-label="${i} estrellas">★</button>`;
   }
   const resetBtn =
     manualRating !== undefined
-      ? `<button type="button" class="nhiko-chip" data-site-action="reset-rating" data-site-value="${propId}">↺ Auto</button>`
+      ? `<button type="button" class="nhiko-chip" data-site-action="reset-rating" data-site-value="${safePropId}">↺ Auto</button>`
       : '';
   return `<div style="display:flex;align-items:center;gap:6px;"><span>${starsHtml}</span>${resetBtn}</div>`;
 }

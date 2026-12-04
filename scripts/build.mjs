@@ -65,7 +65,7 @@ const firebaseBuildConfig = hasFirebaseBuildConfig
       mode: ['none', 'debug', 'custom'].includes(getEnv('NHIKO_FIREBASE_APP_CHECK_MODE'))
         ? getEnv('NHIKO_FIREBASE_APP_CHECK_MODE')
         : 'none',
-      ...(getEnv('NHIKO_FIREBASE_APP_CHECK_DEBUG_TOKEN')
+      ...(getEnv('NHIKO_FIREBASE_APP_CHECK_MODE') === 'debug' && getEnv('NHIKO_FIREBASE_APP_CHECK_DEBUG_TOKEN')
         ? {
           debugToken:
             getEnv('NHIKO_FIREBASE_APP_CHECK_DEBUG_TOKEN') === 'true'
@@ -173,11 +173,14 @@ const isDevConnectable = watch || getEnv('NHIKO_DEV_CONNECTABLE') === 'true';
 
 const externallyConnectableMatches = [
   'https://nhiko.com/*',
-  'https://*.nhiko.com/*',
+  'https://www.nhiko.com/*',
+  'https://beta.nhiko.com/*',
   'https://nhiko.app/*',
-  'https://*.nhiko.app/*',
+  'https://www.nhiko.app/*',
+  'https://beta.nhiko.app/*',
   'https://nhiko.uk/*',
-  'https://*.nhiko.uk/*',
+  'https://www.nhiko.uk/*',
+  'https://beta.nhiko.uk/*',
   ...(isDevConnectable ? ['http://localhost/*', 'http://127.0.0.1/*'] : []),
 ];
 
@@ -1039,6 +1042,18 @@ if (watch) {
   );
 
   if (!skipZip) {
-    await packageExtensionZip();
+    const appCheckDebugEmbedded = firebaseBuildConfig?.appCheck?.mode === 'debug';
+    if (appCheckDebugEmbedded) {
+      const staleZips = readdirSync(root).filter((name) => /^nhiko-v.+\.zip$/.test(name));
+      for (const staleZip of staleZips) {
+        await rm(join(root, staleZip), { force: true });
+      }
+      console.warn(
+        '⚠️  Nhiko: ZIP NOT generated — App Check is in "debug" mode and the debug token would be published inside the extension.\n' +
+        '   dist/ is built for local testing only. Set NHIKO_FIREBASE_APP_CHECK_MODE=custom (with NHIKO_FIREBASE_APP_CHECK_ENDPOINT) or "none" to package a release ZIP.'
+      );
+    } else {
+      await packageExtensionZip();
+    }
   }
 }

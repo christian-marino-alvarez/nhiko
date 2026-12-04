@@ -67,6 +67,17 @@ export function resolveViewForPath(pathname: string): SiteRouteView {
   return view;
 }
 
+function resolveSafeHttpsUrl(raw: string, fallback: string): string {
+  let safeUrl = fallback;
+  try {
+    const parsed = raw.length > 0 ? new URL(raw) : null;
+    safeUrl = parsed?.protocol === 'https:' ? parsed.toString() : fallback;
+  } catch {
+    safeUrl = fallback;
+  }
+  return safeUrl;
+}
+
 export function readSiteBuildConfig(): SiteBuildConfig {
   const extensionId =
     typeof __NHIKO_EXTENSION_ID__ === 'string'
@@ -76,8 +87,7 @@ export function readSiteBuildConfig(): SiteBuildConfig {
     typeof __NHIKO_CHROME_STORE_URL__ === 'string'
       ? __NHIKO_CHROME_STORE_URL__.trim()
       : '';
-  const chromeStoreUrl =
-    storeCandidate.length > 0 ? storeCandidate : DEFAULT_CHROME_STORE_URL;
+  const chromeStoreUrl = resolveSafeHttpsUrl(storeCandidate, DEFAULT_CHROME_STORE_URL);
   return { extensionId, chromeStoreUrl };
 }
 

@@ -25,29 +25,52 @@ interface BetaSessionApiResponse {
 
 declare const __NHIKO_FIREBASE_SITE_CONFIG__: FirebaseOptions | null | undefined;
 
-function stripInviteFromBrowserUrl(params: URLSearchParams): void {
+function replaceBrowserUrl(querySuffix: string, hashSuffix: string): void {
   const canReplace =
     typeof window !== 'undefined' &&
     typeof window.history?.replaceState === 'function';
   if (canReplace) {
-    params.delete(INVITE_QUERY_PARAM);
-    const remaining = params.toString();
-    const querySuffix = remaining.length > 0 ? `?${remaining}` : '';
-    const nextUrl = `${window.location.pathname}${querySuffix}${window.location.hash}`;
+    const nextUrl = `${window.location.pathname}${querySuffix}${hashSuffix}`;
     window.history.replaceState(null, '', nextUrl);
   }
 }
 
+function extractInviteFromHash(): { code?: string; nextHash: string } {
+  const rawHash = typeof window !== 'undefined' ? window.location.hash : '';
+  const stripped = rawHash.startsWith('#') ? rawHash.slice(1) : rawHash;
+  const hashParams = new URLSearchParams(stripped);
+  const raw = hashParams.get(INVITE_QUERY_PARAM);
+  const code = raw ? raw.trim() : '';
+  let nextHash = rawHash;
+  if (code.length > 0) {
+    hashParams.delete(INVITE_QUERY_PARAM);
+    const remaining = hashParams.toString();
+    nextHash = remaining.length > 0 ? `#${remaining}` : '';
+  }
+  return { code: code.length > 0 ? code : undefined, nextHash };
+}
+
+function extractInviteFromSearch(): { code?: string; nextQuery: string } {
+  const rawSearch = typeof window !== 'undefined' ? window.location.search : '';
+  const params = new URLSearchParams(rawSearch);
+  const raw = params.get(INVITE_QUERY_PARAM);
+  const code = raw ? raw.trim() : '';
+  let nextQuery = rawSearch;
+  if (code.length > 0) {
+    params.delete(INVITE_QUERY_PARAM);
+    const remaining = params.toString();
+    nextQuery = remaining.length > 0 ? `?${remaining}` : '';
+  }
+  return { code: code.length > 0 ? code : undefined, nextQuery };
+}
+
 export function captureAndStripInviteParam(): string | undefined {
-  let inviteCode: string | undefined;
-  if (typeof window !== 'undefined') {
-    const params = new URLSearchParams(window.location.search);
-    const raw = params.get(INVITE_QUERY_PARAM);
-    const trimmed = raw ? raw.trim() : '';
-    if (trimmed.length > 0) {
-      inviteCode = trimmed;
-      stripInviteFromBrowserUrl(params);
-    }
+  const hasWindow = typeof window !== 'undefined';
+  const fromHash = hasWindow ? extractInviteFromHash() : { code: undefined, nextHash: '' };
+  const fromSearch = hasWindow ? extractInviteFromSearch() : { code: undefined, nextQuery: '' };
+  const inviteCode = fromHash.code ?? fromSearch.code;
+  if (hasWindow && Boolean(fromHash.code || fromSearch.code)) {
+    replaceBrowserUrl(fromSearch.nextQuery, fromHash.nextHash);
   }
   return inviteCode;
 }

@@ -20,7 +20,7 @@
 - `site_beta_gate_enabled` (boolean): `true` exige puerta de acceso Beta (código/link de invitación + Google OAuth verificado en Cloudflare); `false` deja el acceso público según `site_enabled`.
 - `site_launch_badge` (string, opcional): insignia superior en la landing de lanzamiento.
 - `site_launch_date` (string, opcional): texto de fecha o ventana estimada.
-- `site_launch_cta_url` (string `http(s)`, opcional): enlace de acceso anticipado / lista de espera.
+- `site_launch_cta_url` (string `https://`, opcional): enlace de acceso anticipado / lista de espera validado estrictamente con `new URL(...)` (`protocol === 'https:'`).
 
 ## Mandatory Invariants
 - **Cero variables de instancia en clase (`CAPABILITY_NO_INSTANCE_FIELDS`)**: `RemoteConfig` e `inFlight` residen en `REMOTE_CONFIG_RUNTIME` (`WeakMap`).

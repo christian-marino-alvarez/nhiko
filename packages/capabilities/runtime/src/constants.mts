@@ -25,6 +25,18 @@ export const DEFAULT_APP_PAGE_PATH = 'app/pages/index.html';
 
 export const RELOAD_FLUSH_DELAY_MS = 120;
 
+export const AUTHORIZED_EXTERNAL_ORIGINS = [
+  'https://nhiko.com',
+  'https://www.nhiko.com',
+  'https://beta.nhiko.com',
+  'https://nhiko.app',
+  'https://www.nhiko.app',
+  'https://beta.nhiko.app',
+  'https://nhiko.uk',
+  'https://www.nhiko.uk',
+  'https://beta.nhiko.uk',
+] as const;
+
 export const ExternalRuntimeAction = {
   CHECK_UPDATE: 'nhiko.check-update',
   APPLY_UPDATE: 'nhiko.apply-update',

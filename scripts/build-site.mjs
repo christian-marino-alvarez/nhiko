@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
-import { dirname, extname, join, resolve } from 'node:path';
+import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -219,9 +219,13 @@ await writeFile(
 await writeFile(
   join(outdir, '_headers'),
   `/*
-  X-Frame-Options: SAMEORIGIN
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  X-Frame-Options: DENY
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+  Cross-Origin-Opener-Policy: same-origin-allow-popups
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://apis.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseremoteconfig.googleapis.com https://firebaseinstallations.googleapis.com https://www.googleapis.com; frame-src 'self' https://*.firebaseapp.com https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests
 
 /
   Cache-Control: public, max-age=0, must-revalidate
@@ -256,13 +260,27 @@ if (serveMode) {
   };
   const port = 4173;
   const server = http.createServer(async (req, res) => {
-    const reqUrl = (req.url || '/').split('?')[0];
+    const rawPath = (req.url || '/').split('?')[0];
+    let reqUrl;
+    try {
+      reqUrl = decodeURIComponent(rawPath);
+    } catch {
+      res.writeHead(400);
+      res.end('Bad request');
+      return;
+    }
     if (reqUrl.startsWith('/api/beta/')) {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ authorized: false }));
       return;
     }
-    let filePath = join(outdir, reqUrl === '/' ? 'index.html' : reqUrl);
+    const normalizedRel = reqUrl === '/' ? 'index.html' : reqUrl.replace(/^\/+/, '');
+    let filePath = resolve(outdir, normalizedRel);
+    if (filePath !== outdir && !filePath.startsWith(`${outdir}${sep}`)) {
+      res.writeHead(403);
+      res.end('Forbidden');
+      return;
+    }
     if (reqUrl === '/privacy' || reqUrl === '/privacy/') {
       filePath = join(outdir, 'privacy', 'index.html');
     }

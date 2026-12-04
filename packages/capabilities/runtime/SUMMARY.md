@@ -47,9 +47,9 @@
 | `SignalType.ERROR` | `DataType.ERROR` | `errorSchema` | Emitted when a runtime operation fails |
 
 ## External Web Messaging (`chrome.runtime.onMessageExternal`)
-Authorized origins (`nhiko.com`, `nhiko.app`, `nhiko.uk` via `externally_connectable` in `manifest.json`) can send:
+Authorized exact origins (`https://(www.|beta.)?nhiko.{com,app,uk}` via `externally_connectable` in `manifest.json` + explicit `sender.origin` check against `AUTHORIZED_EXTERNAL_ORIGINS` in `EngineRuntime`) can send:
 - `{ action: 'nhiko.check-update' }` → returns `{ installed: true, currentVersion, reason: 'update_available' | 'no_update' | 'throttled', availableVersion? }` via `pendingUpdateVersion` / `chrome.runtime.requestUpdateCheck()`
-- `{ action: 'nhiko.apply-update' }` → responds `{ reloading: true, targetVersion? }` and executes `chrome.runtime.reload()` after `RELOAD_FLUSH_DELAY_MS`
+- `{ action: 'nhiko.apply-update' }` → requires an active `pendingUpdateVersion` before executing `chrome.runtime.reload()` (responds `{ reloading: true, targetVersion }` when staged, or `{ reloading: false, reason: 'no_pending_update' }` otherwise)
 - `{ action: 'nhiko.open-app' }` → opens `app/pages/index.html` and responds `{ opened: true }`
 
 ## Body Schema (`bodySchema`)
