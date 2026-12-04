@@ -859,34 +859,7 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     const payload = signal?.value as TaskInterpreterReady | undefined;
     const activeTurn = this.body?.activeTurn;
     if (payload && activeTurn && activeTurn.turnId === payload.taskId) {
-      const lang = activeTurn.language?.trim() || this.body?.language || BRAIN_DEFAULT_LANGUAGE;
-      const visualImage = this.body?.pendingVisualImageDataUrl ?? undefined;
-      const currentUrl = this.body?.navigationSession?.currentUrl;
-      const priorPageContext = this.resolveMatchingPageContext(currentUrl);
-      const goal = visualImage ? BRAIN_ASSISTED_SCROLL_SUMMARY_GOAL : payload.goal;
-      const prompt = buildBrainSynthesisPrompt({
-        goal,
-        combinedSummary: payload.combinedSummary,
-        results: payload.results as Array<Record<string, unknown>>,
-        ...(this.body?.lastRequirements ? { requirements: this.body.lastRequirements } : {}),
-        ...(priorPageContext ? { priorPageContext } : {}),
-      });
-      const systemInstruction = buildBrainSynthesisSystemInstruction(lang);
-      const intent = activeTurn.reasoning ? LlmIntent.REASONING : LlmIntent.CONVERSATIONAL;
-      const patch: Partial<BrainBody> = {
-        llmMode: activeTurn.reasoning ? 'reasoning' : 'synthesis',
-        pendingVisualImageDataUrl: null,
-        pendingLlmInfer: {
-          prompt,
-          intent,
-          systemInstruction,
-          language: lang,
-          responseConstraint: BRAIN_ANALYSIS_RESPONSE_JSON_SCHEMA,
-          ...(visualImage ? { imageDataUrl: visualImage } : {}),
-          useFreshClone: true,
-          omitResponseConstraintInput: true,
-        },
-      };
+      const patch = this.buildTaskInterpreterReadyPatch(activeTurn, payload);
       this.updateDisposition(patch);
     }
   }
@@ -1568,6 +1541,7 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
 
   private buildDispatchBatchPatch(turn: BrainTurnPayload, steps: TaskStep[]): Partial<BrainBody> {
     const navStep = steps.find((step) => isBrainNavigationTool(step.action, this.body?.domainTools));
+    const sessionTabId = this.body?.navigationSession?.currentTabId;
     const storageDispatches: BrainToolCallDispatch[] = [];
     for (const step of steps) {
       if (!isBrainNavigationTool(step.action, this.body?.domainTools)) {
@@ -1575,13 +1549,19 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
         const domain =
           desc?.domain && desc.domain !== 'navigation' ? desc.domain : 'interaction-page';
         const event = BRAIN_DOMAIN_CALL_EVENT_MAP[domain];
+        const resolvedArgs =
+          domain === 'interaction-page' &&
+          typeof step.args.tabId !== 'number' &&
+          typeof sessionTabId === 'number'
+            ? { ...step.args, tabId: sessionTabId }
+            : step.args;
         storageDispatches.push({
           callId: step.id,
           stepId: step.id,
           domain,
           event,
           tool: step.action,
-          args: step.args,
+          args: resolvedArgs,
           timestamp: Date.now(),
         });
       }
@@ -1645,6 +1625,62 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       pendingTaskPlannerRecordResult: null,
     };
     return nextTurn ? { ...resetPatch, ...this.buildStartContextPatch(nextTurn) } : resetPatch;
+  }
+
+  private buildTaskInterpreterReadyPatch(
+    activeTurn: BrainTurnPayload,
+    payload: TaskInterpreterReady,
+  ): Partial<BrainBody> {
+    const allStepsFailed =
+      payload.results.length > 0 && payload.results.every((item) => !item.ok);
+    let patch: Partial<BrainBody>;
+
+    if (allStepsFailed) {
+      const nextPatch = this.buildIdleOrNextTurnPatch();
+      const last = this.body?.lastStepResult;
+      patch = {
+        ...nextPatch,
+        pendingVisualImageDataUrl: null,
+        pendingFailedResult: {
+          requestId: activeTurn.turnId,
+          purpose: activeTurn.reasoning ? BRAIN_REASONING_PURPOSE : BRAIN_EVALUATE_TURN_PURPOSE,
+          operation: last?.tool ?? 'task_execution',
+          message: payload.combinedSummary || 'Action could not be completed.',
+          timestamp: Date.now(),
+        },
+      };
+    } else {
+      const lang = activeTurn.language?.trim() || this.body?.language || BRAIN_DEFAULT_LANGUAGE;
+      const visualImage = this.body?.pendingVisualImageDataUrl ?? undefined;
+      const currentUrl = this.body?.navigationSession?.currentUrl;
+      const priorPageContext = this.resolveMatchingPageContext(currentUrl);
+      const goal = visualImage ? BRAIN_ASSISTED_SCROLL_SUMMARY_GOAL : payload.goal;
+      const prompt = buildBrainSynthesisPrompt({
+        goal,
+        combinedSummary: payload.combinedSummary,
+        results: payload.results as Array<Record<string, unknown>>,
+        ...(this.body?.lastRequirements ? { requirements: this.body.lastRequirements } : {}),
+        ...(priorPageContext ? { priorPageContext } : {}),
+      });
+      const systemInstruction = buildBrainSynthesisSystemInstruction(lang);
+      const intent = activeTurn.reasoning ? LlmIntent.REASONING : LlmIntent.CONVERSATIONAL;
+      patch = {
+        llmMode: activeTurn.reasoning ? 'reasoning' : 'synthesis',
+        pendingVisualImageDataUrl: null,
+        pendingLlmInfer: {
+          prompt,
+          intent,
+          systemInstruction,
+          language: lang,
+          responseConstraint: BRAIN_ANALYSIS_RESPONSE_JSON_SCHEMA,
+          ...(visualImage ? { imageDataUrl: visualImage } : {}),
+          useFreshClone: true,
+          omitResponseConstraintInput: true,
+        },
+      };
+    }
+
+    return patch;
   }
 
   private isBusy(): boolean {
