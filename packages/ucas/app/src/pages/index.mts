@@ -530,6 +530,10 @@ export class PageAppUca extends Uca<PageBody> {
     ];
   }
 
+  protected override onReady(): void {
+    this.pulse(BrowserSignalType.DETECT, {});
+  }
+
   // --- Signal Handlers (disposition.inputs) ---
 
   private handleBrowserDetected(signal: Signal): void {
