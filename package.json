@@ -21,6 +21,10 @@
   "scripts": {
     "build": "node scripts/check-uca.mjs --strict-all && node scripts/build.mjs",
     "build:site": "node scripts/check-uca.mjs --strict-all && node scripts/build-site.mjs",
+    "build:functions": "npm --prefix functions run build",
+    "test:functions": "npm --prefix functions test",
+    "deploy:functions:beta": "firebase deploy --only functions -P beta -c firebase.beta.json",
+    "deploy:functions:pro": "firebase deploy --only functions -P pro -c firebase.pro.json",
     "dev": "node scripts/build.mjs --watch",
     "dev:site": "node scripts/build-site.mjs --serve",
     "check:uca": "node scripts/check-uca.mjs --strict-all",

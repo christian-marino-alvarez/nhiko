@@ -16,4 +16,9 @@ scratch/
 .env
 .env.*
 !.env.example
+functions/lib/
+functions/node_modules/
+functions/.env.local
+!functions/.env.nhiko-beta-app
+!functions/.env.nhiko-9ebd9
 
