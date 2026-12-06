@@ -14,6 +14,8 @@ import {
  * synthesized PCM Float32Array buffers zero-copy back to the AudioContext scheduler.
  */
 
+const MODELS_CACHE_NAME = 'nhiko-models-v1';
+
 const voiceSessions = new Map<string, ort.InferenceSession>();
 const pendingVoiceLoads = new Map<string, Promise<ort.InferenceSession>>();
 
@@ -28,6 +30,40 @@ function configureOrtWasm(ortWasmPath: string): void {
     ort.env.wasm.proxy = false;
     configuredWasmPath = ortWasmPath;
   }
+}
+
+async function fetchCachedOnnxBuffer(onnxUrl: string): Promise<ArrayBuffer> {
+  const isRemote = onnxUrl.startsWith('http://') || onnxUrl.startsWith('https://');
+  if (isRemote && typeof caches !== 'undefined') {
+    const cache = await caches.open(MODELS_CACHE_NAME);
+    const cached = await cache.match(onnxUrl);
+    if (cached && cached.ok) {
+      return await cached.arrayBuffer();
+    }
+    try {
+      const resp = await fetch(onnxUrl);
+      if (!resp.ok) {
+        throw new Error(`Remote voice model fetch failed (${resp.status}): ${onnxUrl}`);
+      }
+      await cache.put(onnxUrl, resp.clone());
+      return await resp.arrayBuffer();
+    } catch (err) {
+      const fileName = onnxUrl.split('/').pop();
+      const runtime = typeof chrome !== 'undefined' ? chrome.runtime : undefined;
+      if (fileName && runtime?.getURL) {
+        const localResp = await fetch(runtime.getURL(`vendor/piper/${fileName}`));
+        if (localResp.ok) {
+          return await localResp.arrayBuffer();
+        }
+      }
+      throw err;
+    }
+  }
+  const resp = await fetch(onnxUrl);
+  if (!resp.ok) {
+    throw new Error(`Bundled ONNX voice model not found (${resp.status}): ${onnxUrl}`);
+  }
+  return await resp.arrayBuffer();
 }
 
 async function ensureVoiceSession(
@@ -48,11 +84,7 @@ async function ensureVoiceSession(
 
   const loadPromise = (async (): Promise<ort.InferenceSession> => {
     configureOrtWasm(ortWasmPath);
-    const resp = await fetch(onnxUrl);
-    if (!resp.ok) {
-      throw new Error(`Bundled ONNX voice model not found (${resp.status}): ${onnxUrl}`);
-    }
-    const onnxBuffer = await resp.arrayBuffer();
+    const onnxBuffer = await fetchCachedOnnxBuffer(onnxUrl);
     const session = await ort.InferenceSession.create(new Uint8Array(onnxBuffer), {
       executionProviders: ['wasm'],
       graphOptimizationLevel: 'all',

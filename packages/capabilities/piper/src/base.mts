@@ -88,6 +88,10 @@ export {
   NEURAL_VOICE_BY_SUBTAG,
 };
 
+const PIPER_MODELS_CACHE_NAME = 'nhiko-models-v1';
+
+declare const __NHIKO_MODELS_BASE_URL__: string | undefined;
+
 interface CachedVoiceSession {
   readonly voiceId: string;
   readonly executionMode: 'worker' | 'inline';
@@ -359,12 +363,69 @@ export class Piper extends Capability<PiperBody> {
     return await resp.arrayBuffer();
   }
 
+  private static resolveModelsBaseUrl(): string {
+    const raw = typeof __NHIKO_MODELS_BASE_URL__ === 'string' ? __NHIKO_MODELS_BASE_URL__ : '';
+    const trimmed = raw.trim();
+    return trimmed.replace(/\/+$/, '');
+  }
+
+  private static resolvePiperAssetUrl(relativePath: string, remoteSubpath: string): string {
+    const baseUrl = Piper.resolveModelsBaseUrl();
+    return baseUrl ? `${baseUrl}/${remoteSubpath}` : Piper.assetUrl(relativePath);
+  }
+
+  private static async fetchAndCacheAsset(
+    cache: Cache | null,
+    url: string,
+  ): Promise<ArrayBuffer> {
+    const resp = await fetch(url);
+    if (!resp.ok) {
+      throw new Error(`Recurso remoto no encontrado (${resp.status}): ${url}`);
+    }
+    if (cache) {
+      const cloned = resp.clone();
+      await cache.put(url, cloned);
+    }
+    return await resp.arrayBuffer();
+  }
+
+  private static async fetchCachedAsset(
+    relativePath: string,
+    remoteSubpath: string,
+  ): Promise<ArrayBuffer> {
+    const baseUrl = Piper.resolveModelsBaseUrl();
+    let buffer: ArrayBuffer;
+    if (!baseUrl) {
+      buffer = await Piper.fetchBundled(relativePath);
+    } else {
+      const remoteUrl = `${baseUrl}/${remoteSubpath}`;
+      try {
+        const cache =
+          typeof caches !== 'undefined' ? await caches.open(PIPER_MODELS_CACHE_NAME) : null;
+        const cached = cache ? await cache.match(remoteUrl) : undefined;
+        const hasHit = Boolean(cached && cached.ok);
+        buffer =
+          hasHit && cached
+            ? await cached.arrayBuffer()
+            : await Piper.fetchAndCacheAsset(cache, remoteUrl);
+      } catch {
+        buffer = await Piper.fetchBundled(relativePath);
+      }
+    }
+    return buffer;
+  }
+
   private static async instantiatePhonemizer(): Promise<void> {
     if (!Piper.phonemizeWasmBuf || !Piper.phonemizeDataBuf) {
-      const [wasmBuf, dataBuf] = await Promise.all([
-        Piper.fetchBundled(PIPER_ASSETS_PATH + PIPER_WASM_FILE),
-        Piper.fetchBundled(PIPER_ASSETS_PATH + PIPER_DATA_FILE),
-      ]);
+      const wasmPromise = Piper.fetchCachedAsset(
+        PIPER_ASSETS_PATH + PIPER_WASM_FILE,
+        `piper/${PIPER_WASM_FILE}`,
+      );
+      const dataPromise = Piper.fetchCachedAsset(
+        PIPER_ASSETS_PATH + PIPER_DATA_FILE,
+        `piper/${PIPER_DATA_FILE}`,
+      );
+      const [wasmBuf, dataBuf] = await Promise.all([wasmPromise, dataPromise]);
       Piper.phonemizeWasmBuf = wasmBuf;
       Piper.phonemizeDataBuf = dataBuf;
     }
@@ -518,17 +579,24 @@ export class Piper extends Capability<PiperBody> {
         const worker = Piper.getOrCreateVitsWorker();
         if (worker) {
           const requestId = (Piper.vitsWorkerRequestId += 1);
-          const [configBuffer] = await Promise.all([
-            Piper.fetchBundled(PIPER_ASSETS_PATH + descriptor.configFile),
-            Piper.sendWorkerRequest(worker, {
-              type: 'init-voice',
-              requestId,
-              voiceId: descriptor.id,
-              voiceName: descriptor.name,
-              onnxUrl: Piper.assetUrl(PIPER_ASSETS_PATH + descriptor.onnxFile),
-              ortWasmPath: Piper.assetUrl(ORT_WASM_PATH),
-            }),
-          ]);
+          const resolvedOnnxUrl = Piper.resolvePiperAssetUrl(
+            PIPER_ASSETS_PATH + descriptor.onnxFile,
+            `piper/${descriptor.onnxFile}`,
+          );
+          const resolvedOrtWasmPath = Piper.assetUrl(ORT_WASM_PATH);
+          const configPromise = Piper.fetchCachedAsset(
+            PIPER_ASSETS_PATH + descriptor.configFile,
+            `piper/${descriptor.configFile}`,
+          );
+          const workerPromise = Piper.sendWorkerRequest(worker, {
+            type: 'init-voice',
+            requestId,
+            voiceId: descriptor.id,
+            voiceName: descriptor.name,
+            onnxUrl: resolvedOnnxUrl,
+            ortWasmPath: resolvedOrtWasmPath,
+          });
+          const [configBuffer] = await Promise.all([configPromise, workerPromise]);
           const configText = new TextDecoder('utf-8').decode(configBuffer);
           const config = JSON.parse(configText);
           const punct = this.resolveModelPunctuation(config);
@@ -543,10 +611,19 @@ export class Piper extends Capability<PiperBody> {
           return voiceSession;
         }
 
+        const ortPromise = Piper.loadInlineOrt();
+        const onnxPromise = Piper.fetchCachedAsset(
+          PIPER_ASSETS_PATH + descriptor.onnxFile,
+          `piper/${descriptor.onnxFile}`,
+        );
+        const configPromise = Piper.fetchCachedAsset(
+          PIPER_ASSETS_PATH + descriptor.configFile,
+          `piper/${descriptor.configFile}`,
+        );
         const [ort, onnxBuffer, configBuffer] = await Promise.all([
-          Piper.loadInlineOrt(),
-          Piper.fetchBundled(PIPER_ASSETS_PATH + descriptor.onnxFile),
-          Piper.fetchBundled(PIPER_ASSETS_PATH + descriptor.configFile),
+          ortPromise,
+          onnxPromise,
+          configPromise,
         ]);
 
         const configText = new TextDecoder('utf-8').decode(configBuffer);

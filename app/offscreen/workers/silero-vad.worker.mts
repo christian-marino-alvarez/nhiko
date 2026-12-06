@@ -9,6 +9,10 @@ import * as ort from 'onnxruntime-web/wasm';
  * 2. Detección física de inicio y fin de habla del usuario para endpointing sin cortes prematuros.
  */
 
+const MODELS_CACHE_NAME = 'nhiko-models-v1';
+
+declare const __NHIKO_MODELS_BASE_URL__: string | undefined;
+
 export type SileroVadControlMessage =
   | { readonly type: 'connect-worklet' }
   | { readonly type: 'tts-state'; readonly isSpeaking: boolean; readonly timestamp?: number }
@@ -90,18 +94,51 @@ function resetRecurrentState(): void {
   speechSilenceFrames = 0;
 }
 
+function resolveVadModelUrl(): string {
+  const rawBase =
+    typeof __NHIKO_MODELS_BASE_URL__ === 'string' ? __NHIKO_MODELS_BASE_URL__.trim() : '';
+  const baseUrl = rawBase.replace(/\/+$/, '');
+  return baseUrl ? `${baseUrl}/vad/silero_vad.onnx` : resolveAssetUrl('vendor/vad/silero_vad.onnx');
+}
+
+async function fetchVadModelBuffer(modelUrl: string): Promise<ArrayBuffer> {
+  const isRemote = modelUrl.startsWith('http://') || modelUrl.startsWith('https://');
+  if (isRemote && typeof caches !== 'undefined') {
+    const cache = await caches.open(MODELS_CACHE_NAME);
+    const cached = await cache.match(modelUrl);
+    if (cached && cached.ok) {
+      return await cached.arrayBuffer();
+    }
+    try {
+      const resp = await fetch(modelUrl);
+      if (!resp.ok) {
+        throw new Error(`No se pudo cargar silero_vad.onnx remoto (${resp.status})`);
+      }
+      await cache.put(modelUrl, resp.clone());
+      return await resp.arrayBuffer();
+    } catch {
+      const localResp = await fetch(resolveAssetUrl('vendor/vad/silero_vad.onnx'));
+      if (localResp.ok) {
+        return await localResp.arrayBuffer();
+      }
+      throw new Error(`No se pudo cargar silero_vad.onnx ni en remoto ni en local`);
+    }
+  }
+  const resp = await fetch(modelUrl);
+  if (!resp.ok) {
+    throw new Error(`No se pudo cargar silero_vad.onnx (${resp.status})`);
+  }
+  return await resp.arrayBuffer();
+}
+
 async function ensureVadSession(): Promise<ort.InferenceSession | null> {
   if (vadSession) return vadSession;
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
     try {
-      const modelUrl = resolveAssetUrl('vendor/vad/silero_vad.onnx');
-      const resp = await fetch(modelUrl);
-      if (!resp.ok) {
-        throw new Error(`No se pudo cargar silero_vad.onnx (${resp.status})`);
-      }
-      const modelBuf = await resp.arrayBuffer();
+      const modelUrl = resolveVadModelUrl();
+      const modelBuf = await fetchVadModelBuffer(modelUrl);
       const session = await ort.InferenceSession.create(new Uint8Array(modelBuf), {
         executionProviders: ['wasm'],
         graphOptimizationLevel: 'all',

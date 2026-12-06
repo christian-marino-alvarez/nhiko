@@ -39,6 +39,8 @@ const firebaseApiKey = getEnv('NHIKO_FIREBASE_API_KEY');
 const firebaseProjectId = getEnv('NHIKO_FIREBASE_PROJECT_ID');
 const firebaseAppId = getEnv('NHIKO_FIREBASE_APP_ID');
 const hasFirebaseBuildConfig = Boolean(firebaseApiKey && firebaseProjectId && firebaseAppId);
+const modelsBaseUrl = getEnv('NHIKO_MODELS_BASE_URL').trim().replace(/\/+$/, '');
+const bundleLocalModels = !modelsBaseUrl || getEnv('NHIKO_BUNDLE_LOCAL_MODELS') === 'true';
 
 const firebaseBuildConfig = hasFirebaseBuildConfig
   ? {
@@ -219,7 +221,7 @@ const manifest = {
 
   web_accessible_resources: [
     {
-      resources: ['vendor/ort/*', 'vendor/vad/*', 'app/offscreen/workers/*'],
+      resources: ['vendor/ort/*', 'vendor/ort-transformers/*', 'vendor/vad/*', 'app/offscreen/workers/*'],
       matches: ['<all_urls>'],
     },
   ],
@@ -279,7 +281,7 @@ const common = {
     __NHIKO_FIREBASE_BUILD_CONFIG__: JSON.stringify(firebaseBuildConfig),
     __NHIKO_FIREBASE_ENABLED__: JSON.stringify(hasFirebaseBuildConfig),
     __NHIKO_TRACKING_BUILD_CONFIG__: JSON.stringify(trackingBuildConfig),
-    __NHIKO_MODELS_BASE_URL__: JSON.stringify(getEnv('NHIKO_MODELS_BASE_URL') || ''),
+    __NHIKO_MODELS_BASE_URL__: JSON.stringify(modelsBaseUrl),
   },
 
   sourcemap: true,
@@ -401,38 +403,71 @@ async function assets() {
     }
   }
 
-  // Copiar runtime de Piper (phonemize WASM + datos espeak-ng) y modelo de voz local a dist/vendor/piper/
-  const piperAssetsSrc = entry('packages/capabilities/piper/assets');
-  if (existsSync(piperAssetsSrc)) {
-    const required = [
-      'piper_phonemize.wasm',
-      'piper_phonemize.data',
-      'nhiko-r.onnx',
-      'nhiko.onnx-r.json',
-    ];
-    const missing = required.filter((file) => !existsSync(join(piperAssetsSrc, file)));
-    if (missing.length > 0) {
-      console.warn(`[build] ⚠️ Faltan recursos de Piper en ${piperAssetsSrc}: ${missing.join(', ')}`);
-    }
-    const piperOutDir = join(outdir, 'vendor/piper');
-    await mkdir(piperOutDir, { recursive: true });
-    for (const file of required) {
-      const srcFile = join(piperAssetsSrc, file);
-      if (existsSync(srcFile)) {
-        await cp(srcFile, join(piperOutDir, file));
+  // ORT JSEP glue (.mjs local por MV3 script-src 'self'; .wasm remoto si NHIKO_MODELS_BASE_URL está activo)
+  const ortTransformersTarget = join(outdir, 'vendor/ort-transformers');
+  await rm(ortTransformersTarget, { recursive: true, force: true });
+  await mkdir(ortTransformersTarget, { recursive: true });
+  const ortTransformersDist = [
+    entry('node_modules/@huggingface/transformers/node_modules/onnxruntime-web/dist'),
+    entry('node_modules/onnxruntime-web/dist'),
+  ].find((candidate) => existsSync(join(candidate, 'ort-wasm-simd-threaded.jsep.mjs')));
+  if (ortTransformersDist) {
+    await cp(
+      join(ortTransformersDist, 'ort-wasm-simd-threaded.jsep.mjs'),
+      join(ortTransformersTarget, 'ort-wasm-simd-threaded.jsep.mjs'),
+    );
+    if (bundleLocalModels) {
+      const wasmPath = join(ortTransformersDist, 'ort-wasm-simd-threaded.jsep.wasm');
+      if (existsSync(wasmPath)) {
+        await cp(wasmPath, join(ortTransformersTarget, 'ort-wasm-simd-threaded.jsep.wasm'));
       }
     }
+  } else {
+    console.warn('[build] ⚠️ Falta ort-wasm-simd-threaded.jsep.mjs para Embeddings/Transformers.js');
   }
 
-  // Copiar modelo neuronal local Silero VAD v5 ONNX a dist/vendor/vad/
-  const vadAssetsSrc = entry('packages/capabilities/silero-vad/assets');
-  if (existsSync(vadAssetsSrc)) {
-    const vadRequired = ['silero_vad.onnx'];
-    const vadMissing = vadRequired.filter((file) => !existsSync(join(vadAssetsSrc, file)));
-    if (vadMissing.length > 0) {
-      console.warn(`[build] ⚠️ Faltan recursos de Silero VAD en ${vadAssetsSrc}: ${vadMissing.join(', ')}`);
+  const piperOutDir = join(outdir, 'vendor/piper');
+  const vadOutDir = join(outdir, 'vendor/vad');
+  await rm(piperOutDir, { recursive: true, force: true });
+  await rm(vadOutDir, { recursive: true, force: true });
+
+  if (bundleLocalModels) {
+    // Copiar runtime de Piper (phonemize WASM + datos espeak-ng) y modelo de voz local a dist/vendor/piper/
+    const piperAssetsSrc = entry('packages/capabilities/piper/assets');
+    if (existsSync(piperAssetsSrc)) {
+      const required = [
+        'piper_phonemize.wasm',
+        'piper_phonemize.data',
+        'nhiko-r.onnx',
+        'nhiko.onnx-r.json',
+      ];
+      const missing = required.filter((file) => !existsSync(join(piperAssetsSrc, file)));
+      if (missing.length > 0) {
+        console.warn(`[build] ⚠️ Faltan recursos de Piper en ${piperAssetsSrc}: ${missing.join(', ')}`);
+      }
+      await mkdir(piperOutDir, { recursive: true });
+      for (const file of required) {
+        const srcFile = join(piperAssetsSrc, file);
+        if (existsSync(srcFile)) {
+          await cp(srcFile, join(piperOutDir, file));
+        }
+      }
     }
-    await cp(vadAssetsSrc, join(outdir, 'vendor/vad'), { recursive: true });
+
+    // Copiar modelo neuronal local Silero VAD v5 ONNX a dist/vendor/vad/
+    const vadAssetsSrc = entry('packages/capabilities/silero-vad/assets');
+    if (existsSync(vadAssetsSrc)) {
+      const vadRequired = ['silero_vad.onnx'];
+      const vadMissing = vadRequired.filter((file) => !existsSync(join(vadAssetsSrc, file)));
+      if (vadMissing.length > 0) {
+        console.warn(`[build] ⚠️ Faltan recursos de Silero VAD en ${vadAssetsSrc}: ${vadMissing.join(', ')}`);
+      }
+      await cp(vadAssetsSrc, vadOutDir, { recursive: true });
+    }
+  } else {
+    console.log(
+      `[build] 🌐 Modelos remotos habilitados desde ${modelsBaseUrl} (Piper/VAD/ORT-JSEP excluidos del paquete).`,
+    );
   }
 
   await writeFile(
@@ -919,7 +954,8 @@ function validateBuild() {
       'app/offscreen/workers/piper-vits.worker.js',
       'app/offscreen/workers/embeddings.worker.js',
       'app/offscreen/workers/vad-capture.worklet.js',
-      'vendor/vad/silero_vad.onnx'
+      'vendor/ort-transformers/ort-wasm-simd-threaded.jsep.mjs',
+      ...(bundleLocalModels ? ['vendor/vad/silero_vad.onnx'] : []),
     );
   }
 

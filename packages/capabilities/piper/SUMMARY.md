@@ -25,7 +25,7 @@
 - `piper.suitability`, `piper.preloaded`, `piper.session-created`, `piper.warmed`, `piper.ready`, `piper.voices.result`, `piper.languages.result`, `piper.speaking`, `piper.spoken`, `piper.stopped`, `piper.paused`, `piper.resumed`, `piper.error`.
 
 ## Assets & Runtime
-- **100% Local y Offline**: usa exclusivamente los binarios empaquetados en `dist/vendor/piper/` y `dist/vendor/ort/` (`chrome.runtime.getURL`), sin peticiones de red externas.
+- **Modo Híbrido CDN (`NHIKO_MODELS_BASE_URL`) + Caché Persistente + Respaldo Local**: cuando `NHIKO_MODELS_BASE_URL` está definido (p. ej. `https://models.nhiko.com` en Cloudflare R2), descarga `piper_phonemize.{wasm,data}`, `nhiko-r.onnx` y `nhiko.onnx-r.json` desde `<NHIKO_MODELS_BASE_URL>/piper/*` guardándolos en `Cache API` (`nhiko-models-v1`) y excluyéndolos del paquete (`dist/vendor/piper/`) salvo `NHIKO_BUNDLE_LOCAL_MODELS=true`; si falla la red o está vacío, usa `chrome.runtime.getURL('vendor/piper/*')`.
 - **Web Worker dedicado**: `app/offscreen/workers/piper-vits.worker.mts` ejecuta fonemización, inferencia ONNX y postprocesado PCM (`pcm-postprocess.mts`), devolviendo `Float32Array.buffer` vía transferencia *zero-copy*.
 
 ## Invariants

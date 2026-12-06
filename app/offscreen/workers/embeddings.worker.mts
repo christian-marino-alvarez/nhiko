@@ -49,25 +49,81 @@ let activeDim = 0;
 let extractor: FeatureExtractorFn | null = null;
 let initPromise: Promise<void> | null = null;
 
-function configureTransformersEnv(): void {
+const MODELS_CACHE_NAME = 'nhiko-models-v1';
+
+async function fetchCachedBinary(url: string): Promise<ArrayBuffer> {
+  const cache = typeof caches !== 'undefined' ? await caches.open(MODELS_CACHE_NAME) : null;
+  const cached = cache ? await cache.match(url) : undefined;
+  if (cached && cached.ok) {
+    return await cached.arrayBuffer();
+  }
+  const resp = await fetch(url);
+  if (!resp.ok) {
+    throw new Error(`Model runtime fetch failed (${resp.status}): ${url}`);
+  }
+  if (cache) {
+    await cache.put(url, resp.clone());
+  }
+  return await resp.arrayBuffer();
+}
+
+async function resolveJsepWasmBinary(customHost: string, localWasmUrl: string): Promise<Uint8Array | null> {
+  const remoteWasmUrl = customHost
+    ? `${customHost}/runtime/ort-transformers/ort-wasm-simd-threaded.jsep.wasm`
+    : '';
+  let buffer: ArrayBuffer | null = null;
+  if (remoteWasmUrl) {
+    try {
+      buffer = await fetchCachedBinary(remoteWasmUrl);
+    } catch {
+      buffer = null;
+    }
+  }
+  if (!buffer && localWasmUrl) {
+    try {
+      const resp = await fetch(localWasmUrl);
+      if (resp.ok) {
+        buffer = await resp.arrayBuffer();
+      }
+    } catch {
+      buffer = null;
+    }
+  }
+  return buffer ? new Uint8Array(buffer) : null;
+}
+
+async function configureTransformersEnv(): Promise<void> {
   env.allowLocalModels = false;
   env.useBrowserCache = true;
-  const customHost =
-    typeof __NHIKO_MODELS_BASE_URL__ === 'string' && __NHIKO_MODELS_BASE_URL__.trim().length > 0
-      ? __NHIKO_MODELS_BASE_URL__.trim()
-      : '';
+  env.useWasmCache = false;
+  const rawHost =
+    typeof __NHIKO_MODELS_BASE_URL__ === 'string' ? __NHIKO_MODELS_BASE_URL__.trim() : '';
+  const customHost = rawHost.replace(/\/+$/, '');
   if (customHost) {
-    env.remoteHost = customHost;
+    env.remoteHost = `${customHost}/`;
   }
-  const wasmEnv = env.backends?.onnx?.wasm;
+  const wasmEnv = env.backends?.onnx?.wasm as
+    | {
+        numThreads?: number;
+        wasmPaths?: string | { mjs?: string; wasm?: string };
+        wasmBinary?: Uint8Array;
+      }
+    | undefined;
   if (wasmEnv) {
     wasmEnv.numThreads = 1;
-    const ortBase =
-      typeof chrome !== 'undefined' && chrome.runtime?.getURL
-        ? chrome.runtime.getURL('vendor/ort/')
-        : undefined;
-    if (ortBase) {
-      wasmEnv.wasmPaths = ortBase;
+    const runtimeApi = typeof chrome !== 'undefined' ? chrome.runtime : undefined;
+    const localMjsUrl = runtimeApi?.getURL
+      ? runtimeApi.getURL('vendor/ort-transformers/ort-wasm-simd-threaded.jsep.mjs')
+      : '';
+    const localWasmUrl = runtimeApi?.getURL
+      ? runtimeApi.getURL('vendor/ort-transformers/ort-wasm-simd-threaded.jsep.wasm')
+      : '';
+    if (localMjsUrl) {
+      wasmEnv.wasmPaths = { mjs: localMjsUrl };
+    }
+    const wasmBinary = await resolveJsepWasmBinary(customHost, localWasmUrl);
+    if (wasmBinary) {
+      wasmEnv.wasmBinary = wasmBinary;
     }
   }
 }
@@ -123,7 +179,7 @@ async function tryLoadWasmModel(): Promise<boolean> {
 async function ensureModelInitialized(): Promise<void> {
   if (!initPromise) {
     initPromise = (async () => {
-      configureTransformersEnv();
+      await configureTransformersEnv();
       const canUseWebGpu = await hasWebGpuAdapter();
       let loaded = canUseWebGpu ? await tryLoadWebGpuModel() : false;
       if (!loaded) {

@@ -27,4 +27,5 @@
 ## Invariants
 - Zero class instance fields (`CAPABILITY_NO_INSTANCE_FIELDS`): Worker handle lives strictly in module-level `WeakMap<OffscreenEmbeddings, EmbeddingsRuntime>`.
 - Vector space isolation: every `IndexedDB` record stores `modelId`; cosine similarity is only evaluated when `record.modelId === activeModelId`, with automatic lexical fallback otherwise.
+- Remote CDN + local MV3 runtime split: keeps `ort-wasm-simd-threaded.jsep.mjs` local (`vendor/ort-transformers/`, required by MV3 `script-src 'self'`) while fetching `ort-wasm-simd-threaded.jsep.wasm` (`runtime/ort-transformers/`) and ONNX model artifacts from `NHIKO_MODELS_BASE_URL` (Cloudflare R2 `https://models.nhiko.com`) with persistent browser `Cache API` (`nhiko-models-v1`) and local fallback when bundled.
 - Zero `console.*` (`NO_DIRECT_CONSOLE`), `1 Handler = 1 Pulso`, `NO_MIX_UPDATE_AND_PULSE`, `SINGLE_RETURN`, `MAX_BRANCH_DEPTH <= 1`, `NO_NESTED_CALL_AS_ARG`, `CONSTANTS_NO_LOGIC`, `SCHEMA_NO_LOGIC`, `TYPES_NO_LOGIC`.

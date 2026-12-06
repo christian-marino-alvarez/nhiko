@@ -7,7 +7,7 @@
 - **Scopes**: Engine Offscreen (`./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`, `zod`
 - **Invariants**: Estado runtime (Worker ONNX, `MediaStream`, `AudioContext`, `AudioWorkletNode`) encapsulado en `WeakMap<SileroVad, SileroVadRuntime>` (cero campos de instancia en la Capability), Single Return y `1 Handler = 1 Pulso`.
-- **AIM**: Detectar actividad de voz humana y barge-in acústico en tiempo real a 16 kHz mediante Silero VAD v5 ONNX WASM local (`silero_vad.onnx`, 2.2 MB, cero red) sobre `getUserMedia` con WebRTC AEC3 y remuestreo antialiasing en `AudioWorklet`
+- **AIM**: Detectar actividad de voz humana y barge-in acústico en tiempo real a 16 kHz mediante Silero VAD v5 ONNX WASM (`silero_vad.onnx`, 2.2 MB) sobre `getUserMedia` con WebRTC AEC3 y remuestreo antialiasing en `AudioWorklet`; soporta carga remota desde `<NHIKO_MODELS_BASE_URL>/vad/silero_vad.onnx` con `Cache API` (`nhiko-models-v1`) y fallback al asset empaquetado `vendor/vad/silero_vad.onnx`.
 
 ## Signals
 ### Inputs
