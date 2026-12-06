@@ -13,10 +13,17 @@ export const transcriptDeltaSchema = z.object({
 export const openPayloadSchema = z.object({
   width: z.number().optional().default(380),
   height: z.number().optional().default(480),
+  compact: z.boolean().optional(),
   title: z.string().optional(),
   assistantGreeting: z.string().optional(),
   requirements: z.record(z.string(), z.unknown()).optional(),
   language: z.string().optional(),
+});
+
+export const pendingConfirmationSchema = z.object({
+  taskId: z.string().min(1),
+  confirmationId: z.string().min(1),
+  summary: z.string().min(1),
 });
 
 export const updatePayloadSchema = z.object({
@@ -27,6 +34,7 @@ export const updatePayloadSchema = z.object({
   requirements: z.record(z.string(), z.unknown()).optional(),
   language: z.string().optional(),
   isMuted: z.boolean().optional(),
+  pendingConfirmation: pendingConfirmationSchema.nullable().optional(),
 });
 
 export const closePayloadSchema = z.object({
@@ -48,8 +56,11 @@ export const closedResultSchema = z.object({
 });
 
 export const eventResultSchema = z.object({
-  type: z.enum(['toggle-mute', 'open-side-panel']),
+  type: z.enum(['toggle-mute', 'open-side-panel', 'confirm-action']),
   muted: z.boolean().optional(),
+  taskId: z.string().optional(),
+  confirmationId: z.string().optional(),
+  approved: z.boolean().optional(),
 });
 
 export const errorSchema = z.object({
@@ -59,6 +70,8 @@ export const errorSchema = z.object({
 export const documentPipBodySchema = z.object({
   isOpen: z.boolean().optional(),
   isMuted: z.boolean().optional(),
+  isCompact: z.boolean().optional(),
+  expandedDimensions: z.object({ width: z.number(), height: z.number() }).optional(),
   lines: z.array(z.string()).optional(),
   currentInterim: z.string().optional(),
   activePipWindow: z.custom<Window | null>().nullable().optional(),
@@ -67,6 +80,7 @@ export const documentPipBodySchema = z.object({
   pipPreview: z.string().optional(),
   pipAssistantText: z.string().optional(),
   pipRequirements: z.record(z.string(), z.unknown()).nullable().optional(),
+  pendingConfirmation: pendingConfirmationSchema.nullable().optional(),
   language: z.string().optional(),
   muteEventId: z.number().optional(),
   lastEventPayload: eventResultSchema.optional(),

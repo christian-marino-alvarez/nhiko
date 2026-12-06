@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 export const streamStateUpdateSchema = z.object({
+  brain: z.boolean().optional(),
   navigation: z.boolean().optional(),
   reasoning: z.boolean().optional(),
   navigationAim: z.string().nullable().optional(),
@@ -25,6 +26,7 @@ export const streamTransformerTransformedResultSchema = z.object({
 
 export const streamTransformerIntentResultSchema = z.object({
   speech: z.string().optional(),
+  brain: z.boolean().optional(),
   navigation: z.boolean().optional(),
   reasoning: z.boolean().optional(),
   navigationAim: z.string().nullable().optional(),

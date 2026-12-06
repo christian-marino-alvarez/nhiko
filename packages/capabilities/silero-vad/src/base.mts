@@ -249,14 +249,12 @@ export class SileroVad extends Capability<SileroVadBody> {
           };
 
           instance.onerror = (err) => {
-            console.warn('[SileroVad] ⚠️ Error en Worker ONNX:', err);
             rt.resolveWorkerReady?.(false);
             rt.resolveWorkerReady = null;
           };
 
           rt.worker = instance;
         } catch (err) {
-          console.warn('[SileroVad] ⚠️ No se pudo instanciar SileroVadWorker:', err);
           rt.resolveWorkerReady = null;
           resolve(false);
         }
@@ -296,7 +294,6 @@ export class SileroVad extends Capability<SileroVadBody> {
         rt.mediaStream = stream;
         result = stream;
       } catch (err) {
-        console.warn('[SileroVad] ⚠️ Error solicitando getUserMedia:', err);
       }
     }
 
@@ -450,9 +447,6 @@ export class SileroVad extends Capability<SileroVadBody> {
             rt.isCapturing = true;
           }
 
-          console.log(
-            `[SileroVad] 🛡️ Captura acústica neuronal activa (${rt.audioContext.sampleRate}Hz → ${VAD_TARGET_SAMPLE_RATE}Hz)`
-          );
 
           this.pulse(SignalType.STARTED, {
             started: true,

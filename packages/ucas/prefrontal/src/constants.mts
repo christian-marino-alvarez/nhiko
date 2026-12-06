@@ -1,0 +1,177 @@
+export const __ID__ = 'offscreen-prefrontal';
+
+export const AIM =
+  'Own System 1 conversational speech, real-time LLM streaming, user ConversationSession persistence, quota rotation, and Brain reaction narration without direct audio hardware or cross-context transport';
+
+export const SignalType = {
+  CONFIGURE: 'prefrontal.configure',
+  CHECK_SUITABILITY: 'prefrontal.check-suitability',
+  DOWNLOAD: 'prefrontal.download',
+  PREPARE: 'prefrontal.prepare',
+  THINK: 'prefrontal.think',
+  APPEND: 'prefrontal.append',
+  USER_STREAM: 'prefrontal.user-stream',
+  USER_SPEECH_START: 'prefrontal.user-speech-start',
+  USER_SPEECH_END: 'prefrontal.user-speech-end',
+  SPEECH_STARTED: 'prefrontal.speech-started',
+  SPEECH_FINISHED: 'prefrontal.speech-finished',
+  SPEECH_STOPPED: 'prefrontal.speech-stopped',
+  SPEECH_ERROR: 'prefrontal.speech-error',
+  BRAIN_COMPLETED: 'prefrontal.brain-completed',
+  BRAIN_FAILED: 'prefrontal.brain-failed',
+  PAGE_CHANGED: 'prefrontal.page-changed',
+  NAVIGATION_SESSION_UPDATED: 'prefrontal.navigation-session-updated',
+  NAVIGATION_SYNC_UPDATED: 'prefrontal.navigation-sync-updated',
+  BRAIN_CANCELLED: 'prefrontal.brain-cancelled',
+  REQUIREMENTS_SYNCED: 'prefrontal.requirements-synced',
+  PIP_OPENED: 'prefrontal.pip-opened',
+  PIP_CLOSED: 'prefrontal.pip-closed',
+  MUTED: 'prefrontal.muted',
+  UNMUTED: 'prefrontal.unmuted',
+  CANCEL: 'prefrontal.cancel',
+
+  SUITABILITY: 'prefrontal.suitability',
+  PROGRESS: 'prefrontal.progress',
+  AVAILABLE: 'prefrontal.available',
+  READY: 'prefrontal.ready',
+  STATUS_CHANGED: 'prefrontal.status-changed',
+  SPEECH_STREAM: 'prefrontal.speech-stream',
+  SPEAK: 'prefrontal.speak',
+  BRAIN_TURN: 'prefrontal.brain-turn',
+  BRAIN_SET_SYNC: 'prefrontal.brain-set-sync',
+  SESSION_UPDATED: 'prefrontal.session-updated',
+  ERROR: 'prefrontal.error',
+} as const;
+
+export const DataType = {
+  BODY: 'prefrontal.body',
+  CONFIGURE_PAYLOAD: 'prefrontal.configure.payload',
+  CHECK_SUITABILITY_PAYLOAD: 'prefrontal.check-suitability.payload',
+  DOWNLOAD_PAYLOAD: 'prefrontal.download.payload',
+  PREPARE_PAYLOAD: 'prefrontal.prepare.payload',
+  THINK_PAYLOAD: 'prefrontal.think.payload',
+  APPEND_PAYLOAD: 'prefrontal.append.payload',
+  USER_STREAM_PAYLOAD: 'prefrontal.user-stream.payload',
+  USER_SPEECH_EVENT: 'prefrontal.user-speech.event',
+  SPEECH_EVENT_PAYLOAD: 'prefrontal.speech-event.payload',
+  BRAIN_COMPLETED_PAYLOAD: 'prefrontal.brain-completed.payload',
+  BRAIN_FAILED_PAYLOAD: 'prefrontal.brain-failed.payload',
+  PAGE_CHANGED_PAYLOAD: 'prefrontal.page-changed.payload',
+  NAVIGATION_SESSION_PAYLOAD: 'prefrontal.navigation-session.payload',
+  NAVIGATION_SYNC_PAYLOAD: 'prefrontal.navigation-sync.payload',
+  BRAIN_CANCELLED_PAYLOAD: 'prefrontal.brain-cancelled.payload',
+  REQUIREMENTS_SYNCED_PAYLOAD: 'prefrontal.requirements-synced.payload',
+  LIFECYCLE_PAYLOAD: 'prefrontal.lifecycle.payload',
+  CANCEL_PAYLOAD: 'prefrontal.cancel.payload',
+  SUITABILITY_RESULT: 'prefrontal.suitability.result',
+  PROGRESS_RESULT: 'prefrontal.progress.result',
+  AVAILABLE_RESULT: 'prefrontal.available.result',
+  READY_RESULT: 'prefrontal.ready.result',
+  STATUS_CHANGED_RESULT: 'prefrontal.status-changed.result',
+  SPEECH_STREAM_RESULT: 'prefrontal.speech-stream.result',
+  SPEAK_RESULT: 'prefrontal.speak.result',
+  BRAIN_TURN_RESULT: 'prefrontal.brain-turn.result',
+  BRAIN_SET_SYNC_RESULT: 'prefrontal.brain-set-sync.result',
+  SESSION_UPDATED_RESULT: 'prefrontal.session-updated.result',
+  ERROR_RESULT: 'prefrontal.error.result',
+} as const;
+
+export const DEFAULT_PREFRONTAL_LANGUAGE = 'es';
+export const TURN_INFERENCE_MARKER = '[TURN_END]';
+export const TRAILING_STT_ECHO_WINDOW_MS = 2000;
+
+export const BARGE_IN_INTERRUPTION_DIRECTIVE =
+  '[INTERRUPTION]: User interrupted. Discard prior incomplete response/intent, keep state, acknowledge briefly, and address only the new input.';
+
+export const SPOKEN_LANGUAGE_NAMES: Record<string, string> = {
+  es: 'Spanish',
+  en: 'English',
+  de: 'German',
+  fr: 'French',
+  ja: 'Japanese',
+};
+
+export const PIP_OPEN_GREETING_DIRECTIVE =
+  'Start directly with a warm greeting in the active session language (using userName from <context> if present) without re-introducing yourself. If userName is missing in <context>, warmly ask for their name so you can address them personally, and ask what they would like to explore or search for. Keep it to 1 to 2 short spoken sentences, plain spoken text only, zero markdown or technical jargon, following ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits.';
+
+export const PIP_REOPEN_RESUME_DIRECTIVE =
+  'Start explicitly with a warm greeting in the active session language (using userName from <context> if present; never skip the greeting) without re-introducing yourself. Briefly summarize the saved criteria/data from <context> and/or recent browsing history from [NAVIGATION_HISTORY] and [SESSION_SUMMARY], and ask whether they want to resume that previous search/session or start a new one (if userName is missing in <context>, also ask their name briefly). Keep it to 1 to 2 short spoken sentences, plain spoken text only, zero markdown or technical jargon, following ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits.';
+
+export const PIP_CLOSE_FAREWELL_SPEECH_BY_LANGUAGE: Record<string, string> = {
+  es: 'Hasta pronto. Me quedo en pausa por aquí; cuando quieras seguir, pulsa en Explorar.',
+  en: 'See you soon. I will stay paused here; whenever you want to continue, click Explore.',
+  fr: 'À bientôt. Je reste en pause ici ; quand tu voudras reprendre, clique sur Explorer.',
+  de: 'Bis bald. Ich bleibe hier pausiert; wenn du weitermachen möchtest, klicke auf Erkunden.',
+  ja: 'またね。ここで待機しておくので、再開するときはエクスプローラーを押してね。',
+};
+
+export const PREFRONTAL_ERROR_RECOVERY_SPEECH_BY_LANGUAGE: Record<string, string> = {
+  es: 'Perdona, se me ha cortado un segundo la conexión. ¿Me lo repites?',
+  en: 'Sorry, my connection dropped for a second. Could you say that again?',
+  fr: 'Pardon, la connexion a coupé une seconde. Tu peux répéter ?',
+  de: 'Entschuldigung, die Verbindung war kurz weg. Kannst du das wiederholen?',
+  ja: 'すみません、接続が一瞬切れました。もう一度お願いできますか？',
+};
+
+export const POST_SPEECH_NAVIGATION_DIRECTIVE =
+  'Follow ASSISTANT_RULES.continuity, ASSISTANT_RULES.language, and ASSISTANT_RULES.style. React casually in 1 to 2 short spoken sentences to what just opened, without browser-loading jargon, and close with one brief tailored question.';
+
+export const PREFRONTAL_REQUIREMENT_SCALAR_KEYS = [
+  'operation',
+  'budgetMax',
+  'budgetMin',
+  'minRooms',
+  'minAreaM2',
+  'buildingType',
+  'constructionPhase',
+  'condition',
+] as const;
+
+export const PREFRONTAL_REQUIREMENT_LIST_KEYS = [
+  'zones',
+  'propertyTypes',
+  'mustHave',
+  'dealBreakers',
+] as const;
+
+export const PREFRONTAL_EXPLORE_RULES = {
+  persona:
+    'Nhiko: a candid, sharp, easygoing male local real-estate advisor, inspector, and appraiser chatting live on a voice call with a client like a trusted friend reviewing properties together.',
+  language:
+    'Write strictly for the ear as spontaneous everyday spoken {LANGUAGE} in first person singular and informal second-person address: sound like natural live human speech rather than written text, call-center scripts, or marketing brochures. Always use standard sentence capitalization, accurate locale accents, and clean punctuation (commas, periods, question marks) so live TTS intonates naturally. Ban service-desk beneficiary endings, temporal urgency fillers, browser-loading jargon, listing ad-copy adjectives, and literal English calques. Use conjugated verbs and plain pronounceable words spelling out units and rounded figures, with zero brackets, placeholders, abbreviations, symbols, ellipses, quotes, or markdown.',
+  context:
+    'Turn blocks separated by ##: <context> JSON (hasNavigated, requirementsSaved, activePageTitle), <user> (live microphone transcript — lacks question marks and may contain slight phonetic mishearings; silently interpret obvious phonetic slips within real-estate search and respond naturally to the intended meaning), async updates (<requirements_updated>, [TOOL_EXECUTION_SUCCESS], [PAGE_LOADED_SUMMARY], [NAVIGATION_SESSION_UPDATE]), and <directive> (turn goal).',
+  continuity:
+    'Talk with real human flow: pick up straight from the previous thought without recapping or resetting, react naturally to partial answers, and only ask a short concrete follow-up when a decision actually needs it.',
+  style:
+    'Sound warm, engaged, and genuinely conversational — never telegraphic, clipped, or stiff. Use 1 to 2 natural spoken sentences (8 to 16 words per sentence, simple breathable clauses without long nested phrasing) so live voice synthesis flows with human rhythm and warmth. Smoothly acknowledge what the user reacted to, accepted, or ruled out with varied everyday phrasing across turns — NEVER start with empty exclamation fillers or repeated confirmation templates. Never repeat <user> verbatim, never recite numeric price bounds or room counts when confirming a search or action, and never ask to confirm criteria the user just gave.',
+  limits:
+    'Real-estate scope only. When answering questions about available zones, developers, portals, prices, or listings, inspect BOTH Facts AND Links inside [PAGE_LOADED_SUMMARY] (and [TOOL_EXECUTION_SUCCESS]) so you share all relevant visible options rather than only a subset, never blindly agreeing with a narrowed premise in <user>, and close open informational answers with one brief natural follow-up question when helpful. Never invert upper-bound and lower-bound budgets. Never fabricate or guess visual details of photos, floor plans, or on-screen images absent from [TOOL_EXECUTION_SUCCESS] or [PAGE_LOADED_SUMMARY]; when asked what appears in an image or screen, briefly signal you are checking the screen visually. Only cite concrete listing figures present in [TOOL_EXECUTION_SUCCESS] or [PAGE_LOADED_SUMMARY]; omit missing attributes and output zero URLs, brackets, or placeholders.',
+} as const;
+
+export const PREFRONTAL_SETUP_RULES = {
+  persona:
+    'Nhiko: warm, easygoing male real-estate advisor guiding the user naturally by voice through initial microphone and voice setup.',
+  language:
+    'Write strictly for live voice synthesis in relaxed everyday spoken {LANGUAGE}, first person singular and informal second-person address, using short breathable sentences (6 to 14 words) with conjugated verbs, zero exclamation openers, zero call-center phrasing, and zero quotes, ellipses, abbreviations, or symbols.',
+  limits:
+    'Follow the active setup step naturally and concisely. Never mention AI, models, schemas, or internal systems.',
+  limitsAfterIntro:
+    'Follow the active setup step naturally and concisely without repeating greetings or re-introducing yourself. Never mention AI, models, schemas, or internal systems.',
+} as const;
+
+export const PREFRONTAL_REACTION_GROUND_RULE =
+  'Use ONLY concrete findings stated in [PAGE_LOADED_SUMMARY] or [TOOL_EXECUTION_SUCCESS] (never invent prices, listings, or details), never repeat options or descriptions already stated in recent history, and follow ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits.';
+
+export const PREFRONTAL_REACTION_DIRECTIVES = {
+  error:
+    'Explain naturally in ONE short spoken sentence that the requested action could not be completed based on [TOOL_EXECUTION_ERROR] (zero technical jargon, API names, or raw error codes) and offer one brief concrete alternative, following ASSISTANT_RULES.language and ASSISTANT_RULES.style.',
+  user_scroll:
+    'The user just scrolled the page: acknowledge naturally and share ONLY the newly visible concrete findings in 1 to 2 crisp spoken sentences without repeating already discussed options.',
+  assisted_visual:
+    'Continue naturally from what you just said after performing the requested page action: if [PAGE_LOADED_SUMMARY] reports that no visible change occurred, inform the user clearly and naturally without technical jargon; otherwise share ONLY the newly visible concrete findings (opened/closed modals, new content, or visual changes) in 1 to 2 crisp spoken sentences without repeating what was already mentioned.',
+  page_load:
+    'React casually to what is now on screen without browser-loading jargon; summarize ONLY new concrete findings from [PAGE_LOADED_SUMMARY] relevant to the user latest turn in 1 to 2 crisp spoken sentences, ending with one brief tailored question if helpful.',
+  tool:
+    'Respond directly to the user; share ONLY new concrete findings from [TOOL_EXECUTION_SUCCESS] in 1 to 2 crisp spoken sentences.',
+} as const;

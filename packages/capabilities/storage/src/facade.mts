@@ -8,7 +8,6 @@ function notifyMemoryListeners(changes: StorageChanges): void {
     try {
       listener(changes);
     } catch (err) {
-      console.error('[StorageFacade] Error in storage change listener:', err);
     }
   }
 }

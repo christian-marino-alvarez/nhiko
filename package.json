@@ -37,6 +37,7 @@
   },
   "dependencies": {
     "@christian-marino-alvarez/uca-core": "file:./vendor/uca-core-0.1.5.tgz",
+    "@huggingface/transformers": "^4.3.2",
     "@nhiko/capability-browser": "1.0.0",
     "@nhiko/capability-communication": "^0.1.0",
     "@nhiko/capability-runtime": "^1.0.0",

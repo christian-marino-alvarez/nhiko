@@ -25,6 +25,7 @@ const STRICT_RULES = new Set([
   'MULTI_PULSE',
   'SINGLE_RETURN',
   'MAX_BRANCH_DEPTH',
+  'NO_DIRECT_CONSOLE',
   'MISSING_SUMMARY_MD',
   'MISSING_IN_MASTER_SUMMARIES',
 ]);
@@ -33,6 +34,9 @@ const STRICT_BRANCH_DEPTH_PREFIXES = [
   'packages/ucas/',
   'packages/capabilities/',
 ];
+
+const MAX_RECOMMENDED_FILE_LINES = 1000;
+const MAX_RECOMMENDED_CLASS_METHODS = 45;
 
 const ROOT_UCA_CLASSES = new Set([
   'AppUca',
@@ -529,6 +533,22 @@ function checkNonConstantsFile(filePath, sourceFile) {
       }
     }
 
+    if (
+      !rel.startsWith('packages/capabilities/telemetry/') &&
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      ts.isIdentifier(node.expression.expression) &&
+      node.expression.expression.text === 'console' &&
+      ['log', 'info', 'debug', 'warn', 'error'].includes(node.expression.name.text)
+    ) {
+      issues.push({
+        file: rel,
+        line: getLine(sourceFile, node),
+        rule: 'NO_DIRECT_CONSOLE',
+        message: `Llamada directa a console.${node.expression.name.text}() fuera de @nhiko/capability-telemetry; emitir señal observable para Telemetry.`,
+      });
+    }
+
     ts.forEachChild(node, visit);
   }
 
@@ -571,8 +591,44 @@ function checkSummaryCoverage() {
   return issues;
 }
 
+const auditMinimalismMode =
+  process.argv.includes('--audit-minimalism') || process.argv.includes('--strict-minimalism');
+const strictMinimalismMode = process.argv.includes('--strict-minimalism');
+
+function checkMinimalism(filePath, content, sourceFile) {
+  const issues = [];
+  const rel = path.relative(ROOT_DIR, filePath);
+  const lineCount = content.split('\n').length;
+  if (lineCount > MAX_RECOMMENDED_FILE_LINES) {
+    issues.push({
+      file: rel,
+      line: 1,
+      rule: 'NO_OVERENGINEERING_FILE_LINES',
+      message: `${rel} tiene ${lineCount} líneas (máximo recomendado: ${MAX_RECOMMENDED_FILE_LINES}); evaluar descomposición o eliminación de lógica residual.`,
+    });
+  }
+  function visit(node) {
+    if (ts.isClassDeclaration(node)) {
+      const className = node.name?.text ?? '(anonymous)';
+      const methods = node.members.filter((m) => ts.isMethodDeclaration(m));
+      if (methods.length > MAX_RECOMMENDED_CLASS_METHODS) {
+        issues.push({
+          file: rel,
+          line: getLine(sourceFile, node),
+          rule: 'NO_OVERENGINEERING_METHOD_COUNT',
+          message: `${className} declara ${methods.length} métodos (máximo recomendado: ${MAX_RECOMMENDED_CLASS_METHODS}); revisar NO_OVERENGINEERING.`,
+        });
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(sourceFile);
+  return issues;
+}
+
 const files = TARGET_ROOTS.flatMap((root) => collectMtsFiles(root));
 const allIssues = [];
+const minimalismIssues = [];
 
 for (const filePath of files) {
   const content = fs.readFileSync(filePath, 'utf8');
@@ -582,6 +638,9 @@ for (const filePath of files) {
     allIssues.push(...checkStaticDefinitionFile(filePath, sourceFile, staticRule));
   } else {
     allIssues.push(...checkNonConstantsFile(filePath, sourceFile));
+  }
+  if (auditMinimalismMode) {
+    minimalismIssues.push(...checkMinimalism(filePath, content, sourceFile));
   }
 }
 allIssues.push(...checkSummaryCoverage());
@@ -613,5 +672,21 @@ if ((auditMode || strictAllMode) && advisoryIssues.length > 0) {
   }
   if (strictAllMode) {
     process.exitCode = 1;
+  }
+}
+
+if (auditMinimalismMode) {
+  if (minimalismIssues.length === 0) {
+    console.log(
+      `✅ Minimalism Check: 0 avisos (<= ${MAX_RECOMMENDED_FILE_LINES} líneas/archivo, <= ${MAX_RECOMMENDED_CLASS_METHODS} métodos/clase).`,
+    );
+  } else {
+    console.log(`\n📐 Minimalism Audit (${minimalismIssues.length} aviso(s)):`);
+    for (const issue of minimalismIssues) {
+      console.log(`- [${issue.rule}] ${issue.file}:${issue.line} -> ${issue.message}`);
+    }
+    if (strictMinimalismMode) {
+      process.exitCode = 1;
+    }
   }
 }

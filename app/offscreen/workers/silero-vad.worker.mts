@@ -107,12 +107,10 @@ async function ensureVadSession(): Promise<ort.InferenceSession | null> {
         graphOptimizationLevel: 'all',
       });
       vadSession = session;
-      console.log('[SileroVadWorker] ✅ Silero VAD v5 ONNX WASM inicializado localmente.');
       const readyEvent: SileroVadOutputEvent = { type: 'vad-ready' };
       self.postMessage(readyEvent);
       return session;
     } catch (err) {
-      console.warn('[SileroVadWorker] ⚠️ Error cargando Silero VAD ONNX:', err);
       initPromise = null;
       return null;
     }
@@ -227,7 +225,6 @@ function enqueuePcmFrame(frame: Float32Array, rms: number): void {
   frameChain = frameChain
     .then(() => evaluateFrame(frame, rms))
     .catch((err) => {
-      console.warn('[SileroVadWorker] ⚠️ Error evaluando frame VAD:', err);
     })
     .finally(() => {
       pendingFrameCount = Math.max(0, pendingFrameCount - 1);

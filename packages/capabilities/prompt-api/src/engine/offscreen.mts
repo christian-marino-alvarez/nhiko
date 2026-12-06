@@ -357,7 +357,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
         ? `draft-reset:${Date.now()}:${candidate.role ?? 'user'}:${candidate.content}`
         : `${candidate.useFreshClone ? 'draft' : 'active'}:${candidate.role ?? 'user'}:${candidate.content}`;
       if (!candidate.resetDraftClone && candidateKey === lastAppendKey) {
-        console.log('[OffscreenPromptApi] 🧹 Descartando append duplicado en cola');
       } else {
         nextAppend = candidate;
         nextAppendKey = candidateKey;
@@ -426,7 +425,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
         lastQueued.content === normalizedPayload.content,
     );
     if (isDuplicateOfTail) {
-      console.log('[OffscreenPromptApi] 🧹 Descartando append duplicado consecutivo en cola');
     } else {
       this.applyQueueTransition({
         pendingAppends: [...existing, normalizedPayload],
@@ -586,7 +584,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
   }
 
   private handleAbort(_signal: Signal): void {
-    console.log('[OffscreenPromptApi] 🛑 Abortando inferencia/stream activo en Prompt API...');
     if (this.body?.activeAbortController) {
       try {
         this.body.activeAbortController.abort();
@@ -844,9 +841,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
         if (finalErr?.name === 'InvalidStateError') {
           throw finalErr;
         }
-        console.warn(
-          `[OffscreenPromptApi] ⚠️ No se pudo hidratar seedPrompt (${finalErr?.name ?? singleErr?.name ?? 'DOMException'}: ${finalErr?.message ?? singleErr?.message ?? 'append failed'})`,
-        );
       }
     }
   }
@@ -895,7 +889,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     const prevActive = this.body?.activeSession;
     const base = this.body!.baseSession;
 
-    console.log('[OffscreenPromptApi] 🧬 Clonando sesión limpia desde baseSession inmaculada...');
     try {
       const clonedSession = await base.clone();
       await this.appendSeedPromptsToSession(clonedSession, payload.seedPrompts);
@@ -927,10 +920,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       });
       clonedFromBaseOk = true;
     } catch (cloneErr) {
-      console.warn(
-        '[OffscreenPromptApi] ⚠️ baseSession destruida al intentar clonar; se recreará desde cero:',
-        cloneErr,
-      );
       this.updateDisposition({
         activeSession: null,
         baseSession: null,
@@ -943,9 +932,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     payload: PromptApiCreateSessionPayload,
     emitSignals: boolean,
   ): void {
-    console.log(
-      '[OffscreenPromptApi] ℹ️ Sesión ya activa en LanguageModel con directivas compatibles. Reutilizando instancia existente sin recrear.',
-    );
     if (emitSignals) {
       const res: PromptApiSessionCreatedResult = {
         created: true,
@@ -997,13 +983,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       ? [{ role: 'system' as const, content: payload.systemInstruction }]
       : [];
 
-    console.log('[OffscreenPromptApi] 🏗️ Creando sesión de LanguageModel coordinada por LLM:', {
-      language: targetLang,
-      temperature: baseOptions.temperature,
-      topK: baseOptions.topK,
-      fewShotCount: fewShotTurns.length,
-      hasSystemInstruction: systemTurns.length > 0,
-    });
 
     const baseSession = await this.createBaseModelSession(
       lmApi,
@@ -1100,7 +1079,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
 
   private async warmupClonedBaseSessionIfNeeded(baseSession: any): Promise<void> {
     try {
-      console.log('[OffscreenPromptApi] 🔥 Calentando sesión de LanguageModel sobre clon efímero...');
       if (typeof baseSession.clone === 'function') {
         const warmClone = await baseSession.clone();
         try {
@@ -1109,9 +1087,7 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
           this.destroySessionInstance(warmClone);
         }
       }
-      console.log('[OffscreenPromptApi] ⚡ Sesión calentada con historial inmaculado');
     } catch (warmupErr) {
-      console.warn('[OffscreenPromptApi] Advertencia en warmup de sesión:', warmupErr);
     }
   }
 
@@ -1144,15 +1120,9 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     let waitedMatching = false;
 
     if (existing && existing.key === createKey) {
-      console.log(
-        '[OffscreenPromptApi] ⏳ Sesión ya creándose en vuelo con las mismas directivas. Reutilizando promesa...',
-      );
       await existing.promise;
       waitedMatching = true;
     } else if (existing) {
-      console.log(
-        '[OffscreenPromptApi] ⏳ Esperando a que finalice creación de sesión en curso antes de recrear...',
-      );
       await existing.promise.catch(() => {});
     }
     return waitedMatching;
@@ -1264,7 +1234,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
         controller.enqueue(chunk);
       },
       flush() {
-        console.log(`[OffscreenPromptApi] 🏁 Stream nativo completado. Total chunks: ${chunkCount}, Total caracteres: ${totalChars}`);
       },
     });
 
@@ -1277,12 +1246,10 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     abortSignal?: AbortSignal,
   ): Promise<void> {
     if (err?.name === 'AbortError' || abortSignal?.aborted) {
-      console.log('[OffscreenPromptApi] ⏹️ Stream de Prompt API abortado intencionadamente.');
     } else {
       const errDetail = err instanceof Error || err?.name
         ? `${err?.name ?? 'Error'}: ${err?.message ?? String(err)}`
         : String(err);
-      console.error(`[OffscreenPromptApi] ❌ Error durante streaming nativo en Prompt API (${errDetail}):`, err);
       this.publishError({
         operation: 'stream',
         message: err?.message ?? 'Error durante streaming en Prompt API',
@@ -1310,9 +1277,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       const responseText = await this.runInferPromptCall(inferSession, payload, options);
       const promptMs = performance.now() - promptStart;
 
-      console.log(
-        `[OffscreenPromptApi] ⏱️ Métricas inferencia puntual: cloneMs=${resolved.cloneMs.toFixed(1)}ms | promptMs=${promptMs.toFixed(1)}ms | totalMs=${(resolved.cloneMs + promptMs).toFixed(1)}ms | chars=${responseText.length} | text=${responseText.replace(/\s+/g, ' ').slice(0, 160)}`,
-      );
 
       this.publishLocalHybridStatus();
       this.updateDisposition({
@@ -1334,7 +1298,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     if (payload.imageDataUrl) {
       resolved = await this.createMultimodalVisionSession(payload);
     } else if (payload.useFreshClone && typeof this.body?.baseSession?.clone === 'function') {
-      console.log('[OffscreenPromptApi] 🧬 Clonando sesión efímera desde baseSession para inferencia puntual...');
       const cloneStart = performance.now();
       const session = await this.body.baseSession.clone();
       resolved = { session, ephemeralClone: true, cloneMs: performance.now() - cloneStart };
@@ -1419,7 +1382,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     abortSignal?: AbortSignal,
   ): void {
     if (err?.name === 'AbortError' || abortSignal?.aborted) {
-      console.log('[OffscreenPromptApi] ⏹️ Inferencia puntual abortada intencionadamente.');
     } else {
       this.publishError({
         operation: 'infer',
@@ -1474,7 +1436,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
         ? await this.ensureDraftCloneSessionForAppend(Boolean(payload.resetDraftClone))
         : null;
     if (draftSession && typeof draftSession.append === 'function') {
-      console.log('[OffscreenPromptApi] ➕ draftCloneSession.append con contenido:', cleanContent);
       await this.appendTurnWithFallback(draftSession, payload.role ?? 'user', cleanContent);
     }
   }
@@ -1488,9 +1449,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       this.updateDisposition({ draftCloneSession: null });
     }
     if (!draftSession && this.body?.baseSession?.clone) {
-      console.log(
-        '[OffscreenPromptApi] 🧬 Clonando draftCloneSession desde baseSession para append incremental...',
-      );
       const clonedDraft = await this.body.baseSession.clone();
       draftSession = this.adoptClonedDraftIfEpochMatches(clonedDraft, startEpoch);
     }
@@ -1513,7 +1471,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     cleanContent: string,
   ): Promise<void> {
     this.assertActiveSession();
-    console.log('[OffscreenPromptApi] ➕ session.append con contenido:', cleanContent);
     if (typeof this.body?.activeSession?.append === 'function') {
       await this.appendTurnWithFallback(this.body.activeSession, payload.role ?? 'user', cleanContent);
       this.emitQuotaSnapshot(false);
@@ -1534,11 +1491,9 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
 
   private handlePromptAppendError(err: any, useFreshClone: boolean): void {
     if (useFreshClone) {
-      console.warn('[OffscreenPromptApi] ⚠️ Error ejecutando append en draftCloneSession; descartando clon borrador:', err);
       this.destroySessionInstance(this.body?.draftCloneSession);
       this.updateDisposition({ draftCloneSession: null });
     } else {
-      console.warn('[OffscreenPromptApi] Error ejecutando append en session:', err);
       this.publishError({
         operation: 'append',
         message: err?.message ?? 'Fallo en append de session',
@@ -1618,7 +1573,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       if (abortSignal?.aborted || cloneErr?.name === 'AbortError') {
         throw cloneErr;
       }
-      console.warn('[OffscreenPromptApi] ⚠️ clone() falló durante recuperación de stream:', cloneErr);
       result = null;
     } finally {
       abortSignal?.removeEventListener('abort', onAbortCloneRead);
@@ -1644,9 +1598,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     if (abortSignal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }
-    console.warn(
-      '[OffscreenPromptApi] 🛠️ Recreando baseSession completa en caliente para recuperar el turno...',
-    );
     await this.runTrackedCreateSession(
       {
         systemInstruction: this.body?.systemInstruction,
@@ -1719,23 +1670,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
         : (payload.fallbackPrompt ?? payload.prompt);
       state.options = this.resolveStreamingOptions(payload, abortController.signal);
 
-      console.log(
-        '[OffscreenPromptApi] 🚀 Despachando promptStreaming nativo con prompt:',
-        state.effectivePrompt,
-      );
-      console.log('[OffscreenPromptApi] 📋 Stream preflight:', {
-        constraintKeys: Object.keys(
-          (state.options.responseConstraint as { properties?: Record<string, unknown> })
-            ?.properties ?? {},
-        ),
-        promptChars: state.effectivePrompt.length,
-        useFreshClone: state.useFreshClone,
-        adoptedDraftClone: state.adoptedDraftClone,
-        inputUsage: state.useFreshClone
-          ? (state.ephemeralCloneSession?.inputUsage ?? 0)
-          : (this.body?.activeSession?.inputUsage ?? null),
-        inputQuota: this.body?.activeSession?.inputQuota ?? null,
-      });
 
       this.bindStreamAbortSignalListener(abortController.signal, state);
       await this.openInitialStreamReader(state);
@@ -1806,9 +1740,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
   ): Promise<{ adoptedDraftClone: boolean; ephemeralCloneSession: any }> {
     let result: { adoptedDraftClone: boolean; ephemeralCloneSession: any };
     if (payload.adoptDraftClone && this.body?.draftCloneSession) {
-      console.log(
-        '[OffscreenPromptApi] ⚡ Adoptando draftCloneSession pre-calentada para streaming...',
-      );
       const adopted = this.body.draftCloneSession;
       this.updateDisposition({
         draftCloneSession: null,
@@ -1835,7 +1766,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
 
   private async cloneBaseSessionForStreamWithFallback(abortSignal: AbortSignal): Promise<any> {
     let clonedSession: any;
-    console.log('[OffscreenPromptApi] 🧬 Clonando sesión efímera desde baseSession para streaming...');
     try {
       clonedSession = await this.body!.baseSession.clone({
         signal: abortSignal,
@@ -1844,10 +1774,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       if (abortSignal.aborted || cloneErr?.name === 'AbortError') {
         throw cloneErr;
       }
-      console.warn(
-        '[OffscreenPromptApi] 🔄 Error clonando baseSession para streaming; recreando baseSession...',
-        cloneErr,
-      );
       await this.runTrackedCreateSession(
         {
           systemInstruction: this.body?.systemInstruction,
@@ -1945,9 +1871,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     const canRecoverActive = !state.useFreshClone && !aborted && !isAbortErr;
 
     if (canRecoverDraft) {
-      console.warn(
-        `[OffscreenPromptApi] 🔄 Error abriendo stream en draftCloneSession (${openErr?.name ?? 'Error'}). Reintentando en clon fresco con prompt completo...`,
-      );
       this.destroyStreamCloneRef(state);
       state.ephemeralCloneSession = await this.body!.baseSession.clone({
         signal: state.abortController?.signal,
@@ -1978,9 +1901,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     },
   ): Promise<void> {
     state.cloneRetried = true;
-    console.warn(
-      `[OffscreenPromptApi] 🔄 Sesión destruida o inválida al abrir promptStreaming (${openErr?.name ?? 'Error'}). Recuperando sesión y reintentando...`,
-    );
     try {
       const recovered = await this.recoverStreamReaderAfterFailure(
         state.fallbackFullPrompt,
@@ -2205,9 +2125,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       case 'truncated':
         state.nativeStreamDone = true;
         this.notifyStreamIdle();
-        console.warn(
-          '[OffscreenPromptApi] ⚠️ Respuesta truncada por límite de salida de Chrome tras emitir chunks. Cerrando stream limpiamente.',
-        );
         if (!state.useFreshClone) {
           this.emitQuotaSnapshot(true);
         }
@@ -2242,9 +2159,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
   ): Promise<void> {
     state.cloneRetried = true;
     const preferFullRecreate = err?.name === 'InvalidStateError';
-    console.warn(
-      `[OffscreenPromptApi] 🔄 Error transitorio sin salida (${err?.name ?? 'Error'}). ${preferFullRecreate ? 'Recreando baseSession' : 'Clonando baseSession / recreando'} y reintentando turno...`,
-    );
     try {
       const recovered = await this.recoverStreamReaderAfterFailure(
         state.payload.prompt,
@@ -2396,7 +2310,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     } catch {
       // Ignorar cierre/aborto de drenaje residual
     } finally {
-      console.log('[OffscreenPromptApi] 🏁 Stream nativo cerrado limpiamente tras JSON.');
       if (!state.useFreshClone) {
         this.emitQuotaSnapshot(false);
       }
@@ -2598,14 +2511,8 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     );
 
     if (overflow && !isDuplicateOverflow) {
-      console.log(
-        '[OffscreenPromptApi] 🔄 Evento quotaoverflow/contextoverflow detectado en LanguageModel (rotando sesión)',
-      );
     }
     if (inputQuota > 0 && !isDuplicateOverflow && !isDuplicateRatio) {
-      console.log(
-        `[OffscreenPromptApi] 📊 Cuota de sesión: ${inputUsage} / ${inputQuota} tokens (${Math.round(ratio * 100)}%)`,
-      );
     }
 
     if (

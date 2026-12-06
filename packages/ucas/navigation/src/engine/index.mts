@@ -12,7 +12,10 @@ import {
   onStorageChanged,
 } from '@nhiko/capability-communication/engine';
 import { EngineTabs } from '@nhiko/capability-tabs/engine';
-import { SignalType as TabsSignalType } from '@nhiko/capability-tabs/types';
+import {
+  SignalType as TabsSignalType,
+  type CapturedVisibleTabResult,
+} from '@nhiko/capability-tabs/types';
 import { SignalType as WindowsSignalType } from '@nhiko/capability-windows/constants';
 import { EngineWindows } from '@nhiko/capability-windows/engine';
 import { z } from 'zod';
@@ -105,6 +108,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
       TabsSignalType.WENT_BACK,
       TabsSignalType.WENT_FORWARD,
       TabsSignalType.SEARCHED,
+      TabsSignalType.CAPTURED_VISIBLE,
       TabsSignalType.ERROR,
       TabsSignalType.ON_UPDATED,
       TabsSignalType.ON_ACTIVATED,
@@ -281,6 +285,12 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
         handler: EngineNavigationUca.prototype.handleTabsSearched as never,
       },
       {
+        signal: TabsSignalType.CAPTURED_VISIBLE,
+        type: TabsSignalType.CAPTURED_VISIBLE,
+        description: 'Receive visible tab screenshot data URL from Tabs',
+        handler: EngineNavigationUca.prototype.handleTabsCapturedVisible as never,
+      },
+      {
         signal: TabsSignalType.ERROR,
         type: TabsSignalType.ERROR,
         description: 'Handle Tabs error signal',
@@ -375,6 +385,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
       { signal: TabsSignalType.GO_BACK, type: TabsSignalType.GO_BACK, description: 'Go back' },
       { signal: TabsSignalType.GO_FORWARD, type: TabsSignalType.GO_FORWARD, description: 'Go forward' },
       { signal: TabsSignalType.SEARCH, type: TabsSignalType.SEARCH, description: 'Search with default browser engine' },
+      { signal: TabsSignalType.CAPTURE_VISIBLE, type: TabsSignalType.CAPTURE_VISIBLE, description: 'Capture active visible tab screenshot' },
       { signal: WindowsSignalType.GET, type: WindowsSignalType.GET, description: 'Get window' },
       { signal: WindowsSignalType.GET_CURRENT, type: WindowsSignalType.GET_CURRENT, description: 'Get current window' },
       { signal: WindowsSignalType.GET_ALL, type: WindowsSignalType.GET_ALL, description: 'List normal windows' },
@@ -563,6 +574,34 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
       const searchedData = this.extractPayload<Record<string, unknown>>(signal?.value) ?? {};
       const patch = this.buildCompleteActiveCallPatch(activeCall, {
         data: searchedData,
+      });
+      this.updateDisposition(patch);
+    }
+  }
+
+  private handleTabsCapturedVisible(signal: Signal): void {
+    const activeCall = this.body?.activeCall;
+    if (activeCall) {
+      const captured = this.extractPayload<CapturedVisibleTabResult>(signal?.value);
+      const imageDataUrl = typeof captured?.dataUrl === 'string' ? captured.dataUrl : '';
+      const windowId = this.toPositiveInt(captured?.windowId) ?? this.body?.currentWindowId ?? null;
+      const tabId = this.body?.currentTabId ?? null;
+      const url = this.body?.currentUrl ?? '';
+      const title = this.body?.currentTitle ?? '';
+      const patch = this.buildCompleteActiveCallPatch(activeCall, {
+        ok: Boolean(imageDataUrl),
+        ...(!imageDataUrl ? { error: 'Visible tab capture returned empty dataUrl' } : {}),
+        tabId,
+        windowId,
+        ...(url ? { url } : {}),
+        ...(title ? { title } : {}),
+        data: {
+          imageDataUrl,
+          url,
+          title,
+          tabId,
+          windowId,
+        },
       });
       this.updateDisposition(patch);
     }
@@ -767,6 +806,36 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
     return trimmed.startsWith('http://') || trimmed.startsWith('https://');
   }
 
+  private isPrivateOrLocalHost(rawUrl: string): boolean {
+    let blocked = true;
+    try {
+      const parsed = new URL(rawUrl);
+      const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+      const isLoopback =
+        host === 'localhost' ||
+        host === '0.0.0.0' ||
+        host === '::1' ||
+        host.endsWith('.local') ||
+        host.endsWith('.localhost') ||
+        host.startsWith('127.');
+      const isPrivateV4 =
+        host.startsWith('10.') ||
+        host.startsWith('192.168.') ||
+        host.startsWith('169.254.') ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+      const isPrivateV6 = /^(fc|fd|fe80):/i.test(host);
+      blocked = isLoopback || isPrivateV4 || isPrivateV6;
+    } catch {
+      blocked = true;
+    }
+    return blocked;
+  }
+
+  private isSafePublicHttpUrl(rawUrl?: string | null): boolean {
+    const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+    return this.isNavigableHttpUrl(trimmed) && !this.isPrivateOrLocalHost(trimmed);
+  }
+
   private isNavigableBrowserTab(tab?: RawBrowserTab | null): boolean {
     const url = this.resolveTabUrl(tab);
     return this.isNavigableHttpUrl(url);
@@ -875,8 +944,8 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
         const currentUrl = this.body?.currentUrl ?? '';
         const reusableTabId = explicitTabId ?? (this.isNavigableHttpUrl(currentUrl) ? targetTabId : null);
         const openNew = args.newTab === true || reusableTabId === null;
-        if (!this.isNavigableHttpUrl(rawUrl)) {
-          error = 'Invalid http(s) URL for navigate';
+        if (!this.isSafePublicHttpUrl(rawUrl)) {
+          error = 'Blocked or invalid http(s) URL for navigate';
         } else {
           spec = openNew
             ? {
@@ -925,8 +994,8 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
       }
       case 'open_tab': {
         const rawUrl = typeof args.url === 'string' ? args.url.trim() : '';
-        if (rawUrl && !this.isNavigableHttpUrl(rawUrl)) {
-          error = 'Invalid http(s) URL for open_tab';
+        if (rawUrl && !this.isSafePublicHttpUrl(rawUrl)) {
+          error = 'Blocked or invalid http(s) URL for open_tab';
         } else {
           spec = {
             signal: TabsSignalType.CREATE,
@@ -1000,6 +1069,23 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
           },
         };
         break;
+      case 'capture_visible': {
+        const format = args.format === 'png' ? 'png' : 'jpeg';
+        const quality =
+          typeof args.quality === 'number' && Number.isFinite(args.quality)
+            ? Math.max(10, Math.min(100, Math.round(args.quality)))
+            : 65;
+        spec = {
+          signal: TabsSignalType.CAPTURE_VISIBLE,
+          payload: {
+            ...(targetWindowId !== null ? { windowId: targetWindowId } : {}),
+            ...(targetTabId !== null ? { tabId: targetTabId } : {}),
+            format,
+            quality,
+          },
+        };
+        break;
+      }
       default:
         error = `Unsupported navigation tool: ${call.name}`;
         break;
@@ -1224,10 +1310,21 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
       null;
     const tabId = this.toPositiveInt(activeTab?.id);
     const url = this.resolveTabUrl(activeTab);
+    const title = url ? (activeTab?.title || url) : null;
     return {
-      ...(windowId !== null ? { currentWindowId: windowId } : {}),
-      ...(tabId !== null ? { currentTabId: tabId } : {}),
-      ...(url ? { currentUrl: url, currentTitle: activeTab?.title || url } : {}),
+      currentWindowId: windowId ?? null,
+      currentTabId: tabId ?? null,
+      currentUrl: url || null,
+      currentTitle: title,
+      pendingEventPublish: {
+        kind: 'session-sync',
+        windowId: windowId ?? null,
+        tabId: tabId ?? null,
+        url: url || null,
+        title,
+        source: 'manual',
+        timestamp: Date.now(),
+      },
     };
   }
 

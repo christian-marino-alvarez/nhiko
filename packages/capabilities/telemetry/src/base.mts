@@ -13,6 +13,10 @@ import {
   SOURCE_COLORS,
 } from './constants.mts';
 import {
+  enqueueAndScheduleFlush,
+  flushAndClearTelemetry,
+} from './funnel-tracker.mts';
+import {
   telemetryEventSchema,
   type Body,
   type TelemetryEvent,
@@ -74,22 +78,14 @@ export abstract class BaseTelemetry extends Capability<Body> {
   }
 
   protected override react(signal: Signal): void {
-    const {
-      enabled = true,
-    } = this.body ?? {};
-    const {
-      property,
-      source,
-    } = signal;
-    if (
+    const { enabled = true } = this.body ?? {};
+    const { property, source } = signal;
+    const isIgnored =
       !enabled ||
       source === this.id ||
       property.startsWith('telemetry.') ||
-      property.startsWith('Disposition-')
-    ) {
-      return;
-    }
-    if (this.isAllowedSignal(property)) {
+      property.startsWith('Disposition-');
+    if (!isIgnored && this.isAllowedSignal(property)) {
       this.recordSignal(signal);
     }
   }
@@ -129,17 +125,29 @@ export abstract class BaseTelemetry extends Capability<Body> {
   }
 
   private recordSignal(signal: Signal): void {
-    if (BaseTelemetry.loggedSignals.has(signal)) {
-      return;
+    const alreadyLogged = BaseTelemetry.loggedSignals.has(signal);
+    if (!alreadyLogged) {
+      BaseTelemetry.loggedSignals.add(signal);
+      const event = this.createTelemetryEvent(signal);
+      const { logToConsole = true } = this.body ?? {};
+      this.emitRecordedEvent(event, signal, logToConsole);
     }
-    BaseTelemetry.loggedSignals.add(signal);
-    const event = this.createTelemetryEvent(signal);
-    const {
-      logToConsole = true,
-    } = this.body ?? {};
+  }
+
+  private emitRecordedEvent(
+    event: TelemetryEvent,
+    signal: Signal,
+    logToConsole: boolean,
+  ): void {
     if (logToConsole) {
       this.logEventToConsole(event);
     }
+    const scope = this.getRuntimeScope();
+    enqueueAndScheduleFlush(this, scope, signal);
+  }
+
+  protected override onDenervated(): void {
+    flushAndClearTelemetry(this, this.getRuntimeScope());
   }
 
   private createTelemetryEvent(signal: Signal): TelemetryEvent {

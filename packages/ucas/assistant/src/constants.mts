@@ -1,13 +1,6 @@
-import type {
-  AssistantInitialPromptMessage,
-} from './types.mjs';
-
 export const __ID__: string = 'assistant';
 export const AIM: string =
-  'Orchestrate single-state conversational voice (Sistema 1), incremental local LLM context, and unified cloud Brain (Sistema 2)';
-
-export const ASSISTANT_PURPOSE: string =
-  'Guide the user conversationally through real-estate search, property evaluation, and mortgage guidance as Nhiko.';
+  'Zero-LLM Offscreen voice orchestrator coordinating Hearing, Voice, Communication (PiP/Engine), OffscreenPrefrontalUca (Sistema 1), and OffscreenBrainUca (Sistema 2)';
 
 export const AssistantStatus = {
   DOWNLOADING: 'downloading',
@@ -102,48 +95,4 @@ export const DataType = {
 
 export const DEFAULT_LANGUAGE = 'es';
 
-export const TURN_INFERENCE_MARKER = '[TURN_END]';
-
-export const BARGE_IN_INTERRUPTION_DIRECTIVE =
-  '[INTERRUPTION]: User interrupted. Discard prior incomplete response/intent, keep state, acknowledge briefly, and address only the new input.';
-
-export const SPOKEN_LANGUAGE_NAMES: Record<string, string> = {
-  es: 'Spanish',
-  en: 'English',
-  de: 'German',
-  fr: 'French',
-  ja: 'Japanese',
-};
-
-export const DEFAULT_INITIAL_PROMPTS: AssistantInitialPromptMessage[] = [];
-
-export const PIP_OPEN_TRANSITION_SPEECH =
-  'Ya estoy por aquí. Cuéntame qué piso tienes en mente, o si prefieres comparar ofertas o echar cuentas de hipoteca.';
-
-export const PIP_REOPEN_RESUME_DIRECTIVE =
-  'Greet the user warmly on their return in 1 to 2 short spoken sentences in the active session language, concisely summarizing the active search requirements or last viewed context from <context> and [SESSION_SUMMARY], and asking how they would like to continue. Plain spoken text only, zero markdown or technical jargon, following ASSISTANT_RULES.language, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits.';
-
-export const PIP_CLOSE_FAREWELL_SPEECH_BY_LANGUAGE: Record<string, string> = {
-  es: 'Hasta pronto. Me quedo en pausa por aquí; cuando quieras seguir, pulsa en Explorar.',
-  en: 'See you soon. I will stay paused here; whenever you want to continue, click Explore.',
-  fr: 'À bientôt. Je reste en pause ici ; quand tu voudras reprendre, clique sur Explorer.',
-  de: 'Bis bald. Ich bleibe hier pausiert; wenn du weitermachen möchtest, klicke auf Erkunden.',
-  ja: 'またね。ここで待機しておくので、再開するときはエクスプローラーを押してね。',
-};
-
-export const ASSISTANT_ERROR_RECOVERY_SPEECH_BY_LANGUAGE: Record<string, string> = {
-  es: 'Perdona, se me ha cortado un segundo la conexión. ¿Me lo repites?',
-  en: 'Sorry, my connection dropped for a second. Could you say that again?',
-  fr: 'Pardon, la connexion a coupé une seconde. Tu peux répéter ?',
-  de: 'Entschuldigung, die Verbindung war kurz weg. Kannst du das wiederholen?',
-  ja: 'すみません、接続が一瞬切れました。もう一度お願いできますか？',
-};
-
 export const USER_DATA_SNAPSHOT_EVENT = 'user-data.snapshot';
-
-export const DEFAULT_ASSISTANT_BODY = {
-  status: AssistantStatus.WAITING,
-  listenLanguage: DEFAULT_LANGUAGE,
-  systemInstruction: '',
-  initialPrompts: DEFAULT_INITIAL_PROMPTS,
-} as const;

@@ -1,21 +1,23 @@
 import { z } from 'zod';
 import {
+  USER_DATA_ALLOWED_COLLECTIONS,
   USER_DATA_MAX_COLLECTION_ITEMS,
   USER_DATA_TOOL_NAMES,
 } from './constants.mts';
 
 export const userDataToolNameSchema = z.enum(USER_DATA_TOOL_NAMES);
 
+export const userDataCollectionSchema = z.enum(USER_DATA_ALLOWED_COLLECTIONS);
+
 export const userDataGetInputSchema = z.object({
-  collection: z
-    .string()
-    .min(1)
-    .describe('Logical collection name (e.g. requirements, profile, properties, appointments, favorite-pages).'),
+  collection: userDataCollectionSchema.describe(
+    'Logical collection name (requirements, properties, appointments, developments, profile, favorite-pages).',
+  ),
   id: z.string().min(1).optional().describe('Optional record identifier inside the collection.'),
 });
 
 export const userDataQueryInputSchema = z.object({
-  collection: z.string().min(1).describe('Logical collection name to query.'),
+  collection: userDataCollectionSchema.describe('Logical collection name to query.'),
   filters: z
     .record(z.string(), z.unknown())
     .optional()
@@ -30,7 +32,7 @@ export const userDataQueryInputSchema = z.object({
 });
 
 export const userDataSaveInputSchema = z.object({
-  collection: z.string().min(1).describe('Logical collection name to persist.'),
+  collection: userDataCollectionSchema.describe('Logical collection name to persist.'),
   id: z
     .string()
     .min(1)
@@ -54,12 +56,13 @@ export const userDataSaveInputSchema = z.object({
 });
 
 export const userDataDeleteInputSchema = z.object({
-  collection: z.string().min(1).describe('Logical collection name to delete from.'),
+  collection: userDataCollectionSchema.describe('Logical collection name to delete from.'),
   id: z
     .string()
     .min(1)
     .optional()
     .describe('Optional record identifier; omit to clear the entire collection.'),
+  confirmed: z.boolean().optional().default(false),
 });
 
 export const userDataCallPayloadSchema = z.object({
@@ -83,6 +86,7 @@ export const userDataResultSchema = z.object({
 
 export const userDataSnapshotSchema = z.object({
   requirements: z.record(z.string(), z.unknown()).nullable(),
+  profile: z.record(z.string(), z.unknown()).nullable().optional(),
   updatedAt: z.number(),
 });
 

@@ -46,6 +46,11 @@ Estas reglas definen la taxonomía ontológica, los dominios de ejecución, la c
   - `OffscreenAssistantUca.isTrailingSttEcho` solo filtra repeticiones dentro de `2000 ms` cuando `status === 'thinking'` (turno aún sin respuesta del asistente).
   - `createHearingLlmPromptTransform` debe usar `chunk.accumulated` como respaldo en `isFinal` si `delta` llega vacío tras un reset de turno.
 
+### 1.6 Prompts Abstractos y Cero Locuciones Hardcodeadas (`ASSISTANT_ABSTRACT_PROMPTS_NO_HARDCODED_SPEECH`)
+- **Máxima abstracción en prompts conversacionales**: Toda locución del asistente (saludos, bienvenida tras `runtime.updated` o recarga en desarrollo, apertura/recuperación de sesión PiP, comentarios de navegación o preguntas de continuidad) **DEBE** generarse mediante **prompts abstractos y agnósticos de idioma** alimentados con el estado real (`requirements`, `navigationSession` y su histórico, `sessionSummary`), **nunca** mediante frases conversacionales hardcodeadas ni flujos deterministas de texto fijo.
+- **Recuperación tras actualización o recarga**: Ante `runtime.updated` o reinstalación/recarga en desarrollo con configuración previa completada, el asistente **no debe volver a presentarse** ni disparar locuciones hardcodeadas de carga; debe saludar brevemente, revisar los datos guardados y el histórico de navegación (`navigationSession.history`) y preguntar de forma natural si el usuario desea retomar la búsqueda/sesión anterior o empezar una nueva.
+- **Única excepción permitida**: Fallbacks mínimos de emergencia cuando no exista ningún modelo LLM disponible (p. ej. pérdida total de conexión o fallo irrecuperable de inferencia).
+
 ---
 
 ## 2. Dominios de Ejecución (Scopes MV3)

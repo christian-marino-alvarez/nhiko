@@ -91,6 +91,7 @@ export const NAVIGATION_STORAGE_EVENTS = {
   RESULT: 'navigation.result',
   EVENT: 'navigation.event',
   TOOLS: 'navigation.tools',
+  PAGE_EVENT: 'interaction.page.event',
 } as const;
 
 export const NAVIGATION_TOOL_NAMES = [
@@ -104,6 +105,7 @@ export const NAVIGATION_TOOL_NAMES = [
   'focus_tab',
   'get_tabs',
   'get_active_tab',
+  'capture_visible',
   'open_window',
   'close_window',
   'focus_window',
@@ -117,6 +119,7 @@ export const NAVIGATION_TOOL_NAMES = [
 export const NAVIGATION_READ_ONLY_TOOLS = [
   'get_tabs',
   'get_active_tab',
+  'capture_visible',
   'get_windows',
   'get_current_window',
   'get_session',
@@ -141,6 +144,7 @@ export const NAVIGATION_TOOL_DESCRIPTIONS = {
   focus_tab: 'Activate and focus a browser tab by tabId and bring its hosting window to front.',
   get_tabs: 'List open browser tabs, optionally filtered by windowId or active state.',
   get_active_tab: 'Get the currently active http(s) tab for the current or specified window.',
+  capture_visible: 'Capture a resized JPEG screenshot of the currently active visible http(s) tab.',
   open_window: 'Open a new normal browser window, optionally loading an http(s) URL.',
   close_window: 'Close a browser window by windowId or close the current window.',
   focus_window: 'Focus and bring a browser window to the front by windowId.',
@@ -162,6 +166,7 @@ export const NAVIGATION_TOOL_ANNOTATIONS = {
   focus_tab: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
   get_tabs: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
   get_active_tab: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+  capture_visible: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
   open_window: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
   close_window: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
   focus_window: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },

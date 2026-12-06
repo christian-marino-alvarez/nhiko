@@ -3,7 +3,7 @@
 - **Kind**: Capability (`Capability<Body>`)
 - **ID**: `telemetry`
 - **Package**: `@nhiko/capability-telemetry`
-- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/base.mts`, `src/engine/index.mts`, `src/pages/index.mts`
+- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/funnel-tracker.mts`, `src/base.mts`, `src/engine/index.mts`, `src/pages/index.mts`
 - **Scopes**: Engine / Pages (`./engine`, `./pages`, `./constants`, `./types`, `./schema`)
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`, `zod`
 - **AIM**: Interceptar, trazar y registrar en consola todas las señales y actividad de cada UCA y Capability en el bus reactivo
@@ -44,4 +44,5 @@
 - **Filtrado con exclusiones (`!pattern`) y preservación de errores**: `isAllowedSignal` siempre deja pasar errores (`*.error` / `error`) y soporta prefijos `'!'` en `filter`; `DEFAULT_FILTER` suprime transporte repetitivo (`communication.changed`, `communication.set-completed`, `assistant.stream`, `speech-recognition.chunk`, `prompt-api.progress`, `assistant.progress`, `llm.status`).
 - **Aislamiento de recursión**: Descarta señales propias (`source === this.id`), señales `telemetry.*` y mutaciones internas `Disposition-*`.
 - **Formato CSS**: Aplica badges con paleta armónica de colores y emojis temáticos por dominio en `console.log`.
+- **Funnel GA4 pasivo (`funnel-tracker.mts`)**: Cuando `__NHIKO_TRACKING_BUILD_CONFIG__` tiene `endpoint` y `token` (`NHIKO_TRACKING_ENDPOINT` + `NHIKO_TRACKING_TOKEN_MV3` en `scripts/build.mjs`), mapea pasivamente las señales del bus al embudo de cada petición (`nhiko_req_received` → `nhiko_req_routed` → `nhiko_req_planned` → `nhiko_req_confirmation` → `nhiko_req_step_executed` → `nhiko_req_completed`/`nhiko_req_failed`/`nhiko_req_cancelled` + `kind: "error"`) correlacionadas por `request_id` y `step_index`, extrayendo únicamente `hostname` sin PII ni textos libres y enviando lotes (máx. 10 eventos / 10 s, estado en `WeakMap`) a `POST /trackEvents` con `surface` diferenciado (`extension_offscreen` / `extension_engine` / `extension_pages`).
 

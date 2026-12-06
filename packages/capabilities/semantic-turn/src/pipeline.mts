@@ -196,7 +196,6 @@ export class EchoCancelTransformer
       latestSpoken.length > 0 &&
       (latestSpoken.endsWith(normalized) || latestSpoken.includes(normalized));
     if (isEcho) {
-      console.log(`[SemanticTurn] 🔇 Dropping post-TTS residual echo (${words.length} words).`);
     }
     return isEcho;
   }
@@ -451,9 +450,6 @@ export class TurnAccumulatorTransformer
     } else if (finalText.length === 0) {
       this.preview = '';
     } else if (this.isLateSealedDuplicate(finalText)) {
-      console.log(
-        `[SemanticTurn] 🔇 Dropping duplicate late final after turn seal (${finalText.length} chars).`,
-      );
       this.preview = '';
     } else {
       this.lastFinalized = normalized;
@@ -588,9 +584,6 @@ export class TurnAccumulatorTransformer
           const hasMeaningfulContent =
             (/\p{N}/u.test(candidate) || letterCount >= 2) && !isPureFiller;
           if (hasMeaningfulContent) {
-            console.log(
-              `[SemanticTurn] ⚡ Conversational silence confirmed. Sealing turn (${candidate.length} chars)...`,
-            );
             this.lastFinalized = candidate.toLowerCase();
             this.lastSealedAt = Date.now();
             this.emit({
@@ -606,7 +599,6 @@ export class TurnAccumulatorTransformer
             this.options.onTurnSealed(candidate);
           } else {
             if (isPureFiller) {
-              console.log(`[SemanticTurn] 🔇 Dropping isolated hesitation filler: "${candidate}"`);
             }
             this.accumulated = '';
             this.preview = '';

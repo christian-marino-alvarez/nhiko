@@ -145,7 +145,18 @@ export interface PageBody {
     statusText?: string;
     requirements?: Record<string, unknown>;
     language?: string;
+    pendingConfirmation?: {
+      taskId: string;
+      confirmationId: string;
+      summary: string;
+    } | null;
   };
+  pendingConfirmationResponse?: {
+    taskId: string;
+    confirmationId: string;
+    approved: boolean;
+    timestamp: number;
+  } | null;
   latestUserRequirements?: Record<string, unknown>;
   listeningUpdateId?: number;
   lastListeningMessage?: string;
@@ -538,11 +549,9 @@ export class PageAppUca extends Uca<PageBody> {
 
   private handleBrowserDetected(signal: Signal): void {
     const context = this.extractPayload<BrowserContext>(signal.value);
-    console.log('[PageAppUca] Browser DETECTED:', context);
     if (context) {
       const rawLanguage = context.navigator?.language;
       const language = this.resolveSupportedLanguage(rawLanguage);
-      console.log('[PageAppUca] 🌐 Idioma resuelto para App desde Capability Browser:', { rawLanguage, language });
       this.updateDisposition({
         online: context.online,
         browser: context,
@@ -583,11 +592,9 @@ export class PageAppUca extends Uca<PageBody> {
   }
 
   private handleOnboardingRendered(): void {
-    console.log('[PageAppUca] Onboarding renderizado correctamente en Page');
   }
 
   private handleOnboardingEvent(): void {
-    console.log('[PageAppUca] Onboarding evento capturado (click en comenzar), navegando a setup');
     this.updateDisposition({
       step: 'setup',
     });
@@ -595,13 +602,11 @@ export class PageAppUca extends Uca<PageBody> {
 
   private handleSetupRendered(): void {
     if (this.body?.resumeFromMicStep) {
-      console.log('[PageAppUca] 🔄 Retomando Setup en Step 2 (Acceso al micrófono) y preparando Assistant...');
       this.updateDisposition({
         setupStatus: SetupStatus.MIC_STEPPER,
         lastSetupAction: 'start-download',
       });
     } else {
-      console.log('[PageAppUca] Setup renderizado en Page. Comprobando compatibilidad con Assistant...');
       this.updateDisposition({
         isSuitabilityRequested: true,
       });
@@ -610,7 +615,6 @@ export class PageAppUca extends Uca<PageBody> {
 
   private handleAssistantSuitability(signal: Signal): void {
     const suitability = this.extractPayload<AssistantSuitabilityResult>(signal.value);
-    console.log('[PageAppUca] Idoneidad recibida de Assistant:', suitability);
     this.updateDisposition({
       suitability,
     });
@@ -618,7 +622,6 @@ export class PageAppUca extends Uca<PageBody> {
 
   private handleSetupEvent(signal: Signal): void {
     const payload = this.extractPayload<SetupEventPayload>(signal.value);
-    console.log('[PageAppUca] 📥 Evento de usuario recibido desde Setup:', payload);
     const action = payload?.action;
 
     switch (action) {
@@ -668,7 +671,6 @@ export class PageAppUca extends Uca<PageBody> {
       const nextLoadingSpeechId = shouldSpeakInitialIntro
         ? (this.body?.loadingSpeechId ?? 0) + 1
         : this.body?.loadingSpeechId;
-      console.log('[PageAppUca] Asistente disponible en Setup. Solicitando descarga de modelo...');
       const patch: Partial<PageBody> = {
         isDownloadingModel: true,
         isSpeakingInitialIntro: shouldSpeakInitialIntro,
@@ -676,7 +678,6 @@ export class PageAppUca extends Uca<PageBody> {
       };
       this.updateDisposition(patch);
     } else {
-      console.log('[PageAppUca] Asistente disponible fuera de descarga inicial o ya iniciado. Ignorando.');
     }
   }
 
@@ -703,13 +704,6 @@ export class PageAppUca extends Uca<PageBody> {
           : AppAssistantAction.MODEL_READY;
       const shouldDeferForInitialIntro =
         !isExploreStep && !this.body?.resumeFromMicStep && Boolean(this.body?.isSpeakingInitialIntro);
-      console.log(
-        isExploreStep
-          ? '[PageAppUca] Modelo listo y precalentado en modo exploración.'
-          : shouldDeferForInitialIntro
-            ? '[PageAppUca] Modelo listo y precalentado; esperando a que termine la locución inicial antes de lanzar model_ready...'
-            : `[PageAppUca] Modelo listo y precalentado en Assistant. Iniciando ${nextThink}...`,
-      );
       this.updateDisposition({
         modelReady: true,
         ...(isExploreStep
@@ -724,7 +718,6 @@ export class PageAppUca extends Uca<PageBody> {
         ...(this.body?.resumeFromMicStep ? { resumeFromMicStep: false } : {}),
       });
     } else {
-      console.log('[PageAppUca] Modelo ya estaba listo previamente. Ignorando assistant.ready redundante.');
     }
   }
 
@@ -769,7 +762,6 @@ export class PageAppUca extends Uca<PageBody> {
   }
 
   private handleAssistantSpeaking(_signal: Signal): void {
-    console.log('[PageAppUca] 🗣️ Assistant ha comenzado a hablar en estado:', this.body?.setupStatus);
     const stopVoicePatch: Partial<PageBody> = this.body?.isVoiceChecking
       ? {
           isVoiceChecking: false,
@@ -783,7 +775,6 @@ export class PageAppUca extends Uca<PageBody> {
   }
 
   private handleAssistantSpoken(_signal: Signal): void {
-    console.log('[PageAppUca] 🔊 Locución de Assistant finalizada.');
     const patch = this.resolveAssistantSpokenPatch();
     if (patch) {
       this.updateDisposition(patch);
@@ -799,7 +790,6 @@ export class PageAppUca extends Uca<PageBody> {
   }
 
   private handleSpeechRecognitionError(signal: Signal): void {
-    console.warn('[PageAppUca] ⚠️ Incidencia en SpeechRecognition durante prueba de voz:', signal.value);
     const errorMessage = this.renderVoiceCheckHtml(STEP3_TEST_PHRASE, '', false, true, 0);
     this.updateDisposition({
       stepVoiceDone: true,
@@ -810,7 +800,6 @@ export class PageAppUca extends Uca<PageBody> {
   }
 
   private handleSetupRequestMic(): void {
-    console.log('[PageAppUca] 🎙️ Solicitud de micrófono recibida de Setup. Delegando a Capability Media...');
     this.updateDisposition({
       isRequestingMic: true,
       micRequestId: (this.body?.micRequestId ?? 0) + 1,
@@ -821,7 +810,6 @@ export class PageAppUca extends Uca<PageBody> {
     const status = signal.value as
       | { audio?: string; devices?: MediaDevice[]; error?: string }
       | undefined;
-    console.log('[PageAppUca] 🎙️ Estado de medios recibido de Capability Media:', status);
 
     const patch = this.body?.pendingStartupMicCheck
       ? this.buildStartupMicCheckPatch(status)
@@ -833,7 +821,6 @@ export class PageAppUca extends Uca<PageBody> {
 
   private handleMediaDevices(signal: Signal): void {
     const devices = (signal.value as MediaDevice[]) ?? [];
-    console.log('[PageAppUca] 🎙️ Dispositivos multimedia actualizados:', devices);
     this.updateDisposition({
       devices,
     });
@@ -843,9 +830,7 @@ export class PageAppUca extends Uca<PageBody> {
     const payload = signal.value as { deviceId?: string } | undefined;
     const deviceId = payload?.deviceId ?? 'default';
     if (this.body?.selectedDeviceId === deviceId) {
-      console.log('[PageAppUca] 🎙️ Ignorando cambio de micrófono redundante:', deviceId);
     } else {
-      console.log('[PageAppUca] 🎙️ Dispositivo de micrófono seleccionado por Setup:', deviceId);
       this.updateDisposition({
         selectedDeviceId: deviceId,
         pendingAssistantThink: AppAssistantAction.MIC_CHANGED,
@@ -854,18 +839,15 @@ export class PageAppUca extends Uca<PageBody> {
   }
 
   private handleExploreRendered(): void {
-    console.log('[PageAppUca] 🎨 ExploreUca renderizado completamente en el DOM.');
     if (!this.body?.modelReady && !this.body?.isExploreWarmupRequested) {
       const warmupPatch: Partial<PageBody> = {
         isExploreWarmupRequested: true,
-        loadingSpeechId: (this.body?.loadingSpeechId ?? 0) + 1,
       };
       this.updateDisposition(warmupPatch);
     }
   }
 
   private handleExplorePipOpened(): void {
-    console.log('[PageAppUca] 🪟 Document PiP abierto desde ExploreUca.');
     this.updateDisposition({
       isPipOpen: true,
       isMuted: false,
@@ -885,7 +867,6 @@ export class PageAppUca extends Uca<PageBody> {
   }
 
   private handleExplorePipClosed(): void {
-    console.log('[PageAppUca] 🪟 Document PiP cerrado desde ExploreUca.');
     this.updateDisposition({
       isPipOpen: false,
       isMuted: false,
@@ -896,18 +877,44 @@ export class PageAppUca extends Uca<PageBody> {
   }
 
   private handleExploreEvent(signal: Signal): void {
-    const payload = signal.value as { type?: string; muted?: boolean } | undefined;
-    console.log('[PageAppUca] 📥 Evento de ExploreUca recibido:', payload);
+    const payload = signal.value as
+      | {
+          type?: string;
+          muted?: boolean;
+          taskId?: string;
+          confirmationId?: string;
+          approved?: boolean;
+        }
+      | undefined;
     let patch: Partial<PageBody> | null = null;
-    if (payload?.type === 'toggle-mute') {
-      patch = {
-        isMuted: Boolean(payload.muted),
-        muteSyncEventId: (this.body?.muteSyncEventId ?? 0) + 1,
-      };
-    } else if (payload?.type === 'open-side-panel') {
-      patch = {
-        sidePanelOpenEventId: (this.body?.sidePanelOpenEventId ?? 0) + 1,
-      };
+    switch (payload?.type) {
+      case 'toggle-mute':
+        patch = {
+          isMuted: Boolean(payload.muted),
+          muteSyncEventId: (this.body?.muteSyncEventId ?? 0) + 1,
+        };
+        break;
+      case 'open-side-panel':
+        patch = {
+          sidePanelOpenEventId: (this.body?.sidePanelOpenEventId ?? 0) + 1,
+        };
+        break;
+      case 'confirm-action':
+        if (payload.taskId && payload.confirmationId) {
+          patch = {
+            pendingConfirmationResponse: {
+              taskId: payload.taskId,
+              confirmationId: payload.confirmationId,
+              approved: Boolean(payload.approved),
+              timestamp: Date.now(),
+            },
+            lastExploreUpdate: { pendingConfirmation: null },
+            exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
+          };
+        }
+        break;
+      default:
+        break;
     }
     if (patch) {
       this.updateDisposition(patch);
@@ -916,10 +923,10 @@ export class PageAppUca extends Uca<PageBody> {
 
   private handleCommunicationChanged(signal: Signal): void {
     this.handleUserDataSnapshotChanged(signal as any);
+    this.handleBrainConfirmationRequired(signal as any);
   }
 
   private handleAssistantError(signal: Signal): void {
-    console.error('[PageAppUca] ⚠️ Error recibido de Assistant:', signal.value);
     let recoveryStatus: string = SetupStatus.READY_MODEL;
 
     switch (this.body?.setupStatus) {
@@ -943,7 +950,6 @@ export class PageAppUca extends Uca<PageBody> {
 
   private handleCommunicationSetCompleted(signal: Signal): void {
     const payload = signal.value as { event?: string } | undefined;
-    console.log('[PageAppUca] 📥 Confirmación de guardado en Communication recibida:', payload?.event);
 
     switch (payload?.event) {
       case 'nhiko.setup.completed': {
@@ -1195,10 +1201,6 @@ export class PageAppUca extends Uca<PageBody> {
   private buildVoiceCheckChunkPatch(transcript: string): Partial<PageBody> {
     const targetPhrase = STEP3_TEST_PHRASE;
     const { matchedLen, isValidated } = this.evaluateVoiceCheckMatch(targetPhrase, transcript);
-    console.log(
-      `[PageAppUca] 🎙️ Transcripción captada en prueba de voz (matchedLen=${matchedLen}/${targetPhrase.length}, validated=${isValidated}):`,
-      transcript,
-    );
     let patch: Partial<PageBody>;
     if (isValidated) {
       const validatedMessage = this.renderVoiceCheckHtml(
@@ -1242,7 +1244,6 @@ export class PageAppUca extends Uca<PageBody> {
     const defaultDevice = devices.find((d) => d.isDefault) ?? devices[0];
     let patch: Partial<PageBody>;
     if (status?.audio === 'granted') {
-      console.log('[PageAppUca] ✅ Permiso de micrófono vigente tras setup previo. Abriendo página de inicio (ExploreUca)...');
       patch = {
         devices,
         selectedDeviceId: this.body?.selectedDeviceId ?? defaultDevice?.deviceId,
@@ -1252,7 +1253,6 @@ export class PageAppUca extends Uca<PageBody> {
         step: 'explore',
       };
     } else {
-      console.log('[PageAppUca] ⚠️ Permiso de micrófono ausente/revocado tras setup previo. Redirigiendo a Setup Step 2...');
       patch = {
         devices,
         selectedDeviceId: this.body?.selectedDeviceId ?? defaultDevice?.deviceId ?? 'default',
@@ -1491,7 +1491,6 @@ export class PageAppUca extends Uca<PageBody> {
 
   @onDispositionEqual('pendingStartupMicCheck', true)
   private onStartupMicCheck(): void {
-    console.log('[PageAppUca] 🔍 Setup previo completado: verificando permiso vigente de micrófono (media.query)...');
     this.pulse(MediaSignalType.QUERY, { audio: true });
   }
 
@@ -1506,7 +1505,6 @@ export class PageAppUca extends Uca<PageBody> {
 
   @onDispositionPresent('suitability')
   private onSuitabilityConfirmed(): void {
-    console.log('[PageAppUca] Compatibilidad confirmada. Actualizando vista de Setup y verificando micrófono...');
     this.pulse(SetupSignalType.UPDATE, {
       status: SetupStatus.COMPATIBLE_PARAGRAPH,
     });
@@ -1514,7 +1512,6 @@ export class PageAppUca extends Uca<PageBody> {
 
   @onDispositionEqual('lastSetupAction', 'start-download')
   private onStartDownload(): void {
-    console.log('[PageAppUca] Configurando asistente e iniciando descarga de modelo...');
     const language = this.body?.language ?? DEFAULT_LANGUAGE;
     this.pulse(
       AssistantSignalType.CONFIGURE,
@@ -1525,12 +1522,11 @@ export class PageAppUca extends Uca<PageBody> {
 
   @onDispositionChanged<number>('loadingSpeechId')
   private onLoadingSpeechTrigger(speechId?: number): void {
-    if (speechId) {
+    const isExploreStep = this.body?.step === 'explore' || Boolean(this.body?.isExploring);
+    if (speechId && !isExploreStep) {
       const language = this.resolveSupportedLanguage(this.body?.language);
-      const isExploreStep = this.body?.step === 'explore' || Boolean(this.body?.isExploring);
       const speechTexts = LOADING_SPEECH_BY_LANGUAGE[language];
-      const text = isExploreStep ? speechTexts.reloadExplore : speechTexts.initialSetup;
-      const payload = { text };
+      const payload = { text: speechTexts.initialSetup };
       const target = `${this.id}:${PagesAssistantUca.__ID__}`;
       this.pulse(AssistantSignalType.SPEAK, payload, target);
     }
@@ -1547,7 +1543,6 @@ export class PageAppUca extends Uca<PageBody> {
 
   @onDispositionEqual('isModelDownloaded', true)
   private onModelDownloadedWarmup(): void {
-    console.log('[PageAppUca] Descarga de modelo al 100%. Iniciando precalentamiento de sesión...');
     const language = this.body?.language ?? DEFAULT_LANGUAGE;
     this.pulse(
       AssistantSignalType.PREPARE,
@@ -1560,7 +1555,6 @@ export class PageAppUca extends Uca<PageBody> {
 
   @onDispositionEqual('isVoiceChecking', true)
   private onVoiceCheckingActive(): void {
-    console.log('[PageAppUca] 🎙️ Escucha de voz activa para Step 3: iniciando SpeechRecognition...');
     this.pulse(SpeechRecognitionSignalType.START, {
       lang: 'es-ES',
       continuous: true,
@@ -1607,10 +1601,9 @@ export class PageAppUca extends Uca<PageBody> {
   @onDispositionEqual('isExploreWarmupRequested', true)
   private onExploreWarmupRequested(): void {
     const language = this.body?.language ?? DEFAULT_LANGUAGE;
-    console.log('[PageAppUca] 🔥 Precalentando sesión de Assistant al montar modo exploración...');
     this.pulse(
       AssistantSignalType.PREPARE,
-      { language },
+      { language, isExploring: true },
       `${this.id}:${PagesAssistantUca.__ID__}`,
     );
   }
@@ -1666,11 +1659,50 @@ export class PageAppUca extends Uca<PageBody> {
     }
   }
 
+  @onStorageChanged<{ taskId?: string; confirmationId?: string; summary?: string }>(
+    'brain.confirmation-required',
+  )
+  private handleBrainConfirmationRequired(
+    signal: Signal<{ taskId?: string; confirmationId?: string; summary?: string }>,
+  ): void {
+    const data = signal?.value;
+    if (data?.taskId && data?.confirmationId && data?.summary) {
+      this.updateDisposition({
+        lastExploreUpdate: {
+          pendingConfirmation: {
+            taskId: data.taskId,
+            confirmationId: data.confirmationId,
+            summary: data.summary,
+          },
+          ...(this.body?.language ? { language: this.body.language } : {}),
+        },
+        exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
+      });
+    }
+  }
+
+  @onDispositionPresent<{
+    taskId: string;
+    confirmationId: string;
+    approved: boolean;
+    timestamp: number;
+  }>('pendingConfirmationResponse')
+  private onPendingConfirmationResponse(payload: {
+    taskId: string;
+    confirmationId: string;
+    approved: boolean;
+    timestamp: number;
+  }): void {
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'brain.confirmation-response',
+      value: payload,
+    });
+  }
+
   @onDispositionChanged('setupStatus')
   private onSetupStatusChanged(): void {
     const status = this.body?.setupStatus;
     if (status) {
-      console.log('[PageAppUca] 📤 Transmitiendo cambio de estado visual hacia Setup:', status);
       const isVoiceValidated = status === SetupStatus.VOICE_CHECK_VALIDATED;
       const isExploreFallbackWithMessage =
         status === SetupStatus.READY_TO_EXPLORE && Boolean(this.body?.lastVoiceMessage);
@@ -1698,7 +1730,6 @@ export class PageAppUca extends Uca<PageBody> {
 
   @onDispositionEqual('stepMicDone', true)
   private onMicGrantedSync(): void {
-    console.log('[PageAppUca] 📤 Notificando setup.mic-granted hacia Setup...');
     this.pulse(SetupSignalType.MIC_GRANTED, {
       devices: this.body?.devices ?? [],
     });
@@ -1706,7 +1737,6 @@ export class PageAppUca extends Uca<PageBody> {
 
   @onDispositionEqual('stepMicDone', false)
   private onMicDeniedSync(): void {
-    console.log('[PageAppUca] 📤 Notificando setup.mic-denied hacia Setup...');
     this.pulse(SetupSignalType.MIC_DENIED, {
       error: this.body?.stepMicError ?? 'Permiso de micrófono no concedido',
     });
@@ -1832,7 +1862,6 @@ export class PageAppUca extends Uca<PageBody> {
       }
 
       const prompt = this.formatActionPrompt(action, contextDesc);
-      console.log('[PageAppUca] 🧠 Enviando inferencia a Assistant con acción:', action);
 
       this.pulse(
         AssistantSignalType.THINK,
@@ -1861,7 +1890,6 @@ export class PageAppUca extends Uca<PageBody> {
 
   @onDispositionEqual('step', 'explore')
   private onStartExplore(): void {
-    console.log('[PageAppUca] 🎨 Montando página ExploreUca inmediatamente...');
     this.pulse(ExploreSignalType.RENDER, {
       isModelActive: Boolean(this.body?.modelReady),
       parentTo: '#app',
@@ -1883,7 +1911,6 @@ export class PageAppUca extends Uca<PageBody> {
 
   @onDispositionEqual('step', 'explore')
   private onStartExploreSyncCompleted(): void {
-    console.log('[PageAppUca] 🚀 Sincronizando setup.completed hacia Session Storage...');
     this.pulse(CommunicationSignalType.SET, {
       event: 'nhiko.setup.completed',
       value: { setupCompleted: true, timestamp: Date.now() },
@@ -1892,7 +1919,6 @@ export class PageAppUca extends Uca<PageBody> {
 
   @onDispositionEqual('readySyncPhase', 'completed')
   private onReadySyncCompleted(): void {
-    console.log('[PageAppUca] 🚀 Sincronizando setup.completed hacia Session Storage...');
     this.pulse(CommunicationSignalType.SET, {
     event: 'nhiko.setup.completed',
     value: { setupCompleted: true, timestamp: Date.now() },
@@ -1901,7 +1927,6 @@ export class PageAppUca extends Uca<PageBody> {
 
   @onDispositionEqual('readySyncPhase', 'listen')
   private onReadySyncListen(): void {
-    console.log('[PageAppUca] 🎙️ Sincronizando assistant.listen hacia Session Storage...');
     this.pulse(CommunicationSignalType.SET, {
     event: 'assistant.listen',
     value: {
@@ -1915,7 +1940,6 @@ export class PageAppUca extends Uca<PageBody> {
 
   @onDispositionEqual('readySyncPhase', 'render')
   private onReadySyncRender(): void {
-    console.log('[PageAppUca] 🎨 Sincronización previa a exploración completada en Session Storage.');
   }
 
   @onDispositionChanged<boolean>('online')

@@ -39,6 +39,22 @@ export const PIP_SAVED_PROPERTIES_STORAGE_KEY = 'nhiko:user-data:properties:inde
 
 export const PIP_HYBRID_STATUS_STORAGE_KEY = 'nhiko:hybrid:runtime-status';
 
+export const PIP_COMPACT_PREF_STORAGE_KEY = 'nhiko:pip:compact-mode';
+
+export const PIP_EXPANDED_WIDTH = 380;
+
+export const PIP_EXPANDED_HEIGHT = 480;
+
+export const PIP_COMPACT_WIDTH = 280;
+
+export const PIP_COMPACT_HEIGHT = 112;
+
+export const PIP_MIN_EXPANDED_WIDTH = 320;
+
+export const PIP_MIN_EXPANDED_HEIGHT = 360;
+
+export const PIP_COMPACT_AUTO_SCREEN_MAX_WIDTH = 1366;
+
 export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
   string,
   {
@@ -57,6 +73,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     readonly resumeTooltip: string;
     readonly savedPropertiesLabel: string;
     readonly savedPropertiesTooltip: string;
+    readonly compactTooltip: string;
+    readonly expandTooltip: string;
     readonly hybridOnDeviceLabel: string;
     readonly hybridCloudLabel: string;
     readonly operation: Record<string, string>;
@@ -93,6 +111,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     resumeTooltip: 'Reanudar micrófono y voz de Nhiko',
     savedPropertiesLabel: 'Pisos',
     savedPropertiesTooltip: 'Abrir panel lateral de pisos guardados',
+    compactTooltip: 'Modo compacto',
+    expandTooltip: 'Expandir ventana',
     hybridOnDeviceLabel: 'Local',
     hybridCloudLabel: 'Cloud',
     operation: {
@@ -145,6 +165,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     resumeTooltip: 'Resume Nhiko microphone and voice',
     savedPropertiesLabel: 'Saved',
     savedPropertiesTooltip: 'Open saved properties side panel',
+    compactTooltip: 'Compact mode',
+    expandTooltip: 'Expand window',
     hybridOnDeviceLabel: 'On-Device',
     hybridCloudLabel: 'Cloud',
     operation: {
@@ -197,6 +219,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     resumeTooltip: 'Mikrofon und Stimme von Nhiko fortsetzen',
     savedPropertiesLabel: 'Merkliste',
     savedPropertiesTooltip: 'Gespeicherte Immobilien im Seitenpanel öffnen',
+    compactTooltip: 'Kompaktmodus',
+    expandTooltip: 'Fenster vergrößern',
     hybridOnDeviceLabel: 'Lokal',
     hybridCloudLabel: 'Cloud',
     operation: {
@@ -249,6 +273,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     resumeTooltip: 'Réactiver le micro et la voix de Nhiko',
     savedPropertiesLabel: 'Favoris',
     savedPropertiesTooltip: 'Ouvrir le panneau des biens enregistrés',
+    compactTooltip: 'Mode compact',
+    expandTooltip: 'Agrandir la fenêtre',
     hybridOnDeviceLabel: 'Local',
     hybridCloudLabel: 'Cloud',
     operation: {
@@ -301,6 +327,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     resumeTooltip: 'Nhikoのマイクと音声を再開',
     savedPropertiesLabel: '保存済み',
     savedPropertiesTooltip: '保存した物件パネルを開く',
+    compactTooltip: 'コンパクト表示',
+    expandTooltip: 'ウィンドウを拡大',
     hybridOnDeviceLabel: 'ローカル',
     hybridCloudLabel: 'クラウド',
     operation: {

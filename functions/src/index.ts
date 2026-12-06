@@ -12,11 +12,15 @@ import {
   CORS_MAX_AGE_SECONDS,
   FUNCTION_MAX_INSTANCES,
   FUNCTION_REGION,
+  GA4_FETCH_TIMEOUT_MS,
   IP_RATE_LIMIT,
   MAX_BODY_BYTES,
+  MAX_TRACKING_BODY_BYTES,
   RATE_LIMIT_MAX_KEYS,
   RATE_LIMIT_WINDOW_MS,
   SECURITY_HEADERS,
+  TRACK_CLIENT_ID_RATE_LIMIT,
+  TRACK_IP_RATE_LIMIT,
   VERIFY_UID_RATE_LIMIT,
 } from './constants';
 import {
@@ -29,19 +33,32 @@ import {
   resolveRequestedAppId,
 } from './helpers';
 import {
+  authenticateTrackingClient,
+  buildCloudErrorEntries,
+  buildGa4CollectUrl,
+  buildGa4MeasurementPayload,
+  isSurfaceCompatibleWithClient,
+} from './tracking-helpers';
+import {
   IssueAppCheckRequestSchema,
   NhikoCustomClaimsSchema,
   NhikoEnvSchema,
+  TrackEventsRequestSchema,
   VerifyAuthRequestSchema,
 } from './schema';
 import type {
   AccessDecision,
+  ClientTokenRegistry,
   ErrorResponse,
+  Ga4MeasurementPayload,
   IssueAppCheckRequest,
   IssueAppCheckResponse,
   NhikoCustomClaims,
   NhikoEnv,
   RateLimitBucket,
+  TrackEventsRequest,
+  TrackEventsResponse,
+  TrackingClient,
   VerifyAuthRequest,
   VerifyAuthResponse,
 } from './types';
@@ -54,9 +71,14 @@ const NHIKO_ALLOWED_ORIGINS_PARAM = defineString('NHIKO_ALLOWED_ORIGINS', { defa
 const NHIKO_APP_CHECK_ALLOWED_APP_IDS_PARAM = defineString('NHIKO_APP_CHECK_ALLOWED_APP_IDS', {
   default: '',
 });
+const NHIKO_GA4_MEASUREMENT_ID_PARAM = defineString('NHIKO_GA4_MEASUREMENT_ID', { default: '' });
 
 const NHIKO_BETA_INVITE_CODES_SECRET = defineSecret('NHIKO_BETA_INVITE_CODES');
 const NHIKO_BETA_ALLOWED_EMAILS_SECRET = defineSecret('NHIKO_BETA_ALLOWED_EMAILS');
+const NHIKO_GA4_API_SECRET = defineSecret('NHIKO_GA4_API_SECRET');
+const NHIKO_TRACKING_TOKEN_SITE_SECRET = defineSecret('NHIKO_TRACKING_TOKEN_SITE');
+const NHIKO_TRACKING_TOKEN_MV3_SECRET = defineSecret('NHIKO_TRACKING_TOKEN_MV3');
+const NHIKO_TRACKING_TOKEN_MOBILE_SECRET = defineSecret('NHIKO_TRACKING_TOKEN_MOBILE');
 
 const RATE_LIMIT_STORE = new Map<string, RateLimitBucket>();
 
@@ -73,9 +95,20 @@ interface VerifiedIdentityResult {
   user?: UserRecord;
 }
 
+type EndpointResponsePayload =
+  | VerifyAuthResponse
+  | IssueAppCheckResponse
+  | TrackEventsResponse
+  | ErrorResponse;
+
 interface EndpointOutcome {
   status: number;
-  payload: VerifyAuthResponse | IssueAppCheckResponse | ErrorResponse;
+  payload: EndpointResponsePayload;
+}
+
+interface EndpointRunOptions {
+  maxBodyBytes: number;
+  ipRateLimit: number;
 }
 
 interface PrecheckRejection {
@@ -130,7 +163,7 @@ function applyResponseHeaders(res: Response, allowedOrigin?: string): void {
 function sendJson(
   res: Response,
   status: number,
-  payload: VerifyAuthResponse | IssueAppCheckResponse | ErrorResponse,
+  payload: EndpointResponsePayload,
   allowedOrigin?: string
 ): void {
   applyResponseHeaders(res, allowedOrigin);
@@ -140,6 +173,7 @@ function sendJson(
 function resolvePrecheckRejection(
   req: Request,
   originAllowed: boolean,
+  maxBodyBytes: number,
   reflectedOrigin?: string
 ): PrecheckRejection | null {
   let rejection: PrecheckRejection | null = null;
@@ -153,7 +187,7 @@ function resolvePrecheckRejection(
   if (!rejection && !isJson) {
     rejection = { status: 415, error: 'unsupported_media_type', origin: reflectedOrigin };
   }
-  const bodyTooLarge = Buffer.isBuffer(req.rawBody) && req.rawBody.length > MAX_BODY_BYTES;
+  const bodyTooLarge = Buffer.isBuffer(req.rawBody) && req.rawBody.length > maxBodyBytes;
   if (!rejection && bodyTooLarge) {
     rejection = { status: 413, error: 'payload_too_large', origin: reflectedOrigin };
   }
@@ -164,9 +198,10 @@ function applyPrecheckRejection(
   req: Request,
   res: Response,
   originAllowed: boolean,
+  maxBodyBytes: number,
   reflectedOrigin?: string
 ): boolean {
-  const rejection = resolvePrecheckRejection(req, originAllowed, reflectedOrigin);
+  const rejection = resolvePrecheckRejection(req, originAllowed, maxBodyBytes, reflectedOrigin);
   let rejected = false;
   if (rejection) {
     const payload: ErrorResponse = { ok: false, error: rejection.error };
@@ -185,7 +220,11 @@ function sendPreflightResponse(res: Response, reflectedOrigin?: string): boolean
   return true;
 }
 
-function handleCorsAndPrechecks(req: Request, res: Response): RequestGuardResult {
+function handleCorsAndPrechecks(
+  req: Request,
+  res: Response,
+  maxBodyBytes: number
+): RequestGuardResult {
   const rawOriginHeader = req.get('origin');
   const origin = rawOriginHeader ? rawOriginHeader.trim() : undefined;
   const rawAllowedOrigins = NHIKO_ALLOWED_ORIGINS_PARAM.value();
@@ -196,7 +235,7 @@ function handleCorsAndPrechecks(req: Request, res: Response): RequestGuardResult
   const isPreflight = originAllowed && req.method === 'OPTIONS';
   const handled = isPreflight
     ? sendPreflightResponse(res, reflectedOrigin)
-    : applyPrecheckRejection(req, res, originAllowed, reflectedOrigin);
+    : applyPrecheckRejection(req, res, originAllowed, maxBodyBytes, reflectedOrigin);
 
   const guard: RequestGuardResult = {
     handled,
@@ -452,14 +491,170 @@ async function resolveIssueAppCheckOutcome(req: Request, env: NhikoEnv): Promise
   return outcome;
 }
 
+function readTrackingTokenRegistry(): ClientTokenRegistry {
+  const siteRaw = readSecretSafely(NHIKO_TRACKING_TOKEN_SITE_SECRET);
+  const mv3Raw = readSecretSafely(NHIKO_TRACKING_TOKEN_MV3_SECRET);
+  const mobileRaw = readSecretSafely(NHIKO_TRACKING_TOKEN_MOBILE_SECRET);
+  const registry: ClientTokenRegistry = {
+    site: parseCommaSeparatedList(siteRaw),
+    mv3: parseCommaSeparatedList(mv3Raw),
+    mobile: parseCommaSeparatedList(mobileRaw),
+  };
+  return registry;
+}
+
+function emitCloudErrorLogs(requestData: TrackEventsRequest, env: NhikoEnv): number {
+  const entries = buildCloudErrorEntries(requestData, env);
+  for (const entry of entries) {
+    const serialized = JSON.stringify(entry);
+    console.error(serialized);
+  }
+  return entries.length;
+}
+
+async function forwardBatchToGa4(
+  measurementId: string,
+  apiSecret: string,
+  payload: Ga4MeasurementPayload
+): Promise<boolean> {
+  const url = buildGa4CollectUrl(measurementId, apiSecret);
+  let forwarded = false;
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(GA4_FETCH_TIMEOUT_MS),
+    });
+    forwarded = response.ok;
+    if (!response.ok) {
+      console.error(`[trackEvents] GA4 Measurement Protocol returned HTTP ${response.status}`);
+    }
+  } catch (error) {
+    const code = (error as { name?: string }).name ?? 'fetch_error';
+    console.error(`[trackEvents] GA4 Measurement Protocol request failed (${code})`);
+    forwarded = false;
+  }
+  return forwarded;
+}
+
+async function deliverTrackingBatch(
+  requestData: TrackEventsRequest,
+  env: NhikoEnv,
+  authenticatedClient: TrackingClient
+): Promise<EndpointOutcome> {
+  const errorsLogged = emitCloudErrorLogs(requestData, env);
+  const measurementId = NHIKO_GA4_MEASUREMENT_ID_PARAM.value().trim();
+  const apiSecret = readSecretSafely(NHIKO_GA4_API_SECRET).trim();
+  const ga4Configured = measurementId.length > 0 && apiSecret.length > 0;
+
+  let outcome: EndpointOutcome;
+  if (!ga4Configured) {
+    console.warn('[trackEvents] GA4 credentials not configured; skipped Measurement Protocol');
+    outcome = {
+      status: 200,
+      payload: {
+        ok: true,
+        env,
+        client: authenticatedClient,
+        accepted: requestData.events.length,
+        errorsLogged,
+        ga4Forwarded: false,
+      },
+    };
+  } else {
+    const ga4Payload = buildGa4MeasurementPayload(requestData, env);
+    const ga4Forwarded = await forwardBatchToGa4(measurementId, apiSecret, ga4Payload);
+    outcome = ga4Forwarded
+      ? {
+          status: 200,
+          payload: {
+            ok: true,
+            env,
+            client: authenticatedClient,
+            accepted: requestData.events.length,
+            errorsLogged,
+            ga4Forwarded: true,
+          },
+        }
+      : buildErrorOutcome(502, 'ga4_forward_failed');
+  }
+  return outcome;
+}
+
+function resolveTrackingDeliveryRejection(
+  requestData: TrackEventsRequest,
+  authenticatedClient: TrackingClient
+): EndpointOutcome | null {
+  let rejection: EndpointOutcome | null = null;
+  if (requestData.client !== authenticatedClient) {
+    rejection = buildErrorOutcome(403, 'client_token_mismatch');
+  }
+  const surfaceValid = isSurfaceCompatibleWithClient(authenticatedClient, requestData.surface);
+  if (!rejection && !surfaceValid) {
+    rejection = buildErrorOutcome(400, 'incompatible_surface');
+  }
+  const clientKey = `trackEvents:client:${authenticatedClient}:${requestData.clientId}`;
+  if (!rejection && !isWithinRateLimit(clientKey, TRACK_CLIENT_ID_RATE_LIMIT)) {
+    rejection = buildErrorOutcome(429, 'rate_limited');
+  }
+  return rejection;
+}
+
+async function validateAndDeliverTracking(
+  requestData: TrackEventsRequest,
+  env: NhikoEnv,
+  authenticatedClient: TrackingClient
+): Promise<EndpointOutcome> {
+  const rejection = resolveTrackingDeliveryRejection(requestData, authenticatedClient);
+  const outcome = rejection
+    ? rejection
+    : await deliverTrackingBatch(requestData, env, authenticatedClient);
+  return outcome;
+}
+
+function resolveTrackingAuthRejection(
+  token: string,
+  authenticatedClient: TrackingClient | null
+): EndpointOutcome | null {
+  let rejection: EndpointOutcome | null = null;
+  if (token.length === 0) {
+    rejection = buildErrorOutcome(401, 'missing_auth_token');
+  }
+  if (!rejection && !authenticatedClient) {
+    rejection = buildErrorOutcome(401, 'invalid_tracking_token');
+  }
+  return rejection;
+}
+
+async function resolveTrackEventsOutcome(req: Request, env: NhikoEnv): Promise<EndpointOutcome> {
+  const token = extractBearerToken(req.get('authorization'));
+  const registry = readTrackingTokenRegistry();
+  const authenticatedClient = token.length > 0 ? authenticateTrackingClient(token, registry) : null;
+  const authRejection = resolveTrackingAuthRejection(token, authenticatedClient);
+
+  let outcome: EndpointOutcome;
+  if (authRejection || !authenticatedClient) {
+    outcome = authRejection ?? buildErrorOutcome(401, 'invalid_tracking_token');
+  } else {
+    const rawBody = readJsonObjectBody(req);
+    const parsedBody = TrackEventsRequestSchema.safeParse(rawBody);
+    outcome = parsedBody.success
+      ? await validateAndDeliverTracking(parsedBody.data, env, authenticatedClient)
+      : buildErrorOutcome(400, 'invalid_request_body');
+  }
+  return outcome;
+}
+
 async function executeGuardedEndpoint(
   req: Request,
   label: string,
+  ipRateLimit: number,
   executor: EndpointExecutor
 ): Promise<EndpointOutcome> {
   const env = resolveEnvName();
   const clientIp = req.ip ?? 'unknown';
-  const ipAllowed = isWithinRateLimit(`${label}:ip:${clientIp}`, IP_RATE_LIMIT);
+  const ipAllowed = isWithinRateLimit(`${label}:ip:${clientIp}`, ipRateLimit);
   let outcome: EndpointOutcome;
   if (!env) {
     outcome = buildErrorOutcome(500, 'server_misconfigured');
@@ -475,13 +670,14 @@ async function runPostEndpoint(
   req: Request,
   res: Response,
   label: string,
-  executor: EndpointExecutor
+  executor: EndpointExecutor,
+  options: EndpointRunOptions = { maxBodyBytes: MAX_BODY_BYTES, ipRateLimit: IP_RATE_LIMIT }
 ): Promise<void> {
-  const guard = handleCorsAndPrechecks(req, res);
+  const guard = handleCorsAndPrechecks(req, res, options.maxBodyBytes);
   if (!guard.handled) {
     let outcome: EndpointOutcome;
     try {
-      outcome = await executeGuardedEndpoint(req, label, executor);
+      outcome = await executeGuardedEndpoint(req, label, options.ipRateLimit, executor);
     } catch (error) {
       const code = (error as { code?: string }).code ?? 'unknown';
       console.error(`[${label}] Unexpected error (code=${code})`);
@@ -514,5 +710,27 @@ export const issueAppCheckToken = onRequest(
   },
   async (req, res) => {
     await runPostEndpoint(req, res, 'issueAppCheckToken', resolveIssueAppCheckOutcome);
+  }
+);
+
+export const trackEvents = onRequest(
+  {
+    region: FUNCTION_REGION,
+    invoker: 'public',
+    maxInstances: FUNCTION_MAX_INSTANCES,
+    memory: '256MiB',
+    timeoutSeconds: 15,
+    secrets: [
+      NHIKO_GA4_API_SECRET,
+      NHIKO_TRACKING_TOKEN_SITE_SECRET,
+      NHIKO_TRACKING_TOKEN_MV3_SECRET,
+      NHIKO_TRACKING_TOKEN_MOBILE_SECRET,
+    ],
+  },
+  async (req, res) => {
+    await runPostEndpoint(req, res, 'trackEvents', resolveTrackEventsOutcome, {
+      maxBodyBytes: MAX_TRACKING_BODY_BYTES,
+      ipRateLimit: TRACK_IP_RATE_LIMIT,
+    });
   }
 );

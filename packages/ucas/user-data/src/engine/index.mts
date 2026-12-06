@@ -20,6 +20,8 @@ import { z } from 'zod';
 import {
   USER_DATA_AIM,
   USER_DATA_DEFAULT_QUERY_LIMIT,
+  USER_DATA_INTERNAL_SCHEMA_FIELDS,
+  USER_DATA_PROFILE_COLLECTION,
   USER_DATA_READ_ONLY_TOOLS,
   USER_DATA_REQUIREMENTS_COLLECTION,
   USER_DATA_SIGNAL_TO_TOOL,
@@ -216,8 +218,9 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
       const payload = (this.extractPayload(signal?.value) ?? {}) as {
         entries?: Record<string, unknown>;
       };
-      const stored = (payload.entries ?? {})[head.storageKey];
-      const patch = this.buildStorageGotPatch(queue, head, stored);
+      const entries = payload.entries ?? {};
+      const stored = entries[head.storageKey];
+      const patch = this.buildStorageGotPatch(queue, head, stored, entries);
       this.updateDisposition(patch);
     }
   }
@@ -328,8 +331,10 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
     let patch: Partial<UserDataBody>;
     if (parsed.success) {
       const resolvedData = this.resolveSavePayloadData(parsed.data.data, parsed.data.dataJson);
-      const effectiveId =
-        parsed.data.collection === USER_DATA_REQUIREMENTS_COLLECTION ? undefined : parsed.data.id;
+      const isSingleton =
+        parsed.data.collection === USER_DATA_REQUIREMENTS_COLLECTION ||
+        parsed.data.collection === USER_DATA_PROFILE_COLLECTION;
+      const effectiveId = isSingleton ? undefined : parsed.data.id;
       patch = this.buildEnqueuePatch({
         ...(callId ? { callId } : {}),
         tool: 'save_user_data',
@@ -349,8 +354,15 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
   private buildDeletePatch(rawValue: unknown): Partial<UserDataBody> {
     const { callId, args } = this.parsePayloadWithCallId(rawValue);
     const parsed = userDataDeleteInputSchema.safeParse(args);
+    const validationError = !parsed.success
+      ? parsed.error.message
+      : !parsed.data.confirmed
+        ? 'Deleting user data requires explicit user confirmation (confirmed: true).'
+        : '';
     let patch: Partial<UserDataBody>;
-    if (parsed.success) {
+    if (validationError || !parsed.success) {
+      patch = this.buildValidationErrorPatch('delete_user_data', validationError, callId);
+    } else {
       patch = this.buildEnqueuePatch({
         ...(callId ? { callId } : {}),
         tool: 'delete_user_data',
@@ -359,8 +371,6 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
         ...(parsed.data.id ? { id: parsed.data.id } : {}),
         phase: 'read',
       });
-    } else {
-      patch = this.buildValidationErrorPatch('delete_user_data', parsed.error.message, callId);
     }
     return patch;
   }
@@ -392,9 +402,15 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
   }
 
   private createStorageRead(op: UserDataPendingOperation): UserDataStorageRead {
+    const keys = op.isInitialHydrate
+      ? [
+          this.resolveStorageKey(USER_DATA_REQUIREMENTS_COLLECTION),
+          this.resolveStorageKey(USER_DATA_PROFILE_COLLECTION),
+        ]
+      : [op.storageKey];
     return {
       token: `${op.storageKey}:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`,
-      keys: [op.storageKey],
+      keys,
     };
   }
 
@@ -525,8 +541,10 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
         },
       };
     } else {
-      const effectiveId =
-        op.collection === USER_DATA_REQUIREMENTS_COLLECTION ? undefined : op.id;
+      const isSingleton =
+        op.collection === USER_DATA_REQUIREMENTS_COLLECTION ||
+        op.collection === USER_DATA_PROFILE_COLLECTION;
+      const effectiveId = isSingleton ? undefined : op.id;
       const { nextStored, saved } = this.applySave(
         stored,
         op.data ?? {},
@@ -588,9 +606,20 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
     return outcome;
   }
 
-  private buildSnapshot(stored: unknown): UserDataSnapshot {
+  private buildSnapshot(
+    requirementsStored: unknown,
+    profileStored?: unknown,
+  ): UserDataSnapshot {
+    const prevProfile = this.body?.lastSnapshot?.profile ?? null;
+    const nextProfile =
+      profileStored === undefined
+        ? prevProfile
+        : this.isPlainRecord(profileStored)
+          ? profileStored
+          : null;
     return {
-      requirements: this.isPlainRecord(stored) ? stored : null,
+      requirements: this.isPlainRecord(requirementsStored) ? requirementsStored : null,
+      profile: nextProfile,
       updatedAt: Date.now(),
     };
   }
@@ -599,14 +628,17 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
     queue: readonly UserDataPendingOperation[],
     head: UserDataPendingOperation,
     stored: unknown,
+    entries: Record<string, unknown>,
   ): Partial<UserDataBody> {
     let patch: Partial<UserDataBody>;
     if (head.isInitialHydrate) {
       const remaining = queue.slice(1);
+      const profileKey = this.resolveStorageKey(USER_DATA_PROFILE_COLLECTION);
+      const profileStored = entries[profileKey];
       patch = {
         pendingOperations: remaining,
         pendingStorageRead: remaining[0] ? this.createStorageRead(remaining[0]) : null,
-        lastSnapshot: this.buildSnapshot(stored),
+        lastSnapshot: this.buildSnapshot(stored, profileStored),
       };
     } else if (head.tool === 'get_user_data' || head.tool === 'query_user_data') {
       const remaining = queue.slice(1);
@@ -638,12 +670,19 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
   ): Partial<UserDataBody> {
     const remaining = queue.slice(1);
     const isRequirements = head.collection === USER_DATA_REQUIREMENTS_COLLECTION;
+    const isProfile = head.collection === USER_DATA_PROFILE_COLLECTION;
+    const prevReqs = this.body?.lastSnapshot?.requirements ?? null;
+    const nextSnapshot = isRequirements
+      ? this.buildSnapshot(head.pendingNextStored)
+      : isProfile
+        ? this.buildSnapshot(prevReqs, head.pendingNextStored)
+        : undefined;
     return {
       pendingOperations: remaining,
       pendingStorageWrite: null,
       pendingStorageRead: remaining[0] ? this.createStorageRead(remaining[0]) : null,
       lastResult: head.pendingResult ?? this.buildReadResult(head, head.pendingNextStored),
-      ...(isRequirements ? { lastSnapshot: this.buildSnapshot(head.pendingNextStored) } : {}),
+      ...(nextSnapshot ? { lastSnapshot: nextSnapshot } : {}),
     };
   }
 
@@ -677,6 +716,24 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
     return patch;
   }
 
+  private stripInternalSchemaFields(rawSchema: Record<string, unknown>): Record<string, unknown> {
+    const { $schema: _ignored, properties: rawProps, required: rawRequired, ...rest } = rawSchema;
+    const hiddenSet = new Set<string>(USER_DATA_INTERNAL_SCHEMA_FIELDS);
+    const propEntries =
+      rawProps && typeof rawProps === 'object' && !Array.isArray(rawProps)
+        ? Object.entries(rawProps as Record<string, unknown>).filter(([key]) => !hiddenSet.has(key))
+        : [];
+    const filteredProps = Object.fromEntries(propEntries);
+    const filteredRequired = Array.isArray(rawRequired)
+      ? rawRequired.filter((field): field is string => typeof field === 'string' && !hiddenSet.has(field))
+      : [];
+    return {
+      ...rest,
+      ...(propEntries.length > 0 ? { properties: filteredProps } : {}),
+      ...(filteredRequired.length > 0 ? { required: filteredRequired } : {}),
+    };
+  }
+
   private buildToolsCatalog(): Record<string, unknown> {
     const inputs = EngineUserDataUca.disposition.inputs ?? [];
     const crudPorts = inputs.filter((port) =>
@@ -686,9 +743,8 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
       const name = USER_DATA_SIGNAL_TO_TOOL[
         port.signal as keyof typeof USER_DATA_SIGNAL_TO_TOOL
       ] as UserDataToolName;
-      const { $schema: _ignored, ...inputSchema } = z.toJSONSchema(
-        port.schema as z.ZodType,
-      ) as Record<string, unknown>;
+      const rawJsonSchema = z.toJSONSchema(port.schema as z.ZodType) as Record<string, unknown>;
+      const inputSchema = this.stripInternalSchemaFields(rawJsonSchema);
       const annotations = USER_DATA_TOOL_ANNOTATIONS[name];
       return {
         name,

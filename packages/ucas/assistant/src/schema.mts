@@ -1,43 +1,9 @@
 import { z } from 'zod';
-import {
-  sessionActiveContextSchema,
-  sessionStateNameSchema,
-  sessionTurnSchema as assistantTurnSchema,
-} from '@nhiko/capability-session-memory/schema';
-import {
-  ALL_ASSISTANT_STATUSES,
-} from './constants.mjs';
-
-export { assistantTurnSchema, sessionActiveContextSchema, sessionStateNameSchema };
+import { ALL_ASSISTANT_STATUSES } from './constants.mjs';
 
 export const assistantStatusSchema = z.enum(
   ALL_ASSISTANT_STATUSES as [string, ...string[]],
 );
-
-export const assistantSetupResponseSchema = z
-  .object({
-    speech: z
-      .string()
-      .describe(
-        'Spoken reply only (plain text: no markdown, URLs, emojis, or symbols).',
-      ),
-  })
-  .describe('JSON per setup turn.');
-
-export const assistantTurnResponseSchema = z
-  .object({
-    reasoning: z
-      .boolean()
-      .describe(
-        'True ONLY when the user explicitly asks for numeric comparison across specific listings, mortgage or affordability math, or price-per-square-meter valuation; false for greetings, general portal comparisons or recommendations, criteria updates, searches, opening links, filtering, or straightforward replies.',
-      ),
-    speech: z
-      .string()
-      .describe(
-        'Short spoken reply in ASSISTANT_RULES.language following <directive>. Plain text only: no markdown, URLs, emojis, brackets, or symbols.',
-      ),
-  })
-  .describe('JSON per turn.');
 
 export const assistantDownloadPayloadSchema = z.object({
   model: z.string().optional(),
@@ -46,6 +12,7 @@ export const assistantDownloadPayloadSchema = z.object({
 export const assistantPreparePayloadSchema = z.object({
   language: z.string().optional(),
   systemInstruction: z.string().optional(),
+  isExploring: z.boolean().optional(),
 });
 
 export const assistantSpeakPayloadSchema = z.object({
@@ -159,31 +126,80 @@ export const assistantErrorSchema = z.object({
   message: z.string(),
 });
 
-export const assistantInitialPromptMessageSchema = z.object({
-  role: z.enum(['system', 'user', 'assistant']),
-  content: z.string(),
+export const assistantBodySchema = z.object({
+  status: assistantStatusSchema.optional(),
 });
 
-export const pendingBrainReactionItemSchema = z.object({
-  kind: z.enum(['page_loaded_summary', 'saved_user_data', 'tool_result', 'reasoning_analysis']),
-  source: z.enum(['page_load', 'assisted_visual', 'user_scroll', 'error']).optional(),
-  content: z.string(),
-  spokenSummary: z.string().optional(),
-  pageTitle: z.string().optional(),
-  timestamp: z.number(),
-});
-
-export const pendingThinkAfterSessionSchema = z.object({
-  prompt: z.string().min(1),
-  priorSpoken: z.string().optional(),
-});
-
-export const sessionSchema = z.object({
-  id: z.string(),
-  goal: z.string(),
-  status: sessionStateNameSchema,
-  timestamp: z.number(),
-  summary: z.string().optional(),
-  activeContext: sessionActiveContextSchema.optional(),
-  dialogs: z.array(assistantTurnSchema).default([]),
+export const offscreenAssistantBodySchema = z.object({
+  status: z.string(),
+  ready: z.boolean().optional(),
+  listenLanguage: z.string(),
+  listenContinuous: z.boolean(),
+  listenDeviceId: z.string().optional(),
+  configuredVoiceLanguage: z.string().optional(),
+  isExploring: z.boolean(),
+  isPipClosed: z.boolean(),
+  isMuted: z.boolean(),
+  isUserSpeaking: z.boolean(),
+  interrupted: z.boolean(),
+  speechText: z.string().optional(),
+  lastVoiceError: z.string().optional(),
+  speakingTimestamp: z.number().optional(),
+  spokenTimestamp: z.number().optional(),
+  suitability: assistantSuitabilityResultSchema.optional(),
+  availableResult: assistantAvailableResultSchema.optional(),
+  progressResult: assistantProgressResultSchema.optional(),
+  lastError: assistantErrorSchema.optional(),
+  pendingReadyPayload: z.object({ timestamp: z.number() }).optional(),
+  pendingVoiceSetupPayload: z.object({ lang: z.string(), timestamp: z.number() }).optional(),
+  pendingHearingStartPayload: z
+    .object({
+      lang: z.string(),
+      continuous: z.boolean(),
+      deviceId: z.string().optional(),
+      timestamp: z.number(),
+    })
+    .optional(),
+  pendingVoiceStopPayload: z.object({ timestamp: z.number() }).optional(),
+  pendingSpeakPayload: z.object({ text: z.string(), timestamp: z.number() }).optional(),
+  pendingUserStream: z
+    .object({ stream: z.custom<ReadableStream<unknown>>(), token: z.string() })
+    .optional(),
+  pendingHearingUiStream: z
+    .object({ stream: z.custom<ReadableStream<unknown>>(), token: z.string() })
+    .optional(),
+  pendingVoiceStream: z
+    .object({ stream: z.custom<ReadableStream<string>>(), token: z.string() })
+    .optional(),
+  pendingPipStream: z
+    .object({ stream: z.custom<ReadableStream<string>>(), token: z.string() })
+    .optional(),
+  pendingHearingFeedStream: z
+    .object({ stream: z.custom<ReadableStream<string>>(), token: z.string() })
+    .optional(),
+  pendingConfigurePayload: z.record(z.string(), z.unknown()).optional(),
+  pendingDownloadPayload: z.record(z.string(), z.unknown()).optional(),
+  pendingPreparePayload: z.record(z.string(), z.unknown()).optional(),
+  pendingThinkPayload: z.record(z.string(), z.unknown()).optional(),
+  pendingRequirementsPayload: z.record(z.string(), z.unknown()).optional(),
+  pendingUserSpeechStartPayload: z.object({ timestamp: z.number() }).optional(),
+  pendingUserSpeechEndPayload: z.object({ timestamp: z.number() }).optional(),
+  pendingSpeechStartedPayload: z.object({ timestamp: z.number() }).optional(),
+  pendingSpeechFinishedPayload: z.record(z.string(), z.unknown()).optional(),
+  pendingSpeechStoppedPayload: z.object({ timestamp: z.number() }).optional(),
+  pendingSpeechErrorPayload: z.object({ error: z.string(), timestamp: z.number() }).optional(),
+  pendingPipOpenedPayload: z.record(z.string(), z.unknown()).optional(),
+  pendingPipClosedPayload: z.record(z.string(), z.unknown()).optional(),
+  pendingMutedPayload: z.object({ timestamp: z.number() }).optional(),
+  pendingUnmutedPayload: z.object({ timestamp: z.number() }).optional(),
+  pendingCancelPrefrontalPayload: z.record(z.string(), z.unknown()).optional(),
+  pendingBrainTurnPayload: z.record(z.string(), z.unknown()).optional(),
+  pendingBrainCancelPayload: z.record(z.string(), z.unknown()).optional(),
+  pendingBrainSetSyncPayload: z.record(z.string(), z.unknown()).optional(),
+  pendingBrainCompletedPayload: z.record(z.string(), z.unknown()).optional(),
+  pendingBrainFailedPayload: z.record(z.string(), z.unknown()).optional(),
+  pendingPageChangedPayload: z.record(z.string(), z.unknown()).optional(),
+  pendingNavSessionPayload: z.record(z.string(), z.unknown()).optional(),
+  pendingNavSyncPayload: z.record(z.string(), z.unknown()).optional(),
+  pendingBrainCancelledPayload: z.object({ timestamp: z.number() }).optional(),
 });

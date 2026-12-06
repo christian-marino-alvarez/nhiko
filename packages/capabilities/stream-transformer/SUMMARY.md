@@ -13,5 +13,5 @@
 
 ### Outputs:
 - `stream-transformer.transformed`: `{ stream, speechStream, chatStream, streamId }`
-- `stream-transformer.intent`: `{ speech?, navigation?: boolean, reasoning?: boolean, navigationAim?: string | null, stateUpdate: { navigation?: boolean, reasoning?: boolean, navigationAim?: string | null } }`
+- `stream-transformer.intent`: `{ speech?, brain?: boolean, navigation?: boolean, reasoning?: boolean, navigationAim?: string | null, stateUpdate: { brain?: boolean, navigation?: boolean, reasoning?: boolean, navigationAim?: string | null } }`
 - `stream-transformer.error`: `{ operation, message, code?, streamId? }`

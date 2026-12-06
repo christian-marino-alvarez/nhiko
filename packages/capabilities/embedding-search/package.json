@@ -1,0 +1,24 @@
+{
+  "name": "@nhiko/capability-embedding-search",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    "./engine/offscreen": "./src/engine/offscreen.mts",
+    "./offscreen": "./src/engine/offscreen.mts",
+    "./constants": "./src/constants.mts",
+    "./schema": "./src/schema.mts",
+    "./types": "./src/types.mts"
+  },
+  "peerDependencies": {
+    "@christian-marino-alvarez/uca-core": "*",
+    "@nhiko/capability-embeddings": "*",
+    "zod": "*"
+  },
+  "dependencies": {
+    "@christian-marino-alvarez/uca-core": "^0.1.5",
+    "@nhiko/capability-embeddings": "*",
+    "zod": "^3.24.0"
+  }
+}

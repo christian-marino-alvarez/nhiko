@@ -237,6 +237,7 @@ export const llmStreamedResultSchema = z.object({
 
 export const llmIntentResultSchema = z.object({
   speech: z.string().optional(),
+  brain: z.boolean().optional(),
   navigation: z.boolean().optional(),
   reasoning: z.boolean().optional(),
   navigationAim: z.union([z.null(), z.string()]).optional(),

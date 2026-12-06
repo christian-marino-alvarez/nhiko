@@ -379,7 +379,6 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
   }
 
   public handlePiperSpeaking(_signal: Signal): void {
-    console.log('[OffscreenVoiceUca] 🔊 Inicio de reproducción física de audio detectado en Piper.');
     this.updateDisposition({
       speaking: true,
       paused: false,
@@ -448,7 +447,6 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
   /** Al activarse el respaldo se configura Web Speech, que responderá con voice.setup-completed. */
   @onDispositionEqual('driver', VoiceDriver.WEB_SPEECH)
   private onFallbackToWebSpeech(): void {
-    console.warn('[OffscreenVoice] ⚠️ Piper no disponible, activando respaldo Web Speech (voces locales).');
     this.pulse(WebSpeechSignalType.SETUP, this.webSpeechConfig());
   }
 

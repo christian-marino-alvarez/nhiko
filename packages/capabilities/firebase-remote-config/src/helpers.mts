@@ -199,7 +199,6 @@ async function fetchRemoteConfigValues(
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    console.warn('[FirebaseRemoteConfig] Fallback to default flags:', message);
     flags = buildDefaultFlags(defaults, {
       source: 'default',
       configured: true,

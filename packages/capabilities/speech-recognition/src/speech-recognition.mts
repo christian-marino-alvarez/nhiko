@@ -313,7 +313,6 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
         rt.activeMediaStream = stream;
         streamResult = stream;
       } catch (err) {
-        console.warn('[SpeechRecognition] ⚠️ Error adquiriendo micrófono en getUserMedia:', err);
       }
     }
     return streamResult;
@@ -359,9 +358,6 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
         !rt.hasAudioStarted &&
         rt.sessionGeneration === generation
       ) {
-        console.warn(
-          `[SpeechRecognition] ⚠️ Sesión Web Speech sin onaudiostart tras ${AUDIO_START_WATCHDOG_MS}ms; reciclando sesión...`
-        );
         void this.restartSession();
       }
     }, AUDIO_START_WATCHDOG_MS);
@@ -496,7 +492,6 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
       rt.isSuspended = true;
       this.detachRecognizer();
       this.enqueueRawEvent({ kind: 'reset' });
-      console.log('[SpeechRecognition] 🔇 API Web Speech suspendida temporalmente');
     }
     this.pulse(SignalType.SUSPENDED, {
       timestamp: Date.now(),
@@ -531,11 +526,7 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
       void this.restartSession();
     }
     if (wasForced) {
-      console.info(
-        `[SpeechRecognition] ♻️ Reciclaje forzado de Web Speech (${payload?.reason ?? 'watchdog'})`
-      );
     } else {
-      console.log('[SpeechRecognition] 🎙️ API Web Speech reanudada');
     }
   }
 
@@ -612,7 +603,6 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
 
       recognizer.onstart = () => {
         if (rt.sessionGeneration === generation) {
-          console.log('[SpeechRecognition] 🎙️ Sesión Web Speech iniciada (onstart)');
         }
       };
 
@@ -620,7 +610,6 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
         if (rt.sessionGeneration === generation) {
           rt.hasAudioStarted = true;
           this.clearAudioStartTimer();
-          console.log('[SpeechRecognition] 🔊 Captura de audio Web Speech activa (onaudiostart)');
         }
       };
 
@@ -658,18 +647,15 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
 
           if (isBenign) {
             if (errorMsg !== 'no-speech') {
-              console.warn(`[SpeechRecognition] ⚠️ Error transitorio Web Speech (${errorMsg}); programando recuperación si no cierra.`);
               this.scheduleRestart(RETRY_BACKOFF_MS);
             }
           } else if (errorMsg === 'audio-capture' && rt.shouldKeepListening && !rt.isSuspended) {
-            console.warn('[SpeechRecognition] ⚠️ Error audio-capture; reintentando micrófono y sesión...');
             void (async () => {
               this.releaseMicrophoneStream();
               await this.ensureMicrophoneStream(true);
               void this.restartSession();
             })();
           } else if (!rt.isSuspended) {
-            console.warn('[SpeechRecognition] Error fatal en Web Speech API:', errorMsg);
             this.clearAudioStartTimer();
             this.releaseMicrophoneStream();
             this.discardStream();
@@ -733,7 +719,6 @@ export class SpeechRecognition extends Capability<SpeechRecognitionBody> {
       }
     } catch (err) {
       this.clearAudioStartTimer();
-      console.warn('[SpeechRecognition] Reintentando inicio de sesión continua...', err);
       if (rt.shouldKeepListening && !rt.isSuspended) {
         this.scheduleRestart(RETRY_BACKOFF_MS);
       }

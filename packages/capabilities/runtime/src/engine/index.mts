@@ -74,7 +74,6 @@ function ensureSharedOffscreenDocument(
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err);
           if (!msg.includes('Only a single offscreen document')) {
-            console.warn('[Nhiko:Runtime] Error ensuring offscreen document:', err);
           }
         } finally {
           globalScope.__nhiko_offscreen_promise__ = undefined;

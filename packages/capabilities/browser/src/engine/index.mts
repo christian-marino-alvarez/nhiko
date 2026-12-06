@@ -101,7 +101,6 @@ export class EngineBrowser extends Browser {
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       if (!msg.includes('Only a single offscreen document')) {
-        console.error('[EngineBrowser] Failed to create offscreen document:', error);
       }
       rt.offscreenReady = true;
     }
@@ -110,7 +109,6 @@ export class EngineBrowser extends Browser {
   private async ensureOffscreenDocument(): Promise<void> {
     const rt = this.getRuntime();
     if (typeof chrome === 'undefined' || !chrome.offscreen) {
-      console.warn('[EngineBrowser] chrome.offscreen API not available');
     } else {
       await this.createOffscreenDocumentIfNeeded(rt);
     }

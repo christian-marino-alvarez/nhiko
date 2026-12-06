@@ -127,7 +127,7 @@ export class EngineSidePanel extends SidePanel {
         signal: CommunicationSignalType.CHANGED,
         type: CommunicationDataType.CHANGED_PAYLOAD,
         description:
-          'React to side-panel.call commands from OffscreenDispatcherUca and user-data save_property events',
+          'React to side-panel.call commands from OffscreenBrainUca and user-data save_property events',
         handler: EngineSidePanel.prototype.handleCommunicationChanged,
       },
     ],
@@ -258,7 +258,6 @@ export class EngineSidePanel extends SidePanel {
         opened = true;
       }
     } catch (err) {
-      console.warn('[EngineSidePanel] ⚠️ chrome.sidePanel.open failed, falling back to docked drawer:', err);
     }
     return opened;
   }
@@ -353,7 +352,6 @@ export class EngineSidePanel extends SidePanel {
       }
       detailsById = await this.readStoredPropertyDetailsMap(rawProperties);
     } catch (err) {
-      console.warn('[EngineSidePanel] ⚠️ Failed to load properties from storage.local:', err);
     }
 
     return { rawProperties, requirements, detailsById };
@@ -458,7 +456,6 @@ export class EngineSidePanel extends SidePanel {
         });
         rendered = Boolean(injections[0]?.result?.rendered);
       } catch (err) {
-        console.warn('[EngineSidePanel] ⚠️ Could not inject docked drawer on tab:', tabId, err);
       }
     }
     return rendered;
@@ -742,7 +739,6 @@ export class EngineSidePanel extends SidePanel {
         });
         await chrome.storage.local.set({ [SIDE_PANEL_USER_PROPERTIES_INDEX_KEY]: updatedList });
       } catch (err) {
-        console.warn('[EngineSidePanel] ⚠️ Failed to persist property rating:', err);
       }
     }
   }
@@ -805,7 +801,6 @@ export class EngineSidePanel extends SidePanel {
         await chrome.storage.local.set({ [SIDE_PANEL_USER_PROPERTIES_INDEX_KEY]: filtered });
         await chrome.storage.local.remove(`${SIDE_PANEL_USER_PROPERTY_DETAIL_PREFIX}${propertyId}`);
       } catch (err) {
-        console.warn('[EngineSidePanel] ⚠️ Failed to remove property:', err);
       }
     }
   }
@@ -968,7 +963,6 @@ export class EngineSidePanel extends SidePanel {
 
     if (action === 'open') {
       dedupe.lastOpenDispatchedAt = now;
-      console.info('[EngineSidePanel] ⭐ Auto-opening saved properties side panel for:', savedPropertyId);
       this.updateDisposition({
         pendingCallDispatch: {
           signal: SignalType.OPEN,

@@ -13,4 +13,4 @@
 - `llm.configure`, `llm.available`, `llm.download`, `llm.create-session`, `llm.infer`, `llm.stream`, `llm.append`, `llm.cancel`, `llm.clear`, `llm.destroy`, `prompt-api.*`, `firebase-ai.*`, `stream-transformer.transformed`, `stream-transformer.intent`
 
 ### Outputs:
-- `llm.status`, `llm.progress`, `llm.session-created`, `llm.response`, `llm.stream-chunk`, `llm.streamed`, `llm.intent` (`{ speech?, navigation?, reasoning?, navigationAim?, stateUpdate }`), `llm.tokens`, `llm.quota`, `llm.error`, `prompt-api.*`, `firebase-ai.*`, `stream-transformer.transform`, `communication.set`
+- `llm.status`, `llm.progress`, `llm.session-created`, `llm.response`, `llm.stream-chunk`, `llm.streamed`, `llm.intent` (`{ speech?, brain?, navigation?, reasoning?, navigationAim?, stateUpdate }`), `llm.tokens`, `llm.quota`, `llm.error`, `prompt-api.*`, `firebase-ai.*`, `stream-transformer.transform`, `communication.set`

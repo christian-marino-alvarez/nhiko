@@ -24,7 +24,6 @@ let isInitialized = false;
 
 function initSession(): void {
   if (!isInitialized) {
-    console.log('[SemanticTurnWorker] 🧠 Clasificador semántico de turnos inicializado.');
     isInitialized = true;
   }
 }

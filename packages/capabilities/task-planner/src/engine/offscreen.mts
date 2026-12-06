@@ -2,30 +2,44 @@ import {
   Capability,
   type Disposition,
   type Signal,
-  onDispositionChanged,
+  onDispositionPresent,
 } from '@christian-marino-alvarez/uca-core';
 import {
   DEFAULT_TASK_PLANNER_BODY,
   DataType,
   OFFSCREEN_TASK_PLANNER_CAPABILITY_ID,
   SignalType,
+  TASK_PLANNER_CONFIRMATION_TIMEOUT_MS,
 } from '../constants.mjs';
 import { selectNextExecutableBatch } from '../helpers.mjs';
 import {
   taskPlannerCancelPayloadSchema,
   taskPlannerCommitPayloadSchema,
+  taskPlannerConfirmPayloadSchema,
   taskPlannerRecordResultPayloadSchema,
+  taskPlannerRejectPayloadSchema,
 } from '../schema.mjs';
 import type {
   TaskPlannerBody,
   TaskPlannerCancelPayload,
+  TaskPlannerCancelled,
   TaskPlannerCommitPayload,
+  TaskPlannerCompleted,
+  TaskPlannerConfirmPayload,
+  TaskPlannerConfirmationRequired,
+  TaskPlannerNextBatch,
   TaskPlannerRecordResultPayload,
+  TaskPlannerRejectPayload,
   TaskStep,
   TaskStepResult,
 } from '../types.mjs';
 
 const pendingBatchTimers = new WeakMap<
+  OffscreenTaskPlanner,
+  { timerId: ReturnType<typeof setTimeout> | null }
+>();
+
+const pendingConfirmationTimers = new WeakMap<
   OffscreenTaskPlanner,
   { timerId: ReturnType<typeof setTimeout> | null }
 >();
@@ -36,6 +50,14 @@ function clearPendingBatchTimer(instance: OffscreenTaskPlanner): void {
     clearTimeout(entry.timerId);
   }
   pendingBatchTimers.set(instance, { timerId: null });
+}
+
+function clearPendingConfirmationTimer(instance: OffscreenTaskPlanner): void {
+  const entry = pendingConfirmationTimers.get(instance);
+  if (entry?.timerId !== null && entry?.timerId !== undefined) {
+    clearTimeout(entry.timerId);
+  }
+  pendingConfirmationTimers.set(instance, { timerId: null });
 }
 
 function scheduleDelayedNextBatch(
@@ -52,6 +74,21 @@ function scheduleDelayedNextBatch(
   pendingBatchTimers.set(instance, { timerId });
 }
 
+function scheduleConfirmationExpiry(
+  instance: OffscreenTaskPlanner,
+  taskId: string,
+  confirmationId: string,
+  timeoutMs: number,
+  onExpired: (expiredTaskId: string, expiredConfirmationId: string) => void,
+): void {
+  clearPendingConfirmationTimer(instance);
+  const timerId = setTimeout(() => {
+    clearPendingConfirmationTimer(instance);
+    onExpired(taskId, confirmationId);
+  }, timeoutMs);
+  pendingConfirmationTimers.set(instance, { timerId });
+}
+
 export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
   public static readonly __ID__: string = OFFSCREEN_TASK_PLANNER_CAPABILITY_ID;
 
@@ -66,7 +103,13 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
         collectedResults: [],
       },
     },
-    reactTo: [SignalType.COMMIT, SignalType.RECORD_RESULT, SignalType.CANCEL],
+    reactTo: [
+      SignalType.COMMIT,
+      SignalType.RECORD_RESULT,
+      SignalType.CANCEL,
+      SignalType.CONFIRM,
+      SignalType.REJECT,
+    ],
     inputs: [
       {
         signal: SignalType.COMMIT,
@@ -86,12 +129,29 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
         description: 'Cancel active task execution, optionally retaining persistent steps',
         handler: OffscreenTaskPlanner.prototype.handleCancel,
       },
+      {
+        signal: SignalType.CONFIRM,
+        type: DataType.CONFIRM_PAYLOAD,
+        description: 'Approve a batch awaiting user confirmation and dispatch it for execution',
+        handler: OffscreenTaskPlanner.prototype.handleConfirm,
+      },
+      {
+        signal: SignalType.REJECT,
+        type: DataType.REJECT_PAYLOAD,
+        description: 'Reject or expire a batch awaiting user confirmation and cancel the task',
+        handler: OffscreenTaskPlanner.prototype.handleReject,
+      },
     ],
     outputs: [
       {
         signal: SignalType.NEXT_BATCH,
         type: DataType.NEXT_BATCH_PAYLOAD,
         description: 'Dispatch next non-conflicting batch of steps',
+      },
+      {
+        signal: SignalType.CONFIRMATION_REQUIRED,
+        type: DataType.CONFIRMATION_REQUIRED_PAYLOAD,
+        description: 'Request explicit user confirmation before executing a sensitive step batch',
       },
       {
         signal: SignalType.COMPLETED,
@@ -128,7 +188,49 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
         results: [],
         timestamp: now,
       },
-      completedEventId: (this.body?.completedEventId ?? 0) + 1,
+      stagedDelayedBatch: null,
+    };
+  }
+
+  private buildConfirmationRequiredPatch(
+    taskId: string,
+    goal: string,
+    batch: TaskStep[],
+    remaining: TaskStep[],
+    collectedResults: TaskStepResult[],
+    now: number,
+  ): Partial<TaskPlannerBody> {
+    const confirmationId = `confirm_${taskId}_${now}`;
+    const summaryParts = batch
+      .filter((step) => step.requiresConfirmation === true)
+      .map((step) => step.confirmationSummary?.trim() || step.action);
+    const summary = summaryParts.join(', ');
+    const expiresAt = now + TASK_PLANNER_CONFIRMATION_TIMEOUT_MS;
+    scheduleConfirmationExpiry(
+      this,
+      taskId,
+      confirmationId,
+      TASK_PLANNER_CONFIRMATION_TIMEOUT_MS,
+      (expiredTaskId, expiredConfirmationId) => {
+        this.triggerConfirmationExpired(expiredTaskId, expiredConfirmationId);
+      },
+    );
+    return {
+      taskId,
+      goal,
+      phase: 'awaiting_confirmation',
+      inFlightSteps: batch,
+      pendingSteps: remaining,
+      collectedResults,
+      pendingConfirmation: {
+        taskId,
+        confirmationId,
+        goal,
+        steps: batch,
+        summary,
+        expiresAt,
+        timestamp: now,
+      },
     };
   }
 
@@ -137,21 +239,36 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
     now: number,
   ): Partial<TaskPlannerBody> {
     const { batch, remaining } = selectNextExecutableBatch(payload.steps);
-    return {
-      taskId: payload.taskId,
-      goal: payload.goal,
-      phase: 'executing',
-      inFlightSteps: batch,
-      pendingSteps: remaining,
-      collectedResults: [],
-      pendingNextBatch: {
+    const needsConfirmation = batch.some((step) => step.requiresConfirmation === true);
+    let patch: Partial<TaskPlannerBody>;
+    if (needsConfirmation) {
+      patch = this.buildConfirmationRequiredPatch(
+        payload.taskId,
+        payload.goal,
+        batch,
+        remaining,
+        [],
+        now,
+      );
+    } else {
+      patch = {
         taskId: payload.taskId,
         goal: payload.goal,
-        steps: batch,
-        timestamp: now,
-      },
-      nextBatchEventId: (this.body?.nextBatchEventId ?? 0) + 1,
-    };
+        phase: 'executing',
+        inFlightSteps: batch,
+        pendingSteps: remaining,
+        collectedResults: [],
+        pendingConfirmation: null,
+        stagedDelayedBatch: null,
+        pendingNextBatch: {
+          taskId: payload.taskId,
+          goal: payload.goal,
+          steps: batch,
+          timestamp: now,
+        },
+      };
+    }
+    return patch;
   }
 
   private resolveCommitPatch(payload: TaskPlannerCommitPayload): Partial<TaskPlannerBody> {
@@ -173,14 +290,19 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
     };
   }
 
-  private buildNextBatchPatch(
+  private buildExecutableNextBatchPatch(
     taskId: string,
-    effectivePending: TaskStep[],
+    batch: TaskStep[],
+    remaining: TaskStep[],
     nextCollected: TaskStepResult[],
   ): Partial<TaskPlannerBody> {
-    const { batch, remaining } = selectNextExecutableBatch(effectivePending);
     const delayMs = Math.max(0, ...batch.map((step) => step.delayMs ?? 0));
-    const currentEventId = this.body?.nextBatchEventId ?? 0;
+    const batchPayload: TaskPlannerNextBatch = {
+      taskId,
+      goal: this.body?.goal ?? '',
+      steps: batch,
+      timestamp: Date.now(),
+    };
 
     if (delayMs > 0) {
       scheduleDelayedNextBatch(this, taskId, delayMs, (readyTaskId) => {
@@ -192,25 +314,58 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
       inFlightSteps: batch,
       pendingSteps: remaining,
       collectedResults: nextCollected,
-      pendingNextBatch: {
-        taskId,
-        goal: this.body?.goal ?? '',
-        steps: batch,
-        timestamp: Date.now(),
-      },
-      ...(delayMs === 0 ? { nextBatchEventId: currentEventId + 1 } : {}),
+      pendingConfirmation: null,
+      pendingNextBatch: delayMs === 0 ? batchPayload : null,
+      stagedDelayedBatch: delayMs > 0 ? batchPayload : null,
     };
   }
 
+  private buildNextBatchPatch(
+    taskId: string,
+    effectivePending: TaskStep[],
+    nextCollected: TaskStepResult[],
+  ): Partial<TaskPlannerBody> {
+    const { batch, remaining } = selectNextExecutableBatch(effectivePending);
+    const needsConfirmation = batch.some((step) => step.requiresConfirmation === true);
+    let patch: Partial<TaskPlannerBody>;
+    if (needsConfirmation) {
+      patch = this.buildConfirmationRequiredPatch(
+        taskId,
+        this.body?.goal ?? '',
+        batch,
+        remaining,
+        nextCollected,
+        Date.now(),
+      );
+    } else {
+      patch = this.buildExecutableNextBatchPatch(taskId, batch, remaining, nextCollected);
+    }
+    return patch;
+  }
+
+  private triggerConfirmationExpired(taskId: string, confirmationId: string): void {
+    const isStillAwaiting = Boolean(
+      this.body?.phase === 'awaiting_confirmation' &&
+        this.body.pendingConfirmation?.taskId === taskId &&
+        this.body.pendingConfirmation?.confirmationId === confirmationId,
+    );
+    if (isStillAwaiting) {
+      const patch = this.buildCancelPatch({ taskId, reason: 'confirmation_timeout' });
+      this.updateDisposition(patch);
+    }
+  }
+
   private triggerDelayedNextBatch(taskId: string): void {
+    const staged = this.body?.stagedDelayedBatch;
     const isPendingReady = Boolean(
       this.body?.phase === 'executing' &&
         this.body.taskId === taskId &&
-        this.body.pendingNextBatch?.taskId === taskId,
+        staged?.taskId === taskId,
     );
-    if (isPendingReady) {
+    if (isPendingReady && staged) {
       this.updateDisposition({
-        nextBatchEventId: (this.body?.nextBatchEventId ?? 0) + 1,
+        pendingNextBatch: { ...staged, timestamp: Date.now() },
+        stagedDelayedBatch: null,
       });
     }
   }
@@ -220,12 +375,7 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
     nextCollected: TaskStepResult[],
   ): Partial<TaskPlannerBody> {
     const hasFailure = nextCollected.some((item) => !item.ok);
-    const hasShortCircuit = nextCollected.some((item) => item.shortCircuit === true);
-    const status: 'completed' | 'short_circuited' | 'failed' = hasFailure
-      ? 'failed'
-      : hasShortCircuit
-        ? 'short_circuited'
-        : 'completed';
+    const status: 'completed' | 'failed' = hasFailure ? 'failed' : 'completed';
 
     return {
       phase: 'completed',
@@ -239,7 +389,7 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
         results: nextCollected,
         timestamp: Date.now(),
       },
-      completedEventId: (this.body?.completedEventId ?? 0) + 1,
+      stagedDelayedBatch: null,
     };
   }
 
@@ -252,18 +402,15 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
       ok: payload.ok,
       summary: payload.summary,
       ...(payload.data ? { data: payload.data } : {}),
-      ...(payload.mediaDataUrl ? { mediaDataUrl: payload.mediaDataUrl } : {}),
       ...(payload.hasPresentableOutput !== undefined
         ? { hasPresentableOutput: payload.hasPresentableOutput }
         : {}),
-      ...(payload.shortCircuit !== undefined ? { shortCircuit: payload.shortCircuit } : {}),
     };
     const remainingInFlight = (this.body?.inFlightSteps ?? []).filter(
       (step) => step.id !== result.stepId,
     );
     const nextCollected = [...(this.body?.collectedResults ?? []), result];
-    const shouldShortCircuit = Boolean(result.shortCircuit) || !result.ok;
-    const effectivePending = shouldShortCircuit ? [] : [...(this.body?.pendingSteps ?? [])];
+    const effectivePending = !result.ok ? [] : [...(this.body?.pendingSteps ?? [])];
 
     return remainingInFlight.length > 0
       ? this.buildWaitInFlightPatch(remainingInFlight, effectivePending, nextCollected)
@@ -282,13 +429,38 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
       phase: 'idle',
       inFlightSteps: [],
       pendingSteps: [],
+      pendingConfirmation: null,
+      stagedDelayedBatch: null,
       pendingCancelled: {
         taskId: targetTaskId,
         ...(payload.reason ? { reason: payload.reason } : {}),
         retainedSteps,
         timestamp: Date.now(),
       },
-      cancelledEventId: (this.body?.cancelledEventId ?? 0) + 1,
+    };
+  }
+
+  private buildConfirmApprovedPatch(payload: TaskPlannerConfirmPayload): Partial<TaskPlannerBody> {
+    const confirmedSteps = (this.body?.inFlightSteps ?? []).map((step) =>
+      step.requiresConfirmation === true
+        ? {
+            ...step,
+            requiresConfirmation: false,
+            args: { ...step.args, confirmed: true },
+          }
+        : step,
+    );
+    return {
+      phase: 'executing',
+      inFlightSteps: confirmedSteps,
+      pendingConfirmation: null,
+      stagedDelayedBatch: null,
+      pendingNextBatch: {
+        taskId: payload.taskId,
+        goal: this.body?.goal ?? '',
+        steps: confirmedSteps,
+        timestamp: Date.now(),
+      },
     };
   }
 
@@ -296,14 +468,17 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
     const parsed = taskPlannerCommitPayloadSchema.safeParse(signal?.value ?? {});
     if (parsed.success) {
       clearPendingBatchTimer(this);
-      this.updateDisposition(this.resolveCommitPatch(parsed.data));
+      clearPendingConfirmationTimer(this);
+      const patch = this.resolveCommitPatch(parsed.data);
+      this.updateDisposition(patch);
     }
   }
 
   private handleRecordResult(signal: Signal): void {
     const parsed = taskPlannerRecordResultPayloadSchema.safeParse(signal?.value ?? {});
     if (parsed.success && this.body?.phase === 'executing' && this.body.taskId === parsed.data.taskId) {
-      this.updateDisposition(this.resolveRecordResultPatch(parsed.data));
+      const patch = this.resolveRecordResultPatch(parsed.data);
+      this.updateDisposition(patch);
     }
   }
 
@@ -311,33 +486,69 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
     const parsed = taskPlannerCancelPayloadSchema.safeParse(signal?.value ?? {});
     if (parsed.success && (!parsed.data.taskId || parsed.data.taskId === this.body?.taskId)) {
       clearPendingBatchTimer(this);
-      this.updateDisposition(this.buildCancelPatch(parsed.data));
+      clearPendingConfirmationTimer(this);
+      const patch = this.buildCancelPatch(parsed.data);
+      this.updateDisposition(patch);
+    }
+  }
+
+  private handleConfirm(signal: Signal): void {
+    const parsed = taskPlannerConfirmPayloadSchema.safeParse(signal?.value ?? {});
+    const isMatch = Boolean(
+      parsed.success &&
+        this.body?.phase === 'awaiting_confirmation' &&
+        this.body.pendingConfirmation?.taskId === parsed.data.taskId &&
+        this.body.pendingConfirmation?.confirmationId === parsed.data.confirmationId,
+    );
+    if (parsed.success && isMatch) {
+      clearPendingConfirmationTimer(this);
+      const patch = this.buildConfirmApprovedPatch(parsed.data);
+      this.updateDisposition(patch);
+    }
+  }
+
+  private handleReject(signal: Signal): void {
+    const parsed = taskPlannerRejectPayloadSchema.safeParse(signal?.value ?? {});
+    const isMatch = Boolean(
+      parsed.success &&
+        this.body?.phase === 'awaiting_confirmation' &&
+        this.body.pendingConfirmation?.taskId === parsed.data.taskId &&
+        this.body.pendingConfirmation?.confirmationId === parsed.data.confirmationId,
+    );
+    if (parsed.success && isMatch) {
+      clearPendingConfirmationTimer(this);
+      const rejectPayload: TaskPlannerRejectPayload = parsed.data;
+      const patch = this.buildCancelPatch({
+        taskId: rejectPayload.taskId,
+        reason: rejectPayload.reason ?? 'rejected_by_user',
+      });
+      this.updateDisposition(patch);
     }
   }
 
   protected override onDenervated(): void {
     clearPendingBatchTimer(this);
+    clearPendingConfirmationTimer(this);
   }
 
-  @onDispositionChanged<number>('nextBatchEventId')
-  private onNextBatchEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.pendingNextBatch) {
-      this.pulse(SignalType.NEXT_BATCH, this.body.pendingNextBatch);
-    }
+  @onDispositionPresent<TaskPlannerNextBatch>('pendingNextBatch')
+  private onPendingNextBatchPresent(batch: TaskPlannerNextBatch): void {
+    this.pulse(SignalType.NEXT_BATCH, batch);
   }
 
-  @onDispositionChanged<number>('completedEventId')
-  private onCompletedEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.pendingCompleted) {
-      this.pulse(SignalType.COMPLETED, this.body.pendingCompleted);
-    }
+  @onDispositionPresent<TaskPlannerConfirmationRequired>('pendingConfirmation')
+  private onPendingConfirmationPresent(confirmation: TaskPlannerConfirmationRequired): void {
+    this.pulse(SignalType.CONFIRMATION_REQUIRED, confirmation);
   }
 
-  @onDispositionChanged<number>('cancelledEventId')
-  private onCancelledEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.pendingCancelled) {
-      this.pulse(SignalType.CANCELLED, this.body.pendingCancelled);
-    }
+  @onDispositionPresent<TaskPlannerCompleted>('pendingCompleted')
+  private onPendingCompletedPresent(completed: TaskPlannerCompleted): void {
+    this.pulse(SignalType.COMPLETED, completed);
+  }
+
+  @onDispositionPresent<TaskPlannerCancelled>('pendingCancelled')
+  private onPendingCancelledPresent(cancelled: TaskPlannerCancelled): void {
+    this.pulse(SignalType.CANCELLED, cancelled);
   }
 }
 

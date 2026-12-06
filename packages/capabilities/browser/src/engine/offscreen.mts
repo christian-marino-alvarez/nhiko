@@ -24,18 +24,15 @@ export class OffscreenBrowser extends Browser {
 
   private syncInitialState(): void {
     const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
-    console.log('[OffscreenBrowser] Initializing DOM online state:', isOnline);
     this.saveState(isOnline);
   }
 
   protected override attachNetworkListeners(): void {
     if (typeof window !== 'undefined') {
       window.addEventListener('online', () => {
-        console.log('[OffscreenBrowser] DOM window online event fired');
         this.saveState(true);
       });
       window.addEventListener('offline', () => {
-        console.log('[OffscreenBrowser] DOM window offline event fired');
         this.saveState(false);
       });
     }

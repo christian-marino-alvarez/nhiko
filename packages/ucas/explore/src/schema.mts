@@ -20,6 +20,14 @@ export const exploreUpdatePayloadSchema = z.object({
   transcriptChunk: z.unknown().optional(),
   requirements: z.record(z.string(), z.unknown()).optional(),
   isMuted: z.boolean().optional(),
+  pendingConfirmation: z
+    .object({
+      taskId: z.string(),
+      confirmationId: z.string(),
+      summary: z.string(),
+    })
+    .nullable()
+    .optional(),
 });
 
 export const exploreBodySchema = z.object({

@@ -539,10 +539,6 @@ export async function executeFirebaseInfer(
         if (!canRetry) {
           throw error;
         }
-        console.warn(
-          `[FirebaseAi] 🔁 infer intento ${attempt + 1}/${maxAttempts} falló/timeout (${chosenModel}, mode=${chosenMode}); reintentando automáticamente:`,
-          error instanceof Error ? error.message : String(error),
-        );
         await waitAbortable(DEFAULT_FIREBASE_RETRY_BACKOFF_MS, callerController.signal);
       }
     }
@@ -592,13 +588,7 @@ export async function executeFirebaseInfer(
       requestedMode === FirebaseAiInferenceMode.PREFER_IN_CLOUD &&
       inferenceSource === FirebaseAiInferenceSource.ON_DEVICE
     ) {
-      console.warn(
-        `[FirebaseAi] ⚠️ prefer_in_cloud degradó a ⚡ on-device en infer (${chosenModel}, ms: ${Date.now() - startedAt}) — revisar status HTTP en DevTools Network (firebasevertexai.googleapis.com)`,
-      );
     }
-    console.info(
-      `[FirebaseAi] ${sourceBadge} infer completada (model: ${chosenModel}, mode: ${chosenMode}, source: ${inferenceSource ?? 'unknown'}${visionTag}${finishTag}, ms: ${Date.now() - startedAt}${usageSummary})`,
-    );
 
     const inferred: FirebaseAiInferredResult = {
       text,
@@ -728,10 +718,6 @@ export async function executeFirebaseStream(
         if (!canRetry) {
           throw error;
         }
-        console.warn(
-          `[FirebaseAi] 🔁 stream intento ${attempt + 1}/${maxAttempts} falló/timeout (${chosenModel}, mode=${chosenMode}); reintentando automáticamente:`,
-          error instanceof Error ? error.message : String(error),
-        );
         await waitAbortable(DEFAULT_FIREBASE_RETRY_BACKOFF_MS, callerController.signal);
       }
     }
@@ -783,13 +769,7 @@ export async function executeFirebaseStream(
         requestedMode === FirebaseAiInferenceMode.PREFER_IN_CLOUD &&
         resolvedStreamSource === FirebaseAiInferenceSource.ON_DEVICE
       ) {
-        console.warn(
-          `[FirebaseAi] ⚠️ prefer_in_cloud degradó a ⚡ on-device en stream (${chosenModel}, ms: ${Date.now() - startedAt}) — revisar status HTTP en DevTools Network (firebasevertexai.googleapis.com)`,
-        );
       }
-      console.info(
-        `[FirebaseAi] ${sourceBadge} stream completado (model: ${chosenModel}, mode: ${chosenMode}, source: ${meta.inferenceSource ?? 'unknown'}, ms: ${Date.now() - startedAt}${usageSummary})`,
-      );
       onComplete?.(meta);
     },
     (error) => {

@@ -9,16 +9,19 @@
 
 ## Signal Contract (`SignalType`)
 ### Inputs:
-- `task-planner.commit`: `{ taskId, goal, steps: [{ id, action, args, mutex?, resource?, mutates?, persistOnCancel?, delayMs? }] }`
-- `task-planner.record-result`: `{ taskId, stepId, action, ok, summary, data?, mediaDataUrl?, hasPresentableOutput?, shortCircuit? }`
+- `task-planner.commit`: `{ taskId, goal, steps: [{ id, action, args, mutex?, resource?, mutates?, persistOnCancel?, delayMs?, requiresConfirmation?, confirmationSummary? }] }`
+- `task-planner.record-result`: `{ taskId, stepId, action, ok, summary, data?, hasPresentableOutput? }`
 - `task-planner.cancel`: `{ taskId?, reason?, keepPersistent? }`
+- `task-planner.confirm`: `{ taskId, confirmationId }` (approves awaiting batch and injects `confirmed: true` into confirmed step args)
+- `task-planner.reject`: `{ taskId, confirmationId, reason? }`
 
 ### Outputs:
 - `task-planner.next-batch`: `{ taskId, goal, steps, timestamp }`
+- `task-planner.confirmation-required`: `{ taskId, confirmationId, goal, steps, summary, expiresAt, timestamp }`
 - `task-planner.completed`: `{ taskId, goal, status: 'completed' | 'short_circuited' | 'failed' | 'empty', results, timestamp }`
 - `task-planner.cancelled`: `{ taskId, reason?, retainedSteps, timestamp }`
 
 ## Invariants
 - 100% deterministic (0 LLM), domain-agnostic (zero knowledge of pages, DOM, or navigation).
-- Supports optional `delayMs` (`0..15000` ms) on subsequent sequential batches via cancel-safe `WeakMap` timers cleared on `task-planner.commit`, `task-planner.cancel`, and `onDenervated`.
+- Supports deterministic confirmation gate (`awaiting_confirmation` phase, 30 s cancel-safe `WeakMap` expiry timer, zero coupling to `Assistant`) and optional `delayMs` (`0..15000` ms) on subsequent sequential batches via cancel-safe `WeakMap` timers cleared on `task-planner.commit`, `task-planner.cancel`, and `onDenervated`.
 - Zero class fields (`CAPABILITY_NO_INSTANCE_FIELDS`), `Single Return`, `MAX_BRANCH_DEPTH`, `1 Handler = 1 Pulso`, `constants.mts` 0 functions (`CONSTANTS_NO_LOGIC`), `types.mts` via `z.infer`.

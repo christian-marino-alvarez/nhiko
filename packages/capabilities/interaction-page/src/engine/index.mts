@@ -15,13 +15,14 @@ import {
   DEFAULT_INTERACTION_PAGE_BODY,
   DataType,
   ENGINE_INTERACTION_PAGE_CAPABILITY_ID,
-  INTERACTION_PAGE_ACTION_SETTLE_MAX_MS,
-  INTERACTION_PAGE_ACTION_SETTLE_QUIET_MS,
   INTERACTION_PAGE_AIM,
-  INTERACTION_PAGE_ASSISTED_SCROLL_GUARD_MS,
+  INTERACTION_PAGE_ASSISTED_GUARD_MS,
+  INTERACTION_PAGE_EVENT_CLICK_DEBOUNCE_MS,
+  INTERACTION_PAGE_EVENT_MESSAGE_TYPE,
+  INTERACTION_PAGE_EVENT_SCROLL_DEBOUNCE_MS,
+  INTERACTION_PAGE_EVENT_SCROLL_MIN_DELTA_PX,
   INTERACTION_PAGE_INTERNAL_SCHEMA_FIELDS,
-  INTERACTION_PAGE_SCREENSHOT_MAX_DIMENSION,
-  INTERACTION_PAGE_SCREENSHOT_QUALITY,
+  INTERACTION_PAGE_INTERNAL_TOOLS,
   INTERACTION_PAGE_SCROLL_SETTLE_MS,
   INTERACTION_PAGE_SIGNAL_TO_TOOL,
   INTERACTION_PAGE_STORAGE_EVENTS,
@@ -29,59 +30,39 @@ import {
   INTERACTION_PAGE_TOOL_PRIORITIES,
   INTERACTION_PAGE_TOOL_SCOPES,
   INTERACTION_PAGE_TOOL_TO_SIGNAL,
-  INTERACTION_PAGE_USER_SCROLL_DEBOUNCE_MS,
-  INTERACTION_PAGE_USER_SCROLL_MIN_DELTA_PX,
-  INTERACTION_PAGE_USER_SCROLL_STORAGE_KEY,
-  INTERACTION_PAGE_VISUAL_ACTIONS,
-  INTERACTION_PAGE_VISUAL_SETTLE_MS,
+  InteractionPageTool,
   SignalType,
 } from '../constants.mjs';
 import {
-  pageClickScript,
-  pageFillScript,
-  pageListenEventsScript,
-  pageObserveUserScrollScript,
+  pageClickAtScript,
+  pageFillAtScript,
+  pageObserveEventsScript,
   pagePressKeyScript,
-  pageReadArticleScript,
-  pageReadFormScript,
-  pageReadItemScript,
-  pageReadListScript,
-  pageReadSectionScript,
-  pageReadTextScript,
-  pageReadTitleScript,
-  pageReadTitlesScript,
   pageScrollScript,
-  pageSelectScript,
-  pageSummaryScript,
 } from '../page-scripts.mjs';
 import {
-  clickPayloadSchema,
-  fillPayloadSchema,
+  clickAtPayloadSchema,
+  fillAtPayloadSchema,
   interactionPageCallEnvelopeSchema,
-  listenEventsPayloadSchema,
-  pageSummaryPayloadSchema,
+  interactionPageEventSchema,
+  observePayloadSchema,
   pressKeyPayloadSchema,
-  readArticlePayloadSchema,
-  readFormPayloadSchema,
-  readItemPayloadSchema,
-  readListPayloadSchema,
-  readSectionPayloadSchema,
-  readTextPayloadSchema,
-  readTitlePayloadSchema,
-  readTitlesPayloadSchema,
   scrollPayloadSchema,
-  selectPayloadSchema,
-  userScrollEventSchema,
 } from '../schema.mjs';
 import type {
   InteractionPageBody,
   InteractionPageCallEnvelope,
   InteractionPageError,
+  InteractionPageEvent,
   InteractionPagePendingDispatch,
   InteractionPageResult,
   InteractionPageToolName,
-  UserScrollEvent,
 } from '../types.mjs';
+
+const pageEventListeners = new WeakMap<
+  EngineInteractionPage,
+  (message: unknown, sender: chrome.runtime.MessageSender) => void
+>();
 
 export class EngineInteractionPage extends Capability<InteractionPageBody> {
   public static readonly __ID__: string = ENGINE_INTERACTION_PAGE_CAPABILITY_ID;
@@ -93,46 +74,44 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
       body: { ...DEFAULT_INTERACTION_PAGE_BODY },
     },
     reactTo: [
-      SignalType.SUMMARY,
-      SignalType.CLICK,
+      SignalType.OBSERVE,
+      SignalType.CLICK_AT,
+      SignalType.FILL_AT,
       SignalType.SCROLL,
       SignalType.PRESS_KEY,
-      SignalType.FILL,
-      SignalType.SELECT,
-      SignalType.READ_FORM,
-      SignalType.READ_TEXT,
-      SignalType.READ_SECTION,
-      SignalType.READ_LIST,
-      SignalType.READ_ITEM,
-      SignalType.READ_ARTICLE,
-      SignalType.READ_TITLE,
-      SignalType.READ_TITLES,
-      SignalType.LISTEN_EVENTS,
       CommunicationSignalType.CHANGED,
     ],
     inputs: [
       {
-        signal: SignalType.SUMMARY,
-        type: DataType.SUMMARY_PAYLOAD,
-        schema: pageSummaryPayloadSchema,
+        signal: SignalType.OBSERVE,
+        type: DataType.OBSERVE_PAYLOAD,
+        schema: observePayloadSchema,
         description:
-          'Extract a structured summary of the active page: title, description, and body sections (head, content, footer)',
-        handler: EngineInteractionPage.prototype.handleSummary,
+          'Idempotently inject the lightweight page event observer (load, scroll, click, error) on the active http(s) tab',
+        handler: EngineInteractionPage.prototype.handleObserve,
       },
       {
-        signal: SignalType.CLICK,
-        type: DataType.CLICK_PAYLOAD,
-        schema: clickPayloadSchema,
+        signal: SignalType.CLICK_AT,
+        type: DataType.CLICK_AT_PAYLOAD,
+        schema: clickAtPayloadSchema,
         description:
-          'Click an interactive element on the active page matched by CSS selector, visible text, optional nearby context, role, or index',
-        handler: EngineInteractionPage.prototype.handleClick,
+          'Click the interactive element at normalized viewport coordinates (x, y in 0..1000) identified from the active visual analysis',
+        handler: EngineInteractionPage.prototype.handleClickAt,
+      },
+      {
+        signal: SignalType.FILL_AT,
+        type: DataType.FILL_AT_PAYLOAD,
+        schema: fillAtPayloadSchema,
+        description:
+          'Fill the input or editable field at normalized viewport coordinates (x, y in 0..1000) with optional form submit',
+        handler: EngineInteractionPage.prototype.handleFillAt,
       },
       {
         signal: SignalType.SCROLL,
         type: DataType.SCROLL_PAYLOAD,
         schema: scrollPayloadSchema,
         description:
-          'Scroll the active page or a scrollable container by direction, pixel amount, or behavior',
+          'Scroll the active page by direction (down, up, top, bottom) and optional pixel amount',
         handler: EngineInteractionPage.prototype.handleScroll,
       },
       {
@@ -140,96 +119,8 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         type: DataType.PRESS_KEY_PAYLOAD,
         schema: pressKeyPayloadSchema,
         description:
-          'Press a keyboard navigation or control key on the active page to step through media galleries or dismiss overlays',
+          'Press a keyboard key (such as ArrowRight, ArrowLeft, Escape, or Enter) on the active page',
         handler: EngineInteractionPage.prototype.handlePressKey,
-      },
-      {
-        signal: SignalType.FILL,
-        type: DataType.FILL_PAYLOAD,
-        schema: fillPayloadSchema,
-        description:
-          'Fill one input/textarea or multiple form fields on the active page with optional submit',
-        handler: EngineInteractionPage.prototype.handleFill,
-      },
-      {
-        signal: SignalType.SELECT,
-        type: DataType.SELECT_PAYLOAD,
-        schema: selectPayloadSchema,
-        description:
-          'Select an option in a native <select> or ARIA dropdown by value, visible text, or optionIndex',
-        handler: EngineInteractionPage.prototype.handleSelect,
-      },
-      {
-        signal: SignalType.READ_FORM,
-        type: DataType.READ_FORM_PAYLOAD,
-        schema: readFormPayloadSchema,
-        description:
-          'Read visible forms and their controls (labels, names, values, options) from the active page',
-        handler: EngineInteractionPage.prototype.handleReadForm,
-      },
-      {
-        signal: SignalType.READ_TEXT,
-        type: DataType.READ_TEXT_PAYLOAD,
-        schema: readTextPayloadSchema,
-        description:
-          'Read visible text from the active page or a matching CSS selector',
-        handler: EngineInteractionPage.prototype.handleReadText,
-      },
-      {
-        signal: SignalType.READ_SECTION,
-        type: DataType.READ_SECTION_PAYLOAD,
-        schema: readSectionPayloadSchema,
-        description:
-          'Read <section>, [role="region"], or <main> blocks from the active page',
-        handler: EngineInteractionPage.prototype.handleReadSection,
-      },
-      {
-        signal: SignalType.READ_LIST,
-        type: DataType.READ_LIST_PAYLOAD,
-        schema: readListPayloadSchema,
-        description:
-          'Read <ul>, <ol>, or [role="list"] elements and their items from the active page',
-        handler: EngineInteractionPage.prototype.handleReadList,
-      },
-      {
-        signal: SignalType.READ_ITEM,
-        type: DataType.READ_ITEM_PAYLOAD,
-        schema: readItemPayloadSchema,
-        description:
-          'Read a single <li> or [role="listitem"] element (text and links) from the active page',
-        handler: EngineInteractionPage.prototype.handleReadItem,
-      },
-      {
-        signal: SignalType.READ_ARTICLE,
-        type: DataType.READ_ARTICLE_PAYLOAD,
-        schema: readArticlePayloadSchema,
-        description:
-          'Read <article> or [role="article"] blocks from the active page',
-        handler: EngineInteractionPage.prototype.handleReadArticle,
-      },
-      {
-        signal: SignalType.READ_TITLE,
-        type: DataType.READ_TITLE_PAYLOAD,
-        schema: readTitlePayloadSchema,
-        description:
-          'Read the document title and primary H1 heading from the active page',
-        handler: EngineInteractionPage.prototype.handleReadTitle,
-      },
-      {
-        signal: SignalType.READ_TITLES,
-        type: DataType.READ_TITLES_PAYLOAD,
-        schema: readTitlesPayloadSchema,
-        description:
-          'Read heading elements (h1, h2, h3 by default) from the active page or a selector scope',
-        handler: EngineInteractionPage.prototype.handleReadTitles,
-      },
-      {
-        signal: SignalType.LISTEN_EVENTS,
-        type: DataType.LISTEN_EVENTS_PAYLOAD,
-        schema: listenEventsPayloadSchema,
-        description:
-          'Wait for one or more DOM events on the active page or a matching CSS selector until fired or timeout',
-        handler: EngineInteractionPage.prototype.handleListenEvents,
       },
       {
         signal: CommunicationSignalType.CHANGED,
@@ -262,56 +153,154 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
   }
 
   protected override onInnervated(): void {
+    this.registerPageEventListener();
     queueMicrotask(() => {
       this.updateDisposition({ ready: true });
     });
   }
 
-  private handleSummary(signal: Signal): void {
-    const parsed = pageSummaryPayloadSchema.safeParse(signal?.value ?? {});
+  private registerPageEventListener(): void {
+    const hasListener = pageEventListeners.has(this);
+    const onMessage = typeof chrome !== 'undefined' ? chrome.runtime?.onMessage : undefined;
+    if (!hasListener && onMessage) {
+      const listener = (message: unknown, sender: chrome.runtime.MessageSender): void => {
+        this.handleRuntimePageEvent(message, sender);
+      };
+      pageEventListeners.set(this, listener);
+      onMessage.addListener(listener);
+    }
+  }
+
+  private handleRuntimePageEvent(
+    message: unknown,
+    sender: chrome.runtime.MessageSender,
+  ): void {
+    const raw =
+      typeof message === 'object' && message !== null
+        ? (message as { type?: string; payload?: unknown })
+        : null;
+    const isPageEventMsg = raw?.type === INTERACTION_PAGE_EVENT_MESSAGE_TYPE;
+    const tabId = typeof sender.tab?.id === 'number' && sender.tab.id > 0 ? sender.tab.id : undefined;
+    const isHttpTab = Boolean(sender.tab?.url && /^https?:\/\//i.test(sender.tab.url));
+    const parsed =
+      isPageEventMsg && isHttpTab ? interactionPageEventSchema.safeParse(raw?.payload) : null;
+    if (parsed?.success) {
+      const eventPayload: InteractionPageEvent = {
+        ...parsed.data,
+        ...(tabId !== undefined ? { tabId } : {}),
+      };
+      this.updateDisposition({ pendingPageEvent: eventPayload });
+    }
+  }
+
+  private handleObserve(signal: Signal): void {
+    const parsed = observePayloadSchema.safeParse(signal?.value ?? {});
     if (parsed.success) {
-      const args = this.sanitizeScriptArgs({ maxLength: parsed.data.maxLength });
-      void this.executePageTool('page', parsed.data.callId, parsed.data.tabId, pageSummaryScript, args);
+      const args = {
+        messageType: INTERACTION_PAGE_EVENT_MESSAGE_TYPE,
+        scrollDebounceMs: INTERACTION_PAGE_EVENT_SCROLL_DEBOUNCE_MS,
+        scrollMinDeltaPx: INTERACTION_PAGE_EVENT_SCROLL_MIN_DELTA_PX,
+        clickDebounceMs: INTERACTION_PAGE_EVENT_CLICK_DEBOUNCE_MS,
+      };
+      void this.executePageTool(
+        InteractionPageTool.OBSERVE,
+        parsed.data.callId,
+        parsed.data.tabId,
+        pageObserveEventsScript,
+        args,
+      );
     } else {
-      const patch = this.buildValidationErrorPatch('page', signal?.value, parsed.error.message);
+      const patch = this.buildValidationErrorPatch(
+        InteractionPageTool.OBSERVE,
+        signal?.value,
+        parsed.error.message,
+      );
       this.updateDisposition(patch);
     }
   }
 
-  private handleClick(signal: Signal): void {
-    const parsed = clickPayloadSchema.safeParse(signal?.value ?? {});
+  private handleClickAt(signal: Signal): void {
+    const parsed = clickAtPayloadSchema.safeParse(signal?.value ?? {});
     if (parsed.success) {
-      const args = this.sanitizeScriptArgs({
-        selector: parsed.data.selector,
-        text: parsed.data.text,
-        context: parsed.data.context,
-        role: parsed.data.role,
-        index: parsed.data.index,
-        settleQuietMs: INTERACTION_PAGE_ACTION_SETTLE_QUIET_MS,
-        settleMaxMs: INTERACTION_PAGE_ACTION_SETTLE_MAX_MS,
-        assistedGuardMs: INTERACTION_PAGE_ASSISTED_SCROLL_GUARD_MS,
-      });
-      void this.executePageTool('page.click', parsed.data.callId, parsed.data.tabId, pageClickScript, args);
+      const args = {
+        x: parsed.data.x,
+        y: parsed.data.y,
+        ...(parsed.data.label ? { label: parsed.data.label } : {}),
+        assistedGuardMs: INTERACTION_PAGE_ASSISTED_GUARD_MS,
+      };
+      void this.executePageTool(
+        InteractionPageTool.CLICK_AT,
+        parsed.data.callId,
+        parsed.data.tabId,
+        pageClickAtScript,
+        args,
+      );
     } else {
-      const patch = this.buildValidationErrorPatch('page.click', signal?.value, parsed.error.message);
+      const patch = this.buildValidationErrorPatch(
+        InteractionPageTool.CLICK_AT,
+        signal?.value,
+        parsed.error.message,
+      );
       this.updateDisposition(patch);
+    }
+  }
+
+  private handleFillAt(signal: Signal): void {
+    const parsed = fillAtPayloadSchema.safeParse(signal?.value ?? {});
+    const validationError = !parsed.success
+      ? parsed.error.message
+      : parsed.data.submit && !parsed.data.confirmed
+        ? 'Form submission requires explicit user confirmation (confirmed: true).'
+        : '';
+    if (validationError || !parsed.success) {
+      const patch = this.buildValidationErrorPatch(
+        InteractionPageTool.FILL_AT,
+        signal?.value,
+        validationError,
+      );
+      this.updateDisposition(patch);
+    } else {
+      const args = {
+        x: parsed.data.x,
+        y: parsed.data.y,
+        value: parsed.data.value,
+        clearFirst: parsed.data.clearFirst,
+        submit: parsed.data.submit,
+        assistedGuardMs: INTERACTION_PAGE_ASSISTED_GUARD_MS,
+      };
+      void this.executePageTool(
+        InteractionPageTool.FILL_AT,
+        parsed.data.callId,
+        parsed.data.tabId,
+        pageFillAtScript,
+        args,
+      );
     }
   }
 
   private handleScroll(signal: Signal): void {
     const parsed = scrollPayloadSchema.safeParse(signal?.value ?? {});
     if (parsed.success) {
-      const args = this.sanitizeScriptArgs({
+      const args = {
         direction: parsed.data.direction,
         amount: parsed.data.amount,
-        selector: parsed.data.selector,
         behavior: parsed.data.behavior,
         settleMs: INTERACTION_PAGE_SCROLL_SETTLE_MS,
-        assistedGuardMs: INTERACTION_PAGE_ASSISTED_SCROLL_GUARD_MS,
-      });
-      void this.executePageTool('page.scroll', parsed.data.callId, parsed.data.tabId, pageScrollScript, args);
+        assistedGuardMs: INTERACTION_PAGE_ASSISTED_GUARD_MS,
+      };
+      void this.executePageTool(
+        InteractionPageTool.SCROLL,
+        parsed.data.callId,
+        parsed.data.tabId,
+        pageScrollScript,
+        args,
+      );
     } else {
-      const patch = this.buildValidationErrorPatch('page.scroll', signal?.value, parsed.error.message);
+      const patch = this.buildValidationErrorPatch(
+        InteractionPageTool.SCROLL,
+        signal?.value,
+        parsed.error.message,
+      );
       this.updateDisposition(patch);
     }
   }
@@ -319,488 +308,52 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
   private handlePressKey(signal: Signal): void {
     const parsed = pressKeyPayloadSchema.safeParse(signal?.value ?? {});
     if (parsed.success) {
-      const args = this.sanitizeScriptArgs({
+      const args = {
         key: parsed.data.key,
         repeat: parsed.data.repeat,
-        settleMs: INTERACTION_PAGE_VISUAL_SETTLE_MS,
-        assistedGuardMs: INTERACTION_PAGE_ASSISTED_SCROLL_GUARD_MS,
-      });
-      void this.executePageTool('page.press_key', parsed.data.callId, parsed.data.tabId, pagePressKeyScript, args);
+        assistedGuardMs: INTERACTION_PAGE_ASSISTED_GUARD_MS,
+      };
+      void this.executePageTool(
+        InteractionPageTool.PRESS_KEY,
+        parsed.data.callId,
+        parsed.data.tabId,
+        pagePressKeyScript,
+        args,
+      );
     } else {
-      const patch = this.buildValidationErrorPatch('page.press_key', signal?.value, parsed.error.message);
-      this.updateDisposition(patch);
-    }
-  }
-
-  private handleFill(signal: Signal): void {
-    const parsed = fillPayloadSchema.safeParse(signal?.value ?? {});
-    if (parsed.success) {
-      const args = this.sanitizeScriptArgs({
-        selector: parsed.data.selector,
-        label: parsed.data.label,
-        placeholder: parsed.data.placeholder,
-        value: parsed.data.value,
-        checked: parsed.data.checked,
-        clearFirst: parsed.data.clearFirst,
-        formSelector: parsed.data.formSelector,
-        fields: parsed.data.fields,
-        submit: parsed.data.submit,
-        settleQuietMs: INTERACTION_PAGE_ACTION_SETTLE_QUIET_MS,
-        settleMaxMs: INTERACTION_PAGE_ACTION_SETTLE_MAX_MS,
-        assistedGuardMs: INTERACTION_PAGE_ASSISTED_SCROLL_GUARD_MS,
-      });
-      void this.executePageTool('page.fill', parsed.data.callId, parsed.data.tabId, pageFillScript, args);
-    } else {
-      const patch = this.buildValidationErrorPatch('page.fill', signal?.value, parsed.error.message);
-      this.updateDisposition(patch);
-    }
-  }
-
-  private handleSelect(signal: Signal): void {
-    const parsed = selectPayloadSchema.safeParse(signal?.value ?? {});
-    if (parsed.success) {
-      const args = this.sanitizeScriptArgs({
-        selector: parsed.data.selector,
-        label: parsed.data.label,
-        value: parsed.data.value,
-        optionText: parsed.data.optionText,
-        optionIndex: parsed.data.optionIndex,
-        settleQuietMs: INTERACTION_PAGE_ACTION_SETTLE_QUIET_MS,
-        settleMaxMs: INTERACTION_PAGE_ACTION_SETTLE_MAX_MS,
-        assistedGuardMs: INTERACTION_PAGE_ASSISTED_SCROLL_GUARD_MS,
-      });
-      void this.executePageTool('page.select', parsed.data.callId, parsed.data.tabId, pageSelectScript, args);
-    } else {
-      const patch = this.buildValidationErrorPatch('page.select', signal?.value, parsed.error.message);
-      this.updateDisposition(patch);
-    }
-  }
-
-  private handleReadForm(signal: Signal): void {
-    const parsed = readFormPayloadSchema.safeParse(signal?.value ?? {});
-    if (parsed.success) {
-      const args = this.sanitizeScriptArgs({
-        selector: parsed.data.selector,
-        limit: parsed.data.limit,
-      });
-      void this.executePageTool('page.read_form', parsed.data.callId, parsed.data.tabId, pageReadFormScript, args);
-    } else {
-      const patch = this.buildValidationErrorPatch('page.read_form', signal?.value, parsed.error.message);
-      this.updateDisposition(patch);
-    }
-  }
-
-  private handleReadText(signal: Signal): void {
-    const parsed = readTextPayloadSchema.safeParse(signal?.value ?? {});
-    if (parsed.success) {
-      const args = this.sanitizeScriptArgs({
-        selector: parsed.data.selector,
-        maxLength: parsed.data.maxLength,
-      });
-      void this.executePageTool('page.read_text', parsed.data.callId, parsed.data.tabId, pageReadTextScript, args);
-    } else {
-      const patch = this.buildValidationErrorPatch('page.read_text', signal?.value, parsed.error.message);
-      this.updateDisposition(patch);
-    }
-  }
-
-  private handleReadSection(signal: Signal): void {
-    const parsed = readSectionPayloadSchema.safeParse(signal?.value ?? {});
-    if (parsed.success) {
-      const args = this.sanitizeScriptArgs({
-        selector: parsed.data.selector,
-        index: parsed.data.index,
-        maxLength: parsed.data.maxLength,
-      });
-      void this.executePageTool('page.read_section', parsed.data.callId, parsed.data.tabId, pageReadSectionScript, args);
-    } else {
-      const patch = this.buildValidationErrorPatch('page.read_section', signal?.value, parsed.error.message);
-      this.updateDisposition(patch);
-    }
-  }
-
-  private handleReadList(signal: Signal): void {
-    const parsed = readListPayloadSchema.safeParse(signal?.value ?? {});
-    if (parsed.success) {
-      const args = this.sanitizeScriptArgs({
-        selector: parsed.data.selector,
-        index: parsed.data.index,
-        limit: parsed.data.limit,
-      });
-      void this.executePageTool('page.read_list', parsed.data.callId, parsed.data.tabId, pageReadListScript, args);
-    } else {
-      const patch = this.buildValidationErrorPatch('page.read_list', signal?.value, parsed.error.message);
-      this.updateDisposition(patch);
-    }
-  }
-
-  private handleReadItem(signal: Signal): void {
-    const parsed = readItemPayloadSchema.safeParse(signal?.value ?? {});
-    if (parsed.success) {
-      const args = this.sanitizeScriptArgs({
-        selector: parsed.data.selector,
-        listSelector: parsed.data.listSelector,
-        index: parsed.data.index,
-        maxLength: parsed.data.maxLength,
-      });
-      void this.executePageTool('page.read_item', parsed.data.callId, parsed.data.tabId, pageReadItemScript, args);
-    } else {
-      const patch = this.buildValidationErrorPatch('page.read_item', signal?.value, parsed.error.message);
-      this.updateDisposition(patch);
-    }
-  }
-
-  private handleReadArticle(signal: Signal): void {
-    const parsed = readArticlePayloadSchema.safeParse(signal?.value ?? {});
-    if (parsed.success) {
-      const args = this.sanitizeScriptArgs({
-        selector: parsed.data.selector,
-        index: parsed.data.index,
-        maxLength: parsed.data.maxLength,
-      });
-      void this.executePageTool('page.read_article', parsed.data.callId, parsed.data.tabId, pageReadArticleScript, args);
-    } else {
-      const patch = this.buildValidationErrorPatch('page.read_article', signal?.value, parsed.error.message);
-      this.updateDisposition(patch);
-    }
-  }
-
-  private handleReadTitle(signal: Signal): void {
-    const parsed = readTitlePayloadSchema.safeParse(signal?.value ?? {});
-    if (parsed.success) {
-      void this.executePageTool('page.read_title', parsed.data.callId, parsed.data.tabId, pageReadTitleScript);
-    } else {
-      const patch = this.buildValidationErrorPatch('page.read_title', signal?.value, parsed.error.message);
-      this.updateDisposition(patch);
-    }
-  }
-
-  private handleReadTitles(signal: Signal): void {
-    const parsed = readTitlesPayloadSchema.safeParse(signal?.value ?? {});
-    if (parsed.success) {
-      const args = this.sanitizeScriptArgs({
-        selector: parsed.data.selector,
-        levels: parsed.data.levels,
-        limit: parsed.data.limit,
-      });
-      void this.executePageTool('page.read_titles', parsed.data.callId, parsed.data.tabId, pageReadTitlesScript, args);
-    } else {
-      const patch = this.buildValidationErrorPatch('page.read_titles', signal?.value, parsed.error.message);
-      this.updateDisposition(patch);
-    }
-  }
-
-  private handleListenEvents(signal: Signal): void {
-    const parsed = listenEventsPayloadSchema.safeParse(signal?.value ?? {});
-    if (parsed.success) {
-      const resolvedEvents = this.resolveListenEventNames(parsed.data.events, parsed.data.eventName);
-      const args = this.sanitizeScriptArgs({
-        events: resolvedEvents,
-        selector: parsed.data.selector,
-        timeoutMs: parsed.data.timeoutMs,
-      });
-      void this.executePageTool('page.listen_events', parsed.data.callId, parsed.data.tabId, pageListenEventsScript, args);
-    } else {
-      const patch = this.buildValidationErrorPatch('page.listen_events', signal?.value, parsed.error.message);
+      const patch = this.buildValidationErrorPatch(
+        InteractionPageTool.PRESS_KEY,
+        signal?.value,
+        parsed.error.message,
+      );
       this.updateDisposition(patch);
     }
   }
 
   private handleCommunicationChanged(signal: Signal): void {
     this.handleInteractionCallFromStorage(signal as Signal<InteractionPageCallEnvelope>);
-    this.handleUserScrollFromStorage(signal as Signal<UserScrollEvent>);
-  }
-
-  private async blobToDataUrl(blob: Blob): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const value = typeof reader.result === 'string' ? reader.result : '';
-        resolve(value);
-      };
-      reader.onerror = () => {
-        reject(new Error('Failed to convert screenshot blob to data URL.'));
-      };
-      reader.readAsDataURL(blob);
-    });
-  }
-
-  private async resizeBitmapWithCanvas(
-    bitmap: ImageBitmap,
-    scale: number,
-    fallbackDataUrl: string,
-  ): Promise<string> {
-    let result = fallbackDataUrl;
-    const targetWidth = Math.max(1, Math.round(bitmap.width * scale));
-    const targetHeight = Math.max(1, Math.round(bitmap.height * scale));
-    const canvas = new OffscreenCanvas(targetWidth, targetHeight);
-    const ctx = canvas.getContext('2d');
-    if (ctx) {
-      ctx.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
-      const scaledBlob = await canvas.convertToBlob({
-        type: 'image/jpeg',
-        quality: INTERACTION_PAGE_SCREENSHOT_QUALITY / 100,
-      });
-      const encoded = await this.blobToDataUrl(scaledBlob);
-      result = encoded || fallbackDataUrl;
-    }
-    return result;
-  }
-
-  private async downscaleScreenshot(rawDataUrl: string): Promise<string> {
-    let result = rawDataUrl;
-    try {
-      const fetched = await fetch(rawDataUrl);
-      const blob = await fetched.blob();
-      const bitmap = await createImageBitmap(blob);
-      const longestSide = Math.max(bitmap.width, bitmap.height);
-      const scale =
-        longestSide > INTERACTION_PAGE_SCREENSHOT_MAX_DIMENSION
-          ? INTERACTION_PAGE_SCREENSHOT_MAX_DIMENSION / longestSide
-          : 1;
-      if (scale < 1 && typeof OffscreenCanvas !== 'undefined') {
-        result = await this.resizeBitmapWithCanvas(bitmap, scale, rawDataUrl);
-      }
-      bitmap.close();
-    } catch {
-      result = rawDataUrl;
-    }
-    return result;
-  }
-
-  private async captureTabScreenshot(windowId?: number): Promise<string | undefined> {
-    let imageDataUrl: string | undefined;
-    try {
-      const options = {
-        format: 'jpeg' as const,
-        quality: INTERACTION_PAGE_SCREENSHOT_QUALITY,
-      };
-      const rawDataUrl =
-        typeof windowId === 'number' && windowId > 0
-          ? await chrome.tabs.captureVisibleTab(windowId, options)
-          : await chrome.tabs.captureVisibleTab(options);
-      if (rawDataUrl) {
-        imageDataUrl = await this.downscaleScreenshot(rawDataUrl);
-      }
-    } catch {
-      imageDataUrl = undefined;
-    }
-    return imageDataUrl;
-  }
-
-  private async installUserScrollObserver(tabId: number): Promise<void> {
-    try {
-      const args = {
-        eventName: INTERACTION_PAGE_STORAGE_EVENTS.USER_SCROLL,
-        storageKey: INTERACTION_PAGE_USER_SCROLL_STORAGE_KEY,
-        debounceMs: INTERACTION_PAGE_USER_SCROLL_DEBOUNCE_MS,
-        minDeltaPx: INTERACTION_PAGE_USER_SCROLL_MIN_DELTA_PX,
-      };
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        func: pageObserveUserScrollScript,
-        args: [args],
-      });
-    } catch {
-      // Non-critical if page restricts injection after navigation
-    }
-  }
-
-  private async readLiveTabState(tabId: number): Promise<chrome.tabs.Tab | undefined> {
-    let tab: chrome.tabs.Tab | undefined;
-    try {
-      tab = await chrome.tabs.get(tabId);
-    } catch {
-      tab = undefined;
-    }
-    return tab;
-  }
-
-  private isTabNavigatingAfterAction(
-    previousUrl: string | undefined,
-    liveTab: chrome.tabs.Tab | undefined,
-    data: Record<string, unknown>,
-  ): boolean {
-    const beforeCanonical = (previousUrl ?? '').split('#')[0] ?? '';
-    const liveCanonical = (liveTab?.url ?? '').split('#')[0] ?? '';
-    const tabUrlChanged = Boolean(beforeCanonical && liveCanonical && liveCanonical !== beforeCanonical);
-    const tabLoading = liveTab?.status === 'loading';
-    return Boolean(
-      tabUrlChanged ||
-        tabLoading ||
-        data.urlChanged === true ||
-        data.navigationTriggered === true ||
-        data.opensNewTab === true,
-    );
-  }
-
-  private async enrichInteractiveVisualData(
-    tab: { id: number; windowId?: number; url?: string; title?: string; active?: boolean },
-    data: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    const liveTab = await this.readLiveTabState(tab.id);
-    const navigated = this.isTabNavigatingAfterAction(tab.url, liveTab, data);
-    let enriched: Record<string, unknown>;
-    if (navigated) {
-      enriched = {
-        ...data,
-        navigated: true,
-        source: 'assisted',
-      };
-    } else {
-      const isActive = (liveTab?.active ?? tab.active) === true;
-      const windowId = liveTab?.windowId ?? tab.windowId;
-      const imageDataUrl = isActive ? await this.captureTabScreenshot(windowId) : undefined;
-      enriched = {
-        ...data,
-        navigated: false,
-        source: 'assisted',
-        ...(imageDataUrl ? { imageDataUrl } : {}),
-      };
-    }
-    return enriched;
-  }
-
-  private async enrichExecutedActionData(
-    action: InteractionPageToolName,
-    tab: { id: number; windowId?: number; url?: string; title?: string; active?: boolean },
-    data: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    let enriched = data;
-    const isInteractiveVisual =
-      (INTERACTION_PAGE_VISUAL_ACTIONS as readonly string[]).includes(action) &&
-      this.resolveActionOk(action, data);
-    if (action === 'page') {
-      void this.installUserScrollObserver(tab.id);
-      const imageDataUrl =
-        tab.active === true ? await this.captureTabScreenshot(tab.windowId) : undefined;
-      enriched = {
-        ...data,
-        ...(imageDataUrl ? { imageDataUrl } : {}),
-      };
-    } else if (isInteractiveVisual) {
-      enriched = await this.enrichInteractiveVisualData(tab, data);
-    }
-    return enriched;
-  }
-
-  private async processUserScrollEvent(event: UserScrollEvent): Promise<void> {
-    try {
-      const tab = await this.resolveTargetTab();
-      const tabUrl = (tab.url ?? '').split('#')[0] ?? '';
-      const eventUrl = event.url.split('#')[0] ?? '';
-      const urlMatches = Boolean(tabUrl && tabUrl === eventUrl);
-      const imageDataUrl = urlMatches ? await this.captureTabScreenshot(tab.windowId) : undefined;
-      if (urlMatches && imageDataUrl) {
-        const callId = `user_scroll_${event.timestamp}`;
-        const label = event.title || event.url;
-        const patch: Partial<InteractionPageBody> = {
-          lastAction: 'page.scroll',
-          lastCallId: callId,
-          pendingResult: {
-            callId,
-            action: 'page.scroll',
-            ok: true,
-            data: {
-              ...event,
-              source: 'user',
-              scrolled: true,
-              imageDataUrl,
-            },
-            summary: `User scrolled ${event.direction} on ${label}`,
-            url: event.url,
-            ...(event.title ? { title: event.title } : {}),
-            tabId: tab.id,
-            timestamp: Date.now(),
-          },
-        };
-        this.updateDisposition(patch);
-      }
-    } catch {
-      // Ignore if active tab changed before capture
-    }
-  }
-
-  private resolveOkFieldForAction(action: InteractionPageToolName): string {
-    let field = 'ok';
-    switch (action) {
-      case 'page.click':
-        field = 'clicked';
-        break;
-      case 'page.scroll':
-        field = 'scrolled';
-        break;
-      case 'page.press_key':
-        field = 'pressed';
-        break;
-      case 'page.fill':
-        field = 'filled';
-        break;
-      case 'page.select':
-        field = 'selected';
-        break;
-      default:
-        break;
-    }
-    return field;
-  }
-
-  private async resolveExecutionCatchPatch(
-    action: InteractionPageToolName,
-    callId: string | undefined,
-    requestedTabId: number | undefined,
-    previousTab: { id: number; windowId?: number; url?: string; title?: string; active?: boolean } | undefined,
-    error: unknown,
-  ): Promise<Partial<InteractionPageBody>> {
-    const isInteractive = (INTERACTION_PAGE_VISUAL_ACTIONS as readonly string[]).includes(action);
-    const liveTab =
-      isInteractive && previousTab ? await this.readLiveTabState(previousTab.id) : undefined;
-    const navigated = Boolean(
-      isInteractive && previousTab && liveTab && this.isTabNavigatingAfterAction(previousTab.url, liveTab, {}),
-    );
-    let patch: Partial<InteractionPageBody>;
-    if (navigated && previousTab && liveTab) {
-      const okField = this.resolveOkFieldForAction(action);
-      const navData: Record<string, unknown> = {
-        [okField]: true,
-        navigated: true,
-        source: 'assisted',
-        ...(liveTab.url ? { url: liveTab.url } : {}),
-        ...(liveTab.title ? { title: liveTab.title } : {}),
-        timestamp: Date.now(),
-      };
-      patch = this.buildResultPatch(action, callId, previousTab.id, liveTab.url, liveTab.title, navData);
-    } else {
-      const message = error instanceof Error ? error.message : String(error);
-      patch = this.buildExecutionErrorPatch(action, callId, requestedTabId, message);
-    }
-    return patch;
   }
 
   private async executePageTool<TArgs>(
     action: InteractionPageToolName,
     callId: string | undefined,
     requestedTabId: number | undefined,
-    scriptFn: ((args: TArgs) => unknown) | (() => unknown),
-    scriptArgs?: TArgs,
+    scriptFn: (args: TArgs) => unknown,
+    scriptArgs: TArgs,
   ): Promise<void> {
     let patch: Partial<InteractionPageBody>;
-    let targetTab:
-      | { id: number; windowId?: number; url?: string; title?: string; active: boolean }
-      | undefined;
     try {
-      targetTab = await this.resolveTargetTab(requestedTabId);
-      const argsList = scriptArgs !== undefined ? [scriptArgs] : [];
+      const targetTab = await this.resolveTargetTab(requestedTabId);
       const injections = await chrome.scripting.executeScript({
         target: { tabId: targetTab.id },
         func: scriptFn as (...args: unknown[]) => unknown,
-        args: argsList,
+        args: [scriptArgs],
       });
-      const rawData = (injections[0]?.result ?? {}) as Record<string, unknown>;
-      const data = await this.enrichExecutedActionData(action, targetTab, rawData);
+      const data = (injections[0]?.result ?? {}) as Record<string, unknown>;
       patch = this.buildResultPatch(action, callId, targetTab.id, targetTab.url, targetTab.title, data);
     } catch (error) {
-      patch = await this.resolveExecutionCatchPatch(action, callId, requestedTabId, targetTab, error);
+      const message = error instanceof Error ? error.message : String(error);
+      patch = this.buildExecutionErrorPatch(action, callId, requestedTabId, message);
     }
     this.updateDisposition(patch);
   }
@@ -838,46 +391,23 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     };
   }
 
-  private resolveListenEventNames(events?: string[], eventName?: string): string[] {
-    let list: string[] = [];
-    if (events && events.length > 0) {
-      list = events;
-    } else if (eventName) {
-      list = [eventName];
-    }
-    return list;
-  }
-
-  private sanitizeScriptArgs<T extends Record<string, unknown>>(raw: T): T {
-    const clean: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(raw)) {
-      if (value !== undefined) {
-        clean[key] = value;
-      }
-    }
-    return clean as T;
-  }
-
   private resolveActionOk(action: InteractionPageToolName, data: Record<string, unknown>): boolean {
     let ok = true;
     switch (action) {
-      case 'page.click':
+      case InteractionPageTool.OBSERVE:
+        ok = Boolean(data.observing);
+        break;
+      case InteractionPageTool.CLICK_AT:
         ok = Boolean(data.clicked);
         break;
-      case 'page.scroll':
-        ok = Boolean(data.scrolled);
-        break;
-      case 'page.press_key':
-        ok = Boolean(data.pressed);
-        break;
-      case 'page.fill':
+      case InteractionPageTool.FILL_AT:
         ok = Boolean(data.filled);
         break;
-      case 'page.select':
-        ok = Boolean(data.selected);
+      case InteractionPageTool.SCROLL:
+        ok = Boolean(data.scrolled);
         break;
-      case 'page.read_item':
-        ok = Boolean(data.found);
+      case InteractionPageTool.PRESS_KEY:
+        ok = Boolean(data.pressed);
         break;
       default:
         ok = true;
@@ -912,8 +442,6 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     const url = typeof data.url === 'string' ? data.url : tabUrl;
     const title = typeof data.title === 'string' ? data.title : tabTitle;
     return {
-      lastAction: action,
-      lastCallId: callId ?? null,
       pendingResult: {
         ...(callId ? { callId } : {}),
         action,
@@ -947,8 +475,6 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     message: string,
   ): Partial<InteractionPageBody> {
     return {
-      lastAction: action ?? null,
-      lastCallId: callId ?? null,
       pendingError: {
         ...(callId ? { callId } : {}),
         ...(action ? { action } : {}),
@@ -973,8 +499,6 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     if (!isDuplicateCall && signal) {
       const rawArgs = envelope.args ?? envelope.arguments ?? {};
       patch = {
-        lastAction: rawTool,
-        lastCallId: callId ?? null,
         lastProcessedCallId: callId ?? null,
         pendingCallDispatch: {
           signal,
@@ -1037,9 +561,19 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
 
   private buildToolsCatalog(): Record<string, unknown> {
     const inputs = EngineInteractionPage.disposition.inputs ?? [];
-    const pagePorts = inputs.filter((port) =>
-      Object.prototype.hasOwnProperty.call(INTERACTION_PAGE_SIGNAL_TO_TOOL, port.signal),
-    );
+    const internalTools = new Set<string>(INTERACTION_PAGE_INTERNAL_TOOLS);
+    const pagePorts = inputs.filter((port) => {
+      const hasTool = Object.prototype.hasOwnProperty.call(
+        INTERACTION_PAGE_SIGNAL_TO_TOOL,
+        port.signal,
+      );
+      const toolName = hasTool
+        ? INTERACTION_PAGE_SIGNAL_TO_TOOL[
+            port.signal as keyof typeof INTERACTION_PAGE_SIGNAL_TO_TOOL
+          ]
+        : '';
+      return hasTool && !internalTools.has(toolName);
+    });
     const tools = pagePorts.map((port) => {
       const name = INTERACTION_PAGE_SIGNAL_TO_TOOL[
         port.signal as keyof typeof INTERACTION_PAGE_SIGNAL_TO_TOOL
@@ -1079,14 +613,6 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     }
   }
 
-  @onStorageChanged<UserScrollEvent>(INTERACTION_PAGE_STORAGE_EVENTS.USER_SCROLL)
-  private handleUserScrollFromStorage(signal: Signal<UserScrollEvent>): void {
-    const parsed = userScrollEventSchema.safeParse(signal?.value);
-    if (parsed.success) {
-      void this.processUserScrollEvent(parsed.data);
-    }
-  }
-
   @onDispositionPresent<InteractionPagePendingDispatch>('pendingCallDispatch')
   private onPendingCallDispatchPresent(dispatch: InteractionPagePendingDispatch): void {
     this.pulse(dispatch.signal, dispatch.payload);
@@ -1115,6 +641,14 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     this.pulse(CommunicationSignalType.SET, {
       event: INTERACTION_PAGE_STORAGE_EVENTS.ERROR,
       value: error,
+    });
+  }
+
+  @onDispositionPresent<InteractionPageEvent>('pendingPageEvent')
+  private onPageEventPublishToStore(event: InteractionPageEvent): void {
+    this.pulse(CommunicationSignalType.SET, {
+      event: INTERACTION_PAGE_STORAGE_EVENTS.PAGE_EVENT,
+      value: event,
     });
   }
 

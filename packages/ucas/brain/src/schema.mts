@@ -1,5 +1,13 @@
 import { z } from 'zod';
 import {
+  embeddingSearchHitSchema,
+  embeddingSearchQueryPayloadSchema,
+} from '@nhiko/capability-embedding-search/schema';
+import {
+  embeddingsEmbedPayloadSchema,
+  embeddingsIndexPayloadSchema,
+} from '@nhiko/capability-embeddings/schema';
+import {
   taskContextAnalyzePayloadSchema,
   taskContextProvidePayloadSchema,
 } from '@nhiko/capability-task-context/schema';
@@ -10,7 +18,9 @@ import {
 import {
   taskPlannerCancelPayloadSchema,
   taskPlannerCommitPayloadSchema,
+  taskPlannerConfirmPayloadSchema,
   taskPlannerRecordResultPayloadSchema,
+  taskPlannerRejectPayloadSchema,
   taskStepResultSchema,
 } from '@nhiko/capability-task-planner/schema';
 import {
@@ -20,6 +30,7 @@ import {
   navigationPageChangedResultSchema,
   navigationSessionDataSchema,
   navigationSessionUpdatedResultSchema,
+  setSessionInputSchema,
 } from '@nhiko/uca-navigation/schema';
 import {
   BRAIN_DEFAULT_LANGUAGE,
@@ -40,7 +51,10 @@ export const brainTurnPayloadSchema = z.object({
   activePageTitle: z.string().optional(),
   requirements: z.record(z.string(), z.unknown()).optional(),
   reasoning: z.boolean().optional(),
+  planningDirective: z.string().optional(),
   recentDialogs: z.array(brainDialogEntrySchema).optional(),
+  actionHash: z.string().min(1).optional(),
+  actionHashExpiresAt: z.number().optional(),
   timestamp: z.number(),
 });
 
@@ -147,10 +161,22 @@ export const brainFailedResultSchema = z.object({
   timestamp: z.number(),
 });
 
+export const brainVisualElementSchema = z.object({
+  label: z.string(),
+  kind: z.string(),
+  x: z.number().min(0).max(1000),
+  y: z.number().min(0).max(1000),
+});
+
 export const brainAnalysisResponseSchema = z
   .object({
     spoken: z.string().describe(BRAIN_RESPONSE_PROMPTS.ANALYSIS_SPOKEN_DESC),
     facts: z.string().describe(BRAIN_RESPONSE_PROMPTS.ANALYSIS_FACTS_DESC),
+    elements: z
+      .array(brainVisualElementSchema)
+      .max(24)
+      .optional()
+      .describe(BRAIN_RESPONSE_PROMPTS.ANALYSIS_ELEMENTS_DESC),
   })
   .describe(BRAIN_RESPONSE_PROMPTS.ANALYSIS_RESPONSE_DESC);
 
@@ -161,7 +187,6 @@ export const brainStepResultSummarySchema = z.object({
   summary: z.string(),
   isReadAnalysis: z.boolean(),
   isNavigationAction: z.boolean(),
-  hasVisualCapture: z.boolean().optional(),
 });
 
 export const brainPageContextSchema = z.object({
@@ -171,9 +196,20 @@ export const brainPageContextSchema = z.object({
   updatedAt: z.number(),
 });
 
+export const brainAssistedFilterContinuationSchema = z.object({
+  turnId: z.string(),
+  userMessage: z.string(),
+  language: z.string(),
+  requirements: z.record(z.string(), z.unknown()).optional(),
+  actionHash: z.string(),
+  actionHashExpiresAt: z.number(),
+  sourceUrl: z.string().optional(),
+  createdAt: z.number(),
+});
+
 export const brainBodySchema = z.object({
   ready: z.boolean().default(false),
-  isSuspended: z.boolean().optional(),
+  isSuspended: z.boolean().default(true),
   language: z.string().default(BRAIN_DEFAULT_LANGUAGE),
   llmSessionReady: z.boolean().default(false),
   llmMode: z.enum(['idle', 'turn_plan', 'synthesis', 'reasoning', 'page_summary']).default('idle'),
@@ -204,14 +240,17 @@ export const brainBodySchema = z.object({
   recentAutoSummarizedPageKeys: z.array(z.string()).default([]),
   lastRequirements: z.record(z.string(), z.unknown()).nullable().default(null),
   lastPageContext: brainPageContextSchema.nullable().default(null),
-  pendingVisualImageDataUrl: z.string().nullable().default(null),
-  lastUserScrollTimestamp: z.number().default(0),
-  activePageSummaryCall: z
+  matchedVisitedPages: z.array(embeddingSearchHitSchema).default([]),
+  pendingAssistedFilterContinuation: brainAssistedFilterContinuationSchema.nullable().default(null),
+  lastVisualCaptureTimestamp: z.number().default(0),
+  activeVisualCapture: z
     .object({
       callId: z.string(),
       url: z.string(),
       title: z.string(),
       tabId: z.number().nullable(),
+      source: z.enum(['page_load', 'assisted_visual', 'user_scroll']),
+      triggerKind: z.string().optional(),
       timestamp: z.number(),
     })
     .nullable()
@@ -222,7 +261,7 @@ export const brainBodySchema = z.object({
       url: z.string(),
       title: z.string(),
       tool: z.string().optional(),
-      source: z.enum(['page_load', 'user_scroll']).optional(),
+      source: z.enum(['page_load', 'assisted_visual', 'user_scroll']).optional(),
       timestamp: z.number(),
     })
     .nullable()
@@ -254,6 +293,8 @@ export const brainBodySchema = z.object({
   pendingTaskPlannerCommit: taskPlannerCommitPayloadSchema.nullable().default(null),
   pendingTaskPlannerRecordResult: taskPlannerRecordResultPayloadSchema.nullable().default(null),
   pendingTaskPlannerCancel: taskPlannerCancelPayloadSchema.nullable().default(null),
+  pendingTaskPlannerConfirm: taskPlannerConfirmPayloadSchema.nullable().default(null),
+  pendingTaskPlannerReject: taskPlannerRejectPayloadSchema.nullable().default(null),
   pendingTaskInterpreterEvaluate: taskInterpreterEvaluatePayloadSchema.nullable().default(null),
   pendingTaskInterpreterParse: taskInterpreterParsePayloadSchema.nullable().default(null),
   pendingNavigationExecute: navigationExecutePayloadSchema.nullable().default(null),
@@ -265,6 +306,10 @@ export const brainBodySchema = z.object({
     })
     .nullable()
     .default(null),
+  pendingNavigationSetSession: setSessionInputSchema.nullable().default(null),
+  pendingEmbeddingsEmbed: embeddingsEmbedPayloadSchema.nullable().default(null),
+  pendingEmbeddingsIndex: embeddingsIndexPayloadSchema.nullable().default(null),
+  pendingEmbeddingSearchQuery: embeddingSearchQueryPayloadSchema.nullable().default(null),
   pendingStorageDispatch: z
     .object({
       event: z.string(),
@@ -278,4 +323,7 @@ export const brainBodySchema = z.object({
   pendingSyncUpdatedResult: brainSyncUpdatedResultSchema.nullable().default(null),
   pendingCancelledResult: navigationCancelledResultSchema.nullable().default(null),
   pendingFailedResult: brainFailedResultSchema.nullable().default(null),
+  activeActionHash: z.string().nullable().default(null),
+  activeActionHashExpiresAt: z.number().nullable().default(null),
+  securityDroppedCalls: z.number().default(0),
 });

@@ -2,6 +2,7 @@ import type { z } from 'zod';
 import type {
   brainActionSchema,
   brainAnalysisResponseSchema,
+  brainAssistedFilterContinuationSchema,
   brainBodySchema,
   brainCancelPayloadSchema,
   brainCompletedResultSchema,
@@ -17,6 +18,7 @@ import type {
   brainToolCallDispatchSchema,
   brainToolResultEnvelopeSchema,
   brainTurnPayloadSchema,
+  brainVisualElementSchema,
 } from './schema.mjs';
 
 export type BrainDialogEntry = z.infer<typeof brainDialogEntrySchema>;
@@ -33,6 +35,8 @@ export type BrainToolResultEnvelope = z.infer<typeof brainToolResultEnvelopeSche
 export type BrainCompletedResult = z.infer<typeof brainCompletedResultSchema>;
 export type BrainFailedResult = z.infer<typeof brainFailedResultSchema>;
 export type BrainAnalysisResponse = z.infer<typeof brainAnalysisResponseSchema>;
+export type BrainAssistedFilterContinuation = z.infer<typeof brainAssistedFilterContinuationSchema>;
 export type BrainStepResultSummary = z.infer<typeof brainStepResultSummarySchema>;
 export type BrainPageContext = z.infer<typeof brainPageContextSchema>;
+export type BrainVisualElement = z.infer<typeof brainVisualElementSchema>;
 export type BrainBody = z.infer<typeof brainBodySchema>;

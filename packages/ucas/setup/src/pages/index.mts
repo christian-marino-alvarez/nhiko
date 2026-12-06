@@ -360,7 +360,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   private handleUpdate(signal: Signal): void {
     const payload = this.extractPayload<SetupUpdatePayload>(signal.value);
-    console.log('[SetupUca] 📥 Actualización de estado recibida desde App:', payload);
     if (payload?.status) {
       const currentStatus = this.body?.status ?? '';
       const step2PreRenderStatuses = new Set<string>([
@@ -505,37 +504,31 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.MOUNTED)
   private onMounted(): void {
-    console.log('[SetupUca] Vista renderizada y montada completamente. Emitiendo setup.rendered hacia App...');
     this.pulse(SignalType.RENDERED, {});
   }
 
   @onDispositionEqual('status', SetupStatus.COMPATIBLE_PARAGRAPH)
   private onCompatibleParagraph(): void {
-    console.log('[SetupUca] Actualizando párrafo con compatibilidad confirmada...');
     this.pulse(ParagraphSignalType.UPDATE, this.resolveCompatibleParagraphPayload());
   }
 
   @onDispositionEqual('status', SetupStatus.COMPATIBLE_ACTION)
   private onCompatibleAction(): void {
-    console.log('[SetupUca] Actualizando botón a Comenzar carga de modelo...');
     this.pulse(ActionSignalType.UPDATE, this.resolveCompatibleActionPayload());
   }
 
   @onDispositionEqual('status', SetupStatus.START_DOWNLOAD_ACTION)
   private onStartDownloadAction(): void {
-    console.log('[SetupUca] Cambiando botón a estado de descarga...');
     this.pulse(ActionSignalType.UPDATE, this.resolveDownloadingActionPayload());
   }
 
   @onDispositionEqual('status', SetupStatus.START_DOWNLOAD_PARAGRAPH)
   private onStartDownloadParagraph(): void {
-    console.log('[SetupUca] Actualizando párrafo con inicio de descarga de modelo...');
     this.pulse(ParagraphSignalType.UPDATE, this.resolveDownloadParagraphPayload());
   }
 
   @onDispositionEqual('status', SetupStatus.START_DOWNLOAD_STEPPER)
   private onStartDownloadStepper(): void {
-    console.log('[SetupUca] Actualizando Stepper a estado de carga en paso 1...');
     this.pulse(StepperSignalType.UPDATE, {
       stepId: 'model',
       state: 'loading',
@@ -544,7 +537,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.MODEL_AVAILABLE)
   private onModelAvailable(): void {
-    console.log('[SetupUca] Nhiko comenzando a hablar (MODEL_AVAILABLE): actualizando Stepper con paso 1 completado...');
     this.pulse(StepperSignalType.UPDATE, {
       stepId: 'model',
       state: 'completed',
@@ -553,7 +545,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.MODEL_SPEAKING_STEPPER)
   private onModelSpeakingStepper(): void {
-    console.log('[SetupUca] Nhiko comenzando a hablar: actualizando Stepper con paso 1 completado...');
     this.pulse(StepperSignalType.UPDATE, {
       stepId: 'model',
       state: 'completed',
@@ -562,19 +553,16 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.MODEL_SPEAKING_PARAGRAPH)
   private onModelSpeakingParagraph(): void {
-    console.log('[SetupUca] Nhiko comenzando a hablar: actualizando párrafo a "Nhiko ya está configurado"...');
     this.pulse(ParagraphSignalType.UPDATE, this.resolveReadyParagraphPayload());
   }
 
   @onDispositionEqual('status', SetupStatus.MODEL_SPEAKING_ACTION)
   private onModelSpeakingAction(): void {
-    console.log('[SetupUca] Nhiko comenzando a hablar: configurando botón Continuar bloqueado durante locución...');
     this.pulse(ActionSignalType.UPDATE, this.resolveSpeakingActionPayload());
   }
 
   @onDispositionEqual('status', SetupStatus.MODEL_READY_STEPPER)
   private onModelReadyStepper(): void {
-    console.log('[SetupUca] Actualizando Stepper con paso 1 completado...');
     this.pulse(StepperSignalType.UPDATE, {
       stepId: 'model',
       state: 'completed',
@@ -583,19 +571,16 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.MODEL_READY_PARAGRAPH)
   private onModelReadyParagraph(): void {
-    console.log('[SetupUca] Actualizando párrafo con Nhiko configurado...');
     this.pulse(ParagraphSignalType.UPDATE, this.resolveReadyParagraphPayload());
   }
 
   @onDispositionEqual('status', SetupStatus.MODEL_READY_ACTION)
   private onModelReadyAction(): void {
-    console.log('[SetupUca] Habilitando botón Continuar...');
     this.pulse(ActionSignalType.UPDATE, this.resolveReadyActionPayload());
   }
 
   @onDispositionEqual('status', SetupStatus.MODEL_SPOKEN)
   private onModelSpoken(): void {
-    console.log('[SetupUca] Nhiko ha finalizado su presentación (MODEL_SPOKEN): marcando paso 1 como completado y habilitando botón Continuar...');
     this.pulse(StepperSignalType.UPDATE, {
       stepId: 'model',
       state: 'completed',
@@ -604,13 +589,11 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.READY_MODEL)
   private onReadyModel(): void {
-    console.log('[SetupUca] Habilitando botón Continuar...');
     this.pulse(ActionSignalType.UPDATE, this.resolveReadyActionPayload());
   }
 
   @onDispositionEqual('status', SetupStatus.MIC_STEPPER)
   private onMicStepper(): void {
-    console.log('[SetupUca] Actualizando Stepper para paso 2 (micrófono en carga)...');
     this.pulse(StepperSignalType.UPDATE, {
       activeStep: 2,
       stepId: 'mic',
@@ -620,7 +603,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.MIC_HEADING)
   private onMicHeading(): void {
-    console.log('[SetupUca] Actualizando encabezado para paso de presentación y micrófono...');
     this.pulse(HeadingSignalType.UPDATE, {
       elementId: HEADING_ELEMENT_ID,
       content: 'Presentación y Micrófono',
@@ -629,7 +611,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.MIC_PARAGRAPH)
   private onMicParagraph(): void {
-    console.log('[SetupUca] Actualizando párrafo para paso de micrófono...');
     this.pulse(ParagraphSignalType.UPDATE, {
       elementId: PARAGRAPH_ELEMENT_ID,
       content: STEP2_MIC_MESSAGE,
@@ -638,7 +619,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.MIC_ACTION)
   private onMicAction(): void {
-    console.log('[SetupUca] Configurando botón en carga para paso 2 (bloqueado durante locución)...');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
       content: 'Cargando...',
@@ -658,7 +638,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.READY_TO_REQUEST_MIC_STEPPER)
   private onReadyToRequestMicStepper(): void {
-    console.log('[SetupUca] Locución completada. Activando paso 2 en Stepper...');
     this.pulse(StepperSignalType.UPDATE, {
       activeStep: 2,
       stepId: 'mic',
@@ -668,7 +647,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.REQUESTING_MIC_ACTION)
   private onRequestingMicAction(): void {
-    console.log('[SetupUca] Cambiando botón a estado de solicitud de permiso...');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
       content: 'Solicitando permiso...',
@@ -688,13 +666,11 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.REQUESTING_MIC)
   private onRequestingMic(): void {
-    console.log('[SetupUca] Solicitando a App que gestione la autorización de micrófono...');
     this.pulse(SignalType.REQUEST_MIC, {});
   }
 
   @onDispositionEqual('status', SetupStatus.MIC_GRANTED_STEPPER)
   private onMicGrantedStepper(): void {
-    console.log('[SetupUca] Actualizando Stepper con paso 2 completado...');
     this.pulse(StepperSignalType.UPDATE, {
       activeStep: 2,
       stepId: 'mic',
@@ -704,7 +680,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.MIC_GRANTED_PARAGRAPH)
   private onMicGrantedParagraph(): void {
-    console.log('[SetupUca] Micrófono concedido, actualizando párrafo...');
     this.pulse(ParagraphSignalType.UPDATE, {
       elementId: PARAGRAPH_ELEMENT_ID,
       content: STEP2_MIC_GRANTED_MESSAGE,
@@ -713,7 +688,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.RENDERING_DEVICE_SELECTOR)
   private onRenderDeviceSelector(): void {
-    console.log('[SetupUca] Renderizando selector de dispositivos de micrófono...');
     const devices = this.body?.devices ?? [];
     const defaultDevice = devices.find((d) => d.isDefault) ?? devices[0];
     const selectedDeviceId = this.body?.selectedDeviceId ?? defaultDevice?.deviceId;
@@ -727,7 +701,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.UPDATING_DEVICE_SELECTOR)
   private onUpdatingDeviceSelector(): void {
-    console.log('[SetupUca] Actualizando selector de dispositivos con periféricos detectados...');
     const devices = this.body?.devices ?? [];
     const defaultDevice = devices.find((d) => d.isDefault) ?? devices[0];
     const selectedDeviceId = this.body?.selectedDeviceId ?? defaultDevice?.deviceId;
@@ -757,7 +730,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.MIC_GRANTED_ACTION)
   private onMicGrantedAction(): void {
-    console.log('[SetupUca] Configurando botón en carga tras conceder micrófono (bloqueado durante locución)...');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
       content: 'Cargando...',
@@ -777,7 +749,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.MIC_DENIED_PARAGRAPH)
   private onMicDeniedParagraph(): void {
-    console.log('[SetupUca] Permiso de micrófono denegado, actualizando párrafo...');
     this.pulse(ParagraphSignalType.UPDATE, {
       elementId: PARAGRAPH_ELEMENT_ID,
       content: 'No se concedió acceso al micrófono. Puedes reintentar para interactuar por voz.',
@@ -786,7 +757,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.MIC_DENIED_ACTION)
   private onMicDeniedAction(): void {
-    console.log('[SetupUca] Configurando botón para reintentar permiso de micrófono (bloqueado durante locución)...');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
       content: 'Reintentar permiso',
@@ -806,7 +776,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.REMOVING_DEVICE_SELECTOR)
   private onRemovingDeviceSelector(): void {
-    console.log('[SetupUca] Removiendo selector de dispositivos antes de la exploración...');
     this.pulse(DeviceSelectorSignalType.REMOVE, {
       containerId: CARD_ELEMENT_ID,
     });
@@ -816,14 +785,12 @@ export class SetupUca extends Uca<SetupBody> {
   private onSelectedDeviceIdChanged(): void {
     const deviceId = this.body?.userSelectedDeviceId;
     if (deviceId) {
-      console.log('[SetupUca] 🎙️ Sincronizando dispositivo seleccionado hacia App:', deviceId);
       this.pulse(SignalType.SELECT_DEVICE, { deviceId });
     }
   }
 
   @onDispositionEqual('status', SetupStatus.READY_TO_REQUEST_MIC)
   private onReadyToRequestMic(): void {
-    console.log('[SetupUca] Locución completada. Habilitando botón de micrófono...');
     const isDenied = this.body?.micGranted === false;
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
@@ -844,7 +811,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.READY_TO_CONTINUE_STEP3)
   private onReadyToContinueStep3(): void {
-    console.log('[SetupUca] Locución completada. Habilitando botón Continuar hacia Step 3...');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
       content: 'Continuar',
@@ -864,7 +830,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.READY_TO_EXPLORE)
   private onReadyToExplore(): void {
-    console.log('[SetupUca] Locución completada. Habilitando botón Comenzar a explorar...');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
       content: 'Comenzar a explorar',
@@ -884,7 +849,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.EXPLORE_STEPPER)
   private onExploreStepper(): void {
-    console.log('[SetupUca] Actualizando Stepper para paso 3 (Prueba de voz en carga)...');
     this.pulse(StepperSignalType.UPDATE, {
       activeStep: 3,
       stepId: 'voice-check',
@@ -894,7 +858,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.EXPLORE_HEADING)
   private onExploreHeading(): void {
-    console.log('[SetupUca] Actualizando encabezado para paso 3 (exploración)...');
     this.pulse(HeadingSignalType.UPDATE, {
       elementId: HEADING_ELEMENT_ID,
       content: DEFAULT_EXPLORING_TITLE,
@@ -903,7 +866,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.EXPLORE_PARAGRAPH)
   private onExploreParagraph(): void {
-    console.log('[SetupUca] Actualizando párrafo para paso 3...');
     this.pulse(ParagraphSignalType.UPDATE, {
       elementId: PARAGRAPH_ELEMENT_ID,
       content: STEP3_READY_MESSAGE,
@@ -912,7 +874,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.EXPLORE_ACTION)
   private onExploreAction(): void {
-    console.log('[SetupUca] Configurando botón en carga para paso 3 (bloqueado durante locución)...');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
       content: 'Cargando...',
@@ -932,7 +893,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.VOICE_CHECK_LISTENING_STEPPER)
   private onVoiceCheckListeningStepper(): void {
-    console.log('[SetupUca] Locución completada. Activando paso 3 en Stepper...');
     this.pulse(StepperSignalType.UPDATE, {
       activeStep: 3,
       stepId: 'voice-check',
@@ -942,7 +902,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.VOICE_CHECK_LISTENING)
   private onVoiceCheckListening(): void {
-    console.log('[SetupUca] 🎙️ Prueba de voz: escuchando al usuario...');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
       content: 'Escuchando tu voz...',
@@ -962,7 +921,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.VOICE_CHECK_VALIDATED)
   private onVoiceCheckValidated(): void {
-    console.log('[SetupUca] ✅ Prueba de voz validada con éxito. Actualizando Stepper...');
     this.pulse(StepperSignalType.UPDATE, {
       activeStep: 3,
       stepId: 'voice-check',
@@ -973,7 +931,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.VOICE_CHECK_VALIDATED_PARAGRAPH)
   private onVoiceCheckValidatedParagraph(): void {
-    console.log('[SetupUca] ✅ Prueba de voz: actualizando párrafo con confirmación de éxito...');
     this.pulse(ParagraphSignalType.UPDATE, {
       elementId: PARAGRAPH_ELEMENT_ID,
       content: this.body?.message || STEP3_VALIDATED_MESSAGE,
@@ -982,7 +939,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.VOICE_CHECK_VALIDATED_ACTION)
   private onVoiceCheckValidatedAction(): void {
-    console.log('[SetupUca] Frase validada. Configurando botón en carga mientras Nhiko confirma...');
     this.pulse(ActionSignalType.UPDATE, {
       elementId: ACTION_ELEMENT_ID,
       content: 'Cargando...',
@@ -1013,7 +969,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.UNMOUNTING_SETUP)
   private onUnmountingSetup(): void {
-    console.log('[SetupUca] Desmontando tarjeta de configuración...');
     this.pulse(CardSignalType.REMOVE, {
       elementId: CARD_ELEMENT_ID,
     });
@@ -1021,7 +976,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   private handleCardRemoved(): void {
     if (this.body?.status === SetupStatus.UNMOUNTING_SETUP) {
-      console.log('[SetupUca] Tarjeta de configuración desmontada del DOM.');
       this.updateDisposition({
         status: SetupStatus.COMPLETED,
       });
@@ -1113,7 +1067,6 @@ export class SetupUca extends Uca<SetupBody> {
   }
 
   private handleDeviceSelectorRemoved(): void {
-    console.log('[SetupUca] Selector de dispositivos removido. Transicionando a Step 3 (Explorar)...');
     this.updateDisposition({
       isStep2UiMounted: false,
       currentStepId: 'explore',
@@ -1125,7 +1078,6 @@ export class SetupUca extends Uca<SetupBody> {
   private handleDeviceSelected(signal: Signal): void {
     const payload = this.extractPayload<{ deviceId: string; label?: string }>(signal.value);
     const deviceId = payload?.deviceId;
-    console.log('[SetupUca] 🎙️ Dispositivo seleccionado por el usuario en UI:', deviceId);
     this.updateDisposition({
       selectedDeviceId: deviceId,
       userSelectedDeviceId: deviceId,
@@ -1149,7 +1101,6 @@ export class SetupUca extends Uca<SetupBody> {
 
   private handleActionEvent(): void {
     const currentStatus = this.body?.status ?? '';
-    console.log('[SetupUca] Interacción de botón detectada en estado:', currentStatus);
 
     switch (currentStatus) {
       case SetupStatus.READY_TO_DOWNLOAD:
@@ -1197,26 +1148,22 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('actionEventPending', 'start-download')
   private onStartDownloadEvent(): void {
-    console.log('[SetupUca] Despachando evento start-download hacia App...');
     this.pulse(SignalType.EVENT, { action: 'start-download' });
   }
 
   @onDispositionEqual('actionEventPending', 'continue-step2')
   private onContinueStep2Event(): void {
-    console.log('[SetupUca] Despachando evento continue-step2 hacia App...');
     this.pulse(SignalType.EVENT, { action: 'continue-step2' });
   }
 
   @onDispositionEqual('actionEventPending', 'continue-step3')
   private onContinueStep3Event(): void {
-    console.log('[SetupUca] Despachando evento continue-step3 hacia App...');
     this.pulse(SignalType.EVENT, { action: 'continue-step3' });
   }
 
   private handleMicGranted(signal: Signal): void {
     const payload = signal.value as { devices?: MediaDevice[] } | undefined;
     const devices = payload?.devices ?? [];
-    console.log('[SetupUca] Permiso de micrófono concedido por App, devices:', devices);
     const defaultDevice = devices.find((d) => d.isDefault) ?? devices[0];
     this.updateDisposition({
       micGranted: true,
@@ -1229,7 +1176,6 @@ export class SetupUca extends Uca<SetupBody> {
   }
 
   private handleMicDenied(): void {
-    console.log('[SetupUca] Permiso de micrófono denegado');
     this.updateDisposition({
       micGranted: false,
       currentStepId: 'mic',

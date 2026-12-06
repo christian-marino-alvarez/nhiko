@@ -388,10 +388,6 @@ export class HearingUca extends Uca<HearingBody> {
   }
 
   public handleVadError(signal: Signal): void {
-    console.warn(
-      '[HearingUca] ⚠️ SileroVad unavailable, operating with SpeechRecognition + lexical echo filter:',
-      signal.value,
-    );
     const shouldStartStt = Boolean(this.body?.pendingStart && this.body?.isListening);
     this.updateDisposition({
       vadActive: false,

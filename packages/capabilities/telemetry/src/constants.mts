@@ -85,3 +85,26 @@ export const DOMAIN_ICONS: Readonly<Record<string, string>> = {
   'web-component': '🧱',
 };
 
+export const TELEMETRY_CLIENT_ID_STORAGE_KEY = 'nhiko:telemetry:client-id';
+export const TELEMETRY_BATCH_MAX_EVENTS = 10;
+export const TELEMETRY_FLUSH_INTERVAL_MS = 10_000;
+export const TELEMETRY_SESSION_IDLE_MS = 30 * 60 * 1_000;
+
+export const TELEMETRY_GA4_EVENTS = {
+  REQ_RECEIVED: 'nhiko_req_received',
+  REQ_ROUTED: 'nhiko_req_routed',
+  REQ_PLANNED: 'nhiko_req_planned',
+  REQ_CONFIRMATION: 'nhiko_req_confirmation',
+  REQ_STEP_EXECUTED: 'nhiko_req_step_executed',
+  REQ_COMPLETED: 'nhiko_req_completed',
+  REQ_FAILED: 'nhiko_req_failed',
+  REQ_CANCELLED: 'nhiko_req_cancelled',
+} as const;
+
+export const TELEMETRY_SCOPE_TO_SURFACE: Readonly<Record<string, string>> = {
+  engine: 'extension_engine',
+  offscreen: 'extension_offscreen',
+  page: 'extension_pages',
+  shard: 'extension_shard',
+};
+

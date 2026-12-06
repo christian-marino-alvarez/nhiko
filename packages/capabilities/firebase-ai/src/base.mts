@@ -330,17 +330,11 @@ export abstract class BaseFirebaseAi extends Capability<FirebaseAiBody> {
       });
     } catch (error) {
       if (isFirebaseCallerAbortError(error)) {
-        console.info(
-          `[FirebaseAi] ⏹️ infer cancelado intencionalmente (model=${payload.model ?? this.body?.defaultModel ?? 'default'}).`,
-        );
         this.updateDisposition({
           status: this.body?.configured ? FirebaseAiStatus.READY : FirebaseAiStatus.UNCONFIGURED,
         });
       } else {
         const formatted = formatFirebaseAiError(error, SignalType.INFER, payload.requestId);
-        console.error(
-          `[FirebaseAi] ❌ infer error (model=${payload.model ?? this.body?.defaultModel ?? 'default'} | thinking=${payload.thinkingLevel ?? 'default'}): ${formatted.code ? `[${formatted.code}] ` : ''}${formatted.message}`,
-        );
         this.updateDisposition({
           status: this.body?.configured ? FirebaseAiStatus.READY : FirebaseAiStatus.ERROR,
           lastError: formatted,
@@ -367,9 +361,6 @@ export abstract class BaseFirebaseAi extends Capability<FirebaseAiBody> {
             });
           } else {
             const formatted = formatFirebaseAiError(streamError, SignalType.STREAM, payload.requestId);
-            console.error(
-              `[FirebaseAi] ❌ stream error (model=${payload.model ?? this.body?.defaultModel ?? 'default'} | thinking=${payload.thinkingLevel ?? 'default'}): ${formatted.code ? `[${formatted.code}] ` : ''}${formatted.message}`,
-            );
             this.updateDisposition({
               status: this.body?.configured ? FirebaseAiStatus.READY : FirebaseAiStatus.ERROR,
               lastError: formatted,
@@ -394,17 +385,11 @@ export abstract class BaseFirebaseAi extends Capability<FirebaseAiBody> {
       });
     } catch (error) {
       if (isFirebaseCallerAbortError(error)) {
-        console.info(
-          `[FirebaseAi] ⏹️ stream cancelado intencionalmente (model=${payload.model ?? this.body?.defaultModel ?? 'default'}).`,
-        );
         this.updateDisposition({
           status: this.body?.configured ? FirebaseAiStatus.READY : FirebaseAiStatus.UNCONFIGURED,
         });
       } else {
         const formatted = formatFirebaseAiError(error, SignalType.STREAM, payload.requestId);
-        console.error(
-          `[FirebaseAi] ❌ stream start error (model=${payload.model ?? this.body?.defaultModel ?? 'default'} | thinking=${payload.thinkingLevel ?? 'default'}): ${formatted.code ? `[${formatted.code}] ` : ''}${formatted.message}`,
-        );
         this.updateDisposition({
           status: this.body?.configured ? FirebaseAiStatus.READY : FirebaseAiStatus.ERROR,
           lastError: formatted,

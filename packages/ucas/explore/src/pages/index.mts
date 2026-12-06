@@ -243,7 +243,6 @@ export class ExploreUca extends Uca<ExploreBody> {
 
   private handleRender(signal: Signal): void {
     const payload = this.extractPayload<ExploreRenderPayload>(signal.value) ?? {};
-    console.log('[ExploreUca] Solicitud de renderizado recibida:', payload);
     const isModelActive = payload.isModelActive !== false;
     const isPipActive = Boolean(this.body?.isPipActive);
     const openPipImmediate = Boolean(payload.openPipImmediate);
@@ -270,7 +269,6 @@ export class ExploreUca extends Uca<ExploreBody> {
 
   private handleUpdate(signal: Signal): void {
     const payload = this.extractPayload<ExploreUpdatePayload>(signal.value) ?? {};
-    console.log('[ExploreUca] Actualización recibida:', payload);
     const incomingRequirements = (payload as { requirements?: Record<string, unknown> }).requirements;
 
     const hasPipUpdate =
@@ -279,6 +277,7 @@ export class ExploreUca extends Uca<ExploreBody> {
       payload.transcriptChunk !== undefined ||
       payload.language !== undefined ||
       payload.isMuted !== undefined ||
+      payload.pendingConfirmation !== undefined ||
       incomingRequirements !== undefined;
 
     if (hasPipUpdate && this.body?.isPipActive) {
@@ -291,6 +290,9 @@ export class ExploreUca extends Uca<ExploreBody> {
           ...(payload.transcriptChunk !== undefined ? { transcriptChunk: payload.transcriptChunk as any } : {}),
           ...(payload.language !== undefined ? { language: payload.language } : {}),
           ...(payload.isMuted !== undefined ? { isMuted: payload.isMuted } : {}),
+          ...(payload.pendingConfirmation !== undefined
+            ? { pendingConfirmation: payload.pendingConfirmation }
+            : {}),
           ...(incomingRequirements !== undefined ? { requirements: incomingRequirements } : {}),
         },
         pipUpdateEventId: ((this.body as any)?.pipUpdateEventId ?? 0) + 1,
@@ -340,7 +342,6 @@ export class ExploreUca extends Uca<ExploreBody> {
   }
 
   private handleActionCreated(): void {
-    console.log('[ExploreUca] Botón de acción creado en DOM. Montaje finalizado.');
     this.updateDisposition({
       isMounted: true,
       status: ExploreStatus.MOUNTED,
@@ -348,7 +349,6 @@ export class ExploreUca extends Uca<ExploreBody> {
   }
 
   private handleDocumentPipOpened(): void {
-    console.log('[ExploreUca] ✅ Ventana Document PiP abierta correctamente');
     const isMounted = Boolean(this.body?.isMounted);
     this.updateDisposition({
       isPipActive: true,
@@ -358,7 +358,6 @@ export class ExploreUca extends Uca<ExploreBody> {
   }
 
   private handleDocumentPipClosed(): void {
-    console.log('[ExploreUca] 🪟 Ventana Document PiP cerrada');
     const isMounted = Boolean(this.body?.isMounted);
     this.updateDisposition({
       isPipActive: false,
@@ -368,7 +367,6 @@ export class ExploreUca extends Uca<ExploreBody> {
   }
 
   private handleDocumentPipError(signal: Signal): void {
-    console.error('[ExploreUca] ⚠️ Error al abrir Document PiP:', signal.value);
     const isMounted = Boolean(this.body?.isMounted);
     this.updateDisposition({
       isPipActive: false,
@@ -408,12 +406,10 @@ export class ExploreUca extends Uca<ExploreBody> {
   }
 
   private handleActionEvent(): void {
-    console.log('[ExploreUca] 🖱️ Clic en botón de acción de exploración');
     const isPipActive = Boolean(this.body?.isPipActive);
     const isModelActive = this.body?.isModelActive !== false;
 
     if (!isPipActive && isModelActive) {
-      console.log('[ExploreUca] 🚀 Abriendo ventana Document PiP en gesto de usuario...');
       this.updateDisposition({
         status: ExploreStatus.PIP_OPENING,
       });
@@ -423,7 +419,6 @@ export class ExploreUca extends Uca<ExploreBody> {
   @onDispositionChanged<number>('modelActiveActionId')
   private onModelActiveEnableAction(actionId?: number): void {
     if (actionId) {
-      console.log('[ExploreUca] Modelo activo en Explore: habilitando botón "Explorar"...');
       this.pulse(ActionSignalType.UPDATE, {
         elementId: ACTION_ELEMENT_ID,
         content: ACTION_LABEL_EXPLORE,
@@ -454,7 +449,6 @@ export class ExploreUca extends Uca<ExploreBody> {
   @onDispositionEqual('status', ExploreStatus.RENDERING_CARD)
   private onRenderCardPipOpen(): void {
     if (this.body?.openPipImmediate) {
-      console.log('[ExploreUca] 🚀 openPipImmediate activo en gesto de usuario: solicitando Document PiP...');
       this.pulse(DocumentPipSignalType.OPEN, {
         width: 380,
         height: 480,
@@ -467,7 +461,6 @@ export class ExploreUca extends Uca<ExploreBody> {
   @onDispositionEqual('status', ExploreStatus.RENDERING_CARD)
   private onRenderCardMount(): void {
     const parentTo = this.body?.parentTo ?? DEFAULT_PARENT_TO;
-    console.log('[ExploreUca] Renderizando tarjeta de exploración en:', parentTo);
     this.pulse(
       CardSignalType.RENDER,
       {
@@ -489,7 +482,6 @@ export class ExploreUca extends Uca<ExploreBody> {
 
   @onDispositionEqual('status', ExploreStatus.RENDERING_LOGO)
   private onRenderLogo(): void {
-    console.log('[ExploreUca] Renderizando logo de Nhiko...');
     this.pulse(
       PictureSignalType.RENDER,
       {
@@ -511,7 +503,6 @@ export class ExploreUca extends Uca<ExploreBody> {
   @onDispositionEqual('status', ExploreStatus.RENDERING_HEADING)
   private onRenderHeading(): void {
     const content = this.body?.title ?? DEFAULT_TITLE;
-    console.log('[ExploreUca] Renderizando encabezado:', content);
     this.pulse(
       HeadingSignalType.RENDER,
       {
@@ -530,7 +521,6 @@ export class ExploreUca extends Uca<ExploreBody> {
   @onDispositionEqual('status', ExploreStatus.RENDERING_PARAGRAPH)
   private onRenderParagraph(): void {
     const content = this.body?.message ?? DEFAULT_MESSAGE;
-    console.log('[ExploreUca] Renderizando párrafo de la aplicación:', content);
     this.pulse(
       ParagraphSignalType.RENDER,
       {
@@ -548,7 +538,6 @@ export class ExploreUca extends Uca<ExploreBody> {
 
   @onDispositionEqual('status', ExploreStatus.RENDERING_ACTION)
   private onRenderAction(): void {
-    console.log('[ExploreUca] Renderizando botón de acción...');
     const isPipActive = Boolean(this.body?.isPipActive);
     const isModelActive = this.body?.isModelActive !== false;
 
@@ -590,21 +579,18 @@ export class ExploreUca extends Uca<ExploreBody> {
 
   @onDispositionEqual('status', ExploreStatus.MOUNTED)
   private onExploreMounted(): void {
-    console.log('[ExploreUca] Vista de exploración montada completamente en DOM. Emitiendo explore.rendered...');
     this.pulse(SignalType.RENDERED, {});
   }
 
   @onDispositionEqual('isMounted', true)
   private onExploreMountedCheckPendingPip(): void {
     if (this.body?.pendingPipOpenedNotification) {
-      console.log('[ExploreUca] Notificando explore.pip-opened diferido tras montaje completado...');
       this.pulse(SignalType.PIP_OPENED, {});
     }
   }
 
   @onDispositionEqual('status', ExploreStatus.PIP_OPENED_ACTION)
   private onPipOpenedAction(): void {
-    console.log('[ExploreUca] PiP activo: deshabilitando botón de acción ("Ventana flotante activa")...');
     this.pulse(
       ActionSignalType.UPDATE,
       {
@@ -627,7 +613,6 @@ export class ExploreUca extends Uca<ExploreBody> {
 
   @onDispositionEqual('status', ExploreStatus.PIP_CLOSED_ACTION)
   private onPipClosedAction(): void {
-    console.log('[ExploreUca] PiP cerrado: habilitando botón de acción ("Explorar")...');
     this.pulse(
       ActionSignalType.UPDATE,
       {
@@ -652,7 +637,6 @@ export class ExploreUca extends Uca<ExploreBody> {
   @onDispositionEqual('status', ExploreStatus.PIP_ERROR_ACTION)
   private onPipErrorAction(): void {
     const isModelActive = this.body?.isModelActive !== false;
-    console.log('[ExploreUca] Error en apertura de PiP: restaurando botón de exploración...');
     this.pulse(
       ActionSignalType.UPDATE,
       {

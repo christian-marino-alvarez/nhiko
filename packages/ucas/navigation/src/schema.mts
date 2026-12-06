@@ -63,6 +63,12 @@ export const openWindowInputSchema = z.object({
   focused: z.boolean().optional().describe('Focus newly created window (default true).'),
 });
 
+export const captureVisibleInputSchema = z.object({
+  windowId: z.number().int().positive().optional().describe('Optional browser windowId.'),
+  format: z.enum(['jpeg', 'png']).optional().describe('Screenshot image format (default jpeg).'),
+  quality: z.number().int().min(10).max(100).optional().describe('JPEG quality (default 65).'),
+});
+
 export const closeWindowInputSchema = z.object({
   windowId: z.number().int().positive().optional().describe('Window ID to close (defaults to current).'),
 });
@@ -89,11 +95,55 @@ export const navigationHistoryEntrySchema = z.object({
   visitedAt: z.number(),
 });
 
+export const navigationViewportElementSchema = z.object({
+  label: z.string(),
+  kind: z.string().optional(),
+  x: z.number().min(0).max(1000),
+  y: z.number().min(0).max(1000),
+  px: z.number().nonnegative().optional(),
+  py: z.number().nonnegative().optional(),
+});
+
+export const navigationViewportStateSchema = z.object({
+  url: z.string(),
+  tabId: z.number().int().positive().nullable().optional(),
+  viewport: z.object({
+    width: z.number().nonnegative(),
+    height: z.number().nonnegative(),
+  }),
+  scrollX: z.number().nonnegative().default(0),
+  scrollY: z.number().nonnegative().default(0),
+  maxScrollX: z.number().nonnegative().default(0),
+  maxScrollY: z.number().nonnegative().default(0),
+  elements: z.array(navigationViewportElementSchema).default([]),
+  updatedAt: z.number(),
+});
+
+export const navigationPageEventPayloadSchema = z.object({
+  kind: z.enum(['load', 'scroll', 'click', 'error']),
+  tabId: z.number().int().positive().optional(),
+  url: z.string(),
+  title: z.string().optional(),
+  viewport: z.object({
+    width: z.number().nonnegative(),
+    height: z.number().nonnegative(),
+  }),
+  scrollX: z.number().nonnegative().optional(),
+  scrollY: z.number().nonnegative(),
+  maxScrollX: z.number().nonnegative().optional(),
+  maxScrollY: z.number().nonnegative().optional(),
+  direction: z.enum(['up', 'down']).optional(),
+  message: z.string().optional(),
+  source: z.enum(['user', 'assisted']),
+  timestamp: z.number(),
+});
+
 export const setSessionInputSchema = z.object({
   currentWindowId: z.number().int().positive().nullable().optional(),
   currentTabId: z.number().int().positive().nullable().optional(),
   currentUrl: z.string().nullable().optional(),
   currentTitle: z.string().nullable().optional(),
+  viewportState: navigationViewportStateSchema.nullable().optional(),
   appendVisit: navigationHistoryEntrySchema
     .omit({ visitedAt: true })
     .extend({ visitedAt: z.number().optional() })
@@ -107,6 +157,7 @@ export const navigationSessionDataSchema = z.object({
   currentTabId: z.number().nullable(),
   currentUrl: z.string().nullable(),
   currentTitle: z.string().nullable(),
+  viewportState: navigationViewportStateSchema.nullable().default(null),
   history: z.array(navigationHistoryEntrySchema),
   updatedAt: z.number(),
 });
@@ -149,11 +200,11 @@ export const navigationCallResultPayloadSchema = z.object({
 });
 
 export const navigationBrowserEventPayloadSchema = z.object({
-  kind: z.enum(['page-changed', 'tab-removed', 'window-removed', 'focus-changed']),
+  kind: z.enum(['page-changed', 'tab-removed', 'window-removed', 'focus-changed', 'session-sync']),
   tabId: z.number().nullable().optional(),
   windowId: z.number().nullable().optional(),
-  url: z.string().optional(),
-  title: z.string().optional(),
+  url: z.string().nullable().optional(),
+  title: z.string().nullable().optional(),
   source: navigationSourceSchema.optional(),
   timestamp: z.number(),
 });
@@ -235,6 +286,11 @@ export const navigationStorageWriteSchema = z.object({
   entries: z.record(z.string(), z.unknown()),
 });
 
+export const navigationCommunicationReadSchema = z.object({
+  token: z.string(),
+  events: z.array(z.string().min(1)),
+});
+
 export const offscreenNavigationBodySchema = z.object({
   ready: z.boolean().optional(),
   hydrated: z.boolean().optional(),
@@ -242,6 +298,7 @@ export const offscreenNavigationBodySchema = z.object({
   activeExecute: navigationExecutePayloadSchema.nullable().optional(),
   pendingExecuteQueue: z.array(navigationExecutePayloadSchema).optional(),
   pendingEngineCall: navigationCallPayloadSchema.nullable().optional(),
+  pendingCommunicationRead: navigationCommunicationReadSchema.nullable().optional(),
   pendingStorageRead: navigationStorageReadSchema.nullable().optional(),
   pendingStorageWrite: navigationStorageWriteSchema.nullable().optional(),
   lastCompleted: navigationCompletedResultSchema.nullable().optional(),

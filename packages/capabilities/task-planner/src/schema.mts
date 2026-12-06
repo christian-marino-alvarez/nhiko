@@ -10,6 +10,8 @@ export const taskStepSchema = z.object({
   mutates: z.boolean().optional(),
   persistOnCancel: z.boolean().optional(),
   delayMs: z.number().int().min(0).max(TASK_PLANNER_MAX_STEP_DELAY_MS).optional(),
+  requiresConfirmation: z.boolean().optional(),
+  confirmationSummary: z.string().optional(),
 });
 
 export const taskStepResultSchema = z.object({
@@ -18,9 +20,7 @@ export const taskStepResultSchema = z.object({
   ok: z.boolean(),
   summary: z.string(),
   data: z.record(z.string(), z.unknown()).optional(),
-  mediaDataUrl: z.string().optional(),
   hasPresentableOutput: z.boolean().optional(),
-  shortCircuit: z.boolean().optional(),
 });
 
 export const taskPlannerCommitPayloadSchema = z.object({
@@ -36,15 +36,34 @@ export const taskPlannerRecordResultPayloadSchema = z.object({
   ok: z.boolean(),
   summary: z.string(),
   data: z.record(z.string(), z.unknown()).optional(),
-  mediaDataUrl: z.string().optional(),
   hasPresentableOutput: z.boolean().optional(),
-  shortCircuit: z.boolean().optional(),
 });
 
 export const taskPlannerCancelPayloadSchema = z.object({
   taskId: z.string().optional(),
   reason: z.string().optional(),
   keepPersistent: z.boolean().optional(),
+});
+
+export const taskPlannerConfirmPayloadSchema = z.object({
+  taskId: z.string().min(1),
+  confirmationId: z.string().min(1),
+});
+
+export const taskPlannerRejectPayloadSchema = z.object({
+  taskId: z.string().min(1),
+  confirmationId: z.string().min(1),
+  reason: z.string().optional(),
+});
+
+export const taskPlannerConfirmationRequiredSchema = z.object({
+  taskId: z.string().min(1),
+  confirmationId: z.string().min(1),
+  goal: z.string(),
+  steps: z.array(taskStepSchema),
+  summary: z.string(),
+  expiresAt: z.number(),
+  timestamp: z.number(),
 });
 
 export const taskPlannerNextBatchSchema = z.object({
@@ -72,14 +91,13 @@ export const taskPlannerCancelledSchema = z.object({
 export const taskPlannerBodySchema = z.object({
   taskId: z.string().nullable(),
   goal: z.string().nullable(),
-  phase: z.enum(['idle', 'executing', 'completed']),
+  phase: z.enum(['idle', 'executing', 'awaiting_confirmation', 'completed']),
   inFlightSteps: z.array(taskStepSchema),
   pendingSteps: z.array(taskStepSchema),
   collectedResults: z.array(taskStepResultSchema),
   pendingNextBatch: taskPlannerNextBatchSchema.nullable(),
-  nextBatchEventId: z.number(),
+  stagedDelayedBatch: taskPlannerNextBatchSchema.nullable(),
+  pendingConfirmation: taskPlannerConfirmationRequiredSchema.nullable(),
   pendingCompleted: taskPlannerCompletedSchema.nullable(),
-  completedEventId: z.number(),
   pendingCancelled: taskPlannerCancelledSchema.nullable(),
-  cancelledEventId: z.number(),
 });

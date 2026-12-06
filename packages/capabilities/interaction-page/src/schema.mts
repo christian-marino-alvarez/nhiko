@@ -1,12 +1,8 @@
 import { z } from 'zod';
 import {
-  INTERACTION_PAGE_DEFAULT_HEADING_LEVELS,
-  INTERACTION_PAGE_DEFAULT_LIST_LIMIT,
   INTERACTION_PAGE_DEFAULT_SCROLL_AMOUNT,
-  INTERACTION_PAGE_DEFAULT_SUMMARY_MAX_LENGTH,
-  INTERACTION_PAGE_DEFAULT_TEXT_MAX_LENGTH,
-  INTERACTION_PAGE_DEFAULT_TIMEOUT_MS,
-  INTERACTION_PAGE_MAX_TIMEOUT_MS,
+  INTERACTION_PAGE_EVENT_KINDS,
+  INTERACTION_PAGE_EVENT_SOURCES,
   INTERACTION_PAGE_SCROLL_BEHAVIORS,
   INTERACTION_PAGE_SCROLL_DIRECTIONS,
   INTERACTION_PAGE_TOOL_NAMES,
@@ -19,28 +15,41 @@ const baseRequestFields = {
   tabId: z.number().int().positive().optional(),
 };
 
-export const pageSummaryPayloadSchema = z.object({
+export const observePayloadSchema = z.object({
   ...baseRequestFields,
-  maxLength: z
-    .number()
-    .int()
-    .positive()
-    .optional()
-    .default(INTERACTION_PAGE_DEFAULT_SUMMARY_MAX_LENGTH),
 });
 
-export const clickPayloadSchema = z.object({
+export const clickAtPayloadSchema = z.object({
   ...baseRequestFields,
-  selector: z.string().optional().describe('Optional CSS selector of the target element.'),
-  text: z.string().optional().describe('Optional visible text of the element to click.'),
-  context: z
-    .string()
-    .optional()
-    .describe(
-      'Optional nearby visible text (such as a modal title, card heading, or item name) to disambiguate repeated buttons with the same label.',
-    ),
-  role: z.string().optional().describe('Optional ARIA role of the element to click.'),
-  index: z.number().int().nonnegative().optional().describe('Optional zero-based match index.'),
+  x: z
+    .number()
+    .min(0)
+    .max(1000)
+    .describe('Normalized horizontal coordinate (0..1000) of the visual element center.'),
+  y: z
+    .number()
+    .min(0)
+    .max(1000)
+    .describe('Normalized vertical coordinate (0..1000) of the visual element center.'),
+  label: z.string().optional().describe('Optional visual label of the target element for logs.'),
+});
+
+export const fillAtPayloadSchema = z.object({
+  ...baseRequestFields,
+  x: z
+    .number()
+    .min(0)
+    .max(1000)
+    .describe('Normalized horizontal coordinate (0..1000) of the input or field center.'),
+  y: z
+    .number()
+    .min(0)
+    .max(1000)
+    .describe('Normalized vertical coordinate (0..1000) of the input or field center.'),
+  value: z.string().describe('Text value to enter into the input or field.'),
+  clearFirst: z.boolean().optional().default(true).describe('Clear existing field value before typing.'),
+  submit: z.boolean().optional().default(false).describe('Submit the containing form after filling.'),
+  confirmed: z.boolean().optional().default(false),
 });
 
 export const scrollPayloadSchema = z.object({
@@ -56,7 +65,6 @@ export const scrollPayloadSchema = z.object({
     .optional()
     .default(INTERACTION_PAGE_DEFAULT_SCROLL_AMOUNT)
     .describe('Optional vertical scroll distance in pixels.'),
-  selector: z.string().optional().describe('Optional CSS selector of a scrollable container.'),
   behavior: z
     .enum(INTERACTION_PAGE_SCROLL_BEHAVIORS)
     .optional()
@@ -80,153 +88,22 @@ export const pressKeyPayloadSchema = z.object({
     .describe('Optional repeat count.'),
 });
 
-export const fillFieldItemSchema = z.object({
-  selector: z.string().optional(),
-  name: z.string().optional(),
-  label: z.string().optional(),
-  placeholder: z.string().optional(),
-  value: z.string().optional(),
-  checked: z.boolean().optional(),
-  clearFirst: z.boolean().optional().default(true),
-});
-
-export const fillPayloadSchema = z.object({
-  ...baseRequestFields,
-  selector: z.string().optional(),
-  label: z.string().optional(),
-  placeholder: z.string().optional(),
-  value: z.string().optional(),
-  checked: z.boolean().optional(),
-  clearFirst: z.boolean().optional().default(true),
-  formSelector: z.string().optional(),
-  fields: z.array(fillFieldItemSchema).optional(),
-  submit: z.boolean().optional().default(false),
-});
-
-export const selectPayloadSchema = z.object({
-  ...baseRequestFields,
-  selector: z.string().optional(),
-  label: z.string().optional(),
-  value: z.string().optional(),
-  optionText: z.string().optional(),
-  optionIndex: z.number().int().nonnegative().optional(),
-});
-
-export const readFormPayloadSchema = z.object({
-  ...baseRequestFields,
-  selector: z.string().optional(),
-  limit: z.number().int().positive().optional().default(INTERACTION_PAGE_DEFAULT_LIST_LIMIT),
-});
-
-export const readTextPayloadSchema = z.object({
-  ...baseRequestFields,
-  selector: z.string().optional(),
-  maxLength: z
-    .number()
-    .int()
-    .positive()
-    .optional()
-    .default(INTERACTION_PAGE_DEFAULT_TEXT_MAX_LENGTH),
-});
-
-export const readSectionPayloadSchema = z.object({
-  ...baseRequestFields,
-  selector: z.string().optional(),
-  index: z.number().int().nonnegative().optional(),
-  maxLength: z
-    .number()
-    .int()
-    .positive()
-    .optional()
-    .default(INTERACTION_PAGE_DEFAULT_TEXT_MAX_LENGTH),
-});
-
-export const readListPayloadSchema = z.object({
-  ...baseRequestFields,
-  selector: z.string().optional(),
-  index: z.number().int().nonnegative().optional(),
-  limit: z.number().int().positive().optional().default(INTERACTION_PAGE_DEFAULT_LIST_LIMIT),
-});
-
-export const readItemPayloadSchema = z.object({
-  ...baseRequestFields,
-  selector: z.string().optional(),
-  listSelector: z.string().optional(),
-  index: z.number().int().nonnegative().optional(),
-  maxLength: z
-    .number()
-    .int()
-    .positive()
-    .optional()
-    .default(INTERACTION_PAGE_DEFAULT_TEXT_MAX_LENGTH),
-});
-
-export const readArticlePayloadSchema = z.object({
-  ...baseRequestFields,
-  selector: z.string().optional(),
-  index: z.number().int().nonnegative().optional(),
-  maxLength: z
-    .number()
-    .int()
-    .positive()
-    .optional()
-    .default(INTERACTION_PAGE_DEFAULT_TEXT_MAX_LENGTH),
-});
-
-export const readTitlePayloadSchema = z.object({
-  ...baseRequestFields,
-});
-
-export const readTitlesPayloadSchema = z.object({
-  ...baseRequestFields,
-  selector: z.string().optional(),
-  levels: z
-    .array(z.number().int().min(1).max(6))
-    .optional()
-    .default([...INTERACTION_PAGE_DEFAULT_HEADING_LEVELS]),
-  limit: z.number().int().positive().optional().default(INTERACTION_PAGE_DEFAULT_LIST_LIMIT),
-});
-
-export const listenEventsPayloadSchema = z.object({
-  ...baseRequestFields,
-  events: z.array(z.string().min(1)).optional(),
-  eventName: z.string().min(1).optional(),
-  selector: z.string().optional(),
-  timeoutMs: z
-    .number()
-    .int()
-    .positive()
-    .max(INTERACTION_PAGE_MAX_TIMEOUT_MS)
-    .optional()
-    .default(INTERACTION_PAGE_DEFAULT_TIMEOUT_MS),
-});
-
-export const pageSummarySectionSchema = z.object({
-  text: z.string(),
-  headings: z.array(z.string()),
-  linksCount: z.number().int().nonnegative(),
-  selector: z.string().optional(),
-});
-
-export const pageSummaryContentSchema = z.object({
-  text: z.string(),
-  headings: z.array(z.string()),
-  sectionsCount: z.number().int().nonnegative(),
-  articlesCount: z.number().int().nonnegative(),
-  listsCount: z.number().int().nonnegative(),
-  formsCount: z.number().int().nonnegative(),
-  selector: z.string().optional(),
-});
-
-export const pageSummaryResultSchema = z.object({
+export const interactionPageEventSchema = z.object({
+  kind: z.enum(INTERACTION_PAGE_EVENT_KINDS),
+  tabId: z.number().int().positive().optional(),
   url: z.string(),
-  title: z.string(),
-  description: z.string(),
-  body: z.object({
-    head: pageSummarySectionSchema,
-    content: pageSummaryContentSchema,
-    footer: pageSummarySectionSchema,
+  title: z.string().optional(),
+  viewport: z.object({
+    width: z.number().nonnegative(),
+    height: z.number().nonnegative(),
   }),
+  scrollX: z.number().nonnegative().optional(),
+  scrollY: z.number().nonnegative(),
+  maxScrollX: z.number().nonnegative().optional(),
+  maxScrollY: z.number().nonnegative().optional(),
+  direction: z.enum(['up', 'down']).optional(),
+  message: z.string().optional(),
+  source: z.enum(INTERACTION_PAGE_EVENT_SOURCES),
   timestamp: z.number(),
 });
 
@@ -264,22 +141,11 @@ export const interactionPagePendingDispatchSchema = z.object({
   payload: z.record(z.string(), z.unknown()),
 });
 
-export const userScrollEventSchema = z.object({
-  url: z.string(),
-  title: z.string().optional(),
-  direction: z.enum(['up', 'down']),
-  scrollY: z.number().nonnegative(),
-  maxScrollY: z.number().nonnegative(),
-  deltaY: z.number(),
-  timestamp: z.number(),
-});
-
 export const interactionPageBodySchema = z.object({
   ready: z.boolean(),
-  lastAction: z.string().nullable(),
-  lastCallId: z.string().nullable(),
   lastProcessedCallId: z.string().nullable(),
   pendingCallDispatch: interactionPagePendingDispatchSchema.nullable(),
   pendingResult: interactionPageResultSchema.nullable(),
   pendingError: interactionPageErrorSchema.nullable(),
+  pendingPageEvent: interactionPageEventSchema.nullable(),
 });

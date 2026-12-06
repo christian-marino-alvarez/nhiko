@@ -48,7 +48,6 @@ async function ensureVoiceSession(
 
   const loadPromise = (async (): Promise<ort.InferenceSession> => {
     configureOrtWasm(ortWasmPath);
-    console.log(`[PiperVitsWorker] 📥 Inicializando sesión ONNX para voz "${voiceName}" (${voiceId})...`);
     const resp = await fetch(onnxUrl);
     if (!resp.ok) {
       throw new Error(`Bundled ONNX voice model not found (${resp.status}): ${onnxUrl}`);
@@ -59,7 +58,6 @@ async function ensureVoiceSession(
       graphOptimizationLevel: 'all',
     });
     voiceSessions.set(voiceId, session);
-    console.log(`[PiperVitsWorker] ✅ Sesión ONNX lista para voz "${voiceName}".`);
     return session;
   })();
 

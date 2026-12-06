@@ -277,7 +277,6 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
         error?.message?.includes('aborted') ||
         error?.message?.includes('abort')
       ) {
-        console.log('[OffscreenWebSpeech] ⏹️ Stream de voz finalizado o abortado limpiamente.');
       } else {
         this.emitError(error, 'STREAM_FAILED');
       }
@@ -852,7 +851,6 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
       const startTime = Date.now();
 
       utterance.onstart = () => {
-        console.log(`[OffscreenWebSpeech] 🔊 Locución iniciada con voz '${utterance.voice?.name ?? 'sistema'}' (${utterance.lang}):`, trimmed.slice(0, 50));
       };
 
       utterance.onend = () => {
@@ -885,9 +883,6 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
           return;
         }
 
-        console.warn(
-          `[OffscreenWebSpeech] ⚠️ Error en locución ('${event.error}') con voz '${utterance.voice?.name ?? 'desconocida'}': "${trimmed.slice(0, 50)}"`
-        );
 
         // Si falló una voz remota en red (ej: Google español con error 'network' o 'synthesis-failed'),
         // reintentar inmediatamente con una voz local offline del sistema operativo
@@ -902,9 +897,6 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
           );
 
           if (fallbackLocalVoice) {
-            console.log(
-              `[OffscreenWebSpeech] 🔄 Conmutando a voz local del sistema: '${fallbackLocalVoice.name}' (${fallbackLocalVoice.lang})`
-            );
             rt.nativeVoice = fallbackLocalVoice;
             rt.selectedVoice = this.toVoiceDescriptor(fallbackLocalVoice, lang);
             const retryUtterance = new SpeechSynthesisUtterance(trimmed);
@@ -915,10 +907,6 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
             retryUtterance.volume = utterance.volume;
 
             retryUtterance.onstart = () => {
-              console.log(
-                `[OffscreenWebSpeech] 🔊 Locución fallback iniciada con voz '${fallbackLocalVoice.name}':`,
-                trimmed.slice(0, 50)
-              );
             };
             retryUtterance.onend = () => {
               rt.activeUtterances.delete(retryUtterance);
@@ -934,10 +922,6 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
             retryUtterance.onerror = (retryEvent) => {
               rt.activeUtterances.delete(retryUtterance);
               if (rt.activeUtterances.size === 0) this.stopWatchdog();
-              console.warn(
-                `[OffscreenWebSpeech] ⚠️ Error en voz fallback local ('${retryEvent.error}'):`,
-                trimmed.slice(0, 50)
-              );
               // Resolver de forma segura para no interrumpir el pipeline del stream
               resolve({
                 text: trimmed,
@@ -953,7 +937,6 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
               window.speechSynthesis.speak(retryUtterance);
               return;
             } catch (err) {
-              console.warn('[OffscreenWebSpeech] ⚠️ Excepción al hablar con voz fallback:', err);
             }
           }
         }

@@ -503,12 +503,7 @@ export class EngineTabs extends Tabs {
       (operation === 'goBack' || operation === 'goForward') &&
       /cannot find a (?:next|previous) page in history/i.test(message);
     if (isExpectedHistoryBoundary) {
-      console.info(
-        `[EngineTabs] ℹ️ '${operation}' reached tab history boundary:`,
-        message,
-      );
     } else {
-      console.error(`[EngineTabs] Error in operation '${operation}':`, message);
     }
     this.pulse(SignalType.ERROR, { operation, message, tabId });
   }
@@ -863,6 +858,62 @@ export class EngineTabs extends Tabs {
     return result;
   }
 
+  private async resolveCaptureWindowId(
+    api: typeof chrome,
+    requestedWindowId?: number,
+    requestedTabId?: number,
+  ): Promise<number | undefined> {
+    let resolvedId =
+      typeof requestedWindowId === 'number' && requestedWindowId > 0
+        ? requestedWindowId
+        : undefined;
+    if (typeof requestedTabId === 'number' && requestedTabId > 0) {
+      const tab = await api.tabs.get(requestedTabId).catch(() => undefined);
+      const tabWindowId =
+        typeof tab?.windowId === 'number' && tab.windowId > 0 ? tab.windowId : undefined;
+      resolvedId = tabWindowId ?? resolvedId;
+    }
+    if (resolvedId === undefined) {
+      const normalTabs = await api.tabs.query({ active: true, windowType: 'normal' });
+      const httpTab = normalTabs.find((t) => Boolean(t.url && /^https?:\/\//i.test(t.url)));
+      const fallbackTab = httpTab ?? normalTabs[0];
+      const fallbackWindowId =
+        typeof fallbackTab?.windowId === 'number' && fallbackTab.windowId > 0
+          ? fallbackTab.windowId
+          : undefined;
+      resolvedId = fallbackWindowId ?? resolvedId;
+    }
+    return resolvedId;
+  }
+
+  private async captureVisibleRaw(
+    api: typeof chrome,
+    windowId: number | undefined,
+    captureOptions: { format: 'jpeg' | 'png'; quality?: number },
+  ): Promise<string> {
+    let rawDataUrl: string;
+    try {
+      rawDataUrl =
+        typeof windowId === 'number' && windowId > 0
+          ? await api.tabs.captureVisibleTab(windowId, captureOptions)
+          : await api.tabs.captureVisibleTab(captureOptions);
+    } catch (firstErr) {
+      const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+      if (msg.includes('Tabs cannot be edited right now')) {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 250);
+        });
+        rawDataUrl =
+          typeof windowId === 'number' && windowId > 0
+            ? await api.tabs.captureVisibleTab(windowId, captureOptions)
+            : await api.tabs.captureVisibleTab(captureOptions);
+      } else {
+        throw firstErr;
+      }
+    }
+    return rawDataUrl;
+  }
+
   private async handleCaptureVisible(signal: Signal): Promise<void> {
     const payload = this.extractPayload<CaptureVisibleTab>(signal.value) ?? {};
     try {
@@ -872,14 +923,16 @@ export class EngineTabs extends Tabs {
         format,
         ...(typeof payload.quality === 'number' ? { quality: payload.quality } : {}),
       };
-      const rawDataUrl =
-        typeof payload.windowId === 'number' && payload.windowId > 0
-          ? await api.tabs.captureVisibleTab(payload.windowId, captureOptions)
-          : await api.tabs.captureVisibleTab(captureOptions);
+      const resolvedWindowId = await this.resolveCaptureWindowId(
+        api,
+        payload.windowId,
+        payload.tabId,
+      );
+      const rawDataUrl = await this.captureVisibleRaw(api, resolvedWindowId, captureOptions);
       const dataUrl = await this.downscaleCapturedImage(rawDataUrl, format, payload.quality);
       this.pulse(SignalType.CAPTURED_VISIBLE, {
         dataUrl,
-        ...(typeof payload.windowId === 'number' ? { windowId: payload.windowId } : {}),
+        ...(typeof resolvedWindowId === 'number' ? { windowId: resolvedWindowId } : {}),
         ...(typeof payload.tabId === 'number' ? { tabId: payload.tabId } : {}),
         ...(payload.url ? { url: payload.url } : {}),
         ...(payload.requestId ? { requestId: payload.requestId } : {}),

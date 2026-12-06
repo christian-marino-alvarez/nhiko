@@ -383,9 +383,7 @@ export class Piper extends Capability<PiperBody> {
   private async preloadRuntimes(): Promise<void> {
     if (!Piper.preloadPromise) {
       Piper.preloadPromise = (async () => {
-        console.log('[Piper] 🚀 Cargando Piper Phonemize y ONNX WASM empaquetados...');
         await Piper.instantiatePhonemizer();
-        console.log('[Piper] ✅ Piper Phonemize inicializado correctamente.');
       })().catch((err) => {
         Piper.preloadPromise = null;
         throw err;
@@ -436,17 +434,14 @@ export class Piper extends Capability<PiperBody> {
         };
         created.onerror = (event: ErrorEvent) => {
           const message = event?.message || 'Piper VITS Worker runtime error';
-          console.error('[Piper] ❌ Error en PiperVitsWorker:', message);
           Piper.resetVitsWorker(message);
         };
         created.onmessageerror = () => {
-          console.error('[Piper] ❌ Error deserializando mensaje de PiperVitsWorker');
           Piper.resetVitsWorker('Piper VITS Worker message deserialization error');
         };
         Piper.vitsWorker = created;
         worker = created;
       } catch (err) {
-        console.warn('[Piper] ⚠️ No se pudo iniciar PiperVitsWorker; usando ejecución local:', err);
         worker = null;
       }
     }
@@ -548,7 +543,6 @@ export class Piper extends Capability<PiperBody> {
           return voiceSession;
         }
 
-        console.log(`[Piper] 📥 Inicializando sesión ONNX local para voz "${descriptor.name}" (${descriptor.id})...`);
         const [ort, onnxBuffer, configBuffer] = await Promise.all([
           Piper.loadInlineOrt(),
           Piper.fetchBundled(PIPER_ASSETS_PATH + descriptor.onnxFile),
@@ -576,7 +570,6 @@ export class Piper extends Capability<PiperBody> {
           punct,
         };
         Piper.voiceSessionCache.set(descriptor.id, voiceSession);
-        console.log(`[Piper] ✅ Sesión ONNX local lista para voz "${descriptor.name}".`);
         return voiceSession;
       })();
 
@@ -632,7 +625,6 @@ export class Piper extends Capability<PiperBody> {
           runtimes: ['piper_phonemize.wasm', 'ort-wasm-simd.wasm'],
         });
       } catch (err: any) {
-        console.error('[Piper] ❌ Error en precarga de runtimes:', err);
         this.pulse(SignalType.ERROR, {
           error: err?.message ?? String(err),
           operation: 'piper.preload',
@@ -653,7 +645,6 @@ export class Piper extends Capability<PiperBody> {
           sampleRate: descriptor.sampleRate,
         });
       } catch (err: any) {
-        console.error('[Piper] ❌ Error creando sesión ONNX:', err);
         this.pulse(SignalType.ERROR, {
           error: err?.message ?? String(err),
           operation: 'piper.create-session',
@@ -703,7 +694,6 @@ export class Piper extends Capability<PiperBody> {
           try {
             await this.warmVoiceSession(voiceSession, descriptor);
           } catch (warmErr) {
-            console.warn(`[Piper] Precalentamiento JIT omitido para ${lang}:`, warmErr);
           }
           warmedLangs.push(descriptor.lang);
         }
@@ -713,7 +703,6 @@ export class Piper extends Capability<PiperBody> {
           languages: warmedLangs,
         });
       } catch (err: any) {
-        console.error('[Piper] ❌ Error en precalentamiento:', err);
         this.pulse(SignalType.ERROR, {
           error: err?.message ?? String(err),
           operation: 'piper.warm',
@@ -776,7 +765,6 @@ export class Piper extends Capability<PiperBody> {
         try {
           await this.warmVoiceSession(voiceSession, descriptor);
         } catch (warmErr) {
-          console.warn('[Piper] Precalentamiento JIT omitido:', warmErr);
         }
 
         this.pulse(SignalType.READY, {
@@ -786,7 +774,6 @@ export class Piper extends Capability<PiperBody> {
           speakerId: descriptor.speakerId ?? 0,
         });
       } catch (err: any) {
-        console.error('[Piper] ❌ Error preparando modelo Piper:', err);
         this.pulse(SignalType.ERROR, {
           error: err?.message ?? String(err),
           operation: 'piper.prepare',
@@ -885,7 +872,6 @@ export class Piper extends Capability<PiperBody> {
       };
 
       Piper.phonemizeStderrHandler = (errText: string) => {
-        console.warn('[Piper] phonemize stderr:', errText);
       };
 
       const payload = JSON.stringify([{ text: text.trim() }]);
@@ -931,7 +917,6 @@ export class Piper extends Capability<PiperBody> {
         try {
           return await Piper.runSinglePhonemizeCall(text, espeakVoice, descriptor);
         } catch (err) {
-          console.warn('[Piper] ♻️ Reciclando instancia WASM de piper_phonemize tras fallo de heap y reintentando:', err);
           await Piper.instantiatePhonemizer();
           return await Piper.runSinglePhonemizeCall(text, espeakVoice, descriptor);
         }
@@ -1175,9 +1160,6 @@ export class Piper extends Capability<PiperBody> {
     sampleRate: number,
   ): void {
     if (applyPostProcess) {
-      console.log(
-        `[Piper] ⚡ Inferencia VITS [Worker] (${sentenceCount} oraciones, ${elapsedMs.toFixed(0)} ms): ${sampleCount} muestras (${(sampleCount / sampleRate).toFixed(2)}s)`,
-      );
     }
   }
 
@@ -1239,9 +1221,6 @@ export class Piper extends Capability<PiperBody> {
       const joinedPcm = joinPcmChunks(pcmChunks, interSentencePauseSamples);
       const pcm = ensureLeadingPreRoll(joinedPcm, sampleRate);
       applyEdgeMicroFade(pcm, sampleRate);
-      console.log(
-        `[Piper] ⚡ Inferencia VITS [Inline] (${sentenceBlocks.length} oraciones): ${pcm.length} muestras (${(pcm.length / sampleRate).toFixed(2)}s)`,
-      );
       resultPcm = pcm;
     }
     return resultPcm;
@@ -1263,9 +1242,7 @@ export class Piper extends Capability<PiperBody> {
     );
 
     if (ids.length === 0) {
-      console.warn(`[Piper] ⚠️ 0 fonemas devueltos para frase: "${text}"`);
     } else if (generation === 0 || generation === Piper.activeSynthesisGeneration) {
-      console.log(`[Piper] 🔤 Fonemas (${ids.length}): "${text.slice(0, 40)}"`);
       const shortThreshold = descriptor.shortPhonemeThreshold ?? SHORT_SENTENCE_PHONEME_THRESHOLD;
       const rawBlocks = Piper.splitSentencePhonemeIds(ids);
       const sentenceBlocks = Piper.mergeShortSentencePhonemeBlocks(
@@ -1302,7 +1279,6 @@ export class Piper extends Capability<PiperBody> {
     const raw = signal.value as PiperStreamPayload | ReadableStream<string> | undefined;
     const stream = raw instanceof ReadableStream ? raw : raw?.stream;
     if (!stream) {
-      console.warn('[Piper] ⚠️ handleStream invocado sin ReadableStream');
       return;
     }
 
@@ -1360,7 +1336,6 @@ export class Piper extends Capability<PiperBody> {
               if (abortController.signal.aborted) return;
               const text = phrase.trim();
               if (!text) return;
-              console.log(`[Piper] 🌊 Prefetch VITS en curso: "${text}"`);
               const isFirstPhrase = spokenPhrases.length === 0 && firstPhraseSynthStartAt === null;
               if (isFirstPhrase) {
                 firstPhraseSynthStartAt = performance.now();
@@ -1374,7 +1349,6 @@ export class Piper extends Capability<PiperBody> {
                 })
                 .catch((err) => {
                   if (!abortController.signal.aborted) {
-                    console.warn('[Piper] ⚠️ Error sintetizando frase en prefetch:', err);
                   }
                   return null;
                 });
@@ -1451,17 +1425,8 @@ export class Piper extends Capability<PiperBody> {
                   metrics.firstPhraseSynthMs =
                     firstPhraseSynthFinishAt - firstPhraseSynthStartAt;
                 }
-                console.log(
-                  `[Piper][Metrics] ⏱️ Tiempo desde primer chunk de Gemini hasta que Nico empieza a hablar: ${(metrics.firstChunkToSpeechMs ?? 0).toFixed(1)} ms` +
-                    (metrics.phraseCutLatencyMs
-                      ? ` (Corte frase: ${metrics.phraseCutLatencyMs.toFixed(1)} ms | Síntesis VITS: ${metrics.firstPhraseSynthMs?.toFixed(1) ?? 0} ms)`
-                      : ''),
-                );
               } else {
                 metrics.interSegmentGapsMs.push(scheduleResult.gapMs);
-                console.log(
-                  `[Piper][Metrics] 📏 Silencio entre segmentos ${spokenPhrases.length - 1} y ${spokenPhrases.length}: ${scheduleResult.gapMs.toFixed(1)} ms (pausa prosódica: ${(leadingPauseSec * 1000).toFixed(0)} ms | ${scheduleResult.gapMs < 1 ? '✅ Continuidad perfecta (Gapless sin huecos)' : '⚠️ Esperando inferencia'})`,
-                );
               }
 
               metrics.totalPlaybackDurationMs += scheduleResult.durationSec * 1000;
@@ -1501,12 +1466,6 @@ export class Piper extends Capability<PiperBody> {
           metrics.maxGapMs = Math.max(...metrics.interSegmentGapsMs);
         }
 
-        console.log(
-          `[Piper][Metrics] 📊 Resumen de Continuidad de Audio (Sin AudioWorklet):\n` +
-            `  - Primer segmento hasta habla: ${metrics.firstChunkToSpeechMs?.toFixed(1) ?? 'N/A'} ms\n` +
-            `  - Silencio promedio entre segmentos: ${metrics.averageGapMs.toFixed(1)} ms (máx: ${metrics.maxGapMs.toFixed(1)} ms)\n` +
-            `  - Frases reproducidas con continuidad: ${metrics.totalPhrasesSpoken} (${(metrics.totalPlaybackDurationMs / 1000).toFixed(2)}s audio)`,
-        );
 
         this.pulse(SignalType.SPOKEN, {
           status: 'spoken',
@@ -1522,10 +1481,8 @@ export class Piper extends Capability<PiperBody> {
           err?.message?.includes('aborted') ||
           err?.message?.includes('abort')
         ) {
-          console.log('[Piper] ⏹️ Stream de Piper abortado o finalizado limpiamente.');
           return;
         }
-        console.error('[Piper] ❌ Error en handleStream:', err);
         this.pulse(SignalType.ERROR, {
           error: err?.message ?? String(err),
           operation: 'piper.stream',
@@ -1571,9 +1528,6 @@ export class Piper extends Capability<PiperBody> {
     const stopElapsedMs = performance.now() - stopStart;
     const effectiveInterruptionMs = interruptedAt ? Date.now() - interruptedAt : stopElapsedMs;
     Piper.lastInterruptionLatencyMs = effectiveInterruptionMs;
-    console.log(
-      `[Piper][Metrics] 🛑 Interrupción: silenciado en ${stopElapsedMs.toFixed(2)} ms (corte instantáneo WebAudio DAC) | Latencia total desde detección: ${effectiveInterruptionMs.toFixed(1)} ms`,
-    );
     return stopElapsedMs;
   }
 

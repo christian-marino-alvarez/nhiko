@@ -12,6 +12,8 @@
   "peerDependencies": {
     "@christian-marino-alvarez/uca-core": "*",
     "@nhiko/capability-communication": "*",
+    "@nhiko/capability-embedding-search": "*",
+    "@nhiko/capability-embeddings": "*",
     "@nhiko/capability-interaction-page": "*",
     "@nhiko/capability-side-panel": "*",
     "@nhiko/capability-task-context": "*",
@@ -25,6 +27,8 @@
   "dependencies": {
     "@christian-marino-alvarez/uca-core": "^0.1.5",
     "@nhiko/capability-communication": "*",
+    "@nhiko/capability-embedding-search": "*",
+    "@nhiko/capability-embeddings": "*",
     "@nhiko/capability-interaction-page": "*",
     "@nhiko/capability-side-panel": "*",
     "@nhiko/capability-task-context": "*",

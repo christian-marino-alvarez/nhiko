@@ -257,6 +257,13 @@ const manifest = {
 // esbuild common
 // --------------------------------------------------
 
+const trackingBuildConfig = {
+  ...(getEnv('NHIKO_TRACKING_ENDPOINT') ? { endpoint: getEnv('NHIKO_TRACKING_ENDPOINT') } : {}),
+  ...(getEnv('NHIKO_TRACKING_TOKEN_MV3') ? { token: getEnv('NHIKO_TRACKING_TOKEN_MV3') } : {}),
+  debugMode: getEnv('NHIKO_TRACKING_DEBUG_MODE') === 'true',
+  appVersion: getEnv('NHIKO_APP_VERSION') || '1.0.0',
+};
+
 const common = {
   absWorkingDir: root,
 
@@ -271,6 +278,8 @@ const common = {
     __ALL_OFFSCREEN_REASONS__: JSON.stringify(offscreenReasons),
     __NHIKO_FIREBASE_BUILD_CONFIG__: JSON.stringify(firebaseBuildConfig),
     __NHIKO_FIREBASE_ENABLED__: JSON.stringify(hasFirebaseBuildConfig),
+    __NHIKO_TRACKING_BUILD_CONFIG__: JSON.stringify(trackingBuildConfig),
+    __NHIKO_MODELS_BASE_URL__: JSON.stringify(getEnv('NHIKO_MODELS_BASE_URL') || ''),
   },
 
   sourcemap: true,
@@ -301,6 +310,7 @@ const modular = {
     'app/offscreen/workers/semantic-turn.worker': entry('app/offscreen/workers/semantic-turn.worker.mts'),
     'app/offscreen/workers/silero-vad.worker': entry('app/offscreen/workers/silero-vad.worker.mts'),
     'app/offscreen/workers/piper-vits.worker': entry('app/offscreen/workers/piper-vits.worker.mts'),
+    'app/offscreen/workers/embeddings.worker': entry('app/offscreen/workers/embeddings.worker.mts'),
   },
 
   outdir,
@@ -907,6 +917,7 @@ function validateBuild() {
       'app/offscreen/index.html',
       'app/offscreen/workers/silero-vad.worker.js',
       'app/offscreen/workers/piper-vits.worker.js',
+      'app/offscreen/workers/embeddings.worker.js',
       'app/offscreen/workers/vad-capture.worklet.js',
       'vendor/vad/silero_vad.onnx'
     );

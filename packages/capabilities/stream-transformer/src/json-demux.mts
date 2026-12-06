@@ -4,6 +4,7 @@ import type { StreamStateUpdate } from './types.mjs';
 
 export interface ParsedStreamIntent {
   speech?: string;
+  brain?: boolean;
   navigation?: boolean;
   reasoning?: boolean;
   navigationAim?: string | null;
@@ -171,6 +172,7 @@ export function createJsonStreamDemux(
     let currentKey:
       | 'speech'
       | 'chat'
+      | 'brain'
       | 'navigation'
       | 'reasoning'
       | 'navigationAim'
@@ -193,6 +195,7 @@ export function createJsonStreamDemux(
     let speechTail = '';
     let chatTail = '';
     let speechHoldBuffer = '';
+    let brainBoolBuffer = '';
     let navigationBoolBuffer = '';
     let reasoningBoolBuffer = '';
     let navigationAimBuffer = '';
@@ -319,6 +322,10 @@ export function createJsonStreamDemux(
             earlyCancelKind = 'JSON_LOOP_ABORT';
             stopped = true;
           }
+        } else if (currentKey === 'brain') {
+          if (brainBoolBuffer.length < 8) {
+            brainBoolBuffer += valueChar;
+          }
         } else if (currentKey === 'navigation') {
           if (navigationBoolBuffer.length < 8) {
             navigationBoolBuffer += valueChar;
@@ -353,6 +360,8 @@ export function createJsonStreamDemux(
               currentKey = 'speech';
             } else if (lowerKey === 'chat') {
               currentKey = 'chat';
+            } else if (lowerKey === 'brain') {
+              currentKey = 'brain';
             } else if (lowerKey === 'navigation') {
               currentKey = 'navigation';
             } else if (lowerKey === 'reasoning') {
@@ -470,10 +479,12 @@ export function createJsonStreamDemux(
         }
 
         if (
-          (currentKey === 'navigation' || currentKey === 'reasoning') &&
+          (currentKey === 'brain' || currentKey === 'navigation' || currentKey === 'reasoning') &&
           /[a-z]/i.test(char)
         ) {
-          if (currentKey === 'navigation' && navigationBoolBuffer.length < 8) {
+          if (currentKey === 'brain' && brainBoolBuffer.length < 8) {
+            brainBoolBuffer += char;
+          } else if (currentKey === 'navigation' && navigationBoolBuffer.length < 8) {
             navigationBoolBuffer += char;
           } else if (currentKey === 'reasoning' && reasoningBoolBuffer.length < 8) {
             reasoningBoolBuffer += char;
@@ -681,11 +692,13 @@ export function createJsonStreamDemux(
           ? topLevelDispatcherAim
           : parsedStateUpdate.dispatcherAim;
 
+      const resolvedBrain = parseBooleanFlag(brainBoolBuffer);
       const resolvedNavigation = parseBooleanFlag(navigationBoolBuffer);
       const resolvedReasoning = parseBooleanFlag(reasoningBoolBuffer);
 
       const mergedStateUpdate: StreamStateUpdate = {
         ...parsedStateUpdate,
+        ...(resolvedBrain !== undefined ? { brain: resolvedBrain } : {}),
         ...(resolvedNavigation !== undefined ? { navigation: resolvedNavigation } : {}),
         ...(resolvedReasoning !== undefined ? { reasoning: resolvedReasoning } : {}),
         ...(resolvedNavigationAim !== undefined ? { navigationAim: resolvedNavigationAim } : {}),
@@ -698,6 +711,7 @@ export function createJsonStreamDemux(
         const trimmedSpeech = accumulatedSpeech.trim();
         resolveIntent!({
           ...(trimmedSpeech.length > 0 ? { speech: trimmedSpeech } : {}),
+          ...(resolvedBrain !== undefined ? { brain: resolvedBrain } : {}),
           ...(resolvedNavigation !== undefined ? { navigation: resolvedNavigation } : {}),
           ...(resolvedReasoning !== undefined ? { reasoning: resolvedReasoning } : {}),
           ...(resolvedNavigationAim !== undefined ? { navigationAim: resolvedNavigationAim } : {}),

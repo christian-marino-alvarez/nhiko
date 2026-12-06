@@ -235,7 +235,6 @@ export class OffscreenSemanticTurn extends Capability<SemanticTurnBody> {
         };
         rt.semanticWorker = worker;
       } catch (err) {
-        console.warn('[OffscreenSemanticTurn] ⚠️ Could not initialize SemanticTurnWorker:', err);
       }
     }
   }
@@ -265,9 +264,6 @@ export class OffscreenSemanticTurn extends Capability<SemanticTurnBody> {
 
     if (hasStaleSpeech) {
       rt.lastSttWatchdogAt = now;
-      console.info(
-        `[OffscreenSemanticTurn] 🛟 Watchdog VAD→STT (${reason}): SileroVad detected speech without STT transcription; recycling session...`,
-      );
       this.updateDisposition({
         lastWatchdogReason: reason,
         watchdogEventId: (this.body?.watchdogEventId ?? 0) + 1,
@@ -439,9 +435,6 @@ export class OffscreenSemanticTurn extends Capability<SemanticTurnBody> {
     const payload = signal.value as SemanticTurnVadSpeechEventPayload;
     const rt = getRuntime(this);
     if (rt.isListening && rt.echoCancel.isSpeaking()) {
-      console.log(
-        `[OffscreenSemanticTurn] ⚡ Neural acoustic barge-in confirmed (prob=${(payload?.probability ?? 0).toFixed(2)}, rms=${(payload?.rms ?? 0).toFixed(4)})`,
-      );
       clearResumeTimer(rt);
       rt.isWebSpeechSuspended = false;
       rt.echoCancel.confirmAcousticBargeIn();

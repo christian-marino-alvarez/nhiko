@@ -109,7 +109,6 @@ function initSessionStorageBridge(): void {
           void api.storage.session
             .setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })
             .catch((err) => {
-              console.warn('[Communication] Error setting session storage access level:', err);
             });
         }
         api.runtime.onMessage.addListener((rawMsg, sender, sendResponse) => {
@@ -396,7 +395,6 @@ export class Communication extends Capability<Body> {
         try {
           listener(envelope.value, envelope);
         } catch (e) {
-          console.error('[Communication] Error in signal listener for event:', event, e);
         }
       }
     }

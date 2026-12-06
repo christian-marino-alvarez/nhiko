@@ -98,7 +98,6 @@ export class OffscreenTaskInterpreter extends Capability<TaskInterpreterBody> {
 
   private collectInterpretationSignals(results: InterpreterStepResult[]): {
     combinedSummary: string;
-    latestMedia: string;
     hasPresentable: boolean;
   } {
     const combinedSummary = results
@@ -106,29 +105,19 @@ export class OffscreenTaskInterpreter extends Capability<TaskInterpreterBody> {
       .filter((line) => line.length > 0)
       .join('\n');
 
-    const lastStep = results[results.length - 1];
-    const supersededByShortCircuit = Boolean(lastStep && lastStep.ok && lastStep.shortCircuit === true);
-    const activeResults = supersededByShortCircuit ? [] : results;
-
-    let latestMedia = '';
     let hasPresentable = false;
-    for (const item of activeResults) {
+    for (const item of results) {
       if (item.hasPresentableOutput === true) {
-        hasPresentable = true;
-      }
-      if (typeof item.mediaDataUrl === 'string' && item.mediaDataUrl.trim().length > 0) {
-        latestMedia = item.mediaDataUrl.trim();
         hasPresentable = true;
       }
     }
 
-    return { combinedSummary, latestMedia, hasPresentable };
+    return { combinedSummary, hasPresentable };
   }
 
   private buildReadyInterpretationPatch(
     payload: TaskInterpreterEvaluatePayload,
     combinedSummary: string,
-    latestMedia: string,
     now: number,
   ): Partial<TaskInterpreterBody> {
     return {
@@ -137,9 +126,8 @@ export class OffscreenTaskInterpreter extends Capability<TaskInterpreterBody> {
       pendingReady: {
         taskId: payload.taskId,
         goal: payload.goal,
-        modality: latestMedia ? 'multimodal' : 'text',
+        modality: 'text',
         combinedSummary,
-        ...(latestMedia ? { mediaDataUrl: latestMedia } : {}),
         results: payload.results,
         timestamp: now,
       },
@@ -167,11 +155,9 @@ export class OffscreenTaskInterpreter extends Capability<TaskInterpreterBody> {
     payload: TaskInterpreterEvaluatePayload,
   ): Partial<TaskInterpreterBody> {
     const now = Date.now();
-    const { combinedSummary, latestMedia, hasPresentable } = this.collectInterpretationSignals(
-      payload.results,
-    );
+    const { combinedSummary, hasPresentable } = this.collectInterpretationSignals(payload.results);
     return hasPresentable
-      ? this.buildReadyInterpretationPatch(payload, combinedSummary, latestMedia, now)
+      ? this.buildReadyInterpretationPatch(payload, combinedSummary, now)
       : this.buildNoopInterpretationPatch(payload, combinedSummary, now);
   }
 

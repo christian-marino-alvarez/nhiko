@@ -10,7 +10,15 @@ import {
   DataType,
   DEFAULT_PIP_LANGUAGE,
   NHIKO_LOGO_DATA_URI,
+  PIP_COMPACT_AUTO_SCREEN_MAX_WIDTH,
+  PIP_COMPACT_HEIGHT,
+  PIP_COMPACT_PREF_STORAGE_KEY,
+  PIP_COMPACT_WIDTH,
+  PIP_EXPANDED_HEIGHT,
+  PIP_EXPANDED_WIDTH,
   PIP_HYBRID_STATUS_STORAGE_KEY,
+  PIP_MIN_EXPANDED_HEIGHT,
+  PIP_MIN_EXPANDED_WIDTH,
   PIP_REQUIREMENTS_LABELS_BY_LANGUAGE,
   PIP_SAVED_PROPERTIES_STORAGE_KEY,
   SignalType,
@@ -174,7 +182,6 @@ export function createPipRenderSink(
       });
     },
     abort(reason) {
-      console.log('[DocumentPip] Render sink aborted:', reason);
     },
   });
 }
@@ -265,6 +272,23 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     super(id);
   }
 
+  protected override onInnervated(): void {
+    const chromeApi = typeof chrome !== 'undefined' ? chrome : undefined;
+    if (chromeApi?.storage?.local) {
+      void chromeApi.storage.local
+        .get(PIP_COMPACT_PREF_STORAGE_KEY)
+        .then((result) => this.hydrateCompactPreference(result))
+        .catch(() => {});
+    }
+  }
+
+  private hydrateCompactPreference(result: Record<string, unknown> | undefined): void {
+    const stored = result?.[PIP_COMPACT_PREF_STORAGE_KEY];
+    if (typeof stored === 'boolean') {
+      this.updateDisposition({ isCompact: stored });
+    }
+  }
+
   private resolveActivePipWindow(): Window | null {
     const bodyWindow = this.body?.activePipWindow ?? null;
     const browserWindow =
@@ -296,7 +320,6 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         capturedController = controller;
       },
       cancel: (reason) => {
-        console.log('[DocumentPip] transcriptInputStream cancelado:', reason);
       },
     });
 
@@ -311,10 +334,6 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         if (!isAbort) {
           const errorName = (err as any)?.name || 'Error';
           const errorMessage = (err as any)?.message || String(err);
-          console.warn(
-            `[DocumentPip] Error en pipeline de transcripción (${errorName}): ${errorMessage}`,
-            err
-          );
         }
       });
 
@@ -355,16 +374,11 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         if (!isAbort) {
           const errorName = (err as any)?.name || 'Error';
           const errorMessage = (err as any)?.message || String(err);
-          console.warn(
-            `[DocumentPip] Error en bindTranscriptStream pipeline (${errorName}): ${errorMessage}`,
-            err
-          );
         }
       });
   }
 
   private handleOpen(signal: Signal): void {
-    console.log('[DocumentPip] 🚀 handleOpen ejecutado, solicitando PiP...');
     const hasPipApi =
       typeof window !== 'undefined' && 'documentPictureInPicture' in window;
     const existingWindow = hasPipApi ? this.resolveActivePipWindow() : null;
@@ -379,7 +393,6 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     const nextRequirements = payload?.requirements ?? this.body?.pipRequirements ?? null;
 
     if (!hasPipApi) {
-      console.warn('[DocumentPip] ⚠️ Document Picture-in-Picture API no disponible en este navegador');
       this.updateDisposition({
         lastErrorPayload: {
           error: 'Document Picture-in-Picture API no está soportada en este entorno.',
@@ -387,21 +400,21 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         errorEventId: ((this.body as any)?.errorEventId ?? 0) + 1,
       } as any);
     } else if (existingWindow) {
-      console.log(
-        '[DocumentPip] 🔄 Ventana PiP ya existente en el navegador, re-vinculando y enfocando...'
-      );
       existingWindow.focus();
+      const isCompact = this.resolveInitialCompactMode(payload?.compact);
       const pipelineState = this.setupPipDom(
         existingWindow,
         title,
         greeting,
         nextRequirements,
         nextLanguage,
+        isCompact,
       );
       this.updateDisposition({
         activePipWindow: existingWindow,
         pipRequirements: nextRequirements,
         language: nextLanguage,
+        isCompact,
         ...pipelineState,
         isOpen: true,
         isMuted: false,
@@ -412,13 +425,12 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         openedEventId: ((this.body as any)?.openedEventId ?? 0) + 1,
       } as any);
     } else {
-      const width = Math.round(Number(payload?.width ?? 380));
-      const height = Math.round(Number(payload?.height ?? 480));
+      const shouldOpenCompact = this.resolveInitialCompactMode(payload?.compact);
+      const expandedWidth = Math.round(Number(payload?.width ?? PIP_EXPANDED_WIDTH));
+      const expandedHeight = Math.round(Number(payload?.height ?? PIP_EXPANDED_HEIGHT));
+      const width = shouldOpenCompact ? PIP_COMPACT_WIDTH : expandedWidth;
+      const height = shouldOpenCompact ? PIP_COMPACT_HEIGHT : expandedHeight;
       try {
-        console.log(
-          '[DocumentPip] Invocando documentPictureInPicture.requestWindow({ width, height })...',
-          { width, height }
-        );
         const pipPromise = (window as any).documentPictureInPicture.requestWindow({
           width,
           height,
@@ -426,7 +438,6 @@ export class DocumentPip extends Capability<DocumentPipBody> {
 
         pipPromise
           .then((pip: Window) => {
-            console.log('[DocumentPip] ✅ Ventana PiP obtenida con éxito');
             const liveLanguage =
               payload?.language ?? this.body?.language ?? DEFAULT_PIP_LANGUAGE;
             const liveLabels = this.resolveLabels(liveLanguage);
@@ -441,10 +452,10 @@ export class DocumentPip extends Capability<DocumentPipBody> {
               liveGreeting,
               liveRequirements,
               liveLanguage,
+              shouldOpenCompact,
             );
 
             pip.addEventListener('pagehide', () => {
-              console.log('[DocumentPip] Evento pagehide detectado en PiP');
               this.teardownTranscriptPipeline();
               this.updateDisposition({
                 activePipWindow: null,
@@ -464,6 +475,8 @@ export class DocumentPip extends Capability<DocumentPipBody> {
               pipCurrentInterim: '',
               pipRequirements: liveRequirements,
               language: liveLanguage,
+              isCompact: shouldOpenCompact,
+              expandedDimensions: { width: expandedWidth, height: expandedHeight },
               ...pipelineState,
               isOpen: true,
               isMuted: false,
@@ -486,18 +499,6 @@ export class DocumentPip extends Capability<DocumentPipBody> {
                   }
                 : 'not supported';
 
-            console.error(
-              `[DocumentPip] ❌ Error en promesa requestWindow (${errorName}): ${errorMessage}`,
-              {
-                errorName,
-                errorMessage,
-                userActivationState,
-                existingPipWindow: Boolean(
-                  (window as any)?.documentPictureInPicture?.window
-                ),
-                err,
-              }
-            );
             this.updateDisposition({
               lastErrorPayload: { error: `${errorName}: ${errorMessage}` },
               errorEventId: ((this.body as any)?.errorEventId ?? 0) + 1,
@@ -509,10 +510,6 @@ export class DocumentPip extends Capability<DocumentPipBody> {
           | undefined;
         const errorName = domError?.name || 'DOMException';
         const errorMessage = domError?.message || String(err);
-        console.error(
-          `[DocumentPip] ❌ Excepción al invocar requestWindow (${errorName}): ${errorMessage}`,
-          err
-        );
         this.updateDisposition({
           lastErrorPayload: { error: `${errorName}: ${errorMessage}` },
           errorEventId: ((this.body as any)?.errorEventId ?? 0) + 1,
@@ -575,6 +572,14 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       this.applyMuteStateToDom(pipWindow, nextMuted, nextLanguage);
     }
 
+    const nextPendingConfirmation =
+      payload?.pendingConfirmation !== undefined
+        ? payload.pendingConfirmation
+        : (this.body?.pendingConfirmation ?? null);
+    if (payload?.pendingConfirmation !== undefined && pipWindow) {
+      this.renderConfirmationBanner(pipWindow, nextPendingConfirmation, nextLanguage);
+    }
+
     this.updateDisposition({
       lines: nextPipLines,
       pipLines: nextPipLines,
@@ -583,6 +588,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       pipPreview: nextPreview,
       pipAssistantText: nextAssistantText,
       pipRequirements: nextRequirements,
+      pendingConfirmation: nextPendingConfirmation,
       language: nextLanguage,
       isMuted: nextMuted,
       lastUpdatedPayload: {
@@ -660,6 +666,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     greeting: string,
     requirements: Record<string, unknown> | null = this.body?.pipRequirements ?? null,
     language: string = this.body?.language ?? DEFAULT_PIP_LANGUAGE,
+    isCompact: boolean = Boolean(this.body?.isCompact),
   ): {
     pipelineAbortController: AbortController;
     transcriptInputStream: ReadableStream<TranscriptDelta>;
@@ -1061,8 +1068,104 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         font-size: 12px;
         line-height: 1.4;
       }
+      .confirm-banner {
+        flex-shrink: 0;
+        margin: 0 12px 8px;
+        padding: 10px 12px;
+        border-radius: 12px;
+        background: #fff8eb;
+        border: 1px solid #e0b872;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        font-size: 12px;
+        color: #14213d;
+      }
+      .confirm-banner[hidden] {
+        display: none;
+      }
+      .confirm-banner-actions {
+        display: flex;
+        gap: 8px;
+        justify-content: flex-end;
+      }
+      .confirm-btn {
+        border: none;
+        border-radius: 999px;
+        padding: 5px 12px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .confirm-btn-approve {
+        background: #14213d;
+        color: #faf8f5;
+      }
+      .confirm-btn-reject {
+        background: #e9e4dc;
+        color: #14213d;
+      }
+      .compact-toggle-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 22px;
+        height: 22px;
+        padding: 0;
+        border-radius: 9999px;
+        border: 1px solid rgba(20, 33, 61, 0.14);
+        background: #faf8f5;
+        color: #14213d;
+        cursor: pointer;
+        transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.12s ease;
+      }
+      .compact-toggle-btn:hover {
+        background: #f4ece0;
+        border-color: rgba(200, 155, 94, 0.55);
+      }
+      .compact-toggle-btn:active {
+        transform: scale(0.97);
+      }
+      .compact-toggle-btn .material-symbols-outlined {
+        font-family: "Material Symbols Outlined", sans-serif;
+        font-variation-settings: "FILL" 0, "wght" 500, "GRAD" 0, "opsz" 20;
+        font-size: 13px;
+        line-height: 1;
+      }
+      body[data-compact="true"] header {
+        padding: 8px 10px;
+        gap: 8px;
+      }
+      body[data-compact="true"] .brand img {
+        width: 22px;
+        height: 22px;
+      }
+      body[data-compact="true"] .brand-name,
+      body[data-compact="true"] #hybrid-mode-badge,
+      body[data-compact="true"] .requirements-bar,
+      body[data-compact="true"] .dialog-container,
+      body[data-compact="true"] #toggle-mute-label,
+      body[data-compact="true"] .saved-label {
+        display: none;
+      }
+      body[data-compact="true"] .header-actions {
+        flex-direction: row;
+        align-items: center;
+        flex: 1;
+        justify-content: flex-end;
+        gap: 6px;
+      }
+      body[data-compact="true"] .header-meta-row {
+        flex-wrap: nowrap;
+        gap: 4px;
+      }
+      body[data-compact="true"] .mute-toggle-btn,
+      body[data-compact="true"] .saved-panel-btn {
+        padding: 3px 6px;
+      }
     `;
     doc.head.appendChild(styleEl);
+    doc.body.dataset.compact = isCompact ? 'true' : 'false';
 
     const isInitiallyReady = Boolean(this.body?.pipAssistantText);
     const initialStatusState = isInitiallyReady ? 'listening' : 'loading';
@@ -1109,13 +1212,23 @@ export class DocumentPip extends Capability<DocumentPipBody> {
               title="${this.escapeHtml(pipLabels.savedPropertiesTooltip)}"
             >
               <span class="saved-star" aria-hidden="true">★</span>
-              <span>${this.escapeHtml(pipLabels.savedPropertiesLabel)}</span>
+              <span class="saved-label">${this.escapeHtml(pipLabels.savedPropertiesLabel)}</span>
               <span class="saved-count" id="saved-panel-count">0</span>
+            </button>
+            <button
+              type="button"
+              class="compact-toggle-btn"
+              id="toggle-compact-btn"
+              data-compact="${isCompact ? 'true' : 'false'}"
+              title="${this.escapeHtml(isCompact ? pipLabels.expandTooltip : pipLabels.compactTooltip)}"
+            >
+              <span class="material-symbols-outlined" id="toggle-compact-icon">${isCompact ? 'open_in_full' : 'close_fullscreen'}</span>
             </button>
           </div>
         </div>
       </header>
       <section class="requirements-bar" id="requirements-bar"></section>
+      <section class="confirm-banner" id="confirm-action-banner" hidden></section>
       <div class="dialog-container">
         <div class="bubble-assistant" id="assistant-message-bubble">
           ${initialBubbleHtml}
@@ -1137,10 +1250,58 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       this.body?.pipPreview ?? '',
     );
     this.renderRequirementsBar(pip, requirements, language);
+    this.renderConfirmationBanner(pip, this.body?.pendingConfirmation ?? null, language);
     this.setupSavedPropertiesButton(pip);
     this.setupMuteToggleButton(pip, language);
+    this.setupCompactToggleButton(pip, language);
     this.setupHybridStatusBadge(pip, language);
     return pipelineState;
+  }
+
+  private renderConfirmationBanner(
+    pipWindow: Window | null,
+    confirmation: { taskId: string; confirmationId: string; summary: string } | null,
+    language: string,
+  ): void {
+    const banner =
+      pipWindow && !pipWindow.closed
+        ? pipWindow.document.getElementById('confirm-action-banner')
+        : null;
+    if (banner && !confirmation) {
+      banner.hidden = true;
+      banner.innerHTML = '';
+    } else if (banner && confirmation) {
+      const isEnglish = language.toLowerCase().startsWith('en');
+      const titleText = isEnglish ? 'Confirm action:' : 'Confirmar acción:';
+      const approveLabel = isEnglish ? 'Confirm' : 'Confirmar';
+      const rejectLabel = isEnglish ? 'Cancel' : 'Cancelar';
+      banner.innerHTML = `
+        <div><strong>${this.escapeHtml(titleText)}</strong> ${this.escapeHtml(confirmation.summary)}</div>
+        <div class="confirm-banner-actions">
+          <button type="button" class="confirm-btn confirm-btn-reject" id="confirm-reject-btn">${this.escapeHtml(rejectLabel)}</button>
+          <button type="button" class="confirm-btn confirm-btn-approve" id="confirm-approve-btn">${this.escapeHtml(approveLabel)}</button>
+        </div>
+      `;
+      banner.hidden = false;
+      const approveBtn = pipWindow?.document.getElementById('confirm-approve-btn');
+      const rejectBtn = pipWindow?.document.getElementById('confirm-reject-btn');
+      const dispatchDecision = (approved: boolean): void => {
+        banner.hidden = true;
+        banner.innerHTML = '';
+        this.updateDisposition({
+          pendingConfirmation: null,
+          lastEventPayload: {
+            type: 'confirm-action',
+            taskId: confirmation.taskId,
+            confirmationId: confirmation.confirmationId,
+            approved,
+          },
+          muteEventId: (this.body?.muteEventId ?? 0) + 1,
+        });
+      };
+      approveBtn?.addEventListener('click', () => dispatchDecision(true), { once: true });
+      rejectBtn?.addEventListener('click', () => dispatchDecision(false), { once: true });
+    }
   }
 
   private setupHybridStatusBadge(pip: Window, language: string): void {
@@ -1183,7 +1344,6 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       try {
         inputController.enqueue(chunk);
       } catch (err) {
-        console.warn('[DocumentPip] Error encolando chunk en pipeline reactivo:', err);
         this.renderTranscriptView(pipWindow, lines, interim, preview);
       }
     } else {
@@ -1266,6 +1426,81 @@ export class DocumentPip extends Capability<DocumentPipBody> {
           lastEventPayload: { type: 'toggle-mute', muted: nextMuted },
           muteEventId: ((this.body as any)?.muteEventId ?? 0) + 1,
         } as any);
+      });
+    }
+  }
+
+  private resolveInitialCompactMode(explicitCompact?: boolean): boolean {
+    let shouldCompact = false;
+    if (typeof explicitCompact === 'boolean') {
+      shouldCompact = explicitCompact;
+    } else if (typeof this.body?.isCompact === 'boolean') {
+      shouldCompact = this.body.isCompact;
+    } else {
+      const availWidth = typeof window !== 'undefined' ? (window.screen?.availWidth ?? 0) : 0;
+      shouldCompact = availWidth > 0 && availWidth <= PIP_COMPACT_AUTO_SCREEN_MAX_WIDTH;
+    }
+    return shouldCompact;
+  }
+
+  private resolveNextExpandedDimensions(pip: Window): { width: number; height: number } {
+    const canCaptureLive =
+      !this.body?.isCompact &&
+      pip.innerWidth >= PIP_MIN_EXPANDED_WIDTH &&
+      pip.innerHeight >= PIP_MIN_EXPANDED_HEIGHT;
+    const fallbackDims = this.body?.expandedDimensions ?? {
+      width: PIP_EXPANDED_WIDTH,
+      height: PIP_EXPANDED_HEIGHT,
+    };
+    return canCaptureLive
+      ? { width: Math.round(pip.innerWidth), height: Math.round(pip.innerHeight) }
+      : fallbackDims;
+  }
+
+  private applyCompactStateToDom(pip: Window, isCompact: boolean, language: string): void {
+    const labels = this.resolveLabels(language);
+    const btnEl = pip.document.getElementById('toggle-compact-btn');
+    const iconEl = pip.document.getElementById('toggle-compact-icon');
+    pip.document.body.dataset.compact = isCompact ? 'true' : 'false';
+    if (btnEl) {
+      btnEl.setAttribute('data-compact', isCompact ? 'true' : 'false');
+      btnEl.title = isCompact ? labels.expandTooltip : labels.compactTooltip;
+    }
+    if (iconEl) {
+      iconEl.textContent = isCompact ? 'open_in_full' : 'close_fullscreen';
+    }
+  }
+
+  private persistCompactPreference(isCompact: boolean): void {
+    const chromeApi = typeof chrome !== 'undefined' ? chrome : undefined;
+    if (chromeApi?.storage?.local) {
+      void chromeApi.storage.local
+        .set({ [PIP_COMPACT_PREF_STORAGE_KEY]: isCompact })
+        .catch(() => {});
+    }
+  }
+
+  private setupCompactToggleButton(pip: Window, language: string): void {
+    const btnEl = pip.document.getElementById('toggle-compact-btn');
+    if (btnEl) {
+      btnEl.addEventListener('click', () => {
+        const nextCompact = !Boolean(this.body?.isCompact);
+        const savedExpanded = this.resolveNextExpandedDimensions(pip);
+        const target = nextCompact
+          ? { width: PIP_COMPACT_WIDTH, height: PIP_COMPACT_HEIGHT }
+          : savedExpanded;
+        try {
+          pip.resizeTo(target.width, target.height);
+        } catch {
+          // Ignore browser resize rejection outside active gesture context.
+        }
+        const activeLang = this.body?.language ?? language;
+        this.applyCompactStateToDom(pip, nextCompact, activeLang);
+        this.persistCompactPreference(nextCompact);
+        this.updateDisposition({
+          isCompact: nextCompact,
+          expandedDimensions: savedExpanded,
+        });
       });
     }
   }

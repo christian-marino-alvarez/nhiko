@@ -235,7 +235,6 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
 
   private handleConfigure(signal: Signal): void {
     const payload = this.extractPayload<AssistantConfigurePayload>(signal.value);
-    console.log('[PagesAssistant] Enviando configuración a Offscreen:', payload);
     this.pulse(CommunicationSignalType.SET, {
       event: 'assistant.configure',
       value: payload ?? {},
@@ -243,7 +242,6 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
   }
 
   private handleCheckSuitability(_signal: Signal): void {
-    console.log('[PagesAssistant] Solicitando comprobación de viabilidad a Offscreen');
     this.pulse(CommunicationSignalType.SET, {
       event: 'assistant.check-suitability',
       value: { timestamp: Date.now() },
@@ -252,7 +250,6 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
 
   private handleDownload(signal: Signal): void {
     const payload = this.extractPayload<AssistantDownloadPayload>(signal.value);
-    console.log('[PagesAssistant] Solicitando descarga de modelo a Offscreen:', payload);
     this.pulse(CommunicationSignalType.SET, {
       event: 'assistant.download',
       value: payload ?? {},
@@ -261,7 +258,6 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
 
   private handlePrepare(signal: Signal): void {
     const payload = this.extractPayload<AssistantPreparePayload>(signal.value);
-    console.log('[PagesAssistant] Solicitando preparación a Offscreen:', payload);
     this.pulse(CommunicationSignalType.SET, {
       event: 'assistant.prepare',
       value: payload ?? {},
@@ -357,28 +353,24 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
   private handleStorageSuitability(signal: Signal): void {
     const payload = signal?.value as ChangedPayload | undefined;
     const value = payload?.value as AssistantSuitabilityResult;
-    console.log('[PagesAssistant] Idoneidad recibida desde Offscreen:', value);
     this.pulse(SignalType.SUITABILITY, value);
   }
 
   private handleStorageProgress(signal: Signal): void {
     const payload = signal?.value as ChangedPayload | undefined;
     const value = payload?.value as AssistantProgressResult;
-    console.log('[PagesAssistant] Progreso recibido desde Offscreen:', value?.percentage + '%');
     this.pulse(SignalType.PROGRESS, value);
   }
 
   private handleStorageAvailable(signal: Signal): void {
     const payload = signal?.value as ChangedPayload | undefined;
     const value = payload?.value as AssistantAvailableResult;
-    console.log('[PagesAssistant] Disponibilidad recibida desde Offscreen:', value);
     this.pulse(SignalType.AVAILABLE, value);
   }
 
   private handleStorageReady(signal: Signal): void {
     const payload = signal?.value as ChangedPayload | undefined;
     const value = payload?.value as AssistantStatusResult;
-    console.log('[PagesAssistant] Estado READY recibido desde Offscreen:', value);
     this.pulse(SignalType.READY, value);
   }
 
@@ -391,7 +383,6 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
   private handleStorageSpeaking(signal: Signal): void {
     const payload = signal?.value as ChangedPayload | undefined;
     const value = payload?.value as any;
-    console.log('[PagesAssistant] Locución iniciada en Offscreen:', value);
     this.pulse(SignalType.SPEAKING, value ?? { status: 'speaking' });
   }
 
@@ -404,7 +395,6 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
   private handleStorageSpoken(signal: Signal): void {
     const payload = signal?.value as ChangedPayload | undefined;
     const value = payload?.value as AssistantSpeakResult;
-    console.log('[PagesAssistant] Locución completada en Offscreen:', value);
     this.pulse(SignalType.SPOKEN, value ?? { success: true });
   }
 

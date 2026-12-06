@@ -3,31 +3,33 @@ export interface SpeechTurnRecorderOptions {
   onRecordAssistantTurn: (text: string) => void;
 }
 
-/**
- * Crea el TransformStream que acumula los fragmentos de speechStream
- * y registra el turno completo del asistente al cerrar el stream.
- */
+const GREETING_PREFIX_REGEX =
+  /^(?:¡?hola[,!.\s]+(?:soy\s+(?:nhiko|niko)[,!.\s]*)?|¡?bienvenid[oa]s?(?:\s+a\s+[^,.!?:]+)?[,!.\s]*)/i;
+
+function stripLeadingGreeting(raw: string): string {
+  const stripped = raw.replace(GREETING_PREFIX_REGEX, '').trimStart();
+  const formatted =
+    stripped.length > 0 ? `${stripped.charAt(0).toUpperCase()}${stripped.slice(1)}` : '';
+  return formatted;
+}
+
 export function createSpeechTurnRecorderTransform(
   options: SpeechTurnRecorderOptions,
 ): TransformStream<string, string> {
   let assistantTurnBuffer = '';
   let checkedGreetingPrefix = false;
   let leadingBuffer = '';
-  const GREETING_PREFIX_REGEX =
-    /^(?:¡?hola[,!.\s]+(?:soy\s+(?:nhiko|niko)[,!.\s]*)?|¡?bienvenid[oa]s?(?:\s+a\s+[^,.!?:]+)?[,!.\s]*)/i;
 
   const transform = new TransformStream<string, string>({
     transform: (chunk, controller) => {
       let toEmit = chunk;
-      if (!checkedGreetingPrefix && options.shouldRecord()) {
+      const shouldBufferLeading = !checkedGreetingPrefix && options.shouldRecord();
+      if (shouldBufferLeading) {
         leadingBuffer += chunk;
-        if (leadingBuffer.length >= 42 || /[,!.:?]/.test(leadingBuffer)) {
+        const readyToFlush = leadingBuffer.length >= 42 || /[,!.:?]/.test(leadingBuffer);
+        if (readyToFlush) {
           checkedGreetingPrefix = true;
-          const stripped = leadingBuffer.replace(GREETING_PREFIX_REGEX, '').trimStart();
-          toEmit =
-            stripped.length > 0
-              ? `${stripped.charAt(0).toUpperCase()}${stripped.slice(1)}`
-              : '';
+          toEmit = stripLeadingGreeting(leadingBuffer);
           leadingBuffer = '';
         } else {
           toEmit = '';
@@ -39,7 +41,8 @@ export function createSpeechTurnRecorderTransform(
       }
     },
     flush: (controller) => {
-      if (!checkedGreetingPrefix && leadingBuffer) {
+      const hasUncheckedLeading = !checkedGreetingPrefix && leadingBuffer.length > 0;
+      if (hasUncheckedLeading) {
         const stripped = options.shouldRecord()
           ? leadingBuffer.replace(GREETING_PREFIX_REGEX, '').trimStart()
           : leadingBuffer;

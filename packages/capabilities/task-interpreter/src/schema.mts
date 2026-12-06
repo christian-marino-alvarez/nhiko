@@ -6,9 +6,7 @@ export const interpreterStepResultSchema = z.object({
   ok: z.boolean(),
   summary: z.string(),
   data: z.record(z.string(), z.unknown()).optional(),
-  mediaDataUrl: z.string().optional(),
   hasPresentableOutput: z.boolean().optional(),
-  shortCircuit: z.boolean().optional(),
 });
 
 export const taskInterpreterEvaluatePayloadSchema = z.object({
@@ -32,9 +30,8 @@ export const taskInterpreterNoopSchema = z.object({
 export const taskInterpreterReadySchema = z.object({
   taskId: z.string().min(1),
   goal: z.string(),
-  modality: z.enum(['text', 'multimodal']),
+  modality: z.literal('text'),
   combinedSummary: z.string(),
-  mediaDataUrl: z.string().optional(),
   results: z.array(interpreterStepResultSchema),
   timestamp: z.number(),
 });

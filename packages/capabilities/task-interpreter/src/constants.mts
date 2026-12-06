@@ -30,18 +30,15 @@ export const DEFAULT_TASK_INTERPRETER_BODY = {
   pendingReady: null as {
     taskId: string;
     goal: string;
-    modality: 'text' | 'multimodal';
+    modality: 'text';
     combinedSummary: string;
-    mediaDataUrl?: string;
     results: Array<{
       stepId: string;
       action: string;
       ok: boolean;
       summary: string;
       data?: Record<string, unknown>;
-      mediaDataUrl?: string;
       hasPresentableOutput?: boolean;
-      shortCircuit?: boolean;
     }>;
     timestamp: number;
   } | null,

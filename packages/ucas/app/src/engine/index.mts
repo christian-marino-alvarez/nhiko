@@ -166,7 +166,6 @@ export class AppUca extends Uca<EngineBody> {
 
   private handleBrowserDetected(signal: Signal): void {
     const context = this.extractPayload<BrowserContext>(signal.value);
-    console.log('[AppUca:Engine] Browser DETECTED in Service Worker:', context);
     if (context) {
       const rawLanguage = context.navigator?.language;
       const language = this.resolveSupportedLanguage(rawLanguage);
@@ -179,14 +178,12 @@ export class AppUca extends Uca<EngineBody> {
   }
 
   private handleOnline(): void {
-    console.log('[AppUca:Engine] Service Worker detected ONLINE');
     this.updateDisposition({
       online: true,
     });
   }
 
   private handleOffline(): void {
-    console.log('[AppUca:Engine] Service Worker detected OFFLINE');
     this.updateDisposition({
       online: false,
     });
@@ -253,7 +250,6 @@ export class AppUca extends Uca<EngineBody> {
   @onStorageChanged<{ online?: boolean }>(BrowserSignalType.ONLINE)
   private handleBrowserOnlineStorageChanged(signal: Signal<any>): void {
     const value = signal?.value as { online?: boolean } | undefined;
-    console.log('[AppUca:Engine] Received browser.online change from Communication:', value);
     if (typeof value?.online === 'boolean') {
       this.updateDisposition({
         online: value.online,
@@ -264,7 +260,6 @@ export class AppUca extends Uca<EngineBody> {
   @onStorageChanged<{ setupCompleted?: boolean }>('nhiko.setup.completed')
   private handleSetupCompletedChanged(signal: Signal<any>): void {
     const value = signal?.value as { setupCompleted?: boolean } | undefined;
-    console.log('[AppUca:Engine] Setup completed confirmed via Communication:', value);
     if (value?.setupCompleted) {
       this.updateDisposition({
         setupCompleted: true,

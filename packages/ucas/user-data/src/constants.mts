@@ -7,6 +7,19 @@ export const USER_DATA_STORAGE_PREFIX = 'nhiko:user-data:';
 
 export const USER_DATA_REQUIREMENTS_COLLECTION = 'requirements';
 
+export const USER_DATA_PROFILE_COLLECTION = 'profile';
+
+export const USER_DATA_ALLOWED_COLLECTIONS = [
+  'requirements',
+  'properties',
+  'appointments',
+  'developments',
+  'profile',
+  'favorite-pages',
+] as const;
+
+export const USER_DATA_INTERNAL_SCHEMA_FIELDS = ['confirmed'] as const;
+
 export const USER_DATA_DEFAULT_QUERY_LIMIT = 20;
 
 export const USER_DATA_MAX_COLLECTION_ITEMS = 500;

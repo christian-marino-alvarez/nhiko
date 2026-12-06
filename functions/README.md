@@ -54,6 +54,48 @@ Verifies a non-anonymous, authorized Firebase ID Token (`checkRevoked = true`, B
   }
   ```
 
+### 3. `POST /trackEvents`
+Unified server-side telemetry and error collector for `site`, `mv3`, and future `mobile` clients. Authenticates every request against per-client Secret Manager tokens (`NHIKO_TRACKING_TOKEN_SITE`, `NHIKO_TRACKING_TOKEN_MV3`, `NHIKO_TRACKING_TOKEN_MOBILE`, comma-separated for zero-downtime rotation), verifies `client` and `surface` compatibility, sanitizes PII (emails, URLs, bearer tokens), forwards event batches (up to 25 events) to **GA4 Measurement Protocol**, and logs `kind: "error"` entries structurally for **Google Cloud Error Reporting**.
+
+- **Headers**: `Authorization: Bearer <clientTrackingToken>` (required), `Content-Type: application/json` (required, `415` otherwise)
+- **Rate limits** (per instance, `429 rate_limited`): 120 req / 10 min per IP, 60 req / 10 min per `clientId`.
+- **Body** (max `32 KiB`):
+  ```json
+  {
+    "client": "mv3",
+    "clientId": "11111111-2222-3333-4444-555555555555",
+    "sessionId": "1733390000",
+    "surface": "extension_offscreen",
+    "appVersion": "1.0.0",
+    "language": "es",
+    "events": [
+      {
+        "kind": "error",
+        "name": "piper_error",
+        "error": {
+          "domain": "piper",
+          "signal": "piper.error",
+          "code": "WASM_INIT_FAILED",
+          "message": "Out of memory",
+          "stack": "Error: Out of memory...",
+          "fatal": true
+        }
+      }
+    ]
+  }
+  ```
+- **Response (`200`)**:
+  ```json
+  {
+    "ok": true,
+    "env": "beta",
+    "client": "mv3",
+    "accepted": 1,
+    "errorsLogged": 1,
+    "ga4Forwarded": true
+  }
+  ```
+
 ---
 
 ## Secrets & Environment Setup
@@ -62,7 +104,7 @@ Non-secret parameters live in:
 - `.env.nhiko-beta-app` (`beta`)
 - `.env.nhiko-9ebd9` (`pro`)
 
-When adding iOS / Android / macOS Firebase apps later, append their Firebase `appId` values (comma-separated) to `NHIKO_APP_CHECK_ALLOWED_APP_IDS` in the corresponding `.env.nhiko-*` file.
+When adding iOS / Android / macOS Firebase apps later, append their Firebase `appId` values (comma-separated) to `NHIKO_APP_CHECK_ALLOWED_APP_IDS` in the corresponding `.env.nhiko-*` file. Also set `NHIKO_GA4_MEASUREMENT_ID` (`G-XXXXXXXXXX`) per environment, and add `chrome-extension://<extensionId>` to `NHIKO_ALLOWED_ORIGINS` when calling from MV3 extension pages.
 
 Set Secret Manager values before deploying:
 
@@ -70,10 +112,18 @@ Set Secret Manager values before deploying:
 # Beta (nhiko-beta-app)
 npx firebase-tools functions:secrets:set NHIKO_BETA_INVITE_CODES -P beta
 npx firebase-tools functions:secrets:set NHIKO_BETA_ALLOWED_EMAILS -P beta
+npx firebase-tools functions:secrets:set NHIKO_GA4_API_SECRET -P beta
+npx firebase-tools functions:secrets:set NHIKO_TRACKING_TOKEN_SITE -P beta
+npx firebase-tools functions:secrets:set NHIKO_TRACKING_TOKEN_MV3 -P beta
+npx firebase-tools functions:secrets:set NHIKO_TRACKING_TOKEN_MOBILE -P beta
 
-# Pro (nhiko-9ebd9) — at least initialize empty/optional allowlist secret once
+# Pro (nhiko-9ebd9) — at least initialize empty/optional secrets once
 npx firebase-tools functions:secrets:set NHIKO_BETA_INVITE_CODES -P pro
 npx firebase-tools functions:secrets:set NHIKO_BETA_ALLOWED_EMAILS -P pro
+npx firebase-tools functions:secrets:set NHIKO_GA4_API_SECRET -P pro
+npx firebase-tools functions:secrets:set NHIKO_TRACKING_TOKEN_SITE -P pro
+npx firebase-tools functions:secrets:set NHIKO_TRACKING_TOKEN_MV3 -P pro
+npx firebase-tools functions:secrets:set NHIKO_TRACKING_TOKEN_MOBILE -P pro
 ```
 
 > Note: Cloud Functions v2 requires the **Blaze** billing plan on each target Firebase project.

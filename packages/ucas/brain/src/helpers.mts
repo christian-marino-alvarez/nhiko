@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { TASK_PLANNER_MAX_STEP_DELAY_MS } from '@nhiko/capability-task-planner/constants';
+import type { EmbeddingSearchHit } from '@nhiko/capability-embedding-search/types';
 import type { TaskStep } from '@nhiko/capability-task-planner/types';
 import type { NavigationSessionData } from '@nhiko/uca-navigation/types';
 import {
@@ -16,6 +17,7 @@ import {
 import {
   brainAnalysisResponseSchema,
   brainToolResultEnvelopeSchema,
+  brainVisualElementSchema,
 } from './schema.mjs';
 import type {
   BrainAction,
@@ -23,11 +25,22 @@ import type {
   BrainPageContext,
   BrainPublishedTool,
   BrainTurnPayload,
+  BrainVisualElement,
 } from './types.mjs';
 
 export const BRAIN_ANALYSIS_RESPONSE_JSON_SCHEMA = z.toJSONSchema(
   brainAnalysisResponseSchema,
 ) as Record<string, unknown>;
+
+export function hasValidBrainActionHash(
+  hash?: string | null,
+  expiresAt?: number | null,
+  now: number = Date.now(),
+): boolean {
+  const hasToken = typeof hash === 'string' && hash.trim().length > 0;
+  const notExpired = typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt > now;
+  return hasToken && notExpired;
+}
 
 type DomainToolsMap = Record<string, Array<BrainPublishedTool>>;
 
@@ -131,6 +144,7 @@ export function buildBrainPlanPrompt(params: {
   turn: BrainTurnPayload;
   navigationSession?: NavigationSessionData | null;
   activePageContext?: BrainPageContext | null;
+  matchedVisitedPages?: EmbeddingSearchHit[];
   recentDialogs?: BrainDialogEntry[];
   priorStepResults?: Array<Record<string, unknown>>;
 }): string {
@@ -142,8 +156,14 @@ export function buildBrainPlanPrompt(params: {
       : {}),
     ...(params.turn.activePageTitle ? { activePageTitle: params.turn.activePageTitle } : {}),
     ...(params.turn.requirements ? { requirements: params.turn.requirements } : {}),
+    ...(params.turn.planningDirective
+      ? { planningDirective: params.turn.planningDirective }
+      : {}),
     ...(params.navigationSession ? { navigationSession: params.navigationSession } : {}),
     ...(params.activePageContext ? { activePageContext: params.activePageContext } : {}),
+    ...(params.matchedVisitedPages && params.matchedVisitedPages.length > 0
+      ? { matchedVisitedPages: params.matchedVisitedPages.slice(0, 5) }
+      : {}),
     ...(params.recentDialogs && params.recentDialogs.length > 0
       ? { recentDialogs: params.recentDialogs.slice(-6) }
       : {}),
@@ -162,14 +182,10 @@ export function buildBrainSynthesisSystemInstruction(language?: string): string 
 }
 
 function stripImageDataUrlFromEntry(entry: Record<string, unknown>): Record<string, unknown> {
-  const { imageDataUrl: _ignoredImg, mediaDataUrl: _ignoredMedia, data: rawData, ...rest } = entry;
+  const { imageDataUrl: _ignoredImg, data: rawData, ...rest } = entry;
   let nextData = rawData;
   if (rawData && typeof rawData === 'object' && !Array.isArray(rawData)) {
-    const {
-      imageDataUrl: _ignoredNested,
-      mediaDataUrl: _ignoredNestedMedia,
-      ...cleanData
-    } = rawData as Record<string, unknown>;
+    const { imageDataUrl: _ignoredNested, ...cleanData } = rawData as Record<string, unknown>;
     nextData = cleanData;
   }
   return {
@@ -182,6 +198,7 @@ export function buildBrainSynthesisPrompt(params: {
   goal: string;
   combinedSummary: string;
   results: Array<Record<string, unknown>>;
+  navigationSession?: NavigationSessionData | null;
   requirements?: Record<string, unknown>;
   priorPageContext?: BrainPageContext | null;
 }): string {
@@ -193,6 +210,7 @@ export function buildBrainSynthesisPrompt(params: {
   const body = JSON.stringify(
     {
       goal: params.goal,
+      ...(params.navigationSession ? { navigationSession: params.navigationSession } : {}),
       ...(params.requirements ? { requirements: params.requirements } : {}),
       ...(params.priorPageContext ? { priorPageContext: params.priorPageContext } : {}),
       combinedSummary: truncatedSummary,
@@ -207,6 +225,7 @@ export function buildBrainSynthesisPrompt(params: {
 export function parseBrainAnalysisResponse(rawText: string): {
   spoken: string;
   facts: string;
+  elements: BrainVisualElement[];
 } {
   const trimmed = rawText.trim();
   const parsed = tryParseJsonPayload(trimmed);
@@ -216,9 +235,17 @@ export function parseBrainAnalysisResponse(rawText: string): {
       : null;
   const rawSpoken = typeof obj?.spoken === 'string' ? obj.spoken.trim() : '';
   const rawFacts = typeof obj?.facts === 'string' ? obj.facts.trim() : '';
+  const rawElements = Array.isArray(obj?.elements) ? obj.elements : [];
+  const elements: BrainVisualElement[] = [];
+  for (const item of rawElements) {
+    const valid = brainVisualElementSchema.safeParse(item);
+    if (valid.success && elements.length < 24) {
+      elements.push(valid.data);
+    }
+  }
   const spoken = rawSpoken || (!obj ? trimmed : '');
   const facts = rawFacts || rawSpoken || trimmed;
-  return { spoken, facts };
+  return { spoken, facts, elements };
 }
 
 function pushValidActionObjects(rawList: unknown[], target: Array<Record<string, unknown>>): void {
@@ -345,6 +372,12 @@ export function mapBrainActionToTaskStep(
       : isSequentialVisual
         ? BRAIN_SEQUENTIAL_VISUAL_STEP_DELAY_MS
         : undefined;
+  const requiresConfirmation =
+    tool === 'delete_user_data' || (tool === 'page.fill_at' && cleanArgs.submit === true);
+  const confirmationSummary =
+    tool === 'delete_user_data'
+      ? `delete_user_data (${String(cleanArgs.collection ?? 'data')})`
+      : 'page.fill_at (submit)';
 
   return {
     id: `${taskId}_r${planRound}_step_${index + 1}_${tool}`,
@@ -355,6 +388,7 @@ export function mapBrainActionToTaskStep(
     mutates,
     persistOnCancel,
     ...(resolvedDelayMs !== undefined ? { delayMs: resolvedDelayMs } : {}),
+    ...(requiresConfirmation ? { requiresConfirmation: true, confirmationSummary } : {}),
   };
 }
 
