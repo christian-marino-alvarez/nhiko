@@ -53,7 +53,6 @@ export const pendingBrainReactionItemSchema = z.object({
   kind: z.enum(['page_loaded_summary', 'tool_result', 'reasoning_analysis']),
   source: z.enum(['page_load', 'assisted_visual', 'user_scroll', 'error']).optional(),
   content: z.string(),
-  spokenSummary: z.string().optional(),
   pageTitle: z.string().optional(),
   timestamp: z.number(),
 });
@@ -114,6 +113,20 @@ export const prefrontalRequirementsSyncedPayloadSchema = z.object({
   userName: z.string().optional(),
 });
 
+export const prefrontalPersonalityProfileSchema = z.object({
+  overridePersonality: z.string().nullable().optional(),
+  overrideTone: z.string().nullable().optional(),
+  overrideBehavior: z.string().nullable().optional(),
+  activeDirectives: z.array(z.string()).optional(),
+  source: z.enum(['nano', 'deterministic']).optional(),
+  updatedAt: z.number().optional(),
+});
+
+export const prefrontalPersonalitySyncedPayloadSchema = z.object({
+  profile: prefrontalPersonalityProfileSchema,
+  timestamp: z.number().optional(),
+});
+
 export const prefrontalLifecyclePayloadSchema = z.object({
   muted: z.boolean().optional(),
   language: z.string().optional(),
@@ -165,6 +178,7 @@ export const prefrontalBodySchema = z.object({
   hasNavigated: z.boolean().optional(),
   hasSavedUserData: z.boolean().optional(),
   userName: z.string().optional(),
+  personalityProfile: prefrontalPersonalityProfileSchema.optional(),
   activePageTitle: z.string().optional(),
   activeExpectIntent: z.boolean().optional(),
   requirements: z.record(z.string(), z.unknown()).optional(),

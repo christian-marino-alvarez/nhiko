@@ -49,6 +49,7 @@ import {
   STEP3_VALIDATED_MESSAGE,
   STEP3_EXPLORING_MESSAGE,
   STEP3_PIP_CLOSED_MESSAGE,
+  INCOMPATIBLE_DEFAULT_MESSAGE,
   DEFAULT_SETUP_STEPS,
   NHIKO_LOGO_DATA_URI,
   PARAGRAPH_TRANSITIONS,
@@ -409,6 +410,308 @@ export class SetupUca extends Uca<SetupBody> {
     return updatedSteps;
   }
 
+  private handleCardRemoved(): void {
+    if (this.body?.status === SetupStatus.UNMOUNTING_SETUP) {
+      this.updateDisposition({
+        status: SetupStatus.COMPLETED,
+      });
+    }
+  }
+
+  private handleCardCreated(): void {
+      if(this.body?.status === SetupStatus.RENDERING_CARD) {
+      this.updateDisposition({
+        status: SetupStatus.RENDERING_LOGO,
+      });
+    }
+  }
+
+  private handleLogoCreated(): void {
+    if (this.body?.status === SetupStatus.RENDERING_LOGO) {
+      this.updateDisposition({
+        status: SetupStatus.RENDERING_HEADING,
+      });
+    }
+  }
+
+  private handleHeadingCreated(): void {
+    if (this.body?.status === SetupStatus.RENDERING_HEADING) {
+      this.updateDisposition({
+        status: SetupStatus.RENDERING_STEPPER,
+      });
+    }
+  }
+
+  private handleStepperRendered(): void {
+    if (this.body?.status === SetupStatus.RENDERING_STEPPER) {
+      this.updateDisposition({
+        status: SetupStatus.RENDERING_PARAGRAPH,
+      });
+    }
+  }
+
+  private handleStepperUpdated(): void {
+    const nextStatus = STEPPER_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
+    this.updateDisposition({
+      status: nextStatus,
+    });
+  }
+
+  private handleHeadingUpdated(): void {
+    const nextStatus = HEADING_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
+    this.updateDisposition({
+      status: nextStatus,
+    });
+  }
+
+  private handleParagraphCreated(): void {
+    if (this.body?.status === SetupStatus.RENDERING_PARAGRAPH) {
+      this.updateDisposition({
+        status: SetupStatus.RENDERING_ACTION,
+      });
+    }
+  }
+
+  private handleParagraphUpdated(): void {
+    const nextStatus = PARAGRAPH_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
+    this.updateDisposition({
+      status: nextStatus,
+    });
+  }
+
+  private handleDeviceSelectorRendered(): void {
+    if (this.body?.status === SetupStatus.RENDERING_DEVICE_SELECTOR) {
+      const nextStatus = this.body?.pendingReadyToRequestMic
+        ? SetupStatus.READY_TO_REQUEST_MIC_STEPPER
+        : this.body?.micGranted
+          ? SetupStatus.MIC_GRANTED_ACTION
+          : SetupStatus.MIC_ACTION;
+      this.updateDisposition({
+        isStep2UiMounted: true,
+        pendingReadyToRequestMic: false,
+        status: nextStatus,
+      });
+    }
+  }
+
+  private handleDeviceSelectorUpdated(): void {
+    if (this.body?.status === SetupStatus.UPDATING_DEVICE_SELECTOR) {
+      this.updateDisposition({
+        status: SetupStatus.MIC_GRANTED_ACTION,
+      });
+    }
+  }
+
+  private handleDeviceSelectorRemoved(): void {
+    this.updateDisposition({
+      isStep2UiMounted: false,
+      currentStepId: 'explore',
+      steps: this.updateStepState('explore', { done: false, status: 'waiting' }),
+      status: SetupStatus.EXPLORE_STEPPER,
+    });
+  }
+
+  private handleDeviceSelected(signal: Signal): void {
+    const payload = this.extractPayload<{ deviceId: string; label?: string }>(signal.value);
+    const deviceId = payload?.deviceId;
+    this.updateDisposition({
+      selectedDeviceId: deviceId,
+      userSelectedDeviceId: deviceId,
+    });
+  }
+
+  private handleActionCreated(): void {
+    if (this.body?.status === SetupStatus.RENDERING_ACTION) {
+      this.updateDisposition({
+        status: SetupStatus.MOUNTED,
+      });
+    }
+  }
+
+  private handleActionUpdated(): void {
+    const nextStatus = ACTION_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
+    this.updateDisposition({
+      status: nextStatus,
+    });
+  }
+
+  private handleActionEvent(): void {
+    const currentStatus = this.body?.status ?? '';
+
+    switch (currentStatus) {
+      case SetupStatus.READY_TO_DOWNLOAD:
+        this.updateDisposition({
+          status: SetupStatus.START_DOWNLOAD_ACTION,
+          actionEventPending: 'start-download',
+        });
+        break;
+      case SetupStatus.MODEL_READY_ACTION:
+      case SetupStatus.READY_MODEL:
+      case SetupStatus.MODEL_SPOKEN:
+        this.updateDisposition({
+          status: SetupStatus.MIC_STEPPER,
+          actionEventPending: 'continue-step2',
+        });
+        break;
+      case SetupStatus.READY_TO_REQUEST_MIC:
+        this.updateDisposition({
+          status: SetupStatus.REQUESTING_MIC_ACTION,
+        });
+        break;
+      case SetupStatus.MIC_GRANTED_ACTION:
+      case SetupStatus.READY_TO_CONTINUE_STEP3:
+        this.updateDisposition({
+          status: SetupStatus.REMOVING_DEVICE_SELECTOR,
+          actionEventPending: 'continue-step3',
+        });
+        break;
+      case SetupStatus.READY_TO_EXPLORE:
+      case SetupStatus.READY_TO_START_EXPLORE:
+        this.updateDisposition({
+          status: SetupStatus.UNMOUNTING_SETUP,
+          actionEventPending: 'explore',
+        });
+        break;
+      default:
+        break;
+    }
+  }
+
+  private handleMicGranted(signal: Signal): void {
+    const payload = signal.value as { devices?: MediaDevice[] } | undefined;
+    const devices = payload?.devices ?? [];
+    const defaultDevice = devices.find((d) => d.isDefault) ?? devices[0];
+    this.updateDisposition({
+      micGranted: true,
+      devices,
+      selectedDeviceId: this.body?.selectedDeviceId ?? defaultDevice?.deviceId,
+      currentStepId: 'mic',
+      steps: this.updateStepState('mic', { done: true, status: 'success' }),
+      status: SetupStatus.MIC_GRANTED_STEPPER,
+    });
+  }
+
+  private handleMicDenied(): void {
+    this.updateDisposition({
+      micGranted: false,
+      currentStepId: 'mic',
+      steps: this.updateStepState('mic', { done: false, status: 'error' }),
+      status: SetupStatus.MIC_DENIED_PARAGRAPH,
+    });
+  }
+
+  private resolveCompatibleParagraphPayload() {
+    return {
+      elementId: PARAGRAPH_ELEMENT_ID,
+      content: STEP1_MESSAGE,
+    };
+  }
+
+  private resolveCompatibleActionPayload() {
+    return {
+      elementId: ACTION_ELEMENT_ID,
+      content: 'Iniciar configuración de Nhiko',
+      icon: 'person',
+      iconPosition: 'start',
+      disabled: false,
+      qualities: {
+        surface: 'brand' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: undefined,
+      },
+    };
+  }
+
+  private resolveIncompatibleActionPayload() {
+    return {
+      elementId: ACTION_ELEMENT_ID,
+      content: 'Requisitos mínimos no cumplidos',
+      icon: 'error',
+      iconPosition: 'start' as const,
+      disabled: true,
+      qualities: {
+        surface: 'muted' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: 'true',
+      },
+    };
+  }
+
+  private resolveDownloadingActionPayload() {
+    return {
+      elementId: ACTION_ELEMENT_ID,
+      content: 'Configurando...',
+      icon: 'person',
+      iconPosition: 'start' as const,
+      disabled: true,
+      qualities: {
+        surface: 'muted' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: 'true',
+      },
+    };
+  }
+
+  private resolveDownloadParagraphPayload() {
+    return {
+      elementId: PARAGRAPH_ELEMENT_ID,
+      content: STEP1_MESSAGE,
+    };
+  }
+
+  private resolveReadyParagraphPayload() {
+    return {
+      elementId: PARAGRAPH_ELEMENT_ID,
+      content: STEP1_READY_MESSAGE,
+    };
+  }
+
+  private resolveSpeakingActionPayload() {
+    return {
+      elementId: ACTION_ELEMENT_ID,
+      content: this.body?.actionLabel ?? DEFAULT_ACTION_LABEL,
+      icon: 'arrow_forward',
+      iconPosition: 'end' as const,
+      disabled: true,
+      qualities: {
+        surface: 'muted' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: 'true',
+      },
+    };
+  }
+
+  private resolveReadyActionPayload() {
+    return {
+      elementId: ACTION_ELEMENT_ID,
+      content: this.body?.actionLabel ?? DEFAULT_ACTION_LABEL,
+      icon: 'arrow_forward',
+      iconPosition: 'end',
+      disabled: false,
+      qualities: {
+        surface: 'brand' as const,
+        textColor: 'dark' as const,
+        shape: 'full' as const,
+      },
+      attributes: {
+        disabled: undefined,
+      },
+      events: ['click'],
+    };
+  }
+
   @onDispositionEqual('status', SetupStatus.RENDERING_CARD)
   private onRenderCard(): void {
     const parentTo = this.body?.parentTo ?? DEFAULT_PARENT_TO;
@@ -515,6 +818,20 @@ export class SetupUca extends Uca<SetupBody> {
   @onDispositionEqual('status', SetupStatus.COMPATIBLE_ACTION)
   private onCompatibleAction(): void {
     this.pulse(ActionSignalType.UPDATE, this.resolveCompatibleActionPayload());
+  }
+
+  @onDispositionEqual('status', SetupStatus.INCOMPATIBLE_PARAGRAPH)
+  private onIncompatibleParagraph(): void {
+    this.pulse(ParagraphSignalType.UPDATE, {
+      elementId: PARAGRAPH_ELEMENT_ID,
+      content: this.body?.message || INCOMPATIBLE_DEFAULT_MESSAGE,
+    });
+  }
+
+  @onDispositionEqual('status', SetupStatus.INCOMPATIBLE_ACTION)
+  private onIncompatibleAction(): void {
+    const payload = this.resolveIncompatibleActionPayload();
+    this.pulse(ActionSignalType.UPDATE, payload);
   }
 
   @onDispositionEqual('status', SetupStatus.START_DOWNLOAD_ACTION)
@@ -974,173 +1291,6 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
-  private handleCardRemoved(): void {
-    if (this.body?.status === SetupStatus.UNMOUNTING_SETUP) {
-      this.updateDisposition({
-        status: SetupStatus.COMPLETED,
-      });
-    }
-  }
-
-  private handleCardCreated(): void {
-      if(this.body?.status === SetupStatus.RENDERING_CARD) {
-      this.updateDisposition({
-        status: SetupStatus.RENDERING_LOGO,
-      });
-    }
-  }
-
-  private handleLogoCreated(): void {
-    if (this.body?.status === SetupStatus.RENDERING_LOGO) {
-      this.updateDisposition({
-        status: SetupStatus.RENDERING_HEADING,
-      });
-    }
-  }
-
-  private handleHeadingCreated(): void {
-    if (this.body?.status === SetupStatus.RENDERING_HEADING) {
-      this.updateDisposition({
-        status: SetupStatus.RENDERING_STEPPER,
-      });
-    }
-  }
-
-  private handleStepperRendered(): void {
-    if (this.body?.status === SetupStatus.RENDERING_STEPPER) {
-      this.updateDisposition({
-        status: SetupStatus.RENDERING_PARAGRAPH,
-      });
-    }
-  }
-
-  private handleStepperUpdated(): void {
-    const nextStatus = STEPPER_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
-    this.updateDisposition({
-      status: nextStatus,
-    });
-  }
-
-  private handleHeadingUpdated(): void {
-    const nextStatus = HEADING_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
-    this.updateDisposition({
-      status: nextStatus,
-    });
-  }
-
-  private handleParagraphCreated(): void {
-    if (this.body?.status === SetupStatus.RENDERING_PARAGRAPH) {
-      this.updateDisposition({
-        status: SetupStatus.RENDERING_ACTION,
-      });
-    }
-  }
-
-  private handleParagraphUpdated(): void {
-    const nextStatus = PARAGRAPH_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
-    this.updateDisposition({
-      status: nextStatus,
-    });
-  }
-
-  private handleDeviceSelectorRendered(): void {
-    if (this.body?.status === SetupStatus.RENDERING_DEVICE_SELECTOR) {
-      const nextStatus = this.body?.pendingReadyToRequestMic
-        ? SetupStatus.READY_TO_REQUEST_MIC_STEPPER
-        : this.body?.micGranted
-          ? SetupStatus.MIC_GRANTED_ACTION
-          : SetupStatus.MIC_ACTION;
-      this.updateDisposition({
-        isStep2UiMounted: true,
-        pendingReadyToRequestMic: false,
-        status: nextStatus,
-      });
-    }
-  }
-
-  private handleDeviceSelectorUpdated(): void {
-    if (this.body?.status === SetupStatus.UPDATING_DEVICE_SELECTOR) {
-      this.updateDisposition({
-        status: SetupStatus.MIC_GRANTED_ACTION,
-      });
-    }
-  }
-
-  private handleDeviceSelectorRemoved(): void {
-    this.updateDisposition({
-      isStep2UiMounted: false,
-      currentStepId: 'explore',
-      steps: this.updateStepState('explore', { done: false, status: 'waiting' }),
-      status: SetupStatus.EXPLORE_STEPPER,
-    });
-  }
-
-  private handleDeviceSelected(signal: Signal): void {
-    const payload = this.extractPayload<{ deviceId: string; label?: string }>(signal.value);
-    const deviceId = payload?.deviceId;
-    this.updateDisposition({
-      selectedDeviceId: deviceId,
-      userSelectedDeviceId: deviceId,
-    });
-  }
-
-  private handleActionCreated(): void {
-    if (this.body?.status === SetupStatus.RENDERING_ACTION) {
-      this.updateDisposition({
-        status: SetupStatus.MOUNTED,
-      });
-    }
-  }
-
-  private handleActionUpdated(): void {
-    const nextStatus = ACTION_TRANSITIONS[this.body?.status ?? ''] ?? this.body?.status;
-    this.updateDisposition({
-      status: nextStatus,
-    });
-  }
-
-  private handleActionEvent(): void {
-    const currentStatus = this.body?.status ?? '';
-
-    switch (currentStatus) {
-      case SetupStatus.READY_TO_DOWNLOAD:
-        this.updateDisposition({
-          status: SetupStatus.START_DOWNLOAD_ACTION,
-          actionEventPending: 'start-download',
-        });
-        break;
-      case SetupStatus.MODEL_READY_ACTION:
-      case SetupStatus.READY_MODEL:
-      case SetupStatus.MODEL_SPOKEN:
-        this.updateDisposition({
-          status: SetupStatus.MIC_STEPPER,
-          actionEventPending: 'continue-step2',
-        });
-        break;
-      case SetupStatus.READY_TO_REQUEST_MIC:
-        this.updateDisposition({
-          status: SetupStatus.REQUESTING_MIC_ACTION,
-        });
-        break;
-      case SetupStatus.MIC_GRANTED_ACTION:
-      case SetupStatus.READY_TO_CONTINUE_STEP3:
-        this.updateDisposition({
-          status: SetupStatus.REMOVING_DEVICE_SELECTOR,
-          actionEventPending: 'continue-step3',
-        });
-        break;
-      case SetupStatus.READY_TO_EXPLORE:
-      case SetupStatus.READY_TO_START_EXPLORE:
-        this.updateDisposition({
-          status: SetupStatus.UNMOUNTING_SETUP,
-          actionEventPending: 'explore',
-        });
-        break;
-      default:
-        break;
-    }
-  }
-
   @onDispositionEqual('actionEventPending', 'explore')
   private onExploreEvent(): void {
     this.pulse(SignalType.EVENT, { action: 'explore', elementId: ACTION_ELEMENT_ID });
@@ -1159,123 +1309,6 @@ export class SetupUca extends Uca<SetupBody> {
   @onDispositionEqual('actionEventPending', 'continue-step3')
   private onContinueStep3Event(): void {
     this.pulse(SignalType.EVENT, { action: 'continue-step3' });
-  }
-
-  private handleMicGranted(signal: Signal): void {
-    const payload = signal.value as { devices?: MediaDevice[] } | undefined;
-    const devices = payload?.devices ?? [];
-    const defaultDevice = devices.find((d) => d.isDefault) ?? devices[0];
-    this.updateDisposition({
-      micGranted: true,
-      devices,
-      selectedDeviceId: this.body?.selectedDeviceId ?? defaultDevice?.deviceId,
-      currentStepId: 'mic',
-      steps: this.updateStepState('mic', { done: true, status: 'success' }),
-      status: SetupStatus.MIC_GRANTED_STEPPER,
-    });
-  }
-
-  private handleMicDenied(): void {
-    this.updateDisposition({
-      micGranted: false,
-      currentStepId: 'mic',
-      steps: this.updateStepState('mic', { done: false, status: 'error' }),
-      status: SetupStatus.MIC_DENIED_PARAGRAPH,
-    });
-  }
-
-  private resolveCompatibleParagraphPayload() {
-    return {
-      elementId: PARAGRAPH_ELEMENT_ID,
-      content: STEP1_MESSAGE,
-    };
-  }
-
-  private resolveCompatibleActionPayload() {
-    return {
-      elementId: ACTION_ELEMENT_ID,
-      content: 'Iniciar configuración de Nhiko',
-      icon: 'person',
-      iconPosition: 'start',
-      disabled: false,
-      qualities: {
-        surface: 'brand' as const,
-        textColor: 'dark' as const,
-        shape: 'full' as const,
-      },
-      attributes: {
-        disabled: undefined,
-      },
-    };
-  }
-
-  private resolveDownloadingActionPayload() {
-    return {
-      elementId: ACTION_ELEMENT_ID,
-      content: 'Configurando...',
-      icon: 'person',
-      iconPosition: 'start' as const,
-      disabled: true,
-      qualities: {
-        surface: 'muted' as const,
-        textColor: 'dark' as const,
-        shape: 'full' as const,
-      },
-      attributes: {
-        disabled: 'true',
-      },
-    };
-  }
-
-  private resolveDownloadParagraphPayload() {
-    return {
-      elementId: PARAGRAPH_ELEMENT_ID,
-      content: STEP1_MESSAGE,
-    };
-  }
-
-  private resolveReadyParagraphPayload() {
-    return {
-      elementId: PARAGRAPH_ELEMENT_ID,
-      content: STEP1_READY_MESSAGE,
-    };
-  }
-
-  private resolveSpeakingActionPayload() {
-    return {
-      elementId: ACTION_ELEMENT_ID,
-      content: this.body?.actionLabel ?? DEFAULT_ACTION_LABEL,
-      icon: 'arrow_forward',
-      iconPosition: 'end' as const,
-      disabled: true,
-      qualities: {
-        surface: 'muted' as const,
-        textColor: 'dark' as const,
-        shape: 'full' as const,
-      },
-      attributes: {
-        disabled: 'true',
-      },
-    };
-  }
-
-  private resolveReadyActionPayload() {
-    return {
-      elementId: ACTION_ELEMENT_ID,
-      content: this.body?.actionLabel ?? DEFAULT_ACTION_LABEL,
-      icon: 'arrow_forward',
-      iconPosition: 'end',
-      disabled: false,
-      qualities: {
-        surface: 'brand' as const,
-        textColor: 'dark' as const,
-        shape: 'full' as const,
-      },
-      attributes: {
-        disabled: undefined,
-      },
-      events: ['click'],
-    };
   }
 }
 

@@ -10,7 +10,7 @@
 
 ## Self-Description Contract (`uca-core` Native)
 - **Intra-domain**: `DispositionSignal.GET` -> `DispositionSignal.PROVIDE` exposes `purpose` (`aim.description`) and each `inputs[]` port (`signal`, `description`, `schema` Zod).
-- **Cross-domain (`user-data.tools`)**: On `onReady()`, `EngineUserDataUca` projects the 4 Zod input schemas directly from `disposition.inputs` via `z.toJSONSchema(...)` into `{ id, aim, domain, executor, resource, tools[] }` and publishes over `Communication` without duplicating tool schemas in `constants.mts`.
+- **Cross-domain (`user-data.tools`)**: On `onReady()`, `EngineUserDataUca` projects the 4 Zod input schemas directly from `disposition.inputs` via `z.toJSONSchema(...)` into `{ id, aim, domain, executor, resource, tools[] }` (including declarative `persistOnCancel`, `dedupeInPlan`, and `requiresConfirmation` flags) and publishes over `Communication` without duplicating tool schemas in `constants.mts`.
 
 ## Signal Contract (`SignalType`)
 - **Inputs** (1 handler = 1 pulse / update):

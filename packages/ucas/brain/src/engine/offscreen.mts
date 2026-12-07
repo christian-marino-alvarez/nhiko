@@ -6,72 +6,33 @@ import {
   onDispositionEqual,
   onDispositionPresent,
 } from '@christian-marino-alvarez/uca-core';
-import { interactionPageEventSchema } from '@nhiko/capability-interaction-page/schema';
-import { onStorageChanged } from '@nhiko/capability-communication/decorators';
-import {
-  Communication,
-  DataType as CommunicationDataType,
-  SignalType as CommunicationSignalType,
-} from '@nhiko/capability-communication/engine/offscreen';
-import {
-  DataType as EmbeddingSearchDataType,
-  SignalType as EmbeddingSearchSignalType,
-} from '@nhiko/capability-embedding-search/constants';
-import { OffscreenEmbeddingSearch } from '@nhiko/capability-embedding-search/engine/offscreen';
-import type {
-  EmbeddingSearchError,
-  EmbeddingSearchQueryPayload,
-  EmbeddingSearchResults,
-} from '@nhiko/capability-embedding-search/types';
-import {
-  DataType as EmbeddingsDataType,
-  SignalType as EmbeddingsSignalType,
-} from '@nhiko/capability-embeddings/constants';
-import { OffscreenEmbeddings } from '@nhiko/capability-embeddings/engine/offscreen';
-import type {
-  EmbeddingsEmbeddedResult,
-  EmbeddingsEmbedPayload,
-  EmbeddingsError,
-  EmbeddingsIndexPayload,
-} from '@nhiko/capability-embeddings/types';
 import {
   DataType as TaskContextDataType,
   SignalType as TaskContextSignalType,
 } from '@nhiko/capability-task-context/constants';
 import { OffscreenTaskContext } from '@nhiko/capability-task-context/engine/offscreen';
-import type {
-  TaskContextAnalyzePayload,
-  TaskContextProvidePayload,
-  TaskContextReady,
-  TaskContextRefreshNeeded,
-} from '@nhiko/capability-task-context/types';
+import type { TaskContextReady, TaskContextRefreshNeeded } from '@nhiko/capability-task-context/types';
 import {
   DataType as TaskInterpreterDataType,
   SignalType as TaskInterpreterSignalType,
 } from '@nhiko/capability-task-interpreter/constants';
 import { OffscreenTaskInterpreter } from '@nhiko/capability-task-interpreter/engine/offscreen';
 import type {
-  TaskInterpreterEvaluatePayload,
   TaskInterpreterInterpreted,
   TaskInterpreterNoop,
-  TaskInterpreterParsePayload,
   TaskInterpreterReady,
 } from '@nhiko/capability-task-interpreter/types';
 import {
   DataType as TaskPlannerDataType,
   SignalType as TaskPlannerSignalType,
+  TASK_PLANNER_MAX_STEP_DELAY_MS,
 } from '@nhiko/capability-task-planner/constants';
 import { OffscreenTaskPlanner } from '@nhiko/capability-task-planner/engine/offscreen';
 import type {
-  TaskPlannerCancelPayload,
   TaskPlannerCancelled,
-  TaskPlannerCommitPayload,
   TaskPlannerCompleted,
-  TaskPlannerConfirmPayload,
   TaskPlannerConfirmationRequired,
   TaskPlannerNextBatch,
-  TaskPlannerRecordResultPayload,
-  TaskPlannerRejectPayload,
   TaskStep,
   TaskStepResult,
 } from '@nhiko/capability-task-planner/types';
@@ -82,87 +43,94 @@ import {
   SignalType as LlmSignalType,
 } from '@nhiko/uca-llm/constants';
 import { OffscreenLlmUca } from '@nhiko/uca-llm/engine/offscreen';
-import {
-  DataType as NavigationDataType,
-  SignalType as NavigationSignalType,
-} from '@nhiko/uca-navigation/constants';
-import { OffscreenNavigationUca } from '@nhiko/uca-navigation/engine/offscreen';
 import type {
-  NavigationCancelPayload,
-  NavigationCancelledResult,
-  NavigationCompletedResult,
-  NavigationExecutePayload,
-  NavigationFailedResult,
   NavigationPageChangedResult,
   NavigationSessionUpdatedResult,
-  NavigationToolName,
-  NavigationViewportState,
-  SetSessionInput,
 } from '@nhiko/uca-navigation/types';
 import {
-  BRAIN_ASSISTED_ACTION_SUMMARY_GOAL,
+  DataType as PageObserverDataType,
+  SignalType as PageObserverSignalType,
+} from '@nhiko/uca-page-observer/constants';
+import { OffscreenPageObserverUca } from '@nhiko/uca-page-observer/engine/offscreen';
+import type {
+  PageObserverCaptureNeeded,
+  PageObserverContext,
+  PageObserverIdle,
+  PageObserverInferCancel,
+  PageObserverInferNeeded,
+  PageObserverObserveNeeded,
+  PageObserverPagesRecalled,
+  PageObserverReadTextNeeded,
+  PageObserverSettled,
+  PageObserverSyncPayload,
+} from '@nhiko/uca-page-observer/types';
+import {
+  DataType as ToolDispatcherDataType,
+  SignalType as ToolDispatcherSignalType,
+} from '@nhiko/uca-tool-dispatcher/constants';
+import { OffscreenToolDispatcherUca } from '@nhiko/uca-tool-dispatcher/engine/offscreen';
+import type {
+  ToolDispatcherConfirmationResponse,
+  ToolDispatcherFailed,
+  ToolDispatcherPageTextRead,
+  ToolDispatcherStepCompleted,
+  ToolDispatcherToolsUpdated,
+  ToolDispatcherVisualCaptureFailed,
+  ToolDispatcherVisualCaptured,
+} from '@nhiko/uca-tool-dispatcher/types';
+import { z } from 'zod';
+import {
   BRAIN_AUTO_FILTER_DIRECTIVE,
   BRAIN_AUTO_FILTER_TURN_PREFIX,
   BRAIN_DEFAULT_LANGUAGE,
-  BRAIN_DIRECT_CAPTURE_TOOLS,
-  BRAIN_DOMAIN_CALL_EVENT_MAP,
-  BRAIN_DOMAIN_TOOL_EVENTS,
   BRAIN_EVALUATE_TURN_PURPOSE,
-  BRAIN_MAX_PAGE_CONTEXT_CHARS,
+  BRAIN_MAX_FILTER_CONTINUATION_ROUNDS,
+  BRAIN_MAX_FLOW_STEPS,
   BRAIN_MAX_PLAN_ROUNDS,
+  BRAIN_NOOP_TOOL_DESC,
+  BRAIN_NOOP_TOOL_NAME,
   BRAIN_PAGE_LOAD_SUMMARY_PURPOSE,
-  BRAIN_PAGE_SUMMARY_GOAL,
+  BRAIN_PLAN_RULES,
   BRAIN_REASONING_PURPOSE,
-  BRAIN_STORAGE_EVENTS,
+  BRAIN_SEQUENTIAL_VISUAL_STEP_DELAY_MS,
+  BRAIN_SYNTHESIS_RULES,
   BRAIN_UCA_ID,
-  BRAIN_USER_SCROLL_SUMMARY_GOAL,
-  BRAIN_VISUAL_CAPTURE_COOLDOWN_MS,
   DataType,
   MAX_BRAIN_RECENT_DIALOGS,
   MAX_BRAIN_TURN_QUEUE,
   SignalType,
 } from '../constants.mjs';
 import {
-  BRAIN_ANALYSIS_RESPONSE_JSON_SCHEMA,
-  buildBrainPlanPrompt,
-  buildBrainPlanSystemInstruction,
-  buildBrainSynthesisPrompt,
-  buildBrainSynthesisSystemInstruction,
-  findBrainToolDescriptor,
-  flattenBrainDomainTools,
-  hasValidBrainActionHash,
-  isBrainNavigationTool,
-  isBrainReadOnlyTool,
-  mapBrainActionToTaskStep,
-  parseBrainAnalysisResponse,
-  parseBrainPlannedActions,
-  resolveBrainToolsForLlm,
-  validateBrainToolResultEnvelope,
-} from '../helpers.mjs';
-import {
+  brainAnalysisResponseSchema,
   brainCancelPayloadSchema,
-  brainDomainToolsCatalogSchema,
   brainGetSessionPayloadSchema,
+  brainMemorySyncedPayloadSchema,
+  brainPlannedActionsResponseSchema,
   brainSetSyncPayloadSchema,
   brainTurnPayloadSchema,
 } from '../schema.mjs';
 import type {
+  BrainAction,
   BrainAssistedFilterContinuation,
   BrainBody,
   BrainCompletedResult,
   BrainDialogEntry,
   BrainFailedResult,
-  BrainPageContext,
+  BrainMemorySyncedPayload,
+  BrainSignalCommand,
   BrainStepResultSummary,
   BrainSyncUpdatedResult,
-  BrainToolCallDispatch,
   BrainTurnPayload,
 } from '../types.mjs';
+
+const BRAIN_ANALYSIS_RESPONSE_JSON_SCHEMA = z.toJSONSchema(
+  brainAnalysisResponseSchema,
+) as Record<string, unknown>;
 
 export class OffscreenBrainUca extends Uca<BrainBody> {
   static readonly __ID__ = BRAIN_UCA_ID;
   static readonly AIM =
-    'Sistema 2 cognitive orchestrator attending user turns, discovering domain tools, planning ordered tool sequences, validating execution results, and synthesizing spoken/factual responses.';
+    'Pure Sistema 2 cognitive reasoner attending user turns, planning ordered tool sequences from discovered tool descriptors, validating execution outcomes, and synthesizing spoken/factual responses.';
 
   static override disposition: Disposition<BrainBody> = {
     aim: {
@@ -173,16 +141,12 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       SignalType.TURN,
       SignalType.CANCEL,
       SignalType.SET_SYNC,
+      SignalType.MEMORY_SYNCED,
       SignalType.GET_SESSION,
       LlmSignalType.STATUS,
       LlmSignalType.SESSION_CREATED,
       LlmSignalType.RESPONSE,
       LlmSignalType.ERROR,
-      NavigationSignalType.COMPLETED,
-      NavigationSignalType.PAGE_CHANGED,
-      NavigationSignalType.SESSION_UPDATED,
-      NavigationSignalType.CANCELLED,
-      NavigationSignalType.FAILED,
       TaskContextSignalType.REFRESH_NEEDED,
       TaskContextSignalType.READY,
       TaskPlannerSignalType.NEXT_BATCH,
@@ -192,11 +156,24 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       TaskInterpreterSignalType.NOOP,
       TaskInterpreterSignalType.READY,
       TaskInterpreterSignalType.INTERPRETED,
-      EmbeddingsSignalType.EMBEDDED,
-      EmbeddingsSignalType.ERROR,
-      EmbeddingSearchSignalType.RESULTS,
-      EmbeddingSearchSignalType.ERROR,
-      CommunicationSignalType.CHANGED,
+      ToolDispatcherSignalType.TOOLS_UPDATED,
+      ToolDispatcherSignalType.STEP_COMPLETED,
+      ToolDispatcherSignalType.VISUAL_CAPTURED,
+      ToolDispatcherSignalType.VISUAL_CAPTURE_FAILED,
+      ToolDispatcherSignalType.PAGE_TEXT_READ,
+      ToolDispatcherSignalType.PAGE_CHANGED,
+      ToolDispatcherSignalType.SESSION_UPDATED,
+      ToolDispatcherSignalType.PAGE_EVENT,
+      ToolDispatcherSignalType.CONFIRMATION_RESPONSE,
+      ToolDispatcherSignalType.FAILED,
+      PageObserverSignalType.OBSERVE_NEEDED,
+      PageObserverSignalType.CAPTURE_NEEDED,
+      PageObserverSignalType.READ_TEXT_NEEDED,
+      PageObserverSignalType.INFER_NEEDED,
+      PageObserverSignalType.INFER_CANCEL,
+      PageObserverSignalType.SETTLED,
+      PageObserverSignalType.IDLE,
+      PageObserverSignalType.PAGES_RECALLED,
     ],
     inputs: [
       {
@@ -221,10 +198,17 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
         handler: OffscreenBrainUca.prototype.handleSetSync,
       },
       {
+        signal: SignalType.MEMORY_SYNCED,
+        type: DataType.MEMORY_SYNCED_PAYLOAD,
+        schema: brainMemorySyncedPayloadSchema,
+        description: 'Hydrate recalled Tier-2/Tier-3 cognitive learnings and context from Hippocampus',
+        handler: OffscreenBrainUca.prototype.handleMemorySynced,
+      },
+      {
         signal: SignalType.GET_SESSION,
         type: DataType.GET_SESSION_PAYLOAD,
         schema: brainGetSessionPayloadSchema,
-        description: 'Request current NavigationSession snapshot from OffscreenNavigationUca',
+        description: 'Request current NavigationSession snapshot from ToolDispatcher',
         handler: OffscreenBrainUca.prototype.handleGetSession,
       },
       {
@@ -252,36 +236,6 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
         handler: OffscreenBrainUca.prototype.handleLlmError,
       },
       {
-        signal: NavigationSignalType.COMPLETED,
-        type: NavigationDataType.COMPLETED_RESULT,
-        description: 'Record completed Navigation step outcome',
-        handler: OffscreenBrainUca.prototype.handleNavigationCompleted,
-      },
-      {
-        signal: NavigationSignalType.PAGE_CHANGED,
-        type: NavigationDataType.PAGE_CHANGED_RESULT,
-        description: 'Forward navigation.page-changed events and refresh NavigationSession',
-        handler: OffscreenBrainUca.prototype.handleNavigationPageChanged,
-      },
-      {
-        signal: NavigationSignalType.SESSION_UPDATED,
-        type: NavigationDataType.SESSION_UPDATED_RESULT,
-        description: 'Update cached NavigationSession and notify listeners',
-        handler: OffscreenBrainUca.prototype.handleNavigationSessionUpdated,
-      },
-      {
-        signal: NavigationSignalType.CANCELLED,
-        type: NavigationDataType.CANCELLED_RESULT,
-        description: 'Handle cancelled navigation execution',
-        handler: OffscreenBrainUca.prototype.handleNavigationCancelled,
-      },
-      {
-        signal: NavigationSignalType.FAILED,
-        type: NavigationDataType.FAILED_RESULT,
-        description: 'Handle failed navigation step or command',
-        handler: OffscreenBrainUca.prototype.handleNavigationFailed,
-      },
-      {
         signal: TaskContextSignalType.REFRESH_NEEDED,
         type: TaskContextDataType.REFRESH_NEEDED_PAYLOAD,
         description: 'Hydrate missing context slots before planning',
@@ -302,7 +256,7 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       {
         signal: TaskPlannerSignalType.CONFIRMATION_REQUIRED,
         type: TaskPlannerDataType.CONFIRMATION_REQUIRED_PAYLOAD,
-        description: 'Publish confirmation request to PiP UI over Communication',
+        description: 'Publish confirmation request to PiP UI via ToolDispatcher',
         handler: OffscreenBrainUca.prototype.handleTaskPlannerConfirmationRequired,
       },
       {
@@ -314,199 +268,176 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       {
         signal: TaskPlannerSignalType.CANCELLED,
         type: TaskPlannerDataType.CANCELLED_PAYLOAD,
-        description: 'Emit cancellation or preserve retained persistent steps',
+        description: 'Emit cancellation notice after TaskPlanner aborts',
         handler: OffscreenBrainUca.prototype.handleTaskPlannerCancelled,
       },
       {
         signal: TaskInterpreterSignalType.NOOP,
         type: TaskInterpreterDataType.NOOP_PAYLOAD,
-        description: 'Emit direct completion without extra LLM synthesis when possible',
+        description: 'Emit direct completion or trigger post-action visual capture',
         handler: OffscreenBrainUca.prototype.handleTaskInterpreterNoop,
       },
       {
         signal: TaskInterpreterSignalType.READY,
         type: TaskInterpreterDataType.READY_PAYLOAD,
-        description: 'Invoke cloud LLM to synthesize readable spoken and factual summary',
+        description: 'Invoke cloud LLM to synthesize readable factual summary',
         handler: OffscreenBrainUca.prototype.handleTaskInterpreterReady,
       },
       {
         signal: TaskInterpreterSignalType.INTERPRETED,
         type: TaskInterpreterDataType.INTERPRETED_PAYLOAD,
-        description: 'Emit final synthesized response after TaskInterpreter parsing',
+        description: 'Consume parsed structured interpretation from TaskInterpreter',
         handler: OffscreenBrainUca.prototype.handleTaskInterpreterInterpreted,
       },
       {
-        signal: EmbeddingsSignalType.EMBEDDED,
-        type: EmbeddingsDataType.EMBEDDED_RESULT,
-        description: 'Receive query vector encoded with the active storage strategy and dispatch embedding-search.query',
-        handler: OffscreenBrainUca.prototype.handleEmbeddingsEmbedded,
+        signal: ToolDispatcherSignalType.TOOLS_UPDATED,
+        type: ToolDispatcherDataType.TOOLS_UPDATED_RESULT,
+        description: 'Update discovered toolsByName registry from ToolDispatcher',
+        handler: OffscreenBrainUca.prototype.handleToolToolsUpdated,
       },
       {
-        signal: EmbeddingsSignalType.ERROR,
-        type: EmbeddingsDataType.ERROR_RESULT,
-        description: 'Fallback cleanly to TaskContext analysis when query embedding fails',
-        handler: OffscreenBrainUca.prototype.handleEmbeddingsError,
+        signal: ToolDispatcherSignalType.STEP_COMPLETED,
+        type: ToolDispatcherDataType.STEP_COMPLETED_RESULT,
+        description: 'Record completed tool step result in TaskPlanner',
+        handler: OffscreenBrainUca.prototype.handleToolStepCompleted,
       },
       {
-        signal: EmbeddingSearchSignalType.RESULTS,
-        type: EmbeddingSearchDataType.RESULTS_PAYLOAD,
-        description: 'Hydrate matchedVisitedPages from strategy-matched vector search before planning',
-        handler: OffscreenBrainUca.prototype.handleEmbeddingSearchResults,
+        signal: ToolDispatcherSignalType.VISUAL_CAPTURED,
+        type: ToolDispatcherDataType.VISUAL_CAPTURED_RESULT,
+        description: 'Forward captured screenshot to PageObserver',
+        handler: OffscreenBrainUca.prototype.handleToolVisualCaptured,
       },
       {
-        signal: EmbeddingSearchSignalType.ERROR,
-        type: EmbeddingSearchDataType.ERROR_RESULT,
-        description: 'Fallback cleanly to TaskContext analysis when embedding search fails',
-        handler: OffscreenBrainUca.prototype.handleEmbeddingSearchError,
+        signal: ToolDispatcherSignalType.VISUAL_CAPTURE_FAILED,
+        type: ToolDispatcherDataType.VISUAL_CAPTURE_FAILED_RESULT,
+        description: 'Forward visual capture failure to PageObserver',
+        handler: OffscreenBrainUca.prototype.handleToolVisualCaptureFailed,
       },
       {
-        signal: CommunicationSignalType.CHANGED,
-        type: CommunicationDataType.CHANGED_PAYLOAD,
-        description: 'Consume discovered *.tools catalogs and cross-context *.result/*.error events',
-        handler: OffscreenBrainUca.prototype.handleCommunicationChanged,
+        signal: ToolDispatcherSignalType.PAGE_TEXT_READ,
+        type: ToolDispatcherDataType.PAGE_TEXT_READ_RESULT,
+        description: 'Forward full-page text read result to PageObserver',
+        handler: OffscreenBrainUca.prototype.handleToolPageTextRead,
+      },
+      {
+        signal: ToolDispatcherSignalType.PAGE_CHANGED,
+        type: ToolDispatcherDataType.PAGE_CHANGED_RESULT,
+        description: 'Forward page-changed event to Assistant and PageObserver',
+        handler: OffscreenBrainUca.prototype.handleToolPageChanged,
+      },
+      {
+        signal: ToolDispatcherSignalType.SESSION_UPDATED,
+        type: ToolDispatcherDataType.SESSION_UPDATED_RESULT,
+        description: 'Update cached NavigationSession and sync PageObserver',
+        handler: OffscreenBrainUca.prototype.handleToolSessionUpdated,
+      },
+      {
+        signal: ToolDispatcherSignalType.PAGE_EVENT,
+        type: ToolDispatcherDataType.PAGE_EVENT_RESULT,
+        description: 'Forward page DOM event to PageObserver',
+        handler: OffscreenBrainUca.prototype.handleToolPageEvent,
+      },
+      {
+        signal: ToolDispatcherSignalType.CONFIRMATION_RESPONSE,
+        type: ToolDispatcherDataType.CONFIRMATION_RESPONSE_RESULT,
+        description: 'Forward user confirmation decision to TaskPlanner',
+        handler: OffscreenBrainUca.prototype.handleToolConfirmationResponse,
+      },
+      {
+        signal: ToolDispatcherSignalType.FAILED,
+        type: ToolDispatcherDataType.FAILED_RESULT,
+        description: 'Emit unattached tool execution failure',
+        handler: OffscreenBrainUca.prototype.handleToolFailed,
+      },
+      {
+        signal: PageObserverSignalType.OBSERVE_NEEDED,
+        type: PageObserverDataType.OBSERVE_NEEDED_RESULT,
+        description: 'Forward page.observe request to ToolDispatcher',
+        handler: OffscreenBrainUca.prototype.handlePageObserverObserveNeeded,
+      },
+      {
+        signal: PageObserverSignalType.CAPTURE_NEEDED,
+        type: PageObserverDataType.CAPTURE_NEEDED_RESULT,
+        description: 'Forward capture_visible request to ToolDispatcher',
+        handler: OffscreenBrainUca.prototype.handlePageObserverCaptureNeeded,
+      },
+      {
+        signal: PageObserverSignalType.READ_TEXT_NEEDED,
+        type: PageObserverDataType.READ_TEXT_NEEDED_RESULT,
+        description: 'Forward page.read_text request to ToolDispatcher',
+        handler: OffscreenBrainUca.prototype.handlePageObserverReadTextNeeded,
+      },
+      {
+        signal: PageObserverSignalType.INFER_NEEDED,
+        type: PageObserverDataType.INFER_NEEDED_RESULT,
+        description: 'Execute 0-tool visual/text LLM synthesis requested by PageObserver',
+        handler: OffscreenBrainUca.prototype.handlePageObserverInferNeeded,
+      },
+      {
+        signal: PageObserverSignalType.INFER_CANCEL,
+        type: PageObserverDataType.INFER_CANCEL_RESULT,
+        description: 'Abort stale page_summary LLM inference requested by PageObserver',
+        handler: OffscreenBrainUca.prototype.handlePageObserverInferCancel,
+      },
+      {
+        signal: PageObserverSignalType.SETTLED,
+        type: PageObserverDataType.SETTLED_RESULT,
+        description: 'Finalize page summary, trigger auto-filter or drain queued turns',
+        handler: OffscreenBrainUca.prototype.handlePageObserverSettled,
+      },
+      {
+        signal: PageObserverSignalType.IDLE,
+        type: PageObserverDataType.IDLE_RESULT,
+        description: 'Drain queued turns when PageObserver pipeline returns to idle',
+        handler: OffscreenBrainUca.prototype.handlePageObserverIdle,
+      },
+      {
+        signal: PageObserverSignalType.PAGES_RECALLED,
+        type: PageObserverDataType.PAGES_RECALLED_RESULT,
+        description: 'Hydrate matchedVisitedPages and start TaskContext validation',
+        handler: OffscreenBrainUca.prototype.handlePageObserverPagesRecalled,
       },
     ],
     outputs: [
-      {
-        signal: SignalType.COMPLETED,
-        type: DataType.COMPLETED_RESULT,
-        description: 'Emit turn planning or tool sequence completion result',
-      },
-      {
-        signal: SignalType.PAGE_CHANGED,
-        type: DataType.PAGE_CHANGED_RESULT,
-        description: 'Forward navigation page change updates',
-      },
-      {
-        signal: SignalType.SESSION_UPDATED,
-        type: DataType.SESSION_UPDATED_RESULT,
-        description: 'Forward navigation session updates',
-      },
-      {
-        signal: SignalType.SYNC_UPDATED,
-        type: DataType.SYNC_UPDATED_RESULT,
-        description: 'Confirm sync updates',
-      },
-      {
-        signal: SignalType.CANCELLED,
-        type: DataType.CANCELLED_RESULT,
-        description: 'Emit cancelled execution notice',
-      },
-      {
-        signal: SignalType.FAILED,
-        type: DataType.FAILED_RESULT,
-        description: 'Emit planning or execution error notice',
-      },
-      {
-        signal: LlmSignalType.CONFIGURE,
-        type: LlmDataType.CONFIGURE_PAYLOAD,
-        description: 'Configure isolated cloud OffscreenLlmUca for Brain',
-      },
-      {
-        signal: LlmSignalType.INFER,
-        type: LlmDataType.INFER_PAYLOAD,
-        description: 'Invoke cloud LLM for tool planning or result synthesis',
-      },
-      {
-        signal: LlmSignalType.CANCEL,
-        type: LlmDataType.CANCEL_PAYLOAD,
-        description: 'Cancel active cloud LLM inference',
-      },
-      {
-        signal: TaskContextSignalType.ANALYZE,
-        type: TaskContextDataType.ANALYZE_PAYLOAD,
-        description: 'Validate required context slots before planning',
-      },
-      {
-        signal: TaskContextSignalType.PROVIDE,
-        type: TaskContextDataType.PROVIDE_PAYLOAD,
-        description: 'Provide hydrated context slots to TaskContext',
-      },
-      {
-        signal: TaskContextSignalType.RESET,
-        type: TaskContextSignalType.RESET,
-        description: 'Reset TaskContext state on full cancellation',
-      },
-      {
-        signal: TaskPlannerSignalType.COMMIT,
-        type: TaskPlannerDataType.COMMIT_PAYLOAD,
-        description: 'Commit ordered TaskStep sequence to TaskPlanner',
-      },
-      {
-        signal: TaskPlannerSignalType.RECORD_RESULT,
-        type: TaskPlannerDataType.RECORD_RESULT_PAYLOAD,
-        description: 'Record validated tool execution result in TaskPlanner',
-      },
-      {
-        signal: TaskPlannerSignalType.CANCEL,
-        type: TaskPlannerDataType.CANCEL_PAYLOAD,
-        description: 'Cancel active TaskPlanner execution',
-      },
-      {
-        signal: TaskPlannerSignalType.CONFIRM,
-        type: TaskPlannerDataType.CONFIRM_PAYLOAD,
-        description: 'Forward user approval to TaskPlanner',
-      },
-      {
-        signal: TaskPlannerSignalType.REJECT,
-        type: TaskPlannerDataType.REJECT_PAYLOAD,
-        description: 'Forward user rejection to TaskPlanner',
-      },
-      {
-        signal: TaskInterpreterSignalType.EVALUATE,
-        type: TaskInterpreterDataType.EVALUATE_PAYLOAD,
-        description: 'Evaluate TaskPlanner completion results',
-      },
-      {
-        signal: TaskInterpreterSignalType.PARSE,
-        type: TaskInterpreterDataType.PARSE_PAYLOAD,
-        description: 'Parse structured JSON response from cloud LLM',
-      },
-      {
-        signal: NavigationSignalType.EXECUTE,
-        type: NavigationDataType.EXECUTE_PAYLOAD,
-        description: 'Execute navigation primitive via OffscreenNavigationUca',
-      },
-      {
-        signal: NavigationSignalType.CANCEL,
-        type: NavigationDataType.CANCEL_PAYLOAD,
-        description: 'Cancel active navigation command',
-      },
-      {
-        signal: NavigationSignalType.GET_SESSION,
-        type: NavigationDataType.GET_SESSION_PAYLOAD,
-        description: 'Fetch NavigationSession from OffscreenNavigationUca',
-      },
-      {
-        signal: NavigationSignalType.SET_SESSION,
-        type: NavigationDataType.SET_SESSION_PAYLOAD,
-        description: 'Persist updated viewportState and visual elements in NavigationSession',
-      },
-      {
-        signal: EmbeddingsSignalType.EMBED,
-        type: EmbeddingsDataType.EMBED_PAYLOAD,
-        description: 'Encode user turn query with the exact same strategy used to store page embeddings',
-      },
-      {
-        signal: EmbeddingsSignalType.INDEX,
-        type: EmbeddingsDataType.INDEX_PAYLOAD,
-        description: 'Index analyzed page facts into local IndexedDB semantic memory',
-      },
-      {
-        signal: EmbeddingSearchSignalType.QUERY,
-        type: EmbeddingSearchDataType.QUERY_PAYLOAD,
-        description: 'Search IndexedDB page embeddings using strategy-matched cosine similarity',
-      },
-      {
-        signal: CommunicationSignalType.GET,
-        type: CommunicationDataType.GET_PAYLOAD,
-        description: 'Fetch published domain *.tools catalogs from Session Storage',
-      },
-      {
-        signal: CommunicationSignalType.SET,
-        type: CommunicationDataType.SET_PAYLOAD,
-        description: 'Publish domain *.call envelopes directly to Session Storage',
-      },
+      { signal: SignalType.COMPLETED, type: DataType.COMPLETED_RESULT, description: 'Emit completed turn or page summary result' },
+      { signal: SignalType.PAGE_CHANGED, type: DataType.PAGE_CHANGED_RESULT, description: 'Forward navigation page change updates' },
+      { signal: SignalType.SESSION_UPDATED, type: DataType.SESSION_UPDATED_RESULT, description: 'Forward navigation session updates' },
+      { signal: SignalType.SYNC_UPDATED, type: DataType.SYNC_UPDATED_RESULT, description: 'Confirm sync updates' },
+      { signal: SignalType.CANCELLED, type: DataType.CANCELLED_RESULT, description: 'Emit cancelled execution notice' },
+      { signal: SignalType.FAILED, type: DataType.FAILED_RESULT, description: 'Emit planning or execution error notice' },
+      { signal: LlmSignalType.CONFIGURE, type: LlmDataType.CONFIGURE_PAYLOAD, description: 'Configure cloud OffscreenLlmUca' },
+      { signal: LlmSignalType.INFER, type: LlmDataType.INFER_PAYLOAD, description: 'Invoke cloud LLM' },
+      { signal: LlmSignalType.CANCEL, type: LlmDataType.CANCEL_PAYLOAD, description: 'Cancel active cloud LLM inference' },
+      { signal: TaskContextSignalType.ANALYZE, type: TaskContextDataType.ANALYZE_PAYLOAD, description: 'Validate context slots' },
+      { signal: TaskContextSignalType.PROVIDE, type: TaskContextDataType.PROVIDE_PAYLOAD, description: 'Provide context slots' },
+      { signal: TaskContextSignalType.RESET, type: TaskContextSignalType.RESET, description: 'Reset TaskContext state' },
+      { signal: TaskPlannerSignalType.COMMIT, type: TaskPlannerDataType.COMMIT_PAYLOAD, description: 'Commit TaskStep sequence' },
+      { signal: TaskPlannerSignalType.RECORD_RESULT, type: TaskPlannerDataType.RECORD_RESULT_PAYLOAD, description: 'Record tool step result' },
+      { signal: TaskPlannerSignalType.CANCEL, type: TaskPlannerDataType.CANCEL_PAYLOAD, description: 'Cancel TaskPlanner execution' },
+      { signal: TaskPlannerSignalType.CONFIRM, type: TaskPlannerDataType.CONFIRM_PAYLOAD, description: 'Approve awaiting step' },
+      { signal: TaskPlannerSignalType.REJECT, type: TaskPlannerDataType.REJECT_PAYLOAD, description: 'Reject awaiting step' },
+      { signal: TaskInterpreterSignalType.EVALUATE, type: TaskInterpreterDataType.EVALUATE_PAYLOAD, description: 'Evaluate step results' },
+      { signal: TaskInterpreterSignalType.PARSE, type: TaskInterpreterDataType.PARSE_PAYLOAD, description: 'Parse structured LLM JSON' },
+      { signal: ToolDispatcherSignalType.EXECUTE_BATCH, type: ToolDispatcherDataType.EXECUTE_BATCH_PAYLOAD, description: 'Execute tool batch' },
+      { signal: ToolDispatcherSignalType.CANCEL, type: ToolDispatcherDataType.CANCEL_PAYLOAD, description: 'Cancel active tool calls' },
+      { signal: ToolDispatcherSignalType.REFRESH_TOOLS, type: ToolDispatcherDataType.REFRESH_TOOLS_PAYLOAD, description: 'Refresh tool catalogs' },
+      { signal: ToolDispatcherSignalType.OBSERVE_PAGE, type: ToolDispatcherDataType.OBSERVE_PAGE_PAYLOAD, description: 'Inject page.observe' },
+      { signal: ToolDispatcherSignalType.CAPTURE_VISIBLE, type: ToolDispatcherDataType.CAPTURE_VISIBLE_PAYLOAD, description: 'Capture tab screenshot' },
+      { signal: ToolDispatcherSignalType.READ_PAGE_TEXT, type: ToolDispatcherDataType.READ_PAGE_TEXT_PAYLOAD, description: 'Read page text' },
+      { signal: ToolDispatcherSignalType.GET_SESSION, type: ToolDispatcherDataType.GET_SESSION_PAYLOAD, description: 'Fetch NavigationSession' },
+      { signal: ToolDispatcherSignalType.SET_SESSION, type: ToolDispatcherDataType.SET_SESSION_PAYLOAD, description: 'Update NavigationSession' },
+      { signal: ToolDispatcherSignalType.PUBLISH_CONFIRMATION, type: ToolDispatcherDataType.PUBLISH_CONFIRMATION_PAYLOAD, description: 'Publish confirmation prompt' },
+      { signal: PageObserverSignalType.SYNC, type: PageObserverDataType.SYNC_PAYLOAD, description: 'Sync PageObserver state' },
+      { signal: PageObserverSignalType.CANCEL, type: PageObserverDataType.CANCEL_PAYLOAD, description: 'Cancel PageObserver activity' },
+      { signal: PageObserverSignalType.PAGE_CHANGED, type: PageObserverDataType.PAGE_CHANGED_PAYLOAD, description: 'Forward page-changed to PageObserver' },
+      { signal: PageObserverSignalType.PAGE_EVENT, type: PageObserverDataType.PAGE_EVENT_PAYLOAD, description: 'Forward page event to PageObserver' },
+      { signal: PageObserverSignalType.CAPTURE_AFTER_ACTION, type: PageObserverDataType.CAPTURE_AFTER_ACTION_PAYLOAD, description: 'Trigger post-action capture' },
+      { signal: PageObserverSignalType.VISUAL_CAPTURED, type: PageObserverDataType.VISUAL_CAPTURED_PAYLOAD, description: 'Deliver captured screenshot' },
+      { signal: PageObserverSignalType.VISUAL_CAPTURE_FAILED, type: PageObserverDataType.VISUAL_CAPTURE_FAILED_PAYLOAD, description: 'Deliver capture failure' },
+      { signal: PageObserverSignalType.PAGE_TEXT_READ, type: PageObserverDataType.PAGE_TEXT_READ_PAYLOAD, description: 'Deliver page text result' },
+      { signal: PageObserverSignalType.ANALYSIS_PARSED, type: PageObserverDataType.ANALYSIS_PARSED_PAYLOAD, description: 'Deliver parsed analysis' },
+      { signal: PageObserverSignalType.INFER_FAILED, type: PageObserverDataType.INFER_FAILED_PAYLOAD, description: 'Deliver synthesis failure' },
+      { signal: PageObserverSignalType.RECALL_PAGES, type: PageObserverDataType.RECALL_PAGES_PAYLOAD, description: 'Recall visited pages' },
     ],
   };
 
@@ -516,7 +447,6 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
 
   protected override catalog(): Cooky {
     return [
-      this.addToCatalog(Communication, { source: `${this.id}:${Communication.__ID__}` }),
       this.addToCatalog(OffscreenTaskContext, {
         source: `${this.id}:${OffscreenTaskContext.__ID__}`,
       }),
@@ -527,38 +457,28 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
         source: `${this.id}:${OffscreenTaskInterpreter.__ID__}`,
       }),
       this.addToCatalog(OffscreenLlmUca, { source: `${this.id}:${OffscreenLlmUca.__ID__}` }),
-      this.addToCatalog(OffscreenNavigationUca, {
-        source: `${this.id}:${OffscreenNavigationUca.__ID__}`,
+      this.addToCatalog(OffscreenToolDispatcherUca, {
+        source: `${this.id}:${OffscreenToolDispatcherUca.__ID__}`,
       }),
-      this.addToCatalog(OffscreenEmbeddings, {
-        source: `${this.id}:${OffscreenEmbeddings.__ID__}`,
-      }),
-      this.addToCatalog(OffscreenEmbeddingSearch, {
-        source: `${this.id}:${OffscreenEmbeddingSearch.__ID__}`,
+      this.addToCatalog(OffscreenPageObserverUca, {
+        source: `${this.id}:${OffscreenPageObserverUca.__ID__}`,
       }),
     ];
   }
 
   protected override onReady(): void {
-    this.updateDisposition({
-      ready: true,
-      pendingToolsFetch: { events: [...BRAIN_DOMAIN_TOOL_EVENTS], timestamp: Date.now() },
-    });
+    this.updateDisposition({ ready: true });
   }
 
   private handleTurn(signal: Signal): void {
     const parsed = brainTurnPayloadSchema.safeParse(signal?.value);
     const isSuspended = Boolean(this.body?.isSuspended);
-    const canResumeFromValidTurn = parsed.success
-      ? hasValidBrainActionHash(parsed.data.actionHash, parsed.data.actionHashExpiresAt)
+    const canResume = parsed.success
+      ? this.hasValidActionHash(parsed.data.actionHash, parsed.data.actionHashExpiresAt)
       : false;
-    if (parsed.success && (!isSuspended || canResumeFromValidTurn)) {
-      const turnPatch = this.buildIncomingTurnPatch(parsed.data);
-      const patch: Partial<BrainBody> = {
-        ...(isSuspended ? { isSuspended: false } : {}),
-        ...turnPatch,
-      };
-      this.updateDisposition(patch);
+    if (parsed.success && (!isSuspended || canResume)) {
+      const turnPatch = this.buildIncomingTurnPatch(parsed.data, isSuspended);
+      this.updateDisposition(turnPatch);
     }
   }
 
@@ -570,43 +490,48 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     const hasActivePersistentWrite = Boolean(
       keepPersistent &&
         this.body?.taskPhase === 'executing' &&
-        this.body?.activeStorageCall?.domain === 'user-data',
+        (this.body?.activePersistentStepIds?.length ?? 0) > 0,
     );
     const now = Date.now();
     const activeTurn = this.body?.activeTurn;
     const patch: Partial<BrainBody> = {
       ...(shouldSuspend ? { isSuspended: true } : {}),
       llmMode: 'idle',
+      activePageObserverInferCallId: null,
       activeActionHash: null,
       activeActionHashExpiresAt: null,
-      pendingLlmCancel: { reason, timestamp: now },
-      pendingTaskPlannerCancel: {
-        ...(activeTurn ? { taskId: activeTurn.turnId } : {}),
-        reason,
-        keepPersistent: hasActivePersistentWrite,
+      pendingLlmCommand: { signal: LlmSignalType.CANCEL, payload: { reason, timestamp: now } },
+      pendingTaskPlannerCommand: {
+        signal: TaskPlannerSignalType.CANCEL,
+        payload: {
+          ...(activeTurn ? { taskId: activeTurn.turnId } : {}),
+          reason,
+          keepPersistent: hasActivePersistentWrite,
+        },
       },
-      pendingNavigationCancel: { reason },
+      pendingToolCommand: {
+        signal: ToolDispatcherSignalType.CANCEL,
+        payload: { reason, keepPersistent: hasActivePersistentWrite },
+      },
+      pendingPageObserverCommand: {
+        signal: PageObserverSignalType.CANCEL,
+        payload: { reason, ...(shouldSuspend ? { isSuspended: true } : {}) },
+      },
       ...(hasActivePersistentWrite
-        ? {
-            pendingTurnQueue: [],
-          }
+        ? { pendingTurnQueue: [] }
         : {
             taskPhase: 'idle',
             planRound: 0,
             priorStepResults: [],
             activeTurn: null,
             pendingTurnQueue: [],
-            activeNavigationStep: null,
-            activeStorageCall: null,
-            pendingStorageQueue: [],
+            activePersistentStepIds: [],
             pendingAssistedFilterContinuation: null,
             lastStepResult: null,
-            awaitingSearchPageLoad: false,
-            activeVisualCapture: null,
-            pendingPageSummaryMeta: null,
-            pendingTaskPlannerRecordResult: null,
-            cancelledCallIds: this.collectCancellableCallIds(),
-            pendingTaskContextReset: { timestamp: now },
+            pendingTaskContextCommand: {
+              signal: TaskContextSignalType.RESET,
+              payload: { timestamp: now },
+            },
           }),
     };
     this.updateDisposition(patch);
@@ -618,32 +543,16 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       const shouldResume =
         parsed.data.reason === 'pip-opened' || parsed.data.reason === 'assistant-unmuted';
       const now = Date.now();
-      const currentUrl = (this.body?.navigationSession?.currentUrl ?? '').trim();
-      const currentTabId = this.body?.navigationSession?.currentTabId ?? null;
-      const shouldObserveOpenTab =
-        parsed.data.reason === 'pip-opened' &&
-        currentTabId !== null &&
-        (currentUrl.startsWith('http://') || currentUrl.startsWith('https://'));
       const patch: Partial<BrainBody> = {
+        ...(shouldResume ? { isSuspended: false } : {}),
         ...(shouldResume
           ? {
-              isSuspended: false,
-              awaitingSearchPageLoad: false,
-              lastVisualCaptureTimestamp: 0,
-              activeVisualCapture: null,
-              pendingPageSummaryMeta: null,
-            }
-          : {}),
-        ...(shouldObserveOpenTab
-          ? {
-              pendingStorageDispatch: {
-                event: BRAIN_DOMAIN_CALL_EVENT_MAP['interaction-page'],
-                value: {
-                  callId: `observe_${now}`,
-                  tool: 'page.observe',
-                  name: 'page.observe',
-                  args: currentTabId !== null ? { tabId: currentTabId } : {},
-                },
+              pendingPageObserverSync: {
+                isSuspended: false,
+                awaitingSearchPageLoad: false,
+                observeOpenTab: parsed.data.reason === 'pip-opened',
+                navigationSession: this.body?.navigationSession ?? null,
+                timestamp: now,
               },
             }
           : {}),
@@ -660,16 +569,23 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     }
   }
 
+  private handleMemorySynced(signal: Signal): void {
+    const parsed = brainMemorySyncedPayloadSchema.safeParse(signal?.value ?? {});
+    if (parsed.success) {
+      const patch = this.buildMemorySyncedPatch(parsed.data);
+      this.updateDisposition(patch);
+    }
+  }
+
   private handleGetSession(signal: Signal): void {
     const parsed = brainGetSessionPayloadSchema.safeParse(signal?.value);
     const requestId = parsed.success ? parsed.data?.requestId : undefined;
-    const patch: Partial<BrainBody> = {
-      pendingNavigationGetSession: {
-        ...(requestId ? { requestId } : {}),
-        timestamp: Date.now(),
+    this.updateDisposition({
+      pendingToolCommand: {
+        signal: ToolDispatcherSignalType.GET_SESSION,
+        payload: { ...(requestId ? { requestId } : {}), timestamp: Date.now() },
       },
-    };
-    this.updateDisposition(patch);
+    });
   }
 
   private handleLlmStatus(signal: Signal): void {
@@ -697,18 +613,22 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
   private handleLlmError(signal: Signal): void {
     const payload = signal?.value as { message?: string } | undefined;
     const activeTurn = this.body?.activeTurn;
+    const activeObserverCallId = this.body?.activePageObserverInferCallId ?? null;
     const message = payload?.message ?? 'Brain LLM inference failed';
-    let patch: Partial<BrainBody> = {
-      llmMode: 'idle',
-      activeVisualCapture: null,
-      pendingPageSummaryMeta: null,
-    };
-    if (activeTurn) {
+    let patch: Partial<BrainBody>;
+    if (activeObserverCallId) {
+      patch = {
+        llmMode: 'idle',
+        activePageObserverInferCallId: null,
+        pendingPageObserverCommand: {
+          signal: PageObserverSignalType.INFER_FAILED,
+          payload: { callId: activeObserverCallId },
+        },
+      };
+    } else if (activeTurn) {
       const nextPatch = this.buildIdleOrNextTurnPatch();
       patch = {
         ...nextPatch,
-        activeVisualCapture: null,
-        pendingPageSummaryMeta: null,
         pendingFailedResult: {
           requestId: activeTurn.turnId,
           purpose: BRAIN_EVALUATE_TURN_PURPOSE,
@@ -717,128 +637,11 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
           timestamp: Date.now(),
         },
       };
+    } else {
+      const queuedPatch = this.buildDrainQueuedTurnPatch();
+      patch = { llmMode: 'idle', ...queuedPatch };
     }
     this.updateDisposition(patch);
-  }
-
-  private handleNavigationCompleted(signal: Signal): void {
-    const completed = signal?.value as NavigationCompletedResult | undefined;
-    const activeCapture = this.body?.activeVisualCapture;
-    const isVisualCapture = Boolean(
-      completed &&
-        completed.tool === 'capture_visible' &&
-        activeCapture &&
-        (!completed.requestId || completed.requestId === activeCapture.callId),
-    );
-    const activeNav = this.body?.activeNavigationStep;
-    const activeTurn = this.body?.activeTurn;
-    const isTurnNav = Boolean(
-      !isVisualCapture &&
-        completed &&
-        activeNav &&
-        activeTurn &&
-        (!completed.requestId || completed.requestId === activeNav.stepId),
-    );
-    let patch: Partial<BrainBody> | null = null;
-    if (isVisualCapture && completed && activeCapture) {
-      patch = this.buildVisualCaptureCompletedPatch(completed, activeCapture);
-    } else if (isTurnNav && completed && activeNav && activeTurn) {
-      patch = this.buildTurnNavigationCompletedPatch(completed, activeNav, activeTurn);
-    }
-    if (patch) {
-      this.updateDisposition(patch);
-    }
-  }
-
-  private handleNavigationPageChanged(signal: Signal): void {
-    const event = signal?.value as NavigationPageChangedResult | undefined;
-    if (event) {
-      const isSuspended = Boolean(this.body?.isSuspended);
-      const autoPatch = isSuspended ? {} : this.buildAutoPageSummaryPatch(event);
-      const patch: Partial<BrainBody> = {
-        ...(event.session ? { navigationSession: event.session } : {}),
-        ...(isSuspended ? {} : { pendingPageChangedResult: event }),
-        ...autoPatch,
-      };
-      this.updateDisposition(patch);
-    }
-  }
-
-  private handleNavigationSessionUpdated(signal: Signal): void {
-    const updated = signal?.value as NavigationSessionUpdatedResult | undefined;
-    if (updated?.session) {
-      const patch: Partial<BrainBody> = {
-        navigationSession: updated.session,
-        pendingSessionUpdatedResult: updated,
-      };
-      this.updateDisposition(patch);
-    }
-  }
-
-  private handleNavigationCancelled(signal: Signal): void {
-    const cancelled = signal?.value as NavigationCancelledResult | undefined;
-    const activeNav = this.body?.activeNavigationStep;
-    const activeTurn = this.body?.activeTurn;
-    if (cancelled && activeNav && activeTurn) {
-      this.updateDisposition({
-        activeNavigationStep: null,
-        pendingTaskPlannerRecordResult: {
-          taskId: activeTurn.turnId,
-          stepId: activeNav.stepId,
-          action: activeNav.tool,
-          ok: false,
-          summary: cancelled.reason ?? 'Navigation cancelled',
-        },
-      });
-    }
-  }
-
-  private handleNavigationFailed(signal: Signal): void {
-    const failed = signal?.value as NavigationFailedResult | undefined;
-    const activeCapture = this.body?.activeVisualCapture;
-    const isCaptureFail = Boolean(
-      failed &&
-        activeCapture &&
-        (failed.tool === 'capture_visible' || failed.requestId === activeCapture.callId),
-    );
-    let patch: Partial<BrainBody> | null = null;
-    if (isCaptureFail && activeCapture) {
-      patch = this.buildVisualCaptureFailedPatch(activeCapture);
-    } else if (failed) {
-      patch = this.buildTurnNavigationFailedPatch(failed);
-    }
-    if (patch) {
-      this.updateDisposition(patch);
-    }
-  }
-
-  private buildTurnNavigationFailedPatch(failed: NavigationFailedResult): Partial<BrainBody> {
-    const activeNav = this.body?.activeNavigationStep;
-    const activeTurn = this.body?.activeTurn;
-    let patch: Partial<BrainBody>;
-    if (activeNav && activeTurn) {
-      patch = {
-        activeNavigationStep: null,
-        pendingTaskPlannerRecordResult: {
-          taskId: activeTurn.turnId,
-          stepId: activeNav.stepId,
-          action: activeNav.tool,
-          ok: false,
-          summary: failed.message,
-        },
-      };
-    } else {
-      patch = {
-        pendingFailedResult: {
-          requestId: failed.requestId,
-          tool: failed.tool,
-          operation: failed.operation,
-          message: failed.message,
-          timestamp: failed.timestamp,
-        },
-      };
-    }
-    return patch;
   }
 
   private handleTaskContextRefreshNeeded(signal: Signal): void {
@@ -846,27 +649,27 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     const activeTurn = this.body?.activeTurn;
     if (payload && activeTurn && activeTurn.turnId === payload.taskId) {
       const now = Date.now();
-      const patch: Partial<BrainBody> = {
-        pendingToolsFetch: { events: [...BRAIN_DOMAIN_TOOL_EVENTS], timestamp: now },
-        pendingTaskContextProvide: {
-          taskId: payload.taskId,
-          slots: [
-            {
-              key: 'domainTools',
-              value: this.body?.domainTools ?? {},
-              updatedAt: now,
-              required: false,
-            },
-            {
-              key: 'navigationSession',
-              value: this.body?.navigationSession ?? null,
-              updatedAt: now,
-              required: false,
-            },
-          ],
+      this.updateDisposition({
+        pendingToolCommand: {
+          signal: ToolDispatcherSignalType.REFRESH_TOOLS,
+          payload: { timestamp: now },
         },
-      };
-      this.updateDisposition(patch);
+        pendingTaskContextCommand: {
+          signal: TaskContextSignalType.PROVIDE,
+          payload: {
+            taskId: payload.taskId,
+            slots: [
+              { key: 'toolsByName', value: this.body?.toolsByName ?? {}, updatedAt: now, required: false },
+              {
+                key: 'navigationSession',
+                value: this.body?.navigationSession ?? null,
+                updatedAt: now,
+                required: false,
+              },
+            ],
+          },
+        },
+      });
     }
   }
 
@@ -883,81 +686,24 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     const payload = signal?.value as TaskPlannerNextBatch | undefined;
     const activeTurn = this.body?.activeTurn;
     if (payload && activeTurn && activeTurn.turnId === payload.taskId && payload.steps.length > 0) {
-      const patch = this.buildDispatchBatchPatch(activeTurn, payload.steps);
-      this.updateDisposition(patch);
-    }
-  }
-
-  private isPendingFollowupStep(action: string): boolean {
-    return isBrainReadOnlyTool(action, this.body?.domainTools);
-  }
-
-  private isUserDataOnlyStep(action: string): boolean {
-    const desc = findBrainToolDescriptor(action, this.body?.domainTools);
-    return desc?.domain === 'user-data';
-  }
-
-  private buildPlannerCompletedPatch(
-    activeTurn: BrainTurnPayload,
-    payload: TaskPlannerCompleted,
-  ): Partial<BrainBody> {
-    const accumulatedResults = [...(this.body?.priorStepResults ?? []), ...payload.results];
-    const allStepsFailed =
-      accumulatedResults.length > 0 && accumulatedResults.every((item) => item.ok === false);
-    const allFollowupEligible =
-      payload.results.length > 0 &&
-      payload.results.every((item) => this.isPendingFollowupStep(item.action));
-    const currentRound = this.body?.planRound ?? 1;
-    const allUserDataRoundOne =
-      currentRound === 1 &&
-      payload.results.length > 0 &&
-      payload.results.every((item) => this.isUserDataOnlyStep(item.action));
-    const hasValidHash = hasValidBrainActionHash(
-      this.body?.activeActionHash,
-      this.body?.activeActionHashExpiresAt,
-    );
-    const shouldReplan =
-      hasValidHash &&
-      payload.status === 'completed' &&
-      (allFollowupEligible || allUserDataRoundOne) &&
-      currentRound < BRAIN_MAX_PLAN_ROUNDS;
-    let patch: Partial<BrainBody>;
-    if (shouldReplan) {
-      patch = this.buildStartPlanPatch(activeTurn, currentRound + 1, accumulatedResults);
-    } else if (allStepsFailed) {
-      patch = this.buildAllStepsFailedPatch(activeTurn, accumulatedResults);
-    } else {
-      patch = {
-        taskPhase: 'interpreting',
-        priorStepResults: [],
-        pendingTaskInterpreterEvaluate: {
-          taskId: payload.taskId,
-          goal: payload.goal,
-          results: accumulatedResults,
+      const persistentIds = payload.steps
+        .filter((step) => step.persistOnCancel === true)
+        .map((step) => step.id);
+      const nextPersistentIds = [...(this.body?.activePersistentStepIds ?? []), ...persistentIds];
+      const stepsPayload = payload.steps.map((step) => ({
+        callId: step.id,
+        stepId: step.id,
+        tool: step.action,
+        args: step.args,
+      }));
+      this.updateDisposition({
+        activePersistentStepIds: nextPersistentIds,
+        pendingToolCommand: {
+          signal: ToolDispatcherSignalType.EXECUTE_BATCH,
+          payload: { taskId: activeTurn.turnId, steps: stepsPayload },
         },
-      };
+      });
     }
-    return patch;
-  }
-
-  private buildAllStepsFailedPatch(
-    activeTurn: BrainTurnPayload,
-    results: TaskStepResult[],
-  ): Partial<BrainBody> {
-    const lastFailed = results[results.length - 1];
-    const nextPatch = this.buildIdleOrNextTurnPatch();
-    const now = Date.now();
-    return {
-      ...nextPatch,
-      pendingFailedResult: {
-        requestId: activeTurn.turnId,
-        purpose: activeTurn.reasoning ? BRAIN_REASONING_PURPOSE : BRAIN_EVALUATE_TURN_PURPOSE,
-        tool: lastFailed?.action ?? 'brain',
-        operation: lastFailed?.action ?? 'execute',
-        message: lastFailed?.summary || 'All planned steps failed',
-        timestamp: now,
-      },
-    };
   }
 
   private handleTaskPlannerConfirmationRequired(signal: Signal): void {
@@ -965,9 +711,9 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     const activeTurn = this.body?.activeTurn;
     if (payload && activeTurn && activeTurn.turnId === payload.taskId) {
       this.updateDisposition({
-        pendingStorageDispatch: {
-          event: BRAIN_STORAGE_EVENTS.CONFIRMATION_REQUIRED,
-          value: {
+        pendingToolCommand: {
+          signal: ToolDispatcherSignalType.PUBLISH_CONFIRMATION,
+          payload: {
             taskId: payload.taskId,
             confirmationId: payload.confirmationId,
             summary: payload.summary,
@@ -1003,15 +749,14 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
         history: [],
         updatedAt: Date.now(),
       };
-      const patch: Partial<BrainBody> = {
+      this.updateDisposition({
         ...nextPatch,
         pendingCancelledResult: {
           reason: payload.reason ?? 'cancelled',
           session,
           timestamp: Date.now(),
         },
-      };
-      this.updateDisposition(patch);
+      });
     }
   }
 
@@ -1022,49 +767,6 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       const patch = this.buildTaskInterpreterNoopPatch(activeTurn, payload);
       this.updateDisposition(patch);
     }
-  }
-
-  private buildTaskInterpreterNoopPatch(
-    activeTurn: BrainTurnPayload,
-    payload: TaskInterpreterNoop,
-  ): Partial<BrainBody> {
-    const last = this.body?.lastStepResult;
-    const nextPatch = this.buildIdleOrNextTurnPatch();
-    const isDirectCaptureAction = Boolean(
-      last && (BRAIN_DIRECT_CAPTURE_TOOLS as readonly string[]).includes(last.tool),
-    );
-    const shouldCaptureAfterAction = Boolean(
-      isDirectCaptureAction && !this.body?.isSuspended && !this.body?.activeVisualCapture,
-    );
-    let patch: Partial<BrainBody>;
-    if (shouldCaptureAfterAction && last) {
-      const capturePatch = this.buildStartVisualCapturePatch(
-        this.body?.navigationSession?.currentUrl ?? '',
-        this.body?.navigationSession?.currentTitle ?? '',
-        this.body?.navigationSession?.currentTabId ?? null,
-        'assisted_visual',
-        last.tool,
-      );
-      patch = {
-        ...nextPatch,
-        ...capturePatch,
-      };
-    } else {
-      patch = {
-        ...nextPatch,
-        pendingCompletedResult: {
-          requestId: activeTurn.turnId,
-          purpose: activeTurn.reasoning ? BRAIN_REASONING_PURPOSE : BRAIN_EVALUATE_TURN_PURPOSE,
-          tool: last?.tool ?? 'none',
-          args: last?.args ?? {},
-          result: last?.result ?? {},
-          summary: payload.combinedSummary || last?.summary || 'Completed',
-          ...(last ? { isReadAnalysis: last.isReadAnalysis, isNavigationAction: last.isNavigationAction } : {}),
-          timestamp: Date.now(),
-        },
-      };
-    }
-    return patch;
   }
 
   private handleTaskInterpreterReady(signal: Signal): void {
@@ -1078,642 +780,398 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
 
   private handleTaskInterpreterInterpreted(signal: Signal): void {
     const payload = signal?.value as TaskInterpreterInterpreted | undefined;
+    const observerCallId = this.body?.activePageObserverInferCallId ?? null;
     const activeTurn = this.body?.activeTurn;
-    if (payload && activeTurn && activeTurn.turnId === payload.taskId) {
+    let patch: Partial<BrainBody> | null = null;
+    if (payload && observerCallId && payload.taskId === observerCallId) {
+      const elements = payload.elements ?? [];
+      const hasQueuedTurn = (this.body?.pendingTurnQueue?.length ?? 0) > 0;
+      const willTriggerAutoFilter = this.canTriggerAutoFilter(elements.length);
+      patch = {
+        activePageObserverInferCallId: null,
+        pendingPageObserverCommand: {
+          signal: PageObserverSignalType.ANALYSIS_PARSED,
+          payload: {
+            callId: observerCallId,
+            facts: payload.facts,
+            elements,
+            needsFullText: Boolean(payload.needsFullText),
+            hasQueuedTurn,
+            willTriggerAutoFilter,
+          },
+        },
+      };
+    } else if (payload && activeTurn && payload.taskId === activeTurn.turnId) {
       const last = this.body?.lastStepResult;
-      const updatedDialogs = this.appendAssistantDialog(payload.spokenSummary);
       const nextPatch = this.buildIdleOrNextTurnPatch();
-      const patch: Partial<BrainBody> = {
+      patch = {
         ...nextPatch,
-        recentDialogs: updatedDialogs,
         pendingCompletedResult: {
           requestId: activeTurn.turnId,
           purpose: activeTurn.reasoning ? BRAIN_REASONING_PURPOSE : BRAIN_EVALUATE_TURN_PURPOSE,
           tool: last?.tool ?? 'task_interpreter',
           args: last?.args ?? {},
-          result: {
-            ...(last?.result ?? {}),
-            facts: payload.facts,
-          },
+          result: { ...(last?.result ?? {}), facts: payload.facts },
           summary: payload.facts,
-          ...(payload.spokenSummary ? { spokenSummary: payload.spokenSummary } : {}),
-          ...(last ? { isReadAnalysis: last.isReadAnalysis, isNavigationAction: last.isNavigationAction } : {}),
+          ...(last
+            ? { isReadAnalysis: last.isReadAnalysis, isNavigationAction: last.isNavigationAction }
+            : {}),
           timestamp: Date.now(),
         },
       };
-      this.updateDisposition(patch);
     }
-  }
-
-  private handleEmbeddingsEmbedded(signal: Signal): void {
-    const payload = signal?.value as EmbeddingsEmbeddedResult | undefined;
-    const activeTurn = this.body?.activeTurn;
-    const matchesActiveTurn = Boolean(
-      payload &&
-        activeTurn &&
-        this.body?.taskPhase === 'hydrating_context' &&
-        payload.requestId === activeTurn.turnId,
-    );
-    if (matchesActiveTurn && activeTurn && payload) {
-      this.updateDisposition({
-        pendingEmbeddingSearchQuery: {
-          requestId: activeTurn.turnId,
-          query: activeTurn.userMessage,
-          queryVector: payload.vector,
-          strategy: payload.strategy,
-          topK: 5,
-          minScore: 0.15,
-        },
-      });
-    }
-  }
-
-  private handleEmbeddingsError(signal: Signal): void {
-    const payload = signal?.value as EmbeddingsError | undefined;
-    const activeTurn = this.body?.activeTurn;
-    const matchesActiveTurn = Boolean(
-      payload &&
-        activeTurn &&
-        this.body?.taskPhase === 'hydrating_context' &&
-        payload.requestId === activeTurn.turnId,
-    );
-    if (matchesActiveTurn && activeTurn) {
-      this.updateDisposition({
-        pendingEmbeddingSearchQuery: {
-          requestId: activeTurn.turnId,
-          query: activeTurn.userMessage,
-          topK: 5,
-          minScore: 0.15,
-        },
-      });
-    }
-  }
-
-  private handleEmbeddingSearchResults(signal: Signal): void {
-    const payload = signal?.value as EmbeddingSearchResults | undefined;
-    const activeTurn = this.body?.activeTurn;
-    const matchesActiveTurn = Boolean(
-      payload &&
-        activeTurn &&
-        this.body?.taskPhase === 'hydrating_context' &&
-        payload.requestId === activeTurn.turnId,
-    );
-    if (matchesActiveTurn && activeTurn && payload) {
-      const analyzePayload = this.buildTaskContextAnalyzePayload(activeTurn);
-      this.updateDisposition({
-        matchedVisitedPages: payload.hits,
-        pendingTaskContextAnalyze: analyzePayload,
-      });
-    }
-  }
-
-  private handleEmbeddingSearchError(signal: Signal): void {
-    const payload = signal?.value as EmbeddingSearchError | undefined;
-    const activeTurn = this.body?.activeTurn;
-    const matchesActiveTurn = Boolean(
-      payload &&
-        activeTurn &&
-        this.body?.taskPhase === 'hydrating_context' &&
-        payload.requestId === activeTurn.turnId,
-    );
-    if (matchesActiveTurn && activeTurn) {
-      const analyzePayload = this.buildTaskContextAnalyzePayload(activeTurn);
-      this.updateDisposition({
-        matchedVisitedPages: [],
-        pendingTaskContextAnalyze: analyzePayload,
-      });
-    }
-  }
-
-  private handleCommunicationChanged(signal: Signal): void {
-    this.onNavigationToolsChanged(signal);
-    this.onUserDataToolsChanged(signal);
-    this.onInteractionPageToolsChanged(signal);
-    this.onSidePanelToolsChanged(signal);
-    this.onUserDataResult(signal);
-    this.onUserDataError(signal);
-    this.onInteractionPageResult(signal);
-    this.onInteractionPageError(signal);
-    this.onInteractionPageEvent(signal);
-    this.onSidePanelResult(signal);
-    this.onSidePanelError(signal);
-    this.onConfirmationResponse(signal);
-  }
-
-  private applyDomainToolsCatalog(signal: Signal): void {
-    const parsed = brainDomainToolsCatalogSchema.safeParse(signal?.value);
-    if (parsed.success) {
-      const normalizedTools = parsed.data.tools.map((tool) => ({
-        ...tool,
-        domain: tool.domain ?? parsed.data.domain,
-        executor: tool.executor ?? parsed.data.executor,
-        resource: tool.resource ?? parsed.data.resource,
-      }));
-      const nextTools = {
-        ...(this.body?.domainTools ?? {}),
-        [parsed.data.domain]: normalizedTools,
-      };
-      this.updateDisposition({ domainTools: nextTools });
-    }
-  }
-
-  private handleStorageOutcomeSignal(signal: Signal, isErrorChannel: boolean): void {
-    const rawValue = signal?.value as { callId?: string } | undefined;
-    const rawCallId = rawValue?.callId;
-    const isInternalObserve = Boolean(rawCallId?.startsWith('observe_'));
-    const patch = !isInternalObserve
-      ? this.resolveRegularStorageOutcomePatch(signal?.value, rawCallId, isErrorChannel)
-      : null;
     if (patch) {
       this.updateDisposition(patch);
     }
   }
 
-  private resolveRegularStorageOutcomePatch(
-    rawValue: unknown,
-    callId: string | undefined,
-    isErrorChannel: boolean,
-  ): Partial<BrainBody> | null {
-    const activeCall = this.body?.activeStorageCall;
-    const activeTurn = this.body?.activeTurn;
-    const outcome = validateBrainToolResultEnvelope(rawValue, activeCall?.callId, isErrorChannel);
-    const cancelled = this.body?.cancelledCallIds ?? [];
-    const isCancelled = Boolean(callId && cancelled.includes(callId));
-    let patch: Partial<BrainBody> | null = null;
-    if (outcome.matched && activeCall && !isCancelled && activeTurn) {
-      patch = this.buildStorageStepSettledPatch(activeTurn, activeCall, outcome);
-    } else if (isCancelled && callId) {
-      patch = { cancelledCallIds: cancelled.filter((id) => id !== callId) };
+  private handleToolToolsUpdated(signal: Signal): void {
+    const payload = signal?.value as ToolDispatcherToolsUpdated | undefined;
+    if (payload?.toolsByName) {
+      this.updateDisposition({ toolsByName: payload.toolsByName });
     }
-    return patch;
   }
 
-  private resolveLlmResponsePatch(
-    mode: BrainBody['llmMode'],
-    activeTurn: BrainTurnPayload | null | undefined,
-    text: string,
-  ): Partial<BrainBody> | null {
-    let patch: Partial<BrainBody> | null = null;
-    switch (mode) {
-      case 'turn_plan':
-        if (activeTurn) {
-          patch = this.buildPlanParsedPatch(activeTurn, text);
-        }
-        break;
-      case 'synthesis':
-      case 'reasoning':
-        if (activeTurn) {
-          patch = {
-            llmMode: 'idle',
-            pendingTaskInterpreterParse: {
-              taskId: activeTurn.turnId,
-              rawOutput: text,
-            },
-          };
-        }
-        break;
-      case 'page_summary':
-        patch = this.buildPageSummaryLlmResponsePatch(text);
-        break;
-      default:
-        break;
-    }
-    return patch;
-  }
-
-  private buildTurnNavigationCompletedPatch(
-    completed: NavigationCompletedResult,
-    activeNav: NonNullable<BrainBody['activeNavigationStep']>,
-    activeTurn: BrainTurnPayload,
-  ): Partial<BrainBody> {
-    const summaryData: BrainStepResultSummary = {
-      tool: activeNav.tool,
-      args: activeNav.args,
-      result: completed.data ?? {},
-      summary: completed.summary,
-      isReadAnalysis: isBrainReadOnlyTool(activeNav.tool, this.body?.domainTools),
-      isNavigationAction: true,
-    };
-    return {
-      ...(completed.session ? { navigationSession: completed.session } : {}),
-      ...(activeNav.tool === 'search' ? { awaitingSearchPageLoad: true } : {}),
-      activeNavigationStep: null,
-      lastStepResult: summaryData,
-      pendingTaskPlannerRecordResult: {
-        taskId: activeTurn.turnId,
-        stepId: activeNav.stepId,
-        action: activeNav.tool,
-        ok: true,
-        summary: completed.summary,
-        ...(completed.data ? { data: completed.data } : {}),
-        hasPresentableOutput: summaryData.isReadAnalysis,
-      },
-    };
-  }
-
-  private buildStartVisualCapturePatch(
-    url: string,
-    title: string,
-    tabId: number | null,
-    source: 'page_load' | 'assisted_visual' | 'user_scroll',
-    triggerKind?: string,
-  ): Partial<BrainBody> {
-    const now = Date.now();
-    const callId = `visual_capture_${now}`;
-    return {
-      activeVisualCapture: {
-        callId,
-        url,
-        title: title || url,
-        tabId,
-        source,
-        ...(triggerKind ? { triggerKind } : {}),
-        timestamp: now,
-      },
-      pendingNavigationExecute: {
-        requestId: callId,
-        tool: 'capture_visible',
-        args: { format: 'jpeg', quality: 65 },
-      },
-    };
-  }
-
-  private buildAutoPageSummaryPatch(event: NavigationPageChangedResult): Partial<BrainBody> {
-    const url = (event.url ?? '').trim();
-    const canonicalUrl = url.split('#')[0] ?? url;
-    const isHttp = url.startsWith('http://') || url.startsWith('https://');
-    const isAssisted = event.source === 'assisted' || Boolean(this.body?.awaitingSearchPageLoad);
-    const existingKeys = this.body?.recentAutoSummarizedPageKeys ?? [];
-    const filteredKeys = isAssisted ? existingKeys.filter((k) => k !== canonicalUrl) : existingKeys;
-    const rawLastKey = this.body?.lastAutoSummarizedPageKey ?? null;
-    const lastKey = isAssisted && rawLastKey === canonicalUrl ? null : rawLastKey;
-    const alreadySummarized = filteredKeys.includes(canonicalUrl) || lastKey === canonicalUrl;
-    const resolvedTabId =
-      typeof event.tabId === 'number' ? event.tabId : (event.session?.currentTabId ?? null);
-    const resolvedTitle = (event.title ?? event.session?.currentTitle ?? url).trim();
-    const now = Date.now();
-    const observeDispatch = isHttp
-      ? {
-          pendingStorageDispatch: {
-            event: BRAIN_DOMAIN_CALL_EVENT_MAP['interaction-page'],
-            value: {
-              callId: `observe_${now}`,
-              tool: 'page.observe',
-              name: 'page.observe',
-              args: resolvedTabId !== null ? { tabId: resolvedTabId } : {},
-            },
-          },
-        }
-      : {};
-    const isStaleVisualBusy =
-      (this.body?.llmMode ?? 'idle') === 'page_summary' || Boolean(this.body?.activeVisualCapture);
-    const hasBlockingTurn = Boolean(
-      (this.body?.taskPhase && this.body.taskPhase !== 'idle') ||
-        this.body?.activeNavigationStep ||
-        this.body?.activeStorageCall,
-    );
-    const canCapture = isHttp && !hasBlockingTurn && !alreadySummarized;
-    let patch: Partial<BrainBody> = observeDispatch;
-
-    if (canCapture) {
-      const nextKeys = [...filteredKeys, canonicalUrl].slice(-12);
-      const capturePatch = this.buildStartVisualCapturePatch(
-        url,
-        resolvedTitle,
-        resolvedTabId,
-        'page_load',
-        'load',
+  private handleToolStepCompleted(signal: Signal): void {
+    const payload = signal?.value as ToolDispatcherStepCompleted | undefined;
+    if (payload) {
+      const remainingPersistent = (this.body?.activePersistentStepIds ?? []).filter(
+        (id) => id !== payload.stepId,
       );
-      patch = {
-        ...observeDispatch,
-        ...capturePatch,
-        ...(isStaleVisualBusy
+      const activeTurn = this.body?.activeTurn;
+      const matchesTurn = Boolean(activeTurn && payload.taskId === activeTurn.turnId);
+      const hasPresentableOutput = payload.readOnly || !payload.ok;
+      const summaryData: BrainStepResultSummary = {
+        tool: payload.tool,
+        args: payload.args,
+        result: payload.data,
+        summary: payload.summary,
+        isReadAnalysis: hasPresentableOutput,
+        isNavigationAction: payload.isNavigationAction,
+        triggersVisualCapture: payload.triggersVisualCapture,
+      };
+      this.updateDisposition({
+        activePersistentStepIds: remainingPersistent,
+        ...(payload.session ? { navigationSession: payload.session } : {}),
+        ...(payload.triggersAssistedPageLoad
+          ? { pendingPageObserverSync: { awaitingSearchPageLoad: true } }
+          : {}),
+        ...(matchesTurn && activeTurn
           ? {
-              llmMode: 'idle' as const,
-              pendingPageSummaryMeta: null,
-              pendingLlmCancel: { reason: 'superseded_by_page_changed', timestamp: now },
+              lastStepResult: summaryData,
+              pendingTaskPlannerCommand: {
+                signal: TaskPlannerSignalType.RECORD_RESULT,
+                payload: {
+                  taskId: activeTurn.turnId,
+                  stepId: payload.stepId,
+                  action: payload.tool,
+                  ok: payload.ok,
+                  summary: payload.summary,
+                  data: payload.data,
+                  hasPresentableOutput,
+                },
+              },
             }
           : {}),
-        awaitingSearchPageLoad: false,
-        lastAutoSummarizedPageKey: canonicalUrl,
-        recentAutoSummarizedPageKeys: nextKeys,
-      };
-    } else if (isAssisted) {
-      patch = {
-        ...observeDispatch,
-        awaitingSearchPageLoad: false,
-        lastAutoSummarizedPageKey: lastKey,
-        recentAutoSummarizedPageKeys: filteredKeys,
-      };
-    }
-
-    return patch;
-  }
-
-  private resolveVisualSummaryGoal(
-    source: 'page_load' | 'assisted_visual' | 'user_scroll',
-  ): string {
-    let goal = BRAIN_PAGE_SUMMARY_GOAL;
-    switch (source) {
-      case 'assisted_visual':
-        goal = BRAIN_ASSISTED_ACTION_SUMMARY_GOAL;
-        break;
-      case 'user_scroll':
-        goal = BRAIN_USER_SCROLL_SUMMARY_GOAL;
-        break;
-      default:
-        goal = BRAIN_PAGE_SUMMARY_GOAL;
-        break;
-    }
-    return goal;
-  }
-
-  private buildVisualCaptureCompletedPatch(
-    completed: NavigationCompletedResult,
-    activeCapture: NonNullable<BrainBody['activeVisualCapture']>,
-  ): Partial<BrainBody> {
-    const rawImage = completed.data?.imageDataUrl;
-    const imageDataUrl = typeof rawImage === 'string' && rawImage.length > 0 ? rawImage : '';
-    let patch: Partial<BrainBody> = { activeVisualCapture: null };
-    if (imageDataUrl) {
-      const lang = this.body?.language || BRAIN_DEFAULT_LANGUAGE;
-      const now = Date.now();
-      const resolvedUrl =
-        (typeof completed.data?.url === 'string' && completed.data.url.trim()) ||
-        activeCapture.url ||
-        this.body?.navigationSession?.currentUrl ||
-        '';
-      const resolvedTitle =
-        (typeof completed.data?.title === 'string' && completed.data.title.trim()) ||
-        activeCapture.title ||
-        this.body?.navigationSession?.currentTitle ||
-        resolvedUrl;
-      const priorPageContext = this.resolveMatchingPageContext(resolvedUrl);
-      const goal = this.resolveVisualSummaryGoal(activeCapture.source);
-      const summaryLine = `Captured active viewport (${activeCapture.triggerKind ?? activeCapture.source}) on ${resolvedTitle}`;
-      const prompt = buildBrainSynthesisPrompt({
-        goal,
-        combinedSummary: summaryLine,
-        navigationSession: this.body?.navigationSession ?? null,
-        results: [
-          {
-            stepId: activeCapture.callId,
-            action: 'capture_visible',
-            ok: true,
-            summary: summaryLine,
-            data: {
-              url: resolvedUrl,
-              title: resolvedTitle,
-              source: activeCapture.source,
-              ...(activeCapture.triggerKind ? { triggerKind: activeCapture.triggerKind } : {}),
-            },
-            hasPresentableOutput: true,
-          },
-        ],
-        ...(this.body?.lastRequirements ? { requirements: this.body.lastRequirements } : {}),
-        ...(priorPageContext ? { priorPageContext } : {}),
       });
-      const systemInstruction = buildBrainSynthesisSystemInstruction(lang);
-      patch = {
-        activeVisualCapture: null,
-        lastVisualCaptureTimestamp: now,
+    }
+  }
+
+  private handleToolVisualCaptured(signal: Signal): void {
+    const payload = signal?.value as ToolDispatcherVisualCaptured | undefined;
+    if (payload) {
+      this.updateDisposition({
+        pendingPageObserverCommand: {
+          signal: PageObserverSignalType.VISUAL_CAPTURED,
+          payload: payload as unknown as Record<string, unknown>,
+        },
+      });
+    }
+  }
+
+  private handleToolVisualCaptureFailed(signal: Signal): void {
+    const payload = signal?.value as ToolDispatcherVisualCaptureFailed | undefined;
+    if (payload) {
+      this.updateDisposition({
+        pendingPageObserverCommand: {
+          signal: PageObserverSignalType.VISUAL_CAPTURE_FAILED,
+          payload: payload as unknown as Record<string, unknown>,
+        },
+      });
+    }
+  }
+
+  private handleToolPageTextRead(signal: Signal): void {
+    const payload = signal?.value as ToolDispatcherPageTextRead | undefined;
+    if (payload) {
+      this.updateDisposition({
+        pendingPageObserverCommand: {
+          signal: PageObserverSignalType.PAGE_TEXT_READ,
+          payload: payload as unknown as Record<string, unknown>,
+        },
+      });
+    }
+  }
+
+  private handleToolPageChanged(signal: Signal): void {
+    const event = signal?.value as NavigationPageChangedResult | undefined;
+    if (event) {
+      const isSuspended = Boolean(this.body?.isSuspended);
+      this.updateDisposition({
+        ...(event.session ? { navigationSession: event.session } : {}),
+        ...(isSuspended ? {} : { pendingPageChangedResult: event }),
+        pendingPageObserverCommand: {
+          signal: PageObserverSignalType.PAGE_CHANGED,
+          payload: { event, isTurnBusy: this.isBusy() },
+        },
+      });
+    }
+  }
+
+  private handleToolSessionUpdated(signal: Signal): void {
+    const updated = signal?.value as NavigationSessionUpdatedResult | undefined;
+    if (updated?.session) {
+      this.updateDisposition({
+        navigationSession: updated.session,
+        pendingSessionUpdatedResult: updated,
+        pendingPageObserverSync: { navigationSession: updated.session },
+      });
+    }
+  }
+
+  private handleToolPageEvent(signal: Signal): void {
+    const event = signal?.value as Record<string, unknown> | undefined;
+    if (event) {
+      this.updateDisposition({
+        pendingPageObserverCommand: {
+          signal: PageObserverSignalType.PAGE_EVENT,
+          payload: { event, isTurnBusy: this.isBusy() },
+        },
+      });
+    }
+  }
+
+  private handleToolConfirmationResponse(signal: Signal): void {
+    const payload = signal?.value as ToolDispatcherConfirmationResponse | undefined;
+    if (payload) {
+      const cmd: BrainSignalCommand = payload.approved
+        ? {
+            signal: TaskPlannerSignalType.CONFIRM,
+            payload: { taskId: payload.taskId, confirmationId: payload.confirmationId },
+          }
+        : {
+            signal: TaskPlannerSignalType.REJECT,
+            payload: {
+              taskId: payload.taskId,
+              confirmationId: payload.confirmationId,
+              reason: payload.reason ?? 'rejected_by_user',
+            },
+          };
+      this.updateDisposition({ pendingTaskPlannerCommand: cmd });
+    }
+  }
+
+  private handleToolFailed(signal: Signal): void {
+    const failed = signal?.value as ToolDispatcherFailed | undefined;
+    if (failed) {
+      this.updateDisposition({
+        pendingFailedResult: {
+          requestId: failed.requestId,
+          tool: failed.tool,
+          operation: failed.operation,
+          message: failed.message,
+          timestamp: failed.timestamp,
+        },
+      });
+    }
+  }
+
+  private handlePageObserverObserveNeeded(signal: Signal): void {
+    const payload = signal?.value as PageObserverObserveNeeded | undefined;
+    if (payload) {
+      this.updateDisposition({
+        pendingToolCommand: {
+          signal: ToolDispatcherSignalType.OBSERVE_PAGE,
+          payload: {
+            ...(payload.tabId !== undefined ? { tabId: payload.tabId } : {}),
+            timestamp: payload.timestamp,
+          },
+        },
+      });
+    }
+  }
+
+  private handlePageObserverCaptureNeeded(signal: Signal): void {
+    const payload = signal?.value as PageObserverCaptureNeeded | undefined;
+    if (payload) {
+      this.updateDisposition({
+        pendingToolCommand: {
+          signal: ToolDispatcherSignalType.CAPTURE_VISIBLE,
+          payload: { callId: payload.callId },
+        },
+      });
+    }
+  }
+
+  private handlePageObserverReadTextNeeded(signal: Signal): void {
+    const payload = signal?.value as PageObserverReadTextNeeded | undefined;
+    if (payload) {
+      this.updateDisposition({
+        pendingToolCommand: {
+          signal: ToolDispatcherSignalType.READ_PAGE_TEXT,
+          payload: {
+            callId: payload.callId,
+            ...(payload.tabId !== undefined ? { tabId: payload.tabId } : {}),
+          },
+        },
+      });
+    }
+  }
+
+  private handlePageObserverInferNeeded(signal: Signal): void {
+    const payload = signal?.value as PageObserverInferNeeded | undefined;
+    if (payload) {
+      this.updateDisposition({
         llmMode: 'page_summary',
-        pendingPageSummaryMeta: {
-          callId: activeCapture.callId,
-          url: resolvedUrl,
-          title: resolvedTitle,
-          tool: 'capture_visible',
-          source: activeCapture.source,
-          timestamp: now,
+        activePageObserverInferCallId: payload.callId,
+        pendingLlmCommand: {
+          signal: LlmSignalType.INFER,
+          payload: {
+            prompt: payload.prompt,
+            intent: LlmIntent.CONVERSATIONAL,
+            systemInstruction: payload.systemInstruction,
+            language: payload.language,
+            responseConstraint: BRAIN_ANALYSIS_RESPONSE_JSON_SCHEMA,
+            ...(payload.imageDataUrl ? { imageDataUrl: payload.imageDataUrl } : {}),
+            useFreshClone: true,
+            omitResponseConstraintInput: true,
+          },
         },
-        pendingLlmInfer: {
-          prompt,
-          intent: LlmIntent.CONVERSATIONAL,
-          systemInstruction,
-          language: lang,
-          responseConstraint: BRAIN_ANALYSIS_RESPONSE_JSON_SCHEMA,
-          imageDataUrl,
-          useFreshClone: true,
-          omitResponseConstraintInput: true,
-        },
-      };
-    } else {
-      patch = this.buildVisualCaptureFailedPatch(activeCapture);
+      });
     }
-    return patch;
   }
 
-  private buildVisualCaptureFailedPatch(
-    activeCapture: NonNullable<BrainBody['activeVisualCapture']>,
-  ): Partial<BrainBody> {
-    const canonicalUrl = activeCapture.url.trim().split('#')[0] ?? activeCapture.url.trim();
-    const shouldRollback = activeCapture.source === 'page_load' && Boolean(canonicalUrl);
-    const filteredRecent = shouldRollback
-      ? (this.body?.recentAutoSummarizedPageKeys ?? []).filter((key) => key !== canonicalUrl)
-      : (this.body?.recentAutoSummarizedPageKeys ?? []);
-    const lastKey =
-      shouldRollback && this.body?.lastAutoSummarizedPageKey === canonicalUrl
-        ? null
-        : (this.body?.lastAutoSummarizedPageKey ?? null);
-    return {
-      activeVisualCapture: null,
-      recentAutoSummarizedPageKeys: filteredRecent,
-      lastAutoSummarizedPageKey: lastKey,
-    };
-  }
-
-  private resolveMatchingPageContext(url?: string | null): BrainPageContext | null {
-    const ctx = this.body?.lastPageContext ?? null;
-    const targetCanonical = (url ?? '').trim().split('#')[0] ?? '';
-    const storedCanonical = (ctx?.url ?? '').trim().split('#')[0] ?? '';
-    const matches = Boolean(ctx && targetCanonical && storedCanonical === targetCanonical);
-    return matches ? ctx : null;
-  }
-
-  private mergePageContext(url: string, title: string, newFacts: string): BrainPageContext {
-    const cleanFacts = newFacts.trim();
-    const existing = this.resolveMatchingPageContext(url);
-    let mergedFacts = cleanFacts;
-    if (existing?.facts && cleanFacts && !existing.facts.includes(cleanFacts)) {
-      mergedFacts = `${existing.facts}\n${cleanFacts}`;
-    }
-    const boundedFacts =
-      mergedFacts.length > BRAIN_MAX_PAGE_CONTEXT_CHARS
-        ? mergedFacts.slice(-BRAIN_MAX_PAGE_CONTEXT_CHARS)
-        : mergedFacts;
-    return {
-      url,
-      title: title || existing?.title || url,
-      facts: boundedFacts,
-      updatedAt: Date.now(),
-    };
-  }
-
-  private buildPageEventCapturePatch(rawValue: unknown): Partial<BrainBody> | null {
-    const parsed = interactionPageEventSchema.safeParse(rawValue);
-    const event = parsed.success ? parsed.data : null;
-    const lastTs = this.body?.lastVisualCaptureTimestamp ?? 0;
-    const cooldownElapsed = Boolean(
-      event && event.timestamp - lastTs >= BRAIN_VISUAL_CAPTURE_COOLDOWN_MS,
-    );
-    const isIdle =
-      !this.isBusy() &&
-      !this.body?.activeVisualCapture &&
-      (this.body?.llmMode ?? 'idle') === 'idle';
-    const isEligible = Boolean(!this.body?.isSuspended && isIdle && event && cooldownElapsed);
-    let patch: Partial<BrainBody> | null = null;
-    if (isEligible && event) {
-      const visualSource =
-        event.source === 'assisted'
-          ? 'assisted_visual'
-          : event.kind === 'scroll'
-            ? 'user_scroll'
-            : 'page_load';
-      const resolvedTitle =
-        event.title || this.body?.navigationSession?.currentTitle || event.url;
-      patch = this.buildStartVisualCapturePatch(
-        event.url,
-        resolvedTitle,
-        this.body?.navigationSession?.currentTabId ?? null,
-        visualSource,
-        event.kind,
-      );
-    }
-    return patch;
-  }
-
-  private buildViewportStateWithElements(
-    url: string,
-    elements: Array<{ label: string; kind: string; x: number; y: number }>,
-    now: number,
-  ): NavigationViewportState {
-    const prev = this.body?.navigationSession?.viewportState;
-    const viewport = prev?.viewport ?? { width: 0, height: 0 };
-    const enriched = elements.map((el) => ({
-      ...el,
-      ...(viewport.width > 0 ? { px: Math.round((el.x / 1000) * viewport.width) } : {}),
-      ...(viewport.height > 0 ? { py: Math.round((el.y / 1000) * viewport.height) } : {}),
-    }));
-    return {
-      url,
-      tabId: this.body?.navigationSession?.currentTabId ?? prev?.tabId ?? null,
-      viewport,
-      scrollX: prev?.scrollX ?? 0,
-      scrollY: prev?.scrollY ?? 0,
-      maxScrollX: prev?.maxScrollX ?? 0,
-      maxScrollY: prev?.maxScrollY ?? 0,
-      elements: enriched,
-      updatedAt: now,
-    };
-  }
-
-  private buildPageSummaryLlmResponsePatch(rawText: string): Partial<BrainBody> {
-    const meta = this.body?.pendingPageSummaryMeta;
-    const parsed = parseBrainAnalysisResponse(rawText);
-    const summaryText = parsed.facts || parsed.spoken;
-    let patch: Partial<BrainBody> = {
-      llmMode: 'idle',
-      pendingPageSummaryMeta: null,
-    };
-    if (meta && summaryText) {
-      const now = Date.now();
-      const updatedDialogs = this.appendAssistantDialog(parsed.spoken);
-      const updatedContext = this.mergePageContext(meta.url, meta.title, summaryText);
-      const nextViewportState = this.buildViewportStateWithElements(meta.url, parsed.elements, now);
-      const nextSession = this.body?.navigationSession
-        ? { ...this.body.navigationSession, viewportState: nextViewportState, updatedAt: now }
-        : null;
-      const resultArgs =
-        meta.source === 'user_scroll' ? { url: meta.url, source: 'user' } : { url: meta.url };
-      const visualSource = meta.source ?? 'page_load';
-      const autoFilterPatch = this.buildAutoFilterTriggerPatch(meta, nextViewportState, now);
-      patch = {
+  private handlePageObserverInferCancel(signal: Signal): void {
+    const payload = signal?.value as PageObserverInferCancel | undefined;
+    if (payload && this.body?.llmMode === 'page_summary') {
+      this.updateDisposition({
         llmMode: 'idle',
-        pendingPageSummaryMeta: null,
-        lastPageContext: updatedContext,
-        ...(nextSession ? { navigationSession: nextSession } : {}),
-        pendingNavigationSetSession: { viewportState: nextViewportState },
-        pendingEmbeddingsIndex: {
-          url: meta.url,
-          title: meta.title,
-          facts: updatedContext.facts,
-          tabId: this.body?.navigationSession?.currentTabId ?? null,
-          timestamp: now,
+        activePageObserverInferCallId: null,
+        pendingLlmCommand: {
+          signal: LlmSignalType.CANCEL,
+          payload: { reason: payload.reason, timestamp: payload.timestamp },
         },
-        recentDialogs: updatedDialogs,
+      });
+    }
+  }
+
+  private handlePageObserverSettled(signal: Signal): void {
+    const payload = signal?.value as PageObserverSettled | undefined;
+    if (payload) {
+      const autoFilterPatch = this.buildAutoFilterTriggerPatch(
+        payload.url,
+        payload.visualSource,
+        payload.elements.length,
+        payload.timestamp,
+      );
+      const startsAutoFilter = Boolean(autoFilterPatch.activeTurn);
+      const queuedPatch = !startsAutoFilter ? this.buildDrainQueuedTurnPatch() : {};
+      const shouldUpdateSession = payload.elements.length > 0;
+      const resultArgs =
+        payload.visualSource === 'user_scroll'
+          ? { url: payload.url, source: 'user' }
+          : { url: payload.url };
+      this.updateDisposition({
+        lastPageContext: payload.pageContext,
+        ...(shouldUpdateSession
+          ? {
+              pendingToolCommand: {
+                signal: ToolDispatcherSignalType.SET_SESSION,
+                payload: {
+                  mergeVisualElements: {
+                    url: payload.url,
+                    elements: payload.elements,
+                    updatedAt: payload.timestamp,
+                  },
+                },
+              },
+            }
+          : {}),
         pendingCompletedResult: {
-          requestId: meta.callId,
+          requestId: payload.callId,
           purpose: BRAIN_PAGE_LOAD_SUMMARY_PURPOSE,
-          tool: meta.tool ?? 'capture_visible',
+          tool: payload.tool,
           args: resultArgs,
-          result: { title: meta.title, url: meta.url, elements: nextViewportState.elements },
-          summary: summaryText,
-          ...(parsed.spoken ? { spokenSummary: parsed.spoken } : {}),
+          result: { title: payload.title, url: payload.url, elements: payload.elements },
+          summary: payload.facts,
           isReadAnalysis: true,
-          visualSource,
+          visualSource: payload.visualSource,
           isNavigationAction: false,
-          timestamp: now,
+          timestamp: payload.timestamp,
         },
         ...autoFilterPatch,
-      };
+        ...queuedPatch,
+      });
     }
-    return patch;
   }
 
-  private buildStorageStepSettledPatch(
-    activeTurn: BrainTurnPayload,
-    activeCall: BrainToolCallDispatch,
-    outcome: { ok: boolean; summary: string; data: Record<string, unknown> },
-  ): Partial<BrainBody> {
-    const remainingQueue = [...(this.body?.pendingStorageQueue ?? [])];
-    const nextCall = remainingQueue.shift() ?? null;
-    const isReadOnly = isBrainReadOnlyTool(activeCall.tool, this.body?.domainTools);
-    const hasPresentableOutput = isReadOnly || !outcome.ok;
-    const summaryData: BrainStepResultSummary = {
-      tool: activeCall.tool,
-      args: activeCall.args,
-      result: outcome.data,
-      summary: outcome.summary,
-      isReadAnalysis: hasPresentableOutput,
-      isNavigationAction: false,
-    };
+  private handlePageObserverIdle(_signal: Signal): void {
+    const queuedPatch = this.buildDrainQueuedTurnPatch();
+    if (Object.keys(queuedPatch).length > 0) {
+      this.updateDisposition(queuedPatch);
+    }
+  }
+
+  private handlePageObserverPagesRecalled(signal: Signal): void {
+    const payload = signal?.value as PageObserverPagesRecalled | undefined;
+    const activeTurn = this.body?.activeTurn;
+    const matchesTurn = Boolean(
+      payload &&
+        activeTurn &&
+        this.body?.taskPhase === 'hydrating_context' &&
+        payload.requestId === activeTurn.turnId,
+    );
+    if (matchesTurn && activeTurn && payload) {
+      const analyzePayload = this.buildTaskContextAnalyzePayload(activeTurn);
+      this.updateDisposition({
+        matchedVisitedPages: payload.hits,
+        pendingTaskContextCommand: {
+          signal: TaskContextSignalType.ANALYZE,
+          payload: analyzePayload,
+        },
+      });
+    }
+  }
+
+  private hasValidActionHash(hash?: string | null, expiresAt?: number | null): boolean {
+    const now = Date.now();
+    const hasToken = typeof hash === 'string' && hash.trim().length > 0;
+    const notExpired =
+      typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt > now;
+    return hasToken && notExpired;
+  }
+
+  private buildMemorySyncedPatch(payload: BrainMemorySyncedPayload): Partial<BrainBody> {
+    const sections = [
+      payload.tier2Formatted ? `[TIER2_LEARNINGS]\n${payload.tier2Formatted}` : '',
+      payload.tier3Formatted ? `[TIER3_CONTEXT]\n${payload.tier3Formatted}` : '',
+    ].filter((section) => section.length > 0);
     return {
-      activeStorageCall: nextCall,
-      pendingStorageQueue: remainingQueue,
-      lastStepResult: summaryData,
-      ...(nextCall
-        ? {
-            pendingStorageDispatch: {
-              event: nextCall.event,
-              value: {
-                callId: nextCall.callId,
-                tool: nextCall.tool,
-                name: nextCall.tool,
-                args: nextCall.args,
-              },
-            },
-          }
-        : {}),
-      pendingTaskPlannerRecordResult: {
-        taskId: activeTurn.turnId,
-        stepId: activeCall.stepId,
-        action: activeCall.tool,
-        ok: outcome.ok,
-        summary: outcome.summary,
-        data: outcome.data,
-        hasPresentableOutput,
-      },
+      learnedMemories: sections.join('\n').slice(0, 1200),
+      recalledMemoryIds: payload.recalledIds ?? [],
     };
   }
 
-  private buildIncomingTurnPatch(turn: BrainTurnPayload): Partial<BrainBody> {
+  private buildIncomingTurnPatch(
+    turn: BrainTurnPayload,
+    wasSuspended: boolean,
+  ): Partial<BrainBody> {
     const lang = turn.language?.trim() || this.body?.language || BRAIN_DEFAULT_LANGUAGE;
     const updatedDialogs = this.mergeTurnDialogs(turn);
     const busy = this.isBusy();
     const queue = [...(this.body?.pendingTurnQueue ?? [])];
-    const hasTools = flattenBrainDomainTools(this.body?.domainTools).length > 0;
+    const hasTools = Object.keys(this.body?.toolsByName ?? {}).length > 0;
     let executionPatch: Partial<BrainBody>;
-
     if (busy) {
       const nextQueue =
         queue.length >= MAX_BRAIN_TURN_QUEUE
@@ -1724,38 +1182,27 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       executionPatch = {
         ...this.buildStartContextPatch(turn),
         ...(!hasTools
-          ? { pendingToolsFetch: { events: [...BRAIN_DOMAIN_TOOL_EVENTS], timestamp: Date.now() } }
+          ? {
+              pendingToolCommand: {
+                signal: ToolDispatcherSignalType.REFRESH_TOOLS,
+                payload: { timestamp: Date.now() },
+              },
+            }
           : {}),
       };
     }
-
+    const syncPayload: PageObserverSyncPayload = {
+      ...(wasSuspended ? { isSuspended: false } : {}),
+      ...(turn.requirements ? { requirements: turn.requirements } : {}),
+      language: lang,
+    };
     return {
+      ...(wasSuspended ? { isSuspended: false } : {}),
       language: lang,
       ...(turn.requirements ? { lastRequirements: turn.requirements } : {}),
       recentDialogs: updatedDialogs,
+      pendingPageObserverSync: syncPayload,
       ...executionPatch,
-    };
-  }
-
-  private buildTaskContextAnalyzePayload(turn: BrainTurnPayload): TaskContextAnalyzePayload {
-    const now = Date.now();
-    return {
-      taskId: turn.turnId,
-      goal: turn.userMessage,
-      slots: [
-        {
-          key: 'domainTools',
-          value: this.body?.domainTools ?? {},
-          updatedAt: now,
-          required: false,
-        },
-        {
-          key: 'navigationSession',
-          value: this.body?.navigationSession ?? null,
-          updatedAt: now,
-          required: false,
-        },
-      ],
     };
   }
 
@@ -1772,23 +1219,63 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       activeTurn: turn,
       activeActionHash: turn.actionHash ?? null,
       activeActionHashExpiresAt: turn.actionHashExpiresAt ?? null,
-      activeNavigationStep: null,
-      activeStorageCall: null,
-      pendingStorageQueue: [],
+      activePersistentStepIds: [],
       lastStepResult: null,
-      activeVisualCapture: null,
-      pendingPageSummaryMeta: null,
-      pendingTaskPlannerRecordResult: null,
       ...(shouldSearchMemory
         ? {
-            pendingEmbeddingsEmbed: {
-              requestId: turn.turnId,
-              text: query,
-              role: 'query' as const,
+            pendingPageObserverCommand: {
+              signal: PageObserverSignalType.RECALL_PAGES,
+              payload: { requestId: turn.turnId, query },
             },
           }
-        : { pendingTaskContextAnalyze: analyzePayload }),
+        : {
+            pendingTaskContextCommand: {
+              signal: TaskContextSignalType.ANALYZE,
+              payload: analyzePayload ?? {},
+            },
+          }),
     };
+  }
+
+  private buildTaskContextAnalyzePayload(turn: BrainTurnPayload): Record<string, unknown> {
+    const now = Date.now();
+    return {
+      taskId: turn.turnId,
+      goal: turn.userMessage,
+      slots: [
+        { key: 'toolsByName', value: this.body?.toolsByName ?? {}, updatedAt: now, required: false },
+        {
+          key: 'navigationSession',
+          value: this.body?.navigationSession ?? null,
+          updatedAt: now,
+          required: false,
+        },
+      ],
+    };
+  }
+
+  private resolveToolsForLlm(
+    includePageTools: boolean,
+    allowedDomains?: readonly string[],
+  ): Array<{ name: string; description: string; inputSchema: Record<string, unknown> }> {
+    const discovered = Object.values(this.body?.toolsByName ?? {})
+      .filter(
+        (tool) =>
+          (includePageTools || tool.domain !== 'interaction-page') &&
+          (!allowedDomains || (tool.domain !== undefined && allowedDomains.includes(tool.domain))),
+      )
+      .sort((a, b) => (a.priority ?? 100) - (b.priority ?? 100))
+      .map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+      }));
+    const noopTool = {
+      name: BRAIN_NOOP_TOOL_NAME,
+      description: BRAIN_NOOP_TOOL_DESC,
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    };
+    return [...discovered, noopTool];
   }
 
   private buildStartPlanPatch(
@@ -1799,14 +1286,16 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     const lang = turn.language?.trim() || this.body?.language || BRAIN_DEFAULT_LANGUAGE;
     const currentUrl = this.body?.navigationSession?.currentUrl ?? '';
     const hasHttpPage = Boolean(currentUrl && /^https?:\/\//i.test(currentUrl));
-    const hasValidHash = hasValidBrainActionHash(
+    const hasValidHash = this.hasValidActionHash(
       this.body?.activeActionHash,
       this.body?.activeActionHashExpiresAt,
     );
-    const tools = hasValidHash
-      ? resolveBrainToolsForLlm(this.body?.domainTools, hasHttpPage)
-      : [];
-    const systemInstruction = buildBrainPlanSystemInstruction(tools, lang);
+    const isAutoFilterTurn = turn.turnId.startsWith(BRAIN_AUTO_FILTER_TURN_PREFIX);
+    const allowedDomains = isAutoFilterTurn ? (['interaction-page'] as const) : undefined;
+    const tools = hasValidHash ? this.resolveToolsForLlm(hasHttpPage, allowedDomains) : [];
+    const toolNames = tools.map((tool) => tool.name).join(', ');
+    const rulesText = JSON.stringify(BRAIN_PLAN_RULES, null, 2);
+    const systemInstruction = [`sessionLanguage: ${lang}`, rulesText, `AuthorizedTOOLS: [${toolNames}]`].join('\n\n');
     const promptPriorResults = priorStepResults.map((item) => ({
       action: item.action,
       ok: item.ok,
@@ -1814,12 +1303,9 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       ...(item.data ? { data: item.data } : {}),
     }));
     const activePageContext = this.resolveMatchingPageContext(currentUrl);
-    const prompt = buildBrainPlanPrompt({
+    const prompt = this.buildPlanPrompt({
       turn,
-      navigationSession: this.body?.navigationSession,
       activePageContext,
-      matchedVisitedPages: this.body?.matchedVisitedPages,
-      recentDialogs: this.body?.recentDialogs,
       priorStepResults: promptPriorResults,
     });
     return {
@@ -1827,16 +1313,270 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       taskPhase: 'planning',
       planRound,
       priorStepResults,
-      pendingLlmInfer: {
-        prompt,
-        intent: LlmIntent.TOOLING,
-        systemInstruction,
-        language: lang,
-        tools,
-        useFreshClone: true,
-        omitResponseConstraintInput: true,
+      pendingLlmCommand: {
+        signal: LlmSignalType.INFER,
+        payload: {
+          prompt,
+          intent: LlmIntent.TOOLING,
+          systemInstruction,
+          language: lang,
+          tools,
+          useFreshClone: true,
+          omitResponseConstraintInput: true,
+        },
       },
     };
+  }
+
+  private buildPlanPrompt(params: {
+    turn: BrainTurnPayload;
+    activePageContext: PageObserverContext | null;
+    priorStepResults: Array<Record<string, unknown>>;
+  }): string {
+    const visited = this.body?.matchedVisitedPages ?? [];
+    const dialogs = this.body?.recentDialogs ?? [];
+    const requestObj = {
+      userMessage: params.turn.userMessage,
+      ...(params.turn.assistantSpeech ? { assistantSpeech: params.turn.assistantSpeech } : {}),
+      ...(params.turn.previousAssistantQuestion
+        ? { previousAssistantQuestion: params.turn.previousAssistantQuestion }
+        : {}),
+      ...(params.turn.activePageTitle ? { activePageTitle: params.turn.activePageTitle } : {}),
+      ...(params.turn.requirements ? { requirements: params.turn.requirements } : {}),
+      ...(params.turn.planningDirective
+        ? { planningDirective: params.turn.planningDirective }
+        : {}),
+      ...(this.body?.navigationSession ? { navigationSession: this.body.navigationSession } : {}),
+      ...(params.activePageContext ? { activePageContext: params.activePageContext } : {}),
+      ...(visited.length > 0 ? { matchedVisitedPages: visited.slice(0, 5) } : {}),
+      ...(this.body?.learnedMemories ? { learnedMemories: this.body.learnedMemories } : {}),
+      ...(dialogs.length > 0 ? { recentDialogs: dialogs.slice(-6) } : {}),
+      ...(params.priorStepResults.length > 0 ? { priorStepResults: params.priorStepResults } : {}),
+    };
+    const serialized = JSON.stringify(requestObj, null, 2);
+    return `[BRAIN_REQUEST]\n${serialized}`;
+  }
+
+  private resolveLlmResponsePatch(
+    mode: BrainBody['llmMode'],
+    activeTurn: BrainTurnPayload | null | undefined,
+    text: string,
+  ): Partial<BrainBody> | null {
+    const phase = this.body?.taskPhase;
+    const isRecoveredPlan =
+      mode === 'idle' &&
+      Boolean(activeTurn) &&
+      (phase === 'planning' || phase === 'hydrating_context');
+    const effectiveMode = isRecoveredPlan ? 'turn_plan' : mode;
+    let patch: Partial<BrainBody> | null = null;
+    switch (effectiveMode) {
+      case 'turn_plan':
+        if (activeTurn) {
+          patch = this.buildPlanParsedPatch(activeTurn, text);
+        }
+        break;
+      case 'synthesis':
+      case 'reasoning':
+        if (activeTurn) {
+          patch = {
+            llmMode: 'idle',
+            pendingTaskInterpreterCommand: {
+              signal: TaskInterpreterSignalType.PARSE,
+              payload: { taskId: activeTurn.turnId, rawOutput: text },
+            },
+          };
+        }
+        break;
+      case 'page_summary': {
+        const callId = this.body?.activePageObserverInferCallId ?? null;
+        if (callId && text) {
+          patch = {
+            llmMode: 'idle',
+            pendingTaskInterpreterCommand: {
+              signal: TaskInterpreterSignalType.PARSE,
+              payload: { taskId: callId, rawOutput: text },
+            },
+          };
+        } else if (callId) {
+          patch = {
+            llmMode: 'idle',
+            activePageObserverInferCallId: null,
+            pendingPageObserverCommand: {
+              signal: PageObserverSignalType.INFER_FAILED,
+              payload: { callId },
+            },
+          };
+        }
+        break;
+      }
+      default:
+        break;
+    }
+    return patch;
+  }
+
+  private buildPlanParsedPatch(turn: BrainTurnPayload, rawText: string): Partial<BrainBody> {
+    let patch: Partial<BrainBody>;
+    if (rawText.trim().length === 0) {
+      const nextPatch = this.buildIdleOrNextTurnPatch();
+      patch = {
+        ...nextPatch,
+        pendingFailedResult: {
+          requestId: turn.turnId,
+          operation: 'plan_turn',
+          message: 'Empty planner response without tool call.',
+          timestamp: Date.now(),
+        },
+      };
+    } else {
+      patch = this.buildNonEmptyPlanPatch(turn, rawText);
+    }
+    return patch;
+  }
+
+  private tryParseJson(rawText: string): unknown {
+    let parsed: unknown = null;
+    if (rawText) {
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        parsed = null;
+      }
+    }
+    const start = parsed === null ? rawText.indexOf('{') : -1;
+    const end = parsed === null ? rawText.lastIndexOf('}') : -1;
+    if (parsed === null && start >= 0 && end > start) {
+      try {
+        const slice = rawText.slice(start, end + 1);
+        parsed = JSON.parse(slice);
+      } catch {
+        parsed = null;
+      }
+    }
+    return parsed;
+  }
+
+  private parsePlannedActions(rawText: string): BrainAction[] {
+    const toolsByName = this.body?.toolsByName ?? {};
+    const parsed = this.tryParseJson(rawText.trim());
+    const validated = brainPlannedActionsResponseSchema.safeParse(parsed);
+    const candidates = validated.success
+      ? 'actions' in validated.data
+        ? validated.data.actions
+        : [validated.data]
+      : [];
+    const actions: BrainAction[] = [];
+    const seenIdempotent = new Set<string>();
+    for (const candidate of candidates) {
+      if (actions.length >= BRAIN_MAX_FLOW_STEPS) {
+        break;
+      }
+      const toolName = candidate.tool.trim();
+      const desc = Object.prototype.hasOwnProperty.call(toolsByName, toolName)
+        ? toolsByName[toolName]
+        : undefined;
+      const isAuthorized = Boolean(desc && toolName !== BRAIN_NOOP_TOOL_NAME);
+      const isIdempotent = Boolean(desc?.dedupeInPlan);
+      const dedupeKey = `${toolName}|${JSON.stringify(candidate.args)}`;
+      const isDuplicate = isIdempotent && seenIdempotent.has(dedupeKey);
+      if (isIdempotent && isAuthorized && !isDuplicate) {
+        seenIdempotent.add(dedupeKey);
+      }
+      if (isAuthorized && !isDuplicate) {
+        actions.push({ tool: toolName, args: candidate.args });
+      }
+    }
+    return actions;
+  }
+
+  private mapActionToTaskStep(
+    action: BrainAction,
+    index: number,
+    taskId: string,
+    previousActionTool: string | undefined,
+    planRound: number,
+  ): TaskStep {
+    const toolsByName = this.body?.toolsByName ?? {};
+    const tool = action.tool.trim();
+    const desc = toolsByName[tool];
+    const prevDesc = previousActionTool ? toolsByName[previousActionTool] : undefined;
+    const cleanArgs: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(action.args ?? {})) {
+      if (key !== 'delayMs' && value !== undefined && value !== null) {
+        cleanArgs[key] = value;
+      }
+    }
+    const rawDelayMs = action.args?.delayMs;
+    const isValidDelay =
+      typeof rawDelayMs === 'number' && Number.isFinite(rawDelayMs) && rawDelayMs > 0;
+    const explicitDelayMs = isValidDelay
+      ? Math.min(Math.round(rawDelayMs), TASK_PLANNER_MAX_STEP_DELAY_MS)
+      : 0;
+    const isSequentialVisual = Boolean(
+      index > 0 && desc?.visualPaced && prevDesc?.visualPaced,
+    );
+    const resolvedDelayMs =
+      explicitDelayMs > 0
+        ? explicitDelayMs
+        : isSequentialVisual
+          ? BRAIN_SEQUENTIAL_VISUAL_STEP_DELAY_MS
+          : undefined;
+    const confirmArg = desc?.requiresConfirmationArg;
+    const requiresArgConfirm = Boolean(confirmArg && cleanArgs[confirmArg] === true);
+    const requiresConfirmation = Boolean(desc?.requiresConfirmation || requiresArgConfirm);
+    const confirmationSummary = desc?.requiresConfirmation
+      ? `${tool} (${String(cleanArgs.collection ?? 'data')})`
+      : `${tool} (${confirmArg ?? 'confirm'})`;
+    return {
+      id: `${taskId}_r${planRound}_step_${index + 1}_${tool}`,
+      action: tool,
+      args: cleanArgs,
+      mutex: desc?.domain ?? 'page',
+      resource: desc?.resource ?? 'page',
+      mutates: desc ? !desc.readOnly : true,
+      persistOnCancel: Boolean(desc?.persistOnCancel),
+      ...(resolvedDelayMs !== undefined ? { delayMs: resolvedDelayMs } : {}),
+      ...(requiresConfirmation ? { requiresConfirmation: true, confirmationSummary } : {}),
+    };
+  }
+
+  private buildNonEmptyPlanPatch(turn: BrainTurnPayload, rawText: string): Partial<BrainBody> {
+    const actions = this.parsePlannedActions(rawText);
+    const currentRound = this.body?.planRound ?? 1;
+    const hasValidHash = this.hasValidActionHash(
+      this.body?.activeActionHash,
+      this.body?.activeActionHashExpiresAt,
+    );
+    let patch: Partial<BrainBody>;
+    if (actions.length === 0) {
+      patch = this.buildEmptyPlanPatch(turn);
+    } else if (!hasValidHash) {
+      const emptyPatch = this.buildEmptyPlanPatch(turn);
+      patch = {
+        ...emptyPatch,
+        activeActionHash: null,
+        activeActionHashExpiresAt: null,
+        securityDroppedCalls: (this.body?.securityDroppedCalls ?? 0) + actions.length,
+      };
+    } else {
+      const steps: TaskStep[] = actions.map((action, index) => {
+        const prevTool = index > 0 ? actions[index - 1]?.tool : undefined;
+        return this.mapActionToTaskStep(action, index, turn.turnId, prevTool, currentRound);
+      });
+      const filterContinuation = this.buildAssistedFilterContinuation(turn, steps);
+      patch = {
+        llmMode: 'idle',
+        taskPhase: 'executing',
+        activeActionHash: null,
+        activeActionHashExpiresAt: null,
+        ...(filterContinuation ? { pendingAssistedFilterContinuation: filterContinuation } : {}),
+        pendingTaskPlannerCommand: {
+          signal: TaskPlannerSignalType.COMMIT,
+          payload: { taskId: turn.turnId, goal: turn.userMessage, steps },
+        },
+      };
+    }
+    return patch;
   }
 
   private buildEmptyPlanPatch(turn: BrainTurnPayload): Partial<BrainBody> {
@@ -1847,10 +1587,9 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
         llmMode: 'idle',
         taskPhase: 'interpreting',
         priorStepResults: [],
-        pendingTaskInterpreterEvaluate: {
-          taskId: turn.turnId,
-          goal: turn.userMessage,
-          results: priorResults,
+        pendingTaskInterpreterCommand: {
+          signal: TaskInterpreterSignalType.EVALUATE,
+          payload: { taskId: turn.turnId, goal: turn.userMessage, results: priorResults },
         },
       };
     } else {
@@ -1871,263 +1610,97 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     return patch;
   }
 
-  private buildEmptyPlannerFailurePatch(turn: BrainTurnPayload): Partial<BrainBody> {
-    const nextPatch = this.buildIdleOrNextTurnPatch();
-    return {
-      ...nextPatch,
-      pendingFailedResult: {
-        requestId: turn.turnId,
-        operation: 'plan_turn',
-        message: 'Empty planner response without tool call.',
-        timestamp: Date.now(),
-      },
-    };
-  }
-
-  private buildNonEmptyPlanPatch(turn: BrainTurnPayload, rawText: string): Partial<BrainBody> {
-    const flatTools = flattenBrainDomainTools(this.body?.domainTools);
-    const toolNames = flatTools.map((t) => t.name);
-    const authorized = new Set(toolNames);
-    const actions = parseBrainPlannedActions(rawText, authorized);
+  private buildPlannerCompletedPatch(
+    activeTurn: BrainTurnPayload,
+    payload: TaskPlannerCompleted,
+  ): Partial<BrainBody> {
+    const toolsByName = this.body?.toolsByName ?? {};
+    const accumulatedResults = [...(this.body?.priorStepResults ?? []), ...payload.results];
+    const allStepsFailed =
+      accumulatedResults.length > 0 && accumulatedResults.every((item) => item.ok === false);
+    const allFollowupEligible =
+      payload.results.length > 0 &&
+      payload.results.every((item) => Boolean(toolsByName[item.action]?.readOnly));
     const currentRound = this.body?.planRound ?? 1;
-    const hasValidHash = hasValidBrainActionHash(
+    const allUserDataRoundOne =
+      currentRound === 1 &&
+      payload.results.length > 0 &&
+      payload.results.every((item) => toolsByName[item.action]?.domain === 'user-data');
+    const hasValidHash = this.hasValidActionHash(
       this.body?.activeActionHash,
       this.body?.activeActionHashExpiresAt,
     );
+    const shouldReplan =
+      hasValidHash &&
+      payload.status === 'completed' &&
+      (allFollowupEligible || allUserDataRoundOne) &&
+      currentRound < BRAIN_MAX_PLAN_ROUNDS;
     let patch: Partial<BrainBody>;
-
-    if (actions.length === 0) {
-      patch = this.buildEmptyPlanPatch(turn);
-    } else if (!hasValidHash) {
-      const emptyPatch = this.buildEmptyPlanPatch(turn);
+    if (shouldReplan) {
+      patch = this.buildStartPlanPatch(activeTurn, currentRound + 1, accumulatedResults);
+    } else if (allStepsFailed) {
+      const lastFailed = accumulatedResults[accumulatedResults.length - 1];
+      const nextPatch = this.buildIdleOrNextTurnPatch();
       patch = {
-        ...emptyPatch,
-        activeActionHash: null,
-        activeActionHashExpiresAt: null,
-        securityDroppedCalls: (this.body?.securityDroppedCalls ?? 0) + actions.length,
+        ...nextPatch,
+        pendingFailedResult: {
+          requestId: activeTurn.turnId,
+          purpose: activeTurn.reasoning ? BRAIN_REASONING_PURPOSE : BRAIN_EVALUATE_TURN_PURPOSE,
+          tool: lastFailed?.action ?? 'brain',
+          operation: lastFailed?.action ?? 'execute',
+          message: lastFailed?.summary || 'All planned steps failed',
+          timestamp: Date.now(),
+        },
       };
     } else {
-      const steps: TaskStep[] = actions.map((action, index) => {
-        const prevTool = index > 0 ? actions[index - 1]?.tool : undefined;
-        return mapBrainActionToTaskStep(
-          action,
-          index,
-          turn.turnId,
-          this.body?.domainTools,
-          prevTool,
-          currentRound,
-        );
-      });
-      const filterContinuation = this.buildAssistedFilterContinuation(turn, steps);
       patch = {
-        llmMode: 'idle',
-        taskPhase: 'executing',
-        activeActionHash: null,
-        activeActionHashExpiresAt: null,
-        ...(filterContinuation ? { pendingAssistedFilterContinuation: filterContinuation } : {}),
-        pendingTaskPlannerCommit: {
-          taskId: turn.turnId,
-          goal: turn.userMessage,
-          steps,
+        taskPhase: 'interpreting',
+        priorStepResults: [],
+        pendingTaskInterpreterCommand: {
+          signal: TaskInterpreterSignalType.EVALUATE,
+          payload: { taskId: payload.taskId, goal: payload.goal, results: accumulatedResults },
         },
       };
     }
-
     return patch;
   }
 
-  private buildAssistedFilterContinuation(
-    turn: BrainTurnPayload,
-    steps: TaskStep[],
-  ): BrainAssistedFilterContinuation | null {
-    const isAlreadyAutoFilter = turn.turnId.startsWith(BRAIN_AUTO_FILTER_TURN_PREFIX);
-    const actionHash = this.body?.activeActionHash ?? null;
-    const actionHashExpiresAt = this.body?.activeActionHashExpiresAt ?? null;
-    const reqs = turn.requirements ?? this.body?.lastRequirements ?? undefined;
-    const hasRequirements = Boolean(
-      reqs &&
-        Object.keys(reqs).some((key) => {
-          const val = reqs[key];
-          return Array.isArray(val) ? val.length > 0 : Boolean(val);
-        }),
-    );
-    const hasNavOrClick = steps.some(
-      (step) =>
-        isBrainNavigationTool(step.action, this.body?.domainTools) ||
-        step.action === 'page.click_at',
-    );
-    const canStage = Boolean(
-      !isAlreadyAutoFilter && actionHash && actionHashExpiresAt && hasRequirements && hasNavOrClick,
-    );
-    let continuation: BrainAssistedFilterContinuation | null = null;
-    if (canStage && actionHash && actionHashExpiresAt) {
-      continuation = {
-        turnId: turn.turnId,
-        userMessage: turn.userMessage,
-        language: turn.language?.trim() || this.body?.language || BRAIN_DEFAULT_LANGUAGE,
-        ...(reqs ? { requirements: reqs } : {}),
-        actionHash,
-        actionHashExpiresAt,
-        ...(this.body?.navigationSession?.currentUrl
-          ? { sourceUrl: this.body.navigationSession.currentUrl }
-          : {}),
-        createdAt: Date.now(),
-      };
-    }
-    return continuation;
-  }
-
-  private buildAutoFilterTriggerPatch(
-    meta: NonNullable<BrainBody['pendingPageSummaryMeta']>,
-    nextViewportState: NavigationViewportState,
-    now: number,
+  private buildTaskInterpreterNoopPatch(
+    activeTurn: BrainTurnPayload,
+    payload: TaskInterpreterNoop,
   ): Partial<BrainBody> {
-    const cont = this.body?.pendingAssistedFilterContinuation ?? null;
-    const isEligibleSource = meta.source === 'page_load' || meta.source === 'assisted_visual';
-    const isNewUrl = Boolean(meta.url && meta.url !== cont?.sourceUrl);
-    const hasElements = nextViewportState.elements.length > 0;
-    const hasValidHash = hasValidBrainActionHash(cont?.actionHash, cont?.actionHashExpiresAt);
-    const isTurnIdle =
-      (!this.body?.taskPhase || this.body.taskPhase === 'idle') &&
-      !this.body?.activeNavigationStep &&
-      !this.body?.activeStorageCall;
-    const canTrigger = Boolean(
-      cont &&
-        isEligibleSource &&
-        isNewUrl &&
-        hasElements &&
-        hasValidHash &&
-        isTurnIdle &&
-        !this.body?.isSuspended,
+    const last = this.body?.lastStepResult;
+    const nextPatch = this.buildIdleOrNextTurnPatch();
+    const shouldCaptureAfterAction = Boolean(
+      last?.triggersVisualCapture && !this.body?.isSuspended,
     );
-    let patch: Partial<BrainBody> = {};
-    if (canTrigger && cont) {
-      const filterTurn: BrainTurnPayload = {
-        turnId: `${BRAIN_AUTO_FILTER_TURN_PREFIX}${now}`,
-        language: cont.language,
-        userMessage: cont.userMessage,
-        ...(cont.requirements ? { requirements: cont.requirements } : {}),
-        planningDirective: BRAIN_AUTO_FILTER_DIRECTIVE,
-        actionHash: cont.actionHash,
-        actionHashExpiresAt: cont.actionHashExpiresAt,
-        timestamp: now,
-      };
-      const analyzePayload = this.buildTaskContextAnalyzePayload(filterTurn);
-      patch = {
-        pendingAssistedFilterContinuation: null,
-        activeTurn: filterTurn,
-        taskPhase: 'hydrating_context',
-        planRound: 0,
-        priorStepResults: [],
-        activeActionHash: cont.actionHash,
-        activeActionHashExpiresAt: cont.actionHashExpiresAt,
-        matchedVisitedPages: [],
-        pendingTaskContextAnalyze: analyzePayload,
-      };
-    } else if (cont && !hasValidHash) {
-      patch = { pendingAssistedFilterContinuation: null };
-    }
-    return patch;
-  }
-
-  private buildPlanParsedPatch(turn: BrainTurnPayload, rawText: string): Partial<BrainBody> {
     let patch: Partial<BrainBody>;
-    if (rawText.trim().length === 0) {
-      patch = this.buildEmptyPlannerFailurePatch(turn);
+    if (shouldCaptureAfterAction && last) {
+      patch = {
+        ...nextPatch,
+        pendingPageObserverCommand: {
+          signal: PageObserverSignalType.CAPTURE_AFTER_ACTION,
+          payload: { tool: last.tool },
+        },
+      };
     } else {
-      patch = this.buildNonEmptyPlanPatch(turn, rawText);
+      patch = {
+        ...nextPatch,
+        pendingCompletedResult: {
+          requestId: activeTurn.turnId,
+          purpose: activeTurn.reasoning ? BRAIN_REASONING_PURPOSE : BRAIN_EVALUATE_TURN_PURPOSE,
+          tool: last?.tool ?? 'none',
+          args: last?.args ?? {},
+          result: last?.result ?? {},
+          summary: payload.combinedSummary || last?.summary || 'Completed',
+          ...(last
+            ? { isReadAnalysis: last.isReadAnalysis, isNavigationAction: last.isNavigationAction }
+            : {}),
+          timestamp: Date.now(),
+        },
+      };
     }
     return patch;
-  }
-
-  private buildDispatchBatchPatch(turn: BrainTurnPayload, steps: TaskStep[]): Partial<BrainBody> {
-    const navStep = steps.find((step) => isBrainNavigationTool(step.action, this.body?.domainTools));
-    const sessionTabId = this.body?.navigationSession?.currentTabId;
-    const storageDispatches: BrainToolCallDispatch[] = [];
-    for (const step of steps) {
-      if (!isBrainNavigationTool(step.action, this.body?.domainTools)) {
-        const desc = findBrainToolDescriptor(step.action, this.body?.domainTools);
-        const domain =
-          desc?.domain && desc.domain !== 'navigation' ? desc.domain : 'interaction-page';
-        const event = BRAIN_DOMAIN_CALL_EVENT_MAP[domain];
-        const resolvedArgs =
-          domain === 'interaction-page' &&
-          typeof step.args.tabId !== 'number' &&
-          typeof sessionTabId === 'number'
-            ? { ...step.args, tabId: sessionTabId }
-            : step.args;
-        storageDispatches.push({
-          callId: step.id,
-          stepId: step.id,
-          domain,
-          event,
-          tool: step.action,
-          args: resolvedArgs,
-          timestamp: Date.now(),
-        });
-      }
-    }
-
-    const activeStorage = this.body?.activeStorageCall ?? null;
-    const queue = [...(this.body?.pendingStorageQueue ?? []), ...storageDispatches];
-    const promoted = !activeStorage ? (queue.shift() ?? null) : activeStorage;
-    const shouldDispatchStorage = Boolean(!activeStorage && promoted);
-
-    return {
-      ...(navStep
-        ? {
-            activeNavigationStep: {
-              stepId: navStep.id,
-              tool: navStep.action,
-              args: navStep.args,
-            },
-            pendingNavigationExecute: {
-              requestId: navStep.id,
-              tool: navStep.action as NavigationToolName,
-              args: navStep.args,
-            },
-          }
-        : {}),
-      ...(storageDispatches.length > 0
-        ? {
-            activeStorageCall: promoted,
-            pendingStorageQueue: queue,
-          }
-        : {}),
-      ...(shouldDispatchStorage && promoted
-        ? {
-            pendingStorageDispatch: {
-              event: promoted.event,
-              value: {
-                callId: promoted.callId,
-                tool: promoted.tool,
-                name: promoted.tool,
-                args: promoted.args,
-              },
-            },
-          }
-        : {}),
-    };
-  }
-
-  private buildIdleOrNextTurnPatch(): Partial<BrainBody> {
-    const remaining = [...(this.body?.pendingTurnQueue ?? [])];
-    const nextTurn = remaining.shift() ?? null;
-    const resetPatch: Partial<BrainBody> = {
-      llmMode: 'idle',
-      taskPhase: 'idle',
-      planRound: 0,
-      priorStepResults: [],
-      activeTurn: null,
-      activeActionHash: null,
-      activeActionHashExpiresAt: null,
-      activeNavigationStep: null,
-      activeStorageCall: null,
-      pendingStorageQueue: [],
-      pendingTurnQueue: remaining,
-      pendingTaskPlannerRecordResult: null,
-    };
-    return nextTurn ? { ...resetPatch, ...this.buildStartContextPatch(nextTurn) } : resetPatch;
   }
 
   private buildTaskInterpreterReadyPatch(
@@ -2137,7 +1710,6 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     const allStepsFailed =
       payload.results.length > 0 && payload.results.every((item) => !item.ok);
     let patch: Partial<BrainBody>;
-
     if (allStepsFailed) {
       const nextPatch = this.buildIdleOrNextTurnPatch();
       const last = this.body?.lastStepResult;
@@ -2155,49 +1727,205 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       const lang = activeTurn.language?.trim() || this.body?.language || BRAIN_DEFAULT_LANGUAGE;
       const currentUrl = this.body?.navigationSession?.currentUrl;
       const priorPageContext = this.resolveMatchingPageContext(currentUrl);
-      const prompt = buildBrainSynthesisPrompt({
-        goal: payload.goal,
-        combinedSummary: payload.combinedSummary,
-        navigationSession: this.body?.navigationSession ?? null,
-        results: payload.results as Array<Record<string, unknown>>,
-        ...(this.body?.lastRequirements ? { requirements: this.body.lastRequirements } : {}),
-        ...(priorPageContext ? { priorPageContext } : {}),
-      });
-      const systemInstruction = buildBrainSynthesisSystemInstruction(lang);
-      const intent = activeTurn.reasoning ? LlmIntent.REASONING : LlmIntent.CONVERSATIONAL;
+      const truncatedSummary =
+        payload.combinedSummary.length > 4_000
+          ? `${payload.combinedSummary.slice(0, 4_000)}...`
+          : payload.combinedSummary;
+      const promptBody = JSON.stringify(
+        {
+          goal: payload.goal,
+          ...(this.body?.navigationSession
+            ? { navigationSession: this.body.navigationSession }
+            : {}),
+          ...(this.body?.lastRequirements ? { requirements: this.body.lastRequirements } : {}),
+          ...(priorPageContext ? { priorPageContext } : {}),
+          combinedSummary: truncatedSummary,
+          results: payload.results,
+        },
+        null,
+        2,
+      );
+      const systemInstruction = [
+        `sessionLanguage: ${lang}`,
+        JSON.stringify(BRAIN_SYNTHESIS_RULES, null, 2),
+      ].join('\n\n');
       patch = {
         llmMode: activeTurn.reasoning ? 'reasoning' : 'synthesis',
-        pendingLlmInfer: {
-          prompt,
-          intent,
-          systemInstruction,
-          language: lang,
-          responseConstraint: BRAIN_ANALYSIS_RESPONSE_JSON_SCHEMA,
-          useFreshClone: true,
-          omitResponseConstraintInput: true,
+        pendingLlmCommand: {
+          signal: LlmSignalType.INFER,
+          payload: {
+            prompt: `[TOOL_EXECUTION_RESULTS]\n${promptBody}`,
+            intent: activeTurn.reasoning ? LlmIntent.REASONING : LlmIntent.CONVERSATIONAL,
+            systemInstruction,
+            language: lang,
+            responseConstraint: BRAIN_ANALYSIS_RESPONSE_JSON_SCHEMA,
+            useFreshClone: true,
+            omitResponseConstraintInput: true,
+          },
         },
       };
     }
-
     return patch;
+  }
+
+  private buildAssistedFilterContinuation(
+    turn: BrainTurnPayload,
+    steps: TaskStep[],
+  ): BrainAssistedFilterContinuation | null {
+    const toolsByName = this.body?.toolsByName ?? {};
+    const isAlreadyAutoFilter = turn.turnId.startsWith(BRAIN_AUTO_FILTER_TURN_PREFIX);
+    const actionHash = this.body?.activeActionHash ?? null;
+    const actionHashExpiresAt = this.body?.activeActionHashExpiresAt ?? null;
+    const reqs = turn.requirements ?? this.body?.lastRequirements ?? undefined;
+    const hasRequirements = Boolean(
+      reqs &&
+        Object.keys(reqs).some((key) => {
+          const val = reqs[key];
+          return Array.isArray(val) ? val.length > 0 : Boolean(val);
+        }),
+    );
+    const hasPageInteraction = steps.some((step) => {
+      const desc = toolsByName[step.action];
+      return Boolean(desc?.visualPaced && !desc.readOnly);
+    });
+    const hasNav = steps.some((step) => {
+      const desc = toolsByName[step.action];
+      return Boolean(desc?.domain === 'navigation' && !desc.triggersAssistedPageLoad);
+    });
+    const nextRemainingRounds = !isAlreadyAutoFilter
+      ? BRAIN_MAX_FILTER_CONTINUATION_ROUNDS
+      : (turn.continuationRemainingRounds ?? 0);
+    const hasValidTrigger = !isAlreadyAutoFilter ? hasNav || hasPageInteraction : hasPageInteraction;
+    const canStage = Boolean(
+      nextRemainingRounds > 0 && actionHash && actionHashExpiresAt && hasRequirements && hasValidTrigger,
+    );
+    let continuation: BrainAssistedFilterContinuation | null = null;
+    if (canStage && actionHash && actionHashExpiresAt) {
+      continuation = {
+        turnId: turn.turnId,
+        userMessage: turn.userMessage,
+        language: turn.language?.trim() || this.body?.language || BRAIN_DEFAULT_LANGUAGE,
+        ...(reqs ? { requirements: reqs } : {}),
+        actionHash,
+        actionHashExpiresAt,
+        ...(this.body?.navigationSession?.currentUrl
+          ? { sourceUrl: this.body.navigationSession.currentUrl }
+          : {}),
+        allowSameUrl: hasPageInteraction,
+        remainingRounds: nextRemainingRounds,
+        createdAt: Date.now(),
+      };
+    }
+    return continuation;
+  }
+
+  private canTriggerAutoFilter(elementsCount: number): boolean {
+    const cont = this.body?.pendingAssistedFilterContinuation ?? null;
+    const hasValidHash = this.hasValidActionHash(cont?.actionHash, cont?.actionHashExpiresAt);
+    const isTurnIdle =
+      (!this.body?.taskPhase || this.body.taskPhase === 'idle') &&
+      (this.body?.llmMode ?? 'idle') === 'idle';
+    return Boolean(
+      cont &&
+        cont.remainingRounds > 0 &&
+        elementsCount > 0 &&
+        hasValidHash &&
+        isTurnIdle &&
+        !this.body?.isSuspended,
+    );
+  }
+
+  private buildAutoFilterTriggerPatch(
+    url: string,
+    visualSource: 'page_load' | 'assisted_visual' | 'user_scroll',
+    elementsCount: number,
+    now: number,
+  ): Partial<BrainBody> {
+    const cont = this.body?.pendingAssistedFilterContinuation ?? null;
+    const isEligibleSource = visualSource === 'page_load' || visualSource === 'assisted_visual';
+    const isNewUrl = Boolean(url && url !== cont?.sourceUrl);
+    const isSameUrlAssisted = Boolean(cont?.allowSameUrl && visualSource === 'assisted_visual');
+    const hasValidHash = this.hasValidActionHash(cont?.actionHash, cont?.actionHashExpiresAt);
+    const canTrigger = Boolean(
+      this.canTriggerAutoFilter(elementsCount) &&
+        isEligibleSource &&
+        (isNewUrl || isSameUrlAssisted),
+    );
+    let patch: Partial<BrainBody> = {};
+    if (canTrigger && cont) {
+      const filterTurn: BrainTurnPayload = {
+        turnId: `${BRAIN_AUTO_FILTER_TURN_PREFIX}${now}`,
+        language: cont.language,
+        userMessage: cont.userMessage,
+        ...(cont.requirements ? { requirements: cont.requirements } : {}),
+        planningDirective: BRAIN_AUTO_FILTER_DIRECTIVE,
+        continuationRemainingRounds: Math.max(0, cont.remainingRounds - 1),
+        actionHash: cont.actionHash,
+        actionHashExpiresAt: cont.actionHashExpiresAt,
+        timestamp: now,
+      };
+      const analyzePayload = this.buildTaskContextAnalyzePayload(filterTurn);
+      patch = {
+        pendingAssistedFilterContinuation: null,
+        activeTurn: filterTurn,
+        taskPhase: 'hydrating_context',
+        planRound: 0,
+        priorStepResults: [],
+        activeActionHash: cont.actionHash,
+        activeActionHashExpiresAt: cont.actionHashExpiresAt,
+        matchedVisitedPages: [],
+        pendingTaskContextCommand: {
+          signal: TaskContextSignalType.ANALYZE,
+          payload: analyzePayload,
+        },
+      };
+    } else if (cont && !hasValidHash) {
+      patch = { pendingAssistedFilterContinuation: null };
+    }
+    return patch;
+  }
+
+  private buildDrainQueuedTurnPatch(): Partial<BrainBody> {
+    const remaining = [...(this.body?.pendingTurnQueue ?? [])];
+    const nextTurn = remaining.shift() ?? null;
+    let patch: Partial<BrainBody> = {};
+    if (nextTurn) {
+      const contextPatch = this.buildStartContextPatch(nextTurn);
+      patch = { pendingTurnQueue: remaining, ...contextPatch };
+    }
+    return patch;
+  }
+
+  private buildIdleOrNextTurnPatch(): Partial<BrainBody> {
+    const remaining = [...(this.body?.pendingTurnQueue ?? [])];
+    const nextTurn = remaining.shift() ?? null;
+    const resetPatch: Partial<BrainBody> = {
+      llmMode: 'idle',
+      taskPhase: 'idle',
+      planRound: 0,
+      priorStepResults: [],
+      activeTurn: null,
+      activeActionHash: null,
+      activeActionHashExpiresAt: null,
+      activePersistentStepIds: [],
+      pendingTurnQueue: remaining,
+    };
+    return nextTurn ? { ...resetPatch, ...this.buildStartContextPatch(nextTurn) } : resetPatch;
+  }
+
+  private resolveMatchingPageContext(url?: string | null): PageObserverContext | null {
+    const ctx = this.body?.lastPageContext ?? null;
+    const targetCanonical = (url ?? '').trim().split('#')[0] ?? '';
+    const storedCanonical = (ctx?.url ?? '').trim().split('#')[0] ?? '';
+    return ctx && targetCanonical && storedCanonical === targetCanonical ? ctx : null;
   }
 
   private isBusy(): boolean {
     return Boolean(
       (this.body?.taskPhase && this.body.taskPhase !== 'idle') ||
         (this.body?.llmMode && this.body.llmMode !== 'idle') ||
-        this.body?.activeNavigationStep ||
-        this.body?.activeStorageCall,
+        this.body?.activePageObserverInferCallId,
     );
-  }
-
-  private collectCancellableCallIds(): string[] {
-    const existing = [...(this.body?.cancelledCallIds ?? [])];
-    const active = this.body?.activeStorageCall;
-    if (active && !existing.includes(active.callId)) {
-      existing.push(active.callId);
-    }
-    return existing.slice(-24);
   }
 
   private mergeTurnDialogs(turn: BrainTurnPayload): BrainDialogEntry[] {
@@ -2214,99 +1942,6 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     return base.slice(-MAX_BRAIN_RECENT_DIALOGS);
   }
 
-  private appendAssistantDialog(spoken?: string): BrainDialogEntry[] {
-    const clean = (spoken ?? '').trim();
-    const base = [...(this.body?.recentDialogs ?? [])];
-    if (clean) {
-      base.push({ role: 'assistant', text: clean });
-    }
-    return base.slice(-MAX_BRAIN_RECENT_DIALOGS);
-  }
-
-  @onStorageChanged(BRAIN_STORAGE_EVENTS.USER_DATA_RESULT)
-  private onUserDataResult(signal: Signal): void {
-    this.handleStorageOutcomeSignal(signal, false);
-  }
-
-  @onStorageChanged(BRAIN_STORAGE_EVENTS.USER_DATA_ERROR)
-  private onUserDataError(signal: Signal): void {
-    this.handleStorageOutcomeSignal(signal, true);
-  }
-
-  @onStorageChanged(BRAIN_STORAGE_EVENTS.INTERACTION_PAGE_RESULT)
-  private onInteractionPageResult(signal: Signal): void {
-    this.handleStorageOutcomeSignal(signal, false);
-  }
-
-  @onStorageChanged(BRAIN_STORAGE_EVENTS.INTERACTION_PAGE_ERROR)
-  private onInteractionPageError(signal: Signal): void {
-    this.handleStorageOutcomeSignal(signal, true);
-  }
-
-  @onStorageChanged(BRAIN_STORAGE_EVENTS.INTERACTION_PAGE_EVENT)
-  private onInteractionPageEvent(signal: Signal): void {
-    const patch = this.buildPageEventCapturePatch(signal?.value);
-    if (patch) {
-      this.updateDisposition(patch);
-    }
-  }
-
-  @onStorageChanged(BRAIN_STORAGE_EVENTS.SIDE_PANEL_RESULT)
-  private onSidePanelResult(signal: Signal): void {
-    this.handleStorageOutcomeSignal(signal, false);
-  }
-
-  @onStorageChanged(BRAIN_STORAGE_EVENTS.NAVIGATION_TOOLS)
-  private onNavigationToolsChanged(signal: Signal): void {
-    this.applyDomainToolsCatalog(signal);
-  }
-
-  @onStorageChanged(BRAIN_STORAGE_EVENTS.USER_DATA_TOOLS)
-  private onUserDataToolsChanged(signal: Signal): void {
-    this.applyDomainToolsCatalog(signal);
-  }
-
-  @onStorageChanged(BRAIN_STORAGE_EVENTS.INTERACTION_PAGE_TOOLS)
-  private onInteractionPageToolsChanged(signal: Signal): void {
-    this.applyDomainToolsCatalog(signal);
-  }
-
-  @onStorageChanged(BRAIN_STORAGE_EVENTS.SIDE_PANEL_TOOLS)
-  private onSidePanelToolsChanged(signal: Signal): void {
-    this.applyDomainToolsCatalog(signal);
-  }
-
-  @onStorageChanged(BRAIN_STORAGE_EVENTS.SIDE_PANEL_ERROR)
-  private onSidePanelError(signal: Signal): void {
-    this.handleStorageOutcomeSignal(signal, true);
-  }
-
-  @onStorageChanged(BRAIN_STORAGE_EVENTS.CONFIRMATION_RESPONSE)
-  private onConfirmationResponse(signal: Signal): void {
-    const raw = (signal?.value ?? {}) as {
-      taskId?: string;
-      confirmationId?: string;
-      approved?: boolean;
-      reason?: string;
-    };
-    const hasIds = Boolean(raw.taskId && raw.confirmationId);
-    if (hasIds) {
-      const taskId = raw.taskId as string;
-      const confirmationId = raw.confirmationId as string;
-      const patch: Partial<BrainBody> =
-        raw.approved === true
-          ? { pendingTaskPlannerConfirm: { taskId, confirmationId } }
-          : {
-              pendingTaskPlannerReject: {
-                taskId,
-                confirmationId,
-                reason: raw.reason ?? 'rejected_by_user',
-              },
-            };
-      this.updateDisposition(patch);
-    }
-  }
-
   @onDispositionEqual<boolean>('ready', true)
   private onReadyConfigureLlm(): void {
     const language = this.body?.language ?? BRAIN_DEFAULT_LANGUAGE;
@@ -2317,114 +1952,39 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     });
   }
 
-  @onDispositionPresent<{ events: string[]; timestamp: number }>('pendingToolsFetch')
-  private onPendingToolsFetchPresent(payload: { events: string[] }): void {
-    this.pulse(CommunicationSignalType.GET, { events: payload.events });
+  @onDispositionPresent<BrainSignalCommand>('pendingLlmCommand')
+  private onPendingLlmCommandPresent(cmd: BrainSignalCommand): void {
+    this.pulse(cmd.signal, cmd.payload);
   }
 
-  @onDispositionPresent<Record<string, unknown>>('pendingLlmInfer')
-  private onPendingLlmInferPresent(payload: Record<string, unknown>): void {
-    this.pulse(LlmSignalType.INFER, payload);
+  @onDispositionPresent<BrainSignalCommand>('pendingTaskContextCommand')
+  private onPendingTaskContextCommandPresent(cmd: BrainSignalCommand): void {
+    this.pulse(cmd.signal, cmd.payload);
   }
 
-  @onDispositionPresent<{ reason: string; timestamp: number }>('pendingLlmCancel')
-  private onPendingLlmCancelPresent(_payload: { reason: string }): void {
-    this.pulse(LlmSignalType.CANCEL, {});
+  @onDispositionPresent<BrainSignalCommand>('pendingTaskPlannerCommand')
+  private onPendingTaskPlannerCommandPresent(cmd: BrainSignalCommand): void {
+    this.pulse(cmd.signal, cmd.payload);
   }
 
-  @onDispositionPresent<TaskContextAnalyzePayload>('pendingTaskContextAnalyze')
-  private onPendingTaskContextAnalyzePresent(payload: TaskContextAnalyzePayload): void {
-    this.pulse(TaskContextSignalType.ANALYZE, payload);
+  @onDispositionPresent<BrainSignalCommand>('pendingTaskInterpreterCommand')
+  private onPendingTaskInterpreterCommandPresent(cmd: BrainSignalCommand): void {
+    this.pulse(cmd.signal, cmd.payload);
   }
 
-  @onDispositionPresent<TaskContextProvidePayload>('pendingTaskContextProvide')
-  private onPendingTaskContextProvidePresent(payload: TaskContextProvidePayload): void {
-    this.pulse(TaskContextSignalType.PROVIDE, payload);
+  @onDispositionPresent<BrainSignalCommand>('pendingToolCommand')
+  private onPendingToolCommandPresent(cmd: BrainSignalCommand): void {
+    this.pulse(cmd.signal, cmd.payload);
   }
 
-  @onDispositionPresent<{ timestamp: number }>('pendingTaskContextReset')
-  private onPendingTaskContextResetPresent(_payload: { timestamp: number }): void {
-    this.pulse(TaskContextSignalType.RESET, {});
+  @onDispositionPresent<PageObserverSyncPayload>('pendingPageObserverSync')
+  private onPendingPageObserverSyncPresent(payload: PageObserverSyncPayload): void {
+    this.pulse(PageObserverSignalType.SYNC, payload);
   }
 
-  @onDispositionPresent<TaskPlannerCommitPayload>('pendingTaskPlannerCommit')
-  private onPendingTaskPlannerCommitPresent(payload: TaskPlannerCommitPayload): void {
-    this.pulse(TaskPlannerSignalType.COMMIT, payload);
-  }
-
-  @onDispositionPresent<TaskPlannerRecordResultPayload>('pendingTaskPlannerRecordResult')
-  private onPendingTaskPlannerRecordResultPresent(payload: TaskPlannerRecordResultPayload): void {
-    this.pulse(TaskPlannerSignalType.RECORD_RESULT, payload);
-  }
-
-  @onDispositionPresent<TaskPlannerCancelPayload>('pendingTaskPlannerCancel')
-  private onPendingTaskPlannerCancelPresent(payload: TaskPlannerCancelPayload): void {
-    this.pulse(TaskPlannerSignalType.CANCEL, payload);
-  }
-
-  @onDispositionPresent<TaskPlannerConfirmPayload>('pendingTaskPlannerConfirm')
-  private onPendingTaskPlannerConfirmPresent(payload: TaskPlannerConfirmPayload): void {
-    this.pulse(TaskPlannerSignalType.CONFIRM, payload);
-  }
-
-  @onDispositionPresent<TaskPlannerRejectPayload>('pendingTaskPlannerReject')
-  private onPendingTaskPlannerRejectPresent(payload: TaskPlannerRejectPayload): void {
-    this.pulse(TaskPlannerSignalType.REJECT, payload);
-  }
-
-  @onDispositionPresent<TaskInterpreterEvaluatePayload>('pendingTaskInterpreterEvaluate')
-  private onPendingTaskInterpreterEvaluatePresent(payload: TaskInterpreterEvaluatePayload): void {
-    this.pulse(TaskInterpreterSignalType.EVALUATE, payload);
-  }
-
-  @onDispositionPresent<TaskInterpreterParsePayload>('pendingTaskInterpreterParse')
-  private onPendingTaskInterpreterParsePresent(payload: TaskInterpreterParsePayload): void {
-    this.pulse(TaskInterpreterSignalType.PARSE, payload);
-  }
-
-  @onDispositionPresent<NavigationExecutePayload>('pendingNavigationExecute')
-  private onPendingNavigationExecutePresent(payload: NavigationExecutePayload): void {
-    this.pulse(NavigationSignalType.EXECUTE, payload);
-  }
-
-  @onDispositionPresent<NavigationCancelPayload>('pendingNavigationCancel')
-  private onPendingNavigationCancelPresent(payload: NavigationCancelPayload): void {
-    this.pulse(NavigationSignalType.CANCEL, payload);
-  }
-
-  @onDispositionPresent<{ requestId?: string; timestamp: number }>('pendingNavigationGetSession')
-  private onPendingNavigationGetSessionPresent(payload: { requestId?: string }): void {
-    this.pulse(NavigationSignalType.GET_SESSION, {
-      ...(payload.requestId ? { requestId: payload.requestId } : {}),
-    });
-  }
-
-  @onDispositionPresent<SetSessionInput>('pendingNavigationSetSession')
-  private onPendingNavigationSetSessionPresent(payload: SetSessionInput): void {
-    this.pulse(NavigationSignalType.SET_SESSION, payload);
-  }
-
-  @onDispositionPresent<EmbeddingsEmbedPayload>('pendingEmbeddingsEmbed')
-  private onPendingEmbeddingsEmbedPresent(payload: EmbeddingsEmbedPayload): void {
-    this.pulse(EmbeddingsSignalType.EMBED, payload);
-  }
-
-  @onDispositionPresent<EmbeddingsIndexPayload>('pendingEmbeddingsIndex')
-  private onPendingEmbeddingsIndexPresent(payload: EmbeddingsIndexPayload): void {
-    this.pulse(EmbeddingsSignalType.INDEX, payload);
-  }
-
-  @onDispositionPresent<EmbeddingSearchQueryPayload>('pendingEmbeddingSearchQuery')
-  private onPendingEmbeddingSearchQueryPresent(payload: EmbeddingSearchQueryPayload): void {
-    this.pulse(EmbeddingSearchSignalType.QUERY, payload);
-  }
-
-  @onDispositionPresent<{ event: string; value: Record<string, unknown> }>('pendingStorageDispatch')
-  private onPendingStorageDispatchPresent(payload: {
-    event: string;
-    value: Record<string, unknown>;
-  }): void {
-    this.pulse(CommunicationSignalType.SET, payload);
+  @onDispositionPresent<BrainSignalCommand>('pendingPageObserverCommand')
+  private onPendingPageObserverCommandPresent(cmd: BrainSignalCommand): void {
+    this.pulse(cmd.signal, cmd.payload);
   }
 
   @onDispositionPresent<BrainCompletedResult>('pendingCompletedResult')
@@ -2447,8 +2007,8 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     this.pulse(SignalType.SYNC_UPDATED, payload);
   }
 
-  @onDispositionPresent<NavigationCancelledResult>('pendingCancelledResult')
-  private onPendingCancelledResultPresent(payload: NavigationCancelledResult): void {
+  @onDispositionPresent<Record<string, unknown>>('pendingCancelledResult')
+  private onPendingCancelledResultPresent(payload: Record<string, unknown>): void {
     this.pulse(SignalType.CANCELLED, payload);
   }
 

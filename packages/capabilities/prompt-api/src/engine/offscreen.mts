@@ -945,12 +945,21 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     }
   }
 
+  private async assertIsolatedAvailabilityIfNeeded(isIsolated: boolean): Promise<void> {
+    const availability = isIsolated ? await this.checkAvailability() : PromptApiAvailability.READILY;
+    if (availability !== PromptApiAvailability.READILY) {
+      throw new Error('Prompt API local model is not readily available for isolated background lane');
+    }
+  }
+
   private async recreateBaseAndActiveSession(
     payload: PromptApiCreateSessionPayload,
     targetLang: string,
     incomingSignature: string | undefined,
     emitSignals: boolean,
   ): Promise<void> {
+    const isIsolated = Boolean(payload.isolatedBridge || this.body?.isolatedBridge);
+    await this.assertIsolatedAvailabilityIfNeeded(isIsolated);
     const prevActive = this.body?.activeSession;
     const prevBase = this.body?.baseSession;
     const prevDraft = this.body?.draftCloneSession;
@@ -998,7 +1007,8 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     this.attachQuotaListener(sessionInstance);
 
     const hasSeedHydration = (payload.seedPrompts?.length ?? 0) > 0;
-    if (emitSignals && !hasSeedHydration) {
+    const isIsolatedWarmup = Boolean(payload.isolatedBridge || this.body?.isolatedBridge);
+    if (emitSignals && !hasSeedHydration && !isIsolatedWarmup) {
       await this.warmupClonedBaseSessionIfNeeded(baseSession);
     }
 
@@ -1278,7 +1288,8 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       const promptMs = performance.now() - promptStart;
 
 
-      this.publishLocalHybridStatus();
+      const isIsolated = Boolean(payload.isolatedBridge || this.body?.isolatedBridge);
+      this.publishLocalHybridStatus(isIsolated);
       this.updateDisposition({
         lastInferredResult: { text: responseText, requestId: payload.requestId },
         inferredEventId: (this.body?.inferredEventId ?? 0) + 1,
@@ -1297,16 +1308,53 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
 
     if (payload.imageDataUrl) {
       resolved = await this.createMultimodalVisionSession(payload);
-    } else if (payload.useFreshClone && typeof this.body?.baseSession?.clone === 'function') {
-      const cloneStart = performance.now();
-      const session = await this.body.baseSession.clone();
-      resolved = { session, ephemeralClone: true, cloneMs: performance.now() - cloneStart };
+    } else if (payload.useFreshClone) {
+      resolved = await this.createFreshOrEphemeralTextSession(payload);
     } else {
       this.assertActiveSession();
       resolved = { session: this.body!.activeSession, ephemeralClone: false, cloneMs: 0 };
     }
 
     return resolved;
+  }
+
+  private async createFreshOrEphemeralTextSession(
+    payload: PromptApiInferPayload,
+  ): Promise<{ session: any; ephemeralClone: boolean; cloneMs: number }> {
+    let resolved: { session: any; ephemeralClone: boolean; cloneMs: number };
+    if (typeof this.body?.baseSession?.clone === 'function') {
+      const cloneStart = performance.now();
+      const session = await this.body.baseSession.clone();
+      resolved = { session, ephemeralClone: true, cloneMs: performance.now() - cloneStart };
+    } else {
+      resolved = await this.createEphemeralTextSession(payload);
+    }
+    return resolved;
+  }
+
+  private async createEphemeralTextSession(
+    payload: PromptApiInferPayload,
+  ): Promise<{ session: any; ephemeralClone: boolean; cloneMs: number }> {
+    const lmApi = this.getLanguageModelApi();
+    if (!lmApi?.create) {
+      throw new Error('Chrome Built-in AI LanguageModel no está disponible en este entorno');
+    }
+    const targetLang = this.resolveLanguage(payload.language ?? this.body?.sessionLanguage);
+    const createStart = performance.now();
+    const session = await lmApi.create({
+      expectedInputs: [{ type: 'text', languages: [targetLang] }],
+      expectedOutputs: [{ type: 'text', languages: [targetLang] }],
+      temperature: payload.temperature ?? 0.2,
+      topK: payload.topK ?? 10,
+      ...(payload.systemInstruction
+        ? { initialPrompts: [{ role: 'system', content: payload.systemInstruction }] }
+        : {}),
+    });
+    return {
+      session,
+      ephemeralClone: true,
+      cloneMs: performance.now() - createStart,
+    };
   }
 
   private async createMultimodalVisionSession(
@@ -1679,7 +1727,8 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
         cancel: (reason) => this.cancelStreamExecution(reason, state),
       });
 
-      this.publishLocalHybridStatus();
+      const isIsolated = Boolean(payload.isolatedBridge || this.body?.isolatedBridge);
+      this.publishLocalHybridStatus(isIsolated);
       this.updateDisposition({
         isStreamingActive: true,
         activeAbortController: abortController,
@@ -2348,8 +2397,13 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     }
   }
 
-  private publishLocalHybridStatus(): void {
-    if (typeof chrome !== 'undefined' && chrome.storage?.local?.set) {
+  private publishLocalHybridStatus(isolatedOverride?: boolean): void {
+    if (
+      !isolatedOverride &&
+      !this.body?.isolatedBridge &&
+      typeof chrome !== 'undefined' &&
+      chrome.storage?.local?.set
+    ) {
       void chrome.storage.local
         .set({
           [PROMPT_API_HYBRID_STATUS_STORAGE_KEY]: {

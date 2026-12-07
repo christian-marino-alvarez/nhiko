@@ -36,10 +36,18 @@ export const taskInterpreterReadySchema = z.object({
   timestamp: z.number(),
 });
 
+export const interpreterVisualElementSchema = z.object({
+  label: z.string(),
+  kind: z.string(),
+  x: z.number().min(0).max(1000),
+  y: z.number().min(0).max(1000),
+});
+
 export const taskInterpreterInterpretedSchema = z.object({
   taskId: z.string().min(1),
-  spokenSummary: z.string(),
   facts: z.string(),
+  elements: z.array(interpreterVisualElementSchema).max(24).optional(),
+  needsFullText: z.boolean().optional(),
   timestamp: z.number(),
 });
 

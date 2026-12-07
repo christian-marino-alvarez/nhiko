@@ -86,6 +86,14 @@ export const assistantSuitabilityResultSchema = z.object({
   ramGb: z.number(),
   freeStorageMb: z.number(),
   recommendation: z.string(),
+  compatible: z.boolean().optional(),
+  tier: z.enum(['unsupported', 'cloud_minimal', 'recommended', 'hybrid_nano']).optional(),
+  missingRequired: z.array(z.string()).optional(),
+  degradedFeatures: z.array(z.string()).optional(),
+  chromeMajor: z.number().optional(),
+  cpuCores: z.number().optional(),
+  hasWasmSimd: z.boolean().optional(),
+  online: z.boolean().optional(),
 });
 
 export const assistantAppendPayloadSchema = z.object({
@@ -202,4 +210,18 @@ export const offscreenAssistantBodySchema = z.object({
   pendingNavSessionPayload: z.record(z.string(), z.unknown()).optional(),
   pendingNavSyncPayload: z.record(z.string(), z.unknown()).optional(),
   pendingBrainCancelledPayload: z.object({ timestamp: z.number() }).optional(),
+  lastUserTurnText: z.string().optional(),
+  hasPendingUserTurnEvaluation: z.boolean().optional(),
+  lastActiveHostname: z.string().optional(),
+  activeRecalledMemoryIds: z.array(z.string()).optional(),
+  pendingHippocampusHydratePayload: z.record(z.string(), z.unknown()).optional(),
+  pendingHippocampusRecallPayload: z.record(z.string(), z.unknown()).optional(),
+  pendingHippocampusConsolidatePayload: z.record(z.string(), z.unknown()).optional(),
+  pendingCingulateConfigurePayload: z.record(z.string(), z.unknown()).optional(),
+  pendingCingulateEvaluatePayload: z.record(z.string(), z.unknown()).optional(),
+  pendingPersonalitySyncPayload: z.record(z.string(), z.unknown()).optional(),
+  pendingBrainMemorySyncPayload: z.record(z.string(), z.unknown()).optional(),
+  pendingBrowserSuitabilityPayload: z
+    .object({ includeDocumentPip: z.boolean().optional(), timestamp: z.number() })
+    .optional(),
 });

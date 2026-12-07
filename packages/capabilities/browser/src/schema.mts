@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { BROWSER_SUITABILITY_TIERS } from './constants.mjs';
 
 export const userAgentInfoSchema = z.object({
   raw: z.string(),
@@ -71,10 +72,46 @@ export const connectivityPayloadSchema = z.object({
   timestamp: z.number(),
 });
 
+export const checkSuitabilityPayloadSchema = z
+  .object({
+    includeDocumentPip: z.boolean().optional(),
+    requestId: z.string().optional(),
+  })
+  .optional();
+
+export const browserSuitabilityTierSchema = z.enum(BROWSER_SUITABILITY_TIERS);
+
+export const browserSuitabilityResultSchema = z.object({
+  compatible: z.boolean(),
+  tier: browserSuitabilityTierSchema,
+  missingRequired: z.array(z.string()),
+  degradedFeatures: z.array(z.string()),
+  chromeMajor: z.number(),
+  online: z.boolean(),
+  ramGb: z.number(),
+  cpuCores: z.number(),
+  freeStorageMb: z.number(),
+  hasWebGpu: z.boolean(),
+  hasWasmSimd: z.boolean(),
+  hasAudioWorklet: z.boolean(),
+  hasMediaDevices: z.boolean(),
+  hasSpeechRecognition: z.boolean(),
+  hasDocumentPip: z.boolean(),
+  hasIndexedDb: z.boolean(),
+  hasCacheApi: z.boolean(),
+  promptApiStatus: z.enum(['readily', 'after-download', 'no']),
+  requestId: z.string().optional(),
+  timestamp: z.number(),
+});
+
 export const bodySchema = z.object({
   context: browserContextSchema.optional(),
+  lastSuitability: browserSuitabilityResultSchema.optional(),
 });
 
 export type Body = z.infer<typeof bodySchema>;
 export type UserAgentInfo = z.infer<typeof userAgentInfoSchema>;
 export type BrowserContext = z.infer<typeof browserContextSchema>;
+export type CheckSuitabilityPayload = z.infer<typeof checkSuitabilityPayloadSchema>;
+export type BrowserSuitabilityTier = z.infer<typeof browserSuitabilityTierSchema>;
+export type BrowserSuitabilityResult = z.infer<typeof browserSuitabilityResultSchema>;

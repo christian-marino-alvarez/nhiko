@@ -102,6 +102,9 @@ export const navigationViewportElementSchema = z.object({
   y: z.number().min(0).max(1000),
   px: z.number().nonnegative().optional(),
   py: z.number().nonnegative().optional(),
+  checked: z.boolean().optional(),
+  value: z.string().optional(),
+  source: z.enum(['dom', 'visual']).optional(),
 });
 
 export const navigationViewportStateSchema = z.object({
@@ -134,6 +137,7 @@ export const navigationPageEventPayloadSchema = z.object({
   maxScrollY: z.number().nonnegative().optional(),
   direction: z.enum(['up', 'down']).optional(),
   message: z.string().optional(),
+  elements: z.array(navigationViewportElementSchema).optional(),
   source: z.enum(['user', 'assisted']),
   timestamp: z.number(),
 });
@@ -144,6 +148,13 @@ export const setSessionInputSchema = z.object({
   currentUrl: z.string().nullable().optional(),
   currentTitle: z.string().nullable().optional(),
   viewportState: navigationViewportStateSchema.nullable().optional(),
+  mergeVisualElements: z
+    .object({
+      url: z.string(),
+      elements: z.array(navigationViewportElementSchema),
+      updatedAt: z.number(),
+    })
+    .optional(),
   appendVisit: navigationHistoryEntrySchema
     .omit({ visitedAt: true })
     .extend({ visitedAt: z.number().optional() })

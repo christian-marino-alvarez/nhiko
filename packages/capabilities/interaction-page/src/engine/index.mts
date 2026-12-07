@@ -17,12 +17,18 @@ import {
   ENGINE_INTERACTION_PAGE_CAPABILITY_ID,
   INTERACTION_PAGE_AIM,
   INTERACTION_PAGE_ASSISTED_GUARD_MS,
+  INTERACTION_PAGE_CLICK_SNAP_RADIUS_PX,
+  INTERACTION_PAGE_CONFIRMATION_ARG_BY_TOOL,
+  INTERACTION_PAGE_DIRECT_CAPTURE_TOOLS,
   INTERACTION_PAGE_EVENT_CLICK_DEBOUNCE_MS,
   INTERACTION_PAGE_EVENT_MESSAGE_TYPE,
   INTERACTION_PAGE_EVENT_SCROLL_DEBOUNCE_MS,
   INTERACTION_PAGE_EVENT_SCROLL_MIN_DELTA_PX,
   INTERACTION_PAGE_INTERNAL_SCHEMA_FIELDS,
   INTERACTION_PAGE_INTERNAL_TOOLS,
+  INTERACTION_PAGE_MAX_DOM_ELEMENTS,
+  INTERACTION_PAGE_MAX_TEXT_CHARS,
+  INTERACTION_PAGE_POST_ACTION_SNAPSHOT_DELAY_MS,
   INTERACTION_PAGE_SCROLL_SETTLE_MS,
   INTERACTION_PAGE_SIGNAL_TO_TOOL,
   INTERACTION_PAGE_STORAGE_EVENTS,
@@ -30,6 +36,7 @@ import {
   INTERACTION_PAGE_TOOL_PRIORITIES,
   INTERACTION_PAGE_TOOL_SCOPES,
   INTERACTION_PAGE_TOOL_TO_SIGNAL,
+  INTERACTION_PAGE_VISUAL_PACED_TOOLS,
   InteractionPageTool,
   SignalType,
 } from '../constants.mjs';
@@ -38,6 +45,7 @@ import {
   pageFillAtScript,
   pageObserveEventsScript,
   pagePressKeyScript,
+  pageReadTextScript,
   pageScrollScript,
 } from '../page-scripts.mjs';
 import {
@@ -47,6 +55,7 @@ import {
   interactionPageEventSchema,
   observePayloadSchema,
   pressKeyPayloadSchema,
+  readTextPayloadSchema,
   scrollPayloadSchema,
 } from '../schema.mjs';
 import type {
@@ -79,6 +88,7 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
       SignalType.FILL_AT,
       SignalType.SCROLL,
       SignalType.PRESS_KEY,
+      SignalType.READ_TEXT,
       CommunicationSignalType.CHANGED,
     ],
     inputs: [
@@ -103,7 +113,7 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         type: DataType.FILL_AT_PAYLOAD,
         schema: fillAtPayloadSchema,
         description:
-          'Fill the input or editable field at normalized viewport coordinates (x, y in 0..1000) with optional form submit',
+          'Fill an input, editable field, or select dropdown at normalized viewport coordinates (x, y in 0..1000) with optional form submit',
         handler: EngineInteractionPage.prototype.handleFillAt,
       },
       {
@@ -111,7 +121,7 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         type: DataType.SCROLL_PAYLOAD,
         schema: scrollPayloadSchema,
         description:
-          'Scroll the active page by direction (down, up, top, bottom) and optional pixel amount',
+          'Scroll the active page or a scrollable modal/drawer container (using optional x, y in 0..1000) by direction (down, up, top, bottom) and optional pixel amount',
         handler: EngineInteractionPage.prototype.handleScroll,
       },
       {
@@ -121,6 +131,14 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         description:
           'Press a keyboard key (such as ArrowRight, ArrowLeft, Escape, or Enter) on the active page',
         handler: EngineInteractionPage.prototype.handlePressKey,
+      },
+      {
+        signal: SignalType.READ_TEXT,
+        type: DataType.READ_TEXT_PAYLOAD,
+        schema: readTextPayloadSchema,
+        description:
+          'Read clean visible text from the active page (including content below the fold) when visual viewport analysis does not cover requested details or requirements',
+        handler: EngineInteractionPage.prototype.handleReadText,
       },
       {
         signal: CommunicationSignalType.CHANGED,
@@ -201,6 +219,7 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         scrollDebounceMs: INTERACTION_PAGE_EVENT_SCROLL_DEBOUNCE_MS,
         scrollMinDeltaPx: INTERACTION_PAGE_EVENT_SCROLL_MIN_DELTA_PX,
         clickDebounceMs: INTERACTION_PAGE_EVENT_CLICK_DEBOUNCE_MS,
+        maxDomElements: INTERACTION_PAGE_MAX_DOM_ELEMENTS,
       };
       void this.executePageTool(
         InteractionPageTool.OBSERVE,
@@ -227,6 +246,8 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         y: parsed.data.y,
         ...(parsed.data.label ? { label: parsed.data.label } : {}),
         assistedGuardMs: INTERACTION_PAGE_ASSISTED_GUARD_MS,
+        snapRadiusPx: INTERACTION_PAGE_CLICK_SNAP_RADIUS_PX,
+        postActionSnapshotDelayMs: INTERACTION_PAGE_POST_ACTION_SNAPSHOT_DELAY_MS,
       };
       void this.executePageTool(
         InteractionPageTool.CLICK_AT,
@@ -267,6 +288,8 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         clearFirst: parsed.data.clearFirst,
         submit: parsed.data.submit,
         assistedGuardMs: INTERACTION_PAGE_ASSISTED_GUARD_MS,
+        snapRadiusPx: INTERACTION_PAGE_CLICK_SNAP_RADIUS_PX,
+        postActionSnapshotDelayMs: INTERACTION_PAGE_POST_ACTION_SNAPSHOT_DELAY_MS,
       };
       void this.executePageTool(
         InteractionPageTool.FILL_AT,
@@ -287,6 +310,8 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         behavior: parsed.data.behavior,
         settleMs: INTERACTION_PAGE_SCROLL_SETTLE_MS,
         assistedGuardMs: INTERACTION_PAGE_ASSISTED_GUARD_MS,
+        ...(typeof parsed.data.x === 'number' ? { x: parsed.data.x } : {}),
+        ...(typeof parsed.data.y === 'number' ? { y: parsed.data.y } : {}),
       };
       void this.executePageTool(
         InteractionPageTool.SCROLL,
@@ -312,6 +337,7 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         key: parsed.data.key,
         repeat: parsed.data.repeat,
         assistedGuardMs: INTERACTION_PAGE_ASSISTED_GUARD_MS,
+        postActionSnapshotDelayMs: INTERACTION_PAGE_POST_ACTION_SNAPSHOT_DELAY_MS,
       };
       void this.executePageTool(
         InteractionPageTool.PRESS_KEY,
@@ -323,6 +349,29 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     } else {
       const patch = this.buildValidationErrorPatch(
         InteractionPageTool.PRESS_KEY,
+        signal?.value,
+        parsed.error.message,
+      );
+      this.updateDisposition(patch);
+    }
+  }
+
+  private handleReadText(signal: Signal): void {
+    const parsed = readTextPayloadSchema.safeParse(signal?.value ?? {});
+    if (parsed.success) {
+      const args = {
+        maxChars: parsed.data.maxChars ?? INTERACTION_PAGE_MAX_TEXT_CHARS,
+      };
+      void this.executePageTool(
+        InteractionPageTool.READ_TEXT,
+        parsed.data.callId,
+        parsed.data.tabId,
+        pageReadTextScript,
+        args,
+      );
+    } else {
+      const patch = this.buildValidationErrorPatch(
+        InteractionPageTool.READ_TEXT,
         signal?.value,
         parsed.error.message,
       );
@@ -359,10 +408,14 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
   }
 
   private async resolveTabById(requestedTabId?: number): Promise<chrome.tabs.Tab | undefined> {
-    const candidate =
-      typeof requestedTabId === 'number' && requestedTabId > 0
-        ? await chrome.tabs.get(requestedTabId)
-        : undefined;
+    let candidate: chrome.tabs.Tab | undefined;
+    if (typeof requestedTabId === 'number' && requestedTabId > 0) {
+      try {
+        candidate = await chrome.tabs.get(requestedTabId);
+      } catch {
+        candidate = undefined;
+      }
+    }
     const isHttp = Boolean(candidate?.url && /^https?:\/\//i.test(candidate.url));
     return isHttp ? candidate : undefined;
   }
@@ -408,6 +461,9 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         break;
       case InteractionPageTool.PRESS_KEY:
         ok = Boolean(data.pressed);
+        break;
+      case InteractionPageTool.READ_TEXT:
+        ok = Boolean(data.read);
         break;
       default:
         ok = true;
@@ -582,6 +638,14 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
       const description = port.description ?? '';
       const annotations = INTERACTION_PAGE_TOOL_ANNOTATIONS[name];
       const priority = INTERACTION_PAGE_TOOL_PRIORITIES[name];
+      const confirmArg = Object.prototype.hasOwnProperty.call(
+        INTERACTION_PAGE_CONFIRMATION_ARG_BY_TOOL,
+        name,
+      )
+        ? INTERACTION_PAGE_CONFIRMATION_ARG_BY_TOOL[
+            name as keyof typeof INTERACTION_PAGE_CONFIRMATION_ARG_BY_TOOL
+          ]
+        : undefined;
       return {
         name,
         signal: port.signal,
@@ -590,6 +654,11 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         inputSchema,
         annotations: { ...annotations },
         readOnly: annotations.readOnlyHint,
+        visualPaced: (INTERACTION_PAGE_VISUAL_PACED_TOOLS as readonly string[]).includes(name),
+        triggersVisualCapture: (INTERACTION_PAGE_DIRECT_CAPTURE_TOOLS as readonly string[]).includes(
+          name,
+        ),
+        ...(confirmArg ? { requiresConfirmationArg: confirmArg } : {}),
         scopes: [...INTERACTION_PAGE_TOOL_SCOPES],
         priority,
       };

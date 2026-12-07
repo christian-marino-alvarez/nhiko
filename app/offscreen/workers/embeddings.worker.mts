@@ -3,8 +3,11 @@ import {
   EMBEDDINGS_DEFAULT_TOP_K,
   EMBEDDINGS_IDB_NAME,
   EMBEDDINGS_IDB_STORE,
+  EMBEDDINGS_IDB_VERSION,
   EMBEDDINGS_LEXICAL_MODEL,
   EMBEDDINGS_MAX_STORED_PAGES,
+  EMBEDDINGS_MEMORIES_BY_TOPIC_INDEX,
+  EMBEDDINGS_MEMORIES_IDB_STORE,
   EMBEDDINGS_WASM_DIM,
   EMBEDDINGS_WASM_MODEL,
   EMBEDDINGS_WEBGPU_DIM,
@@ -92,6 +95,40 @@ async function resolveJsepWasmBinary(customHost: string, localWasmUrl: string): 
   return buffer ? new Uint8Array(buffer) : null;
 }
 
+function resolveExtensionAssetUrl(relativePath: string): string {
+  const runtimeApi = typeof chrome !== 'undefined' ? chrome.runtime : undefined;
+  const normalized = relativePath.replace(/^\/+/, '');
+  let resolved = '';
+  if (runtimeApi?.getURL) {
+    resolved = runtimeApi.getURL(normalized);
+  } else if (typeof self !== 'undefined' && self.location?.origin && self.location.origin !== 'null') {
+    resolved = new URL(normalized, `${self.location.origin}/`).href;
+  }
+  return resolved;
+}
+
+async function configureOnnxWasmEnv(
+  wasmEnv: {
+    numThreads?: number;
+    wasmPaths?: string | { mjs?: string; wasm?: string };
+    wasmBinary?: Uint8Array;
+  },
+  customHost: string,
+): Promise<void> {
+  wasmEnv.numThreads = 1;
+  const localMjsUrl = resolveExtensionAssetUrl('vendor/ort-transformers/ort-wasm-simd-threaded.jsep.mjs');
+  const localWasmUrl = resolveExtensionAssetUrl('vendor/ort-transformers/ort-wasm-simd-threaded.jsep.wasm');
+  if (localMjsUrl) {
+    wasmEnv.wasmPaths = localWasmUrl
+      ? { mjs: localMjsUrl, wasm: localWasmUrl }
+      : { mjs: localMjsUrl };
+  }
+  const wasmBinary = await resolveJsepWasmBinary(customHost, localWasmUrl);
+  if (wasmBinary) {
+    wasmEnv.wasmBinary = wasmBinary;
+  }
+}
+
 async function configureTransformersEnv(): Promise<void> {
   env.allowLocalModels = false;
   env.useBrowserCache = true;
@@ -110,21 +147,7 @@ async function configureTransformersEnv(): Promise<void> {
       }
     | undefined;
   if (wasmEnv) {
-    wasmEnv.numThreads = 1;
-    const runtimeApi = typeof chrome !== 'undefined' ? chrome.runtime : undefined;
-    const localMjsUrl = runtimeApi?.getURL
-      ? runtimeApi.getURL('vendor/ort-transformers/ort-wasm-simd-threaded.jsep.mjs')
-      : '';
-    const localWasmUrl = runtimeApi?.getURL
-      ? runtimeApi.getURL('vendor/ort-transformers/ort-wasm-simd-threaded.jsep.wasm')
-      : '';
-    if (localMjsUrl) {
-      wasmEnv.wasmPaths = { mjs: localMjsUrl };
-    }
-    const wasmBinary = await resolveJsepWasmBinary(customHost, localWasmUrl);
-    if (wasmBinary) {
-      wasmEnv.wasmBinary = wasmBinary;
-    }
+    await configureOnnxWasmEnv(wasmEnv, customHost);
   }
 }
 
@@ -257,11 +280,15 @@ async function computeEmbedding(
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(EMBEDDINGS_IDB_NAME, 1);
+    const request = indexedDB.open(EMBEDDINGS_IDB_NAME, EMBEDDINGS_IDB_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(EMBEDDINGS_IDB_STORE)) {
         db.createObjectStore(EMBEDDINGS_IDB_STORE, { keyPath: 'url' });
+      }
+      if (!db.objectStoreNames.contains(EMBEDDINGS_MEMORIES_IDB_STORE)) {
+        const memoryStore = db.createObjectStore(EMBEDDINGS_MEMORIES_IDB_STORE, { keyPath: 'id' });
+        memoryStore.createIndex(EMBEDDINGS_MEMORIES_BY_TOPIC_INDEX, 'topic', { unique: false });
       }
     };
     request.onsuccess = () => resolve(request.result);

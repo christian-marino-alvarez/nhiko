@@ -44,7 +44,6 @@ export const DEFAULT_TASK_INTERPRETER_BODY = {
   } | null,
   pendingInterpreted: null as {
     taskId: string;
-    spokenSummary: string;
     facts: string;
     timestamp: number;
   } | null,

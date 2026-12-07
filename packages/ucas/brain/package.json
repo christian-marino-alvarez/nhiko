@@ -11,32 +11,26 @@
   },
   "peerDependencies": {
     "@christian-marino-alvarez/uca-core": "*",
-    "@nhiko/capability-communication": "*",
     "@nhiko/capability-embedding-search": "*",
-    "@nhiko/capability-embeddings": "*",
-    "@nhiko/capability-interaction-page": "*",
-    "@nhiko/capability-side-panel": "*",
     "@nhiko/capability-task-context": "*",
     "@nhiko/capability-task-interpreter": "*",
     "@nhiko/capability-task-planner": "*",
     "@nhiko/uca-llm": "*",
     "@nhiko/uca-navigation": "*",
-    "@nhiko/uca-user-data": "*",
+    "@nhiko/uca-page-observer": "*",
+    "@nhiko/uca-tool-dispatcher": "*",
     "zod": "*"
   },
   "dependencies": {
     "@christian-marino-alvarez/uca-core": "^0.1.5",
-    "@nhiko/capability-communication": "*",
     "@nhiko/capability-embedding-search": "*",
-    "@nhiko/capability-embeddings": "*",
-    "@nhiko/capability-interaction-page": "*",
-    "@nhiko/capability-side-panel": "*",
     "@nhiko/capability-task-context": "*",
     "@nhiko/capability-task-interpreter": "*",
     "@nhiko/capability-task-planner": "*",
     "@nhiko/uca-llm": "*",
     "@nhiko/uca-navigation": "*",
-    "@nhiko/uca-user-data": "*",
+    "@nhiko/uca-page-observer": "*",
+    "@nhiko/uca-tool-dispatcher": "*",
     "zod": "^3.24.0"
   }
 }

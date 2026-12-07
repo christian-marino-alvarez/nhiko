@@ -3,6 +3,7 @@ import {
   INTERACTION_PAGE_DEFAULT_SCROLL_AMOUNT,
   INTERACTION_PAGE_EVENT_KINDS,
   INTERACTION_PAGE_EVENT_SOURCES,
+  INTERACTION_PAGE_MAX_TEXT_CHARS,
   INTERACTION_PAGE_SCROLL_BEHAVIORS,
   INTERACTION_PAGE_SCROLL_DIRECTIONS,
   INTERACTION_PAGE_TOOL_NAMES,
@@ -70,6 +71,18 @@ export const scrollPayloadSchema = z.object({
     .optional()
     .default('smooth')
     .describe('Optional scroll animation behavior.'),
+  x: z
+    .number()
+    .min(0)
+    .max(1000)
+    .optional()
+    .describe('Optional normalized horizontal coordinate (0..1000) inside a scrollable panel, modal, or drawer.'),
+  y: z
+    .number()
+    .min(0)
+    .max(1000)
+    .optional()
+    .describe('Optional normalized vertical coordinate (0..1000) inside a scrollable panel, modal, or drawer.'),
 });
 
 export const pressKeyPayloadSchema = z.object({
@@ -88,6 +101,30 @@ export const pressKeyPayloadSchema = z.object({
     .describe('Optional repeat count.'),
 });
 
+export const readTextPayloadSchema = z.object({
+  ...baseRequestFields,
+  maxChars: z
+    .number()
+    .int()
+    .min(500)
+    .max(16_000)
+    .optional()
+    .default(INTERACTION_PAGE_MAX_TEXT_CHARS)
+    .describe('Maximum number of visible text characters to extract from the active page.'),
+});
+
+export const interactionPageElementSchema = z.object({
+  label: z.string(),
+  kind: z.string(),
+  x: z.number().min(0).max(1000),
+  y: z.number().min(0).max(1000),
+  px: z.number().nonnegative().optional(),
+  py: z.number().nonnegative().optional(),
+  checked: z.boolean().optional(),
+  value: z.string().optional(),
+  source: z.enum(['dom', 'visual']).optional(),
+});
+
 export const interactionPageEventSchema = z.object({
   kind: z.enum(INTERACTION_PAGE_EVENT_KINDS),
   tabId: z.number().int().positive().optional(),
@@ -103,6 +140,7 @@ export const interactionPageEventSchema = z.object({
   maxScrollY: z.number().nonnegative().optional(),
   direction: z.enum(['up', 'down']).optional(),
   message: z.string().optional(),
+  elements: z.array(interactionPageElementSchema).optional(),
   source: z.enum(INTERACTION_PAGE_EVENT_SOURCES),
   timestamp: z.number(),
 });

@@ -344,9 +344,19 @@ export async function checkFirebaseAvailability(
 
   if (globalLanguageModel?.availability) {
     try {
-      onDeviceStatus = await globalLanguageModel.availability();
+      const navLang = typeof navigator !== 'undefined' ? navigator.language : 'es';
+      const primary = navLang.split('-')[0].toLowerCase();
+      const supported = ['de', 'en', 'es', 'fr', 'ja'];
+      const outputLang = supported.includes(primary) ? primary : 'es';
+      onDeviceStatus = await globalLanguageModel.availability({
+        expectedOutputs: [{ type: 'text', languages: [outputLang] }],
+      });
     } catch {
-      onDeviceStatus = 'unavailable';
+      try {
+        onDeviceStatus = await globalLanguageModel.availability();
+      } catch {
+        onDeviceStatus = 'unavailable';
+      }
     }
   }
 

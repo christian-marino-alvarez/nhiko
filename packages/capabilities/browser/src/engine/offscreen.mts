@@ -57,10 +57,20 @@ export { Browser } from '../base.mts';
 export { SignalType, DataType } from '../types.mts';
 export {
   browserContextSchema,
+  browserSuitabilityResultSchema,
+  browserSuitabilityTierSchema,
+  checkSuitabilityPayloadSchema,
   detectPayloadSchema,
   userAgentInfoSchema,
   connectivityPayloadSchema,
 } from '../schema.mts';
-export type { BrowserContext, UserAgentInfo, Body } from '../schema.mts';
+export type {
+  Body,
+  BrowserContext,
+  BrowserSuitabilityResult,
+  BrowserSuitabilityTier,
+  CheckSuitabilityPayload,
+  UserAgentInfo,
+} from '../schema.mts';
 export { __OFFSCREEN_REASONS__, OffscreenReason } from '../constants.mts';
 

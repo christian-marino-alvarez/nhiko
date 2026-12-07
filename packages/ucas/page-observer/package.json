@@ -1,0 +1,28 @@
+{
+  "name": "@nhiko/uca-page-observer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./engine/offscreen": "./src/engine/offscreen.mts",
+    "./constants": "./src/constants.mts",
+    "./schema": "./src/schema.mts",
+    "./types": "./src/types.mts"
+  },
+  "peerDependencies": {
+    "@christian-marino-alvarez/uca-core": "*",
+    "@nhiko/capability-embedding-search": "*",
+    "@nhiko/capability-embeddings": "*",
+    "@nhiko/capability-interaction-page": "*",
+    "@nhiko/uca-navigation": "*",
+    "zod": "*"
+  },
+  "dependencies": {
+    "@christian-marino-alvarez/uca-core": "^0.1.5",
+    "@nhiko/capability-embedding-search": "*",
+    "@nhiko/capability-embeddings": "*",
+    "@nhiko/capability-interaction-page": "*",
+    "@nhiko/uca-navigation": "*",
+    "zod": "^3.24.0"
+  }
+}

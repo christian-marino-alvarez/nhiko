@@ -26,6 +26,6 @@
 ## Invariants
 - **Vista pura desacoplada de Assistant y DocumentPiP**: no cataloga ni se comunica con `PagesAssistantUca` ni con `DocumentPip`; `PageAppUca` es el único controlador de máquina de estados de IA, audio y PiP.
 - **Owner de `#setup-card`**: al pulsar "Comenzar a explorar", desmonta su tarjeta (`card.remove`) y tras `card.removed` emite `setup.event` (`action: 'explore'`).
-- **Estados en constantes y State Guards**: todas las fases `SetupStatus.*` y mapas de transición residen en `constants.mts`; los handlers `*.created` / `*.rendered` validan el `SetupStatus` activo para ignorar señales tardías.
+- **Estados en constantes y State Guards**: todas las fases `SetupStatus.*` (incluyendo el bloqueo de requisitos mínimos `INCOMPATIBLE_PARAGRAPH` / `INCOMPATIBLE_ACTION`) y mapas de transición residen en `constants.mts`; los handlers `*.created` / `*.rendered` validan el `SetupStatus` activo para ignorar señales tardías.
 - **Gating interactivo durante TTS**: botones interactivos permanecen bloqueados (`disabled: true`) mientras el Stepper está en `loading` o el asistente está locutando, habilitándose solo al concluir la transición oral indicada por `PageAppUca`.
 - **Conformidad UCA estricta**: cero manipulación directa del DOM, cero variables de instancia (`UCA_NO_INSTANCE_FIELDS`), `Single Return` y `1 Handler = 1 Pulso`.

@@ -188,6 +188,7 @@ const externallyConnectableMatches = [
 
 const manifest = {
   manifest_version: 3,
+  minimum_chrome_version: '116',
 
   name: 'Nhiko',
   version: pkg.version ?? '1.0.0',

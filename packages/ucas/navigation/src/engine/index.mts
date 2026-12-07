@@ -21,6 +21,8 @@ import { EngineWindows } from '@nhiko/capability-windows/engine';
 import { z } from 'zod';
 import {
   NAVIGATION_AIM,
+  NAVIGATION_ASSISTED_LOAD_TOOLS,
+  NAVIGATION_DEDUPE_IN_PLAN_TOOLS,
   NAVIGATION_ENGINE_UCA_ID,
   NAVIGATION_SIGNAL_TO_TOOL,
   NAVIGATION_STORAGE_EVENTS,
@@ -1414,6 +1416,8 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
         inputSchema,
         annotations: { ...annotations },
         readOnly: annotations.readOnlyHint,
+        dedupeInPlan: (NAVIGATION_DEDUPE_IN_PLAN_TOOLS as readonly string[]).includes(name),
+        triggersAssistedPageLoad: (NAVIGATION_ASSISTED_LOAD_TOOLS as readonly string[]).includes(name),
         scopes: [...NAVIGATION_TOOL_SCOPES],
         priority: 100,
       };

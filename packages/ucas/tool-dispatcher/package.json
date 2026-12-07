@@ -1,0 +1,30 @@
+{
+  "name": "@nhiko/uca-tool-dispatcher",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./engine/offscreen": "./src/engine/offscreen.mts",
+    "./constants": "./src/constants.mts",
+    "./schema": "./src/schema.mts",
+    "./types": "./src/types.mts"
+  },
+  "peerDependencies": {
+    "@christian-marino-alvarez/uca-core": "*",
+    "@nhiko/capability-communication": "*",
+    "@nhiko/capability-interaction-page": "*",
+    "@nhiko/capability-side-panel": "*",
+    "@nhiko/uca-navigation": "*",
+    "@nhiko/uca-user-data": "*",
+    "zod": "*"
+  },
+  "dependencies": {
+    "@christian-marino-alvarez/uca-core": "^0.1.5",
+    "@nhiko/capability-communication": "*",
+    "@nhiko/capability-interaction-page": "*",
+    "@nhiko/capability-side-panel": "*",
+    "@nhiko/uca-navigation": "*",
+    "@nhiko/uca-user-data": "*",
+    "zod": "^3.24.0"
+  }
+}

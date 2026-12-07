@@ -10,13 +10,14 @@ import {
   OFFSCREEN_TASK_INTERPRETER_CAPABILITY_ID,
   SignalType,
 } from '../constants.mjs';
-import { parseInterpretedOutput } from '../helpers.mjs';
 import {
+  interpreterVisualElementSchema,
   taskInterpreterEvaluatePayloadSchema,
   taskInterpreterParsePayloadSchema,
 } from '../schema.mjs';
 import type {
   InterpreterStepResult,
+  InterpreterVisualElement,
   TaskInterpreterBody,
   TaskInterpreterEvaluatePayload,
   TaskInterpreterInterpreted,
@@ -46,7 +47,7 @@ export class OffscreenTaskInterpreter extends Capability<TaskInterpreterBody> {
       {
         signal: SignalType.PARSE,
         type: DataType.PARSE_PAYLOAD,
-        description: 'Parse raw structured interpretation output into spokenSummary and facts',
+        description: 'Parse raw structured interpretation output into factual analysis',
         handler: OffscreenTaskInterpreter.prototype.handleParse,
       },
     ],
@@ -84,16 +85,61 @@ export class OffscreenTaskInterpreter extends Capability<TaskInterpreterBody> {
   private handleParse(signal: Signal): void {
     const parsed = taskInterpreterParsePayloadSchema.safeParse(signal?.value ?? {});
     if (parsed.success) {
-      const { spokenSummary, facts } = parseInterpretedOutput(parsed.data.rawOutput);
+      const output = this.parseInterpretedOutput(parsed.data.rawOutput);
       this.updateDisposition({
         pendingInterpreted: {
           taskId: parsed.data.taskId,
-          spokenSummary,
-          facts,
+          facts: output.facts,
+          elements: output.elements,
+          needsFullText: output.needsFullText,
           timestamp: Date.now(),
         },
       });
     }
+  }
+
+  private tryParseJsonObject(rawOutput: string): Record<string, unknown> | null {
+    let parsed: unknown = null;
+    if (rawOutput) {
+      try {
+        parsed = JSON.parse(rawOutput);
+      } catch {
+        parsed = null;
+      }
+    }
+    const start = parsed === null ? rawOutput.indexOf('{') : -1;
+    const end = parsed === null ? rawOutput.lastIndexOf('}') : -1;
+    if (parsed === null && start >= 0 && end > start) {
+      try {
+        const jsonSlice = rawOutput.slice(start, end + 1);
+        parsed = JSON.parse(jsonSlice);
+      } catch {
+        parsed = null;
+      }
+    }
+    const isPlainObject = Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed));
+    return isPlainObject ? (parsed as Record<string, unknown>) : null;
+  }
+
+  private parseInterpretedOutput(rawOutput: string): {
+    facts: string;
+    elements: InterpreterVisualElement[];
+    needsFullText: boolean;
+  } {
+    const trimmed = rawOutput.trim();
+    const obj = this.tryParseJsonObject(trimmed);
+    const rawFacts = typeof obj?.facts === 'string' ? obj.facts.trim() : '';
+    const rawElements = Array.isArray(obj?.elements) ? obj.elements : [];
+    const elements: InterpreterVisualElement[] = [];
+    for (const item of rawElements) {
+      const valid = interpreterVisualElementSchema.safeParse(item);
+      if (valid.success && elements.length < 24) {
+        elements.push(valid.data);
+      }
+    }
+    const facts = rawFacts || trimmed.slice(0, 1500);
+    const needsFullText = obj?.needsFullText === true;
+    return { facts, elements, needsFullText };
   }
 
   private collectInterpretationSignals(results: InterpreterStepResult[]): {

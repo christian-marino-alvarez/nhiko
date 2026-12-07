@@ -65,6 +65,10 @@ export const USER_DATA_PERSISTENCE_TOOLS = [
   'delete_user_data',
 ] as const;
 
+export const USER_DATA_DEDUPE_IN_PLAN_TOOLS = ['save_user_data'] as const;
+
+export const USER_DATA_CONFIRMATION_TOOLS = ['delete_user_data'] as const;
+
 export const USER_DATA_ENUMS = {
   UserDataToolName: USER_DATA_TOOL_NAMES,
 } as const;

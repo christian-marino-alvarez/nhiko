@@ -11,7 +11,9 @@ import {
   SignalType as BrowserSignalType,
   DataType as BrowserDataType,
   browserContextSchema,
+  browserSuitabilityResultSchema,
   type BrowserContext,
+  type BrowserSuitabilityResult,
 } from '@nhiko/capability-browser/pages';
 import {
   Communication,
@@ -102,6 +104,8 @@ export interface PageBody {
   selectedDeviceId?: string;
   devices?: MediaDevice[];
   suitability?: AssistantSuitabilityResult;
+  pageBrowserSuitability?: BrowserSuitabilityResult;
+  resolvedSuitability?: AssistantSuitabilityResult;
   lastSetupAction?: string;
   setupStatus?: string;
   pendingAssistantThink?: string;
@@ -179,6 +183,7 @@ export class PageAppUca extends Uca<PageBody> {
     },
     reactTo: [
       BrowserSignalType.DETECTED,
+      BrowserSignalType.SUITABILITY,
       BrowserSignalType.ONLINE,
       BrowserSignalType.OFFLINE,
       CommunicationSignalType.SET_COMPLETED,
@@ -216,6 +221,13 @@ export class PageAppUca extends Uca<PageBody> {
         schema: browserContextSchema,
         description: 'Recibir el snapshot del navegador y actualizar la disposición de la página',
         handler: PageAppUca.prototype.handleBrowserDetected,
+      },
+      {
+        signal: BrowserSignalType.SUITABILITY,
+        type: BrowserDataType.SUITABILITY_RESULT,
+        schema: browserSuitabilityResultSchema,
+        description: 'Recibir resultado de sonda real (incluyendo Document PiP) desde Capability Browser',
+        handler: PageAppUca.prototype.handleBrowserSuitability,
       },
       {
         signal: BrowserSignalType.ONLINE,
@@ -478,6 +490,11 @@ export class PageAppUca extends Uca<PageBody> {
         description: 'Seleccionar dispositivo en Capability Media',
       },
       {
+        signal: BrowserSignalType.CHECK_SUITABILITY,
+        type: BrowserDataType.CHECK_SUITABILITY_PAYLOAD,
+        description: 'Sondear capacidades locales obligatorias en Page (Document PiP, Storage, Chrome)',
+      },
+      {
         signal: AssistantSignalType.CHECK_SUITABILITY,
         type: AssistantDataType.CHECK_SUITABILITY_PAYLOAD,
         description: 'Consultar viabilidad de hardware del dispositivo para ejecutar IA',
@@ -613,11 +630,58 @@ export class PageAppUca extends Uca<PageBody> {
     }
   }
 
+  private combineSuitabilityResults(
+    assistantSuitability?: AssistantSuitabilityResult,
+    pageSuitability?: BrowserSuitabilityResult,
+  ): AssistantSuitabilityResult | undefined {
+    let combined: AssistantSuitabilityResult | undefined;
+    if (assistantSuitability && pageSuitability) {
+      const missingRequired = Array.from(
+        new Set([
+          ...(assistantSuitability.missingRequired ?? []),
+          ...pageSuitability.missingRequired,
+        ]),
+      );
+      const compatible = missingRequired.length === 0;
+      const resolvedTier = !compatible
+        ? 'unsupported'
+        : (assistantSuitability.tier ?? pageSuitability.tier);
+      combined = {
+        ...assistantSuitability,
+        compatible,
+        tier: resolvedTier,
+        missingRequired,
+      };
+    }
+    return combined;
+  }
+
+  private handleBrowserSuitability(signal: Signal): void {
+    const pageSuitability = this.extractPayload<BrowserSuitabilityResult>(signal.value);
+    if (pageSuitability) {
+      const resolvedSuitability = this.combineSuitabilityResults(
+        this.body?.suitability,
+        pageSuitability,
+      );
+      this.updateDisposition({
+        pageBrowserSuitability: pageSuitability,
+        ...(resolvedSuitability ? { resolvedSuitability } : {}),
+      });
+    }
+  }
+
   private handleAssistantSuitability(signal: Signal): void {
     const suitability = this.extractPayload<AssistantSuitabilityResult>(signal.value);
-    this.updateDisposition({
-      suitability,
-    });
+    if (suitability) {
+      const resolvedSuitability = this.combineSuitabilityResults(
+        suitability,
+        this.body?.pageBrowserSuitability,
+      );
+      this.updateDisposition({
+        suitability,
+        ...(resolvedSuitability ? { resolvedSuitability } : {}),
+      });
+    }
   }
 
   private handleSetupEvent(signal: Signal): void {
@@ -1473,6 +1537,24 @@ export class PageAppUca extends Uca<PageBody> {
     return html;
   }
 
+  private buildIncompatibleMessage(missing: string[]): string {
+    const labels: Record<string, string> = {
+      old_chrome: 'Chrome/Chromium 116 o superior',
+      no_media_devices: 'Acceso a micrófono (MediaDevices)',
+      no_audio_worklet: 'AudioWorklet API',
+      no_speech_recognition: 'Reconocimiento de voz (SpeechRecognition)',
+      no_document_pip: 'Document Picture-in-Picture',
+      no_indexeddb: 'Almacenamiento IndexedDB',
+      no_cache_api: 'Cache API',
+      low_ram: 'Al menos 4 GB de memoria RAM',
+      low_cpu_cores: 'Al menos 4 hilos de CPU',
+      low_storage: 'Al menos 350 MB libres en disco',
+      offline_without_nano: 'Conexión a internet o Gemini Nano local disponible',
+    };
+    const readable = missing.map((code) => labels[code] ?? code).join(', ');
+    return `No se cumplen los requisitos mínimos para ejecutar Nhiko: ${readable}.`;
+  }
+
   // --- Reactive Disposition & Storage Decorators ---
 
   @onDispositionPresent('browser')
@@ -1503,11 +1585,26 @@ export class PageAppUca extends Uca<PageBody> {
     );
   }
 
-  @onDispositionPresent('suitability')
-  private onSuitabilityConfirmed(): void {
-    this.pulse(SetupSignalType.UPDATE, {
-      status: SetupStatus.COMPATIBLE_PARAGRAPH,
+  @onDispositionEqual('isSuitabilityRequested', true)
+  private onBrowserSuitabilityRequested(): void {
+    this.pulse(BrowserSignalType.CHECK_SUITABILITY, {
+      includeDocumentPip: true,
     });
+  }
+
+  @onDispositionPresent<AssistantSuitabilityResult>('resolvedSuitability')
+  private onSuitabilityConfirmed(suitability: AssistantSuitabilityResult): void {
+    const missing = suitability.missingRequired ?? [];
+    const payload =
+      suitability.compatible === false || missing.length > 0
+        ? {
+            status: SetupStatus.INCOMPATIBLE_PARAGRAPH,
+            message: this.buildIncompatibleMessage(missing),
+          }
+        : {
+            status: SetupStatus.COMPATIBLE_PARAGRAPH,
+          };
+    this.pulse(SetupSignalType.UPDATE, payload);
   }
 
   @onDispositionEqual('lastSetupAction', 'start-download')

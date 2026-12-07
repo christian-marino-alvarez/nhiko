@@ -29,11 +29,15 @@ import type {
   EmbeddingsResults,
 } from '../types.mjs';
 
-interface EmbeddingsRuntime {
-  worker: Worker | null;
+interface OwnedRequestEntry {
+  owner: OffscreenEmbeddings;
+  originalRequestId: string;
 }
 
-const RUNTIME_MAP = new WeakMap<OffscreenEmbeddings, EmbeddingsRuntime>();
+const ACTIVE_INSTANCES = new Set<OffscreenEmbeddings>();
+const REQUEST_OWNERS = new Map<string, OwnedRequestEntry>();
+let sharedWorker: Worker | null = null;
+let cachedReadyResult: EmbeddingsReadyResult | null = null;
 
 type WorkerOutputMessage =
   | { type: 'ready'; payload: EmbeddingsReadyResult }
@@ -135,13 +139,49 @@ export class OffscreenEmbeddings extends Capability<EmbeddingsBody> {
   }
 
   protected override onInnervated(): void {
-    RUNTIME_MAP.set(this, { worker: null });
+    ACTIVE_INSTANCES.add(this);
+  }
+
+  protected override onDenervated(): void {
+    ACTIVE_INSTANCES.delete(this);
+    this.purgeOwnedRequests();
+    this.maybeTerminateSharedWorker();
+    super.onDenervated();
+  }
+
+  private purgeOwnedRequests(): void {
+    for (const [wireId, entry] of REQUEST_OWNERS.entries()) {
+      if (entry.owner === this) {
+        REQUEST_OWNERS.delete(wireId);
+      }
+    }
+  }
+
+  private maybeTerminateSharedWorker(): void {
+    if (ACTIVE_INSTANCES.size === 0 && sharedWorker) {
+      sharedWorker.terminate();
+      sharedWorker = null;
+      cachedReadyResult = null;
+    }
+  }
+
+  private dispatchPrepare(): void {
+    if (cachedReadyResult) {
+      this.updateDisposition({
+        ready: true,
+        backend: cachedReadyResult.backend,
+        modelId: cachedReadyResult.modelId,
+        lastReady: cachedReadyResult,
+      });
+    } else {
+      this.postToWorker({ type: 'prepare' });
+    }
   }
 
   private handlePrepare(signal: Signal): void {
     const parsed = embeddingsPreparePayloadSchema.safeParse(signal?.value ?? {});
     if (parsed.success) {
-      this.postToWorker({ type: 'prepare' });
+      this.dispatchPrepare();
     } else {
       const errorPayload = this.buildError('prepare', parsed.error.message);
       this.updateDisposition({ lastError: errorPayload });
@@ -151,7 +191,9 @@ export class OffscreenEmbeddings extends Capability<EmbeddingsBody> {
   private handleEmbed(signal: Signal): void {
     const parsed = embeddingsEmbedPayloadSchema.safeParse(signal?.value ?? {});
     if (parsed.success) {
-      this.postToWorker({ type: 'embed', payload: parsed.data });
+      const wireId = this.registerOwnedRequest(parsed.data.requestId);
+      const outgoing = wireId ? { ...parsed.data, requestId: wireId } : parsed.data;
+      this.postToWorker({ type: 'embed', payload: outgoing });
     } else {
       const raw = signal?.value as { requestId?: string } | undefined;
       const errorPayload = this.buildError('embed', parsed.error.message, raw?.requestId);
@@ -172,7 +214,9 @@ export class OffscreenEmbeddings extends Capability<EmbeddingsBody> {
   private handleSearch(signal: Signal): void {
     const parsed = embeddingsSearchPayloadSchema.safeParse(signal?.value ?? {});
     if (parsed.success) {
-      this.postToWorker({ type: 'search', payload: parsed.data });
+      const wireId = this.registerOwnedRequest(parsed.data.requestId);
+      const outgoing = wireId ? { ...parsed.data, requestId: wireId } : parsed.data;
+      this.postToWorker({ type: 'search', payload: outgoing });
     } else {
       const raw = signal?.value as { requestId?: string } | undefined;
       const errorPayload = this.buildError('search', parsed.error.message, raw?.requestId);
@@ -180,41 +224,46 @@ export class OffscreenEmbeddings extends Capability<EmbeddingsBody> {
     }
   }
 
+  private registerOwnedRequest(requestId?: string): string | undefined {
+    let wireId: string | undefined;
+    if (requestId) {
+      wireId = `${this.id}::${requestId}`;
+      REQUEST_OWNERS.set(wireId, { owner: this, originalRequestId: requestId });
+    }
+    return wireId;
+  }
+
   private handleClear(_signal: Signal): void {
     this.postToWorker({ type: 'clear' });
   }
 
-  private getRuntime(): EmbeddingsRuntime {
-    let runtime = RUNTIME_MAP.get(this);
-    if (!runtime) {
-      runtime = { worker: null };
-      RUNTIME_MAP.set(this, runtime);
-    }
-    return runtime;
+  private createSharedWorker(): Worker {
+    const workerUrl =
+      typeof chrome !== 'undefined' && chrome.runtime?.getURL
+        ? chrome.runtime.getURL(EMBEDDINGS_WORKER_PATH)
+        : EMBEDDINGS_WORKER_PATH;
+    const worker = new Worker(workerUrl, { type: 'module' });
+    worker.onmessage = (event: MessageEvent<WorkerOutputMessage>) => {
+      this.handleWorkerMessage(event.data);
+    };
+    worker.onerror = (event: ErrorEvent) => {
+      const errorPayload = this.buildError('worker', event.message || 'Embeddings worker error');
+      for (const instance of ACTIVE_INSTANCES) {
+        instance.updateDisposition({ lastError: errorPayload });
+      }
+    };
+    return worker;
   }
 
-  private ensureWorker(): Worker | null {
-    const runtime = this.getRuntime();
-    if (!runtime.worker && typeof Worker !== 'undefined') {
-      const workerUrl =
-        typeof chrome !== 'undefined' && chrome.runtime?.getURL
-          ? chrome.runtime.getURL(EMBEDDINGS_WORKER_PATH)
-          : EMBEDDINGS_WORKER_PATH;
-      const worker = new Worker(workerUrl, { type: 'module' });
-      worker.onmessage = (event: MessageEvent<WorkerOutputMessage>) => {
-        this.handleWorkerMessage(event.data);
-      };
-      worker.onerror = (event: ErrorEvent) => {
-        const errorPayload = this.buildError('worker', event.message || 'Embeddings worker error');
-        this.updateDisposition({ lastError: errorPayload });
-      };
-      runtime.worker = worker;
+  private ensureSharedWorker(): Worker | null {
+    if (!sharedWorker && typeof Worker !== 'undefined') {
+      sharedWorker = this.createSharedWorker();
     }
-    return runtime.worker;
+    return sharedWorker;
   }
 
   private postToWorker(message: Record<string, unknown>): void {
-    const worker = this.ensureWorker();
+    const worker = this.ensureSharedWorker();
     if (worker) {
       worker.postMessage(message);
     } else {
@@ -223,10 +272,43 @@ export class OffscreenEmbeddings extends Capability<EmbeddingsBody> {
     }
   }
 
-  private handleWorkerMessage(message: WorkerOutputMessage | undefined): void {
+  private extractWireRequestId(message: WorkerOutputMessage | undefined): string | undefined {
+    let wireId: string | undefined;
+    switch (message?.type) {
+      case 'embedded':
+      case 'results':
+      case 'error':
+        wireId = message.payload.requestId;
+        break;
+      default:
+        break;
+    }
+    return wireId;
+  }
+
+  private claimOwnedRequest(wireId?: string): {
+    targets: OffscreenEmbeddings[];
+    originalRequestId?: string;
+  } {
+    let targets = Array.from(ACTIVE_INSTANCES);
+    let originalRequestId = wireId;
+    const entry = wireId ? REQUEST_OWNERS.get(wireId) : undefined;
+    if (entry && wireId) {
+      REQUEST_OWNERS.delete(wireId);
+      originalRequestId = entry.originalRequestId;
+      targets = ACTIVE_INSTANCES.has(entry.owner) ? [entry.owner] : targets;
+    }
+    return { targets, originalRequestId };
+  }
+
+  private buildPatchForWorkerMessage(
+    message: WorkerOutputMessage | undefined,
+    restoredRequestId?: string,
+  ): Partial<EmbeddingsBody> | null {
     let patch: Partial<EmbeddingsBody> | null = null;
     switch (message?.type) {
       case 'ready':
+        cachedReadyResult = message.payload;
         patch = {
           ready: true,
           backend: message.payload.backend,
@@ -238,7 +320,10 @@ export class OffscreenEmbeddings extends Capability<EmbeddingsBody> {
         patch = {
           backend: message.payload.strategy.backend,
           modelId: message.payload.strategy.modelId,
-          lastEmbedded: message.payload,
+          lastEmbedded: {
+            ...message.payload,
+            ...(restoredRequestId ? { requestId: restoredRequestId } : {}),
+          },
         };
         break;
       case 'indexed':
@@ -252,20 +337,37 @@ export class OffscreenEmbeddings extends Capability<EmbeddingsBody> {
         patch = {
           backend: message.payload.backend,
           modelId: message.payload.modelId,
-          lastResults: message.payload,
+          lastResults: {
+            ...message.payload,
+            ...(restoredRequestId ? { requestId: restoredRequestId } : {}),
+          },
         };
         break;
       case 'cleared':
         patch = { lastCleared: message.payload };
         break;
       case 'error':
-        patch = { lastError: message.payload };
+        patch = {
+          lastError: {
+            ...message.payload,
+            ...(restoredRequestId ? { requestId: restoredRequestId } : {}),
+          },
+        };
         break;
       default:
         break;
     }
+    return patch;
+  }
+
+  private handleWorkerMessage(message: WorkerOutputMessage | undefined): void {
+    const wireId = this.extractWireRequestId(message);
+    const { targets, originalRequestId } = this.claimOwnedRequest(wireId);
+    const patch = this.buildPatchForWorkerMessage(message, originalRequestId);
     if (patch) {
-      this.updateDisposition(patch);
+      for (const target of targets) {
+        target.updateDisposition(patch);
+      }
     }
   }
 

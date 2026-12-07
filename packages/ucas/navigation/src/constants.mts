@@ -9,6 +9,12 @@ export const NAVIGATION_SESSION_STORAGE_KEY = 'nhiko:navigation:session';
 
 export const NAVIGATION_MAX_HISTORY_ENTRIES = 50;
 
+export const NAVIGATION_MAX_VIEWPORT_ELEMENTS = 64;
+
+export const NAVIGATION_DEDUPE_IN_PLAN_TOOLS = ['navigate'] as const;
+
+export const NAVIGATION_ASSISTED_LOAD_TOOLS = ['search'] as const;
+
 export const SignalType = {
   EXECUTE: 'navigation.execute',
   CANCEL: 'navigation.cancel',

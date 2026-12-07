@@ -19,8 +19,11 @@ import { EngineStorage } from '@nhiko/capability-storage/engine';
 import { z } from 'zod';
 import {
   USER_DATA_AIM,
+  USER_DATA_CONFIRMATION_TOOLS,
+  USER_DATA_DEDUPE_IN_PLAN_TOOLS,
   USER_DATA_DEFAULT_QUERY_LIMIT,
   USER_DATA_INTERNAL_SCHEMA_FIELDS,
+  USER_DATA_PERSISTENCE_TOOLS,
   USER_DATA_PROFILE_COLLECTION,
   USER_DATA_READ_ONLY_TOOLS,
   USER_DATA_REQUIREMENTS_COLLECTION,
@@ -754,6 +757,9 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
         inputSchema,
         annotations: { ...annotations },
         readOnly: (USER_DATA_READ_ONLY_TOOLS as readonly string[]).includes(name),
+        persistOnCancel: (USER_DATA_PERSISTENCE_TOOLS as readonly string[]).includes(name),
+        dedupeInPlan: (USER_DATA_DEDUPE_IN_PLAN_TOOLS as readonly string[]).includes(name),
+        requiresConfirmation: (USER_DATA_CONFIRMATION_TOOLS as readonly string[]).includes(name),
         scopes: [...USER_DATA_TOOL_SCOPES],
         priority: 100,
       };

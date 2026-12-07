@@ -16,7 +16,7 @@
 - `prefrontal.user-stream`, `prefrontal.user-speech-start`, `prefrontal.user-speech-end`
 - `prefrontal.speech-started`, `prefrontal.speech-finished`, `prefrontal.speech-stopped`, `prefrontal.speech-error`
 - `prefrontal.brain-completed`, `prefrontal.brain-failed`, `prefrontal.page-changed`, `prefrontal.navigation-session-updated`, `prefrontal.navigation-sync-updated`, `prefrontal.brain-cancelled`
-- `prefrontal.requirements-synced`, `prefrontal.pip-opened`, `prefrontal.pip-closed`, `prefrontal.muted`, `prefrontal.unmuted`, `prefrontal.cancel`
+- `prefrontal.requirements-synced`, `prefrontal.personality-synced`, `prefrontal.pip-opened`, `prefrontal.pip-closed`, `prefrontal.muted`, `prefrontal.unmuted`, `prefrontal.cancel`
 - Reacciones catalogadas: `llm.{status,progress,session-created,streamed,intent,quota,error}`, `session-memory.{hydrated,rotation-ready,error}`
 
 ### Outputs (hacia `OffscreenAssistantUca` y sus hijos):
@@ -28,4 +28,5 @@
 - `1 Handler = 1 Pulso`, `NO_MIX_UPDATE_AND_PULSE`, `SINGLE_RETURN`, `MAX_BRANCH_DEPTH <= 1`, `NO_NESTED_CALL_AS_ARG`, `SINGLE_CALL_SITE_AFTER_BRANCH`, `CONSTANTS_NO_LOGIC`, `SCHEMA_NO_LOGIC`, `TYPES_NO_LOGIC` (`z.infer`).
 - **0 ms de latencia añadida**: `prefrontal.speech-stream` reenvía la referencia directa del `ReadableStream<string>` por el trampolín síncrono de `uca-core`.
 - **Gate real `brain: true/false`**: `prefrontalTurnResponseSchema` expone `brain: z.boolean()`; `handleLlmIntent` solo emite `prefrontal.brain-turn` cuando `brain === true`, evitando despertar `Brain` en chitchat puro.
+- **0 ms `<personality_memory>` injection**: caches `personalityProfile` (`{ overridePersonality, overrideTone, overrideBehavior, activeDirectives }`) pushed asynchronously by `Hippocampus` via `prefrontal.personality-synced` and injects it straight into `<context>` / `<personality_memory>` with zero runtime inference latency.
 - **Prompts abstractos y recuperación con historial (`ASSISTANT_ABSTRACT_PROMPTS_NO_HARDCODED_SPEECH`)**: `handlePrepare({ isExploring: true })` precalienta directamente en `REMOTE_FIRST` sin crear una sesión local `PromptApi` desechable; `buildPipOpenedExplorePatch` nunca usa locuciones hardcodeadas (`PIP_OPEN_GREETING_DIRECTIVE` / `PIP_REOPEN_RESUME_DIRECTIVE`), limpia `pendingNavigationInference` localmente sin duplicar `brain.set-sync` en `pip-opened`, incluye `userName` (desde `UserData.profile`) y `[NAVIGATION_HISTORY]` junto a `<context>` (`requirements`) y `[SESSION_SUMMARY]`, inicia siempre con un saludo explícito sin volver a presentarse, pide el nombre si aún no está guardado y pregunta si retomar la sesión anterior o empezar una nueva.

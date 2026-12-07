@@ -91,6 +91,8 @@ import type {
   PrefrontalCancelPayload,
   PrefrontalConfigurePayload,
   PrefrontalLifecyclePayload,
+  PrefrontalPersonalityProfile,
+  PrefrontalPersonalitySyncedPayload,
   PrefrontalPreparePayload,
   PrefrontalRequirementsSyncedPayload,
   PrefrontalSpeechEventPayload,
@@ -147,6 +149,7 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       SignalType.NAVIGATION_SYNC_UPDATED,
       SignalType.BRAIN_CANCELLED,
       SignalType.REQUIREMENTS_SYNCED,
+      SignalType.PERSONALITY_SYNCED,
       SignalType.PIP_OPENED,
       SignalType.PIP_CLOSED,
       SignalType.MUTED,
@@ -184,6 +187,7 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       { signal: SignalType.NAVIGATION_SYNC_UPDATED, type: DataType.NAVIGATION_SYNC_PAYLOAD, description: 'Sync pending navigation inference flag', handler: OffscreenPrefrontalUca.prototype.handleNavigationSyncUpdated },
       { signal: SignalType.BRAIN_CANCELLED, type: DataType.BRAIN_CANCELLED_PAYLOAD, description: 'Clear pending navigation sync after Brain cancel', handler: OffscreenPrefrontalUca.prototype.handleBrainCancelled },
       { signal: SignalType.REQUIREMENTS_SYNCED, type: DataType.REQUIREMENTS_SYNCED_PAYLOAD, description: 'Merge persisted user requirements snapshot', handler: OffscreenPrefrontalUca.prototype.handleRequirementsSynced },
+      { signal: SignalType.PERSONALITY_SYNCED, type: DataType.PERSONALITY_SYNCED_PAYLOAD, description: 'Cache synthesized Tier-1 personality profile from Hippocampus', handler: OffscreenPrefrontalUca.prototype.handlePersonalitySynced },
       { signal: SignalType.PIP_OPENED, type: DataType.LIFECYCLE_PAYLOAD, description: 'Transition to Explore REMOTE_FIRST cloud voice session', handler: OffscreenPrefrontalUca.prototype.handlePipOpened },
       { signal: SignalType.PIP_CLOSED, type: DataType.LIFECYCLE_PAYLOAD, description: 'Speak localized farewell and revert to LOCAL_FIRST', handler: OffscreenPrefrontalUca.prototype.handlePipClosed },
       { signal: SignalType.MUTED, type: DataType.LIFECYCLE_PAYLOAD, description: 'Suspend conversational cognition while muted', handler: OffscreenPrefrontalUca.prototype.handleMuted },
@@ -512,6 +516,15 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
           : {}),
         ...(payload.userName ? { userName: payload.userName } : {}),
         ...(merged ? { requirements: merged } : {}),
+      });
+    }
+  }
+
+  private handlePersonalitySynced(signal: Signal): void {
+    const payload = signal.value as PrefrontalPersonalitySyncedPayload | undefined;
+    if (payload?.profile) {
+      this.updateDisposition({
+        personalityProfile: payload.profile,
       });
     }
   }
@@ -950,7 +963,7 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
   private buildExploreTurnDirectivePrompt(): string {
     const hasNav = Boolean(this.body?.hasNavigated);
     const body = hasNav
-      ? 'Follow ASSISTANT_RULES.language, ASSISTANT_RULES.continuity, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits. Answer <user> naturally as a spoken reply grounded in active context; set brain=true ONLY when <user> asks for a browser/page action, navigation, search, visual inspection of what is on screen, shares their name, or requests a criteria/data update (never promise to look at the screen while setting brain=false).'
+      ? 'Follow ASSISTANT_RULES.language, ASSISTANT_RULES.continuity, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits. Answer <user> naturally as a spoken reply grounded in active context; ALWAYS set brain=true when <user> asks to interact with the page (apply filters, click, fill, scroll, navigate, search, or visually inspect what is on screen), shares their name, or requests a criteria/data update, and NEVER claim to scroll, click, filter, or look at the screen while setting brain=false.'
       : 'Follow ASSISTANT_RULES.language, ASSISTANT_RULES.continuity, ASSISTANT_RULES.style, and ASSISTANT_RULES.limits. Answer <user> naturally as a spoken reply; set brain=true ONLY when <user> shares their name, gives search criteria, or asks to search, navigate, open a site, or save data.';
     return `<directive>\n${body}\n</directive>`;
   }
@@ -1303,8 +1316,7 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       ? (this.body?.brainPendingCount ?? 0)
       : Math.max(0, (this.body?.brainPendingCount ?? 0) - 1);
     const summary = completed.summary?.trim() ?? '';
-    const spokenSummary = completed.spokenSummary?.trim() ?? '';
-    const hasContent = Boolean(summary || spokenSummary);
+    const hasContent = summary.length > 0;
     let patch: Partial<PrefrontalBody> = isPageSummary ? {} : { brainPendingCount: nextPendingCount };
 
     if (!isSkipped && hasContent && (!isPageSummary || this.body?.isExploring)) {
@@ -1316,10 +1328,10 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
           ? completed.result.title.trim()
           : (this.body?.activePageTitle ?? '');
       const content = isPageSummary
-        ? this.formatPageSummaryBlock(completed, pageTitle, summary, spokenSummary)
+        ? this.formatPageSummaryBlock(completed, pageTitle, summary)
         : isVisual
-          ? `[PAGE_LOADED_SUMMARY]\nSource: assisted_visual\nFacts: ${summary || spokenSummary}`
-          : `[TOOL_EXECUTION_SUCCESS]:\n${summary || spokenSummary}`;
+          ? `[PAGE_LOADED_SUMMARY]\nSource: assisted_visual\nFacts: ${summary}`
+          : `[TOOL_EXECUTION_SUCCESS]:\n${summary}`;
       const item: PendingBrainReactionItem = {
         kind: isReasoning ? 'reasoning_analysis' : isVisual ? 'page_loaded_summary' : 'tool_result',
         ...(isPageSummary
@@ -1328,16 +1340,15 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
             ? { source: 'assisted_visual' as const }
             : {}),
         content,
-        ...(spokenSummary ? { spokenSummary } : {}),
         ...(pageTitle ? { pageTitle } : {}),
         timestamp: Date.now(),
       };
-      const isUserFacing = isPageSummary || isReasoning || isReadAnalysis || spokenSummary.length > 0;
+      const isUserFacing = isPageSummary || isReasoning || isReadAnalysis;
       const nextSession = isReadAnalysis
         ? this.resolveUpdatedSession({
             activeContext: {
               ...(pageTitle ? { pageTitle } : {}),
-              pageFacts: (summary || spokenSummary).slice(0, 480),
+              pageFacts: summary.slice(0, 480),
             },
           })
         : undefined;
@@ -1570,6 +1581,25 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     return Object.keys(compact).length > 0 ? compact : undefined;
   }
 
+  private formatPersonalityBlock(profile?: PrefrontalPersonalityProfile): string {
+    const compact: Record<string, unknown> = {};
+    if (profile?.overridePersonality) {
+      compact.personality = profile.overridePersonality;
+    }
+    if (profile?.overrideTone) {
+      compact.tone = profile.overrideTone;
+    }
+    if (profile?.overrideBehavior) {
+      compact.behavior = profile.overrideBehavior;
+    }
+    if (profile?.activeDirectives && profile.activeDirectives.length > 0) {
+      compact.directives = profile.activeDirectives;
+    }
+    return Object.keys(compact).length > 0
+      ? `\n<personality_memory>\n${JSON.stringify(compact)}\n</personality_memory>`
+      : '';
+  }
+
   private formatTurnContext(
     hasNavigated: boolean,
     requirements?: Record<string, unknown>,
@@ -1585,7 +1615,8 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       ...(requirementsSaved ? { requirementsSaved } : {}),
       ...(trimmedTitle ? { activePageTitle: trimmedTitle } : {}),
     };
-    return `<context>\n${JSON.stringify(state)}\n</context>`;
+    const personalityBlock = this.formatPersonalityBlock(this.body?.personalityProfile);
+    return `<context>\n${JSON.stringify(state)}\n</context>${personalityBlock}`;
   }
 
   private isTrailingSttEcho(trimmed: string, now: number): boolean {
@@ -1668,7 +1699,6 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     completed: BrainCompletedResult,
     pageTitle: string,
     facts: string,
-    spokenSummary: string,
   ): string {
     const rawControls =
       completed.result?.controls && typeof completed.result.controls === 'object'
@@ -1692,7 +1722,7 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       '[PAGE_LOADED_SUMMARY]',
       ...(sourceTag ? [`Source: ${sourceTag}`] : []),
       ...(pageTitle ? [`Page: ${pageTitle}`] : []),
-      `Facts: ${facts || spokenSummary}`,
+      `Facts: ${facts}`,
       ...(pageFilters.length > 0 ? [`Filters: ${pageFilters.join(', ')}`] : []),
       ...(pageLinks.length > 0 ? [`Links: ${pageLinks.join(' | ')}`] : []),
     ];

@@ -28,6 +28,8 @@ export const STEP1_MESSAGE =
   'Perdone las molestias, estamos preparando a Nhiko en su navegador con privacidad 100% local...';
 export const STEP1_READY_MESSAGE =
   'Nhiko ya está configurado';
+export const INCOMPATIBLE_DEFAULT_MESSAGE =
+  'Tu navegador o equipo no cumple alguno de los requisitos mínimos para ejecutar Nhiko (Chrome 116+, 4 GB RAM, 350 MB libres, micrófono, Document PiP e IndexedDB).';
 export const STEP2_MIC_MESSAGE =
   'Estamos en el paso 2: acceso al micrófono. Como tu asistente inmobiliario personal, necesito acceso a tu micrófono para que podamos conversar en tiempo real con privacidad 100% local.';
 export const STEP2_MIC_GRANTED_MESSAGE =
@@ -103,6 +105,8 @@ export const SetupStatus = {
   MOUNTED: 'mounted',
   COMPATIBLE_PARAGRAPH: 'compatible-paragraph',
   COMPATIBLE_ACTION: 'compatible-action',
+  INCOMPATIBLE_PARAGRAPH: 'incompatible-paragraph',
+  INCOMPATIBLE_ACTION: 'incompatible-action',
   READY_TO_DOWNLOAD: 'ready-to-download',
   START_DOWNLOAD_ACTION: 'start-download-action',
   START_DOWNLOAD_PARAGRAPH: 'start-download-paragraph',
@@ -179,6 +183,7 @@ export const HEADING_TRANSITIONS: Readonly<Record<string, string>> = {
 
 export const PARAGRAPH_TRANSITIONS: Readonly<Record<string, string>> = {
   [SetupStatus.COMPATIBLE_PARAGRAPH]: SetupStatus.COMPATIBLE_ACTION,
+  [SetupStatus.INCOMPATIBLE_PARAGRAPH]: SetupStatus.INCOMPATIBLE_ACTION,
   [SetupStatus.START_DOWNLOAD_PARAGRAPH]: SetupStatus.START_DOWNLOAD_STEPPER,
   [SetupStatus.MODEL_SPEAKING_PARAGRAPH]: SetupStatus.MODEL_SPEAKING_ACTION,
   [SetupStatus.MODEL_READY_PARAGRAPH]: SetupStatus.MODEL_READY_ACTION,

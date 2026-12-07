@@ -4,6 +4,7 @@ import type {
   fillAtPayloadSchema,
   interactionPageBodySchema,
   interactionPageCallEnvelopeSchema,
+  interactionPageElementSchema,
   interactionPageErrorSchema,
   interactionPageEventSchema,
   interactionPagePendingDispatchSchema,
@@ -11,6 +12,7 @@ import type {
   interactionPageToolNameSchema,
   observePayloadSchema,
   pressKeyPayloadSchema,
+  readTextPayloadSchema,
   scrollPayloadSchema,
 } from './schema.mjs';
 
@@ -20,7 +22,9 @@ export type ClickAtPayload = z.infer<typeof clickAtPayloadSchema>;
 export type FillAtPayload = z.infer<typeof fillAtPayloadSchema>;
 export type ScrollPayload = z.infer<typeof scrollPayloadSchema>;
 export type PressKeyPayload = z.infer<typeof pressKeyPayloadSchema>;
+export type ReadTextPayload = z.infer<typeof readTextPayloadSchema>;
 export type InteractionPageEvent = z.infer<typeof interactionPageEventSchema>;
+export type InteractionPageElement = z.infer<typeof interactionPageElementSchema>;
 export type InteractionPageResult = z.infer<typeof interactionPageResultSchema>;
 export type InteractionPageError = z.infer<typeof interactionPageErrorSchema>;
 export type InteractionPageCallEnvelope = z.infer<typeof interactionPageCallEnvelopeSchema>;

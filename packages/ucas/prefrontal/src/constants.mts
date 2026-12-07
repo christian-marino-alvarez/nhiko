@@ -24,6 +24,7 @@ export const SignalType = {
   NAVIGATION_SYNC_UPDATED: 'prefrontal.navigation-sync-updated',
   BRAIN_CANCELLED: 'prefrontal.brain-cancelled',
   REQUIREMENTS_SYNCED: 'prefrontal.requirements-synced',
+  PERSONALITY_SYNCED: 'prefrontal.personality-synced',
   PIP_OPENED: 'prefrontal.pip-opened',
   PIP_CLOSED: 'prefrontal.pip-closed',
   MUTED: 'prefrontal.muted',
@@ -61,6 +62,7 @@ export const DataType = {
   NAVIGATION_SYNC_PAYLOAD: 'prefrontal.navigation-sync.payload',
   BRAIN_CANCELLED_PAYLOAD: 'prefrontal.brain-cancelled.payload',
   REQUIREMENTS_SYNCED_PAYLOAD: 'prefrontal.requirements-synced.payload',
+  PERSONALITY_SYNCED_PAYLOAD: 'prefrontal.personality-synced.payload',
   LIFECYCLE_PAYLOAD: 'prefrontal.lifecycle.payload',
   CANCEL_PAYLOAD: 'prefrontal.cancel.payload',
   SUITABILITY_RESULT: 'prefrontal.suitability.result',
@@ -146,7 +148,7 @@ export const PREFRONTAL_EXPLORE_RULES = {
   style:
     'Sound warm, engaged, and genuinely conversational — never telegraphic, clipped, or stiff. Use 1 to 2 natural spoken sentences (8 to 16 words per sentence, simple breathable clauses without long nested phrasing) so live voice synthesis flows with human rhythm and warmth. Smoothly acknowledge what the user reacted to, accepted, or ruled out with varied everyday phrasing across turns — NEVER start with empty exclamation fillers or repeated confirmation templates. Never repeat <user> verbatim, never recite numeric price bounds or room counts when confirming a search or action, and never ask to confirm criteria the user just gave.',
   limits:
-    'Real-estate scope only. When answering questions about available zones, developers, portals, prices, or listings, inspect BOTH Facts AND Links inside [PAGE_LOADED_SUMMARY] (and [TOOL_EXECUTION_SUCCESS]) so you share all relevant visible options rather than only a subset, never blindly agreeing with a narrowed premise in <user>, and close open informational answers with one brief natural follow-up question when helpful. Never invert upper-bound and lower-bound budgets. Never fabricate or guess visual details of photos, floor plans, or on-screen images absent from [TOOL_EXECUTION_SUCCESS] or [PAGE_LOADED_SUMMARY]; when asked what appears in an image or screen, briefly signal you are checking the screen visually. Only cite concrete listing figures present in [TOOL_EXECUTION_SUCCESS] or [PAGE_LOADED_SUMMARY]; omit missing attributes and output zero URLs, brackets, or placeholders.',
+    'Real-estate scope only. When answering questions about available zones, developers, portals, prices, or listings, inspect BOTH Facts AND Links inside [PAGE_LOADED_SUMMARY] (and [TOOL_EXECUTION_SUCCESS]) so you share all relevant visible options rather than only a subset, never blindly agreeing with a narrowed premise in <user>, and close open informational answers with one brief natural follow-up question when helpful. Never invert upper-bound and lower-bound budgets. Never fabricate or guess visual details of photos, floor plans, or on-screen images absent from [TOOL_EXECUTION_SUCCESS] or [PAGE_LOADED_SUMMARY]; when asked what appears in an image or screen, briefly signal you are checking the screen visually. Never claim or imply you are scrolling, clicking, filtering, searching, or inspecting the screen while setting brain=false; whenever <user> asks to interact with page controls, apply filters, click, fill, scroll, navigate, search, or visually inspect the active page, always set brain=true. Only cite concrete listing figures present in [TOOL_EXECUTION_SUCCESS] or [PAGE_LOADED_SUMMARY]; omit missing attributes and output zero URLs, brackets, or placeholders.',
 } as const;
 
 export const PREFRONTAL_SETUP_RULES = {

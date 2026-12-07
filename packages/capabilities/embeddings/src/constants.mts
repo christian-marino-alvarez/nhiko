@@ -14,7 +14,10 @@ export const EMBEDDINGS_WASM_DIM = 384;
 export const EMBEDDINGS_LEXICAL_MODEL = 'lexical-bm25';
 
 export const EMBEDDINGS_IDB_NAME = 'nhiko_page_embeddings_v1';
+export const EMBEDDINGS_IDB_VERSION = 2;
 export const EMBEDDINGS_IDB_STORE = 'pages';
+export const EMBEDDINGS_MEMORIES_IDB_STORE = 'memories';
+export const EMBEDDINGS_MEMORIES_BY_TOPIC_INDEX = 'by_topic';
 export const EMBEDDINGS_MAX_STORED_PAGES = 300;
 export const EMBEDDINGS_DEFAULT_TOP_K = 5;
 

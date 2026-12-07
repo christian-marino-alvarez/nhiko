@@ -6,7 +6,7 @@
 - **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/engine/offscreen.mts` (+ worker `app/offscreen/workers/embeddings.worker.mts`)
 - **Scopes**: Offscreen (`./engine/offscreen`, `./offscreen`, `./constants`, `./schema`, `./types`)
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`, `zod`, `@huggingface/transformers` (in worker)
-- **AIM**: Local semantic page-memory indexing and cosine retrieval in a dedicated Web Worker with automatic cascade (`WebGPU onnx-community/embeddinggemma-300m-ONNX q4 MRL 256-d` -> `WASM CPU Xenova/multilingual-e5-small q8 384-d` -> `lexical-bm25`), `IndexedDB` persistence (`nhiko_page_embeddings_v1`, max 300 pages), and configurable `remoteHost` (`__NHIKO_MODELS_BASE_URL__` for Firebase Storage / Cloudflare R2 or default Hugging Face CDN).
+- **AIM**: Local semantic page-memory indexing and cosine retrieval in a single shared dedicated Web Worker with automatic cascade (`WebGPU onnx-community/embeddinggemma-300m-ONNX q4 MRL 256-d` -> `WASM CPU Xenova/multilingual-e5-small q8 384-d` -> `lexical-bm25`), `IndexedDB` v2 persistence (`nhiko_page_embeddings_v1`, stores: `pages` max 300 pages + `memories` with `by_topic` index), and configurable `remoteHost` (`__NHIKO_MODELS_BASE_URL__` for Firebase Storage / Cloudflare R2 or default Hugging Face CDN).
 
 ## Signal Contract (`SignalType`)
 ### Inputs:
@@ -25,7 +25,7 @@
 - `embeddings.error`: `{ requestId?, operation, message, timestamp }`
 
 ## Invariants
-- Zero class instance fields (`CAPABILITY_NO_INSTANCE_FIELDS`): Worker handle lives strictly in module-level `WeakMap<OffscreenEmbeddings, EmbeddingsRuntime>`.
+- Shared singleton Worker across sibling UCAs (`Brain` & `Hippocampus`): `sharedWorker`, `ACTIVE_INSTANCES`, `cachedReadyResult`, and `REQUEST_OWNERS` (instance-scoped wire `requestId` `<instanceId>::<requestId>` preventing cross-UCA collisions while restoring original `requestId` to callers) live at module scope, initialized via `onInnervated()` and terminated when `ACTIVE_INSTANCES` empties in `onDenervated()` (zero class instance fields, `CAPABILITY_NO_INSTANCE_FIELDS`).
 - Vector space isolation: every `IndexedDB` record stores `modelId`; cosine similarity is only evaluated when `record.modelId === activeModelId`, with automatic lexical fallback otherwise.
-- Remote CDN + local MV3 runtime split: keeps `ort-wasm-simd-threaded.jsep.mjs` local (`vendor/ort-transformers/`, required by MV3 `script-src 'self'`) while fetching `ort-wasm-simd-threaded.jsep.wasm` (`runtime/ort-transformers/`) and ONNX model artifacts from `NHIKO_MODELS_BASE_URL` (Cloudflare R2 `https://models.nhiko.com`) with persistent browser `Cache API` (`nhiko-models-v1`) and local fallback when bundled.
+- Remote CDN + local MV3 runtime split: keeps `ort-wasm-simd-threaded.jsep.mjs` local (`vendor/ort-transformers/`, resolved inside dedicated Web Workers via `chrome.runtime?.getURL` with `self.location.origin` fallback so ORT never falls back to `cdn.jsdelivr.net` under MV3 `script-src 'self'`) while fetching `ort-wasm-simd-threaded.jsep.wasm` (`runtime/ort-transformers/`) and ONNX model artifacts from `NHIKO_MODELS_BASE_URL` (Cloudflare R2 `https://models.nhiko.com`) with persistent browser `Cache API` (`nhiko-models-v1`) and local fallback when bundled.
 - Zero `console.*` (`NO_DIRECT_CONSOLE`), `1 Handler = 1 Pulso`, `NO_MIX_UPDATE_AND_PULSE`, `SINGLE_RETURN`, `MAX_BRANCH_DEPTH <= 1`, `NO_NESTED_CALL_AS_ARG`, `CONSTANTS_NO_LOGIC`, `SCHEMA_NO_LOGIC`, `TYPES_NO_LOGIC`.

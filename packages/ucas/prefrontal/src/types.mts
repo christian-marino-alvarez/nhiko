@@ -11,6 +11,8 @@ import type {
   prefrontalErrorResultSchema,
   prefrontalInitialPromptMessageSchema,
   prefrontalLifecyclePayloadSchema,
+  prefrontalPersonalityProfileSchema,
+  prefrontalPersonalitySyncedPayloadSchema,
   prefrontalPreparePayloadSchema,
   prefrontalRequirementsSyncedPayloadSchema,
   prefrontalSpeakResultSchema,
@@ -40,6 +42,10 @@ export type PrefrontalUserSpeechEvent = z.infer<typeof prefrontalUserSpeechEvent
 export type PrefrontalSpeechEventPayload = z.infer<typeof prefrontalSpeechEventPayloadSchema>;
 export type PrefrontalRequirementsSyncedPayload = z.infer<
   typeof prefrontalRequirementsSyncedPayloadSchema
+>;
+export type PrefrontalPersonalityProfile = z.infer<typeof prefrontalPersonalityProfileSchema>;
+export type PrefrontalPersonalitySyncedPayload = z.infer<
+  typeof prefrontalPersonalitySyncedPayloadSchema
 >;
 export type PrefrontalLifecyclePayload = z.infer<typeof prefrontalLifecyclePayloadSchema>;
 export type PrefrontalCancelPayload = z.infer<typeof prefrontalCancelPayloadSchema>;

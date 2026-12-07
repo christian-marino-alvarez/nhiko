@@ -1,37 +1,18 @@
 import { z } from 'zod';
+import { embeddingSearchHitSchema } from '@nhiko/capability-embedding-search/schema';
+import { taskStepResultSchema } from '@nhiko/capability-task-planner/schema';
 import {
-  embeddingSearchHitSchema,
-  embeddingSearchQueryPayloadSchema,
-} from '@nhiko/capability-embedding-search/schema';
-import {
-  embeddingsEmbedPayloadSchema,
-  embeddingsIndexPayloadSchema,
-} from '@nhiko/capability-embeddings/schema';
-import {
-  taskContextAnalyzePayloadSchema,
-  taskContextProvidePayloadSchema,
-} from '@nhiko/capability-task-context/schema';
-import {
-  taskInterpreterEvaluatePayloadSchema,
-  taskInterpreterParsePayloadSchema,
-} from '@nhiko/capability-task-interpreter/schema';
-import {
-  taskPlannerCancelPayloadSchema,
-  taskPlannerCommitPayloadSchema,
-  taskPlannerConfirmPayloadSchema,
-  taskPlannerRecordResultPayloadSchema,
-  taskPlannerRejectPayloadSchema,
-  taskStepResultSchema,
-} from '@nhiko/capability-task-planner/schema';
-import {
-  navigationCancelPayloadSchema,
   navigationCancelledResultSchema,
-  navigationExecutePayloadSchema,
   navigationPageChangedResultSchema,
   navigationSessionDataSchema,
   navigationSessionUpdatedResultSchema,
-  setSessionInputSchema,
 } from '@nhiko/uca-navigation/schema';
+import {
+  pageObserverContextSchema,
+  pageObserverSyncPayloadSchema,
+  pageObserverVisualElementSchema,
+} from '@nhiko/uca-page-observer/schema';
+import { publishedToolDescriptorSchema } from '@nhiko/uca-tool-dispatcher/schema';
 import {
   BRAIN_DEFAULT_LANGUAGE,
   BRAIN_RESPONSE_PROMPTS,
@@ -53,6 +34,7 @@ export const brainTurnPayloadSchema = z.object({
   reasoning: z.boolean().optional(),
   planningDirective: z.string().optional(),
   recentDialogs: z.array(brainDialogEntrySchema).optional(),
+  continuationRemainingRounds: z.number().int().min(0).max(3).optional(),
   actionHash: z.string().min(1).optional(),
   actionHashExpiresAt: z.number().optional(),
   timestamp: z.number(),
@@ -85,57 +67,22 @@ export const brainGetSessionPayloadSchema = z
   })
   .optional();
 
+export const brainMemorySyncedPayloadSchema = z.object({
+  tier2Formatted: z.string().optional(),
+  tier3Formatted: z.string().optional(),
+  recalledIds: z.array(z.string()).optional(),
+  timestamp: z.number().optional(),
+});
+
 export const brainActionSchema = z.object({
   tool: z.string().min(1),
   args: z.record(z.string(), z.unknown()).default({}),
 });
 
-export const brainPublishedToolSchema = z.object({
-  name: z.string().min(1),
-  description: z.string(),
-  inputSchema: z.record(z.string(), z.unknown()),
-  domain: z.enum(['navigation', 'user-data', 'interaction-page', 'side-panel']).optional(),
-  executor: z.enum(['navigation', 'dispatcher', 'communication']).optional(),
-  resource: z.enum(['page', 'user-data', 'side-panel']).optional(),
-  readOnly: z.boolean().optional(),
-  persistOnCancel: z.boolean().optional(),
-  scopes: z.array(z.string()).optional(),
-  priority: z.number().optional(),
-});
-
-export const brainDomainToolsCatalogSchema = z.object({
-  domain: z.enum(['navigation', 'user-data', 'interaction-page', 'side-panel']),
-  executor: z.enum(['navigation', 'dispatcher', 'communication']).optional(),
-  resource: z.enum(['page', 'user-data', 'side-panel']).optional(),
-  tools: z.array(brainPublishedToolSchema),
-});
-
-export const brainToolCallDispatchSchema = z.object({
-  callId: z.string().min(1),
-  stepId: z.string().min(1),
-  domain: z.enum(['user-data', 'interaction-page', 'side-panel']),
-  event: z.string().min(1),
-  tool: z.string().min(1),
-  args: z.record(z.string(), z.unknown()),
-  timestamp: z.number(),
-});
-
-export const brainToolResultEnvelopeSchema = z.object({
-  callId: z.string().optional(),
-  ok: z.boolean().optional(),
-  action: z.string().optional(),
-  tool: z.string().optional(),
-  name: z.string().optional(),
-  data: z.record(z.string(), z.unknown()).optional(),
-  result: z.record(z.string(), z.unknown()).optional(),
-  summary: z.string().optional(),
-  error: z.string().optional(),
-  message: z.string().optional(),
-  url: z.string().optional(),
-  title: z.string().optional(),
-  tabId: z.number().optional(),
-  timestamp: z.number().optional(),
-});
+export const brainPlannedActionsResponseSchema = z.union([
+  z.object({ actions: z.array(brainActionSchema) }),
+  brainActionSchema,
+]);
 
 export const brainCompletedResultSchema = z.object({
   callId: z.string().optional(),
@@ -145,7 +92,6 @@ export const brainCompletedResultSchema = z.object({
   args: z.record(z.string(), z.unknown()).default({}),
   result: z.record(z.string(), z.unknown()),
   summary: z.string(),
-  spokenSummary: z.string().optional(),
   isReadAnalysis: z.boolean().optional(),
   isNavigationAction: z.boolean().optional(),
   visualSource: z.enum(['page_load', 'assisted_visual', 'user_scroll']).optional(),
@@ -161,22 +107,18 @@ export const brainFailedResultSchema = z.object({
   timestamp: z.number(),
 });
 
-export const brainVisualElementSchema = z.object({
-  label: z.string(),
-  kind: z.string(),
-  x: z.number().min(0).max(1000),
-  y: z.number().min(0).max(1000),
-});
-
 export const brainAnalysisResponseSchema = z
   .object({
-    spoken: z.string().describe(BRAIN_RESPONSE_PROMPTS.ANALYSIS_SPOKEN_DESC),
     facts: z.string().describe(BRAIN_RESPONSE_PROMPTS.ANALYSIS_FACTS_DESC),
     elements: z
-      .array(brainVisualElementSchema)
+      .array(pageObserverVisualElementSchema)
       .max(24)
       .optional()
       .describe(BRAIN_RESPONSE_PROMPTS.ANALYSIS_ELEMENTS_DESC),
+    needsFullText: z
+      .boolean()
+      .optional()
+      .describe(BRAIN_RESPONSE_PROMPTS.ANALYSIS_NEEDS_FULL_TEXT_DESC),
   })
   .describe(BRAIN_RESPONSE_PROMPTS.ANALYSIS_RESPONSE_DESC);
 
@@ -187,13 +129,7 @@ export const brainStepResultSummarySchema = z.object({
   summary: z.string(),
   isReadAnalysis: z.boolean(),
   isNavigationAction: z.boolean(),
-});
-
-export const brainPageContextSchema = z.object({
-  url: z.string(),
-  title: z.string(),
-  facts: z.string(),
-  updatedAt: z.number(),
+  triggersVisualCapture: z.boolean().default(false),
 });
 
 export const brainAssistedFilterContinuationSchema = z.object({
@@ -204,7 +140,14 @@ export const brainAssistedFilterContinuationSchema = z.object({
   actionHash: z.string(),
   actionHashExpiresAt: z.number(),
   sourceUrl: z.string().optional(),
+  allowSameUrl: z.boolean().default(false),
+  remainingRounds: z.number().int().min(0).max(3).default(1),
   createdAt: z.number(),
+});
+
+export const brainSignalCommandSchema = z.object({
+  signal: z.string().min(1),
+  payload: z.record(z.string(), z.unknown()),
 });
 
 export const brainBodySchema = z.object({
@@ -213,7 +156,7 @@ export const brainBodySchema = z.object({
   language: z.string().default(BRAIN_DEFAULT_LANGUAGE),
   llmSessionReady: z.boolean().default(false),
   llmMode: z.enum(['idle', 'turn_plan', 'synthesis', 'reasoning', 'page_summary']).default('idle'),
-  domainTools: z.record(z.string(), z.array(brainPublishedToolSchema)).default({}),
+  toolsByName: z.record(z.string(), publishedToolDescriptorSchema).default({}),
   navigationSession: navigationSessionDataSchema.nullable().default(null),
   recentDialogs: z.array(brainDialogEntrySchema).default([]),
   activeTurn: brainTurnPayloadSchema.nullable().default(null),
@@ -223,100 +166,22 @@ export const brainBodySchema = z.object({
     .default('idle'),
   planRound: z.number().int().nonnegative().default(0),
   priorStepResults: z.array(taskStepResultSchema).default([]),
-  activeNavigationStep: z
-    .object({
-      stepId: z.string(),
-      tool: z.string(),
-      args: z.record(z.string(), z.unknown()),
-    })
-    .nullable()
-    .default(null),
-  activeStorageCall: brainToolCallDispatchSchema.nullable().default(null),
-  pendingStorageQueue: z.array(brainToolCallDispatchSchema).default([]),
-  cancelledCallIds: z.array(z.string()).default([]),
+  activePersistentStepIds: z.array(z.string()).default([]),
+  activePageObserverInferCallId: z.string().nullable().default(null),
   lastStepResult: brainStepResultSummarySchema.nullable().default(null),
-  awaitingSearchPageLoad: z.boolean().default(false),
-  lastAutoSummarizedPageKey: z.string().nullable().default(null),
-  recentAutoSummarizedPageKeys: z.array(z.string()).default([]),
   lastRequirements: z.record(z.string(), z.unknown()).nullable().default(null),
-  lastPageContext: brainPageContextSchema.nullable().default(null),
+  lastPageContext: pageObserverContextSchema.nullable().default(null),
   matchedVisitedPages: z.array(embeddingSearchHitSchema).default([]),
+  learnedMemories: z.string().default(''),
+  recalledMemoryIds: z.array(z.string()).default([]),
   pendingAssistedFilterContinuation: brainAssistedFilterContinuationSchema.nullable().default(null),
-  lastVisualCaptureTimestamp: z.number().default(0),
-  activeVisualCapture: z
-    .object({
-      callId: z.string(),
-      url: z.string(),
-      title: z.string(),
-      tabId: z.number().nullable(),
-      source: z.enum(['page_load', 'assisted_visual', 'user_scroll']),
-      triggerKind: z.string().optional(),
-      timestamp: z.number(),
-    })
-    .nullable()
-    .default(null),
-  pendingPageSummaryMeta: z
-    .object({
-      callId: z.string(),
-      url: z.string(),
-      title: z.string(),
-      tool: z.string().optional(),
-      source: z.enum(['page_load', 'assisted_visual', 'user_scroll']).optional(),
-      timestamp: z.number(),
-    })
-    .nullable()
-    .default(null),
-  pendingToolsFetch: z
-    .object({
-      events: z.array(z.string()),
-      timestamp: z.number(),
-    })
-    .nullable()
-    .default(null),
-  pendingLlmInfer: z.record(z.string(), z.unknown()).nullable().default(null),
-  pendingLlmCancel: z
-    .object({
-      reason: z.string(),
-      timestamp: z.number(),
-    })
-    .nullable()
-    .default(null),
-  pendingTaskContextAnalyze: taskContextAnalyzePayloadSchema.nullable().default(null),
-  pendingTaskContextProvide: taskContextProvidePayloadSchema.nullable().default(null),
-  pendingTaskContextReset: z
-    .object({
-      turnId: z.string().optional(),
-      timestamp: z.number(),
-    })
-    .nullable()
-    .default(null),
-  pendingTaskPlannerCommit: taskPlannerCommitPayloadSchema.nullable().default(null),
-  pendingTaskPlannerRecordResult: taskPlannerRecordResultPayloadSchema.nullable().default(null),
-  pendingTaskPlannerCancel: taskPlannerCancelPayloadSchema.nullable().default(null),
-  pendingTaskPlannerConfirm: taskPlannerConfirmPayloadSchema.nullable().default(null),
-  pendingTaskPlannerReject: taskPlannerRejectPayloadSchema.nullable().default(null),
-  pendingTaskInterpreterEvaluate: taskInterpreterEvaluatePayloadSchema.nullable().default(null),
-  pendingTaskInterpreterParse: taskInterpreterParsePayloadSchema.nullable().default(null),
-  pendingNavigationExecute: navigationExecutePayloadSchema.nullable().default(null),
-  pendingNavigationCancel: navigationCancelPayloadSchema.nullable().default(null),
-  pendingNavigationGetSession: z
-    .object({
-      requestId: z.string().optional(),
-      timestamp: z.number(),
-    })
-    .nullable()
-    .default(null),
-  pendingNavigationSetSession: setSessionInputSchema.nullable().default(null),
-  pendingEmbeddingsEmbed: embeddingsEmbedPayloadSchema.nullable().default(null),
-  pendingEmbeddingsIndex: embeddingsIndexPayloadSchema.nullable().default(null),
-  pendingEmbeddingSearchQuery: embeddingSearchQueryPayloadSchema.nullable().default(null),
-  pendingStorageDispatch: z
-    .object({
-      event: z.string(),
-      value: z.record(z.string(), z.unknown()),
-    })
-    .nullable()
-    .default(null),
+  pendingLlmCommand: brainSignalCommandSchema.nullable().default(null),
+  pendingTaskContextCommand: brainSignalCommandSchema.nullable().default(null),
+  pendingTaskPlannerCommand: brainSignalCommandSchema.nullable().default(null),
+  pendingTaskInterpreterCommand: brainSignalCommandSchema.nullable().default(null),
+  pendingToolCommand: brainSignalCommandSchema.nullable().default(null),
+  pendingPageObserverSync: pageObserverSyncPayloadSchema.nullable().default(null),
+  pendingPageObserverCommand: brainSignalCommandSchema.nullable().default(null),
   pendingCompletedResult: brainCompletedResultSchema.nullable().default(null),
   pendingPageChangedResult: navigationPageChangedResultSchema.nullable().default(null),
   pendingSessionUpdatedResult: navigationSessionUpdatedResultSchema.nullable().default(null),

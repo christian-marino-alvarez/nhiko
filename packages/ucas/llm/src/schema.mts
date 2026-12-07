@@ -96,6 +96,7 @@ export const llmConfigurePayloadSchema = z.object({
   temperature: z.number().min(0).max(2).optional(),
   topK: z.number().positive().optional(),
   thinkingLevel: llmThinkingLevelSchema.optional(),
+  isolatedBridge: z.boolean().optional(),
 });
 
 export const llmAvailablePayloadSchema = z.object({
@@ -136,6 +137,7 @@ export const llmInferPayloadSchema = z.object({
   responseConstraint: z.record(z.string(), z.unknown()).optional(),
   omitResponseConstraintInput: z.boolean().optional(),
   useFreshClone: z.boolean().optional(),
+  isolatedBridge: z.boolean().optional(),
   imageDataUrl: z.string().optional(),
 });
 

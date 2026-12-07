@@ -492,9 +492,11 @@ export class LlmUca extends Uca<LlmBody> {
   private resolveHardwareScoreAndRecommendation(
     ramGb: number,
     hasWebGpu: boolean,
+    promptApiStatus: LlmSuitability['promptApiStatus'],
   ): { score: LlmSuitabilityScoreValue; recommendation: LlmRecommendationValue } {
-    const isIdeal = ramGb >= 16 && hasWebGpu;
-    const isAdequate = ramGb >= 8 || hasWebGpu;
+    const canRunLocal = promptApiStatus !== 'no';
+    const isIdeal = canRunLocal && hasWebGpu && (ramGb === 0 || ramGb >= 8);
+    const isAdequate = canRunLocal && (ramGb === 0 || ramGb >= 8 || hasWebGpu);
     return isIdeal
       ? { score: LlmSuitabilityScore.IDEAL, recommendation: LlmRecommendation.PROMPT_API }
       : isAdequate
@@ -508,18 +510,19 @@ export class LlmUca extends Uca<LlmBody> {
   private assessHardwareSuitability(
     reportedPromptApiStatus?: LlmSuitability['promptApiStatus'],
   ): LlmSuitability {
-    const hasWebGpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
-    const ramGb =
-      typeof navigator !== 'undefined' && 'deviceMemory' in navigator
-        ? Number((navigator as any).deviceMemory)
-        : 8;
+    const hasWebGpu = this.body?.suitability?.hasWebGpu ?? false;
+    const ramGb = this.body?.suitability?.ramGb ?? 0;
     const promptApiStatus =
       reportedPromptApiStatus ??
       this.body?.suitability?.promptApiStatus ??
       'after-download';
-    const freeStorageMb = 10240; // 10 GB estimados por defecto
-    const isLocalFeasible = ramGb >= 8 || hasWebGpu;
-    const { score, recommendation } = this.resolveHardwareScoreAndRecommendation(ramGb, hasWebGpu);
+    const freeStorageMb = this.body?.suitability?.freeStorageMb ?? 0;
+    const isLocalFeasible = promptApiStatus !== 'no' && (ramGb === 0 || ramGb >= 4 || hasWebGpu);
+    const { score, recommendation } = this.resolveHardwareScoreAndRecommendation(
+      ramGb,
+      hasWebGpu,
+      promptApiStatus,
+    );
 
     return {
       score,
@@ -533,7 +536,7 @@ export class LlmUca extends Uca<LlmBody> {
   }
 
   private isNetworkOnline(): boolean {
-    const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+    const online = this.body?.firebaseOnline ?? true;
     return online;
   }
 
@@ -741,6 +744,7 @@ export class LlmUca extends Uca<LlmBody> {
       temperature: payload?.temperature ?? this.body?.temperature,
       topK: payload?.topK ?? this.body?.topK,
       thinkingLevel: payload?.thinkingLevel ?? this.body?.thinkingLevel,
+      isolatedBridge: payload?.isolatedBridge ?? this.body?.isolatedBridge,
       ...(switchingAwayFromActiveFirebase
         ? {
             resolvedDriver: driver,
@@ -914,6 +918,7 @@ export class LlmUca extends Uca<LlmBody> {
     this.updateDisposition({
       lastPrompt: effectivePayload?.prompt,
       lastIntent: effectivePayload?.intent,
+      isolatedBridge: effectivePayload?.isolatedBridge ?? this.body?.isolatedBridge,
       resolvedDriver: driver,
       resolvedProvider: provider,
       responseConstraint: effectivePayload?.responseConstraint,
@@ -2057,6 +2062,7 @@ export class LlmUca extends Uca<LlmBody> {
         responseConstraint: payload.responseConstraint,
         omitResponseConstraintInput: payload.omitResponseConstraintInput,
         useFreshClone: payload.useFreshClone,
+        isolatedBridge: Boolean(payload.isolatedBridge || this.body?.isolatedBridge),
         ...(payload.imageDataUrl ? { imageDataUrl: payload.imageDataUrl } : {}),
       });
     }

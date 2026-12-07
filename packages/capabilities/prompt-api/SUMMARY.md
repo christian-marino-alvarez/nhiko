@@ -34,10 +34,10 @@
 
 ## Scopes & Body Schema
 - **`./engine` (`EnginePromptApi`)**: Service Worker; enruta peticiones hacia Offscreen vía `Communication`.
-- **`./engine/offscreen` (`OffscreenPromptApi`)**: Offscreen DOM; ejecuta `LanguageModel` y publica estado híbrido `on_device` para `DocumentPip`.
+- **`./engine/offscreen` (`OffscreenPromptApi`)**: Offscreen DOM; ejecuta `LanguageModel` y publica estado híbrido `on_device` para `DocumentPip` salvo cuando `isolatedBridge: true` está activo (p. ej. `Hippocampus` / `Cingulate`).
 - **`PromptApiBody`**: `availability`, `downloadProgress`, `activeSession`, `systemInstruction`, `initialPromptsSignature`, `sessionLanguage`, `activeAbortController`, `lastError` y contadores `*EventId` para emisión desacoplada.
 
 ## Invariants
 - **Cola reactiva sin locks manuales**: `handleAppend`, `handleStream` y `handleInfer` serializan operaciones usando estado sombra síncrono `latestQueueState` (`WeakMap`) y transiciones sobre `disposition` sin crear promesas de bloqueo.
-- **Clonado limpio y `systemInstruction` en `initialPrompts`**: preserva `baseSession` clonando para ejecución e inyecta `{ role: 'system', content }` dentro de `initialPrompts`.
+- **Clonado limpio y `systemInstruction` en `initialPrompts`**: preserva `baseSession` clonando para ejecución (`useFreshClone: true` crea sesión efímera local de arranque en frío si aún no hay `baseSession`; las sesiones con `isolatedBridge: true` requieren `availability === 'readily'` sin disparar descargas en segundo plano) e inyecta `{ role: 'system', content }` dentro de `initialPrompts`.
 - **Conformidad UCA estricta**: cero campos de instancia (`CAPABILITY_NO_INSTANCE_FIELDS`), `Single Return`, `1 Handler = 1 Pulso` (emisiones estrictamente desde `@onDispositionChanged`) y cero `Communication.addSignalListener`.

@@ -17,8 +17,8 @@
 - **Outputs**: `browser.detect`, `runtime.open-page`, `communication.get`, `communication.set`.
 
 ### Pages (`PageAppUca`)
-- **Inputs**: `browser.detected`, `browser.online`, `browser.offline`, `communication.set-completed`, `storage.{got,error}`, `onboarding.{rendered,event}`, `setup.{rendered,event,request-mic,select-device}`, `explore.{rendered,pip-opened,pip-closed,event}`, `media.{status,devices}`, `assistant.{suitability,progress,available,ready,stream,speaking,spoken,transcript,error}`, `speech-recognition.{chunk,error}`.
-- **Outputs**: `browser.detect`, `communication.{get,set}`, `storage.{get,set}`, `onboarding.render`, `setup.{render,update,mic-granted,mic-denied}`, `explore.{render,update}`, `media.{query,request,select-device}`, `assistant.{check-suitability,configure,download,prepare,think}`, `speech-recognition.stop`.
+- **Inputs**: `browser.{detected,suitability,online,offline}`, `communication.set-completed`, `storage.{got,error}`, `onboarding.{rendered,event}`, `setup.{rendered,event,request-mic,select-device}`, `explore.{rendered,pip-opened,pip-closed,event}`, `media.{status,devices}`, `assistant.{suitability,progress,available,ready,stream,speaking,spoken,transcript,error}`, `speech-recognition.{chunk,error}`.
+- **Outputs**: `browser.{detect,check-suitability}`, `communication.{get,set}`, `storage.{get,set}`, `onboarding.render`, `setup.{render,update,mic-granted,mic-denied}`, `explore.{render,update}`, `media.{query,request,select-device}`, `assistant.{check-suitability,configure,download,prepare,think}`, `speech-recognition.stop`.
 
 ## Body Schema
 - **Engine**: `{ online?: boolean, browser?: BrowserContext, reason?: string, setupCompleted?: boolean }`
