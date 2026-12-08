@@ -27,6 +27,7 @@ import {
   USER_DATA_PROFILE_COLLECTION,
   USER_DATA_READ_ONLY_TOOLS,
   USER_DATA_REQUIREMENTS_COLLECTION,
+  USER_DATA_SELF_WRITE_ECHO_TTL_MS,
   USER_DATA_SIGNAL_TO_TOOL,
   USER_DATA_STORAGE_EVENTS,
   USER_DATA_STORAGE_PREFIX,
@@ -36,8 +37,10 @@ import {
   USER_DATA_UCA_ID,
 } from '../constants.mts';
 import {
+  userDataCollectionSchema,
   userDataDeleteInputSchema,
   userDataErrorSchema,
+  userDataEventSchema,
   userDataGetInputSchema,
   userDataQueryInputSchema,
   userDataResultSchema,
@@ -48,6 +51,7 @@ import {
   SignalType,
   type UserDataBody,
   type UserDataError,
+  type UserDataEvent,
   type UserDataPendingOperation,
   type UserDataResult,
   type UserDataSnapshot,
@@ -72,6 +76,7 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
       SignalType.DELETE,
       StorageSignalType.GOT,
       StorageSignalType.SET_COMPLETED,
+      StorageSignalType.CHANGED,
       StorageSignalType.ERROR,
       CommunicationSignalType.CHANGED,
     ],
@@ -117,6 +122,12 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
         description: 'Confirm write completion from Storage Capability',
       },
       {
+        signal: StorageSignalType.CHANGED,
+        type: StorageDataType.CHANGED,
+        handler: EngineUserDataUca.prototype.handleStorageChanged as never,
+        description: 'Observe external Storage changes for user-data collections',
+      },
+      {
         signal: StorageSignalType.ERROR,
         type: StorageDataType.ERROR,
         handler: EngineUserDataUca.prototype.handleStorageError as never,
@@ -140,6 +151,12 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
         signal: SignalType.SNAPSHOT,
         type: DataType.SNAPSHOT_PAYLOAD,
         description: 'Requirements snapshot published when requirements collection changes',
+      },
+      {
+        signal: SignalType.EVENT,
+        type: DataType.EVENT_PAYLOAD,
+        schema: userDataEventSchema,
+        description: 'Unified user-data mutation event emitted for assisted and external user changes',
       },
       {
         signal: SignalType.ERROR,
@@ -237,6 +254,42 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
     }
   }
 
+  private handleStorageChanged(signal: Signal): void {
+    const collection = this.extractChangedUserDataCollection(signal?.value);
+    const now = Date.now();
+    const lastSelfWrite = this.body?.lastSelfWrite;
+    const isSelfWriteEcho = Boolean(
+      collection &&
+        lastSelfWrite &&
+        lastSelfWrite.collection === collection &&
+        now - lastSelfWrite.timestamp <= USER_DATA_SELF_WRITE_ECHO_TTL_MS,
+    );
+    let patch: Partial<UserDataBody> | null = null;
+    if (isSelfWriteEcho) {
+      patch = {
+        lastSelfWrite: null,
+        pendingEvent: null,
+      };
+    } else if (!this.body?.pendingStorageWrite && collection) {
+      patch = {
+        pendingStorageRead: null,
+        pendingStorageWrite: null,
+        lastSelfWrite: null,
+        pendingEvent: {
+          eventId: `ud_evt_${now}_${Math.random().toString(36).slice(2, 7)}`,
+          collection,
+          action: 'changed',
+          origin: 'user',
+          summary: `User updated ${collection} data`,
+          timestamp: now,
+        },
+      };
+    }
+    if (patch) {
+      this.updateDisposition(patch);
+    }
+  }
+
   private handleStorageError(signal: Signal): void {
     const queue = this.body?.pendingOperations ?? [];
     const head = queue[0];
@@ -250,6 +303,13 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
 
   private isPlainRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
+  }
+
+  private resolveEffectiveRecordId(collection: string, id?: string): string | undefined {
+    const isSingleton =
+      collection === USER_DATA_REQUIREMENTS_COLLECTION ||
+      collection === USER_DATA_PROFILE_COLLECTION;
+    return isSingleton ? undefined : id;
   }
 
   private resolveStorageKey(collection: string): string {
@@ -273,12 +333,14 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
     const parsed = userDataGetInputSchema.safeParse(args);
     let patch: Partial<UserDataBody>;
     if (parsed.success) {
+      const storageKey = this.resolveStorageKey(parsed.data.collection);
+      const effectiveId = this.resolveEffectiveRecordId(parsed.data.collection, parsed.data.id);
       patch = this.buildEnqueuePatch({
         ...(callId ? { callId } : {}),
         tool: 'get_user_data',
         collection: parsed.data.collection,
-        storageKey: this.resolveStorageKey(parsed.data.collection),
-        ...(parsed.data.id ? { id: parsed.data.id } : {}),
+        storageKey,
+        ...(effectiveId ? { id: effectiveId } : {}),
         phase: 'read',
       });
     } else {
@@ -334,15 +396,13 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
     let patch: Partial<UserDataBody>;
     if (parsed.success) {
       const resolvedData = this.resolveSavePayloadData(parsed.data.data, parsed.data.dataJson);
-      const isSingleton =
-        parsed.data.collection === USER_DATA_REQUIREMENTS_COLLECTION ||
-        parsed.data.collection === USER_DATA_PROFILE_COLLECTION;
-      const effectiveId = isSingleton ? undefined : parsed.data.id;
+      const storageKey = this.resolveStorageKey(parsed.data.collection);
+      const effectiveId = this.resolveEffectiveRecordId(parsed.data.collection, parsed.data.id);
       patch = this.buildEnqueuePatch({
         ...(callId ? { callId } : {}),
         tool: 'save_user_data',
         collection: parsed.data.collection,
-        storageKey: this.resolveStorageKey(parsed.data.collection),
+        storageKey,
         ...(effectiveId ? { id: effectiveId } : {}),
         data: resolvedData,
         merge: parsed.data.merge,
@@ -366,12 +426,14 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
     if (validationError || !parsed.success) {
       patch = this.buildValidationErrorPatch('delete_user_data', validationError, callId);
     } else {
+      const storageKey = this.resolveStorageKey(parsed.data.collection);
+      const effectiveId = this.resolveEffectiveRecordId(parsed.data.collection, parsed.data.id);
       patch = this.buildEnqueuePatch({
         ...(callId ? { callId } : {}),
         tool: 'delete_user_data',
         collection: parsed.data.collection,
-        storageKey: this.resolveStorageKey(parsed.data.collection),
-        ...(parsed.data.id ? { id: parsed.data.id } : {}),
+        storageKey,
+        ...(effectiveId ? { id: effectiveId } : {}),
         phase: 'read',
       });
     }
@@ -444,6 +506,7 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
     const queue = this.body?.pendingOperations ?? [];
     const nextQueue = [...queue, op];
     return {
+      pendingEvent: null,
       pendingOperations: nextQueue,
       ...(queue.length === 0 ? { pendingStorageRead: this.createStorageRead(op) } : {}),
     };
@@ -455,6 +518,7 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
     callId?: string,
   ): Partial<UserDataBody> {
     return {
+      pendingEvent: null,
       lastError: {
         ...(callId ? { callId } : {}),
         operation,
@@ -462,6 +526,22 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
         timestamp: Date.now(),
       },
     };
+  }
+
+  private extractChangedUserDataCollection(
+    rawValue: unknown,
+  ): UserDataEvent['collection'] | null {
+    const payload = (this.extractPayload(rawValue) ?? {}) as {
+      key?: unknown;
+      changes?: unknown;
+    };
+    const directKey = typeof payload.key === 'string' ? payload.key : '';
+    const changeKeys = this.isPlainRecord(payload.changes) ? Object.keys(payload.changes) : [];
+    const candidateKeys = directKey ? [directKey, ...changeKeys] : changeKeys;
+    const matchedKey = candidateKeys.find((k) => k.startsWith(USER_DATA_STORAGE_PREFIX));
+    const rawCollection = matchedKey ? matchedKey.slice(USER_DATA_STORAGE_PREFIX.length) : '';
+    const parsed = userDataCollectionSchema.safeParse(rawCollection);
+    return parsed.success ? parsed.data : null;
   }
 
   private readRecord(stored: unknown, id?: string): unknown {
@@ -525,7 +605,8 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
         timestamp: now,
       };
     } else {
-      const data = this.readRecord(stored, op.id);
+      const effectiveId = this.resolveEffectiveRecordId(op.collection, op.id);
+      const data = this.readRecord(stored, effectiveId);
       result = {
         ...(op.callId ? { callId: op.callId } : {}),
         tool: op.tool,
@@ -546,7 +627,8 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
     const now = Date.now();
     let plan: { nextStored: unknown; pendingResult: UserDataResult };
     if (op.tool === 'delete_user_data') {
-      const { nextStored, deleted } = this.applyDelete(stored, op.id);
+      const effectiveId = this.resolveEffectiveRecordId(op.collection, op.id);
+      const { nextStored, deleted } = this.applyDelete(stored, effectiveId);
       plan = {
         nextStored,
         pendingResult: {
@@ -560,10 +642,7 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
         },
       };
     } else {
-      const isSingleton =
-        op.collection === USER_DATA_REQUIREMENTS_COLLECTION ||
-        op.collection === USER_DATA_PROFILE_COLLECTION;
-      const effectiveId = isSingleton ? undefined : op.id;
+      const effectiveId = this.resolveEffectiveRecordId(op.collection, op.id);
       const { nextStored, saved } = this.applySave(
         stored,
         op.data ?? {},
@@ -655,6 +734,7 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
       const profileKey = this.resolveStorageKey(USER_DATA_PROFILE_COLLECTION);
       const profileStored = entries[profileKey];
       patch = {
+        pendingEvent: null,
         pendingOperations: remaining,
         pendingStorageRead: remaining[0] ? this.createStorageRead(remaining[0]) : null,
         lastSnapshot: this.buildSnapshot(stored, profileStored),
@@ -662,6 +742,7 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
     } else if (head.tool === 'get_user_data' || head.tool === 'query_user_data') {
       const remaining = queue.slice(1);
       patch = {
+        pendingEvent: null,
         pendingOperations: remaining,
         pendingStorageRead: remaining[0] ? this.createStorageRead(remaining[0]) : null,
         lastResult: this.buildReadResult(head, stored),
@@ -675,6 +756,7 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
         pendingResult,
       };
       patch = {
+        pendingEvent: null,
         pendingOperations: [writeHead, ...queue.slice(1)],
         pendingStorageRead: null,
         pendingStorageWrite: this.createStorageWrite(head.storageKey, nextStored),
@@ -696,11 +778,32 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
       : isProfile
         ? this.buildSnapshot(prevReqs, head.pendingNextStored)
         : undefined;
+    const result = head.pendingResult ?? this.buildReadResult(head, head.pendingNextStored);
+    const action = head.tool === 'delete_user_data' ? ('deleted' as const) : ('saved' as const);
+    const now = Date.now();
+    const collectionCheck = userDataCollectionSchema.safeParse(head.collection);
+    const eventPatch = collectionCheck.success
+      ? {
+          lastSelfWrite: {
+            collection: collectionCheck.data,
+            timestamp: now,
+          },
+          pendingEvent: {
+            eventId: `ud_evt_${now}_${Math.random().toString(36).slice(2, 7)}`,
+            collection: collectionCheck.data,
+            action,
+            origin: 'assisted' as const,
+            summary: result.summary,
+            timestamp: now,
+          },
+        }
+      : { pendingEvent: null };
     return {
       pendingOperations: remaining,
       pendingStorageWrite: null,
       pendingStorageRead: remaining[0] ? this.createStorageRead(remaining[0]) : null,
-      lastResult: head.pendingResult ?? this.buildReadResult(head, head.pendingNextStored),
+      lastResult: result,
+      ...eventPatch,
       ...(nextSnapshot ? { lastSnapshot: nextSnapshot } : {}),
     };
   }
@@ -715,12 +818,14 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
     let patch: Partial<UserDataBody>;
     if (head.isInitialHydrate) {
       patch = {
+        pendingEvent: null,
         pendingOperations: remaining,
         pendingStorageRead: nextRead,
         pendingStorageWrite: null,
       };
     } else {
       patch = {
+        pendingEvent: null,
         pendingOperations: remaining,
         pendingStorageRead: nextRead,
         pendingStorageWrite: null,
@@ -831,6 +936,19 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
     this.pulse(CommunicationSignalType.SET, {
       event: USER_DATA_STORAGE_EVENTS.USER_DATA_SNAPSHOT,
       value: snapshot,
+    });
+  }
+
+  @onDispositionPresent<UserDataEvent>('pendingEvent')
+  private onEventPresent(event: UserDataEvent): void {
+    this.pulse(SignalType.EVENT, event);
+  }
+
+  @onDispositionPresent<UserDataEvent>('pendingEvent')
+  private onEventSyncCommunication(event: UserDataEvent): void {
+    this.pulse(CommunicationSignalType.SET, {
+      event: USER_DATA_STORAGE_EVENTS.EVENT,
+      value: event,
     });
   }
 

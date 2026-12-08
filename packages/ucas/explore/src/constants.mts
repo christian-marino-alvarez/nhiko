@@ -26,7 +26,6 @@ export const ExploreStatus = {
   PIP_OPENED_ACTION: 'pip-opened-action',
   PIP_CLOSED_ACTION: 'pip-closed-action',
   PIP_ERROR_ACTION: 'pip-error-action',
-  NOTIFY_PIP_OPENED: 'notify-pip-opened',
 } as const;
 
 export type ExploreStatusType = (typeof ExploreStatus)[keyof typeof ExploreStatus];

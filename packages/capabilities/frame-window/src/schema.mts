@@ -9,7 +9,7 @@ import { FRAME_WINDOW_CLOSE_REASONS } from './constants.mjs';
 export const frameWindowRegisterActionPayloadSchema = z.object({
   actionHash: z.string().min(1),
   origin: pageEventOriginSchema.default('assisted'),
-  tabId: z.number().int().positive().optional(),
+  tabId: z.number().int().nonnegative().optional(),
   slotMs: z.number().int().min(50).max(2000).optional(),
   maxFrames: z.number().int().min(1).max(2).optional(),
   timestamp: z.number().optional(),
@@ -31,7 +31,7 @@ export const frameWindowFrameReadySchema = z.object({
   origin: pageEventOriginSchema,
   frameIndex: z.number().int().min(1).max(2),
   maxFrames: z.number().int().min(1).max(2),
-  tabId: z.number().int().positive(),
+  tabId: z.number().int().nonnegative(),
   url: z.string(),
   title: z.string(),
   viewport: pageEventViewportSchema,

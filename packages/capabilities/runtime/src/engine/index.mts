@@ -17,7 +17,7 @@ import {
   updateAvailableSchema,
   externalMessageSchema,
   errorSchema,
-} from '../schema.mts';
+} from '../schema.mjs';
 import {
   AUTHORIZED_EXTERNAL_ORIGINS,
   DEFAULT_APP_PAGE_PATH,
@@ -96,6 +96,7 @@ interface EngineRuntimeState {
   pendingUpdateVersion?: string;
   onIconClicked: (tab: chrome.tabs.Tab) => void;
   onInstalled: (details: chrome.runtime.InstalledDetails) => void;
+  onStartup: () => void;
   onUpdateAvailable: (details: chrome.runtime.UpdateAvailableDetails) => void;
   onMessageExternal: (
     message: unknown,
@@ -152,6 +153,9 @@ export class EngineRuntime extends Runtime {
         },
         onInstalled: (details: chrome.runtime.InstalledDetails): void => {
           this.dispatchInstallEvent(details);
+        },
+        onStartup: (): void => {
+          this.pulse(SignalType.UPDATED, { reason: 'startup' });
         },
         onUpdateAvailable: (details: chrome.runtime.UpdateAvailableDetails): void => {
           this.handleUpdateAvailableEvent(details);
@@ -367,6 +371,7 @@ export class EngineRuntime extends Runtime {
       const api = extensionApi();
       api.action.onClicked.addListener(rt.onIconClicked);
       api.runtime.onInstalled.addListener(rt.onInstalled);
+      api.runtime.onStartup?.addListener(rt.onStartup);
       api.runtime.onUpdateAvailable?.addListener(rt.onUpdateAvailable);
       api.runtime.onMessageExternal?.addListener(rt.onMessageExternal);
       rt.listening = true;
@@ -379,6 +384,7 @@ export class EngineRuntime extends Runtime {
       const api = extensionApi();
       api.action.onClicked.removeListener(rt.onIconClicked);
       api.runtime.onInstalled.removeListener(rt.onInstalled);
+      api.runtime.onStartup?.removeListener(rt.onStartup);
       api.runtime.onUpdateAvailable?.removeListener(rt.onUpdateAvailable);
       api.runtime.onMessageExternal?.removeListener(rt.onMessageExternal);
       rt.listening = false;

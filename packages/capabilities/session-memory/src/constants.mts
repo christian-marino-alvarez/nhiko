@@ -56,8 +56,8 @@ export const QUOTA_ROTATION_SEED_ACK =
   'Understood, continuing this active conversation seamlessly using the prior summary, saved criteria, and current page context without repeating greetings or setup.';
 
 export const DEFAULT_SESSION_MEMORY_BODY = {
-  hydratedEventId: 0,
-  persistedEventId: 0,
-  rotationReadyEventId: 0,
-  errorEventId: 0,
-};
+  pendingHydratedResult: null,
+  pendingPersistedResult: null,
+  pendingRotationResult: null,
+  pendingError: null,
+} as const;

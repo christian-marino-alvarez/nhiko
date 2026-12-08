@@ -155,7 +155,6 @@ export const SetupStatus = {
   READY_TO_START_EXPLORE: 'ready-to-start-explore',
   READY_TO_EXPLORE: 'ready-to-explore',
   UNMOUNTING_SETUP: 'unmounting-setup',
-  COMPLETED: 'completed',
 } as const;
 
 export type SetupStatusType = (typeof SetupStatus)[keyof typeof SetupStatus];

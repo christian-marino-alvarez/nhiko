@@ -49,10 +49,11 @@ export const exploreBodySchema = z.object({
   isPipActive: z.boolean().optional(),
   openPipImmediate: z.boolean().optional(),
   isMounted: z.boolean().optional(),
-  pendingPipOpenedNotification: z.boolean().optional(),
-  pipEventId: z.number().optional(),
-  lastPipEvent: z.record(z.string(), z.unknown()).optional(),
-  modelActiveActionId: z.number().optional(),
+  pendingPipUpdate: z.record(z.string(), z.unknown()).nullable().optional(),
+  pendingPipEvent: z.record(z.string(), z.unknown()).nullable().optional(),
+  pendingPipOpenedEvent: z.object({ timestamp: z.number() }).nullable().optional(),
+  pendingPipClosedEvent: z.object({ timestamp: z.number() }).nullable().optional(),
+  pendingModelActiveAction: z.object({ timestamp: z.number() }).nullable().optional(),
 });
 
 export const exploreEventPayloadSchema = z.object({

@@ -13,3 +13,14 @@ export {
   DataType as RuntimeDataType,
   type Install as RuntimeInstallType,
 } from '@nhiko/capability-runtime/types';
+
+export type {
+  Body,
+  EngineBody,
+  PageBody,
+  LifecycleTrigger,
+  SidePanelAppBody,
+  SidePanelPendingCall,
+  SidePanelPendingStorageGet,
+  SidePanelPendingViewRender,
+} from './schema.mjs';

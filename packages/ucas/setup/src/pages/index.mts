@@ -47,8 +47,6 @@ import {
   STEP2_MIC_GRANTED_MESSAGE,
   STEP3_READY_MESSAGE,
   STEP3_VALIDATED_MESSAGE,
-  STEP3_EXPLORING_MESSAGE,
-  STEP3_PIP_CLOSED_MESSAGE,
   INCOMPATIBLE_DEFAULT_MESSAGE,
   DEFAULT_SETUP_STEPS,
   NHIKO_LOGO_DATA_URI,
@@ -359,6 +357,24 @@ export class SetupUca extends Uca<SetupBody> {
     });
   }
 
+  private resolveIncomingUpdateStatus(
+    incomingStatus: string,
+    isStep2PreRender: boolean,
+    isStep2UiMounted: boolean,
+  ): { resolvedStatus?: string; shouldDeferReadyToRequestMic: boolean } {
+    const isRedundantMicStepper =
+      incomingStatus === SetupStatus.MIC_STEPPER && (isStep2PreRender || isStep2UiMounted);
+    const shouldDeferReadyToRequestMic =
+      incomingStatus === SetupStatus.READY_TO_REQUEST_MIC_STEPPER && !isStep2UiMounted;
+    let resolvedStatus: string | undefined = incomingStatus;
+    if (isRedundantMicStepper) {
+      resolvedStatus = undefined;
+    } else if (shouldDeferReadyToRequestMic) {
+      resolvedStatus = isStep2PreRender ? undefined : SetupStatus.MIC_STEPPER;
+    }
+    return { resolvedStatus, shouldDeferReadyToRequestMic };
+  }
+
   private handleUpdate(signal: Signal): void {
     const payload = this.extractPayload<SetupUpdatePayload>(signal.value);
     if (payload?.status) {
@@ -369,22 +385,13 @@ export class SetupUca extends Uca<SetupBody> {
         SetupStatus.MIC_PARAGRAPH,
         SetupStatus.RENDERING_DEVICE_SELECTOR,
       ]);
-
       const isStep2PreRender = step2PreRenderStatuses.has(currentStatus);
       const isStep2UiMounted = Boolean(this.body?.isStep2UiMounted);
-
-      const isRedundantMicStepper =
-        payload.status === SetupStatus.MIC_STEPPER && (isStep2PreRender || isStep2UiMounted);
-      const shouldDeferReadyToRequestMic =
-        payload.status === SetupStatus.READY_TO_REQUEST_MIC_STEPPER && !isStep2UiMounted;
-
-      const resolvedStatus = isRedundantMicStepper
-        ? undefined
-        : shouldDeferReadyToRequestMic
-          ? isStep2PreRender
-            ? undefined
-            : SetupStatus.MIC_STEPPER
-          : payload.status;
+      const { resolvedStatus, shouldDeferReadyToRequestMic } = this.resolveIncomingUpdateStatus(
+        payload.status,
+        isStep2PreRender,
+        isStep2UiMounted,
+      );
 
       this.updateDisposition({
         ...(resolvedStatus ? { status: resolvedStatus } : {}),
@@ -411,11 +418,7 @@ export class SetupUca extends Uca<SetupBody> {
   }
 
   private handleCardRemoved(): void {
-    if (this.body?.status === SetupStatus.UNMOUNTING_SETUP) {
-      this.updateDisposition({
-        status: SetupStatus.COMPLETED,
-      });
-    }
+    // Card unmounted cleanly after advancing to explore
   }
 
   private handleCardCreated(): void {
@@ -503,10 +506,11 @@ export class SetupUca extends Uca<SetupBody> {
   }
 
   private handleDeviceSelectorRemoved(): void {
+    const nextSteps = this.updateStepState('voice-check', { done: false, status: 'waiting' });
     this.updateDisposition({
       isStep2UiMounted: false,
-      currentStepId: 'explore',
-      steps: this.updateStepState('explore', { done: false, status: 'waiting' }),
+      currentStepId: 'voice-check',
+      steps: nextSteps,
       status: SetupStatus.EXPLORE_STEPPER,
     });
   }
@@ -764,12 +768,11 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.RENDERING_STEPPER)
   private onRenderStepper(): void {
-    const isReExplore = this.body?.actionLabel === 'Volver a explorar';
     this.pulse(StepperSignalType.RENDER, {
       containerId: CARD_ELEMENT_ID,
       afterElementId: HEADING_ELEMENT_ID,
-      activeStep: isReExplore ? 3 : 1,
-      allCompleted: isReExplore,
+      activeStep: this.body?.activeStep ?? 1,
+      allCompleted: false,
     });
   }
 
@@ -812,12 +815,14 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.COMPATIBLE_PARAGRAPH)
   private onCompatibleParagraph(): void {
-    this.pulse(ParagraphSignalType.UPDATE, this.resolveCompatibleParagraphPayload());
+    const payload = this.resolveCompatibleParagraphPayload();
+    this.pulse(ParagraphSignalType.UPDATE, payload);
   }
 
   @onDispositionEqual('status', SetupStatus.COMPATIBLE_ACTION)
   private onCompatibleAction(): void {
-    this.pulse(ActionSignalType.UPDATE, this.resolveCompatibleActionPayload());
+    const payload = this.resolveCompatibleActionPayload();
+    this.pulse(ActionSignalType.UPDATE, payload);
   }
 
   @onDispositionEqual('status', SetupStatus.INCOMPATIBLE_PARAGRAPH)
@@ -836,12 +841,14 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.START_DOWNLOAD_ACTION)
   private onStartDownloadAction(): void {
-    this.pulse(ActionSignalType.UPDATE, this.resolveDownloadingActionPayload());
+    const payload = this.resolveDownloadingActionPayload();
+    this.pulse(ActionSignalType.UPDATE, payload);
   }
 
   @onDispositionEqual('status', SetupStatus.START_DOWNLOAD_PARAGRAPH)
   private onStartDownloadParagraph(): void {
-    this.pulse(ParagraphSignalType.UPDATE, this.resolveDownloadParagraphPayload());
+    const payload = this.resolveDownloadParagraphPayload();
+    this.pulse(ParagraphSignalType.UPDATE, payload);
   }
 
   @onDispositionEqual('status', SetupStatus.START_DOWNLOAD_STEPPER)
@@ -870,12 +877,14 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.MODEL_SPEAKING_PARAGRAPH)
   private onModelSpeakingParagraph(): void {
-    this.pulse(ParagraphSignalType.UPDATE, this.resolveReadyParagraphPayload());
+    const payload = this.resolveReadyParagraphPayload();
+    this.pulse(ParagraphSignalType.UPDATE, payload);
   }
 
   @onDispositionEqual('status', SetupStatus.MODEL_SPEAKING_ACTION)
   private onModelSpeakingAction(): void {
-    this.pulse(ActionSignalType.UPDATE, this.resolveSpeakingActionPayload());
+    const payload = this.resolveSpeakingActionPayload();
+    this.pulse(ActionSignalType.UPDATE, payload);
   }
 
   @onDispositionEqual('status', SetupStatus.MODEL_READY_STEPPER)
@@ -888,12 +897,14 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.MODEL_READY_PARAGRAPH)
   private onModelReadyParagraph(): void {
-    this.pulse(ParagraphSignalType.UPDATE, this.resolveReadyParagraphPayload());
+    const payload = this.resolveReadyParagraphPayload();
+    this.pulse(ParagraphSignalType.UPDATE, payload);
   }
 
   @onDispositionEqual('status', SetupStatus.MODEL_READY_ACTION)
   private onModelReadyAction(): void {
-    this.pulse(ActionSignalType.UPDATE, this.resolveReadyActionPayload());
+    const payload = this.resolveReadyActionPayload();
+    this.pulse(ActionSignalType.UPDATE, payload);
   }
 
   @onDispositionEqual('status', SetupStatus.MODEL_SPOKEN)
@@ -906,7 +917,8 @@ export class SetupUca extends Uca<SetupBody> {
 
   @onDispositionEqual('status', SetupStatus.READY_MODEL)
   private onReadyModel(): void {
-    this.pulse(ActionSignalType.UPDATE, this.resolveReadyActionPayload());
+    const payload = this.resolveReadyActionPayload();
+    this.pulse(ActionSignalType.UPDATE, payload);
   }
 
   @onDispositionEqual('status', SetupStatus.MIC_STEPPER)

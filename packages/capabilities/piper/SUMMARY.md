@@ -17,7 +17,7 @@
 - `piper.prepare`: Asegura `preload + create-session + warm`. Emite `piper.ready`.
 - `piper.voices`: Devuelve voces locales disponibles (`piper.voices.result`).
 - `piper.languages`: Devuelve idiomas soportados (`piper.languages.result`).
-- `piper.stream`: Consume `ReadableStream<string>` vía `createPhraseTransformStream()`, sintetiza frases en el Web Worker y programa buffers en `AudioContext` emitiendo `piper.speaking` (al iniciar audio) y `piper.spoken` (con métricas al concluir).
+- `piper.stream`: Consume `ReadableStream<string>` vía `createPhraseTransformStream()`, sintetiza frases en el Web Worker y programa buffers en `AudioContext` emitiendo `piper.speaking` (al iniciar audio) y `piper.spoken` (con métricas al concluir). Ignora de forma segura un `ReadableStream` ya bloqueado (`stream.locked`) tanto al entrar como tras el preload asíncrono sin abortar la reproducción activa ni emitir `piper.error`.
 - `piper.stop`: Silencia de inmediato (`MasterGainNode`), aborta stream/prefetch e inferencia pendiente y emite `piper.stopped`.
 - `piper.pause` / `piper.resume`: Pausa y reanuda la reproducción activa (`piper.paused` / `piper.resumed`).
 
@@ -32,4 +32,5 @@
 - **Cero variables de instancia en clase (`CAPABILITY_NO_INSTANCE_FIELDS`)**: handles de audio, workers y controladores viven en `WeakMap` de módulo; estado reactivo en `disposition.aim.body`.
 - **Cancelación por generación ante barge-in**: `piper.stop` incrementa la generación activa para descartar chunks pendientes sin latencia y reportar métricas (`interruptionLatencyMs`).
 - **Estabilidad WASM**: reciclaje periódico de la instancia `piper_phonemize` (`MAX_PHONEMIZE_CALLS_BEFORE_RESET`) para prevenir agotamiento de memoria en sesiones largas.
-- **Adaptación multi-idioma desacoplada**: puntuación resuelta desde `config.phoneme_id_map` del modelo y adaptadores léxicos/fonéticos por idioma en `phrase-stream.mts`.
+- **Adaptación multi-idioma desacoplada y prosodia natural en streaming**: puntuación resuelta desde `config.phoneme_id_map` del modelo, adaptadores léxicos/fonéticos por idioma y umbrales de corte prosódico para la primera frase en `phrase-stream.mts` (`FIRST_PHRASE_CLAUSE_MIN_CHARS = 28`, `FIRST_PHRASE_MAX_CHARS = 92`, `MIN_SENTENCE_CHARS = 18`, `MIN_FIRST_PHRASE_TAIL_CHARS = 18`) manteniendo enlace prosódico y preservación de interrogaciones abiertas (`¿...?`).
+- **Defensa `stream.locked`**: `handleStream` valida `!stream.locked` antes de abortar el stream anterior y de nuevo antes de `stream.pipeThrough(...)` tras `preloadRuntimes()`/`loadVoiceSession()`.

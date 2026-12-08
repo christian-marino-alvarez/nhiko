@@ -499,12 +499,6 @@ export class EngineTabs extends Tabs {
 
   private pulseError(operation: string, error: unknown, tabId?: number): void {
     const message = error instanceof Error ? error.message : String(error);
-    const isExpectedHistoryBoundary =
-      (operation === 'goBack' || operation === 'goForward') &&
-      /cannot find a (?:next|previous) page in history/i.test(message);
-    if (isExpectedHistoryBoundary) {
-    } else {
-    }
     this.pulse(SignalType.ERROR, { operation, message, tabId });
   }
 
@@ -858,6 +852,38 @@ export class EngineTabs extends Tabs {
     return result;
   }
 
+  private async focusWindowIfPresent(
+    api: typeof chrome,
+    windowId?: number,
+  ): Promise<void> {
+    if (typeof windowId === 'number' && windowId > 0 && api.windows?.update) {
+      await api.windows.update(windowId, { focused: true });
+    }
+  }
+
+  private async ensureCaptureTargetTabActive(
+    api: typeof chrome,
+    tab: chrome.tabs.Tab | undefined,
+  ): Promise<number | undefined> {
+    const isValidHttpTab = Boolean(
+      tab?.id &&
+        Number.isInteger(tab.id) &&
+        tab.id > 0 &&
+        tab.url &&
+        /^https?:\/\//i.test(tab.url),
+    );
+    let resolvedWindowId =
+      typeof tab?.windowId === 'number' && tab.windowId > 0 ? tab.windowId : undefined;
+    if (isValidHttpTab && !tab?.active && tab?.id) {
+      const updated = await api.tabs.update(tab.id, { active: true });
+      const windowId = updated?.windowId ?? resolvedWindowId;
+      resolvedWindowId =
+        typeof windowId === 'number' && windowId > 0 ? windowId : resolvedWindowId;
+      await this.focusWindowIfPresent(api, resolvedWindowId);
+    }
+    return resolvedWindowId;
+  }
+
   private async resolveCaptureWindowId(
     api: typeof chrome,
     requestedWindowId?: number,
@@ -867,10 +893,13 @@ export class EngineTabs extends Tabs {
       typeof requestedWindowId === 'number' && requestedWindowId > 0
         ? requestedWindowId
         : undefined;
-    if (typeof requestedTabId === 'number' && requestedTabId > 0) {
+    if (
+      typeof requestedTabId === 'number' &&
+      Number.isInteger(requestedTabId) &&
+      requestedTabId > 0
+    ) {
       const tab = await api.tabs.get(requestedTabId).catch(() => undefined);
-      const tabWindowId =
-        typeof tab?.windowId === 'number' && tab.windowId > 0 ? tab.windowId : undefined;
+      const tabWindowId = await this.ensureCaptureTargetTabActive(api, tab);
       resolvedId = tabWindowId ?? resolvedId;
     }
     if (resolvedId === undefined) {
@@ -947,14 +976,12 @@ export class EngineTabs extends Tabs {
     tabId?: number,
   ): Promise<void> {
     const updated = tabId ? await api.tabs.update(tabId, { active: true }) : undefined;
-    const windowId = updated?.windowId;
-    if (typeof windowId === 'number' && windowId > 0 && api.windows?.update) {
-      await api.windows.update(windowId, { focused: true });
-    }
+    await this.focusWindowIfPresent(api, updated?.windowId);
   }
 
   private async handleSearch(signal: Signal): Promise<void> {
-    const parsed = searchTabSchema.safeParse(signal.value);
+    const rawPayload = this.extractPayload(signal.value);
+    const parsed = searchTabSchema.safeParse(rawPayload);
     if (parsed.success) {
       try {
         const api = extensionApi();

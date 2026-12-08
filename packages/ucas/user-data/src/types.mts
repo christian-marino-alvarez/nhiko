@@ -5,6 +5,7 @@ import {
   userDataCallPayloadSchema,
   userDataDeleteInputSchema,
   userDataErrorSchema,
+  userDataEventSchema,
   userDataGetInputSchema,
   userDataPendingOperationSchema,
   userDataQueryInputSchema,
@@ -29,6 +30,7 @@ export type UserDataDeleteInput = z.infer<typeof userDataDeleteInputSchema>;
 export type UserDataCallPayload = z.infer<typeof userDataCallPayloadSchema>;
 export type UserDataResult = z.infer<typeof userDataResultSchema>;
 export type UserDataSnapshot = z.infer<typeof userDataSnapshotSchema>;
+export type UserDataEvent = z.infer<typeof userDataEventSchema>;
 export type UserDataError = z.infer<typeof userDataErrorSchema>;
 export type UserDataPendingOperation = z.infer<typeof userDataPendingOperationSchema>;
 export type UserDataStorageRead = z.infer<typeof userDataStorageReadSchema>;

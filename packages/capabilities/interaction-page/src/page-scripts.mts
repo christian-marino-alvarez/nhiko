@@ -32,7 +32,9 @@ export interface PageFillAtScriptArgs {
 
 export interface PageScrollScriptArgs {
   direction: 'up' | 'down' | 'top' | 'bottom';
-  amount: number;
+  amount?: number;
+  defaultAmount?: number;
+  viewportRatio?: number;
   behavior: ScrollBehavior;
   settleMs: number;
   x?: number;
@@ -560,12 +562,20 @@ export async function pageScrollScript(args: PageScrollScriptArgs): Promise<Reco
       ? findScrollableAncestorFromPoint(args.x, args.y)
       : findTopmostScrollableOverlay();
 
+  const viewportHeight = targetContainer ? targetContainer.clientHeight : window.innerHeight;
+  const effectiveAmount =
+    typeof args.amount === 'number' && args.amount > 0
+      ? args.amount
+      : viewportHeight > 0
+        ? Math.max(200, Math.round(viewportHeight * (args.viewportRatio ?? 0.85)))
+        : (args.defaultAmount ?? 850);
+
   const maxScrollY = targetContainer
     ? Math.max(0, Math.round(targetContainer.scrollHeight - targetContainer.clientHeight))
     : Math.max(0, Math.round((document.documentElement?.scrollHeight || 0) - window.innerHeight));
   const currentY = Math.round(targetContainer ? targetContainer.scrollTop : window.scrollY || 0);
 
-  let targetY = currentY + args.amount;
+  let targetY = currentY + effectiveAmount;
   switch (args.direction) {
     case 'top':
       targetY = 0;
@@ -574,10 +584,10 @@ export async function pageScrollScript(args: PageScrollScriptArgs): Promise<Reco
       targetY = maxScrollY;
       break;
     case 'up':
-      targetY = Math.max(0, currentY - args.amount);
+      targetY = Math.max(0, currentY - effectiveAmount);
       break;
     default:
-      targetY = Math.min(maxScrollY, currentY + args.amount);
+      targetY = Math.min(maxScrollY, currentY + effectiveAmount);
       break;
   }
 
@@ -595,6 +605,7 @@ export async function pageScrollScript(args: PageScrollScriptArgs): Promise<Reco
     : Math.max(0, Math.round((document.documentElement?.scrollWidth || 0) - window.innerWidth));
   const scrollX = Math.round(targetContainer ? targetContainer.scrollLeft : window.scrollX || 0);
   const scrollY = Math.round(targetContainer ? targetContainer.scrollTop : window.scrollY || 0);
+  const atBottom = maxScrollY <= 0 || scrollY >= maxScrollY - 4;
 
   return {
     scrolled: true,
@@ -608,6 +619,7 @@ export async function pageScrollScript(args: PageScrollScriptArgs): Promise<Reco
     scrollY,
     maxScrollX,
     maxScrollY,
+    atBottom,
     url: window.location.href,
     title: document.title || '',
     timestamp: Date.now(),

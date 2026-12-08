@@ -47,6 +47,7 @@ import {
   toolDispatcherExecuteBatchPayloadSchema,
   toolDispatcherGetSessionPayloadSchema,
   toolDispatcherPublishConfirmationPayloadSchema,
+  toolDispatcherUserDataEventSchema,
   toolResultEnvelopeSchema,
 } from '../schema.mjs';
 import type {
@@ -58,6 +59,7 @@ import type {
   ToolDispatcherStepCompleted,
   ToolDispatcherStorageCall,
   ToolDispatcherToolsUpdated,
+  ToolDispatcherUserDataEvent,
   ToolDispatcherVisualCaptureFailed,
   ToolDispatcherVisualCaptured,
 } from '../types.mjs';
@@ -265,7 +267,9 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
   }
 
   protected override onReady(): void {
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       ready: true,
       pendingToolsFetch: { events: [...TOOL_DISPATCHER_DOMAIN_TOOL_EVENTS], timestamp: Date.now() },
     });
@@ -291,13 +295,12 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     const nextCancelledIds = preserveActiveWrite
       ? (this.body?.cancelledCallIds ?? [])
       : this.collectCancellableCallIds();
+    const cleared = this.buildClearedPendingSlotsPatch();
     const patch: Partial<ToolDispatcherBody> = {
-      activeTaskId: null,
+      ...cleared,
+      activeTaskId: preserveActiveWrite ? (this.body?.activeTaskId ?? null) : null,
       activeNavigationStep: null,
       activeVisualCaptureCallId: null,
-      pendingPageEvent: null,
-      pendingStorageDispatch: null,
-      pendingNavigationExecute: null,
       pendingNavigationCancel: { reason },
       cancelledCallIds: nextCancelledIds,
       ...(preserveActiveWrite
@@ -308,7 +311,9 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
   }
 
   private handleRefreshTools(_signal: Signal): void {
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       pendingToolsFetch: { events: [...TOOL_DISPATCHER_DOMAIN_TOOL_EVENTS], timestamp: Date.now() },
     });
   }
@@ -316,9 +321,9 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
   private handleCaptureVisible(signal: Signal): void {
     const parsed = toolDispatcherCaptureVisiblePayloadSchema.safeParse(signal?.value);
     if (parsed.success) {
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
-        pendingPageEvent: null,
-        pendingStorageDispatch: null,
+        ...cleared,
         activeVisualCaptureCallId: parsed.data.callId,
         pendingNavigationExecute: {
           requestId: parsed.data.callId,
@@ -332,7 +337,9 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
   private handleGetSession(signal: Signal): void {
     const parsed = toolDispatcherGetSessionPayloadSchema.safeParse(signal?.value);
     const requestId = parsed.success ? parsed.data?.requestId : undefined;
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       pendingNavigationGetSession: {
         ...(requestId ? { requestId } : {}),
         timestamp: Date.now(),
@@ -343,7 +350,9 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
   private handleSetSession(signal: Signal): void {
     const parsed = setSessionInputSchema.safeParse(signal?.value);
     if (parsed.success) {
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         pendingNavigationSetSession: parsed.data,
       });
     }
@@ -352,7 +361,9 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
   private handlePublishConfirmation(signal: Signal): void {
     const parsed = toolDispatcherPublishConfirmationPayloadSchema.safeParse(signal?.value);
     if (parsed.success) {
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         pendingStorageDispatch: {
           event: TOOL_DISPATCHER_STORAGE_EVENTS.CONFIRMATION_REQUIRED,
           value: parsed.data,
@@ -363,26 +374,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
 
   private handleNavigationCompleted(signal: Signal): void {
     const completed = signal?.value as NavigationCompletedResult | undefined;
-    const activeCaptureId = this.body?.activeVisualCaptureCallId ?? null;
-    const isVisualCapture = Boolean(
-      completed &&
-        completed.tool === 'capture_visible' &&
-        activeCaptureId &&
-        (!completed.requestId || completed.requestId === activeCaptureId),
-    );
-    const activeNav = this.body?.activeNavigationStep ?? null;
-    const isTurnNav = Boolean(
-      !isVisualCapture &&
-        completed &&
-        activeNav &&
-        (!completed.requestId || completed.requestId === activeNav.stepId),
-    );
-    let patch: Partial<ToolDispatcherBody> | null = null;
-    if (isVisualCapture && completed && activeCaptureId) {
-      patch = this.buildVisualCaptureCompletedPatch(completed, activeCaptureId);
-    } else if (isTurnNav && completed && activeNav) {
-      patch = this.buildNavigationStepCompletedPatch(completed, activeNav);
-    }
+    const patch = completed ? this.buildNavigationCompletedPatch(completed) : null;
     if (patch) {
       this.updateDisposition(patch);
     }
@@ -391,7 +383,9 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
   private handleNavigationPageChanged(signal: Signal): void {
     const event = signal?.value as NavigationPageChangedResult | undefined;
     if (event) {
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         ...(event.session ? { navigationSession: event.session } : {}),
         pendingPageChanged: event,
       });
@@ -401,7 +395,9 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
   private handleNavigationSessionUpdated(signal: Signal): void {
     const updated = signal?.value as NavigationSessionUpdatedResult | undefined;
     if (updated?.session) {
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         navigationSession: updated.session,
         pendingSessionUpdated: updated,
       });
@@ -410,52 +406,15 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
 
   private handleNavigationCancelled(signal: Signal): void {
     const cancelled = signal?.value as NavigationCancelledResult | undefined;
-    const activeNav = this.body?.activeNavigationStep ?? null;
-    if (cancelled && activeNav) {
-      const desc = this.body?.toolsByName?.[activeNav.tool];
-      this.updateDisposition({
-        activeNavigationStep: null,
-        pendingNavigationExecute: null,
-        pendingStepCompleted: {
-          taskId: activeNav.taskId,
-          callId: activeNav.stepId,
-          stepId: activeNav.stepId,
-          tool: activeNav.tool,
-          domain: desc?.domain ?? 'navigation',
-          args: activeNav.args,
-          ok: false,
-          summary: cancelled.reason ?? 'Navigation cancelled',
-          data: {},
-          readOnly: Boolean(desc?.readOnly),
-          isNavigationAction: true,
-          timestamp: Date.now(),
-        },
-      });
+    const patch = cancelled ? this.buildNavigationCancelledPatch(cancelled) : null;
+    if (patch) {
+      this.updateDisposition(patch);
     }
   }
 
   private handleNavigationFailed(signal: Signal): void {
     const failed = signal?.value as NavigationFailedResult | undefined;
-    const activeCaptureId = this.body?.activeVisualCaptureCallId ?? null;
-    const isCaptureFail = Boolean(
-      failed &&
-        activeCaptureId &&
-        (failed.tool === 'capture_visible' || failed.requestId === activeCaptureId),
-    );
-    let patch: Partial<ToolDispatcherBody> | null = null;
-    if (isCaptureFail && failed && activeCaptureId) {
-      patch = {
-        activeVisualCaptureCallId: null,
-        pendingNavigationExecute: null,
-        pendingVisualCaptureFailed: {
-          callId: activeCaptureId,
-          message: failed.message,
-          timestamp: Date.now(),
-        },
-      };
-    } else if (failed) {
-      patch = this.buildTurnNavigationFailedPatch(failed);
-    }
+    const patch = failed ? this.buildNavigationFailedPatch(failed) : null;
     if (patch) {
       this.updateDisposition(patch);
     }
@@ -467,6 +426,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     this.onInteractionPageToolsChanged(signal);
     this.onSidePanelToolsChanged(signal);
     this.onUserDataResult(signal);
+    this.onUserDataEvent(signal);
     this.onUserDataError(signal);
     this.onInteractionPageResult(signal);
     this.onInteractionPageEvent(signal);
@@ -474,6 +434,26 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     this.onSidePanelResult(signal);
     this.onSidePanelError(signal);
     this.onConfirmationResponse(signal);
+  }
+
+  private buildClearedPendingSlotsPatch(): Partial<ToolDispatcherBody> {
+    return {
+      pendingToolsFetch: null,
+      pendingStorageDispatch: null,
+      pendingNavigationExecute: null,
+      pendingNavigationCancel: null,
+      pendingNavigationGetSession: null,
+      pendingNavigationSetSession: null,
+      pendingToolsUpdated: null,
+      pendingStepCompleted: null,
+      pendingVisualCaptured: null,
+      pendingVisualCaptureFailed: null,
+      pendingPageChanged: null,
+      pendingPageEvent: null,
+      pendingSessionUpdated: null,
+      pendingConfirmationResponse: null,
+      pendingFailed: null,
+    };
   }
 
   private isNavigationDescriptor(desc?: PublishedToolDescriptor): boolean {
@@ -515,9 +495,10 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     const queue = [...(this.body?.pendingStorageQueue ?? []), ...storageDispatches];
     const promoted = !activeStorage ? (queue.shift() ?? null) : activeStorage;
     const shouldDispatchStorage = Boolean(!activeStorage && promoted);
+    const cleared = this.buildClearedPendingSlotsPatch();
     return {
+      ...cleared,
       activeTaskId: taskId,
-      pendingPageEvent: null,
       ...(navStep
         ? {
             activeNavigationStep: {
@@ -532,7 +513,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
               args: navStep.args,
             },
           }
-        : { pendingNavigationExecute: null }),
+        : {}),
       ...(storageDispatches.length > 0
         ? { activeStorageCall: promoted, pendingStorageQueue: queue }
         : {}),
@@ -548,8 +529,26 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
               },
             },
           }
-        : { pendingStorageDispatch: null }),
+        : {}),
     };
+  }
+
+  private buildNavigationCompletedPatch(
+    completed: NavigationCompletedResult,
+  ): Partial<ToolDispatcherBody> | null {
+    const activeCaptureId = this.body?.activeVisualCaptureCallId ?? null;
+    const isVisualCapture = Boolean(activeCaptureId && completed.requestId === activeCaptureId);
+    const activeNav = this.body?.activeNavigationStep ?? null;
+    const isTurnNav = Boolean(
+      !isVisualCapture && activeNav && completed.requestId === activeNav.stepId,
+    );
+    let patch: Partial<ToolDispatcherBody> | null = null;
+    if (isVisualCapture && activeCaptureId) {
+      patch = this.buildVisualCaptureCompletedPatch(completed, activeCaptureId);
+    } else if (isTurnNav && activeNav) {
+      patch = this.buildNavigationStepCompletedPatch(completed, activeNav);
+    }
+    return patch;
   }
 
   private buildVisualCaptureCompletedPatch(
@@ -560,11 +559,12 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     const imageDataUrl = typeof rawImage === 'string' && rawImage.length > 0 ? rawImage : '';
     const url = typeof completed.data?.url === 'string' ? completed.data.url.trim() : undefined;
     const title = typeof completed.data?.title === 'string' ? completed.data.title.trim() : undefined;
+    const cleared = this.buildClearedPendingSlotsPatch();
     let patch: Partial<ToolDispatcherBody>;
     if (imageDataUrl) {
       patch = {
+        ...cleared,
         activeVisualCaptureCallId: null,
-        pendingNavigationExecute: null,
         pendingVisualCaptured: {
           callId,
           imageDataUrl,
@@ -575,8 +575,8 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
       };
     } else {
       patch = {
+        ...cleared,
         activeVisualCaptureCallId: null,
-        pendingNavigationExecute: null,
         pendingVisualCaptureFailed: {
           callId,
           message: 'Empty visual capture image.',
@@ -592,10 +592,11 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     activeNav: NonNullable<ToolDispatcherBody['activeNavigationStep']>,
   ): Partial<ToolDispatcherBody> {
     const desc = this.body?.toolsByName?.[activeNav.tool];
+    const cleared = this.buildClearedPendingSlotsPatch();
     return {
+      ...cleared,
       ...(completed.session ? { navigationSession: completed.session } : {}),
       activeNavigationStep: null,
-      pendingNavigationExecute: null,
       pendingStepCompleted: {
         taskId: activeNav.taskId,
         callId: activeNav.stepId,
@@ -614,14 +615,92 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     };
   }
 
+  private buildCancelledNavStepPayload(
+    activeNav: NonNullable<ToolDispatcherBody['activeNavigationStep']>,
+    reason?: string,
+  ): ToolDispatcherStepCompleted {
+    const desc = this.body?.toolsByName?.[activeNav.tool];
+    return {
+      taskId: activeNav.taskId,
+      callId: activeNav.stepId,
+      stepId: activeNav.stepId,
+      tool: activeNav.tool,
+      domain: desc?.domain ?? 'navigation',
+      args: activeNav.args,
+      ok: false,
+      summary: reason ?? 'Navigation cancelled',
+      data: {},
+      readOnly: Boolean(desc?.readOnly),
+      isNavigationAction: true,
+      timestamp: Date.now(),
+    };
+  }
+
+  private buildNavigationCancelledPatch(
+    cancelled: NavigationCancelledResult,
+  ): Partial<ToolDispatcherBody> | null {
+    const activeCaptureId = this.body?.activeVisualCaptureCallId ?? null;
+    const activeNav = this.body?.activeNavigationStep ?? null;
+    let patch: Partial<ToolDispatcherBody> | null = null;
+    if (activeCaptureId || activeNav) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const cancelledStep = activeNav
+        ? this.buildCancelledNavStepPayload(activeNav, cancelled.reason)
+        : null;
+      patch = {
+        ...cleared,
+        ...(activeCaptureId
+          ? {
+              activeVisualCaptureCallId: null,
+              pendingVisualCaptureFailed: {
+                callId: activeCaptureId,
+                message: cancelled.reason ?? 'Navigation cancelled',
+                timestamp: Date.now(),
+              },
+            }
+          : {}),
+        ...(cancelledStep
+          ? {
+              activeNavigationStep: null,
+              pendingStepCompleted: cancelledStep,
+            }
+          : {}),
+      };
+    }
+    return patch;
+  }
+
+  private buildNavigationFailedPatch(failed: NavigationFailedResult): Partial<ToolDispatcherBody> {
+    const activeCaptureId = this.body?.activeVisualCaptureCallId ?? null;
+    const isCaptureFail = Boolean(activeCaptureId && failed.requestId === activeCaptureId);
+    const cleared = this.buildClearedPendingSlotsPatch();
+    let patch: Partial<ToolDispatcherBody>;
+    if (isCaptureFail && activeCaptureId) {
+      patch = {
+        ...cleared,
+        activeVisualCaptureCallId: null,
+        pendingVisualCaptureFailed: {
+          callId: activeCaptureId,
+          message: failed.message,
+          timestamp: Date.now(),
+        },
+      };
+    } else {
+      patch = this.buildTurnNavigationFailedPatch(failed);
+    }
+    return patch;
+  }
+
   private buildTurnNavigationFailedPatch(failed: NavigationFailedResult): Partial<ToolDispatcherBody> {
     const activeNav = this.body?.activeNavigationStep ?? null;
+    const isTurnNavFail = Boolean(activeNav && failed.requestId === activeNav.stepId);
+    const cleared = this.buildClearedPendingSlotsPatch();
     let patch: Partial<ToolDispatcherBody>;
-    if (activeNav) {
+    if (isTurnNavFail && activeNav) {
       const desc = this.body?.toolsByName?.[activeNav.tool];
       patch = {
+        ...cleared,
         activeNavigationStep: null,
-        pendingNavigationExecute: null,
         pendingStepCompleted: {
           taskId: activeNav.taskId,
           callId: activeNav.stepId,
@@ -639,6 +718,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
       };
     } else {
       patch = {
+        ...cleared,
         pendingFailed: {
           requestId: failed.requestId,
           tool: failed.tool,
@@ -665,7 +745,9 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
         [parsed.data.domain]: normalizedTools,
       };
       const toolsByName = this.buildToolsByName(nextDomainTools);
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         domainTools: nextDomainTools,
         toolsByName,
         pendingToolsUpdated: {
@@ -698,7 +780,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
   ): { matched: boolean; ok: boolean; summary: string; data: Record<string, unknown> } {
     const parsed = toolResultEnvelopeSchema.safeParse(rawValue);
     const env = parsed.success ? parsed.data : null;
-    const matched = Boolean(env && (!expectedCallId || !env.callId || env.callId === expectedCallId));
+    const matched = Boolean(env && expectedCallId && env.callId === expectedCallId);
     let ok = false;
     let summary = '';
     let data: Record<string, unknown> = {};
@@ -734,7 +816,11 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     if (outcome.matched && activeCall && !isCancelled) {
       patch = this.buildStorageStepSettledPatch(activeCall, outcome);
     } else if (isCancelled && callId) {
-      patch = { cancelledCallIds: cancelled.filter((id) => id !== callId) };
+      const cleared = this.buildClearedPendingSlotsPatch();
+      patch = {
+        ...cleared,
+        cancelledCallIds: cancelled.filter((id) => id !== callId),
+      };
     }
     return patch;
   }
@@ -747,8 +833,9 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     const nextCall = remainingQueue.shift() ?? null;
     const desc = this.body?.toolsByName?.[activeCall.tool];
     const taskId = this.body?.activeTaskId ?? '';
+    const cleared = this.buildClearedPendingSlotsPatch();
     return {
-      pendingPageEvent: null,
+      ...cleared,
       activeStorageCall: nextCall,
       pendingStorageQueue: remainingQueue,
       ...(nextCall
@@ -763,7 +850,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
               },
             },
           }
-        : { pendingStorageDispatch: null }),
+        : {}),
       pendingStepCompleted: {
         taskId,
         callId: activeCall.callId,
@@ -781,6 +868,32 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     };
   }
 
+  private buildUserDataPageEvent(event: ToolDispatcherUserDataEvent): PageEvent {
+    const session = this.body?.navigationSession;
+    const actionHash =
+      event.origin === 'assisted' ? (this.body?.activeTaskId || event.eventId) : event.eventId;
+    return {
+      eventId: event.eventId,
+      eventType: 'storage',
+      actionHash,
+      origin: event.origin,
+      tabId: session?.currentTabId ?? 0,
+      url: session?.currentUrl ?? '',
+      title: session?.currentTitle ?? '',
+      viewport: { width: 0, height: 0, scrollX: 0, scrollY: 0 },
+      target: {
+        eid: event.collection,
+        tag: 'storage',
+        elementType: 'user-data',
+        name: event.collection,
+        text: event.summary,
+        rect: { x: 0, y: 0, left: 0, top: 0, width: 0, height: 0 },
+      },
+      detail: { collection: event.collection, action: event.action },
+      timestamp: event.timestamp,
+    };
+  }
+
   private collectCancellableCallIds(): string[] {
     const existing = [...(this.body?.cancelledCallIds ?? [])];
     const active = this.body?.activeStorageCall;
@@ -793,6 +906,19 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
   @onStorageChanged(TOOL_DISPATCHER_STORAGE_EVENTS.USER_DATA_RESULT)
   private onUserDataResult(signal: Signal): void {
     this.applyStorageOutcomeSignal(signal, false);
+  }
+
+  @onStorageChanged(TOOL_DISPATCHER_STORAGE_EVENTS.USER_DATA_EVENT)
+  private onUserDataEvent(signal: Signal): void {
+    const parsed = toolDispatcherUserDataEventSchema.safeParse(signal?.value);
+    if (parsed.success) {
+      const pageEvent = this.buildUserDataPageEvent(parsed.data);
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({
+        ...cleared,
+        pendingPageEvent: pageEvent,
+      });
+    }
   }
 
   @onStorageChanged(TOOL_DISPATCHER_STORAGE_EVENTS.USER_DATA_ERROR)
@@ -809,13 +935,9 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
   private onInteractionPageEvent(signal: Signal): void {
     const parsed = pageEventSchema.safeParse(signal?.value);
     if (parsed.success) {
-      const hasActiveStorage = Boolean(this.body?.activeStorageCall);
-      const hasActiveNavOrCapture = Boolean(
-        this.body?.activeNavigationStep || this.body?.activeVisualCaptureCallId,
-      );
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
-        ...(hasActiveStorage ? {} : { pendingStorageDispatch: null }),
-        ...(hasActiveNavOrCapture ? {} : { pendingNavigationExecute: null }),
+        ...cleared,
         pendingPageEvent: parsed.data,
       });
     }
@@ -860,7 +982,11 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
   private onConfirmationResponse(signal: Signal): void {
     const parsed = toolDispatcherConfirmationResponseSchema.safeParse(signal?.value);
     if (parsed.success) {
-      this.updateDisposition({ pendingConfirmationResponse: parsed.data });
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({
+        ...cleared,
+        pendingConfirmationResponse: parsed.data,
+      });
     }
   }
 

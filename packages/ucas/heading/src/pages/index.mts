@@ -12,7 +12,7 @@ import { WebComponent } from '@nhiko/capability-web-component/pages';
 import { SignalType as WebComponentSignalType } from '@nhiko/capability-web-component/types';
 import {
   Uca,
-  onDispositionChanged,
+  onDispositionPresent,
   DispositionSignal,
   type CapabilityConstructor,
   type Cooky,
@@ -243,6 +243,9 @@ export class Heading extends Uca<Body> {
       ...payload,
       isUpdating: false,
       isMounting: true,
+      pendingCssMount: null,
+      pendingMaterialResolve: null,
+      pendingCssApplied: null,
       source,
     });
   }
@@ -258,6 +261,9 @@ export class Heading extends Uca<Body> {
       ...payload,
       isUpdating: true,
       isMounting: true,
+      pendingCssMount: null,
+      pendingMaterialResolve: null,
+      pendingCssApplied: null,
       source,
     });
   }
@@ -285,7 +291,9 @@ export class Heading extends Uca<Body> {
     if (!payload?.elementId || payload.elementId === targetId) {
       this.updateDisposition({
         isMounting: true,
-        cssMountEventId: (this.body?.cssMountEventId ?? 0) + 1,
+        pendingCssMount: { timestamp: Date.now() },
+        pendingMaterialResolve: null,
+        pendingCssApplied: null,
         source: this.id,
       });
     }
@@ -297,16 +305,11 @@ export class Heading extends Uca<Body> {
     if (!payload?.elementId || payload.elementId === targetId) {
       this.updateDisposition({
         isMounting: true,
-        cssMountEventId: (this.body?.cssMountEventId ?? 0) + 1,
+        pendingCssMount: { timestamp: Date.now() },
+        pendingMaterialResolve: null,
+        pendingCssApplied: null,
         source: this.id,
       });
-    }
-  }
-
-  @onDispositionChanged<number>('cssMountEventId')
-  private onCssMountRequested(eventId?: number): void {
-    if (eventId) {
-      this.pulse(CssSignalType.MOUNT, {});
     }
   }
 
@@ -314,20 +317,10 @@ export class Heading extends Uca<Body> {
     if (this.body?.isMounting && this.body?.elementId) {
       this.updateDisposition({
         isMounting: false,
-        materialResolveEventId: (this.body?.materialResolveEventId ?? 0) + 1,
+        pendingCssMount: null,
+        pendingMaterialResolve: { elementId: this.body.elementId, timestamp: Date.now() },
+        pendingCssApplied: null,
         source: this.id,
-      });
-    }
-  }
-
-  @onDispositionChanged<number>('materialResolveEventId')
-  private onMaterialResolveRequested(eventId?: number): void {
-    if (eventId && this.body?.elementId) {
-      const { qualities } = this.body;
-      this.pulse(MaterialSignalType.RESOLVE, {
-        component: __ID__,
-        elementId: this.body.elementId,
-        qualities,
       });
     }
   }
@@ -364,18 +357,11 @@ export class Heading extends Uca<Body> {
       const signalType = this.body?.isUpdating ? SignalType.UPDATED : SignalType.CREATED;
       this.updateDisposition({
         isUpdating: false,
-        lastAppliedSignalType: signalType,
-        cssAppliedEventId: (this.body?.cssAppliedEventId ?? 0) + 1,
+        pendingCssMount: null,
+        pendingMaterialResolve: null,
+        pendingCssApplied: { signalType, timestamp: Date.now() },
         source: this.id,
       });
-    }
-  }
-
-  @onDispositionChanged<number>('cssAppliedEventId')
-  private onCssAppliedEmitted(eventId?: number): void {
-    const signalType = this.body?.lastAppliedSignalType;
-    if (eventId && signalType) {
-      this.pulse(signalType, this.body);
     }
   }
 
@@ -453,5 +439,25 @@ export class Heading extends Uca<Body> {
       elementId,
       events,
     };
+  }
+
+  @onDispositionPresent<{ timestamp: number }>('pendingCssMount')
+  private onCssMountRequested(): void {
+    this.pulse(CssSignalType.MOUNT, {});
+  }
+
+  @onDispositionPresent<{ elementId: string; timestamp: number }>('pendingMaterialResolve')
+  private onMaterialResolveRequested(payload: { elementId: string; timestamp: number }): void {
+    const { qualities } = this.body ?? {};
+    this.pulse(MaterialSignalType.RESOLVE, {
+      component: __ID__,
+      elementId: payload.elementId,
+      qualities,
+    });
+  }
+
+  @onDispositionPresent<{ signalType: string; timestamp: number }>('pendingCssApplied')
+  private onCssAppliedEmitted(payload: { signalType: string; timestamp: number }): void {
+    this.pulse(payload.signalType, this.body);
   }
 }

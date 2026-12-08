@@ -2055,18 +2055,33 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     );
   }
 
-  private countSavedProperties(raw: unknown): number {
-    let count = 0;
+  private extractSavedPropertyRecords(raw: unknown): unknown[] {
+    let records: unknown[] = [];
     if (Array.isArray(raw)) {
-      count = raw.filter(
-        (item) =>
-          item &&
-          typeof item === 'object' &&
-          (item as { status?: string }).status !== 'discarded' &&
-          (item as { status?: string }).status !== 'seen',
-      ).length;
+      records = raw;
+    } else if (raw && typeof raw === 'object') {
+      const candidate = raw as { items?: unknown };
+      records = Array.isArray(candidate.items)
+        ? candidate.items
+        : Object.values(raw as Record<string, unknown>);
     }
-    return count;
+    return records;
+  }
+
+  private isActiveSavedProperty(item: unknown): boolean {
+    const status =
+      item && typeof item === 'object' ? (item as { status?: string }).status : undefined;
+    return (
+      item !== null &&
+      item !== undefined &&
+      status !== 'discarded' &&
+      status !== 'seen'
+    );
+  }
+
+  private countSavedProperties(raw: unknown): number {
+    const records = this.extractSavedPropertyRecords(raw);
+    return records.filter((item) => this.isActiveSavedProperty(item)).length;
   }
 
   private setupSavedPropertiesButton(pip: Window): void {

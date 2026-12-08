@@ -17,7 +17,7 @@
 
 ### Outputs:
 - `hippocampus.ready`: `{ embeddingsReady, llmAvailable, embeddingsBackend, timestamp }`
-- `hippocampus.recalled`: `{ requestId?, query, tier1, tier2, tier3, tier2Formatted, tier3Formatted, queryVector?, strategy?, estimatedTokens, timestamp }` — includes the computed query embedding vector/strategy.
+- `hippocampus.recalled`: `{ requestId?, purpose? ('hydrate' | 'turn' | 'personality'), query, tier1, tier2, tier3, tier2Formatted, tier3Formatted, queryVector?, strategy?, estimatedTokens, timestamp }` — includes the computed query embedding vector/strategy and explicit `purpose` (`'hydrate'` on `hippocampus.hydrate`, `'turn'` on `hippocampus.recall`).
 - `hippocampus.personality-updated`: `{ profile: PersonalityProfile, directivesCount, source: 'nano' | 'deterministic', timestamp }`
 - `hippocampus.consolidated`: `{ requestId?, appliedCount, createdIds, updatedIds, forgottenIds, totalMemories, timestamp }`
 - `hippocampus.error`: `{ requestId?, operation, message, timestamp }`

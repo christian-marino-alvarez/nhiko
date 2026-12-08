@@ -371,6 +371,47 @@ export function evaluatePropertyRequirementsMatch(
   };
 }
 
+export function normalizeStoredProperties(raw: unknown): RawStoredPropertyRecord[] {
+  let candidates: Array<Record<string, unknown>> = [];
+  if (Array.isArray(raw)) {
+    candidates = raw.filter(
+      (entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'),
+    );
+  } else if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    candidates = Array.isArray(obj.items)
+      ? obj.items.filter(
+          (entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'),
+        )
+      : Object.entries(obj)
+          .filter(([, entry]) => Boolean(entry && typeof entry === 'object'))
+          .map(([key, entry]) => ({ id: key, ...(entry as Record<string, unknown>) }));
+  }
+
+  const normalized: RawStoredPropertyRecord[] = [];
+  for (const item of candidates) {
+    const rawId = typeof item.id === 'string' ? item.id.trim() : '';
+    const rawTitle =
+      typeof item.title === 'string' && item.title.trim().length > 0
+        ? item.title.trim()
+        : typeof item.name === 'string' && item.name.trim().length > 0
+          ? item.name.trim()
+          : typeof item.zone === 'string' && item.zone.trim().length > 0
+            ? item.zone.trim()
+            : typeof item.url === 'string' && item.url.trim().length > 0
+              ? item.url.trim()
+              : rawId;
+    if (rawId && rawTitle) {
+      normalized.push({
+        ...(item as Omit<RawStoredPropertyRecord, 'id' | 'title'>),
+        id: rawId,
+        title: rawTitle,
+      });
+    }
+  }
+  return normalized;
+}
+
 export function buildSidePanelPropertyItems(
   rawProperties: RawStoredPropertyRecord[],
   requirements?: RawStoredRequirements | null,

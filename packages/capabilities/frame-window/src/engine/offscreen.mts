@@ -10,7 +10,6 @@ import {
   DataType,
   FRAME_WINDOW_AIM,
   FRAME_WINDOW_CAPABILITY_ID,
-  FRAME_WINDOW_EVENT_PRIORITIES,
   FRAME_WINDOW_MAX_CLOSED_HASHES,
   FRAME_WINDOW_MAX_EVENTS_PER_FRAME,
   FRAME_WINDOW_MAX_FRAMES,
@@ -197,12 +196,37 @@ export class OffscreenFrameWindow extends Capability<FrameWindowBody> {
     };
   }
 
-  private applyRegisterAction(payload: FrameWindowRegisterActionPayload): Partial<FrameWindowBody> {
-    const state = this.getOrCreateRuntime();
-    this.clearSlotTimer(state);
-    const prev = state.activeAction;
+  private refreshSameActionWindow(
+    state: FrameRuntimeState,
+    prev: ActiveActionState,
+    payload: FrameWindowRegisterActionPayload,
+  ): Partial<FrameWindowBody> {
+    const slotMs = payload.slotMs ?? prev.slotMs;
+    const maxFrames = payload.maxFrames ?? prev.maxFrames;
+    const tabId = payload.tabId ?? prev.tabId;
+    state.activeAction = {
+      ...prev,
+      origin: payload.origin,
+      ...(tabId ? { tabId } : {}),
+      maxFrames,
+      slotMs,
+    };
+    this.ensureSlotTimer(state, slotMs);
+    return {
+      activeActionHash: state.activeAction.actionHash,
+      activeOrigin: state.activeAction.origin,
+      framesEmitted: state.activeAction.framesEmitted,
+      pendingFrame: null,
+      pendingActionClosed: null,
+    };
+  }
+
+  private openNewActionWindow(
+    state: FrameRuntimeState,
+    prev: ActiveActionState | null,
+    payload: FrameWindowRegisterActionPayload,
+  ): Partial<FrameWindowBody> {
     const closed = prev ? this.recordClosedAction(state, prev, 'superseded') : null;
-    state.closedHashes = state.closedHashes.filter((hash) => hash !== payload.actionHash);
     const slotMs = payload.slotMs ?? FRAME_WINDOW_SLOT_MS;
     const maxFrames = payload.maxFrames ?? FRAME_WINDOW_MAX_FRAMES;
     state.activeAction = {
@@ -223,6 +247,22 @@ export class OffscreenFrameWindow extends Capability<FrameWindowBody> {
       pendingFrame: null,
       pendingActionClosed: closed,
     };
+  }
+
+  private applyRegisterAction(payload: FrameWindowRegisterActionPayload): Partial<FrameWindowBody> {
+    const state = this.getOrCreateRuntime();
+    this.clearSlotTimer(state);
+    state.closedHashes = state.closedHashes.filter((hash) => hash !== payload.actionHash);
+    const prev = state.activeAction;
+    const isSameAction = Boolean(prev && prev.actionHash === payload.actionHash);
+    let patch: Partial<FrameWindowBody>;
+
+    if (isSameAction && prev) {
+      patch = this.refreshSameActionWindow(state, prev, payload);
+    } else {
+      patch = this.openNewActionWindow(state, prev, payload);
+    }
+    return patch;
   }
 
   private shouldBindAssistedEvent(active: ActiveActionState, event: PageEvent): boolean {
@@ -330,16 +370,7 @@ export class OffscreenFrameWindow extends Capability<FrameWindowBody> {
   }
 
   private pickPrimaryEvent(events: PageEvent[]): PageEvent {
-    let best = events[events.length - 1];
-    let bestScore = -1;
-    for (const candidate of events) {
-      const score = FRAME_WINDOW_EVENT_PRIORITIES[candidate.eventType] ?? 0;
-      if (score >= bestScore) {
-        bestScore = score;
-        best = candidate;
-      }
-    }
-    return best;
+    return events[events.length - 1];
   }
 
   private buildFrameReadyPayload(

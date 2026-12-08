@@ -361,6 +361,7 @@ function registerLifecycleListeners(): void {
       break;
     }
     case 'complete': {
+      emitPageEvent('DOMContentLoaded', document.documentElement);
       emitPageEvent('load', document.documentElement);
       break;
     }
@@ -382,6 +383,28 @@ function registerLifecycleListeners(): void {
       break;
     }
   }
+}
+
+function buildScrollEventDetail(target: EventTarget | null): Record<string, unknown> {
+  const isElementContainer =
+    target instanceof HTMLElement &&
+    target !== document.body &&
+    target !== document.documentElement;
+  const scrollX = Math.round(isElementContainer ? target.scrollLeft : window.scrollX || 0);
+  const scrollY = Math.round(isElementContainer ? target.scrollTop : window.scrollY || 0);
+  const maxScrollY = isElementContainer
+    ? Math.max(0, Math.round(target.scrollHeight - target.clientHeight))
+    : Math.max(
+        0,
+        Math.round((document.documentElement?.scrollHeight || 0) - window.innerHeight),
+      );
+  const atBottom = maxScrollY <= 0 || scrollY >= maxScrollY - 4;
+  return {
+    scrollX,
+    scrollY,
+    maxScrollY,
+    atBottom,
+  };
 }
 
 function registerInteractionListeners(): void {
@@ -422,10 +445,8 @@ function registerInteractionListeners(): void {
         }
         scrollTimer = setTimeout(() => {
           scrollTimer = null;
-          emitPageEvent('scroll', lastScrollTarget, {
-            scrollX: Math.round(window.scrollX || 0),
-            scrollY: Math.round(window.scrollY || 0),
-          });
+          const detail = buildScrollEventDetail(lastScrollTarget);
+          emitPageEvent('scroll', lastScrollTarget, detail);
         }, INTERACTION_PAGE_SCROLL_DEBOUNCE_MS);
       }
     },

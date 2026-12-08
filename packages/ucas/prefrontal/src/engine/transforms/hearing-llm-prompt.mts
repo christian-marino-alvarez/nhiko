@@ -100,6 +100,8 @@ export function createHearingLlmPromptTransform(
           expectIntent: exploring,
         });
       }
+    } else {
+      options.onFinalizeTurn('', exploring);
     }
     turnOpened = false;
     appendedParts = [];

@@ -98,6 +98,12 @@ export const hearingBodySchema = z.object({
   scheduleResumeId: z.number().int().optional(),
   cancelResumeId: z.number().int().optional(),
   semanticStopId: z.number().int().optional(),
-  lastErrorPayload: hearingErrorResultSchema.nullable().optional(),
-  errorEventId: z.number().int().optional(),
+  pendingError: z
+    .object({
+      operation: z.string(),
+      message: z.string(),
+      timestamp: z.number(),
+    })
+    .nullable()
+    .optional(),
 });

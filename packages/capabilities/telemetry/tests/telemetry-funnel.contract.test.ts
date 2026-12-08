@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { TELEMETRY_GA4_EVENTS } from '../src/constants.mts';
+import {
+  TELEMETRY_GA4_EVENTS,
+  TELEMETRY_INLINE_PREVIEW_MAX_CHARS,
+} from '../src/constants.mts';
+import { EngineTelemetry } from '../src/engine/index.mts';
 import {
   extractSafeHost,
   mapSignalToGa4Event,
@@ -120,4 +124,116 @@ test('mapSignalToGa4Event resets cursor cleanly on chitchat brain=false and maps
   );
   assert.equal(confirmReq.event?.name, TELEMETRY_GA4_EVENTS.REQ_CONFIRMATION);
   assert.equal(confirmReq.event?.params?.gate, 'required');
+});
+
+test('EngineTelemetry logs readable inline previews for model and error signals without leaking sensitive fields', () => {
+  const telemetry = new EngineTelemetry('test-telemetry');
+  const loggedLines: Array<{ header: string; payload: unknown }> = [];
+  const originalConsoleLog = console.log;
+
+  console.log = (...args: unknown[]) => {
+    loggedLines.push({
+      header: String(args[0] ?? ''),
+      payload: args[5],
+    });
+  };
+
+  try {
+    telemetry.innervate();
+    const emit = (property: string, value: unknown): void => {
+      telemetry.target?.dispatchEvent(
+        new CustomEvent('*', {
+          detail: {
+            source: 'offscreen-test',
+            sourceKind: 'UCA',
+            property,
+            value,
+            timestamp: Date.now(),
+          },
+          bubbles: true,
+        }),
+      );
+    };
+
+    emit('llm.response', { text: '  Hola   mundo\n\tdesde   Gemini  ' });
+    emit('llm.intent', {
+      brain: true,
+      brainAim: 'Compare saved listings',
+      pipMode: 'compact',
+      speech: 'Abro tus pisos guardados.',
+    });
+    emit('brain.completed', {
+      purpose: 'visual_event_analysis',
+      tool: 'page.scroll',
+      actionHash: 'secret_hash_999',
+      imageDataUrl: 'data:image/jpeg;base64,SECRET',
+      summary: 'Scrolled down to page 2',
+      result: {
+        goalStatus: 'in_progress',
+        goal: 'Find 3 bedroom flats',
+      },
+    });
+    emit('voice.spoken', { text: 'Listo, ya hemos bajado.' });
+    emit('prefrontal.aim-updated', { aim: { description: 'Active goal: filter by terrace' } });
+    emit('prefrontal.aim-updated', { aim: null });
+    emit('brain.error', { message: 'Timeout   waiting\nfor screenshot' });
+    emit('llm.response', { rawText: 'A'.repeat(TELEMETRY_INLINE_PREVIEW_MAX_CHARS + 50) });
+    emit('navigation.page-changed', { url: 'https://example.com' });
+
+    const headers = loggedLines.map((entry) => entry.header);
+
+    assert.equal(
+      headers.some((h) => h.includes('llm.response → Hola mundo desde Gemini')),
+      true,
+    );
+    assert.equal(
+      headers.some(
+        (h) =>
+          h.includes('llm.intent →') &&
+          h.includes('brain=true') &&
+          h.includes('brainAim="Compare saved listings"') &&
+          h.includes('pipMode=compact') &&
+          h.includes('speech="Abro tus pisos guardados."'),
+      ),
+      true,
+    );
+    const brainHeader = headers.find((h) => h.includes('brain.completed →'));
+    assert.equal(Boolean(brainHeader), true);
+    assert.equal(brainHeader?.includes('goalStatus=in_progress'), true);
+    assert.equal(brainHeader?.includes('summary="Scrolled down to page 2"'), true);
+    assert.equal(brainHeader?.includes('secret_hash_999'), false);
+    assert.equal(brainHeader?.includes('data:image/jpeg'), false);
+
+    assert.equal(
+      headers.some((h) => h.includes('voice.spoken → Listo, ya hemos bajado.')),
+      true,
+    );
+    assert.equal(
+      headers.some((h) =>
+        h.includes('prefrontal.aim-updated → Active goal: filter by terrace'),
+      ),
+      true,
+    );
+    assert.equal(
+      headers.some((h) => h.includes('prefrontal.aim-updated → null')),
+      true,
+    );
+    assert.equal(
+      headers.some((h) => h.includes('brain.error → Timeout waiting for screenshot')),
+      true,
+    );
+
+    const truncatedHeader = headers.find((h) => h.includes('llm.response → AAAA'));
+    assert.equal(Boolean(truncatedHeader), true);
+    const previewPart = truncatedHeader?.split('llm.response → ')[1] ?? '';
+    assert.equal(previewPart.length, TELEMETRY_INLINE_PREVIEW_MAX_CHARS);
+    assert.equal(previewPart.endsWith('…'), true);
+
+    const navHeader = headers.find((h) => h.includes('navigation.page-changed'));
+    assert.equal(Boolean(navHeader), true);
+    assert.equal(navHeader?.includes('navigation.page-changed →'), false);
+  } finally {
+    console.log = originalConsoleLog;
+    telemetry.denervate();
+  }
 });

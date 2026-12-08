@@ -68,6 +68,12 @@ function summarizeDefaultSidePanelAction(
     case 'close_saved_properties':
       summary = 'Closed saved properties side panel.';
       break;
+    case 'rate_saved_property':
+      summary = 'Updated saved property star rating.';
+      break;
+    case 'remove_saved_property':
+      summary = 'Removed saved property from side panel.';
+      break;
     default:
       break;
   }

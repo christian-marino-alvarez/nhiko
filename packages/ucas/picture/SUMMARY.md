@@ -63,6 +63,6 @@
 - `source`: `z.string().optional()`
 
 ## Mandatory Invariants
-- **1 Handler = 1 Pulse**: Every `handle*` method must emit at most one `this.pulse(...)`.
+- **1 Handler = 1 Pulse**: Every `handle*` method must emit at most one `this.pulse(...)` (or `this.updateDisposition(...)`, chaining the next pulse via `@onDispositionPresent` on semantic `pendingCssMount`, `pendingMaterialResolve`, and `pendingCssApplied` slots with zero `*EventId` counters and explicit `null` sibling clearing).
 - **Single Return**: Every method/function must have at most one `return` statement at the end.
 

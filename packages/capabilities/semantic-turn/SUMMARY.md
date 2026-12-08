@@ -18,5 +18,5 @@
 - `semantic-turn.watchdog-resume`: `{ force: true, reason }`
 
 ## Invariants
-- Fallback lexical barge-in in `EchoCancelTransformer` is 100% language-agnostic (triggers on `>= 2` non-TTS residual words outside `ttsWords`, zero hardcoded command/stop-word lists per `LANGUAGE_AGNOSTIC_ABSTRACT_RULES`).
+- Fallback lexical barge-in in `EchoCancelTransformer` and `PURE_HESITATION_FILLER_PATTERN` / `normalizeWord` in `TurnAccumulatorTransformer` are 100% language-agnostic (triggers on `>= 2` non-TTS residual words outside `ttsWords`, Unicode-safe word normalization, and non-lexical hesitation vocalizations only; zero hardcoded language words per `LANGUAGE_AGNOSTIC_ABSTRACT_RULES`).
 - Zero class fields on `OffscreenSemanticTurn` (`WeakMap` runtime), `Single Return`, `MAX_BRANCH_DEPTH <= 1`, and `1 Handler = 1 Pulso`.

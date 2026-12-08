@@ -149,7 +149,7 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
     const language = data.language ?? current.language;
     const now = Date.now();
     const requestId = `hippo_hydrate_${now}`;
-    const recallMeta: PendingRecallMetadata = { requestId, purpose: 'turn' };
+    const recallMeta: PendingRecallMetadata = { requestId, purpose: 'hydrate' };
     this.updateDisposition({
       ...current,
       sessionId,
@@ -702,6 +702,7 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
     const tier3Formatted = result.tier3.map((hit) => `- [${hit.topic}] ${hit.content}`).join('\n');
     return {
       requestId: result.requestId,
+      purpose: meta?.purpose ?? 'turn',
       query: result.query,
       tier1: result.tier1,
       tier2: result.tier2,

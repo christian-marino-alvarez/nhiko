@@ -3,6 +3,7 @@ import test from 'node:test';
 import { dispatchDispositionChanges } from '@christian-marino-alvarez/uca-core';
 import { SignalType as CommunicationSignalType } from '@nhiko/capability-communication/engine/offscreen';
 import { SignalType as NavigationSignalType } from '@nhiko/uca-navigation/constants';
+import { pageEventSchema } from '@nhiko/capability-interaction-page/schema';
 import { SignalType as ToolDispatcherSignalType, TOOL_DISPATCHER_STORAGE_EVENTS } from '../src/constants.mjs';
 import { OffscreenToolDispatcherUca } from '../src/engine/offscreen.mjs';
 import type { ToolDispatcherBody } from '../src/types.mjs';
@@ -183,4 +184,231 @@ test('OffscreenToolDispatcher forwards interaction.page.event via tool-dispatche
   assert.equal(events.length, 1);
   const dispatches = emitted.filter((item) => item.signal === CommunicationSignalType.SET);
   assert.equal(dispatches.length, 0);
+});
+
+test('OffscreenToolDispatcher preserves activeTaskId on keepPersistent cancel and recovers visual capture on navigation.cancelled', () => {
+  const { uca, emitted, flush, getBody } = createAsyncHarness({
+    activeTaskId: 'turn_save_1',
+    activeStorageCall: {
+      callId: 'call_save_1',
+      stepId: 'step_save_1',
+      domain: 'user-data',
+      event: TOOL_DISPATCHER_STORAGE_EVENTS.USER_DATA_CALL,
+      tool: 'save_user_data',
+      args: { collection: 'properties' },
+      timestamp: 1,
+    },
+    toolsByName: {
+      save_user_data: {
+        name: 'save_user_data',
+        description: 'Save user data',
+        inputSchema: {},
+        domain: 'user-data',
+        executor: 'communication',
+        resource: 'user-data',
+        readOnly: false,
+        persistOnCancel: true,
+      },
+    },
+  });
+  const privateUca = uca as unknown as {
+    handleCancel: (sig: { value: unknown }) => void;
+    onUserDataResult: (sig: { value: unknown }) => void;
+    handleCaptureVisible: (sig: { value: unknown }) => void;
+    handleNavigationCancelled: (sig: { value: unknown }) => void;
+  };
+
+  privateUca.handleCancel({ value: { reason: 'barge-in', keepPersistent: true } });
+  flush();
+  assert.equal(getBody().activeTaskId, 'turn_save_1');
+  assert.ok(getBody().activeStorageCall);
+
+  // Missing callId must NOT settle activeStorageCall
+  privateUca.onUserDataResult({
+    value: {
+      event: TOOL_DISPATCHER_STORAGE_EVENTS.USER_DATA_RESULT,
+      value: { ok: true, summary: 'No callId' },
+    },
+  });
+  flush();
+  assert.ok(getBody().activeStorageCall);
+
+  // Matching callId settles with preserved taskId
+  privateUca.onUserDataResult({
+    value: {
+      event: TOOL_DISPATCHER_STORAGE_EVENTS.USER_DATA_RESULT,
+      value: { callId: 'call_save_1', ok: true, summary: 'Saved' },
+    },
+  });
+  flush();
+  const stepCompleted = emitted.find(
+    (item) => item.signal === ToolDispatcherSignalType.STEP_COMPLETED,
+  );
+  assert.ok(stepCompleted);
+  assert.equal((stepCompleted.value as { taskId: string }).taskId, 'turn_save_1');
+
+  // Visual capture recovery on navigation.cancelled
+  emitted.length = 0;
+  privateUca.handleCaptureVisible({ value: { callId: 'cap_cancel_1' } });
+  flush();
+  privateUca.handleNavigationCancelled({ value: { reason: 'tab closed' } });
+  flush();
+  const capFailed = emitted.find(
+    (item) => item.signal === ToolDispatcherSignalType.VISUAL_CAPTURE_FAILED,
+  );
+  assert.ok(capFailed);
+  assert.equal((capFailed.value as { callId: string }).callId, 'cap_cancel_1');
+  assert.equal(getBody().activeVisualCaptureCallId, null);
+});
+
+test('OffscreenToolDispatcher isolates capture_visible by requestId between capture-visible and execute-batch', () => {
+  const { uca, emitted, flush, getBody } = createAsyncHarness({
+    toolsByName: {
+      capture_visible: {
+        name: 'capture_visible',
+        description: 'Capture',
+        inputSchema: {},
+        domain: 'navigation',
+        executor: 'navigation',
+        readOnly: true,
+      },
+    },
+  });
+  const privateUca = uca as unknown as {
+    handleExecuteBatch: (sig: { value: unknown }) => void;
+    handleCaptureVisible: (sig: { value: unknown }) => void;
+    handleNavigationCompleted: (sig: { value: unknown }) => void;
+  };
+
+  privateUca.handleExecuteBatch({
+    value: {
+      taskId: 'turn_cap',
+      steps: [{ callId: 'c_cap', stepId: 'step_cap', tool: 'capture_visible', args: {} }],
+    },
+  });
+  flush();
+  privateUca.handleCaptureVisible({ value: { callId: 'vis_cap' } });
+  flush();
+
+  // Missing requestId is ignored
+  privateUca.handleNavigationCompleted({
+    value: { tool: 'capture_visible', summary: 'Ignored', data: { imageDataUrl: 'data:image/jpeg;base64,abc' } },
+  });
+  flush();
+  assert.equal(emitted.filter((e) => e.signal === ToolDispatcherSignalType.VISUAL_CAPTURED).length, 0);
+  assert.equal(emitted.filter((e) => e.signal === ToolDispatcherSignalType.STEP_COMPLETED).length, 0);
+
+  // Batch step completes as STEP_COMPLETED even though tool === 'capture_visible'
+  privateUca.handleNavigationCompleted({
+    value: {
+      requestId: 'step_cap',
+      tool: 'capture_visible',
+      summary: 'Batch capture ok',
+      data: { imageDataUrl: 'data:image/jpeg;base64,abc' },
+    },
+  });
+  flush();
+  assert.equal(emitted.filter((e) => e.signal === ToolDispatcherSignalType.STEP_COMPLETED).length, 1);
+  assert.equal(getBody().activeVisualCaptureCallId, 'vis_cap');
+
+  // Visual capture completes as VISUAL_CAPTURED
+  privateUca.handleNavigationCompleted({
+    value: {
+      requestId: 'vis_cap',
+      tool: 'capture_visible',
+      summary: 'Visual capture ok',
+      data: { imageDataUrl: 'data:image/jpeg;base64,xyz' },
+    },
+  });
+  flush();
+  assert.equal(emitted.filter((e) => e.signal === ToolDispatcherSignalType.VISUAL_CAPTURED).length, 1);
+  assert.equal(getBody().activeVisualCaptureCallId, null);
+});
+
+test('OffscreenToolDispatcher translates assisted and user user-data.event envelopes into canonical PageEvent signals', () => {
+  const assistedHarness = createAsyncHarness({
+    activeTaskId: 'turn_ud_1',
+    navigationSession: {
+      currentWindowId: 1,
+      currentTabId: 42,
+      currentUrl: 'https://example.com/listing',
+      currentTitle: 'Listing',
+      history: [],
+      updatedAt: 1,
+    },
+  });
+  const assistedUca = assistedHarness.uca as unknown as {
+    onUserDataEvent: (sig: { value: unknown }) => void;
+  };
+  const now = Date.now();
+  assistedUca.onUserDataEvent({
+    value: {
+      event: TOOL_DISPATCHER_STORAGE_EVENTS.USER_DATA_EVENT,
+      value: {
+        eventId: 'ud_evt_1',
+        collection: 'properties',
+        action: 'saved',
+        origin: 'assisted',
+        summary: 'Saved property prop_1',
+        timestamp: now,
+      },
+    },
+  });
+  assistedHarness.flush();
+
+  const assistedEvents = assistedHarness.emitted.filter(
+    (item) => item.signal === ToolDispatcherSignalType.PAGE_EVENT,
+  );
+  assert.equal(assistedEvents.length, 1);
+  const parsedAssisted = pageEventSchema.parse(assistedEvents[0].value);
+  assert.equal(parsedAssisted.eventId, 'ud_evt_1');
+  assert.equal(parsedAssisted.eventType, 'storage');
+  assert.equal(parsedAssisted.actionHash, 'turn_ud_1');
+  assert.equal(parsedAssisted.origin, 'assisted');
+  assert.equal(parsedAssisted.tabId, 42);
+  assert.equal(parsedAssisted.url, 'https://example.com/listing');
+  assert.equal(parsedAssisted.title, 'Listing');
+  assert.equal(parsedAssisted.target.eid, 'properties');
+  assert.equal(parsedAssisted.target.tag, 'storage');
+  assert.equal(parsedAssisted.target.elementType, 'user-data');
+  assert.equal(parsedAssisted.target.name, 'properties');
+  assert.equal(parsedAssisted.target.text, 'Saved property prop_1');
+  assert.deepEqual(parsedAssisted.detail, { collection: 'properties', action: 'saved' });
+
+  // External user mutation ignores concurrent activeTaskId and falls back to eventId & tabId=0 when no tab is open
+  const userHarness = createAsyncHarness({
+    activeTaskId: 'turn_unrelated',
+    navigationSession: null,
+  });
+  const userUca = userHarness.uca as unknown as {
+    onUserDataEvent: (sig: { value: unknown }) => void;
+  };
+  userUca.onUserDataEvent({
+    value: {
+      event: TOOL_DISPATCHER_STORAGE_EVENTS.USER_DATA_EVENT,
+      value: {
+        eventId: 'ud_evt_2',
+        collection: 'requirements',
+        action: 'changed',
+        origin: 'user',
+        summary: 'Requirements updated externally',
+        timestamp: now + 10,
+      },
+    },
+  });
+  userHarness.flush();
+
+  const userEvents = userHarness.emitted.filter(
+    (item) => item.signal === ToolDispatcherSignalType.PAGE_EVENT,
+  );
+  assert.equal(userEvents.length, 1);
+  const parsedUser = pageEventSchema.parse(userEvents[0].value);
+  assert.equal(parsedUser.eventId, 'ud_evt_2');
+  assert.equal(parsedUser.eventType, 'storage');
+  assert.equal(parsedUser.actionHash, 'ud_evt_2');
+  assert.equal(parsedUser.origin, 'user');
+  assert.equal(parsedUser.tabId, 0);
+  assert.equal(parsedUser.url, '');
+  assert.equal(parsedUser.title, '');
+  assert.deepEqual(parsedUser.detail, { collection: 'requirements', action: 'changed' });
 });

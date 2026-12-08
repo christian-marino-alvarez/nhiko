@@ -1,10 +1,16 @@
 import { z } from 'zod';
 import {
   SIDE_PANEL_DEFAULT_LANGUAGE,
+  SIDE_PANEL_INTERNAL_CALL_NAMES,
   SIDE_PANEL_TOOL_NAMES,
 } from './constants.mts';
 
 export const sidePanelToolNameSchema = z.enum(SIDE_PANEL_TOOL_NAMES);
+export const sidePanelCallNameSchema = z.enum([
+  ...SIDE_PANEL_TOOL_NAMES,
+  SIDE_PANEL_INTERNAL_CALL_NAMES.RATE,
+  SIDE_PANEL_INTERNAL_CALL_NAMES.REMOVE,
+]);
 
 export const sidePanelCriterionStatusSchema = z.enum(['match', 'partial', 'miss']);
 
@@ -91,7 +97,7 @@ export const sidePanelRemovePayloadSchema = z.object({
 
 export const sidePanelCallPayloadSchema = z.object({
   callId: z.string().optional(),
-  name: sidePanelToolNameSchema,
+  name: sidePanelCallNameSchema,
   args: z.record(z.string(), z.unknown()).optional().default({}),
   language: z.string().optional(),
   tabId: z.number().int().positive().optional(),
@@ -136,7 +142,7 @@ export const sidePanelRemovedResultSchema = z.object({
 
 export const sidePanelResultSchema = z.object({
   callId: z.string().optional(),
-  action: sidePanelToolNameSchema,
+  action: sidePanelCallNameSchema,
   ok: z.boolean(),
   data: z.record(z.string(), z.unknown()),
   summary: z.string(),
@@ -151,6 +157,22 @@ export const sidePanelErrorSchema = z.object({
   timestamp: z.number(),
 });
 
+export const sidePanelStorePublishSchema = z.object({
+  event: z.string(),
+  value: z.record(z.string(), z.unknown()),
+  timestamp: z.number(),
+});
+
+export const sidePanelCallDispatchSchema = z.object({
+  signal: z.string(),
+  payload: z.record(z.string(), z.unknown()),
+  timestamp: z.number(),
+});
+
+export const sidePanelToolsPublishSchema = z.object({
+  timestamp: z.number(),
+});
+
 export const sidePanelBodySchema = z.object({
   isOpen: z.boolean().default(false),
   language: z.string().default(SIDE_PANEL_DEFAULT_LANGUAGE),
@@ -160,34 +182,30 @@ export const sidePanelBodySchema = z.object({
   lastAction: z.string().nullable().default(null),
   lastCallId: z.string().nullable().default(null),
   pendingOpened: sidePanelOpenedResultSchema.nullable().default(null),
-  openedEventId: z.number().int().nonnegative().default(0),
   pendingClosed: sidePanelClosedResultSchema.nullable().default(null),
-  closedEventId: z.number().int().nonnegative().default(0),
   pendingSynced: sidePanelSyncedResultSchema.nullable().default(null),
-  syncedEventId: z.number().int().nonnegative().default(0),
   pendingRated: sidePanelRatedResultSchema.nullable().default(null),
-  ratedEventId: z.number().int().nonnegative().default(0),
   pendingRemoved: sidePanelRemovedResultSchema.nullable().default(null),
-  removedEventId: z.number().int().nonnegative().default(0),
   pendingResult: sidePanelResultSchema.nullable().default(null),
-  resultEventId: z.number().int().nonnegative().default(0),
   pendingError: sidePanelErrorSchema.nullable().default(null),
-  errorEventId: z.number().int().nonnegative().default(0),
-  pendingStorePublish: z
-    .object({
-      event: z.string(),
-      value: z.record(z.string(), z.unknown()),
-    })
-    .nullable()
-    .default(null),
-  storePublishEventId: z.number().int().nonnegative().default(0),
-  pendingCallDispatch: z
-    .object({
-      signal: z.string(),
-      payload: z.record(z.string(), z.unknown()),
-    })
-    .nullable()
-    .default(null),
-  callDispatchEventId: z.number().int().nonnegative().default(0),
-  toolsPublishEventId: z.number().int().nonnegative().default(0),
+  pendingStorePublish: sidePanelStorePublishSchema.nullable().default(null),
+  pendingCallDispatch: sidePanelCallDispatchSchema.nullable().default(null),
+  pendingToolsPublish: sidePanelToolsPublishSchema.nullable().default(null),
+});
+
+export const sidePanelViewRenderPayloadSchema = z.object({
+  items: z.array(sidePanelPropertyItemSchema).default([]),
+  requirements: z.record(z.string(), z.unknown()).nullable().optional(),
+  highlightedPropertyId: z.string().nullable().optional(),
+  language: z.string().optional(),
+});
+
+export const sidePanelViewActionSchema = z.object({
+  action: z.enum(['rate', 'remove']),
+  propertyId: z.string(),
+  rating: z.number().int().min(1).max(5).nullable().optional(),
+});
+
+export const sidePanelViewBodySchema = z.object({
+  ready: z.boolean().default(false),
 });

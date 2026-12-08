@@ -17,6 +17,7 @@ import {
 import { OffscreenStorage } from '@nhiko/capability-storage/engine/offscreen';
 import {
   NAVIGATION_AIM,
+  NAVIGATION_HISTORY_TOOLS,
   NAVIGATION_MAX_HISTORY_ENTRIES,
   NAVIGATION_MAX_OPEN_TABS,
   NAVIGATION_OFFSCREEN_UCA_ID,
@@ -306,6 +307,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
           currentTabId: null,
           currentUrl: null,
           currentTitle: null,
+          isCurrentTabVisible: false,
           openTabs: [],
         };
     this.updateDisposition({
@@ -350,6 +352,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       currentTabId: null,
       currentUrl: null,
       currentTitle: null,
+      isCurrentTabVisible: false,
       openTabs: [],
       history: [],
       updatedAt: Date.now(),
@@ -365,6 +368,8 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
         currentTabId: typeof rec.currentTabId === 'number' ? rec.currentTabId : null,
         currentUrl: typeof rec.currentUrl === 'string' ? rec.currentUrl : null,
         currentTitle: typeof rec.currentTitle === 'string' ? rec.currentTitle : null,
+        isCurrentTabVisible:
+          typeof rec.isCurrentTabVisible === 'boolean' ? rec.isCurrentTabVisible : false,
         openTabs: [],
         history: Array.isArray(rec.history) ? rec.history.slice(-NAVIGATION_MAX_HISTORY_ENTRIES) : [],
         updatedAt: typeof rec.updatedAt === 'number' ? rec.updatedAt : Date.now(),
@@ -424,6 +429,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       currentTabId?: number | null;
       currentUrl?: string | null;
       currentTitle?: string | null;
+      isCurrentTabVisible?: boolean;
       openTabs?: NavigationOpenTab[];
       appendVisit?: { url: string; title?: string; tabId?: number; windowId?: number; visitedAt?: number };
     },
@@ -432,6 +438,10 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     const history = visit ? this.appendHistoryVisit(base.history, visit) : base.history;
     const openTabs =
       input.openTabs !== undefined ? input.openTabs.slice(0, NAVIGATION_MAX_OPEN_TABS) : base.openTabs;
+    const isCurrentTabVisible =
+      input.isCurrentTabVisible !== undefined
+        ? input.isCurrentTabVisible
+        : base.isCurrentTabVisible;
     return {
       currentWindowId:
         input.currentWindowId !== undefined
@@ -442,6 +452,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       currentUrl: input.currentUrl !== undefined ? input.currentUrl : visit?.url ?? base.currentUrl,
       currentTitle:
         input.currentTitle !== undefined ? input.currentTitle : visit?.title ?? base.currentTitle,
+      ...(isCurrentTabVisible !== undefined ? { isCurrentTabVisible } : {}),
       openTabs,
       history,
       updatedAt: Date.now(),
@@ -602,12 +613,19 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
   ): Partial<OffscreenNavigationBody> {
     const baseSession = this.resolveSession();
     const refreshedTabs = this.extractOpenTabsFromGetTabsResult(result);
-    const shouldAppend = Boolean(result.url && result.url.startsWith('http'));
+    const isHistoryTool = (NAVIGATION_HISTORY_TOOLS as readonly string[]).includes(result.name);
+    const hasHttpUrl = Boolean(result.url && result.url.startsWith('http'));
+    const shouldAppend = Boolean(result.ok && isHistoryTool && hasHttpUrl);
+    const visibilityUpdate =
+      result.ok && (isHistoryTool || result.name === 'focus_tab' || result.name === 'focus_window')
+        ? { isCurrentTabVisible: hasHttpUrl || result.name === 'search' }
+        : {};
     const nextSession = this.applySetSessionPatch(baseSession, {
-      ...(result.windowId !== undefined ? { currentWindowId: result.windowId } : {}),
-      ...(result.tabId !== undefined ? { currentTabId: result.tabId } : {}),
-      ...(result.url ? { currentUrl: result.url } : {}),
-      ...(result.title ? { currentTitle: result.title } : {}),
+      ...(result.ok && result.windowId !== undefined ? { currentWindowId: result.windowId } : {}),
+      ...(result.ok && result.tabId !== undefined ? { currentTabId: result.tabId } : {}),
+      ...(result.ok && result.url ? { currentUrl: result.url } : {}),
+      ...(result.ok && result.title ? { currentTitle: result.title } : {}),
+      ...visibilityUpdate,
       ...(refreshedTabs !== undefined ? { openTabs: refreshedTabs } : {}),
       ...(shouldAppend && result.url
         ? {
@@ -624,6 +642,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       nextSession.currentTabId !== baseSession.currentTabId ||
       nextSession.currentWindowId !== baseSession.currentWindowId ||
       nextSession.currentUrl !== baseSession.currentUrl ||
+      nextSession.isCurrentTabVisible !== baseSession.isCurrentTabVisible ||
       refreshedTabs !== undefined;
     const queue = this.body?.pendingExecuteQueue ?? [];
     const nextQueued = queue[0];
@@ -702,6 +721,25 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     return result;
   }
 
+  private reconcileFocusChangedTabs(
+    currentTabs: NavigationOpenTab[],
+    event: NavigationBrowserEventPayload,
+  ): NavigationOpenTab[] {
+    let nextTabs: NavigationOpenTab[];
+    if (Array.isArray(event.openTabs)) {
+      nextTabs = event.openTabs.slice(0, NAVIGATION_MAX_OPEN_TABS);
+    } else if (event.isCurrentTabVisible === false) {
+      nextTabs = currentTabs.map((item) =>
+        event.windowId === null || event.windowId === undefined || item.windowId === event.windowId
+          ? { ...item, active: false }
+          : item,
+      );
+    } else {
+      nextTabs = this.activateExistingOpenTab(currentTabs, event);
+    }
+    return nextTabs;
+  }
+
   private reconcileOpenTabs(
     currentTabs: NavigationOpenTab[],
     event: NavigationBrowserEventPayload,
@@ -718,19 +756,21 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
           typeof event.tabId === 'number' &&
           typeof event.windowId === 'number' &&
           Boolean(event.url);
-        nextTabs = hasTarget
-          ? this.upsertActiveOpenTab(currentTabs, {
-              tabId: event.tabId as number,
-              windowId: event.windowId as number,
-              url: event.url as string,
-              title: event.title ?? (event.url as string),
-              active: true,
-            })
-          : currentTabs;
+        nextTabs = Array.isArray(event.openTabs)
+          ? event.openTabs.slice(0, NAVIGATION_MAX_OPEN_TABS)
+          : hasTarget
+            ? this.upsertActiveOpenTab(currentTabs, {
+                tabId: event.tabId as number,
+                windowId: event.windowId as number,
+                url: event.url as string,
+                title: event.title ?? (event.url as string),
+                active: true,
+              })
+            : currentTabs;
         break;
       }
       case 'focus-changed':
-        nextTabs = this.activateExistingOpenTab(currentTabs, event);
+        nextTabs = this.reconcileFocusChangedTabs(currentTabs, event);
         break;
       case 'tab-removed':
         nextTabs =
@@ -756,6 +796,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     currentTabId?: number | null;
     currentUrl?: string | null;
     currentTitle?: string | null;
+    isCurrentTabVisible?: boolean;
   } {
     const isRemoval = event.kind === 'tab-removed' || event.kind === 'window-removed';
     const removedCurrentTab =
@@ -771,6 +812,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       currentTabId?: number | null;
       currentUrl?: string | null;
       currentTitle?: string | null;
+      isCurrentTabVisible?: boolean;
     } = {};
     if (removedCurrentTab || removedCurrentWindow) {
       pointerPatch = {
@@ -778,13 +820,21 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
         currentTabId: null,
         currentUrl: null,
         currentTitle: null,
+        isCurrentTabVisible: false,
       };
     } else if (!isRemoval) {
+      const nextVisible =
+        event.isCurrentTabVisible !== undefined
+          ? event.isCurrentTabVisible
+          : event.kind === 'page-changed'
+            ? true
+            : baseSession.isCurrentTabVisible;
       pointerPatch = {
         ...(event.windowId !== undefined ? { currentWindowId: event.windowId } : {}),
         ...(event.tabId !== undefined ? { currentTabId: event.tabId } : {}),
         ...(event.url !== undefined ? { currentUrl: event.url } : {}),
         ...(event.title !== undefined ? { currentTitle: event.title } : {}),
+        ...(nextVisible !== undefined ? { isCurrentTabVisible: nextVisible } : {}),
       };
     }
     return pointerPatch;

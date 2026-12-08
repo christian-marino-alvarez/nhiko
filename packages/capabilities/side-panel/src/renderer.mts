@@ -22,7 +22,7 @@ export function buildRequirementChips(
       chips.push(requirements.zones.slice(0, 3).join(', '));
     }
     if (typeof requirements.maxPrice === 'number' && requirements.maxPrice > 0) {
-      chips.push(`≤ ${Math.round(requirements.maxPrice).toLocaleString('es-ES')} €`);
+      chips.push(`≤ ${Math.round(requirements.maxPrice).toLocaleString(labels.numberLocale)} €`);
     }
     if (typeof requirements.minRooms === 'number' && requirements.minRooms > 0) {
       chips.push(`${requirements.minRooms}+ ${labels.roomsUnit}`);
@@ -79,7 +79,7 @@ export function renderNativeSidePanelHtml(params: {
             const safeUrl = item.url && /^https?:\/\//i.test(item.url) ? item.url : '';
             const priceLabel =
               typeof item.price === 'number' && item.price > 0
-                ? `${Math.round(item.price).toLocaleString('es-ES')} €`
+                ? `${Math.round(item.price).toLocaleString(labels.numberLocale)} €`
                 : item.rawPriceText?.trim() || labels.noPrice;
 
             const specs: string[] = [];
@@ -87,9 +87,9 @@ export function renderNativeSidePanelHtml(params: {
             if (typeof item.bathrooms === 'number')
               specs.push(`${item.bathrooms} ${labels.bathroomsUnit}`);
             if (typeof item.areaM2 === 'number') specs.push(`${item.areaM2} m²`);
-            if (item.hasTerrace) specs.push('Terraza');
-            if (item.hasGarage) specs.push('Garaje');
-            if (item.hasElevator) specs.push('Ascensor');
+            if (item.hasTerrace) specs.push(labels.terraceFeature);
+            if (item.hasGarage) specs.push(labels.garageFeature);
+            if (item.hasElevator) specs.push(labels.elevatorFeature);
 
             const starsHtml = [1, 2, 3, 4, 5]
               .map((star) => {

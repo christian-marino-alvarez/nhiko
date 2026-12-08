@@ -19,6 +19,7 @@ import {
   INTERACTION_PAGE_ASSISTED_ACTION_TTL_MS,
   INTERACTION_PAGE_CLICK_SNAP_RADIUS_PX,
   INTERACTION_PAGE_CONFIRMATION_ARG_BY_TOOL,
+  INTERACTION_PAGE_DEFAULT_SCROLL_AMOUNT,
   INTERACTION_PAGE_INTERNAL_SCHEMA_FIELDS,
   INTERACTION_PAGE_RUNTIME_EVENT_CHANNEL,
   INTERACTION_PAGE_SCROLL_SETTLE_MS,
@@ -29,6 +30,7 @@ import {
   INTERACTION_PAGE_TOOL_PRIORITIES,
   INTERACTION_PAGE_TOOL_SCOPES,
   INTERACTION_PAGE_TOOL_TO_SIGNAL,
+  INTERACTION_PAGE_VIEWPORT_SCROLL_RATIO,
   InteractionPageTool,
   SignalType,
 } from '../constants.mjs';
@@ -276,7 +278,9 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     if (parsed.success) {
       const args = {
         direction: parsed.data.direction,
-        amount: parsed.data.amount,
+        ...(typeof parsed.data.amount === 'number' ? { amount: parsed.data.amount } : {}),
+        defaultAmount: INTERACTION_PAGE_DEFAULT_SCROLL_AMOUNT,
+        viewportRatio: INTERACTION_PAGE_VIEWPORT_SCROLL_RATIO,
         behavior: parsed.data.behavior,
         settleMs: INTERACTION_PAGE_SCROLL_SETTLE_MS,
         ...(typeof parsed.data.x === 'number' ? { x: parsed.data.x } : {}),
@@ -356,19 +360,24 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
   ): Partial<InteractionPageBody> | null {
     const envelope =
       message && typeof message === 'object' ? (message as Record<string, unknown>) : null;
-    const isValidChannel = Boolean(
+    const isValidSender = Boolean(
       envelope &&
         envelope.channel === INTERACTION_PAGE_RUNTIME_EVENT_CHANNEL &&
         sender.id === chrome.runtime.id &&
         typeof sender.tab?.id === 'number' &&
-        sender.tab.id > 0 &&
-        sender.tab.active === true,
+        sender.tab.id > 0,
     );
-    const parsed = isValidChannel
+    const parsed = isValidSender
       ? rawShardPageEventSchema.safeParse(envelope?.payload)
       : null;
+    const isAssistedActionEvent = Boolean(
+      parsed?.success &&
+        parsed.data.origin === 'assisted' &&
+        parsed.data.actionHash.trim().length > 0,
+    );
+    const isAcceptedTab = Boolean(sender.tab?.active === true || isAssistedActionEvent);
     let patch: Partial<InteractionPageBody> | null = null;
-    if (parsed && parsed.success && sender.tab?.id) {
+    if (parsed && parsed.success && sender.tab?.id && isAcceptedTab) {
       patch = {
         pendingEvent: {
           ...parsed.data,
@@ -414,6 +423,25 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     }
   }
 
+  private async activateTargetTab(targetTab: {
+    id: number;
+    windowId?: number;
+    active: boolean;
+  }): Promise<void> {
+    if (!targetTab.active && typeof chrome !== 'undefined' && chrome.tabs?.update) {
+      await chrome.tabs.update(targetTab.id, { active: true });
+    }
+    if (
+      !targetTab.active &&
+      typeof targetTab.windowId === 'number' &&
+      targetTab.windowId > 0 &&
+      typeof chrome !== 'undefined' &&
+      chrome.windows?.update
+    ) {
+      await chrome.windows.update(targetTab.windowId, { focused: true });
+    }
+  }
+
   private async executePageTool<TArgs>(
     action: InteractionPageToolName,
     callId: string | undefined,
@@ -424,6 +452,7 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     let patch: Partial<InteractionPageBody>;
     try {
       const targetTab = await this.resolveTargetTab(requestedTabId);
+      await this.activateTargetTab(targetTab);
       await this.ensureTabObserver(targetTab.id);
       const injections = await chrome.scripting.executeScript({
         target: { tabId: targetTab.id },

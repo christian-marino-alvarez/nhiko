@@ -180,6 +180,9 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
       inFlightSteps: [],
       pendingSteps: [],
       collectedResults: [],
+      pendingNextBatch: null,
+      pendingConfirmation: null,
+      pendingCancelled: null,
       pendingCompleted: {
         taskId: payload.taskId,
         goal: payload.goal,
@@ -221,6 +224,10 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
       inFlightSteps: batch,
       pendingSteps: remaining,
       collectedResults,
+      pendingNextBatch: null,
+      pendingCompleted: null,
+      pendingCancelled: null,
+      stagedDelayedBatch: null,
       pendingConfirmation: {
         taskId,
         confirmationId,
@@ -271,6 +278,30 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
     };
   }
 
+  private buildScheduledBatchFields(
+    taskId: string,
+    goal: string,
+    steps: TaskStep[],
+    now: number,
+  ): Pick<TaskPlannerBody, 'pendingNextBatch' | 'stagedDelayedBatch'> {
+    const delayMs = Math.max(0, ...steps.map((step) => step.delayMs ?? 0));
+    const batchPayload: TaskPlannerNextBatch = {
+      taskId,
+      goal,
+      steps,
+      timestamp: now,
+    };
+    if (delayMs > 0) {
+      scheduleDelayedNextBatch(this, taskId, delayMs, (readyTaskId) => {
+        this.triggerDelayedNextBatch(readyTaskId);
+      });
+    }
+    return {
+      pendingNextBatch: delayMs === 0 ? batchPayload : null,
+      stagedDelayedBatch: delayMs > 0 ? batchPayload : null,
+    };
+  }
+
   private buildStartBatchPatch(
     payload: TaskPlannerCommitPayload,
     now: number,
@@ -288,6 +319,7 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
         now,
       );
     } else {
+      const scheduled = this.buildScheduledBatchFields(payload.taskId, payload.goal, batch, now);
       patch = {
         taskId: payload.taskId,
         goal: payload.goal,
@@ -296,13 +328,9 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
         pendingSteps: remaining,
         collectedResults: [],
         pendingConfirmation: null,
-        stagedDelayedBatch: null,
-        pendingNextBatch: {
-          taskId: payload.taskId,
-          goal: payload.goal,
-          steps: batch,
-          timestamp: now,
-        },
+        pendingCompleted: null,
+        pendingCancelled: null,
+        ...scheduled,
       };
     }
     return patch;
@@ -324,6 +352,10 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
       inFlightSteps: remainingInFlight,
       pendingSteps: effectivePending,
       collectedResults: nextCollected,
+      pendingNextBatch: null,
+      pendingConfirmation: null,
+      pendingCompleted: null,
+      pendingCancelled: null,
     };
   }
 
@@ -333,27 +365,20 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
     remaining: TaskStep[],
     nextCollected: TaskStepResult[],
   ): Partial<TaskPlannerBody> {
-    const delayMs = Math.max(0, ...batch.map((step) => step.delayMs ?? 0));
-    const batchPayload: TaskPlannerNextBatch = {
+    const scheduled = this.buildScheduledBatchFields(
       taskId,
-      goal: this.body?.goal ?? '',
-      steps: batch,
-      timestamp: Date.now(),
-    };
-
-    if (delayMs > 0) {
-      scheduleDelayedNextBatch(this, taskId, delayMs, (readyTaskId) => {
-        this.triggerDelayedNextBatch(readyTaskId);
-      });
-    }
-
+      this.body?.goal ?? '',
+      batch,
+      Date.now(),
+    );
     return {
       inFlightSteps: batch,
       pendingSteps: remaining,
       collectedResults: nextCollected,
       pendingConfirmation: null,
-      pendingNextBatch: delayMs === 0 ? batchPayload : null,
-      stagedDelayedBatch: delayMs > 0 ? batchPayload : null,
+      pendingCompleted: null,
+      pendingCancelled: null,
+      ...scheduled,
     };
   }
 
@@ -402,6 +427,9 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
     if (isPendingReady && staged) {
       this.updateDisposition({
         pendingNextBatch: { ...staged, timestamp: Date.now() },
+        pendingConfirmation: null,
+        pendingCompleted: null,
+        pendingCancelled: null,
         stagedDelayedBatch: null,
       });
     }
@@ -419,6 +447,9 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
       inFlightSteps: [],
       pendingSteps: [],
       collectedResults: nextCollected,
+      pendingNextBatch: null,
+      pendingConfirmation: null,
+      pendingCancelled: null,
       pendingCompleted: {
         taskId,
         goal: this.body?.goal ?? '',
@@ -461,12 +492,15 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
     const retainedSteps = payload.keepPersistent
       ? (this.body?.pendingSteps ?? []).filter((step) => step.persistOnCancel === true)
       : [];
+    const hasRetained = Boolean(payload.keepPersistent && retainedSteps.length > 0);
 
     return {
-      phase: 'idle',
+      phase: hasRetained ? 'executing' : 'idle',
       inFlightSteps: [],
-      pendingSteps: [],
+      pendingSteps: hasRetained ? retainedSteps : [],
+      pendingNextBatch: null,
       pendingConfirmation: null,
+      pendingCompleted: null,
       stagedDelayedBatch: null,
       pendingCancelled: {
         taskId: targetTaskId,
@@ -487,17 +521,19 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
           }
         : step,
     );
+    const scheduled = this.buildScheduledBatchFields(
+      payload.taskId,
+      this.body?.goal ?? '',
+      confirmedSteps,
+      Date.now(),
+    );
     return {
       phase: 'executing',
       inFlightSteps: confirmedSteps,
       pendingConfirmation: null,
-      stagedDelayedBatch: null,
-      pendingNextBatch: {
-        taskId: payload.taskId,
-        goal: this.body?.goal ?? '',
-        steps: confirmedSteps,
-        timestamp: Date.now(),
-      },
+      pendingCompleted: null,
+      pendingCancelled: null,
+      ...scheduled,
     };
   }
 

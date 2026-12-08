@@ -41,7 +41,7 @@ export const NHIKO_LOGO_MARK_SVG = `<svg viewBox="12 16 96 76" fill="none" xmlns
 
 export const DEFAULT_PIP_LANGUAGE = 'es';
 
-export const PIP_SAVED_PROPERTIES_STORAGE_KEY = 'nhiko:user-data:properties:index';
+export const PIP_SAVED_PROPERTIES_STORAGE_KEY = 'nhiko:user-data:properties';
 
 export const PIP_HYBRID_STATUS_STORAGE_KEY = 'nhiko:hybrid:runtime-status';
 

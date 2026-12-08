@@ -2,9 +2,11 @@ export const SIDE_PANEL_CAPABILITY_ID = 'side-panel';
 export const ENGINE_SIDE_PANEL_CAPABILITY_ID = 'engine-side-panel';
 export const OFFSCREEN_SIDE_PANEL_CAPABILITY_ID = 'offscreen-side-panel';
 export const PAGES_SIDE_PANEL_CAPABILITY_ID = 'pages-side-panel';
+export const PAGES_SIDE_PANEL_VIEW_CAPABILITY_ID = 'pages-side-panel-view';
 
 export const SIDE_PANEL_DEFAULT_LANGUAGE = 'es';
 export const SIDE_PANEL_STATE_STORAGE_KEY = 'nhiko:side-panel:state';
+export const SIDE_PANEL_USER_PROPERTIES_KEY = 'nhiko:user-data:properties';
 export const SIDE_PANEL_USER_PROPERTIES_INDEX_KEY = 'nhiko:user-data:properties:index';
 export const SIDE_PANEL_USER_PROPERTY_DETAIL_PREFIX = 'nhiko:user-data:properties:detail:';
 export const SIDE_PANEL_USER_REQUIREMENTS_KEY = 'nhiko:user-data:requirements';
@@ -23,6 +25,8 @@ export const SignalType = {
   SYNC: 'side-panel.sync',
   RATE: 'side-panel.rate',
   REMOVE: 'side-panel.remove',
+  VIEW_RENDER: 'side-panel.view.render',
+  VIEW_ACTION: 'side-panel.view.action',
 
   OPENED: 'side-panel.opened',
   CLOSED: 'side-panel.closed',
@@ -39,6 +43,8 @@ export const DataType = {
   SYNC_PAYLOAD: 'side-panel.sync.payload',
   RATE_PAYLOAD: 'side-panel.rate.payload',
   REMOVE_PAYLOAD: 'side-panel.remove.payload',
+  VIEW_RENDER_PAYLOAD: 'side-panel.view.render.payload',
+  VIEW_ACTION_RESULT: 'side-panel.view.action.result',
   OPENED_RESULT: 'side-panel.opened.result',
   CLOSED_RESULT: 'side-panel.closed.result',
   SYNCED_RESULT: 'side-panel.synced.result',
@@ -66,6 +72,17 @@ export const SIDE_PANEL_TOOL_NAMES = [
 export const SIDE_PANEL_TOOL_TO_SIGNAL = {
   open_saved_properties: SignalType.OPEN,
   close_saved_properties: SignalType.CLOSE,
+} as const;
+
+export const SIDE_PANEL_INTERNAL_CALL_NAMES = {
+  RATE: 'rate_saved_property',
+  REMOVE: 'remove_saved_property',
+} as const;
+
+export const SIDE_PANEL_CALL_TO_SIGNAL = {
+  ...SIDE_PANEL_TOOL_TO_SIGNAL,
+  [SIDE_PANEL_INTERNAL_CALL_NAMES.RATE]: SignalType.RATE,
+  [SIDE_PANEL_INTERNAL_CALL_NAMES.REMOVE]: SignalType.REMOVE,
 } as const;
 
 export const SIDE_PANEL_DEFAULT_TOOL_DESCRIPTORS_ES = [
@@ -158,6 +175,8 @@ export const DEFAULT_SIDE_PANEL_TOOLS: Record<
 };
 
 export interface SidePanelLocaleLabels {
+  numberLocale: string;
+  ratingAriaLabel: string;
   panelTitle: string;
   panelSubtitle: string;
   emptyTitle: string;
@@ -174,6 +193,9 @@ export interface SidePanelLocaleLabels {
   noPrice: string;
   roomsUnit: string;
   bathroomsUnit: string;
+  terraceFeature: string;
+  garageFeature: string;
+  elevatorFeature: string;
   priceLabel: string;
   zoneLabel: string;
   roomsLabel: string;
@@ -186,6 +208,8 @@ export interface SidePanelLocaleLabels {
 
 export const SIDE_PANEL_LABELS_BY_LANGUAGE: Record<string, SidePanelLocaleLabels> = {
   es: {
+    numberLocale: 'es-ES',
+    ratingAriaLabel: 'Valoración',
     panelTitle: 'Pisos guardados',
     panelSubtitle: 'Ajuste a tus requisitos y valoración',
     emptyTitle: 'Todavía no has guardado ningún piso',
@@ -202,6 +226,9 @@ export const SIDE_PANEL_LABELS_BY_LANGUAGE: Record<string, SidePanelLocaleLabels
     noPrice: 'Precio sin indicar',
     roomsUnit: 'habs',
     bathroomsUnit: 'baños',
+    terraceFeature: 'Terraza',
+    garageFeature: 'Garaje',
+    elevatorFeature: 'Ascensor',
     priceLabel: 'Precio',
     zoneLabel: 'Zona',
     roomsLabel: 'Habitaciones',
@@ -218,6 +245,8 @@ export const SIDE_PANEL_LABELS_BY_LANGUAGE: Record<string, SidePanelLocaleLabels
     },
   },
   en: {
+    numberLocale: 'en-US',
+    ratingAriaLabel: 'Rating',
     panelTitle: 'Saved homes',
     panelSubtitle: 'Requirement match and star ratings',
     emptyTitle: 'No saved homes yet',
@@ -234,6 +263,9 @@ export const SIDE_PANEL_LABELS_BY_LANGUAGE: Record<string, SidePanelLocaleLabels
     noPrice: 'Price not listed',
     roomsUnit: 'beds',
     bathroomsUnit: 'baths',
+    terraceFeature: 'Terrace',
+    garageFeature: 'Garage',
+    elevatorFeature: 'Elevator',
     priceLabel: 'Budget',
     zoneLabel: 'Area',
     roomsLabel: 'Bedrooms',
@@ -250,6 +282,8 @@ export const SIDE_PANEL_LABELS_BY_LANGUAGE: Record<string, SidePanelLocaleLabels
     },
   },
   fr: {
+    numberLocale: 'fr-FR',
+    ratingAriaLabel: 'Note',
     panelTitle: 'Biens enregistrés',
     panelSubtitle: 'Adéquation aux critères et étoiles',
     emptyTitle: 'Aucun bien enregistré',
@@ -266,6 +300,9 @@ export const SIDE_PANEL_LABELS_BY_LANGUAGE: Record<string, SidePanelLocaleLabels
     noPrice: 'Prix non précisé',
     roomsUnit: 'ch.',
     bathroomsUnit: 'sdb',
+    terraceFeature: 'Terrasse',
+    garageFeature: 'Garage',
+    elevatorFeature: 'Ascenseur',
     priceLabel: 'Budget',
     zoneLabel: 'Quartier',
     roomsLabel: 'Chambres',
@@ -282,6 +319,8 @@ export const SIDE_PANEL_LABELS_BY_LANGUAGE: Record<string, SidePanelLocaleLabels
     },
   },
   de: {
+    numberLocale: 'de-DE',
+    ratingAriaLabel: 'Bewertung',
     panelTitle: 'Gespeicherte Immobilien',
     panelSubtitle: 'Trefferquote und Sternebewertung',
     emptyTitle: 'Noch keine Immobilien gespeichert',
@@ -298,6 +337,9 @@ export const SIDE_PANEL_LABELS_BY_LANGUAGE: Record<string, SidePanelLocaleLabels
     noPrice: 'Preis offen',
     roomsUnit: 'Zi.',
     bathroomsUnit: 'Bäder',
+    terraceFeature: 'Terrasse',
+    garageFeature: 'Garage',
+    elevatorFeature: 'Aufzug',
     priceLabel: 'Budget',
     zoneLabel: 'Lage',
     roomsLabel: 'Zimmer',
@@ -314,6 +356,8 @@ export const SIDE_PANEL_LABELS_BY_LANGUAGE: Record<string, SidePanelLocaleLabels
     },
   },
   ja: {
+    numberLocale: 'ja-JP',
+    ratingAriaLabel: '評価',
     panelTitle: '保存済み物件',
     panelSubtitle: '条件一致度と星評価',
     emptyTitle: 'まだ保存された物件はありません',
@@ -330,6 +374,9 @@ export const SIDE_PANEL_LABELS_BY_LANGUAGE: Record<string, SidePanelLocaleLabels
     noPrice: '価格未設定',
     roomsUnit: '部屋',
     bathroomsUnit: '浴室',
+    terraceFeature: 'テラス',
+    garageFeature: 'ガレージ',
+    elevatorFeature: 'エレベーター',
     priceLabel: '予算',
     zoneLabel: 'エリア',
     roomsLabel: '部屋数',
@@ -356,22 +403,17 @@ export const DEFAULT_SIDE_PANEL_BODY = {
   lastAction: null,
   lastCallId: null,
   pendingOpened: null,
-  openedEventId: 0,
   pendingClosed: null,
-  closedEventId: 0,
   pendingSynced: null,
-  syncedEventId: 0,
   pendingRated: null,
-  ratedEventId: 0,
   pendingRemoved: null,
-  removedEventId: 0,
   pendingResult: null,
-  resultEventId: 0,
   pendingError: null,
-  errorEventId: 0,
   pendingStorePublish: null,
-  storePublishEventId: 0,
   pendingCallDispatch: null,
-  callDispatchEventId: 0,
-  toolsPublishEventId: 0,
+  pendingToolsPublish: null,
+} as const;
+
+export const DEFAULT_SIDE_PANEL_VIEW_BODY = {
+  ready: false,
 } as const;

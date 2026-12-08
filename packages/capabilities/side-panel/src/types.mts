@@ -1,6 +1,8 @@
 import type { z } from 'zod';
 import type {
   sidePanelBodySchema,
+  sidePanelCallDispatchSchema,
+  sidePanelCallNameSchema,
   sidePanelCallPayloadSchema,
   sidePanelClosedResultSchema,
   sidePanelClosePayloadSchema,
@@ -15,12 +17,18 @@ import type {
   sidePanelRemovePayloadSchema,
   sidePanelResultSchema,
   sidePanelStateSchema,
+  sidePanelStorePublishSchema,
   sidePanelSyncedResultSchema,
   sidePanelSyncPayloadSchema,
   sidePanelToolNameSchema,
+  sidePanelToolsPublishSchema,
+  sidePanelViewActionSchema,
+  sidePanelViewBodySchema,
+  sidePanelViewRenderPayloadSchema,
 } from './schema.mts';
 
 export type SidePanelToolName = z.infer<typeof sidePanelToolNameSchema>;
+export type SidePanelCallName = z.infer<typeof sidePanelCallNameSchema>;
 export type SidePanelCriterion = z.infer<typeof sidePanelCriterionSchema>;
 export type SidePanelPropertyItem = z.infer<typeof sidePanelPropertyItemSchema>;
 export type SidePanelState = z.infer<typeof sidePanelStateSchema>;
@@ -37,4 +45,10 @@ export type SidePanelRatedResult = z.infer<typeof sidePanelRatedResultSchema>;
 export type SidePanelRemovedResult = z.infer<typeof sidePanelRemovedResultSchema>;
 export type SidePanelResult = z.infer<typeof sidePanelResultSchema>;
 export type SidePanelError = z.infer<typeof sidePanelErrorSchema>;
+export type SidePanelStorePublish = z.infer<typeof sidePanelStorePublishSchema>;
+export type SidePanelCallDispatch = z.infer<typeof sidePanelCallDispatchSchema>;
+export type SidePanelToolsPublish = z.infer<typeof sidePanelToolsPublishSchema>;
 export type SidePanelBody = z.infer<typeof sidePanelBodySchema>;
+export type SidePanelViewRenderPayload = z.infer<typeof sidePanelViewRenderPayloadSchema>;
+export type SidePanelViewAction = z.infer<typeof sidePanelViewActionSchema>;
+export type SidePanelViewBody = z.infer<typeof sidePanelViewBodySchema>;

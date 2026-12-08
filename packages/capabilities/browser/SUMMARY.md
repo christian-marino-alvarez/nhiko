@@ -42,13 +42,10 @@
 ## Scopes
 - **`src/engine/index.mts` (`EngineBrowser`)**:
   - Se ejecuta en el Service Worker (`Engine`).
-  - Al inervarse (`onInnervated`), invoca `ensureOffscreenDocument()` garantizando que el documento offscreen esté levantado (usando las razones compiladas en build).
-  - Escucha el almacenamiento de sesión (`chrome.storage.session`) en la clave `signal::browser.online`.
-  - Cuando cambia la conectividad detectada por el documento offscreen, emite transparente y directamente `browser.online` o `browser.offline` a la UCA de Engine (`AppUca`), sin que ésta requiera código específico de offscreen.
+  - Al inervarse (`onInnervated`), invoca `ensureOffscreenDocument()` garantizando que el documento offscreen esté levantado (usando `__ALL_OFFSCREEN_REASONS__` compiladas en build con fallback `[DOM_SCRAPING]`), sin puente directo a `chrome.storage.session` (`AppUca` recibe conectividad vía `@onStorageChanged` desde `Communication`).
 - **`src/engine/offscreen.mts` (`OffscreenBrowser`)**:
   - Se ejecuta en el documento offscreen con acceso total al DOM `window`.
-  - Escucha `window.addEventListener('online')` y `window.addEventListener('offline')`.
-  - Dispara y sincroniza el estado de red de inmediato.
+  - Al inervarse (`onInnervated`), registra `attachNetworkListeners()` (`online`/`offline` en `WeakMap`, limpiados en `denervate()`) y pulsa directamente `browser.online` / `browser.offline` (`DataType.CONNECTIVITY`) en el bus UCA hacia `OffscreenAssistantUca`.
 - **`src/pages/index.mts`**:
   - Se ejecuta en páginas de extensión y popup con DOM activo.
 

@@ -5,6 +5,7 @@ export const streamStateUpdateSchema = z.object({
   navigation: z.boolean().optional(),
   reasoning: z.boolean().optional(),
   pipMode: z.enum(['compact', 'expand']).optional(),
+  brainAim: z.string().nullable().optional(),
   navigationAim: z.string().nullable().optional(),
   dispatcherAim: z.string().nullable().optional(),
 });
@@ -31,6 +32,7 @@ export const streamTransformerIntentResultSchema = z.object({
   navigation: z.boolean().optional(),
   reasoning: z.boolean().optional(),
   pipMode: z.enum(['compact', 'expand']).optional(),
+  brainAim: z.string().nullable().optional(),
   navigationAim: z.string().nullable().optional(),
   dispatcherAim: z.string().nullable().optional(),
   stateUpdate: streamStateUpdateSchema,

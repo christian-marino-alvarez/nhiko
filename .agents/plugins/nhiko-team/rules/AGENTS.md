@@ -1,0 +1,6 @@
+# Nhiko Development Team Governance (`nhiko-team`)
+
+- **Domain Delegation**: Delegate implementation tasks to the corresponding `nhiko-team` specialists (`uca-specialist`, `capability-specialist`, `interaction-specialist`, `communication-specialist`) rather than mixing domains.
+- **MANDATORY Architect Quality Supervision Gate**: After **any** code, schema, signal-contract, or `SUMMARY.md` change (whether implemented by a specialist subagent or directly by the coordinator), you **MUST** invoke the `architect` subagent to audit the changes against `.agents/rules/uca-architecture.md`, `.agents/rules/coding-style.md`, `SUMMARY-FIRST`, and the full verification suite (`npx tsc --noEmit`, `node scripts/check-uca.mjs --strict-all`, `node scripts/check-uca.mjs --strict-all --strict-branching`, `npm run build`).
+- **No Completion Without `APPROVED`**: Never report a coding task as finished until `architect` returns `APPROVED`. If `architect` returns `BLOCKED`, send its findings back to the responsible specialist (reusing the same subagent `conversationId` when active) to fix them, then re-invoke `architect` until `APPROVED`.
+- **Pre-Implementation Architecture Check**: For new UCAs, new Capabilities, cross-context bridges, or major refactors, also consult `architect` before implementation to validate taxonomy and boundaries.

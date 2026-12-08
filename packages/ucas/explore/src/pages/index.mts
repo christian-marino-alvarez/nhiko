@@ -1,7 +1,7 @@
 import {
   Uca,
-  onDispositionChanged,
   onDispositionEqual,
+  onDispositionPresent,
   type Cooky,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
@@ -241,6 +241,31 @@ export class ExploreUca extends Uca<ExploreBody> {
     ];
   }
 
+  private buildClearedPendingSlotsPatch(): Partial<ExploreBody> {
+    return {
+      pendingPipUpdate: null,
+      pendingPipEvent: null,
+      pendingPipOpenedEvent: null,
+      pendingPipClosedEvent: null,
+      pendingModelActiveAction: null,
+    };
+  }
+
+  private buildPipUpdatePayload(payload: ExploreUpdatePayload): Record<string, unknown> {
+    return {
+      ...(payload.assistantText !== undefined ? { assistantText: payload.assistantText } : {}),
+      ...(payload.statusText !== undefined ? { statusText: payload.statusText } : {}),
+      ...(payload.transcriptChunk !== undefined ? { transcriptChunk: payload.transcriptChunk } : {}),
+      ...(payload.language !== undefined ? { language: payload.language } : {}),
+      ...(payload.isMuted !== undefined ? { isMuted: payload.isMuted } : {}),
+      ...(payload.pendingConfirmation !== undefined
+        ? { pendingConfirmation: payload.pendingConfirmation }
+        : {}),
+      ...(payload.compactPrompt !== undefined ? { compactPrompt: payload.compactPrompt } : {}),
+      ...(payload.requirements !== undefined ? { requirements: payload.requirements } : {}),
+    };
+  }
+
   private handleRender(signal: Signal): void {
     const payload = this.extractPayload<ExploreRenderPayload>(signal.value) ?? {};
     const isModelActive = payload.isModelActive !== false;
@@ -251,8 +276,10 @@ export class ExploreUca extends Uca<ExploreBody> {
       payload.requirements !== undefined
         ? payload.requirements
         : (this.body?.requirements ?? null);
+    const cleared = this.buildClearedPendingSlotsPatch();
 
     this.updateDisposition({
+      ...cleared,
       parentTo: payload.parentTo ?? DEFAULT_PARENT_TO,
       title: payload.title ?? DEFAULT_TITLE,
       message: DEFAULT_MESSAGE,
@@ -262,15 +289,12 @@ export class ExploreUca extends Uca<ExploreBody> {
       isPipActive: isPipActive || openPipImmediate,
       openPipImmediate,
       isMounted: false,
-      pendingPipOpenedNotification: false,
       status: ExploreStatus.RENDERING_CARD,
     });
   }
 
   private handleUpdate(signal: Signal): void {
     const payload = this.extractPayload<ExploreUpdatePayload>(signal.value) ?? {};
-    const incomingRequirements = (payload as { requirements?: Record<string, unknown> }).requirements;
-
     const hasPipUpdate =
       payload.assistantText !== undefined ||
       payload.statusText !== undefined ||
@@ -279,74 +303,61 @@ export class ExploreUca extends Uca<ExploreBody> {
       payload.isMuted !== undefined ||
       payload.pendingConfirmation !== undefined ||
       payload.compactPrompt !== undefined ||
-      incomingRequirements !== undefined;
+      payload.requirements !== undefined;
+    const shouldForwardPip = Boolean(hasPipUpdate && this.body?.isPipActive);
+    const shouldEnableModelAction = Boolean(
+      payload.isModelActive === true &&
+        !this.body?.isModelActive &&
+        this.body?.isMounted &&
+        !this.body?.isPipActive,
+    );
+    const cleared = this.buildClearedPendingSlotsPatch();
+    const pipUpdate = shouldForwardPip ? this.buildPipUpdatePayload(payload) : null;
 
-    if (hasPipUpdate && this.body?.isPipActive) {
-      this.updateDisposition({
-        ...(payload.language ? { language: payload.language } : {}),
-        ...(incomingRequirements !== undefined ? { requirements: incomingRequirements } : {}),
-        pendingPipUpdate: {
-          ...(payload.assistantText !== undefined ? { assistantText: payload.assistantText } : {}),
-          ...(payload.statusText !== undefined ? { statusText: payload.statusText } : {}),
-          ...(payload.transcriptChunk !== undefined ? { transcriptChunk: payload.transcriptChunk as any } : {}),
-          ...(payload.language !== undefined ? { language: payload.language } : {}),
-          ...(payload.isMuted !== undefined ? { isMuted: payload.isMuted } : {}),
-          ...(payload.pendingConfirmation !== undefined
-            ? { pendingConfirmation: payload.pendingConfirmation }
-            : {}),
-          ...(payload.compactPrompt !== undefined
-            ? { compactPrompt: payload.compactPrompt }
-            : {}),
-          ...(incomingRequirements !== undefined ? { requirements: incomingRequirements } : {}),
-        },
-        pipUpdateEventId: ((this.body as any)?.pipUpdateEventId ?? 0) + 1,
-      } as any);
-    } else {
-      const shouldEnableModelAction = Boolean(
-        payload.isModelActive === true &&
-          !this.body?.isModelActive &&
-          this.body?.isMounted &&
-          !this.body?.isPipActive,
-      );
-      this.updateDisposition({
-        ...(payload.language ? { language: payload.language } : {}),
-        ...(incomingRequirements !== undefined ? { requirements: incomingRequirements } : {}),
-        ...(payload.isModelActive !== undefined ? { isModelActive: payload.isModelActive } : {}),
-        ...(payload.message ? { message: payload.message } : {}),
-        ...(payload.status ? { status: payload.status } : {}),
-        ...(shouldEnableModelAction
-          ? { modelActiveActionId: (this.body?.modelActiveActionId ?? 0) + 1 }
-          : {}),
-      });
-    }
+    this.updateDisposition({
+      ...cleared,
+      ...(payload.language ? { language: payload.language } : {}),
+      ...(payload.requirements !== undefined ? { requirements: payload.requirements } : {}),
+      ...(payload.isModelActive !== undefined ? { isModelActive: payload.isModelActive } : {}),
+      ...(payload.message ? { message: payload.message } : {}),
+      ...(payload.status ? { status: payload.status } : {}),
+      pendingPipUpdate: pipUpdate,
+      pendingModelActiveAction: shouldEnableModelAction ? { timestamp: Date.now() } : null,
+    });
   }
 
   private handleCardCreated(): void {
     if (!this.body?.isMounted) {
-      this.updateDisposition({ status: ExploreStatus.RENDERING_LOGO });
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({ ...cleared, status: ExploreStatus.RENDERING_LOGO });
     }
   }
 
   private handleLogoCreated(): void {
     if (!this.body?.isMounted) {
-      this.updateDisposition({ status: ExploreStatus.RENDERING_HEADING });
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({ ...cleared, status: ExploreStatus.RENDERING_HEADING });
     }
   }
 
   private handleHeadingCreated(): void {
     if (!this.body?.isMounted) {
-      this.updateDisposition({ status: ExploreStatus.RENDERING_PARAGRAPH });
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({ ...cleared, status: ExploreStatus.RENDERING_PARAGRAPH });
     }
   }
 
   private handleParagraphCreated(): void {
     if (!this.body?.isMounted) {
-      this.updateDisposition({ status: ExploreStatus.RENDERING_ACTION });
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({ ...cleared, status: ExploreStatus.RENDERING_ACTION });
     }
   }
 
   private handleActionCreated(): void {
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       isMounted: true,
       status: ExploreStatus.MOUNTED,
     });
@@ -354,27 +365,32 @@ export class ExploreUca extends Uca<ExploreBody> {
 
   private handleDocumentPipOpened(): void {
     const isMounted = Boolean(this.body?.isMounted);
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       isPipActive: true,
-      pendingPipOpenedNotification: !isMounted,
+      pendingPipOpenedEvent: { timestamp: Date.now() },
       ...(isMounted ? { status: ExploreStatus.PIP_OPENED_ACTION } : {}),
     });
   }
 
   private handleDocumentPipClosed(): void {
     const isMounted = Boolean(this.body?.isMounted);
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       isPipActive: false,
-      pendingPipOpenedNotification: false,
+      pendingPipClosedEvent: { timestamp: Date.now() },
       ...(isMounted ? { status: ExploreStatus.PIP_CLOSED_ACTION } : {}),
     });
   }
 
-  private handleDocumentPipError(signal: Signal): void {
+  private handleDocumentPipError(_signal: Signal): void {
     const isMounted = Boolean(this.body?.isMounted);
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       isPipActive: false,
-      pendingPipOpenedNotification: false,
       ...(isMounted ? { status: ExploreStatus.PIP_ERROR_ACTION } : {}),
     });
   }
@@ -382,30 +398,26 @@ export class ExploreUca extends Uca<ExploreBody> {
   private handleDocumentPipEvent(signal: Signal): void {
     const payload = signal?.value as Record<string, unknown> | undefined;
     if (payload) {
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
-        lastPipEvent: payload,
-        pipEventId: (this.body?.pipEventId ?? 0) + 1,
+        ...cleared,
+        pendingPipEvent: { ...payload },
       });
     }
   }
 
   private handleActionUpdated(): void {
-    switch (this.body?.status) {
-      case ExploreStatus.PIP_OPENED_ACTION:
-        this.updateDisposition({
-          status: ExploreStatus.MOUNTED,
-          pipOpenedEventId: ((this.body as any)?.pipOpenedEventId ?? 0) + 1,
-        } as any);
-        break;
-      case ExploreStatus.PIP_CLOSED_ACTION:
-        this.updateDisposition({
-          status: ExploreStatus.MOUNTED,
-          pipClosedEventId: ((this.body as any)?.pipClosedEventId ?? 0) + 1,
-        } as any);
-        break;
-      case ExploreStatus.PIP_ERROR_ACTION:
-        this.updateDisposition({ status: ExploreStatus.MOUNTED });
-        break;
+    const status = this.body?.status;
+    const isActionSyncStatus =
+      status === ExploreStatus.PIP_OPENED_ACTION ||
+      status === ExploreStatus.PIP_CLOSED_ACTION ||
+      status === ExploreStatus.PIP_ERROR_ACTION;
+    if (isActionSyncStatus) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({
+        ...cleared,
+        status: ExploreStatus.MOUNTED,
+      });
     }
   }
 
@@ -414,40 +426,62 @@ export class ExploreUca extends Uca<ExploreBody> {
     const isModelActive = this.body?.isModelActive !== false;
 
     if (!isPipActive && isModelActive) {
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         status: ExploreStatus.PIP_OPENING,
       });
     }
   }
 
-  @onDispositionChanged<number>('modelActiveActionId')
-  private onModelActiveEnableAction(actionId?: number): void {
-    if (actionId) {
-      this.pulse(ActionSignalType.UPDATE, {
-        elementId: ACTION_ELEMENT_ID,
-        content: ACTION_LABEL_EXPLORE,
-        icon: 'picture_in_picture_alt',
-        iconPosition: 'start',
-        disabled: false,
-        qualities: {
-          surface: 'brand',
-          textColor: 'dark',
-          shape: 'full',
-        },
-        attributes: {
-          disabled: undefined,
-        },
-        events: ['click'],
-      });
+  private resolveActionButtonVisualState(
+    isModelActive: boolean,
+    isPipActive: boolean,
+  ): { content: string; disabled: boolean; surface: 'brand' | 'muted' } {
+    let state: { content: string; disabled: boolean; surface: 'brand' | 'muted' } = {
+      content: ACTION_LABEL_EXPLORE,
+      disabled: false,
+      surface: 'brand',
+    };
+    if (!isModelActive) {
+      state = {
+        content: ACTION_LABEL_WAITING,
+        disabled: true,
+        surface: 'muted',
+      };
+    } else if (isPipActive) {
+      state = {
+        content: ACTION_LABEL_ACTIVE,
+        disabled: true,
+        surface: 'muted',
+      };
     }
+    return state;
   }
 
-  @onDispositionChanged<number>('pipUpdateEventId' as any)
-  private onPipUpdateRequested(): void {
-    const pendingPipUpdate = (this.body as any)?.pendingPipUpdate;
-    if (pendingPipUpdate) {
-      this.pulse(DocumentPipSignalType.UPDATE, pendingPipUpdate);
-    }
+  @onDispositionPresent<{ timestamp: number }>('pendingModelActiveAction')
+  private onModelActiveEnableAction(): void {
+    this.pulse(ActionSignalType.UPDATE, {
+      elementId: ACTION_ELEMENT_ID,
+      content: ACTION_LABEL_EXPLORE,
+      icon: 'picture_in_picture_alt',
+      iconPosition: 'start',
+      disabled: false,
+      qualities: {
+        surface: 'brand',
+        textColor: 'dark',
+        shape: 'full',
+      },
+      attributes: {
+        disabled: undefined,
+      },
+      events: ['click'],
+    });
+  }
+
+  @onDispositionPresent<Record<string, unknown>>('pendingPipUpdate')
+  private onPipUpdateRequested(pendingPipUpdate: Record<string, unknown>): void {
+    this.pulse(DocumentPipSignalType.UPDATE, pendingPipUpdate);
   }
 
   @onDispositionEqual('status', ExploreStatus.RENDERING_CARD)
@@ -544,20 +578,10 @@ export class ExploreUca extends Uca<ExploreBody> {
   private onRenderAction(): void {
     const isPipActive = Boolean(this.body?.isPipActive);
     const isModelActive = this.body?.isModelActive !== false;
-
-    let content = ACTION_LABEL_EXPLORE;
-    let disabled = false;
-    let surface: 'brand' | 'muted' = 'brand';
-
-    if (!isModelActive) {
-      content = ACTION_LABEL_WAITING;
-      disabled = true;
-      surface = 'muted';
-    } else if (isPipActive) {
-      content = ACTION_LABEL_ACTIVE;
-      disabled = true;
-      surface = 'muted';
-    }
+    const { content, disabled, surface } = this.resolveActionButtonVisualState(
+      isModelActive,
+      isPipActive,
+    );
 
     this.pulse(
       ActionSignalType.RENDER,
@@ -584,13 +608,6 @@ export class ExploreUca extends Uca<ExploreBody> {
   @onDispositionEqual('status', ExploreStatus.MOUNTED)
   private onExploreMounted(): void {
     this.pulse(SignalType.RENDERED, {});
-  }
-
-  @onDispositionEqual('isMounted', true)
-  private onExploreMountedCheckPendingPip(): void {
-    if (this.body?.pendingPipOpenedNotification) {
-      this.pulse(SignalType.PIP_OPENED, {});
-    }
   }
 
   @onDispositionEqual('status', ExploreStatus.PIP_OPENED_ACTION)
@@ -662,19 +679,17 @@ export class ExploreUca extends Uca<ExploreBody> {
     );
   }
 
-  @onDispositionChanged<number>('pipEventId')
-  private onPipEventChanged(eventId?: number): void {
-    if (eventId && this.body?.lastPipEvent) {
-      this.pulse(SignalType.EVENT, this.body.lastPipEvent);
-    }
+  @onDispositionPresent<Record<string, unknown>>('pendingPipEvent')
+  private onPipEventChanged(eventPayload: Record<string, unknown>): void {
+    this.pulse(SignalType.EVENT, eventPayload);
   }
 
-  @onDispositionChanged<number>('pipOpenedEventId' as any)
+  @onDispositionPresent<{ timestamp: number }>('pendingPipOpenedEvent')
   private onPipOpenedEvent(): void {
     this.pulse(SignalType.PIP_OPENED, {});
   }
 
-  @onDispositionChanged<number>('pipClosedEventId' as any)
+  @onDispositionPresent<{ timestamp: number }>('pendingPipClosedEvent')
   private onPipClosedEvent(): void {
     this.pulse(SignalType.PIP_CLOSED, {});
   }

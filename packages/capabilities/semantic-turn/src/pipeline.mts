@@ -22,7 +22,7 @@ export const normalizeWord = (text: string): string =>
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9\s]/g, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, '')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -191,13 +191,11 @@ export class EchoCancelTransformer
     const normalized = normalizeWord(text);
     const words = splitWords(normalized);
     const latestSpoken = this.recentSpokenTexts[this.recentSpokenTexts.length - 1] ?? '';
-    const isEcho =
+    return (
       words.length >= 4 &&
       latestSpoken.length > 0 &&
-      (latestSpoken.endsWith(normalized) || latestSpoken.includes(normalized));
-    if (isEcho) {
-    }
-    return isEcho;
+      (latestSpoken.endsWith(normalized) || latestSpoken.includes(normalized))
+    );
   }
 
   private cancelEcho(text: string, isInterim: boolean): string {
@@ -563,56 +561,58 @@ export class TurnAccumulatorTransformer
     this.silenceTimer = setTimeout(() => this.sealTurn(), debounceMs);
   }
 
-  private sealTurn(): void {
-    if (this.options.canSeal()) {
-      const candidate = this.composeCandidate();
-      const shouldHoldForVoice =
-        candidate.length > 0 &&
-        this.isPhysicalSpeechActive &&
-        this.physicalHoldStartedAt > 0 &&
-        Date.now() - this.physicalHoldStartedAt < TurnAccumulatorTransformer.MAX_PHYSICAL_HOLD_MS;
-
-      if (shouldHoldForVoice) {
-        this.deferredSealPending = true;
-        this.silenceTimerStartTime = Date.now();
-        this.silenceTimer = setTimeout(() => this.sealTurn(), 350);
-      } else {
-        this.deferredSealPending = false;
-        if (candidate.length > 0) {
-          const letterCount = candidate.replace(/[^\p{L}]/gu, '').length;
-          const isPureFiller = isPureHesitationFiller(candidate);
-          const hasMeaningfulContent =
-            (/\p{N}/u.test(candidate) || letterCount >= 2) && !isPureFiller;
-          if (hasMeaningfulContent) {
-            this.lastFinalized = candidate.toLowerCase();
-            this.lastSealedAt = Date.now();
-            this.emit({
-              delta: this.preview,
-              accumulated: candidate,
-              preview: '',
-              isFinal: true,
-              timestamp: Date.now(),
-            });
-            this.accumulated = '';
-            this.preview = '';
-            this.promotedWords = [];
-            this.options.onTurnSealed(candidate);
-          } else {
-            if (isPureFiller) {
-            }
-            this.accumulated = '';
-            this.preview = '';
-            this.promotedWords = [];
-          }
-        }
-        this.silenceTimer = null;
-        this.silenceTimerStartTime = 0;
-        this.lastPhysicalSpeechEndedAt = 0;
-        this.pendingDebounceMs = null;
-      }
+  private emitSealedCandidate(candidate: string): void {
+    const letterCount = candidate.replace(/[^\p{L}]/gu, '').length;
+    const isPureFiller = isPureHesitationFiller(candidate);
+    const hasMeaningfulContent =
+      (/\p{N}/u.test(candidate) || letterCount >= 2) && !isPureFiller;
+    if (hasMeaningfulContent) {
+      this.lastFinalized = candidate.toLowerCase();
+      this.lastSealedAt = Date.now();
+      this.emit({
+        delta: this.preview,
+        accumulated: candidate,
+        preview: '',
+        isFinal: true,
+        timestamp: Date.now(),
+      });
+      this.accumulated = '';
+      this.preview = '';
+      this.promotedWords = [];
+      this.options.onTurnSealed(candidate);
     } else {
+      this.accumulated = '';
+      this.preview = '';
+      this.promotedWords = [];
+    }
+  }
+
+  private sealTurn(): void {
+    const canSeal = this.options.canSeal();
+    const candidate = canSeal ? this.composeCandidate() : '';
+    const shouldHoldForVoice =
+      canSeal &&
+      candidate.length > 0 &&
+      this.isPhysicalSpeechActive &&
+      this.physicalHoldStartedAt > 0 &&
+      Date.now() - this.physicalHoldStartedAt < TurnAccumulatorTransformer.MAX_PHYSICAL_HOLD_MS;
+
+    if (!canSeal) {
       this.silenceTimer = null;
       this.silenceTimerStartTime = 0;
+    } else if (shouldHoldForVoice) {
+      this.deferredSealPending = true;
+      this.silenceTimerStartTime = Date.now();
+      this.silenceTimer = setTimeout(() => this.sealTurn(), 350);
+    } else {
+      this.deferredSealPending = false;
+      if (candidate.length > 0) {
+        this.emitSealedCandidate(candidate);
+      }
+      this.silenceTimer = null;
+      this.silenceTimerStartTime = 0;
+      this.lastPhysicalSpeechEndedAt = 0;
+      this.pendingDebounceMs = null;
     }
   }
 

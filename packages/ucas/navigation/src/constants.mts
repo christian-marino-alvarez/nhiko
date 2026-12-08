@@ -13,6 +13,16 @@ export const NAVIGATION_MAX_OPEN_TABS = 20;
 
 export const NAVIGATION_DEDUPE_IN_PLAN_TOOLS = ['navigate'] as const;
 
+export const NAVIGATION_HISTORY_TOOLS = [
+  'navigate',
+  'open_tab',
+  'search',
+  'go_back',
+  'go_forward',
+  'reload',
+  'open_window',
+] as const;
+
 export const SignalType = {
   EXECUTE: 'navigation.execute',
   CANCEL: 'navigation.cancel',
@@ -26,6 +36,7 @@ export const SignalType = {
   FOCUS_TAB: 'navigation.focus-tab',
   GET_TABS: 'navigation.get-tabs',
   GET_ACTIVE_TAB: 'navigation.get-active-tab',
+  CAPTURE_VISIBLE: 'navigation.capture-visible',
   OPEN_WINDOW: 'navigation.open-window',
   CLOSE_WINDOW: 'navigation.close-window',
   FOCUS_WINDOW: 'navigation.focus-window',
@@ -57,6 +68,7 @@ export const DataType = {
   FOCUS_TAB_PAYLOAD: 'navigation.focus-tab.payload',
   GET_TABS_PAYLOAD: 'navigation.get-tabs.payload',
   GET_ACTIVE_TAB_PAYLOAD: 'navigation.get-active-tab.payload',
+  CAPTURE_VISIBLE_PAYLOAD: 'navigation.capture-visible.payload',
   OPEN_WINDOW_PAYLOAD: 'navigation.open-window.payload',
   CLOSE_WINDOW_PAYLOAD: 'navigation.close-window.payload',
   FOCUS_WINDOW_PAYLOAD: 'navigation.focus-window.payload',
@@ -85,6 +97,7 @@ export const NAVIGATION_SIGNAL_TO_TOOL = {
   [SignalType.FOCUS_TAB]: 'focus_tab',
   [SignalType.GET_TABS]: 'get_tabs',
   [SignalType.GET_ACTIVE_TAB]: 'get_active_tab',
+  [SignalType.CAPTURE_VISIBLE]: 'capture_visible',
   [SignalType.OPEN_WINDOW]: 'open_window',
   [SignalType.CLOSE_WINDOW]: 'close_window',
   [SignalType.FOCUS_WINDOW]: 'focus_window',
@@ -149,7 +162,8 @@ export const NAVIGATION_TOOL_DESCRIPTIONS = {
   focus_tab: 'Activate and focus a browser tab by tabId and bring its hosting window to front.',
   get_tabs: 'List open browser tabs, optionally filtered by windowId or active state.',
   get_active_tab: 'Get the currently active http(s) tab for the current or specified window.',
-  capture_visible: 'Capture a resized JPEG screenshot of the currently active visible http(s) tab.',
+  capture_visible:
+    'Capture a visual screenshot of the active browser tab viewport to inspect what is currently on screen.',
   open_window: 'Open a new normal browser window, optionally loading an http(s) URL.',
   close_window: 'Close a browser window by windowId or close the current window.',
   focus_window: 'Focus and bring a browser window to the front by windowId.',

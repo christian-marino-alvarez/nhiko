@@ -65,6 +65,7 @@ export const hippocampusPersonalityUpdatedSchema = z.object({
 
 export const hippocampusRecalledResultSchema = z.object({
   requestId: z.string().optional(),
+  purpose: z.enum(['hydrate', 'turn', 'personality']).optional(),
   query: z.string(),
   tier1: z.array(scoredMemoryHitSchema),
   tier2: z.array(scoredMemoryHitSchema),
@@ -118,7 +119,7 @@ export const pendingConsolidationBatchSchema = z.object({
 
 export const pendingRecallMetadataSchema = z.object({
   requestId: z.string(),
-  purpose: z.enum(['turn', 'personality']),
+  purpose: z.enum(['hydrate', 'turn', 'personality']),
   queryVector: z.array(z.number()).nullable().optional(),
   strategy: embeddingsStrategySchema.optional(),
 });

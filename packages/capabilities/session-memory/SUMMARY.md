@@ -13,3 +13,7 @@
 
 ### Outputs:
 - `session-memory.hydrated`, `session-memory.persisted`, `session-memory.rotation-ready`, `session-memory.error`
+
+## Invariants
+- `session-memory.hydrate` ALWAYS emits `session-memory.hydrated` (returning `{ id: '', goal: '', status: 'active', dialogs: [], initialPrompts: [], timestamp }` when local storage is empty or unparseable) so fresh install, update, and reload follow the exact same signal flow; retained `initialPrompts` and rotation turn retention both use `DEFAULT_EXPLORE_RETAINED_TURNS`.
+- Uses `@onDispositionPresent` on nullable `pendingHydratedResult`, `pendingPersistedResult`, `pendingRotationResult`, and `pendingError` (zero synthetic `*EventId` counters) with atomic `null` clearing of sibling `pending*` slots and English structural keys (`Previous summary:`, `User:`, `Assistant:`) in `buildQuotaSummarizeTranscript`.

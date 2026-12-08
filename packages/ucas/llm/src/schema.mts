@@ -245,6 +245,7 @@ export const llmIntentResultSchema = z.object({
   pipMode: z.enum(['compact', 'expand']).optional(),
   navigationAim: z.union([z.null(), z.string()]).optional(),
   dispatcherAim: z.union([z.null(), z.string()]).optional(),
+  brainAim: z.string().nullable().optional(),
   stateUpdate: streamStateUpdateSchema,
 });
 
@@ -264,6 +265,24 @@ export const llmErrorResultSchema = z.object({
   operation: z.string(),
   message: z.string(),
   code: z.string().optional(),
+});
+
+export const llmPendingSessionCreatedSchema = llmSessionCreatedResultSchema;
+
+export const llmPendingResponseSchema = llmResponseResultSchema.extend({
+  timestamp: z.number(),
+});
+
+export const llmPendingStreamedSchema = llmStreamedResultSchema.extend({
+  timestamp: z.number(),
+});
+
+export const llmPendingIntentSchema = llmIntentResultSchema.extend({
+  timestamp: z.number(),
+});
+
+export const llmPendingErrorSchema = llmErrorDetailSchema.extend({
+  timestamp: z.number(),
 });
 
 export const toolDescriptorSchema = z.object({

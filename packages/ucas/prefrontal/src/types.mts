@@ -2,11 +2,13 @@ import type { z } from 'zod';
 import type {
   conversationSessionSchema,
   pendingBrainReactionItemSchema,
+  prefrontalAimUpdatedResultSchema,
   prefrontalAppendPayloadSchema,
   prefrontalBodySchema,
   prefrontalCancelPayloadSchema,
   prefrontalCheckSuitabilityPayloadSchema,
   prefrontalConfigurePayloadSchema,
+  prefrontalCreateSessionCommandSchema,
   prefrontalDownloadPayloadSchema,
   prefrontalErrorResultSchema,
   prefrontalInitialPromptMessageSchema,
@@ -16,11 +18,13 @@ import type {
   prefrontalPipModeResultSchema,
   prefrontalPreparePayloadSchema,
   prefrontalRequirementsSyncedPayloadSchema,
+  prefrontalSignalCommandSchema,
   prefrontalSpeakResultSchema,
   prefrontalSpeechEventPayloadSchema,
   prefrontalSpeechStreamResultSchema,
   prefrontalStatusChangedResultSchema,
   prefrontalStatusSchema,
+  prefrontalTaskAimSchema,
   prefrontalThinkPayloadSchema,
   prefrontalUserSpeechEventSchema,
   prefrontalUserStreamPayloadSchema,
@@ -54,5 +58,9 @@ export type PrefrontalStatusChangedResult = z.infer<typeof prefrontalStatusChang
 export type PrefrontalSpeechStreamResult = z.infer<typeof prefrontalSpeechStreamResultSchema>;
 export type PrefrontalSpeakResult = z.infer<typeof prefrontalSpeakResultSchema>;
 export type PrefrontalErrorResult = z.infer<typeof prefrontalErrorResultSchema>;
+export type PrefrontalTaskAim = z.infer<typeof prefrontalTaskAimSchema>;
+export type PrefrontalAimUpdatedResult = z.infer<typeof prefrontalAimUpdatedResultSchema>;
 export type PrefrontalPipModeResult = z.infer<typeof prefrontalPipModeResultSchema>;
+export type PrefrontalSignalCommand = z.infer<typeof prefrontalSignalCommandSchema>;
+export type PrefrontalCreateSessionCommand = z.infer<typeof prefrontalCreateSessionCommandSchema>;
 export type PrefrontalBody = z.infer<typeof prefrontalBodySchema>;

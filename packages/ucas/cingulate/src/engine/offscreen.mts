@@ -108,7 +108,7 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
       {
         signal: LlmSignalType.ERROR,
         type: LlmDataType.ERROR_RESULT,
-        description: 'Fall back deterministically on trusted tool failures if local Nano fails',
+        description: 'Advance evaluation queue and report error if local Nano evaluation fails',
         handler: OffscreenCingulateUca.prototype.handleLlmError,
       },
     ],
@@ -261,21 +261,15 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     const err = this.extractPayload<LlmErrorDetail>(signal?.value);
     const current = this.readBody();
     if (err && current.isEvaluating && current.activeEvalEvent) {
-      const fallbackItems = this.buildDeterministicFallbackItems(current.activeEvalEvent);
-      const feedbackPatch = this.buildFeedbackOutputPatch(
-        current,
-        current.activeEvalEvent,
-        fallbackItems,
-        'deterministic',
-      );
       const nextQueuePatch = this.buildNextPendingEvalPatch(current);
+      const errorPayload = this.buildError('evaluate', err.message || 'Local Nano evaluation failed');
       this.updateDisposition({
         isEvaluating: Boolean(nextQueuePatch.isEvaluating),
         activeEvalEvent: nextQueuePatch.activeEvalEvent ?? null,
         pendingEvalPayload: null,
         pendingInferPayload: null,
+        lastError: errorPayload,
         ...nextQueuePatch,
-        ...feedbackPatch,
       });
     }
   }
@@ -314,11 +308,15 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     payload: CingulateEvaluatePayload,
   ): Partial<CingulateBody> | null {
     const now = Date.now();
-    const isPriority = payload.event === 'brain_failed' || payload.event === 'user_preference';
-    const inCooldown = now - current.lastEvaluateAt < CINGULATE_COOLDOWN_MS && !isPriority;
+    const isStaleEval = Boolean(
+      current.isEvaluating && now - current.lastEvaluateAt >= CINGULATE_EVAL_STALE_MS,
+    );
+    const inCooldown = now - current.lastEvaluateAt < CINGULATE_COOLDOWN_MS;
     let patch: Partial<CingulateBody> | null = null;
-    if (!inCooldown) {
-      patch = this.routeAllowedEvaluation(current, payload, isPriority, now);
+    if (current.isEvaluating && !isStaleEval) {
+      patch = current.llmAvailable ? { pendingEvalPayload: payload } : null;
+    } else if (!inCooldown) {
+      patch = this.routeIdleEvaluation(current, payload, now);
     }
     return patch;
   }
@@ -331,29 +329,6 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     let patch: Partial<CingulateBody> | null = null;
     if (current.llmAvailable) {
       patch = this.buildNanoInferPatch(current, payload, now);
-    } else {
-      const items = this.buildDeterministicFallbackItems(payload);
-      const feedbackPatch =
-        items.length > 0 ? this.buildFeedbackOutputPatch(current, payload, items, 'deterministic') : null;
-      patch = feedbackPatch ? { lastEvaluateAt: now, ...feedbackPatch } : null;
-    }
-    return patch;
-  }
-
-  private routeAllowedEvaluation(
-    current: CingulateBody,
-    payload: CingulateEvaluatePayload,
-    isPriority: boolean,
-    now: number,
-  ): Partial<CingulateBody> | null {
-    const isStaleEval = Boolean(
-      current.isEvaluating && now - current.lastEvaluateAt >= CINGULATE_EVAL_STALE_MS,
-    );
-    let patch: Partial<CingulateBody> | null = null;
-    if (current.isEvaluating && !isStaleEval) {
-      patch = isPriority ? { pendingEvalPayload: payload } : null;
-    } else {
-      patch = this.routeIdleEvaluation(current, payload, now);
     }
     return patch;
   }
@@ -424,27 +399,6 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
       lines.push('ActiveMemoryIds: none (use CREATE_MEMORY only)');
     }
     return lines.join('\n');
-  }
-
-  private buildDeterministicFallbackItems(
-    payload: CingulateEvaluatePayload,
-  ): MemoryFeedbackItem[] {
-    const items: MemoryFeedbackItem[] = [];
-    if (payload.event === 'brain_failed' && payload.errorMessage) {
-      const toolLabel = payload.toolName ?? 'tool';
-      const hostLabel = payload.hostname ? ` @ ${payload.hostname}` : '';
-      const cleanError = payload.errorMessage.trim().slice(0, 220);
-      items.push({
-        action: 'CREATE_MEMORY',
-        content: `[${toolLabel}${hostLabel}] Error: ${cleanError}`,
-        topic: 'error',
-        importance: 0.85,
-        confidence: 0.85,
-        tags: [toolLabel, ...(payload.hostname ? [payload.hostname] : []), 'tool-error'],
-        isNorm: false,
-      });
-    }
-    return items;
   }
 
   private isValidFeedbackCandidate(item: MemoryFeedbackItem, minConfidence: number): boolean {
@@ -562,9 +516,7 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     } catch {
       items = null;
     }
-    const resolved =
-      items && items.length > 0 ? items : this.buildDeterministicFallbackItems(fallbackPayload);
-    return resolved;
+    return items ?? [];
   }
 
   private buildFeedbackOutputPatch(

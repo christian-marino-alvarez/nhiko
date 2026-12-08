@@ -1,7 +1,7 @@
 import {
   type Disposition,
   type Signal,
-  onDispositionChanged,
+  onDispositionPresent,
 } from '@christian-marino-alvarez/uca-core';
 import { onStorageChanged } from '@nhiko/capability-communication/decorators';
 import {
@@ -13,9 +13,11 @@ import {
   DEFAULT_SIDE_PANEL_BODY,
   ENGINE_SIDE_PANEL_CAPABILITY_ID,
   SIDE_PANEL_CALL_DEDUPE_MS,
+  SIDE_PANEL_CALL_TO_SIGNAL,
   SIDE_PANEL_DEFAULT_LANGUAGE,
   SIDE_PANEL_HOST_ELEMENT_ID,
   SIDE_PANEL_HTML_PATH,
+  SIDE_PANEL_INTERNAL_CALL_NAMES,
   SIDE_PANEL_OPEN_DEDUPE_MS,
   SIDE_PANEL_OPEN_NATIVE_MESSAGE_TYPE,
   SIDE_PANEL_POST_OPEN_SYNC_COOLDOWN_MS,
@@ -23,8 +25,8 @@ import {
   SIDE_PANEL_SNAPSHOT_DEDUPE_MS,
   SIDE_PANEL_STATE_STORAGE_KEY,
   SIDE_PANEL_STORAGE_EVENTS,
-  SIDE_PANEL_TOOL_TO_SIGNAL,
   SIDE_PANEL_USER_PROPERTIES_INDEX_KEY,
+  SIDE_PANEL_USER_PROPERTIES_KEY,
   SIDE_PANEL_USER_PROPERTY_DETAIL_PREFIX,
   SIDE_PANEL_USER_REQUIREMENTS_KEY,
   SignalType,
@@ -48,18 +50,27 @@ import {
 } from '../schema.mts';
 import {
   buildSidePanelPropertyItems,
+  normalizeStoredProperties,
   resolveSidePanelLabels,
   type RawStoredPropertyRecord,
   type RawStoredRequirements,
 } from '../scoring.mts';
 import type {
   SidePanelBody,
+  SidePanelCallDispatch,
+  SidePanelCallName,
+  SidePanelClosedResult,
   SidePanelError,
+  SidePanelOpenedResult,
   SidePanelPropertyItem,
+  SidePanelRatedResult,
+  SidePanelRemovedResult,
   SidePanelResult,
   SidePanelState,
+  SidePanelStorePublish,
   SidePanelSyncPayload,
-  SidePanelToolName,
+  SidePanelSyncedResult,
+  SidePanelToolsPublish,
 } from '../types.mts';
 
 interface SidePanelListeners {
@@ -127,7 +138,7 @@ export class EngineSidePanel extends SidePanel {
         signal: CommunicationSignalType.CHANGED,
         type: CommunicationDataType.CHANGED_PAYLOAD,
         description:
-          'React to side-panel.call commands from OffscreenBrainUca and user-data save_property events',
+          'React to side-panel.call commands from OffscreenBrainUca and canonical user-data events',
         handler: EngineSidePanel.prototype.handleCommunicationChanged,
       },
     ],
@@ -143,16 +154,6 @@ export class EngineSidePanel extends SidePanel {
 
   public constructor(id: string = EngineSidePanel.__ID__) {
     super(id);
-  }
-
-  private detachListeners(): void {
-    const existing = sidePanelListeners.get(this);
-    if (existing && typeof chrome !== 'undefined') {
-      chrome.tabs?.onUpdated?.removeListener(existing.onUpdated);
-      chrome.tabs?.onActivated?.removeListener(existing.onActivated);
-      chrome.runtime?.onMessage?.removeListener(existing.onMessage);
-      sidePanelListeners.delete(this);
-    }
   }
 
   protected override onInnervated(): void {
@@ -227,14 +228,95 @@ export class EngineSidePanel extends SidePanel {
       chrome.tabs?.onActivated?.addListener(onActivated);
       chrome.runtime?.onMessage?.addListener(onMessage);
       sidePanelListeners.set(this, { onUpdated, onActivated, onMessage });
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
-        toolsPublishEventId: (this.body?.toolsPublishEventId ?? 0) + 1,
+        ...cleared,
+        pendingToolsPublish: { timestamp: Date.now() },
       });
     }
   }
 
   protected override onDenervated(): void {
     this.detachListeners();
+  }
+
+  protected override async onOpen(signal: Signal): Promise<void> {
+    const parsed = sidePanelOpenPayloadSchema.safeParse(signal?.value ?? {});
+    let errorPatch: Partial<SidePanelBody> | null = null;
+    if (!parsed.success) {
+      errorPatch = this.buildErrorPatch('open_saved_properties', parsed.error.message);
+    } else {
+      try {
+        await this.executeOpen(parsed.data);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        errorPatch = this.buildErrorPatch('open_saved_properties', message, parsed.data.callId);
+      }
+    }
+    if (errorPatch) {
+      this.updateDisposition(errorPatch);
+    }
+  }
+
+  protected override async onClose(signal: Signal): Promise<void> {
+    const parsed = sidePanelClosePayloadSchema.safeParse(signal?.value ?? {});
+    let errorPatch: Partial<SidePanelBody> | null = null;
+    if (!parsed.success) {
+      errorPatch = this.buildErrorPatch('close_saved_properties', parsed.error.message);
+    } else {
+      try {
+        await this.executeClose(parsed.data);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        errorPatch = this.buildErrorPatch('close_saved_properties', message, parsed.data.callId);
+      }
+    }
+    if (errorPatch) {
+      this.updateDisposition(errorPatch);
+    }
+  }
+
+  protected override async onSync(signal: Signal): Promise<void> {
+    const parsed = sidePanelSyncPayloadSchema.safeParse(signal?.value ?? {});
+    if (parsed.success) {
+      await this.executeSync(parsed.data);
+    }
+  }
+
+  protected override async onRate(signal: Signal): Promise<void> {
+    const parsed = sidePanelRatePayloadSchema.safeParse(signal?.value ?? {});
+    if (!parsed.success) {
+      const errorPatch = this.buildErrorPatch('side-panel.rate', parsed.error.message);
+      this.updateDisposition(errorPatch);
+    } else {
+      await this.executeRate(parsed.data);
+    }
+  }
+
+  protected override async onRemove(signal: Signal): Promise<void> {
+    const parsed = sidePanelRemovePayloadSchema.safeParse(signal?.value ?? {});
+    if (!parsed.success) {
+      const errorPatch = this.buildErrorPatch('side-panel.remove', parsed.error.message);
+      this.updateDisposition(errorPatch);
+    } else {
+      await this.executeRemove(parsed.data);
+    }
+  }
+
+  private handleCommunicationChanged(signal: Signal): void {
+    this.onSidePanelCall(signal);
+    this.onUserDataResult(signal);
+    this.onUserDataSnapshot(signal);
+  }
+
+  private detachListeners(): void {
+    const existing = sidePanelListeners.get(this);
+    if (existing && typeof chrome !== 'undefined') {
+      chrome.tabs?.onUpdated?.removeListener(existing.onUpdated);
+      chrome.tabs?.onActivated?.removeListener(existing.onActivated);
+      chrome.runtime?.onMessage?.removeListener(existing.onMessage);
+      sidePanelListeners.delete(this);
+    }
   }
 
   private async openNativeSidePanel(explicitWindowId?: number): Promise<boolean> {
@@ -338,11 +420,16 @@ export class EngineSidePanel extends SidePanel {
 
     try {
       const stored = await chrome.storage.local.get([
+        SIDE_PANEL_USER_PROPERTIES_KEY,
         SIDE_PANEL_USER_PROPERTIES_INDEX_KEY,
         SIDE_PANEL_USER_REQUIREMENTS_KEY,
       ]);
-      if (Array.isArray(stored[SIDE_PANEL_USER_PROPERTIES_INDEX_KEY])) {
-        rawProperties = stored[SIDE_PANEL_USER_PROPERTIES_INDEX_KEY] as RawStoredPropertyRecord[];
+      const hasCanonicalProperties = stored[SIDE_PANEL_USER_PROPERTIES_KEY] !== undefined;
+      if (hasCanonicalProperties) {
+        rawProperties = normalizeStoredProperties(stored[SIDE_PANEL_USER_PROPERTIES_KEY]);
+      } else if (stored[SIDE_PANEL_USER_PROPERTIES_INDEX_KEY] !== undefined) {
+        rawProperties = normalizeStoredProperties(stored[SIDE_PANEL_USER_PROPERTIES_INDEX_KEY]);
+        detailsById = await this.readStoredPropertyDetailsMap(rawProperties);
       }
       if (
         stored[SIDE_PANEL_USER_REQUIREMENTS_KEY] &&
@@ -350,7 +437,6 @@ export class EngineSidePanel extends SidePanel {
       ) {
         requirements = stored[SIDE_PANEL_USER_REQUIREMENTS_KEY] as RawStoredRequirements;
       }
-      detailsById = await this.readStoredPropertyDetailsMap(rawProperties);
     } catch (err) {
     }
 
@@ -497,12 +583,28 @@ export class EngineSidePanel extends SidePanel {
     }
   }
 
+  private buildClearedPendingSlotsPatch(): Partial<SidePanelBody> {
+    return {
+      pendingOpened: null,
+      pendingClosed: null,
+      pendingSynced: null,
+      pendingRated: null,
+      pendingRemoved: null,
+      pendingResult: null,
+      pendingError: null,
+      pendingStorePublish: null,
+      pendingCallDispatch: null,
+      pendingToolsPublish: null,
+    };
+  }
+
   private buildUnifiedResultPatch(
-    action: SidePanelToolName,
+    action: SidePanelCallName,
     ok: boolean,
     data: Record<string, unknown>,
     callId?: string,
   ): Partial<SidePanelBody> {
+    const now = Date.now();
     const summary = summarizeSidePanelResultPayload(action, data);
     const resultPayload: SidePanelResult = {
       ...(callId ? { callId } : {}),
@@ -510,20 +612,19 @@ export class EngineSidePanel extends SidePanel {
       ok,
       data,
       summary,
-      timestamp: Date.now(),
+      timestamp: now,
     };
     return {
       lastAction: action,
       ...(callId ? { lastCallId: callId } : {}),
       pendingResult: resultPayload,
-      resultEventId: (this.body?.resultEventId ?? 0) + 1,
       ...(callId
         ? {
             pendingStorePublish: {
               event: SIDE_PANEL_STORAGE_EVENTS.RESULT,
               value: resultPayload as unknown as Record<string, unknown>,
+              timestamp: now,
             },
-            storePublishEventId: (this.body?.storePublishEventId ?? 0) + 1,
           }
         : {}),
     };
@@ -534,25 +635,27 @@ export class EngineSidePanel extends SidePanel {
     message: string,
     callId?: string,
   ): Partial<SidePanelBody> {
+    const now = Date.now();
     const errPayload: SidePanelError = {
       ...(callId ? { callId } : {}),
       action,
       operation: action,
       message,
-      timestamp: Date.now(),
+      timestamp: now,
     };
+    const cleared = this.buildClearedPendingSlotsPatch();
     return {
+      ...cleared,
       lastAction: action,
       ...(callId ? { lastCallId: callId } : {}),
       pendingError: errPayload,
-      errorEventId: (this.body?.errorEventId ?? 0) + 1,
       ...(callId
         ? {
             pendingStorePublish: {
               event: SIDE_PANEL_STORAGE_EVENTS.ERROR,
               value: errPayload as unknown as Record<string, unknown>,
+              timestamp: now,
             },
-            storePublishEventId: (this.body?.storePublishEventId ?? 0) + 1,
           }
         : {}),
     };
@@ -628,20 +731,23 @@ export class EngineSidePanel extends SidePanel {
       timestamp: now,
     };
 
+    const cleared = this.buildClearedPendingSlotsPatch();
+    const openResultData = this.buildOpenResultData(items, highlighted, mode);
+    const resultPatch = this.buildUnifiedResultPatch(
+      'open_saved_properties',
+      true,
+      openResultData,
+      input.callId,
+    );
     this.updateDisposition({
+      ...cleared,
       isOpen: true,
       language: lang,
       highlightedPropertyId: highlighted,
       items,
       requirements,
       pendingOpened: openedResult,
-      openedEventId: (this.body?.openedEventId ?? 0) + 1,
-      ...this.buildUnifiedResultPatch(
-        'open_saved_properties',
-        true,
-        this.buildOpenResultData(items, highlighted, mode),
-        input.callId,
-      ),
+      ...resultPatch,
     });
   }
 
@@ -672,21 +778,24 @@ export class EngineSidePanel extends SidePanel {
       timestamp: Date.now(),
     };
 
+    const cleared = this.buildClearedPendingSlotsPatch();
+    const resultPatch = this.buildUnifiedResultPatch(
+      'close_saved_properties',
+      true,
+      { isOpen: false, reason: input.reason ?? 'closed' },
+      input.callId,
+    );
     this.updateDisposition({
+      ...cleared,
       isOpen: false,
       highlightedPropertyId: null,
       pendingClosed: closedResult,
-      closedEventId: (this.body?.closedEventId ?? 0) + 1,
-      ...this.buildUnifiedResultPatch(
-        'close_saved_properties',
-        true,
-        { isOpen: false, reason: input.reason ?? 'closed' },
-        input.callId,
-      ),
+      ...resultPatch,
     });
   }
 
   private async executeRate(input: {
+    callId?: string;
     propertyId: string;
     rating: number | null;
   }): Promise<void> {
@@ -707,7 +816,22 @@ export class EngineSidePanel extends SidePanel {
     await this.persistState(state);
     await this.refreshOpenDrawerIfNeeded(Boolean(this.body?.isOpen), items, requirements, highlighted, lang);
 
+    const cleared = this.buildClearedPendingSlotsPatch();
+    const resultPatch = input.callId
+      ? this.buildUnifiedResultPatch(
+          SIDE_PANEL_INTERNAL_CALL_NAMES.RATE,
+          true,
+          {
+            propertyId: input.propertyId,
+            rating: input.rating,
+            ...(updatedItem ? { effectiveRating: updatedItem.effectiveRating } : {}),
+            count: items.length,
+          },
+          input.callId,
+        )
+      : {};
     this.updateDisposition({
+      ...cleared,
       items,
       requirements,
       pendingRated: {
@@ -716,28 +840,105 @@ export class EngineSidePanel extends SidePanel {
         ...(updatedItem ? { effectiveRating: updatedItem.effectiveRating } : {}),
         timestamp: Date.now(),
       },
-      ratedEventId: (this.body?.ratedEventId ?? 0) + 1,
+      ...resultPatch,
     });
+  }
+
+  private applyRatingToPropertyRecord(
+    record: RawStoredPropertyRecord,
+    rating: number | null,
+  ): RawStoredPropertyRecord {
+    const updated = { ...record, updatedAt: Date.now() };
+    if (rating === null) {
+      delete updated.rating;
+    } else {
+      updated.rating = rating;
+    }
+    return updated;
+  }
+
+  private updatePropertyListRating(
+    list: RawStoredPropertyRecord[],
+    propertyId: string,
+    rating: number | null,
+  ): RawStoredPropertyRecord[] {
+    return list.map((prop) =>
+      prop.id === propertyId ? this.applyRatingToPropertyRecord(prop, rating) : prop,
+    );
+  }
+
+  private applyRatingToPropertyMap(
+    obj: Record<string, unknown>,
+    propertyId: string,
+    rating: number | null,
+  ): Record<string, unknown> {
+    const existing = obj[propertyId] as RawStoredPropertyRecord | undefined;
+    const nextMap: Record<string, unknown> = { ...obj };
+    if (existing && typeof existing === 'object') {
+      nextMap[propertyId] = this.applyRatingToPropertyRecord(existing, rating);
+    }
+    return nextMap;
+  }
+
+  private applyRatingToObjectContainer(
+    obj: Record<string, unknown>,
+    propertyId: string,
+    rating: number | null,
+  ): Record<string, unknown> {
+    let result: Record<string, unknown>;
+    if (Array.isArray(obj.items)) {
+      const updatedItems = this.updatePropertyListRating(
+        obj.items as RawStoredPropertyRecord[],
+        propertyId,
+        rating,
+      );
+      result = { ...obj, items: updatedItems };
+    } else {
+      result = this.applyRatingToPropertyMap(obj, propertyId, rating);
+    }
+    return result;
+  }
+
+  private applyRatingToPropertiesContainer(
+    canonicalRaw: unknown,
+    legacyRaw: unknown,
+    propertyId: string,
+    rating: number | null,
+  ): unknown {
+    let nextValue: unknown;
+    if (Array.isArray(canonicalRaw)) {
+      nextValue = this.updatePropertyListRating(
+        canonicalRaw as RawStoredPropertyRecord[],
+        propertyId,
+        rating,
+      );
+    } else if (canonicalRaw && typeof canonicalRaw === 'object') {
+      nextValue = this.applyRatingToObjectContainer(
+        canonicalRaw as Record<string, unknown>,
+        propertyId,
+        rating,
+      );
+    } else {
+      const migratedList = normalizeStoredProperties(legacyRaw);
+      nextValue = this.updatePropertyListRating(migratedList, propertyId, rating);
+    }
+    return nextValue;
   }
 
   private async persistPropertyRating(propertyId: string, rating: number | null): Promise<void> {
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
       try {
-        const stored = await chrome.storage.local.get(SIDE_PANEL_USER_PROPERTIES_INDEX_KEY);
-        const list = Array.isArray(stored[SIDE_PANEL_USER_PROPERTIES_INDEX_KEY])
-          ? (stored[SIDE_PANEL_USER_PROPERTIES_INDEX_KEY] as RawStoredPropertyRecord[])
-          : [];
-        const updatedList = list.map((prop) => {
-          if (prop.id !== propertyId) return prop;
-          const next = { ...prop, updatedAt: Date.now() };
-          if (rating === null) {
-            delete next.rating;
-          } else {
-            next.rating = rating;
-          }
-          return next;
-        });
-        await chrome.storage.local.set({ [SIDE_PANEL_USER_PROPERTIES_INDEX_KEY]: updatedList });
+        const stored = await chrome.storage.local.get([
+          SIDE_PANEL_USER_PROPERTIES_KEY,
+          SIDE_PANEL_USER_PROPERTIES_INDEX_KEY,
+        ]);
+        const updated = this.applyRatingToPropertiesContainer(
+          stored[SIDE_PANEL_USER_PROPERTIES_KEY],
+          stored[SIDE_PANEL_USER_PROPERTIES_INDEX_KEY],
+          propertyId,
+          rating,
+        );
+        await chrome.storage.local.set({ [SIDE_PANEL_USER_PROPERTIES_KEY]: updated });
       } catch (err) {
       }
     }
@@ -757,7 +958,7 @@ export class EngineSidePanel extends SidePanel {
     }
   }
 
-  private async executeRemove(input: { propertyId: string }): Promise<void> {
+  private async executeRemove(input: { callId?: string; propertyId: string }): Promise<void> {
     const lang = this.body?.language || SIDE_PANEL_DEFAULT_LANGUAGE;
     await this.deletePropertyFromStorage(input.propertyId);
 
@@ -777,7 +978,17 @@ export class EngineSidePanel extends SidePanel {
     await this.persistState(state);
     await this.refreshOpenDrawerIfNeeded(Boolean(this.body?.isOpen), items, requirements, highlighted, lang);
 
+    const cleared = this.buildClearedPendingSlotsPatch();
+    const resultPatch = input.callId
+      ? this.buildUnifiedResultPatch(
+          SIDE_PANEL_INTERNAL_CALL_NAMES.REMOVE,
+          true,
+          { propertyId: input.propertyId, remainingCount: items.length },
+          input.callId,
+        )
+      : {};
     this.updateDisposition({
+      ...cleared,
       items,
       requirements,
       highlightedPropertyId: highlighted,
@@ -786,41 +997,68 @@ export class EngineSidePanel extends SidePanel {
         remainingCount: items.length,
         timestamp: Date.now(),
       },
-      removedEventId: (this.body?.removedEventId ?? 0) + 1,
+      ...resultPatch,
     });
+  }
+
+  private removePropertyFromObjectContainer(
+    obj: Record<string, unknown>,
+    propertyId: string,
+  ): Record<string, unknown> {
+    let result: Record<string, unknown>;
+    if (Array.isArray(obj.items)) {
+      const filteredItems = (obj.items as RawStoredPropertyRecord[]).filter(
+        (prop) => prop.id !== propertyId,
+      );
+      result = { ...obj, items: filteredItems };
+    } else {
+      const nextMap: Record<string, unknown> = { ...obj };
+      delete nextMap[propertyId];
+      result = nextMap;
+    }
+    return result;
+  }
+
+  private removePropertyFromContainer(
+    canonicalRaw: unknown,
+    legacyRaw: unknown,
+    propertyId: string,
+  ): unknown {
+    let nextValue: unknown;
+    if (Array.isArray(canonicalRaw)) {
+      nextValue = (canonicalRaw as RawStoredPropertyRecord[]).filter((prop) => prop.id !== propertyId);
+    } else if (canonicalRaw && typeof canonicalRaw === 'object') {
+      nextValue = this.removePropertyFromObjectContainer(
+        canonicalRaw as Record<string, unknown>,
+        propertyId,
+      );
+    } else {
+      const migratedList = normalizeStoredProperties(legacyRaw);
+      nextValue = migratedList.filter((prop) => prop.id !== propertyId);
+    }
+    return nextValue;
   }
 
   private async deletePropertyFromStorage(propertyId: string): Promise<void> {
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
       try {
-        const stored = await chrome.storage.local.get(SIDE_PANEL_USER_PROPERTIES_INDEX_KEY);
-        const list = Array.isArray(stored[SIDE_PANEL_USER_PROPERTIES_INDEX_KEY])
-          ? (stored[SIDE_PANEL_USER_PROPERTIES_INDEX_KEY] as RawStoredPropertyRecord[])
-          : [];
-        const filtered = list.filter((prop) => prop.id !== propertyId);
-        await chrome.storage.local.set({ [SIDE_PANEL_USER_PROPERTIES_INDEX_KEY]: filtered });
-        await chrome.storage.local.remove(`${SIDE_PANEL_USER_PROPERTY_DETAIL_PREFIX}${propertyId}`);
+        const stored = await chrome.storage.local.get([
+          SIDE_PANEL_USER_PROPERTIES_KEY,
+          SIDE_PANEL_USER_PROPERTIES_INDEX_KEY,
+        ]);
+        const updated = this.removePropertyFromContainer(
+          stored[SIDE_PANEL_USER_PROPERTIES_KEY],
+          stored[SIDE_PANEL_USER_PROPERTIES_INDEX_KEY],
+          propertyId,
+        );
+        await chrome.storage.local.set({ [SIDE_PANEL_USER_PROPERTIES_KEY]: updated });
       } catch (err) {
       }
     }
   }
 
-  private handleCommunicationChanged(signal: Signal): void {
-    this.onSidePanelCall(signal);
-    this.onUserDataResult(signal);
-    this.onUserDataSnapshot(signal);
-  }
-
-  @onStorageChanged(SIDE_PANEL_STORAGE_EVENTS.CALL)
-  private onSidePanelCall(signal: Signal): void {
-    const parsed = parseSidePanelCall(signal?.value);
-    if (parsed) {
-      this.dispatchParsedSidePanelCall(parsed);
-    }
-  }
-
   private dispatchParsedSidePanelCall(parsed: NonNullable<ReturnType<typeof parseSidePanelCall>>): void {
-    const mappedSignal = SIDE_PANEL_TOOL_TO_SIGNAL[parsed.name];
+    const mappedSignal = SIDE_PANEL_CALL_TO_SIGNAL[parsed.name];
     const now = Date.now();
     const dedupe = getSidePanelDedupe(this);
     const callKey = parsed.callId || `${parsed.name}:${JSON.stringify(parsed.args ?? {})}`;
@@ -876,6 +1114,8 @@ export class EngineSidePanel extends SidePanel {
       ...(parsed.tabId ? { tabId: parsed.tabId } : {}),
       ...parsed.args,
     };
+    const cleared = this.buildClearedPendingSlotsPatch();
+    let patch: Partial<SidePanelBody>;
 
     if (mappedSignal === SignalType.OPEN && this.shouldConvertOpenCallToSync(parsed, now, dedupe)) {
       const requestedHighlight =
@@ -887,7 +1127,8 @@ export class EngineSidePanel extends SidePanel {
         this.body?.highlightedPropertyId ||
         dedupe.lastOpenedPropertyId ||
         undefined;
-      this.updateDisposition({
+      patch = {
+        ...cleared,
         pendingCallDispatch: {
           signal: SignalType.SYNC,
           payload: {
@@ -895,35 +1136,84 @@ export class EngineSidePanel extends SidePanel {
             ...(resolvedHighlight ? { highlightPropertyId: resolvedHighlight } : {}),
             openIfSaved: true,
           },
+          timestamp: now,
         },
-        callDispatchEventId: (this.body?.callDispatchEventId ?? 0) + 1,
-      });
+      };
     } else {
       this.recordOpenDispatchIfNeeded(mappedSignal, parsed.args, now, dedupe);
-      this.updateDisposition({
+      patch = {
+        ...cleared,
         pendingCallDispatch: {
           signal: mappedSignal,
           payload: basePayload,
+          timestamp: now,
         },
-        callDispatchEventId: (this.body?.callDispatchEventId ?? 0) + 1,
-      });
+      };
     }
+    this.updateDisposition(patch);
   }
 
-  @onStorageChanged(SIDE_PANEL_STORAGE_EVENTS.USER_DATA_RESULT)
-  private onUserDataResult(signal: Signal): void {
-    const value = signal?.value as
+  private resolveMatchedUserDataPropertyEvent(
+    op: string,
+    propertyId: string,
+    callId: string,
+    timestamp: number | undefined,
+  ): {
+    kind: 'saved' | 'changed';
+    callId: string;
+    propertyId: string;
+    timestamp?: number;
+  } | null {
+    let resolved: {
+      kind: 'saved' | 'changed';
+      callId: string;
+      propertyId: string;
+      timestamp?: number;
+    } | null = null;
+    if (op === 'save_user_data' && propertyId) {
+      resolved = { kind: 'saved', callId, propertyId, timestamp };
+    } else if ((op === 'save_user_data' || op === 'delete_user_data') && this.body?.isOpen) {
+      resolved = { kind: 'changed', callId, propertyId, timestamp };
+    }
+    return resolved;
+  }
+
+  private resolveUserDataPropertyEvent(raw: unknown): {
+    kind: 'saved' | 'changed';
+    callId: string;
+    propertyId: string;
+    timestamp?: number;
+  } | null {
+    const value = raw as
       | {
           callId?: string;
+          tool?: string;
           operation?: string;
+          action?: string;
+          collection?: string;
+          id?: string;
+          ok?: boolean;
           timestamp?: number;
-          data?: { property?: { id?: string } };
+          data?: {
+            collection?: string;
+            id?: string;
+            item?: { id?: string };
+            record?: { id?: string };
+          };
         }
       | undefined;
-    const savedPropertyId = value?.data?.property?.id;
-    if (value?.operation === 'save_property' && typeof savedPropertyId === 'string' && savedPropertyId) {
-      this.dispatchAutoOpenSavedProperty(value.callId ?? '', savedPropertyId, value.timestamp);
-    }
+    const op = value?.tool ?? value?.operation ?? value?.action ?? '';
+    const collection = value?.collection ?? value?.data?.collection ?? '';
+    const rawId =
+      value?.id ??
+      value?.data?.id ??
+      value?.data?.item?.id ??
+      value?.data?.record?.id ??
+      '';
+    const propertyId = typeof rawId === 'string' ? rawId : '';
+    return value?.ok !== false && collection === 'properties'
+      ? this.resolveMatchedUserDataPropertyEvent(op, propertyId, value?.callId ?? '', value?.timestamp)
+      : null;
   }
 
   private resolveAutoOpenAction(
@@ -960,31 +1250,36 @@ export class EngineSidePanel extends SidePanel {
   ): void {
     dedupe.lastOpenedPropertyId = savedPropertyId;
     dedupe.lastOpenedAt = now;
+    const cleared = this.buildClearedPendingSlotsPatch();
+    let patch: Partial<SidePanelBody>;
 
     if (action === 'open') {
       dedupe.lastOpenDispatchedAt = now;
-      this.updateDisposition({
+      patch = {
+        ...cleared,
         pendingCallDispatch: {
           signal: SignalType.OPEN,
           payload: {
             highlightPropertyId: savedPropertyId,
             reason: 'property-saved',
           },
+          timestamp: now,
         },
-        callDispatchEventId: (this.body?.callDispatchEventId ?? 0) + 1,
-      });
+      };
     } else {
-      this.updateDisposition({
+      patch = {
+        ...cleared,
         pendingCallDispatch: {
           signal: SignalType.SYNC,
           payload: {
             highlightPropertyId: savedPropertyId,
             openIfSaved: true,
           },
+          timestamp: now,
         },
-        callDispatchEventId: (this.body?.callDispatchEventId ?? 0) + 1,
-      });
+      };
     }
+    this.updateDisposition(patch);
   }
 
   private dispatchAutoOpenSavedProperty(
@@ -1004,10 +1299,26 @@ export class EngineSidePanel extends SidePanel {
     }
   }
 
-  @onStorageChanged(SIDE_PANEL_STORAGE_EVENTS.USER_DATA_SNAPSHOT)
-  private onUserDataSnapshot(signal: Signal): void {
-    if (this.body?.isOpen) {
-      this.dispatchSyncOnSnapshot(signal);
+  private dispatchSyncOnPropertiesChange(callId: string, timestamp: number | undefined): void {
+    const now = Date.now();
+    const dedupe = getSidePanelDedupe(this);
+    const resultKey = `${callId}:properties:${timestamp ?? ''}`;
+    const isDuplicate =
+      dedupe.lastResultKey === resultKey && now - dedupe.lastResultAt < SIDE_PANEL_CALL_DEDUPE_MS;
+    const justDispatchedOpen =
+      now - dedupe.lastOpenDispatchedAt < SIDE_PANEL_POST_OPEN_SYNC_COOLDOWN_MS;
+    if (!isDuplicate && !justDispatchedOpen) {
+      dedupe.lastResultKey = resultKey;
+      dedupe.lastResultAt = now;
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({
+        ...cleared,
+        pendingCallDispatch: {
+          signal: SignalType.SYNC,
+          payload: {},
+          timestamp: now,
+        },
+      });
     }
   }
 
@@ -1025,51 +1336,15 @@ export class EngineSidePanel extends SidePanel {
     if (!isDuplicate && !justDispatchedOpen) {
       dedupe.lastSnapshotKey = snapKey;
       dedupe.lastSnapshotAt = now;
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         pendingCallDispatch: {
           signal: SignalType.SYNC,
           payload: {},
+          timestamp: now,
         },
-        callDispatchEventId: (this.body?.callDispatchEventId ?? 0) + 1,
       });
-    }
-  }
-
-  protected override async onOpen(signal: Signal): Promise<void> {
-    const parsed = sidePanelOpenPayloadSchema.safeParse(signal?.value ?? {});
-    if (!parsed.success) {
-      this.updateDisposition(this.buildErrorPatch('open_saved_properties', parsed.error.message));
-    } else {
-      try {
-        await this.executeOpen(parsed.data);
-      } catch (err) {
-        this.updateDisposition(
-          this.buildErrorPatch(
-            'open_saved_properties',
-            err instanceof Error ? err.message : String(err),
-            parsed.data.callId,
-          ),
-        );
-      }
-    }
-  }
-
-  protected override async onClose(signal: Signal): Promise<void> {
-    const parsed = sidePanelClosePayloadSchema.safeParse(signal?.value ?? {});
-    if (!parsed.success) {
-      this.updateDisposition(this.buildErrorPatch('close_saved_properties', parsed.error.message));
-    } else {
-      try {
-        await this.executeClose(parsed.data);
-      } catch (err) {
-        this.updateDisposition(
-          this.buildErrorPatch(
-            'close_saved_properties',
-            err instanceof Error ? err.message : String(err),
-            parsed.data.callId,
-          ),
-        );
-      }
     }
   }
 
@@ -1104,16 +1379,14 @@ export class EngineSidePanel extends SidePanel {
       dedupe.lastOpenedAt = now;
     }
 
+    const openResultData = this.buildOpenResultData(items, highlighted, 'docked');
     const resultPatch = input.callId
-      ? this.buildUnifiedResultPatch(
-          'open_saved_properties',
-          true,
-          this.buildOpenResultData(items, highlighted, 'docked'),
-          input.callId,
-        )
+      ? this.buildUnifiedResultPatch('open_saved_properties', true, openResultData, input.callId)
       : {};
 
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       isOpen: shouldOpen,
       language: lang,
       highlightedPropertyId: highlighted,
@@ -1125,109 +1398,90 @@ export class EngineSidePanel extends SidePanel {
         highlightedPropertyId: highlighted,
         timestamp: now,
       },
-      syncedEventId: (this.body?.syncedEventId ?? 0) + 1,
       ...resultPatch,
     });
   }
 
-  protected override async onSync(signal: Signal): Promise<void> {
-    const parsed = sidePanelSyncPayloadSchema.safeParse(signal?.value ?? {});
-    if (parsed.success) {
-      await this.executeSync(parsed.data);
+  @onStorageChanged(SIDE_PANEL_STORAGE_EVENTS.CALL)
+  private onSidePanelCall(signal: Signal): void {
+    const parsed = parseSidePanelCall(signal?.value);
+    if (parsed) {
+      this.dispatchParsedSidePanelCall(parsed);
     }
   }
 
-  protected override async onRate(signal: Signal): Promise<void> {
-    const parsed = sidePanelRatePayloadSchema.safeParse(signal?.value ?? {});
-    if (!parsed.success) {
-      this.updateDisposition(this.buildErrorPatch('side-panel.rate', parsed.error.message));
-    } else {
-      await this.executeRate(parsed.data);
+  @onStorageChanged(SIDE_PANEL_STORAGE_EVENTS.USER_DATA_RESULT)
+  private onUserDataResult(signal: Signal): void {
+    const event = this.resolveUserDataPropertyEvent(signal?.value);
+    if (event?.kind === 'saved') {
+      this.dispatchAutoOpenSavedProperty(event.callId, event.propertyId, event.timestamp);
+    } else if (event?.kind === 'changed') {
+      this.dispatchSyncOnPropertiesChange(event.callId, event.timestamp);
     }
   }
 
-  protected override async onRemove(signal: Signal): Promise<void> {
-    const parsed = sidePanelRemovePayloadSchema.safeParse(signal?.value ?? {});
-    if (!parsed.success) {
-      this.updateDisposition(this.buildErrorPatch('side-panel.remove', parsed.error.message));
-    } else {
-      await this.executeRemove(parsed.data);
+  @onStorageChanged(SIDE_PANEL_STORAGE_EVENTS.USER_DATA_SNAPSHOT)
+  private onUserDataSnapshot(signal: Signal): void {
+    if (this.body?.isOpen) {
+      this.dispatchSyncOnSnapshot(signal);
     }
   }
 
-  @onDispositionChanged<number>('callDispatchEventId')
-  private onCallDispatchEventIdChanged(eventId?: number): void {
-    const pending = this.body?.pendingCallDispatch;
-    if (eventId && pending) {
-      this.pulse(pending.signal, pending.payload);
-    }
+  @onDispositionPresent<SidePanelCallDispatch>('pendingCallDispatch')
+  private onPendingCallDispatchPresent(payload: SidePanelCallDispatch): void {
+    this.pulse(payload.signal, payload.payload);
   }
 
-  @onDispositionChanged<number>('openedEventId')
-  private onOpenedEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.pendingOpened) {
-      this.pulse(SignalType.OPENED, this.body.pendingOpened);
-    }
+  @onDispositionPresent<SidePanelOpenedResult>('pendingOpened')
+  private onPendingOpenedPresent(payload: SidePanelOpenedResult): void {
+    this.pulse(SignalType.OPENED, payload);
   }
 
-  @onDispositionChanged<number>('closedEventId')
-  private onClosedEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.pendingClosed) {
-      this.pulse(SignalType.CLOSED, this.body.pendingClosed);
-    }
+  @onDispositionPresent<SidePanelClosedResult>('pendingClosed')
+  private onPendingClosedPresent(payload: SidePanelClosedResult): void {
+    this.pulse(SignalType.CLOSED, payload);
   }
 
-  @onDispositionChanged<number>('syncedEventId')
-  private onSyncedEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.pendingSynced) {
-      this.pulse(SignalType.SYNCED, this.body.pendingSynced);
-    }
+  @onDispositionPresent<SidePanelSyncedResult>('pendingSynced')
+  private onPendingSyncedPresent(payload: SidePanelSyncedResult): void {
+    this.pulse(SignalType.SYNCED, payload);
   }
 
-  @onDispositionChanged<number>('ratedEventId')
-  private onRatedEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.pendingRated) {
-      this.pulse(SignalType.RATED, this.body.pendingRated);
-    }
+  @onDispositionPresent<SidePanelRatedResult>('pendingRated')
+  private onPendingRatedPresent(payload: SidePanelRatedResult): void {
+    this.pulse(SignalType.RATED, payload);
   }
 
-  @onDispositionChanged<number>('removedEventId')
-  private onRemovedEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.pendingRemoved) {
-      this.pulse(SignalType.REMOVED, this.body.pendingRemoved);
-    }
+  @onDispositionPresent<SidePanelRemovedResult>('pendingRemoved')
+  private onPendingRemovedPresent(payload: SidePanelRemovedResult): void {
+    this.pulse(SignalType.REMOVED, payload);
   }
 
-  @onDispositionChanged<number>('resultEventId')
-  private onResultEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.pendingResult) {
-      this.pulse(SignalType.RESULT, this.body.pendingResult);
-    }
+  @onDispositionPresent<SidePanelResult>('pendingResult')
+  private onPendingResultPresent(payload: SidePanelResult): void {
+    this.pulse(SignalType.RESULT, payload);
   }
 
-  @onDispositionChanged<number>('errorEventId')
-  private onErrorEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.pendingError) {
-      this.pulse(SignalType.ERROR, this.body.pendingError);
-    }
+  @onDispositionPresent<SidePanelError>('pendingError')
+  private onPendingErrorPresent(payload: SidePanelError): void {
+    this.pulse(SignalType.ERROR, payload);
   }
 
-  @onDispositionChanged<number>('storePublishEventId')
-  private onStorePublishEventIdChanged(eventId?: number): void {
-    const cmd = this.body?.pendingStorePublish;
-    if (eventId && cmd) {
-      this.pulse(CommunicationSignalType.SET, cmd);
-    }
+  @onDispositionPresent<SidePanelStorePublish>('pendingStorePublish')
+  private onPendingStorePublishPresent(payload: SidePanelStorePublish): void {
+    this.pulse(CommunicationSignalType.SET, {
+      event: payload.event,
+      value: payload.value,
+    });
   }
 
-  @onDispositionChanged<number>('toolsPublishEventId')
-  private onToolsPublishEventIdChanged(eventId?: number): void {
-    if (eventId) {
-      this.pulse(CommunicationSignalType.SET, {
-        event: SIDE_PANEL_STORAGE_EVENTS.TOOLS,
-        value: buildSidePanelToolsCatalog(),
-      });
-    }
+  @onDispositionPresent<SidePanelToolsPublish>('pendingToolsPublish')
+  private onPendingToolsPublishPresent(_payload: SidePanelToolsPublish): void {
+    const catalog = buildSidePanelToolsCatalog(this.body?.language);
+    this.pulse(CommunicationSignalType.SET, {
+      event: SIDE_PANEL_STORAGE_EVENTS.TOOLS,
+      value: catalog,
+    });
   }
 }
 

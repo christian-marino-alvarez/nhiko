@@ -5,7 +5,7 @@
 - **Package**: `@nhiko/capability-runtime`
 - **Source Files**: `src/base.mts`, `src/schema.mts`, `src/types.mts`, `src/constants.mts`, `src/engine/index.mts`
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`
-- **Invariants**: Listeners nativos (`action.onClicked`, `runtime.onInstalled`, `runtime.onUpdateAvailable`, `runtime.onMessageExternal`), `pendingUpdateVersion` y flag `listening` encapsulados en `WeakMap<EngineRuntime, EngineRuntimeState>` (cero campos de instancia), Single Return y `1 Handler = 1 Pulso`.
+- **Invariants**: Listeners nativos (`action.onClicked`, `runtime.onInstalled`, `runtime.onStartup`, `runtime.onUpdateAvailable`, `runtime.onMessageExternal`), `pendingUpdateVersion` y flag `listening` encapsulados en `WeakMap<EngineRuntime, EngineRuntimeState>` (cero campos de instancia), Single Return y `1 Handler = 1 Pulso`.
 - **AIM**: Monitor and dispatch extension lifecycle events, external update checks (`requestUpdateCheck()` + `reload()`), action clicks, and page navigation
 
 ## Signal Contract (`SignalType`)
@@ -40,7 +40,7 @@
 | :--- | :--- | :--- | :--- |
 | `SignalType.ICON_CLICKED` | `DataType.CLICK` | `clickSchema` | Emitted when the user clicks the extension action icon |
 | `SignalType.INSTALLED` | `DataType.INSTALL` | `installSchema` | Emitted upon extension initial installation |
-| `SignalType.UPDATED` | `DataType.INSTALL` | `installSchema` | Emitted upon extension version update |
+| `SignalType.UPDATED` | `DataType.INSTALL` | `installSchema` | Emitted upon extension version update or cold browser startup (`onStartup` → `{ reason: 'startup' }`) |
 | `SignalType.PAGE_OPENED` | `DataType.PAGE_OPENED` | `pageOpenedSchema` | Confirmation that requested extension page opened |
 | `SignalType.OFFSCREEN_READY` | `DataType.OFFSCREEN_READY` | `offscreenReadySchema` | Emitted when offscreen document is ready/verified |
 | `SignalType.UPDATE_AVAILABLE` | `DataType.UPDATE_AVAILABLE` | `updateAvailableSchema` | Emitted when Chrome detects a staged extension update (`onUpdateAvailable`) |
@@ -57,7 +57,7 @@ Authorized exact origins (`https://(www.|beta.)?nhiko.{com,app,uk}` via `externa
 
 ## Schemas
 - `clickSchema`: `{ tabId?: number, windowId?: number }`
-- `installSchema`: `{ reason: string, previousVersion?: string }`
+- `installSchema`: `{ reason: 'install' | 'update' | 'startup', previousVersion?: string }`
 - `openPageSchema`: `{ path: string }`
 - `pageOpenedSchema`: `{ path: string, tabId?: number }`
 - `ensureOffscreenSchema`: `{ path?: string, reasons?: string[], justification?: string }`

@@ -5,7 +5,7 @@ export const clickSchema = z.object({
   windowId: z.number().optional(),
 });
 export const installSchema = z.object({
-  reason: z.string(),
+  reason: z.enum(['install', 'update', 'startup']),
   previousVersion: z.string().optional(),
 });
 export const openPageSchema = z.object({ path: z.string().min(1) });

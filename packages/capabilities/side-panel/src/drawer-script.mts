@@ -25,7 +25,7 @@ export function renderDockedSidePanelScript(args: DockedSidePanelScriptArgs): {
   const formatPrice = (item: SidePanelPropertyItem): string => {
     let label = args.labels.noPrice;
     if (typeof item.price === 'number' && item.price > 0) {
-      label = `${Math.round(item.price).toLocaleString('es-ES')} €`;
+      label = `${Math.round(item.price).toLocaleString(args.labels.numberLocale)} €`;
     } else if (item.rawPriceText && item.rawPriceText.trim()) {
       label = item.rawPriceText.trim();
     }
@@ -100,9 +100,9 @@ export function renderDockedSidePanelScript(args: DockedSidePanelScriptArgs): {
             if (typeof item.areaM2 === 'number') {
               specs.push(`${item.areaM2} m²`);
             }
-            if (item.hasTerrace) specs.push('Terraza');
-            if (item.hasGarage) specs.push('Garaje');
-            if (item.hasElevator) specs.push('Ascensor');
+            if (item.hasTerrace) specs.push(args.labels.terraceFeature);
+            if (item.hasGarage) specs.push(args.labels.garageFeature);
+            if (item.hasElevator) specs.push(args.labels.elevatorFeature);
 
             const starsHtml = [1, 2, 3, 4, 5]
               .map((star) => {
@@ -149,7 +149,7 @@ export function renderDockedSidePanelScript(args: DockedSidePanelScriptArgs): {
                   : ''
               }
               <div class="rating-row">
-                <div class="stars" role="group" aria-label="Rating">${starsHtml}</div>
+                <div class="stars" role="group" aria-label="${esc(args.labels.ratingAriaLabel)}">${starsHtml}</div>
                 <div class="score-group">
                   <span class="match-pill match-${scoreClass}">${item.matchScore}${esc(args.labels.matchSuffix)}</span>
                   <span class="mode-tag ${item.isManualRating ? 'manual' : 'auto'}">${esc(
@@ -575,27 +575,44 @@ export function renderDockedSidePanelScript(args: DockedSidePanelScriptArgs): {
     </aside>
   `;
 
-  shadow.addEventListener('click', (event: Event) => {
-    const target = event.target as HTMLElement | null;
-    const actionBtn = target?.closest<HTMLElement>('[data-action]');
-    if (!actionBtn) return;
-    const action = actionBtn.getAttribute('data-action');
-    const propertyId = actionBtn.getAttribute('data-id') ?? '';
+  const shadowBound = shadow as ShadowRoot & { __nhikoSidePanelClickBound?: boolean };
+  if (!shadowBound.__nhikoSidePanelClickBound) {
+    shadowBound.__nhikoSidePanelClickBound = true;
+    shadow.addEventListener('click', (event: Event) => {
+      const target = event.target as HTMLElement | null;
+      const actionBtn = target?.closest<HTMLElement>('[data-action]');
+      if (actionBtn) {
+        const action = actionBtn.getAttribute('data-action');
+        const propertyId = actionBtn.getAttribute('data-id') ?? '';
 
-    if (action === 'close') {
-      host?.remove();
-      sendAction({ action: 'close' });
-    } else if (action === 'rate' && propertyId) {
-      const rating = Number(actionBtn.getAttribute('data-rating') ?? '0');
-      if (rating >= 1 && rating <= 5) {
-        sendAction({ action: 'rate', propertyId, rating });
+        switch (action) {
+          case 'close':
+            host?.remove();
+            sendAction({ action: 'close' });
+            break;
+          case 'rate': {
+            const rating = Number(actionBtn.getAttribute('data-rating') ?? '0');
+            if (propertyId && rating >= 1 && rating <= 5) {
+              sendAction({ action: 'rate', propertyId, rating });
+            }
+            break;
+          }
+          case 'reset-rate':
+            if (propertyId) {
+              sendAction({ action: 'rate', propertyId, rating: null });
+            }
+            break;
+          case 'remove':
+            if (propertyId) {
+              sendAction({ action: 'remove', propertyId });
+            }
+            break;
+          default:
+            break;
+        }
       }
-    } else if (action === 'reset-rate' && propertyId) {
-      sendAction({ action: 'rate', propertyId, rating: null });
-    } else if (action === 'remove' && propertyId) {
-      sendAction({ action: 'remove', propertyId });
-    }
-  });
+    });
+  }
 
   return {
     rendered: true,

@@ -15,6 +15,7 @@ import type {
   toolDispatcherStepSchema,
   toolDispatcherStorageCallSchema,
   toolDispatcherToolsUpdatedSchema,
+  toolDispatcherUserDataEventSchema,
   toolDispatcherVisualCaptureFailedSchema,
   toolDispatcherVisualCapturedSchema,
   toolResultEnvelopeSchema,
@@ -48,6 +49,7 @@ export type ToolDispatcherConfirmationResponse = z.infer<
 >;
 export type ToolDispatcherFailed = z.infer<typeof toolDispatcherFailedSchema>;
 export type ToolDispatcherStorageCall = z.infer<typeof toolDispatcherStorageCallSchema>;
+export type ToolDispatcherUserDataEvent = z.infer<typeof toolDispatcherUserDataEventSchema>;
 export type { PageEvent } from '@nhiko/capability-interaction-page/types';
 export type ToolResultEnvelope = z.infer<typeof toolResultEnvelopeSchema>;
 export type ToolDispatcherBody = z.infer<typeof toolDispatcherBodySchema>;

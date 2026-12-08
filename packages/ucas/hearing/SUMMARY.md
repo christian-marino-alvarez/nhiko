@@ -20,3 +20,9 @@
 ### Outputs (Hacia Assistant y Capabilities)
 - **`hearing.stream`**: Emite `{ stream: ReadableStream<TranscriptDelta>, lang }` con `bargeIn: true` ante interrupción vocal.
 - **`hearing.started`**, **`hearing.stopped`**, **`hearing.error`**, **`silero-vad.prepare`** (precalentamiento temprano del worker ONNX).
+
+## Invariants
+- `PURE_HESITATION_FILLER_PATTERN` es 100 % agnóstico de idioma (solo vocalizaciones de duda no léxicas, cero palabras en español u otros idiomas per `LANGUAGE_AGNOSTIC_ABSTRACT_RULES`).
+- Constantes de temporización alineadas con `@nhiko/capability-semantic-turn`: `REVERB_TAIL_SETTLE_MS = 40`, `STT_WATCHDOG_SPEECH_MS = 3200`, `STT_WATCHDOG_MIN_UTTERANCE_MS = 750`, `HESITATION_FILLER_HOLD_MS = 1400`.
+- Emisión de `hearing.error` mediante `@onDispositionPresent('pendingError')` (`{ operation, message, timestamp }`, cero `errorEventId`), con limpieza atómica de slots `pending*` hermanos a `null` y estricto `MEMBER_ORDER`.
+- Post-TTS `schedule-resume` (`resolveVadModeChangedPatch`), `semantic-turn.resume-ready` (`handleSemanticTurnResumeReady`), y `silero-vad.barge-in` (`handleVadBargeIn`) reanudan `SpeechRecognition` de forma incondicional (idempotente) sin depender de que `isWebSpeechSuspended` sobreviva a barridos de `syncCatalog()` del padre.

@@ -83,7 +83,7 @@ test('OffscreenFrameWindow coalesces rapid events per slot and caps at 2 frames 
   assert.equal(frames.length, 1);
   assert.equal(frames[0].frameIndex, 1);
   assert.equal(frames[0].events.length, 3);
-  assert.equal(frames[0].primaryEvent.eventType, 'click');
+  assert.equal(frames[0].primaryEvent.eventType, 'storage');
 
   // Event in slot 2
   emitSignal(fw, FrameWindowSignalType.INGEST, { event: makeEvent({ actionHash: 'act_1', origin: 'assisted', eventType: 'load' }) });

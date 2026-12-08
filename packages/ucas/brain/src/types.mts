@@ -15,6 +15,8 @@ import type {
   brainSignalCommandSchema,
   brainStepResultSummarySchema,
   brainSyncUpdatedResultSchema,
+  brainTaskAimSchema,
+  brainTaskLimitsSchema,
   brainTurnPayloadSchema,
   brainVisualContextSchema,
   brainVisualElementSchema,
@@ -36,6 +38,8 @@ export type BrainCompletedResult = z.infer<typeof brainCompletedResultSchema>;
 export type BrainFailedResult = z.infer<typeof brainFailedResultSchema>;
 export type BrainStepResultSummary = z.infer<typeof brainStepResultSummarySchema>;
 export type BrainSignalCommand = z.infer<typeof brainSignalCommandSchema>;
+export type BrainTaskAim = z.infer<typeof brainTaskAimSchema>;
+export type BrainTaskLimits = z.infer<typeof brainTaskLimitsSchema>;
 export type BrainVisualElement = z.infer<typeof brainVisualElementSchema>;
 export type BrainVisualEventResponse = z.infer<typeof brainVisualEventResponseSchema>;
 export type BrainVisualContext = z.infer<typeof brainVisualContextSchema>;

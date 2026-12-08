@@ -3,7 +3,8 @@ export const ENGINE_INTERACTION_PAGE_CAPABILITY_ID = 'engine-interaction-page';
 export const INTERACTION_PAGE_AIM =
   'Execute deterministic coordinate-based DOM actions (click_at, drag_drop, fill_at, scroll, press_key) and emit unified DOM page events (DOMContentLoaded, load, focus, click, scroll, drag, drop, storage) on the active http(s) tab without screenshots or visual summaries';
 
-export const INTERACTION_PAGE_DEFAULT_SCROLL_AMOUNT = 600;
+export const INTERACTION_PAGE_DEFAULT_SCROLL_AMOUNT = 850;
+export const INTERACTION_PAGE_VIEWPORT_SCROLL_RATIO = 0.85;
 export const INTERACTION_PAGE_SCROLL_SETTLE_MS = 320;
 export const INTERACTION_PAGE_CLICK_SNAP_RADIUS_PX = 36;
 export const INTERACTION_PAGE_DRAG_DEFAULT_STEPS = 6;

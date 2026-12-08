@@ -6,6 +6,25 @@ export type SupportedLanguage = (typeof SUPPORTED_LANGUAGES)[number];
 
 export const DEFAULT_LANGUAGE: SupportedLanguage = 'es';
 
+export const BCP47_LOCALE_BY_LANGUAGE: Record<SupportedLanguage, string> = {
+  es: 'es-ES',
+  en: 'en-US',
+  fr: 'fr-FR',
+  de: 'de-DE',
+  ja: 'ja-JP',
+} as const;
+
+export const EXPLORE_STATUS_TEXT_BY_LANGUAGE: Record<
+  SupportedLanguage,
+  { readonly speaking: string; readonly listening: string }
+> = {
+  es: { speaking: 'Hablando...', listening: 'Escuchando...' },
+  en: { speaking: 'Speaking...', listening: 'Listening...' },
+  fr: { speaking: 'Parle...', listening: 'À l’écoute...' },
+  de: { speaking: 'Spricht...', listening: 'Hört zu...' },
+  ja: { speaking: '発話中...', listening: '聞き取り中...' },
+} as const;
+
 export const AppAssistantAction = {
   MODEL_READY: 'model_ready',
   CONTINUE_STEP_2: 'continue_step_2',
@@ -14,12 +33,10 @@ export const AppAssistantAction = {
   VOICE_VALIDATED: 'voice_validated',
   MIC_ERROR: 'mic_error',
   MIC_CHANGED: 'mic_changed',
-  PIP_OPENED: 'pip_opened',
-  PIP_CLOSED: 'pip_closed',
 } as const;
 
 /**
- * Configuración base del asistente definida por la aplicación Nhiko.
+ * Base assistant configurations defined by Nhiko application.
  */
 export const DEFAULT_ASSISTANT_CONFIG = {
   policy: (typeof __NHIKO_FIREBASE_ENABLED__ !== 'undefined' && __NHIKO_FIREBASE_ENABLED__
@@ -28,28 +45,43 @@ export const DEFAULT_ASSISTANT_CONFIG = {
   intent: 'fast' as const,
 };
 
-export const LOADING_SPEECH_BY_LANGUAGE: Record<
-  SupportedLanguage,
-  { readonly initialSetup: string }
-> = {
-  es: {
-    initialSetup:
-      'Hola, soy Nhiko, tu asesor inmobiliario. Ahora mismo estoy cargando mi modelo en local dentro de tu navegador. Soy un asistente totalmente local y nunca comparto tu información con nadie, tu privacidad es mi máxima prioridad.',
-  },
-  en: {
-    initialSetup:
-      'Hi, I am Nhiko, your real-estate advisor. Right now I am loading my local model inside your browser. I work locally and never share your information with anyone; your privacy is my top priority.',
-  },
-  de: {
-    initialSetup:
-      'Hallo, ich bin Nhiko, dein Immobilienberater. Ich lade gerade mein lokales Modell direkt in deinem Browser. Ich arbeite vollständig lokal und teile deine Daten mit niemandem; deine Privatsphäre hat höchste Priorität.',
-  },
-  fr: {
-    initialSetup:
-      'Bonjour, je suis Nhiko, votre conseiller immobilier. Je charge actuellement mon modèle local directement dans votre navigateur. Je fonctionne localement et ne partage jamais vos informations ; votre vie privée est ma priorité absolue.',
-  },
-  ja: {
-    initialSetup:
-      'こんにちは、不動産アドバイザーのNhikoです。現在ブラウザ内でローカルモデルを読み込んでいます。完全にローカルで動作し、あなたの情報を外部と共有することは一切ありません。',
-  },
+export const EXPLORE_ASSISTANT_CONFIG = {
+  policy: (typeof __NHIKO_FIREBASE_ENABLED__ !== 'undefined' && __NHIKO_FIREBASE_ENABLED__
+    ? 'remote-first'
+    : 'local-only') as 'remote-first' | 'local-only',
+  intent: 'conversational' as const,
 };
+
+export const SETUP_STEP_DIRECTIVES: Record<
+  string,
+  { step: 'model' | 'mic' | 'voice-check'; goal: string }
+> = {
+  [AppAssistantAction.MODEL_READY]: {
+    step: 'model',
+    goal: 'Without re-introducing yourself, warmly confirm in the active session language that local setup is complete inside the browser with full privacy and invite the user to click Continue to configure the microphone.',
+  },
+  [AppAssistantAction.CONTINUE_STEP_2]: {
+    step: 'mic',
+    goal: 'Guide the user into step 2 (microphone access) in the active session language: reference the preselected default device from <context> if present, mention they can change it in the selector, and invite them to click Allow Microphone without mentioning recording.',
+  },
+  [AppAssistantAction.MIC_GRANTED]: {
+    step: 'mic',
+    goal: 'Confirm warmly in the active session language that microphone permission is ready and invite the user to click Continue for a quick voice check.',
+  },
+  [AppAssistantAction.CONTINUE_STEP_3]: {
+    step: 'voice-check',
+    goal: 'Guide the user into step 3 (voice check) in the active session language and ask them to read aloud the test phrase shown in <context>.',
+  },
+  [AppAssistantAction.VOICE_VALIDATED]: {
+    step: 'voice-check',
+    goal: 'Confirm warmly in the active session language that their voice was heard and transcribed clearly, and invite them to click Start Exploring to open the floating window.',
+  },
+  [AppAssistantAction.MIC_ERROR]: {
+    step: 'mic',
+    goal: 'Calmly ask the user in the active session language to grant microphone permission and click Retry Permission to enable voice interaction.',
+  },
+  [AppAssistantAction.MIC_CHANGED]: {
+    step: 'mic',
+    goal: 'Confirm naturally in the active session language the selected microphone device from <context>; when micGranted is false, invite them to click Allow Microphone without mentioning recording.',
+  },
+} as const;

@@ -354,16 +354,19 @@ export class HearingUca extends Uca<HearingBody> {
 
   public handlePrepare(_signal: Signal): void {
     if (!this.body?.vadPrepared && !this.body?.vadActive && !this.body?.pendingVadPrepare) {
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         pendingVadPrepare: { timestamp: Date.now() },
       });
     }
   }
 
   public handleVadReady(_signal: Signal): void {
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       vadPrepared: true,
-      pendingVadPrepare: null,
     });
   }
 
@@ -377,8 +380,10 @@ export class HearingUca extends Uca<HearingBody> {
     const currentVadTtsMode = Boolean(
       this.body?.currentVadTtsMode || this.body?.isAssistantSpeaking,
     );
+    const cleared = this.buildClearedPendingSlotsPatch();
 
     this.updateDisposition({
+      ...cleared,
       status: 'listening',
       lang: requestedLang,
       requestedLang,
@@ -388,7 +393,6 @@ export class HearingUca extends Uca<HearingBody> {
       requestedDeviceId,
       isListening: true,
       pendingStart: true,
-      pendingVadPrepare: null,
       isWebSpeechSuspended: false,
       currentVadTtsMode,
       pendingSemanticConfig: {
@@ -408,10 +412,11 @@ export class HearingUca extends Uca<HearingBody> {
 
   public handleVadStarted(_signal: Signal): void {
     const shouldStartStt = Boolean(this.body?.pendingStart && this.body?.isListening);
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       vadActive: true,
       vadPrepared: true,
-      pendingVadPrepare: null,
       ...(shouldStartStt
         ? {
             pendingSttStart: {
@@ -427,9 +432,11 @@ export class HearingUca extends Uca<HearingBody> {
     });
   }
 
-  public handleVadError(signal: Signal): void {
+  public handleVadError(_signal: Signal): void {
     const shouldStartStt = Boolean(this.body?.pendingStart && this.body?.isListening);
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       vadActive: false,
       ...(shouldStartStt
         ? {
@@ -449,7 +456,9 @@ export class HearingUca extends Uca<HearingBody> {
     const payload = signal.value as SpeechRecognitionStreamResult | undefined;
     const rawStream = payload?.stream;
     if (rawStream) {
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         pendingStart: false,
         pendingAttachStream: {
           stream: rawStream,
@@ -472,11 +481,12 @@ export class HearingUca extends Uca<HearingBody> {
 
   public handleStop(_signal: Signal): void {
     const vadActive = Boolean(this.body?.vadActive);
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       status: 'stopped',
       isListening: false,
       pendingStart: false,
-      pendingVadPrepare: null,
       isWebSpeechSuspended: false,
       stopMode: 'stop',
       semanticStopId: (this.body?.semanticStopId ?? 0) + 1,
@@ -488,11 +498,12 @@ export class HearingUca extends Uca<HearingBody> {
 
   public handleAbort(_signal: Signal): void {
     const vadActive = Boolean(this.body?.vadActive);
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       status: 'stopped',
       isListening: false,
       pendingStart: false,
-      pendingVadPrepare: null,
       isWebSpeechSuspended: false,
       stopMode: 'abort',
       semanticStopId: (this.body?.semanticStopId ?? 0) + 1,
@@ -504,7 +515,9 @@ export class HearingUca extends Uca<HearingBody> {
 
   public handleVadStopped(_signal: Signal): void {
     const shouldStopStt = !this.body?.isListening;
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       vadActive: false,
       ...(shouldStopStt
         ? {
@@ -523,17 +536,20 @@ export class HearingUca extends Uca<HearingBody> {
 
   public handleSpeechRecognitionError(signal: Signal): void {
     const payload = signal.value as SpeechRecognitionErrorResult | undefined;
-    const error = payload?.error ?? 'speech-recognition-error';
+    const operation = payload?.error ?? 'speech-recognition-error';
+    const message = payload?.message ?? operation;
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       status: 'error',
-      lastError: error,
+      lastError: operation,
       isListening: false,
       pendingStart: false,
-      lastErrorPayload: {
-        error,
-        message: payload?.message,
+      pendingError: {
+        operation,
+        message,
+        timestamp: Date.now(),
       },
-      errorEventId: (this.body?.errorEventId ?? 0) + 1,
     });
   }
 
@@ -553,8 +569,10 @@ export class HearingUca extends Uca<HearingBody> {
         vadActive &&
         payload.isSpeaking !== undefined &&
         payload.isSpeaking !== currentVadTtsMode;
+      const cleared = this.buildClearedPendingSlotsPatch();
 
       this.updateDisposition({
+        ...cleared,
         ...(payload.isSpeaking !== undefined ? { isAssistantSpeaking: payload.isSpeaking } : {}),
         pendingFeedSpoken: payload as Record<string, unknown>,
         feedSpokenId: (this.body?.feedSpokenId ?? 0) + 1,
@@ -569,27 +587,6 @@ export class HearingUca extends Uca<HearingBody> {
     }
   }
 
-  private resolveVadModeChangedPatch(
-    ttsActive: boolean,
-    isWebSpeechSuspended: boolean,
-  ): Partial<HearingBody> | null {
-    let patch: Partial<HearingBody> | null = null;
-    if (ttsActive && !isWebSpeechSuspended) {
-      patch = {
-        isWebSpeechSuspended: true,
-        pendingSemanticConfig: { isWebSpeechSuspended: true },
-        semanticConfigId: (this.body?.semanticConfigId ?? 0) + 1,
-        cancelResumeId: (this.body?.cancelResumeId ?? 0) + 1,
-        sttSuspendId: (this.body?.sttSuspendId ?? 0) + 1,
-      };
-    } else if (!ttsActive && isWebSpeechSuspended) {
-      patch = {
-        scheduleResumeId: (this.body?.scheduleResumeId ?? 0) + 1,
-      };
-    }
-    return patch;
-  }
-
   public handleVadModeChanged(signal: Signal): void {
     const payload = signal.value as SileroVadModeChangedResult | undefined;
     const patch =
@@ -600,17 +597,16 @@ export class HearingUca extends Uca<HearingBody> {
           )
         : null;
     if (patch) {
-      this.updateDisposition(patch);
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({ ...cleared, ...patch });
     }
   }
 
   public handleSemanticTurnResumeReady(_signal: Signal): void {
-    if (
-      this.body?.isListening &&
-      !this.body?.isAssistantSpeaking &&
-      this.body?.isWebSpeechSuspended
-    ) {
+    if (this.body?.isListening && !this.body?.isAssistantSpeaking) {
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         isWebSpeechSuspended: false,
         pendingSttResume: {},
         sttResumeId: (this.body?.sttResumeId ?? 0) + 1,
@@ -631,8 +627,9 @@ export class HearingUca extends Uca<HearingBody> {
   public handleVadBargeIn(signal: Signal): void {
     const payload = signal.value as SileroVadSpeechEventResult | undefined;
     if (this.body?.isListening && this.body?.isAssistantSpeaking) {
-      const wasSuspended = Boolean(this.body?.isWebSpeechSuspended);
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         currentVadTtsMode: false,
         pendingVadMode: { ttsActive: false },
         vadModeId: (this.body?.vadModeId ?? 0) + 1,
@@ -640,12 +637,8 @@ export class HearingUca extends Uca<HearingBody> {
         isWebSpeechSuspended: false,
         pendingBargeIn: (payload ?? {}) as Record<string, unknown>,
         bargeInId: (this.body?.bargeInId ?? 0) + 1,
-        ...(wasSuspended
-          ? {
-              pendingSttResume: {},
-              sttResumeId: (this.body?.sttResumeId ?? 0) + 1,
-            }
-          : {}),
+        pendingSttResume: {},
+        sttResumeId: (this.body?.sttResumeId ?? 0) + 1,
       });
     }
   }
@@ -656,6 +649,42 @@ export class HearingUca extends Uca<HearingBody> {
 
   public handleVadSpeechEnd(signal: Signal): void {
     this.pulse(SemanticTurnSignalType.VAD_SPEECH_END, signal.value ?? {});
+  }
+
+  private buildClearedPendingSlotsPatch(): Partial<HearingBody> {
+    return {
+      pendingVadPrepare: null,
+      pendingVadStart: null,
+      pendingVadMode: null,
+      pendingSttStart: null,
+      pendingSttResume: null,
+      pendingSemanticConfig: null,
+      pendingAttachStream: null,
+      pendingFeedSpoken: null,
+      pendingBargeIn: null,
+      pendingError: null,
+    };
+  }
+
+  private resolveVadModeChangedPatch(
+    ttsActive: boolean,
+    isWebSpeechSuspended: boolean,
+  ): Partial<HearingBody> | null {
+    let patch: Partial<HearingBody> | null = null;
+    if (ttsActive && !isWebSpeechSuspended) {
+      patch = {
+        isWebSpeechSuspended: true,
+        pendingSemanticConfig: { isWebSpeechSuspended: true },
+        semanticConfigId: (this.body?.semanticConfigId ?? 0) + 1,
+        cancelResumeId: (this.body?.cancelResumeId ?? 0) + 1,
+        sttSuspendId: (this.body?.sttSuspendId ?? 0) + 1,
+      };
+    } else if (!ttsActive) {
+      patch = {
+        scheduleResumeId: (this.body?.scheduleResumeId ?? 0) + 1,
+      };
+    }
+    return patch;
   }
 
   // --------------------------------------------------
@@ -777,12 +806,12 @@ export class HearingUca extends Uca<HearingBody> {
     }
   }
 
-  @onDispositionChanged<number>('errorEventId')
-  private onErrorRecorded(eventId?: number): void {
-    const payload = this.body?.lastErrorPayload;
-    if (eventId && payload) {
-      this.pulse(SignalType.ERROR, payload);
-    }
+  @onDispositionPresent<{ operation: string; message: string; timestamp: number }>('pendingError')
+  private onErrorRecorded(payload: { operation: string; message: string }): void {
+    this.pulse(SignalType.ERROR, {
+      error: payload.operation,
+      message: payload.message,
+    });
   }
 }
 

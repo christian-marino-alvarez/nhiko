@@ -96,3 +96,8 @@ export const DataType = {
 export const DEFAULT_LANGUAGE = 'es';
 
 export const USER_DATA_SNAPSHOT_EVENT = 'user-data.snapshot';
+
+export const ASSISTANT_STORAGE_EVENTS = {
+  PIP_OPENED: 'assistant.pip-opened',
+  PIP_CLOSED: 'assistant.pip-closed',
+} as const;

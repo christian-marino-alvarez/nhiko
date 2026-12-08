@@ -57,13 +57,13 @@ import {
 } from '@nhiko/capability-speech-recognition/pages';
 import { PagesAssistantUca } from '@nhiko/uca-assistant/pages';
 import {
+  ASSISTANT_STORAGE_EVENTS,
   SignalType as AssistantSignalType,
   DataType as AssistantDataType,
 } from '@nhiko/uca-assistant/constants';
 import type {
   AssistantSuitabilityResult,
   AssistantProgressResult,
-  AssistantAvailableResult,
 } from '@nhiko/uca-assistant/types';
 import { PagesTelemetry } from '@nhiko/capability-telemetry/pages';
 import { PageStorage } from '@nhiko/capability-storage/pages';
@@ -88,89 +88,16 @@ import {
 import type { MediaDevice } from '@nhiko/capability-media/types';
 import {
   AppAssistantAction,
-  DEFAULT_LANGUAGE,
-  LOADING_SPEECH_BY_LANGUAGE,
-  SUPPORTED_LANGUAGES,
+  BCP47_LOCALE_BY_LANGUAGE,
   DEFAULT_ASSISTANT_CONFIG,
+  DEFAULT_LANGUAGE,
+  EXPLORE_ASSISTANT_CONFIG,
+  EXPLORE_STATUS_TEXT_BY_LANGUAGE,
+  SETUP_STEP_DIRECTIVES,
+  SUPPORTED_LANGUAGES,
   type SupportedLanguage,
 } from '../constants.mjs';
-
-export interface PageBody {
-  online?: boolean;
-  browser?: BrowserContext;
-  language?: SupportedLanguage;
-  step?: 'onboarding' | 'setup' | 'explore' | 'ready';
-  readySyncPhase?: 'completed' | 'listen' | 'exploring' | 'render' | 'pending-listen';
-  selectedDeviceId?: string;
-  devices?: MediaDevice[];
-  suitability?: AssistantSuitabilityResult;
-  pageBrowserSuitability?: BrowserSuitabilityResult;
-  resolvedSuitability?: AssistantSuitabilityResult;
-  lastSetupAction?: string;
-  setupStatus?: string;
-  pendingAssistantThink?: string;
-  stepModelDone?: boolean;
-  stepMicDone?: boolean;
-  stepMicError?: string;
-  stepVoiceDone?: boolean;
-  stepVoiceError?: string;
-  isVoiceChecking?: boolean;
-  lastVoiceTranscript?: string;
-  lastVoiceMessage?: string;
-  stepExploreDone?: boolean;
-  stepExploreError?: string;
-  modelProgress?: number;
-  isDownloadingModel?: boolean;
-  loadingSpeechId?: number;
-  isSpeakingInitialIntro?: boolean;
-  queuedInitialThink?: string;
-  isModelDownloaded?: boolean;
-  modelReady?: boolean;
-  hasIntroduced?: boolean;
-  isExploring?: boolean;
-  isPipOpen?: boolean;
-  isMuted?: boolean;
-  muteSyncEventId?: number;
-  sidePanelOpenEventId?: number;
-  isSpeakingPipGreeting?: boolean;
-  isRequestingMic?: boolean;
-  isSuitabilityRequested?: boolean;
-  isExploreWarmupRequested?: boolean;
-  pendingStartupMicCheck?: boolean;
-  resumeFromMicStep?: boolean;
-  micRequestId?: number;
-  voiceStopRequestId?: number;
-  exploreUpdateId?: number;
-  lastExploreUpdate?: {
-    isModelActive?: boolean;
-    isMuted?: boolean;
-    assistantText?: string;
-    transcriptChunk?: unknown;
-    statusText?: string;
-    requirements?: Record<string, unknown>;
-    language?: string;
-    pendingConfirmation?: {
-      taskId: string;
-      confirmationId: string;
-      summary: string;
-    } | null;
-    compactPrompt?: {
-      mode: 'compact' | 'expand';
-      reason?: 'voice' | 'navigation';
-      timestamp?: number;
-    } | null;
-  };
-  hasSuggestedCompactOnNav?: boolean;
-  pendingConfirmationResponse?: {
-    taskId: string;
-    confirmationId: string;
-    approved: boolean;
-    timestamp: number;
-  } | null;
-  latestUserRequirements?: Record<string, unknown>;
-  listeningUpdateId?: number;
-  lastListeningMessage?: string;
-}
+import type { PageBody } from '../types.mjs';
 
 const PAGE_DATA_TYPE = {
   NOTIFICATION: 'uca::notification',
@@ -521,11 +448,6 @@ export class PageAppUca extends Uca<PageBody> {
         description: 'Precalentar modelo de IA',
       },
       {
-        signal: AssistantSignalType.SPEAK,
-        type: AssistantDataType.SPEAK_PAYLOAD,
-        description: 'Emitir locución directa en primera persona durante la carga del modelo',
-      },
-      {
         signal: AssistantSignalType.THINK,
         type: AssistantDataType.THINK_PAYLOAD,
         description: 'Solicitar al asistente inferencia cognitiva en primera persona humana',
@@ -570,12 +492,28 @@ export class PageAppUca extends Uca<PageBody> {
 
   // --- Signal Handlers (disposition.inputs) ---
 
+  private buildClearedPendingSlotsPatch(): Partial<PageBody> {
+    return {
+      pendingAssistantThink: null,
+      pendingPipLifecycleEvent: null,
+      pendingMuteSync: null,
+      pendingSidePanelOpen: null,
+      pendingMicRequest: null,
+      pendingVoiceStop: null,
+      pendingExploreUpdate: null,
+      pendingListeningUpdate: null,
+      pendingConfirmationResponse: null,
+    };
+  }
+
   private handleBrowserDetected(signal: Signal): void {
     const context = this.extractPayload<BrowserContext>(signal.value);
     if (context) {
       const rawLanguage = context.navigator?.language;
       const language = this.resolveSupportedLanguage(rawLanguage);
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         online: context.online,
         browser: context,
         language,
@@ -587,29 +525,40 @@ export class PageAppUca extends Uca<PageBody> {
     const payload = this.extractPayload<StorageGotPayload>(signal.value);
     if (payload?.key === 'nhiko.setup.completed') {
       const isCompleted = payload.value === true || payload.value === 'true';
-      this.updateDisposition(
-        isCompleted ? { pendingStartupMicCheck: true } : { step: 'onboarding' },
-      );
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const targetPatch: Partial<PageBody> = isCompleted
+        ? { pendingStartupMicCheck: true }
+        : { step: 'onboarding' };
+      this.updateDisposition({
+        ...cleared,
+        ...targetPatch,
+      });
     }
   }
 
   private handleStorageError(signal: Signal): void {
     const payload = this.extractPayload<StorageErrorPayload>(signal.value);
     if (!this.body?.step && !this.body?.pendingStartupMicCheck && payload?.operation === 'get') {
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         step: 'onboarding',
       });
     }
   }
 
   private handleOnline(): void {
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       online: true,
     });
   }
 
   private handleOffline(): void {
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       online: false,
     });
   }
@@ -618,22 +567,24 @@ export class PageAppUca extends Uca<PageBody> {
   }
 
   private handleOnboardingEvent(): void {
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       step: 'setup',
     });
   }
 
   private handleSetupRendered(): void {
-    if (this.body?.resumeFromMicStep) {
-      this.updateDisposition({
-        setupStatus: SetupStatus.MIC_STEPPER,
-        lastSetupAction: 'start-download',
-      });
-    } else {
-      this.updateDisposition({
-        isSuitabilityRequested: true,
-      });
-    }
+    const cleared = this.buildClearedPendingSlotsPatch();
+    const patch: Partial<PageBody> = this.body?.resumeFromMicStep
+      ? {
+          setupStatus: SetupStatus.MIC_STEPPER,
+          lastSetupAction: 'start-download',
+        }
+      : {
+          isSuitabilityRequested: true,
+        };
+    this.updateDisposition({ ...cleared, ...patch });
   }
 
   private combineSuitabilityResults(
@@ -665,11 +616,13 @@ export class PageAppUca extends Uca<PageBody> {
   private handleBrowserSuitability(signal: Signal): void {
     const pageSuitability = this.extractPayload<BrowserSuitabilityResult>(signal.value);
     if (pageSuitability) {
+      const cleared = this.buildClearedPendingSlotsPatch();
       const resolvedSuitability = this.combineSuitabilityResults(
         this.body?.suitability,
         pageSuitability,
       );
       this.updateDisposition({
+        ...cleared,
         pageBrowserSuitability: pageSuitability,
         ...(resolvedSuitability ? { resolvedSuitability } : {}),
       });
@@ -679,11 +632,13 @@ export class PageAppUca extends Uca<PageBody> {
   private handleAssistantSuitability(signal: Signal): void {
     const suitability = this.extractPayload<AssistantSuitabilityResult>(signal.value);
     if (suitability) {
+      const cleared = this.buildClearedPendingSlotsPatch();
       const resolvedSuitability = this.combineSuitabilityResults(
         suitability,
         this.body?.pageBrowserSuitability,
       );
       this.updateDisposition({
+        ...cleared,
         suitability,
         ...(resolvedSuitability ? { resolvedSuitability } : {}),
       });
@@ -693,40 +648,46 @@ export class PageAppUca extends Uca<PageBody> {
   private handleSetupEvent(signal: Signal): void {
     const payload = this.extractPayload<SetupEventPayload>(signal.value);
     const action = payload?.action;
+    const now = Date.now();
+    let patch: Partial<PageBody> | null = null;
 
     switch (action) {
       case 'start-download':
-        this.updateDisposition({
+        patch = {
           lastSetupAction: 'start-download',
-        });
+        };
         break;
       case 'continue-step2': {
         const devices = this.body?.devices ?? [];
         const defaultDevice = devices.find((d) => d.isDefault) ?? devices[0];
         const initialDeviceId = this.body?.selectedDeviceId ?? defaultDevice?.deviceId ?? 'default';
-        this.updateDisposition({
+        patch = {
           stepModelDone: true,
           selectedDeviceId: initialDeviceId,
           setupStatus: SetupStatus.MIC_STEPPER,
-          pendingAssistantThink: AppAssistantAction.CONTINUE_STEP_2,
-        });
+          pendingAssistantThink: { action: AppAssistantAction.CONTINUE_STEP_2, timestamp: now },
+        };
         break;
       }
-      case 'continue-step3': {
-        this.updateDisposition({
+      case 'continue-step3':
+        patch = {
           setupStatus: SetupStatus.EXPLORE_STEPPER,
-          pendingAssistantThink: AppAssistantAction.CONTINUE_STEP_3,
-        });
+          pendingAssistantThink: { action: AppAssistantAction.CONTINUE_STEP_3, timestamp: now },
+        };
         break;
-      }
       case 'explore':
-        this.updateDisposition({
+        patch = {
           step: 'explore',
           isExploring: true,
-        });
+        };
         break;
       default:
         break;
+    }
+
+    if (patch) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({ ...cleared, ...patch });
     }
   }
 
@@ -734,20 +695,20 @@ export class PageAppUca extends Uca<PageBody> {
     const isSetupDownloadStep =
       this.body?.step === 'setup' && this.body?.lastSetupAction === 'start-download';
     const isAlreadyInitiated = Boolean(
-      this.body?.modelReady || this.body?.isModelDownloaded || this.body?.isDownloadingModel
+      this.body?.modelReady || this.body?.isModelDownloaded || this.body?.isDownloadingModel,
     );
+    const isExploreConfiguring = Boolean(
+      this.body?.exploreWarmupPhase === 'configuring' && !this.body?.modelReady,
+    );
+    let patch: Partial<PageBody> | null = null;
     if (isSetupDownloadStep && !isAlreadyInitiated) {
-      const shouldSpeakInitialIntro = !this.body?.resumeFromMicStep;
-      const nextLoadingSpeechId = shouldSpeakInitialIntro
-        ? (this.body?.loadingSpeechId ?? 0) + 1
-        : this.body?.loadingSpeechId;
-      const patch: Partial<PageBody> = {
-        isDownloadingModel: true,
-        isSpeakingInitialIntro: shouldSpeakInitialIntro,
-        ...(nextLoadingSpeechId !== undefined ? { loadingSpeechId: nextLoadingSpeechId } : {}),
-      };
-      this.updateDisposition(patch);
-    } else {
+      patch = { isDownloadingModel: true };
+    } else if (isExploreConfiguring) {
+      patch = { exploreWarmupPhase: 'preparing' };
+    }
+    if (patch) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({ ...cleared, ...patch });
     }
   }
 
@@ -756,38 +717,44 @@ export class PageAppUca extends Uca<PageBody> {
     const percentage = payload?.percentage ?? 0;
     const isDone = percentage >= 100;
     const isDownloading = this.body?.lastSetupAction === 'start-download' && !this.body?.isModelDownloaded;
+    const cleared = this.buildClearedPendingSlotsPatch();
 
     this.updateDisposition({
+      ...cleared,
       modelProgress: percentage,
       ...(isDone && isDownloading ? { isModelDownloaded: true } : {}),
     });
+  }
+
+  private buildAssistantReadyPatch(isExploreStep: boolean): Partial<PageBody> {
+    let patch: Partial<PageBody>;
+    if (isExploreStep) {
+      patch = {
+        modelReady: true,
+        exploreWarmupPhase: 'ready',
+        hasIntroduced: true,
+        pendingExploreUpdate: { isModelActive: true },
+      };
+    } else {
+      const nextAction = this.body?.resumeFromMicStep
+        ? AppAssistantAction.CONTINUE_STEP_2
+        : AppAssistantAction.MODEL_READY;
+      patch = {
+        modelReady: true,
+        pendingAssistantThink: { action: nextAction, timestamp: Date.now() },
+        ...(this.body?.resumeFromMicStep ? { resumeFromMicStep: false } : {}),
+      };
+    }
+    return patch;
   }
 
   private handleAssistantReady(_signal: Signal): void {
     const isAlreadyReady = Boolean(this.body?.modelReady);
     if (!isAlreadyReady) {
       const isExploreStep = this.body?.step === 'explore' || Boolean(this.body?.isExploring);
-      const nextThink = isExploreStep
-        ? undefined
-        : this.body?.resumeFromMicStep
-          ? AppAssistantAction.CONTINUE_STEP_2
-          : AppAssistantAction.MODEL_READY;
-      const shouldDeferForInitialIntro =
-        !isExploreStep && !this.body?.resumeFromMicStep && Boolean(this.body?.isSpeakingInitialIntro);
-      this.updateDisposition({
-        modelReady: true,
-        ...(isExploreStep
-          ? {
-              hasIntroduced: true,
-              lastExploreUpdate: { isModelActive: true },
-              exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
-            }
-          : shouldDeferForInitialIntro
-            ? { queuedInitialThink: nextThink }
-            : { pendingAssistantThink: nextThink }),
-        ...(this.body?.resumeFromMicStep ? { resumeFromMicStep: false } : {}),
-      });
-    } else {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const patch = this.buildAssistantReadyPatch(isExploreStep);
+      this.updateDisposition({ ...cleared, ...patch });
     }
   }
 
@@ -808,12 +775,14 @@ export class PageAppUca extends Uca<PageBody> {
         Boolean(this.body?.isSpeakingPipGreeting)) &&
       text.length > 0
     ) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const statusText = this.resolveExploreStatusText(isDone ? 'listening' : 'speaking');
       this.updateDisposition({
-        lastExploreUpdate: {
+        ...cleared,
+        pendingExploreUpdate: {
           assistantText: text,
-          statusText: isDone ? 'Escuchando...' : 'Hablando...',
+          statusText,
         },
-        exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
       });
     }
   }
@@ -821,12 +790,14 @@ export class PageAppUca extends Uca<PageBody> {
   private handleAssistantTranscript(signal: Signal): void {
     const chunk = signal.value;
     if (chunk && (this.body?.isExploring || this.body?.step === 'explore')) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const statusText = this.resolveExploreStatusText('listening');
       this.updateDisposition({
-        lastExploreUpdate: {
+        ...cleared,
+        pendingExploreUpdate: {
           transcriptChunk: chunk,
-          statusText: 'Escuchando...',
+          statusText,
         },
-        exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
       });
     }
   }
@@ -835,19 +806,21 @@ export class PageAppUca extends Uca<PageBody> {
     const stopVoicePatch: Partial<PageBody> = this.body?.isVoiceChecking
       ? {
           isVoiceChecking: false,
-          voiceStopRequestId: (this.body?.voiceStopRequestId ?? 0) + 1,
+          pendingVoiceStop: { timestamp: Date.now() },
         }
       : {};
     const patch = this.buildAssistantSpeakingPatch(stopVoicePatch);
     if (patch) {
-      this.updateDisposition(patch);
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({ ...cleared, ...patch });
     }
   }
 
   private handleAssistantSpoken(_signal: Signal): void {
     const patch = this.resolveAssistantSpokenPatch();
     if (patch) {
-      this.updateDisposition(patch);
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({ ...cleared, ...patch });
     }
   }
 
@@ -855,13 +828,17 @@ export class PageAppUca extends Uca<PageBody> {
     const chunk = signal.value as { delta?: string; text?: string; isFinal?: boolean } | undefined;
     const transcript = (chunk?.text || chunk?.delta || '').trim();
     if (transcript && this.body?.isVoiceChecking && !this.body?.stepVoiceDone) {
-      this.updateDisposition(this.buildVoiceCheckChunkPatch(transcript));
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const patch = this.buildVoiceCheckChunkPatch(transcript);
+      this.updateDisposition({ ...cleared, ...patch });
     }
   }
 
-  private handleSpeechRecognitionError(signal: Signal): void {
+  private handleSpeechRecognitionError(_signal: Signal): void {
     const errorMessage = this.renderVoiceCheckHtml(STEP3_TEST_PHRASE, '', false, true, 0);
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       stepVoiceDone: true,
       isVoiceChecking: false,
       lastVoiceMessage: errorMessage,
@@ -870,9 +847,11 @@ export class PageAppUca extends Uca<PageBody> {
   }
 
   private handleSetupRequestMic(): void {
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       isRequestingMic: true,
-      micRequestId: (this.body?.micRequestId ?? 0) + 1,
+      pendingMicRequest: { timestamp: Date.now() },
     });
   }
 
@@ -885,13 +864,16 @@ export class PageAppUca extends Uca<PageBody> {
       ? this.buildStartupMicCheckPatch(status)
       : this.buildLiveMediaStatusPatch(status);
     if (patch) {
-      this.updateDisposition(patch);
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({ ...cleared, ...patch });
     }
   }
 
   private handleMediaDevices(signal: Signal): void {
     const devices = (signal.value as MediaDevice[]) ?? [];
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       devices,
     });
   }
@@ -899,52 +881,71 @@ export class PageAppUca extends Uca<PageBody> {
   private handleSetupSelectDevice(signal: Signal): void {
     const payload = signal.value as { deviceId?: string } | undefined;
     const deviceId = payload?.deviceId ?? 'default';
-    if (this.body?.selectedDeviceId === deviceId) {
-    } else {
+    if (this.body?.selectedDeviceId !== deviceId) {
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         selectedDeviceId: deviceId,
-        pendingAssistantThink: AppAssistantAction.MIC_CHANGED,
+        pendingAssistantThink: {
+          action: AppAssistantAction.MIC_CHANGED,
+          timestamp: Date.now(),
+        },
       });
     }
   }
 
   private handleExploreRendered(): void {
-    if (!this.body?.modelReady && !this.body?.isExploreWarmupRequested) {
-      const warmupPatch: Partial<PageBody> = {
-        isExploreWarmupRequested: true,
-      };
-      this.updateDisposition(warmupPatch);
+    if (!this.body?.modelReady && !this.body?.exploreWarmupPhase) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({
+        ...cleared,
+        exploreWarmupPhase: 'configuring',
+      });
     }
   }
 
   private handleExplorePipOpened(): void {
+    const now = Date.now();
+    const language = this.resolveSupportedLanguage(this.body?.language);
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       isPipOpen: true,
       isMuted: false,
       isSpeakingPipGreeting: true,
-      hasSuggestedCompactOnNav: false,
       readySyncPhase: 'pending-listen',
-      pendingAssistantThink: AppAssistantAction.PIP_OPENED,
+      pendingPipLifecycleEvent: {
+        event: ASSISTANT_STORAGE_EVENTS.PIP_OPENED,
+        language,
+        timestamp: now,
+      },
       ...(this.body?.latestUserRequirements
         ? {
-            lastExploreUpdate: {
+            pendingExploreUpdate: {
               requirements: this.body.latestUserRequirements,
-              ...(this.body?.language ? { language: this.body.language } : {}),
+              language,
             },
-            exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
           }
         : {}),
     });
   }
 
   private handleExplorePipClosed(): void {
+    const now = Date.now();
+    const language = this.resolveSupportedLanguage(this.body?.language);
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       isPipOpen: false,
       isMuted: false,
       isSpeakingPipGreeting: false,
-      hasSuggestedCompactOnNav: false,
-      readySyncPhase: 'render',
-      pendingAssistantThink: AppAssistantAction.PIP_CLOSED,
+      readySyncPhase: null,
+      pendingPipLifecycleEvent: {
+        event: ASSISTANT_STORAGE_EVENTS.PIP_CLOSED,
+        language,
+        muted: Boolean(this.body?.isMuted),
+        timestamp: now,
+      },
     });
   }
 
@@ -958,17 +959,23 @@ export class PageAppUca extends Uca<PageBody> {
           approved?: boolean;
         }
       | undefined;
+    const now = Date.now();
     let patch: Partial<PageBody> | null = null;
     switch (payload?.type) {
-      case 'toggle-mute':
+      case 'toggle-mute': {
+        const muted = Boolean(payload.muted);
         patch = {
-          isMuted: Boolean(payload.muted),
-          muteSyncEventId: (this.body?.muteSyncEventId ?? 0) + 1,
+          isMuted: muted,
+          pendingMuteSync: { muted, timestamp: now },
         };
         break;
+      }
       case 'open-side-panel':
         patch = {
-          sidePanelOpenEventId: (this.body?.sidePanelOpenEventId ?? 0) + 1,
+          pendingSidePanelOpen: {
+            callId: `pip_side_panel_${now}`,
+            timestamp: now,
+          },
         };
         break;
       case 'confirm-action':
@@ -978,10 +985,9 @@ export class PageAppUca extends Uca<PageBody> {
               taskId: payload.taskId,
               confirmationId: payload.confirmationId,
               approved: Boolean(payload.approved),
-              timestamp: Date.now(),
+              timestamp: now,
             },
-            lastExploreUpdate: { pendingConfirmation: null },
-            exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
+            pendingExploreUpdate: { pendingConfirmation: null },
           };
         }
         break;
@@ -989,7 +995,8 @@ export class PageAppUca extends Uca<PageBody> {
         break;
     }
     if (patch) {
-      this.updateDisposition(patch);
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({ ...cleared, ...patch });
     }
   }
 
@@ -997,10 +1004,9 @@ export class PageAppUca extends Uca<PageBody> {
     this.handleUserDataSnapshotChanged(signal as any);
     this.handleBrainConfirmationRequired(signal as any);
     this.handlePipCompactPromptChanged(signal as any);
-    this.handleNavigationEventChanged(signal as any);
   }
 
-  private handleAssistantError(signal: Signal): void {
+  private handleAssistantError(_signal: Signal): void {
     let recoveryStatus: string = SetupStatus.READY_MODEL;
 
     switch (this.body?.setupStatus) {
@@ -1017,13 +1023,16 @@ export class PageAppUca extends Uca<PageBody> {
         break;
     }
 
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       setupStatus: recoveryStatus,
     });
   }
 
   private handleCommunicationSetCompleted(signal: Signal): void {
     const payload = signal.value as { event?: string } | undefined;
+    let patch: Partial<PageBody> | null = null;
 
     switch (payload?.event) {
       case 'nhiko.setup.completed': {
@@ -1031,87 +1040,112 @@ export class PageAppUca extends Uca<PageBody> {
           Boolean(this.body?.isPipOpen) &&
           Boolean(this.body?.modelReady) &&
           !this.body?.isSpeakingPipGreeting;
-        const phasePatch: Partial<PageBody> = {
+        patch = {
           readySyncPhase: canListenNow ? 'listen' : 'pending-listen',
         };
-        this.updateDisposition(phasePatch);
         break;
       }
       case 'assistant.listen':
-        this.updateDisposition({ readySyncPhase: 'render' });
+        patch = {
+          readySyncPhase: null,
+        };
         break;
       default:
         break;
+    }
+
+    if (patch) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({ ...cleared, ...patch });
     }
   }
 
   // --- Pure Builders, Resolvers & Render Helpers ---
 
-  private buildStateMachine(): Record<
-    string,
-    {
-      title: string;
-      description: string;
-      status: 'done' | 'pending';
-      goal: string;
-      error?: string;
-    }
-  > {
-    const isModelDone = this.body?.stepModelDone ?? false;
-    const isMicDone = this.body?.stepMicDone ?? false;
-    const isVoiceDone = this.body?.stepVoiceDone ?? false;
+  private resolveExploreStatusText(state: 'speaking' | 'listening'): string {
+    const lang = this.resolveSupportedLanguage(this.body?.language);
+    return EXPLORE_STATUS_TEXT_BY_LANGUAGE[lang][state];
+  }
 
+  private resolveBcp47Locale(rawLanguage?: string): string {
+    const lang = this.resolveSupportedLanguage(rawLanguage);
+    return BCP47_LOCALE_BY_LANGUAGE[lang];
+  }
+
+  private buildSetupDeviceContext(): Record<string, unknown> {
+    const devices = this.body?.devices ?? [];
+    const selected =
+      devices.find((d) => d.deviceId === this.body?.selectedDeviceId) ??
+      devices.find((d) => d.isDefault) ??
+      devices[0];
     return {
-      step1: {
-        title: 'Configuración de Nhiko',
-        description: 'Preparar a Nhiko en el navegador con total privacidad local.',
-        status: isModelDone ? 'done' : 'pending',
-        goal: 'Nhiko 100% operativo y listo para interactuar con total privacidad local.',
+      devicesCount: devices.length,
+      selectedDevice: {
+        deviceId: selected?.deviceId,
+        label: selected?.label ?? undefined,
+        isDefault: Boolean(selected?.isDefault),
       },
-      step2: {
-        title: 'Presentación y acceso al micrófono',
-        description: 'Presentación del asistente Nhiko y concesión de permisos de audio para seleccionar el micrófono de entrada.',
-        status: isMicDone ? 'done' : 'pending',
-        goal: 'Obtener autorización de micrófono y seleccionar el dispositivo de hardware para permitir interacción por voz.',
-        ...(this.body?.stepMicError ? { error: this.body.stepMicError } : {}),
-      },
-      step3: {
-        title: 'Prueba de voz y comprobación de escucha',
-        description: 'Comprobar la captación de audio y transcripción en tiempo real leyendo la frase de prueba.',
-        status: isVoiceDone ? 'done' : 'pending',
-        goal: 'Comprobar que el usuario es escuchado y comprendido con total claridad antes de abrir la exploración.',
-        ...(this.body?.stepVoiceError ? { error: this.body.stepVoiceError } : {}),
-      },
+      availableDevices: devices.map((d) => ({
+        deviceId: d.deviceId,
+        label: d.label ?? undefined,
+        isDefault: Boolean(d.isDefault),
+      })),
+      micGranted: Boolean(this.body?.stepMicDone),
     };
   }
 
-  private formatActionPrompt(action: string, context: string): string {
-    const isExplorePipEvent =
-      action === AppAssistantAction.PIP_OPENED || action === AppAssistantAction.PIP_CLOSED;
-    const actionPayload = {
+  private buildSetupActionContext(action: string): Record<string, unknown> {
+    let extra: Record<string, unknown> = {};
+    switch (action) {
+      case AppAssistantAction.MODEL_READY:
+        extra = { ready: true };
+        break;
+      case AppAssistantAction.CONTINUE_STEP_2:
+      case AppAssistantAction.MIC_CHANGED:
+        extra = this.buildSetupDeviceContext();
+        break;
+      case AppAssistantAction.MIC_GRANTED:
+        extra = { micGranted: true };
+        break;
+      case AppAssistantAction.CONTINUE_STEP_3:
+        extra = { testPhrase: STEP3_TEST_PHRASE };
+        break;
+      case AppAssistantAction.VOICE_VALIDATED:
+        extra = { validated: true, transcript: this.body?.lastVoiceTranscript };
+        break;
+      case AppAssistantAction.MIC_ERROR:
+        extra = { error: 'permission_denied' };
+        break;
+      default:
+        break;
+    }
+    const language = this.resolveSupportedLanguage(this.body?.language);
+    const descriptor = SETUP_STEP_DIRECTIVES[action];
+    return {
+      language,
+      step: descriptor?.step ?? 'model',
       action,
-      context,
+      ...extra,
     };
-    const steps = this.buildStateMachine();
-    const activeStep =
-      action === AppAssistantAction.MODEL_READY
-        ? { step: 1, title: steps.step1.title, status: steps.step1.status }
-        : action === AppAssistantAction.CONTINUE_STEP_2 ||
-            action === AppAssistantAction.MIC_CHANGED ||
-            action === AppAssistantAction.MIC_GRANTED
-          ? { step: 2, title: steps.step2.title, status: steps.step2.status }
-          : { step: 3, title: steps.step3.title, status: steps.step3.status };
+  }
 
-    return isExplorePipEvent
-      ? `FLOATING WINDOW EVENT:\n${JSON.stringify(actionPayload)}\n\nRespond naturally, warmly, and concisely in "speech".`
-      : `CURRENT SETUP STEP:\n${JSON.stringify({ ...activeStep, ...actionPayload })}\n\nTurn goal: guide this step naturally, warmly, and concisely.`;
+  private buildSetupThinkRequest(action: string): {
+    prompt: string;
+    context: Record<string, unknown>;
+  } {
+    const context = this.buildSetupActionContext(action);
+    const descriptor = SETUP_STEP_DIRECTIVES[action];
+    const goal =
+      descriptor?.goal ??
+      'Guide the user concisely through the active setup step in the active session language.';
+    const prompt = `<context>\n${JSON.stringify(context)}\n</context>\n##\n<directive>\n${goal}\n</directive>`;
+    return { prompt, context };
   }
 
   private resolveAssistantSpeakingSetupStatus(): string | null {
     const isModelStep1 =
       Boolean(this.body?.modelReady) &&
       !this.body?.stepModelDone &&
-      !this.body?.isSpeakingInitialIntro &&
       this.body?.step === 'setup';
     const isStep2Mic =
       Boolean(this.body?.modelReady) &&
@@ -1125,13 +1159,17 @@ export class PageAppUca extends Uca<PageBody> {
       this.body?.setupStatus === SetupStatus.MIC_GRANTED_PARAGRAPH ||
       this.body?.setupStatus === SetupStatus.UPDATING_DEVICE_SELECTOR;
 
-    return isModelStep1
-      ? SetupStatus.MODEL_AVAILABLE
-      : isStep2Mic
-        ? SetupStatus.READY_TO_REQUEST_MIC_STEPPER
-        : isMicGranted
-          ? SetupStatus.READY_TO_CONTINUE_STEP3
-          : null;
+    let status: string | null = null;
+    if (isMicGranted) {
+      status = SetupStatus.READY_TO_CONTINUE_STEP3;
+    }
+    if (isStep2Mic) {
+      status = SetupStatus.READY_TO_REQUEST_MIC_STEPPER;
+    }
+    if (isModelStep1) {
+      status = SetupStatus.MODEL_AVAILABLE;
+    }
+    return status;
   }
 
   private buildAssistantSpeakingPatch(stopVoicePatch: Partial<PageBody>): Partial<PageBody> | null {
@@ -1141,12 +1179,12 @@ export class PageAppUca extends Uca<PageBody> {
     const nextSetupStatus = isExplore ? null : this.resolveAssistantSpeakingSetupStatus();
 
     if (isExplore) {
+      const statusText = this.resolveExploreStatusText('speaking');
       patch = {
         ...stopVoicePatch,
-        lastExploreUpdate: {
-          statusText: 'Hablando...',
+        pendingExploreUpdate: {
+          statusText,
         },
-        exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
       };
     } else if (nextSetupStatus) {
       patch = {
@@ -1215,7 +1253,7 @@ export class PageAppUca extends Uca<PageBody> {
     return {
       setupStatus: nextStatus,
       ...(startVoiceCheck ? { isVoiceChecking: true } : {}),
-      pendingAssistantThink: undefined,
+      pendingAssistantThink: null,
     };
   }
 
@@ -1226,7 +1264,7 @@ export class PageAppUca extends Uca<PageBody> {
         stepModelDone: true,
         setupStatus: SetupStatus.MODEL_SPOKEN,
         hasIntroduced: true,
-        pendingAssistantThink: undefined,
+        pendingAssistantThink: null,
       };
     } else if (this.body?.setupStatus !== SetupStatus.MODEL_READY_STEPPER) {
       patch = this.buildSpokenSetupReadyPatch();
@@ -1236,16 +1274,7 @@ export class PageAppUca extends Uca<PageBody> {
 
   private buildSpokenSetupPhasePatch(): Partial<PageBody> | null {
     let patch: Partial<PageBody> | null = null;
-    if (Boolean(this.body?.isSpeakingInitialIntro) && !this.body?.stepModelDone) {
-      const deferredThink =
-        this.body?.queuedInitialThink ??
-        (this.body?.modelReady ? AppAssistantAction.MODEL_READY : undefined);
-      patch = {
-        isSpeakingInitialIntro: false,
-        queuedInitialThink: undefined,
-        ...(deferredThink ? { pendingAssistantThink: deferredThink } : {}),
-      };
-    } else if (this.body?.modelReady) {
+    if (this.body?.modelReady) {
       patch = this.resolveModelReadySpokenPatch();
     }
     return patch;
@@ -1258,18 +1287,19 @@ export class PageAppUca extends Uca<PageBody> {
     const isMuted = Boolean(this.body?.isMuted);
     const shouldResumeListen =
       this.body?.readySyncPhase === 'pending-listen' || Boolean(this.body?.isSpeakingPipGreeting);
-    const explorePatch: Partial<PageBody> = {
-      ...(shouldResumeListen ? { isSpeakingPipGreeting: false, readySyncPhase: 'listen' } : {}),
-      lastExploreUpdate: {
-        statusText: 'Escuchando...',
-      },
-      exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
-    };
-    return isExplore && (isPipNotOpen || isMuted)
-      ? null
-      : isExplore
-        ? explorePatch
-        : this.buildSpokenSetupPhasePatch();
+    let patch: Partial<PageBody> | null = null;
+    if (isExplore && !isPipNotOpen && !isMuted) {
+      const statusText = this.resolveExploreStatusText('listening');
+      patch = {
+        ...(shouldResumeListen ? { isSpeakingPipGreeting: false, readySyncPhase: 'listen' } : {}),
+        pendingExploreUpdate: {
+          statusText,
+        },
+      };
+    } else if (!isExplore) {
+      patch = this.buildSpokenSetupPhasePatch();
+    }
+    return patch;
   }
 
   private buildVoiceCheckChunkPatch(transcript: string): Partial<PageBody> {
@@ -1287,10 +1317,13 @@ export class PageAppUca extends Uca<PageBody> {
       patch = {
         stepVoiceDone: true,
         isVoiceChecking: false,
-        voiceStopRequestId: (this.body?.voiceStopRequestId ?? 0) + 1,
+        pendingVoiceStop: { timestamp: Date.now() },
         lastVoiceTranscript: transcript,
         lastVoiceMessage: validatedMessage,
-        pendingAssistantThink: AppAssistantAction.VOICE_VALIDATED,
+        pendingAssistantThink: {
+          action: AppAssistantAction.VOICE_VALIDATED,
+          timestamp: Date.now(),
+        },
         setupStatus: SetupStatus.VOICE_CHECK_VALIDATED,
       };
     } else {
@@ -1302,8 +1335,10 @@ export class PageAppUca extends Uca<PageBody> {
         matchedLen,
       );
       patch = {
-        lastListeningMessage: listeningMessage,
-        listeningUpdateId: (this.body?.listeningUpdateId ?? 0) + 1,
+        pendingListeningUpdate: {
+          message: listeningMessage,
+          timestamp: Date.now(),
+        },
       };
     }
     return patch;
@@ -1324,6 +1359,8 @@ export class PageAppUca extends Uca<PageBody> {
         stepMicDone: true,
         stepMicError: undefined,
         pendingStartupMicCheck: false,
+        hasIntroduced: true,
+        isExploring: true,
         step: 'explore',
       };
     } else {
@@ -1359,7 +1396,14 @@ export class PageAppUca extends Uca<PageBody> {
           stepMicError: undefined,
           isRequestingMic: false,
           setupStatus: SetupStatus.MIC_GRANTED_STEPPER,
-          ...(isUserRequest ? { pendingAssistantThink: AppAssistantAction.MIC_GRANTED } : {}),
+          ...(isUserRequest
+            ? {
+                pendingAssistantThink: {
+                  action: AppAssistantAction.MIC_GRANTED,
+                  timestamp: Date.now(),
+                },
+              }
+            : {}),
         };
         break;
       }
@@ -1368,7 +1412,10 @@ export class PageAppUca extends Uca<PageBody> {
           stepMicDone: false,
           stepMicError: status.error ?? 'Permiso de micrófono no concedido',
           isRequestingMic: false,
-          pendingAssistantThink: AppAssistantAction.MIC_ERROR,
+          pendingAssistantThink: {
+            action: AppAssistantAction.MIC_ERROR,
+            timestamp: Date.now(),
+          },
         };
         break;
       }
@@ -1392,9 +1439,13 @@ export class PageAppUca extends Uca<PageBody> {
       : DEFAULT_LANGUAGE;
   }
 
-  private resolveAssistantConfiguration(language: string = DEFAULT_LANGUAGE) {
+  private resolveAssistantConfiguration(
+    language: string = DEFAULT_LANGUAGE,
+    isExploring: boolean = false,
+  ) {
+    const base = isExploring ? EXPLORE_ASSISTANT_CONFIG : DEFAULT_ASSISTANT_CONFIG;
     return {
-      ...DEFAULT_ASSISTANT_CONFIG,
+      ...base,
       language,
     };
   }
@@ -1547,26 +1598,6 @@ export class PageAppUca extends Uca<PageBody> {
     return html;
   }
 
-  private isMeaningfulRequirementValue(value: unknown): boolean {
-    let result = typeof value === 'number' || typeof value === 'boolean';
-    if (Array.isArray(value)) {
-      result = value.length > 0;
-    } else if (typeof value === 'string') {
-      result = value.trim().length > 0;
-    }
-    return result;
-  }
-
-  private hasMeaningfulRequirements(requirements?: Record<string, unknown> | null): boolean {
-    let result = false;
-    if (requirements && typeof requirements === 'object') {
-      result = Object.values(requirements).some((value) =>
-        this.isMeaningfulRequirementValue(value),
-      );
-    }
-    return result;
-  }
-
   private buildIncompatibleMessage(missing: string[]): string {
     const labels: Record<string, string> = {
       old_chrome: 'Chrome/Chromium 116 o superior',
@@ -1640,23 +1671,12 @@ export class PageAppUca extends Uca<PageBody> {
   @onDispositionEqual('lastSetupAction', 'start-download')
   private onStartDownload(): void {
     const language = this.body?.language ?? DEFAULT_LANGUAGE;
+    const config = this.resolveAssistantConfiguration(language, false);
     this.pulse(
       AssistantSignalType.CONFIGURE,
-      this.resolveAssistantConfiguration(language),
+      config,
       `${this.id}:${PagesAssistantUca.__ID__}`,
     );
-  }
-
-  @onDispositionChanged<number>('loadingSpeechId')
-  private onLoadingSpeechTrigger(speechId?: number): void {
-    const isExploreStep = this.body?.step === 'explore' || Boolean(this.body?.isExploring);
-    if (speechId && !isExploreStep) {
-      const language = this.resolveSupportedLanguage(this.body?.language);
-      const speechTexts = LOADING_SPEECH_BY_LANGUAGE[language];
-      const payload = { text: speechTexts.initialSetup };
-      const target = `${this.id}:${PagesAssistantUca.__ID__}`;
-      this.pulse(AssistantSignalType.SPEAK, payload, target);
-    }
   }
 
   @onDispositionEqual('isDownloadingModel', true)
@@ -1682,51 +1702,55 @@ export class PageAppUca extends Uca<PageBody> {
 
   @onDispositionEqual('isVoiceChecking', true)
   private onVoiceCheckingActive(): void {
+    const lang = this.resolveBcp47Locale(this.body?.language);
     this.pulse(SpeechRecognitionSignalType.START, {
-      lang: 'es-ES',
+      lang,
       continuous: true,
       interimResults: true,
     });
   }
 
-  @onDispositionChanged<number>('voiceStopRequestId')
-  private onVoiceStopRequestIdChanged(stopId?: number): void {
-    if (stopId) {
-      this.pulse(SpeechRecognitionSignalType.STOP, {});
-    }
+  @onDispositionPresent<{ timestamp: number }>('pendingVoiceStop')
+  private onVoiceStopRequested(): void {
+    this.pulse(SpeechRecognitionSignalType.STOP, {});
   }
 
-  @onDispositionChanged<number>('exploreUpdateId')
-  private onExploreUpdateIdChanged(updateId?: number): void {
-    if (updateId && this.body?.lastExploreUpdate) {
-      this.pulse(ExploreSignalType.UPDATE, this.body.lastExploreUpdate);
-    }
+  @onDispositionPresent<Record<string, unknown>>('pendingExploreUpdate')
+  private onExploreUpdateRequested(payload: Record<string, unknown>): void {
+    this.pulse(ExploreSignalType.UPDATE, payload);
   }
 
-  @onDispositionChanged<number>('listeningUpdateId')
-  private onListeningUpdateIdChanged(updateId?: number): void {
-    if (updateId && this.body?.lastListeningMessage) {
-      this.pulse(SetupSignalType.UPDATE, {
-        status: SetupStatus.VOICE_CHECK_LISTENING,
-        message: this.body.lastListeningMessage,
-      });
-    }
+  @onDispositionPresent<{ message: string; timestamp: number }>('pendingListeningUpdate')
+  private onListeningUpdateRequested(payload: { message: string }): void {
+    this.pulse(SetupSignalType.UPDATE, {
+      status: SetupStatus.VOICE_CHECK_LISTENING,
+      message: payload.message,
+    });
   }
 
-  @onDispositionChanged<number>('micRequestId')
-  private onMicRequestIdChanged(requestId?: number): void {
-    if (requestId) {
-      const selectedDeviceId = this.body?.selectedDeviceId;
-      const audioConstraint =
-        selectedDeviceId && selectedDeviceId !== 'default'
-          ? { deviceId: { exact: selectedDeviceId } }
-          : true;
-      this.pulse(MediaSignalType.REQUEST, { audio: audioConstraint });
-    }
+  @onDispositionPresent<{ timestamp: number }>('pendingMicRequest')
+  private onMicRequestTriggered(): void {
+    const selectedDeviceId = this.body?.selectedDeviceId;
+    const audioConstraint =
+      selectedDeviceId && selectedDeviceId !== 'default'
+        ? { deviceId: { exact: selectedDeviceId } }
+        : true;
+    this.pulse(MediaSignalType.REQUEST, { audio: audioConstraint });
   }
 
-  @onDispositionEqual('isExploreWarmupRequested', true)
-  private onExploreWarmupRequested(): void {
+  @onDispositionEqual('exploreWarmupPhase', 'configuring')
+  private onExploreWarmupConfigure(): void {
+    const language = this.body?.language ?? DEFAULT_LANGUAGE;
+    const config = this.resolveAssistantConfiguration(language, true);
+    this.pulse(
+      AssistantSignalType.CONFIGURE,
+      config,
+      `${this.id}:${PagesAssistantUca.__ID__}`,
+    );
+  }
+
+  @onDispositionEqual('exploreWarmupPhase', 'preparing')
+  private onExploreWarmupPrepare(): void {
     const language = this.body?.language ?? DEFAULT_LANGUAGE;
     this.pulse(
       AssistantSignalType.PREPARE,
@@ -1735,34 +1759,51 @@ export class PageAppUca extends Uca<PageBody> {
     );
   }
 
-  @onDispositionChanged<number>('muteSyncEventId')
-  private onMuteSyncChanged(eventId?: number): void {
-    if (eventId) {
-      const muted = Boolean(this.body?.isMuted);
-      this.pulse(CommunicationSignalType.SET, {
-        event: AssistantSignalType.WAIT,
-        value: {
-          reason: muted ? 'user-mute' : 'user-unmute',
-          muted,
-          timestamp: Date.now(),
-        },
-      });
-    }
+  @onDispositionPresent<{
+    event: string;
+    language: string;
+    muted?: boolean;
+    timestamp: number;
+  }>('pendingPipLifecycleEvent')
+  private onPipLifecycleEventRequested(payload: {
+    event: string;
+    language: string;
+    muted?: boolean;
+    timestamp: number;
+  }): void {
+    this.pulse(CommunicationSignalType.SET, {
+      event: payload.event,
+      value: {
+        language: payload.language,
+        ...(typeof payload.muted === 'boolean' ? { muted: payload.muted } : {}),
+        timestamp: payload.timestamp,
+      },
+    });
   }
 
-  @onDispositionChanged<number>('sidePanelOpenEventId')
-  private onSidePanelOpenChanged(eventId?: number): void {
-    if (eventId) {
-      const callPayload = {
-        event: 'side-panel.call',
-        value: {
-          callId: `pip_side_panel_${Date.now()}`,
-          name: 'open_saved_properties',
-          args: {},
-        },
-      };
-      this.pulse(CommunicationSignalType.SET, callPayload);
-    }
+  @onDispositionPresent<{ muted: boolean; timestamp: number }>('pendingMuteSync')
+  private onMuteSyncRequested(payload: { muted: boolean; timestamp: number }): void {
+    this.pulse(CommunicationSignalType.SET, {
+      event: AssistantSignalType.WAIT,
+      value: {
+        reason: payload.muted ? 'user-mute' : 'user-unmute',
+        muted: payload.muted,
+        timestamp: payload.timestamp,
+      },
+    });
+  }
+
+  @onDispositionPresent<{ callId: string; timestamp: number }>('pendingSidePanelOpen')
+  private onSidePanelOpenRequested(payload: { callId: string }): void {
+    const callPayload = {
+      event: 'side-panel.call',
+      value: {
+        callId: payload.callId,
+        name: 'open_saved_properties',
+        args: {},
+      },
+    };
+    this.pulse(CommunicationSignalType.SET, callPayload);
   }
 
   @onStorageChanged<{ requirements?: Record<string, unknown> }>('user-data.snapshot')
@@ -1771,15 +1812,16 @@ export class PageAppUca extends Uca<PageBody> {
   ): void {
     const req = signal?.value?.requirements;
     if (req) {
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         latestUserRequirements: req,
         ...(this.body?.isExploring || this.body?.step === 'explore'
           ? {
-              lastExploreUpdate: {
+              pendingExploreUpdate: {
                 requirements: req,
                 ...(this.body?.language ? { language: this.body.language } : {}),
               },
-              exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
             }
           : {}),
       });
@@ -1794,8 +1836,10 @@ export class PageAppUca extends Uca<PageBody> {
   ): void {
     const data = signal?.value;
     if (data?.taskId && data?.confirmationId && data?.summary) {
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
-        lastExploreUpdate: {
+        ...cleared,
+        pendingExploreUpdate: {
           pendingConfirmation: {
             taskId: data.taskId,
             confirmationId: data.confirmationId,
@@ -1803,7 +1847,6 @@ export class PageAppUca extends Uca<PageBody> {
           },
           ...(this.body?.language ? { language: this.body.language } : {}),
         },
-        exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
       });
     }
   }
@@ -1822,8 +1865,10 @@ export class PageAppUca extends Uca<PageBody> {
   ): void {
     const data = signal?.value;
     if (this.body?.isPipOpen && (data?.mode === 'compact' || data?.mode === 'expand')) {
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
-        lastExploreUpdate: {
+        ...cleared,
+        pendingExploreUpdate: {
           compactPrompt: {
             mode: data.mode,
             reason: data.reason ?? 'voice',
@@ -1831,44 +1876,6 @@ export class PageAppUca extends Uca<PageBody> {
           },
           ...(this.body?.language ? { language: this.body.language } : {}),
         },
-        exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
-      });
-    }
-  }
-
-  @onStorageChanged<{
-    kind?: string;
-    url?: string | null;
-  }>('navigation.event')
-  private handleNavigationEventChanged(
-    signal: Signal<{
-      kind?: string;
-      url?: string | null;
-    }>,
-  ): void {
-    const data = signal?.value;
-    const isHttpNavigation =
-      data?.kind === 'page-changed' &&
-      typeof data?.url === 'string' &&
-      /^https?:\/\//i.test(data.url);
-    const hasRequirements = this.hasMeaningfulRequirements(this.body?.latestUserRequirements);
-    if (
-      this.body?.isPipOpen &&
-      !this.body?.hasSuggestedCompactOnNav &&
-      isHttpNavigation &&
-      hasRequirements
-    ) {
-      this.updateDisposition({
-        hasSuggestedCompactOnNav: true,
-        lastExploreUpdate: {
-          compactPrompt: {
-            mode: 'compact',
-            reason: 'navigation',
-            timestamp: Date.now(),
-          },
-          ...(this.body?.language ? { language: this.body.language } : {}),
-        },
-        exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
       });
     }
   }
@@ -1934,136 +1941,18 @@ export class PageAppUca extends Uca<PageBody> {
     });
   }
 
-  @onDispositionPresent('pendingAssistantThink')
-  private onPendingAssistantThink(): void {
-    const action = this.body?.pendingAssistantThink;
-    if (action) {
-      let contextDesc = '';
-      let thinkContext: Record<string, unknown> = { action };
-
-      switch (action) {
-        case AppAssistantAction.MODEL_READY: {
-          contextDesc =
-            'Ya te has presentado durante la carga, así que NO vuelvas a presentarte ni digas tu nombre otra vez. Confirma con cercanía y brevedad en primera persona que ya has terminado de cargar todo en local en el navegador con total privacidad, e indica al usuario que pulse en el botón "Continuar" para configurar el micrófono.';
-          thinkContext = { step: 'model', ready: true };
-          break;
-        }
-        case AppAssistantAction.CONTINUE_STEP_2: {
-          const devices = this.body?.devices ?? [];
-          const defaultDevice =
-            devices.find((d) => d.deviceId === this.body?.selectedDeviceId) ??
-            devices.find((d) => d.isDefault) ??
-            devices[0];
-          const defaultDeviceName = defaultDevice?.label || 'el micrófono predeterminado del sistema';
-          const deviceNames = devices
-            .map((d, i) => `${d.label || `Micrófono ${i + 1}`}${d.deviceId === defaultDevice?.deviceId ? ' (seleccionado por defecto)' : ''}`)
-            .join(', ');
-          const devicesSummary =
-            devices.length > 0
-              ? `Se han detectado ${devices.length} dispositivos en el selector: [${deviceNames}]. El dispositivo seleccionado por defecto es: "${defaultDeviceName}".`
-              : 'En pantalla se muestra un selector desplegable interactivo para elegir el micrófono de entrada.';
-
-          contextDesc =
-            `Habéis avanzado al Paso 2: acceso al micrófono. En la interfaz se presenta un selector desplegable con los micrófonos disponibles (${devicesSummary}) y el botón "Permitir micrófono". ` +
-            `Dile al usuario en primera persona con cercanía y naturalidad que has preseleccionado "${defaultDeviceName}", pero que si prefiere otro puede cambiarlo en el desplegable, y anímale a pulsar en "Permitir micrófono" para interactuar por voz contigo. Prohibido terminantemente mencionar la palabra grabación o grabar.`;
-
-          thinkContext = {
-            step: 'mic',
-            phase: 'presentation',
-            hasDeviceList: true,
-            devicesCount: devices.length,
-            defaultDevice: {
-              deviceId: defaultDevice?.deviceId,
-              label: defaultDeviceName,
-              isDefault: Boolean(defaultDevice?.isDefault),
-            },
-            selectedDevice: {
-              deviceId: defaultDevice?.deviceId,
-              label: defaultDeviceName,
-            },
-            availableDevices: devices.map((d) => ({
-              deviceId: d.deviceId,
-              label: d.label || 'Micrófono del sistema',
-              isDefault: Boolean(d.isDefault),
-            })),
-            actionButton: 'Permitir micrófono',
-          };
-          break;
-        }
-        case AppAssistantAction.MIC_GRANTED: {
-          contextDesc =
-            'El usuario ha concedido el permiso de micrófono en el Paso 2. Confirma con entusiasmo y cercanía que el micrófono está configurado e indícale que pulse en el botón "Continuar" para realizar una breve prueba de voz.';
-          thinkContext = { step: 'mic', granted: true };
-          break;
-        }
-        case AppAssistantAction.CONTINUE_STEP_3: {
-          contextDesc =
-            'Habéis avanzado al Paso 3: comprobación de voz. Explica con cercanía que para comprobar que le escuchas bien, debe leer en voz alta la frase que aparece en pantalla: «Hola Nhiko, busca un piso luminoso en el centro».';
-          thinkContext = { step: 'voice-check', action: 'read_sentence' };
-          break;
-        }
-        case AppAssistantAction.VOICE_VALIDATED: {
-          contextDesc =
-            'El usuario ha leído la frase de prueba y has comprobado que su voz se escucha y transcribe con total claridad. Confirma con alegría y cercanía que le escuchas perfecto e indícale que pulse en el botón "Comenzar a explorar" para abrir la ventana flotante.';
-          thinkContext = { step: 'voice-check', validated: true, transcript: this.body?.lastVoiceTranscript };
-          break;
-        }
-        case AppAssistantAction.MIC_ERROR: {
-          contextDesc =
-            'Explica con calma que active el permiso de micrófono y pulse en "Reintentar permiso" para poder hablar contigo.';
-          thinkContext = { step: 'mic', error: 'permission_denied' };
-          break;
-        }
-        case AppAssistantAction.MIC_CHANGED: {
-          const devices = this.body?.devices ?? [];
-          const device = devices.find((d) => d.deviceId === this.body?.selectedDeviceId);
-          const deviceName = device?.label ? `"${device.label}"` : 'el nuevo micrófono';
-          const isGranted = Boolean(this.body?.stepMicDone);
-
-          contextDesc = isGranted
-            ? `El usuario ha cambiado el micrófono activo a ${deviceName}. ` +
-              `Confirma con cercanía que te has conectado correctamente a ese micrófono.`
-            : `El usuario acaba de seleccionar ${deviceName} en el selector desplegable del Paso 2. ` +
-              `Confirma con naturalidad y cercanía que has tomado nota de su elección (${deviceName}) y anímale a pulsar en "Permitir micrófono" para autorizar el acceso y poder hablar. Prohibido terminantemente mencionar la palabra grabación o grabar.`;
-
-          thinkContext = {
-            step: 'mic',
-            action: 'select_device',
-            selectedDeviceId: this.body?.selectedDeviceId,
-            selectedDeviceLabel: device?.label,
-            micGranted: isGranted,
-          };
-          break;
-        }
-        case AppAssistantAction.PIP_CLOSED: {
-          contextDesc =
-            'Despídete con brevedad y cercanía confirmando que te quedas en pausa hasta que vuelva, e indica con naturalidad que pulse en "Explorar" cuando quiera reanudar.';
-          thinkContext = { step: 'explore', event: 'pip_closed' };
-          break;
-        }
-        case AppAssistantAction.PIP_OPENED: {
-          const cameFromSetup = Boolean(this.body?.stepModelDone);
-          contextDesc = cameFromSetup
-            ? 'Ya te has presentado y saludado durante la configuración: PROHIBIDO volver a decir "Hola", "Bienvenido" o "soy Nhiko". Entra directo al grano con naturalidad explicando brevemente que desde esta ventana flotante ya puede pedirte buscar pisos, contrastar ofertas o consultar tasaciones e hipotecas.'
-            : 'Dale una bienvenida directa y cercana a la ventana flotante como Nhiko, su consultor inmobiliario de confianza (sin decir nunca "compañero humano"), explicando con naturalidad que ya puede pedirte buscar pisos, contrastar ofertas o consultar tasaciones e hipotecas.';
-          thinkContext = { step: 'explore', event: 'pip_opened', cameFromSetup };
-          break;
-        }
-        default:
-          break;
-      }
-
-      const prompt = this.formatActionPrompt(action, contextDesc);
-
-      this.pulse(
-        AssistantSignalType.THINK,
-        {
-          prompt,
-          context: thinkContext,
-        },
-        `${this.id}:${PagesAssistantUca.__ID__}`,
-      );
-    }
+  @onDispositionPresent<{ action: string; timestamp: number }>('pendingAssistantThink')
+  private onPendingAssistantThink(payload: { action: string }): void {
+    const { prompt, context } = this.buildSetupThinkRequest(payload.action);
+    this.pulse(
+      AssistantSignalType.THINK,
+      {
+        prompt,
+        context,
+        expectIntent: false,
+      },
+      `${this.id}:${PagesAssistantUca.__ID__}`,
+    );
   }
 
   @onDispositionEqual('step', 'onboarding')
@@ -2109,29 +1998,18 @@ export class PageAppUca extends Uca<PageBody> {
     });
   }
 
-  @onDispositionEqual('readySyncPhase', 'completed')
-  private onReadySyncCompleted(): void {
-    this.pulse(CommunicationSignalType.SET, {
-    event: 'nhiko.setup.completed',
-    value: { setupCompleted: true, timestamp: Date.now() },
-  });
-  }
-
   @onDispositionEqual('readySyncPhase', 'listen')
   private onReadySyncListen(): void {
+    const language = this.resolveBcp47Locale(this.body?.language);
     this.pulse(CommunicationSignalType.SET, {
-    event: 'assistant.listen',
-    value: {
-      language: 'es-ES',
-      continuous: true,
-      deviceId: this.body?.selectedDeviceId,
-      timestamp: Date.now(),
-    },
-  });
-  }
-
-  @onDispositionEqual('readySyncPhase', 'render')
-  private onReadySyncRender(): void {
+      event: 'assistant.listen',
+      value: {
+        language,
+        continuous: true,
+        deviceId: this.body?.selectedDeviceId,
+        timestamp: Date.now(),
+      },
+    });
   }
 
   @onDispositionChanged<boolean>('online')

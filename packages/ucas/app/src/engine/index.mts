@@ -1,7 +1,7 @@
 import {
   Uca,
   onDispositionChanged,
-  onDispositionEqual,
+  onDispositionPresent,
   type Cooky,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
@@ -34,11 +34,12 @@ import { EngineNavigationUca } from '@nhiko/uca-navigation/engine';
 import { EngineUserDataUca } from '@nhiko/uca-user-data/engine';
 
 import {
-  BrowserSignalType as AppBrowserSignalType,
   CommunicationSignalType,
   CommunicationDataType,
   RuntimeSignalType,
   RuntimeDataType,
+  type EngineBody,
+  type LifecycleTrigger,
 } from '../types.mjs';
 
 import { installSchema } from '../schema.mjs';
@@ -48,16 +49,6 @@ import {
   SUPPORTED_LANGUAGES,
   type SupportedLanguage,
 } from '../constants.mjs';
-
-const COMMUNICATION_CAPABILITY_ID = 'communication';
-
-export interface EngineBody {
-  online?: boolean;
-  browser?: BrowserContext;
-  language?: SupportedLanguage;
-  reason?: string;
-  setupCompleted?: boolean;
-}
 
 export class AppUca extends Uca<EngineBody> {
   static readonly __ID__ = 'Nhiko';
@@ -110,7 +101,7 @@ export class AppUca extends Uca<EngineBody> {
         signal: RuntimeSignalType.UPDATED,
         type: RuntimeDataType.INSTALL,
         schema: installSchema,
-        description: 'Reaccionar a la actualización o recarga de Nhiko',
+        description: 'Reaccionar a la actualización, arranque o recarga de Nhiko',
         handler: AppUca.prototype.handleRuntimeUpdated,
       },
       {
@@ -143,7 +134,7 @@ export class AppUca extends Uca<EngineBody> {
         signal: NavigationSignalType.SYNC_BROWSER_STATE,
         type: NavigationDataType.SYNC_BROWSER_STATE_PAYLOAD,
         description:
-          'Sincronizar estado vivo de ventanas y pestañas en Navigation tras instalación o actualización',
+          'Sincronizar estado vivo de ventanas y pestañas en Navigation tras arranque, instalación, actualización o clic de icono',
       },
       {
         signal: CommunicationSignalType.GET,
@@ -155,17 +146,6 @@ export class AppUca extends Uca<EngineBody> {
         signal: CommunicationSignalType.SET,
         type: CommunicationDataType.SET_PAYLOAD,
         description: 'Persistir estado de conectividad detectado por el Service Worker',
-      },
-      {
-        signal: RuntimeSignalType.OPEN_PAGE,
-        type: RuntimeDataType.OPEN_PAGE,
-        description: 'Abrir página principal de la extensión',
-      },
-      {
-        signal: NavigationSignalType.SYNC_BROWSER_STATE,
-        type: NavigationDataType.SYNC_BROWSER_STATE_PAYLOAD,
-        description:
-          'Sincronizar estado vivo de ventanas y pestañas en Navigation tras instalación o actualización',
       },
     ],
   };
@@ -190,12 +170,36 @@ export class AppUca extends Uca<EngineBody> {
     this.pulse(BrowserSignalType.DETECT, {});
   }
 
+  private buildClearedPendingSlotsPatch(): Partial<EngineBody> {
+    return {
+      pendingLifecycleSync: null,
+      pendingOpenPage: null,
+    };
+  }
+
+  private buildLifecycleSyncPatch(trigger: LifecycleTrigger): Partial<EngineBody> {
+    const now = Date.now();
+    const shouldOpenPage =
+      trigger === 'install' || trigger === 'update' || trigger === 'icon';
+    return {
+      pendingLifecycleSync: { trigger, timestamp: now },
+      pendingOpenPage: shouldOpenPage
+        ? { path: 'app/pages/index.html', timestamp: now }
+        : null,
+    };
+  }
+
   private handleBrowserDetected(signal: Signal): void {
     const context = this.extractPayload<BrowserContext>(signal.value);
     if (context) {
       const rawLanguage = context.navigator?.language;
       const language = this.resolveSupportedLanguage(rawLanguage);
+      const isInitialDetection = !this.body?.browser;
+      const syncPatch = isInitialDetection
+        ? this.buildLifecycleSyncPatch('startup')
+        : this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
+        ...syncPatch,
         online: context.online,
         browser: context,
         language,
@@ -204,13 +208,17 @@ export class AppUca extends Uca<EngineBody> {
   }
 
   private handleOnline(): void {
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       online: true,
     });
   }
 
   private handleOffline(): void {
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       online: false,
     });
   }
@@ -218,23 +226,20 @@ export class AppUca extends Uca<EngineBody> {
   private handleInstalled(signal: Signal): void {
     const rawPayload = this.extractPayload(signal.value);
     const payload = installSchema.parse(rawPayload);
-    this.updateDisposition({
-      reason: payload.reason,
-    });
+    const patch = this.buildLifecycleSyncPatch(payload.reason);
+    this.updateDisposition(patch);
   }
 
   private handleRuntimeUpdated(signal: Signal): void {
     const rawPayload = this.extractPayload(signal.value);
     const payload = installSchema.parse(rawPayload);
-    this.updateDisposition({
-      reason: payload.reason,
-    });
+    const patch = this.buildLifecycleSyncPatch(payload.reason);
+    this.updateDisposition(patch);
   }
 
   private handleIconClicked(_signal: Signal): void {
-    this.pulse(RuntimeSignalType.OPEN_PAGE, {
-      path: 'app/pages/index.html',
-    });
+    const patch = this.buildLifecycleSyncPatch('icon');
+    this.updateDisposition(patch);
   }
 
   private handleCommunicationChanged(signal: Signal<any>): void {
@@ -259,35 +264,27 @@ export class AppUca extends Uca<EngineBody> {
     });
   }
 
-  @onDispositionEqual('reason', 'install')
-  private onInstallReason(): void {
-    this.pulse(RuntimeSignalType.OPEN_PAGE, {
-      path: 'app/pages/index.html',
+  @onDispositionPresent<{ trigger: LifecycleTrigger; timestamp: number }>('pendingLifecycleSync')
+  private onLifecycleSyncRequested(payload: { trigger: LifecycleTrigger }): void {
+    this.pulse(NavigationSignalType.SYNC_BROWSER_STATE, {
+      trigger: payload.trigger,
     });
   }
 
-  @onDispositionEqual('reason', 'update')
-  private onUpdateReason(): void {
+  @onDispositionPresent<{ path: string; timestamp: number }>('pendingOpenPage')
+  private onOpenPageRequested(payload: { path: string }): void {
     this.pulse(RuntimeSignalType.OPEN_PAGE, {
-      path: 'app/pages/index.html',
+      path: payload.path,
     });
-  }
-
-  @onDispositionEqual('reason', 'install')
-  private onInstallSyncNavigation(): void {
-    this.pulse(NavigationSignalType.SYNC_BROWSER_STATE, { trigger: 'install' });
-  }
-
-  @onDispositionEqual('reason', 'update')
-  private onUpdateSyncNavigation(): void {
-    this.pulse(NavigationSignalType.SYNC_BROWSER_STATE, { trigger: 'update' });
   }
 
   @onStorageChanged<{ online?: boolean }>(BrowserSignalType.ONLINE)
   private handleBrowserOnlineStorageChanged(signal: Signal<any>): void {
     const value = signal?.value as { online?: boolean } | undefined;
     if (typeof value?.online === 'boolean') {
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         online: value.online,
       });
     }
@@ -297,7 +294,9 @@ export class AppUca extends Uca<EngineBody> {
   private handleSetupCompletedChanged(signal: Signal<any>): void {
     const value = signal?.value as { setupCompleted?: boolean } | undefined;
     if (value?.setupCompleted) {
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         setupCompleted: true,
       });
     }

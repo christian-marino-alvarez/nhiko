@@ -86,15 +86,10 @@ export const sessionMemoryErrorSchema = z.object({
 });
 
 export const sessionMemoryBodySchema = z.object({
-  pendingHydratedResult: sessionMemoryHydratedResultSchema.optional(),
-  hydratedEventId: z.number().int(),
-  lastPersistedKey: z.string().optional(),
-  lastPersistedAt: z.number().optional(),
-  persistedEventId: z.number().int(),
-  pendingRotationResult: sessionMemoryRotationReadyResultSchema.optional(),
-  rotationReadyEventId: z.number().int(),
-  lastError: sessionMemoryErrorSchema.optional(),
-  errorEventId: z.number().int(),
+  pendingHydratedResult: sessionMemoryHydratedResultSchema.nullable(),
+  pendingPersistedResult: sessionMemoryPersistedResultSchema.nullable(),
+  pendingRotationResult: sessionMemoryRotationReadyResultSchema.nullable(),
+  pendingError: sessionMemoryErrorSchema.nullable(),
 });
 
 export const sessionRotationStateContextSchema = z.object({

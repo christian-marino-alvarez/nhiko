@@ -1,0 +1,11 @@
+{
+  "name": "nhiko-team",
+  "displayName": "Nhiko Development Team",
+  "version": "1.0.0",
+  "description": "Specialized development subagents for Nhiko's UCA architecture: architect, uca-specialist, capability-specialist, interaction-specialist, and communication-specialist.",
+  "suggestedPrompts": [
+    "Ask architect to audit the UCA architecture and run strict verification",
+    "Delegate a new browser API capability to capability-specialist",
+    "Ask interaction-specialist to debug a Half-Duplex voice or PiP interaction flow"
+  ]
+}

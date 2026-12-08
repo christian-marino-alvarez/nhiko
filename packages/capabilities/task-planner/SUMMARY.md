@@ -23,5 +23,5 @@
 
 ## Invariants
 - 100% deterministic (0 LLM), domain-agnostic (zero knowledge of pages, DOM, or navigation).
-- Supports deterministic confirmation gate (`awaiting_confirmation` phase, 30 s cancel-safe `WeakMap` expiry timer, zero coupling to `Assistant`) and optional `delayMs` (`0..15000` ms) on subsequent sequential batches via cancel-safe `WeakMap` timers cleared on `task-planner.commit`, `task-planner.cancel`, and `onDenervated`.
+- Supports deterministic confirmation gate (`awaiting_confirmation` phase, 30 s cancel-safe `WeakMap` expiry timer, zero coupling to `Assistant`) and uniform `delayMs` (`0..15000` ms) across initial (`commit`), subsequent (`record-result`), and confirmed (`confirm`) batches via cancel-safe `WeakMap` timers cleared on `task-planner.commit`, `task-planner.cancel`, and `onDenervated`; when `cancel` sets `keepPersistent: true` with `persistOnCancel` steps, preserves `phase: 'executing'` and `pendingSteps: retainedSteps` consistently with `retainedSteps`.
 - Zero class fields (`CAPABILITY_NO_INSTANCE_FIELDS`), `Single Return`, `MAX_BRANCH_DEPTH`, `1 Handler = 1 Pulso`, `constants.mts` 0 functions (`CONSTANTS_NO_LOGIC`), `types.mts` via `z.infer`.

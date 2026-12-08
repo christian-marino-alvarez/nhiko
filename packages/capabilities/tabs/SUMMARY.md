@@ -25,7 +25,7 @@
 - `SignalType.DISCARD` = `"tabs.discard"`: Descartar pestaña para liberar RAM (`chrome.tabs.discard`)
 - `SignalType.GROUP` = `"tabs.group"`: Agrupar pestañas (`chrome.tabs.group`)
 - `SignalType.UNGROUP` = `"tabs.ungroup"`: Desagrupar pestañas (`chrome.tabs.ungroup`)
-- `SignalType.CAPTURE_VISIBLE` = `"tabs.capture-visible"`: Capturar pestaña visible (`chrome.tabs.captureVisibleTab`) con redimensionado automático en Service Worker vía `createImageBitmap` + `OffscreenCanvas` a lado máximo `1024 px` (`TABS_CAPTURE_VISIBLE_MAX_DIMENSION`, JPEG `<= 0.65`) para reducir tokens de visión e IPC en pantallas Retina/4K
+- `SignalType.CAPTURE_VISIBLE` = `"tabs.capture-visible"`: Capturar pestaña visible (`chrome.tabs.captureVisibleTab`) activando previamente la pestaña `http(s)` objetivo y enfocando su ventana cuando llega `tabId` en segundo plano, con redimensionado automático en Service Worker vía `createImageBitmap` + `OffscreenCanvas` a lado máximo `1024 px` (`TABS_CAPTURE_VISIBLE_MAX_DIMENSION`, JPEG `<= 0.65`) para reducir tokens de visión e IPC en pantallas Retina/4K
 - `SignalType.SEARCH` = `"tabs.search"`: Buscar con el buscador por defecto del navegador (`chrome.search.query`) en `NEW_TAB`, `CURRENT_TAB`, `NEW_WINDOW` o `tabId` específico (activando la pestaña y enfocando su ventana cuando recibe `tabId`)
 
 ### Respuestas a Comandos (Outputs):

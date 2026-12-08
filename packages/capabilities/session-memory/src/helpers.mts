@@ -232,10 +232,10 @@ export function buildQuotaSummarizeTranscript(
 ): string {
   const lines: string[] = [];
   if (priorSummary?.trim()) {
-    lines.push(`Resumen previo: ${priorSummary.trim()}`);
+    lines.push(`Previous summary: ${priorSummary.trim()}`);
   }
   for (const turn of turns) {
-    lines.push(`${turn.role === 'user' ? 'Usuario' : 'Nhiko'}: ${turn.text}`);
+    lines.push(`${turn.role === 'user' ? 'User' : 'Assistant'}: ${turn.text}`);
   }
   return lines.join('\n').trim();
 }

@@ -24,6 +24,8 @@ export const USER_DATA_DEFAULT_QUERY_LIMIT = 20;
 
 export const USER_DATA_MAX_COLLECTION_ITEMS = 500;
 
+export const USER_DATA_SELF_WRITE_ECHO_TTL_MS = 1500;
+
 export const SignalType = {
   GET: 'user-data.get',
   QUERY: 'user-data.query',
@@ -33,6 +35,7 @@ export const SignalType = {
 
   RESULT: 'user-data.result',
   SNAPSHOT: 'user-data.snapshot',
+  EVENT: 'user-data.event',
   ERROR: 'user-data.error',
 } as const;
 
@@ -45,6 +48,7 @@ export const DataType = {
   CALL_PAYLOAD: 'user-data.call.payload',
   RESULT_PAYLOAD: 'user-data.result.payload',
   SNAPSHOT_PAYLOAD: 'user-data.snapshot.payload',
+  EVENT_PAYLOAD: 'user-data.event.payload',
   ERROR_PAYLOAD: 'user-data.error.payload',
 } as const;
 
@@ -128,5 +132,19 @@ export const USER_DATA_STORAGE_EVENTS = {
   USER_DATA_RESULT: 'user-data.result',
   USER_DATA_ERROR: 'user-data.error',
   USER_DATA_SNAPSHOT: 'user-data.snapshot',
+  EVENT: 'user-data.event',
   TOOLS: 'user-data.tools',
+} as const;
+
+export const DEFAULT_USER_DATA_BODY = {
+  ready: false,
+  recentCallIds: [],
+  pendingOperations: [],
+  pendingStorageRead: null,
+  pendingStorageWrite: null,
+  lastSelfWrite: null,
+  pendingEvent: null,
+  lastResult: null,
+  lastSnapshot: null,
+  lastError: null,
 } as const;

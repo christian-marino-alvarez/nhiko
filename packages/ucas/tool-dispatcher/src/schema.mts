@@ -118,6 +118,15 @@ export const toolDispatcherConfirmationResponseSchema = z.object({
   reason: z.string().optional(),
 });
 
+export const toolDispatcherUserDataEventSchema = z.object({
+  eventId: z.string().min(1),
+  collection: z.string().min(1),
+  action: z.enum(['saved', 'deleted', 'changed']),
+  origin: z.enum(['assisted', 'user']),
+  summary: z.string(),
+  timestamp: z.number(),
+});
+
 export const toolDispatcherFailedSchema = z.object({
   requestId: z.string().optional(),
   tool: z.string().optional(),

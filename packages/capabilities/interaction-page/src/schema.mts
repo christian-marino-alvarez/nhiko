@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import {
-  INTERACTION_PAGE_DEFAULT_SCROLL_AMOUNT,
   INTERACTION_PAGE_DRAG_DEFAULT_STEPS,
   INTERACTION_PAGE_EVENT_ORIGINS,
   INTERACTION_PAGE_EVENT_TYPES,
@@ -93,10 +92,11 @@ export const scrollPayloadSchema = z.object({
     .describe('Scroll direction: down, up, top, or bottom.'),
   amount: z
     .number()
-    .nonnegative()
+    .int()
+    .min(50)
+    .max(5000)
     .optional()
-    .default(INTERACTION_PAGE_DEFAULT_SCROLL_AMOUNT)
-    .describe('Optional vertical scroll distance in pixels.'),
+    .describe('Optional vertical scroll distance in pixels (defaults to 85% of viewport height).'),
   behavior: z
     .enum(INTERACTION_PAGE_SCROLL_BEHAVIORS)
     .optional()
@@ -214,7 +214,7 @@ export const pageEventSchema = z.object({
   eventType: pageEventTypeSchema,
   actionHash: z.string(),
   origin: pageEventOriginSchema,
-  tabId: z.number().int().positive(),
+  tabId: z.number().int().nonnegative(),
   url: z.string(),
   title: z.string(),
   viewport: pageEventViewportSchema,

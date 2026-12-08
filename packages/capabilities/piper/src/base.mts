@@ -1354,14 +1354,287 @@ export class Piper extends Capability<PiperBody> {
    */
   public handleStream(signal: Signal): void {
     const raw = signal.value as PiperStreamPayload | ReadableStream<string> | undefined;
-    const stream = raw instanceof ReadableStream ? raw : raw?.stream;
-    if (!stream) {
-      return;
+    const stream = (
+      raw instanceof ReadableStream ? raw : raw?.stream
+    ) as ReadableStream<string> | undefined;
+    const lang = raw instanceof ReadableStream ? undefined : raw?.lang;
+    if (stream && !stream.locked) {
+      void this.runStreamPlayback(stream, lang);
+    }
+  }
+
+  private async waitForAudioLookaheadWindow(
+    abortController: AbortController,
+    maxLookaheadSec: number,
+  ): Promise<void> {
+    const audioCtx = Piper.getOrCreateAudioContext();
+    while (
+      audioCtx &&
+      !abortController.signal.aborted &&
+      Piper.nextScheduleTime - audioCtx.currentTime > maxLookaheadSec
+    ) {
+      const waitMs = Math.min(
+        250,
+        Math.max(50, (Piper.nextScheduleTime - audioCtx.currentTime - maxLookaheadSec) * 1000),
+      );
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+  }
+
+  private recordFirstPhraseMetrics(
+    scheduleStartTime: number,
+    audioCtx: AudioContext | null,
+    metrics: PiperStreamMetrics,
+    timing: {
+      firstGeminiChunkAt: number | null;
+      firstPhraseEmittedAt: number | null;
+      firstPhraseSynthStartAt: number | null;
+      firstPhraseSynthFinishAt: number | null;
+    },
+  ): void {
+    this.pulse(SignalType.SPEAKING, {
+      status: 'speaking',
+      timestamp: Date.now(),
+    });
+    const nowPerf = performance.now();
+    const delayMs = Math.max(
+      0,
+      (scheduleStartTime - (audioCtx?.currentTime ?? scheduleStartTime)) * 1000,
+    );
+    const speechStartPerf = nowPerf + delayMs;
+    if (timing.firstGeminiChunkAt !== null) {
+      metrics.firstChunkToSpeechMs = speechStartPerf - timing.firstGeminiChunkAt;
+    }
+    if (timing.firstPhraseEmittedAt !== null && timing.firstGeminiChunkAt !== null) {
+      metrics.phraseCutLatencyMs = timing.firstPhraseEmittedAt - timing.firstGeminiChunkAt;
+    }
+    if (timing.firstPhraseSynthFinishAt !== null && timing.firstPhraseSynthStartAt !== null) {
+      metrics.firstPhraseSynthMs =
+        timing.firstPhraseSynthFinishAt - timing.firstPhraseSynthStartAt;
+    }
+  }
+
+  private async scheduleAndRecordPhrase(
+    pcm: Float32Array,
+    sampleRate: number,
+    text: string,
+    spokenPhrases: string[],
+    metrics: PiperStreamMetrics,
+    timing: {
+      firstGeminiChunkAt: number | null;
+      firstPhraseEmittedAt: number | null;
+      firstPhraseSynthStartAt: number | null;
+      firstPhraseSynthFinishAt: number | null;
+      lastSegmentEndedPromise: Promise<void> | null;
+    },
+    abortController: AbortController,
+  ): Promise<void> {
+    const prevSpokenText =
+      spokenPhrases.length > 0 ? spokenPhrases[spokenPhrases.length - 1] : undefined;
+    const leadingPauseSec = resolveInterPhrasePauseSec(prevSpokenText, text);
+    const scheduleResult = await this.schedulePcm(pcm, sampleRate, leadingPauseSec);
+    if (scheduleResult && !abortController.signal.aborted) {
+      timing.lastSegmentEndedPromise = scheduleResult.endedPromise;
+      const audioCtx = Piper.getOrCreateAudioContext();
+      this.applyScheduledPhraseMetrics(
+        scheduleResult,
+        audioCtx,
+        spokenPhrases.length === 0,
+        metrics,
+        timing,
+      );
+      metrics.totalPlaybackDurationMs += scheduleResult.durationSec * 1000;
+      spokenPhrases.push(text);
+    }
+  }
+
+  private applyScheduledPhraseMetrics(
+    scheduleResult: { startTime: number; gapMs: number },
+    audioCtx: AudioContext | null,
+    isFirstPhrase: boolean,
+    metrics: PiperStreamMetrics,
+    timing: {
+      firstGeminiChunkAt: number | null;
+      firstPhraseEmittedAt: number | null;
+      firstPhraseSynthStartAt: number | null;
+      firstPhraseSynthFinishAt: number | null;
+    },
+  ): void {
+    if (isFirstPhrase) {
+      this.recordFirstPhraseMetrics(scheduleResult.startTime, audioCtx, metrics, timing);
+    } else {
+      metrics.interSegmentGapsMs.push(scheduleResult.gapMs);
+    }
+  }
+
+  private emitSpokenMetrics(
+    metrics: PiperStreamMetrics,
+    spokenPhrases: string[],
+    lang: string,
+    startedAt: number,
+  ): void {
+    metrics.totalPhrasesSpoken = spokenPhrases.length;
+    if (metrics.interSegmentGapsMs.length > 0) {
+      const sumGaps = metrics.interSegmentGapsMs.reduce((a, b) => a + b, 0);
+      metrics.averageGapMs = sumGaps / metrics.interSegmentGapsMs.length;
+      metrics.maxGapMs = Math.max(...metrics.interSegmentGapsMs);
+    }
+    this.pulse(SignalType.SPOKEN, {
+      status: 'spoken',
+      text: spokenPhrases.join(' '),
+      lang,
+      durationMs: Date.now() - startedAt,
+      timestamp: Date.now(),
+      metrics,
+    });
+  }
+
+  private async finalizeSpokenStream(
+    abortController: AbortController,
+    lastSegmentEndedPromise: Promise<void> | null,
+    metrics: PiperStreamMetrics,
+    spokenPhrases: string[],
+    lang: string,
+    startedAt: number,
+  ): Promise<void> {
+    const audioCtx = Piper.getOrCreateAudioContext();
+    const shouldAwaitTail = Boolean(
+      audioCtx &&
+        !abortController.signal.aborted &&
+        lastSegmentEndedPromise &&
+        Piper.activeSources.size > 0,
+    );
+    if (shouldAwaitTail && audioCtx && lastSegmentEndedPromise) {
+      const remainingMs =
+        Math.max(0, (Piper.nextScheduleTime - audioCtx.currentTime) * 1000) + 150;
+      await Promise.race([
+        lastSegmentEndedPromise,
+        new Promise<void>((resolve) => setTimeout(resolve, remainingMs)),
+      ]);
     }
 
-    const lang = raw instanceof ReadableStream ? undefined : raw?.lang;
-    const descriptor = this.resolveDescriptor(lang);
+    if (!abortController.signal.aborted) {
+      this.emitSpokenMetrics(metrics, spokenPhrases, lang, startedAt);
+    }
+  }
 
+  private async pipeAndSpeakStream(
+    stream: ReadableStream<string>,
+    voice: CachedVoiceSession,
+    descriptor: NeuralVoiceDescriptor,
+    streamGeneration: number,
+    abortController: AbortController,
+    startedAt: number,
+  ): Promise<void> {
+    const sampleRate = voice.config.audio?.sample_rate ?? descriptor.sampleRate;
+    const spokenPhrases: string[] = [];
+    const timing: {
+      firstGeminiChunkAt: number | null;
+      firstPhraseEmittedAt: number | null;
+      firstPhraseSynthStartAt: number | null;
+      firstPhraseSynthFinishAt: number | null;
+      lastSegmentEndedPromise: Promise<void> | null;
+    } = {
+      firstGeminiChunkAt: null,
+      firstPhraseEmittedAt: null,
+      firstPhraseSynthStartAt: null,
+      firstPhraseSynthFinishAt: null,
+      lastSegmentEndedPromise: null,
+    };
+
+    interface PrefetchedPhrase {
+      readonly text: string;
+      readonly pcmPromise: Promise<Float32Array | null>;
+    }
+
+    const phraseTransform = createPhraseTransformStream(descriptor.lang, {
+      onFirstChunk: () => {
+        if (timing.firstGeminiChunkAt === null) {
+          timing.firstGeminiChunkAt = performance.now();
+        }
+      },
+      onFirstPhrase: () => {
+        if (timing.firstPhraseEmittedAt === null) {
+          timing.firstPhraseEmittedAt = performance.now();
+        }
+      },
+    });
+
+    const prefetchTransform = new TransformStream<string, PrefetchedPhrase>(
+      {
+        transform: (phrase, controller) => {
+          const text = phrase.trim();
+          if (!abortController.signal.aborted && text) {
+            const isFirstPhrase =
+              spokenPhrases.length === 0 && timing.firstPhraseSynthStartAt === null;
+            if (isFirstPhrase) {
+              timing.firstPhraseSynthStartAt = performance.now();
+            }
+            const pcmPromise = this.synthesize(voice, descriptor, text, streamGeneration)
+              .then((pcm) => {
+                if (isFirstPhrase && timing.firstPhraseSynthFinishAt === null) {
+                  timing.firstPhraseSynthFinishAt = performance.now();
+                }
+                return pcm;
+              })
+              .catch(() => null);
+            controller.enqueue({ text, pcmPromise });
+          }
+        },
+      },
+      new CountQueuingStrategy({ highWaterMark: 1 }),
+      new CountQueuingStrategy({ highWaterMark: 2 }),
+    );
+
+    const metrics: PiperStreamMetrics = {
+      interSegmentGapsMs: [],
+      averageGapMs: 0,
+      maxGapMs: 0,
+      totalPhrasesSpoken: 0,
+      totalPlaybackDurationMs: 0,
+    };
+
+    const MAX_AUDIO_LOOKAHEAD_SEC = 2.5;
+    const speechWritable = new WritableStream<PrefetchedPhrase>({
+      write: async (item) => {
+        const pcm = !abortController.signal.aborted ? await item.pcmPromise : null;
+        if (pcm && pcm.length > 0 && !abortController.signal.aborted) {
+          await this.waitForAudioLookaheadWindow(abortController, MAX_AUDIO_LOOKAHEAD_SEC);
+          if (!abortController.signal.aborted) {
+            await this.scheduleAndRecordPhrase(
+              pcm,
+              sampleRate,
+              item.text,
+              spokenPhrases,
+              metrics,
+              timing,
+              abortController,
+            );
+          }
+        }
+      },
+    });
+
+    await stream
+      .pipeThrough(phraseTransform, { signal: abortController.signal })
+      .pipeThrough(prefetchTransform, { signal: abortController.signal })
+      .pipeTo(speechWritable, { signal: abortController.signal });
+
+    await this.finalizeSpokenStream(
+      abortController,
+      timing.lastSegmentEndedPromise,
+      metrics,
+      spokenPhrases,
+      descriptor.lang,
+      startedAt,
+    );
+  }
+
+  private async runStreamPlayback(
+    stream: ReadableStream<string>,
+    lang?: string,
+  ): Promise<void> {
+    const descriptor = this.resolveDescriptor(lang);
     const prevController = Piper.activeStreamAbortControllers.get(this);
     if (prevController) {
       try {
@@ -1372,200 +1645,35 @@ export class Piper extends Capability<PiperBody> {
     const streamGeneration = Piper.activeSynthesisGeneration;
     const abortController = new AbortController();
     Piper.activeStreamAbortControllers.set(this, abortController);
-
     const startedAt = Date.now();
-    const spokenPhrases: string[] = [];
 
-    (async () => {
-      try {
-        const [, voice] = await Promise.all([
-          this.preloadRuntimes(),
-          this.loadVoiceSession(descriptor),
-        ]);
-        const sampleRate = voice.config.audio?.sample_rate ?? descriptor.sampleRate;
-
-        interface PrefetchedPhrase {
-          readonly text: string;
-          readonly pcmPromise: Promise<Float32Array | null>;
-        }
-
-        let firstGeminiChunkAt: number | null = null;
-        let firstPhraseEmittedAt: number | null = null;
-        let firstPhraseSynthStartAt: number | null = null;
-        let firstPhraseSynthFinishAt: number | null = null;
-
-        const phraseTransform = createPhraseTransformStream(descriptor.lang, {
-          onFirstChunk: () => {
-            if (firstGeminiChunkAt === null) {
-              firstGeminiChunkAt = performance.now();
-            }
-          },
-          onFirstPhrase: () => {
-            if (firstPhraseEmittedAt === null) {
-              firstPhraseEmittedAt = performance.now();
-            }
-          },
-        });
-
-        const prefetchTransform = new TransformStream<string, PrefetchedPhrase>(
-          {
-            transform: (phrase, controller) => {
-              if (abortController.signal.aborted) return;
-              const text = phrase.trim();
-              if (!text) return;
-              const isFirstPhrase = spokenPhrases.length === 0 && firstPhraseSynthStartAt === null;
-              if (isFirstPhrase) {
-                firstPhraseSynthStartAt = performance.now();
-              }
-              const pcmPromise = this.synthesize(voice, descriptor, text, streamGeneration)
-                .then((pcm) => {
-                  if (isFirstPhrase && firstPhraseSynthFinishAt === null) {
-                    firstPhraseSynthFinishAt = performance.now();
-                  }
-                  return pcm;
-                })
-                .catch((err) => {
-                  if (!abortController.signal.aborted) {
-                  }
-                  return null;
-                });
-              controller.enqueue({ text, pcmPromise });
-            },
-          },
-          new CountQueuingStrategy({ highWaterMark: 1 }),
-          new CountQueuingStrategy({ highWaterMark: 2 }),
+    try {
+      const [, voice] = await Promise.all([
+        this.preloadRuntimes(),
+        this.loadVoiceSession(descriptor),
+      ]);
+      if (!stream.locked && !abortController.signal.aborted) {
+        await this.pipeAndSpeakStream(
+          stream,
+          voice,
+          descriptor,
+          streamGeneration,
+          abortController,
+          startedAt,
         );
-
-        const metrics: PiperStreamMetrics = {
-          interSegmentGapsMs: [],
-          averageGapMs: 0,
-          maxGapMs: 0,
-          totalPhrasesSpoken: 0,
-          totalPlaybackDurationMs: 0,
-        };
-
-        const MAX_AUDIO_LOOKAHEAD_SEC = 2.5;
-        let lastSegmentEndedPromise: Promise<void> | null = null;
-
-        const speechWritable = new WritableStream<PrefetchedPhrase>({
-          write: async (item) => {
-            if (abortController.signal.aborted) return;
-            const pcm = await item.pcmPromise;
-            if (abortController.signal.aborted) return;
-
-            if (pcm && pcm.length > 0) {
-              const audioCtx = Piper.getOrCreateAudioContext();
-              // Respetar contrapresión: pausar si la cola programada excede la ventana de lookahead
-              while (
-                audioCtx &&
-                !abortController.signal.aborted &&
-                Piper.nextScheduleTime - audioCtx.currentTime > MAX_AUDIO_LOOKAHEAD_SEC
-              ) {
-                const waitMs = Math.min(
-                  250,
-                  Math.max(
-                    50,
-                    (Piper.nextScheduleTime - audioCtx.currentTime - MAX_AUDIO_LOOKAHEAD_SEC) * 1000,
-                  ),
-                );
-                await new Promise((resolve) => setTimeout(resolve, waitMs));
-              }
-
-              if (abortController.signal.aborted) return;
-
-              const prevSpokenText =
-                spokenPhrases.length > 0 ? spokenPhrases[spokenPhrases.length - 1] : undefined;
-              const leadingPauseSec = resolveInterPhrasePauseSec(prevSpokenText, item.text);
-              const scheduleResult = await this.schedulePcm(pcm, sampleRate, leadingPauseSec);
-              if (!scheduleResult || abortController.signal.aborted) return;
-              lastSegmentEndedPromise = scheduleResult.endedPromise;
-
-              if (spokenPhrases.length === 0) {
-                this.pulse(SignalType.SPEAKING, {
-                  status: 'speaking',
-                  timestamp: Date.now(),
-                });
-                const nowPerf = performance.now();
-                const delayMs = Math.max(
-                  0,
-                  (scheduleResult.startTime - (audioCtx?.currentTime ?? scheduleResult.startTime)) *
-                    1000,
-                );
-                const speechStartPerf = nowPerf + delayMs;
-                if (firstGeminiChunkAt !== null) {
-                  metrics.firstChunkToSpeechMs = speechStartPerf - firstGeminiChunkAt;
-                }
-                if (firstPhraseEmittedAt !== null && firstGeminiChunkAt !== null) {
-                  metrics.phraseCutLatencyMs = firstPhraseEmittedAt - firstGeminiChunkAt;
-                }
-                if (firstPhraseSynthFinishAt !== null && firstPhraseSynthStartAt !== null) {
-                  metrics.firstPhraseSynthMs =
-                    firstPhraseSynthFinishAt - firstPhraseSynthStartAt;
-                }
-              } else {
-                metrics.interSegmentGapsMs.push(scheduleResult.gapMs);
-              }
-
-              metrics.totalPlaybackDurationMs += scheduleResult.durationSec * 1000;
-              spokenPhrases.push(item.text);
-            }
-          },
-        });
-
-        await stream
-          .pipeThrough(phraseTransform, { signal: abortController.signal })
-          .pipeThrough(prefetchTransform, { signal: abortController.signal })
-          .pipeTo(speechWritable, { signal: abortController.signal });
-
-        if (abortController.signal.aborted) return;
-
-        // Esperar al fin exacto de reproducción física en DAC sin polling mediante la promesa onended del último segmento
-        const audioCtx = Piper.getOrCreateAudioContext();
-        if (
-          audioCtx &&
-          !abortController.signal.aborted &&
-          lastSegmentEndedPromise &&
-          Piper.activeSources.size > 0
-        ) {
-          const remainingMs = Math.max(0, (Piper.nextScheduleTime - audioCtx.currentTime) * 1000) + 150;
-          await Promise.race([
-            lastSegmentEndedPromise,
-            new Promise<void>((resolve) => setTimeout(resolve, remainingMs)),
-          ]);
-        }
-
-        if (abortController.signal.aborted) return;
-
-        metrics.totalPhrasesSpoken = spokenPhrases.length;
-        if (metrics.interSegmentGapsMs.length > 0) {
-          const sumGaps = metrics.interSegmentGapsMs.reduce((a, b) => a + b, 0);
-          metrics.averageGapMs = sumGaps / metrics.interSegmentGapsMs.length;
-          metrics.maxGapMs = Math.max(...metrics.interSegmentGapsMs);
-        }
-
-
-        this.pulse(SignalType.SPOKEN, {
-          status: 'spoken',
-          text: spokenPhrases.join(' '),
-          lang: descriptor.lang,
-          durationMs: Date.now() - startedAt,
-          timestamp: Date.now(),
-          metrics,
-        });
-      } catch (err: any) {
-        if (
-          err?.name === 'AbortError' ||
-          err?.message?.includes('aborted') ||
-          err?.message?.includes('abort')
-        ) {
-          return;
-        }
+      }
+    } catch (err: any) {
+      const isAbort =
+        err?.name === 'AbortError' ||
+        err?.message?.includes('aborted') ||
+        err?.message?.includes('abort');
+      if (!isAbort) {
         this.pulse(SignalType.ERROR, {
           error: err?.message ?? String(err),
           operation: 'piper.stream',
         });
       }
-    })();
+    }
   }
 
   public handlePause(_signal: Signal): void {

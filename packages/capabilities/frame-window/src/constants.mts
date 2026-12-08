@@ -33,17 +33,6 @@ export const FRAME_WINDOW_CLOSE_REASONS = [
   'cancelled',
 ] as const;
 
-export const FRAME_WINDOW_EVENT_PRIORITIES = {
-  drop: 6,
-  click: 5,
-  focus: 4,
-  load: 4,
-  DOMContentLoaded: 3,
-  drag: 2,
-  scroll: 1,
-  storage: 1,
-} as const;
-
 export const DEFAULT_FRAME_WINDOW_BODY = {
   ready: false,
   activeActionHash: null,

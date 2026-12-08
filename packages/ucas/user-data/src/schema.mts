@@ -90,6 +90,15 @@ export const userDataSnapshotSchema = z.object({
   updatedAt: z.number(),
 });
 
+export const userDataEventSchema = z.object({
+  eventId: z.string(),
+  collection: userDataCollectionSchema,
+  action: z.enum(['saved', 'deleted', 'changed']),
+  origin: z.enum(['assisted', 'user']),
+  summary: z.string(),
+  timestamp: z.number(),
+});
+
 export const userDataErrorSchema = z.object({
   callId: z.string().optional(),
   operation: z.string(),
@@ -129,6 +138,11 @@ export const userDataBodySchema = z.object({
   pendingOperations: z.array(userDataPendingOperationSchema).optional(),
   pendingStorageRead: userDataStorageReadSchema.nullable().optional(),
   pendingStorageWrite: userDataStorageWriteSchema.nullable().optional(),
+  lastSelfWrite: z
+    .object({ collection: userDataCollectionSchema, timestamp: z.number() })
+    .nullable()
+    .optional(),
+  pendingEvent: userDataEventSchema.nullable().optional(),
   lastResult: userDataResultSchema.nullable().optional(),
   lastSnapshot: userDataSnapshotSchema.nullable().optional(),
   lastError: userDataErrorSchema.nullable().optional(),

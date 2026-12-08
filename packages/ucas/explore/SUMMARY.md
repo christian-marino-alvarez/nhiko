@@ -24,16 +24,16 @@
 
 ## Disposition Inputs (`inputs`)
 - `SignalType.RENDER`: Renderizar la página de exploración en el contenedor especificado
-- `SignalType.UPDATE`: Actualizar estado de exploración o transmitir transcripciones de habla (`assistantText`, `statusText`, `transcriptChunk`, `pendingConfirmation`, `compactPrompt`) hacia Document PiP de forma atómica respetando 1 handler = 1 pulso
+- `SignalType.UPDATE`: Actualizar estado de exploración (incluido `isModelActive` de forma no excluyente con actualizaciones PiP) o transmitir transcripciones de habla (`assistantText`, `statusText`, `transcriptChunk`, `pendingConfirmation`, `compactPrompt`) hacia Document PiP de forma atómica respetando 1 handler = 1 pulso
 - `card.created`: Tarjeta creada en el DOM, continuar con renderizado de logo
 - `picture.created`: Logotipo de Nhiko creado en el DOM, continuar con encabezado
 - `heading.created`: Encabezado creado en el DOM, continuar con párrafo de la aplicación
 - `paragraph.created`: Párrafo creado en el DOM, continuar con botón de acción
 - `action.created`: Botón de acción creado en el DOM; completa el montaje (`isMounted: true`, `status: 'mounted'`) y emite `explore.rendered`
-- `action.updated`: Botón de acción actualizado en el DOM; notifica `explore.pip-opened` o `explore.pip-closed` según la transición completada
+- `action.updated`: Botón de acción actualizado en el DOM; restablece `status: 'mounted'` tras transiciones de botón PiP
 - `action.event`: Interacción con el botón de acción "Explorar" (reapertura de Document PiP)
-- `document-pip.opened`: Ventana flotante abierta; si ya está montado transiciona a `pip-opened-action` para deshabilitar el botón como "Ventana flotante activa" (`surface: 'muted'`), o encola notificación para diferirla tras el montaje
-- `document-pip.closed`: Ventana flotante cerrada; transiciona a `pip-closed-action` para habilitar el botón como "Explorar" (`surface: 'brand'`)
+- `document-pip.opened`: Ventana flotante abierta; emite de forma unificada `pendingPipOpenedEvent` (`explore.pip-opened`) y si está montado transiciona a `pip-opened-action` para deshabilitar el botón como "Ventana flotante activa" (`surface: 'muted'`)
+- `document-pip.closed`: Ventana flotante cerrada; emite `pendingPipClosedEvent` (`explore.pip-closed`) y transiciona a `pip-closed-action` para habilitar el botón como "Explorar" (`surface: 'brand'`)
 - `document-pip.event`: Evento de interacción del PiP (`{ type: 'toggle-mute', muted }`) reenviado hacia `App` vía `explore.event`
 - `document-pip.error`: Error al abrir ventana flotante; restaura el botón a estado "Explorar" (o mantiene "Preparando..." si `isModelActive === false`)
 
@@ -63,6 +63,6 @@
 - **Utilización Estricta de Material Design 3 y Tokens CSS**: Todos los componentes hijos (`Picture`, `Heading`, `Paragraph`, `Action`) se montan dentro de `#explore-card` mediante `parentTo: '#explore-card'`, aplicando las mismas cualidades de Material Design 3 utilizadas en Setup (`Picture` 56x56 con shape medium; `Heading` importance 2, text light centrado; `Paragraph` text light centrado, size medium; `Action` full shape, surface brand/muted y disabled reactivo).
 - **Comprobación de Modelo Activo**: `ExploreUca` verifica que el modelo local esté activo (`isModelActive !== false`) antes de abrir la ventana flotante.
 - **Propagación de Idioma y Requisitos de Sesión**: `ExploreRenderPayload`, `ExploreBody` y `ExploreUpdatePayload` conservan y propagan `language` y `requirements` hacia `DocumentPip` (`document-pip.open` / `document-pip.update`) incluso si llegan cuando PiP está cerrado.
-- **1 Handler = 1 Pulso & Single Return**: Cada método handler o decorador (`onRenderCardPipOpen`, `onRenderCardMount`) actualiza `disposition.aim.body` sin retornos tempranos y emite una única señal `pulse` reactiva.
+- **1 Handler = 1 Pulso, `@onDispositionPresent` sin `*EventId` y Single Return**: Cada método handler o decorador (`onRenderCardPipOpen`, `onRenderCardMount`) actualiza `disposition.aim.body` limpiando slots `pending*` hermanos a `null`, usa exclusivamente `@onDispositionPresent` sobre payloads semánticos (cero contadores `*EventId` sintéticos), cumple `Single Return` y emite una única señal `pulse` reactiva.
 - **Cero manipulación directa del DOM (Zero Direct DOM)**: La manipulación visual se delega íntegramente a `Card`, `Picture`, `Heading`, `Paragraph`, `Action` y `DocumentPip`.
 

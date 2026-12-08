@@ -108,3 +108,14 @@ export const TELEMETRY_SCOPE_TO_SURFACE: Readonly<Record<string, string>> = {
   shard: 'extension_shard',
 };
 
+export const TELEMETRY_INLINE_PREVIEW_MAX_CHARS = 600;
+
+export const TELEMETRY_INLINE_PREVIEW_SIGNALS = [
+  'llm.response',
+  'llm.intent',
+  'brain.completed',
+  'voice.spoken',
+  'prefrontal.speak',
+  'prefrontal.aim-updated',
+] as const;
+

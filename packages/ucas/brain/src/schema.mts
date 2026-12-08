@@ -14,6 +14,17 @@ export const brainDialogEntrySchema = z.object({
   text: z.string(),
 });
 
+export const brainTaskAimSchema = z.object({
+  description: z.string().min(1),
+  context: z.string().optional(),
+  updatedAt: z.number().optional(),
+});
+
+export const brainTaskLimitsSchema = z.object({
+  maxAttempts: z.number().int().min(1).max(12).optional(),
+  ttlMs: z.number().int().min(5000).max(120000).optional(),
+});
+
 export const brainTurnPayloadSchema = z.object({
   turnId: z.string().min(1),
   language: z.string().optional(),
@@ -23,6 +34,8 @@ export const brainTurnPayloadSchema = z.object({
   activePageTitle: z.string().optional(),
   requirements: z.record(z.string(), z.unknown()).optional(),
   reasoning: z.boolean().optional(),
+  aim: brainTaskAimSchema.optional(),
+  limits: brainTaskLimitsSchema.optional(),
   recentDialogs: z.array(brainDialogEntrySchema).optional(),
   actionHash: z.string().min(1).optional(),
   actionHashExpiresAt: z.number().optional(),
@@ -80,6 +93,7 @@ export const brainActionSchema = z.object({
 export const brainActiveGoalSchema = z.object({
   turnId: z.string().min(1),
   goal: z.string().min(1),
+  context: z.string().optional(),
   language: z.string(),
   rootActionHash: z.string().min(1),
   actionHash: z.string().min(1),
@@ -88,6 +102,7 @@ export const brainActiveGoalSchema = z.object({
   maxAttempts: z.number().int().positive(),
   lastActionsSummary: z.string(),
   awaitingValidation: z.boolean(),
+  frameTabId: z.number().int().positive().optional(),
 });
 
 export const brainCancelledResultSchema = navigationCancelledResultSchema.extend({
@@ -159,7 +174,9 @@ export const brainVisualEventResponseSchema = z.object({
     .describe('Concise description of the triggered target element in sessionLanguage.'),
   visualContext: z
     .string()
-    .describe('Concise visual summary of what is shown on screen in sessionLanguage.'),
+    .describe(
+      'Concrete visible facts, text, and visual summary answering activeAim when present (or concise screen summary otherwise) in sessionLanguage.',
+    ),
   goalStatus: z
     .enum(['none', 'achieved', 'in_progress', 'blocked'])
     .default('none')
@@ -197,6 +214,8 @@ export const brainBodySchema = z.object({
   activeTurn: brainTurnPayloadSchema.nullable().default(null),
   pendingTurnQueue: z.array(brainTurnPayloadSchema).default([]),
   taskPhase: z.enum(['idle', 'planning', 'executing', 'validating']).default('idle'),
+  taskAim: brainTaskAimSchema.nullable().default(null),
+  taskLimits: brainTaskLimitsSchema.nullable().default(null),
   activeGoal: brainActiveGoalSchema.nullable().default(null),
   pausedGoal: brainActiveGoalSchema.nullable().default(null),
   activePersistentStepIds: z.array(z.string()).default([]),

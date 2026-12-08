@@ -2,7 +2,7 @@ import {
   Capability,
   type Disposition,
   type Signal,
-  onDispositionChanged,
+  onDispositionPresent,
 } from '@christian-marino-alvarez/uca-core';
 import {
   __ID__,
@@ -30,7 +30,14 @@ import {
   sessionMemoryPersistPayloadSchema,
   sessionMemoryRotateQuotaPayloadSchema,
 } from '../schema.mjs';
-import type { SessionMemoryBody, SessionTurn } from '../types.mjs';
+import type {
+  SessionMemoryBody,
+  SessionMemoryError,
+  SessionMemoryHydratedResult,
+  SessionMemoryPersistedResult,
+  SessionMemoryRotationReadyResult,
+  SessionTurn,
+} from '../types.mjs';
 
 interface NativeSummarizerInstance {
   summarize(input: string, options?: { context?: string }): Promise<string>;
@@ -233,6 +240,44 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
     return { summary, usedFallback };
   }
 
+  private buildHydratedResult(rawValue: unknown): SessionMemoryHydratedResult {
+    const normalized =
+      rawValue !== undefined ? normalizeLegacySessionMemoryPayload(rawValue) : undefined;
+    const validated =
+      normalized !== undefined ? persistedSessionMemorySchema.safeParse(normalized) : null;
+    let result: SessionMemoryHydratedResult = {
+      id: '',
+      goal: '',
+      status: 'active',
+      timestamp: Date.now(),
+      dialogs: [],
+      initialPrompts: [],
+    };
+    if (validated?.success) {
+      const data = validated.data;
+      const dialogs = data.dialogs.slice(-DEFAULT_MAX_PERSISTED_TURNS);
+      const summary = data.summary ?? undefined;
+      const workflow = data.workflow ?? undefined;
+      const activeContext = data.activeContext ?? undefined;
+      const initialPrompts = dialogs.slice(-DEFAULT_EXPLORE_RETAINED_TURNS).map((d) => ({
+        role: d.role,
+        content: d.text,
+      }));
+      result = {
+        id: data.id,
+        goal: data.goal,
+        status: data.status,
+        ...(workflow ? { workflow } : {}),
+        timestamp: data.timestamp,
+        ...(summary ? { summary } : {}),
+        ...(activeContext ? { activeContext } : {}),
+        dialogs,
+        initialPrompts,
+      };
+    }
+    return result;
+  }
+
   private handleHydrate(signal: Signal): void {
     const parsed = sessionMemoryHydratePayloadSchema.safeParse(signal.value ?? {});
     const storageKey = parsed.success
@@ -241,46 +286,23 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
 
     void this.readStorageKey(storageKey)
       .then((rawValue) => {
-        if (rawValue !== undefined) {
-          const validated = persistedSessionMemorySchema.safeParse(
-            normalizeLegacySessionMemoryPayload(rawValue),
-          );
-          if (validated.success) {
-            const data = validated.data;
-            const dialogs = data.dialogs.slice(-DEFAULT_MAX_PERSISTED_TURNS);
-            const summary = data.summary ?? undefined;
-            const workflow = data.workflow ?? undefined;
-            const activeContext = data.activeContext ?? undefined;
-            if (summary || dialogs.length > 0 || workflow || activeContext) {
-              const initialPrompts = dialogs.slice(-3).map((d) => ({
-                role: d.role,
-                content: d.text,
-              }));
-              this.updateDisposition({
-                pendingHydratedResult: {
-                  id: data.id,
-                  goal: data.goal,
-                  status: data.status,
-                  ...(workflow ? { workflow } : {}),
-                  timestamp: data.timestamp,
-                  ...(summary ? { summary } : {}),
-                  ...(activeContext ? { activeContext } : {}),
-                  dialogs,
-                  initialPrompts,
-                },
-                hydratedEventId: (this.body?.hydratedEventId ?? 0) + 1,
-              });
-            }
-          }
-        }
+        const hydrated = this.buildHydratedResult(rawValue);
+        this.updateDisposition({
+          pendingHydratedResult: hydrated,
+          pendingPersistedResult: null,
+          pendingRotationResult: null,
+          pendingError: null,
+        });
       })
       .catch((err: unknown) => {
         this.updateDisposition({
-          lastError: {
+          pendingHydratedResult: null,
+          pendingPersistedResult: null,
+          pendingRotationResult: null,
+          pendingError: {
             operation: 'hydrate',
             message: err instanceof Error ? err.message : String(err),
           },
-          errorEventId: (this.body?.errorEventId ?? 0) + 1,
         });
       });
   }
@@ -292,27 +314,35 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
       void this.writeStorageKey(storageKey, parsed.data.session)
         .then(() => {
           this.updateDisposition({
-            lastPersistedKey: storageKey,
-            lastPersistedAt: Date.now(),
-            persistedEventId: (this.body?.persistedEventId ?? 0) + 1,
+            pendingHydratedResult: null,
+            pendingPersistedResult: {
+              key: storageKey,
+              timestamp: Date.now(),
+            },
+            pendingRotationResult: null,
+            pendingError: null,
           });
         })
         .catch((err: unknown) => {
           this.updateDisposition({
-            lastError: {
+            pendingHydratedResult: null,
+            pendingPersistedResult: null,
+            pendingRotationResult: null,
+            pendingError: {
               operation: 'persist',
               message: err instanceof Error ? err.message : String(err),
             },
-            errorEventId: (this.body?.errorEventId ?? 0) + 1,
           });
         });
     } else {
       this.updateDisposition({
-        lastError: {
+        pendingHydratedResult: null,
+        pendingPersistedResult: null,
+        pendingRotationResult: null,
+        pendingError: {
           operation: 'persist',
           message: parsed.error.message,
         },
-        errorEventId: (this.body?.errorEventId ?? 0) + 1,
       });
     }
   }
@@ -386,6 +416,8 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
           seedOptions,
         );
         this.updateDisposition({
+          pendingHydratedResult: null,
+          pendingPersistedResult: null,
           pendingRotationResult: {
             mode: 'clone',
             summary,
@@ -393,7 +425,7 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
             seedPrompts,
             usedFallback,
           },
-          rotationReadyEventId: (this.body?.rotationReadyEventId ?? 0) + 1,
+          pendingError: null,
         });
       })
       .catch(() => {
@@ -403,20 +435,23 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
           turns,
           priorSummary || resolveSetupCompletionSummary(language),
         );
+        const seedPrompts = buildExploreRotationSeedPrompts(
+          fallbackSummary,
+          retainedTurns,
+          language,
+          seedOptions,
+        );
         this.updateDisposition({
+          pendingHydratedResult: null,
+          pendingPersistedResult: null,
           pendingRotationResult: {
             mode: 'clone',
             summary: fallbackSummary,
             retainedTurns,
-            seedPrompts: buildExploreRotationSeedPrompts(
-              fallbackSummary,
-              retainedTurns,
-              language,
-              seedOptions,
-            ),
+            seedPrompts,
             usedFallback: true,
           },
-          rotationReadyEventId: (this.body?.rotationReadyEventId ?? 0) + 1,
+          pendingError: null,
         });
       });
   }
@@ -430,20 +465,23 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
     runtime.isRotating = false;
     const fallbackSummary =
       priorSummary?.trim() || resolveSetupCompletionSummary(language);
+    const seedPrompts = buildExploreRotationSeedPrompts(
+      fallbackSummary,
+      [],
+      language,
+      seedOptions,
+    );
     this.updateDisposition({
+      pendingHydratedResult: null,
+      pendingPersistedResult: null,
       pendingRotationResult: {
         mode: 'clone',
         summary: fallbackSummary,
         retainedTurns: [],
-        seedPrompts: buildExploreRotationSeedPrompts(
-          fallbackSummary,
-          [],
-          language,
-          seedOptions,
-        ),
+        seedPrompts,
         usedFallback: true,
       },
-      rotationReadyEventId: (this.body?.rotationReadyEventId ?? 0) + 1,
+      pendingError: null,
     });
   }
 
@@ -459,35 +497,24 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
     runtime.lastRotationAt = 0;
   }
 
-  @onDispositionChanged<number>('hydratedEventId')
-  private onHydratedEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.pendingHydratedResult) {
-      this.pulse(SignalType.HYDRATED, this.body.pendingHydratedResult);
-    }
+  @onDispositionPresent<SessionMemoryHydratedResult>('pendingHydratedResult')
+  private onHydratedResultPresent(result: SessionMemoryHydratedResult): void {
+    this.pulse(SignalType.HYDRATED, result);
   }
 
-  @onDispositionChanged<number>('persistedEventId')
-  private onPersistedEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.lastPersistedKey) {
-      this.pulse(SignalType.PERSISTED, {
-        key: this.body.lastPersistedKey,
-        timestamp: this.body.lastPersistedAt ?? Date.now(),
-      });
-    }
+  @onDispositionPresent<SessionMemoryPersistedResult>('pendingPersistedResult')
+  private onPersistedResultPresent(result: SessionMemoryPersistedResult): void {
+    this.pulse(SignalType.PERSISTED, result);
   }
 
-  @onDispositionChanged<number>('rotationReadyEventId')
-  private onRotationReadyEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.pendingRotationResult) {
-      this.pulse(SignalType.ROTATION_READY, this.body.pendingRotationResult);
-    }
+  @onDispositionPresent<SessionMemoryRotationReadyResult>('pendingRotationResult')
+  private onRotationReadyResultPresent(result: SessionMemoryRotationReadyResult): void {
+    this.pulse(SignalType.ROTATION_READY, result);
   }
 
-  @onDispositionChanged<number>('errorEventId')
-  private onErrorEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.lastError) {
-      this.pulse(SignalType.ERROR, this.body.lastError);
-    }
+  @onDispositionPresent<SessionMemoryError>('pendingError')
+  private onErrorPresent(error: SessionMemoryError): void {
+    this.pulse(SignalType.ERROR, error);
   }
 }
 

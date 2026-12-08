@@ -11,7 +11,7 @@
 ## Signal Contract (`SignalType`)
 ### Inputs:
 - `cingulate.configure`: `{ sessionId?, language?, minConfidence? }` — initializes the dedicated `local-only` PromptApi evaluator.
-- `cingulate.evaluate`: `{ event, sessionId?, language?, userMessage?, assistantSpeech?, toolName?, toolOk?, toolSummary?, errorMessage?, hostname?, recalledMemoryIds? }` — evaluates trusted turn/tool telemetry (cooldown `2500 ms` bypassed on `brain_failed` and `user_preference`; stale `isEvaluating` lock recovers automatically after `CINGULATE_EVAL_STALE_MS = 25_000 ms` if local Nano hangs) using Gemini Nano or deterministic error fallback.
+- `cingulate.evaluate`: `{ event, sessionId?, language?, userMessage?, assistantSpeech?, toolName?, toolOk?, toolSummary?, errorMessage?, hostname?, recalledMemoryIds? }` — evaluates trusted turn/tool telemetry uniformly (uniform cooldown `2500 ms` when idle + single-slot `pendingEvalPayload` buffer while evaluating; stale `isEvaluating` lock recovers automatically after `CINGULATE_EVAL_STALE_MS = 25_000 ms` if local Nano hangs) using Gemini Nano without event-specific deterministic fallbacks.
 - `cingulate.cancel`: `{ reason? }` — aborts any in-flight evaluation cleanly.
 
 ### Outputs:

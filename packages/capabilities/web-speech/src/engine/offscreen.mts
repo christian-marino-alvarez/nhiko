@@ -230,7 +230,7 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
     const rt = getWebSpeechRuntime(this);
     try {
       const rawPayload = Capability.extractPayload<WebSpeechStreamPayload | ReadableStream<string>>(
-        signal.value
+        signal.value,
       );
 
       const stream =
@@ -244,43 +244,51 @@ export class OffscreenWebSpeech extends Capability<WebSpeechBody> {
         throw new Error('ReadableStream not provided in stream payload');
       }
 
-      if (rt.activeStreamAbortController) {
-        rt.activeStreamAbortController.abort();
+      if (!stream.locked) {
+        await this.executeStreamPipeline(stream, rt);
       }
-      const abortController = new AbortController();
-      rt.activeStreamAbortController = abortController;
-
-      const streamStartTime = Date.now();
-      let fullAccumulatedText = '';
-
-      const phraseTransform = this.createPhraseTransformStream();
-      const speechWritable = this.createSpeechWritableStream((phrase) => {
-        fullAccumulatedText += (fullAccumulatedText.length > 0 ? ' ' : '') + phrase;
-      });
-
-      await stream
-        .pipeThrough(phraseTransform, { signal: abortController.signal })
-        .pipeTo(speechWritable, { signal: abortController.signal });
-
-      const spokenPayload: WebSpeechSpokenPayload = {
-        text: fullAccumulatedText,
-        voice: rt.nativeVoice?.name ?? rt.selectedVoice?.name,
-        lang: rt.config.lang!,
-        durationMs: Date.now() - streamStartTime,
-        timestamp: Date.now(),
-      };
-
-      this.pulse(SignalType.SPOKEN, spokenPayload);
     } catch (error: any) {
-      if (
+      const isAbort =
         error?.name === 'AbortError' ||
         error?.message?.includes('aborted') ||
-        error?.message?.includes('abort')
-      ) {
-      } else {
+        error?.message?.includes('abort');
+      if (!isAbort) {
         this.emitError(error, 'STREAM_FAILED');
       }
     }
+  }
+
+  private async executeStreamPipeline(
+    stream: ReadableStream<string>,
+    rt: ReturnType<typeof getWebSpeechRuntime>,
+  ): Promise<void> {
+    if (rt.activeStreamAbortController) {
+      rt.activeStreamAbortController.abort();
+    }
+    const abortController = new AbortController();
+    rt.activeStreamAbortController = abortController;
+
+    const streamStartTime = Date.now();
+    let fullAccumulatedText = '';
+
+    const phraseTransform = this.createPhraseTransformStream();
+    const speechWritable = this.createSpeechWritableStream((phrase) => {
+      fullAccumulatedText += (fullAccumulatedText.length > 0 ? ' ' : '') + phrase;
+    });
+
+    await stream
+      .pipeThrough(phraseTransform, { signal: abortController.signal })
+      .pipeTo(speechWritable, { signal: abortController.signal });
+
+    const spokenPayload: WebSpeechSpokenPayload = {
+      text: fullAccumulatedText,
+      voice: rt.nativeVoice?.name ?? rt.selectedVoice?.name,
+      lang: rt.config.lang!,
+      durationMs: Date.now() - streamStartTime,
+      timestamp: Date.now(),
+    };
+
+    this.pulse(SignalType.SPOKEN, spokenPayload);
   }
 
   /**

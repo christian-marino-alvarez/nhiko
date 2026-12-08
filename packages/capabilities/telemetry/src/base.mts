@@ -11,6 +11,8 @@ import {
   DOMAIN_ICONS,
   INTERCEPTED_SIGNALS,
   SOURCE_COLORS,
+  TELEMETRY_INLINE_PREVIEW_MAX_CHARS,
+  TELEMETRY_INLINE_PREVIEW_SIGNALS,
 } from './constants.mts';
 import {
   enqueueAndScheduleFlush,
@@ -179,6 +181,143 @@ export abstract class BaseTelemetry extends Capability<Body> {
     };
   }
 
+  private compactInlineText(raw: string): string {
+    const collapsed = raw.replace(/\s+/g, ' ').trim();
+    let result = collapsed;
+    if (collapsed.length > TELEMETRY_INLINE_PREVIEW_MAX_CHARS) {
+      const sliceLimit = Math.max(0, TELEMETRY_INLINE_PREVIEW_MAX_CHARS - 1);
+      const sliced = collapsed.slice(0, sliceLimit).trimEnd();
+      result = `${sliced}…`;
+    }
+    return result;
+  }
+
+  private formatIntentInlinePreview(rec: Record<string, unknown>): string {
+    const parts: string[] = [];
+    if (typeof rec.brain === 'boolean') {
+      const brainFlag = rec.brain ? 'true' : 'false';
+      parts.push(`brain=${brainFlag}`);
+    }
+    const brainAim = typeof rec.brainAim === 'string' ? rec.brainAim.trim() : '';
+    if (brainAim) {
+      parts.push(`brainAim="${brainAim}"`);
+    } else if (rec.brainAim === null) {
+      parts.push('brainAim=null');
+    }
+    const pipMode = typeof rec.pipMode === 'string' ? rec.pipMode.trim() : '';
+    if (pipMode) {
+      parts.push(`pipMode=${pipMode}`);
+    }
+    const speech = typeof rec.speech === 'string' ? rec.speech.trim() : '';
+    if (speech) {
+      parts.push(`speech="${speech}"`);
+    }
+    const joined = parts.join(' ');
+    return this.compactInlineText(joined);
+  }
+
+  private formatBrainCompletedInlinePreview(rec: Record<string, unknown>): string {
+    const resultObj =
+      rec.result && typeof rec.result === 'object' && !Array.isArray(rec.result)
+        ? (rec.result as Record<string, unknown>)
+        : null;
+    const parts: string[] = [];
+    const purpose = typeof rec.purpose === 'string' ? rec.purpose.trim() : '';
+    if (purpose) {
+      parts.push(`purpose=${purpose}`);
+    }
+    const tool = typeof rec.tool === 'string' ? rec.tool.trim() : '';
+    if (tool) {
+      parts.push(`tool=${tool}`);
+    }
+    const goalStatus =
+      typeof resultObj?.goalStatus === 'string' ? resultObj.goalStatus.trim() : '';
+    if (goalStatus) {
+      parts.push(`goalStatus=${goalStatus}`);
+    }
+    const goal = typeof resultObj?.goal === 'string' ? resultObj.goal.trim() : '';
+    if (goal) {
+      parts.push(`goal="${goal}"`);
+    }
+    const directSummary = typeof rec.summary === 'string' ? rec.summary.trim() : '';
+    const nestedSummary =
+      typeof resultObj?.summary === 'string' ? resultObj.summary.trim() : '';
+    const summary = directSummary || nestedSummary;
+    if (summary) {
+      parts.push(`summary="${summary}"`);
+    }
+    const joined = parts.join(' ');
+    return this.compactInlineText(joined);
+  }
+
+  private formatAimUpdatedInlinePreview(rec: Record<string, unknown>): string {
+    const aimObj =
+      rec.aim && typeof rec.aim === 'object' && !Array.isArray(rec.aim)
+        ? (rec.aim as Record<string, unknown>)
+        : null;
+    const rawDesc = typeof aimObj?.description === 'string' ? aimObj.description.trim() : '';
+    const desc = rawDesc || 'null';
+    return this.compactInlineText(desc);
+  }
+
+  private formatErrorInlinePreview(rec: Record<string, unknown>): string {
+    const raw =
+      typeof rec.message === 'string'
+        ? rec.message
+        : typeof rec.error === 'string'
+          ? rec.error
+          : '';
+    return raw ? this.compactInlineText(raw) : '';
+  }
+
+  private formatInlinePreview(
+    property: string,
+    type: TelemetryEvent['type'],
+    payload: unknown,
+  ): string {
+    const isObject = Boolean(payload && typeof payload === 'object' && !Array.isArray(payload));
+    const isPreviewSignal = (TELEMETRY_INLINE_PREVIEW_SIGNALS as readonly string[]).includes(
+      property,
+    );
+    const shouldFormat = isObject && (type === 'error' || isPreviewSignal);
+    let preview = '';
+
+    if (shouldFormat) {
+      const rec = payload as Record<string, unknown>;
+      switch (property) {
+        case 'llm.response': {
+          const raw =
+            typeof rec.text === 'string'
+              ? rec.text
+              : typeof rec.rawText === 'string'
+                ? rec.rawText
+                : '';
+          preview = raw ? this.compactInlineText(raw) : '';
+          break;
+        }
+        case 'llm.intent':
+          preview = this.formatIntentInlinePreview(rec);
+          break;
+        case 'brain.completed':
+          preview = this.formatBrainCompletedInlinePreview(rec);
+          break;
+        case 'voice.spoken':
+        case 'prefrontal.speak': {
+          const raw = typeof rec.text === 'string' ? rec.text : '';
+          preview = raw ? this.compactInlineText(raw) : '';
+          break;
+        }
+        case 'prefrontal.aim-updated':
+          preview = this.formatAimUpdatedInlinePreview(rec);
+          break;
+        default:
+          preview = type === 'error' ? this.formatErrorInlinePreview(rec) : '';
+          break;
+      }
+    }
+    return preview;
+  }
+
   private logEventToConsole(event: TelemetryEvent): void {
     const {
       payload,
@@ -193,8 +332,10 @@ export abstract class BaseTelemetry extends Capability<Body> {
     const badgeStyle = this.resolveSourceBadgeStyle(source, type);
     const propStyle = this.resolvePropertyStyle(source, type);
     const route = targetId ? `${property} → ${targetId}` : property;
+    const preview = this.formatInlinePreview(property, type, payload);
+    const header = preview ? `${route} → ${preview}` : route;
     console.log(
-      `%c[${scope}]%c %c${sourceKind}: ${source}%c ${icon} ${route}`,
+      `%c[${scope}]%c %c${sourceKind}: ${source}%c ${icon} ${header}`,
       'background:#0f172a;color:#94a3b8;font-weight:600;font-size:10px;padding:2px 5px;border-radius:3px;',
       '',
       badgeStyle,
