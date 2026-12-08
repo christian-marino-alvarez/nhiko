@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import {
   INTERACTION_PAGE_DEFAULT_SCROLL_AMOUNT,
-  INTERACTION_PAGE_EVENT_KINDS,
-  INTERACTION_PAGE_EVENT_SOURCES,
-  INTERACTION_PAGE_MAX_TEXT_CHARS,
+  INTERACTION_PAGE_DRAG_DEFAULT_STEPS,
+  INTERACTION_PAGE_EVENT_ORIGINS,
+  INTERACTION_PAGE_EVENT_TYPES,
+  INTERACTION_PAGE_GROUP_KINDS,
   INTERACTION_PAGE_SCROLL_BEHAVIORS,
   INTERACTION_PAGE_SCROLL_DIRECTIONS,
   INTERACTION_PAGE_TOOL_NAMES,
@@ -14,11 +15,8 @@ export const interactionPageToolNameSchema = z.enum(INTERACTION_PAGE_TOOL_NAMES)
 const baseRequestFields = {
   callId: z.string().optional(),
   tabId: z.number().int().positive().optional(),
+  actionHash: z.string().min(1).optional(),
 };
-
-export const observePayloadSchema = z.object({
-  ...baseRequestFields,
-});
 
 export const clickAtPayloadSchema = z.object({
   ...baseRequestFields,
@@ -33,6 +31,39 @@ export const clickAtPayloadSchema = z.object({
     .max(1000)
     .describe('Normalized vertical coordinate (0..1000) of the visual element center.'),
   label: z.string().optional().describe('Optional visual label of the target element for logs.'),
+});
+
+export const dragDropPayloadSchema = z.object({
+  ...baseRequestFields,
+  fromX: z
+    .number()
+    .min(0)
+    .max(1000)
+    .describe('Normalized horizontal coordinate (0..1000) where drag starts.'),
+  fromY: z
+    .number()
+    .min(0)
+    .max(1000)
+    .describe('Normalized vertical coordinate (0..1000) where drag starts.'),
+  toX: z
+    .number()
+    .min(0)
+    .max(1000)
+    .describe('Normalized horizontal coordinate (0..1000) where drop ends.'),
+  toY: z
+    .number()
+    .min(0)
+    .max(1000)
+    .describe('Normalized vertical coordinate (0..1000) where drop ends.'),
+  label: z.string().optional().describe('Optional visual label of the dragged element for logs.'),
+  steps: z
+    .number()
+    .int()
+    .min(2)
+    .max(20)
+    .optional()
+    .default(INTERACTION_PAGE_DRAG_DEFAULT_STEPS)
+    .describe('Number of intermediate pointer move steps between source and destination.'),
 });
 
 export const fillAtPayloadSchema = z.object({
@@ -101,50 +132,6 @@ export const pressKeyPayloadSchema = z.object({
     .describe('Optional repeat count.'),
 });
 
-export const readTextPayloadSchema = z.object({
-  ...baseRequestFields,
-  maxChars: z
-    .number()
-    .int()
-    .min(500)
-    .max(16_000)
-    .optional()
-    .default(INTERACTION_PAGE_MAX_TEXT_CHARS)
-    .describe('Maximum number of visible text characters to extract from the active page.'),
-});
-
-export const interactionPageElementSchema = z.object({
-  label: z.string(),
-  kind: z.string(),
-  x: z.number().min(0).max(1000),
-  y: z.number().min(0).max(1000),
-  px: z.number().nonnegative().optional(),
-  py: z.number().nonnegative().optional(),
-  checked: z.boolean().optional(),
-  value: z.string().optional(),
-  source: z.enum(['dom', 'visual']).optional(),
-});
-
-export const interactionPageEventSchema = z.object({
-  kind: z.enum(INTERACTION_PAGE_EVENT_KINDS),
-  tabId: z.number().int().positive().optional(),
-  url: z.string(),
-  title: z.string().optional(),
-  viewport: z.object({
-    width: z.number().nonnegative(),
-    height: z.number().nonnegative(),
-  }),
-  scrollX: z.number().nonnegative().optional(),
-  scrollY: z.number().nonnegative(),
-  maxScrollX: z.number().nonnegative().optional(),
-  maxScrollY: z.number().nonnegative().optional(),
-  direction: z.enum(['up', 'down']).optional(),
-  message: z.string().optional(),
-  elements: z.array(interactionPageElementSchema).optional(),
-  source: z.enum(INTERACTION_PAGE_EVENT_SOURCES),
-  timestamp: z.number(),
-});
-
 export const interactionPageResultSchema = z.object({
   callId: z.string().optional(),
   action: interactionPageToolNameSchema,
@@ -179,11 +166,71 @@ export const interactionPagePendingDispatchSchema = z.object({
   payload: z.record(z.string(), z.unknown()),
 });
 
+export const pageEventTypeSchema = z.enum(INTERACTION_PAGE_EVENT_TYPES);
+export const pageEventOriginSchema = z.enum(INTERACTION_PAGE_EVENT_ORIGINS);
+
+export const pageEventRectSchema = z.object({
+  x: z.number(),
+  y: z.number(),
+  left: z.number(),
+  top: z.number(),
+  width: z.number(),
+  height: z.number(),
+});
+
+export const pageEventGroupSchema = z.object({
+  kind: z.enum(INTERACTION_PAGE_GROUP_KINDS),
+  eid: z.string(),
+  tag: z.string(),
+  id: z.string().optional(),
+  name: z.string().optional(),
+  role: z.string().optional(),
+  label: z.string().optional(),
+  itemIndex: z.number().int().nonnegative().optional(),
+  itemCount: z.number().int().nonnegative().optional(),
+});
+
+export const pageEventTargetSchema = z.object({
+  eid: z.string(),
+  tag: z.string(),
+  elementType: z.string(),
+  id: z.string().optional(),
+  name: z.string().optional(),
+  role: z.string().optional(),
+  text: z.string().optional(),
+  rect: pageEventRectSchema,
+  group: pageEventGroupSchema.optional(),
+});
+
+export const pageEventViewportSchema = z.object({
+  width: z.number(),
+  height: z.number(),
+  scrollX: z.number(),
+  scrollY: z.number(),
+});
+
+export const pageEventSchema = z.object({
+  eventId: z.string(),
+  eventType: pageEventTypeSchema,
+  actionHash: z.string(),
+  origin: pageEventOriginSchema,
+  tabId: z.number().int().positive(),
+  url: z.string(),
+  title: z.string(),
+  viewport: pageEventViewportSchema,
+  target: pageEventTargetSchema,
+  detail: z.record(z.string(), z.unknown()).optional(),
+  timestamp: z.number(),
+});
+
+export const rawShardPageEventSchema = pageEventSchema.omit({ tabId: true });
+
 export const interactionPageBodySchema = z.object({
   ready: z.boolean(),
   lastProcessedCallId: z.string().nullable(),
+  recentCallIds: z.array(z.string()),
   pendingCallDispatch: interactionPagePendingDispatchSchema.nullable(),
   pendingResult: interactionPageResultSchema.nullable(),
+  pendingEvent: pageEventSchema.nullable(),
   pendingError: interactionPageErrorSchema.nullable(),
-  pendingPageEvent: interactionPageEventSchema.nullable(),
 });

@@ -278,6 +278,7 @@ export class ExploreUca extends Uca<ExploreBody> {
       payload.language !== undefined ||
       payload.isMuted !== undefined ||
       payload.pendingConfirmation !== undefined ||
+      payload.compactPrompt !== undefined ||
       incomingRequirements !== undefined;
 
     if (hasPipUpdate && this.body?.isPipActive) {
@@ -292,6 +293,9 @@ export class ExploreUca extends Uca<ExploreBody> {
           ...(payload.isMuted !== undefined ? { isMuted: payload.isMuted } : {}),
           ...(payload.pendingConfirmation !== undefined
             ? { pendingConfirmation: payload.pendingConfirmation }
+            : {}),
+          ...(payload.compactPrompt !== undefined
+            ? { compactPrompt: payload.compactPrompt }
             : {}),
           ...(incomingRequirements !== undefined ? { requirements: incomingRequirements } : {}),
         },

@@ -10,6 +10,7 @@ import {
   DataType,
   DEFAULT_PIP_LANGUAGE,
   NHIKO_LOGO_DATA_URI,
+  NHIKO_LOGO_MARK_SVG,
   PIP_COMPACT_AUTO_SCREEN_MAX_WIDTH,
   PIP_COMPACT_HEIGHT,
   PIP_COMPACT_PREF_STORAGE_KEY,
@@ -38,9 +39,173 @@ import type {
   DocumentPipBody,
   DocumentPipOpenPayload,
   DocumentPipUpdatePayload,
+  PipCompactPrompt,
   PipViewModel,
   TranscriptDelta,
 } from '../types.mts';
+
+type PipOrbState = 'idle' | 'listening' | 'thinking' | 'speaking';
+
+interface PipOrbRuntime {
+  rafId: number;
+  orbState: PipOrbState;
+  pip: Window;
+}
+
+const pipOrbRuntimes = new WeakMap<DocumentPip, PipOrbRuntime>();
+
+interface LiquidOrbConfig {
+  speed: number;
+  ampRatio: number;
+  lobes: number;
+  navyFill: string;
+  isListening: boolean;
+}
+
+function resolveLiquidOrbConfig(orbState: PipOrbState): LiquidOrbConfig {
+  let config: LiquidOrbConfig = {
+    speed: 0.6,
+    ampRatio: 0.024,
+    lobes: 3,
+    navyFill: '#14213D',
+    isListening: false,
+  };
+  switch (orbState) {
+    case 'listening':
+      config = {
+        speed: 1.4,
+        ampRatio: 0.044,
+        lobes: 3,
+        navyFill: 'rgba(20, 33, 61, 0.90)',
+        isListening: true,
+      };
+      break;
+    case 'thinking':
+      config = {
+        speed: 2.8,
+        ampRatio: 0.054,
+        lobes: 3,
+        navyFill: '#14213D',
+        isListening: false,
+      };
+      break;
+    case 'speaking':
+      config = {
+        speed: 2.2,
+        ampRatio: 0.068,
+        lobes: 4,
+        navyFill: '#14213D',
+        isListening: false,
+      };
+      break;
+    default:
+      break;
+  }
+  return config;
+}
+
+function syncOrbCanvasSize(
+  canvas: HTMLCanvasElement,
+  width: number,
+  height: number,
+  dpr: number,
+): void {
+  const targetW = Math.round(width * dpr);
+  const targetH = Math.round(height * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+}
+
+function buildLiquidAccentGradient(
+  ctx: CanvasRenderingContext2D,
+  size: number,
+  isListening: boolean,
+): CanvasGradient {
+  const gradient = ctx.createLinearGradient(0, 0, size, size);
+  if (isListening) {
+    gradient.addColorStop(0, 'rgba(76, 175, 80, 0.88)');
+    gradient.addColorStop(0.55, 'rgba(200, 155, 94, 0.88)');
+    gradient.addColorStop(1, 'rgba(242, 211, 153, 0.90)');
+  } else {
+    gradient.addColorStop(0, 'rgba(242, 211, 153, 0.92)');
+    gradient.addColorStop(0.5, 'rgba(200, 155, 94, 0.88)');
+    gradient.addColorStop(1, 'rgba(181, 130, 59, 0.86)');
+  }
+  return gradient;
+}
+
+function drawLiquidBlob(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  baseR: number,
+  amp: number,
+  lobes: number,
+  rot: number,
+  t: number,
+  fill: string | CanvasGradient,
+): void {
+  const steps = 64;
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  for (let i = 0; i <= steps; i++) {
+    const angle = (i / steps) * Math.PI * 2;
+    const wave =
+      Math.sin(angle * lobes + rot) * amp +
+      Math.cos(angle * (lobes - 1) - t * 2.1) * (amp * 0.55);
+    const radius = baseR + wave;
+    const x = cx + Math.cos(angle) * radius;
+    const y = cy + Math.sin(angle) * radius;
+    if (i === 0) {
+      ctx.moveTo(x, y);
+    } else {
+      ctx.lineTo(x, y);
+    }
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawPipOrbFrame(
+  pip: Window,
+  canvas: HTMLCanvasElement,
+  orbState: PipOrbState,
+  timeMs: number,
+): void {
+  const rect = canvas.getBoundingClientRect();
+  const ctx = canvas.getContext('2d');
+  if (rect.width > 0 && rect.height > 0 && ctx) {
+    const dpr = Math.min(pip.devicePixelRatio || 1, 2);
+    syncOrbCanvasSize(canvas, rect.width, rect.height, dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const w = rect.width;
+    const h = rect.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const s = Math.min(w, h);
+    const cx = w / 2;
+    const cy = h / 2;
+    const t = timeMs * 0.001;
+    const cfg = resolveLiquidOrbConfig(orbState);
+    const amp = s * cfg.ampRatio;
+    const accentGrad = buildLiquidAccentGradient(ctx, s, cfg.isListening);
+
+    drawLiquidBlob(ctx, cx, cy, s * 0.39, amp, cfg.lobes, t * cfg.speed, t, cfg.navyFill);
+    drawLiquidBlob(
+      ctx,
+      cx,
+      cy,
+      s * 0.37,
+      amp * 1.05,
+      cfg.lobes,
+      -t * cfg.speed * 1.15 + 1.4,
+      t * 1.2,
+      accentGrad,
+    );
+  }
+}
 
 export function escapeHtml(str: string): string {
   return str
@@ -166,6 +331,18 @@ export function createPipRenderSink(
             ) as HTMLElement | null;
             if (viewport) {
               viewport.scrollTop = viewport.scrollHeight;
+            }
+            const compactUserText = [model.activeLine, model.preview]
+              .map((part) => part.trim())
+              .filter(Boolean)
+              .join(' ') || (model.pastLine ?? '').trim();
+            const lineEl = pip.document.getElementById('compact-conversation-line') as HTMLElement | null;
+            const speakerEl = pip.document.getElementById('compact-line-speaker');
+            const textEl = pip.document.getElementById('compact-line-text');
+            if (compactUserText && lineEl && speakerEl && textEl) {
+              lineEl.dataset.speaker = 'user';
+              speakerEl.textContent = lineEl.dataset.userLabel || 'Tú';
+              textEl.textContent = compactUserText;
             }
           } catch {
             // Ventana o documento en cierre/desacoplado concurrente
@@ -401,7 +578,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       } as any);
     } else if (existingWindow) {
       existingWindow.focus();
-      const isCompact = this.resolveInitialCompactMode(payload?.compact);
+      const isCompact = this.resolveInitialCompactMode(payload?.compact, nextRequirements);
       const pipelineState = this.setupPipDom(
         existingWindow,
         title,
@@ -425,7 +602,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         openedEventId: ((this.body as any)?.openedEventId ?? 0) + 1,
       } as any);
     } else {
-      const shouldOpenCompact = this.resolveInitialCompactMode(payload?.compact);
+      const shouldOpenCompact = this.resolveInitialCompactMode(payload?.compact, nextRequirements);
       const expandedWidth = Math.round(Number(payload?.width ?? PIP_EXPANDED_WIDTH));
       const expandedHeight = Math.round(Number(payload?.height ?? PIP_EXPANDED_HEIGHT));
       const width = shouldOpenCompact ? PIP_COMPACT_WIDTH : expandedWidth;
@@ -456,6 +633,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
             );
 
             pip.addEventListener('pagehide', () => {
+              this.stopOrbLoop();
               this.teardownTranscriptPipeline();
               this.updateDisposition({
                 activePipWindow: null,
@@ -552,7 +730,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       nextPreview = updatedTranscript.preview;
     }
 
-    if (payload?.transcriptStream) {
+    if (payload?.transcriptStream && typeof payload.transcriptStream.getReader === 'function') {
       this.bindTranscriptStream(payload.transcriptStream);
     }
 
@@ -580,6 +758,17 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       this.renderConfirmationBanner(pipWindow, nextPendingConfirmation, nextLanguage);
     }
 
+    const nextCompactPrompt =
+      payload?.compactPrompt !== undefined
+        ? payload.compactPrompt
+        : (this.body?.pendingCompactPrompt ?? null);
+    if (payload?.compactPrompt?.reason === 'voice' && payload.compactPrompt) {
+      this.persistCompactPreference(payload.compactPrompt.mode === 'compact');
+    }
+    if (payload?.compactPrompt !== undefined && pipWindow) {
+      this.renderCompactPromptBanner(pipWindow, nextCompactPrompt, nextLanguage);
+    }
+
     this.updateDisposition({
       lines: nextPipLines,
       pipLines: nextPipLines,
@@ -589,6 +778,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       pipAssistantText: nextAssistantText,
       pipRequirements: nextRequirements,
       pendingConfirmation: nextPendingConfirmation,
+      pendingCompactPrompt: nextCompactPrompt,
       language: nextLanguage,
       isMuted: nextMuted,
       lastUpdatedPayload: {
@@ -600,6 +790,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
   }
 
   private handleClose(): void {
+    this.stopOrbLoop();
     this.teardownTranscriptPipeline();
     const pipWindow = this.body?.activePipWindow;
     if (pipWindow && !pipWindow.closed) {
@@ -723,10 +914,40 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         flex-shrink: 0;
         gap: 8px;
       }
-      .brand img {
-        width: 26px;
-        height: 26px;
-        border-radius: 6px;
+      .pip-orb-host {
+        position: relative;
+        width: 40px;
+        height: 40px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+      .pip-orb-canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      .pip-orb-logo {
+        position: relative;
+        z-index: 2;
+        width: 58%;
+        height: 58%;
+        border-radius: 50%;
+        background: #faf8f5;
+        border: 1px solid rgba(20, 33, 61, 0.10);
+        box-shadow: 0 1px 4px rgba(20, 33, 61, 0.18);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        pointer-events: none;
+      }
+      .pip-orb-logo svg {
+        width: 66%;
+        height: 66%;
+        display: block;
       }
       .brand-name {
         font-size: 13px;
@@ -1132,13 +1353,95 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         font-size: 13px;
         line-height: 1;
       }
+      .compact-conversation-line {
+        display: none;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 10px;
+        background: #ffffff;
+        border-bottom: 1px solid rgba(20, 33, 61, 0.06);
+        flex-shrink: 0;
+        min-width: 0;
+      }
+      .compact-line-speaker {
+        font-size: 10px;
+        font-weight: 700;
+        padding: 1px 6px;
+        border-radius: 9999px;
+        background: #fdf6ec;
+        color: #9a6b24;
+        border: 1px solid rgba(200, 155, 94, 0.35);
+        flex-shrink: 0;
+      }
+      .compact-conversation-line[data-speaker="user"] .compact-line-speaker {
+        background: #14213d;
+        color: #faf8f5;
+        border-color: #14213d;
+      }
+      .compact-line-text {
+        flex: 1;
+        min-width: 0;
+        font-size: 12px;
+        line-height: 1.3;
+        color: #14213d;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .compact-prompt-banner {
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 6px 10px;
+        background: #fdf6ec;
+        border-bottom: 1px solid rgba(200, 155, 94, 0.38);
+        font-size: 11px;
+        color: #14213d;
+      }
+      .compact-prompt-banner[hidden] {
+        display: none;
+      }
+      .compact-prompt-title {
+        font-weight: 600;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .compact-prompt-actions {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        flex-shrink: 0;
+      }
+      .compact-prompt-btn {
+        border: none;
+        border-radius: 9999px;
+        padding: 3px 9px;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .compact-prompt-btn-apply {
+        background: #14213d;
+        color: #faf8f5;
+      }
+      .compact-prompt-btn-dismiss {
+        background: rgba(20, 33, 61, 0.08);
+        color: #14213d;
+        padding: 3px 7px;
+      }
       body[data-compact="true"] header {
-        padding: 8px 10px;
+        padding: 7px 10px;
         gap: 8px;
       }
-      body[data-compact="true"] .brand img {
-        width: 22px;
-        height: 22px;
+      body[data-compact="true"] .pip-orb-host {
+        width: 34px;
+        height: 34px;
+      }
+      body[data-compact="true"] .compact-conversation-line {
+        display: flex;
       }
       body[data-compact="true"] .brand-name,
       body[data-compact="true"] #hybrid-mode-badge,
@@ -1179,7 +1482,10 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     doc.body.innerHTML = `
       <header>
         <div class="brand">
-          <img src="${NHIKO_LOGO_DATA_URI}" alt="Nhiko" />
+          <div class="pip-orb-host" aria-hidden="true">
+            <canvas class="pip-orb-canvas" id="pip-orb-canvas"></canvas>
+            <div class="pip-orb-logo">${NHIKO_LOGO_MARK_SVG}</div>
+          </div>
           <span class="brand-name">${title}</span>
         </div>
         <div class="header-actions">
@@ -1227,6 +1533,16 @@ export class DocumentPip extends Capability<DocumentPipBody> {
           </div>
         </div>
       </header>
+      <div
+        class="compact-conversation-line"
+        id="compact-conversation-line"
+        data-speaker="assistant"
+        data-user-label="${this.escapeHtml(pipLabels.userSpeakerLabel)}"
+      >
+        <span class="compact-line-speaker" id="compact-line-speaker">Nhiko</span>
+        <span class="compact-line-text" id="compact-line-text">${this.escapeHtml(greeting || pipLabels.compactWaitingText)}</span>
+      </div>
+      <section class="compact-prompt-banner" id="compact-prompt-banner" hidden></section>
       <section class="requirements-bar" id="requirements-bar"></section>
       <section class="confirm-banner" id="confirm-action-banner" hidden></section>
       <div class="dialog-container">
@@ -1243,6 +1559,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     `;
 
     const pipelineState = this.createTranscriptPipelineState(pip);
+    this.startOrbLoop(pip, isInitiallyReady ? 'listening' : 'thinking');
     this.renderTranscriptView(
       pip,
       this.body?.pipLines ?? [],
@@ -1251,6 +1568,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     );
     this.renderRequirementsBar(pip, requirements, language);
     this.renderConfirmationBanner(pip, this.body?.pendingConfirmation ?? null, language);
+    this.renderCompactPromptBanner(pip, this.body?.pendingCompactPrompt ?? null, language);
     this.setupSavedPropertiesButton(pip);
     this.setupMuteToggleButton(pip, language);
     this.setupCompactToggleButton(pip, language);
@@ -1357,6 +1675,69 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       assistantEl.textContent = assistantText;
       assistantEl.scrollTop = assistantEl.scrollHeight;
     }
+    this.updateCompactConversationLine(
+      pipWindow,
+      'assistant',
+      assistantText,
+      this.body?.language ?? DEFAULT_PIP_LANGUAGE,
+    );
+  }
+
+  private updateCompactConversationLine(
+    pipWindow: Window | null,
+    speaker: 'assistant' | 'user',
+    text: string,
+    language: string = DEFAULT_PIP_LANGUAGE,
+  ): void {
+    const clean = text.trim();
+    const lineEl =
+      pipWindow && !pipWindow.closed
+        ? (pipWindow.document.getElementById('compact-conversation-line') as HTMLElement | null)
+        : null;
+    const speakerEl = lineEl ? pipWindow?.document.getElementById('compact-line-speaker') : null;
+    const textEl = lineEl ? pipWindow?.document.getElementById('compact-line-text') : null;
+    if (clean && lineEl && speakerEl && textEl) {
+      const labels = this.resolveLabels(language);
+      lineEl.dataset.speaker = speaker;
+      speakerEl.textContent = speaker === 'user' ? labels.userSpeakerLabel : 'Nhiko';
+      textEl.textContent = clean;
+    }
+  }
+
+  private startOrbLoop(pip: Window, initialState: PipOrbState): void {
+    this.stopOrbLoop();
+    const runtime: PipOrbRuntime = { rafId: 0, orbState: initialState, pip };
+    pipOrbRuntimes.set(this, runtime);
+    const tick = (timeMs: number): void => {
+      const active = pipOrbRuntimes.get(this);
+      if (active && !active.pip.closed) {
+        const canvas = active.pip.document.getElementById('pip-orb-canvas') as HTMLCanvasElement | null;
+        if (canvas) {
+          drawPipOrbFrame(active.pip, canvas, active.orbState, timeMs);
+        }
+        active.rafId = active.pip.requestAnimationFrame(tick);
+      }
+    };
+    runtime.rafId = pip.requestAnimationFrame(tick);
+  }
+
+  private setOrbState(orbState: PipOrbState): void {
+    const runtime = pipOrbRuntimes.get(this);
+    if (runtime) {
+      runtime.orbState = orbState;
+    }
+  }
+
+  private stopOrbLoop(): void {
+    const runtime = pipOrbRuntimes.get(this);
+    if (runtime) {
+      try {
+        runtime.pip.cancelAnimationFrame(runtime.rafId);
+      } catch {
+        // Ignore if PiP window already closed
+      }
+      pipOrbRuntimes.delete(this);
+    }
   }
 
   private resolveStatusPillState(statusText: string): string {
@@ -1392,6 +1773,22 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     if (statusPillEl) {
       const nextState = this.resolveStatusPillState(statusText);
       statusPillEl.dataset.state = nextState;
+      let orbState: PipOrbState = 'listening';
+      switch (nextState) {
+        case 'paused':
+          orbState = 'idle';
+          break;
+        case 'loading':
+          orbState = 'thinking';
+          break;
+        case 'speaking':
+          orbState = 'speaking';
+          break;
+        default:
+          orbState = 'listening';
+          break;
+      }
+      this.setOrbState(orbState);
     }
   }
 
@@ -1430,15 +1827,39 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     }
   }
 
-  private resolveInitialCompactMode(explicitCompact?: boolean): boolean {
+  private hasMeaningfulRequirements(req?: Record<string, unknown> | null): boolean {
+    return Boolean(
+      req &&
+        typeof req === 'object' &&
+        Object.keys(req).some((key) => {
+          const val = req[key];
+          return Array.isArray(val) ? val.length > 0 : Boolean(val);
+        }),
+    );
+  }
+
+  private resolveInitialCompactMode(
+    explicitCompact?: boolean,
+    requirements?: Record<string, unknown> | null,
+  ): boolean {
     let shouldCompact = false;
     if (typeof explicitCompact === 'boolean') {
       shouldCompact = explicitCompact;
-    } else if (typeof this.body?.isCompact === 'boolean') {
+    } else {
+      shouldCompact = this.resolveAutoCompactMode(requirements);
+    }
+    return shouldCompact;
+  }
+
+  private resolveAutoCompactMode(requirements?: Record<string, unknown> | null): boolean {
+    let shouldCompact: boolean;
+    if (typeof this.body?.isCompact === 'boolean') {
       shouldCompact = this.body.isCompact;
     } else {
       const availWidth = typeof window !== 'undefined' ? (window.screen?.availWidth ?? 0) : 0;
-      shouldCompact = availWidth > 0 && availWidth <= PIP_COMPACT_AUTO_SCREEN_MAX_WIDTH;
+      shouldCompact =
+        this.hasMeaningfulRequirements(requirements) ||
+        (availWidth > 0 && availWidth <= PIP_COMPACT_AUTO_SCREEN_MAX_WIDTH);
     }
     return shouldCompact;
   }
@@ -1480,27 +1901,88 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     }
   }
 
+  private applyCompactToggle(pip: Window, nextCompact: boolean, language: string): void {
+    const savedExpanded = this.resolveNextExpandedDimensions(pip);
+    const target = nextCompact
+      ? { width: PIP_COMPACT_WIDTH, height: PIP_COMPACT_HEIGHT }
+      : savedExpanded;
+    try {
+      pip.resizeTo(target.width, target.height);
+    } catch {
+      // Ignore browser resize rejection outside active gesture context.
+    }
+    const activeLang = this.body?.language ?? language;
+    this.applyCompactStateToDom(pip, nextCompact, activeLang);
+    this.persistCompactPreference(nextCompact);
+    const promptBanner = pip.document.getElementById('compact-prompt-banner');
+    if (promptBanner) {
+      promptBanner.hidden = true;
+      promptBanner.innerHTML = '';
+    }
+    this.updateDisposition({
+      isCompact: nextCompact,
+      expandedDimensions: savedExpanded,
+      pendingCompactPrompt: null,
+    });
+  }
+
+  private renderCompactPromptBanner(
+    pipWindow: Window | null,
+    prompt: PipCompactPrompt | null,
+    language: string,
+  ): void {
+    const banner =
+      pipWindow && !pipWindow.closed
+        ? pipWindow.document.getElementById('compact-prompt-banner')
+        : null;
+    const isAlreadyInMode = Boolean(
+      prompt &&
+        ((prompt.mode === 'compact' && Boolean(this.body?.isCompact)) ||
+          (prompt.mode === 'expand' && !this.body?.isCompact)),
+    );
+    if (banner && (!prompt || isAlreadyInMode)) {
+      banner.hidden = true;
+      banner.innerHTML = '';
+    } else if (banner && prompt && pipWindow) {
+      const labels = this.resolveLabels(language);
+      const wantsCompact = prompt.mode === 'compact';
+      const titleText = wantsCompact ? labels.compactPromptTitle : labels.expandPromptTitle;
+      const actionLabel = wantsCompact ? labels.compactActionLabel : labels.expandActionLabel;
+      banner.innerHTML = `
+        <span class="compact-prompt-title">${this.escapeHtml(titleText)}</span>
+        <div class="compact-prompt-actions">
+          <button type="button" class="compact-prompt-btn compact-prompt-btn-apply" id="compact-prompt-apply-btn">${this.escapeHtml(actionLabel)}</button>
+          <button type="button" class="compact-prompt-btn compact-prompt-btn-dismiss" id="compact-prompt-dismiss-btn" aria-label="${this.escapeHtml(labels.dismissLabel)}">✕</button>
+        </div>
+      `;
+      banner.hidden = false;
+      const applyBtn = pipWindow.document.getElementById('compact-prompt-apply-btn');
+      const dismissBtn = pipWindow.document.getElementById('compact-prompt-dismiss-btn');
+      applyBtn?.addEventListener(
+        'click',
+        () => {
+          this.applyCompactToggle(pipWindow, wantsCompact, language);
+        },
+        { once: true },
+      );
+      dismissBtn?.addEventListener(
+        'click',
+        () => {
+          banner.hidden = true;
+          banner.innerHTML = '';
+          this.updateDisposition({ pendingCompactPrompt: null });
+        },
+        { once: true },
+      );
+    }
+  }
+
   private setupCompactToggleButton(pip: Window, language: string): void {
     const btnEl = pip.document.getElementById('toggle-compact-btn');
     if (btnEl) {
       btnEl.addEventListener('click', () => {
         const nextCompact = !Boolean(this.body?.isCompact);
-        const savedExpanded = this.resolveNextExpandedDimensions(pip);
-        const target = nextCompact
-          ? { width: PIP_COMPACT_WIDTH, height: PIP_COMPACT_HEIGHT }
-          : savedExpanded;
-        try {
-          pip.resizeTo(target.width, target.height);
-        } catch {
-          // Ignore browser resize rejection outside active gesture context.
-        }
-        const activeLang = this.body?.language ?? language;
-        this.applyCompactStateToDom(pip, nextCompact, activeLang);
-        this.persistCompactPreference(nextCompact);
-        this.updateDisposition({
-          isCompact: nextCompact,
-          expandedDimensions: savedExpanded,
-        });
+        this.applyCompactToggle(pip, nextCompact, language);
       });
     }
   }
@@ -1945,10 +2427,23 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     if (hasActiveContent) {
       const pastLine = pipLines.length > 0 ? pipLines[pipLines.length - 1] : null;
       this.renderViewportTranscriptHtml(bubble, pastLine, fullActiveHtml);
+      const compactUserText = [activeText, previewText].filter(Boolean).join(' ');
+      this.updateCompactConversationLine(
+        this.resolveActivePipWindow(),
+        'user',
+        compactUserText,
+        this.body?.language ?? DEFAULT_PIP_LANGUAGE,
+      );
     } else if (pipLines.length > 0) {
       const pastLine = pipLines.length > 1 ? pipLines[pipLines.length - 2] : null;
       const latestLine = pipLines[pipLines.length - 1];
       this.renderViewportTranscriptHtml(bubble, pastLine, this.escapeHtml(latestLine));
+      this.updateCompactConversationLine(
+        this.resolveActivePipWindow(),
+        'user',
+        latestLine,
+        this.body?.language ?? DEFAULT_PIP_LANGUAGE,
+      );
     } else {
       bubble.innerHTML = `<div class="transcript-empty">Esperando voz...</div>`;
     }
@@ -1983,6 +2478,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
   }
 
   protected override onDenervated(): void {
+    this.stopOrbLoop();
     this.teardownTranscriptPipeline();
     this.updateDisposition({
       activePipWindow: null,

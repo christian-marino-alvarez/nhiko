@@ -476,15 +476,18 @@ export class LlmUca extends Uca<LlmBody> {
     super(id);
   }
 
-  protected override onReady(): void {
-    super.onReady?.();
-    const buildConfig = getFirebaseBuildConfig();
-    if (buildConfig && !this.body?.firebaseConfigured) {
-      this.updateDisposition({
-        firebaseConfigured: true,
-        firebaseConfigureExecutionId: (this.body?.firebaseConfigureExecutionId ?? 0) + 1,
-      });
-    }
+  private buildLazyFirebaseConfigurePatch(policy: LlmRoutingPolicyValue): Partial<LlmBody> {
+    const shouldConfigure = Boolean(
+      policy !== LlmRoutingPolicy.LOCAL_ONLY &&
+        !this.body?.firebaseConfigured &&
+        getFirebaseBuildConfig(),
+    );
+    return shouldConfigure
+      ? {
+          firebaseConfigured: true,
+          firebaseConfigureExecutionId: (this.body?.firebaseConfigureExecutionId ?? 0) + 1,
+        }
+      : {};
   }
 
   // --- Métodos de Enrutamiento e Idoneidad de Hardware ---
@@ -710,11 +713,15 @@ export class LlmUca extends Uca<LlmBody> {
   private handleConfigure(signal: Signal): void {
     const payload = this.extractPayload<LlmConfigurePayload>(signal.value);
     const policy = payload?.policy ?? this.body?.policy ?? LlmRoutingPolicy.AUTO;
+    const firebaseConfigurePatch = this.buildLazyFirebaseConfigurePatch(policy);
+    const firebaseConfigured = Boolean(
+      this.body?.firebaseConfigured || firebaseConfigurePatch.firebaseConfigured,
+    );
     const promptApiStatus = this.body?.suitability?.promptApiStatus;
     const isOnline = this.body?.firebaseOnline ?? this.isNetworkOnline();
     const canUseCloudFirst =
       policy === LlmRoutingPolicy.REMOTE_FIRST &&
-      Boolean(this.body?.firebaseReady || this.body?.firebaseConfigured) &&
+      Boolean(this.body?.firebaseReady || firebaseConfigured) &&
       isOnline;
     const firebaseFallbackActive =
       policy !== LlmRoutingPolicy.LOCAL_ONLY &&
@@ -754,17 +761,21 @@ export class LlmUca extends Uca<LlmBody> {
           }
         : {}),
       ...(isGeminiReady ? { hasActiveSession: true } : {}),
+      ...firebaseConfigurePatch,
       status: isGeminiReady ? LlmStatus.READY : LlmStatus.AVAILABLE,
     });
   }
 
   private handleAvailable(signal: Signal): void {
     const payload = this.extractPayload<LlmAvailablePayload>(signal.value);
+    const policy = this.body?.policy ?? LlmRoutingPolicy.AUTO;
+    const firebaseConfigurePatch = this.buildLazyFirebaseConfigurePatch(policy);
     const suitability = this.assessHardwareSuitability();
     this.updateDisposition({
       driver: payload?.driver ?? this.body?.driver ?? LlmDriver.PROMPT_API,
       suitability,
       availabilityCheckId: (this.body?.availabilityCheckId ?? 0) + 1,
+      ...firebaseConfigurePatch,
       status: LlmStatus.AVAILABLE,
     });
   }
@@ -810,6 +821,10 @@ export class LlmUca extends Uca<LlmBody> {
   private handleCreateSession(signal: Signal): void {
     const payload = this.extractPayload<LlmCreateSessionPayload>(signal.value);
     const policy = payload?.policy ?? this.body?.policy ?? LlmRoutingPolicy.AUTO;
+    const firebaseConfigurePatch = this.buildLazyFirebaseConfigurePatch(policy);
+    const firebaseConfigured = Boolean(
+      this.body?.firebaseConfigured || firebaseConfigurePatch.firebaseConfigured,
+    );
     const promptApiStatus = this.body?.suitability?.promptApiStatus;
     const isOnline = this.body?.firebaseOnline ?? this.isNetworkOnline();
     const useGeminiSession =
@@ -818,11 +833,11 @@ export class LlmUca extends Uca<LlmBody> {
         policy !== LlmRoutingPolicy.LOCAL_FIRST) ||
       policy === LlmRoutingPolicy.REMOTE_ONLY ||
       (policy === LlmRoutingPolicy.REMOTE_FIRST &&
-        Boolean(this.body?.firebaseReady || this.body?.firebaseConfigured) &&
+        Boolean(this.body?.firebaseReady || firebaseConfigured) &&
         isOnline) ||
       (policy !== LlmRoutingPolicy.LOCAL_ONLY &&
         promptApiStatus === 'no' &&
-        Boolean(this.body?.firebaseReady || this.body?.firebaseConfigured) &&
+        Boolean(this.body?.firebaseReady || firebaseConfigured) &&
         isOnline);
 
     const initialHistorySeed = payload?.seedPrompts?.length
@@ -839,6 +854,7 @@ export class LlmUca extends Uca<LlmBody> {
       temperature: payload?.temperature ?? this.body?.temperature,
       topK: payload?.topK ?? this.body?.topK,
       isolatedBridge: payload?.isolatedBridge ?? this.body?.isolatedBridge,
+      ...firebaseConfigurePatch,
     };
 
     let patch: Partial<LlmBody>;
@@ -1642,6 +1658,7 @@ export class LlmUca extends Uca<LlmBody> {
           ...(intent.brain !== undefined ? { brain: intent.brain } : {}),
           ...(intent.navigation !== undefined ? { navigation: intent.navigation } : {}),
           ...(intent.reasoning !== undefined ? { reasoning: intent.reasoning } : {}),
+          ...(intent.pipMode !== undefined ? { pipMode: intent.pipMode } : {}),
           ...(intent.navigationAim !== undefined ? { navigationAim: intent.navigationAim } : {}),
           ...(intent.dispatcherAim !== undefined ? { dispatcherAim: intent.dispatcherAim } : {}),
           stateUpdate: intent.stateUpdate,

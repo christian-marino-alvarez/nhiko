@@ -11,7 +11,6 @@ import {
   SignalType,
   TASK_PLANNER_CONFIRMATION_TIMEOUT_MS,
 } from '../constants.mjs';
-import { selectNextExecutableBatch } from '../helpers.mjs';
 import {
   taskPlannerCancelPayloadSchema,
   taskPlannerCommitPayloadSchema,
@@ -234,11 +233,49 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
     };
   }
 
+  private selectNextExecutableBatch<TStep extends TaskStep>(
+    steps: TStep[],
+  ): { batch: TStep[]; remaining: TStep[] } {
+    const batch: TStep[] = [];
+    const claimedMutexes = new Set<string>();
+    const claimedResources = new Set<string>();
+    const mutatedResources = new Set<string>();
+
+    for (let i = 0; i < steps.length; i += 1) {
+      const step = steps[i];
+      const mutexKey = step.mutex?.trim() || '';
+      const resourceKey = step.resource?.trim() || '__default__';
+      const mutates = step.mutates !== false;
+      const mutexConflict = Boolean(mutexKey && claimedMutexes.has(mutexKey));
+      const resourceConflict = mutates
+        ? claimedResources.has(resourceKey)
+        : mutatedResources.has(resourceKey);
+
+      if (batch.length > 0 && (mutexConflict || resourceConflict)) {
+        break;
+      }
+
+      batch.push(step);
+      if (mutexKey) {
+        claimedMutexes.add(mutexKey);
+      }
+      claimedResources.add(resourceKey);
+      if (mutates) {
+        mutatedResources.add(resourceKey);
+      }
+    }
+
+    return {
+      batch,
+      remaining: steps.slice(batch.length),
+    };
+  }
+
   private buildStartBatchPatch(
     payload: TaskPlannerCommitPayload,
     now: number,
   ): Partial<TaskPlannerBody> {
-    const { batch, remaining } = selectNextExecutableBatch(payload.steps);
+    const { batch, remaining } = this.selectNextExecutableBatch(payload.steps);
     const needsConfirmation = batch.some((step) => step.requiresConfirmation === true);
     let patch: Partial<TaskPlannerBody>;
     if (needsConfirmation) {
@@ -325,7 +362,7 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
     effectivePending: TaskStep[],
     nextCollected: TaskStepResult[],
   ): Partial<TaskPlannerBody> {
-    const { batch, remaining } = selectNextExecutableBatch(effectivePending);
+    const { batch, remaining } = this.selectNextExecutableBatch(effectivePending);
     const needsConfirmation = batch.some((step) => step.requiresConfirmation === true);
     let patch: Partial<TaskPlannerBody>;
     if (needsConfirmation) {

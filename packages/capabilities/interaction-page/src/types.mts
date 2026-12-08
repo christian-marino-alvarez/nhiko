@@ -1,30 +1,40 @@
 import type { z } from 'zod';
 import type {
   clickAtPayloadSchema,
+  dragDropPayloadSchema,
   fillAtPayloadSchema,
   interactionPageBodySchema,
   interactionPageCallEnvelopeSchema,
-  interactionPageElementSchema,
   interactionPageErrorSchema,
-  interactionPageEventSchema,
   interactionPagePendingDispatchSchema,
   interactionPageResultSchema,
   interactionPageToolNameSchema,
-  observePayloadSchema,
+  pageEventGroupSchema,
+  pageEventOriginSchema,
+  pageEventRectSchema,
+  pageEventSchema,
+  pageEventTargetSchema,
+  pageEventTypeSchema,
+  pageEventViewportSchema,
   pressKeyPayloadSchema,
-  readTextPayloadSchema,
+  rawShardPageEventSchema,
   scrollPayloadSchema,
 } from './schema.mjs';
 
 export type InteractionPageToolName = z.infer<typeof interactionPageToolNameSchema>;
-export type ObservePayload = z.infer<typeof observePayloadSchema>;
 export type ClickAtPayload = z.infer<typeof clickAtPayloadSchema>;
+export type DragDropPayload = z.infer<typeof dragDropPayloadSchema>;
 export type FillAtPayload = z.infer<typeof fillAtPayloadSchema>;
 export type ScrollPayload = z.infer<typeof scrollPayloadSchema>;
 export type PressKeyPayload = z.infer<typeof pressKeyPayloadSchema>;
-export type ReadTextPayload = z.infer<typeof readTextPayloadSchema>;
-export type InteractionPageEvent = z.infer<typeof interactionPageEventSchema>;
-export type InteractionPageElement = z.infer<typeof interactionPageElementSchema>;
+export type PageEventType = z.infer<typeof pageEventTypeSchema>;
+export type PageEventOrigin = z.infer<typeof pageEventOriginSchema>;
+export type PageEventRect = z.infer<typeof pageEventRectSchema>;
+export type PageEventGroup = z.infer<typeof pageEventGroupSchema>;
+export type PageEventTarget = z.infer<typeof pageEventTargetSchema>;
+export type PageEventViewport = z.infer<typeof pageEventViewportSchema>;
+export type PageEvent = z.infer<typeof pageEventSchema>;
+export type RawShardPageEvent = z.infer<typeof rawShardPageEventSchema>;
 export type InteractionPageResult = z.infer<typeof interactionPageResultSchema>;
 export type InteractionPageError = z.infer<typeof interactionPageErrorSchema>;
 export type InteractionPageCallEnvelope = z.infer<typeof interactionPageCallEnvelopeSchema>;

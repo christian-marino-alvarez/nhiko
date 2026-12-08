@@ -24,6 +24,7 @@ export const embeddingsEmbedPayloadSchema = z.object({
 });
 
 export const embeddingsIndexPayloadSchema = z.object({
+  requestId: z.string().optional(),
   url: z.string().min(1),
   title: z.string(),
   facts: z.string().min(1),
@@ -56,6 +57,7 @@ export const embeddingsEmbeddedResultSchema = z.object({
 });
 
 export const embeddingsIndexedResultSchema = z.object({
+  requestId: z.string().optional(),
   url: z.string(),
   title: z.string(),
   backend: embeddingsBackendSchema,

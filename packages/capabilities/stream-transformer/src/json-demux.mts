@@ -7,6 +7,7 @@ export interface ParsedStreamIntent {
   brain?: boolean;
   navigation?: boolean;
   reasoning?: boolean;
+  pipMode?: 'compact' | 'expand';
   navigationAim?: string | null;
   dispatcherAim?: string | null;
   stateUpdate: StreamStateUpdate;
@@ -73,6 +74,17 @@ function hasInlineRepetitionLoop(tail: string): boolean {
 function parseBooleanFlag(raw: string): boolean | undefined {
   const lower = raw.trim().toLowerCase();
   return lower === 'true' ? true : lower === 'false' ? false : undefined;
+}
+
+function normalizePipModeValue(raw: string): 'compact' | 'expand' | undefined {
+  const lower = raw.trim().toLowerCase();
+  let mode: 'compact' | 'expand' | undefined;
+  if (lower === 'compact') {
+    mode = 'compact';
+  } else if (lower === 'expand') {
+    mode = 'expand';
+  }
+  return mode;
 }
 
 function normalizeNavigationAimValue(raw: unknown): string | null | undefined {
@@ -175,6 +187,7 @@ export function createJsonStreamDemux(
       | 'brain'
       | 'navigation'
       | 'reasoning'
+      | 'pipMode'
       | 'navigationAim'
       | 'dispatcherAim'
       | 'stateUpdate'
@@ -198,6 +211,7 @@ export function createJsonStreamDemux(
     let brainBoolBuffer = '';
     let navigationBoolBuffer = '';
     let reasoningBoolBuffer = '';
+    let pipModeBuffer = '';
     let navigationAimBuffer = '';
     let hasTopLevelNavigationAimString = false;
     let topLevelNavigationAimNull = false;
@@ -334,6 +348,10 @@ export function createJsonStreamDemux(
           if (reasoningBoolBuffer.length < 8) {
             reasoningBoolBuffer += valueChar;
           }
+        } else if (currentKey === 'pipMode') {
+          if (pipModeBuffer.length < 16) {
+            pipModeBuffer += valueChar;
+          }
         } else if (currentKey === 'navigationAim') {
           if (navigationAimBuffer.length < MAX_NAVIGATION_AIM_CHARS) {
             navigationAimBuffer += valueChar;
@@ -366,6 +384,8 @@ export function createJsonStreamDemux(
               currentKey = 'navigation';
             } else if (lowerKey === 'reasoning') {
               currentKey = 'reasoning';
+            } else if (lowerKey === 'pipmode') {
+              currentKey = 'pipMode';
             } else if (
               normKey === 'navigationAim' ||
               lowerKey === 'navigationaim' ||
@@ -489,6 +509,12 @@ export function createJsonStreamDemux(
           } else if (currentKey === 'reasoning' && reasoningBoolBuffer.length < 8) {
             reasoningBoolBuffer += char;
           }
+          continue;
+        }
+
+        if (char === '"' && currentKey === 'pipMode') {
+          pipModeBuffer = '';
+          inString = true;
           continue;
         }
 
@@ -695,12 +721,14 @@ export function createJsonStreamDemux(
       const resolvedBrain = parseBooleanFlag(brainBoolBuffer);
       const resolvedNavigation = parseBooleanFlag(navigationBoolBuffer);
       const resolvedReasoning = parseBooleanFlag(reasoningBoolBuffer);
+      const resolvedPipMode = normalizePipModeValue(pipModeBuffer);
 
       const mergedStateUpdate: StreamStateUpdate = {
         ...parsedStateUpdate,
         ...(resolvedBrain !== undefined ? { brain: resolvedBrain } : {}),
         ...(resolvedNavigation !== undefined ? { navigation: resolvedNavigation } : {}),
         ...(resolvedReasoning !== undefined ? { reasoning: resolvedReasoning } : {}),
+        ...(resolvedPipMode !== undefined ? { pipMode: resolvedPipMode } : {}),
         ...(resolvedNavigationAim !== undefined ? { navigationAim: resolvedNavigationAim } : {}),
         ...(resolvedDispatcherAim !== undefined ? { dispatcherAim: resolvedDispatcherAim } : {}),
       };
@@ -714,6 +742,7 @@ export function createJsonStreamDemux(
           ...(resolvedBrain !== undefined ? { brain: resolvedBrain } : {}),
           ...(resolvedNavigation !== undefined ? { navigation: resolvedNavigation } : {}),
           ...(resolvedReasoning !== undefined ? { reasoning: resolvedReasoning } : {}),
+          ...(resolvedPipMode !== undefined ? { pipMode: resolvedPipMode } : {}),
           ...(resolvedNavigationAim !== undefined ? { navigationAim: resolvedNavigationAim } : {}),
           ...(resolvedDispatcherAim !== undefined ? { dispatcherAim: resolvedDispatcherAim } : {}),
           stateUpdate: mergedStateUpdate,

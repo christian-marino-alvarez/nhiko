@@ -71,6 +71,8 @@ export const hippocampusRecalledResultSchema = z.object({
   tier3: z.array(scoredMemoryHitSchema),
   tier2Formatted: z.string(),
   tier3Formatted: z.string(),
+  queryVector: z.array(z.number()).nullable().optional(),
+  strategy: embeddingsStrategySchema.optional(),
   estimatedTokens: z.number().int().nonnegative(),
   timestamp: z.number(),
 });
@@ -117,6 +119,8 @@ export const pendingConsolidationBatchSchema = z.object({
 export const pendingRecallMetadataSchema = z.object({
   requestId: z.string(),
   purpose: z.enum(['turn', 'personality']),
+  queryVector: z.array(z.number()).nullable().optional(),
+  strategy: embeddingsStrategySchema.optional(),
 });
 
 export const hippocampusSynthesizerOutputSchema = z.object({

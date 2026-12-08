@@ -415,6 +415,7 @@ async function handleIndexMessage(payload: EmbeddingsIndexPayload): Promise<void
   self.postMessage({
     type: 'indexed',
     payload: {
+      ...(payload.requestId ? { requestId: payload.requestId } : {}),
       url: record.url,
       title: record.title,
       backend: activeBackend,
@@ -494,7 +495,9 @@ self.onmessage = async (event: MessageEvent<WorkerInputMessage>) => {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const requestId =
-      msg?.type === 'search' || msg?.type === 'embed' ? msg.payload?.requestId : undefined;
+      msg?.type === 'search' || msg?.type === 'embed' || msg?.type === 'index'
+        ? msg.payload?.requestId
+        : undefined;
     self.postMessage({
       type: 'error',
       payload: {

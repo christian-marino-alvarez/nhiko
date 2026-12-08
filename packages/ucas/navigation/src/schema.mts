@@ -87,6 +87,20 @@ export const getCurrentWindowInputSchema = z.object({
 
 export const getSessionInputSchema = z.object({});
 
+export const navigationOpenTabSchema = z.object({
+  tabId: z.number().int().positive(),
+  windowId: z.number().int().positive(),
+  url: z.string(),
+  title: z.string().optional(),
+  active: z.boolean(),
+});
+
+export const navigationSyncTriggerSchema = z.enum(['startup', 'install', 'update', 'manual']);
+
+export const navigationSyncBrowserStatePayloadSchema = z.object({
+  trigger: navigationSyncTriggerSchema.optional().default('manual'),
+});
+
 export const navigationHistoryEntrySchema = z.object({
   url: z.string(),
   title: z.string().optional(),
@@ -95,66 +109,12 @@ export const navigationHistoryEntrySchema = z.object({
   visitedAt: z.number(),
 });
 
-export const navigationViewportElementSchema = z.object({
-  label: z.string(),
-  kind: z.string().optional(),
-  x: z.number().min(0).max(1000),
-  y: z.number().min(0).max(1000),
-  px: z.number().nonnegative().optional(),
-  py: z.number().nonnegative().optional(),
-  checked: z.boolean().optional(),
-  value: z.string().optional(),
-  source: z.enum(['dom', 'visual']).optional(),
-});
-
-export const navigationViewportStateSchema = z.object({
-  url: z.string(),
-  tabId: z.number().int().positive().nullable().optional(),
-  viewport: z.object({
-    width: z.number().nonnegative(),
-    height: z.number().nonnegative(),
-  }),
-  scrollX: z.number().nonnegative().default(0),
-  scrollY: z.number().nonnegative().default(0),
-  maxScrollX: z.number().nonnegative().default(0),
-  maxScrollY: z.number().nonnegative().default(0),
-  elements: z.array(navigationViewportElementSchema).default([]),
-  updatedAt: z.number(),
-});
-
-export const navigationPageEventPayloadSchema = z.object({
-  kind: z.enum(['load', 'scroll', 'click', 'error']),
-  tabId: z.number().int().positive().optional(),
-  url: z.string(),
-  title: z.string().optional(),
-  viewport: z.object({
-    width: z.number().nonnegative(),
-    height: z.number().nonnegative(),
-  }),
-  scrollX: z.number().nonnegative().optional(),
-  scrollY: z.number().nonnegative(),
-  maxScrollX: z.number().nonnegative().optional(),
-  maxScrollY: z.number().nonnegative().optional(),
-  direction: z.enum(['up', 'down']).optional(),
-  message: z.string().optional(),
-  elements: z.array(navigationViewportElementSchema).optional(),
-  source: z.enum(['user', 'assisted']),
-  timestamp: z.number(),
-});
-
 export const setSessionInputSchema = z.object({
   currentWindowId: z.number().int().positive().nullable().optional(),
   currentTabId: z.number().int().positive().nullable().optional(),
   currentUrl: z.string().nullable().optional(),
   currentTitle: z.string().nullable().optional(),
-  viewportState: navigationViewportStateSchema.nullable().optional(),
-  mergeVisualElements: z
-    .object({
-      url: z.string(),
-      elements: z.array(navigationViewportElementSchema),
-      updatedAt: z.number(),
-    })
-    .optional(),
+  openTabs: z.array(navigationOpenTabSchema).optional(),
   appendVisit: navigationHistoryEntrySchema
     .omit({ visitedAt: true })
     .extend({ visitedAt: z.number().optional() })
@@ -168,7 +128,7 @@ export const navigationSessionDataSchema = z.object({
   currentTabId: z.number().nullable(),
   currentUrl: z.string().nullable(),
   currentTitle: z.string().nullable(),
-  viewportState: navigationViewportStateSchema.nullable().default(null),
+  openTabs: z.array(navigationOpenTabSchema).default([]),
   history: z.array(navigationHistoryEntrySchema),
   updatedAt: z.number(),
 });
@@ -212,10 +172,12 @@ export const navigationCallResultPayloadSchema = z.object({
 
 export const navigationBrowserEventPayloadSchema = z.object({
   kind: z.enum(['page-changed', 'tab-removed', 'window-removed', 'focus-changed', 'session-sync']),
+  trigger: navigationSyncTriggerSchema.optional(),
   tabId: z.number().nullable().optional(),
   windowId: z.number().nullable().optional(),
   url: z.string().nullable().optional(),
   title: z.string().nullable().optional(),
+  openTabs: z.array(navigationOpenTabSchema).optional(),
   source: navigationSourceSchema.optional(),
   timestamp: z.number(),
 });
@@ -277,6 +239,8 @@ export const engineNavigationBodySchema = z.object({
   previousTabId: z.number().nullable().optional(),
   currentUrl: z.string().nullable().optional(),
   currentTitle: z.string().nullable().optional(),
+  openTabs: z.array(navigationOpenTabSchema).optional(),
+  pendingSyncTrigger: navigationSyncTriggerSchema.nullable().optional(),
   probingTabId: z.number().nullable().optional(),
   probingWindowId: z.number().nullable().optional(),
   activeCall: navigationCallPayloadSchema.nullable().optional(),

@@ -1,5 +1,5 @@
 {
-  "name": "@nhiko/capability-task-context",
+  "name": "@nhiko/capability-frame-window",
   "version": "1.0.0",
   "private": true,
   "type": "module",
@@ -12,10 +12,12 @@
   },
   "peerDependencies": {
     "@christian-marino-alvarez/uca-core": "*",
+    "@nhiko/capability-interaction-page": "*",
     "zod": "*"
   },
   "dependencies": {
     "@christian-marino-alvarez/uca-core": "^0.1.5",
+    "@nhiko/capability-interaction-page": "*",
     "zod": "^3.24.0"
   }
 }

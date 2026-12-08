@@ -3,7 +3,7 @@
 - **Kind**: Capability (`Capability<SpeechRecognitionBody>`)
 - **ID**: `speech-recognition` (Pages) / `offscreen-speech-recognition` (Offscreen)
 - **Package**: `@nhiko/capability-speech-recognition`
-- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/helpers.mts`, `src/speech-recognition.mts`, `src/engine/offscreen.mts`
+- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/speech-recognition.mts`, `src/engine/offscreen.mts`
 - **Scopes**: Engine Offscreen (`./engine/offscreen`, `./offscreen`, `./constants`, `./types`, `./schema`)
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`, `zod`
 - **Invariants**: Estado runtime del reconocedor nativo, timers y stream encapsulado en `WeakMap<SpeechRecognition, SpeechRecognitionRuntime>` (cero campos de instancia en la Capability), Single Return y `1 Handler = 1 Pulso`.

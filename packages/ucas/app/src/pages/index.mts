@@ -154,7 +154,13 @@ export interface PageBody {
       confirmationId: string;
       summary: string;
     } | null;
+    compactPrompt?: {
+      mode: 'compact' | 'expand';
+      reason?: 'voice' | 'navigation';
+      timestamp?: number;
+    } | null;
   };
+  hasSuggestedCompactOnNav?: boolean;
   pendingConfirmationResponse?: {
     taskId: string;
     confirmationId: string;
@@ -916,6 +922,7 @@ export class PageAppUca extends Uca<PageBody> {
       isPipOpen: true,
       isMuted: false,
       isSpeakingPipGreeting: true,
+      hasSuggestedCompactOnNav: false,
       readySyncPhase: 'pending-listen',
       pendingAssistantThink: AppAssistantAction.PIP_OPENED,
       ...(this.body?.latestUserRequirements
@@ -935,6 +942,7 @@ export class PageAppUca extends Uca<PageBody> {
       isPipOpen: false,
       isMuted: false,
       isSpeakingPipGreeting: false,
+      hasSuggestedCompactOnNav: false,
       readySyncPhase: 'render',
       pendingAssistantThink: AppAssistantAction.PIP_CLOSED,
     });
@@ -988,6 +996,8 @@ export class PageAppUca extends Uca<PageBody> {
   private handleCommunicationChanged(signal: Signal): void {
     this.handleUserDataSnapshotChanged(signal as any);
     this.handleBrainConfirmationRequired(signal as any);
+    this.handlePipCompactPromptChanged(signal as any);
+    this.handleNavigationEventChanged(signal as any);
   }
 
   private handleAssistantError(signal: Signal): void {
@@ -1537,6 +1547,26 @@ export class PageAppUca extends Uca<PageBody> {
     return html;
   }
 
+  private isMeaningfulRequirementValue(value: unknown): boolean {
+    let result = typeof value === 'number' || typeof value === 'boolean';
+    if (Array.isArray(value)) {
+      result = value.length > 0;
+    } else if (typeof value === 'string') {
+      result = value.trim().length > 0;
+    }
+    return result;
+  }
+
+  private hasMeaningfulRequirements(requirements?: Record<string, unknown> | null): boolean {
+    let result = false;
+    if (requirements && typeof requirements === 'object') {
+      result = Object.values(requirements).some((value) =>
+        this.isMeaningfulRequirementValue(value),
+      );
+    }
+    return result;
+  }
+
   private buildIncompatibleMessage(missing: string[]): string {
     const labels: Record<string, string> = {
       old_chrome: 'Chrome/Chromium 116 o superior',
@@ -1770,6 +1800,71 @@ export class PageAppUca extends Uca<PageBody> {
             taskId: data.taskId,
             confirmationId: data.confirmationId,
             summary: data.summary,
+          },
+          ...(this.body?.language ? { language: this.body.language } : {}),
+        },
+        exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
+      });
+    }
+  }
+
+  @onStorageChanged<{
+    mode?: 'compact' | 'expand';
+    reason?: 'voice' | 'navigation';
+    timestamp?: number;
+  }>('pip.compact-prompt')
+  private handlePipCompactPromptChanged(
+    signal: Signal<{
+      mode?: 'compact' | 'expand';
+      reason?: 'voice' | 'navigation';
+      timestamp?: number;
+    }>,
+  ): void {
+    const data = signal?.value;
+    if (this.body?.isPipOpen && (data?.mode === 'compact' || data?.mode === 'expand')) {
+      this.updateDisposition({
+        lastExploreUpdate: {
+          compactPrompt: {
+            mode: data.mode,
+            reason: data.reason ?? 'voice',
+            timestamp: data.timestamp ?? Date.now(),
+          },
+          ...(this.body?.language ? { language: this.body.language } : {}),
+        },
+        exploreUpdateId: (this.body?.exploreUpdateId ?? 0) + 1,
+      });
+    }
+  }
+
+  @onStorageChanged<{
+    kind?: string;
+    url?: string | null;
+  }>('navigation.event')
+  private handleNavigationEventChanged(
+    signal: Signal<{
+      kind?: string;
+      url?: string | null;
+    }>,
+  ): void {
+    const data = signal?.value;
+    const isHttpNavigation =
+      data?.kind === 'page-changed' &&
+      typeof data?.url === 'string' &&
+      /^https?:\/\//i.test(data.url);
+    const hasRequirements = this.hasMeaningfulRequirements(this.body?.latestUserRequirements);
+    if (
+      this.body?.isPipOpen &&
+      !this.body?.hasSuggestedCompactOnNav &&
+      isHttpNavigation &&
+      hasRequirements
+    ) {
+      this.updateDisposition({
+        hasSuggestedCompactOnNav: true,
+        lastExploreUpdate: {
+          compactPrompt: {
+            mode: 'compact',
+            reason: 'navigation',
+            timestamp: Date.now(),
           },
           ...(this.body?.language ? { language: this.body.language } : {}),
         },

@@ -13,6 +13,7 @@ import type {
   prefrontalLifecyclePayloadSchema,
   prefrontalPersonalityProfileSchema,
   prefrontalPersonalitySyncedPayloadSchema,
+  prefrontalPipModeResultSchema,
   prefrontalPreparePayloadSchema,
   prefrontalRequirementsSyncedPayloadSchema,
   prefrontalSpeakResultSchema,
@@ -53,4 +54,5 @@ export type PrefrontalStatusChangedResult = z.infer<typeof prefrontalStatusChang
 export type PrefrontalSpeechStreamResult = z.infer<typeof prefrontalSpeechStreamResultSchema>;
 export type PrefrontalSpeakResult = z.infer<typeof prefrontalSpeakResultSchema>;
 export type PrefrontalErrorResult = z.infer<typeof prefrontalErrorResultSchema>;
+export type PrefrontalPipModeResult = z.infer<typeof prefrontalPipModeResultSchema>;
 export type PrefrontalBody = z.infer<typeof prefrontalBodySchema>;

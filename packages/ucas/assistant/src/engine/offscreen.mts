@@ -114,7 +114,7 @@ const DEFAULT_OFFSCREEN_ASSISTANT_BODY: OffscreenAssistantBody = {
 export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
   static readonly __ID__ = 'offscreen-assistant';
   static readonly AIM =
-    'Zero-LLM Offscreen voice orchestrator coordinating Hearing, Voice, Communication (PiP/Engine), OffscreenPrefrontalUca (Sistema 1), and OffscreenBrainUca (Sistema 2)';
+    'Zero-LLM Offscreen voice orchestrator coordinating Hearing, Voice, Communication (PiP/Engine), OffscreenPrefrontalUca (System 1), and OffscreenBrainUca (System 2)';
 
   static override disposition: Disposition<OffscreenAssistantBody> = {
     aim: {
@@ -140,6 +140,7 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
       PrefrontalSignalType.SPEAK,
       PrefrontalSignalType.BRAIN_TURN,
       PrefrontalSignalType.BRAIN_SET_SYNC,
+      PrefrontalSignalType.PIP_MODE,
       PrefrontalSignalType.ERROR,
       BrainSignalType.COMPLETED,
       BrainSignalType.FAILED,
@@ -175,6 +176,7 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
       { signal: PrefrontalSignalType.SPEAK, type: PrefrontalDataType.SPEAK_RESULT, description: 'Discrete spoken utterance from Prefrontal', handler: OffscreenAssistantUca.prototype.handlePrefrontalSpeak },
       { signal: PrefrontalSignalType.BRAIN_TURN, type: PrefrontalDataType.BRAIN_TURN_RESULT, description: 'Forward System 1 enriched turn to Brain', handler: OffscreenAssistantUca.prototype.handlePrefrontalBrainTurn },
       { signal: PrefrontalSignalType.BRAIN_SET_SYNC, type: PrefrontalDataType.BRAIN_SET_SYNC_RESULT, description: 'Forward navigation sync flag to Brain', handler: OffscreenAssistantUca.prototype.handlePrefrontalBrainSetSync },
+      { signal: PrefrontalSignalType.PIP_MODE, type: PrefrontalDataType.PIP_MODE_RESULT, description: 'Forward voice PiP compact/expand request to Pages', handler: OffscreenAssistantUca.prototype.handlePrefrontalPipMode },
       { signal: PrefrontalSignalType.ERROR, type: PrefrontalDataType.ERROR_RESULT, description: 'System 1 error from Prefrontal', handler: OffscreenAssistantUca.prototype.handlePrefrontalError },
       { signal: BrainSignalType.COMPLETED, type: BrainDataType.COMPLETED_RESULT, description: 'Forward Brain completed result to Prefrontal', handler: OffscreenAssistantUca.prototype.handleBrainCompleted },
       { signal: BrainSignalType.FAILED, type: BrainDataType.FAILED_RESULT, description: 'Forward Brain failed result to Prefrontal', handler: OffscreenAssistantUca.prototype.handleBrainFailed },
@@ -182,11 +184,11 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
       { signal: BrainSignalType.SESSION_UPDATED, type: BrainDataType.SESSION_UPDATED_RESULT, description: 'Forward Brain navigation session update to Prefrontal', handler: OffscreenAssistantUca.prototype.handleBrainSessionUpdated },
       { signal: BrainSignalType.SYNC_UPDATED, type: BrainDataType.SYNC_UPDATED_RESULT, description: 'Forward Brain sync update to Prefrontal', handler: OffscreenAssistantUca.prototype.handleBrainSyncUpdated },
       { signal: BrainSignalType.CANCELLED, type: BrainDataType.CANCELLED_RESULT, description: 'Forward Brain cancellation to Prefrontal', handler: OffscreenAssistantUca.prototype.handleBrainCancelled },
-      { signal: HippocampusSignalType.READY, type: HippocampusDataType.READY_RESULT, description: 'Observe Hippocampus readiness', handler: OffscreenAssistantUca.prototype.handleNoopSignal },
+      { signal: HippocampusSignalType.READY, type: HippocampusDataType.READY_RESULT, description: 'Observe Hippocampus readiness for turn sequencing', handler: OffscreenAssistantUca.prototype.handleHippocampusReady },
       { signal: HippocampusSignalType.RECALLED, type: HippocampusDataType.RECALLED_RESULT, description: 'Forward recalled Tier-2/Tier-3 cognitive memories to Brain', handler: OffscreenAssistantUca.prototype.handleHippocampusRecalled },
       { signal: HippocampusSignalType.PERSONALITY_UPDATED, type: HippocampusDataType.PERSONALITY_UPDATED_RESULT, description: 'Sync cached Tier-1 adaptive PersonalityProfile to Prefrontal', handler: OffscreenAssistantUca.prototype.handleHippocampusPersonalityUpdated },
       { signal: HippocampusSignalType.CONSOLIDATED, type: HippocampusDataType.CONSOLIDATED_RESULT, description: 'Observe Hippocampus consolidation result', handler: OffscreenAssistantUca.prototype.handleNoopSignal },
-      { signal: HippocampusSignalType.ERROR, type: HippocampusDataType.ERROR_RESULT, description: 'Observe Hippocampus errors without breaking voice loop', handler: OffscreenAssistantUca.prototype.handleNoopSignal },
+      { signal: HippocampusSignalType.ERROR, type: HippocampusDataType.ERROR_RESULT, description: 'Flush staged Brain turn if Hippocampus recall errors', handler: OffscreenAssistantUca.prototype.handleHippocampusError },
       { signal: CingulateSignalType.READY, type: CingulateDataType.READY_RESULT, description: 'Observe Cingulate evaluator readiness', handler: OffscreenAssistantUca.prototype.handleNoopSignal },
       { signal: CingulateSignalType.FEEDBACK, type: CingulateDataType.FEEDBACK_RESULT, description: 'Route Cingulate memory feedback items to Hippocampus', handler: OffscreenAssistantUca.prototype.handleCingulateFeedback },
       { signal: CingulateSignalType.ERROR, type: CingulateDataType.ERROR_RESULT, description: 'Observe Cingulate errors without breaking voice loop', handler: OffscreenAssistantUca.prototype.handleNoopSignal },
@@ -195,6 +197,7 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
       { signal: BrowserSignalType.CHECK_SUITABILITY, type: BrowserDataType.CHECK_SUITABILITY_PAYLOAD, description: 'Probe real browser capabilities, storage quota, WebGPU, WASM SIMD, and Nano availability' },
       { signal: CommunicationSignalType.GET, type: CommunicationDataType.GET_PAYLOAD, description: 'Hydrate persisted user-data snapshot on startup' },
       { signal: CommunicationSignalType.SET, type: CommunicationDataType.SET_PAYLOAD, description: 'Publish assistant status, transcript, and speech stream to Pages/PiP' },
+      { signal: HearingSignalType.PREPARE, type: HearingSignalType.PREPARE, description: 'Prewarm SileroVad ONNX worker before listening starts' },
       { signal: HearingSignalType.START, type: HearingSignalType.START, description: 'Start microphone capture' },
       { signal: HearingSignalType.STOP, type: HearingSignalType.STOP, description: 'Stop microphone capture' },
       { signal: HearingSignalType.FEED_STREAM, type: HearingSignalType.FEED_STREAM, description: 'Feed assistant speech stream to echo cancellation' },
@@ -287,12 +290,12 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
   private handleBrowserSuitability(signal: Signal): void {
     const probe = signal.value as BrowserSuitabilityResult | undefined;
     if (probe) {
-      const score =
-        probe.tier === 'hybrid_nano'
-          ? 'ideal'
-          : probe.tier === 'recommended' || probe.tier === 'cloud_minimal'
-            ? 'adequate'
-            : 'insufficient';
+      const scoreByTier: Record<string, AssistantSuitabilityResult['score']> = {
+        hybrid_nano: 'ideal',
+        recommended: 'adequate',
+        cloud_minimal: 'adequate',
+      };
+      const score = scoreByTier[probe.tier] ?? 'insufficient';
       const isLocalFeasible = probe.promptApiStatus !== 'no' && (probe.ramGb === 0 || probe.ramGb >= 4 || probe.hasWebGpu);
       const suitability: AssistantSuitabilityResult = {
         score,
@@ -346,28 +349,6 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     }
   }
 
-  private interruptSpeechOnBargeIn(): void {
-    const status = this.body?.status ?? '';
-    const isInterruptible = status === 'speaking' || status === 'thinking';
-    if (isInterruptible) {
-      const now = Date.now();
-      this.updateDisposition({
-        status: 'listening',
-        interrupted: true,
-        pendingCancelPrefrontalPayload: {
-          reason: 'barge-in',
-          includeBargeInDirective: true,
-          timestamp: now,
-        },
-        pendingBrainCancelPayload: {
-          reason: 'barge-in',
-          preservePersistence: true,
-          timestamp: now,
-        },
-      });
-    }
-  }
-
   private handleVoiceSpeaking(_signal: Signal): void {
     const now = Date.now();
     this.updateDisposition({
@@ -385,6 +366,7 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
       text &&
         this.body?.lastUserTurnText &&
         this.body?.hasPendingUserTurnEvaluation &&
+        !this.body?.hasActiveBrainTurn &&
         !this.isInactive(),
     );
     this.updateDisposition({
@@ -394,18 +376,16 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
       spokenTimestamp: now,
       pendingSpeechFinishedPayload: { ...(text ? { text } : {}), timestamp: now },
       ...(shouldEvaluateTurn ? { hasPendingUserTurnEvaluation: false } : {}),
-      ...(shouldEvaluateTurn
+      pendingCingulateEvaluatePayload: shouldEvaluateTurn
         ? {
-            pendingCingulateEvaluatePayload: {
-              event: 'turn_completed',
-              language: this.body?.listenLanguage ?? DEFAULT_LANGUAGE,
-              userMessage: this.body?.lastUserTurnText,
-              assistantSpeech: text,
-              hostname: this.body?.lastActiveHostname,
-              recalledMemoryIds: this.body?.activeRecalledMemoryIds,
-            },
+            event: 'turn_completed',
+            language: this.body?.listenLanguage ?? DEFAULT_LANGUAGE,
+            userMessage: this.body?.lastUserTurnText,
+            assistantSpeech: text,
+            hostname: this.body?.lastActiveHostname,
+            recalledMemoryIds: this.body?.activeRecalledMemoryIds,
           }
-        : {}),
+        : null,
     });
   }
 
@@ -488,22 +468,8 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
   private handlePrefrontalBrainTurn(signal: Signal): void {
     const payload = signal.value as BrainTurnPayload | undefined;
     if (payload && !this.isInactive()) {
-      const now = Date.now();
-      const actionHash = createOneShotActionHash(payload.turnId);
-      const grantedPayload: BrainTurnPayload = {
-        ...payload,
-        actionHash,
-        actionHashExpiresAt: now + ACTION_HASH_TTL_MS,
-      };
-      this.updateDisposition({
-        lastUserTurnText: payload.userMessage,
-        hasPendingUserTurnEvaluation: true,
-        pendingBrainTurnPayload: grantedPayload,
-        pendingHippocampusRecallPayload: {
-          requestId: payload.turnId,
-          query: payload.userMessage,
-        },
-      });
+      const turnPatch = this.buildIncomingBrainTurnPatch(payload);
+      this.updateDisposition(turnPatch);
     }
   }
 
@@ -511,6 +477,19 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     const payload = signal.value as Record<string, unknown> | undefined;
     if (payload) {
       this.updateDisposition({ pendingBrainSetSyncPayload: { ...payload, timestamp: Date.now() } });
+    }
+  }
+
+  private handlePrefrontalPipMode(signal: Signal): void {
+    const payload = signal.value as { mode?: string; timestamp?: number } | undefined;
+    if (payload?.mode === 'compact' || payload?.mode === 'expand') {
+      this.updateDisposition({
+        pendingPipCompactPrompt: {
+          mode: payload.mode,
+          reason: 'voice',
+          timestamp: payload.timestamp ?? Date.now(),
+        },
+      });
     }
   }
 
@@ -523,32 +502,12 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     }
   }
 
-  private buildBrainCompletedEvalPayload(
-    completed: BrainCompletedResult,
-  ): Record<string, unknown> | null {
-    const shouldEval = Boolean(completed.tool && completed.tool !== 'none' && !completed.visualSource);
-    const evalPayload = shouldEval
-      ? {
-          event: 'brain_completed',
-          language: this.body?.listenLanguage ?? DEFAULT_LANGUAGE,
-          userMessage: this.body?.lastUserTurnText,
-          toolName: completed.tool,
-          toolOk: true,
-          toolSummary: completed.summary,
-          hostname: this.body?.lastActiveHostname,
-          recalledMemoryIds: this.body?.activeRecalledMemoryIds,
-        }
-      : null;
-    return evalPayload;
-  }
-
   private handleBrainCompleted(signal: Signal): void {
     const completed = signal.value as BrainCompletedResult | undefined;
     if (completed) {
-      const evalPayload = this.buildBrainCompletedEvalPayload(completed);
       this.updateDisposition({
+        hasActiveBrainTurn: false,
         pendingBrainCompletedPayload: { ...completed },
-        ...(evalPayload ? { pendingCingulateEvaluatePayload: evalPayload } : {}),
       });
     }
   }
@@ -557,6 +516,8 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     const failed = signal.value as BrainFailedResult | undefined;
     if (failed) {
       this.updateDisposition({
+        hasActiveBrainTurn: false,
+        hasPendingUserTurnEvaluation: false,
         pendingBrainFailedPayload: { ...failed },
         pendingCingulateEvaluatePayload: {
           event: 'brain_failed',
@@ -572,16 +533,6 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     }
   }
 
-  private extractHostnameSafe(rawUrl?: string): string {
-    let host = '';
-    try {
-      host = rawUrl ? new URL(rawUrl).hostname.toLowerCase() : '';
-    } catch {
-      host = '';
-    }
-    return host;
-  }
-
   private handleBrainPageChanged(signal: Signal): void {
     const event = signal.value as NavigationPageChangedResult | undefined;
     if (event) {
@@ -595,8 +546,13 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
 
   private handleBrainSessionUpdated(signal: Signal): void {
     const updated = signal.value as NavigationSessionUpdatedResult | undefined;
-    if (updated) {
-      this.updateDisposition({ pendingNavSessionPayload: { ...updated } });
+    const nextKey = this.buildNavSessionDedupeKey(updated?.session);
+    const shouldForward = Boolean(updated && nextKey !== this.body?.lastForwardedNavSessionKey);
+    if (shouldForward && updated) {
+      this.updateDisposition({
+        lastForwardedNavSessionKey: nextKey,
+        pendingNavSessionPayload: { ...updated },
+      });
     }
   }
 
@@ -607,8 +563,18 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     }
   }
 
-  private handleBrainCancelled(_signal: Signal): void {
-    this.updateDisposition({ pendingBrainCancelledPayload: { timestamp: Date.now() } });
+  private handleBrainCancelled(signal: Signal): void {
+    const payload = signal.value as { reason?: string; pausedGoal?: string } | undefined;
+    const pausedGoal = typeof payload?.pausedGoal === 'string' ? payload.pausedGoal.trim() : '';
+    const reason = typeof payload?.reason === 'string' ? payload.reason.trim() : '';
+    this.updateDisposition({
+      hasActiveBrainTurn: false,
+      pendingBrainCancelledPayload: {
+        ...(pausedGoal ? { pausedGoal } : {}),
+        ...(reason ? { reason } : {}),
+        timestamp: Date.now(),
+      },
+    });
   }
 
   private handleHippocampusPersonalityUpdated(signal: Signal): void {
@@ -623,22 +589,28 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     }
   }
 
+  private handleHippocampusReady(signal: Signal): void {
+    const payload = signal.value as { embeddingsReady?: boolean } | undefined;
+    const isReady = payload?.embeddingsReady !== false;
+    this.updateDisposition({ hippocampusReady: isReady });
+  }
+
   private handleHippocampusRecalled(signal: Signal): void {
     const result = signal.value as HippocampusRecalledResult | undefined;
     if (result) {
-      const recalledIds = [
-        ...result.tier1.map((hit) => hit.id),
-        ...result.tier2.map((hit) => hit.id),
-        ...result.tier3.map((hit) => hit.id),
-      ];
+      const patch = this.buildHippocampusRecalledPatch(result);
+      this.updateDisposition(patch);
+    }
+  }
+
+  private handleHippocampusError(signal: Signal): void {
+    const err = signal.value as { requestId?: string } | undefined;
+    const staged = this.body?.stagedBrainTurnPayload as BrainTurnPayload | undefined;
+    const matchesStaged = Boolean(staged && (!err?.requestId || err.requestId === staged.turnId));
+    if (matchesStaged && staged) {
       this.updateDisposition({
-        activeRecalledMemoryIds: recalledIds,
-        pendingBrainMemorySyncPayload: {
-          tier2Formatted: result.tier2Formatted,
-          tier3Formatted: result.tier3Formatted,
-          recalledIds,
-          timestamp: result.timestamp,
-        },
+        pendingBrainTurnPayload: staged,
+        stagedBrainTurnPayload: null,
       });
     }
   }
@@ -647,6 +619,7 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     const feedback = signal.value as CingulateFeedbackResult | undefined;
     if (feedback && feedback.items.length > 0) {
       this.updateDisposition({
+        pendingHearingPreparePayload: null,
         pendingHippocampusConsolidatePayload: {
           sessionId: feedback.sessionId,
           items: feedback.items,
@@ -655,8 +628,156 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     }
   }
 
+  private interruptSpeechOnBargeIn(): void {
+    const status = this.body?.status ?? '';
+    const isInterruptible = status === 'speaking' || status === 'thinking';
+    if (isInterruptible) {
+      const now = Date.now();
+      this.updateDisposition({
+        status: 'listening',
+        interrupted: true,
+        hasActiveBrainTurn: false,
+        pendingCancelPrefrontalPayload: {
+          reason: 'barge-in',
+          includeBargeInDirective: true,
+          timestamp: now,
+        },
+        pendingBrainCancelPayload: {
+          reason: 'barge-in',
+          preservePersistence: true,
+          pauseFlow: true,
+          timestamp: now,
+        },
+        stagedBrainTurnPayload: null,
+      });
+    }
+  }
+
+  private extractHostnameSafe(rawUrl?: string): string {
+    let host = '';
+    try {
+      host = rawUrl ? new URL(rawUrl).hostname.toLowerCase() : '';
+    } catch {
+      host = '';
+    }
+    return host;
+  }
+
+  private buildIncomingBrainTurnPatch(payload: BrainTurnPayload): Partial<OffscreenAssistantBody> {
+    const now = Date.now();
+    const actionHash = createOneShotActionHash(payload.turnId);
+    const grantedPayload: BrainTurnPayload = {
+      ...payload,
+      actionHash,
+      actionHashExpiresAt: now + ACTION_HASH_TTL_MS,
+    };
+    const shouldStage = Boolean(this.body?.hippocampusReady);
+    const dispatchPatch = shouldStage
+      ? { stagedBrainTurnPayload: grantedPayload }
+      : { pendingBrainTurnPayload: grantedPayload, stagedBrainTurnPayload: null };
+    return {
+      lastUserTurnText: payload.userMessage,
+      hasPendingUserTurnEvaluation: true,
+      hasActiveBrainTurn: true,
+      pendingHippocampusRecallPayload: {
+        requestId: payload.turnId,
+        query: payload.userMessage,
+      },
+      ...dispatchPatch,
+    };
+  }
+
+  private buildNavSessionDedupeKey(session?: NavigationSessionUpdatedResult['session']): string {
+    const url = session?.currentUrl ?? '';
+    const title = session?.currentTitle ?? '';
+    const tabId = session?.currentTabId ?? '';
+    const historyLen = session?.history?.length ?? 0;
+    const lastHist = historyLen > 0 ? session?.history?.[historyLen - 1]?.url ?? '' : '';
+    const openTabsSig = (session?.openTabs ?? [])
+      .map((tab) => `${tab.tabId}:${tab.url}`)
+      .join(',');
+    return `${tabId}|${url}|${title}|${historyLen}|${lastHist}|${openTabsSig}`;
+  }
+
+  private buildHippocampusRecalledPatch(
+    result: HippocampusRecalledResult,
+  ): Partial<OffscreenAssistantBody> {
+    const tier1Ids = result.tier1.map((hit) => hit.id);
+    const tier2Ids = result.tier2.map((hit) => hit.id);
+    const tier3Ids = result.tier3.map((hit) => hit.id);
+    const recalledIds = [...tier1Ids, ...tier2Ids, ...tier3Ids];
+    const staged = this.body?.stagedBrainTurnPayload as BrainTurnPayload | null | undefined;
+    const matchesStaged = Boolean(
+      staged && (!result.requestId || result.requestId === staged.turnId),
+    );
+    const tier2Block = result.tier2Formatted ? `[TIER2_LEARNINGS]\n${result.tier2Formatted}` : '';
+    const tier3Block = result.tier3Formatted ? `[TIER3_CONTEXT]\n${result.tier3Formatted}` : '';
+    const memoryBlocks = [tier2Block, tier3Block].filter(Boolean);
+    const combinedMemories = memoryBlocks.join('\n').slice(0, 1200);
+    const cleanEpisodic = result.tier3Formatted.trim();
+    const reqId = result.requestId ?? '';
+    const isHydrateRecall = reqId.startsWith('hippo_hydrate_');
+    const hasQueryEmbedding = Boolean(
+      result.queryVector && result.queryVector.length > 0 && result.strategy,
+    );
+    const queryEmbeddingPatch =
+      hasQueryEmbedding && result.queryVector && result.strategy
+        ? { queryEmbedding: { vector: result.queryVector, strategy: result.strategy } }
+        : {};
+    let turnPatch: Partial<OffscreenAssistantBody> = {};
+    if (matchesStaged && staged) {
+      const memoriesPatch = combinedMemories ? { learnedMemories: combinedMemories } : {};
+      const recalledIdsPatch = recalledIds.length > 0 ? { recalledMemoryIds: recalledIds } : {};
+      turnPatch = {
+        pendingBrainTurnPayload: {
+          ...staged,
+          ...memoriesPatch,
+          ...recalledIdsPatch,
+          ...queryEmbeddingPatch,
+        },
+        stagedBrainTurnPayload: null,
+      };
+    }
+    const shouldSyncLegacyMemory = Boolean(
+      !matchesStaged && !isHydrateRecall && (result.tier2Formatted || result.tier3Formatted),
+    );
+    const legacySyncPatch = shouldSyncLegacyMemory
+      ? {
+          pendingBrainMemorySyncPayload: {
+            tier2Formatted: result.tier2Formatted,
+            tier3Formatted: result.tier3Formatted,
+            recalledIds,
+            timestamp: result.timestamp,
+          },
+        }
+      : {};
+    return {
+      activeRecalledMemoryIds: recalledIds,
+      ...(cleanEpisodic
+        ? {
+            pendingPersonalitySyncPayload: {
+              episodicMemory: cleanEpisodic,
+              timestamp: result.timestamp,
+            },
+          }
+        : {}),
+      ...turnPatch,
+      ...legacySyncPatch,
+    };
+  }
+
   private isInactive(): boolean {
     return Boolean(this.body?.isPipClosed || this.body?.isMuted);
+  }
+
+  private resolveHearingPreparePatch(): Partial<OffscreenAssistantBody> {
+    const patch: Partial<OffscreenAssistantBody> = this.body?.hearingPrepared
+      ? { pendingHearingPreparePayload: null }
+      : {
+          hearingPrepared: true,
+          pendingHearingPreparePayload: { timestamp: Date.now() },
+        };
+    return patch;
   }
 
   private resolveVoiceSetupPatch(
@@ -688,7 +809,9 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
   private handleStorageConfigure(signal: Signal<AssistantConfigurePayload>): void {
     const value = signal.value;
     const lang = value?.language ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
-    const voicePatch = this.resolveVoiceSetupPatch(lang, Boolean(this.body?.lastVoiceError));
+    const hasVoiceError = Boolean(this.body?.lastVoiceError);
+    const voicePatch = this.resolveVoiceSetupPatch(lang, hasVoiceError);
+    const hearingPreparePatch = this.resolveHearingPreparePatch();
     this.updateDisposition({
       listenLanguage: lang,
       pendingConfigurePayload: {
@@ -703,6 +826,7 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
         language: lang,
       },
       ...voicePatch,
+      ...hearingPreparePatch,
     });
   }
 
@@ -720,23 +844,31 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
   private handleStoragePrepare(signal: Signal<AssistantPreparePayload>): void {
     const value = signal.value;
     const lang = value?.language ?? this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
-    const voicePatch = this.resolveVoiceSetupPatch(lang, false);
-    this.updateDisposition({
-      listenLanguage: lang,
-      pendingPreparePayload: {
-        language: lang,
-        ...(value?.systemInstruction ? { systemInstruction: value.systemInstruction } : {}),
-        ...(value?.isExploring ? { isExploring: true } : {}),
-        timestamp: Date.now(),
-      },
-      pendingHippocampusHydratePayload: {
-        language: lang,
-      },
-      pendingCingulateConfigurePayload: {
-        language: lang,
-      },
-      ...voicePatch,
-    });
+    const isExploring = Boolean(value?.isExploring);
+    const rawTs = (value as { timestamp?: number } | undefined)?.timestamp ?? signal.timestamp ?? 0;
+    const prepareSignature = `${lang}|${isExploring}|${rawTs}`;
+    if (this.body?.lastPrepareSignature !== prepareSignature) {
+      const voicePatch = this.resolveVoiceSetupPatch(lang, false);
+      const hearingPreparePatch = this.resolveHearingPreparePatch();
+      this.updateDisposition({
+        listenLanguage: lang,
+        lastPrepareSignature: prepareSignature,
+        pendingPreparePayload: {
+          language: lang,
+          ...(value?.systemInstruction ? { systemInstruction: value.systemInstruction } : {}),
+          ...(isExploring ? { isExploring: true } : {}),
+          timestamp: Date.now(),
+        },
+        pendingHippocampusHydratePayload: {
+          language: lang,
+        },
+        pendingCingulateConfigurePayload: {
+          language: lang,
+        },
+        ...voicePatch,
+        ...hearingPreparePatch,
+      });
+    }
   }
 
   @onStorageChanged<AssistantListenPayload>(SignalType.LISTEN)
@@ -750,6 +882,7 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
         status: 'listening',
         listenLanguage: lang,
         listenContinuous: continuous,
+        pendingHearingPreparePayload: null,
         ...(deviceId ? { listenDeviceId: deviceId } : {}),
         pendingHearingStartPayload: {
           lang,
@@ -766,17 +899,23 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     const muted = signal.value?.muted;
     const isPipOpen = !this.body?.isPipClosed;
     const now = Date.now();
+    const shouldMute = typeof muted === 'boolean' && isPipOpen && muted;
+    const shouldUnmute =
+      typeof muted === 'boolean' && isPipOpen && !muted && Boolean(this.body?.isExploring);
     let patch: Partial<OffscreenAssistantBody> | null = null;
-    if (typeof muted === 'boolean' && isPipOpen && muted) {
+    if (shouldMute) {
       patch = {
         isMuted: true,
         status: 'waiting',
         interrupted: false,
         isUserSpeaking: false,
+        hasActiveBrainTurn: false,
         pendingVoiceStopPayload: { timestamp: now },
         pendingMutedPayload: { timestamp: now },
+        stagedBrainTurnPayload: null,
       };
-    } else if (typeof muted === 'boolean' && isPipOpen && this.body?.isExploring) {
+    }
+    if (shouldUnmute) {
       patch = {
         isMuted: false,
         status: 'listening',
@@ -803,9 +942,28 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
       promptText.includes('"action":"pip_opened"') || promptText.includes('"action": "pip_opened"');
     const lang = this.body?.listenLanguage ?? DEFAULT_LANGUAGE;
     const now = Date.now();
-    let patch: Partial<OffscreenAssistantBody>;
+    let patch: Partial<OffscreenAssistantBody> = {
+      pendingThinkPayload: { prompt: promptText, timestamp: now },
+    };
+    if (isPipClosed) {
+      patch = {
+        isExploring: false,
+        isPipClosed: true,
+        isMuted: false,
+        interrupted: false,
+        isUserSpeaking: false,
+        hasActiveBrainTurn: false,
+        pendingPipClosedPayload: {
+          language: lang,
+          muted: Boolean(this.body?.isMuted),
+          timestamp: now,
+        },
+        stagedBrainTurnPayload: null,
+      };
+    }
     if (isPipOpened) {
       const needsCognitiveInit = !this.body?.pendingCingulateConfigurePayload;
+      const hearingPreparePatch = this.resolveHearingPreparePatch();
       patch = {
         isExploring: true,
         isPipClosed: false,
@@ -824,23 +982,7 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
         ...(!this.body?.isExploring
           ? { pendingPipOpenedPayload: { language: lang, timestamp: now } }
           : {}),
-      };
-    } else if (isPipClosed) {
-      patch = {
-        isExploring: false,
-        isPipClosed: true,
-        isMuted: false,
-        interrupted: false,
-        isUserSpeaking: false,
-        pendingPipClosedPayload: {
-          language: lang,
-          muted: Boolean(this.body?.isMuted),
-          timestamp: now,
-        },
-      };
-    } else {
-      patch = {
-        pendingThinkPayload: { prompt: promptText, timestamp: now },
+        ...hearingPreparePatch,
       };
     }
     this.updateDisposition(patch);
@@ -902,7 +1044,9 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
 
   @onDispositionEqual<boolean>('ready', true)
   private onStartupHydrateUserData(): void {
-    this.pulse(CommunicationSignalType.GET, { event: USER_DATA_SNAPSHOT_EVENT });
+    this.pulse(CommunicationSignalType.GET, {
+      events: [USER_DATA_SNAPSHOT_EVENT, SignalType.PREPARE],
+    });
   }
 
   @onDispositionPresent<AssistantSuitabilityResult>('suitability')
@@ -1020,6 +1164,11 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
   @onDispositionPresent<{ lang: string; timestamp: number }>('pendingVoiceSetupPayload')
   private onVoiceSetupRequested(payload: { lang: string }): void {
     this.pulse(VoiceSignalType.SETUP, { lang: payload.lang });
+  }
+
+  @onDispositionPresent<{ timestamp: number }>('pendingHearingPreparePayload')
+  private onHearingPrepareRequested(): void {
+    this.pulse(HearingSignalType.PREPARE, {});
   }
 
   @onDispositionPresent<{ lang: string; continuous: boolean; deviceId?: string }>('pendingHearingStartPayload')
@@ -1175,6 +1324,20 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     this.pulse(BrainSignalType.SET_SYNC, payload);
   }
 
+  @onDispositionPresent<{ mode: 'compact' | 'expand'; reason: 'voice' | 'navigation'; timestamp: number }>(
+    'pendingPipCompactPrompt',
+  )
+  private onPipCompactPromptToPages(payload: {
+    mode: 'compact' | 'expand';
+    reason: 'voice' | 'navigation';
+    timestamp: number;
+  }): void {
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'pip.compact-prompt',
+      value: payload,
+    });
+  }
+
   @onDispositionPresent<Record<string, unknown>>('pendingBrainCompletedPayload')
   private onBrainCompletedToPrefrontal(payload: Record<string, unknown>): void {
     this.pulse(PrefrontalSignalType.BRAIN_COMPLETED, payload);
@@ -1200,8 +1363,14 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     this.pulse(PrefrontalSignalType.NAVIGATION_SYNC_UPDATED, payload);
   }
 
-  @onDispositionPresent<{ timestamp: number }>('pendingBrainCancelledPayload')
-  private onBrainCancelledToPrefrontal(payload: { timestamp: number }): void {
+  @onDispositionPresent<{ pausedGoal?: string; reason?: string; timestamp: number }>(
+    'pendingBrainCancelledPayload',
+  )
+  private onBrainCancelledToPrefrontal(payload: {
+    pausedGoal?: string;
+    reason?: string;
+    timestamp: number;
+  }): void {
     this.pulse(PrefrontalSignalType.BRAIN_CANCELLED, payload);
   }
 

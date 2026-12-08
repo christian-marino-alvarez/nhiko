@@ -125,6 +125,7 @@ export const userDataStorageWriteSchema = z.object({
 
 export const userDataBodySchema = z.object({
   ready: z.boolean().optional(),
+  recentCallIds: z.array(z.string()).optional(),
   pendingOperations: z.array(userDataPendingOperationSchema).optional(),
   pendingStorageRead: userDataStorageReadSchema.nullable().optional(),
   pendingStorageWrite: userDataStorageWriteSchema.nullable().optional(),

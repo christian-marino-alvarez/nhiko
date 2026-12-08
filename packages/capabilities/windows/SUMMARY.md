@@ -35,3 +35,4 @@
 2. **Single Pulse per Handler (`1 handler = 1 pulse`)**: Cero emisiones duales.
 3. **Single Return**: Todos los handlers y métodos implementan un único `return` al final.
 4. **Lifecycle Hooks & Cleanup**: Listeners y estado de foco encapsulados en `WeakMap` (cero campos de instancia), registrados en `onInnervated()` y limpiados en `denervate()`.
+5. **Polymorphic Concrete Dispatch**: `WindowsCapability.disposition.inputs` enlaza métodos concretos `dispatch*` en la clase base que delegan polimórficamente en los `handle*` abstractos de `EngineWindows` (evitando referencias `undefined` en tiempo de ejecución).

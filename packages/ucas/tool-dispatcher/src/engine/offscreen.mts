@@ -6,12 +6,13 @@ import {
   onDispositionPresent,
 } from '@christian-marino-alvarez/uca-core';
 import { onStorageChanged } from '@nhiko/capability-communication/decorators';
+import { pageEventSchema } from '@nhiko/capability-interaction-page/schema';
+import type { PageEvent } from '@nhiko/capability-interaction-page/types';
 import {
   Communication,
   DataType as CommunicationDataType,
   SignalType as CommunicationSignalType,
 } from '@nhiko/capability-communication/engine/offscreen';
-import { interactionPageEventSchema } from '@nhiko/capability-interaction-page/schema';
 import {
   DataType as NavigationDataType,
   SignalType as NavigationSignalType,
@@ -45,9 +46,7 @@ import {
   toolDispatcherConfirmationResponseSchema,
   toolDispatcherExecuteBatchPayloadSchema,
   toolDispatcherGetSessionPayloadSchema,
-  toolDispatcherObservePagePayloadSchema,
   toolDispatcherPublishConfirmationPayloadSchema,
-  toolDispatcherReadPageTextPayloadSchema,
   toolResultEnvelopeSchema,
 } from '../schema.mjs';
 import type {
@@ -55,7 +54,6 @@ import type {
   ToolDispatcherBody,
   ToolDispatcherConfirmationResponse,
   ToolDispatcherFailed,
-  ToolDispatcherPageTextRead,
   ToolDispatcherStep,
   ToolDispatcherStepCompleted,
   ToolDispatcherStorageCall,
@@ -77,9 +75,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
       SignalType.EXECUTE_BATCH,
       SignalType.CANCEL,
       SignalType.REFRESH_TOOLS,
-      SignalType.OBSERVE_PAGE,
       SignalType.CAPTURE_VISIBLE,
-      SignalType.READ_PAGE_TEXT,
       SignalType.GET_SESSION,
       SignalType.SET_SESSION,
       SignalType.PUBLISH_CONFIRMATION,
@@ -112,25 +108,11 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
         handler: OffscreenToolDispatcherUca.prototype.handleRefreshTools,
       },
       {
-        signal: SignalType.OBSERVE_PAGE,
-        type: DataType.OBSERVE_PAGE_PAYLOAD,
-        schema: toolDispatcherObservePagePayloadSchema,
-        description: 'Inject lightweight page.observe listener onto active http(s) tab',
-        handler: OffscreenToolDispatcherUca.prototype.handleObservePage,
-      },
-      {
         signal: SignalType.CAPTURE_VISIBLE,
         type: DataType.CAPTURE_VISIBLE_PAYLOAD,
         schema: toolDispatcherCaptureVisiblePayloadSchema,
         description: 'Capture active visible tab screenshot via Navigation',
         handler: OffscreenToolDispatcherUca.prototype.handleCaptureVisible,
-      },
-      {
-        signal: SignalType.READ_PAGE_TEXT,
-        type: DataType.READ_PAGE_TEXT_PAYLOAD,
-        schema: toolDispatcherReadPageTextPayloadSchema,
-        description: 'Read full visible text from active tab via InteractionPage',
-        handler: OffscreenToolDispatcherUca.prototype.handleReadPageText,
       },
       {
         signal: SignalType.GET_SESSION,
@@ -143,7 +125,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
         signal: SignalType.SET_SESSION,
         type: DataType.SET_SESSION_PAYLOAD,
         schema: setSessionInputSchema,
-        description: 'Update NavigationSession (including mergeVisualElements)',
+        description: 'Update NavigationSession',
         handler: OffscreenToolDispatcherUca.prototype.handleSetSession,
       },
       {
@@ -212,24 +194,19 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
         description: 'Emit visual capture failure notice',
       },
       {
-        signal: SignalType.PAGE_TEXT_READ,
-        type: DataType.PAGE_TEXT_READ_RESULT,
-        description: 'Emit full-page text read outcome',
-      },
-      {
         signal: SignalType.PAGE_CHANGED,
         type: DataType.PAGE_CHANGED_RESULT,
         description: 'Forward browser navigation.page-changed event',
       },
       {
+        signal: SignalType.PAGE_EVENT,
+        type: DataType.PAGE_EVENT_RESULT,
+        description: 'Forward unified interaction.page.event trigger from active tab',
+      },
+      {
         signal: SignalType.SESSION_UPDATED,
         type: DataType.SESSION_UPDATED_RESULT,
         description: 'Forward NavigationSession snapshot updates',
-      },
-      {
-        signal: SignalType.PAGE_EVENT,
-        type: DataType.PAGE_EVENT_RESULT,
-        description: 'Forward validated interaction.page.event snapshot',
       },
       {
         signal: SignalType.CONFIRMATION_RESPONSE,
@@ -318,7 +295,9 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
       activeTaskId: null,
       activeNavigationStep: null,
       activeVisualCaptureCallId: null,
-      activePageTextReadCallId: null,
+      pendingPageEvent: null,
+      pendingStorageDispatch: null,
+      pendingNavigationExecute: null,
       pendingNavigationCancel: { reason },
       cancelledCallIds: nextCancelledIds,
       ...(preserveActiveWrite
@@ -334,51 +313,17 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     });
   }
 
-  private handleObservePage(signal: Signal): void {
-    const parsed = toolDispatcherObservePagePayloadSchema.safeParse(signal?.value ?? {});
-    if (parsed.success) {
-      const tabId = parsed.data.tabId ?? this.body?.navigationSession?.currentTabId ?? null;
-      this.updateDisposition({
-        pendingStorageDispatch: {
-          event: TOOL_DISPATCHER_DOMAIN_CALL_EVENT_MAP['interaction-page'],
-          value: {
-            callId: `observe_${Date.now()}`,
-            tool: 'page.observe',
-            name: 'page.observe',
-            args: tabId !== null ? { tabId } : {},
-          },
-        },
-      });
-    }
-  }
-
   private handleCaptureVisible(signal: Signal): void {
     const parsed = toolDispatcherCaptureVisiblePayloadSchema.safeParse(signal?.value);
     if (parsed.success) {
       this.updateDisposition({
+        pendingPageEvent: null,
+        pendingStorageDispatch: null,
         activeVisualCaptureCallId: parsed.data.callId,
         pendingNavigationExecute: {
           requestId: parsed.data.callId,
           tool: 'capture_visible',
           args: { format: 'jpeg', quality: 65 },
-        },
-      });
-    }
-  }
-
-  private handleReadPageText(signal: Signal): void {
-    const parsed = toolDispatcherReadPageTextPayloadSchema.safeParse(signal?.value);
-    if (parsed.success) {
-      const tabId = parsed.data.tabId ?? this.body?.navigationSession?.currentTabId ?? null;
-      this.updateDisposition({
-        activePageTextReadCallId: parsed.data.callId,
-        pendingStorageDispatch: {
-          event: TOOL_DISPATCHER_STORAGE_EVENTS.INTERACTION_PAGE_CALL,
-          value: {
-            callId: parsed.data.callId,
-            name: 'page.read_text',
-            args: tabId !== null ? { tabId } : {},
-          },
         },
       });
     }
@@ -470,6 +415,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
       const desc = this.body?.toolsByName?.[activeNav.tool];
       this.updateDisposition({
         activeNavigationStep: null,
+        pendingNavigationExecute: null,
         pendingStepCompleted: {
           taskId: activeNav.taskId,
           callId: activeNav.stepId,
@@ -482,8 +428,6 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
           data: {},
           readOnly: Boolean(desc?.readOnly),
           isNavigationAction: true,
-          triggersVisualCapture: Boolean(desc?.triggersVisualCapture),
-          triggersAssistedPageLoad: Boolean(desc?.triggersAssistedPageLoad),
           timestamp: Date.now(),
         },
       });
@@ -502,6 +446,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     if (isCaptureFail && failed && activeCaptureId) {
       patch = {
         activeVisualCaptureCallId: null,
+        pendingNavigationExecute: null,
         pendingVisualCaptureFailed: {
           callId: activeCaptureId,
           message: failed.message,
@@ -524,8 +469,8 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     this.onUserDataResult(signal);
     this.onUserDataError(signal);
     this.onInteractionPageResult(signal);
-    this.onInteractionPageError(signal);
     this.onInteractionPageEvent(signal);
+    this.onInteractionPageError(signal);
     this.onSidePanelResult(signal);
     this.onSidePanelError(signal);
     this.onConfirmationResponse(signal);
@@ -572,6 +517,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     const shouldDispatchStorage = Boolean(!activeStorage && promoted);
     return {
       activeTaskId: taskId,
+      pendingPageEvent: null,
       ...(navStep
         ? {
             activeNavigationStep: {
@@ -586,7 +532,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
               args: navStep.args,
             },
           }
-        : {}),
+        : { pendingNavigationExecute: null }),
       ...(storageDispatches.length > 0
         ? { activeStorageCall: promoted, pendingStorageQueue: queue }
         : {}),
@@ -602,7 +548,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
               },
             },
           }
-        : {}),
+        : { pendingStorageDispatch: null }),
     };
   }
 
@@ -618,6 +564,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     if (imageDataUrl) {
       patch = {
         activeVisualCaptureCallId: null,
+        pendingNavigationExecute: null,
         pendingVisualCaptured: {
           callId,
           imageDataUrl,
@@ -629,6 +576,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     } else {
       patch = {
         activeVisualCaptureCallId: null,
+        pendingNavigationExecute: null,
         pendingVisualCaptureFailed: {
           callId,
           message: 'Empty visual capture image.',
@@ -647,6 +595,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     return {
       ...(completed.session ? { navigationSession: completed.session } : {}),
       activeNavigationStep: null,
+      pendingNavigationExecute: null,
       pendingStepCompleted: {
         taskId: activeNav.taskId,
         callId: activeNav.stepId,
@@ -659,8 +608,6 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
         data: completed.data ?? {},
         readOnly: Boolean(desc?.readOnly),
         isNavigationAction: true,
-        triggersVisualCapture: Boolean(desc?.triggersVisualCapture),
-        triggersAssistedPageLoad: Boolean(desc?.triggersAssistedPageLoad),
         ...(completed.session ? { session: completed.session } : {}),
         timestamp: Date.now(),
       },
@@ -674,6 +621,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
       const desc = this.body?.toolsByName?.[activeNav.tool];
       patch = {
         activeNavigationStep: null,
+        pendingNavigationExecute: null,
         pendingStepCompleted: {
           taskId: activeNav.taskId,
           callId: activeNav.stepId,
@@ -686,8 +634,6 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
           data: {},
           readOnly: Boolean(desc?.readOnly),
           isNavigationAction: true,
-          triggersVisualCapture: Boolean(desc?.triggersVisualCapture),
-          triggersAssistedPageLoad: Boolean(desc?.triggersAssistedPageLoad),
           timestamp: failed.timestamp,
         },
       };
@@ -766,29 +712,10 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     return { matched, ok, summary, data };
   }
 
-  private handleStorageOutcomeSignal(signal: Signal, isErrorChannel: boolean): void {
+  private applyStorageOutcomeSignal(signal: Signal, isErrorChannel: boolean): void {
     const rawValue = signal?.value as { callId?: string } | undefined;
     const rawCallId = rawValue?.callId;
-    const isInternalObserve = Boolean(rawCallId?.startsWith('observe_'));
-    const activeTextReadId = this.body?.activePageTextReadCallId ?? null;
-    const isPageTextRead = Boolean(rawCallId && activeTextReadId && rawCallId === activeTextReadId);
-    let patch: Partial<ToolDispatcherBody> | null = null;
-    if (isPageTextRead && activeTextReadId) {
-      const outcome = this.validateToolResultEnvelope(signal?.value, activeTextReadId, isErrorChannel);
-      const text = typeof outcome.data?.text === 'string' ? outcome.data.text.trim() : '';
-      patch = {
-        activePageTextReadCallId: null,
-        pendingPageTextRead: {
-          callId: activeTextReadId,
-          ok: outcome.ok,
-          text,
-          summary: outcome.summary,
-          timestamp: Date.now(),
-        },
-      };
-    } else if (!isInternalObserve) {
-      patch = this.resolveRegularStorageOutcomePatch(signal?.value, rawCallId, isErrorChannel);
-    }
+    const patch = this.resolveRegularStorageOutcomePatch(signal?.value, rawCallId, isErrorChannel);
     if (patch) {
       this.updateDisposition(patch);
     }
@@ -821,6 +748,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     const desc = this.body?.toolsByName?.[activeCall.tool];
     const taskId = this.body?.activeTaskId ?? '';
     return {
+      pendingPageEvent: null,
       activeStorageCall: nextCall,
       pendingStorageQueue: remainingQueue,
       ...(nextCall
@@ -835,7 +763,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
               },
             },
           }
-        : {}),
+        : { pendingStorageDispatch: null }),
       pendingStepCompleted: {
         taskId,
         callId: activeCall.callId,
@@ -848,8 +776,6 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
         data: outcome.data,
         readOnly: Boolean(desc?.readOnly),
         isNavigationAction: false,
-        triggersVisualCapture: Boolean(desc?.triggersVisualCapture),
-        triggersAssistedPageLoad: Boolean(desc?.triggersAssistedPageLoad),
         timestamp: Date.now(),
       },
     };
@@ -866,40 +792,48 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
 
   @onStorageChanged(TOOL_DISPATCHER_STORAGE_EVENTS.USER_DATA_RESULT)
   private onUserDataResult(signal: Signal): void {
-    this.handleStorageOutcomeSignal(signal, false);
+    this.applyStorageOutcomeSignal(signal, false);
   }
 
   @onStorageChanged(TOOL_DISPATCHER_STORAGE_EVENTS.USER_DATA_ERROR)
   private onUserDataError(signal: Signal): void {
-    this.handleStorageOutcomeSignal(signal, true);
+    this.applyStorageOutcomeSignal(signal, true);
   }
 
   @onStorageChanged(TOOL_DISPATCHER_STORAGE_EVENTS.INTERACTION_PAGE_RESULT)
   private onInteractionPageResult(signal: Signal): void {
-    this.handleStorageOutcomeSignal(signal, false);
-  }
-
-  @onStorageChanged(TOOL_DISPATCHER_STORAGE_EVENTS.INTERACTION_PAGE_ERROR)
-  private onInteractionPageError(signal: Signal): void {
-    this.handleStorageOutcomeSignal(signal, true);
+    this.applyStorageOutcomeSignal(signal, false);
   }
 
   @onStorageChanged(TOOL_DISPATCHER_STORAGE_EVENTS.INTERACTION_PAGE_EVENT)
   private onInteractionPageEvent(signal: Signal): void {
-    const parsed = interactionPageEventSchema.safeParse(signal?.value);
+    const parsed = pageEventSchema.safeParse(signal?.value);
     if (parsed.success) {
-      this.updateDisposition({ pendingPageEvent: parsed.data });
+      const hasActiveStorage = Boolean(this.body?.activeStorageCall);
+      const hasActiveNavOrCapture = Boolean(
+        this.body?.activeNavigationStep || this.body?.activeVisualCaptureCallId,
+      );
+      this.updateDisposition({
+        ...(hasActiveStorage ? {} : { pendingStorageDispatch: null }),
+        ...(hasActiveNavOrCapture ? {} : { pendingNavigationExecute: null }),
+        pendingPageEvent: parsed.data,
+      });
     }
+  }
+
+  @onStorageChanged(TOOL_DISPATCHER_STORAGE_EVENTS.INTERACTION_PAGE_ERROR)
+  private onInteractionPageError(signal: Signal): void {
+    this.applyStorageOutcomeSignal(signal, true);
   }
 
   @onStorageChanged(TOOL_DISPATCHER_STORAGE_EVENTS.SIDE_PANEL_RESULT)
   private onSidePanelResult(signal: Signal): void {
-    this.handleStorageOutcomeSignal(signal, false);
+    this.applyStorageOutcomeSignal(signal, false);
   }
 
   @onStorageChanged(TOOL_DISPATCHER_STORAGE_EVENTS.SIDE_PANEL_ERROR)
   private onSidePanelError(signal: Signal): void {
-    this.handleStorageOutcomeSignal(signal, true);
+    this.applyStorageOutcomeSignal(signal, true);
   }
 
   @onStorageChanged(TOOL_DISPATCHER_STORAGE_EVENTS.NAVIGATION_TOOLS)
@@ -985,24 +919,19 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     this.pulse(SignalType.VISUAL_CAPTURE_FAILED, payload);
   }
 
-  @onDispositionPresent<ToolDispatcherPageTextRead>('pendingPageTextRead')
-  private onPendingPageTextReadPresent(payload: ToolDispatcherPageTextRead): void {
-    this.pulse(SignalType.PAGE_TEXT_READ, payload);
-  }
-
   @onDispositionPresent<NavigationPageChangedResult>('pendingPageChanged')
   private onPendingPageChangedPresent(payload: NavigationPageChangedResult): void {
     this.pulse(SignalType.PAGE_CHANGED, payload);
   }
 
+  @onDispositionPresent<PageEvent>('pendingPageEvent')
+  private onPendingPageEventPresent(payload: PageEvent): void {
+    this.pulse(SignalType.PAGE_EVENT, payload);
+  }
+
   @onDispositionPresent<NavigationSessionUpdatedResult>('pendingSessionUpdated')
   private onPendingSessionUpdatedPresent(payload: NavigationSessionUpdatedResult): void {
     this.pulse(SignalType.SESSION_UPDATED, payload);
-  }
-
-  @onDispositionPresent<Record<string, unknown>>('pendingPageEvent')
-  private onPendingPageEventPresent(payload: Record<string, unknown>): void {
-    this.pulse(SignalType.PAGE_EVENT, payload);
   }
 
   @onDispositionPresent<ToolDispatcherConfirmationResponse>('pendingConfirmationResponse')

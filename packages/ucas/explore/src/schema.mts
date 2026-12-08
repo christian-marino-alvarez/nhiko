@@ -28,6 +28,14 @@ export const exploreUpdatePayloadSchema = z.object({
     })
     .nullable()
     .optional(),
+  compactPrompt: z
+    .object({
+      mode: z.enum(['compact', 'expand']),
+      reason: z.enum(['voice', 'navigation']).optional(),
+      timestamp: z.number().optional(),
+    })
+    .nullable()
+    .optional(),
 });
 
 export const exploreBodySchema = z.object({

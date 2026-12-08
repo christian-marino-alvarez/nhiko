@@ -1,15 +1,9 @@
 import { z } from 'zod';
-import { isReadableStreamLike } from './helpers.mjs';
 
 export const setPayloadSchema = z.object({
   event: z.string().min(1),
   value: z.unknown().optional(),
-  stream: z
-    .custom<ReadableStream>(
-      isReadableStreamLike,
-      { message: 'Debe ser una instancia de ReadableStream' },
-    )
-    .optional(),
+  stream: z.custom<ReadableStream>().optional(),
 });
 
 export const getPayloadSchema = z.object({

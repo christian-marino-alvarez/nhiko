@@ -12,14 +12,14 @@
 ### Inputs:
 - `embeddings.prepare`: Lazily initialize the local embeddings Web Worker and resolve the best available backend (`webgpu`, `wasm`, or `lexical`).
 - `embeddings.embed`: Encode `{ requestId?, text, title?, role: 'document' | 'query' }` using the exact asymmetric strategy (`EmbeddingGemma` `task: search result | query:` / `title: ... | text:`, `multilingual-e5-small` `query:` / `passage:`, or `lexical-bm25`) and emit `{ vector, strategy }`.
-- `embeddings.index`: Persist `{ url, title, facts, tabId?, timestamp? }` into `IndexedDB` with its `strategy` descriptor and local embedding vector.
+- `embeddings.index`: Persist `{ requestId?, url, title, facts, tabId?, timestamp? }` into `IndexedDB` with its `strategy` descriptor and local embedding vector.
 - `embeddings.search`: Query `{ requestId?, query, topK? }` over indexed pages using hybrid cosine + lexical scoring (or immediate lexical fallback while the model is downloading).
 - `embeddings.clear`: Clear all indexed pages from `IndexedDB`.
 
 ### Outputs:
 - `embeddings.ready`: `{ backend, modelId, dim, timestamp }`
 - `embeddings.embedded`: `{ requestId?, text, role, vector, strategy: { backend, modelId, dim }, timestamp }`
-- `embeddings.indexed`: `{ url, title, backend, modelId, totalIndexed, timestamp }`
+- `embeddings.indexed`: `{ requestId?, url, title, backend, modelId, totalIndexed, timestamp }`
 - `embeddings.results`: `{ requestId?, query, backend, modelId, hits: [{ url, title, facts, score, updatedAt }], timestamp }`
 - `embeddings.cleared`: `{ cleared, timestamp }`
 - `embeddings.error`: `{ requestId?, operation, message, timestamp }`

@@ -227,6 +227,15 @@ const manifest = {
     },
   ],
 
+  content_scripts: [
+    {
+      matches: ['http://*/*', 'https://*/*'],
+      js: ['app/shards/page-events.js'],
+      run_at: 'document_start',
+      all_frames: false,
+    },
+  ],
+
   host_permissions: ['<all_urls>'],
 
   externally_connectable: {
@@ -343,6 +352,25 @@ const engine = {
   outdir,
 
   format: 'esm',
+  splitting: false,
+
+  entryNames: '[dir]/[name]',
+};
+
+// --------------------------------------------------
+// Content Script Shards build (self-contained IIFE)
+// --------------------------------------------------
+
+const shards = {
+  ...common,
+
+  entryPoints: {
+    'app/shards/page-events': entry('app/shards/page-events.mts'),
+  },
+
+  outdir,
+
+  format: 'iife',
   splitting: false,
 
   entryNames: '[dir]/[name]',
@@ -938,6 +966,7 @@ function validateBuild() {
     'app/engine/index.js',
     'app/pages/index.js',
     'app/pages/index.html',
+    'app/shards/page-events.js',
   ];
 
   if (hasSidePanel) {
@@ -1025,6 +1054,7 @@ async function packageExtensionZip() {
 const configs = [
   modular,
   engine,
+  shards,
   worklets,
 ];
 

@@ -536,9 +536,8 @@ export class Communication extends Capability<Body> {
   }
 
   private dispatchSetPayload(payload: SetPayload): void {
-    const stream =
-      payload.stream ??
-      (this.isReadableStream(payload.value) ? (payload.value as ReadableStream) : undefined);
+    const candidateStream = payload.stream ?? payload.value;
+    const stream = this.isReadableStream(candidateStream) ? candidateStream : undefined;
     if (stream) {
       void this.consumeStreamToStorage(payload.event, stream);
     } else {

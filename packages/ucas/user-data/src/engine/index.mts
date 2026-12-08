@@ -378,7 +378,23 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
     return patch;
   }
 
-  private buildCallDispatchPatch(rawValue: unknown): Partial<UserDataBody> {
+  private buildCallDispatchPatch(rawValue: Record<string, unknown>): Partial<UserDataBody> | null {
+    const raw = rawValue as { callId?: unknown; tool?: unknown; args?: unknown };
+    const callId = typeof raw.callId === 'string' ? raw.callId : undefined;
+    const recent = this.body?.recentCallIds ?? [];
+    const isDuplicate = Boolean(callId && recent.includes(callId));
+    let patch: Partial<UserDataBody> | null = null;
+    if (!isDuplicate) {
+      const dispatchPatch = this.buildToolDispatchPatch(rawValue);
+      patch = {
+        ...dispatchPatch,
+        ...(callId ? { recentCallIds: [...recent, callId].slice(-16) } : {}),
+      };
+    }
+    return patch;
+  }
+
+  private buildToolDispatchPatch(rawValue: unknown): Partial<UserDataBody> {
     const raw = (rawValue ?? {}) as { callId?: unknown; tool?: unknown; args?: unknown };
     const callId = typeof raw.callId === 'string' ? raw.callId : undefined;
     const tool = typeof raw.tool === 'string' ? raw.tool : '';
@@ -776,8 +792,8 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
 
   @onStorageChanged<Record<string, unknown>>(SignalType.CALL)
   private handleUserDataCallFromStorage(signal: Signal<Record<string, unknown>>): void {
-    if (signal?.value) {
-      const patch = this.buildCallDispatchPatch(signal.value);
+    const patch = signal?.value ? this.buildCallDispatchPatch(signal.value) : null;
+    if (patch) {
       this.updateDisposition(patch);
     }
   }

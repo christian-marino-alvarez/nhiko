@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { isReadableStreamLike } from './helpers.mts';
 
 export const transcriptDeltaSchema = z.object({
   delta: z.string(),
@@ -26,15 +25,22 @@ export const pendingConfirmationSchema = z.object({
   summary: z.string().min(1),
 });
 
+export const compactPromptSchema = z.object({
+  mode: z.enum(['compact', 'expand']),
+  reason: z.enum(['voice', 'navigation']).optional(),
+  timestamp: z.number().optional(),
+});
+
 export const updatePayloadSchema = z.object({
   transcriptChunk: transcriptDeltaSchema.optional(),
-  transcriptStream: z.custom<ReadableStream<z.infer<typeof transcriptDeltaSchema>>>(isReadableStreamLike).optional(),
+  transcriptStream: z.custom<ReadableStream<z.infer<typeof transcriptDeltaSchema>>>().optional(),
   assistantText: z.string().optional(),
   statusText: z.string().optional(),
   requirements: z.record(z.string(), z.unknown()).optional(),
   language: z.string().optional(),
   isMuted: z.boolean().optional(),
   pendingConfirmation: pendingConfirmationSchema.nullable().optional(),
+  compactPrompt: compactPromptSchema.nullable().optional(),
 });
 
 export const closePayloadSchema = z.object({
@@ -81,6 +87,7 @@ export const documentPipBodySchema = z.object({
   pipAssistantText: z.string().optional(),
   pipRequirements: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingConfirmation: pendingConfirmationSchema.nullable().optional(),
+  pendingCompactPrompt: compactPromptSchema.nullable().optional(),
   language: z.string().optional(),
   muteEventId: z.number().optional(),
   lastEventPayload: eventResultSchema.optional(),

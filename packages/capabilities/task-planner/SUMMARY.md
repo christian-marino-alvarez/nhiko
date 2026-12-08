@@ -3,7 +3,7 @@
 - **Kind**: Capability (`Capability<TaskPlannerBody>`)
 - **ID**: `offscreen-task-planner`
 - **Package**: `@nhiko/capability-task-planner`
-- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/helpers.mts`, `src/engine/offscreen.mts`
+- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/engine/offscreen.mts`
 - **Scopes**: Offscreen (`./engine/offscreen`, `./constants`, `./schema`, `./types`)
 - **AIM**: Deterministic **0-LLM**, domain-agnostic finite task-execution governor. Schedules committed steps in dependency-safe FIFO batches via `selectNextExecutableBatch` (enforcing exclusive `mutex` executor locks plus read/write `resource` locks so independent steps run in parallel while steps sharing an executor or mutable `resource` execute strictly sequentially), accumulates step results, enforces loop-free forward progress (`idle -> executing -> completed`), supports short-circuit termination and barge-in cancellation (`persistOnCancel`), and emits aggregated completion results.
 

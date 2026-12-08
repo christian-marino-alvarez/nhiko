@@ -21,9 +21,9 @@ import { EngineWindows } from '@nhiko/capability-windows/engine';
 import { z } from 'zod';
 import {
   NAVIGATION_AIM,
-  NAVIGATION_ASSISTED_LOAD_TOOLS,
   NAVIGATION_DEDUPE_IN_PLAN_TOOLS,
   NAVIGATION_ENGINE_UCA_ID,
+  NAVIGATION_MAX_OPEN_TABS,
   NAVIGATION_SIGNAL_TO_TOOL,
   NAVIGATION_STORAGE_EVENTS,
   NAVIGATION_TOOL_ANNOTATIONS,
@@ -43,6 +43,7 @@ import {
   goBackInputSchema,
   goForwardInputSchema,
   navigateInputSchema,
+  navigationSyncBrowserStatePayloadSchema,
   openTabInputSchema,
   openWindowInputSchema,
   reloadInputSchema,
@@ -56,6 +57,7 @@ import {
   type NavigationBrowserEventPayload,
   type NavigationCallPayload,
   type NavigationCallResultPayload,
+  type NavigationOpenTab,
   type NavigationToolName,
 } from '../types.mts';
 
@@ -101,6 +103,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
       SignalType.FOCUS_WINDOW,
       SignalType.GET_WINDOWS,
       SignalType.GET_CURRENT_WINDOW,
+      SignalType.SYNC_BROWSER_STATE,
       TabsSignalType.CREATED,
       TabsSignalType.GOT,
       TabsSignalType.QUERIED,
@@ -231,6 +234,13 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
         schema: getCurrentWindowInputSchema,
         description: NAVIGATION_TOOL_DESCRIPTIONS.get_current_window,
         handler: EngineNavigationUca.prototype.handleGetCurrentWindow as never,
+      },
+      {
+        signal: SignalType.SYNC_BROWSER_STATE,
+        type: DataType.SYNC_BROWSER_STATE_PAYLOAD,
+        schema: navigationSyncBrowserStatePayloadSchema,
+        description: 'Synchronize live normal windows and navigable open tabs snapshot',
+        handler: EngineNavigationUca.prototype.handleSyncBrowserState as never,
       },
       {
         signal: TabsSignalType.CREATED,
@@ -421,8 +431,25 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
     });
     this.updateDisposition({
       ready: true,
+      pendingSyncTrigger: 'startup',
       pendingWindowCommand: initialCommand,
     });
+  }
+
+  private handleSyncBrowserState(signal: Signal): void {
+    const rawPayload = this.extractPayload(signal?.value) ?? {};
+    const parsed = navigationSyncBrowserStatePayloadSchema.safeParse(rawPayload);
+    const trigger = parsed.success ? parsed.data.trigger : 'manual';
+    if (!this.body?.activeCall) {
+      const command = this.createCommand(WindowsSignalType.GET_ALL, {
+        populate: true,
+        windowTypes: ['normal'],
+      });
+      this.updateDisposition({
+        pendingSyncTrigger: trigger,
+        pendingWindowCommand: command,
+      });
+    }
   }
 
   private enqueuePortOperation(name: NavigationToolName, signal: Signal): void {
@@ -673,10 +700,20 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
   private handleTabOnRemoved(signal: Signal): void {
     const raw = (this.extractPayload(signal?.value) ?? {}) as { tabId?: number };
     const tabId = this.toPositiveInt(raw.tabId);
-    if (tabId !== null && tabId === this.body?.currentTabId) {
+    const currentOpenTabs = this.body?.openTabs ?? [];
+    const isCurrent = tabId !== null && tabId === this.body?.currentTabId;
+    const isTracked = tabId !== null && currentOpenTabs.some((tab) => tab.tabId === tabId);
+    if (tabId !== null && (isCurrent || isTracked)) {
+      const remainingTabs = currentOpenTabs.filter((tab) => tab.tabId !== tabId);
+      const currentTabPatch = isCurrent
+        ? {
+            currentTabId: this.body?.previousTabId ?? null,
+            previousTabId: null,
+          }
+        : {};
       this.updateDisposition({
-        currentTabId: this.body?.previousTabId ?? null,
-        previousTabId: null,
+        ...currentTabPatch,
+        openTabs: remainingTabs,
         pendingEventPublish: {
           kind: 'tab-removed',
           tabId,
@@ -726,7 +763,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
         data: { windows: serializedWindows },
       });
     } else {
-      patch = this.buildInitialWindowsPatch(windows);
+      patch = this.buildBrowserStateSyncPatch(windows);
     }
     this.updateDisposition(patch);
   }
@@ -779,14 +816,21 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
   private handleWindowOnRemoved(signal: Signal): void {
     const raw = (this.extractPayload(signal?.value) ?? {}) as { windowId?: number };
     const windowId = this.toPositiveInt(raw.windowId);
-    if (windowId !== null && windowId === this.body?.currentWindowId) {
+    const currentOpenTabs = this.body?.openTabs ?? [];
+    const isCurrent = windowId !== null && windowId === this.body?.currentWindowId;
+    const isTracked = windowId !== null && currentOpenTabs.some((tab) => tab.windowId === windowId);
+    if (windowId !== null && (isCurrent || isTracked)) {
+      const remainingTabs = currentOpenTabs.filter((tab) => tab.windowId !== windowId);
+      const currentWindowPatch = isCurrent
+        ? { currentWindowId: null, currentTabId: null }
+        : {};
       this.updateDisposition({
-        currentWindowId: null,
-        currentTabId: null,
+        ...currentWindowPatch,
+        openTabs: remainingTabs,
         pendingEventPublish: {
           kind: 'window-removed',
           tabId: null,
-          windowId: null,
+          windowId,
           source: 'manual',
           timestamp: Date.now(),
         },
@@ -1303,27 +1347,67 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
     };
   }
 
-  private buildInitialWindowsPatch(windows: RawBrowserWindow[]): Partial<EngineNavigationBody> {
+  private mapWindowTabs(win: RawBrowserWindow): NavigationOpenTab[] {
+    const winId = this.toPositiveInt(win.id);
+    const tabs = win.tabs ?? [];
+    const mapped: NavigationOpenTab[] = [];
+    for (const tab of tabs) {
+      const tabId = this.toPositiveInt(tab.id);
+      const url = this.resolveTabUrl(tab);
+      const isValid = winId !== null && tabId !== null && this.isNavigableHttpUrl(url);
+      if (isValid) {
+        const rawTitle = typeof tab.title === 'string' ? tab.title.trim() : '';
+        mapped.push({
+          tabId,
+          windowId: winId,
+          url,
+          title: rawTitle || url,
+          active: Boolean(tab.active),
+        });
+      }
+    }
+    mapped.sort((a, b) => Number(b.active) - Number(a.active));
+    return mapped;
+  }
+
+  private extractOpenNavigableTabs(windows: RawBrowserWindow[]): NavigationOpenTab[] {
+    const focusedWins = windows.filter((win) => Boolean(win.focused));
+    const otherWins = windows.filter((win) => !win.focused);
+    const orderedWins = [...focusedWins, ...otherWins];
+    const collected: NavigationOpenTab[] = [];
+    for (const win of orderedWins) {
+      const winTabs = this.mapWindowTabs(win);
+      collected.push(...winTabs);
+    }
+    return collected.slice(0, NAVIGATION_MAX_OPEN_TABS);
+  }
+
+  private buildBrowserStateSyncPatch(windows: RawBrowserWindow[]): Partial<EngineNavigationBody> {
+    const openTabs = this.extractOpenNavigableTabs(windows);
     const focused = windows.find((win) => win.focused) ?? windows[0] ?? null;
-    const windowId = this.toPositiveInt(focused?.id);
-    const activeTab =
-      (focused?.tabs ?? []).find((t) => Boolean(t.active) && this.isNavigableBrowserTab(t)) ??
-      (focused?.tabs ?? []).find((t) => this.isNavigableBrowserTab(t)) ??
-      null;
-    const tabId = this.toPositiveInt(activeTab?.id);
-    const url = this.resolveTabUrl(activeTab);
-    const title = url ? (activeTab?.title || url) : null;
+    const focusedTabs = focused ? this.mapWindowTabs(focused) : [];
+    const primaryTab = focusedTabs.find((tab) => tab.active) ?? focusedTabs[0] ?? openTabs[0] ?? null;
+    const windowId = primaryTab?.windowId ?? this.toPositiveInt(focused?.id) ?? null;
+    const tabId = primaryTab?.tabId ?? null;
+    const url = primaryTab?.url ?? null;
+    const title = primaryTab ? (primaryTab.title ?? primaryTab.url) : null;
+    const trigger = this.body?.pendingSyncTrigger ?? 'startup';
     return {
-      currentWindowId: windowId ?? null,
-      currentTabId: tabId ?? null,
-      currentUrl: url || null,
+      currentWindowId: windowId,
+      currentTabId: tabId,
+      currentUrl: url,
       currentTitle: title,
+      openTabs,
+      pendingSyncTrigger: null,
+      pendingWindowCommand: null,
       pendingEventPublish: {
         kind: 'session-sync',
-        windowId: windowId ?? null,
-        tabId: tabId ?? null,
-        url: url || null,
+        trigger,
+        windowId,
+        tabId,
+        url,
         title,
+        openTabs,
         source: 'manual',
         timestamp: Date.now(),
       },
@@ -1417,7 +1501,6 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
         annotations: { ...annotations },
         readOnly: annotations.readOnlyHint,
         dedupeInPlan: (NAVIGATION_DEDUPE_IN_PLAN_TOOLS as readonly string[]).includes(name),
-        triggersAssistedPageLoad: (NAVIGATION_ASSISTED_LOAD_TOOLS as readonly string[]).includes(name),
         scopes: [...NAVIGATION_TOOL_SCOPES],
         priority: 100,
       };

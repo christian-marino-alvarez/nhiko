@@ -204,9 +204,14 @@ export class OffscreenEmbeddings extends Capability<EmbeddingsBody> {
   private handleIndex(signal: Signal): void {
     const parsed = embeddingsIndexPayloadSchema.safeParse(signal?.value ?? {});
     if (parsed.success) {
-      this.postToWorker({ type: 'index', payload: parsed.data });
+      const reqId =
+        parsed.data.requestId ?? `idx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const wireId = this.registerOwnedRequest(reqId);
+      const outgoing = wireId ? { ...parsed.data, requestId: wireId } : parsed.data;
+      this.postToWorker({ type: 'index', payload: outgoing });
     } else {
-      const errorPayload = this.buildError('index', parsed.error.message);
+      const raw = signal?.value as { requestId?: string } | undefined;
+      const errorPayload = this.buildError('index', parsed.error.message, raw?.requestId);
       this.updateDisposition({ lastError: errorPayload });
     }
   }
@@ -276,6 +281,7 @@ export class OffscreenEmbeddings extends Capability<EmbeddingsBody> {
     let wireId: string | undefined;
     switch (message?.type) {
       case 'embedded':
+      case 'indexed':
       case 'results':
       case 'error':
         wireId = message.payload.requestId;
@@ -330,7 +336,10 @@ export class OffscreenEmbeddings extends Capability<EmbeddingsBody> {
         patch = {
           backend: message.payload.backend,
           modelId: message.payload.modelId,
-          lastIndexed: message.payload,
+          lastIndexed: {
+            ...message.payload,
+            ...(restoredRequestId ? { requestId: restoredRequestId } : {}),
+          },
         };
         break;
       case 'results':

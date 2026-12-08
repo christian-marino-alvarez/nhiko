@@ -3,9 +3,9 @@
 - **Kind**: Capability (`Capability<Body>`)
 - **ID**: `communication`
 - **Package**: `@nhiko/capability-communication`
-- **Source Files**: `src/base.mts`, `src/schema.mts`, `src/types.mts`, `src/helpers.mts`, `src/decorators.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`
+- **Source Files**: `src/base.mts`, `src/schema.mts`, `src/types.mts`, `src/decorators.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`, `src/pages/index.mts`
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`
-- **Invariants**: Estado runtime de listeners y namespaces encapsulado en `WeakMap` (cero campos de instancia), Single Return y `1 Handler = 1 Pulso`.
+- **Invariants**: `0 helpers.mts`, estado runtime de listeners y namespaces encapsulado en `WeakMap` (cero campos de instancia), Single Return y `1 Handler = 1 Pulso`.
 - **AIM**: Reactively coordinate and synchronize state across extension execution contexts (ServiceWorker, Offscreen, Pages, Shards) via Chrome Session Storage bridge
 
 ## Signal Contract (`SignalType`)

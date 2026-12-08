@@ -37,6 +37,12 @@ export const prefrontalTurnResponseSchema = z.object({
   speech: z
     .string()
     .describe('Natural, warm 1 to 2 sentence spoken reply in active language without markdown or symbols.'),
+  pipMode: z
+    .enum(['compact', 'expand'])
+    .optional()
+    .describe(
+      'Set "compact" or "expand" ONLY when user explicitly asks to make the floating assistant window/player/PiP smaller or larger; omit otherwise.',
+    ),
 });
 
 export const conversationSessionSchema = z.object({
@@ -50,8 +56,8 @@ export const conversationSessionSchema = z.object({
 });
 
 export const pendingBrainReactionItemSchema = z.object({
-  kind: z.enum(['page_loaded_summary', 'tool_result', 'reasoning_analysis']),
-  source: z.enum(['page_load', 'assisted_visual', 'user_scroll', 'error']).optional(),
+  kind: z.enum(['page_loaded_summary', 'tool_result', 'reasoning_analysis', 'visual_event']),
+  source: z.enum(['page_load', 'visual_event', 'error']).optional(),
   content: z.string(),
   pageTitle: z.string().optional(),
   timestamp: z.number(),
@@ -123,7 +129,8 @@ export const prefrontalPersonalityProfileSchema = z.object({
 });
 
 export const prefrontalPersonalitySyncedPayloadSchema = z.object({
-  profile: prefrontalPersonalityProfileSchema,
+  profile: prefrontalPersonalityProfileSchema.optional(),
+  episodicMemory: z.string().optional(),
   timestamp: z.number().optional(),
 });
 
@@ -161,6 +168,12 @@ export const prefrontalErrorResultSchema = z.object({
   timestamp: z.number(),
 });
 
+export const prefrontalPipModeResultSchema = z.object({
+  mode: z.enum(['compact', 'expand']),
+  reason: z.enum(['voice', 'navigation']).optional(),
+  timestamp: z.number(),
+});
+
 export const prefrontalBodySchema = z.object({
   status: prefrontalStatusSchema.optional(),
   listenLanguage: z.string().optional(),
@@ -179,8 +192,10 @@ export const prefrontalBodySchema = z.object({
   hasSavedUserData: z.boolean().optional(),
   userName: z.string().optional(),
   personalityProfile: prefrontalPersonalityProfileSchema.optional(),
+  episodicMemory: z.string().optional(),
   activePageTitle: z.string().optional(),
   activeExpectIntent: z.boolean().optional(),
+  pausedFlowGoal: z.string().nullable().optional(),
   requirements: z.record(z.string(), z.unknown()).optional(),
   navigationSession: z.unknown().optional(),
   assistantSession: conversationSessionSchema.optional(),
@@ -193,6 +208,7 @@ export const prefrontalBodySchema = z.object({
   speechText: z.string().optional(),
   lastAssistantSpeech: z.string().optional(),
   lastAssistantQuestion: z.string().optional(),
+  lastSessionAt: z.number().nullable().optional(),
   lastUserVoiceAt: z.number().optional(),
   lastFinalizedUserText: z.string().optional(),
   lastFinalizedUserAt: z.number().optional(),
@@ -228,11 +244,11 @@ export const prefrontalBodySchema = z.object({
   progressResult: z.unknown().optional(),
   lastError: z.object({ operation: z.string(), message: z.string() }).optional(),
   ready: z.boolean().optional(),
-  pendingConfigureLlmPayload: z.object({ timestamp: z.number() }).optional(),
-  pendingSuitabilityCheckPayload: z.object({ timestamp: z.number() }).optional(),
-  pendingDownloadLlmPayload: z.object({ language: z.string(), timestamp: z.number() }).optional(),
-  pendingCreateSessionPayload: z.object({ timestamp: z.number() }).optional(),
-  pendingRotateSessionPayload: z.object({ timestamp: z.number() }).optional(),
+  pendingConfigureLlmPayload: z.object({ timestamp: z.number() }).nullable().optional(),
+  pendingSuitabilityCheckPayload: z.object({ timestamp: z.number() }).nullable().optional(),
+  pendingDownloadLlmPayload: z.object({ language: z.string(), timestamp: z.number() }).nullable().optional(),
+  pendingCreateSessionPayload: z.object({ timestamp: z.number() }).nullable().optional(),
+  pendingRotateSessionPayload: z.object({ timestamp: z.number() }).nullable().optional(),
   pendingThinkPromptPayload: z
     .object({
       prompt: z.string(),
@@ -242,7 +258,8 @@ export const prefrontalBodySchema = z.object({
     .optional(),
   pendingSpeakPayload: z.object({ text: z.string(), timestamp: z.number() }).optional(),
   pendingSummaryInjectPayload: z.object({ summary: z.string(), timestamp: z.number() }).optional(),
-  pendingRotationConfirmedPayload: z.object({ timestamp: z.number() }).optional(),
+  pendingRotationConfirmedPayload: z.object({ timestamp: z.number() }).nullable().optional(),
   pendingRotationResetPayload: z.object({ timestamp: z.number() }).optional(),
-  pendingReadyPayload: z.object({ timestamp: z.number() }).optional(),
+  pendingPipModePayload: prefrontalPipModeResultSchema.optional(),
+  pendingReadyPayload: z.object({ timestamp: z.number() }).nullable().optional(),
 });

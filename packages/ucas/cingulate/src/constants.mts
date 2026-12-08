@@ -9,6 +9,7 @@ export const CINGULATE_AIM =
   'Perform background local-only Gemini Nano metacognition over trusted assistant turns and tool outcomes to detect errors, extract durable learnings, and capture user tone/personality preferences';
 
 export const CINGULATE_COOLDOWN_MS = 2500;
+export const CINGULATE_EVAL_STALE_MS = 25_000;
 export const CINGULATE_MIN_CONFIDENCE = 0.65;
 export const CINGULATE_MAX_ITEMS_PER_EVAL = 3;
 

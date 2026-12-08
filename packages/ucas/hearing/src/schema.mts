@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { isReadableStreamLike } from './helpers.mjs';
+
+export const hearingPreparePayloadSchema = z.object({}).optional();
 
 export const hearingStartPayloadSchema = z
   .object({
@@ -25,10 +26,7 @@ export const hearingFeedSpokenPayloadSchema = z
   .optional();
 
 export const hearingFeedStreamPayloadSchema = z.object({
-  stream: z.custom<ReadableStream<string>>(
-    isReadableStreamLike,
-    { message: 'Must be a ReadableStream instance' },
-  ),
+  stream: z.custom<ReadableStream<string>>(),
 });
 
 export const transcriptDeltaSchema = z.object({
@@ -41,10 +39,7 @@ export const transcriptDeltaSchema = z.object({
 });
 
 export const hearingStreamResultSchema = z.object({
-  stream: z.custom<ReadableStream>(
-    isReadableStreamLike,
-    { message: 'Must be a ReadableStream instance' },
-  ),
+  stream: z.custom<ReadableStream>(),
   lang: z.string().optional(),
 });
 
@@ -66,6 +61,8 @@ export const hearingBodySchema = z.object({
   status: z.enum(['idle', 'listening', 'stopped', 'error']).optional(),
   lang: z.string().optional(),
   vadActive: z.boolean().optional(),
+  vadPrepared: z.boolean().optional(),
+  pendingVadPrepare: z.object({ timestamp: z.number() }).nullable().optional(),
   lastError: z.string().optional(),
   isListening: z.boolean().optional(),
   pendingStart: z.boolean().optional(),

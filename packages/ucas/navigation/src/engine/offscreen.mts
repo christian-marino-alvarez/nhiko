@@ -18,7 +18,7 @@ import { OffscreenStorage } from '@nhiko/capability-storage/engine/offscreen';
 import {
   NAVIGATION_AIM,
   NAVIGATION_MAX_HISTORY_ENTRIES,
-  NAVIGATION_MAX_VIEWPORT_ELEMENTS,
+  NAVIGATION_MAX_OPEN_TABS,
   NAVIGATION_OFFSCREEN_UCA_ID,
   NAVIGATION_SESSION_STORAGE_KEY,
   NAVIGATION_SESSION_TOOLS,
@@ -37,9 +37,7 @@ import {
   navigationFailedResultSchema,
   navigationGetSessionPayloadSchema,
   navigationPageChangedResultSchema,
-  navigationPageEventPayloadSchema,
   navigationSessionUpdatedResultSchema,
-  navigationViewportStateSchema,
   setSessionInputSchema,
 } from '../schema.mts';
 import {
@@ -54,14 +52,12 @@ import {
   type NavigationExecutePayload,
   type NavigationFailedResult,
   type NavigationHistoryEntry,
+  type NavigationOpenTab,
   type NavigationPageChangedResult,
-  type NavigationPageEventPayload,
   type NavigationSessionData,
   type NavigationSessionUpdatedResult,
   type NavigationStorageRead,
   type NavigationStorageWrite,
-  type NavigationViewportElement,
-  type NavigationViewportState,
   type OffscreenNavigationBody,
 } from '../types.mts';
 
@@ -187,7 +183,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       {
         signal: CommunicationSignalType.GET,
         type: 'communication.get.payload',
-        description: 'Read initial navigation.event and interaction.page.event snapshots',
+        description: 'Read initial navigation.event snapshot',
       },
     ],
   };
@@ -208,10 +204,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       ready: true,
       session: this.createEmptySession(),
       pendingStorageRead: this.createStorageRead([NAVIGATION_SESSION_STORAGE_KEY]),
-      pendingCommunicationRead: this.createCommunicationRead([
-        NAVIGATION_STORAGE_EVENTS.EVENT,
-        NAVIGATION_STORAGE_EVENTS.PAGE_EVENT,
-      ]),
+      pendingCommunicationRead: this.createCommunicationRead([NAVIGATION_STORAGE_EVENTS.EVENT]),
     });
   }
 
@@ -266,9 +259,10 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     if (parsed.success) {
       const currentSession = this.resolveSession();
       const nextSession = this.applySetSessionPatch(currentSession, parsed.data);
+      const storageWrite = this.createStorageWrite(NAVIGATION_SESSION_STORAGE_KEY, nextSession);
       patch = {
         session: nextSession,
-        pendingStorageWrite: this.createStorageWrite(NAVIGATION_SESSION_STORAGE_KEY, nextSession),
+        pendingStorageWrite: storageWrite,
         lastSessionUpdated: {
           session: nextSession,
           timestamp: Date.now(),
@@ -298,7 +292,8 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     const hydrated = this.normalizeSession(stored);
     const live = this.body?.session;
     const hasLiveState = Boolean(
-      live && (live.currentWindowId !== null || live.currentTabId !== null || live.viewportState !== null),
+      live &&
+        (live.currentWindowId !== null || live.currentTabId !== null || live.openTabs.length > 0),
     );
     const merged: NavigationSessionData = hasLiveState && live
       ? {
@@ -311,7 +306,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
           currentTabId: null,
           currentUrl: null,
           currentTitle: null,
-          viewportState: null,
+          openTabs: [],
         };
     this.updateDisposition({
       hydrated: true,
@@ -347,7 +342,6 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
   private handleCommunicationChanged(signal: Signal): void {
     this.handleEngineResultFromStorage(signal as Signal<NavigationCallResultPayload>);
     this.handleEngineEventFromStorage(signal as Signal<NavigationBrowserEventPayload>);
-    this.handlePageEventFromStorage(signal as Signal<NavigationPageEventPayload>);
   }
 
   private createEmptySession(): NavigationSessionData {
@@ -356,7 +350,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       currentTabId: null,
       currentUrl: null,
       currentTitle: null,
-      viewportState: null,
+      openTabs: [],
       history: [],
       updatedAt: Date.now(),
     };
@@ -366,13 +360,12 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     let session = this.createEmptySession();
     if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
       const rec = raw as Partial<NavigationSessionData>;
-      const parsedViewport = navigationViewportStateSchema.safeParse(rec.viewportState);
       session = {
         currentWindowId: typeof rec.currentWindowId === 'number' ? rec.currentWindowId : null,
         currentTabId: typeof rec.currentTabId === 'number' ? rec.currentTabId : null,
         currentUrl: typeof rec.currentUrl === 'string' ? rec.currentUrl : null,
         currentTitle: typeof rec.currentTitle === 'string' ? rec.currentTitle : null,
-        viewportState: parsedViewport.success ? parsedViewport.data : null,
+        openTabs: [],
         history: Array.isArray(rec.history) ? rec.history.slice(-NAVIGATION_MAX_HISTORY_ENTRIES) : [],
         updatedAt: typeof rec.updatedAt === 'number' ? rec.updatedAt : Date.now(),
       };
@@ -424,61 +417,6 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     return nextHistory.slice(-NAVIGATION_MAX_HISTORY_ENTRIES);
   }
 
-  private enrichViewportElements(
-    elements: NavigationViewportElement[],
-    viewport: { width: number; height: number },
-  ): NavigationViewportElement[] {
-    return elements.map((el) => ({
-      ...el,
-      px:
-        typeof el.px === 'number'
-          ? el.px
-          : viewport.width > 0
-            ? Math.round((el.x / 1000) * viewport.width)
-            : undefined,
-      py:
-        typeof el.py === 'number'
-          ? el.py
-          : viewport.height > 0
-            ? Math.round((el.y / 1000) * viewport.height)
-            : undefined,
-    }));
-  }
-
-  private buildMergedVisualViewportState(
-    base: NavigationSessionData,
-    merge: { url: string; elements: NavigationViewportElement[]; updatedAt: number },
-  ): NavigationViewportState {
-    const prev = base.viewportState;
-    const viewport = prev?.viewport ?? { width: 0, height: 0 };
-    const prevCanonical = (prev?.url ?? '').trim().split('#')[0] ?? '';
-    const targetCanonical = merge.url.trim().split('#')[0] ?? '';
-    const domElements: NavigationViewportElement[] =
-      prev && prevCanonical && prevCanonical === targetCanonical
-        ? prev.elements.filter((el) => el.source === 'dom')
-        : [];
-    const visualStamped: NavigationViewportElement[] = merge.elements.map((el) => ({
-      ...el,
-      source: 'visual' as const,
-    }));
-    const extraVisual = visualStamped.filter(
-      (el) => !this.isVisualDuplicateOfDom(el, domElements),
-    );
-    const merged = [...domElements, ...extraVisual].slice(0, NAVIGATION_MAX_VIEWPORT_ELEMENTS);
-    const enriched = this.enrichViewportElements(merged, viewport);
-    return {
-      url: merge.url,
-      tabId: base.currentTabId ?? prev?.tabId ?? null,
-      viewport,
-      scrollX: prev?.scrollX ?? 0,
-      scrollY: prev?.scrollY ?? 0,
-      maxScrollX: prev?.maxScrollX ?? 0,
-      maxScrollY: prev?.maxScrollY ?? 0,
-      elements: enriched,
-      updatedAt: merge.updatedAt,
-    };
-  }
-
   private applySetSessionPatch(
     base: NavigationSessionData,
     input: {
@@ -486,33 +424,14 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       currentTabId?: number | null;
       currentUrl?: string | null;
       currentTitle?: string | null;
-      viewportState?: NavigationViewportState | null;
-      mergeVisualElements?: {
-        url: string;
-        elements: NavigationViewportElement[];
-        updatedAt: number;
-      };
+      openTabs?: NavigationOpenTab[];
       appendVisit?: { url: string; title?: string; tabId?: number; windowId?: number; visitedAt?: number };
     },
   ): NavigationSessionData {
     const visit = input.appendVisit;
     const history = visit ? this.appendHistoryVisit(base.history, visit) : base.history;
-    let nextViewportState: NavigationViewportState | null;
-    if (input.viewportState === undefined) {
-      nextViewportState = input.mergeVisualElements
-        ? this.buildMergedVisualViewportState(base, input.mergeVisualElements)
-        : base.viewportState;
-    } else if (input.viewportState === null) {
-      nextViewportState = null;
-    } else {
-      nextViewportState = {
-        ...input.viewportState,
-        elements: this.enrichViewportElements(
-          input.viewportState.elements ?? [],
-          input.viewportState.viewport,
-        ),
-      };
-    }
+    const openTabs =
+      input.openTabs !== undefined ? input.openTabs.slice(0, NAVIGATION_MAX_OPEN_TABS) : base.openTabs;
     return {
       currentWindowId:
         input.currentWindowId !== undefined
@@ -523,7 +442,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       currentUrl: input.currentUrl !== undefined ? input.currentUrl : visit?.url ?? base.currentUrl,
       currentTitle:
         input.currentTitle !== undefined ? input.currentTitle : visit?.title ?? base.currentTitle,
-      viewportState: nextViewportState,
+      openTabs,
       history,
       updatedAt: Date.now(),
     };
@@ -643,16 +562,53 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     };
   }
 
+  private mapRawTabResultToOpenTab(item: unknown): NavigationOpenTab | null {
+    const rec = (typeof item === 'object' && item !== null ? item : {}) as Record<string, unknown>;
+    const tabId = typeof rec.id === 'number' ? rec.id : 0;
+    const windowId = typeof rec.windowId === 'number' ? rec.windowId : 0;
+    const url = typeof rec.url === 'string' ? rec.url.trim() : '';
+    const isValid =
+      tabId > 0 &&
+      windowId > 0 &&
+      (url.startsWith('http://') || url.startsWith('https://'));
+    const rawTitle = typeof rec.title === 'string' ? rec.title.trim() : '';
+    return isValid
+      ? {
+          tabId,
+          windowId,
+          url,
+          title: rawTitle || url,
+          active: Boolean(rec.active),
+        }
+      : null;
+  }
+
+  private extractOpenTabsFromGetTabsResult(
+    result: NavigationCallResultPayload,
+  ): NavigationOpenTab[] | undefined {
+    let extracted: NavigationOpenTab[] | undefined = undefined;
+    const rawTabs = result.ok && result.name === 'get_tabs' ? result.data?.tabs : undefined;
+    if (Array.isArray(rawTabs)) {
+      extracted = rawTabs
+        .map((item) => this.mapRawTabResultToOpenTab(item))
+        .filter((item): item is NavigationOpenTab => item !== null)
+        .slice(0, NAVIGATION_MAX_OPEN_TABS);
+    }
+    return extracted;
+  }
+
   private buildEngineResultSettledPatch(
     result: NavigationCallResultPayload,
   ): Partial<OffscreenNavigationBody> {
     const baseSession = this.resolveSession();
+    const refreshedTabs = this.extractOpenTabsFromGetTabsResult(result);
     const shouldAppend = Boolean(result.url && result.url.startsWith('http'));
     const nextSession = this.applySetSessionPatch(baseSession, {
       ...(result.windowId !== undefined ? { currentWindowId: result.windowId } : {}),
       ...(result.tabId !== undefined ? { currentTabId: result.tabId } : {}),
       ...(result.url ? { currentUrl: result.url } : {}),
       ...(result.title ? { currentTitle: result.title } : {}),
+      ...(refreshedTabs !== undefined ? { openTabs: refreshedTabs } : {}),
       ...(shouldAppend && result.url
         ? {
             appendVisit: {
@@ -667,7 +623,8 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     const sessionChanged =
       nextSession.currentTabId !== baseSession.currentTabId ||
       nextSession.currentWindowId !== baseSession.currentWindowId ||
-      nextSession.currentUrl !== baseSession.currentUrl;
+      nextSession.currentUrl !== baseSession.currentUrl ||
+      refreshedTabs !== undefined;
     const queue = this.body?.pendingExecuteQueue ?? [];
     const nextQueued = queue[0];
     const remainingQueue = queue.slice(1);
@@ -709,23 +666,140 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     };
   }
 
+  private upsertActiveOpenTab(
+    tabs: NavigationOpenTab[],
+    tab: NavigationOpenTab,
+  ): NavigationOpenTab[] {
+    const deactivated = tabs
+      .filter((item) => item.tabId !== tab.tabId)
+      .map((item) => (item.windowId === tab.windowId ? { ...item, active: false } : item));
+    return [tab, ...deactivated].slice(0, NAVIGATION_MAX_OPEN_TABS);
+  }
+
+  private activateExistingOpenTab(
+    tabs: NavigationOpenTab[],
+    event: NavigationBrowserEventPayload,
+  ): NavigationOpenTab[] {
+    let result = tabs;
+    const hasIds = typeof event.tabId === 'number' && typeof event.windowId === 'number';
+    const url = typeof event.url === 'string' ? event.url : '';
+    const isHttpUrl = url.startsWith('http://') || url.startsWith('https://');
+    if (hasIds && isHttpUrl) {
+      const entry: NavigationOpenTab = {
+        tabId: event.tabId as number,
+        windowId: event.windowId as number,
+        url,
+        title: event.title ?? url,
+        active: true,
+      };
+      result = this.upsertActiveOpenTab(tabs, entry);
+    } else if (hasIds) {
+      result = tabs.map((item) => {
+        const sameWindow = item.windowId === event.windowId;
+        return sameWindow ? { ...item, active: item.tabId === event.tabId } : item;
+      });
+    }
+    return result;
+  }
+
+  private reconcileOpenTabs(
+    currentTabs: NavigationOpenTab[],
+    event: NavigationBrowserEventPayload,
+  ): NavigationOpenTab[] {
+    let nextTabs = currentTabs;
+    switch (event.kind) {
+      case 'session-sync':
+        nextTabs = Array.isArray(event.openTabs)
+          ? event.openTabs.slice(0, NAVIGATION_MAX_OPEN_TABS)
+          : currentTabs;
+        break;
+      case 'page-changed': {
+        const hasTarget =
+          typeof event.tabId === 'number' &&
+          typeof event.windowId === 'number' &&
+          Boolean(event.url);
+        nextTabs = hasTarget
+          ? this.upsertActiveOpenTab(currentTabs, {
+              tabId: event.tabId as number,
+              windowId: event.windowId as number,
+              url: event.url as string,
+              title: event.title ?? (event.url as string),
+              active: true,
+            })
+          : currentTabs;
+        break;
+      }
+      case 'focus-changed':
+        nextTabs = this.activateExistingOpenTab(currentTabs, event);
+        break;
+      case 'tab-removed':
+        nextTabs =
+          typeof event.tabId === 'number'
+            ? currentTabs.filter((item) => item.tabId !== event.tabId)
+            : currentTabs;
+        break;
+      case 'window-removed':
+        nextTabs =
+          typeof event.windowId === 'number'
+            ? currentTabs.filter((item) => item.windowId !== event.windowId)
+            : currentTabs;
+        break;
+    }
+    return nextTabs;
+  }
+
+  private resolveCurrentPointerPatch(
+    baseSession: NavigationSessionData,
+    event: NavigationBrowserEventPayload,
+  ): {
+    currentWindowId?: number | null;
+    currentTabId?: number | null;
+    currentUrl?: string | null;
+    currentTitle?: string | null;
+  } {
+    const isRemoval = event.kind === 'tab-removed' || event.kind === 'window-removed';
+    const removedCurrentTab =
+      event.kind === 'tab-removed' &&
+      typeof event.tabId === 'number' &&
+      event.tabId === baseSession.currentTabId;
+    const removedCurrentWindow =
+      event.kind === 'window-removed' &&
+      typeof event.windowId === 'number' &&
+      event.windowId === baseSession.currentWindowId;
+    let pointerPatch: {
+      currentWindowId?: number | null;
+      currentTabId?: number | null;
+      currentUrl?: string | null;
+      currentTitle?: string | null;
+    } = {};
+    if (removedCurrentTab || removedCurrentWindow) {
+      pointerPatch = {
+        ...(removedCurrentWindow ? { currentWindowId: null } : {}),
+        currentTabId: null,
+        currentUrl: null,
+        currentTitle: null,
+      };
+    } else if (!isRemoval) {
+      pointerPatch = {
+        ...(event.windowId !== undefined ? { currentWindowId: event.windowId } : {}),
+        ...(event.tabId !== undefined ? { currentTabId: event.tabId } : {}),
+        ...(event.url !== undefined ? { currentUrl: event.url } : {}),
+        ...(event.title !== undefined ? { currentTitle: event.title } : {}),
+      };
+    }
+    return pointerPatch;
+  }
+
   private buildBrowserEventPatch(
     event: NavigationBrowserEventPayload,
   ): Partial<OffscreenNavigationBody> {
     const baseSession = this.resolveSession();
     const isPageChange = event.kind === 'page-changed' && Boolean(event.url);
-    const isSessionSync = event.kind === 'session-sync';
-    const nextTabId = event.tabId !== undefined ? event.tabId : baseSession.currentTabId;
-    const tabChanged = Boolean(nextTabId !== baseSession.currentTabId);
-    const nextUrl = event.url !== undefined ? event.url : baseSession.currentUrl;
-    const urlChanged = Boolean(nextUrl !== baseSession.currentUrl);
-    const shouldClearViewport = isPageChange || (isSessionSync && (urlChanged || tabChanged));
+    const nextOpenTabs = this.reconcileOpenTabs(baseSession.openTabs, event);
+    const currentPointerPatch = this.resolveCurrentPointerPatch(baseSession, event);
     const nextSession = this.applySetSessionPatch(baseSession, {
-      ...(event.windowId !== undefined ? { currentWindowId: event.windowId } : {}),
-      ...(event.tabId !== undefined ? { currentTabId: event.tabId } : {}),
-      ...(event.url !== undefined ? { currentUrl: event.url } : {}),
-      ...(event.title !== undefined ? { currentTitle: event.title } : {}),
-      ...(shouldClearViewport ? { viewportState: null } : {}),
+      ...currentPointerPatch,
+      openTabs: nextOpenTabs,
       ...(isPageChange && event.url
         ? {
             appendVisit: {
@@ -740,6 +814,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     const url = event.url ?? nextSession.currentUrl ?? '';
     const title = event.title ?? nextSession.currentTitle ?? url;
     return {
+      pendingCommunicationRead: null,
       session: nextSession,
       pendingStorageWrite: this.createStorageWrite(NAVIGATION_SESSION_STORAGE_KEY, nextSession),
       ...(isPageChange
@@ -761,89 +836,6 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     };
   }
 
-  private isVisualDuplicateOfDom(
-    visualEl: NavigationViewportElement,
-    domElements: NavigationViewportElement[],
-  ): boolean {
-    const visualLabel = visualEl.label.trim().toLowerCase();
-    return domElements.some((domEl) => {
-      const domLabel = domEl.label.trim().toLowerCase();
-      const dist = Math.hypot(domEl.x - visualEl.x, domEl.y - visualEl.y);
-      const labelOverlap = Boolean(
-        visualLabel &&
-          domLabel &&
-          (domLabel.includes(visualLabel) || visualLabel.includes(domLabel)),
-      );
-      return dist <= 30 || (labelOverlap && dist <= 80);
-    });
-  }
-
-  private resolvePageEventElements(
-    event: NavigationPageEventPayload,
-    prevViewport: NavigationViewportState | null,
-    sameViewportFrame: boolean,
-  ): NavigationViewportElement[] {
-    const incoming = event.elements ?? [];
-    let resolved: NavigationViewportElement[];
-    if (incoming.length > 0) {
-      const domStamped: NavigationViewportElement[] = incoming.map((el) => ({
-        ...el,
-        source: el.source ?? ('dom' as const),
-      }));
-      const keepPrevVisual = Boolean(sameViewportFrame && event.kind === 'load' && prevViewport);
-      const extraVisual = keepPrevVisual && prevViewport
-        ? prevViewport.elements.filter(
-            (el) => el.source === 'visual' && !this.isVisualDuplicateOfDom(el, domStamped),
-          )
-        : [];
-      resolved = [...domStamped, ...extraVisual].slice(0, NAVIGATION_MAX_VIEWPORT_ELEMENTS);
-    } else {
-      resolved = sameViewportFrame && prevViewport ? prevViewport.elements : [];
-    }
-    return resolved;
-  }
-
-  private buildPageEventSessionPatch(
-    event: NavigationPageEventPayload,
-  ): Partial<OffscreenNavigationBody> {
-    const baseSession = this.resolveSession();
-    const prevViewport = baseSession.viewportState;
-    const nextScrollX = event.scrollX ?? 0;
-    const nextScrollY = event.scrollY;
-    const sameViewportFrame = Boolean(
-      prevViewport &&
-        prevViewport.url === event.url &&
-        prevViewport.scrollX === nextScrollX &&
-        prevViewport.scrollY === nextScrollY &&
-        prevViewport.viewport.width === event.viewport.width &&
-        prevViewport.viewport.height === event.viewport.height,
-    );
-    const elements = this.resolvePageEventElements(event, prevViewport, sameViewportFrame);
-    const nextViewportState: NavigationViewportState = {
-      url: event.url,
-      tabId: event.tabId ?? baseSession.currentTabId ?? null,
-      viewport: event.viewport,
-      scrollX: nextScrollX,
-      scrollY: nextScrollY,
-      maxScrollX: event.maxScrollX ?? 0,
-      maxScrollY: event.maxScrollY ?? 0,
-      elements,
-      updatedAt: event.timestamp,
-    };
-    const nextSession = this.applySetSessionPatch(baseSession, {
-      ...(typeof event.tabId === 'number' ? { currentTabId: event.tabId } : {}),
-      currentUrl: event.url,
-      ...(event.title ? { currentTitle: event.title } : {}),
-      viewportState: nextViewportState,
-    });
-    const write = this.createStorageWrite(NAVIGATION_SESSION_STORAGE_KEY, nextSession);
-    return {
-      session: nextSession,
-      pendingStorageWrite: write,
-      lastSessionUpdated: { session: nextSession, timestamp: Date.now() },
-    };
-  }
-
   @onStorageChanged<NavigationCallResultPayload>(NAVIGATION_STORAGE_EVENTS.RESULT)
   private handleEngineResultFromStorage(signal: Signal<NavigationCallResultPayload>): void {
     const parsed = navigationCallResultPayloadSchema.safeParse(signal?.value);
@@ -859,17 +851,6 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     const parsed = navigationBrowserEventPayloadSchema.safeParse(signal?.value);
     if (parsed.success) {
       const patch = this.buildBrowserEventPatch(parsed.data);
-      this.updateDisposition(patch);
-    }
-  }
-
-  @onStorageChanged<NavigationPageEventPayload>(NAVIGATION_STORAGE_EVENTS.PAGE_EVENT)
-  private handlePageEventFromStorage(signal: Signal<NavigationPageEventPayload>): void {
-    const parsed = navigationPageEventPayloadSchema.safeParse(signal?.value);
-    const prevTimestamp = this.body?.session?.viewportState?.updatedAt ?? 0;
-    const isDuplicate = Boolean(parsed.success && parsed.data.timestamp === prevTimestamp);
-    if (parsed.success && !isDuplicate) {
-      const patch = this.buildPageEventSessionPatch(parsed.data);
       this.updateDisposition(patch);
     }
   }

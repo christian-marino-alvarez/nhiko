@@ -9,10 +9,7 @@ import type {
   toolDispatcherExecuteBatchPayloadSchema,
   toolDispatcherFailedSchema,
   toolDispatcherGetSessionPayloadSchema,
-  toolDispatcherObservePagePayloadSchema,
-  toolDispatcherPageTextReadSchema,
   toolDispatcherPublishConfirmationPayloadSchema,
-  toolDispatcherReadPageTextPayloadSchema,
   toolDispatcherRefreshToolsPayloadSchema,
   toolDispatcherStepCompletedSchema,
   toolDispatcherStepSchema,
@@ -33,14 +30,8 @@ export type ToolDispatcherCancelPayload = z.infer<typeof toolDispatcherCancelPay
 export type ToolDispatcherRefreshToolsPayload = z.infer<
   typeof toolDispatcherRefreshToolsPayloadSchema
 >;
-export type ToolDispatcherObservePagePayload = z.infer<
-  typeof toolDispatcherObservePagePayloadSchema
->;
 export type ToolDispatcherCaptureVisiblePayload = z.infer<
   typeof toolDispatcherCaptureVisiblePayloadSchema
->;
-export type ToolDispatcherReadPageTextPayload = z.infer<
-  typeof toolDispatcherReadPageTextPayloadSchema
 >;
 export type ToolDispatcherGetSessionPayload = z.infer<typeof toolDispatcherGetSessionPayloadSchema>;
 export type ToolDispatcherPublishConfirmationPayload = z.infer<
@@ -52,11 +43,11 @@ export type ToolDispatcherVisualCaptured = z.infer<typeof toolDispatcherVisualCa
 export type ToolDispatcherVisualCaptureFailed = z.infer<
   typeof toolDispatcherVisualCaptureFailedSchema
 >;
-export type ToolDispatcherPageTextRead = z.infer<typeof toolDispatcherPageTextReadSchema>;
 export type ToolDispatcherConfirmationResponse = z.infer<
   typeof toolDispatcherConfirmationResponseSchema
 >;
 export type ToolDispatcherFailed = z.infer<typeof toolDispatcherFailedSchema>;
 export type ToolDispatcherStorageCall = z.infer<typeof toolDispatcherStorageCallSchema>;
+export type { PageEvent } from '@nhiko/capability-interaction-page/types';
 export type ToolResultEnvelope = z.infer<typeof toolResultEnvelopeSchema>;
 export type ToolDispatcherBody = z.infer<typeof toolDispatcherBodySchema>;

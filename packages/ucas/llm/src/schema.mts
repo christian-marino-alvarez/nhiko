@@ -242,6 +242,7 @@ export const llmIntentResultSchema = z.object({
   brain: z.boolean().optional(),
   navigation: z.boolean().optional(),
   reasoning: z.boolean().optional(),
+  pipMode: z.enum(['compact', 'expand']).optional(),
   navigationAim: z.union([z.null(), z.string()]).optional(),
   dispatcherAim: z.union([z.null(), z.string()]).optional(),
   stateUpdate: streamStateUpdateSchema,

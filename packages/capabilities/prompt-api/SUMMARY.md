@@ -3,7 +3,7 @@
 - **Kind**: Capability (`Capability<PromptApiBody>`)
 - **ID**: `prompt-api` (Engine) / `prompt-api:offscreen` (Offscreen)
 - **Package**: `@nhiko/capability-prompt-api`
-- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/helpers.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`
+- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/engine/index.mts`, `src/engine/offscreen.mts`
 - **Scopes**: Engine / Offscreen (`./engine`, `./engine/offscreen`, `./constants`, `./types`, `./schema`)
 - **AIM**: Encapsular el acceso nativo asíncrono a Chrome Built-in AI (`LanguageModel` / Gemini Nano) como Capability hoja simétrica a `@nhiko/capability-firebase-ai` para inferencia, streaming y fallback local en `OffscreenLlmUca`.
 - **Catalogs**: `Communication` (`@nhiko/capability-communication`).

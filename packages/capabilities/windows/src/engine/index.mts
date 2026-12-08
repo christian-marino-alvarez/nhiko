@@ -47,7 +47,8 @@ export class EngineWindows extends WindowsCapability {
         lastFocusWindowId: undefined,
         lastFocusTimestamp: 0,
         onWindowCreatedListener: (win: chrome.windows.Window) => {
-          this.pulse(SignalType.ON_CREATED, this.mapWindow(win));
+          const mapped = this.mapWindow(win);
+          this.pulse(SignalType.ON_CREATED, mapped);
         },
         onWindowRemovedListener: (windowId: number) => {
           this.pulse(SignalType.ON_REMOVED, { windowId });
@@ -150,92 +151,108 @@ export class EngineWindows extends WindowsCapability {
   }
 
   protected override async handleGet(signal: Signal<GetWindowPayload>): Promise<void> {
-    const parsed = getWindowSchema.safeParse(signal?.value);
+    const rawPayload = this.extractPayload(signal?.value);
+    const parsed = getWindowSchema.safeParse(rawPayload);
     if (parsed.success && typeof chrome !== 'undefined' && chrome.windows) {
       try {
         const win = await chrome.windows.get(parsed.data.windowId, {
           populate: parsed.data.populate,
           windowTypes: parsed.data.windowTypes,
         });
-        this.pulse(SignalType.GOT, this.mapWindow(win));
+        const mapped = this.mapWindow(win);
+        this.pulse(SignalType.GOT, mapped);
       } catch (err) {
         this.emitError('get', err);
       }
     } else {
-      this.emitError('get', parsed.success ? 'chrome.windows unavailable' : parsed.error.message);
+      const errorMsg = parsed.success ? 'chrome.windows unavailable' : parsed.error.message;
+      this.emitError('get', errorMsg);
     }
     return;
   }
 
   protected override async handleGetCurrent(signal: Signal<GetCurrentWindowPayload>): Promise<void> {
-    const parsed = getCurrentWindowSchema.safeParse(signal?.value ?? {});
+    const rawPayload = this.extractPayload(signal?.value) ?? {};
+    const parsed = getCurrentWindowSchema.safeParse(rawPayload);
     if (parsed.success && typeof chrome !== 'undefined' && chrome.windows) {
       try {
         const win = await chrome.windows.getCurrent({
           populate: parsed.data.populate,
           windowTypes: parsed.data.windowTypes,
         });
-        this.pulse(SignalType.CURRENT, this.mapWindow(win));
+        const mapped = this.mapWindow(win);
+        this.pulse(SignalType.CURRENT, mapped);
       } catch (err) {
         this.emitError('get-current', err);
       }
     } else {
-      this.emitError('get-current', parsed.success ? 'chrome.windows unavailable' : parsed.error.message);
+      const errorMsg = parsed.success ? 'chrome.windows unavailable' : parsed.error.message;
+      this.emitError('get-current', errorMsg);
     }
     return;
   }
 
   protected override async handleGetAll(signal: Signal<GetAllWindowsPayload>): Promise<void> {
-    const parsed = getAllWindowsSchema.safeParse(signal?.value ?? {});
+    const rawPayload = this.extractPayload(signal?.value) ?? {};
+    const parsed = getAllWindowsSchema.safeParse(rawPayload);
     if (parsed.success && typeof chrome !== 'undefined' && chrome.windows) {
       try {
         const wins = await chrome.windows.getAll({
           populate: parsed.data.populate ?? true,
           windowTypes: parsed.data.windowTypes,
         });
-        this.pulse(SignalType.ALL, wins.map((w) => this.mapWindow(w)));
+        const mapped = wins.map((w) => this.mapWindow(w));
+        this.pulse(SignalType.ALL, mapped);
       } catch (err) {
         this.emitError('get-all', err);
       }
     } else {
-      this.emitError('get-all', parsed.success ? 'chrome.windows unavailable' : parsed.error.message);
+      const errorMsg = parsed.success ? 'chrome.windows unavailable' : parsed.error.message;
+      this.emitError('get-all', errorMsg);
     }
     return;
   }
 
   protected override async handleCreate(signal: Signal<CreateWindowPayload>): Promise<void> {
-    const parsed = createWindowSchema.safeParse(signal?.value ?? {});
+    const rawPayload = this.extractPayload(signal?.value) ?? {};
+    const parsed = createWindowSchema.safeParse(rawPayload);
     if (parsed.success && typeof chrome !== 'undefined' && chrome.windows) {
       try {
         const win = await chrome.windows.create(parsed.data);
-        this.pulse(SignalType.CREATED, win ? this.mapWindow(win) : null);
+        const mapped = win ? this.mapWindow(win) : null;
+        this.pulse(SignalType.CREATED, mapped);
       } catch (err) {
         this.emitError('create', err);
       }
     } else {
-      this.emitError('create', parsed.success ? 'chrome.windows unavailable' : parsed.error.message);
+      const errorMsg = parsed.success ? 'chrome.windows unavailable' : parsed.error.message;
+      this.emitError('create', errorMsg);
     }
     return;
   }
 
   protected override async handleUpdate(signal: Signal<UpdateWindowPayload>): Promise<void> {
-    const parsed = updateWindowSchema.safeParse(signal?.value);
+    const rawPayload = this.extractPayload(signal?.value);
+    const parsed = updateWindowSchema.safeParse(rawPayload);
     if (parsed.success && typeof chrome !== 'undefined' && chrome.windows) {
       try {
         const { windowId, ...updateInfo } = parsed.data;
         const win = await chrome.windows.update(windowId, updateInfo);
-        this.pulse(SignalType.UPDATED, this.mapWindow(win));
+        const mapped = this.mapWindow(win);
+        this.pulse(SignalType.UPDATED, mapped);
       } catch (err) {
         this.emitError('update', err);
       }
     } else {
-      this.emitError('update', parsed.success ? 'chrome.windows unavailable' : parsed.error.message);
+      const errorMsg = parsed.success ? 'chrome.windows unavailable' : parsed.error.message;
+      this.emitError('update', errorMsg);
     }
     return;
   }
 
   protected override async handleRemove(signal: Signal<RemoveWindowPayload>): Promise<void> {
-    const parsed = removeWindowSchema.safeParse(signal?.value);
+    const rawPayload = this.extractPayload(signal?.value);
+    const parsed = removeWindowSchema.safeParse(rawPayload);
     if (parsed.success && typeof chrome !== 'undefined' && chrome.windows) {
       try {
         await chrome.windows.remove(parsed.data.windowId);
@@ -244,7 +261,8 @@ export class EngineWindows extends WindowsCapability {
         this.emitError('remove', err);
       }
     } else {
-      this.emitError('remove', parsed.success ? 'chrome.windows unavailable' : parsed.error.message);
+      const errorMsg = parsed.success ? 'chrome.windows unavailable' : parsed.error.message;
+      this.emitError('remove', errorMsg);
     }
     return;
   }

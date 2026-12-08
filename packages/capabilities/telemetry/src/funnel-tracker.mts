@@ -150,7 +150,7 @@ function mapStepSignal(
     }
     case 'interaction.page.event': {
       const host = extractSafeHost(val.url);
-      const kind = toShortString(val.kind ?? 'event', 24) || 'event';
+      const kind = toShortString(val.eventType ?? val.kind ?? 'event', 24) || 'event';
       event = {
         kind: 'event',
         name: TELEMETRY_GA4_EVENTS.REQ_STEP_EXECUTED,
@@ -159,7 +159,7 @@ function mapStepSignal(
           ...baseParams,
           domain: 'interaction_page',
           tool: `page_event_${kind}`,
-          source: toShortString(val.source ?? 'user', 24) || 'user',
+          source: toShortString(val.origin ?? val.source ?? 'user', 24) || 'user',
           ok: kind !== 'error',
           ...(host ? { host } : {}),
         },
@@ -400,9 +400,6 @@ export function mapSignalToGa4Event(
           outcome: 'completed',
           ...(typeof val.purpose === 'string' ? { purpose: toShortString(val.purpose, 40) } : {}),
           ...(typeof val.tool === 'string' ? { tool: toShortString(val.tool, 40) } : {}),
-          ...(typeof val.visualSource === 'string'
-            ? { visual_source: toShortString(val.visualSource, 32) }
-            : {}),
         },
       };
       activeRequestId = null;

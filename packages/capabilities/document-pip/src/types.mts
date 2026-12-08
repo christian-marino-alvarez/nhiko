@@ -4,6 +4,7 @@ import type {
   openPayloadSchema,
   updatePayloadSchema,
   closePayloadSchema,
+  compactPromptSchema,
   openedResultSchema,
   updatedResultSchema,
   closedResultSchema,
@@ -24,4 +25,5 @@ export type DocumentPipEventResult = z.infer<typeof eventResultSchema>;
 export type DocumentPipErrorResult = z.infer<typeof errorSchema>;
 export type DocumentPipBody = z.infer<typeof documentPipBodySchema>;
 export type PipViewModel = z.infer<typeof pipViewModelSchema>;
+export type PipCompactPrompt = z.infer<typeof compactPromptSchema>;
 

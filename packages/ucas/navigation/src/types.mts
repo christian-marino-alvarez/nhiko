@@ -27,16 +27,16 @@ import {
   navigationFailedResultSchema,
   navigationGetSessionPayloadSchema,
   navigationHistoryEntrySchema,
+  navigationOpenTabSchema,
   navigationPageChangedResultSchema,
-  navigationPageEventPayloadSchema,
   navigationSessionDataSchema,
   navigationSessionUpdatedResultSchema,
   navigationSourceSchema,
   navigationStorageReadSchema,
   navigationStorageWriteSchema,
+  navigationSyncBrowserStatePayloadSchema,
+  navigationSyncTriggerSchema,
   navigationToolNameSchema,
-  navigationViewportElementSchema,
-  navigationViewportStateSchema,
   offscreenNavigationBodySchema,
   openTabInputSchema,
   openWindowInputSchema,
@@ -66,10 +66,12 @@ export type GetSessionInput = z.infer<typeof getSessionInputSchema>;
 export type SetSessionInput = z.infer<typeof setSessionInputSchema>;
 export type DeleteSessionInput = z.infer<typeof deleteSessionInputSchema>;
 
+export type NavigationOpenTab = z.infer<typeof navigationOpenTabSchema>;
+export type NavigationSyncTrigger = z.infer<typeof navigationSyncTriggerSchema>;
+export type NavigationSyncBrowserStatePayload = z.infer<
+  typeof navigationSyncBrowserStatePayloadSchema
+>;
 export type NavigationHistoryEntry = z.infer<typeof navigationHistoryEntrySchema>;
-export type NavigationViewportElement = z.infer<typeof navigationViewportElementSchema>;
-export type NavigationViewportState = z.infer<typeof navigationViewportStateSchema>;
-export type NavigationPageEventPayload = z.infer<typeof navigationPageEventPayloadSchema>;
 export type NavigationSessionData = z.infer<typeof navigationSessionDataSchema>;
 export type NavigationCommunicationRead = z.infer<typeof navigationCommunicationReadSchema>;
 export type NavigationExecutePayload = z.infer<typeof navigationExecutePayloadSchema>;

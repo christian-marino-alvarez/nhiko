@@ -9,7 +9,10 @@ import {
   llmCreateSessionPayloadSchema,
   llmInferPayloadSchema,
 } from '@nhiko/uca-llm/schema';
-import { CINGULATE_EVAL_EVENTS, CINGULATE_MIN_CONFIDENCE } from './constants.mjs';
+import {
+  CINGULATE_EVAL_EVENTS,
+  CINGULATE_MIN_CONFIDENCE,
+} from './constants.mjs';
 
 export const cingulateEvalEventSchema = z.enum(CINGULATE_EVAL_EVENTS);
 
@@ -85,7 +88,7 @@ export const cingulateBodySchema = z.object({
   pendingEvalPayload: cingulateEvaluatePayloadSchema.nullable(),
   pendingLlmCreateSessionPayload: llmCreateSessionPayloadSchema.nullable(),
   pendingInferPayload: llmInferPayloadSchema.nullable(),
-  pendingCancelPayload: llmCancelPayloadSchema.nullable(),
+  pendingCancelPayload: cingulateCancelPayloadSchema.nullable(),
   lastReady: cingulateReadyResultSchema.nullable(),
   lastFeedback: cingulateFeedbackResultSchema.nullable(),
   lastError: cingulateErrorSchema.nullable(),

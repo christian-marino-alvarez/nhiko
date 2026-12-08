@@ -3,7 +3,7 @@
 - **Kind**: Capability (`Capability<SemanticTurnBody>`)
 - **ID**: `offscreen-semantic-turn` (Offscreen)
 - **Package**: `@nhiko/capability-semantic-turn`
-- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/helpers.mts`, `src/pipeline.mts`, `src/engine/offscreen.mts`
+- **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/pipeline.mts`, `src/engine/offscreen.mts`
 - **Scopes**: Engine Offscreen (`./engine/offscreen`, `./pipeline`, `./constants`, `./schema`, `./types`)
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`, `@nhiko/capability-runtime@*`, `@nhiko/capability-speech-recognition@*`, `zod`
 - **AIM**: Encapsular el pipeline asíncrono de cancelación de eco léxico (`EchoCancelTransformer`), acumulación semántica de turnos (`TurnAccumulatorTransformer`, retención de muletillas `HESITATION_FILLER_HOLD_MS = 1400 ms` y descarte de duplicados tardíos), Web Worker (`semantic-turn.worker.js`), temporizador de reverberación post-TTS (`REVERB_TAIL_SETTLE_MS = 40 ms` con aceleración inmediata ante `semantic-turn.vad-speech-start`) y watchdog cruzado VAD→STT (`3200 ms` activo / `750 ms` min locución + `600 ms` gracia post-`speech-end`) como Capability hoja pura con cero campos de instancia (`WeakMap`), permitiendo que `@nhiko/uca-hearing` permanezca 100% síncrono y libre de timers/Workers.

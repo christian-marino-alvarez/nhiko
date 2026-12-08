@@ -10,14 +10,14 @@
 
 ## Signal Contract (`SignalType`)
 ### Inputs:
-- `hippocampus.hydrate`: `{ sessionId?, language?, query? }` — initializes shared embeddings worker, configures `local-only` PromptApi synthesizer, and hydrates Tier-1 personality immediately.
+- `hippocampus.hydrate`: `{ sessionId?, language?, query? }` — initializes shared embeddings worker, configures `local-only` PromptApi synthesizer, and recalls Tier-1 personality + Tier-3 episodic context immediately.
 - `hippocampus.remember`: `{ requestId?, id?, content, topic, importance?, confidence?, tags?, isNorm?, canonicalName?, sessionId? }` — embeds and stores a memory record with cosine deduplication (`>= 0.88`).
 - `hippocampus.consolidate`: `{ requestId?, sessionId?, items: MemoryFeedbackItem[] }` — embeds any text-bearing Cingulate actions (`CREATE_MEMORY`, `UPDATE_MEMORY`, `MERGE`) and executes atomic batch consolidation in IndexedDB.
 - `hippocampus.recall`: `{ requestId?, query, sessionId?, maxTokens?, tier1Only? }` — embeds query and executes 3-tier isolated activation competition recall (`embedding-search.memory-recall`).
 
 ### Outputs:
 - `hippocampus.ready`: `{ embeddingsReady, llmAvailable, embeddingsBackend, timestamp }`
-- `hippocampus.recalled`: `{ requestId?, query, tier1, tier2, tier3, tier2Formatted, tier3Formatted, estimatedTokens, timestamp }`
+- `hippocampus.recalled`: `{ requestId?, query, tier1, tier2, tier3, tier2Formatted, tier3Formatted, queryVector?, strategy?, estimatedTokens, timestamp }` — includes the computed query embedding vector/strategy.
 - `hippocampus.personality-updated`: `{ profile: PersonalityProfile, directivesCount, source: 'nano' | 'deterministic', timestamp }`
 - `hippocampus.consolidated`: `{ requestId?, appliedCount, createdIds, updatedIds, forgottenIds, totalMemories, timestamp }`
 - `hippocampus.error`: `{ requestId?, operation, message, timestamp }`

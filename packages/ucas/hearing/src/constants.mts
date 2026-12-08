@@ -4,6 +4,7 @@ export const AIM =
   'Orquestador cognitivo de escucha activa, puerta Half-Duplex, cancelación de eco y toma de turnos que coordina Silero VAD v5 ONNX WASM y la API nativa SpeechRecognition';
 
 export const SignalType = {
+  PREPARE: 'hearing.prepare',
   START: 'hearing.start',
   STOP: 'hearing.stop',
   ABORT: 'hearing.abort',
@@ -18,6 +19,7 @@ export const SignalType = {
 export type SignalTypeValue = (typeof SignalType)[keyof typeof SignalType];
 
 export const DataType = {
+  PREPARE_PAYLOAD: 'hearing.prepare.payload',
   START_PAYLOAD: 'hearing.start.payload',
   STOP_PAYLOAD: 'hearing.stop.payload',
   ABORT_PAYLOAD: 'hearing.abort.payload',

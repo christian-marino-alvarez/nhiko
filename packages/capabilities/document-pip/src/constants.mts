@@ -33,6 +33,12 @@ export const NHIKO_LOGO_SVG = `<svg viewBox="0 0 120 120" fill="none" xmlns="htt
 
 export const NHIKO_LOGO_DATA_URI = `data:image/svg+xml;utf8,${encodeURIComponent(NHIKO_LOGO_SVG)}`;
 
+export const NHIKO_LOGO_MARK_SVG = `<svg viewBox="12 16 96 76" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <path d="M 60 24 L 60 84 M 60 58 C 60 44, 72 40, 82 40 C 92 40, 98 48, 98 62 L 98 84" stroke="#C89B5E" stroke-width="13.5" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M 22 84 L 22 58 C 22 44, 32 40, 41 40 C 50 40, 60 46, 60 62 L 60 84" stroke="#FAF8F5" stroke-width="19.5" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M 22 84 L 22 58 C 22 44, 32 40, 41 40 C 50 40, 60 46, 60 62 L 60 84" stroke="#14213D" stroke-width="13.5" stroke-linecap="round" stroke-linejoin="round" />
+</svg>`;
+
 export const DEFAULT_PIP_LANGUAGE = 'es';
 
 export const PIP_SAVED_PROPERTIES_STORAGE_KEY = 'nhiko:user-data:properties:index';
@@ -45,9 +51,9 @@ export const PIP_EXPANDED_WIDTH = 380;
 
 export const PIP_EXPANDED_HEIGHT = 480;
 
-export const PIP_COMPACT_WIDTH = 280;
+export const PIP_COMPACT_WIDTH = 304;
 
-export const PIP_COMPACT_HEIGHT = 112;
+export const PIP_COMPACT_HEIGHT = 122;
 
 export const PIP_MIN_EXPANDED_WIDTH = 320;
 
@@ -75,6 +81,13 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     readonly savedPropertiesTooltip: string;
     readonly compactTooltip: string;
     readonly expandTooltip: string;
+    readonly userSpeakerLabel: string;
+    readonly compactWaitingText: string;
+    readonly compactPromptTitle: string;
+    readonly expandPromptTitle: string;
+    readonly compactActionLabel: string;
+    readonly expandActionLabel: string;
+    readonly dismissLabel: string;
     readonly hybridOnDeviceLabel: string;
     readonly hybridCloudLabel: string;
     readonly operation: Record<string, string>;
@@ -113,6 +126,13 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     savedPropertiesTooltip: 'Abrir panel lateral de pisos guardados',
     compactTooltip: 'Modo compacto',
     expandTooltip: 'Expandir ventana',
+    userSpeakerLabel: 'Tú',
+    compactWaitingText: 'Esperando voz...',
+    compactPromptTitle: '¿Compactar ventana?',
+    expandPromptTitle: '¿Expandir ventana?',
+    compactActionLabel: 'Compactar',
+    expandActionLabel: 'Expandir',
+    dismissLabel: 'Cerrar',
     hybridOnDeviceLabel: 'Local',
     hybridCloudLabel: 'Cloud',
     operation: {
@@ -167,6 +187,13 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     savedPropertiesTooltip: 'Open saved properties side panel',
     compactTooltip: 'Compact mode',
     expandTooltip: 'Expand window',
+    userSpeakerLabel: 'You',
+    compactWaitingText: 'Waiting for voice...',
+    compactPromptTitle: 'Switch to compact?',
+    expandPromptTitle: 'Expand window?',
+    compactActionLabel: 'Compact',
+    expandActionLabel: 'Expand',
+    dismissLabel: 'Dismiss',
     hybridOnDeviceLabel: 'On-Device',
     hybridCloudLabel: 'Cloud',
     operation: {
@@ -221,6 +248,13 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     savedPropertiesTooltip: 'Gespeicherte Immobilien im Seitenpanel öffnen',
     compactTooltip: 'Kompaktmodus',
     expandTooltip: 'Fenster vergrößern',
+    userSpeakerLabel: 'Du',
+    compactWaitingText: 'Warte auf Stimme...',
+    compactPromptTitle: 'Kompaktmodus?',
+    expandPromptTitle: 'Fenster vergrößern?',
+    compactActionLabel: 'Verkleinern',
+    expandActionLabel: 'Vergrößern',
+    dismissLabel: 'Schließen',
     hybridOnDeviceLabel: 'Lokal',
     hybridCloudLabel: 'Cloud',
     operation: {
@@ -275,6 +309,13 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     savedPropertiesTooltip: 'Ouvrir le panneau des biens enregistrés',
     compactTooltip: 'Mode compact',
     expandTooltip: 'Agrandir la fenêtre',
+    userSpeakerLabel: 'Toi',
+    compactWaitingText: 'En attente de voix...',
+    compactPromptTitle: 'Mode compact ?',
+    expandPromptTitle: 'Agrandir la fenêtre ?',
+    compactActionLabel: 'Réduire',
+    expandActionLabel: 'Agrandir',
+    dismissLabel: 'Fermer',
     hybridOnDeviceLabel: 'Local',
     hybridCloudLabel: 'Cloud',
     operation: {
@@ -329,6 +370,13 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     savedPropertiesTooltip: '保存した物件パネルを開く',
     compactTooltip: 'コンパクト表示',
     expandTooltip: 'ウィンドウを拡大',
+    userSpeakerLabel: 'あなた',
+    compactWaitingText: '音声を待機中...',
+    compactPromptTitle: '縮小表示にしますか？',
+    expandPromptTitle: 'ウィンドウを拡大しますか？',
+    compactActionLabel: '縮小',
+    expandActionLabel: '拡大',
+    dismissLabel: '閉じる',
     hybridOnDeviceLabel: 'ローカル',
     hybridCloudLabel: 'クラウド',
     operation: {

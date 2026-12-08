@@ -26,6 +26,10 @@ import {
 import { EngineInteractionPage } from '@nhiko/capability-interaction-page/engine';
 import { EngineRuntime } from '@nhiko/capability-runtime/engine';
 import { EngineSidePanel } from '@nhiko/capability-side-panel/engine';
+import {
+  SignalType as NavigationSignalType,
+  DataType as NavigationDataType,
+} from '@nhiko/uca-navigation/constants';
 import { EngineNavigationUca } from '@nhiko/uca-navigation/engine';
 import { EngineUserDataUca } from '@nhiko/uca-user-data/engine';
 
@@ -131,6 +135,17 @@ export class AppUca extends Uca<EngineBody> {
         description: 'Solicitar snapshot del navegador en el Service Worker',
       },
       {
+        signal: RuntimeSignalType.OPEN_PAGE,
+        type: RuntimeDataType.OPEN_PAGE,
+        description: 'Abrir página principal de la extensión',
+      },
+      {
+        signal: NavigationSignalType.SYNC_BROWSER_STATE,
+        type: NavigationDataType.SYNC_BROWSER_STATE_PAYLOAD,
+        description:
+          'Sincronizar estado vivo de ventanas y pestañas en Navigation tras instalación o actualización',
+      },
+      {
         signal: CommunicationSignalType.GET,
         type: CommunicationDataType.GET_PAYLOAD,
         description:
@@ -140,6 +155,17 @@ export class AppUca extends Uca<EngineBody> {
         signal: CommunicationSignalType.SET,
         type: CommunicationDataType.SET_PAYLOAD,
         description: 'Persistir estado de conectividad detectado por el Service Worker',
+      },
+      {
+        signal: RuntimeSignalType.OPEN_PAGE,
+        type: RuntimeDataType.OPEN_PAGE,
+        description: 'Abrir página principal de la extensión',
+      },
+      {
+        signal: NavigationSignalType.SYNC_BROWSER_STATE,
+        type: NavigationDataType.SYNC_BROWSER_STATE_PAYLOAD,
+        description:
+          'Sincronizar estado vivo de ventanas y pestañas en Navigation tras instalación o actualización',
       },
     ],
   };
@@ -245,6 +271,16 @@ export class AppUca extends Uca<EngineBody> {
     this.pulse(RuntimeSignalType.OPEN_PAGE, {
       path: 'app/pages/index.html',
     });
+  }
+
+  @onDispositionEqual('reason', 'install')
+  private onInstallSyncNavigation(): void {
+    this.pulse(NavigationSignalType.SYNC_BROWSER_STATE, { trigger: 'install' });
+  }
+
+  @onDispositionEqual('reason', 'update')
+  private onUpdateSyncNavigation(): void {
+    this.pulse(NavigationSignalType.SYNC_BROWSER_STATE, { trigger: 'update' });
   }
 
   @onStorageChanged<{ online?: boolean }>(BrowserSignalType.ONLINE)

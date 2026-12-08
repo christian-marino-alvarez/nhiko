@@ -149,7 +149,7 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
     const language = data.language ?? current.language;
     const now = Date.now();
     const requestId = `hippo_hydrate_${now}`;
-    const recallMeta: PendingRecallMetadata = { requestId, purpose: 'personality' };
+    const recallMeta: PendingRecallMetadata = { requestId, purpose: 'turn' };
     this.updateDisposition({
       ...current,
       sessionId,
@@ -167,7 +167,7 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
         query: data.query ?? HIPPOCAMPUS_DEFAULT_PERSONALITY_QUERY,
         sessionId: sessionId || undefined,
         maxTokens: HIPPOCAMPUS_RECALL_MAX_TOKENS,
-        tier1Only: true,
+        tier1Only: false,
       },
     });
   }
@@ -313,7 +313,9 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
         : current.pendingRecallRequests;
       const tier1Patch = this.buildTier1SynthesisPatch(current, result.tier1);
       const isTurnPurpose = meta?.purpose !== 'personality';
-      const recalledPayload = isTurnPurpose ? this.buildRecalledOutputPayload(result) : current.lastRecalled;
+      const recalledPayload = isTurnPurpose
+        ? this.buildRecalledOutputPayload(result, meta)
+        : current.lastRecalled;
       this.updateDisposition({
         pendingRecallRequests: remainingMeta,
         ...tier1Patch,
@@ -497,7 +499,12 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
     let patch: Partial<HippocampusBody> = { pendingEmbedRequests: remaining };
     if (recall) {
       const requestId = recall.requestId ?? match.requestId;
-      const meta: PendingRecallMetadata = { requestId, purpose: recall.tier1Only ? 'personality' : 'turn' };
+      const meta: PendingRecallMetadata = {
+        requestId,
+        purpose: recall.tier1Only ? 'personality' : 'turn',
+        queryVector: embedded.vector,
+        strategy: embedded.strategy,
+      };
       patch = {
         pendingEmbedRequests: remaining,
         pendingRecallRequests: [...current.pendingRecallRequests, meta],
@@ -687,7 +694,10 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
     return profile ?? this.buildDeterministicProfile(fallbackHits);
   }
 
-  private buildRecalledOutputPayload(result: MemoryRecalledResult): HippocampusRecalledResult {
+  private buildRecalledOutputPayload(
+    result: MemoryRecalledResult,
+    meta?: PendingRecallMetadata,
+  ): HippocampusRecalledResult {
     const tier2Formatted = result.tier2.map((hit) => `- [${hit.topic}] ${hit.content}`).join('\n');
     const tier3Formatted = result.tier3.map((hit) => `- [${hit.topic}] ${hit.content}`).join('\n');
     return {
@@ -698,6 +708,8 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
       tier3: result.tier3,
       tier2Formatted,
       tier3Formatted,
+      ...(meta?.queryVector ? { queryVector: meta.queryVector } : {}),
+      ...(meta?.strategy ? { strategy: meta.strategy } : {}),
       estimatedTokens: result.estimatedTokens,
       timestamp: result.timestamp,
     };

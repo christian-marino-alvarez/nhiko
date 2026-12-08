@@ -16,62 +16,57 @@ import {
   DataType,
   ENGINE_INTERACTION_PAGE_CAPABILITY_ID,
   INTERACTION_PAGE_AIM,
-  INTERACTION_PAGE_ASSISTED_GUARD_MS,
+  INTERACTION_PAGE_ASSISTED_ACTION_TTL_MS,
   INTERACTION_PAGE_CLICK_SNAP_RADIUS_PX,
   INTERACTION_PAGE_CONFIRMATION_ARG_BY_TOOL,
-  INTERACTION_PAGE_DIRECT_CAPTURE_TOOLS,
-  INTERACTION_PAGE_EVENT_CLICK_DEBOUNCE_MS,
-  INTERACTION_PAGE_EVENT_MESSAGE_TYPE,
-  INTERACTION_PAGE_EVENT_SCROLL_DEBOUNCE_MS,
-  INTERACTION_PAGE_EVENT_SCROLL_MIN_DELTA_PX,
   INTERACTION_PAGE_INTERNAL_SCHEMA_FIELDS,
-  INTERACTION_PAGE_INTERNAL_TOOLS,
-  INTERACTION_PAGE_MAX_DOM_ELEMENTS,
-  INTERACTION_PAGE_MAX_TEXT_CHARS,
-  INTERACTION_PAGE_POST_ACTION_SNAPSHOT_DELAY_MS,
+  INTERACTION_PAGE_RUNTIME_EVENT_CHANNEL,
   INTERACTION_PAGE_SCROLL_SETTLE_MS,
+  INTERACTION_PAGE_SHARD_SCRIPT_PATH,
   INTERACTION_PAGE_SIGNAL_TO_TOOL,
   INTERACTION_PAGE_STORAGE_EVENTS,
   INTERACTION_PAGE_TOOL_ANNOTATIONS,
   INTERACTION_PAGE_TOOL_PRIORITIES,
   INTERACTION_PAGE_TOOL_SCOPES,
   INTERACTION_PAGE_TOOL_TO_SIGNAL,
-  INTERACTION_PAGE_VISUAL_PACED_TOOLS,
   InteractionPageTool,
   SignalType,
 } from '../constants.mjs';
 import {
   pageClickAtScript,
+  pageDragDropScript,
   pageFillAtScript,
-  pageObserveEventsScript,
   pagePressKeyScript,
-  pageReadTextScript,
   pageScrollScript,
 } from '../page-scripts.mjs';
 import {
   clickAtPayloadSchema,
+  dragDropPayloadSchema,
   fillAtPayloadSchema,
   interactionPageCallEnvelopeSchema,
-  interactionPageEventSchema,
-  observePayloadSchema,
   pressKeyPayloadSchema,
-  readTextPayloadSchema,
+  rawShardPageEventSchema,
   scrollPayloadSchema,
 } from '../schema.mjs';
 import type {
   InteractionPageBody,
   InteractionPageCallEnvelope,
   InteractionPageError,
-  InteractionPageEvent,
   InteractionPagePendingDispatch,
   InteractionPageResult,
   InteractionPageToolName,
+  PageEvent,
 } from '../types.mjs';
 
-const pageEventListeners = new WeakMap<
-  EngineInteractionPage,
-  (message: unknown, sender: chrome.runtime.MessageSender) => void
->();
+interface RuntimeBridgeState {
+  messageListener: (
+    message: unknown,
+    sender: chrome.runtime.MessageSender,
+    sendResponse: (response?: unknown) => void,
+  ) => void;
+}
+
+const RUNTIME_BRIDGE_MAP = new WeakMap<EngineInteractionPage, RuntimeBridgeState>();
 
 export class EngineInteractionPage extends Capability<InteractionPageBody> {
   public static readonly __ID__: string = ENGINE_INTERACTION_PAGE_CAPABILITY_ID;
@@ -83,30 +78,29 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
       body: { ...DEFAULT_INTERACTION_PAGE_BODY },
     },
     reactTo: [
-      SignalType.OBSERVE,
       SignalType.CLICK_AT,
+      SignalType.DRAG_DROP,
       SignalType.FILL_AT,
       SignalType.SCROLL,
       SignalType.PRESS_KEY,
-      SignalType.READ_TEXT,
       CommunicationSignalType.CHANGED,
     ],
     inputs: [
-      {
-        signal: SignalType.OBSERVE,
-        type: DataType.OBSERVE_PAYLOAD,
-        schema: observePayloadSchema,
-        description:
-          'Idempotently inject the lightweight page event observer (load, scroll, click, error) on the active http(s) tab',
-        handler: EngineInteractionPage.prototype.handleObserve,
-      },
       {
         signal: SignalType.CLICK_AT,
         type: DataType.CLICK_AT_PAYLOAD,
         schema: clickAtPayloadSchema,
         description:
-          'Click the interactive element at normalized viewport coordinates (x, y in 0..1000) identified from the active visual analysis',
+          'Click the interactive element at normalized viewport coordinates (x, y in 0..1000)',
         handler: EngineInteractionPage.prototype.handleClickAt,
+      },
+      {
+        signal: SignalType.DRAG_DROP,
+        type: DataType.DRAG_DROP_PAYLOAD,
+        schema: dragDropPayloadSchema,
+        description:
+          'Drag from normalized viewport coordinates (fromX, fromY in 0..1000) and drop at (toX, toY in 0..1000)',
+        handler: EngineInteractionPage.prototype.handleDragDrop,
       },
       {
         signal: SignalType.FILL_AT,
@@ -133,17 +127,9 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         handler: EngineInteractionPage.prototype.handlePressKey,
       },
       {
-        signal: SignalType.READ_TEXT,
-        type: DataType.READ_TEXT_PAYLOAD,
-        schema: readTextPayloadSchema,
-        description:
-          'Read clean visible text from the active page (including content below the fold) when visual viewport analysis does not cover requested details or requirements',
-        handler: EngineInteractionPage.prototype.handleReadText,
-      },
-      {
         signal: CommunicationSignalType.CHANGED,
         type: CommunicationDataType.CHANGED_PAYLOAD,
-        description: 'Receive interaction.page.call commands from OffscreenBrainUca',
+        description: 'Receive interaction.page.call commands from OffscreenToolDispatcherUca',
         handler: EngineInteractionPage.prototype.handleCommunicationChanged,
       },
     ],
@@ -154,6 +140,11 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         description: 'Structured result envelope emitted after any page tool execution',
       },
       {
+        signal: SignalType.EVENT,
+        type: DataType.EVENT_PAYLOAD,
+        description: 'Unified DOM page event envelope emitted by active tab observer shard',
+      },
+      {
         signal: SignalType.ERROR,
         type: DataType.ERROR_RESULT,
         description: 'Error payload emitted when a page tool execution fails',
@@ -161,7 +152,7 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
       {
         signal: CommunicationSignalType.SET,
         type: CommunicationDataType.SET_PAYLOAD,
-        description: 'Publish interaction.page.{result,error,tools} via Session Storage',
+        description: 'Publish interaction.page.{result,event,error,tools} via Session Storage',
       },
     ],
   };
@@ -171,71 +162,19 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
   }
 
   protected override onInnervated(): void {
-    this.registerPageEventListener();
+    this.registerRuntimeEventBridge();
+    void this.injectOpenHttpTabsObserver();
     queueMicrotask(() => {
       this.updateDisposition({ ready: true });
     });
   }
 
-  private registerPageEventListener(): void {
-    const hasListener = pageEventListeners.has(this);
-    const onMessage = typeof chrome !== 'undefined' ? chrome.runtime?.onMessage : undefined;
-    if (!hasListener && onMessage) {
-      const listener = (message: unknown, sender: chrome.runtime.MessageSender): void => {
-        this.handleRuntimePageEvent(message, sender);
-      };
-      pageEventListeners.set(this, listener);
-      onMessage.addListener(listener);
+  protected override onDenervated(): void {
+    const existing = RUNTIME_BRIDGE_MAP.get(this);
+    if (existing && typeof chrome !== 'undefined' && chrome.runtime?.onMessage?.removeListener) {
+      chrome.runtime.onMessage.removeListener(existing.messageListener);
     }
-  }
-
-  private handleRuntimePageEvent(
-    message: unknown,
-    sender: chrome.runtime.MessageSender,
-  ): void {
-    const raw =
-      typeof message === 'object' && message !== null
-        ? (message as { type?: string; payload?: unknown })
-        : null;
-    const isPageEventMsg = raw?.type === INTERACTION_PAGE_EVENT_MESSAGE_TYPE;
-    const tabId = typeof sender.tab?.id === 'number' && sender.tab.id > 0 ? sender.tab.id : undefined;
-    const isHttpTab = Boolean(sender.tab?.url && /^https?:\/\//i.test(sender.tab.url));
-    const parsed =
-      isPageEventMsg && isHttpTab ? interactionPageEventSchema.safeParse(raw?.payload) : null;
-    if (parsed?.success) {
-      const eventPayload: InteractionPageEvent = {
-        ...parsed.data,
-        ...(tabId !== undefined ? { tabId } : {}),
-      };
-      this.updateDisposition({ pendingPageEvent: eventPayload });
-    }
-  }
-
-  private handleObserve(signal: Signal): void {
-    const parsed = observePayloadSchema.safeParse(signal?.value ?? {});
-    if (parsed.success) {
-      const args = {
-        messageType: INTERACTION_PAGE_EVENT_MESSAGE_TYPE,
-        scrollDebounceMs: INTERACTION_PAGE_EVENT_SCROLL_DEBOUNCE_MS,
-        scrollMinDeltaPx: INTERACTION_PAGE_EVENT_SCROLL_MIN_DELTA_PX,
-        clickDebounceMs: INTERACTION_PAGE_EVENT_CLICK_DEBOUNCE_MS,
-        maxDomElements: INTERACTION_PAGE_MAX_DOM_ELEMENTS,
-      };
-      void this.executePageTool(
-        InteractionPageTool.OBSERVE,
-        parsed.data.callId,
-        parsed.data.tabId,
-        pageObserveEventsScript,
-        args,
-      );
-    } else {
-      const patch = this.buildValidationErrorPatch(
-        InteractionPageTool.OBSERVE,
-        signal?.value,
-        parsed.error.message,
-      );
-      this.updateDisposition(patch);
-    }
+    RUNTIME_BRIDGE_MAP.delete(this);
   }
 
   private handleClickAt(signal: Signal): void {
@@ -245,9 +184,9 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         x: parsed.data.x,
         y: parsed.data.y,
         ...(parsed.data.label ? { label: parsed.data.label } : {}),
-        assistedGuardMs: INTERACTION_PAGE_ASSISTED_GUARD_MS,
         snapRadiusPx: INTERACTION_PAGE_CLICK_SNAP_RADIUS_PX,
-        postActionSnapshotDelayMs: INTERACTION_PAGE_POST_ACTION_SNAPSHOT_DELAY_MS,
+        ...(parsed.data.actionHash ? { actionHash: parsed.data.actionHash } : {}),
+        assistedTtlMs: INTERACTION_PAGE_ASSISTED_ACTION_TTL_MS,
       };
       void this.executePageTool(
         InteractionPageTool.CLICK_AT,
@@ -259,6 +198,37 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     } else {
       const patch = this.buildValidationErrorPatch(
         InteractionPageTool.CLICK_AT,
+        signal?.value,
+        parsed.error.message,
+      );
+      this.updateDisposition(patch);
+    }
+  }
+
+  private handleDragDrop(signal: Signal): void {
+    const parsed = dragDropPayloadSchema.safeParse(signal?.value ?? {});
+    if (parsed.success) {
+      const args = {
+        fromX: parsed.data.fromX,
+        fromY: parsed.data.fromY,
+        toX: parsed.data.toX,
+        toY: parsed.data.toY,
+        ...(parsed.data.label ? { label: parsed.data.label } : {}),
+        steps: parsed.data.steps,
+        snapRadiusPx: INTERACTION_PAGE_CLICK_SNAP_RADIUS_PX,
+        ...(parsed.data.actionHash ? { actionHash: parsed.data.actionHash } : {}),
+        assistedTtlMs: INTERACTION_PAGE_ASSISTED_ACTION_TTL_MS,
+      };
+      void this.executePageTool(
+        InteractionPageTool.DRAG_DROP,
+        parsed.data.callId,
+        parsed.data.tabId,
+        pageDragDropScript,
+        args,
+      );
+    } else {
+      const patch = this.buildValidationErrorPatch(
+        InteractionPageTool.DRAG_DROP,
         signal?.value,
         parsed.error.message,
       );
@@ -287,9 +257,9 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         value: parsed.data.value,
         clearFirst: parsed.data.clearFirst,
         submit: parsed.data.submit,
-        assistedGuardMs: INTERACTION_PAGE_ASSISTED_GUARD_MS,
         snapRadiusPx: INTERACTION_PAGE_CLICK_SNAP_RADIUS_PX,
-        postActionSnapshotDelayMs: INTERACTION_PAGE_POST_ACTION_SNAPSHOT_DELAY_MS,
+        ...(parsed.data.actionHash ? { actionHash: parsed.data.actionHash } : {}),
+        assistedTtlMs: INTERACTION_PAGE_ASSISTED_ACTION_TTL_MS,
       };
       void this.executePageTool(
         InteractionPageTool.FILL_AT,
@@ -309,9 +279,10 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         amount: parsed.data.amount,
         behavior: parsed.data.behavior,
         settleMs: INTERACTION_PAGE_SCROLL_SETTLE_MS,
-        assistedGuardMs: INTERACTION_PAGE_ASSISTED_GUARD_MS,
         ...(typeof parsed.data.x === 'number' ? { x: parsed.data.x } : {}),
         ...(typeof parsed.data.y === 'number' ? { y: parsed.data.y } : {}),
+        ...(parsed.data.actionHash ? { actionHash: parsed.data.actionHash } : {}),
+        assistedTtlMs: INTERACTION_PAGE_ASSISTED_ACTION_TTL_MS,
       };
       void this.executePageTool(
         InteractionPageTool.SCROLL,
@@ -336,8 +307,8 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
       const args = {
         key: parsed.data.key,
         repeat: parsed.data.repeat,
-        assistedGuardMs: INTERACTION_PAGE_ASSISTED_GUARD_MS,
-        postActionSnapshotDelayMs: INTERACTION_PAGE_POST_ACTION_SNAPSHOT_DELAY_MS,
+        ...(parsed.data.actionHash ? { actionHash: parsed.data.actionHash } : {}),
+        assistedTtlMs: INTERACTION_PAGE_ASSISTED_ACTION_TTL_MS,
       };
       void this.executePageTool(
         InteractionPageTool.PRESS_KEY,
@@ -356,31 +327,91 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     }
   }
 
-  private handleReadText(signal: Signal): void {
-    const parsed = readTextPayloadSchema.safeParse(signal?.value ?? {});
-    if (parsed.success) {
-      const args = {
-        maxChars: parsed.data.maxChars ?? INTERACTION_PAGE_MAX_TEXT_CHARS,
+  private handleCommunicationChanged(signal: Signal): void {
+    this.handleInteractionCallFromStorage(signal as Signal<InteractionPageCallEnvelope>);
+  }
+
+  private registerRuntimeEventBridge(): void {
+    const existing = RUNTIME_BRIDGE_MAP.get(this);
+    const hasRuntime = typeof chrome !== 'undefined' && Boolean(chrome.runtime?.onMessage);
+    if (!existing && hasRuntime) {
+      const messageListener = (
+        message: unknown,
+        sender: chrome.runtime.MessageSender,
+        _sendResponse: (response?: unknown) => void,
+      ): void => {
+        const patch = this.buildIncomingRuntimeEventPatch(message, sender);
+        if (patch) {
+          this.updateDisposition(patch);
+        }
       };
-      void this.executePageTool(
-        InteractionPageTool.READ_TEXT,
-        parsed.data.callId,
-        parsed.data.tabId,
-        pageReadTextScript,
-        args,
-      );
-    } else {
-      const patch = this.buildValidationErrorPatch(
-        InteractionPageTool.READ_TEXT,
-        signal?.value,
-        parsed.error.message,
-      );
-      this.updateDisposition(patch);
+      RUNTIME_BRIDGE_MAP.set(this, { messageListener });
+      chrome.runtime.onMessage.addListener(messageListener);
     }
   }
 
-  private handleCommunicationChanged(signal: Signal): void {
-    this.handleInteractionCallFromStorage(signal as Signal<InteractionPageCallEnvelope>);
+  private buildIncomingRuntimeEventPatch(
+    message: unknown,
+    sender: chrome.runtime.MessageSender,
+  ): Partial<InteractionPageBody> | null {
+    const envelope =
+      message && typeof message === 'object' ? (message as Record<string, unknown>) : null;
+    const isValidChannel = Boolean(
+      envelope &&
+        envelope.channel === INTERACTION_PAGE_RUNTIME_EVENT_CHANNEL &&
+        sender.id === chrome.runtime.id &&
+        typeof sender.tab?.id === 'number' &&
+        sender.tab.id > 0 &&
+        sender.tab.active === true,
+    );
+    const parsed = isValidChannel
+      ? rawShardPageEventSchema.safeParse(envelope?.payload)
+      : null;
+    let patch: Partial<InteractionPageBody> | null = null;
+    if (parsed && parsed.success && sender.tab?.id) {
+      patch = {
+        pendingEvent: {
+          ...parsed.data,
+          tabId: sender.tab.id,
+          url: parsed.data.url || sender.tab.url || '',
+          title: parsed.data.title || sender.tab.title || '',
+        },
+      };
+    }
+    return patch;
+  }
+
+  private async ensureTabObserver(tabId: number): Promise<void> {
+    const hasScripting =
+      typeof chrome !== 'undefined' && typeof chrome.scripting?.executeScript === 'function';
+    if (hasScripting) {
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId },
+          files: [INTERACTION_PAGE_SHARD_SCRIPT_PATH],
+        });
+      } catch {
+        // Ignore restricted/closed tabs
+      }
+    }
+  }
+
+  private async injectOpenHttpTabsObserver(): Promise<void> {
+    const hasTabsQuery =
+      typeof chrome !== 'undefined' && typeof chrome.tabs?.query === 'function';
+    if (hasTabsQuery) {
+      try {
+        const tabs = await chrome.tabs.query({});
+        const httpTabIds = tabs
+          .filter((tab) => Boolean(tab.id && tab.url && /^https?:\/\//i.test(tab.url)))
+          .map((tab) => tab.id as number);
+        for (const tabId of httpTabIds) {
+          await this.ensureTabObserver(tabId);
+        }
+      } catch {
+        // Ignore restricted/closed tabs on startup
+      }
+    }
   }
 
   private async executePageTool<TArgs>(
@@ -393,6 +424,7 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     let patch: Partial<InteractionPageBody>;
     try {
       const targetTab = await this.resolveTargetTab(requestedTabId);
+      await this.ensureTabObserver(targetTab.id);
       const injections = await chrome.scripting.executeScript({
         target: { tabId: targetTab.id },
         func: scriptFn as (...args: unknown[]) => unknown,
@@ -447,11 +479,11 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
   private resolveActionOk(action: InteractionPageToolName, data: Record<string, unknown>): boolean {
     let ok = true;
     switch (action) {
-      case InteractionPageTool.OBSERVE:
-        ok = Boolean(data.observing);
-        break;
       case InteractionPageTool.CLICK_AT:
         ok = Boolean(data.clicked);
+        break;
+      case InteractionPageTool.DRAG_DROP:
+        ok = Boolean(data.dragged);
         break;
       case InteractionPageTool.FILL_AT:
         ok = Boolean(data.filled);
@@ -461,9 +493,6 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         break;
       case InteractionPageTool.PRESS_KEY:
         ok = Boolean(data.pressed);
-        break;
-      case InteractionPageTool.READ_TEXT:
-        ok = Boolean(data.read);
         break;
       default:
         ok = true;
@@ -498,6 +527,8 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     const url = typeof data.url === 'string' ? data.url : tabUrl;
     const title = typeof data.title === 'string' ? data.title : tabTitle;
     return {
+      pendingCallDispatch: null,
+      pendingEvent: null,
       pendingResult: {
         ...(callId ? { callId } : {}),
         action,
@@ -531,6 +562,8 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     message: string,
   ): Partial<InteractionPageBody> {
     return {
+      pendingCallDispatch: null,
+      pendingEvent: null,
       pendingError: {
         ...(callId ? { callId } : {}),
         ...(action ? { action } : {}),
@@ -547,7 +580,11 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
   ): Partial<InteractionPageBody> | null {
     const rawTool = (envelope.name ?? envelope.tool ?? '').trim();
     const callId = envelope.callId;
-    const isDuplicateCall = Boolean(callId && callId === this.body?.lastProcessedCallId);
+    const recent = this.body?.recentCallIds ?? [];
+    const isDuplicateCall = Boolean(
+      callId && (callId === this.body?.lastProcessedCallId || recent.includes(callId)),
+    );
+    const nextRecent = callId ? [...recent, callId].slice(-16) : recent;
     const signal = !isDuplicateCall
       ? INTERACTION_PAGE_TOOL_TO_SIGNAL[rawTool as keyof typeof INTERACTION_PAGE_TOOL_TO_SIGNAL]
       : undefined;
@@ -555,7 +592,9 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     if (!isDuplicateCall && signal) {
       const rawArgs = envelope.args ?? envelope.arguments ?? {};
       patch = {
+        pendingEvent: null,
         lastProcessedCallId: callId ?? null,
+        ...(callId ? { recentCallIds: nextRecent } : {}),
         pendingCallDispatch: {
           signal,
           payload: {
@@ -617,19 +656,9 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
 
   private buildToolsCatalog(): Record<string, unknown> {
     const inputs = EngineInteractionPage.disposition.inputs ?? [];
-    const internalTools = new Set<string>(INTERACTION_PAGE_INTERNAL_TOOLS);
-    const pagePorts = inputs.filter((port) => {
-      const hasTool = Object.prototype.hasOwnProperty.call(
-        INTERACTION_PAGE_SIGNAL_TO_TOOL,
-        port.signal,
-      );
-      const toolName = hasTool
-        ? INTERACTION_PAGE_SIGNAL_TO_TOOL[
-            port.signal as keyof typeof INTERACTION_PAGE_SIGNAL_TO_TOOL
-          ]
-        : '';
-      return hasTool && !internalTools.has(toolName);
-    });
+    const pagePorts = inputs.filter((port) =>
+      Object.prototype.hasOwnProperty.call(INTERACTION_PAGE_SIGNAL_TO_TOOL, port.signal),
+    );
     const tools = pagePorts.map((port) => {
       const name = INTERACTION_PAGE_SIGNAL_TO_TOOL[
         port.signal as keyof typeof INTERACTION_PAGE_SIGNAL_TO_TOOL
@@ -654,10 +683,6 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         inputSchema,
         annotations: { ...annotations },
         readOnly: annotations.readOnlyHint,
-        visualPaced: (INTERACTION_PAGE_VISUAL_PACED_TOOLS as readonly string[]).includes(name),
-        triggersVisualCapture: (INTERACTION_PAGE_DIRECT_CAPTURE_TOOLS as readonly string[]).includes(
-          name,
-        ),
         ...(confirmArg ? { requiresConfirmationArg: confirmArg } : {}),
         scopes: [...INTERACTION_PAGE_TOOL_SCOPES],
         priority,
@@ -700,6 +725,19 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     });
   }
 
+  @onDispositionPresent<PageEvent>('pendingEvent')
+  private onEventPresent(event: PageEvent): void {
+    this.pulse(SignalType.EVENT, event);
+  }
+
+  @onDispositionPresent<PageEvent>('pendingEvent')
+  private onEventPublishToStore(event: PageEvent): void {
+    this.pulse(CommunicationSignalType.SET, {
+      event: INTERACTION_PAGE_STORAGE_EVENTS.EVENT,
+      value: event,
+    });
+  }
+
   @onDispositionPresent<InteractionPageError>('pendingError')
   private onErrorPresent(error: InteractionPageError): void {
     this.pulse(SignalType.ERROR, error);
@@ -710,14 +748,6 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     this.pulse(CommunicationSignalType.SET, {
       event: INTERACTION_PAGE_STORAGE_EVENTS.ERROR,
       value: error,
-    });
-  }
-
-  @onDispositionPresent<InteractionPageEvent>('pendingPageEvent')
-  private onPageEventPublishToStore(event: InteractionPageEvent): void {
-    this.pulse(CommunicationSignalType.SET, {
-      event: INTERACTION_PAGE_STORAGE_EVENTS.PAGE_EVENT,
-      value: event,
     });
   }
 

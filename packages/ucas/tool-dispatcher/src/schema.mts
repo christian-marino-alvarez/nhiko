@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { interactionPageEventSchema } from '@nhiko/capability-interaction-page/schema';
+import { pageEventSchema } from '@nhiko/capability-interaction-page/schema';
 import {
   navigationCancelPayloadSchema,
   navigationExecutePayloadSchema,
@@ -19,9 +19,6 @@ export const publishedToolDescriptorSchema = z.object({
   readOnly: z.boolean().optional(),
   persistOnCancel: z.boolean().optional(),
   dedupeInPlan: z.boolean().optional(),
-  visualPaced: z.boolean().optional(),
-  triggersVisualCapture: z.boolean().optional(),
-  triggersAssistedPageLoad: z.boolean().optional(),
   requiresConfirmation: z.boolean().optional(),
   requiresConfirmationArg: z.string().optional(),
   scopes: z.array(z.string()).optional(),
@@ -60,17 +57,8 @@ export const toolDispatcherRefreshToolsPayloadSchema = z
   })
   .optional();
 
-export const toolDispatcherObservePagePayloadSchema = z.object({
-  tabId: z.number().int().positive().nullable().optional(),
-});
-
 export const toolDispatcherCaptureVisiblePayloadSchema = z.object({
   callId: z.string().min(1),
-});
-
-export const toolDispatcherReadPageTextPayloadSchema = z.object({
-  callId: z.string().min(1),
-  tabId: z.number().int().positive().nullable().optional(),
 });
 
 export const toolDispatcherGetSessionPayloadSchema = z
@@ -105,8 +93,6 @@ export const toolDispatcherStepCompletedSchema = z.object({
   data: z.record(z.string(), z.unknown()),
   readOnly: z.boolean(),
   isNavigationAction: z.boolean(),
-  triggersVisualCapture: z.boolean(),
-  triggersAssistedPageLoad: z.boolean(),
   session: navigationSessionDataSchema.optional(),
   timestamp: z.number(),
 });
@@ -122,14 +108,6 @@ export const toolDispatcherVisualCapturedSchema = z.object({
 export const toolDispatcherVisualCaptureFailedSchema = z.object({
   callId: z.string(),
   message: z.string(),
-  timestamp: z.number(),
-});
-
-export const toolDispatcherPageTextReadSchema = z.object({
-  callId: z.string(),
-  ok: z.boolean(),
-  text: z.string(),
-  summary: z.string(),
   timestamp: z.number(),
 });
 
@@ -191,7 +169,6 @@ export const toolDispatcherBodySchema = z.object({
     .nullable()
     .default(null),
   activeVisualCaptureCallId: z.string().nullable().default(null),
-  activePageTextReadCallId: z.string().nullable().default(null),
   activeStorageCall: toolDispatcherStorageCallSchema.nullable().default(null),
   pendingStorageQueue: z.array(toolDispatcherStorageCallSchema).default([]),
   cancelledCallIds: z.array(z.string()).default([]),
@@ -223,10 +200,9 @@ export const toolDispatcherBodySchema = z.object({
   pendingStepCompleted: toolDispatcherStepCompletedSchema.nullable().default(null),
   pendingVisualCaptured: toolDispatcherVisualCapturedSchema.nullable().default(null),
   pendingVisualCaptureFailed: toolDispatcherVisualCaptureFailedSchema.nullable().default(null),
-  pendingPageTextRead: toolDispatcherPageTextReadSchema.nullable().default(null),
   pendingPageChanged: navigationPageChangedResultSchema.nullable().default(null),
+  pendingPageEvent: pageEventSchema.nullable().default(null),
   pendingSessionUpdated: navigationSessionUpdatedResultSchema.nullable().default(null),
-  pendingPageEvent: interactionPageEventSchema.nullable().default(null),
   pendingConfirmationResponse: toolDispatcherConfirmationResponseSchema.nullable().default(null),
   pendingFailed: toolDispatcherFailedSchema.nullable().default(null),
 });

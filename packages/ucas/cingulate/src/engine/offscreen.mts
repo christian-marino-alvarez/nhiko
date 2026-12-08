@@ -23,6 +23,7 @@ import {
   CINGULATE_AIM,
   CINGULATE_COOLDOWN_MS,
   CINGULATE_DEFAULT_TOPIC_BY_EVENT,
+  CINGULATE_EVAL_STALE_MS,
   CINGULATE_EVALUATOR_JSON_SCHEMA,
   CINGULATE_EVALUATOR_SYSTEM_PROMPT,
   CINGULATE_MAX_ITEMS_PER_EVAL,
@@ -69,7 +70,7 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
         signal: SignalType.CONFIGURE,
         type: DataType.CONFIGURE_PAYLOAD,
         schema: cingulateConfigurePayloadSchema,
-        description: 'Configure dedicated local-only Gemini Nano evaluator and confidence gate',
+        description: 'Configure dedicated local-only Gemini Nano evaluator',
         handler: OffscreenCingulateUca.prototype.handleConfigure,
       },
       {
@@ -167,6 +168,7 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
       sessionId: data.sessionId ?? current.sessionId,
       language,
       minConfidence: data.minConfidence ?? current.minConfidence,
+      lastFeedback: null,
       pendingLlmCreateSessionPayload: {
         policy: LlmRoutingPolicy.LOCAL_ONLY,
         systemInstruction: CINGULATE_EVALUATOR_SYSTEM_PROMPT,
@@ -183,7 +185,10 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
       ? this.buildEvaluateDispatchPatch(current, parsed.data)
       : { lastError: this.buildError('evaluate', parsed.error.message) };
     if (patch) {
-      this.updateDisposition(patch);
+      this.updateDisposition({
+        lastFeedback: null,
+        ...patch,
+      });
     }
   }
 
@@ -195,6 +200,7 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
       activeEvalEvent: null,
       pendingEvalPayload: null,
       pendingInferPayload: null,
+      lastFeedback: null,
       pendingCancelPayload: { reason: `${reason}:${Date.now()}` },
     });
   }
@@ -317,26 +323,37 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     return patch;
   }
 
+  private routeIdleEvaluation(
+    current: CingulateBody,
+    payload: CingulateEvaluatePayload,
+    now: number,
+  ): Partial<CingulateBody> | null {
+    let patch: Partial<CingulateBody> | null = null;
+    if (current.llmAvailable) {
+      patch = this.buildNanoInferPatch(current, payload, now);
+    } else {
+      const items = this.buildDeterministicFallbackItems(payload);
+      const feedbackPatch =
+        items.length > 0 ? this.buildFeedbackOutputPatch(current, payload, items, 'deterministic') : null;
+      patch = feedbackPatch ? { lastEvaluateAt: now, ...feedbackPatch } : null;
+    }
+    return patch;
+  }
+
   private routeAllowedEvaluation(
     current: CingulateBody,
     payload: CingulateEvaluatePayload,
     isPriority: boolean,
     now: number,
   ): Partial<CingulateBody> | null {
+    const isStaleEval = Boolean(
+      current.isEvaluating && now - current.lastEvaluateAt >= CINGULATE_EVAL_STALE_MS,
+    );
     let patch: Partial<CingulateBody> | null = null;
-    if (current.isEvaluating) {
+    if (current.isEvaluating && !isStaleEval) {
       patch = isPriority ? { pendingEvalPayload: payload } : null;
-    } else if (current.llmAvailable) {
-      patch = this.buildNanoInferPatch(current, payload, now);
     } else {
-      const items = this.buildDeterministicFallbackItems(payload);
-      patch =
-        items.length > 0
-          ? {
-              lastEvaluateAt: now,
-              ...this.buildFeedbackOutputPatch(current, payload, items, 'deterministic'),
-            }
-          : null;
+      patch = this.routeIdleEvaluation(current, payload, now);
     }
     return patch;
   }
@@ -365,9 +382,10 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
 
   private buildNextPendingEvalPatch(current: CingulateBody): Partial<CingulateBody> {
     const nextPayload = current.pendingEvalPayload;
+    const now = Date.now();
     const patch =
       nextPayload && current.llmAvailable
-        ? this.buildNanoInferPatch(current, nextPayload, Date.now())
+        ? this.buildNanoInferPatch(current, nextPayload, now)
         : { isEvaluating: false, activeEvalEvent: null };
     return patch;
   }
@@ -448,6 +466,22 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     return clean;
   }
 
+  private resolveNormalizedTopic(
+    action: unknown,
+    rawTopic: unknown,
+    event: CingulateEvaluatePayload['event'],
+  ): string | undefined {
+    const topicCheck = memoryDomainSchema.safeParse(rawTopic);
+    let resolved: string | undefined;
+    if (topicCheck.success) {
+      resolved = topicCheck.data;
+    }
+    if (!resolved && action === 'CREATE_MEMORY') {
+      resolved = CINGULATE_DEFAULT_TOPIC_BY_EVENT[event];
+    }
+    return resolved;
+  }
+
   private buildNormalizedNanoCandidate(
     cleaned: Record<string, unknown>,
     event: CingulateEvaluatePayload['event'],
@@ -460,12 +494,7 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     const shouldCoerceCreate =
       rawAction === 'UPDATE_MEMORY' && !hasValidTarget && rawContent.length > 0;
     const action = shouldCoerceCreate ? 'CREATE_MEMORY' : rawAction;
-    const topicCheck = memoryDomainSchema.safeParse(cleaned.topic);
-    const resolvedTopic = topicCheck.success
-      ? cleaned.topic
-      : action === 'CREATE_MEMORY'
-        ? CINGULATE_DEFAULT_TOPIC_BY_EVENT[event]
-        : undefined;
+    const resolvedTopic = this.resolveNormalizedTopic(action, cleaned.topic, event);
     const base = { ...cleaned };
     if (action === 'CREATE_MEMORY') {
       delete base.targetId;

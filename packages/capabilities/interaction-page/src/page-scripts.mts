@@ -1,18 +1,22 @@
-export interface PageObserveEventsScriptArgs {
-  messageType: string;
-  scrollDebounceMs: number;
-  scrollMinDeltaPx: number;
-  clickDebounceMs: number;
-  maxDomElements: number;
-}
-
 export interface PageClickAtScriptArgs {
   x: number;
   y: number;
   label?: string;
-  assistedGuardMs: number;
   snapRadiusPx: number;
-  postActionSnapshotDelayMs: number;
+  actionHash?: string;
+  assistedTtlMs?: number;
+}
+
+export interface PageDragDropScriptArgs {
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  label?: string;
+  steps: number;
+  snapRadiusPx: number;
+  actionHash?: string;
+  assistedTtlMs?: number;
 }
 
 export interface PageFillAtScriptArgs {
@@ -21,9 +25,9 @@ export interface PageFillAtScriptArgs {
   value: string;
   clearFirst: boolean;
   submit: boolean;
-  assistedGuardMs: number;
   snapRadiusPx: number;
-  postActionSnapshotDelayMs: number;
+  actionHash?: string;
+  assistedTtlMs?: number;
 }
 
 export interface PageScrollScriptArgs {
@@ -31,447 +35,26 @@ export interface PageScrollScriptArgs {
   amount: number;
   behavior: ScrollBehavior;
   settleMs: number;
-  assistedGuardMs: number;
   x?: number;
   y?: number;
+  actionHash?: string;
+  assistedTtlMs?: number;
 }
 
 export interface PagePressKeyScriptArgs {
   key: string;
   repeat: number;
-  assistedGuardMs: number;
-  postActionSnapshotDelayMs: number;
-}
-
-export interface PageReadTextScriptArgs {
-  maxChars: number;
-}
-
-export function pageObserveEventsScript(
-  args: PageObserveEventsScriptArgs,
-): Record<string, unknown> {
-  const win = window as unknown as Record<string, unknown>;
-  const alreadyInstalled = Boolean(win.__nhikoPageObserverInstalled);
-  win.__nhikoMaxDomElements = args.maxDomElements;
-
-  if (!alreadyInstalled) {
-    win.__nhikoPageObserverInstalled = true;
-    const messageType = args.messageType;
-    const scrollDebounceMs = args.scrollDebounceMs;
-    const scrollMinDeltaPx = args.scrollMinDeltaPx;
-    const clickDebounceMs = args.clickDebounceMs;
-    const interactiveQuery =
-      'button,a[href],input,select,textarea,label,[role="button"],[role="link"],[role="checkbox"],[role="radio"],[role="combobox"],[role="listbox"],[role="option"],[role="menuitem"],[role="tab"],[role="switch"],[aria-haspopup],[aria-expanded]';
-    const priorityContainerQuery =
-      '[role="dialog"],[aria-modal="true"],dialog[open],[role="listbox"],[role="menu"]';
-    let lastCommittedScrollY = Math.round(window.scrollY || 0);
-    let scrollTimer: ReturnType<typeof setTimeout> | null = null;
-    let clickTimer: ReturnType<typeof setTimeout> | null = null;
-    let assistedSnapshotTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const isElementVisible = (el: HTMLElement, vw: number, vh: number): DOMRect | null => {
-      const style = window.getComputedStyle(el);
-      const isHidden =
-        style.display === 'none' ||
-        style.visibility === 'hidden' ||
-        style.opacity === '0' ||
-        el.getAttribute('aria-hidden') === 'true' ||
-        (el as HTMLInputElement).disabled === true ||
-        (el as HTMLInputElement).type === 'hidden';
-      const rect = isHidden ? null : el.getBoundingClientRect();
-      const inBounds = Boolean(
-        rect &&
-          rect.width >= 6 &&
-          rect.height >= 6 &&
-          rect.bottom > 0 &&
-          rect.top < vh &&
-          rect.right > 0 &&
-          rect.left < vw,
-      );
-      return inBounds ? rect : null;
-    };
-
-    const resolveKind = (el: HTMLElement): string => {
-      const tag = el.tagName.toLowerCase();
-      const role = (el.getAttribute('role') || '').toLowerCase();
-      const inputType = (el.getAttribute('type') || '').toLowerCase();
-      let kind = 'other';
-      if (role === 'checkbox' || inputType === 'checkbox') {
-        kind = 'checkbox';
-      } else if (role === 'radio' || inputType === 'radio') {
-        kind = 'radio';
-      } else if (tag === 'select' || role === 'combobox') {
-        kind = 'select';
-      } else if (tag === 'input' || tag === 'textarea' || role === 'textbox' || role === 'searchbox') {
-        kind = 'input';
-      } else if (tag === 'button' || role === 'button' || role === 'switch') {
-        kind = 'button';
-      } else if (tag === 'a' || role === 'link') {
-        kind = 'link';
-      } else if (role === 'tab') {
-        kind = 'tab';
-      } else if (role === 'option' || role === 'menuitem') {
-        kind = 'option';
-      }
-      return kind;
-    };
-
-    const resolveSelectLabelAndValue = (
-      selectEl: HTMLSelectElement,
-    ): { label: string; value?: string } => {
-      const selectedOption =
-        selectEl.selectedIndex >= 0 ? selectEl.options[selectEl.selectedIndex] : undefined;
-      const selectedText = (selectedOption?.textContent || '').trim().slice(0, 40);
-      const aria = (selectEl.getAttribute('aria-label') || '').trim();
-      const titleAttr = (selectEl.getAttribute('title') || '').trim();
-      const nameAttr = (selectEl.getAttribute('name') || '').trim();
-      const rawLabel = aria || titleAttr || selectedText || nameAttr;
-      return {
-        label: rawLabel.replace(/\s+/g, ' ').trim().slice(0, 60),
-        ...(selectedText ? { value: selectedText } : {}),
-      };
-    };
-
-    const resolveControlLabel = (el: HTMLElement, tag: string): string => {
-      let raw = '';
-      if (tag === 'select') {
-        raw = resolveSelectLabelAndValue(el as HTMLSelectElement).label;
-      } else {
-        const aria = (el.getAttribute('aria-label') || '').trim();
-        const placeholder = (el.getAttribute('placeholder') || '').trim();
-        const titleAttr = (el.getAttribute('title') || '').trim();
-        const inner = (el.innerText || el.textContent || '').trim();
-        const nameAttr = (el.getAttribute('name') || '').trim();
-        raw = aria || inner || placeholder || titleAttr || nameAttr;
-      }
-      return raw.replace(/\s+/g, ' ').trim().slice(0, 60);
-    };
-
-    const resolveControlValue = (el: HTMLElement, tag: string): string | undefined => {
-      const inputType = (el.getAttribute('type') || '').toLowerCase();
-      const autoComplete = (el.getAttribute('autocomplete') || '').toLowerCase();
-      const isSensitive =
-        inputType === 'password' ||
-        inputType === 'hidden' ||
-        autoComplete.includes('password') ||
-        autoComplete.startsWith('cc-');
-      let value: string | undefined;
-      if (!isSensitive && tag === 'select') {
-        value = resolveSelectLabelAndValue(el as HTMLSelectElement).value;
-      } else if (!isSensitive && (tag === 'input' || tag === 'textarea')) {
-        const raw = ((el as HTMLInputElement).value || '').trim().slice(0, 40);
-        if (raw && inputType !== 'checkbox' && inputType !== 'radio') {
-          value = raw;
-        }
-      }
-      return value;
-    };
-
-    const resolveControlChecked = (el: HTMLElement, kind: string): boolean | undefined => {
-      let checked: boolean | undefined;
-      const ariaChecked = el.getAttribute('aria-checked');
-      const ariaPressed = el.getAttribute('aria-pressed');
-      if (kind === 'checkbox' || kind === 'radio') {
-        checked =
-          ariaChecked === 'true' ||
-          ariaChecked === 'false'
-            ? ariaChecked === 'true'
-            : Boolean((el as HTMLInputElement).checked);
-      } else if (ariaChecked === 'true' || ariaChecked === 'false') {
-        checked = ariaChecked === 'true';
-      } else if (ariaPressed === 'true' || ariaPressed === 'false') {
-        checked = ariaPressed === 'true';
-      }
-      return checked;
-    };
-
-    const isOverlappingPoint = (
-      existing: Array<{ px: number; py: number }>,
-      px: number,
-      py: number,
-    ): boolean => {
-      let overlapped = false;
-      for (const item of existing) {
-        const dx = Math.abs(item.px - px);
-        const dy = Math.abs(item.py - py);
-        if (dx <= 10 && dy <= 10) {
-          overlapped = true;
-          break;
-        }
-      }
-      return overlapped;
-    };
-
-    const buildDomElementEntry = (
-      el: HTMLElement,
-      vw: number,
-      vh: number,
-    ): {
-      priority: number;
-      entry: {
-        label: string;
-        kind: string;
-        x: number;
-        y: number;
-        px: number;
-        py: number;
-        checked?: boolean;
-        value?: string;
-        source: 'dom';
-      };
-    } | null => {
-      const rect = vw > 0 && vh > 0 ? isElementVisible(el, vw, vh) : null;
-      let built: {
-        priority: number;
-        entry: {
-          label: string;
-          kind: string;
-          x: number;
-          y: number;
-          px: number;
-          py: number;
-          checked?: boolean;
-          value?: string;
-          source: 'dom';
-        };
-      } | null = null;
-      if (rect) {
-        const tag = el.tagName.toLowerCase();
-        const kind = resolveKind(el);
-        const label = resolveControlLabel(el, tag);
-        if (label) {
-          const cx = Math.max(0, Math.min(vw - 1, Math.round(rect.left + rect.width / 2)));
-          const cy = Math.max(0, Math.min(vh - 1, Math.round(rect.top + rect.height / 2)));
-          const x = Math.max(0, Math.min(1000, Math.round((cx / vw) * 1000)));
-          const y = Math.max(0, Math.min(1000, Math.round((cy / vh) * 1000)));
-          const checked = resolveControlChecked(el, kind);
-          const value = resolveControlValue(el, tag);
-          const inOverlay = Boolean(el.closest(priorityContainerQuery));
-          const isControl =
-            kind !== 'link' ||
-            el.hasAttribute('aria-haspopup') ||
-            el.hasAttribute('aria-expanded');
-          const priority = inOverlay ? 0 : isControl ? 1 : 2;
-          built = {
-            priority,
-            entry: {
-              label,
-              kind,
-              x,
-              y,
-              px: cx,
-              py: cy,
-              ...(checked !== undefined ? { checked } : {}),
-              ...(value !== undefined ? { value } : {}),
-              source: 'dom',
-            },
-          };
-        }
-      }
-      return built;
-    };
-
-    const collectInteractiveElements = (
-      maxElements: number,
-    ): Array<Record<string, unknown>> => {
-      const vw = Math.round(window.innerWidth || 0);
-      const vh = Math.round(window.innerHeight || 0);
-      const nodes = Array.from(document.querySelectorAll(interactiveQuery));
-      const candidates: Array<{
-        priority: number;
-        entry: {
-          label: string;
-          kind: string;
-          x: number;
-          y: number;
-          px: number;
-          py: number;
-          checked?: boolean;
-          value?: string;
-          source: 'dom';
-        };
-      }> = [];
-      for (const node of nodes) {
-        const built = buildDomElementEntry(node as HTMLElement, vw, vh);
-        if (built) {
-          candidates.push(built);
-        }
-      }
-      candidates.sort((a, b) => {
-        const prioDiff = a.priority - b.priority;
-        const yDiff = a.entry.y - b.entry.y;
-        const xDiff = a.entry.x - b.entry.x;
-        return prioDiff !== 0 ? prioDiff : yDiff !== 0 ? yDiff : xDiff;
-      });
-      const collected: Array<{
-        label: string;
-        kind: string;
-        x: number;
-        y: number;
-        px: number;
-        py: number;
-        checked?: boolean;
-        value?: string;
-        source: 'dom';
-      }> = [];
-      for (const item of candidates) {
-        if (collected.length >= maxElements) {
-          break;
-        }
-        if (!isOverlappingPoint(collected, item.entry.px, item.entry.py)) {
-          collected.push(item.entry);
-        }
-      }
-      return collected;
-    };
-
-    const emitPageEvent = (
-      kind: 'load' | 'scroll' | 'click' | 'error',
-      extra?: { direction?: 'up' | 'down'; message?: string; sourceOverride?: 'user' | 'assisted' },
-    ): void => {
-      const runtime = (
-        globalThis as unknown as {
-          chrome?: { runtime?: { sendMessage?: (message: unknown) => Promise<unknown> } };
-        }
-      ).chrome?.runtime;
-      const guardedUntil =
-        typeof win.__nhikoAssistedActionUntil === 'number' ? win.__nhikoAssistedActionUntil : 0;
-      const resolvedSource =
-        extra?.sourceOverride ?? (Date.now() < guardedUntil ? 'assisted' : 'user');
-      const maxScrollX = Math.max(
-        0,
-        Math.round((document.documentElement?.scrollWidth || 0) - window.innerWidth),
-      );
-      const maxScrollY = Math.max(
-        0,
-        Math.round((document.documentElement?.scrollHeight || 0) - window.innerHeight),
-      );
-      const maxElements =
-        typeof win.__nhikoMaxDomElements === 'number' ? win.__nhikoMaxDomElements : 50;
-      const elements = collectInteractiveElements(maxElements);
-      const payload = {
-        kind,
-        url: window.location.href,
-        title: document.title || '',
-        viewport: {
-          width: Math.round(window.innerWidth || 0),
-          height: Math.round(window.innerHeight || 0),
-        },
-        scrollX: Math.round(window.scrollX || 0),
-        scrollY: Math.round(window.scrollY || 0),
-        maxScrollX,
-        maxScrollY,
-        elements,
-        ...(extra?.direction ? { direction: extra.direction } : {}),
-        ...(extra?.message ? { message: extra.message } : {}),
-        source: resolvedSource,
-        timestamp: Date.now(),
-      };
-      void runtime?.sendMessage?.({ type: messageType, payload })?.catch(() => undefined);
-    };
-
-    win.__nhikoScheduleSnapshot = (
-      kind: 'scroll' | 'click',
-      sourceOverride: 'assisted' | 'user',
-      delayMs: number,
-    ): void => {
-      if (clickTimer !== null) {
-        clearTimeout(clickTimer);
-        clickTimer = null;
-      }
-      if (assistedSnapshotTimer !== null) {
-        clearTimeout(assistedSnapshotTimer);
-        assistedSnapshotTimer = null;
-      }
-      if (delayMs <= 0) {
-        emitPageEvent(kind, { sourceOverride });
-      } else {
-        assistedSnapshotTimer = setTimeout(() => {
-          assistedSnapshotTimer = null;
-          emitPageEvent(kind, { sourceOverride });
-        }, delayMs);
-      }
-    };
-
-    const handleScrollTick = (): void => {
-      scrollTimer = null;
-      const currentY = Math.round(window.scrollY || 0);
-      const deltaY = currentY - lastCommittedScrollY;
-      if (Math.abs(deltaY) >= scrollMinDeltaPx) {
-        lastCommittedScrollY = currentY;
-        const direction = deltaY >= 0 ? 'down' : 'up';
-        emitPageEvent('scroll', { direction });
-      }
-    };
-
-    window.addEventListener(
-      'scroll',
-      () => {
-        if (scrollTimer !== null) {
-          clearTimeout(scrollTimer);
-        }
-        scrollTimer = setTimeout(handleScrollTick, scrollDebounceMs);
-      },
-      { passive: true },
-    );
-
-    document.addEventListener(
-      'click',
-      () => {
-        if (clickTimer !== null) {
-          clearTimeout(clickTimer);
-        }
-        clickTimer = setTimeout(() => {
-          clickTimer = null;
-          emitPageEvent('click');
-        }, clickDebounceMs);
-      },
-      { capture: true, passive: true },
-    );
-
-    window.addEventListener('load', () => {
-      emitPageEvent('load');
-    });
-
-    window.addEventListener('pageshow', (event: PageTransitionEvent) => {
-      if (event.persisted) {
-        emitPageEvent('load');
-      }
-    });
-
-    window.addEventListener('error', (event: ErrorEvent) => {
-      const message = typeof event.message === 'string' ? event.message.slice(0, 180) : 'Page error';
-      emitPageEvent('error', { message });
-    });
-
-    emitPageEvent('load');
-  }
-
-  return {
-    observing: true,
-    alreadyInstalled,
-    url: window.location.href,
-    title: document.title || '',
-    viewport: {
-      width: Math.round(window.innerWidth || 0),
-      height: Math.round(window.innerHeight || 0),
-    },
-    scrollX: Math.round(window.scrollX || 0),
-    scrollY: Math.round(window.scrollY || 0),
-    maxScrollX: Math.max(
-      0,
-      Math.round((document.documentElement?.scrollWidth || 0) - window.innerWidth),
-    ),
-    maxScrollY: Math.max(
-      0,
-      Math.round((document.documentElement?.scrollHeight || 0) - window.innerHeight),
-    ),
-    timestamp: Date.now(),
-  };
+  actionHash?: string;
+  assistedTtlMs?: number;
 }
 
 export function pageClickAtScript(args: PageClickAtScriptArgs): Record<string, unknown> {
-  const win = window as unknown as Record<string, unknown>;
+  if (args.actionHash) {
+    (window as unknown as Record<string, unknown>).__nhikoActiveAction = {
+      actionHash: args.actionHash,
+      expiresAt: Date.now() + (args.assistedTtlMs ?? 1500),
+    };
+  }
   const clampedX = Math.max(0, Math.min(1000, args.x));
   const clampedY = Math.max(0, Math.min(1000, args.y));
   const px = Math.round((clampedX / 1000) * window.innerWidth);
@@ -589,15 +172,10 @@ export function pageClickAtScript(args: PageClickAtScriptArgs): Record<string, u
   let text = '';
 
   if (resolved) {
-    win.__nhikoAssistedActionUntil = Date.now() + args.assistedGuardMs;
     tag = resolved.tagName.toLowerCase();
     text = readElementLabel(resolved).slice(0, 120);
     dispatchPointerAndClick(resolved);
     clicked = true;
-    const schedule = win.__nhikoScheduleSnapshot as
-      | ((kind: 'scroll' | 'click', source: 'assisted' | 'user', delayMs: number) => void)
-      | undefined;
-    schedule?.('click', 'assisted', args.postActionSnapshotDelayMs);
   }
 
   return {
@@ -615,8 +193,140 @@ export function pageClickAtScript(args: PageClickAtScriptArgs): Record<string, u
   };
 }
 
+export function pageDragDropScript(args: PageDragDropScriptArgs): Record<string, unknown> {
+  if (args.actionHash) {
+    (window as unknown as Record<string, unknown>).__nhikoActiveAction = {
+      actionHash: args.actionHash,
+      expiresAt: Date.now() + (args.assistedTtlMs ?? 1500),
+    };
+  }
+  const clampedFromX = Math.max(0, Math.min(1000, args.fromX));
+  const clampedFromY = Math.max(0, Math.min(1000, args.fromY));
+  const clampedToX = Math.max(0, Math.min(1000, args.toX));
+  const clampedToY = Math.max(0, Math.min(1000, args.toY));
+  const startPx = Math.round((clampedFromX / 1000) * window.innerWidth);
+  const startPy = Math.round((clampedFromY / 1000) * window.innerHeight);
+  const endPx = Math.round((clampedToX / 1000) * window.innerWidth);
+  const endPy = Math.round((clampedToY / 1000) * window.innerHeight);
+
+  const deepElementFromPoint = (x: number, y: number): Element | null => {
+    let hit: Element | null = document.elementFromPoint(x, y);
+    for (let depth = 0; depth < 8 && hit?.shadowRoot; depth += 1) {
+      const inner = hit.shadowRoot.elementFromPoint(x, y);
+      if (inner && inner !== hit) {
+        hit = inner;
+      }
+    }
+    return hit;
+  };
+
+  const draggableSelector =
+    '[draggable="true"],[role="slider"],[role="option"],[role="listitem"],a,button,input,div,span';
+  const startHit = deepElementFromPoint(startPx, startPy);
+  const endHit = deepElementFromPoint(endPx, endPy);
+  const sourceEl = (startHit?.closest('[draggable="true"],[role="slider"]') ??
+    startHit?.closest(draggableSelector) ??
+    startHit) as HTMLElement | null;
+  const targetEl = (endHit ?? document.body) as HTMLElement | null;
+
+  const dispatchDragSequence = (
+    sourceEl: HTMLElement,
+    targetEl: HTMLElement,
+    totalSteps: number,
+  ): void => {
+    const dataTransfer = typeof DataTransfer === 'function' ? new DataTransfer() : undefined;
+    const startInit: MouseEventInit = {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      clientX: startPx,
+      clientY: startPy,
+      button: 0,
+      buttons: 1,
+    };
+    if (typeof PointerEvent === 'function') {
+      sourceEl.dispatchEvent(new PointerEvent('pointerdown', { ...startInit, pointerId: 1, isPrimary: true }));
+    }
+    sourceEl.dispatchEvent(new MouseEvent('mousedown', startInit));
+    if (typeof DragEvent === 'function') {
+      sourceEl.dispatchEvent(new DragEvent('dragstart', { ...startInit, dataTransfer }));
+    }
+    for (let step = 1; step <= totalSteps; step += 1) {
+      const ratio = step / totalSteps;
+      const moveX = Math.round(startPx + (endPx - startPx) * ratio);
+      const moveY = Math.round(startPy + (endPy - startPy) * ratio);
+      const moveInit: MouseEventInit = {
+        bubbles: true,
+        cancelable: true,
+        view: window,
+        clientX: moveX,
+        clientY: moveY,
+        button: 0,
+        buttons: 1,
+      };
+      if (typeof PointerEvent === 'function') {
+        targetEl.dispatchEvent(new PointerEvent('pointermove', { ...moveInit, pointerId: 1, isPrimary: true }));
+      }
+      targetEl.dispatchEvent(new MouseEvent('mousemove', moveInit));
+      if (typeof DragEvent === 'function') {
+        sourceEl.dispatchEvent(new DragEvent('drag', { ...moveInit, dataTransfer }));
+      }
+    }
+    const endInit: MouseEventInit = {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      clientX: endPx,
+      clientY: endPy,
+      button: 0,
+      buttons: 0,
+    };
+    if (typeof DragEvent === 'function') {
+      targetEl.dispatchEvent(new DragEvent('dragenter', { ...endInit, dataTransfer }));
+      targetEl.dispatchEvent(new DragEvent('dragover', { ...endInit, dataTransfer }));
+      targetEl.dispatchEvent(new DragEvent('drop', { ...endInit, dataTransfer }));
+      sourceEl.dispatchEvent(new DragEvent('dragend', { ...endInit, dataTransfer }));
+    }
+    if (typeof PointerEvent === 'function') {
+      targetEl.dispatchEvent(new PointerEvent('pointerup', { ...endInit, pointerId: 1, isPrimary: true }));
+    }
+    targetEl.dispatchEvent(new MouseEvent('mouseup', endInit));
+  };
+
+  let dragged = false;
+  let fromTag = '';
+  let toTag = '';
+
+  if (sourceEl && targetEl) {
+    fromTag = sourceEl.tagName.toLowerCase();
+    toTag = targetEl.tagName.toLowerCase();
+    const totalSteps = Math.max(2, Math.min(20, Math.round(args.steps || 6)));
+    dispatchDragSequence(sourceEl, targetEl, totalSteps);
+    dragged = true;
+  }
+
+  return {
+    dragged,
+    fromTag,
+    toTag,
+    ...(args.label ? { label: args.label } : {}),
+    fromX: clampedFromX,
+    fromY: clampedFromY,
+    toX: clampedToX,
+    toY: clampedToY,
+    url: window.location.href,
+    title: document.title || '',
+    timestamp: Date.now(),
+  };
+}
+
 export function pageFillAtScript(args: PageFillAtScriptArgs): Record<string, unknown> {
-  const win = window as unknown as Record<string, unknown>;
+  if (args.actionHash) {
+    (window as unknown as Record<string, unknown>).__nhikoActiveAction = {
+      actionHash: args.actionHash,
+      expiresAt: Date.now() + (args.assistedTtlMs ?? 1500),
+    };
+  }
   const clampedX = Math.max(0, Math.min(1000, args.x));
   const clampedY = Math.max(0, Math.min(1000, args.y));
   const px = Math.round((clampedX / 1000) * window.innerWidth);
@@ -714,6 +424,41 @@ export function pageFillAtScript(args: PageFillAtScriptArgs): Record<string, unk
     autoComplete === 'current-password' ||
     autoComplete === 'new-password';
 
+  const submitFieldForm = (targetEl: HTMLElement): void => {
+    const form = targetEl.closest('form');
+    if (form) {
+      form.requestSubmit();
+    } else {
+      targetEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    }
+  };
+
+  const fillFieldTarget = (
+    targetEl: HTMLElement,
+    resolvedTag: string,
+  ): { ok: boolean; selectedText: string; reason: string; submitted: boolean } => {
+    let ok = false;
+    let selectedLabel = '';
+    let errorReason = '';
+    let didSubmit = false;
+
+    targetEl.focus?.({ preventScroll: true });
+    if (resolvedTag === 'select') {
+      const selectOutcome = applySelectOption(targetEl as HTMLSelectElement, args.value);
+      ok = selectOutcome.ok;
+      selectedLabel = selectOutcome.selectedText ?? '';
+      errorReason = selectOutcome.ok ? '' : 'Matching option not found in select element.';
+    } else {
+      applyTextValue(targetEl, resolvedTag, args.value, args.clearFirst);
+      ok = true;
+    }
+    if (ok && args.submit) {
+      submitFieldForm(targetEl);
+      didSubmit = true;
+    }
+    return { ok, selectedText: selectedLabel, reason: errorReason, submitted: didSubmit };
+  };
+
   let filled = false;
   let blocked = false;
   let reason = '';
@@ -725,35 +470,12 @@ export function pageFillAtScript(args: PageFillAtScriptArgs): Record<string, unk
     blocked = true;
     reason = 'Blocked sensitive password or payment field.';
   } else if (resolved) {
-    win.__nhikoAssistedActionUntil = Date.now() + args.assistedGuardMs;
     tag = resolved.tagName.toLowerCase();
-    resolved.focus?.({ preventScroll: true });
-    if (tag === 'select') {
-      const selectOutcome = applySelectOption(resolved as HTMLSelectElement, args.value);
-      filled = selectOutcome.ok;
-      selectedText = selectOutcome.selectedText ?? '';
-      if (!selectOutcome.ok) {
-        reason = 'Matching option not found in select element.';
-      }
-    } else {
-      applyTextValue(resolved, tag, args.value, args.clearFirst);
-      filled = true;
-    }
-    if (filled && args.submit) {
-      const form = resolved.closest('form');
-      if (form) {
-        form.requestSubmit();
-      } else {
-        resolved.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-      }
-      submitted = true;
-    }
-    if (filled) {
-      const schedule = win.__nhikoScheduleSnapshot as
-        | ((kind: 'scroll' | 'click', source: 'assisted' | 'user', delayMs: number) => void)
-        | undefined;
-      schedule?.('click', 'assisted', args.postActionSnapshotDelayMs);
-    }
+    const outcome = fillFieldTarget(resolved, tag);
+    filled = outcome.ok;
+    selectedText = outcome.selectedText;
+    reason = outcome.reason;
+    submitted = outcome.submitted;
   }
 
   return {
@@ -773,9 +495,12 @@ export function pageFillAtScript(args: PageFillAtScriptArgs): Record<string, unk
 }
 
 export async function pageScrollScript(args: PageScrollScriptArgs): Promise<Record<string, unknown>> {
-  const win = window as unknown as Record<string, unknown>;
-  win.__nhikoAssistedActionUntil = Date.now() + args.assistedGuardMs;
-
+  if (args.actionHash) {
+    (window as unknown as Record<string, unknown>).__nhikoActiveAction = {
+      actionHash: args.actionHash,
+      expiresAt: Date.now() + (args.assistedTtlMs ?? 1500),
+    };
+  }
   const isScrollableContainer = (el: Element | null): el is HTMLElement => {
     const isRoot = !el || el === document.body || el === document.documentElement;
     const style = !isRoot ? window.getComputedStyle(el) : null;
@@ -870,10 +595,6 @@ export async function pageScrollScript(args: PageScrollScriptArgs): Promise<Reco
     : Math.max(0, Math.round((document.documentElement?.scrollWidth || 0) - window.innerWidth));
   const scrollX = Math.round(targetContainer ? targetContainer.scrollLeft : window.scrollX || 0);
   const scrollY = Math.round(targetContainer ? targetContainer.scrollTop : window.scrollY || 0);
-  const schedule = win.__nhikoScheduleSnapshot as
-    | ((kind: 'scroll' | 'click', source: 'assisted' | 'user', delayMs: number) => void)
-    | undefined;
-  schedule?.('scroll', 'assisted', 0);
 
   return {
     scrolled: true,
@@ -894,8 +615,12 @@ export async function pageScrollScript(args: PageScrollScriptArgs): Promise<Reco
 }
 
 export function pagePressKeyScript(args: PagePressKeyScriptArgs): Record<string, unknown> {
-  const win = window as unknown as Record<string, unknown>;
-  win.__nhikoAssistedActionUntil = Date.now() + args.assistedGuardMs;
+  if (args.actionHash) {
+    (window as unknown as Record<string, unknown>).__nhikoActiveAction = {
+      actionHash: args.actionHash,
+      expiresAt: Date.now() + (args.assistedTtlMs ?? 1500),
+    };
+  }
   const target = (document.activeElement as HTMLElement | null) ?? document.body;
   for (let i = 0; i < args.repeat; i += 1) {
     const down = new KeyboardEvent('keydown', { key: args.key, bubbles: true, cancelable: true });
@@ -903,35 +628,11 @@ export function pagePressKeyScript(args: PagePressKeyScriptArgs): Record<string,
     target.dispatchEvent(down);
     target.dispatchEvent(up);
   }
-  const schedule = win.__nhikoScheduleSnapshot as
-    | ((kind: 'scroll' | 'click', source: 'assisted' | 'user', delayMs: number) => void)
-    | undefined;
-  schedule?.('click', 'assisted', args.postActionSnapshotDelayMs);
 
   return {
     pressed: true,
     key: args.key,
     repeat: args.repeat,
-    url: window.location.href,
-    title: document.title || '',
-    timestamp: Date.now(),
-  };
-}
-
-export function pageReadTextScript(args: PageReadTextScriptArgs): Record<string, unknown> {
-  const maxChars = Math.max(500, args.maxChars || 8000);
-  const rootCandidate = document.querySelector('main, [role="main"], article') as HTMLElement | null;
-  const candidateText = rootCandidate ? (rootCandidate.innerText || '').trim() : '';
-  const bodyEl = document.body as HTMLElement | null;
-  const rawText = candidateText.length >= 200 ? candidateText : (bodyEl?.innerText || '').trim();
-  const normalized = rawText.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
-  const truncated = normalized.length > maxChars;
-  const text = truncated ? normalized.slice(0, maxChars) : normalized;
-  return {
-    read: text.length > 0,
-    text,
-    charCount: text.length,
-    truncated,
     url: window.location.href,
     title: document.title || '',
     timestamp: Date.now(),

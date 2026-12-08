@@ -9,11 +9,9 @@ export const NAVIGATION_SESSION_STORAGE_KEY = 'nhiko:navigation:session';
 
 export const NAVIGATION_MAX_HISTORY_ENTRIES = 50;
 
-export const NAVIGATION_MAX_VIEWPORT_ELEMENTS = 64;
+export const NAVIGATION_MAX_OPEN_TABS = 20;
 
 export const NAVIGATION_DEDUPE_IN_PLAN_TOOLS = ['navigate'] as const;
-
-export const NAVIGATION_ASSISTED_LOAD_TOOLS = ['search'] as const;
 
 export const SignalType = {
   EXECUTE: 'navigation.execute',
@@ -36,6 +34,7 @@ export const SignalType = {
   GET_SESSION: 'navigation.get-session',
   SET_SESSION: 'navigation.set-session',
   DELETE_SESSION: 'navigation.delete-session',
+  SYNC_BROWSER_STATE: 'navigation.sync-browser-state',
 
   COMPLETED: 'navigation.completed',
   PAGE_CHANGED: 'navigation.page-changed',
@@ -66,6 +65,7 @@ export const DataType = {
   GET_SESSION_PAYLOAD: 'navigation.get-session.payload',
   SET_SESSION_PAYLOAD: 'navigation.set-session.payload',
   DELETE_SESSION_PAYLOAD: 'navigation.delete-session.payload',
+  SYNC_BROWSER_STATE_PAYLOAD: 'navigation.sync-browser-state.payload',
 
   COMPLETED_RESULT: 'navigation.completed.result',
   PAGE_CHANGED_RESULT: 'navigation.page-changed.result',
@@ -97,7 +97,6 @@ export const NAVIGATION_STORAGE_EVENTS = {
   RESULT: 'navigation.result',
   EVENT: 'navigation.event',
   TOOLS: 'navigation.tools',
-  PAGE_EVENT: 'interaction.page.event',
 } as const;
 
 export const NAVIGATION_TOOL_NAMES = [
@@ -156,7 +155,8 @@ export const NAVIGATION_TOOL_DESCRIPTIONS = {
   focus_window: 'Focus and bring a browser window to the front by windowId.',
   get_windows: 'List open normal browser windows with optional populated tabs.',
   get_current_window: 'Get the current normal browser window and its metadata.',
-  get_session: 'Read persisted NavigationSession (currentWindowId, currentTabId, currentUrl, currentTitle, history).',
+  get_session:
+    'Read persisted NavigationSession (currentWindowId, currentTabId, currentUrl, currentTitle, openTabs, history).',
   set_session: 'Update or append a visit entry to persisted NavigationSession in Storage.',
   delete_session: 'Reset and clear persisted NavigationSession in Storage.',
 } as const;

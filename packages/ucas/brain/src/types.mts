@@ -1,10 +1,10 @@
 import type { z } from 'zod';
 import type {
   brainActionSchema,
-  brainAnalysisResponseSchema,
-  brainAssistedFilterContinuationSchema,
+  brainActiveGoalSchema,
   brainBodySchema,
   brainCancelPayloadSchema,
+  brainCancelledResultSchema,
   brainCompletedResultSchema,
   brainDialogEntrySchema,
   brainFailedResultSchema,
@@ -16,6 +16,9 @@ import type {
   brainStepResultSummarySchema,
   brainSyncUpdatedResultSchema,
   brainTurnPayloadSchema,
+  brainVisualContextSchema,
+  brainVisualElementSchema,
+  brainVisualEventResponseSchema,
 } from './schema.mjs';
 
 export type BrainDialogEntry = z.infer<typeof brainDialogEntrySchema>;
@@ -26,11 +29,14 @@ export type BrainSyncUpdatedResult = z.infer<typeof brainSyncUpdatedResultSchema
 export type BrainGetSessionPayload = z.infer<typeof brainGetSessionPayloadSchema>;
 export type BrainMemorySyncedPayload = z.infer<typeof brainMemorySyncedPayloadSchema>;
 export type BrainAction = z.infer<typeof brainActionSchema>;
+export type BrainActiveGoal = z.infer<typeof brainActiveGoalSchema>;
+export type BrainCancelledResult = z.infer<typeof brainCancelledResultSchema>;
 export type BrainPlannedActionsResponse = z.infer<typeof brainPlannedActionsResponseSchema>;
 export type BrainCompletedResult = z.infer<typeof brainCompletedResultSchema>;
 export type BrainFailedResult = z.infer<typeof brainFailedResultSchema>;
-export type BrainAnalysisResponse = z.infer<typeof brainAnalysisResponseSchema>;
-export type BrainAssistedFilterContinuation = z.infer<typeof brainAssistedFilterContinuationSchema>;
 export type BrainStepResultSummary = z.infer<typeof brainStepResultSummarySchema>;
 export type BrainSignalCommand = z.infer<typeof brainSignalCommandSchema>;
+export type BrainVisualElement = z.infer<typeof brainVisualElementSchema>;
+export type BrainVisualEventResponse = z.infer<typeof brainVisualEventResponseSchema>;
+export type BrainVisualContext = z.infer<typeof brainVisualContextSchema>;
 export type BrainBody = z.infer<typeof brainBodySchema>;

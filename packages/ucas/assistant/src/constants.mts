@@ -1,6 +1,6 @@
 export const __ID__: string = 'assistant';
 export const AIM: string =
-  'Zero-LLM Offscreen voice orchestrator coordinating Hearing, Voice, Communication (PiP/Engine), OffscreenPrefrontalUca (Sistema 1), and OffscreenBrainUca (Sistema 2)';
+  'Zero-LLM Offscreen voice orchestrator coordinating Hearing, Voice, Communication (PiP/Engine), OffscreenPrefrontalUca (System 1), and OffscreenBrainUca (System 2)';
 
 export const AssistantStatus = {
   DOWNLOADING: 'downloading',

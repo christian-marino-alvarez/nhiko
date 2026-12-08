@@ -1,6 +1,7 @@
 import {
   Uca,
   onDispositionChanged,
+  onDispositionPresent,
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
@@ -40,6 +41,7 @@ import {
   DEFAULT_MAX_ALTERNATIVES,
 } from './constants.mjs';
 import {
+  hearingPreparePayloadSchema,
   hearingStartPayloadSchema,
   hearingStopPayloadSchema,
   hearingAbortPayloadSchema,
@@ -74,11 +76,13 @@ export class HearingUca extends Uca<HearingBody> {
       body: {} as HearingBody,
     },
     reactTo: [
+      SignalType.PREPARE,
       SignalType.START,
       SignalType.STOP,
       SignalType.ABORT,
       SignalType.FEED_STREAM,
       SignalType.FEED_SPOKEN,
+      SileroVadSignalType.READY,
       SileroVadSignalType.STARTED,
       SileroVadSignalType.STOPPED,
       SileroVadSignalType.MODE_CHANGED,
@@ -94,6 +98,13 @@ export class HearingUca extends Uca<HearingBody> {
       SemanticTurnSignalType.WATCHDOG_RESUME,
     ],
     inputs: [
+      {
+        signal: SignalType.PREPARE,
+        type: DataType.PREPARE_PAYLOAD,
+        schema: hearingPreparePayloadSchema,
+        description: 'Prewarm SileroVad ONNX worker before listening starts',
+        handler: HearingUca.prototype.handlePrepare,
+      },
       {
         signal: SignalType.START,
         type: DataType.START_PAYLOAD,
@@ -128,6 +139,12 @@ export class HearingUca extends Uca<HearingBody> {
         schema: hearingFeedSpokenPayloadSchema,
         description: 'Update assistant speaking status for Half-Duplex gate and echo filter',
         handler: HearingUca.prototype.handleFeedSpoken,
+      },
+      {
+        signal: SileroVadSignalType.READY,
+        type: SileroVadDataType.READY_RESULT,
+        description: 'Track SileroVad ONNX worker prewarm readiness',
+        handler: HearingUca.prototype.handleVadReady,
       },
       {
         signal: SileroVadSignalType.STARTED,
@@ -234,6 +251,11 @@ export class HearingUca extends Uca<HearingBody> {
         description: 'Hearing orchestration error notification',
       },
       {
+        signal: SileroVadSignalType.PREPARE,
+        type: SileroVadDataType.PREPARE_PAYLOAD,
+        description: 'Prewarm SileroVad ONNX worker before listening starts',
+      },
+      {
         signal: SileroVadSignalType.START,
         type: SileroVadDataType.START_PAYLOAD,
         description: 'Start neural acoustic capture in SileroVad',
@@ -330,6 +352,21 @@ export class HearingUca extends Uca<HearingBody> {
     super(id);
   }
 
+  public handlePrepare(_signal: Signal): void {
+    if (!this.body?.vadPrepared && !this.body?.vadActive && !this.body?.pendingVadPrepare) {
+      this.updateDisposition({
+        pendingVadPrepare: { timestamp: Date.now() },
+      });
+    }
+  }
+
+  public handleVadReady(_signal: Signal): void {
+    this.updateDisposition({
+      vadPrepared: true,
+      pendingVadPrepare: null,
+    });
+  }
+
   public handleStart(signal: Signal): void {
     const payload = this.extractPayload<HearingStartPayload>(signal.value);
     const requestedLang = payload?.lang ?? DEFAULT_LANGUAGE;
@@ -351,6 +388,7 @@ export class HearingUca extends Uca<HearingBody> {
       requestedDeviceId,
       isListening: true,
       pendingStart: true,
+      pendingVadPrepare: null,
       isWebSpeechSuspended: false,
       currentVadTtsMode,
       pendingSemanticConfig: {
@@ -372,6 +410,8 @@ export class HearingUca extends Uca<HearingBody> {
     const shouldStartStt = Boolean(this.body?.pendingStart && this.body?.isListening);
     this.updateDisposition({
       vadActive: true,
+      vadPrepared: true,
+      pendingVadPrepare: null,
       ...(shouldStartStt
         ? {
             pendingSttStart: {
@@ -436,6 +476,7 @@ export class HearingUca extends Uca<HearingBody> {
       status: 'stopped',
       isListening: false,
       pendingStart: false,
+      pendingVadPrepare: null,
       isWebSpeechSuspended: false,
       stopMode: 'stop',
       semanticStopId: (this.body?.semanticStopId ?? 0) + 1,
@@ -451,6 +492,7 @@ export class HearingUca extends Uca<HearingBody> {
       status: 'stopped',
       isListening: false,
       pendingStart: false,
+      pendingVadPrepare: null,
       isWebSpeechSuspended: false,
       stopMode: 'abort',
       semanticStopId: (this.body?.semanticStopId ?? 0) + 1,
@@ -619,6 +661,11 @@ export class HearingUca extends Uca<HearingBody> {
   // --------------------------------------------------
   // Reactive disposition pulse emitters (1 decorator = 1 pulse)
   // --------------------------------------------------
+
+  @onDispositionPresent<{ timestamp: number }>('pendingVadPrepare')
+  private onVadPrepareRequested(): void {
+    this.pulse(SileroVadSignalType.PREPARE, {});
+  }
 
   @onDispositionChanged<number>('semanticConfigId')
   private onSemanticConfigRequested(eventId?: number): void {

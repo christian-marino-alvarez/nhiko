@@ -33,48 +33,56 @@ export abstract class WindowsCapability extends Capability<WindowsBody> {
       description: 'Facade reactivo de la API chrome.windows para consulta, gestión y observación de ventanas del navegador',
       body: DEFAULT_WINDOWS_BODY,
     },
+    reactTo: [
+      SignalType.GET,
+      SignalType.GET_CURRENT,
+      SignalType.GET_ALL,
+      SignalType.CREATE,
+      SignalType.UPDATE,
+      SignalType.REMOVE,
+    ],
     inputs: [
       {
         signal: SignalType.GET,
         type: DataType.GET_PAYLOAD,
         schema: getWindowSchema,
         description: 'Obtener una ventana por windowId mediante chrome.windows.get',
-        handler: WindowsCapability.prototype.handleGet as any,
+        handler: WindowsCapability.prototype.dispatchGet as any,
       },
       {
         signal: SignalType.GET_CURRENT,
         type: DataType.GET_CURRENT_PAYLOAD,
         schema: getCurrentWindowSchema,
         description: 'Obtener la ventana actual mediante chrome.windows.getCurrent',
-        handler: WindowsCapability.prototype.handleGetCurrent as any,
+        handler: WindowsCapability.prototype.dispatchGetCurrent as any,
       },
       {
         signal: SignalType.GET_ALL,
         type: DataType.GET_ALL_PAYLOAD,
         schema: getAllWindowsSchema,
         description: 'Listar todas las ventanas abiertas mediante chrome.windows.getAll',
-        handler: WindowsCapability.prototype.handleGetAll as any,
+        handler: WindowsCapability.prototype.dispatchGetAll as any,
       },
       {
         signal: SignalType.CREATE,
         type: DataType.CREATE_PAYLOAD,
         schema: createWindowSchema,
         description: 'Crear una nueva ventana mediante chrome.windows.create',
-        handler: WindowsCapability.prototype.handleCreate as any,
+        handler: WindowsCapability.prototype.dispatchCreate as any,
       },
       {
         signal: SignalType.UPDATE,
         type: DataType.UPDATE_PAYLOAD,
         schema: updateWindowSchema,
         description: 'Actualizar estado o foco de una ventana mediante chrome.windows.update',
-        handler: WindowsCapability.prototype.handleUpdate as any,
+        handler: WindowsCapability.prototype.dispatchUpdate as any,
       },
       {
         signal: SignalType.REMOVE,
         type: DataType.REMOVE_PAYLOAD,
         schema: removeWindowSchema,
         description: 'Cerrar una ventana mediante chrome.windows.remove',
-        handler: WindowsCapability.prototype.handleRemove as any,
+        handler: WindowsCapability.prototype.dispatchRemove as any,
       },
     ],
     outputs: [
@@ -90,6 +98,30 @@ export abstract class WindowsCapability extends Capability<WindowsBody> {
       { signal: SignalType.ON_FOCUS_CHANGED, type: DataType.WINDOW_ID_RESULT, schema: windowRemovedResultSchema, description: 'Evento chrome.windows.onFocusChanged' },
     ],
   };
+
+  private dispatchGet(signal: Signal<GetWindowPayload>): Promise<void> | void {
+    return this.handleGet(signal);
+  }
+
+  private dispatchGetCurrent(signal: Signal<GetCurrentWindowPayload>): Promise<void> | void {
+    return this.handleGetCurrent(signal);
+  }
+
+  private dispatchGetAll(signal: Signal<GetAllWindowsPayload>): Promise<void> | void {
+    return this.handleGetAll(signal);
+  }
+
+  private dispatchCreate(signal: Signal<CreateWindowPayload>): Promise<void> | void {
+    return this.handleCreate(signal);
+  }
+
+  private dispatchUpdate(signal: Signal<UpdateWindowPayload>): Promise<void> | void {
+    return this.handleUpdate(signal);
+  }
+
+  private dispatchRemove(signal: Signal<RemoveWindowPayload>): Promise<void> | void {
+    return this.handleRemove(signal);
+  }
 
   protected abstract handleGet(signal: Signal<GetWindowPayload>): Promise<void> | void;
   protected abstract handleGetCurrent(signal: Signal<GetCurrentWindowPayload>): Promise<void> | void;

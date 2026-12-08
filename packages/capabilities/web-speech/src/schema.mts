@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { isReadableStreamLike } from './helpers.mjs';
 
 export const voiceDescriptorSchema = z.object({
   name: z.string(),
@@ -42,7 +41,7 @@ export const webSpeechSpeakPayloadSchema = z.object({
 });
 
 export const webSpeechStreamPayloadSchema = z.object({
-  stream: z.custom<ReadableStream<string>>(isReadableStreamLike),
+  stream: z.custom<ReadableStream<string>>(),
 });
 
 export const webSpeechStartedPayloadSchema = z.object({

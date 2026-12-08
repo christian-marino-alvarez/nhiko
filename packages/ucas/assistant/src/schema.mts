@@ -150,6 +150,8 @@ export const offscreenAssistantBodySchema = z.object({
   isMuted: z.boolean(),
   isUserSpeaking: z.boolean(),
   interrupted: z.boolean(),
+  hearingPrepared: z.boolean().optional(),
+  hasActiveBrainTurn: z.boolean().optional(),
   speechText: z.string().optional(),
   lastVoiceError: z.string().optional(),
   speakingTimestamp: z.number().optional(),
@@ -160,6 +162,7 @@ export const offscreenAssistantBodySchema = z.object({
   lastError: assistantErrorSchema.optional(),
   pendingReadyPayload: z.object({ timestamp: z.number() }).optional(),
   pendingVoiceSetupPayload: z.object({ lang: z.string(), timestamp: z.number() }).optional(),
+  pendingHearingPreparePayload: z.object({ timestamp: z.number() }).nullable().optional(),
   pendingHearingStartPayload: z
     .object({
       lang: z.string(),
@@ -204,21 +207,39 @@ export const offscreenAssistantBodySchema = z.object({
   pendingBrainTurnPayload: z.record(z.string(), z.unknown()).optional(),
   pendingBrainCancelPayload: z.record(z.string(), z.unknown()).optional(),
   pendingBrainSetSyncPayload: z.record(z.string(), z.unknown()).optional(),
+  pendingPipCompactPrompt: z
+    .object({
+      mode: z.enum(['compact', 'expand']),
+      reason: z.enum(['voice', 'navigation']),
+      timestamp: z.number(),
+    })
+    .nullable()
+    .optional(),
   pendingBrainCompletedPayload: z.record(z.string(), z.unknown()).optional(),
   pendingBrainFailedPayload: z.record(z.string(), z.unknown()).optional(),
   pendingPageChangedPayload: z.record(z.string(), z.unknown()).optional(),
   pendingNavSessionPayload: z.record(z.string(), z.unknown()).optional(),
   pendingNavSyncPayload: z.record(z.string(), z.unknown()).optional(),
-  pendingBrainCancelledPayload: z.object({ timestamp: z.number() }).optional(),
+  pendingBrainCancelledPayload: z
+    .object({
+      pausedGoal: z.string().optional(),
+      reason: z.string().optional(),
+      timestamp: z.number(),
+    })
+    .optional(),
   lastUserTurnText: z.string().optional(),
+  lastPrepareSignature: z.string().nullable().optional(),
   hasPendingUserTurnEvaluation: z.boolean().optional(),
   lastActiveHostname: z.string().optional(),
   activeRecalledMemoryIds: z.array(z.string()).optional(),
+  hippocampusReady: z.boolean().optional(),
+  stagedBrainTurnPayload: z.record(z.string(), z.unknown()).nullable().optional(),
+  lastForwardedNavSessionKey: z.string().optional(),
   pendingHippocampusHydratePayload: z.record(z.string(), z.unknown()).optional(),
   pendingHippocampusRecallPayload: z.record(z.string(), z.unknown()).optional(),
-  pendingHippocampusConsolidatePayload: z.record(z.string(), z.unknown()).optional(),
+  pendingHippocampusConsolidatePayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingCingulateConfigurePayload: z.record(z.string(), z.unknown()).optional(),
-  pendingCingulateEvaluatePayload: z.record(z.string(), z.unknown()).optional(),
+  pendingCingulateEvaluatePayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingPersonalitySyncPayload: z.record(z.string(), z.unknown()).optional(),
   pendingBrainMemorySyncPayload: z.record(z.string(), z.unknown()).optional(),
   pendingBrowserSuitabilityPayload: z

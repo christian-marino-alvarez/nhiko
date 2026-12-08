@@ -24,7 +24,7 @@
 
 ## Disposition Inputs (`inputs`)
 - `SignalType.RENDER`: Renderizar la página de exploración en el contenedor especificado
-- `SignalType.UPDATE`: Actualizar estado de exploración o transmitir transcripciones de habla (`assistantText`, `statusText`, `transcriptChunk`, `pendingConfirmation`) hacia Document PiP de forma atómica respetando 1 handler = 1 pulso
+- `SignalType.UPDATE`: Actualizar estado de exploración o transmitir transcripciones de habla (`assistantText`, `statusText`, `transcriptChunk`, `pendingConfirmation`, `compactPrompt`) hacia Document PiP de forma atómica respetando 1 handler = 1 pulso
 - `card.created`: Tarjeta creada en el DOM, continuar con renderizado de logo
 - `picture.created`: Logotipo de Nhiko creado en el DOM, continuar con encabezado
 - `heading.created`: Encabezado creado en el DOM, continuar con párrafo de la aplicación
