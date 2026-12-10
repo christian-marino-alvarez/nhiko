@@ -274,3 +274,92 @@ test('EngineTabs emits tabs.error when captureVisibleTab hangs past timeoutMs on
     restoreChrome();
   }
 });
+
+test('EngineTabs retries captureVisibleTab on transient empty-URL permission error and succeeds', async () => {
+  const focusCalls: Array<{ windowId: number; updateInfo: { focused?: boolean } }> = [];
+  let captureCalls = 0;
+
+  const restoreChrome = installMockChrome({
+    focusCalls,
+    captureVisibleTab: async () => {
+      captureCalls += 1;
+      if (captureCalls === 1) {
+        throw new Error(
+          'Cannot access contents of url "". Extension manifest must request permission to access this host.',
+        );
+      }
+      return 'data:image/jpeg;base64,EMPTY_URL_RETRY_OK';
+    },
+  });
+
+  const bus = new EventTarget();
+  const tabs = new EngineTabs();
+  const captured = listenSignal<{ dataUrl: string; windowId?: number; tabId?: number; requestId?: string }>(
+    bus,
+    SignalType.CAPTURED_VISIBLE,
+  );
+  const errors = listenSignal<{ operation: string; message: string }>(bus, SignalType.ERROR);
+
+  try {
+    tabs.innervate(bus);
+    emitSignal(bus, SignalType.CAPTURE_VISIBLE, {
+      tabId: 12,
+      format: 'jpeg',
+      requestId: 'req-empty-url-retry',
+    });
+
+    await waitForCondition(() => captured.length === 1);
+
+    assert.equal(captureCalls, 2);
+    assert.equal(focusCalls.length, 1);
+    assert.equal(errors.length, 0);
+    assert.equal(captured[0]?.dataUrl, 'data:image/jpeg;base64,EMPTY_URL_RETRY_OK');
+    assert.equal(captured[0]?.requestId, 'req-empty-url-retry');
+  } finally {
+    tabs.denervate();
+    restoreChrome();
+  }
+});
+
+test('EngineTabs does not retry captureVisibleTab on restricted chrome://settings/ host error', async () => {
+  const focusCalls: Array<{ windowId: number; updateInfo: { focused?: boolean } }> = [];
+  let captureCalls = 0;
+
+  const restoreChrome = installMockChrome({
+    focusCalls,
+    captureVisibleTab: async () => {
+      captureCalls += 1;
+      throw new Error(
+        'Cannot access contents of url "chrome://settings/". Extension manifest must request permission to access this host.',
+      );
+    },
+  });
+
+  const bus = new EventTarget();
+  const tabs = new EngineTabs();
+  const captured = listenSignal(bus, SignalType.CAPTURED_VISIBLE);
+  const errors = listenSignal<{ operation: string; message: string; tabId?: number }>(
+    bus,
+    SignalType.ERROR,
+  );
+
+  try {
+    tabs.innervate(bus);
+    emitSignal(bus, SignalType.CAPTURE_VISIBLE, {
+      tabId: 12,
+      format: 'jpeg',
+      requestId: 'req-restricted-settings',
+    });
+
+    await waitForCondition(() => errors.length === 1);
+
+    assert.equal(captureCalls, 1);
+    assert.equal(captured.length, 0);
+    assert.equal(focusCalls.length, 0);
+    assert.equal(errors[0]?.operation, 'captureVisible');
+    assert.equal(errors[0]?.message.includes('chrome://settings/'), true);
+  } finally {
+    tabs.denervate();
+    restoreChrome();
+  }
+});

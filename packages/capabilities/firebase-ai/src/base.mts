@@ -21,6 +21,7 @@ import {
   executeFirebaseInfer,
   executeFirebaseStream,
   storePendingStream,
+  syncFirebaseIsolatedBridge,
 } from './runtime.mts';
 import {
   abortPayloadSchema,
@@ -329,6 +330,8 @@ export abstract class BaseFirebaseAi extends Capability<FirebaseAiBody> {
       };
       this.updateDisposition(patch);
       void this.runConfigure(data);
+    } else {
+      syncFirebaseIsolatedBridge(this, data.isolatedBridge);
     }
   }
 

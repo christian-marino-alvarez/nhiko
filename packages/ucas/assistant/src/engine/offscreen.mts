@@ -143,6 +143,10 @@ const DEFAULT_OFFSCREEN_ASSISTANT_BODY: OffscreenAssistantBody = {
   interrupted: false,
   speakingTimestamp: 0,
   spokenTimestamp: 0,
+  activePendingConfirmation: null,
+  pendingPrefrontalConfirmationRequired: null,
+  pendingPrefrontalConfirmationResolved: null,
+  pendingBrainConfirmationResponse: null,
   deferredCingulateEval: null,
   lastAvailableSignature: null,
 };
@@ -178,9 +182,12 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
       PrefrontalSignalType.SPEAK,
       PrefrontalSignalType.BRAIN_TURN,
       PrefrontalSignalType.AIM_UPDATED,
+      PrefrontalSignalType.CONFIRMATION_DECISION,
       PrefrontalSignalType.PIP_MODE,
       PrefrontalSignalType.ERROR,
       BrainSignalType.COMPLETED,
+      BrainSignalType.CONFIRMATION_REQUIRED,
+      BrainSignalType.CONFIRMATION_RESOLVED,
       BrainSignalType.ACTION_WAITING,
       BrainSignalType.ACTION_PROGRESS,
       BrainSignalType.ACTION_PENDING,
@@ -220,9 +227,12 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
       { signal: PrefrontalSignalType.SPEAK, type: PrefrontalDataType.SPEAK_RESULT, description: 'Discrete spoken utterance from Prefrontal', handler: OffscreenAssistantUca.prototype.handlePrefrontalSpeak },
       { signal: PrefrontalSignalType.BRAIN_TURN, type: PrefrontalDataType.BRAIN_TURN_RESULT, description: 'Forward System 1 enriched turn to Brain', handler: OffscreenAssistantUca.prototype.handlePrefrontalBrainTurn },
       { signal: PrefrontalSignalType.AIM_UPDATED, type: PrefrontalDataType.AIM_UPDATED_RESULT, description: 'Sync activeTaskAim to OffscreenBrainUca via syncCatalog', handler: OffscreenAssistantUca.prototype.handlePrefrontalAimUpdated },
+      { signal: PrefrontalSignalType.CONFIRMATION_DECISION, type: PrefrontalDataType.CONFIRMATION_DECISION_RESULT, description: 'Relay voice confirmation decision from Prefrontal to Brain', handler: OffscreenAssistantUca.prototype.handlePrefrontalConfirmationDecision },
       { signal: PrefrontalSignalType.PIP_MODE, type: PrefrontalDataType.PIP_MODE_RESULT, description: 'Forward voice PiP compact/expand request to Pages', handler: OffscreenAssistantUca.prototype.handlePrefrontalPipMode },
       { signal: PrefrontalSignalType.ERROR, type: PrefrontalDataType.ERROR_RESULT, description: 'System 1 error from Prefrontal', handler: OffscreenAssistantUca.prototype.handlePrefrontalError },
       { signal: BrainSignalType.COMPLETED, type: BrainDataType.COMPLETED_RESULT, description: 'Forward Brain completed result to Prefrontal', handler: OffscreenAssistantUca.prototype.handleBrainCompleted },
+      { signal: BrainSignalType.CONFIRMATION_REQUIRED, type: BrainDataType.CONFIRMATION_REQUIRED_RESULT, description: 'Relay Brain confirmation requirement to Prefrontal and lock new Brain turns', handler: OffscreenAssistantUca.prototype.handleBrainConfirmationRequired },
+      { signal: BrainSignalType.CONFIRMATION_RESOLVED, type: BrainDataType.CONFIRMATION_RESOLVED_RESULT, description: 'Clear confirmation lock and relay Brain confirmation resolution to Prefrontal', handler: OffscreenAssistantUca.prototype.handleBrainConfirmationResolved },
       { signal: BrainSignalType.ACTION_WAITING, type: BrainDataType.ACTION_WAITING_RESULT, description: 'Forward Window 1 empty waiting notification to Prefrontal', handler: OffscreenAssistantUca.prototype.handleBrainActionWaiting },
       { signal: BrainSignalType.ACTION_PROGRESS, type: BrainDataType.ACTION_PROGRESS_RESULT, description: 'Forward non-blocking Brain action progress notification to Prefrontal', handler: OffscreenAssistantUca.prototype.handleBrainActionProgress },
       { signal: BrainSignalType.ACTION_PENDING, type: BrainDataType.ACTION_PENDING_RESULT, description: 'Forward unresolved Window 2 pending notification to Prefrontal', handler: OffscreenAssistantUca.prototype.handleBrainActionPending },
@@ -270,6 +280,8 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
       { signal: PrefrontalSignalType.ACTION_WAITING, type: PrefrontalDataType.ACTION_WAITING_PAYLOAD, description: 'Deliver Window 1 empty waiting notification to Prefrontal' },
       { signal: PrefrontalSignalType.ACTION_PROGRESS, type: PrefrontalDataType.ACTION_PROGRESS_PAYLOAD, description: 'Deliver non-blocking Brain action progress notification to Prefrontal' },
       { signal: PrefrontalSignalType.ACTION_PENDING, type: PrefrontalDataType.ACTION_PENDING_PAYLOAD, description: 'Deliver unresolved Window 2 pending notification to Prefrontal' },
+      { signal: PrefrontalSignalType.CONFIRMATION_REQUIRED, type: PrefrontalDataType.CONFIRMATION_REQUIRED_PAYLOAD, description: 'Deliver Brain confirmation requirement to Prefrontal' },
+      { signal: PrefrontalSignalType.CONFIRMATION_RESOLVED, type: PrefrontalDataType.CONFIRMATION_RESOLVED_PAYLOAD, description: 'Deliver Brain confirmation resolution to Prefrontal' },
       { signal: PrefrontalSignalType.PAGE_CHANGED, type: PrefrontalDataType.PAGE_CHANGED_PAYLOAD, description: 'Deliver page change to Prefrontal' },
       { signal: PrefrontalSignalType.NAVIGATION_SESSION_UPDATED, type: PrefrontalDataType.NAVIGATION_SESSION_PAYLOAD, description: 'Deliver navigation session update to Prefrontal' },
       { signal: PrefrontalSignalType.BRAIN_CANCELLED, type: PrefrontalDataType.BRAIN_CANCELLED_PAYLOAD, description: 'Deliver Brain cancellation to Prefrontal' },
@@ -281,6 +293,7 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
       { signal: PrefrontalSignalType.UNMUTED, type: PrefrontalDataType.LIFECYCLE_PAYLOAD, description: 'Notify assistant unmuted to Prefrontal' },
       { signal: PrefrontalSignalType.CANCEL, type: PrefrontalDataType.CANCEL_PAYLOAD, description: 'Cancel active Prefrontal inference on barge-in' },
       { signal: BrainSignalType.TURN, type: BrainDataType.TURN_PAYLOAD, description: 'Delegate turn to OffscreenBrainUca' },
+      { signal: BrainSignalType.CONFIRMATION_RESPONSE, type: BrainDataType.CONFIRMATION_RESPONSE_PAYLOAD, description: 'Deliver voice confirmation decision to OffscreenBrainUca' },
       { signal: BrainSignalType.CANCEL, type: BrainDataType.CANCEL_PAYLOAD, description: 'Cancel active Brain work' },
       { signal: BrainSignalType.SET_SYNC, type: BrainDataType.SET_SYNC_PAYLOAD, description: 'Sync navigation pending flag via Brain' },
       { signal: BrainSignalType.MEMORY_SYNCED, type: BrainDataType.MEMORY_SYNCED_PAYLOAD, description: 'Sync recalled Tier-2/Tier-3 learnings to Brain' },
@@ -399,6 +412,7 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     if (stream) {
       const cleared = this.buildClearedPendingSlotsPatch();
       const inspector = createBargeInInspectorTransform({
+        isInactive: () => this.isInactive(),
         isUserSpeaking: () => Boolean(this.body?.isUserSpeaking),
         isAssistantSpeaking: () => this.body?.status === 'speaking',
         onBargeIn: () => this.interruptSpeechOnBargeIn(),
@@ -412,13 +426,10 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
         },
         onUserSpeechEnd: () => {
           const innerCleared = this.buildClearedPendingSlotsPatch();
-          const nextState = this.buildNextState({ isUserSpeaking: false });
-          const flushPatch = this.resolveIdleCingulateFlushPatch(nextState);
           this.updateDisposition({
             ...innerCleared,
             isUserSpeaking: false,
             pendingUserSpeechEndPayload: { timestamp: Date.now() },
-            ...flushPatch,
           });
         },
       });
@@ -492,18 +503,12 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
 
   private handleVoiceStopped(_signal: Signal): void {
     const cleared = this.buildClearedPendingSlotsPatch();
-    const nextState = this.buildNextState({
-      isVoiceSpeaking: false,
-      interrupted: false,
-    });
-    const flushPatch = this.resolveIdleCingulateFlushPatch(nextState);
     this.updateDisposition({
       ...cleared,
       isVoiceSpeaking: false,
       interrupted: false,
       speechText: undefined,
       pendingSpeechStoppedPayload: { timestamp: Date.now() },
-      ...flushPatch,
     });
   }
 
@@ -578,7 +583,7 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
   private handlePrefrontalSpeechStream(signal: Signal): void {
     const payload = signal.value as PrefrontalSpeechStreamResult | undefined;
     const speechStream = payload?.stream as ReadableStream<string> | undefined;
-    if (speechStream) {
+    if (speechStream && !this.isInactive()) {
       const cleared = this.buildClearedPendingSlotsPatch();
       const [voiceBranch, restBranch] = speechStream.tee();
       const [pipBranch, hearingFeedBranch] = restBranch.tee();
@@ -596,7 +601,7 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
   private handlePrefrontalSpeak(signal: Signal): void {
     const payload = signal.value as PrefrontalSpeakResult | undefined;
     const text = payload?.text?.trim();
-    if (text) {
+    if (text && !this.isInactive()) {
       const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
         ...cleared,
@@ -610,7 +615,8 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
 
   private handlePrefrontalBrainTurn(signal: Signal): void {
     const payload = signal.value as BrainTurnPayload | undefined;
-    if (payload && !this.isInactive()) {
+    const isBlocked = Boolean(this.isInactive() || this.body?.activePendingConfirmation);
+    if (payload && !isBlocked) {
       const cleared = this.buildClearedPendingSlotsPatch();
       const turnPatch = this.buildIncomingBrainTurnPatch(payload);
       this.updateDisposition({ ...cleared, ...turnPatch });
@@ -626,6 +632,20 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
         ...cleared,
         taskAim: aim,
         taskLimits: aim?.limits ?? null,
+      });
+    }
+  }
+
+  private handlePrefrontalConfirmationDecision(signal: Signal): void {
+    const payload = signal.value as
+      | NonNullable<OffscreenAssistantBody['pendingBrainConfirmationResponse']>
+      | undefined;
+    if (payload && !this.isInactive()) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({
+        ...cleared,
+        activePendingConfirmation: null,
+        pendingBrainConfirmationResponse: { ...payload },
       });
     }
   }
@@ -688,6 +708,39 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
         ...(shouldClearTurnEval ? { hasPendingUserTurnEvaluation: false } : {}),
         ...(nextDeferred ? { deferredCingulateEval: nextDeferred } : {}),
         pendingBrainCompletedPayload: { ...completed },
+      });
+    }
+  }
+
+  private handleBrainConfirmationRequired(signal: Signal): void {
+    const payload = signal.value as
+      | NonNullable<OffscreenAssistantBody['activePendingConfirmation']>
+      | undefined;
+    if (payload && !this.isInactive()) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({
+        ...cleared,
+        activePendingConfirmation: { ...payload },
+        pendingPrefrontalConfirmationRequired: { ...payload },
+      });
+    }
+  }
+
+  private handleBrainConfirmationResolved(signal: Signal): void {
+    const payload = signal.value as
+      | NonNullable<OffscreenAssistantBody['pendingPrefrontalConfirmationResolved']>
+      | undefined;
+    const activeId = this.body?.activePendingConfirmation?.confirmationId;
+    const shouldClearActive = Boolean(
+      payload && (!activeId || activeId === payload.confirmationId),
+    );
+    const shouldForward = Boolean(payload && !this.isInactive());
+    if (payload && (shouldClearActive || shouldForward)) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({
+        ...cleared,
+        ...(shouldClearActive ? { activePendingConfirmation: null } : {}),
+        ...(shouldForward ? { pendingPrefrontalConfirmationResolved: { ...payload } } : {}),
       });
     }
   }
@@ -757,11 +810,12 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
       knowledge?.summary && this.body?.hippocampusReady && !this.isInactive(),
     );
     if (shouldPersist && knowledge) {
+      const canonicalKey = knowledge.memoryKey || knowledge.canonicalUrl;
       const rememberPayload: HippocampusRememberPayload = {
         content: knowledge.summary,
         topic: 'context',
-        canonicalName: `page:${knowledge.canonicalUrl}`,
-        tags: [knowledge.hostname, 'page_knowledge'],
+        canonicalName: `page:${canonicalKey}`,
+        tags: [knowledge.hostname, 'page_knowledge', 'visit_url'],
         importance: 0.72,
         confidence: 0.85,
         isNorm: false,
@@ -932,28 +986,39 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
 
   private interruptSpeechOnBargeIn(): void {
     const status = this.body?.status ?? '';
-    const isInterruptible = status === 'speaking' || status === 'thinking';
+    const isInterruptible =
+      status === 'speaking' || status === 'thinking' || Boolean(this.body?.isVoiceSpeaking);
     if (isInterruptible) {
       const now = Date.now();
+      const hasConfirmation = Boolean(this.body?.activePendingConfirmation);
+      const voiceStopFallback = this.body?.interrupted
+        ? { pendingVoiceStopPayload: { timestamp: now } }
+        : {};
+      const brainPatch: Partial<OffscreenAssistantBody> = hasConfirmation
+        ? { hasActiveBrainTurn: true }
+        : {
+            hasActiveBrainTurn: false,
+            pendingBrainCancelPayload: {
+              reason: 'barge-in',
+              preservePersistence: true,
+              pauseFlow: true,
+              timestamp: now,
+            },
+            stagedBrainTurnPayload: null,
+          };
       const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
         ...cleared,
         status: 'listening',
         isVoiceSpeaking: false,
         interrupted: true,
-        hasActiveBrainTurn: false,
+        ...voiceStopFallback,
         pendingCancelPrefrontalPayload: {
           reason: 'barge-in',
-          includeBargeInDirective: true,
+          includeBargeInDirective: !hasConfirmation,
           timestamp: now,
         },
-        pendingBrainCancelPayload: {
-          reason: 'barge-in',
-          preservePersistence: true,
-          pauseFlow: true,
-          timestamp: now,
-        },
-        stagedBrainTurnPayload: null,
+        ...brainPatch,
       });
     }
   }
@@ -1109,14 +1174,16 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
 
   private isSystemIdleForCingulate(state: OffscreenAssistantBody): boolean {
     const isInactive = Boolean(state.isPipClosed || state.isMuted);
+    const isIdleStatus = state.status === 'listening' || state.status === 'ready';
     return Boolean(
       !isInactive &&
         !state.isVoiceSpeaking &&
         !state.isUserSpeaking &&
+        !state.interrupted &&
         !state.hasActiveBrainTurn &&
         !state.stagedBrainTurnPayload &&
-        state.status !== 'thinking' &&
-        state.status !== 'speaking',
+        !state.activePendingConfirmation &&
+        isIdleStatus,
     );
   }
 
@@ -1366,6 +1433,9 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
       pendingBrainCompletedPayload: null,
       pendingBrainFailedPayload: null,
       pendingBrainActionPendingPayload: null,
+      pendingPrefrontalConfirmationRequired: null,
+      pendingPrefrontalConfirmationResolved: null,
+      pendingBrainConfirmationResponse: null,
       pendingPageChangedPayload: null,
       pendingNavSessionPayload: null,
       pendingBrainCancelledPayload: null,
@@ -1501,6 +1571,7 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
         interrupted: false,
         isUserSpeaking: false,
         hasActiveBrainTurn: false,
+        activePendingConfirmation: null,
         deferredCingulateEval: null,
         pendingVoiceStopPayload: { timestamp: now },
         pendingMutedPayload: { timestamp: now },
@@ -1586,6 +1657,7 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
       interrupted: false,
       isUserSpeaking: false,
       hasActiveBrainTurn: false,
+      activePendingConfirmation: null,
       deferredCingulateEval: null,
       pendingPipClosedPayload: {
         language: lang,
@@ -1949,6 +2021,33 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
   @onDispositionPresent<Record<string, unknown>>('pendingBrainActionPendingPayload')
   private onBrainActionPendingToPrefrontal(payload: Record<string, unknown>): void {
     this.pulse(PrefrontalSignalType.ACTION_PENDING, payload);
+  }
+
+  @onDispositionPresent<NonNullable<OffscreenAssistantBody['pendingPrefrontalConfirmationRequired']>>(
+    'pendingPrefrontalConfirmationRequired',
+  )
+  private onConfirmationRequiredToPrefrontal(
+    payload: NonNullable<OffscreenAssistantBody['pendingPrefrontalConfirmationRequired']>,
+  ): void {
+    this.pulse(PrefrontalSignalType.CONFIRMATION_REQUIRED, payload);
+  }
+
+  @onDispositionPresent<NonNullable<OffscreenAssistantBody['pendingPrefrontalConfirmationResolved']>>(
+    'pendingPrefrontalConfirmationResolved',
+  )
+  private onConfirmationResolvedToPrefrontal(
+    payload: NonNullable<OffscreenAssistantBody['pendingPrefrontalConfirmationResolved']>,
+  ): void {
+    this.pulse(PrefrontalSignalType.CONFIRMATION_RESOLVED, payload);
+  }
+
+  @onDispositionPresent<NonNullable<OffscreenAssistantBody['pendingBrainConfirmationResponse']>>(
+    'pendingBrainConfirmationResponse',
+  )
+  private onConfirmationResponseToBrain(
+    payload: NonNullable<OffscreenAssistantBody['pendingBrainConfirmationResponse']>,
+  ): void {
+    this.pulse(BrainSignalType.CONFIRMATION_RESPONSE, payload);
   }
 
   @onDispositionPresent<Record<string, unknown>>('pendingPageChangedPayload')

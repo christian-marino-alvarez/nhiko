@@ -28,6 +28,8 @@ import {
 import type {
   BrainActionProgressResult,
   BrainAimTraceEvent,
+  BrainConfirmationRequired,
+  BrainConfirmationResolved,
   BrainPageKnowledgeEvent,
 } from '../src/types.mjs';
 
@@ -190,7 +192,12 @@ test('OffscreenBrainUca derives requiresConfirmation declaratively from tool des
   brain.innervate();
 
   const commits: Array<{
-    steps: Array<{ action: string; requiresConfirmation?: boolean; confirmationSummary?: string }>;
+    steps: Array<{
+      action: string;
+      requiresConfirmation?: boolean;
+      confirmationTitle?: string;
+      confirmationSummary?: string;
+    }>;
   }> = [];
   listenSignal<(typeof commits)[number]>(brain, TaskPlannerSignalType.COMMIT, (val) => {
     commits.push(val);
@@ -255,10 +262,13 @@ test('OffscreenBrainUca derives requiresConfirmation declaratively from tool des
 
   assert.equal(commits.length, 1);
   assert.equal(commits[0].steps[0].requiresConfirmation, true);
-  assert.ok(commits[0].steps[0].confirmationSummary?.includes('delete_user_data'));
+  assert.equal(commits[0].steps[0].confirmationTitle, 'Borra mis datos y envía');
+  assert.equal(commits[0].steps[0].confirmationSummary, 'Borra mis datos y envía el formulario');
   assert.equal(commits[0].steps[1].requiresConfirmation, true);
+  assert.equal(commits[0].steps[1].confirmationTitle, 'Borra mis datos y envía');
   assert.equal(commits[0].steps[2].requiresConfirmation, undefined);
   assert.equal(commits[0].steps[3].requiresConfirmation, undefined);
+  emitSignal(brain, BrainSignalType.CANCEL, { reason: 'test-cleanup' });
   brain.denervate();
 });
 
@@ -7433,6 +7443,2185 @@ test('OffscreenBrainUca applies tiered Vision intent: FAST on Window 1 / passive
     'offscreen-brain:offscreen-tool-dispatcher',
   );
   assert.equal(llmInfers[llmInfers.length - 1].intent, LlmIntent.FAST);
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca orchestrates confirmation lifecycle: title/voiceCommand, FrameWindow pause+re-arm, barge-in & turn lock, and voice approval', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const publishedConfirmations: BrainConfirmationRequired[] = [];
+  const clearedConfirmations: Array<{ confirmationId?: string; timestamp: number }> = [];
+  const requiredEvents: BrainConfirmationRequired[] = [];
+  const resolvedEvents: BrainConfirmationResolved[] = [];
+  const frameCancels: Array<{ actionHash?: string; reason?: string }> = [];
+  const frameRegisters: Array<{ actionHash: string; aim: string; origin: string }> = [];
+  const plannerConfirms: Array<{ taskId: string; confirmationId: string }> = [];
+  const llmInfers: Array<{ prompt?: string }> = [];
+  const eventOrder: string[] = [];
+
+  listenSignal<BrainConfirmationRequired>(
+    brain,
+    ToolDispatcherSignalType.PUBLISH_CONFIRMATION,
+    (v) => {
+      publishedConfirmations.push(v);
+      eventOrder.push('tool.publish-confirmation');
+    },
+  );
+  listenSignal<{ confirmationId?: string; timestamp: number }>(
+    brain,
+    ToolDispatcherSignalType.CLEAR_CONFIRMATION,
+    (v) => {
+      clearedConfirmations.push(v);
+      eventOrder.push('tool.clear-confirmation');
+    },
+  );
+  listenSignal<BrainConfirmationRequired>(brain, BrainSignalType.CONFIRMATION_REQUIRED, (v) => {
+    requiredEvents.push(v);
+    eventOrder.push('brain.confirmation-required');
+  });
+  listenSignal<BrainConfirmationResolved>(brain, BrainSignalType.CONFIRMATION_RESOLVED, (v) => {
+    resolvedEvents.push(v);
+    eventOrder.push(`brain.confirmation-resolved:${v.status}`);
+  });
+  listenSignal<{ actionHash?: string; reason?: string }>(brain, FrameWindowSignalType.CANCEL, (v) => {
+    frameCancels.push(v);
+    eventOrder.push(`frame.cancel:${v.reason ?? ''}`);
+  });
+  listenSignal<{ actionHash: string; aim: string; origin: string }>(
+    brain,
+    FrameWindowSignalType.REGISTER_ACTION,
+    (v) => {
+      frameRegisters.push(v);
+      eventOrder.push(`frame.register:${v.actionHash}`);
+    },
+  );
+  listenSignal<{ taskId: string; confirmationId: string }>(
+    brain,
+    TaskPlannerSignalType.CONFIRM,
+    (v) => {
+      plannerConfirms.push(v);
+      eventOrder.push('planner.confirm');
+    },
+  );
+  listenSignal<{ prompt?: string }>(brain, LlmSignalType.INFER, (v) => llmInfers.push(v));
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        delete_user_data: {
+          name: 'delete_user_data',
+          description: 'Delete saved data',
+          inputSchema: { type: 'object', properties: { collection: { type: 'string' } } },
+          domain: 'user-data',
+          executor: 'dispatcher',
+          resource: 'user-data',
+          readOnly: false,
+          requiresConfirmation: true,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const hash = 'ah_confirm_voice_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_confirm_voice_1',
+    language: 'es-ES',
+    userMessage: 'Elimina el piso guardado en favoritos',
+    aim: { description: 'Eliminar piso guardado' },
+    actionHash: hash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  assert.equal(llmInfers.length, 1);
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        actions: [{ tool: 'delete_user_data', args: { collection: 'properties' } }],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  // OffscreenTaskPlanner automatically emits confirmation-required for requiresConfirmation step
+  assert.equal(publishedConfirmations.length, 1);
+  assert.equal(requiredEvents.length, 1);
+  assert.equal(brain.body?.taskPhase, 'awaiting_confirmation');
+  assert.equal(publishedConfirmations[0].title, 'Eliminar piso guardado');
+  assert.equal(publishedConfirmations[0].voiceCommand, 'Confirmo eliminar piso guardado');
+  assert.deepEqual(requiredEvents[0], publishedConfirmations[0]);
+  assert.equal(
+    frameCancels.some((c) => c.actionHash === hash && c.reason === 'awaiting_confirmation'),
+    true,
+  );
+  assert.ok(
+    eventOrder.indexOf('frame.cancel:awaiting_confirmation') <
+      eventOrder.indexOf('brain.confirmation-required'),
+  );
+  assert.ok(
+    eventOrder.indexOf('tool.publish-confirmation') <
+      eventOrder.indexOf('brain.confirmation-required'),
+  );
+
+  // TRAP 1: Late FrameWindow slot-waiting / action-closed ticks during awaiting_confirmation are ignored
+  emitSignal(
+    brain,
+    FrameWindowSignalType.SLOT_WAITING,
+    {
+      actionHash: hash,
+      origin: 'assisted',
+      aim: 'Eliminar piso guardado',
+      windowIndex: 2,
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  assert.equal(brain.body?.taskPhase, 'awaiting_confirmation');
+
+  // TRAP 2: Barge-in (pauseFlow: true) is a strict no-op while awaiting_confirmation
+  emitSignal(brain, BrainSignalType.CANCEL, {
+    reason: 'barge-in',
+    pauseFlow: true,
+    preservePersistence: true,
+  });
+  assert.equal(brain.body?.taskPhase, 'awaiting_confirmation');
+  assert.equal(brain.body?.activeConfirmation?.confirmationId, requiredEvents[0].confirmationId);
+  assert.equal(brain.body?.activeGoal?.actionHash, hash);
+  assert.equal(clearedConfirmations.length, 0);
+  assert.equal(resolvedEvents.length, 0);
+
+  // TRAP 2: Incoming brain.turn is hard-blocked (neither preempts nor queues) while awaiting_confirmation
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_blocked_while_confirming',
+    language: 'es',
+    userMessage: 'Busca pisos en Valencia',
+    actionHash: 'ah_blocked_turn',
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  assert.equal(llmInfers.length, 1);
+  assert.equal(brain.body?.taskPhase, 'awaiting_confirmation');
+  assert.equal(brain.body?.activeTurn?.turnId, 'turn_confirm_voice_1');
+  assert.equal(brain.body?.pendingTurnQueue?.length ?? 0, 0);
+
+  // Mismatched confirmationId is safely ignored
+  emitSignal(brain, BrainSignalType.CONFIRMATION_RESPONSE, {
+    taskId: 'turn_confirm_voice_1',
+    confirmationId: 'wrong_confirm_id',
+    approved: true,
+    source: 'voice',
+  });
+  assert.equal(brain.body?.taskPhase, 'awaiting_confirmation');
+  assert.equal(plannerConfirms.length, 0);
+
+  // Voice approval resolves confirmation once, clears banner, confirms TaskPlanner, and re-arms FrameWindow
+  const registersBeforeApprove = frameRegisters.length;
+  emitSignal(brain, BrainSignalType.CONFIRMATION_RESPONSE, {
+    taskId: requiredEvents[0].taskId,
+    confirmationId: requiredEvents[0].confirmationId,
+    approved: true,
+    source: 'voice',
+    timestamp: Date.now(),
+  });
+
+  assert.equal(brain.body?.taskPhase, 'executing');
+  assert.equal(brain.body?.activeConfirmation, null);
+  assert.equal(plannerConfirms.length, 1);
+  assert.equal(clearedConfirmations.length, 1);
+  assert.equal(clearedConfirmations[0].confirmationId, requiredEvents[0].confirmationId);
+  assert.equal(resolvedEvents.length, 1);
+  assert.equal(resolvedEvents[0].status, 'approved');
+  assert.equal(frameRegisters.length, registersBeforeApprove + 1);
+  assert.equal(frameRegisters[frameRegisters.length - 1].actionHash, hash);
+  assert.equal(frameRegisters[frameRegisters.length - 1].aim, 'Eliminar piso guardado');
+  assert.ok(
+    eventOrder.indexOf('tool.clear-confirmation') <
+      eventOrder.indexOf('brain.confirmation-resolved:approved'),
+  );
+
+  // Duplicate response after approval is ignored
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.CONFIRMATION_RESPONSE,
+    {
+      taskId: requiredEvents[0].taskId,
+      confirmationId: requiredEvents[0].confirmationId,
+      approved: true,
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  assert.equal(clearedConfirmations.length, 1);
+  assert.equal(resolvedEvents.length, 1);
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca emits single CLEAR_CONFIRMATION and brain.confirmation-resolved across reject, timeout, and hard-cancel without duplicates', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const requiredEvents: BrainConfirmationRequired[] = [];
+  const resolvedEvents: BrainConfirmationResolved[] = [];
+  const clearedConfirmations: Array<{ confirmationId?: string }> = [];
+
+  listenSignal<BrainConfirmationRequired>(brain, BrainSignalType.CONFIRMATION_REQUIRED, (v) =>
+    requiredEvents.push(v),
+  );
+  listenSignal<BrainConfirmationResolved>(brain, BrainSignalType.CONFIRMATION_RESOLVED, (v) =>
+    resolvedEvents.push(v),
+  );
+  listenSignal<{ confirmationId?: string }>(
+    brain,
+    ToolDispatcherSignalType.CLEAR_CONFIRMATION,
+    (v) => clearedConfirmations.push(v),
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        delete_user_data: {
+          name: 'delete_user_data',
+          description: 'Delete user data',
+          inputSchema: { type: 'object', properties: { collection: { type: 'string' } } },
+          domain: 'user-data',
+          executor: 'dispatcher',
+          resource: 'user-data',
+          readOnly: false,
+          requiresConfirmation: true,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const triggerConfirmation = (turnId: string, language: string, aimDesc: string, hash: string) => {
+    emitSignal(brain, BrainSignalType.TURN, {
+      turnId,
+      language,
+      userMessage: aimDesc,
+      aim: { description: aimDesc },
+      actionHash: hash,
+      actionHashExpiresAt: Date.now() + 45_000,
+      timestamp: Date.now(),
+    });
+    emitSignal(
+      brain,
+      LlmSignalType.RESPONSE,
+      {
+        text: JSON.stringify({
+          actions: [{ tool: 'delete_user_data', args: { collection: 'requirements' } }],
+        }),
+      },
+      'offscreen-brain:offscreen-llm',
+    );
+  };
+
+  // Case 1: Explicit PiP reject -> single CLEAR_CONFIRMATION + single 'rejected' even after TaskPlanner emits CANCELLED
+  triggerConfirmation('turn_reject_1', 'en-US', 'Delete saved search criteria', 'ah_rej_1');
+  assert.equal(requiredEvents.length, 1);
+  assert.equal(requiredEvents[0].voiceCommand, 'Confirm delete saved search criteria');
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.CONFIRMATION_RESPONSE,
+    {
+      taskId: requiredEvents[0].taskId,
+      confirmationId: requiredEvents[0].confirmationId,
+      approved: false,
+      reason: 'user_clicked_cancel',
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  assert.equal(clearedConfirmations.length, 1);
+  assert.equal(resolvedEvents.length, 1);
+  assert.equal(resolvedEvents[0].status, 'rejected');
+  assert.equal(brain.body?.activeConfirmation, null);
+  assert.equal(brain.body?.activeGoal, null);
+  assert.equal(brain.body?.taskPhase, 'idle');
+
+  // Case 2: TaskPlanner confirmation_timeout -> single CLEAR_CONFIRMATION + single 'expired'
+  triggerConfirmation('turn_timeout_2', 'ja-JP', '保存データを削除', 'ah_to_2');
+  assert.equal(requiredEvents.length, 2);
+  assert.equal(requiredEvents[1].voiceCommand, '確認します 保存データを削除');
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.CANCELLED,
+    {
+      taskId: 'turn_timeout_2',
+      reason: 'confirmation_timeout',
+      retainedSteps: [],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+  assert.equal(clearedConfirmations.length, 2);
+  assert.equal(resolvedEvents.length, 2);
+  assert.equal(resolvedEvents[1].status, 'expired');
+  assert.equal(resolvedEvents[1].reason, 'confirmation_timeout');
+  assert.equal(brain.body?.activeConfirmation, null);
+  assert.equal(brain.body?.taskPhase, 'idle');
+
+  // Case 3: Hard cancel (assistant-muted) -> single CLEAR_CONFIRMATION + single 'cancelled' (no duplicate from TaskPlanner.CANCELLED)
+  triggerConfirmation('turn_hardcancel_3', 'es', 'Confirmo borrar datos', 'ah_hc_3');
+  assert.equal(requiredEvents.length, 3);
+  // Already-prefixed title does not duplicate "Confirmo"
+  assert.equal(requiredEvents[2].voiceCommand, 'Confirmo borrar datos');
+  emitSignal(brain, BrainSignalType.CANCEL, {
+    reason: 'assistant-muted',
+    pauseFlow: false,
+    preservePersistence: false,
+  });
+  assert.equal(clearedConfirmations.length, 3);
+  assert.equal(resolvedEvents.length, 3);
+  assert.equal(resolvedEvents[2].status, 'cancelled');
+  assert.equal(resolvedEvents[2].reason, 'assistant-muted');
+  assert.equal(brain.body?.activeConfirmation, null);
+  assert.equal(brain.body?.taskPhase, 'idle');
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca injects GOAL_COMPLETENESS into [BRAIN_REQUEST] systemInstruction and validates composite user-data + operational plans while keeping pure user-data fast-path', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const llmInfers: Array<{ systemInstruction?: string; prompt?: string }> = [];
+  const completed: Array<{ result: Record<string, unknown> }> = [];
+  const frameCancels: Array<{ actionHash?: string; reason?: string }> = [];
+
+  listenSignal<{ systemInstruction?: string; prompt?: string }>(brain, LlmSignalType.INFER, (v) =>
+    llmInfers.push(v),
+  );
+  listenSignal<{ result: Record<string, unknown> }>(brain, BrainSignalType.COMPLETED, (v) =>
+    completed.push(v),
+  );
+  listenSignal<{ actionHash?: string; reason?: string }>(brain, FrameWindowSignalType.CANCEL, (v) =>
+    frameCancels.push(v),
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        save_user_data: {
+          name: 'save_user_data',
+          description: 'Persist user data',
+          inputSchema: { type: 'object', properties: { collection: { type: 'string' } } },
+          domain: 'user-data',
+          executor: 'dispatcher',
+          resource: 'user-data',
+          readOnly: false,
+          persistOnCancel: true,
+        },
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Reposition viewport',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 31,
+        currentUrl: 'https://listings.example/promo/ibai',
+        currentTitle: 'Promotion listings',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  // (a) Composite turn: [BRAIN_REQUEST] systemInstruction carries abstract GOAL_COMPLETENESS without brittle filter carve-out
+  const compositeHash = 'ah_composite_goal_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_composite_1',
+    language: 'es',
+    userMessage: 'Filtra viviendas con mínimo tres habitaciones en esta promoción',
+    aim: { description: 'Guardar criterio de 3 habitaciones y filtrar viviendas visibles' },
+    actionHash: compositeHash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+
+  assert.equal(llmInfers.length, 1);
+  assert.ok(llmInfers[0].systemInstruction?.includes('GOAL_COMPLETENESS'));
+  assert.equal(
+    llmInfers[0].systemInstruction?.includes('unless they are only asking to filter controls'),
+    false,
+  );
+  assert.match(
+    BRAIN_PLAN_RULES.LIMITS,
+    /navigate and open_tab MUST ONLY receive exact URLs.*NEVER construct, guess, or mutate URL paths or query parameters/i,
+  );
+  assert.match(
+    BRAIN_PLAN_RULES.EXECUTION_MODEL,
+    /preferring corrected wording from activeAim over obvious phonetic speech-recognition slips/i,
+  );
+  assert.match(
+    BRAIN_PLAN_RULES.LIMITS,
+    /user-data profile collection, omitting id.*explicit self-identification/i,
+  );
+  assert.match(
+    BRAIN_PLAN_RULES.LIMITS,
+    /NEVER persist the assistant name.*vocative/i,
+  );
+  assert.match(
+    llmInfers[0].systemInstruction ?? '',
+    /explicit self-identification.*NEVER persist the assistant name.*vocative/i,
+  );
+  assert.match(
+    BRAIN_VISUAL_EVENT_RULES.OBJECTIVE,
+    /transcribe the actual concrete legible values.*NEVER substitute generic meta-descriptions.*without reporting their legible values/i,
+  );
+  assert.match(
+    BRAIN_VISUAL_EVENT_RULES.VALIDATION,
+    /return goalStatus="achieved" immediately once visible results and active state already satisfy every requested criterion.*without issuing redundant scrolling solely to visually inspect off-screen filter controls/i,
+  );
+
+  // (b) Composite plan (user-data + interaction-page) does NOT fast-path; enters validating with activeGoal preserved
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        actions: [
+          { tool: 'save_user_data', args: { collection: 'requirements' } },
+          { tool: 'page.scroll', args: { direction: 'down' } },
+        ],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_composite_1',
+      goal: 'Guardar criterio de 3 habitaciones y filtrar viviendas visibles',
+      status: 'completed',
+      results: [
+        {
+          stepId: 's1',
+          action: 'save_user_data',
+          ok: true,
+          summary: 'Saved criteria',
+          hasPresentableOutput: false,
+        },
+        {
+          stepId: 's2',
+          action: 'page.scroll',
+          ok: true,
+          summary: 'Scrolled viewport',
+          hasPresentableOutput: false,
+        },
+      ],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  assert.equal(completed.length, 0);
+  assert.equal(brain.body?.taskPhase, 'validating');
+  assert.equal(brain.body?.activeGoal?.actionHash, compositeHash);
+  assert.equal(
+    frameCancels.some((c) => c.reason === 'deterministic_completed'),
+    false,
+  );
+
+  // Reset cleanly and confirm pure user-data plan still takes the 0-LLM fast-path
+  emitSignal(brain, BrainSignalType.CANCEL, { reason: 'reset_for_pure_user_data' });
+
+  const pureHash = 'ah_pure_user_data_2';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_pure_ud_2',
+    language: 'es',
+    userMessage: 'Recuerda que me llamo Alex',
+    aim: { description: 'Guardar el nombre del usuario en su perfil' },
+    actionHash: pureHash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        actions: [{ tool: 'save_user_data', args: { collection: 'profile' } }],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_pure_ud_2',
+      goal: 'Guardar el nombre del usuario en su perfil',
+      status: 'completed',
+      results: [
+        {
+          stepId: 's1',
+          action: 'save_user_data',
+          ok: true,
+          summary: 'Saved profile name',
+          hasPresentableOutput: false,
+        },
+      ],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  assert.equal(completed.length, 1);
+  assert.equal(completed[0].result.deterministicFastPath, true);
+  assert.equal(completed[0].result.goalStatus, 'achieved');
+  assert.equal(brain.body?.taskPhase, 'idle');
+  assert.equal(brain.body?.activeGoal, null);
+  assert.equal(
+    frameCancels.some((c) => c.actionHash === pureHash && c.reason === 'deterministic_completed'),
+    true,
+  );
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca skips CAPTURE_VISIBLE on frame-ready carrying viewportMap, emits text-only llm.infer with hasScreenshot:false, and persists viewportMap in pageMemoryByUrl', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const captures: Array<{ callId?: string }> = [];
+  const llmInfers: Array<{ prompt?: string; imageDataUrl?: string }> = [];
+
+  listenSignal<{ callId?: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) =>
+    captures.push(v),
+  );
+  listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.INFER, (v) =>
+    llmInfers.push(v),
+  );
+
+  const pageUrl = 'https://portal.example/search/homes';
+  emitSignal(brain, BrainSignalType.SET_SYNC, {
+    pendingAssistantInference: false,
+    reason: 'pip-opened',
+  });
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 41,
+        currentUrl: pageUrl,
+        currentTitle: 'Search homes',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.PAGE_CHANGED,
+    {
+      source: 'assisted',
+      tabId: 41,
+      url: pageUrl,
+      title: 'Search homes',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const liveViewportMap = {
+    controls: [
+      { tag: 'button', role: 'button', text: 'Filter 3+ rooms', state: 'unchecked', x: 240, y: 120 },
+      { tag: 'select', text: 'Sort', value: 'Relevance', x: 820, y: 120 },
+    ],
+    textExcerpt: '24 results available from 280,000 EUR',
+    hasMedia: true,
+  };
+  const loadEvent = {
+    eventId: 'evt_vmap_load_1',
+    eventType: 'load' as const,
+    actionHash: 'ah_vmap_1',
+    origin: 'user' as const,
+    tabId: 41,
+    url: pageUrl,
+    title: 'Search homes',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+    target: {
+      eid: 'document',
+      tag: 'document',
+      elementType: 'load',
+      rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 },
+    },
+    viewportMap: liveViewportMap,
+    timestamp: Date.now(),
+  };
+
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_vmap_load_1',
+      actionHash: 'ah_vmap_1',
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 41,
+      url: pageUrl,
+      title: 'Search homes',
+      viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+      primaryEvent: loadEvent,
+      events: [loadEvent],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+
+  assert.equal(captures.length, 0);
+  assert.equal(llmInfers.length, 1);
+  assert.equal(llmInfers[0].imageDataUrl, undefined);
+
+  const parsedFrame = JSON.parse((llmInfers[0].prompt ?? '').replace('[PAGE_EVENT_FRAME]\n', ''));
+  assert.equal(parsedFrame.hasScreenshot, false);
+  assert.deepEqual(parsedFrame.pageMemory?.viewportMap, liveViewportMap);
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Search page loaded',
+        visualContext: '24 results available from 280,000 EUR with Filter 3+ rooms and Sort controls.',
+        goalStatus: 'none',
+        nextActions: [],
+        elements: [],
+        observedControls: ['Filter 3+ rooms', 'Sort'],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.deepEqual(brain.body?.pageMemoryByUrl?.[pageUrl]?.viewportMap, liveViewportMap);
+
+  // Verify prompt rules include viewportMap guidance and non-URL search.query rule
+  assert.match(BRAIN_PLAN_RULES.INPUTS, /viewportMap/i);
+  assert.match(BRAIN_PLAN_RULES.LIMITS, /search query MUST contain natural-language search terms only and NEVER a raw http:\/\/ or https:\/\/ URL/i);
+  assert.match(BRAIN_VISUAL_EVENT_RULES.ROLE, /hasScreenshot: true.*pageMemory\.viewportMap/i);
+  assert.match(BRAIN_VISUAL_EVENT_RULES.VALIDATION, /hasScreenshot is false.*capture_visible/i);
+  assert.match(BRAIN_VISUAL_EVENT_RULES.LIMITS, /neither a screenshot nor pageMemory\.viewportMap is present/i);
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca resets liveViewportMap on trailing mutating click or mapless scroll, triggers CAPTURE_VISIBLE, omits stale viewportMap, and clears pageMemoryByUrl.viewportMap', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const captures: Array<{ callId?: string }> = [];
+  const llmInfers: Array<{ prompt?: string; imageDataUrl?: string }> = [];
+
+  listenSignal<{ callId?: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) =>
+    captures.push(v),
+  );
+  listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.INFER, (v) =>
+    llmInfers.push(v),
+  );
+
+  const pageUrl = 'https://portal.example/listings/1';
+  emitSignal(brain, BrainSignalType.SET_SYNC, {
+    pendingAssistantInference: false,
+    reason: 'pip-opened',
+  });
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 42,
+        currentUrl: pageUrl,
+        currentTitle: 'Listing 1',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.PAGE_CHANGED,
+    {
+      source: 'assisted',
+      tabId: 42,
+      url: pageUrl,
+      title: 'Listing 1',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const initialMap = {
+    controls: [{ tag: 'button', text: 'Apply', x: 500, y: 200 }],
+    textExcerpt: 'Initial listing view with Apply button',
+    hasMedia: false,
+  };
+  const baseTarget = {
+    eid: 'el_1',
+    tag: 'button',
+    elementType: 'button',
+    rect: { x: 500, y: 200, left: 450, top: 180, width: 100, height: 40 },
+  };
+  const viewport = { width: 1280, height: 800, scrollX: 0, scrollY: 0 };
+
+  // Seed stored viewportMap via initial load
+  const seedEvent = {
+    eventId: 'evt_seed_1',
+    eventType: 'load' as const,
+    actionHash: 'ah_seed_1',
+    origin: 'user' as const,
+    tabId: 42,
+    url: pageUrl,
+    title: 'Listing 1',
+    viewport,
+    target: baseTarget,
+    viewportMap: initialMap,
+    timestamp: Date.now(),
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_seed_1',
+      actionHash: 'ah_seed_1',
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 42,
+      url: pageUrl,
+      title: 'Listing 1',
+      viewport,
+      primaryEvent: seedEvent,
+      events: [seedEvent],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Initial load',
+        visualContext: 'Initial listing view.',
+        goalStatus: 'none',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+  assert.deepEqual(brain.body?.pageMemoryByUrl?.[pageUrl]?.viewportMap, initialMap);
+
+  // Case 1: [focus(viewportMap), click] -> click resets liveViewportMap -> CAPTURE_VISIBLE + omit stale map + clear stored map
+  const focusWithMap = {
+    ...seedEvent,
+    eventId: 'evt_focus_map',
+    eventType: 'focus' as const,
+    viewportMap: initialMap,
+  };
+  const clickWithoutMap = {
+    ...seedEvent,
+    eventId: 'evt_click_after',
+    eventType: 'click' as const,
+    viewportMap: undefined,
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_focus_click_1',
+      actionHash: 'ah_click_1',
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 42,
+      url: pageUrl,
+      title: 'Listing 1',
+      viewport,
+      primaryEvent: clickWithoutMap,
+      events: [focusWithMap, clickWithoutMap],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+
+  assert.equal(captures.length, 1);
+  assert.equal(captures[0].callId, 'frame_focus_click_1');
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    { callId: 'frame_focus_click_1', imageDataUrl: 'data:image/jpeg;base64,CLICKIMG', timestamp: Date.now() },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  assert.equal(llmInfers.length, 2);
+  assert.equal(llmInfers[1].imageDataUrl, 'data:image/jpeg;base64,CLICKIMG');
+  const clickFramePayload = JSON.parse((llmInfers[1].prompt ?? '').replace('[PAGE_EVENT_FRAME]\n', ''));
+  assert.equal(clickFramePayload.hasScreenshot, true);
+  assert.equal(clickFramePayload.pageMemory?.viewportMap, undefined);
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Clicked apply',
+        visualContext: 'Filter applied via click.',
+        goalStatus: 'none',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+  assert.equal(brain.body?.pageMemoryByUrl?.[pageUrl]?.viewportMap, undefined);
+
+  // Re-seed map then Case 2: [load(viewportMap), scroll(no viewportMap)] -> scroll resets liveViewportMap -> CAPTURE_VISIBLE + clear
+  const loadAgain = { ...seedEvent, eventId: 'evt_seed_2', timestamp: Date.now() };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_seed_2',
+      actionHash: 'ah_seed_2',
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 42,
+      url: pageUrl,
+      title: 'Listing 1',
+      viewport,
+      primaryEvent: loadAgain,
+      events: [loadAgain],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Reloaded',
+        visualContext: 'Reloaded map.',
+        goalStatus: 'none',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+  assert.deepEqual(brain.body?.pageMemoryByUrl?.[pageUrl]?.viewportMap, initialMap);
+
+  const scrollWithoutMap = {
+    ...seedEvent,
+    eventId: 'evt_scroll_nomap',
+    eventType: 'scroll' as const,
+    viewportMap: undefined,
+    detail: { scrollX: 0, scrollY: 600, maxScrollY: 1800, atBottom: false },
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_load_scroll_1',
+      actionHash: 'ah_scroll_1',
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 42,
+      url: pageUrl,
+      title: 'Listing 1',
+      viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 600 },
+      primaryEvent: scrollWithoutMap,
+      events: [loadAgain, scrollWithoutMap],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+
+  assert.equal(captures.length, 2);
+  assert.equal(captures[1].callId, 'frame_load_scroll_1');
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    { callId: 'frame_load_scroll_1', imageDataUrl: 'data:image/jpeg;base64,SCROLLIMG', timestamp: Date.now() },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  const scrollFramePayload = JSON.parse((llmInfers[3].prompt ?? '').replace('[PAGE_EVENT_FRAME]\n', ''));
+  assert.equal(scrollFramePayload.hasScreenshot, true);
+  assert.equal(scrollFramePayload.pageMemory?.viewportMap, undefined);
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Scrolled viewport',
+        visualContext: 'Scrolled section visible.',
+        goalStatus: 'none',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+  assert.equal(brain.body?.pageMemoryByUrl?.[pageUrl]?.viewportMap, undefined);
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca clears stale viewportMap on synthetic validate_* frames and preserves existing viewportMap on precaptured_* frames', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const captures: Array<{ callId?: string }> = [];
+  const llmInfers: Array<{ prompt?: string; imageDataUrl?: string }> = [];
+  listenSignal<{ callId?: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) =>
+    captures.push(v),
+  );
+  listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.INFER, (v) =>
+    llmInfers.push(v),
+  );
+
+  const pageUrl = 'https://portal.example/detail/99';
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.click_at': {
+          name: 'page.click_at',
+          description: 'Click at coordinates',
+          inputSchema: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+        capture_visible: {
+          name: 'capture_visible',
+          description: 'Capture visible viewport',
+          inputSchema: { type: 'object', properties: {} },
+          domain: 'navigation',
+          executor: 'navigation',
+          resource: 'tab',
+          readOnly: true,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(brain, BrainSignalType.SET_SYNC, {
+    pendingAssistantInference: false,
+    reason: 'pip-opened',
+  });
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 43,
+        currentUrl: pageUrl,
+        currentTitle: 'Detail 99',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.PAGE_CHANGED,
+    {
+      source: 'assisted',
+      tabId: 43,
+      url: pageUrl,
+      title: 'Detail 99',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const storedMap = {
+    controls: [{ tag: 'button', text: 'Photos', x: 300, y: 180 }],
+    textExcerpt: 'Detail 99 — 320,000 EUR, 3 rooms',
+    hasMedia: true,
+  };
+  const seedLoad = {
+    eventId: 'evt_val_seed',
+    eventType: 'load' as const,
+    actionHash: 'ah_val_seed',
+    origin: 'user' as const,
+    tabId: 43,
+    url: pageUrl,
+    title: 'Detail 99',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+    target: {
+      eid: 'document',
+      tag: 'document',
+      elementType: 'load',
+      rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 },
+    },
+    viewportMap: storedMap,
+    timestamp: Date.now(),
+  };
+
+  // Seed viewportMap
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_val_seed_1',
+      actionHash: 'ah_val_seed',
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 43,
+      url: pageUrl,
+      title: 'Detail 99',
+      viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+      primaryEvent: seedLoad,
+      events: [seedLoad],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Detail loaded',
+        visualContext: 'Detail 99 loaded with Photos button.',
+        goalStatus: 'none',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+  assert.deepEqual(brain.body?.pageMemoryByUrl?.[pageUrl]?.viewportMap, storedMap);
+
+  // Part A: synthetic validate_* clears stale viewportMap
+  const valHash = 'ah_validate_clear_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_val_clear_1',
+    language: 'es',
+    userMessage: 'Abre las fotos',
+    aim: { description: 'Abrir galería de fotos' },
+    actionHash: valHash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'page.click_at', args: { x: 300, y: 180 } }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_val_clear_1',
+      goal: 'Abrir galería de fotos',
+      status: 'completed',
+      results: [{ stepId: 's1', action: 'page.click_at', ok: true, summary: 'Clicked', hasPresentableOutput: false }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+  emitSignal(
+    brain,
+    FrameWindowSignalType.ACTION_CLOSED,
+    {
+      actionHash: valHash,
+      origin: 'assisted',
+      aim: 'Abrir galería de fotos',
+      framesEmitted: 0,
+      reason: 'expired',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+
+  const validateCallId = `validate_${valHash}`;
+  assert.equal(captures.some((c) => c.callId === validateCallId), true);
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    { callId: validateCallId, imageDataUrl: 'data:image/jpeg;base64,VALIMG', timestamp: Date.now() },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  const valPrompt = JSON.parse(
+    (llmInfers[llmInfers.length - 1].prompt ?? '').replace('[PAGE_EVENT_FRAME]\n', ''),
+  );
+  assert.equal(valPrompt.hasScreenshot, true);
+  assert.equal(valPrompt.pageMemory?.viewportMap, undefined);
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Gallery opened',
+        visualContext: 'Gallery view open.',
+        goalStatus: 'achieved',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+  assert.equal(brain.body?.pageMemoryByUrl?.[pageUrl]?.viewportMap, undefined);
+
+  // Part B: re-seed viewportMap, then precaptured_* preserves existing.viewportMap
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_val_seed_2',
+      actionHash: 'ah_val_seed_2',
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 43,
+      url: pageUrl,
+      title: 'Detail 99',
+      viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+      primaryEvent: seedLoad,
+      events: [seedLoad],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Reseeded',
+        visualContext: 'Detail 99 reseeded.',
+        goalStatus: 'none',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+  assert.deepEqual(brain.body?.pageMemoryByUrl?.[pageUrl]?.viewportMap, storedMap);
+
+  const preHash = 'ah_precap_preserve_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_precap_preserve_1',
+    language: 'es',
+    userMessage: 'Mira cómo son las fotos',
+    aim: { description: 'Inspeccionar visualmente las fotos de la vivienda' },
+    actionHash: preHash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'capture_visible', args: {} }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.STEP_COMPLETED,
+    {
+      taskId: 'turn_precap_preserve_1',
+      stepId: 'turn_precap_preserve_1_step_1_capture_visible',
+      callId: 'turn_precap_preserve_1_step_1_capture_visible',
+      tool: 'capture_visible',
+      args: {},
+      ok: true,
+      data: { imageDataUrl: 'data:image/jpeg;base64,PRECAP_IMG' },
+      summary: 'Viewport captured.',
+      readOnly: true,
+      isNavigationAction: false,
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_precap_preserve_1',
+      goal: 'Inspeccionar visualmente las fotos de la vivienda',
+      status: 'completed',
+      results: [
+        {
+          stepId: 'turn_precap_preserve_1_step_1_capture_visible',
+          action: 'capture_visible',
+          ok: true,
+          summary: 'Viewport captured.',
+          hasPresentableOutput: true,
+        },
+      ],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  const precapInfer = llmInfers[llmInfers.length - 1];
+  assert.equal(precapInfer.imageDataUrl, 'data:image/jpeg;base64,PRECAP_IMG');
+  const precapPrompt = JSON.parse((precapInfer.prompt ?? '').replace('[PAGE_EVENT_FRAME]\n', ''));
+  assert.equal(precapPrompt.hasScreenshot, true);
+  assert.equal(precapPrompt.pageMemory?.viewportMap, undefined);
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Photos inspected',
+        visualContext: 'Bright living room with wooden flooring and terrace.',
+        goalStatus: 'achieved',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.deepEqual(brain.body?.pageMemoryByUrl?.[pageUrl]?.viewportMap, storedMap);
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca skips pre-plan CAPTURE_VISIBLE when pageMemoryByUrl[currentUrl] has viewportMap even with lastVisualContext null, and injects pageMemory.viewportMap into [BRAIN_REQUEST]', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const captures: Array<{ callId?: string }> = [];
+  const llmInfers: Array<{ prompt?: string; imageDataUrl?: string }> = [];
+  listenSignal<{ callId?: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) =>
+    captures.push(v),
+  );
+  listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.INFER, (v) =>
+    llmInfers.push(v),
+  );
+
+  const pageUrl = 'https://portal.example/filter/view';
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.click_at': {
+          name: 'page.click_at',
+          description: 'Click at coordinates',
+          inputSchema: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(brain, BrainSignalType.SET_SYNC, {
+    pendingAssistantInference: false,
+    reason: 'pip-opened',
+  });
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 44,
+        currentUrl: pageUrl,
+        currentTitle: 'Filter view',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.PAGE_CHANGED,
+    {
+      source: 'assisted',
+      tabId: 44,
+      url: pageUrl,
+      title: 'Filter view',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const viewportMap = {
+    controls: [{ tag: 'button', text: 'Lowest price', x: 760, y: 140 }],
+    textExcerpt: 'Listings sorted by relevance',
+    hasMedia: false,
+  };
+  const loadEvt = {
+    eventId: 'evt_preplan_vmap',
+    eventType: 'load' as const,
+    actionHash: 'ah_preplan_vmap',
+    origin: 'user' as const,
+    tabId: 44,
+    url: pageUrl,
+    title: 'Filter view',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+    target: {
+      eid: 'document',
+      tag: 'document',
+      elementType: 'load',
+      rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 },
+    },
+    viewportMap,
+    timestamp: Date.now(),
+  };
+
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_preplan_vmap_1',
+      actionHash: 'ah_preplan_vmap',
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 44,
+      url: pageUrl,
+      title: 'Filter view',
+      viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+      primaryEvent: loadEvt,
+      events: [loadEvt],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  // Empty visualContext leaves lastVisualContext === null while persisting viewportMap into pageMemoryByUrl
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Loaded',
+        visualContext: '',
+        goalStatus: 'none',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(brain.body?.lastVisualContext ?? null, null);
+  assert.deepEqual(brain.body?.pageMemoryByUrl?.[pageUrl]?.viewportMap, viewportMap);
+  assert.equal(captures.length, 0);
+
+  // Incoming brain.turn skips pre-plan CAPTURE_VISIBLE and injects pageMemory.viewportMap into [BRAIN_REQUEST]
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_preplan_vmap_1',
+    language: 'es',
+    userMessage: 'Ordena por precio más bajo',
+    aim: { description: 'Ordenar resultados por precio más bajo' },
+    actionHash: 'ah_turn_preplan_vmap_1',
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+
+  assert.equal(captures.length, 0);
+  assert.equal(brain.body?.activePrePlanCaptureCallId, null);
+  assert.equal(llmInfers.length, 2);
+  assert.equal(llmInfers[1].imageDataUrl, undefined);
+
+  const planRequest = JSON.parse((llmInfers[1].prompt ?? '').replace('[BRAIN_REQUEST]\n', ''));
+  assert.deepEqual(planRequest.pageMemory?.viewportMap, viewportMap);
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca escalates text-only viewportMap validation to capture_visible retry and routes result through pre_captured multimodal llm.infer with hasScreenshot:true', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const captures: Array<{ callId?: string }> = [];
+  const llmInfers: Array<{ prompt?: string; imageDataUrl?: string }> = [];
+  const taskCommits: Array<{ taskId: string; steps: Array<{ id: string; action: string }> }> = [];
+  const completed: Array<{ result: Record<string, unknown> }> = [];
+
+  listenSignal<{ callId?: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) =>
+    captures.push(v),
+  );
+  listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.INFER, (v) =>
+    llmInfers.push(v),
+  );
+  listenSignal<{ taskId: string; steps: Array<{ id: string; action: string }> }>(
+    brain,
+    TaskPlannerSignalType.COMMIT,
+    (v) => taskCommits.push(v),
+  );
+  listenSignal<{ result: Record<string, unknown> }>(brain, BrainSignalType.COMPLETED, (v) =>
+    completed.push(v),
+  );
+
+  const pageUrl = 'https://portal.example/gallery/7';
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll viewport',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+        capture_visible: {
+          name: 'capture_visible',
+          description: 'Capture visible viewport screenshot',
+          inputSchema: { type: 'object', properties: {} },
+          domain: 'navigation',
+          executor: 'navigation',
+          resource: 'tab',
+          readOnly: true,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(brain, BrainSignalType.SET_SYNC, {
+    pendingAssistantInference: false,
+    reason: 'pip-opened',
+  });
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 45,
+        currentUrl: pageUrl,
+        currentTitle: 'Gallery 7',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  // Start assisted turn -> scroll -> enters validating
+  const rootHash = 'ah_escalate_vis_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_escalate_1',
+    language: 'es',
+    userMessage: 'Baja y dime cómo es el estilo de las fotos de la cocina',
+    aim: { description: 'Inspeccionar el estilo visual de las fotos de la cocina' },
+    actionHash: rootHash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down' } }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_escalate_1',
+      goal: 'Inspeccionar el estilo visual de las fotos de la cocina',
+      status: 'completed',
+      results: [
+        {
+          stepId: 'turn_escalate_1_step_1_page.scroll',
+          action: 'page.scroll',
+          ok: true,
+          summary: 'Scrolled down.',
+          hasPresentableOutput: false,
+        },
+      ],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  const capturesBeforeFrame = captures.length;
+  const scrollWithMap = {
+    eventId: 'evt_escalate_scroll',
+    eventType: 'scroll' as const,
+    actionHash: rootHash,
+    origin: 'assisted' as const,
+    tabId: 45,
+    url: pageUrl,
+    title: 'Gallery 7',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 500 },
+    target: {
+      eid: 'window',
+      tag: 'window',
+      elementType: 'scroll',
+      rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 },
+    },
+    detail: { scrollX: 0, scrollY: 500, maxScrollY: 1600, atBottom: false },
+    viewportMap: {
+      controls: [{ tag: 'button', text: 'Next photo', x: 920, y: 400 }],
+      textExcerpt: 'Kitchen gallery section',
+      hasMedia: true,
+    },
+    timestamp: Date.now(),
+  };
+
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_escalate_1',
+      actionHash: rootHash,
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 45,
+      url: pageUrl,
+      title: 'Gallery 7',
+      viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 500 },
+      primaryEvent: scrollWithMap,
+      events: [scrollWithMap],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+
+  // Text-only viewportMap validation skips automatic CAPTURE_VISIBLE
+  assert.equal(captures.length, capturesBeforeFrame);
+  const textOnlyInfer = llmInfers[llmInfers.length - 1];
+  assert.equal(textOnlyInfer.imageDataUrl, undefined);
+  const textOnlyFrame = JSON.parse((textOnlyInfer.prompt ?? '').replace('[PAGE_EVENT_FRAME]\n', ''));
+  assert.equal(textOnlyFrame.hasScreenshot, false);
+
+  // LLM escalates via capture_visible in nextActions
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Kitchen media section',
+        visualContext: 'Kitchen gallery detected with media; screenshot required to describe style.',
+        goalStatus: 'in_progress',
+        nextActions: [
+          {
+            tool: 'capture_visible',
+            argsJson: '{}',
+            aim: 'Capturar la pantalla para observar el estilo visual de la cocina',
+          },
+        ],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(taskCommits.length, 2);
+  assert.equal(taskCommits[1].steps[0].action, 'capture_visible');
+  const retryTaskId = taskCommits[1].taskId;
+  const retryStepId = taskCommits[1].steps[0].id;
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.STEP_COMPLETED,
+    {
+      taskId: retryTaskId,
+      stepId: retryStepId,
+      callId: retryStepId,
+      tool: 'capture_visible',
+      args: {},
+      ok: true,
+      data: { imageDataUrl: 'data:image/jpeg;base64,KITCHEN_STYLE_IMG' },
+      summary: 'Viewport captured.',
+      readOnly: true,
+      isNavigationAction: false,
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: retryTaskId,
+      goal: 'Inspeccionar el estilo visual de las fotos de la cocina',
+      status: 'completed',
+      results: [
+        {
+          stepId: retryStepId,
+          action: 'capture_visible',
+          ok: true,
+          summary: 'Viewport captured.',
+          hasPresentableOutput: true,
+        },
+      ],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  // Pre-captured multimodal inference fires with imageDataUrl and hasScreenshot: true
+  const multimodalInfer = llmInfers[llmInfers.length - 1];
+  assert.equal(multimodalInfer.imageDataUrl, 'data:image/jpeg;base64,KITCHEN_STYLE_IMG');
+  const multimodalFrame = JSON.parse(
+    (multimodalInfer.prompt ?? '').replace('[PAGE_EVENT_FRAME]\n', ''),
+  );
+  assert.equal(multimodalFrame.hasScreenshot, true);
+  assert.equal(multimodalFrame.pageMemory?.viewportMap, undefined);
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Kitchen photograph',
+        visualContext: 'Modern open kitchen with white matte cabinets and marble countertop.',
+        goalStatus: 'achieved',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(completed.length, 1);
+  assert.equal(completed[0].result.goalStatus, 'achieved');
+  assert.match(String(completed[0].result.visualContext), /white matte cabinets/i);
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca emits enriched brain.page-knowledge with memoryKey, visitContext, appliedFilters, and url-first summary on assisted filtered URLs', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const pageKnowledgeEvents: BrainPageKnowledgeEvent[] = [];
+  listenSignal<BrainPageKnowledgeEvent>(brain, BrainSignalType.PAGE_KNOWLEDGE, (v) =>
+    pageKnowledgeEvents.push(v),
+  );
+
+  const rawUrl =
+    'https://catalog.example.com/search/homes?utm_source=ads&rooms=3&sort=price_asc&gclid=xyz#results';
+  const expectedMemoryKey = 'https://catalog.example.com/search/homes?rooms=3&sort=price_asc';
+  const expectedCanonicalUrl = 'https://catalog.example.com/search/homes';
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.click_at': {
+          name: 'page.click_at',
+          description: 'Click at coordinates',
+          inputSchema: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(brain, BrainSignalType.SET_SYNC, {
+    pendingAssistantInference: false,
+    reason: 'pip-opened',
+  });
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 51,
+        currentUrl: rawUrl,
+        currentTitle: 'Filtered homes',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const goalText = 'Filtrar viviendas de 3 habitaciones ordenadas por precio ascendente';
+  const hash = 'ah_enriched_pk_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_enriched_pk_1',
+    language: 'es',
+    userMessage: 'Filtra por 3 habitaciones y ordena por precio',
+    aim: { description: goalText },
+    actionHash: hash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'page.click_at', args: { x: 240, y: 120 } }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_enriched_pk_1',
+      goal: goalText,
+      status: 'completed',
+      results: [
+        {
+          stepId: 's1',
+          action: 'page.click_at',
+          ok: true,
+          summary: 'Clicked filter',
+          hasPresentableOutput: false,
+        },
+      ],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  const loadEvt = {
+    eventId: 'evt_pk_load_1',
+    eventType: 'load' as const,
+    actionHash: hash,
+    origin: 'assisted' as const,
+    tabId: 51,
+    url: rawUrl,
+    title: 'Filtered homes',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+    target: {
+      eid: 'document',
+      tag: 'document',
+      elementType: 'load',
+      rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 },
+    },
+    viewportMap: {
+      controls: [{ tag: 'button', text: '3+ habitaciones', state: 'selected', x: 240, y: 120 }],
+      textExcerpt: '14 listings matching 3+ rooms sorted by lowest price',
+      hasMedia: false,
+    },
+    timestamp: Date.now(),
+  };
+
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_pk_enriched_1',
+      actionHash: hash,
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 51,
+      url: rawUrl,
+      title: 'Filtered homes',
+      viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+      primaryEvent: loadEvt,
+      events: [loadEvt],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Filtered listing results',
+        visualContext: '14 viviendas mostradas con 3+ habitaciones desde 245.000 EUR.',
+        goalStatus: 'achieved',
+        nextActions: [],
+        elements: [],
+        observedControls: ['3+ habitaciones', 'Precio ascendente'],
+        appliedFilters: ['3+ habitaciones', 'Precio ascendente'],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(pageKnowledgeEvents.length, 1);
+  assert.equal(pageKnowledgeEvents[0].canonicalUrl, expectedCanonicalUrl);
+  assert.equal(pageKnowledgeEvents[0].memoryKey, expectedMemoryKey);
+  assert.equal(pageKnowledgeEvents[0].visitContext, goalText);
+  assert.deepEqual(pageKnowledgeEvents[0].appliedFilters, ['3+ habitaciones', 'Precio ascendente']);
+  assert.ok(pageKnowledgeEvents[0].summary.startsWith(`url: ${expectedMemoryKey}`));
+  assert.ok(pageKnowledgeEvents[0].summary.includes('filters: 3+ habitaciones, Precio ascendente'));
+  assert.ok(pageKnowledgeEvents[0].summary.includes(`visit: ${goalText}`));
+  assert.ok(pageKnowledgeEvents[0].summary.length <= BRAIN_MAX_PAGE_KNOWLEDGE_SUMMARY_CHARS);
+  assert.equal(pageKnowledgeEvents[0].summary.includes('utm_source'), false);
+  assert.equal(pageKnowledgeEvents[0].summary.includes('gclid'), false);
+
+  // Verify BRAIN_PLAN_RULES.LIMITS authorizes verbatim http(s):// URLs recalled in learnedMemories
+  assert.match(
+    BRAIN_PLAN_RULES.LIMITS,
+    /recalled verbatim as an exact http\(s\):\/\/ URL inside learnedMemories/i,
+  );
+  assert.match(BRAIN_PLAN_RULES.EXECUTION_MODEL, /verbatim inside learnedMemories/i);
+  assert.match(BRAIN_VISUAL_EVENT_RULES.OBJECTIVE, /appliedFilters\[\]/i);
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca emits brain.page-knowledge on substantive passive user frames with lastKnowledgeFingerprint dedupe and skips non-HTTP storage frames', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const pageKnowledgeEvents: BrainPageKnowledgeEvent[] = [];
+  const completed: Array<{ result: Record<string, unknown> }> = [];
+  listenSignal<BrainPageKnowledgeEvent>(brain, BrainSignalType.PAGE_KNOWLEDGE, (v) =>
+    pageKnowledgeEvents.push(v),
+  );
+  listenSignal<{ result: Record<string, unknown> }>(brain, BrainSignalType.COMPLETED, (v) =>
+    completed.push(v),
+  );
+
+  const pageUrl = 'https://portal.example/results?zone=north';
+  emitSignal(brain, BrainSignalType.SET_SYNC, {
+    pendingAssistantInference: false,
+    reason: 'pip-opened',
+  });
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 52,
+        currentUrl: pageUrl,
+        currentTitle: 'North zone listings',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  // Register assisted context so passive origin:'user' frames on this tab pass the passive Vision gate
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.PAGE_CHANGED,
+    {
+      source: 'assisted',
+      tabId: 52,
+      url: pageUrl,
+      title: 'North zone listings',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const passiveMap = {
+    controls: [{ tag: 'button', text: 'Garaje', x: 300, y: 140 }],
+    textExcerpt: 'North zone listings — 18 homes',
+    hasMedia: false,
+  };
+  const makePassiveLoad = (id: string) => ({
+    eventId: id,
+    eventType: 'load' as const,
+    actionHash: `nav_${id}`,
+    origin: 'user' as const,
+    tabId: 52,
+    url: pageUrl,
+    title: 'North zone listings',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+    target: {
+      eid: 'document',
+      tag: 'document',
+      elementType: 'load',
+      rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 },
+    },
+    viewportMap: passiveMap,
+    timestamp: Date.now(),
+  });
+
+  // 1) First substantive passive origin:'user' frame emits brain.page-knowledge and stores lastKnowledgeFingerprint
+  const evt1 = makePassiveLoad('evt_u1');
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_u1',
+      actionHash: evt1.actionHash,
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 52,
+      url: pageUrl,
+      title: 'North zone listings',
+      viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+      primaryEvent: evt1,
+      events: [evt1],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Listings loaded',
+        visualContext: '18 viviendas en zona norte.',
+        goalStatus: 'none',
+        nextActions: [],
+        elements: [],
+        observedControls: ['Garaje'],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(pageKnowledgeEvents.length, 1);
+  assert.equal(pageKnowledgeEvents[0].memoryKey, pageUrl);
+  assert.ok(pageKnowledgeEvents[0].summary.startsWith(`url: ${pageUrl}`));
+  assert.ok(brain.body?.pageMemoryByUrl?.[pageUrl]?.lastKnowledgeFingerprint);
+
+  // 2) Duplicate identical passive frame does NOT emit a second brain.page-knowledge (lastKnowledgeFingerprint dedupe)
+  const evt2 = makePassiveLoad('evt_u2');
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_u2',
+      actionHash: evt2.actionHash,
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 52,
+      url: pageUrl,
+      title: 'North zone listings',
+      viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+      primaryEvent: evt2,
+      events: [evt2],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Listings reloaded',
+        visualContext: '18 viviendas en zona norte.',
+        goalStatus: 'none',
+        nextActions: [],
+        elements: [],
+        observedControls: ['Garaje'],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(pageKnowledgeEvents.length, 1);
+
+  // 3) Subsequent passive frame adding a new appliedFilters item DOES re-emit brain.page-knowledge
+  const evt3 = makePassiveLoad('evt_u3');
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_u3',
+      actionHash: evt3.actionHash,
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 52,
+      url: pageUrl,
+      title: 'North zone listings',
+      viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+      primaryEvent: evt3,
+      events: [evt3],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Garage filter active',
+        visualContext: '9 viviendas en zona norte con garaje incluido.',
+        goalStatus: 'none',
+        nextActions: [],
+        elements: [],
+        observedControls: ['Garaje'],
+        appliedFilters: ['Con garaje'],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(pageKnowledgeEvents.length, 2);
+  assert.deepEqual(pageKnowledgeEvents[1].appliedFilters, ['Con garaje']);
+  assert.ok(pageKnowledgeEvents[1].summary.includes('filters: Con garaje'));
+
+  // 4) Non-HTTP storage frame completes without emitting brain.page-knowledge
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: null,
+        currentTabId: null,
+        currentUrl: null,
+        currentTitle: null,
+        isCurrentTabVisible: false,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  const completedBeforeStorage = completed.length;
+  const storageEvt = {
+    eventId: 'evt_storage_nonhttp',
+    eventType: 'storage' as const,
+    actionHash: 'ah_storage_nonhttp',
+    origin: 'user' as const,
+    tabId: 0,
+    url: '',
+    title: '',
+    viewport: { width: 0, height: 0, scrollX: 0, scrollY: 0 },
+    target: {
+      eid: 'storage',
+      tag: 'storage',
+      elementType: 'storage',
+      rect: { x: 0, y: 0, left: 0, top: 0, width: 0, height: 0 },
+    },
+    timestamp: Date.now(),
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_storage_nonhttp',
+      actionHash: 'ah_storage_nonhttp',
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 0,
+      url: '',
+      title: '',
+      viewport: { width: 0, height: 0, scrollX: 0, scrollY: 0 },
+      primaryEvent: storageEvt,
+      events: [storageEvt],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Storage updated',
+        visualContext: 'User requirements updated in local storage.',
+        goalStatus: 'none',
+        nextActions: [],
+        elements: [],
+        observedControls: ['Requirements'],
+        appliedFilters: ['Budget 300k'],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(completed.length, completedBeforeStorage + 1);
+  assert.equal(pageKnowledgeEvents.length, 2);
 
   brain.denervate();
 });

@@ -6,7 +6,7 @@ import {
 export const CINGULATE_UCA_ID = 'offscreen-cingulate';
 
 export const CINGULATE_AIM =
-  'Perform background local-only Gemini Nano metacognition over trusted assistant turns and tool outcomes to detect errors, extract durable learnings, and capture user tone/personality preferences';
+  'Perform background cloud-first (REMOTE_FIRST) metacognition with automatic local Gemini Nano fallback over trusted assistant turns and tool outcomes to detect errors, extract durable learnings, and capture user tone/personality preferences';
 
 export const CINGULATE_COOLDOWN_MS = 2500;
 export const CINGULATE_EVAL_STALE_MS = 25_000;
@@ -118,6 +118,7 @@ export const CINGULATE_IMPROVER_SYSTEM_PROMPT = `You are a creative Tier-2 execu
 Given the factual diagnosis ("rootCause", "evidenceFromTrace"), "aim", "hostname", "traceDigest", and "ActiveMemoryIds", synthesize up to 3 concrete, actionable, reusable Tier-2 improvement actions.
 Rules:
 - Specify an imperative tactical instruction for the assistant/Brain on "hostname": state the exact control, panel, filter, scroll direction, or action sequence to execute next time. NEVER attribute automated tool clicks or scrolls to the user, NEVER merely describe that a search failed, and NEVER output vague complaints about UI rendering or restatements of the symptom.
+- NEVER propose software-engineering, source-code, architecture, or internal implementation changes for the assistant itself; synthesize ONLY runtime operational tactics executable by the assistant during web interaction.
 - NEVER save one-off user search preferences, zones, budgets, or criteria changes as Tier-2 "learning" or "lessons" — synthesize ONLY reusable operational execution tactics tied to "hostname" (and include "hostname" in "tags" when present).
 - Allowed actions: CREATE_MEMORY (with topic strictly in "learning", "lessons", or "error"), or UPDATE_MEMORY, REINFORCE, WEAKEN, FORGET ONLY when targeting an existing ID listed in "ActiveMemoryIds".
 - When "ActiveMemoryIds" is empty or "none", NEVER emit UPDATE_MEMORY, REINFORCE, WEAKEN, or FORGET; use CREATE_MEMORY only.

@@ -9,6 +9,14 @@ export const USER_DATA_REQUIREMENTS_COLLECTION = 'requirements';
 
 export const USER_DATA_PROFILE_COLLECTION = 'profile';
 
+export const USER_DATA_PROFILE_NAME_ALIAS_KEYS = [
+  'name',
+  'userName',
+  'fullName',
+  'firstName',
+  'displayName',
+] as const;
+
 export const USER_DATA_ALLOWED_COLLECTIONS = [
   'requirements',
   'properties',

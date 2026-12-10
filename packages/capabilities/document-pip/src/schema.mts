@@ -20,9 +20,12 @@ export const openPayloadSchema = z.object({
 });
 
 export const pendingConfirmationSchema = z.object({
-  taskId: z.string().min(1),
-  confirmationId: z.string().min(1),
-  summary: z.string().min(1),
+  taskId: z.string(),
+  confirmationId: z.string(),
+  title: z.string().min(1),
+  summary: z.string(),
+  voiceCommand: z.string().min(1),
+  expiresAt: z.number().optional(),
 });
 
 export const compactPromptSchema = z.object({

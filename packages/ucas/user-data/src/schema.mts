@@ -37,12 +37,12 @@ export const userDataSaveInputSchema = z.object({
     .string()
     .min(1)
     .optional()
-    .describe('Optional record identifier; omit for singleton documents like requirements.'),
+    .describe('Optional record identifier; omit for singleton documents like requirements and profile.'),
   dataJson: z
     .string()
     .optional()
     .describe(
-      'JSON-encoded object of fields to save. For collection "requirements", omit id and include canonical English keys as applicable: operation (buy|rent|new_build|investment), buildingType (new_build|resale|indifferent), constructionPhase (off_plan|under_construction|key_ready), condition (renovated|good|needs_renovation), propertyTypes[], zones[], minPrice, maxPrice, minRooms, minBathrooms, minAreaM2, minFloor, mustHave[], dealBreakers[].',
+      'JSON-encoded object of fields to save. For collection "requirements", omit id and include canonical English keys as applicable: operation (buy|rent|new_build|investment), buildingType (new_build|resale|indifferent), constructionPhase (off_plan|under_construction|key_ready), condition (renovated|good|needs_renovation), propertyTypes[], zones[], minPrice, maxPrice, minRooms, minBathrooms, minAreaM2, minFloor, mustHave[], dealBreakers[]. For collection "profile", omit id and use canonical English key "name" for the user name.',
     ),
   data: z
     .record(z.string(), z.unknown())

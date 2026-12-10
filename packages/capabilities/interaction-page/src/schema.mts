@@ -228,6 +228,24 @@ export const pageOutlineSchema = z.object({
   sections: z.array(pageOutlineSectionSchema),
 });
 
+export const pageViewportControlSchema = z.object({
+  tag: z.string(),
+  role: z.string().optional(),
+  type: z.string().optional(),
+  text: z.string().optional(),
+  value: z.string().optional(),
+  state: z.string().optional(),
+  x: z.number().int().min(0).max(1000),
+  y: z.number().int().min(0).max(1000),
+});
+
+export const pageViewportMapSchema = z.object({
+  controls: z.array(pageViewportControlSchema),
+  textExcerpt: z.string(),
+  hasMedia: z.boolean(),
+  inOverlay: z.boolean().optional(),
+});
+
 export const pageEventSchema = z.object({
   eventId: z.string(),
   eventType: pageEventTypeSchema,
@@ -240,6 +258,7 @@ export const pageEventSchema = z.object({
   target: pageEventTargetSchema,
   detail: z.record(z.string(), z.unknown()).optional(),
   outline: pageOutlineSchema.optional(),
+  viewportMap: pageViewportMapSchema.optional(),
   timestamp: z.number(),
 });
 

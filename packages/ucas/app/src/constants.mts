@@ -25,6 +25,14 @@ export const EXPLORE_STATUS_TEXT_BY_LANGUAGE: Record<
   ja: { speaking: '発話中...', listening: '聞き取り中...' },
 } as const;
 
+export const INITIAL_SETUP_INTRO_SPEECH_BY_LANGUAGE: Record<SupportedLanguage, string> = {
+  es: 'Hola, soy Nhiko, tu asesor inmobiliario. Ahora mismo estoy cargando mi modelo en local dentro de tu navegador. Soy un asistente totalmente local y nunca comparto tu información con nadie, tu privacidad es mi máxima prioridad.',
+  en: 'Hi, I am Nhiko, your real-estate advisor. Right now I am loading my local model inside your browser. I work locally and never share your information with anyone; your privacy is my top priority.',
+  de: 'Hallo, ich bin Nhiko, dein Immobilienberater. Ich lade gerade mein lokales Modell direkt in deinem Browser. Ich arbeite vollständig lokal und teile deine Daten mit niemandem; deine Privatsphäre hat höchste Priorität.',
+  fr: 'Bonjour, je suis Nhiko, votre conseiller immobilier. Je charge actuellement mon modèle local directement dans votre navigateur. Je fonctionne localement et ne partage jamais vos informations ; votre vie privée est ma priorité absolue.',
+  ja: 'こんにちは、不動産アドバイザーのNhikoです。現在ブラウザ内でローカルモデルを読み込んでいます。完全にローカルで動作し、あなたの情報を外部と共有することは一切ありません。',
+} as const;
+
 export const AppAssistantAction = {
   MODEL_READY: 'model_ready',
   CONTINUE_STEP_2: 'continue_step_2',

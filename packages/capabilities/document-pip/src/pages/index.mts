@@ -22,6 +22,7 @@ import {
   PIP_MIN_EXPANDED_WIDTH,
   PIP_REQUIREMENTS_LABELS_BY_LANGUAGE,
   PIP_SAVED_PROPERTIES_STORAGE_KEY,
+  PIP_STYLES,
   SignalType,
 } from '../constants.mts';
 import {
@@ -45,6 +46,7 @@ import type {
   DocumentPipUpdatedResult,
   DocumentPipUpdatePayload,
   PipCompactPrompt,
+  PipPendingConfirmation,
   PipViewModel,
   TranscriptDelta,
 } from '../types.mts';
@@ -714,7 +716,12 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       payload?.pendingConfirmation !== undefined
         ? payload.pendingConfirmation
         : (this.body?.pendingConfirmation ?? null);
-    if (payload?.pendingConfirmation !== undefined && pipWindow) {
+    const shouldRenderConfirmation = Boolean(
+      pipWindow &&
+        (payload?.pendingConfirmation !== undefined ||
+          (payload?.language !== undefined && nextPendingConfirmation !== null)),
+    );
+    if (shouldRenderConfirmation) {
       this.renderConfirmationBanner(pipWindow, nextPendingConfirmation, nextLanguage);
     }
 
@@ -924,589 +931,10 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     }
 
     const styleEl = doc.createElement('style');
-    styleEl.textContent = `
-      * { box-sizing: border-box; margin: 0; padding: 0; }
-      body {
-        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Sora', sans-serif;
-        background: #faf8f5;
-        color: #14213d;
-        display: flex;
-        flex-direction: column;
-        height: 100vh;
-        overflow: hidden;
-        user-select: none;
-      }
-      header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        flex-shrink: 0;
-        padding: 10px 14px;
-        background: #ffffff;
-        border-bottom: 1px solid rgba(20, 33, 61, 0.08);
-      }
-      .brand {
-        display: flex;
-        align-items: center;
-        flex-shrink: 0;
-        gap: 8px;
-      }
-      .pip-orb-host {
-        position: relative;
-        width: 40px;
-        height: 40px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        flex-shrink: 0;
-      }
-      .pip-orb-canvas {
-        position: absolute;
-        inset: 0;
-        width: 100%;
-        height: 100%;
-        display: block;
-      }
-      .pip-orb-logo {
-        position: relative;
-        z-index: 2;
-        width: 58%;
-        height: 58%;
-        border-radius: 50%;
-        background: #faf8f5;
-        border: 1px solid rgba(20, 33, 61, 0.10);
-        box-shadow: 0 1px 4px rgba(20, 33, 61, 0.18);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        pointer-events: none;
-      }
-      .pip-orb-logo svg {
-        width: 66%;
-        height: 66%;
-        display: block;
-      }
-      .brand-name {
-        font-size: 13px;
-        font-weight: 700;
-        color: #14213d;
-      }
-      .hybrid-badge {
-        display: inline-flex;
-        align-items: center;
-        gap: 3px;
-        padding: 2px 7px;
-        border-radius: 9999px;
-        font-size: 10px;
-        font-weight: 700;
-        letter-spacing: 0.02em;
-        white-space: nowrap;
-        flex-shrink: 0;
-        background: #e6f4ea;
-        color: #137333;
-        border: 1px solid rgba(19, 115, 51, 0.22);
-        transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
-      }
-      .hybrid-badge[data-source="in_cloud"] {
-        background: #e8f0fe;
-        color: #174ea6;
-        border-color: rgba(23, 78, 166, 0.24);
-      }
-      .header-actions {
-        display: flex;
-        flex-direction: column;
-        align-items: flex-end;
-        gap: 6px;
-        min-width: 0;
-      }
-      .header-meta-row {
-        display: flex;
-        align-items: center;
-        justify-content: flex-end;
-        flex-wrap: wrap;
-        gap: 6px;
-      }
-      .saved-panel-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        padding: 3px 8px;
-        border-radius: 9999px;
-        border: 1px solid rgba(20, 33, 61, 0.14);
-        background: #faf8f5;
-        color: #14213d;
-        font-size: 11px;
-        font-weight: 600;
-        cursor: pointer;
-        transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.12s ease;
-      }
-      .saved-panel-btn:hover {
-        background: #f4ece0;
-        border-color: rgba(200, 155, 94, 0.55);
-      }
-      .saved-panel-btn:active {
-        transform: scale(0.97);
-      }
-      .saved-panel-btn[data-has-items="true"] {
-        background: #fdf6ec;
-        border-color: rgba(200, 155, 94, 0.52);
-      }
-      .saved-star {
-        color: #c89b5e;
-        font-size: 12px;
-        line-height: 1;
-      }
-      .saved-count {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        min-width: 16px;
-        height: 16px;
-        padding: 0 4px;
-        border-radius: 9999px;
-        background: rgba(20, 33, 61, 0.08);
-        color: #14213d;
-        font-size: 10px;
-        font-weight: 700;
-      }
-      .saved-panel-btn[data-has-items="true"] .saved-count {
-        background: #14213d;
-        color: #faf8f5;
-      }
-      .status-pill {
-        display: flex;
-        align-items: center;
-        gap: 5px;
-        font-size: 11px;
-        font-weight: 600;
-        padding: 3px 8px;
-        border-radius: 9999px;
-        background: #e8f5e9;
-        color: #2e7d32;
-        transition: background-color 0.2s ease, color 0.2s ease;
-      }
-      .status-pill[data-state="loading"] {
-        background: #fdf6ec;
-        color: #9a6b24;
-      }
-      .status-pill[data-state="speaking"] {
-        background: #eef2ff;
-        color: #14213d;
-      }
-      .status-pill[data-state="paused"] {
-        background: #f1f3f5;
-        color: #5c6470;
-      }
-      .status-pill[data-state="paused"] .status-dot {
-        animation: none;
-        opacity: 0.7;
-      }
-      .mute-toggle-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 3px;
-        padding: 3px 8px;
-        border-radius: 9999px;
-        border: 1px solid rgba(20, 33, 61, 0.14);
-        background: #faf8f5;
-        color: #14213d;
-        font-size: 11px;
-        font-weight: 600;
-        cursor: pointer;
-        transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.12s ease;
-      }
-      .mute-toggle-btn:hover {
-        background: #f4ece0;
-        border-color: rgba(200, 155, 94, 0.55);
-      }
-      .mute-toggle-btn:active {
-        transform: scale(0.97);
-      }
-      .mute-toggle-btn[data-muted="true"] {
-        background: #14213d;
-        border-color: #14213d;
-        color: #faf8f5;
-      }
-      .mute-toggle-btn .material-symbols-outlined {
-        font-family: "Material Symbols Outlined", sans-serif;
-        font-variation-settings: "FILL" 0, "wght" 500, "GRAD" 0, "opsz" 20;
-        font-size: 13px;
-        line-height: 1;
-      }
-      .status-dot {
-        width: 6px;
-        height: 6px;
-        border-radius: 50%;
-        background: currentColor;
-        animation: pulse 1.5s infinite ease-in-out;
-      }
-      @keyframes pulse {
-        0%, 100% { opacity: 1; transform: scale(1); }
-        50% { opacity: 0.4; transform: scale(1.2); }
-      }
-      .assistant-loading {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        color: rgba(20, 33, 61, 0.72);
-      }
-      .loading-dots {
-        display: inline-flex;
-        align-items: center;
-        gap: 3px;
-      }
-      .loading-dots span {
-        width: 5px;
-        height: 5px;
-        border-radius: 50%;
-        background: #c89b5e;
-        animation: dotBounce 1.2s infinite ease-in-out;
-      }
-      .loading-dots span:nth-child(2) { animation-delay: 0.15s; }
-      .loading-dots span:nth-child(3) { animation-delay: 0.3s; }
-      @keyframes dotBounce {
-        0%, 80%, 100% { opacity: 0.35; transform: scale(0.8); }
-        40% { opacity: 1; transform: scale(1.15); }
-      }
-      .requirements-bar {
-        display: flex;
-        flex-direction: column;
-        flex-shrink: 0;
-        gap: 8px;
-        padding: 10px 14px;
-        background: rgba(255, 255, 255, 0.78);
-        border-bottom: 1px solid rgba(20, 33, 61, 0.08);
-        max-height: 128px;
-        overflow-y: auto;
-      }
-      .requirements-bar[hidden] {
-        display: none;
-      }
-      .req-header {
-        display: flex;
-        align-items: center;
-        gap: 5px;
-        font-size: 10px;
-        font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        color: rgba(20, 33, 61, 0.62);
-      }
-      .req-chips {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-      }
-      .req-chip {
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        padding: 4px 10px;
-        border-radius: 9999px;
-        background: #ffffff;
-        border: 1px solid rgba(20, 33, 61, 0.12);
-        color: #14213d;
-        font-size: 11px;
-        font-weight: 500;
-        line-height: 1.25;
-        box-shadow: 0 1px 2px rgba(20, 33, 61, 0.04);
-      }
-      .req-chip--empty {
-        background: rgba(20, 33, 61, 0.03);
-        border-style: dashed;
-        color: rgba(20, 33, 61, 0.58);
-        box-shadow: none;
-      }
-      .req-chip--avoid {
-        background: rgba(198, 40, 40, 0.05);
-        border-color: rgba(198, 40, 40, 0.22);
-        color: #7f1d1d;
-      }
-      .req-chip--avoid .material-symbols-outlined {
-        color: #c62828;
-      }
-      .req-chip .material-symbols-outlined,
-      .req-header .material-symbols-outlined {
-        font-family: "Material Symbols Outlined", sans-serif;
-        font-variation-settings: "FILL" 0, "wght" 500, "GRAD" 0, "opsz" 20;
-        font-size: 14px;
-        line-height: 1;
-        color: #c89b5e;
-        flex-shrink: 0;
-      }
-      .dialog-container {
-        flex: 1;
-        min-height: 0;
-        display: flex;
-        flex-direction: column;
-        justify-content: flex-end;
-        padding: 14px;
-        gap: 12px;
-        overflow: hidden;
-      }
-      .bubble-assistant {
-        align-self: flex-start;
-        background: #ffffff;
-        color: #14213d;
-        padding: 10px 14px;
-        border-radius: 16px;
-        border-bottom-left-radius: 4px;
-        border: 1px solid rgba(20, 33, 61, 0.08);
-        font-size: 13px;
-        line-height: 1.45;
-        box-shadow: 0 2px 8px rgba(20, 33, 61, 0.04);
-        max-width: 88%;
-        max-height: 220px;
-        overflow-y: auto;
-        word-break: break-word;
-      }
-      .user-container {
-        align-self: flex-end;
-        width: 100%;
-        display: flex;
-        flex-direction: column;
-        align-items: flex-end;
-        gap: 4px;
-      }
-      .user-label {
-        font-size: 11px;
-        font-weight: 600;
-        color: #8b92a0;
-        padding-right: 4px;
-      }
-      .bubble-user {
-        background: #14213d;
-        color: #ffffff;
-        padding: 8px 12px;
-        border-radius: 14px;
-        border-bottom-right-radius: 4px;
-        box-shadow: 0 2px 10px rgba(20, 33, 61, 0.12);
-        width: 100%;
-        min-height: 36px;
-        display: flex;
-        flex-direction: column;
-        justify-content: flex-end;
-      }
-      .transcript-viewport {
-        width: 100%;
-        max-height: 38px; /* exactamente 2 líneas de texto a 13px * 1.4 ~ 36.4px */
-        line-height: 1.4;
-        font-size: 13px;
-        overflow-y: hidden;
-        word-break: break-word;
-        white-space: normal;
-        display: block;
-      }
-      .transcript-content {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-      }
-      .transcript-row {
-        line-height: 1.4;
-        word-break: break-word;
-      }
-      .transcript-row.past {
-        opacity: 0.65;
-        font-size: 12px;
-      }
-      .transcript-row.active {
-        color: #ffffff;
-        font-weight: 500;
-        font-size: 13px;
-      }
-      .transcript-preview {
-        opacity: 0.85;
-        font-style: italic;
-        color: #fca311;
-      }
-      .transcript-empty {
-        color: rgba(255, 255, 255, 0.45);
-        font-style: italic;
-        font-size: 12px;
-        line-height: 1.4;
-      }
-      .confirm-banner {
-        flex-shrink: 0;
-        margin: 0 12px 8px;
-        padding: 10px 12px;
-        border-radius: 12px;
-        background: #fff8eb;
-        border: 1px solid #e0b872;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        font-size: 12px;
-        color: #14213d;
-      }
-      .confirm-banner[hidden] {
-        display: none;
-      }
-      .confirm-banner-actions {
-        display: flex;
-        gap: 8px;
-        justify-content: flex-end;
-      }
-      .confirm-btn {
-        border: none;
-        border-radius: 999px;
-        padding: 5px 12px;
-        font-size: 12px;
-        font-weight: 600;
-        cursor: pointer;
-      }
-      .confirm-btn-approve {
-        background: #14213d;
-        color: #faf8f5;
-      }
-      .confirm-btn-reject {
-        background: #e9e4dc;
-        color: #14213d;
-      }
-      .compact-toggle-btn {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 22px;
-        height: 22px;
-        padding: 0;
-        border-radius: 9999px;
-        border: 1px solid rgba(20, 33, 61, 0.14);
-        background: #faf8f5;
-        color: #14213d;
-        cursor: pointer;
-        transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.12s ease;
-      }
-      .compact-toggle-btn:hover {
-        background: #f4ece0;
-        border-color: rgba(200, 155, 94, 0.55);
-      }
-      .compact-toggle-btn:active {
-        transform: scale(0.97);
-      }
-      .compact-toggle-btn .material-symbols-outlined {
-        font-family: "Material Symbols Outlined", sans-serif;
-        font-variation-settings: "FILL" 0, "wght" 500, "GRAD" 0, "opsz" 20;
-        font-size: 13px;
-        line-height: 1;
-      }
-      .compact-conversation-line {
-        display: none;
-        align-items: center;
-        gap: 6px;
-        padding: 5px 10px;
-        background: #ffffff;
-        border-bottom: 1px solid rgba(20, 33, 61, 0.06);
-        flex-shrink: 0;
-        min-width: 0;
-      }
-      .compact-line-speaker {
-        font-size: 10px;
-        font-weight: 700;
-        padding: 1px 6px;
-        border-radius: 9999px;
-        background: #fdf6ec;
-        color: #9a6b24;
-        border: 1px solid rgba(200, 155, 94, 0.35);
-        flex-shrink: 0;
-      }
-      .compact-conversation-line[data-speaker="user"] .compact-line-speaker {
-        background: #14213d;
-        color: #faf8f5;
-        border-color: #14213d;
-      }
-      .compact-line-text {
-        flex: 1;
-        min-width: 0;
-        font-size: 12px;
-        line-height: 1.3;
-        color: #14213d;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      .compact-prompt-banner {
-        flex-shrink: 0;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 6px;
-        padding: 6px 10px;
-        background: #fdf6ec;
-        border-bottom: 1px solid rgba(200, 155, 94, 0.38);
-        font-size: 11px;
-        color: #14213d;
-      }
-      .compact-prompt-banner[hidden] {
-        display: none;
-      }
-      .compact-prompt-title {
-        font-weight: 600;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      .compact-prompt-actions {
-        display: flex;
-        align-items: center;
-        gap: 4px;
-        flex-shrink: 0;
-      }
-      .compact-prompt-btn {
-        border: none;
-        border-radius: 9999px;
-        padding: 3px 9px;
-        font-size: 11px;
-        font-weight: 600;
-        cursor: pointer;
-      }
-      .compact-prompt-btn-apply {
-        background: #14213d;
-        color: #faf8f5;
-      }
-      .compact-prompt-btn-dismiss {
-        background: rgba(20, 33, 61, 0.08);
-        color: #14213d;
-        padding: 3px 7px;
-      }
-      body[data-compact="true"] header {
-        padding: 7px 10px;
-        gap: 8px;
-      }
-      body[data-compact="true"] .pip-orb-host {
-        width: 34px;
-        height: 34px;
-      }
-      body[data-compact="true"] .compact-conversation-line {
-        display: flex;
-      }
-      body[data-compact="true"] .brand-name,
-      body[data-compact="true"] #hybrid-mode-badge,
-      body[data-compact="true"] .requirements-bar,
-      body[data-compact="true"] .dialog-container,
-      body[data-compact="true"] #toggle-mute-label,
-      body[data-compact="true"] .saved-label {
-        display: none;
-      }
-      body[data-compact="true"] .header-actions {
-        flex-direction: row;
-        align-items: center;
-        flex: 1;
-        justify-content: flex-end;
-        gap: 6px;
-      }
-      body[data-compact="true"] .header-meta-row {
-        flex-wrap: nowrap;
-        gap: 4px;
-      }
-      body[data-compact="true"] .mute-toggle-btn,
-      body[data-compact="true"] .saved-panel-btn {
-        padding: 3px 6px;
-      }
-    `;
+    styleEl.textContent = PIP_STYLES;
     doc.head.appendChild(styleEl);
     doc.body.dataset.compact = isCompact ? 'true' : 'false';
+    doc.body.dataset.confirming = 'false';
 
     const isInitiallyReady = Boolean(this.body?.pipAssistantText);
     const initialStatusState = isInitiallyReady ? 'listening' : 'loading';
@@ -1614,52 +1042,86 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     return pipelineState;
   }
 
+  private buildConfirmationBannerHtml(
+    confirmation: PipPendingConfirmation,
+    language: string,
+  ): string {
+    const labels = this.resolveLabels(language);
+    const titleText = confirmation.title.trim();
+    const summaryText = confirmation.summary.trim();
+    const voiceCommandText = confirmation.voiceCommand.trim();
+    const hideSummary =
+      summaryText.length === 0 ||
+      summaryText.toLowerCase() === titleText.toLowerCase();
+    const escapedHeading = this.escapeHtml(labels.confirmActionHeading);
+    const escapedTitle = this.escapeHtml(titleText);
+    const escapedSummary = this.escapeHtml(summaryText);
+    const escapedVoiceLabel = this.escapeHtml(labels.confirmActionVoiceLabel);
+    const escapedVoiceCommand = this.escapeHtml(voiceCommandText);
+    const escapedReject = this.escapeHtml(labels.confirmActionRejectLabel);
+    const escapedApprove = this.escapeHtml(labels.confirmActionApproveLabel);
+    const summaryAttr = hideSummary ? ' hidden' : '';
+    return `
+      <div class="confirm-action-heading" id="confirm-action-heading">${escapedHeading}</div>
+      <div class="confirm-action-title" id="confirm-action-title">${escapedTitle}</div>
+      <div class="confirm-action-summary" id="confirm-action-summary"${summaryAttr}>${escapedSummary}</div>
+      <div class="confirm-action-voice-hint" id="confirm-action-voice-hint">
+        <span class="confirm-action-voice-label">${escapedVoiceLabel}</span>
+        <strong class="confirm-action-voice-command">“${escapedVoiceCommand}”</strong>
+      </div>
+      <div class="confirm-banner-actions">
+        <button type="button" class="confirm-btn confirm-btn-reject" id="confirm-reject-btn">${escapedReject}</button>
+        <button type="button" class="confirm-btn confirm-btn-approve" id="confirm-approve-btn">${escapedApprove}</button>
+      </div>
+    `;
+  }
+
+  private attachConfirmationBannerActions(
+    doc: Document,
+    banner: HTMLElement,
+    confirmation: PipPendingConfirmation,
+  ): void {
+    const approveBtn = doc.getElementById('confirm-approve-btn');
+    const rejectBtn = doc.getElementById('confirm-reject-btn');
+    const dispatchDecision = (approved: boolean): void => {
+      doc.body.dataset.confirming = 'false';
+      banner.hidden = true;
+      banner.innerHTML = '';
+      const cleared = this.buildClearedOutputSlotsPatch();
+      const timestamp = this.nextUniqueTimestamp();
+      this.updateDisposition({
+        ...cleared,
+        pendingConfirmation: null,
+        pendingEvent: {
+          type: 'confirm-action',
+          taskId: confirmation.taskId,
+          confirmationId: confirmation.confirmationId,
+          approved,
+          timestamp,
+        },
+      });
+    };
+    approveBtn?.addEventListener('click', () => dispatchDecision(true), { once: true });
+    rejectBtn?.addEventListener('click', () => dispatchDecision(false), { once: true });
+  }
+
   private renderConfirmationBanner(
     pipWindow: Window | null,
-    confirmation: { taskId: string; confirmationId: string; summary: string } | null,
+    confirmation: PipPendingConfirmation | null,
     language: string,
   ): void {
-    const banner =
-      pipWindow && !pipWindow.closed
-        ? pipWindow.document.getElementById('confirm-action-banner')
-        : null;
+    const doc = pipWindow && !pipWindow.closed ? pipWindow.document : null;
+    const banner = doc ? doc.getElementById('confirm-action-banner') : null;
+    if (doc) {
+      doc.body.dataset.confirming = confirmation ? 'true' : 'false';
+    }
     if (banner && !confirmation) {
       banner.hidden = true;
       banner.innerHTML = '';
-    } else if (banner && confirmation) {
-      const isEnglish = language.toLowerCase().startsWith('en');
-      const titleText = isEnglish ? 'Confirm action:' : 'Confirmar acción:';
-      const approveLabel = isEnglish ? 'Confirm' : 'Confirmar';
-      const rejectLabel = isEnglish ? 'Cancel' : 'Cancelar';
-      banner.innerHTML = `
-        <div><strong>${this.escapeHtml(titleText)}</strong> ${this.escapeHtml(confirmation.summary)}</div>
-        <div class="confirm-banner-actions">
-          <button type="button" class="confirm-btn confirm-btn-reject" id="confirm-reject-btn">${this.escapeHtml(rejectLabel)}</button>
-          <button type="button" class="confirm-btn confirm-btn-approve" id="confirm-approve-btn">${this.escapeHtml(approveLabel)}</button>
-        </div>
-      `;
+    } else if (banner && confirmation && doc) {
+      banner.innerHTML = this.buildConfirmationBannerHtml(confirmation, language);
       banner.hidden = false;
-      const approveBtn = pipWindow?.document.getElementById('confirm-approve-btn');
-      const rejectBtn = pipWindow?.document.getElementById('confirm-reject-btn');
-      const dispatchDecision = (approved: boolean): void => {
-        banner.hidden = true;
-        banner.innerHTML = '';
-        const cleared = this.buildClearedOutputSlotsPatch();
-        const timestamp = this.nextUniqueTimestamp();
-        this.updateDisposition({
-          ...cleared,
-          pendingConfirmation: null,
-          pendingEvent: {
-            type: 'confirm-action',
-            taskId: confirmation.taskId,
-            confirmationId: confirmation.confirmationId,
-            approved,
-            timestamp,
-          },
-        });
-      };
-      approveBtn?.addEventListener('click', () => dispatchDecision(true), { once: true });
-      rejectBtn?.addEventListener('click', () => dispatchDecision(false), { once: true });
+      this.attachConfirmationBannerActions(doc, banner, confirmation);
     }
   }
 

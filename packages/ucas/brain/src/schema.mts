@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { frameWindowFrameReadySchema } from '@nhiko/capability-frame-window/schema';
-import { pageOutlineSchema } from '@nhiko/capability-interaction-page/schema';
+import { pageOutlineSchema, pageViewportMapSchema } from '@nhiko/capability-interaction-page/schema';
 import {
   navigationCancelledResultSchema,
   navigationPageChangedResultSchema,
@@ -223,6 +223,41 @@ export const brainPrePlanCaptureSchema = z.object({
   callId: z.string(),
 });
 
+export const brainTaskPhaseSchema = z.enum([
+  'idle',
+  'planning',
+  'executing',
+  'awaiting_confirmation',
+  'validating',
+]);
+
+export const brainConfirmationRequiredSchema = z.object({
+  taskId: z.string().min(1),
+  confirmationId: z.string().min(1),
+  title: z.string().min(1),
+  summary: z.string(),
+  voiceCommand: z.string().min(1),
+  expiresAt: z.number(),
+  timestamp: z.number(),
+});
+
+export const brainConfirmationResolvedSchema = z.object({
+  taskId: z.string().min(1),
+  confirmationId: z.string().min(1),
+  status: z.enum(['approved', 'rejected', 'expired', 'cancelled']),
+  reason: z.string().optional(),
+  timestamp: z.number(),
+});
+
+export const brainConfirmationResponseSchema = z.object({
+  taskId: z.string().min(1),
+  confirmationId: z.string().min(1),
+  approved: z.boolean(),
+  source: z.enum(['pip', 'voice']).optional(),
+  reason: z.string().optional(),
+  timestamp: z.number().optional(),
+});
+
 export const brainVisualElementSchema = z.object({
   tag: z.string(),
   text: z.string().optional(),
@@ -279,6 +314,11 @@ export const brainVisualEventResponseSchema = z.object({
     .max(8)
     .optional()
     .describe('Explicitly verified missing controls, filters, or facts confirmed NOT present in the inspected area of this page in sessionLanguage.'),
+  appliedFilters: z
+    .array(z.string().min(1))
+    .max(12)
+    .optional()
+    .describe('Active filters, selected criteria, or sort order visibly applied on this page in sessionLanguage.'),
 });
 
 export const brainPageMemoryBandSchema = z.object({
@@ -294,7 +334,11 @@ export const brainPageMemoryEntrySchema = z.object({
   viewportObservations: z.array(brainPageMemoryBandSchema),
   observedControls: z.array(z.string()),
   verifiedAbsent: z.array(z.string()),
+  appliedFilters: z.array(z.string()).optional(),
+  visitContext: z.string().optional(),
+  lastKnowledgeFingerprint: z.string().optional(),
   outline: pageOutlineSchema.optional(),
+  viewportMap: pageViewportMapSchema.optional(),
   reachedTop: z.boolean(),
   reachedBottom: z.boolean(),
   updatedAt: z.number(),
@@ -303,8 +347,11 @@ export const brainPageMemoryEntrySchema = z.object({
 export const brainPageKnowledgeEventSchema = z.object({
   url: z.string().min(1),
   canonicalUrl: z.string().min(1),
+  memoryKey: z.string().min(1).optional(),
   hostname: z.string().min(1),
   title: z.string().optional(),
+  visitContext: z.string().optional(),
+  appliedFilters: z.array(z.string()).optional(),
   summary: z.string().min(1),
   observedControls: z.array(z.string()),
   verifiedAbsent: z.array(z.string()),
@@ -333,7 +380,7 @@ export const brainBodySchema = z.object({
   recentDialogs: z.array(brainDialogEntrySchema).default([]),
   activeTurn: brainTurnPayloadSchema.nullable().default(null),
   pendingTurnQueue: z.array(brainTurnPayloadSchema).default([]),
-  taskPhase: z.enum(['idle', 'planning', 'executing', 'validating']).default('idle'),
+  taskPhase: brainTaskPhaseSchema.default('idle'),
   taskAim: brainTaskAimSchema.nullable().default(null),
   taskLimits: brainTaskLimitsSchema.nullable().default(null),
   activeGoal: brainActiveGoalSchema.nullable().default(null),
@@ -352,6 +399,9 @@ export const brainBodySchema = z.object({
   assistedHostnames: z.array(z.string()).default([]),
   activePrePlanCaptureCallId: z.string().nullable().default(null),
   pendingPrePlanCapture: brainPrePlanCaptureSchema.nullable().default(null),
+  activeConfirmation: brainConfirmationRequiredSchema.nullable().default(null),
+  pendingConfirmationRequired: brainConfirmationRequiredSchema.nullable().default(null),
+  pendingConfirmationResolved: brainConfirmationResolvedSchema.nullable().default(null),
   pendingLlmCommand: brainSignalCommandSchema.nullable().default(null),
   pendingTaskPlannerCommand: brainSignalCommandSchema.nullable().default(null),
   pendingToolCommand: brainSignalCommandSchema.nullable().default(null),

@@ -116,6 +116,22 @@ export function consumePendingStream(
 }
 
 /**
+ * Updates the runtime config's isolatedBridge flag in place without invalidating cached SDK singletons.
+ */
+export function syncFirebaseIsolatedBridge(
+  host: object,
+  isolatedBridge?: boolean,
+): void {
+  const state = getRuntimeState(host);
+  if (state.config) {
+    state.config = {
+      ...state.config,
+      isolatedBridge,
+    };
+  }
+}
+
+/**
  * Ensures a FirebaseApp instance exists for the requested appName.
  */
 function ensureFirebaseApp(config: FirebaseAiConfigurePayload): FirebaseApp {
@@ -281,9 +297,9 @@ export async function ensureFirebaseInitialized(
       timestamp: Date.now(),
     };
   } else {
+    state.config = config;
     if (!state.initPromise || state.fingerprint !== fingerprint) {
       state.fingerprint = fingerprint;
-      state.config = config;
       state.initPromise = (async (): Promise<FirebaseAiReadyResult> => {
         const app = ensureFirebaseApp(config);
         const { auth, uid } = await ensureAnonymousAuth(app, config.auth?.anonymous !== false);
@@ -587,7 +603,10 @@ export async function executeFirebaseInfer(
       inferenceSource === FirebaseAiInferenceSource.ON_DEVICE
         ? FirebaseAiInferenceSource.ON_DEVICE
         : FirebaseAiInferenceSource.IN_CLOUD;
-    publishHybridRuntimeStatus(resolvedHybridSource, chosenModel, chosenMode);
+    const isIsolated = Boolean(payload.isolatedBridge || state.config?.isolatedBridge);
+    if (!isIsolated) {
+      publishHybridRuntimeStatus(resolvedHybridSource, chosenModel, chosenMode);
+    }
 
     const visionTag = payload.imageDataUrl
       ? `, vision: true (${Math.round(payload.imageDataUrl.length / 1024)} KB)`
@@ -746,7 +765,10 @@ export async function executeFirebaseStream(
     chosenMode === FirebaseAiInferenceMode.ONLY_ON_DEVICE
       ? FirebaseAiInferenceSource.ON_DEVICE
       : FirebaseAiInferenceSource.IN_CLOUD;
-  publishHybridRuntimeStatus(initialChunkSource, chosenModel, chosenMode);
+  const isStreamStartIsolated = Boolean(payload.isolatedBridge || state.config?.isolatedBridge);
+  if (!isStreamStartIsolated) {
+    publishHybridRuntimeStatus(initialChunkSource, chosenModel, chosenMode);
+  }
 
   const stream = createFirebaseTextReadableStream(
     streamResult.stream,
@@ -770,7 +792,12 @@ export async function executeFirebaseStream(
         meta.inferenceSource === FirebaseAiInferenceSource.ON_DEVICE
           ? FirebaseAiInferenceSource.ON_DEVICE
           : FirebaseAiInferenceSource.IN_CLOUD;
-      publishHybridRuntimeStatus(resolvedStreamSource, chosenModel, chosenMode);
+      const isStreamCompleteIsolated = Boolean(
+        payload.isolatedBridge || state.config?.isolatedBridge,
+      );
+      if (!isStreamCompleteIsolated) {
+        publishHybridRuntimeStatus(resolvedStreamSource, chosenModel, chosenMode);
+      }
       const sourceBadge =
         resolvedStreamSource === FirebaseAiInferenceSource.ON_DEVICE
           ? '⚡ on-device'

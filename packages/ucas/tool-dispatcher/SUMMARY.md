@@ -18,7 +18,8 @@
 - `tool-dispatcher.capture-visible`: `{ callId }`
 - `tool-dispatcher.get-session`: `{ requestId? }`
 - `tool-dispatcher.set-session`: `SetSessionInput`
-- `tool-dispatcher.publish-confirmation`: `{ taskId, confirmationId, summary, expiresAt, timestamp }`
+- `tool-dispatcher.publish-confirmation`: `{ taskId, confirmationId, title, summary, voiceCommand, expiresAt, timestamp }`
+- `tool-dispatcher.clear-confirmation`: `{ confirmationId?, timestamp }`
 - Reacciones: `navigation.{completed,page-changed,session-updated,cancelled,failed}`, `communication.changed` (`*.tools`, `*.result`, `*.error`, `interaction.page.event`, `user-data.event`, `brain.confirmation-response`)
 
 ### Outputs:
@@ -30,3 +31,4 @@
 - All `updateDisposition` handlers atomically clear unrelated `pending*` command/output slots to `null` via `buildClearedPendingSlotsPatch()` to prevent `uca-core` `dispatchQueue` replays.
 - `handleCancel` with `keepPersistent: true` preserves `activeTaskId` alongside `activeStorageCall` (`persistOnCancel === true`) so settled `STEP_COMPLETED` carries the matching `taskId`.
 - Strict `callId` / `requestId` matching (no blind fallback on missing IDs) in `validateToolResultEnvelope`, `handleNavigationCompleted`, and `handleNavigationFailed`, isolating `activeVisualCaptureCallId` (`tool-dispatcher.capture-visible`) from `activeNavigationStep` (`tool-dispatcher.execute-batch`, including `capture_visible` steps) and recovering `activeVisualCaptureCallId` via `VISUAL_CAPTURE_FAILED` on `navigation.cancelled`.
+- Confirmation bridge over `Communication` (`brain.confirmation-required`): `tool-dispatcher.publish-confirmation` publishes `{ taskId, confirmationId, title, summary, voiceCommand, expiresAt, timestamp }`, and `tool-dispatcher.clear-confirmation` overwrites the same `chrome.storage.session` key with `{ cleared: true, confirmationId?, timestamp }` so reloads never resurrect stale banners and `@onStorageChanged` always fires.

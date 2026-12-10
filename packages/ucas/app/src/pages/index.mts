@@ -93,6 +93,7 @@ import {
   DEFAULT_LANGUAGE,
   EXPLORE_ASSISTANT_CONFIG,
   EXPLORE_STATUS_TEXT_BY_LANGUAGE,
+  INITIAL_SETUP_INTRO_SPEECH_BY_LANGUAGE,
   SETUP_STEP_DIRECTIVES,
   SUPPORTED_LANGUAGES,
   type SupportedLanguage,
@@ -448,6 +449,11 @@ export class PageAppUca extends Uca<PageBody> {
         description: 'Precalentar modelo de IA',
       },
       {
+        signal: AssistantSignalType.SPEAK,
+        type: AssistantDataType.SPEAK_PAYLOAD,
+        description: 'Emit pre-LLM Step 1 voice introduction during initial local model download',
+      },
+      {
         signal: AssistantSignalType.THINK,
         type: AssistantDataType.THINK_PAYLOAD,
         description: 'Solicitar al asistente inferencia cognitiva en primera persona humana',
@@ -495,6 +501,7 @@ export class PageAppUca extends Uca<PageBody> {
   private buildClearedPendingSlotsPatch(): Partial<PageBody> {
     return {
       pendingAssistantThink: null,
+      pendingInitialIntroSpeech: null,
       pendingPipLifecycleEvent: null,
       pendingMuteSync: null,
       pendingSidePanelOpen: null,
@@ -663,6 +670,8 @@ export class PageAppUca extends Uca<PageBody> {
         const initialDeviceId = this.body?.selectedDeviceId ?? defaultDevice?.deviceId ?? 'default';
         patch = {
           stepModelDone: true,
+          isSpeakingInitialIntro: false,
+          queuedInitialThink: null,
           selectedDeviceId: initialDeviceId,
           setupStatus: SetupStatus.MIC_STEPPER,
           pendingAssistantThink: { action: AppAssistantAction.CONTINUE_STEP_2, timestamp: now },
@@ -679,6 +688,8 @@ export class PageAppUca extends Uca<PageBody> {
         patch = {
           step: 'explore',
           isExploring: true,
+          isSpeakingInitialIntro: false,
+          queuedInitialThink: null,
         };
         break;
       default:
@@ -702,7 +713,7 @@ export class PageAppUca extends Uca<PageBody> {
     );
     let patch: Partial<PageBody> | null = null;
     if (isSetupDownloadStep && !isAlreadyInitiated) {
-      patch = { isDownloadingModel: true };
+      patch = this.buildSetupDownloadStartPatch();
     } else if (isExploreConfiguring) {
       patch = { exploreWarmupPhase: 'preparing' };
     }
@@ -736,14 +747,7 @@ export class PageAppUca extends Uca<PageBody> {
         pendingExploreUpdate: { isModelActive: true },
       };
     } else {
-      const nextAction = this.body?.resumeFromMicStep
-        ? AppAssistantAction.CONTINUE_STEP_2
-        : AppAssistantAction.MODEL_READY;
-      patch = {
-        modelReady: true,
-        pendingAssistantThink: { action: nextAction, timestamp: Date.now() },
-        ...(this.body?.resumeFromMicStep ? { resumeFromMicStep: false } : {}),
-      };
+      patch = this.buildSetupReadyPatch();
     }
     return patch;
   }
@@ -985,6 +989,7 @@ export class PageAppUca extends Uca<PageBody> {
               taskId: payload.taskId,
               confirmationId: payload.confirmationId,
               approved: Boolean(payload.approved),
+              source: 'pip',
               timestamp: now,
             },
             pendingExploreUpdate: { pendingConfirmation: null },
@@ -1026,6 +1031,8 @@ export class PageAppUca extends Uca<PageBody> {
     const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
       ...cleared,
+      isSpeakingInitialIntro: false,
+      queuedInitialThink: null,
       setupStatus: recoveryStatus,
     });
   }
@@ -1061,6 +1068,56 @@ export class PageAppUca extends Uca<PageBody> {
   }
 
   // --- Pure Builders, Resolvers & Render Helpers ---
+
+  private buildSetupDownloadStartPatch(): Partial<PageBody> {
+    const shouldSpeakIntro = !this.body?.resumeFromMicStep && !this.body?.hasIntroduced;
+    let patch: Partial<PageBody> = { isDownloadingModel: true };
+    if (shouldSpeakIntro) {
+      const language = this.resolveSupportedLanguage(this.body?.language);
+      const text = INITIAL_SETUP_INTRO_SPEECH_BY_LANGUAGE[language];
+      patch = {
+        isDownloadingModel: true,
+        isSpeakingInitialIntro: true,
+        pendingInitialIntroSpeech: { text, timestamp: Date.now() },
+      };
+    }
+    return patch;
+  }
+
+  private buildSetupReadyPatch(): Partial<PageBody> {
+    const shouldDeferForIntro =
+      !this.body?.resumeFromMicStep && Boolean(this.body?.isSpeakingInitialIntro);
+    let patch: Partial<PageBody>;
+    if (shouldDeferForIntro) {
+      patch = {
+        modelReady: true,
+        queuedInitialThink: { action: AppAssistantAction.MODEL_READY, timestamp: Date.now() },
+      };
+    } else {
+      const nextAction = this.body?.resumeFromMicStep
+        ? AppAssistantAction.CONTINUE_STEP_2
+        : AppAssistantAction.MODEL_READY;
+      patch = {
+        modelReady: true,
+        pendingAssistantThink: { action: nextAction, timestamp: Date.now() },
+        ...(this.body?.resumeFromMicStep ? { resumeFromMicStep: false } : {}),
+      };
+    }
+    return patch;
+  }
+
+  private buildInitialIntroSpokenPatch(): Partial<PageBody> {
+    const deferredThink =
+      this.body?.queuedInitialThink ??
+      (this.body?.modelReady
+        ? { action: AppAssistantAction.MODEL_READY, timestamp: Date.now() }
+        : null);
+    return {
+      isSpeakingInitialIntro: false,
+      queuedInitialThink: null,
+      ...(deferredThink ? { pendingAssistantThink: deferredThink } : {}),
+    };
+  }
 
   private resolveExploreStatusText(state: 'speaking' | 'listening'): string {
     const lang = this.resolveSupportedLanguage(this.body?.language);
@@ -1146,6 +1203,7 @@ export class PageAppUca extends Uca<PageBody> {
     const isModelStep1 =
       Boolean(this.body?.modelReady) &&
       !this.body?.stepModelDone &&
+      !this.body?.isSpeakingInitialIntro &&
       this.body?.step === 'setup';
     const isStep2Mic =
       Boolean(this.body?.modelReady) &&
@@ -1274,7 +1332,9 @@ export class PageAppUca extends Uca<PageBody> {
 
   private buildSpokenSetupPhasePatch(): Partial<PageBody> | null {
     let patch: Partial<PageBody> | null = null;
-    if (this.body?.modelReady) {
+    if (this.body?.isSpeakingInitialIntro && !this.body?.stepModelDone) {
+      patch = this.buildInitialIntroSpokenPatch();
+    } else if (this.body?.modelReady) {
       patch = this.resolveModelReadySpokenPatch();
     }
     return patch;
@@ -1598,6 +1658,49 @@ export class PageAppUca extends Uca<PageBody> {
     return html;
   }
 
+  private buildBrainConfirmationPatch(data?: {
+    cleared?: boolean;
+    taskId?: string;
+    confirmationId?: string;
+    title?: string;
+    summary?: string;
+    voiceCommand?: string;
+    expiresAt?: number;
+  }): Partial<PageBody> | null {
+    let patch: Partial<PageBody> | null = null;
+    const taskId = typeof data?.taskId === 'string' ? data.taskId.trim() : '';
+    const confirmationId =
+      typeof data?.confirmationId === 'string' ? data.confirmationId.trim() : '';
+    const title = typeof data?.title === 'string' ? data.title.trim() : '';
+    const voiceCommand =
+      typeof data?.voiceCommand === 'string' ? data.voiceCommand.trim() : '';
+    const hasValidSummary = typeof data?.summary === 'string';
+    const isValidPending = Boolean(
+      taskId && confirmationId && title && voiceCommand && hasValidSummary,
+    );
+    if (data?.cleared === true) {
+      patch = {
+        pendingExploreUpdate: { pendingConfirmation: null },
+      };
+    } else if (isValidPending) {
+      const pendingConfirmation = {
+        taskId,
+        confirmationId,
+        title,
+        summary: data?.summary ?? '',
+        voiceCommand,
+        ...(typeof data?.expiresAt === 'number' ? { expiresAt: data.expiresAt } : {}),
+      };
+      patch = {
+        pendingExploreUpdate: {
+          pendingConfirmation,
+          ...(this.body?.language ? { language: this.body.language } : {}),
+        },
+      };
+    }
+    return patch;
+  }
+
   private buildIncompatibleMessage(missing: string[]): string {
     const labels: Record<string, string> = {
       old_chrome: 'Chrome/Chromium 116 o superior',
@@ -1686,6 +1789,18 @@ export class PageAppUca extends Uca<PageBody> {
       {},
       `${this.id}:${PagesAssistantUca.__ID__}`,
     );
+  }
+
+  @onDispositionPresent<{ text: string; timestamp: number }>('pendingInitialIntroSpeech')
+  private onInitialIntroSpeechRequested(payload: { text: string; timestamp: number }): void {
+    const isExploreStep = this.body?.step === 'explore' || Boolean(this.body?.isExploring);
+    if (!isExploreStep && payload.text) {
+      this.pulse(
+        AssistantSignalType.SPEAK,
+        { text: payload.text },
+        `${this.id}:${PagesAssistantUca.__ID__}`,
+      );
+    }
   }
 
   @onDispositionEqual('isModelDownloaded', true)
@@ -1828,26 +1943,30 @@ export class PageAppUca extends Uca<PageBody> {
     }
   }
 
-  @onStorageChanged<{ taskId?: string; confirmationId?: string; summary?: string }>(
-    'brain.confirmation-required',
-  )
+  @onStorageChanged<{
+    cleared?: boolean;
+    taskId?: string;
+    confirmationId?: string;
+    title?: string;
+    summary?: string;
+    voiceCommand?: string;
+    expiresAt?: number;
+  }>('brain.confirmation-required')
   private handleBrainConfirmationRequired(
-    signal: Signal<{ taskId?: string; confirmationId?: string; summary?: string }>,
+    signal: Signal<{
+      cleared?: boolean;
+      taskId?: string;
+      confirmationId?: string;
+      title?: string;
+      summary?: string;
+      voiceCommand?: string;
+      expiresAt?: number;
+    }>,
   ): void {
-    const data = signal?.value;
-    if (data?.taskId && data?.confirmationId && data?.summary) {
+    const patch = this.buildBrainConfirmationPatch(signal?.value);
+    if (patch) {
       const cleared = this.buildClearedPendingSlotsPatch();
-      this.updateDisposition({
-        ...cleared,
-        pendingExploreUpdate: {
-          pendingConfirmation: {
-            taskId: data.taskId,
-            confirmationId: data.confirmationId,
-            summary: data.summary,
-          },
-          ...(this.body?.language ? { language: this.body.language } : {}),
-        },
-      });
+      this.updateDisposition({ ...cleared, ...patch });
     }
   }
 
@@ -1884,12 +2003,14 @@ export class PageAppUca extends Uca<PageBody> {
     taskId: string;
     confirmationId: string;
     approved: boolean;
+    source: 'voice' | 'pip';
     timestamp: number;
   }>('pendingConfirmationResponse')
   private onPendingConfirmationResponse(payload: {
     taskId: string;
     confirmationId: string;
     approved: boolean;
+    source: 'voice' | 'pip';
     timestamp: number;
   }): void {
     this.pulse(CommunicationSignalType.SET, {

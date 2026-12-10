@@ -25,6 +25,32 @@ export const INTERACTION_PAGE_OUTLINE_MAX_HEADING_CHARS = 80;
 export const INTERACTION_PAGE_OUTLINE_MIN_DOC_Y_GAP = 40;
 export const INTERACTION_PAGE_OUTLINE_SELECTOR =
   'h1,h2,h3,header,nav,main,aside,section,article,form,footer,[role="main"],[role="navigation"],[role="search"],[role="dialog"]';
+export const INTERACTION_PAGE_VIEWPORT_MAX_CONTROLS = 32;
+export const INTERACTION_PAGE_VIEWPORT_MAX_CONTROL_TEXT_CHARS = 60;
+export const INTERACTION_PAGE_VIEWPORT_MAX_CONTROL_VALUE_CHARS = 48;
+export const INTERACTION_PAGE_VIEWPORT_MAX_TEXT_CHARS = 1400;
+export const INTERACTION_PAGE_VIEWPORT_MIN_TEXT_CHARS = 40;
+export const INTERACTION_PAGE_VIEWPORT_MAX_TEXT_NODES = 400;
+export const INTERACTION_PAGE_VIEWPORT_MAX_SHADOW_DEPTH = 4;
+export const INTERACTION_PAGE_VIEWPORT_MAX_SHADOW_SCAN_NODES = 400;
+export const INTERACTION_PAGE_VIEWPORT_CONTROL_DEDUPE_DELTA = 8;
+export const INTERACTION_PAGE_VIEWPORT_OVERLAY_MIN_SIZE_PX = 40;
+export const INTERACTION_PAGE_VIEWPORT_MEDIA_MIN_WIDTH_PX = 120;
+export const INTERACTION_PAGE_VIEWPORT_MEDIA_MIN_HEIGHT_PX = 80;
+export const INTERACTION_PAGE_VIEWPORT_CANVAS_MIN_SIZE_PX = 80;
+export const INTERACTION_PAGE_VIEWPORT_CONTROL_SELECTOR =
+  'a[href],button,input,select,textarea,summary,[role="button"],[role="link"],[role="tab"],[role="option"],[role="menuitem"],[role="checkbox"],[role="radio"],[role="combobox"],[role="searchbox"],[role="switch"],[role="slider"],[role="textbox"]';
+export const INTERACTION_PAGE_VIEWPORT_OVERLAY_SELECTOR =
+  '[role="dialog"],[aria-modal="true"],dialog[open],[role="listbox"],[role="menu"]';
+export const INTERACTION_PAGE_VIEWPORT_MODAL_SELECTOR =
+  '[role="dialog"],[aria-modal="true"],dialog[open]';
+export const INTERACTION_PAGE_VIEWPORT_MEDIA_SELECTOR = 'img,canvas,video,svg';
+export const INTERACTION_PAGE_VIEWPORT_EVENT_TYPES = [
+  'DOMContentLoaded',
+  'load',
+  'scroll',
+  'focus',
+] as const;
 
 export const SignalType = {
   CLICK_AT: 'interaction.page.click-at',

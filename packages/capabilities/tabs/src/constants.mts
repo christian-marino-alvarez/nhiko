@@ -10,5 +10,6 @@ export const TABS_CAPTURE_TRANSIENT_ERRORS = [
   'image readback failed',
   'Failed to capture tab',
   'captureVisibleTab timed out',
+  'Cannot access contents of url ""',
 ] as const;
 export const TAB_SEARCH_DISPOSITIONS = ['CURRENT_TAB', 'NEW_TAB', 'NEW_WINDOW'] as const;

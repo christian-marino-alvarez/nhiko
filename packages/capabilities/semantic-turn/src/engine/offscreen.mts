@@ -366,12 +366,7 @@ export class OffscreenSemanticTurn extends Capability<SemanticTurnBody> {
     rt.turnAccumulator?.setPhysicalSpeechActive(true);
     this.acceleratePendingResumeIfNeeded(rt);
     if (rt.isListening && !rt.isWebSpeechSuspended && !rt.echoCancel.isSpeaking()) {
-      clearVadWatchdogTimer(rt);
-      rt.vadSpeechStartedAt = Date.now();
-      rt.vadWatchdogTimer = setTimeout(() => {
-        rt.vadWatchdogTimer = null;
-        this.triggerWatchdogIfStale(rt, 'speech-active');
-      }, STT_WATCHDOG_SPEECH_MS);
+      this.armVadWatchdog(rt);
     }
   }
 
@@ -400,6 +395,7 @@ export class OffscreenSemanticTurn extends Capability<SemanticTurnBody> {
       rt.turnAccumulator?.resetAccumulated();
       rt.turnAccumulator?.setPhysicalSpeechActive(true);
       rt.turnAccumulator?.emitImmediateBargeIn();
+      this.armVadWatchdog(rt);
     }
   }
 
@@ -453,6 +449,15 @@ export class OffscreenSemanticTurn extends Capability<SemanticTurnBody> {
       pendingResumeReady: null,
       pendingWatchdogResume: null,
     };
+  }
+
+  private armVadWatchdog(rt: SemanticTurnRuntime): void {
+    clearVadWatchdogTimer(rt);
+    rt.vadSpeechStartedAt = Date.now();
+    rt.vadWatchdogTimer = setTimeout(() => {
+      rt.vadWatchdogTimer = null;
+      this.triggerWatchdogIfStale(rt, 'speech-active');
+    }, STT_WATCHDOG_SPEECH_MS);
   }
 
   private triggerWatchdogIfStale(rt: SemanticTurnRuntime, reason: string): void {

@@ -169,6 +169,74 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
     super(id);
   }
 
+  public override denervate(): void {
+    clearPendingBatchTimer(this);
+    clearPendingConfirmationTimer(this);
+    super.denervate();
+  }
+
+  private handleCommit(signal: Signal): void {
+    const parsed = taskPlannerCommitPayloadSchema.safeParse(signal?.value ?? {});
+    if (parsed.success) {
+      clearPendingBatchTimer(this);
+      clearPendingConfirmationTimer(this);
+      const patch = this.resolveCommitPatch(parsed.data);
+      this.updateDisposition(patch);
+    }
+  }
+
+  private handleRecordResult(signal: Signal): void {
+    const parsed = taskPlannerRecordResultPayloadSchema.safeParse(signal?.value ?? {});
+    if (parsed.success && this.body?.phase === 'executing' && this.body.taskId === parsed.data.taskId) {
+      const patch = this.resolveRecordResultPatch(parsed.data);
+      this.updateDisposition(patch);
+    }
+  }
+
+  private handleCancel(signal: Signal): void {
+    const parsed = taskPlannerCancelPayloadSchema.safeParse(signal?.value ?? {});
+    if (parsed.success && (!parsed.data.taskId || parsed.data.taskId === this.body?.taskId)) {
+      clearPendingBatchTimer(this);
+      clearPendingConfirmationTimer(this);
+      const patch = this.buildCancelPatch(parsed.data);
+      this.updateDisposition(patch);
+    }
+  }
+
+  private handleConfirm(signal: Signal): void {
+    const parsed = taskPlannerConfirmPayloadSchema.safeParse(signal?.value ?? {});
+    const isMatch = Boolean(
+      parsed.success &&
+        this.body?.phase === 'awaiting_confirmation' &&
+        this.body.pendingConfirmation?.taskId === parsed.data.taskId &&
+        this.body.pendingConfirmation?.confirmationId === parsed.data.confirmationId,
+    );
+    if (parsed.success && isMatch) {
+      clearPendingConfirmationTimer(this);
+      const patch = this.buildConfirmApprovedPatch(parsed.data);
+      this.updateDisposition(patch);
+    }
+  }
+
+  private handleReject(signal: Signal): void {
+    const parsed = taskPlannerRejectPayloadSchema.safeParse(signal?.value ?? {});
+    const isMatch = Boolean(
+      parsed.success &&
+        this.body?.phase === 'awaiting_confirmation' &&
+        this.body.pendingConfirmation?.taskId === parsed.data.taskId &&
+        this.body.pendingConfirmation?.confirmationId === parsed.data.confirmationId,
+    );
+    if (parsed.success && isMatch) {
+      clearPendingConfirmationTimer(this);
+      const rejectPayload: TaskPlannerRejectPayload = parsed.data;
+      const patch = this.buildCancelPatch({
+        taskId: rejectPayload.taskId,
+        reason: rejectPayload.reason ?? 'rejected_by_user',
+      });
+      this.updateDisposition(patch);
+    }
+  }
+
   private buildEmptyCompletedPatch(
     payload: TaskPlannerCommitPayload,
     now: number,
@@ -203,9 +271,16 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
     now: number,
   ): Partial<TaskPlannerBody> {
     const confirmationId = `confirm_${taskId}_${now}`;
-    const summaryParts = batch
-      .filter((step) => step.requiresConfirmation === true)
-      .map((step) => step.confirmationSummary?.trim() || step.action);
+    const confirmationSteps = batch.filter((step) => step.requiresConfirmation === true);
+    const primaryStep = confirmationSteps[0];
+    const title =
+      primaryStep?.confirmationTitle?.trim() ||
+      primaryStep?.confirmationSummary?.trim() ||
+      primaryStep?.action ||
+      'action';
+    const summaryParts = confirmationSteps.map(
+      (step) => step.confirmationSummary?.trim() || step.action,
+    );
     const summary = summaryParts.join(', ');
     const expiresAt = now + TASK_PLANNER_CONFIRMATION_TIMEOUT_MS;
     scheduleConfirmationExpiry(
@@ -233,6 +308,7 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
         confirmationId,
         goal,
         steps: batch,
+        title,
         summary,
         expiresAt,
         timestamp: now,
@@ -535,73 +611,6 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
       pendingCancelled: null,
       ...scheduled,
     };
-  }
-
-  private handleCommit(signal: Signal): void {
-    const parsed = taskPlannerCommitPayloadSchema.safeParse(signal?.value ?? {});
-    if (parsed.success) {
-      clearPendingBatchTimer(this);
-      clearPendingConfirmationTimer(this);
-      const patch = this.resolveCommitPatch(parsed.data);
-      this.updateDisposition(patch);
-    }
-  }
-
-  private handleRecordResult(signal: Signal): void {
-    const parsed = taskPlannerRecordResultPayloadSchema.safeParse(signal?.value ?? {});
-    if (parsed.success && this.body?.phase === 'executing' && this.body.taskId === parsed.data.taskId) {
-      const patch = this.resolveRecordResultPatch(parsed.data);
-      this.updateDisposition(patch);
-    }
-  }
-
-  private handleCancel(signal: Signal): void {
-    const parsed = taskPlannerCancelPayloadSchema.safeParse(signal?.value ?? {});
-    if (parsed.success && (!parsed.data.taskId || parsed.data.taskId === this.body?.taskId)) {
-      clearPendingBatchTimer(this);
-      clearPendingConfirmationTimer(this);
-      const patch = this.buildCancelPatch(parsed.data);
-      this.updateDisposition(patch);
-    }
-  }
-
-  private handleConfirm(signal: Signal): void {
-    const parsed = taskPlannerConfirmPayloadSchema.safeParse(signal?.value ?? {});
-    const isMatch = Boolean(
-      parsed.success &&
-        this.body?.phase === 'awaiting_confirmation' &&
-        this.body.pendingConfirmation?.taskId === parsed.data.taskId &&
-        this.body.pendingConfirmation?.confirmationId === parsed.data.confirmationId,
-    );
-    if (parsed.success && isMatch) {
-      clearPendingConfirmationTimer(this);
-      const patch = this.buildConfirmApprovedPatch(parsed.data);
-      this.updateDisposition(patch);
-    }
-  }
-
-  private handleReject(signal: Signal): void {
-    const parsed = taskPlannerRejectPayloadSchema.safeParse(signal?.value ?? {});
-    const isMatch = Boolean(
-      parsed.success &&
-        this.body?.phase === 'awaiting_confirmation' &&
-        this.body.pendingConfirmation?.taskId === parsed.data.taskId &&
-        this.body.pendingConfirmation?.confirmationId === parsed.data.confirmationId,
-    );
-    if (parsed.success && isMatch) {
-      clearPendingConfirmationTimer(this);
-      const rejectPayload: TaskPlannerRejectPayload = parsed.data;
-      const patch = this.buildCancelPatch({
-        taskId: rejectPayload.taskId,
-        reason: rejectPayload.reason ?? 'rejected_by_user',
-      });
-      this.updateDisposition(patch);
-    }
-  }
-
-  protected override onDenervated(): void {
-    clearPendingBatchTimer(this);
-    clearPendingConfirmationTimer(this);
   }
 
   @onDispositionPresent<TaskPlannerNextBatch>('pendingNextBatch')

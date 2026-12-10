@@ -9,7 +9,7 @@
 
 ## Signal Contract (`SignalType`)
 ### Inputs:
-- `task-planner.commit`: `{ taskId, goal, steps: [{ id, action, args, mutex?, resource?, mutates?, persistOnCancel?, delayMs?, requiresConfirmation?, confirmationSummary? }] }`
+- `task-planner.commit`: `{ taskId, goal, steps: [{ id, action, args, mutex?, resource?, mutates?, persistOnCancel?, delayMs?, requiresConfirmation?, confirmationTitle?, confirmationSummary? }] }`
 - `task-planner.record-result`: `{ taskId, stepId, action, ok, summary, data?, hasPresentableOutput? }`
 - `task-planner.cancel`: `{ taskId?, reason?, keepPersistent? }`
 - `task-planner.confirm`: `{ taskId, confirmationId }` (approves awaiting batch and injects `confirmed: true` into confirmed step args)
@@ -17,11 +17,11 @@
 
 ### Outputs:
 - `task-planner.next-batch`: `{ taskId, goal, steps, timestamp }`
-- `task-planner.confirmation-required`: `{ taskId, confirmationId, goal, steps, summary, expiresAt, timestamp }`
+- `task-planner.confirmation-required`: `{ taskId, confirmationId, goal, steps, title, summary, expiresAt, timestamp }`
 - `task-planner.completed`: `{ taskId, goal, status: 'completed' | 'short_circuited' | 'failed' | 'empty', results, timestamp }`
 - `task-planner.cancelled`: `{ taskId, reason?, retainedSteps, timestamp }`
 
 ## Invariants
 - 100% deterministic (0 LLM), domain-agnostic (zero knowledge of pages, DOM, or navigation).
-- Supports deterministic confirmation gate (`awaiting_confirmation` phase, 30 s cancel-safe `WeakMap` expiry timer, zero coupling to `Assistant`) and uniform `delayMs` (`0..15000` ms) across initial (`commit`), subsequent (`record-result`), and confirmed (`confirm`) batches via cancel-safe `WeakMap` timers cleared on `task-planner.commit`, `task-planner.cancel`, and `onDenervated`; when `cancel` sets `keepPersistent: true` with `persistOnCancel` steps, preserves `phase: 'executing'` and `pendingSteps: retainedSteps` consistently with `retainedSteps`.
+- Supports deterministic confirmation gate (`awaiting_confirmation` phase, 60 s cancel-safe `WeakMap` expiry timer `TASK_PLANNER_CONFIRMATION_TIMEOUT_MS = 60_000`, `title` resolved from `confirmationTitle -> confirmationSummary -> action`, zero coupling to `Assistant`) and uniform `delayMs` (`0..15000` ms) across initial (`commit`), subsequent (`record-result`), and confirmed (`confirm`) batches via cancel-safe `WeakMap` timers cleared on `task-planner.commit`, `task-planner.cancel`, and `public override denervate(): void` (calling `super.denervate()` after clearing both `pendingBatchTimer` and `pendingConfirmationTimer`); when `cancel` sets `keepPersistent: true` with `persistOnCancel` steps, preserves `phase: 'executing'` and `pendingSteps: retainedSteps` consistently with `retainedSteps`.
 - Zero class fields (`CAPABILITY_NO_INSTANCE_FIELDS`), `Single Return`, `MAX_BRANCH_DEPTH`, `1 Handler = 1 Pulso`, `constants.mts` 0 functions (`CONSTANTS_NO_LOGIC`), `types.mts` via `z.infer`.

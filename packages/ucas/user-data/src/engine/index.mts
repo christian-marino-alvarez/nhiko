@@ -25,6 +25,7 @@ import {
   USER_DATA_INTERNAL_SCHEMA_FIELDS,
   USER_DATA_PERSISTENCE_TOOLS,
   USER_DATA_PROFILE_COLLECTION,
+  USER_DATA_PROFILE_NAME_ALIAS_KEYS,
   USER_DATA_READ_ONLY_TOOLS,
   USER_DATA_REQUIREMENTS_COLLECTION,
   USER_DATA_SELF_WRITE_ECHO_TTL_MS,
@@ -303,6 +304,45 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
 
   private isPlainRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
+  }
+
+  private extractProfileNameFromRecord(record: Record<string, unknown>): string | undefined {
+    let resolved: string | undefined;
+    for (const key of USER_DATA_PROFILE_NAME_ALIAS_KEYS) {
+      const raw = record[key];
+      const trimmed = typeof raw === 'string' ? raw.trim() : '';
+      if (!resolved && trimmed.length > 0) {
+        resolved = trimmed;
+      }
+    }
+    return resolved;
+  }
+
+  private resolveProfileName(record: Record<string, unknown>): string | undefined {
+    const topLevel = this.extractProfileNameFromRecord(record);
+    let resolved = topLevel;
+    const nestedRecords = topLevel
+      ? []
+      : Object.values(record).filter((val) => this.isPlainRecord(val));
+    for (const nested of nestedRecords) {
+      const candidate = this.extractProfileNameFromRecord(nested);
+      if (!resolved && candidate) {
+        resolved = candidate;
+      }
+    }
+    return resolved;
+  }
+
+  private normalizeProfileRecord(raw: unknown): Record<string, unknown> | null {
+    let normalized: Record<string, unknown> | null = null;
+    if (this.isPlainRecord(raw)) {
+      const resolvedName = this.resolveProfileName(raw);
+      normalized = {
+        ...raw,
+        ...(resolvedName ? { name: resolvedName } : {}),
+      };
+    }
+    return normalized;
   }
 
   private resolveEffectiveRecordId(collection: string, id?: string): string | undefined {
@@ -643,9 +683,14 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
       };
     } else {
       const effectiveId = this.resolveEffectiveRecordId(op.collection, op.id);
+      const isProfileSave = op.collection === USER_DATA_PROFILE_COLLECTION;
+      const rawData = op.data ?? {};
+      const effectiveStored = isProfileSave ? this.normalizeProfileRecord(stored) : stored;
+      const normalizedData = isProfileSave ? this.normalizeProfileRecord(rawData) : rawData;
+      const effectiveData = normalizedData ?? rawData;
       const { nextStored, saved } = this.applySave(
-        stored,
-        op.data ?? {},
+        effectiveStored,
+        effectiveData,
         effectiveId,
         op.merge ?? true,
         now,
@@ -710,11 +755,7 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
   ): UserDataSnapshot {
     const prevProfile = this.body?.lastSnapshot?.profile ?? null;
     const nextProfile =
-      profileStored === undefined
-        ? prevProfile
-        : this.isPlainRecord(profileStored)
-          ? profileStored
-          : null;
+      profileStored === undefined ? prevProfile : this.normalizeProfileRecord(profileStored);
     return {
       requirements: this.isPlainRecord(requirementsStored) ? requirementsStored : null,
       profile: nextProfile,

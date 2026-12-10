@@ -24,7 +24,10 @@ export const exploreUpdatePayloadSchema = z.object({
     .object({
       taskId: z.string(),
       confirmationId: z.string(),
+      title: z.string().min(1),
       summary: z.string(),
+      voiceCommand: z.string().min(1),
+      expiresAt: z.number().optional(),
     })
     .nullable()
     .optional(),

@@ -102,7 +102,7 @@ export const cingulateReadyResultSchema = z.object({
 export const cingulateFeedbackResultSchema = z.object({
   sessionId: z.string().optional(),
   event: cingulateEvalEventSchema,
-  source: z.enum(['nano', 'deterministic']),
+  source: z.enum(['cloud', 'nano', 'deterministic']),
   items: z.array(memoryFeedbackItemSchema),
   timestamp: z.number(),
 });

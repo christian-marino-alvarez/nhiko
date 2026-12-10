@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import {
+  brainConfirmationRequiredSchema,
+  brainConfirmationResolvedSchema,
+  brainConfirmationResponseSchema,
   brainTaskAimSchema,
   brainTaskLimitsSchema,
 } from '@nhiko/uca-brain/schema';
@@ -223,6 +226,10 @@ export const offscreenAssistantBodySchema = z.object({
   pendingBrainCompletedPayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingBrainFailedPayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingBrainActionPendingPayload: z.record(z.string(), z.unknown()).nullable().optional(),
+  activePendingConfirmation: brainConfirmationRequiredSchema.nullable().default(null),
+  pendingPrefrontalConfirmationRequired: brainConfirmationRequiredSchema.nullable().default(null),
+  pendingPrefrontalConfirmationResolved: brainConfirmationResolvedSchema.nullable().default(null),
+  pendingBrainConfirmationResponse: brainConfirmationResponseSchema.nullable().default(null),
   pendingPageChangedPayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingNavSessionPayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingBrainCancelledPayload: z

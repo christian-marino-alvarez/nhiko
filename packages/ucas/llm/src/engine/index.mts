@@ -2411,7 +2411,10 @@ export class LlmUca extends Uca<LlmBody> {
   private onFirebaseConfigureExecutionIdChanged(executionId?: number): void {
     const buildConfig = getFirebaseBuildConfig();
     if (executionId && buildConfig) {
-      this.pulse(FirebaseAiSignalType.CONFIGURE, buildConfig);
+      this.pulse(FirebaseAiSignalType.CONFIGURE, {
+        ...buildConfig,
+        ...(this.body?.isolatedBridge ? { isolatedBridge: true } : {}),
+      });
     }
   }
 
@@ -2476,6 +2479,7 @@ export class LlmUca extends Uca<LlmBody> {
           : {}),
         ...(payload.imageDataUrl ? { imageDataUrl: payload.imageDataUrl } : {}),
         ...(language ? { language } : {}),
+        ...(payload.isolatedBridge || this.body?.isolatedBridge ? { isolatedBridge: true } : {}),
       });
     }
   }
@@ -2512,6 +2516,7 @@ export class LlmUca extends Uca<LlmBody> {
         ...(profile.maxTokens ? { maxOutputTokens: profile.maxTokens } : {}),
         ...(this.body?.responseConstraint ? { responseJsonSchema: this.body.responseConstraint } : {}),
         ...(this.body?.language ? { language: this.body.language } : {}),
+        ...(this.body?.isolatedBridge ? { isolatedBridge: true } : {}),
       });
     }
   }

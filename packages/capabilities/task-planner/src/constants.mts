@@ -1,7 +1,7 @@
 export const TASK_PLANNER_CAPABILITY_ID = 'task-planner';
 export const OFFSCREEN_TASK_PLANNER_CAPABILITY_ID = 'offscreen-task-planner';
 export const TASK_PLANNER_MAX_STEP_DELAY_MS = 15000;
-export const TASK_PLANNER_CONFIRMATION_TIMEOUT_MS = 30000;
+export const TASK_PLANNER_CONFIRMATION_TIMEOUT_MS = 60_000;
 
 export const SignalType = {
   COMMIT: 'task-planner.commit',
@@ -88,6 +88,7 @@ export const DEFAULT_TASK_PLANNER_BODY = {
       persistOnCancel?: boolean;
       delayMs?: number;
       requiresConfirmation?: boolean;
+      confirmationTitle?: string;
       confirmationSummary?: string;
     }>;
     timestamp: number;
@@ -135,8 +136,10 @@ export const DEFAULT_TASK_PLANNER_BODY = {
       persistOnCancel?: boolean;
       delayMs?: number;
       requiresConfirmation?: boolean;
+      confirmationTitle?: string;
       confirmationSummary?: string;
     }>;
+    title: string;
     summary: string;
     expiresAt: number;
     timestamp: number;

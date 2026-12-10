@@ -43,6 +43,7 @@ import {
   domainToolsCatalogSchema,
   toolDispatcherCancelPayloadSchema,
   toolDispatcherCaptureVisiblePayloadSchema,
+  toolDispatcherClearConfirmationPayloadSchema,
   toolDispatcherConfirmationResponseSchema,
   toolDispatcherExecuteBatchPayloadSchema,
   toolDispatcherGetSessionPayloadSchema,
@@ -81,6 +82,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
       SignalType.GET_SESSION,
       SignalType.SET_SESSION,
       SignalType.PUBLISH_CONFIRMATION,
+      SignalType.CLEAR_CONFIRMATION,
       NavigationSignalType.COMPLETED,
       NavigationSignalType.PAGE_CHANGED,
       NavigationSignalType.SESSION_UPDATED,
@@ -136,6 +138,13 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
         schema: toolDispatcherPublishConfirmationPayloadSchema,
         description: 'Publish confirmation-required prompt to PiP UI via Communication',
         handler: OffscreenToolDispatcherUca.prototype.handlePublishConfirmation,
+      },
+      {
+        signal: SignalType.CLEAR_CONFIRMATION,
+        type: DataType.CLEAR_CONFIRMATION_PAYLOAD,
+        schema: toolDispatcherClearConfirmationPayloadSchema,
+        description: 'Clear active confirmation-required prompt in PiP UI via Communication',
+        handler: OffscreenToolDispatcherUca.prototype.handleClearConfirmation,
       },
       {
         signal: NavigationSignalType.COMPLETED,
@@ -362,11 +371,39 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     const parsed = toolDispatcherPublishConfirmationPayloadSchema.safeParse(signal?.value);
     if (parsed.success) {
       const cleared = this.buildClearedPendingSlotsPatch();
+      const value = {
+        taskId: parsed.data.taskId,
+        confirmationId: parsed.data.confirmationId,
+        title: parsed.data.title,
+        summary: parsed.data.summary,
+        voiceCommand: parsed.data.voiceCommand,
+        expiresAt: parsed.data.expiresAt,
+        timestamp: parsed.data.timestamp,
+      };
       this.updateDisposition({
         ...cleared,
         pendingStorageDispatch: {
           event: TOOL_DISPATCHER_STORAGE_EVENTS.CONFIRMATION_REQUIRED,
-          value: parsed.data,
+          value,
+        },
+      });
+    }
+  }
+
+  private handleClearConfirmation(signal: Signal): void {
+    const parsed = toolDispatcherClearConfirmationPayloadSchema.safeParse(signal?.value);
+    if (parsed.success) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const value: Record<string, unknown> = {
+        cleared: true,
+        ...(parsed.data.confirmationId ? { confirmationId: parsed.data.confirmationId } : {}),
+        timestamp: parsed.data.timestamp,
+      };
+      this.updateDisposition({
+        ...cleared,
+        pendingStorageDispatch: {
+          event: TOOL_DISPATCHER_STORAGE_EVENTS.CONFIRMATION_REQUIRED,
+          value,
         },
       });
     }

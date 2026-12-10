@@ -8,6 +8,9 @@ import type {
   prefrontalCancelPayloadSchema,
   prefrontalCheckSuitabilityPayloadSchema,
   prefrontalConfigurePayloadSchema,
+  prefrontalConfirmationDecisionSchema,
+  prefrontalConfirmationRequiredSchema,
+  prefrontalConfirmationResolvedSchema,
   prefrontalCreateSessionCommandSchema,
   prefrontalDownloadPayloadSchema,
   prefrontalErrorResultSchema,
@@ -61,6 +64,9 @@ export type PrefrontalErrorResult = z.infer<typeof prefrontalErrorResultSchema>;
 export type PrefrontalTaskAim = z.infer<typeof prefrontalTaskAimSchema>;
 export type PrefrontalAimUpdatedResult = z.infer<typeof prefrontalAimUpdatedResultSchema>;
 export type PrefrontalPipModeResult = z.infer<typeof prefrontalPipModeResultSchema>;
+export type PrefrontalConfirmationRequired = z.infer<typeof prefrontalConfirmationRequiredSchema>;
+export type PrefrontalConfirmationResolved = z.infer<typeof prefrontalConfirmationResolvedSchema>;
+export type PrefrontalConfirmationDecision = z.infer<typeof prefrontalConfirmationDecisionSchema>;
 export type PrefrontalSignalCommand = z.infer<typeof prefrontalSignalCommandSchema>;
 export type PrefrontalCreateSessionCommand = z.infer<typeof prefrontalCreateSessionCommandSchema>;
 export type PrefrontalBody = z.infer<typeof prefrontalBodySchema>;

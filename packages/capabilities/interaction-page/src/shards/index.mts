@@ -13,6 +13,24 @@ import {
   INTERACTION_PAGE_USER_SCROLL_DEBOUNCE_MS,
   INTERACTION_PAGE_USER_SCROLL_MIN_DELTA_PX,
   INTERACTION_PAGE_USER_SCROLL_MIN_INTERVAL_MS,
+  INTERACTION_PAGE_VIEWPORT_CANVAS_MIN_SIZE_PX,
+  INTERACTION_PAGE_VIEWPORT_CONTROL_DEDUPE_DELTA,
+  INTERACTION_PAGE_VIEWPORT_CONTROL_SELECTOR,
+  INTERACTION_PAGE_VIEWPORT_EVENT_TYPES,
+  INTERACTION_PAGE_VIEWPORT_MAX_CONTROLS,
+  INTERACTION_PAGE_VIEWPORT_MAX_CONTROL_TEXT_CHARS,
+  INTERACTION_PAGE_VIEWPORT_MAX_CONTROL_VALUE_CHARS,
+  INTERACTION_PAGE_VIEWPORT_MAX_SHADOW_DEPTH,
+  INTERACTION_PAGE_VIEWPORT_MAX_SHADOW_SCAN_NODES,
+  INTERACTION_PAGE_VIEWPORT_MAX_TEXT_CHARS,
+  INTERACTION_PAGE_VIEWPORT_MAX_TEXT_NODES,
+  INTERACTION_PAGE_VIEWPORT_MEDIA_MIN_HEIGHT_PX,
+  INTERACTION_PAGE_VIEWPORT_MEDIA_MIN_WIDTH_PX,
+  INTERACTION_PAGE_VIEWPORT_MEDIA_SELECTOR,
+  INTERACTION_PAGE_VIEWPORT_MIN_TEXT_CHARS,
+  INTERACTION_PAGE_VIEWPORT_MODAL_SELECTOR,
+  INTERACTION_PAGE_VIEWPORT_OVERLAY_MIN_SIZE_PX,
+  INTERACTION_PAGE_VIEWPORT_OVERLAY_SELECTOR,
 } from '../constants.mjs';
 import type {
   PageEventGroup,
@@ -22,6 +40,8 @@ import type {
   PageEventType,
   PageOutline,
   PageOutlineSection,
+  PageViewportControl,
+  PageViewportMap,
   RawShardPageEvent,
 } from '../types.mjs';
 
@@ -70,6 +90,27 @@ const FORM_CONTROL_ROLES = new Set([
   'slider',
 ]);
 const FORM_CONTAINER_SELECTOR = 'form,fieldset,[role="form"],[role="radiogroup"],[role="group"]';
+const NON_VALUE_INPUT_TYPES = new Set([
+  'password',
+  'hidden',
+  'file',
+  'checkbox',
+  'radio',
+  'submit',
+  'button',
+  'reset',
+]);
+const EXCLUDED_TEXT_PARENT_TAGS = new Set([
+  'SCRIPT',
+  'STYLE',
+  'NOSCRIPT',
+  'TEMPLATE',
+  'SVG',
+  'OPTION',
+]);
+const VIEWPORT_MAP_EVENT_TYPE_SET: ReadonlySet<string> = new Set(
+  INTERACTION_PAGE_VIEWPORT_EVENT_TYPES,
+);
 
 function getShardGlobal(): ShardGlobalState {
   return window as unknown as ShardGlobalState;
@@ -107,7 +148,8 @@ function isSensitiveInput(el: Element): boolean {
     inputType === 'password' ||
     autoComplete.startsWith('cc-') ||
     autoComplete === 'current-password' ||
-    autoComplete === 'new-password'
+    autoComplete === 'new-password' ||
+    autoComplete === 'one-time-code'
   );
 }
 
@@ -437,6 +479,535 @@ function buildPageOutline(): PageOutline {
   };
 }
 
+interface ViewportBounds {
+  vw: number;
+  vh: number;
+}
+
+interface ShadowRootEntry {
+  root: ParentNode;
+  depth: number;
+}
+
+interface TextExcerptAccumulator {
+  parts: string[];
+  totalChars: number;
+  lastSnippet: string;
+}
+
+function normalizeSnippet(raw: string, maxChars: number): string {
+  return raw.replace(/\s+/g, ' ').trim().slice(0, maxChars);
+}
+
+function clampViewportCoordinate(value: number): number {
+  const clampedHigh = Math.min(1000, value);
+  const clamped = Math.max(0, clampedHigh);
+  return clamped;
+}
+
+function rectIntersectsViewport(rect: DOMRect, bounds: ViewportBounds): boolean {
+  return (
+    rect.bottom > 0 &&
+    rect.top < bounds.vh &&
+    rect.right > 0 &&
+    rect.left < bounds.vw
+  );
+}
+
+function isElementVisibleStyle(el: Element): boolean {
+  const ariaHidden = el.getAttribute('aria-hidden');
+  const isHiddenAttr = el.hasAttribute('hidden');
+  let visible = false;
+  if (ariaHidden !== 'true' && !isHiddenAttr) {
+    const style = window.getComputedStyle(el);
+    visible =
+      style.display !== 'none' &&
+      style.visibility !== 'hidden' &&
+      style.opacity !== '0';
+  }
+  return visible;
+}
+
+function getVisibleViewportRect(
+  el: Element,
+  bounds: ViewportBounds,
+  minWidth: number,
+  minHeight: number,
+): DOMRect | null {
+  let visibleRect: DOMRect | null = null;
+  const styleVisible = isElementVisibleStyle(el);
+  if (styleVisible && typeof el.getBoundingClientRect === 'function') {
+    const rect = el.getBoundingClientRect();
+    const bigEnough = rect.width >= minWidth && rect.height >= minHeight;
+    const inViewport = rectIntersectsViewport(rect, bounds);
+    visibleRect = bigEnough && inViewport ? rect : null;
+  }
+  return visibleRect;
+}
+
+function enqueueOpenShadowRootsFromList(
+  nodes: ArrayLike<Element>,
+  limit: number,
+  nextDepth: number,
+  queue: ShadowRootEntry[],
+  seenRoots: Set<ParentNode>,
+): void {
+  for (let i = 0; i < limit; i += 1) {
+    const shadow = (nodes[i] as Element & { shadowRoot?: ShadowRoot | null }).shadowRoot;
+    if (shadow && !seenRoots.has(shadow)) {
+      seenRoots.add(shadow);
+      queue.push({ root: shadow, depth: nextDepth });
+    }
+  }
+}
+
+function collectReachableRoots(startRoot: ParentNode): ParentNode[] {
+  const roots: ParentNode[] = [startRoot];
+  const seenRoots = new Set<ParentNode>([startRoot]);
+  const queue: ShadowRootEntry[] = [{ root: startRoot, depth: 0 }];
+  const directShadow = (startRoot as Element & { shadowRoot?: ShadowRoot | null }).shadowRoot;
+  if (directShadow && !seenRoots.has(directShadow)) {
+    seenRoots.add(directShadow);
+    queue.push({ root: directShadow, depth: 1 });
+  }
+  let remainingBudget = INTERACTION_PAGE_VIEWPORT_MAX_SHADOW_SCAN_NODES;
+  let cursor = 0;
+
+  while (cursor < queue.length) {
+    const current = queue[cursor];
+    cursor += 1;
+    const canDescend =
+      current.depth < INTERACTION_PAGE_VIEWPORT_MAX_SHADOW_DEPTH &&
+      remainingBudget > 0 &&
+      typeof current.root.querySelectorAll === 'function';
+    if (canDescend) {
+      const nodes = current.root.querySelectorAll('*');
+      const limit = Math.min(nodes.length, remainingBudget);
+      remainingBudget -= limit;
+      enqueueOpenShadowRootsFromList(nodes, limit, current.depth + 1, queue, seenRoots);
+    }
+  }
+
+  for (let i = 1; i < queue.length; i += 1) {
+    roots.push(queue[i].root);
+  }
+  return roots;
+}
+
+function readAssociatedLabelText(el: Element): string {
+  const labelledEl = el as { labels?: ArrayLike<Element> | null };
+  const firstLabel =
+    labelledEl.labels && labelledEl.labels.length > 0 ? labelledEl.labels[0] : null;
+  const wrappingLabel =
+    !firstLabel && typeof el.closest === 'function' ? el.closest('label') : null;
+  const labelNode = firstLabel ?? wrappingLabel;
+  return labelNode ? (labelNode.textContent ?? '') : '';
+}
+
+function readChildImgAlt(el: Element): string {
+  const img = typeof el.querySelector === 'function' ? el.querySelector('img[alt]') : null;
+  return img ? (img.getAttribute('alt') ?? '') : '';
+}
+
+function readViewportControlText(el: Element, tag: string): string | undefined {
+  let result: string | undefined;
+  if (!isSensitiveInput(el)) {
+    const ariaLabel = el.getAttribute('aria-label') ?? '';
+    const assocLabel = ariaLabel ? '' : readAssociatedLabelText(el);
+    const titleAttr = el.getAttribute('title') ?? '';
+    const placeholderAttr = el.getAttribute('placeholder') ?? '';
+    const htmlEl = el as HTMLElement;
+    const bodyText = tag === 'select' ? '' : (htmlEl.innerText || el.textContent || '');
+    const imgAlt = readChildImgAlt(el);
+    const raw = ariaLabel || assocLabel || titleAttr || placeholderAttr || bodyText || imgAlt;
+    const clean = normalizeSnippet(raw, INTERACTION_PAGE_VIEWPORT_MAX_CONTROL_TEXT_CHARS);
+    result = clean || undefined;
+  }
+  return result;
+}
+
+function readSelectSelectedText(el: Element): string {
+  const selectEl = el as HTMLSelectElement;
+  const selectedIdx = typeof selectEl.selectedIndex === 'number' ? selectEl.selectedIndex : -1;
+  const options = selectEl.options;
+  const selectedOption =
+    options && selectedIdx >= 0 && selectedIdx < options.length ? options[selectedIdx] : null;
+  return selectedOption ? (selectedOption.textContent ?? selectedOption.text ?? '') : '';
+}
+
+function readViewportControlValue(
+  el: Element,
+  tag: string,
+  inputType?: string,
+): string | undefined {
+  let raw = '';
+  const allowed = !isSensitiveInput(el);
+  const isValueInput =
+    tag === 'input' && Boolean(inputType) && !NON_VALUE_INPUT_TYPES.has(inputType ?? '');
+  if (allowed && tag === 'select') {
+    raw = readSelectSelectedText(el);
+  } else if (allowed && (isValueInput || tag === 'textarea')) {
+    const field = el as { value?: unknown };
+    raw = typeof field.value === 'string' ? field.value : (el.getAttribute('value') ?? '');
+  }
+  const clean = normalizeSnippet(raw, INTERACTION_PAGE_VIEWPORT_MAX_CONTROL_VALUE_CHARS);
+  return clean || undefined;
+}
+
+function readViewportControlState(el: Element): string | undefined {
+  const states: string[] = [];
+  const field = el as { checked?: unknown; disabled?: unknown; selected?: unknown };
+  const isChecked = field.checked === true || el.getAttribute('aria-checked') === 'true';
+  const isSelected = field.selected === true || el.getAttribute('aria-selected') === 'true';
+  const isExpanded = el.getAttribute('aria-expanded') === 'true';
+  const isPressed = el.getAttribute('aria-pressed') === 'true';
+  const ariaCurrent = (el.getAttribute('aria-current') ?? '').trim().toLowerCase();
+  const isCurrent = Boolean(ariaCurrent) && ariaCurrent !== 'false';
+  const isDisabled =
+    field.disabled === true ||
+    el.hasAttribute('disabled') ||
+    el.getAttribute('aria-disabled') === 'true';
+
+  if (isChecked) {
+    states.push('checked');
+  }
+  if (isSelected) {
+    states.push('selected');
+  }
+  if (isExpanded) {
+    states.push('expanded');
+  }
+  if (isPressed) {
+    states.push('pressed');
+  }
+  if (isCurrent) {
+    states.push('current');
+  }
+  if (isDisabled) {
+    states.push('disabled');
+  }
+  return states.length > 0 ? states.join(',') : undefined;
+}
+
+function toViewportControl(el: Element, bounds: ViewportBounds): PageViewportControl | null {
+  const tag = el.tagName.toLowerCase();
+  const inputType =
+    tag === 'input'
+      ? (el.getAttribute('type') ?? 'text').trim().toLowerCase() || 'text'
+      : undefined;
+  const isHiddenInput = tag === 'input' && inputType === 'hidden';
+  const rect = isHiddenInput ? null : getVisibleViewportRect(el, bounds, 4, 4);
+  let control: PageViewportControl | null = null;
+
+  if (rect) {
+    const centerX = rect.left + rect.width / 2;
+    const centerY = rect.top + rect.height / 2;
+    const rawX = Math.round((centerX / bounds.vw) * 1000);
+    const rawY = Math.round((centerY / bounds.vh) * 1000);
+    const x = clampViewportCoordinate(rawX);
+    const y = clampViewportCoordinate(rawY);
+    const role = readSafeAttr(el, 'role');
+    const text = readViewportControlText(el, tag);
+    const value = readViewportControlValue(el, tag, inputType);
+    const state = readViewportControlState(el);
+    control = {
+      tag,
+      ...(role ? { role } : {}),
+      ...(inputType ? { type: inputType } : {}),
+      ...(text ? { text } : {}),
+      ...(value ? { value } : {}),
+      ...(state ? { state } : {}),
+      x,
+      y,
+    };
+  }
+  return control;
+}
+
+function isNearDuplicateControl(
+  existing: readonly PageViewportControl[],
+  candidate: PageViewportControl,
+): boolean {
+  const candidateText = (candidate.text ?? '').toLowerCase();
+  return existing.some((item) => {
+    const itemText = (item.text ?? '').toLowerCase();
+    const sameText = itemText === candidateText;
+    const closeX = Math.abs(item.x - candidate.x) <= INTERACTION_PAGE_VIEWPORT_CONTROL_DEDUPE_DELTA;
+    const closeY = Math.abs(item.y - candidate.y) <= INTERACTION_PAGE_VIEWPORT_CONTROL_DEDUPE_DELTA;
+    return sameText && closeX && closeY;
+  });
+}
+
+function pushControlIfValid(
+  controls: PageViewportControl[],
+  control: PageViewportControl | null,
+  shouldPush: boolean,
+): number {
+  let added = 0;
+  if (shouldPush && control !== null) {
+    controls.push(control);
+    added = 1;
+  }
+  return added;
+}
+
+function appendMatchedControls(
+  matches: ArrayLike<Element>,
+  bounds: ViewportBounds,
+  controls: PageViewportControl[],
+  seenElements: Set<Element>,
+): number {
+  let addedCount = 0;
+  for (let i = 0; i < matches.length; i += 1) {
+    const underCap = controls.length < INTERACTION_PAGE_VIEWPORT_MAX_CONTROLS;
+    const el = matches[i];
+    const isNew = underCap && !seenElements.has(el);
+    if (isNew) {
+      seenElements.add(el);
+      const control = toViewportControl(el, bounds);
+      const shouldPush = control !== null && !isNearDuplicateControl(controls, control);
+      addedCount += pushControlIfValid(controls, control, shouldPush);
+    }
+  }
+  return addedCount;
+}
+
+function appendControlsFromRoot(
+  root: ParentNode,
+  bounds: ViewportBounds,
+  controls: PageViewportControl[],
+  seenElements: Set<Element>,
+): number {
+  let addedCount = 0;
+  const canQuery =
+    controls.length < INTERACTION_PAGE_VIEWPORT_MAX_CONTROLS &&
+    typeof root.querySelectorAll === 'function';
+  if (canQuery) {
+    const matches = root.querySelectorAll(INTERACTION_PAGE_VIEWPORT_CONTROL_SELECTOR);
+    addedCount = appendMatchedControls(matches, bounds, controls, seenElements);
+  }
+  return addedCount;
+}
+
+function isModalOverlayElement(el: Element): boolean {
+  let isModal = false;
+  if (typeof el.matches === 'function') {
+    isModal = el.matches(INTERACTION_PAGE_VIEWPORT_MODAL_SELECTOR);
+  } else {
+    const tag = el.tagName.toLowerCase();
+    const role = (el.getAttribute('role') ?? '').trim().toLowerCase();
+    const ariaModal = (el.getAttribute('aria-modal') ?? '').trim().toLowerCase();
+    isModal =
+      role === 'dialog' || ariaModal === 'true' || (tag === 'dialog' && el.hasAttribute('open'));
+  }
+  return isModal;
+}
+
+function compareOverlayPriority(a: Element, b: Element): number {
+  const aModal = isModalOverlayElement(a) ? 1 : 0;
+  const bModal = isModalOverlayElement(b) ? 1 : 0;
+  return bModal - aModal;
+}
+
+function appendUniqueVisibleOverlays(
+  found: ArrayLike<Element>,
+  bounds: ViewportBounds,
+  overlays: Element[],
+  seen: Set<Element>,
+): void {
+  for (let i = 0; i < found.length; i += 1) {
+    const el = found[i];
+    const isNew = !seen.has(el);
+    const rect = isNew
+      ? getVisibleViewportRect(
+          el,
+          bounds,
+          INTERACTION_PAGE_VIEWPORT_OVERLAY_MIN_SIZE_PX,
+          INTERACTION_PAGE_VIEWPORT_OVERLAY_MIN_SIZE_PX,
+        )
+      : null;
+    if (rect !== null) {
+      seen.add(el);
+      overlays.push(el);
+    }
+  }
+}
+
+function collectVisibleOverlays(roots: readonly ParentNode[], bounds: ViewportBounds): Element[] {
+  const overlays: Element[] = [];
+  const seen = new Set<Element>();
+  for (const root of roots) {
+    if (typeof root.querySelectorAll === 'function') {
+      const found = root.querySelectorAll(INTERACTION_PAGE_VIEWPORT_OVERLAY_SELECTOR);
+      appendUniqueVisibleOverlays(found, bounds, overlays, seen);
+    }
+  }
+  overlays.sort(compareOverlayPriority);
+  return overlays;
+}
+
+function collectOverlayControls(
+  overlays: readonly Element[],
+  bounds: ViewportBounds,
+  controls: PageViewportControl[],
+  seenElements: Set<Element>,
+): boolean {
+  let modalContributed = false;
+  for (const overlay of overlays) {
+    const overlayRoots = collectReachableRoots(overlay);
+    let addedForOverlay = 0;
+    for (const root of overlayRoots) {
+      addedForOverlay += appendControlsFromRoot(root, bounds, controls, seenElements);
+    }
+    if (addedForOverlay > 0 && isModalOverlayElement(overlay)) {
+      modalContributed = true;
+    }
+  }
+  return modalContributed;
+}
+
+function isTextParentReadableInViewport(parent: Element | null, bounds: ViewportBounds): boolean {
+  let readable = false;
+  if (parent) {
+    const tagUpper = parent.tagName.toUpperCase();
+    const isAllowedTag = !EXCLUDED_TEXT_PARENT_TAGS.has(tagUpper);
+    const isNotSensitive = !isSensitiveInput(parent);
+    const visibleParentRect =
+      isAllowedTag && isNotSensitive ? getVisibleViewportRect(parent, bounds, 1, 1) : null;
+    readable = visibleParentRect !== null;
+  }
+  return readable;
+}
+
+function isTextNodeInViewport(textNode: Node, range: Range, bounds: ViewportBounds): boolean {
+  let inViewport = false;
+  const parent = textNode.parentElement;
+  if (isTextParentReadableInViewport(parent, bounds)) {
+    range.selectNodeContents(textNode);
+    const rect = range.getBoundingClientRect();
+    inViewport = rect.width >= 1 && rect.height >= 1 && rectIntersectsViewport(rect, bounds);
+  }
+  return inViewport;
+}
+
+function appendTextExcerptSnippet(acc: TextExcerptAccumulator, snippet: string): void {
+  const separatorLen = acc.parts.length > 0 ? 3 : 0;
+  const remaining = INTERACTION_PAGE_VIEWPORT_MAX_TEXT_CHARS - acc.totalChars - separatorLen;
+  const canAppend = snippet.length > 0 && snippet !== acc.lastSnippet && remaining > 0;
+  if (canAppend) {
+    const clipped = snippet.slice(0, remaining);
+    acc.parts.push(clipped);
+    acc.totalChars += separatorLen + clipped.length;
+    acc.lastSnippet = snippet;
+  }
+}
+
+function walkViewportTextNodes(
+  walker: TreeWalker,
+  range: Range,
+  bounds: ViewportBounds,
+): string {
+  const acc: TextExcerptAccumulator = { parts: [], totalChars: 0, lastSnippet: '' };
+  let visited = 0;
+  let current = walker.nextNode();
+
+  while (
+    current !== null &&
+    visited < INTERACTION_PAGE_VIEWPORT_MAX_TEXT_NODES &&
+    acc.totalChars < INTERACTION_PAGE_VIEWPORT_MAX_TEXT_CHARS
+  ) {
+    visited += 1;
+    const rawText = (current.nodeValue ?? '').replace(/\s+/g, ' ').trim();
+    const isVisibleText = rawText.length > 0 && isTextNodeInViewport(current, range, bounds);
+    if (isVisibleText) {
+      appendTextExcerptSnippet(acc, rawText);
+    }
+    current = walker.nextNode();
+  }
+
+  return acc.parts.join(' | ');
+}
+
+function collectViewportTextExcerpt(bounds: ViewportBounds): string {
+  let excerpt = '';
+  const body = document.body;
+  const canWalk =
+    Boolean(body) &&
+    typeof document.createTreeWalker === 'function' &&
+    typeof document.createRange === 'function';
+  if (canWalk && body) {
+    const showText = typeof NodeFilter !== 'undefined' ? NodeFilter.SHOW_TEXT : 4;
+    const walker = document.createTreeWalker(body, showText);
+    const range = document.createRange();
+    excerpt = walkViewportTextNodes(walker, range, bounds);
+  }
+  return excerpt;
+}
+
+function isLargeVisibleMedia(el: Element, bounds: ViewportBounds): boolean {
+  const isCanvas = el.tagName.toLowerCase() === 'canvas';
+  const minW = isCanvas
+    ? INTERACTION_PAGE_VIEWPORT_CANVAS_MIN_SIZE_PX
+    : INTERACTION_PAGE_VIEWPORT_MEDIA_MIN_WIDTH_PX;
+  const minH = isCanvas
+    ? INTERACTION_PAGE_VIEWPORT_CANVAS_MIN_SIZE_PX
+    : INTERACTION_PAGE_VIEWPORT_MEDIA_MIN_HEIGHT_PX;
+  const rect = getVisibleViewportRect(el, bounds, minW, minH);
+  return rect !== null;
+}
+
+function rootHasVisibleMedia(root: ParentNode, bounds: ViewportBounds): boolean {
+  let found = false;
+  if (typeof root.querySelectorAll === 'function') {
+    const nodes = root.querySelectorAll(INTERACTION_PAGE_VIEWPORT_MEDIA_SELECTOR);
+    for (let i = 0; i < nodes.length && !found; i += 1) {
+      found = isLargeVisibleMedia(nodes[i], bounds);
+    }
+  }
+  return found;
+}
+
+function detectViewportMedia(roots: readonly ParentNode[], bounds: ViewportBounds): boolean {
+  let hasMedia = false;
+  for (let i = 0; i < roots.length && !hasMedia; i += 1) {
+    hasMedia = rootHasVisibleMedia(roots[i], bounds);
+  }
+  return hasMedia;
+}
+
+export function buildPageViewportMap(): PageViewportMap | null {
+  const rawVw = window.innerWidth || 0;
+  const rawVh = window.innerHeight || 0;
+  const vw = Math.max(1, rawVw);
+  const vh = Math.max(1, rawVh);
+  const bounds: ViewportBounds = { vw, vh };
+  const roots = collectReachableRoots(document);
+  const overlays = collectVisibleOverlays(roots, bounds);
+  const controls: PageViewportControl[] = [];
+  const seenElements = new Set<Element>();
+  const inOverlay = collectOverlayControls(overlays, bounds, controls, seenElements);
+
+  for (const root of roots) {
+    appendControlsFromRoot(root, bounds, controls, seenElements);
+  }
+
+  const textExcerpt = collectViewportTextExcerpt(bounds);
+  const hasMedia = detectViewportMedia(roots, bounds);
+  const isMeaningful =
+    controls.length > 0 || textExcerpt.length >= INTERACTION_PAGE_VIEWPORT_MIN_TEXT_CHARS;
+
+  let map: PageViewportMap | null = null;
+  if (isMeaningful) {
+    map = {
+      controls,
+      textExcerpt,
+      hasMedia,
+      ...(inOverlay ? { inOverlay: true } : {}),
+    };
+  }
+  return map;
+}
+
 function emitPageEvent(
   eventType: PageEventType,
   rawTarget: EventTarget | null,
@@ -444,6 +1015,8 @@ function emitPageEvent(
 ): void {
   const stamp = resolveEventActionStamp(eventType);
   const outline = eventType === 'load' ? buildPageOutline() : null;
+  const shouldIncludeViewportMap = VIEWPORT_MAP_EVENT_TYPE_SET.has(eventType);
+  const viewportMap = shouldIncludeViewportMap ? buildPageViewportMap() : null;
   const payload: RawShardPageEvent = {
     eventId: createCounterId('evt'),
     eventType,
@@ -460,6 +1033,7 @@ function emitPageEvent(
     target: buildTargetDescriptor(rawTarget),
     ...(detail && Object.keys(detail).length > 0 ? { detail } : {}),
     ...(outline && outline.sections.length > 0 ? { outline } : {}),
+    ...(viewportMap ? { viewportMap } : {}),
     timestamp: Date.now(),
   };
   try {

@@ -27,7 +27,7 @@ export const DataType = {
 } as const;
 
 export const ASSISTANT_SESSION_STORAGE_KEY = 'nhiko.assistant.session.memory';
-export const DEFAULT_PERSIST_DEBOUNCE_MS = 400;
+export const DEFAULT_PERSIST_DEBOUNCE_MS = 900;
 export const DEFAULT_MAX_PERSISTED_TURNS = 30;
 export const DEFAULT_EXPLORE_RETAINED_TURNS = 4;
 export const DEFAULT_QUOTA_ROTATION_RATIO = 0.75;

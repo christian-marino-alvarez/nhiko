@@ -8,10 +8,14 @@ import {
 } from '@nhiko/uca-brain/constants';
 import { SignalType as CingulateSignalType } from '@nhiko/uca-cingulate/constants';
 import type { CingulateEvaluatePayload } from '@nhiko/uca-cingulate/types';
+import { SignalType as HearingSignalType } from '@nhiko/uca-hearing/constants';
+import type { TranscriptDelta } from '@nhiko/uca-hearing/types';
+import { SignalType as HippocampusSignalType } from '@nhiko/uca-hippocampus/constants';
 import { SignalType as PrefrontalSignalType } from '@nhiko/uca-prefrontal/constants';
 import { SignalType as VoiceSignalType } from '@nhiko/uca-voice/constants';
 import { ASSISTANT_STORAGE_EVENTS, SignalType as AssistantSignalType } from '../src/constants.mjs';
 import { OffscreenAssistantUca } from '../src/engine/offscreen.mjs';
+import { createBargeInInspectorTransform } from '../src/engine/transforms/barge-in-inspector.mjs';
 
 function emitSignal(
   uca: { target?: EventTarget },
@@ -349,8 +353,18 @@ test('evaluate_user_turn tool none with explicit aim defers goalStatus noop fric
   assert.equal(assistant.body?.deferredCingulateEval?.toolOk, false);
   assert.equal(assistant.body?.deferredCingulateEval?.aim, 'Activar el filtro de garaje');
 
-  // Once TTS stops and system is idle, noop friction flushes cleanly
+  // VoiceSignalType.STOPPED (barge-in/cancel) must NOT flush deferredCingulateEval
   emitSignal(assistant, VoiceSignalType.STOPPED, {}, 'offscreen-assistant:offscreen-voice');
+  assert.equal(cingulateEvals.length, 0);
+  assert.equal(assistant.body?.deferredCingulateEval?.goalStatus, 'noop');
+
+  // Settling cleanly via VoiceSignalType.SPOKEN / listening flushes noop friction
+  emitSignal(
+    assistant,
+    VoiceSignalType.SPOKEN,
+    { text: 'No pude aplicar el filtro.' },
+    'offscreen-assistant:offscreen-voice',
+  );
   assert.equal(cingulateEvals.length, 1);
   assert.equal(cingulateEvals[0].goalStatus, 'noop');
   assert.equal(assistant.body?.deferredCingulateEval, null);
@@ -472,6 +486,509 @@ test('Mute and PiP close clear deferredCingulateEval and isVoiceSpeaking without
   assert.equal(assistant.body?.isVoiceSpeaking, false);
   assert.equal(assistant.body?.deferredCingulateEval, null);
   assert.equal(cingulateEvals.length, 0);
+
+  assistant.denervate();
+});
+
+test('Mute defense-in-depth drops prefrontal speech-stream/speak and barge-in inspector chunks while inactive', async () => {
+  const assistant = createAssistant();
+  const voiceStreams: unknown[] = [];
+  const voiceSpeaks: unknown[] = [];
+  listenSignal(assistant, VoiceSignalType.STREAM, (v) => voiceStreams.push(v));
+  listenSignal(assistant, VoiceSignalType.SPEAK, (v) => voiceSpeaks.push(v));
+
+  // Mute via assistant.wait { muted: true }
+  emitSignal(
+    assistant,
+    CommunicationSignalType.CHANGED,
+    { event: AssistantSignalType.WAIT, value: { muted: true, timestamp: Date.now() } },
+    'offscreen-assistant:communication',
+  );
+  assert.equal(assistant.body?.isMuted, true);
+
+  const mutedStream = new ReadableStream<string>({
+    start(controller) {
+      controller.enqueue('Esto no debe reproducirse.');
+      controller.close();
+    },
+  });
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.SPEECH_STREAM,
+    { stream: mutedStream },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.SPEAK,
+    { text: 'Tampoco debe reproducirse.' },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  assert.equal(voiceStreams.length, 0);
+  assert.equal(voiceSpeaks.length, 0);
+  assert.equal(assistant.body?.isVoiceSpeaking, false);
+
+  // Unit-verify barge-in inspector drops chunks completely when isInactive() === true
+  let inactive = true;
+  let bargeIns = 0;
+  let starts = 0;
+  let ends = 0;
+  const inspector = createBargeInInspectorTransform({
+    isInactive: () => inactive,
+    isUserSpeaking: () => false,
+    isAssistantSpeaking: () => false,
+    onBargeIn: () => {
+      bargeIns += 1;
+    },
+    onUserSpeechStart: () => {
+      starts += 1;
+    },
+    onUserSpeechEnd: () => {
+      ends += 1;
+    },
+  });
+
+  const chunks: TranscriptDelta[] = [];
+  const writer = inspector.writable.getWriter();
+  const reader = inspector.readable.getReader();
+  const readDone = (async () => {
+    let reading = true;
+    while (reading) {
+      const next = await reader.read();
+      if (next.done) {
+        reading = false;
+      } else {
+        chunks.push(next.value);
+      }
+    }
+  })();
+
+  await writer.write({ delta: 'hola', accumulated: 'hola', preview: 'hola', isFinal: false });
+  await writer.write({
+    delta: 'para',
+    accumulated: 'para',
+    preview: 'para',
+    isFinal: false,
+    bargeIn: true,
+  });
+  assert.equal(bargeIns, 0);
+  assert.equal(starts, 0);
+  assert.equal(ends, 0);
+  assert.equal(chunks.length, 0);
+
+  // Re-activating allows normal forwarding and callbacks
+  inactive = false;
+  await writer.write({ delta: 'hola', accumulated: 'hola', preview: 'hola', isFinal: false });
+  await writer.close();
+  await readDone;
+
+  assert.equal(starts, 1);
+  assert.equal(chunks.length, 1);
+
+  assistant.denervate();
+});
+
+test('Hardened Cingulate idle gate does not flush on voice.stopped or onUserSpeechEnd, and blocks during waiting/confirmation', async () => {
+  const assistant = createAssistant();
+  const cingulateEvals: CingulateEvaluatePayload[] = [];
+  listenSignal<CingulateEvaluatePayload>(assistant, CingulateSignalType.EVALUATE, (v) =>
+    cingulateEvals.push(v),
+  );
+
+  // Enqueue a deferred failure while status is waiting (not listening/ready)
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.STATUS_CHANGED,
+    { status: 'waiting', timestamp: Date.now() },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  emitSignal(
+    assistant,
+    BrainSignalType.FAILED,
+    { operation: 'click', message: 'Missing', tool: 'page.click_at', timestamp: Date.now() },
+    'offscreen-assistant:offscreen-brain',
+  );
+  assert.equal(assistant.body?.deferredCingulateEval?.event, 'brain_failed');
+
+  // voice.stopped must NOT flush
+  emitSignal(assistant, VoiceSignalType.STOPPED, {}, 'offscreen-assistant:offscreen-voice');
+  assert.equal(cingulateEvals.length, 0);
+
+  // Wire a Hearing stream and drive onUserSpeechStart -> onUserSpeechEnd while status is listening
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.STATUS_CHANGED,
+    { status: 'listening', timestamp: Date.now() },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  // Transitioning to listening while idle DOES flush the first eval
+  assert.equal(cingulateEvals.length, 1);
+
+  // Queue another deferred eval while user is speaking and verify onUserSpeechEnd does NOT flush
+  let streamController: ReadableStreamDefaultController<TranscriptDelta> | null = null;
+  const hearingStream = new ReadableStream<TranscriptDelta>({
+    start(controller) {
+      streamController = controller;
+    },
+  });
+  emitSignal(
+    assistant,
+    HearingSignalType.STREAM,
+    { stream: hearingStream },
+    'offscreen-assistant:offscreen-hearing',
+  );
+
+  streamController?.enqueue({
+    delta: 'busca',
+    accumulated: 'busca',
+    preview: 'busca',
+    isFinal: false,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(assistant.body?.isUserSpeaking, true);
+
+  emitSignal(
+    assistant,
+    BrainSignalType.FAILED,
+    { operation: 'scroll', message: 'Stuck', tool: 'page.scroll', timestamp: Date.now() },
+    'offscreen-assistant:offscreen-brain',
+  );
+  assert.equal(assistant.body?.deferredCingulateEval?.event, 'brain_failed');
+
+  streamController?.enqueue({
+    delta: '',
+    accumulated: 'busca',
+    preview: 'busca',
+    isFinal: true,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(assistant.body?.isUserSpeaking, false);
+  // onUserSpeechEnd must NOT have flushed Cingulate before Prefrontal enters thinking
+  assert.equal(cingulateEvals.length, 1);
+  assert.equal(assistant.body?.deferredCingulateEval?.event, 'brain_failed');
+
+  // Active confirmation also blocks idle flush even on status-changed('listening')
+  emitSignal(
+    assistant,
+    BrainSignalType.CONFIRMATION_REQUIRED,
+    {
+      taskId: 'task-c1',
+      confirmationId: 'conf-c1',
+      title: 'Borrar guardado',
+      summary: 'Eliminar propiedad guardada',
+      voiceCommand: 'Confirmo borrar guardado',
+      expiresAt: Date.now() + 60_000,
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.STATUS_CHANGED,
+    { status: 'listening', timestamp: Date.now() },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  assert.equal(cingulateEvals.length, 1);
+
+  // Resolving confirmation and returning to listening flushes cleanly
+  emitSignal(
+    assistant,
+    BrainSignalType.CONFIRMATION_RESOLVED,
+    {
+      taskId: 'task-c1',
+      confirmationId: 'conf-c1',
+      status: 'approved',
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.STATUS_CHANGED,
+    { status: 'listening', timestamp: Date.now() },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  assert.equal(cingulateEvals.length, 2);
+  assert.equal(assistant.body?.deferredCingulateEval, null);
+
+  streamController?.close();
+  assistant.denervate();
+});
+
+test('Confirmation relay forwards required/decision/resolved and hard-locks new prefrontal.brain-turn', () => {
+  const assistant = createAssistant();
+  const toPrefrontalRequired: Array<{ confirmationId: string }> = [];
+  const toPrefrontalResolved: Array<{ confirmationId: string; status: string }> = [];
+  const toBrainResponse: Array<{ confirmationId: string; approved: boolean }> = [];
+  const brainTurns: unknown[] = [];
+  const hippoRecalls: unknown[] = [];
+
+  listenSignal<(typeof toPrefrontalRequired)[number]>(
+    assistant,
+    PrefrontalSignalType.CONFIRMATION_REQUIRED,
+    (v) => toPrefrontalRequired.push(v),
+  );
+  listenSignal<(typeof toPrefrontalResolved)[number]>(
+    assistant,
+    PrefrontalSignalType.CONFIRMATION_RESOLVED,
+    (v) => toPrefrontalResolved.push(v),
+  );
+  listenSignal<(typeof toBrainResponse)[number]>(
+    assistant,
+    BrainSignalType.CONFIRMATION_RESPONSE,
+    (v) => toBrainResponse.push(v),
+  );
+  listenSignal(assistant, BrainSignalType.TURN, (v) => brainTurns.push(v));
+  listenSignal(assistant, HippocampusSignalType.RECALL, (v) => hippoRecalls.push(v));
+
+  const confirmation = {
+    taskId: 'task-1',
+    confirmationId: 'conf-1',
+    title: 'Enviar formulario',
+    summary: 'Enviar solicitud de contacto',
+    voiceCommand: 'Confirmo enviar formulario',
+    expiresAt: Date.now() + 60_000,
+    timestamp: Date.now(),
+  };
+  emitSignal(
+    assistant,
+    BrainSignalType.CONFIRMATION_REQUIRED,
+    confirmation,
+    'offscreen-assistant:offscreen-brain',
+  );
+
+  assert.equal(assistant.body?.activePendingConfirmation?.confirmationId, 'conf-1');
+  assert.equal(toPrefrontalRequired.length, 1);
+  assert.equal(toPrefrontalRequired[0].confirmationId, 'conf-1');
+
+  // Hard lock: prefrontal.brain-turn must be ignored while activePendingConfirmation is set
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.BRAIN_TURN,
+    { turnId: 'turn-blocked', userMessage: 'Busca otra cosa', timestamp: Date.now() },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  assert.equal(brainTurns.length, 0);
+  assert.equal(hippoRecalls.length, 0);
+  assert.equal(assistant.body?.stagedBrainTurnPayload ?? null, null);
+
+  // Prefrontal voice decision clears lock and relays brain.confirmation-response
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.CONFIRMATION_DECISION,
+    {
+      taskId: 'task-1',
+      confirmationId: 'conf-1',
+      approved: true,
+      source: 'voice',
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  assert.equal(assistant.body?.activePendingConfirmation, null);
+  assert.equal(toBrainResponse.length, 1);
+  assert.equal(toBrainResponse[0].confirmationId, 'conf-1');
+  assert.equal(toBrainResponse[0].approved, true);
+
+  // Brain confirmation-resolved relays to Prefrontal
+  emitSignal(
+    assistant,
+    BrainSignalType.CONFIRMATION_RESOLVED,
+    {
+      taskId: 'task-1',
+      confirmationId: 'conf-1',
+      status: 'approved',
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+  assert.equal(toPrefrontalResolved.length, 1);
+  assert.equal(toPrefrontalResolved[0].status, 'approved');
+
+  // Mismatched confirmation-resolved does NOT wipe a newer active confirmation
+  emitSignal(
+    assistant,
+    BrainSignalType.CONFIRMATION_REQUIRED,
+    { ...confirmation, confirmationId: 'conf-2' },
+    'offscreen-assistant:offscreen-brain',
+  );
+  emitSignal(
+    assistant,
+    BrainSignalType.CONFIRMATION_RESOLVED,
+    {
+      taskId: 'task-1',
+      confirmationId: 'conf-1',
+      status: 'cancelled',
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+  assert.equal(assistant.body?.activePendingConfirmation?.confirmationId, 'conf-2');
+
+  // Mute clears activePendingConfirmation
+  emitSignal(
+    assistant,
+    CommunicationSignalType.CHANGED,
+    { event: AssistantSignalType.WAIT, value: { muted: true, timestamp: Date.now() } },
+    'offscreen-assistant:communication',
+  );
+  assert.equal(assistant.body?.activePendingConfirmation, null);
+
+  assistant.denervate();
+});
+
+test('Barge-in during activePendingConfirmation stops TTS and cancels Prefrontal without cancelling Brain', async () => {
+  const assistant = createAssistant();
+  const voiceStops: unknown[] = [];
+  const prefrontalCancels: Array<{ reason?: string; includeBargeInDirective?: boolean }> = [];
+  const brainCancels: unknown[] = [];
+
+  listenSignal(assistant, VoiceSignalType.STOP, (v) => voiceStops.push(v));
+  listenSignal<(typeof prefrontalCancels)[number]>(
+    assistant,
+    PrefrontalSignalType.CANCEL,
+    (v) => prefrontalCancels.push(v),
+  );
+  listenSignal(assistant, BrainSignalType.CANCEL, (v) => brainCancels.push(v));
+
+  let streamController: ReadableStreamDefaultController<TranscriptDelta> | null = null;
+  const hearingStream = new ReadableStream<TranscriptDelta>({
+    start(controller) {
+      streamController = controller;
+    },
+  });
+  emitSignal(
+    assistant,
+    HearingSignalType.STREAM,
+    { stream: hearingStream },
+    'offscreen-assistant:offscreen-hearing',
+  );
+
+  // Brain turn starts and requires confirmation while Prefrontal speaks the prompt
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.BRAIN_TURN,
+    { turnId: 'turn-conf', userMessage: 'Borra este piso', timestamp: Date.now() },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  assert.equal(assistant.body?.hasActiveBrainTurn, true);
+
+  emitSignal(
+    assistant,
+    BrainSignalType.CONFIRMATION_REQUIRED,
+    {
+      taskId: 'task-del',
+      confirmationId: 'conf-del',
+      title: 'Borrar piso',
+      summary: 'Eliminar piso guardado',
+      voiceCommand: 'Confirmo borrar piso',
+      expiresAt: Date.now() + 60_000,
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.SPEAK,
+    { text: 'Para confirmar, di Confirmo borrar piso.' },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  assert.equal(assistant.body?.status, 'speaking');
+  assert.equal(assistant.body?.isVoiceSpeaking, true);
+
+  // User barges in while Prefrontal announces confirmation
+  streamController?.enqueue({
+    delta: 'Confirmo',
+    accumulated: 'Confirmo',
+    preview: 'Confirmo',
+    isFinal: false,
+    bargeIn: true,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.equal(voiceStops.length, 1);
+  assert.equal(prefrontalCancels.length, 1);
+  assert.equal(prefrontalCancels[0].includeBargeInDirective, false);
+  assert.equal(brainCancels.length, 0);
+  assert.equal(assistant.body?.hasActiveBrainTurn, true);
+  assert.equal(assistant.body?.isVoiceSpeaking, false);
+  assert.equal(assistant.body?.activePendingConfirmation?.confirmationId, 'conf-del');
+
+  streamController?.close();
+  assistant.denervate();
+});
+
+test('brain.page-knowledge relays memoryKey (or canonicalUrl fallback) and visit_url tag to hippocampus.remember', () => {
+  const assistant = createAssistant();
+  const remembers: Array<{
+    content: string;
+    topic: string;
+    canonicalName?: string;
+    tags?: string[];
+    importance?: number;
+    confidence?: number;
+    isNorm?: boolean;
+  }> = [];
+
+  listenSignal<(typeof remembers)[number]>(assistant, HippocampusSignalType.REMEMBER, (v) =>
+    remembers.push(v),
+  );
+
+  // Mark Hippocampus ready so handleBrainPageKnowledge persists
+  emitSignal(
+    assistant,
+    HippocampusSignalType.READY,
+    { embeddingsReady: true, timestamp: Date.now() },
+    'offscreen-assistant:offscreen-hippocampus',
+  );
+
+  // 1) With explicit memoryKey -> canonicalName uses memoryKey and includes visit_url tag
+  emitSignal(
+    assistant,
+    BrainSignalType.PAGE_KNOWLEDGE,
+    {
+      url: 'https://portal.example/alquiler?rooms=2&utm_source=test',
+      canonicalUrl: 'https://portal.example/alquiler',
+      memoryKey: 'https://portal.example/alquiler?rooms=2',
+      hostname: 'portal.example',
+      summary: 'url: https://portal.example/alquiler?rooms=2 | filters: 2 habitaciones',
+      observedControls: ['Filtros'],
+      verifiedAbsent: [],
+      reachedTop: true,
+      reachedBottom: false,
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+
+  // 2) Without memoryKey -> falls back cleanly to canonicalUrl
+  emitSignal(
+    assistant,
+    BrainSignalType.PAGE_KNOWLEDGE,
+    {
+      url: 'https://portal.example/venta',
+      canonicalUrl: 'https://portal.example/venta',
+      hostname: 'portal.example',
+      summary: 'url: https://portal.example/venta | listado venta',
+      observedControls: [],
+      verifiedAbsent: [],
+      reachedTop: true,
+      reachedBottom: false,
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+
+  assert.equal(remembers.length, 2);
+  assert.equal(remembers[0].canonicalName, 'page:https://portal.example/alquiler?rooms=2');
+  assert.deepEqual(remembers[0].tags, ['portal.example', 'page_knowledge', 'visit_url']);
+  assert.equal(remembers[0].topic, 'context');
+  assert.equal(remembers[0].importance, 0.72);
+  assert.equal(remembers[0].confidence, 0.85);
+  assert.equal(remembers[0].isNorm, false);
+
+  assert.equal(remembers[1].canonicalName, 'page:https://portal.example/venta');
+  assert.deepEqual(remembers[1].tags, ['portal.example', 'page_knowledge', 'visit_url']);
 
   assistant.denervate();
 });

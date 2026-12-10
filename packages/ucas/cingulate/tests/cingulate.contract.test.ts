@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { DispositionSignal } from '@christian-marino-alvarez/uca-core';
 import {
+  LlmDriver,
   LlmIntent,
+  LlmProvider,
   LlmRoutingPolicy,
   SignalType as LlmSignalType,
 } from '@nhiko/uca-llm/constants';
@@ -79,6 +82,11 @@ test('Cingulate schemas and prompts enforce two-phase contract and strict topic 
     CINGULATE_IMPROVER_SYSTEM_PROMPT.includes('NEVER attribute automated tool clicks or scrolls to the user'),
   );
   assert.ok(
+    CINGULATE_IMPROVER_SYSTEM_PROMPT.includes(
+      'NEVER propose software-engineering, source-code, architecture, or internal implementation changes for the assistant itself',
+    ),
+  );
+  assert.ok(
     CINGULATE_IMPROVER_SYSTEM_PROMPT.includes('NEVER save one-off user search preferences'),
   );
   assert.ok(CINGULATE_TRACE_STAGES.includes('preempted'));
@@ -93,7 +101,7 @@ test('Cingulate schemas and prompts enforce two-phase contract and strict topic 
   assert.deepEqual(CINGULATE_IMPROVE_ALLOWED_TOPICS, ['learning', 'lessons', 'error']);
 });
 
-test('cingulate.configure creates isolated LOCAL_ONLY analyst session with T=0 and topK=1', () => {
+test('cingulate.configure creates isolated REMOTE_FIRST analyst session with T=0 and topK=1', () => {
   const cingulate = new OffscreenCingulateUca();
   cingulate.innervate();
 
@@ -118,7 +126,7 @@ test('cingulate.configure creates isolated LOCAL_ONLY analyst session with T=0 a
   });
 
   assert.equal(createSessions.length, 1);
-  assert.equal(createSessions[0].policy, LlmRoutingPolicy.LOCAL_ONLY);
+  assert.equal(createSessions[0].policy, LlmRoutingPolicy.REMOTE_FIRST);
   assert.equal(createSessions[0].temperature, CINGULATE_ANALYST_TEMPERATURE);
   assert.equal(createSessions[0].topK, CINGULATE_ANALYST_TOP_K);
   assert.equal(createSessions[0].systemInstruction, CINGULATE_ANALYST_SYSTEM_PROMPT);
@@ -248,6 +256,7 @@ test('Phase 1 uses fresh clone with inline TraceDigest and short-circuits cleanl
     topK?: number;
     adoptDraftClone?: boolean;
     useFreshClone?: boolean;
+    omitResponseConstraintInput?: boolean;
     responseConstraint?: Record<string, unknown>;
   }> = [];
   const feedbacks: Array<{
@@ -295,11 +304,12 @@ test('Phase 1 uses fresh clone with inline TraceDigest and short-circuits cleanl
 
   assert.equal(appends.length, 0);
   assert.equal(infers.length, 1);
-  assert.equal(infers[0].intent, LlmIntent.TOOLING);
+  assert.equal(infers[0].intent, LlmIntent.FAST);
   assert.equal(infers[0].temperature, CINGULATE_ANALYST_TEMPERATURE);
   assert.equal(infers[0].topK, CINGULATE_ANALYST_TOP_K);
   assert.equal(infers[0].adoptDraftClone, undefined);
   assert.equal(infers[0].useFreshClone, true);
+  assert.equal(infers[0].omitResponseConstraintInput, true);
   assert.ok(infers[0].prompt.includes('TraceDigest:'));
   assert.ok(infers[0].prompt.includes('[TRACE #1/6 started]'));
   assert.equal(infers[0].responseConstraint, CINGULATE_AUDIT_JSON_SCHEMA);
@@ -346,6 +356,7 @@ test('Phase 1 -> Phase 2 transitions at T=0.7/topK=32, blocks Tier-1 topics and 
     systemInstruction?: string;
     adoptDraftClone?: boolean;
     useFreshClone?: boolean;
+    omitResponseConstraintInput?: boolean;
     responseConstraint?: Record<string, unknown>;
   }> = [];
   const feedbacks: Array<{
@@ -435,11 +446,12 @@ test('Phase 1 -> Phase 2 transitions at T=0.7/topK=32, blocks Tier-1 topics and 
 
   assert.equal(infers.length, 2);
   assert.equal(cingulate.body?.evalPhase, 'improve');
-  assert.equal(infers[1].intent, LlmIntent.CONVERSATIONAL);
+  assert.equal(infers[1].intent, LlmIntent.REASONING);
   assert.equal(infers[1].temperature, CINGULATE_IMPROVER_TEMPERATURE);
   assert.equal(infers[1].topK, CINGULATE_IMPROVER_TOP_K);
   assert.equal(infers[1].systemInstruction, CINGULATE_IMPROVER_SYSTEM_PROMPT);
   assert.equal(infers[1].useFreshClone, true);
+  assert.equal(infers[1].omitResponseConstraintInput, true);
   assert.equal(infers[1].responseConstraint, CINGULATE_EVALUATOR_JSON_SCHEMA);
   assert.ok(infers[1].prompt.includes('TraceDigest:'));
   assert.ok(infers[1].prompt.includes('Repeated page.scroll'));
@@ -1368,6 +1380,372 @@ test('Stale evaluation recovery emits llm.cancel strictly before llm.infer', () 
   } finally {
     Date.now = realNow;
   }
+
+  cingulate.denervate();
+});
+
+test('Remote Gemini driver stays llmAvailable=true even when promptApiStatus is no', () => {
+  const cingulate = new OffscreenCingulateUca();
+  cingulate.innervate();
+
+  const readyEvents: Array<{ llmAvailable: boolean }> = [];
+  listenSignal<(typeof readyEvents)[number]>(cingulate, CingulateSignalType.READY, (v) =>
+    readyEvents.push(v),
+  );
+
+  // Cloud driver ready while local Nano is unavailable ('no')
+  emitSignal(
+    cingulate,
+    LlmSignalType.STATUS,
+    {
+      status: 'ready',
+      driver: LlmDriver.GEMINI,
+      resolvedDriver: LlmDriver.GEMINI,
+      provider: LlmProvider.REMOTE,
+      suitability: { promptApiStatus: 'no' },
+    },
+    'offscreen-cingulate:offscreen-llm',
+  );
+  assert.equal(cingulate.body?.llmAvailable, true);
+  assert.equal(readyEvents.length, 1);
+  assert.equal(readyEvents[0].llmAvailable, true);
+
+  // Subsequent cloud inferring transition with promptApiStatus='no' must NOT flip llmAvailable to false
+  emitSignal(
+    cingulate,
+    LlmSignalType.STATUS,
+    {
+      status: 'inferring',
+      driver: LlmDriver.GEMINI,
+      provider: LlmProvider.REMOTE,
+      suitability: { promptApiStatus: 'no' },
+    },
+    'offscreen-cingulate:offscreen-llm',
+  );
+  assert.equal(cingulate.body?.llmAvailable, true);
+  assert.equal(readyEvents.length, 1);
+
+  cingulate.denervate();
+});
+
+test('cingulate.feedback attributes source=cloud for in_cloud responses and source=nano for on_device or omitted', () => {
+  const cingulate = new OffscreenCingulateUca();
+  cingulate.innervate();
+
+  const feedbacks: Array<{
+    event: string;
+    source: string;
+    items: Array<{ content?: string }>;
+  }> = [];
+  listenSignal<(typeof feedbacks)[number]>(cingulate, CingulateSignalType.FEEDBACK, (v) =>
+    feedbacks.push(v),
+  );
+
+  emitSignal(
+    cingulate,
+    LlmSignalType.STATUS,
+    { status: 'ready', driver: LlmDriver.GEMINI },
+    'offscreen-cingulate:offscreen-llm',
+  );
+
+  const realNow = Date.now;
+  let currentNow = 3_000_000;
+  Date.now = () => currentNow;
+  try {
+    // 1) Cloud response -> source: 'cloud'
+    emitSignal(cingulate, CingulateSignalType.EVALUATE, {
+      event: 'brain_failed',
+      language: 'es',
+      aim: 'Abrir filtros',
+      errorMessage: 'Click missed',
+    });
+    emitSignal(
+      cingulate,
+      LlmSignalType.RESPONSE,
+      {
+        text: JSON.stringify({
+          hadError: true,
+          severity: 'minor',
+          rootCause: 'Clicked wrong control',
+          evidenceFromTrace: 'Click missed',
+          shouldProposeImprovement: true,
+        }),
+        inferenceSource: 'in_cloud',
+      },
+      'offscreen-cingulate:offscreen-llm',
+    );
+    emitSignal(
+      cingulate,
+      LlmSignalType.RESPONSE,
+      {
+        text: JSON.stringify({
+          items: [
+            {
+              action: 'CREATE_MEMORY',
+              content: 'Abrir primero el boton de filtros en el encabezado.',
+              topic: 'learning',
+              confidence: 0.9,
+            },
+          ],
+        }),
+        inferenceSource: 'in_cloud',
+      },
+      'offscreen-cingulate:offscreen-llm',
+    );
+
+    assert.equal(feedbacks.length, 1);
+    assert.equal(feedbacks[0].source, 'cloud');
+
+    // Advance past cooldown for non-brain user_preference evaluation
+    currentNow += 3_000;
+
+    // 2) On-device fallback response -> source: 'nano'
+    emitSignal(cingulate, CingulateSignalType.EVALUATE, {
+      event: 'user_preference',
+      language: 'es',
+      userMessage: 'Prefiero tono directo',
+    });
+    emitSignal(
+      cingulate,
+      LlmSignalType.RESPONSE,
+      {
+        text: JSON.stringify({
+          hadError: false,
+          severity: 'none',
+          rootCause: '',
+          evidenceFromTrace: '',
+          shouldProposeImprovement: false,
+          directItems: [
+            {
+              action: 'CREATE_MEMORY',
+              content: 'Usar tono directo.',
+              topic: 'preferences',
+              confidence: 0.9,
+            },
+          ],
+        }),
+        inferenceSource: 'on_device',
+      },
+      'offscreen-cingulate:offscreen-llm',
+    );
+
+    assert.equal(feedbacks.length, 2);
+    assert.equal(feedbacks[1].source, 'nano');
+
+    // 3) Omitted inferenceSource -> source: 'nano'
+    emitSignal(cingulate, CingulateSignalType.EVALUATE, {
+      event: 'brain_completed',
+      language: 'es',
+      aim: 'Revisar listado',
+      goalStatus: 'achieved',
+    });
+    emitSignal(
+      cingulate,
+      LlmSignalType.RESPONSE,
+      {
+        text: JSON.stringify({
+          hadError: true,
+          severity: 'minor',
+          rootCause: 'Extra scroll',
+          evidenceFromTrace: 'Scrolled twice',
+          shouldProposeImprovement: true,
+        }),
+      },
+      'offscreen-cingulate:offscreen-llm',
+    );
+    emitSignal(
+      cingulate,
+      LlmSignalType.RESPONSE,
+      {
+        text: JSON.stringify({
+          items: [
+            {
+              action: 'CREATE_MEMORY',
+              content: 'Ir directo al filtro sin bajar.',
+              topic: 'lessons',
+              confidence: 0.85,
+            },
+          ],
+        }),
+      },
+      'offscreen-cingulate:offscreen-llm',
+    );
+
+    assert.equal(feedbacks.length, 3);
+    assert.equal(feedbacks[2].source, 'nano');
+  } finally {
+    Date.now = realNow;
+  }
+
+  cingulate.denervate();
+});
+
+test('Phase 2 transition refreshes lastEvaluateAt to prevent premature stale cancellation', () => {
+  const cingulate = new OffscreenCingulateUca();
+  cingulate.innervate();
+
+  const cancels: unknown[] = [];
+  listenSignal(cingulate, LlmSignalType.CANCEL, (v) => cancels.push(v));
+
+  emitSignal(
+    cingulate,
+    LlmSignalType.STATUS,
+    { status: 'ready' },
+    'offscreen-cingulate:offscreen-llm',
+  );
+
+  const realNow = Date.now;
+  let currentNow = 2_000_000;
+  Date.now = () => currentNow;
+  try {
+    emitSignal(cingulate, CingulateSignalType.EVALUATE, {
+      event: 'brain_failed',
+      language: 'es',
+      aim: 'Filtrar garaje',
+      errorMessage: 'Missing filter',
+    });
+    const phase1StartedAt = cingulate.body?.lastEvaluateAt ?? 0;
+    assert.equal(phase1StartedAt, 2_000_000);
+
+    // Slow Phase 1 takes almost CINGULATE_EVAL_STALE_MS
+    currentNow += CINGULATE_EVAL_STALE_MS - 1_000;
+    emitSignal(
+      cingulate,
+      LlmSignalType.RESPONSE,
+      {
+        text: JSON.stringify({
+          hadError: true,
+          severity: 'minor',
+          rootCause: 'Missed filter panel',
+          evidenceFromTrace: 'line 1',
+          shouldProposeImprovement: true,
+        }),
+      },
+      'offscreen-cingulate:offscreen-llm',
+    );
+
+    assert.equal(cingulate.body?.evalPhase, 'improve');
+    assert.equal(cingulate.body?.lastEvaluateAt, currentNow);
+    assert.ok((cingulate.body?.lastEvaluateAt ?? 0) > phase1StartedAt);
+
+    // 5s into Phase 2 (past phase1StartedAt + CINGULATE_EVAL_STALE_MS, but fresh relative to Phase 2)
+    currentNow += 5_000;
+    emitSignal(cingulate, CingulateSignalType.EVALUATE, {
+      event: 'brain_completed',
+      language: 'es',
+      aim: 'Siguiente tarea',
+      goalStatus: 'achieved',
+    });
+    // Must queue cleanly instead of prematurely cancelling Phase 2!
+    assert.equal(cancels.length, 0);
+    assert.equal(cingulate.body?.evalPhase, 'improve');
+    assert.equal(cingulate.body?.pendingEvalPayload?.aim, 'Siguiente tarea');
+  } finally {
+    Date.now = realNow;
+  }
+
+  cingulate.denervate();
+});
+
+test('handleLlmStatus and handleLlmSessionCreated clear transient pending slots so parent syncCatalog bursts cannot replay Phase 2 llm.infer', () => {
+  const cingulate = new OffscreenCingulateUca();
+  cingulate.innervate();
+
+  const infers: Array<{ prompt: string; intent?: string }> = [];
+  const readyEvents: Array<{ llmAvailable: boolean }> = [];
+  listenSignal<(typeof infers)[number]>(cingulate, LlmSignalType.INFER, (v) => infers.push(v));
+  listenSignal<(typeof readyEvents)[number]>(cingulate, CingulateSignalType.READY, (v) =>
+    readyEvents.push(v),
+  );
+
+  // Ready state established via llm.status
+  emitSignal(
+    cingulate,
+    LlmSignalType.STATUS,
+    { status: 'ready', driver: LlmDriver.GEMINI },
+    'offscreen-cingulate:offscreen-llm',
+  );
+  assert.equal(readyEvents.length, 1);
+
+  // Configure while already llmAvailable=true -> pendingLlmCreateSessionPayload is cleared on llm.session-created without re-emitting ready
+  emitSignal(cingulate, CingulateSignalType.CONFIGURE, { language: 'es' });
+  assert.ok(cingulate.body?.pendingLlmCreateSessionPayload);
+  emitSignal(
+    cingulate,
+    LlmSignalType.SESSION_CREATED,
+    { created: true, driver: LlmDriver.GEMINI, timestamp: Date.now() },
+    'offscreen-cingulate:offscreen-llm',
+  );
+  assert.equal(cingulate.body?.pendingLlmCreateSessionPayload, null);
+  assert.equal(readyEvents.length, 1);
+
+  // Start Phase 1 audit -> llm.status('inferring') clears pendingInferPayload immediately
+  emitSignal(cingulate, CingulateSignalType.EVALUATE, {
+    event: 'brain_failed',
+    language: 'es',
+    aim: 'Aplicar filtro de ascensor',
+    hostname: 'portal.example',
+    errorMessage: 'Control not found',
+  });
+  assert.equal(infers.length, 1);
+  emitSignal(
+    cingulate,
+    LlmSignalType.STATUS,
+    { status: 'inferring', driver: LlmDriver.GEMINI },
+    'offscreen-cingulate:offscreen-llm',
+  );
+  assert.equal(cingulate.body?.pendingInferPayload, null);
+
+  // Phase 1 reports verified friction -> Phase 2 sets pendingInferPayload and pulses llm.infer
+  emitSignal(
+    cingulate,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        hadError: true,
+        severity: 'minor',
+        rootCause: 'Missed filter drawer toggle',
+        evidenceFromTrace: 'Control not found',
+        shouldProposeImprovement: true,
+      }),
+      inferenceSource: 'in_cloud',
+    },
+    'offscreen-cingulate:offscreen-llm',
+  );
+  assert.equal(infers.length, 2);
+  assert.equal(cingulate.body?.evalPhase, 'improve');
+  assert.ok(cingulate.body?.pendingInferPayload);
+
+  // OffscreenLlmUca immediately emits llm.status('inferring') -> pendingInferPayload MUST be cleared to null
+  emitSignal(
+    cingulate,
+    LlmSignalType.STATUS,
+    { status: 'inferring', driver: LlmDriver.GEMINI },
+    'offscreen-cingulate:offscreen-llm',
+  );
+  assert.equal(cingulate.body?.pendingInferPayload, null);
+
+  // Simulate parent Assistant.syncCatalog() snapshotting Cingulate.body before trace-append and delivering DispositionSignal.UPDATE after it
+  const parentSyncSnapshot = { ...(cingulate.body ?? {}) };
+  emitSignal(cingulate, CingulateSignalType.TRACE_APPEND, {
+    rootActionHash: 'root-next',
+    actionHash: 'root-next',
+    aim: 'Abrir nueva busqueda',
+    stage: 'started',
+    attempt: 1,
+    maxAttempts: 10,
+    timestamp: Date.now(),
+  });
+  emitSignal(
+    cingulate,
+    DispositionSignal.UPDATE,
+    { aim: { body: parentSyncSnapshot } },
+    'offscreen-assistant',
+  );
+
+  // Phase 2 llm.infer MUST NOT replay!
+  assert.equal(infers.length, 2);
+  assert.equal(cingulate.body?.pendingInferPayload, null);
 
   cingulate.denervate();
 });

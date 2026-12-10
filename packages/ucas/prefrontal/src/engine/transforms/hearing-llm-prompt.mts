@@ -10,6 +10,8 @@ export type HearingLlmChunk = TranscriptDelta & {
 
 export interface HearingLlmPromptTransformOptions {
   isExploring: () => boolean;
+  isInactive?: () => boolean;
+  isConfirmationLocked?: () => boolean;
   getResetToken: () => number;
   formatStateContext: () => string;
   buildExploreTurnDirectivePrompt: () => string;
@@ -37,6 +39,7 @@ export function createHearingLlmPromptTransform(
   options: HearingLlmPromptTransformOptions,
 ): TransformStream<TranscriptDelta, HearingLlmChunk> {
   let turnOpened = false;
+  let emittedPartial = false;
   let appendedParts: string[] = [];
   let observedResetToken = options.getResetToken();
 
@@ -46,15 +49,19 @@ export function createHearingLlmPromptTransform(
     controller: TransformStreamDefaultController<HearingLlmChunk>,
   ): void => {
     const stableDelta = (chunk.delta ?? '').trim();
+    const isLocked = Boolean(options.isConfirmationLocked?.());
     if (stableDelta.length > 0) {
+      turnOpened = true;
+      appendedParts.push(stableDelta);
+    }
+    if (stableDelta.length > 0 && !isLocked) {
       const payloadDelta = buildDeltaPayload(
         stableDelta,
         exploring,
-        turnOpened,
+        emittedPartial,
         options.formatStateContext,
       );
-      turnOpened = true;
-      appendedParts.push(stableDelta);
+      emittedPartial = true;
       controller.enqueue({
         ...chunk,
         isFinal: false,
@@ -62,6 +69,31 @@ export function createHearingLlmPromptTransform(
         accumulated: '',
       });
     }
+  };
+
+  const enqueueFinalTurn = (
+    chunk: TranscriptDelta,
+    exploring: boolean,
+    finalDeltaText: string,
+    controller: TransformStreamDefaultController<HearingLlmChunk>,
+  ): void => {
+    const directivePrompt = exploring
+      ? options.buildExploreTurnDirectivePrompt()
+      : TURN_INFERENCE_MARKER;
+    const deltaPrefix = finalDeltaText
+      ? buildDeltaPayload(finalDeltaText, exploring, emittedPartial, options.formatStateContext)
+      : '';
+    const finalPrompt = deltaPrefix ? `${deltaPrefix}\n##\n${directivePrompt}` : directivePrompt;
+    controller.enqueue({
+      ...chunk,
+      isFinal: true,
+      delta: finalPrompt,
+      prompt: finalPrompt,
+      accumulated: '',
+      responseConstraint: options.resolveResponseConstraint(),
+      systemInstruction: options.resolveContextualSystemInstruction(),
+      expectIntent: exploring,
+    });
   };
 
   const handleFinalChunk = (
@@ -76,50 +108,50 @@ export function createHearingLlmPromptTransform(
     const hasNewFinalDelta =
       effectiveFinalDelta.length > 0 &&
       !appendedParts.join(' ').endsWith(effectiveFinalDelta);
-
-    if (turnOpened || hasNewFinalDelta) {
-      const parts = hasNewFinalDelta ? [...appendedParts, effectiveFinalDelta] : appendedParts;
-      const fullUserText = parts.join(' ').trim();
-      const skipTurn = options.onFinalizeTurn(fullUserText, exploring) === true;
-      if (!skipTurn) {
-        const directivePrompt = exploring
-          ? options.buildExploreTurnDirectivePrompt()
-          : TURN_INFERENCE_MARKER;
-        const deltaPrefix = hasNewFinalDelta
-          ? buildDeltaPayload(effectiveFinalDelta, exploring, turnOpened, options.formatStateContext)
+    const hasTurnText = turnOpened || hasNewFinalDelta;
+    const parts = hasNewFinalDelta ? [...appendedParts, effectiveFinalDelta] : appendedParts;
+    const fullUserText = hasTurnText ? parts.join(' ').trim() : '';
+    const skipTurn = options.onFinalizeTurn(fullUserText, exploring) === true;
+    if (hasTurnText && !skipTurn) {
+      const textToEmit = !emittedPartial
+        ? fullUserText
+        : hasNewFinalDelta
+          ? effectiveFinalDelta
           : '';
-        const finalPrompt = deltaPrefix ? `${deltaPrefix}\n##\n${directivePrompt}` : directivePrompt;
-        controller.enqueue({
-          ...chunk,
-          isFinal: true,
-          delta: finalPrompt,
-          prompt: finalPrompt,
-          accumulated: '',
-          responseConstraint: options.resolveResponseConstraint(),
-          systemInstruction: options.resolveContextualSystemInstruction(),
-          expectIntent: exploring,
-        });
-      }
-    } else {
-      options.onFinalizeTurn('', exploring);
+      enqueueFinalTurn(chunk, exploring, textToEmit, controller);
     }
     turnOpened = false;
+    emittedPartial = false;
     appendedParts = [];
+  };
+
+  const processActiveChunk = (
+    chunk: TranscriptDelta,
+    controller: TransformStreamDefaultController<HearingLlmChunk>,
+  ): void => {
+    const currentResetToken = options.getResetToken();
+    if (currentResetToken !== observedResetToken) {
+      observedResetToken = currentResetToken;
+      turnOpened = false;
+      emittedPartial = false;
+      appendedParts = [];
+    }
+    const exploring = options.isExploring();
+    if (!chunk.isFinal) {
+      handlePartialChunk(chunk, exploring, controller);
+    } else {
+      handleFinalChunk(chunk, exploring, controller);
+    }
   };
 
   const transform = new TransformStream<TranscriptDelta, HearingLlmChunk>({
     transform: (chunk, controller) => {
-      const currentResetToken = options.getResetToken();
-      if (currentResetToken !== observedResetToken) {
-        observedResetToken = currentResetToken;
+      if (options.isInactive?.()) {
         turnOpened = false;
+        emittedPartial = false;
         appendedParts = [];
-      }
-      const exploring = options.isExploring();
-      if (!chunk.isFinal) {
-        handlePartialChunk(chunk, exploring, controller);
       } else {
-        handleFinalChunk(chunk, exploring, controller);
+        processActiveChunk(chunk, controller);
       }
     },
   });

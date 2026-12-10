@@ -16,6 +16,7 @@ export const SignalType = {
   GET_SESSION: 'tool-dispatcher.get-session',
   SET_SESSION: 'tool-dispatcher.set-session',
   PUBLISH_CONFIRMATION: 'tool-dispatcher.publish-confirmation',
+  CLEAR_CONFIRMATION: 'tool-dispatcher.clear-confirmation',
 
   TOOLS_UPDATED: 'tool-dispatcher.tools-updated',
   STEP_COMPLETED: 'tool-dispatcher.step-completed',
@@ -36,6 +37,7 @@ export const DataType = {
   GET_SESSION_PAYLOAD: 'tool-dispatcher.get-session.payload',
   SET_SESSION_PAYLOAD: 'tool-dispatcher.set-session.payload',
   PUBLISH_CONFIRMATION_PAYLOAD: 'tool-dispatcher.publish-confirmation.payload',
+  CLEAR_CONFIRMATION_PAYLOAD: 'tool-dispatcher.clear-confirmation.payload',
 
   TOOLS_UPDATED_RESULT: 'tool-dispatcher.tools-updated.result',
   STEP_COMPLETED_RESULT: 'tool-dispatcher.step-completed.result',

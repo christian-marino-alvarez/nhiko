@@ -5,6 +5,7 @@ import type {
   updatePayloadSchema,
   closePayloadSchema,
   compactPromptSchema,
+  pendingConfirmationSchema,
   openedResultSchema,
   updatedResultSchema,
   closedResultSchema,
@@ -26,4 +27,5 @@ export type DocumentPipErrorResult = z.infer<typeof errorSchema>;
 export type DocumentPipBody = z.infer<typeof documentPipBodySchema>;
 export type PipViewModel = z.infer<typeof pipViewModelSchema>;
 export type PipCompactPrompt = z.infer<typeof compactPromptSchema>;
+export type PipPendingConfirmation = z.infer<typeof pendingConfirmationSchema>;
 

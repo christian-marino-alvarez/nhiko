@@ -17,6 +17,9 @@ import {
   ACTION_PROGRESS_COOLDOWN_MS,
   ACTION_PROGRESS_DIRECTIVE,
   PIP_OPEN_GREETING_DIRECTIVE,
+  PREFRONTAL_CONFIRMATION_BLOCKED_DIRECTIVE,
+  PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE,
+  PREFRONTAL_CONFIRMATION_RESOLVED_DIRECTIVE,
   PREFRONTAL_EXPLORE_RULES,
   PREFRONTAL_REACTION_DIRECTIVES,
   SignalType as PrefrontalSignalType,
@@ -31,6 +34,7 @@ import { SignalType as SemanticTurnSignalType } from '../../../capabilities/sema
 import { SignalType as SileroVadSignalType } from '../../../capabilities/silero-vad/src/constants.mjs';
 import { SignalType as SpeechRecognitionSignalType } from '../../../capabilities/speech-recognition/src/constants.mjs';
 import { OffscreenPrefrontalUca } from '../src/engine/offscreen.mjs';
+import { createHearingLlmPromptTransform } from '../src/engine/transforms/hearing-llm-prompt.mjs';
 import type { PrefrontalBody } from '../src/types.mjs';
 
 function emitBusSignal(
@@ -1788,15 +1792,38 @@ test('PREFRONTAL_EXPLORE_RULES.style and PREFRONTAL_REACTION_DIRECTIVES allow ri
   assert.equal(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('1 to 2'), false);
 
   assert.ok(PREFRONTAL_REACTION_DIRECTIVES.tool.includes('1 to 2 crisp spoken sentences'));
+  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.tool.includes('completed outcome'));
+  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.tool.includes('NEVER promise'));
   assert.ok(PREFRONTAL_REACTION_DIRECTIVES.error.includes('ONE short spoken sentence'));
 
   assert.ok(PREFRONTAL_EXPLORE_RULES.persona.includes('fulfills their requirements'));
   assert.ok(PREFRONTAL_EXPLORE_RULES.continuity.includes('requirementsSaved'));
   assert.ok(PREFRONTAL_EXPLORE_RULES.continuity.includes('one or two high-impact clarifying questions'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.limits.includes('vocative addressing the assistant'));
+  assert.ok(
+    PREFRONTAL_EXPLORE_RULES.limits.includes('NEVER set brain=true to save or overwrite userName'),
+  );
+  assert.ok(
+    PREFRONTAL_EXPLORE_RULES.limits.includes(
+      'saved preferences, criteria, filters, or profile data were cleared, deleted, or updated while returning brain=false',
+    ),
+  );
+  assert.ok(
+    PREFRONTAL_EXPLORE_RULES.limits.includes('any state mutation MUST set brain=true with a concrete brainAim'),
+  );
+  assert.ok(PIP_OPEN_GREETING_DIRECTIVE.includes('courteous, warm, and slightly formal'));
+  assert.ok(
+    PIP_OPEN_GREETING_DIRECTIVE.includes('never using abrupt or curt imperative commands'),
+  );
+  assert.equal(PIP_OPEN_GREETING_DIRECTIVE.includes('briefly ask for their name'), false);
+  assert.equal(PIP_OPEN_GREETING_DIRECTIVE.includes('briefly asking for their name'), false);
   assert.ok(PREFRONTAL_REACTION_DIRECTIVES.page_load.includes('requirementsSaved'));
   assert.ok(PREFRONTAL_REACTION_DIRECTIVES.page_load.includes('exploring a missing requirement'));
   assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('requirementsSaved'));
   assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('highlighting what fits and what clashes'));
+  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('internal trigger tag'));
+  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('loading page'));
+  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('VisualContext'));
 });
 
 test('OffscreenPrefrontalUca emits abstract action-waiting anti-silence speech only when idle listening, and handles action-pending non-blockingly via Assistant', async () => {
@@ -2637,4 +2664,467 @@ test('handleLlmStatus deduplicates identical prefrontal.available signatures acr
   assert.equal(availablePayloads.length, countBeforeConfigure + 1);
 
   uca.denervate();
+});
+
+test('Workstream 1.1: muted hearing-llm-prompt drops partial/final chunks, keeps user-stream bound across unmute, and handleLlmStreamed drops silently while muted', async () => {
+  // 1) Transform drops chunks while inactive without invoking onFinalizeTurn or enqueuing, then resumes cleanly after unmute
+  let inactive = true;
+  let finalizeCalls = 0;
+  const transform = createHearingLlmPromptTransform({
+    isExploring: () => true,
+    isInactive: () => inactive,
+    getResetToken: () => 0,
+    formatStateContext: () => '<context>{}</context>',
+    buildExploreTurnDirectivePrompt: () => '<directive>test</directive>',
+    onFinalizeTurn: () => {
+      finalizeCalls += 1;
+      return false;
+    },
+    resolveResponseConstraint: () => ({}),
+    resolveContextualSystemInstruction: () => 'sys',
+  });
+
+  const writer = transform.writable.getWriter();
+  const reader = transform.readable.getReader();
+  const received: Array<{ isFinal: boolean; delta: string }> = [];
+  const readLoop = (async () => {
+    let next = await reader.read();
+    while (!next.done) {
+      received.push({ isFinal: next.value.isFinal, delta: next.value.delta });
+      next = await reader.read();
+    }
+  })();
+
+  await writer.write({ delta: 'hola mundo', accumulated: 'hola mundo', isFinal: false, timestamp: 1 });
+  await writer.write({ delta: 'final', accumulated: 'hola mundo final', isFinal: true, timestamp: 2 });
+  assert.equal(finalizeCalls, 0);
+  assert.equal(received.length, 0);
+
+  // Unmute on same bound stream -> next turn processes cleanly with zero prior buffer leakage
+  inactive = false;
+  await writer.write({ delta: 'busca pisos', accumulated: 'busca pisos', isFinal: true, timestamp: 3 });
+  await writer.close();
+  await readLoop;
+  assert.equal(finalizeCalls, 1);
+  assert.equal(received.length, 1);
+  assert.equal(received[0]?.isFinal, true);
+  assert.ok(received[0]?.delta.includes('busca pisos'));
+  assert.equal(received[0]?.delta.includes('hola mundo'), false);
+
+  // 2) OffscreenPrefrontalUca mute guards: handleMuted increments reset token, handleUserSpeechStart & finalizeUserTurn & handleLlmStreamed stay silent
+  const bus = new EventTarget();
+  const uca = new OffscreenPrefrontalUca();
+  const speechStreams: unknown[] = [];
+  const llmStreams: unknown[] = [];
+  listenBusSignal(bus, PrefrontalSignalType.SPEECH_STREAM, (val) => speechStreams.push(val));
+  listenBusSignal(bus, LlmSignalType.STREAM, (val) => llmStreams.push(val));
+
+  uca.innervate(bus);
+  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+    isExploring: true,
+    isMuted: false,
+    isPipClosed: false,
+    status: 'listening',
+    hearingTurnResetToken: 2,
+    pendingBrainQueue: [
+      { kind: 'tool_result', content: '[TOOL_EXECUTION_SUCCESS]: ok', timestamp: 10 },
+    ],
+  });
+
+  emitBusSignal(bus, PrefrontalSignalType.MUTED, { timestamp: 20 }, 'offscreen-assistant');
+  const bodyAfterMute = (uca as unknown as { body?: PrefrontalBody }).body;
+  assert.equal(bodyAfterMute?.isMuted, true);
+  assert.equal(bodyAfterMute?.status, 'waiting');
+  assert.equal(bodyAfterMute?.hearingTurnResetToken, 3);
+
+  // handleUserStream MUST remain bindable while muted (unmute race safety)
+  const rawStream = new ReadableStream({ start() {} });
+  const llmStreamsBeforeBind = llmStreams.length;
+  emitBusSignal(bus, PrefrontalSignalType.USER_STREAM, { stream: rawStream }, 'offscreen-assistant');
+  assert.equal(llmStreams.length, llmStreamsBeforeBind + 1);
+
+  // handleUserSpeechStart ignored while muted
+  emitBusSignal(bus, PrefrontalSignalType.USER_SPEECH_START, { timestamp: 21 }, 'offscreen-assistant');
+  assert.equal((uca as unknown as { body?: PrefrontalBody }).body?.isUserSpeaking, false);
+
+  // finalizeUserTurn while muted returns true (skip) and launches 0 llm.stream
+  const llmStreamsBeforeFinalize = llmStreams.length;
+  const skipped = (
+    uca as unknown as { finalizeUserTurn: (t: string, exploring: boolean) => boolean }
+  ).finalizeUserTurn('busca en Bilbao', true);
+  assert.equal(skipped, true);
+  assert.equal(llmStreams.length, llmStreamsBeforeFinalize);
+
+  // handleLlmStreamed while muted drops silently with 0 speech-stream and keeps status='waiting'
+  const dummySpeech = new ReadableStream<string>({ start() {} });
+  emitBusSignal(bus, LlmSignalType.STREAMED, { stream: dummySpeech });
+  assert.equal(speechStreams.length, 0);
+  assert.equal((uca as unknown as { body?: PrefrontalBody }).body?.status, 'waiting');
+
+  // handlePipClosed also increments hearingTurnResetToken
+  emitBusSignal(bus, PrefrontalSignalType.PIP_CLOSED, { language: 'es' }, 'offscreen-assistant');
+  assert.equal((uca as unknown as { body?: PrefrontalBody }).body?.hearingTurnResetToken, 4);
+
+  uca.denervate();
+});
+
+test('Workstream 2: prefrontal.confirmation-required announces immediately when idle and queues until handleSpeechFinished when speaking', () => {
+  const pendingPayload = {
+    taskId: 'task_del_1',
+    confirmationId: 'conf_1',
+    title: 'Eliminar piso guardado',
+    summary: 'Se eliminará el piso de Chamberí de tu lista.',
+    voiceCommand: 'Confirmo eliminar piso',
+    expiresAt: Date.now() + 30_000,
+    timestamp: Date.now(),
+  };
+
+  // Idle explore -> announces immediately with expectIntent: false
+  const { uca: idleUca, getBody: getIdleBody } = createTestPrefrontal({
+    status: 'listening',
+    isExploring: true,
+    stagedBrainTurnPayload: { turnId: 'stale' },
+    pendingBrainQueue: [{ kind: 'tool_result', content: 'old', timestamp: 1 }],
+  });
+  (
+    idleUca as unknown as { handleConfirmationRequired: (sig: { value: unknown }) => void }
+  ).handleConfirmationRequired({ value: pendingPayload });
+
+  assert.equal(getIdleBody().activePendingConfirmation?.confirmationId, 'conf_1');
+  assert.equal(getIdleBody().needsConfirmationAnnouncement, false);
+  assert.equal(getIdleBody().stagedBrainTurnPayload, null);
+  assert.equal(getIdleBody().pendingBrainQueue?.length, 0);
+  assert.equal(getIdleBody().status, 'thinking');
+  assert.equal(getIdleBody().pendingThinkPromptPayload?.expectIntent, false);
+  const idlePrompt = getIdleBody().pendingThinkPromptPayload?.prompt ?? '';
+  assert.ok(idlePrompt.includes('Eliminar piso guardado'));
+  assert.ok(idlePrompt.includes('Confirmo eliminar piso'));
+  assert.ok(idlePrompt.includes(PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE));
+
+  // <context> includes pendingConfirmation { title, voiceCommand }
+  const ctx = (
+    idleUca as unknown as { buildCurrentTurnContext: () => string }
+  ).buildCurrentTurnContext();
+  assert.ok(ctx.includes('"pendingConfirmation"'));
+  assert.ok(ctx.includes('Confirmo eliminar piso'));
+
+  // Busy speaking -> queues needsConfirmationAnnouncement and announces on handleSpeechFinished BEFORE pendingBrainQueue
+  const { uca: busyUca, getBody: getBusyBody } = createTestPrefrontal({
+    status: 'speaking',
+    isExploring: true,
+    isUserSpeaking: false,
+  });
+  (
+    busyUca as unknown as { handleConfirmationRequired: (sig: { value: unknown }) => void }
+  ).handleConfirmationRequired({ value: pendingPayload });
+
+  assert.equal(getBusyBody().activePendingConfirmation?.confirmationId, 'conf_1');
+  assert.equal(getBusyBody().needsConfirmationAnnouncement, true);
+  assert.equal(getBusyBody().pendingThinkPromptPayload, null);
+  assert.equal(getBusyBody().status, 'speaking');
+
+  (
+    busyUca as unknown as { handleSpeechFinished: (sig: { value: unknown }) => void }
+  ).handleSpeechFinished({ value: { text: 'Voy a revisar eso.' } });
+  assert.equal(getBusyBody().needsConfirmationAnnouncement, false);
+  assert.equal(getBusyBody().status, 'thinking');
+  assert.equal(getBusyBody().pendingThinkPromptPayload?.expectIntent, false);
+  assert.ok(
+    getBusyBody().pendingThinkPromptPayload?.prompt.includes(
+      PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE,
+    ),
+  );
+});
+
+test('Workstream 2: strict 0-LLM verbatim voice gate approves exact normalized match with 0 llm.stream/brain.turn and blocks non-matches + hard locks handleLlmIntent', async () => {
+  const bus = new EventTarget();
+  const uca = new OffscreenPrefrontalUca();
+  const decisions: Array<{
+    taskId: string;
+    confirmationId: string;
+    approved: boolean;
+    source: string;
+  }> = [];
+  const brainTurns: unknown[] = [];
+  const llmStreams: Array<{ stream?: ReadableStream<{ isFinal: boolean; delta: string }> }> = [];
+
+  const origPulse = (uca as unknown as { pulse: (s: string, v: unknown) => void }).pulse.bind(uca);
+  (uca as unknown as { pulse: (s: string, v: unknown) => void }).pulse = (signal, value) => {
+    if (signal === LlmSignalType.STREAM) {
+      llmStreams.push(value as { stream?: ReadableStream<{ isFinal: boolean; delta: string }> });
+    } else {
+      origPulse(signal, value);
+    }
+  };
+  listenBusSignal<{
+    taskId: string;
+    confirmationId: string;
+    approved: boolean;
+    source: string;
+  }>(bus, PrefrontalSignalType.CONFIRMATION_DECISION, (val) => decisions.push(val));
+  listenBusSignal(bus, PrefrontalSignalType.BRAIN_TURN, (val) => brainTurns.push(val));
+
+  uca.innervate(bus);
+  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+    isExploring: true,
+    isMuted: false,
+    isPipClosed: false,
+    status: 'listening',
+  });
+
+  const pendingPayload = {
+    taskId: 'task_del_2',
+    confirmationId: 'conf_2',
+    title: 'Eliminar piso',
+    summary: 'Eliminar piso guardado de Chamberí',
+    voiceCommand: 'Confirmo eliminación piso',
+    expiresAt: Date.now() + 60_000,
+    timestamp: Date.now(),
+  };
+
+  // Arm confirmation (emits 1 announcement llm.stream)
+  emitBusSignal(
+    bus,
+    PrefrontalSignalType.CONFIRMATION_REQUIRED,
+    pendingPayload,
+    'offscreen-assistant',
+  );
+  const streamsAfterAnnounce = llmStreams.length;
+  assert.equal(streamsAfterAnnounce, 1);
+
+  // Hard lock in handleLlmIntent: even with staged turn + brain=true, 0 brain.turn while pending
+  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+    stagedBrainTurnPayload: { turnId: 'race_1', language: 'es', userMessage: 'abre piso', timestamp: 1 },
+  });
+  emitBusSignal(bus, LlmSignalType.INTENT, {
+    speech: 'Abriendo.',
+    brain: true,
+    brainAim: 'Abrir anuncio',
+  });
+  assert.equal(brainTurns.length, 0);
+
+  // Non-matching utterances stay locked, emit expectIntent: false blocked reminder, 0 decision, 0 brain.turn
+  const nonMatches = ['sí', 'confirmo', 'confirmo eliminacion', 'busca pisos en Bilbao'];
+  for (const utterance of nonMatches) {
+    const skipped = (
+      uca as unknown as { finalizeUserTurn: (t: string, exploring: boolean) => boolean }
+    ).finalizeUserTurn(utterance, true);
+    assert.equal(skipped, true);
+    const body = (uca as unknown as { body?: PrefrontalBody }).body;
+    assert.equal(body?.activePendingConfirmation?.confirmationId, 'conf_2');
+    assert.equal(body?.pendingThinkPromptPayload?.expectIntent, false);
+    assert.ok(
+      body?.pendingThinkPromptPayload?.prompt.includes(PREFRONTAL_CONFIRMATION_BLOCKED_DIRECTIVE),
+    );
+    assert.equal(decisions.length, 0);
+    assert.equal(brainTurns.length, 0);
+  }
+
+  // Empty utterance clears isUserSpeaking without launching llm.stream
+  const streamsBeforeEmpty = llmStreams.length;
+  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+    isUserSpeaking: true,
+  });
+  const emptySkipped = (
+    uca as unknown as { finalizeUserTurn: (t: string, exploring: boolean) => boolean }
+  ).finalizeUserTurn('   ', true);
+  assert.equal(emptySkipped, true);
+  assert.equal((uca as unknown as { body?: PrefrontalBody }).body?.isUserSpeaking, false);
+  assert.equal(llmStreams.length, streamsBeforeEmpty);
+
+  // Exact normalized match through hearing-llm-prompt (partial + final with punctuation/accents/case variance)
+  // emits prefrontal.confirmation-decision with 0 new llm.stream chunks and 0 brain.turn
+  const streamsBeforeMatch = llmStreams.length;
+  const promptTransform = (
+    uca as unknown as {
+      createHearingLlmPrompt: () => TransformStream<
+        { delta: string; accumulated: string; isFinal: boolean; timestamp: number },
+        { delta: string; isFinal: boolean }
+      >;
+    }
+  ).createHearingLlmPrompt();
+  const writer = promptTransform.writable.getWriter();
+  const reader = promptTransform.readable.getReader();
+  const pipedChunks: Array<{ delta: string; isFinal: boolean }> = [];
+  const drain = (async () => {
+    let next = await reader.read();
+    while (!next.done) {
+      pipedChunks.push(next.value);
+      next = await reader.read();
+    }
+  })();
+
+  await writer.write({ delta: 'Confirmo,', accumulated: 'Confirmo,', isFinal: false, timestamp: 10 });
+  await writer.write({
+    delta: 'eliminacion piso.',
+    accumulated: 'Confirmo, eliminacion piso.',
+    isFinal: true,
+    timestamp: 11,
+  });
+  await writer.close();
+  await drain;
+
+  assert.equal(pipedChunks.length, 0);
+  assert.equal(llmStreams.length, streamsBeforeMatch);
+  assert.equal(brainTurns.length, 0);
+  assert.equal(decisions.length, 1);
+  assert.equal(decisions[0]?.taskId, 'task_del_2');
+  assert.equal(decisions[0]?.confirmationId, 'conf_2');
+  assert.equal(decisions[0]?.approved, true);
+  assert.equal(decisions[0]?.source, 'voice');
+  assert.equal((uca as unknown as { body?: PrefrontalBody }).body?.activePendingConfirmation, null);
+
+  // CJK space-less exact match + expired guard check
+  const cjkPayload = {
+    taskId: 'task_jp_1',
+    confirmationId: 'conf_jp_1',
+    title: '物件を削除',
+    summary: '保存した物件を削除します',
+    voiceCommand: '削除を確認します',
+    expiresAt: Date.now() + 60_000,
+    timestamp: Date.now(),
+  };
+  emitBusSignal(bus, PrefrontalSignalType.CONFIRMATION_REQUIRED, cjkPayload, 'offscreen-assistant');
+  const cjkSkipped = (
+    uca as unknown as { finalizeUserTurn: (t: string, exploring: boolean) => boolean }
+  ).finalizeUserTurn('削除 を 確認します。', true);
+  assert.equal(cjkSkipped, true);
+  assert.equal(decisions.length, 2);
+  assert.equal(decisions[1]?.confirmationId, 'conf_jp_1');
+  assert.equal(decisions[1]?.approved, true);
+
+  // Expired confirmation must NOT approve even on verbatim match
+  const expiredPayload = {
+    taskId: 'task_exp_1',
+    confirmationId: 'conf_exp_1',
+    title: 'Enviar formulario',
+    summary: 'Enviar consulta',
+    voiceCommand: 'Confirmo enviar formulario',
+    expiresAt: Date.now() - 1000,
+    timestamp: Date.now() - 31_000,
+  };
+  emitBusSignal(
+    bus,
+    PrefrontalSignalType.CONFIRMATION_REQUIRED,
+    expiredPayload,
+    'offscreen-assistant',
+  );
+  const expSkipped = (
+    uca as unknown as { finalizeUserTurn: (t: string, exploring: boolean) => boolean }
+  ).finalizeUserTurn('Confirmo enviar formulario', true);
+  assert.equal(expSkipped, true);
+  assert.equal(decisions.length, 2);
+  assert.equal(
+    (uca as unknown as { body?: PrefrontalBody }).body?.activePendingConfirmation?.confirmationId,
+    'conf_exp_1',
+  );
+
+  uca.denervate();
+});
+
+test('Workstream 2: prefrontal.confirmation-resolved cleans up silently on approved/cancelled and notifies + clears aim on rejected/expired', () => {
+  const basePending = {
+    taskId: 'task_res_1',
+    confirmationId: 'conf_res_1',
+    title: 'Enviar contacto',
+    summary: 'Enviar formulario de contacto',
+    voiceCommand: 'Confirmo enviar contacto',
+    expiresAt: Date.now() + 30_000,
+    timestamp: Date.now(),
+  };
+
+  // Approved -> silent cleanup
+  const { uca: approvedUca, getBody: getApprovedBody } = createTestPrefrontal({
+    status: 'listening',
+    isExploring: true,
+    brainPendingCount: 1,
+    activeTaskAim: { description: 'Enviar contacto', updatedAt: 10 },
+    activePendingConfirmation: basePending,
+    needsConfirmationAnnouncement: true,
+  });
+  (
+    approvedUca as unknown as { handleConfirmationResolved: (sig: { value: unknown }) => void }
+  ).handleConfirmationResolved({
+    value: {
+      taskId: 'task_res_1',
+      confirmationId: 'conf_res_1',
+      status: 'approved',
+      timestamp: Date.now(),
+    },
+  });
+  assert.equal(getApprovedBody().activePendingConfirmation, null);
+  assert.equal(getApprovedBody().needsConfirmationAnnouncement, false);
+  assert.equal(getApprovedBody().pendingThinkPromptPayload, null);
+  assert.equal(getApprovedBody().brainPendingCount, 1);
+
+  // Rejected -> clears confirmation + activeTaskAim, decrements brainPendingCount, emits brief notification
+  const { uca: rejectedUca, getBody: getRejectedBody } = createTestPrefrontal({
+    status: 'listening',
+    isExploring: true,
+    brainPendingCount: 1,
+    activeTaskAim: { description: 'Enviar contacto', updatedAt: 10 },
+    activePendingConfirmation: basePending,
+    needsConfirmationAnnouncement: false,
+  });
+  (
+    rejectedUca as unknown as { handleConfirmationResolved: (sig: { value: unknown }) => void }
+  ).handleConfirmationResolved({
+    value: {
+      taskId: 'task_res_1',
+      confirmationId: 'conf_res_1',
+      status: 'rejected',
+      timestamp: Date.now(),
+    },
+  });
+  assert.equal(getRejectedBody().activePendingConfirmation, null);
+  assert.equal(getRejectedBody().activeTaskAim, null);
+  assert.equal(getRejectedBody().brainPendingCount, 0);
+  assert.equal(getRejectedBody().status, 'thinking');
+  assert.equal(getRejectedBody().pendingThinkPromptPayload?.expectIntent, false);
+  assert.ok(
+    getRejectedBody().pendingThinkPromptPayload?.prompt.includes(
+      PREFRONTAL_CONFIRMATION_RESOLVED_DIRECTIVE,
+    ),
+  );
+
+  // Expired -> clears confirmation + activeTaskAim, decrements brainPendingCount, emits brief notification
+  const { uca: expiredUca, getBody: getExpiredBody } = createTestPrefrontal({
+    status: 'listening',
+    isExploring: true,
+    brainPendingCount: 1,
+    activeTaskAim: { description: 'Enviar contacto', updatedAt: 10 },
+    activePendingConfirmation: basePending,
+  });
+  (
+    expiredUca as unknown as { handleConfirmationResolved: (sig: { value: unknown }) => void }
+  ).handleConfirmationResolved({
+    value: {
+      taskId: 'task_res_1',
+      confirmationId: 'conf_res_1',
+      status: 'expired',
+      timestamp: Date.now(),
+    },
+  });
+  assert.equal(getExpiredBody().activePendingConfirmation, null);
+  assert.equal(getExpiredBody().activeTaskAim, null);
+  assert.equal(getExpiredBody().brainPendingCount, 0);
+  assert.equal(getExpiredBody().pendingThinkPromptPayload?.expectIntent, false);
+
+  // Mismatching stale confirmationId does not clear newer activePendingConfirmation
+  const { uca: staleUca, getBody: getStaleBody } = createTestPrefrontal({
+    status: 'listening',
+    isExploring: true,
+    activePendingConfirmation: basePending,
+  });
+  (
+    staleUca as unknown as { handleConfirmationResolved: (sig: { value: unknown }) => void }
+  ).handleConfirmationResolved({
+    value: {
+      taskId: 'task_old',
+      confirmationId: 'conf_old',
+      status: 'expired',
+      timestamp: Date.now(),
+    },
+  });
+  assert.equal(getStaleBody().activePendingConfirmation?.confirmationId, 'conf_res_1');
 });

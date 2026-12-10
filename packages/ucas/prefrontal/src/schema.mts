@@ -215,6 +215,32 @@ export const prefrontalCreateSessionCommandSchema = z.object({
 
 export const prefrontalActionProgressPayloadSchema = brainActionProgressResultSchema;
 
+export const prefrontalConfirmationRequiredSchema = z.object({
+  taskId: z.string().min(1),
+  confirmationId: z.string().min(1),
+  title: z.string().min(1),
+  summary: z.string(),
+  voiceCommand: z.string().min(1),
+  expiresAt: z.number(),
+  timestamp: z.number(),
+});
+
+export const prefrontalConfirmationResolvedSchema = z.object({
+  taskId: z.string().min(1),
+  confirmationId: z.string().min(1),
+  status: z.enum(['approved', 'rejected', 'expired', 'cancelled']),
+  reason: z.string().optional(),
+  timestamp: z.number(),
+});
+
+export const prefrontalConfirmationDecisionSchema = z.object({
+  taskId: z.string().min(1),
+  confirmationId: z.string().min(1),
+  approved: z.boolean(),
+  source: z.enum(['voice', 'pip']),
+  timestamp: z.number(),
+});
+
 export const prefrontalBodySchema = z.object({
   status: prefrontalStatusSchema.optional(),
   listenLanguage: z.string().optional(),
@@ -239,6 +265,8 @@ export const prefrontalBodySchema = z.object({
   activePageTitle: z.string().optional(),
   activeExpectIntent: z.boolean().optional(),
   activeTaskAim: prefrontalTaskAimSchema.nullable().optional(),
+  activePendingConfirmation: prefrontalConfirmationRequiredSchema.nullable().default(null).optional(),
+  needsConfirmationAnnouncement: z.boolean().default(false).optional(),
   pausedFlowGoal: z.string().nullable().optional(),
   requirements: z.record(z.string(), z.unknown()).optional(),
   navigationSession: z.unknown().optional(),
@@ -299,5 +327,6 @@ export const prefrontalBodySchema = z.object({
     .optional(),
   pendingSpeakPayload: z.object({ text: z.string(), timestamp: z.number() }).nullable().optional(),
   pendingPipModePayload: prefrontalPipModeResultSchema.nullable().optional(),
+  pendingConfirmationDecision: prefrontalConfirmationDecisionSchema.nullable().default(null).optional(),
   pendingReadyPayload: z.object({ timestamp: z.number() }).nullable().optional(),
 });

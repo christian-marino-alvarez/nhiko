@@ -5,6 +5,7 @@ import type {
   toolDispatcherBodySchema,
   toolDispatcherCancelPayloadSchema,
   toolDispatcherCaptureVisiblePayloadSchema,
+  toolDispatcherClearConfirmationPayloadSchema,
   toolDispatcherConfirmationResponseSchema,
   toolDispatcherExecuteBatchPayloadSchema,
   toolDispatcherFailedSchema,
@@ -37,6 +38,9 @@ export type ToolDispatcherCaptureVisiblePayload = z.infer<
 export type ToolDispatcherGetSessionPayload = z.infer<typeof toolDispatcherGetSessionPayloadSchema>;
 export type ToolDispatcherPublishConfirmationPayload = z.infer<
   typeof toolDispatcherPublishConfirmationPayloadSchema
+>;
+export type ToolDispatcherClearConfirmationPayload = z.infer<
+  typeof toolDispatcherClearConfirmationPayloadSchema
 >;
 export type ToolDispatcherToolsUpdated = z.infer<typeof toolDispatcherToolsUpdatedSchema>;
 export type ToolDispatcherStepCompleted = z.infer<typeof toolDispatcherStepCompletedSchema>;

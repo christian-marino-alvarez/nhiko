@@ -59,6 +59,7 @@ export const configurePayloadSchema = z.object({
   fastModel: z.string().min(1).default(DEFAULT_FIREBASE_FAST_MODEL),
   defaultMode: z.nativeEnum(FirebaseAiInferenceMode).default(FirebaseAiInferenceMode.ONLY_IN_CLOUD),
   language: z.string().min(2).default(DEFAULT_FIREBASE_AI_LANGUAGE),
+  isolatedBridge: z.boolean().optional(),
   requestId: z.string().optional(),
 });
 
@@ -86,6 +87,7 @@ export const inferPayloadSchema = z.object({
   allowedFunctionNames: z.array(z.string().min(1)).optional(),
   imageDataUrl: z.string().optional(),
   language: z.string().min(2).optional(),
+  isolatedBridge: z.boolean().optional(),
   requestId: z.string().optional(),
 });
 

@@ -18,6 +18,8 @@ import type {
   pageEventViewportSchema,
   pageOutlineSchema,
   pageOutlineSectionSchema,
+  pageViewportControlSchema,
+  pageViewportMapSchema,
   pressKeyPayloadSchema,
   rawShardPageEventSchema,
   scrollPayloadSchema,
@@ -37,6 +39,8 @@ export type PageEventTarget = z.infer<typeof pageEventTargetSchema>;
 export type PageEventViewport = z.infer<typeof pageEventViewportSchema>;
 export type PageOutlineSection = z.infer<typeof pageOutlineSectionSchema>;
 export type PageOutline = z.infer<typeof pageOutlineSchema>;
+export type PageViewportControl = z.infer<typeof pageViewportControlSchema>;
+export type PageViewportMap = z.infer<typeof pageViewportMapSchema>;
 export type PageEvent = z.infer<typeof pageEventSchema>;
 export type RawShardPageEvent = z.infer<typeof rawShardPageEventSchema>;
 export type InteractionPageResult = z.infer<typeof interactionPageResultSchema>;

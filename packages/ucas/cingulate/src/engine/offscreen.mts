@@ -10,7 +10,9 @@ import type { MemoryFeedbackItem } from '@nhiko/capability-embedding-search/type
 import { OffscreenLlmUca } from '@nhiko/uca-llm/engine/offscreen';
 import {
   DataType as LlmDataType,
+  LlmDriver,
   LlmIntent,
+  LlmProvider,
   LlmRoutingPolicy,
   SignalType as LlmSignalType,
 } from '@nhiko/uca-llm/constants';
@@ -88,7 +90,7 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
         signal: SignalType.CONFIGURE,
         type: DataType.CONFIGURE_PAYLOAD,
         schema: cingulateConfigurePayloadSchema,
-        description: 'Configure dedicated local-only Gemini Nano evaluator',
+        description: 'Configure dedicated REMOTE_FIRST metacognitive evaluator with automatic Nano fallback',
         handler: OffscreenCingulateUca.prototype.handleConfigure,
       },
       {
@@ -115,13 +117,13 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
       {
         signal: LlmSignalType.STATUS,
         type: LlmDataType.STATUS_RESULT,
-        description: 'Track dedicated local-only Gemini Nano evaluator readiness',
+        description: 'Track dedicated REMOTE_FIRST evaluator readiness across cloud and local Nano drivers',
         handler: OffscreenCingulateUca.prototype.handleLlmStatus,
       },
       {
         signal: LlmSignalType.SESSION_CREATED,
         type: LlmDataType.SESSION_CREATED_RESULT,
-        description: 'Mark dedicated local-only Gemini Nano evaluator ready once session is created',
+        description: 'Mark dedicated REMOTE_FIRST evaluator ready once session is created',
         handler: OffscreenCingulateUca.prototype.handleLlmSessionCreated,
       },
       {
@@ -133,7 +135,7 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
       {
         signal: LlmSignalType.ERROR,
         type: LlmDataType.ERROR_RESULT,
-        description: 'Advance evaluation queue and report error if local Nano evaluation fails',
+        description: 'Advance evaluation queue and report error if metacognitive evaluation fails',
         handler: OffscreenCingulateUca.prototype.handleLlmError,
       },
     ],
@@ -141,7 +143,7 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
       {
         signal: SignalType.READY,
         type: DataType.READY_RESULT,
-        description: 'Cingulate readiness snapshot reflecting local Gemini Nano availability',
+        description: 'Cingulate readiness snapshot reflecting evaluator LLM availability',
       },
       {
         signal: SignalType.FEEDBACK,
@@ -156,17 +158,17 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
       {
         signal: LlmSignalType.CREATE_SESSION,
         type: LlmDataType.CREATE_SESSION_PAYLOAD,
-        description: 'Configure and create dedicated local-only PromptApi evaluator base session',
+        description: 'Configure and create dedicated REMOTE_FIRST analyst base session',
       },
       {
         signal: LlmSignalType.INFER,
         type: LlmDataType.INFER_PAYLOAD,
-        description: 'Run structured local-only Gemini Nano metacognitive evaluation',
+        description: 'Run structured tiered cloud-first metacognitive evaluation with local Nano fallback',
       },
       {
         signal: LlmSignalType.CANCEL,
         type: LlmDataType.CANCEL_PAYLOAD,
-        description: 'Abort active local-only evaluation cleanly',
+        description: 'Abort active metacognitive evaluation cleanly',
       },
     ],
   };
@@ -198,7 +200,7 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
       language,
       minConfidence: data.minConfidence ?? current.minConfidence,
       pendingLlmCreateSessionPayload: {
-        policy: LlmRoutingPolicy.LOCAL_ONLY,
+        policy: LlmRoutingPolicy.REMOTE_FIRST,
         temperature: CINGULATE_ANALYST_TEMPERATURE,
         topK: CINGULATE_ANALYST_TOP_K,
         systemInstruction: CINGULATE_ANALYST_SYSTEM_PROMPT,
@@ -264,7 +266,9 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     const patch = statusPayload
       ? this.buildLlmAvailabilityPatch(current, statusPayload)
       : {};
-    if (Object.keys(patch).length > 0) {
+    const hasPatch = Object.keys(patch).length > 0;
+    const hasTransient = this.hasPendingTransientSlots(current);
+    if (hasPatch || hasTransient) {
       const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
         ...cleared,
@@ -277,16 +281,22 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     const sessionCreated = this.extractPayload<LlmSessionCreatedResult>(signal?.value);
     const current = this.readBody();
     const isCreated = sessionCreated ? sessionCreated.created !== false : true;
-    if (isCreated && !current.llmAvailable) {
-      const readyResult: CingulateReadyResult = {
-        llmAvailable: true,
-        timestamp: Date.now(),
-      };
+    const shouldEmitReady = Boolean(isCreated && !current.llmAvailable);
+    const hasTransient = this.hasPendingTransientSlots(current);
+    if (isCreated && (shouldEmitReady || hasTransient)) {
+      const readyPatch: Partial<CingulateBody> = shouldEmitReady
+        ? {
+            llmAvailable: true,
+            lastReady: {
+              llmAvailable: true,
+              timestamp: Date.now(),
+            },
+          }
+        : {};
       const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
         ...cleared,
-        llmAvailable: true,
-        lastReady: readyResult,
+        ...readyPatch,
       });
     }
   }
@@ -295,7 +305,14 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     const response = this.extractPayload<LlmResponseResult>(signal?.value);
     const current = this.readBody();
     if (response && current.isEvaluating && current.activeEvalEvent) {
-      const patch = this.buildLlmResponsePatch(current, current.activeEvalEvent, response.text);
+      const feedbackSource: CingulateFeedbackResult['source'] =
+        response.inferenceSource === 'in_cloud' ? 'cloud' : 'nano';
+      const patch = this.buildLlmResponsePatch(
+        current,
+        current.activeEvalEvent,
+        response.text,
+        feedbackSource,
+      );
       const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
         ...cleared,
@@ -309,7 +326,7 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     const current = this.readBody();
     if (err && current.isEvaluating && current.activeEvalEvent) {
       const nextQueuePatch = this.buildNextPendingEvalPatch(current);
-      const errorPayload = this.buildError('evaluate', err.message || 'Local Nano evaluation failed');
+      const errorPayload = this.buildError('evaluate', err.message || 'Cingulate evaluation failed');
       const traceResetPatch = this.buildCompletedEvalTraceResetPatch(current);
       const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
@@ -342,6 +359,17 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     };
   }
 
+  private hasPendingTransientSlots(current: CingulateBody): boolean {
+    return Boolean(
+      current.pendingLlmCreateSessionPayload ||
+        current.pendingInferPayload ||
+        current.pendingCancelPayload ||
+        current.lastReady ||
+        current.lastFeedback ||
+        current.lastError,
+    );
+  }
+
   private isBrainEvalEvent(event: CingulateEvaluatePayload['event']): boolean {
     return (
       event === 'brain_completed' ||
@@ -354,8 +382,13 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     current: CingulateBody,
     statusPayload: LlmStatusResult,
   ): boolean {
-    const promptApiStatus = statusPayload.suitability?.promptApiStatus;
     const status = statusPayload.status;
+    const isRemoteDriver = Boolean(
+      statusPayload.driver === LlmDriver.GEMINI ||
+        statusPayload.resolvedDriver === LlmDriver.GEMINI ||
+        statusPayload.provider === LlmProvider.REMOTE,
+    );
+    const promptApiStatus = isRemoteDriver ? undefined : statusPayload.suitability?.promptApiStatus;
     let usable = current.llmAvailable;
     if (status === 'ready' || promptApiStatus === 'readily') {
       usable = true;
@@ -465,12 +498,12 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
   ): Partial<CingulateBody> | null {
     let patch: Partial<CingulateBody> | null = null;
     if (current.llmAvailable) {
-      patch = this.buildNanoInferPatch(current, payload, now, isStaleEval);
+      patch = this.buildAuditInferPatch(current, payload, now, isStaleEval);
     }
     return patch;
   }
 
-  private buildNanoInferPatch(
+  private buildAuditInferPatch(
     current: CingulateBody,
     payload: CingulateEvaluatePayload,
     now: number,
@@ -511,12 +544,13 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
       activeEvalEvent: payload,
       pendingInferPayload: {
         prompt,
-        intent: LlmIntent.TOOLING,
+        intent: LlmIntent.FAST,
         temperature: CINGULATE_ANALYST_TEMPERATURE,
         topK: CINGULATE_ANALYST_TOP_K,
         systemInstruction: CINGULATE_ANALYST_SYSTEM_PROMPT,
         language,
         responseConstraint: CINGULATE_AUDIT_JSON_SCHEMA,
+        omitResponseConstraintInput: true,
         useFreshClone: true,
         isolatedBridge: true,
       },
@@ -530,20 +564,23 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
   ): Partial<CingulateBody> {
     const language = payload.language ?? current.language;
     const prompt = this.formatImproverPrompt(current, payload, audit, language);
+    const now = Date.now();
     return {
       isEvaluating: true,
       evalPhase: 'improve',
+      lastEvaluateAt: now,
       activeEvalEvent: payload,
       activeAuditDiagnosis: audit,
       traceDigestLines: current.traceDigestLines,
       pendingInferPayload: {
         prompt,
-        intent: LlmIntent.CONVERSATIONAL,
+        intent: LlmIntent.REASONING,
         temperature: CINGULATE_IMPROVER_TEMPERATURE,
         topK: CINGULATE_IMPROVER_TOP_K,
         systemInstruction: CINGULATE_IMPROVER_SYSTEM_PROMPT,
         language,
         responseConstraint: CINGULATE_EVALUATOR_JSON_SCHEMA,
+        omitResponseConstraintInput: true,
         useFreshClone: true,
         isolatedBridge: true,
       },
@@ -555,7 +592,7 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     const now = Date.now();
     const patch =
       nextPayload && current.llmAvailable
-        ? this.buildNanoInferPatch(current, nextPayload, now)
+        ? this.buildAuditInferPatch(current, nextPayload, now)
         : { isEvaluating: false, activeEvalEvent: null };
     return patch;
   }
@@ -573,14 +610,15 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     current: CingulateBody,
     activeEvent: CingulateEvaluatePayload,
     rawText: string,
+    feedbackSource: CingulateFeedbackResult['source'],
   ): Partial<CingulateBody> {
     let patch: Partial<CingulateBody> = {};
     switch (current.evalPhase) {
       case 'audit':
-        patch = this.buildAuditResponsePatch(current, activeEvent, rawText);
+        patch = this.buildAuditResponsePatch(current, activeEvent, rawText, feedbackSource);
         break;
       case 'improve':
-        patch = this.buildImproveResponsePatch(current, activeEvent, rawText);
+        patch = this.buildImproveResponsePatch(current, activeEvent, rawText, feedbackSource);
         break;
       default:
         patch = this.buildIdleResponseFallbackPatch(current);
@@ -593,6 +631,7 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     current: CingulateBody,
     activeEvent: CingulateEvaluatePayload,
     rawText: string,
+    feedbackSource: CingulateFeedbackResult['source'],
   ): Partial<CingulateBody> {
     const activeIds = new Set(activeEvent.recalledMemoryIds ?? []);
     const audit = this.parseAuditOutput(rawText, activeEvent.event, activeIds);
@@ -601,7 +640,7 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     if (shouldImprove && audit) {
       patch = this.buildImproverInferPatch(current, activeEvent, audit);
     } else {
-      patch = this.buildAuditShortCircuitPatch(current, activeEvent, audit);
+      patch = this.buildAuditShortCircuitPatch(current, activeEvent, audit, feedbackSource);
     }
     return patch;
   }
@@ -610,6 +649,7 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     current: CingulateBody,
     activeEvent: CingulateEvaluatePayload,
     audit: CingulateAuditOutput | null,
+    feedbackSource: CingulateFeedbackResult['source'],
   ): Partial<CingulateBody> {
     const rawDirectItems = audit?.directItems ?? [];
     const items = this.filterAuditDirectItems(
@@ -617,7 +657,12 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
       current.minConfidence,
       activeEvent.event,
     );
-    const feedbackPatch = this.buildFeedbackOutputPatch(current, activeEvent, items, 'nano');
+    const feedbackPatch = this.buildFeedbackOutputPatch(
+      current,
+      activeEvent,
+      items,
+      feedbackSource,
+    );
     const traceResetPatch = this.buildCompletedEvalTraceResetPatch(current);
     const nextQueuePatch = this.buildNextPendingEvalPatch(current);
     return {
@@ -634,9 +679,15 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     current: CingulateBody,
     activeEvent: CingulateEvaluatePayload,
     rawText: string,
+    feedbackSource: CingulateFeedbackResult['source'],
   ): Partial<CingulateBody> {
     const items = this.parseImproveFeedbackItems(rawText, current.minConfidence, activeEvent);
-    const feedbackPatch = this.buildFeedbackOutputPatch(current, activeEvent, items, 'nano');
+    const feedbackPatch = this.buildFeedbackOutputPatch(
+      current,
+      activeEvent,
+      items,
+      feedbackSource,
+    );
     const traceResetPatch = this.buildCompletedEvalTraceResetPatch(current);
     const nextQueuePatch = this.buildNextPendingEvalPatch(current);
     return {
@@ -980,7 +1031,7 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     current: CingulateBody,
     payload: CingulateEvaluatePayload,
     items: MemoryFeedbackItem[],
-    source: 'nano' | 'deterministic',
+    source: CingulateFeedbackResult['source'],
   ): Partial<CingulateBody> {
     let patch: Partial<CingulateBody> = {};
     if (items.length > 0) {

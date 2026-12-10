@@ -10,6 +10,9 @@ import type {
   brainCancelPayloadSchema,
   brainCancelledResultSchema,
   brainCompletedResultSchema,
+  brainConfirmationRequiredSchema,
+  brainConfirmationResolvedSchema,
+  brainConfirmationResponseSchema,
   brainDialogEntrySchema,
   brainFailedResultSchema,
   brainGetSessionPayloadSchema,
@@ -49,6 +52,9 @@ export type BrainPreemptedGoal = z.infer<typeof brainPreemptedGoalSchema>;
 export type BrainCancelledResult = z.infer<typeof brainCancelledResultSchema>;
 export type BrainPlannedActionsResponse = z.infer<typeof brainPlannedActionsResponseSchema>;
 export type BrainCompletedResult = z.infer<typeof brainCompletedResultSchema>;
+export type BrainConfirmationRequired = z.infer<typeof brainConfirmationRequiredSchema>;
+export type BrainConfirmationResolved = z.infer<typeof brainConfirmationResolvedSchema>;
+export type BrainConfirmationResponse = z.infer<typeof brainConfirmationResponseSchema>;
 export type BrainFailedResult = z.infer<typeof brainFailedResultSchema>;
 export type BrainStepResultSummary = z.infer<typeof brainStepResultSummarySchema>;
 export type BrainSignalCommand = z.infer<typeof brainSignalCommandSchema>;

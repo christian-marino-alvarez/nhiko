@@ -6,6 +6,7 @@ import { SignalType as NavigationSignalType } from '@nhiko/uca-navigation/consta
 import { pageEventSchema } from '@nhiko/capability-interaction-page/schema';
 import { SignalType as ToolDispatcherSignalType, TOOL_DISPATCHER_STORAGE_EVENTS } from '../src/constants.mjs';
 import { OffscreenToolDispatcherUca } from '../src/engine/offscreen.mjs';
+import { toolDispatcherBodySchema } from '../src/schema.mjs';
 import type { ToolDispatcherBody } from '../src/types.mjs';
 
 function createAsyncHarness(initial: Partial<ToolDispatcherBody> = {}) {
@@ -411,4 +412,123 @@ test('OffscreenToolDispatcher translates assisted and user user-data.event envel
   assert.equal(parsedUser.url, '');
   assert.equal(parsedUser.title, '');
   assert.deepEqual(parsedUser.detail, { collection: 'requirements', action: 'changed' });
+});
+
+test('OffscreenToolDispatcher forwards publish-confirmation with title and voiceCommand and clears confirmation over Communication', () => {
+  assert.ok(
+    OffscreenToolDispatcherUca.disposition.reactTo?.includes(
+      ToolDispatcherSignalType.CLEAR_CONFIRMATION,
+    ),
+  );
+  const clearInput = OffscreenToolDispatcherUca.disposition.inputs?.find(
+    (entry) => entry.signal === ToolDispatcherSignalType.CLEAR_CONFIRMATION,
+  );
+  assert.ok(clearInput);
+
+  const { uca, emitted, flush, getBody } = createAsyncHarness();
+  const privateUca = uca as unknown as {
+    handlePublishConfirmation: (sig: { value: unknown }) => void;
+    handleClearConfirmation: (sig: { value: unknown }) => void;
+    handleCaptureVisible: (sig: { value: unknown }) => void;
+  };
+
+  // Missing required title / voiceCommand is rejected
+  privateUca.handlePublishConfirmation({
+    value: {
+      taskId: 'task_1',
+      confirmationId: 'conf_invalid',
+      summary: 'Delete saved item',
+      expiresAt: 20_000,
+      timestamp: 10_000,
+    },
+  });
+  flush();
+  assert.equal(emitted.length, 0);
+
+  // Valid publish-confirmation forwards title and voiceCommand over brain.confirmation-required
+  privateUca.handlePublishConfirmation({
+    value: {
+      taskId: 'task_1',
+      confirmationId: 'conf_1',
+      title: 'Confirm deletion',
+      summary: 'Remove saved property from list',
+      voiceCommand: 'confirm delete',
+      expiresAt: 20_000,
+      timestamp: 10_000,
+    },
+  });
+  flush();
+
+  const activeBodyParse = toolDispatcherBodySchema.safeParse(getBody());
+  assert.equal(activeBodyParse.success, true);
+
+  const publishEvents = emitted.filter((item) => item.signal === CommunicationSignalType.SET);
+  assert.equal(publishEvents.length, 1);
+  assert.deepEqual(publishEvents[0].value, {
+    event: TOOL_DISPATCHER_STORAGE_EVENTS.CONFIRMATION_REQUIRED,
+    value: {
+      taskId: 'task_1',
+      confirmationId: 'conf_1',
+      title: 'Confirm deletion',
+      summary: 'Remove saved property from list',
+      voiceCommand: 'confirm delete',
+      expiresAt: 20_000,
+      timestamp: 10_000,
+    },
+  });
+
+  // Immediate clear-confirmation with confirmationId overwrites brain.confirmation-required
+  emitted.length = 0;
+  privateUca.handleClearConfirmation({
+    value: {
+      confirmationId: 'conf_1',
+      timestamp: 11_000,
+    },
+  });
+  flush();
+
+  const clearedBodyParse = toolDispatcherBodySchema.safeParse(getBody());
+  assert.equal(clearedBodyParse.success, true);
+
+  const clearWithIdEvents = emitted.filter((item) => item.signal === CommunicationSignalType.SET);
+  assert.equal(clearWithIdEvents.length, 1);
+  assert.deepEqual(clearWithIdEvents[0].value, {
+    event: TOOL_DISPATCHER_STORAGE_EVENTS.CONFIRMATION_REQUIRED,
+    value: {
+      cleared: true,
+      confirmationId: 'conf_1',
+      timestamp: 11_000,
+    },
+  });
+
+  // Clear-confirmation without confirmationId omits optional confirmationId key
+  emitted.length = 0;
+  privateUca.handleClearConfirmation({
+    value: {
+      timestamp: 12_000,
+    },
+  });
+  flush();
+
+  const clearWithoutIdEvents = emitted.filter((item) => item.signal === CommunicationSignalType.SET);
+  assert.equal(clearWithoutIdEvents.length, 1);
+  assert.deepEqual(clearWithoutIdEvents[0].value, {
+    event: TOOL_DISPATCHER_STORAGE_EVENTS.CONFIRMATION_REQUIRED,
+    value: {
+      cleared: true,
+      timestamp: 12_000,
+    },
+  });
+  assert.equal(
+    'confirmationId' in
+      ((clearWithoutIdEvents[0].value as { value: Record<string, unknown> }).value ?? {}),
+    false,
+  );
+
+  // Subsequent unrelated handler clears pendingStorageDispatch and does not replay confirmation clear
+  emitted.length = 0;
+  privateUca.handleCaptureVisible({ value: { callId: 'cap_after_clear' } });
+  flush();
+  assert.equal(getBody().pendingStorageDispatch, null);
+  assert.equal(emitted.filter((item) => item.signal === CommunicationSignalType.SET).length, 0);
 });

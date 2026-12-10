@@ -76,6 +76,14 @@ export const pageBodySchema = z.object({
   isModelDownloaded: z.boolean().optional(),
   modelReady: z.boolean().optional(),
   hasIntroduced: z.boolean().optional(),
+  isSpeakingInitialIntro: z.boolean().optional(),
+  queuedInitialThink: z
+    .object({
+      action: z.string(),
+      timestamp: z.number(),
+    })
+    .nullable()
+    .optional(),
   isExploring: z.boolean().optional(),
   isPipOpen: z.boolean().optional(),
   isMuted: z.boolean().optional(),
@@ -88,6 +96,13 @@ export const pageBodySchema = z.object({
   pendingAssistantThink: z
     .object({
       action: z.string(),
+      timestamp: z.number(),
+    })
+    .nullable()
+    .optional(),
+  pendingInitialIntroSpeech: z
+    .object({
+      text: z.string(),
       timestamp: z.number(),
     })
     .nullable()
@@ -130,6 +145,7 @@ export const pageBodySchema = z.object({
       taskId: z.string(),
       confirmationId: z.string(),
       approved: z.boolean(),
+      source: z.enum(['voice', 'pip']),
       timestamp: z.number(),
     })
     .nullable()

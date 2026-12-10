@@ -11,6 +11,7 @@ export const taskStepSchema = z.object({
   persistOnCancel: z.boolean().optional(),
   delayMs: z.number().int().min(0).max(TASK_PLANNER_MAX_STEP_DELAY_MS).optional(),
   requiresConfirmation: z.boolean().optional(),
+  confirmationTitle: z.string().min(1).optional(),
   confirmationSummary: z.string().optional(),
 });
 
@@ -61,6 +62,7 @@ export const taskPlannerConfirmationRequiredSchema = z.object({
   confirmationId: z.string().min(1),
   goal: z.string(),
   steps: z.array(taskStepSchema),
+  title: z.string().min(1),
   summary: z.string(),
   expiresAt: z.number(),
   timestamp: z.number(),

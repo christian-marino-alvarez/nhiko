@@ -69,6 +69,9 @@ import {
   DataType,
   DEFAULT_PREFRONTAL_LANGUAGE,
   PIP_OPEN_GREETING_DIRECTIVE,
+  PREFRONTAL_CONFIRMATION_BLOCKED_DIRECTIVE,
+  PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE,
+  PREFRONTAL_CONFIRMATION_RESOLVED_DIRECTIVE,
   PREFRONTAL_DEFAULT_TASK_LIMITS,
   PREFRONTAL_ERROR_RECOVERY_SPEECH_BY_LANGUAGE,
   PREFRONTAL_EXPLORE_RULES,
@@ -84,6 +87,8 @@ import {
   TRAILING_STT_SHORT_FRAGMENT_WINDOW_MS,
 } from '../constants.mjs';
 import {
+  prefrontalConfirmationRequiredSchema,
+  prefrontalConfirmationResolvedSchema,
   prefrontalSetupResponseSchema,
   prefrontalTurnResponseSchema,
 } from '../schema.mjs';
@@ -94,6 +99,9 @@ import type {
   PrefrontalBody,
   PrefrontalCancelPayload,
   PrefrontalConfigurePayload,
+  PrefrontalConfirmationDecision,
+  PrefrontalConfirmationRequired,
+  PrefrontalConfirmationResolved,
   PrefrontalCreateSessionCommand,
   PrefrontalLifecyclePayload,
   PrefrontalPersonalityProfile,
@@ -155,6 +163,8 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       SignalType.ACTION_WAITING,
       SignalType.ACTION_PROGRESS,
       SignalType.ACTION_PENDING,
+      SignalType.CONFIRMATION_REQUIRED,
+      SignalType.CONFIRMATION_RESOLVED,
       SignalType.PAGE_CHANGED,
       SignalType.NAVIGATION_SESSION_UPDATED,
       SignalType.BRAIN_CANCELLED,
@@ -195,6 +205,8 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       { signal: SignalType.ACTION_WAITING, type: DataType.ACTION_WAITING_PAYLOAD, description: 'Generate anti-silence filler when Window 1 elapses empty before Window 2', handler: OffscreenPrefrontalUca.prototype.handleActionWaiting },
       { signal: SignalType.ACTION_PROGRESS, type: DataType.ACTION_PROGRESS_PAYLOAD, schema: brainActionProgressResultSchema, description: 'Narrate intermediate Brain progress when idle listening and outside cooldown', handler: OffscreenPrefrontalUca.prototype.handleActionProgress },
       { signal: SignalType.ACTION_PENDING, type: DataType.ACTION_PENDING_PAYLOAD, description: 'Notify user when unresolved Window 2 action moves to background pending', handler: OffscreenPrefrontalUca.prototype.handleActionPending },
+      { signal: SignalType.CONFIRMATION_REQUIRED, type: DataType.CONFIRMATION_REQUIRED_PAYLOAD, schema: prefrontalConfirmationRequiredSchema, description: 'Present and lock strict voice/PiP confirmation gate for a sensitive action', handler: OffscreenPrefrontalUca.prototype.handleConfirmationRequired },
+      { signal: SignalType.CONFIRMATION_RESOLVED, type: DataType.CONFIRMATION_RESOLVED_PAYLOAD, schema: prefrontalConfirmationResolvedSchema, description: 'Clear strict confirmation gate after approval, rejection, expiry, or cancellation', handler: OffscreenPrefrontalUca.prototype.handleConfirmationResolved },
       { signal: SignalType.PAGE_CHANGED, type: DataType.PAGE_CHANGED_PAYLOAD, description: 'Sync active page title and navigation update into session', handler: OffscreenPrefrontalUca.prototype.handlePageChanged },
       { signal: SignalType.NAVIGATION_SESSION_UPDATED, type: DataType.NAVIGATION_SESSION_PAYLOAD, description: 'Sync navigation session metadata', handler: OffscreenPrefrontalUca.prototype.handleNavigationSessionUpdated },
       { signal: SignalType.BRAIN_CANCELLED, type: DataType.BRAIN_CANCELLED_PAYLOAD, description: 'Record paused goal on Brain barge-in cancel', handler: OffscreenPrefrontalUca.prototype.handleBrainCancelled },
@@ -226,6 +238,7 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       { signal: SignalType.SPEAK, type: DataType.SPEAK_RESULT, description: 'Emit discrete spoken utterance (emergency LLM-unavailable recovery)' },
       { signal: SignalType.BRAIN_TURN, type: DataType.BRAIN_TURN_RESULT, description: 'Emit enriched BrainTurnPayload for System 2' },
       { signal: SignalType.AIM_UPDATED, type: DataType.AIM_UPDATED_RESULT, description: 'Emit updated or cleared activeTaskAim for Brain task tracking' },
+      { signal: SignalType.CONFIRMATION_DECISION, type: DataType.CONFIRMATION_DECISION_RESULT, description: 'Emit strict 0-LLM verbatim voice confirmation decision' },
       { signal: SignalType.PIP_MODE, type: DataType.PIP_MODE_RESULT, description: 'Emit voice-driven PiP compact/expand intent' },
       { signal: SignalType.ERROR, type: DataType.ERROR_RESULT, description: 'Report System 1 error' },
       { signal: LlmSignalType.CONFIGURE, type: LlmDataType.CONFIGURE_PAYLOAD, description: 'Configure OffscreenLlmUca S1' },
@@ -397,25 +410,27 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
   }
 
   private handleUserSpeechStart(_signal: Signal): void {
-    const cleared = this.buildClearedPendingSlotsPatch();
-    const now = Date.now();
-    const isAmbientInFlight = Boolean(this.body?.isAmbientNarrationInFlight);
-    const ambientAbortPatch: Partial<PrefrontalBody> = isAmbientInFlight
-      ? {
-          isAmbientNarrationInFlight: false,
-          status: 'listening',
-          pendingLlmControlCommand: {
-            signal: LlmSignalType.CANCEL,
-            payload: { reason: 'user-speech-started', timestamp: now },
-          },
-        }
-      : {};
-    this.updateDisposition({
-      ...cleared,
-      ...ambientAbortPatch,
-      isUserSpeaking: true,
-      lastUserVoiceAt: now,
-    });
+    if (!this.isInactive()) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const now = Date.now();
+      const isAmbientInFlight = Boolean(this.body?.isAmbientNarrationInFlight);
+      const ambientAbortPatch: Partial<PrefrontalBody> = isAmbientInFlight
+        ? {
+            isAmbientNarrationInFlight: false,
+            status: 'listening',
+            pendingLlmControlCommand: {
+              signal: LlmSignalType.CANCEL,
+              payload: { reason: 'user-speech-started', timestamp: now },
+            },
+          }
+        : {};
+      this.updateDisposition({
+        ...cleared,
+        ...ambientAbortPatch,
+        isUserSpeaking: true,
+        lastUserVoiceAt: now,
+      });
+    }
   }
 
   private handleUserSpeechEnd(_signal: Signal): void {
@@ -565,6 +580,24 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     }
   }
 
+  private handleConfirmationRequired(signal: Signal): void {
+    const parsed = prefrontalConfirmationRequiredSchema.safeParse(signal.value);
+    if (parsed.success) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const patch = this.buildConfirmationRequiredPatch(parsed.data);
+      this.updateDisposition({ ...cleared, ...patch });
+    }
+  }
+
+  private handleConfirmationResolved(signal: Signal): void {
+    const parsed = prefrontalConfirmationResolvedSchema.safeParse(signal.value);
+    const patch = parsed.success ? this.buildConfirmationResolvedPatch(parsed.data) : null;
+    if (patch) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({ ...cleared, ...patch });
+    }
+  }
+
   private handlePageChanged(signal: Signal): void {
     const event = signal.value as NavigationPageChangedResult | undefined;
     if (event?.session && event.url) {
@@ -663,6 +696,7 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
 
   private handleMuted(_signal: Signal): void {
     const cleared = this.buildClearedPendingSlotsPatch();
+    const nextReset = (this.body?.hearingTurnResetToken ?? 0) + 1;
     this.updateDisposition({
       ...cleared,
       isMuted: true,
@@ -672,9 +706,12 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       isAmbientNarrationInFlight: false,
       stagedBrainTurnPayload: null,
       activeTaskAim: null,
+      activePendingConfirmation: null,
+      needsConfirmationAnnouncement: false,
       pausedFlowGoal: null,
       pendingBrainQueue: [],
       pendingBargeInAppendContent: null,
+      hearingTurnResetToken: nextReset,
       pendingLlmControlCommand: {
         signal: LlmSignalType.CANCEL,
         payload: { reason: 'assistant-muted', timestamp: Date.now() },
@@ -838,15 +875,19 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
 
   private handleLlmStreamed(signal: Signal): void {
     const payload = this.extractPayload<LlmStreamedResult>(signal.value);
-    const shouldDropAmbient = Boolean(
+    const isInactive = this.isInactive();
+    const isAmbientDrop = Boolean(
       this.body?.isUserSpeaking && this.body?.isAmbientNarrationInFlight,
     );
+    const shouldDrop = isInactive || isAmbientDrop;
     let patch: Partial<PrefrontalBody> | null = null;
-    if (payload?.stream && shouldDropAmbient) {
+    if (payload?.stream && shouldDrop) {
       const cleared = this.buildClearedPendingSlotsPatch();
+      const inactiveStatus = this.body?.isMuted ? 'waiting' : (this.body?.status ?? 'waiting');
+      const nextStatus = isInactive ? inactiveStatus : 'listening';
       patch = {
         ...cleared,
-        status: 'listening',
+        status: nextStatus,
         isAmbientNarrationInFlight: false,
       };
     } else if (payload?.stream) {
@@ -886,7 +927,8 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     if (shouldDispatch) {
       const now = Date.now();
       const stagedTurn = this.body?.stagedBrainTurnPayload as Record<string, unknown> | null | undefined;
-      const shouldWakeBrain = Boolean(stagedTurn && resolvedBrainFlag);
+      const hasPendingConfirmation = Boolean(this.body?.activePendingConfirmation);
+      const shouldWakeBrain = Boolean(stagedTurn && resolvedBrainFlag && !hasPendingConfirmation);
       const rawBrainAim =
         rawPayload && 'brainAim' in rawPayload ? rawPayload.brainAim : rawState?.brainAim;
       const aimPatch = this.buildActiveTaskAimPatch(rawBrainAim, shouldWakeBrain, stagedTurn, now);
@@ -1079,6 +1121,7 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       pendingThinkPromptPayload: null,
       pendingSpeakPayload: null,
       pendingPipModePayload: null,
+      pendingConfirmationDecision: null,
       pendingReadyPayload: null,
       pendingAppendPayload: null,
       pendingLlmStream: null,
@@ -1286,8 +1329,222 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     };
   }
 
-  private finalizeUserTurn(userText: string, isExploring: boolean): boolean {
-    const trimmed = userText.trim();
+  private normalizeConfirmationPhrase(text: string): string {
+    const cleaned = text
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim();
+    const hasCjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(cleaned);
+    return hasCjk ? cleaned.replace(/\s+/g, '') : cleaned;
+  }
+
+  private buildConfirmationRequiredPrompt(pending: PrefrontalConfirmationRequired): string {
+    const turnCtx = this.buildCurrentTurnContext();
+    const lines = [
+      '[PENDING_CONFIRMATION_CONTEXT]',
+      `Title: ${pending.title}`,
+      ...(pending.summary ? [`Summary: ${pending.summary}`] : []),
+      `VoiceCommand: ${pending.voiceCommand}`,
+    ];
+    const block = lines.join('\n');
+    const directiveBlock = `<directive>\n${PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE}\n</directive>`;
+    return [turnCtx, '##', block, '##', directiveBlock].join('\n');
+  }
+
+  private buildConfirmationBlockedPrompt(
+    pending: PrefrontalConfirmationRequired,
+    userUtterance: string,
+  ): string {
+    const turnCtx = this.buildCurrentTurnContext();
+    const lines = [
+      '[PENDING_CONFIRMATION_BLOCKED]',
+      `Title: ${pending.title}`,
+      `VoiceCommand: ${pending.voiceCommand}`,
+      `UserUtterance: ${userUtterance}`,
+    ];
+    const block = lines.join('\n');
+    const directiveBlock = `<directive>\n${PREFRONTAL_CONFIRMATION_BLOCKED_DIRECTIVE}\n</directive>`;
+    return [turnCtx, '##', block, '##', directiveBlock].join('\n');
+  }
+
+  private buildConfirmationResolvedPrompt(
+    resolved: PrefrontalConfirmationResolved,
+    pendingTitle?: string,
+  ): string {
+    const turnCtx = this.buildCurrentTurnContext();
+    const resolvedTitle = pendingTitle?.trim() || resolved.reason?.trim() || 'pending action';
+    const lines = [
+      '[CONFIRMATION_RESOLVED_CONTEXT]',
+      `Title: ${resolvedTitle}`,
+      `Status: ${resolved.status}`,
+      ...(resolved.reason ? [`Reason: ${resolved.reason}`] : []),
+    ];
+    const block = lines.join('\n');
+    const directiveBlock = `<directive>\n${PREFRONTAL_CONFIRMATION_RESOLVED_DIRECTIVE}\n</directive>`;
+    return [turnCtx, '##', block, '##', directiveBlock].join('\n');
+  }
+
+  private buildConfirmationAnnouncementPatch(
+    pending: PrefrontalConfirmationRequired,
+  ): Partial<PrefrontalBody> {
+    const prompt = this.buildConfirmationRequiredPrompt(pending);
+    return {
+      status: 'thinking',
+      isAmbientNarrationInFlight: false,
+      activeExpectIntent: false,
+      needsConfirmationAnnouncement: false,
+      thoughtPrompt: prompt,
+      pendingThinkPromptPayload: {
+        prompt,
+        expectIntent: false,
+        timestamp: Date.now(),
+      },
+    };
+  }
+
+  private buildConfirmationRequiredPatch(
+    pending: PrefrontalConfirmationRequired,
+  ): Partial<PrefrontalBody> {
+    const basePatch: Partial<PrefrontalBody> = {
+      activePendingConfirmation: pending,
+      stagedBrainTurnPayload: null,
+      pendingBrainQueue: [],
+    };
+    const isActiveExplore = Boolean(this.body?.isExploring) && !this.isInactive();
+    const isBusyOrSpeaking = this.isBusy() || Boolean(this.body?.isUserSpeaking);
+    let patch: Partial<PrefrontalBody> = {
+      ...basePatch,
+      needsConfirmationAnnouncement: false,
+    };
+    if (isActiveExplore && isBusyOrSpeaking) {
+      patch = {
+        ...basePatch,
+        needsConfirmationAnnouncement: true,
+      };
+    } else if (isActiveExplore) {
+      const announcement = this.buildConfirmationAnnouncementPatch(pending);
+      patch = {
+        ...basePatch,
+        ...announcement,
+      };
+    }
+    return patch;
+  }
+
+  private buildPendingConfirmationTurnPatch(
+    pending: PrefrontalConfirmationRequired,
+    trimmed: string,
+    isExploring: boolean,
+  ): Partial<PrefrontalBody> {
+    const now = Date.now();
+    const isNotExpired = now <= pending.expiresAt;
+    const normalizedUser = this.normalizeConfirmationPhrase(trimmed);
+    const normalizedExpected = this.normalizeConfirmationPhrase(pending.voiceCommand);
+    const isExactMatch =
+      isNotExpired && normalizedUser.length > 0 && normalizedUser === normalizedExpected;
+    let patch: Partial<PrefrontalBody>;
+    if (isExactMatch) {
+      const recordedPatch = isExploring ? this.buildRecordedTurnPatch('user', trimmed) : {};
+      patch = {
+        ...recordedPatch,
+        activePendingConfirmation: null,
+        needsConfirmationAnnouncement: false,
+        stagedBrainTurnPayload: null,
+        isUserSpeaking: false,
+        isAmbientNarrationInFlight: false,
+        status: 'listening',
+        pendingConfirmationDecision: {
+          taskId: pending.taskId,
+          confirmationId: pending.confirmationId,
+          approved: true,
+          source: 'voice',
+          timestamp: now,
+        },
+      };
+    } else if (trimmed.length > 0) {
+      const prompt = this.buildConfirmationBlockedPrompt(pending, trimmed);
+      patch = {
+        stagedBrainTurnPayload: null,
+        isUserSpeaking: false,
+        isAmbientNarrationInFlight: false,
+        needsConfirmationAnnouncement: false,
+        status: 'thinking',
+        activeExpectIntent: false,
+        thoughtPrompt: prompt,
+        pendingThinkPromptPayload: {
+          prompt,
+          expectIntent: false,
+          timestamp: now,
+        },
+      };
+    } else {
+      patch = { isUserSpeaking: false };
+    }
+    return patch;
+  }
+
+  private buildNegativeConfirmationResolvedPatch(
+    resolved: PrefrontalConfirmationResolved,
+    pendingTitle?: string,
+  ): Partial<PrefrontalBody> {
+    const currentCount = this.body?.brainPendingCount ?? 0;
+    const nextPendingCount = Math.max(0, currentCount - 1);
+    const basePatch: Partial<PrefrontalBody> = {
+      activePendingConfirmation: null,
+      needsConfirmationAnnouncement: false,
+      brainPendingCount: nextPendingCount,
+      ...(this.body?.activeTaskAim ? { activeTaskAim: null } : {}),
+    };
+    const shouldNotify =
+      !this.isInactive() &&
+      Boolean(this.body?.isExploring) &&
+      !this.isBusy() &&
+      !this.body?.isUserSpeaking;
+    let patch: Partial<PrefrontalBody> = basePatch;
+    if (shouldNotify) {
+      const prompt = this.buildConfirmationResolvedPrompt(resolved, pendingTitle);
+      patch = {
+        ...basePatch,
+        status: 'thinking',
+        isAmbientNarrationInFlight: false,
+        activeExpectIntent: false,
+        thoughtPrompt: prompt,
+        pendingThinkPromptPayload: {
+          prompt,
+          expectIntent: false,
+          timestamp: resolved.timestamp,
+        },
+      };
+    }
+    return patch;
+  }
+
+  private buildConfirmationResolvedPatch(
+    resolved: PrefrontalConfirmationResolved,
+  ): Partial<PrefrontalBody> | null {
+    const priorPending = this.body?.activePendingConfirmation;
+    const isStaleId = Boolean(
+      priorPending && priorPending.confirmationId !== resolved.confirmationId,
+    );
+    let patch: Partial<PrefrontalBody> | null = null;
+    if (!isStaleId) {
+      const isNegativeResolution = resolved.status === 'rejected' || resolved.status === 'expired';
+      patch = isNegativeResolution
+        ? this.buildNegativeConfirmationResolvedPatch(resolved, priorPending?.title)
+        : {
+            activePendingConfirmation: null,
+            needsConfirmationAnnouncement: false,
+          };
+    }
+    return patch;
+  }
+
+  private resolveNormalFinalizeTurn(
+    trimmed: string,
+    isExploring: boolean,
+  ): { shouldSkip: boolean; patch: Partial<PrefrontalBody> | null } {
     let shouldSkip = false;
     let patch: Partial<PrefrontalBody> | null = null;
     if (trimmed) {
@@ -1299,6 +1556,25 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
         : this.buildActiveFinalizeTurnPatch(trimmed, isExploring, now);
     } else if (this.body?.isUserSpeaking || (this.body?.pendingBrainQueue?.length ?? 0) > 0) {
       patch = this.buildEmptyFinalizeTurnPatch();
+    }
+    return { shouldSkip, patch };
+  }
+
+  private finalizeUserTurn(userText: string, isExploring: boolean): boolean {
+    const trimmed = userText.trim();
+    const pendingConfirmation = this.body?.activePendingConfirmation;
+    let shouldSkip = false;
+    let patch: Partial<PrefrontalBody> | null = null;
+    if (this.isInactive()) {
+      shouldSkip = true;
+      patch = this.body?.isUserSpeaking ? { isUserSpeaking: false } : null;
+    } else if (pendingConfirmation) {
+      shouldSkip = true;
+      patch = this.buildPendingConfirmationTurnPatch(pendingConfirmation, trimmed, isExploring);
+    } else {
+      const normal = this.resolveNormalFinalizeTurn(trimmed, isExploring);
+      shouldSkip = normal.shouldSkip;
+      patch = normal.patch;
     }
     if (patch) {
       const cleared = this.buildClearedPendingSlotsPatch();
@@ -1559,6 +1835,8 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       hasNavigated: livePage.hasOpenWebPage,
       activePageTitle: livePage.activePageTitle,
       stagedBrainTurnPayload: null,
+      activePendingConfirmation: null,
+      needsConfirmationAnnouncement: false,
       pendingBrainQueue: [],
       pendingBargeInAppendContent: null,
       pendingQuotaRotation: null,
@@ -1595,6 +1873,7 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
 
   private buildPipClosedPatch(lang: string): Partial<PrefrontalBody> {
     const now = Date.now();
+    const nextReset = (this.body?.hearingTurnResetToken ?? 0) + 1;
     const closedSession = this.resolveUpdatedSession({ status: 'active' });
     const hasIntroduced = Boolean(this.body?.hasIntroduced);
     const systemInstruction = this.resolveSystemInstruction(
@@ -1637,9 +1916,12 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       },
       stagedBrainTurnPayload: null,
       activeTaskAim: null,
+      activePendingConfirmation: null,
+      needsConfirmationAnnouncement: false,
       pausedFlowGoal: null,
       pendingBrainQueue: [],
       pendingBargeInAppendContent: null,
+      hearingTurnResetToken: nextReset,
       pendingQuotaRotation: null,
       pendingQuotaRotationOverflow: false,
       pendingSessionMemoryCommand: {
@@ -1671,24 +1953,45 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     };
   }
 
+  private buildActivePostSpeechContinuationPatch(): {
+    status: 'speaking' | 'thinking' | 'listening' | 'waiting';
+    patch: Partial<PrefrontalBody>;
+  } {
+    const pendingConfirmation = this.body?.activePendingConfirmation;
+    const shouldAnnounceConfirmation = Boolean(
+      pendingConfirmation && this.body?.needsConfirmationAnnouncement,
+    );
+    const queuedBrainItems = this.body?.pendingBrainQueue ?? [];
+    let continuation: {
+      status: 'speaking' | 'thinking' | 'listening' | 'waiting';
+      patch: Partial<PrefrontalBody>;
+    };
+    if (shouldAnnounceConfirmation && pendingConfirmation) {
+      const announcement = this.buildConfirmationAnnouncementPatch(pendingConfirmation);
+      continuation = { status: 'thinking', patch: announcement };
+    } else if (queuedBrainItems.length > 0) {
+      continuation = this.buildPostSpeechBrainQueuePatch(queuedBrainItems);
+    } else {
+      const pendingRotation = this.body?.pendingQuotaRotation;
+      const rotationPatch = pendingRotation
+        ? this.buildApplyQuotaRotationPatch(pendingRotation)
+        : {};
+      continuation = { status: 'listening', patch: rotationPatch };
+    }
+    return continuation;
+  }
+
   private buildPostSpeechContinuationPatch(
     canDrain: boolean,
   ): { status: 'speaking' | 'thinking' | 'listening' | 'waiting'; patch: Partial<PrefrontalBody> } {
-    const queuedBrainItems = this.body?.pendingBrainQueue ?? [];
-    const pendingRotation = this.body?.pendingQuotaRotation;
     let continuation: {
       status: 'speaking' | 'thinking' | 'listening' | 'waiting';
       patch: Partial<PrefrontalBody>;
     };
     if (!canDrain) {
       continuation = { status: this.isInactive() ? 'waiting' : 'listening', patch: {} };
-    } else if (queuedBrainItems.length > 0) {
-      continuation = this.buildPostSpeechBrainQueuePatch(queuedBrainItems);
     } else {
-      const rotationPatch = pendingRotation
-        ? this.buildApplyQuotaRotationPatch(pendingRotation)
-        : {};
-      continuation = { status: 'listening', patch: rotationPatch };
+      continuation = this.buildActivePostSpeechContinuationPatch();
     }
     return continuation;
   }
@@ -2123,6 +2426,10 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       ? this.buildLastSessionGapContext(now, currentDateTime)
       : {};
     const activeTaskAim = this.body?.activeTaskAim;
+    const activePending = this.body?.activePendingConfirmation;
+    const pendingConfirmation = activePending
+      ? { title: activePending.title, voiceCommand: activePending.voiceCommand }
+      : undefined;
     const state = {
       dateNow: now,
       currentDateTime,
@@ -2137,6 +2444,7 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       ...(trimmedTitle ? { activePageTitle: trimmedTitle } : {}),
       ...(backgroundPageTitle ? { backgroundPageTitle } : {}),
       ...(activeTaskAim ? { activeTaskAim } : {}),
+      ...(pendingConfirmation ? { pendingConfirmation } : {}),
       ...(trimmedPausedGoal ? { pausedFlowGoal: trimmedPausedGoal } : {}),
     };
     const personalityBlock = this.formatPersonalityBlock(this.body?.personalityProfile);
@@ -2346,6 +2654,8 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
   private createHearingLlmPrompt() {
     const transform = createHearingLlmPromptTransform({
       isExploring: () => Boolean(this.body?.isExploring),
+      isInactive: () => this.isInactive(),
+      isConfirmationLocked: () => Boolean(this.body?.activePendingConfirmation),
       getResetToken: () => this.body?.hearingTurnResetToken ?? 0,
       formatStateContext: () => this.buildCurrentTurnContext(),
       buildExploreTurnDirectivePrompt: () => this.buildExploreTurnDirectivePrompt(),
@@ -2536,6 +2846,11 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
   @onDispositionPresent<PrefrontalPipModeResult>('pendingPipModePayload')
   private onPipModeRequested(payload: PrefrontalPipModeResult): void {
     this.pulse(SignalType.PIP_MODE, payload);
+  }
+
+  @onDispositionPresent<PrefrontalConfirmationDecision>('pendingConfirmationDecision')
+  private onConfirmationDecisionPresent(decision: PrefrontalConfirmationDecision): void {
+    this.pulse(SignalType.CONFIRMATION_DECISION, decision);
   }
 
   @onDispositionPresent<unknown>('availableResult')

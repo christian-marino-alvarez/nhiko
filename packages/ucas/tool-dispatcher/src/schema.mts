@@ -70,8 +70,15 @@ export const toolDispatcherGetSessionPayloadSchema = z
 export const toolDispatcherPublishConfirmationPayloadSchema = z.object({
   taskId: z.string().min(1),
   confirmationId: z.string().min(1),
+  title: z.string().min(1),
   summary: z.string(),
+  voiceCommand: z.string().min(1),
   expiresAt: z.number(),
+  timestamp: z.number(),
+});
+
+export const toolDispatcherClearConfirmationPayloadSchema = z.object({
+  confirmationId: z.string().min(1).optional(),
   timestamp: z.number(),
 });
 

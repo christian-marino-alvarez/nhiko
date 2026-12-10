@@ -270,3 +270,126 @@ test('OffscreenLlmUca deduplicates llm.status writes over Communication while pr
   llm.denervate();
   isolatedLlm.denervate();
 });
+
+test('OffscreenLlmUca propagates isolatedBridge: true onto firebase-ai.configure, firebase-ai.infer, and firebase-ai.stream', async () => {
+  const globalRecord = globalThis as Record<string, unknown>;
+  const previousBuildConfig = globalRecord.__NHIKO_FIREBASE_BUILD_CONFIG__;
+  globalRecord.__NHIKO_FIREBASE_BUILD_CONFIG__ = {
+    firebaseConfig: {
+      apiKey: 'test-key',
+      projectId: 'test-project',
+      appId: 'test-app',
+    },
+    backend: 'google-ai',
+    appName: 'test-isolated',
+    defaultModel: 'gemini-3.5-flash',
+    fastModel: 'gemini-3.5-flash-lite',
+  };
+
+  const llm = new OffscreenLlmUca('isolated-cloud-llm');
+  try {
+    llm.innervate();
+
+    const configurePayloads: Array<{ isolatedBridge?: boolean }> = [];
+    const inferPayloads: Array<{ isolatedBridge?: boolean; requestId?: string }> = [];
+    const streamPayloads: Array<{ isolatedBridge?: boolean; requestId?: string }> = [];
+
+    listenSignal<{ isolatedBridge?: boolean }>(llm, FirebaseAiSignalType.CONFIGURE, (val) =>
+      configurePayloads.push(val),
+    );
+    listenSignal<{ isolatedBridge?: boolean; requestId?: string }>(
+      llm,
+      FirebaseAiSignalType.INFER,
+      (val) => inferPayloads.push(val),
+    );
+    listenSignal<{ isolatedBridge?: boolean; requestId?: string }>(
+      llm,
+      FirebaseAiSignalType.STREAM,
+      (val) => streamPayloads.push(val),
+    );
+
+    emitSignal(llm, LlmSignalType.CONFIGURE, {
+      policy: LlmRoutingPolicy.REMOTE_ONLY,
+      isolatedBridge: true,
+      language: 'es',
+    });
+
+    assert.equal(configurePayloads.length, 1);
+    assert.equal(configurePayloads[0].isolatedBridge, true);
+
+    emitSignal(
+      llm,
+      FirebaseAiSignalType.READY,
+      {
+        configured: true,
+        backend: 'google-ai',
+        appName: 'test-isolated',
+        uid: 'uid-iso',
+        appCheckMode: 'none',
+        defaultModel: 'gemini-3.5-flash',
+        defaultMode: 'prefer_in_cloud',
+        timestamp: Date.now(),
+      },
+      'isolated-cloud-llm:offscreen-firebase-ai',
+    );
+
+    emitSignal(llm, LlmSignalType.INFER, {
+      prompt: 'Background audit prompt',
+      intent: LlmIntent.FAST,
+    });
+    assert.equal(inferPayloads.length, 1);
+    assert.equal(inferPayloads[0].isolatedBridge, true);
+
+    const inputStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue({ isFinal: true, prompt: 'Background stream prompt' });
+        controller.close();
+      },
+    });
+    emitSignal(llm, LlmSignalType.STREAM, {
+      stream: inputStream,
+      intent: LlmIntent.FAST,
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(streamPayloads.length, 1);
+    assert.equal(streamPayloads[0].isolatedBridge, true);
+
+    // Also verify per-call isolatedBridge: true on infer when configure did not set it
+    const nonIsolatedLlm = new OffscreenLlmUca('per-call-isolated-llm');
+    nonIsolatedLlm.innervate();
+    const perCallInfers: Array<{ isolatedBridge?: boolean }> = [];
+    const perCallConfigures: Array<{ isolatedBridge?: boolean }> = [];
+    listenSignal<{ isolatedBridge?: boolean }>(
+      nonIsolatedLlm,
+      FirebaseAiSignalType.CONFIGURE,
+      (val) => perCallConfigures.push(val),
+    );
+    listenSignal<{ isolatedBridge?: boolean }>(
+      nonIsolatedLlm,
+      FirebaseAiSignalType.INFER,
+      (val) => perCallInfers.push(val),
+    );
+    emitSignal(nonIsolatedLlm, LlmSignalType.CONFIGURE, {
+      policy: LlmRoutingPolicy.REMOTE_ONLY,
+      language: 'es',
+    });
+    assert.equal(perCallConfigures.length, 1);
+    assert.equal('isolatedBridge' in perCallConfigures[0], false);
+    emitSignal(nonIsolatedLlm, LlmSignalType.INFER, {
+      prompt: 'One-off isolated infer',
+      intent: LlmIntent.FAST,
+      isolatedBridge: true,
+    });
+    assert.equal(perCallInfers.length, 1);
+    assert.equal(perCallInfers[0].isolatedBridge, true);
+    nonIsolatedLlm.denervate();
+  } finally {
+    llm.denervate();
+    if (previousBuildConfig === undefined) {
+      delete globalRecord.__NHIKO_FIREBASE_BUILD_CONFIG__;
+    } else {
+      globalRecord.__NHIKO_FIREBASE_BUILD_CONFIG__ = previousBuildConfig;
+    }
+  }
+});
