@@ -31,10 +31,13 @@ import {
   BRAIN_REASONING_PURPOSE,
   BRAIN_VISUAL_EVENT_PURPOSE,
 } from '@nhiko/uca-brain/constants';
+import { brainActionProgressResultSchema } from '@nhiko/uca-brain/schema';
 import type {
+  BrainActionPendingResult,
+  BrainActionProgressResult,
+  BrainActionWaitingResult,
   BrainCompletedResult,
   BrainFailedResult,
-  BrainSyncUpdatedResult,
   BrainTurnPayload,
 } from '@nhiko/uca-brain/types';
 import type { TranscriptDelta } from '@nhiko/uca-hearing/types';
@@ -58,12 +61,14 @@ import type {
 } from '@nhiko/uca-navigation/types';
 import {
   __ID__,
+  ACTION_PROGRESS_COOLDOWN_MS,
+  ACTION_PROGRESS_DIRECTIVE,
+  ACTION_WAITING_DIRECTIVE,
   AIM,
   BARGE_IN_INTERRUPTION_DIRECTIVE,
   DataType,
   DEFAULT_PREFRONTAL_LANGUAGE,
   PIP_OPEN_GREETING_DIRECTIVE,
-  POST_SPEECH_NAVIGATION_DIRECTIVE,
   PREFRONTAL_DEFAULT_TASK_LIMITS,
   PREFRONTAL_ERROR_RECOVERY_SPEECH_BY_LANGUAGE,
   PREFRONTAL_EXPLORE_RULES,
@@ -147,9 +152,11 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       SignalType.SPEECH_ERROR,
       SignalType.BRAIN_COMPLETED,
       SignalType.BRAIN_FAILED,
+      SignalType.ACTION_WAITING,
+      SignalType.ACTION_PROGRESS,
+      SignalType.ACTION_PENDING,
       SignalType.PAGE_CHANGED,
       SignalType.NAVIGATION_SESSION_UPDATED,
-      SignalType.NAVIGATION_SYNC_UPDATED,
       SignalType.BRAIN_CANCELLED,
       SignalType.REQUIREMENTS_SYNCED,
       SignalType.PERSONALITY_SYNCED,
@@ -185,10 +192,12 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       { signal: SignalType.SPEECH_ERROR, type: DataType.SPEECH_EVENT_PAYLOAD, description: 'Recover conversational status after Voice error', handler: OffscreenPrefrontalUca.prototype.handleSpeechError },
       { signal: SignalType.BRAIN_COMPLETED, type: DataType.BRAIN_COMPLETED_PAYLOAD, description: 'Process completed Brain action or page summary', handler: OffscreenPrefrontalUca.prototype.handleBrainCompleted },
       { signal: SignalType.BRAIN_FAILED, type: DataType.BRAIN_FAILED_PAYLOAD, description: 'Process failed Brain action for user explanation', handler: OffscreenPrefrontalUca.prototype.handleBrainFailed },
+      { signal: SignalType.ACTION_WAITING, type: DataType.ACTION_WAITING_PAYLOAD, description: 'Generate anti-silence filler when Window 1 elapses empty before Window 2', handler: OffscreenPrefrontalUca.prototype.handleActionWaiting },
+      { signal: SignalType.ACTION_PROGRESS, type: DataType.ACTION_PROGRESS_PAYLOAD, schema: brainActionProgressResultSchema, description: 'Narrate intermediate Brain progress when idle listening and outside cooldown', handler: OffscreenPrefrontalUca.prototype.handleActionProgress },
+      { signal: SignalType.ACTION_PENDING, type: DataType.ACTION_PENDING_PAYLOAD, description: 'Notify user when unresolved Window 2 action moves to background pending', handler: OffscreenPrefrontalUca.prototype.handleActionPending },
       { signal: SignalType.PAGE_CHANGED, type: DataType.PAGE_CHANGED_PAYLOAD, description: 'Sync active page title and navigation update into session', handler: OffscreenPrefrontalUca.prototype.handlePageChanged },
       { signal: SignalType.NAVIGATION_SESSION_UPDATED, type: DataType.NAVIGATION_SESSION_PAYLOAD, description: 'Sync navigation session metadata', handler: OffscreenPrefrontalUca.prototype.handleNavigationSessionUpdated },
-      { signal: SignalType.NAVIGATION_SYNC_UPDATED, type: DataType.NAVIGATION_SYNC_PAYLOAD, description: 'Sync pending navigation inference flag', handler: OffscreenPrefrontalUca.prototype.handleNavigationSyncUpdated },
-      { signal: SignalType.BRAIN_CANCELLED, type: DataType.BRAIN_CANCELLED_PAYLOAD, description: 'Clear pending navigation sync after Brain cancel', handler: OffscreenPrefrontalUca.prototype.handleBrainCancelled },
+      { signal: SignalType.BRAIN_CANCELLED, type: DataType.BRAIN_CANCELLED_PAYLOAD, description: 'Record paused goal on Brain barge-in cancel', handler: OffscreenPrefrontalUca.prototype.handleBrainCancelled },
       { signal: SignalType.REQUIREMENTS_SYNCED, type: DataType.REQUIREMENTS_SYNCED_PAYLOAD, description: 'Merge persisted user requirements snapshot', handler: OffscreenPrefrontalUca.prototype.handleRequirementsSynced },
       { signal: SignalType.PERSONALITY_SYNCED, type: DataType.PERSONALITY_SYNCED_PAYLOAD, description: 'Cache synthesized Tier-1 personality profile from Hippocampus', handler: OffscreenPrefrontalUca.prototype.handlePersonalitySynced },
       { signal: SignalType.PIP_OPENED, type: DataType.LIFECYCLE_PAYLOAD, description: 'Transition to Explore REMOTE_FIRST cloud voice session', handler: OffscreenPrefrontalUca.prototype.handlePipOpened },
@@ -216,7 +225,6 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       { signal: SignalType.SPEECH_STREAM, type: DataType.SPEECH_STREAM_RESULT, description: 'Forward System 1 speech ReadableStream to Assistant/Voice' },
       { signal: SignalType.SPEAK, type: DataType.SPEAK_RESULT, description: 'Emit discrete spoken utterance (emergency LLM-unavailable recovery)' },
       { signal: SignalType.BRAIN_TURN, type: DataType.BRAIN_TURN_RESULT, description: 'Emit enriched BrainTurnPayload for System 2' },
-      { signal: SignalType.BRAIN_SET_SYNC, type: DataType.BRAIN_SET_SYNC_RESULT, description: 'Sync pendingAssistantInference flag via Assistant->Brain' },
       { signal: SignalType.AIM_UPDATED, type: DataType.AIM_UPDATED_RESULT, description: 'Emit updated or cleared activeTaskAim for Brain task tracking' },
       { signal: SignalType.PIP_MODE, type: DataType.PIP_MODE_RESULT, description: 'Emit voice-driven PiP compact/expand intent' },
       { signal: SignalType.ERROR, type: DataType.ERROR_RESULT, description: 'Report System 1 error' },
@@ -253,26 +261,6 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     this.updateDisposition({ ready: true });
   }
 
-  private buildClearedPendingSlotsPatch(): Partial<PrefrontalBody> {
-    return {
-      pendingLlmControlCommand: null,
-      pendingLlmSessionPayload: null,
-      pendingSessionMemoryCommand: null,
-      pendingThinkPromptPayload: null,
-      pendingSpeakPayload: null,
-      pendingPipModePayload: null,
-      pendingReadyPayload: null,
-      pendingAppendPayload: null,
-      pendingLlmStream: null,
-      pendingSpeechStream: null,
-      pendingBrainTurnPayload: null,
-      pendingBrainSetSyncPayload: null,
-      availableResult: null,
-      progressResult: null,
-      lastError: null,
-    };
-  }
-
   private handleConfigure(signal: Signal): void {
     const payload = signal.value as PrefrontalConfigurePayload | undefined;
     const lang = payload?.language ?? this.body?.listenLanguage ?? DEFAULT_PREFRONTAL_LANGUAGE;
@@ -286,6 +274,8 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     const policy = payload?.policy ?? LlmRoutingPolicy.LOCAL_FIRST;
     const intent = payload?.intent ?? LlmIntent.CONVERSATIONAL;
     const now = Date.now();
+    const availableStatus = 'available';
+    const availableSignature = this.buildAvailableSignature(availableStatus, true, true);
     const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
       ...cleared,
@@ -296,13 +286,14 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       configuredPolicy: policy,
       configuredIntent: intent,
       ...(mergedReqs ? { requirements: mergedReqs } : {}),
+      lastAvailableSignature: availableSignature,
       pendingLlmControlCommand: {
         signal: LlmSignalType.CONFIGURE,
         payload: { policy, intent, language: lang },
       },
       availableResult: {
         available: true,
-        status: 'available',
+        status: availableStatus,
         isLocalFeasible: true,
         timestamp: now,
       },
@@ -313,6 +304,7 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
       ...cleared,
+      lastAvailableSignature: null,
       pendingLlmControlCommand: {
         signal: LlmSignalType.AVAILABLE,
         payload: {},
@@ -406,10 +398,23 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
 
   private handleUserSpeechStart(_signal: Signal): void {
     const cleared = this.buildClearedPendingSlotsPatch();
+    const now = Date.now();
+    const isAmbientInFlight = Boolean(this.body?.isAmbientNarrationInFlight);
+    const ambientAbortPatch: Partial<PrefrontalBody> = isAmbientInFlight
+      ? {
+          isAmbientNarrationInFlight: false,
+          status: 'listening',
+          pendingLlmControlCommand: {
+            signal: LlmSignalType.CANCEL,
+            payload: { reason: 'user-speech-started', timestamp: now },
+          },
+        }
+      : {};
     this.updateDisposition({
       ...cleared,
+      ...ambientAbortPatch,
       isUserSpeaking: true,
-      lastUserVoiceAt: Date.now(),
+      lastUserVoiceAt: now,
     });
   }
 
@@ -425,6 +430,7 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       ...cleared,
       status: 'speaking',
       isUserSpeaking: false,
+      isAmbientNarrationInFlight: false,
       hearingTurnResetToken: nextReset,
     });
   }
@@ -438,9 +444,10 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       this.body?.isExploring && spokenText && lastTurn?.role !== 'assistant'
         ? this.buildRecordedTurnPatch('assistant', spokenText)
         : {};
+    const isInactive = this.isInactive();
     const canDrain = Boolean(
       this.body?.isExploring &&
-        !this.isInactive() &&
+        !isInactive &&
         !this.body?.interrupted &&
         !this.body?.isUserSpeaking,
     );
@@ -456,6 +463,7 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
         ? { pendingPriorSpokenText: spokenText, lastAssistantSpeech: spokenText }
         : {}),
       interrupted: false,
+      isAmbientNarrationInFlight: false,
       speechText: undefined,
       pendingBargeInAppendContent: null,
       ...continuation.patch,
@@ -467,6 +475,7 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     this.updateDisposition({
       ...cleared,
       interrupted: false,
+      isAmbientNarrationInFlight: false,
       speechText: undefined,
       pendingBargeInAppendContent: null,
     });
@@ -484,6 +493,7 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       ...cleared,
       status: nextStatus,
       interrupted: false,
+      isAmbientNarrationInFlight: false,
     });
   }
 
@@ -502,6 +512,55 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       const nextPendingCount = Math.max(0, (this.body?.brainPendingCount ?? 0) - 1);
       const cleared = this.buildClearedPendingSlotsPatch();
       const patch = this.resolveBrainFailedPatch(failed, nextPendingCount);
+      this.updateDisposition({ ...cleared, ...patch });
+    }
+  }
+
+  private handleActionWaiting(signal: Signal): void {
+    const waiting = signal.value as BrainActionWaitingResult | undefined;
+    const isInactive = this.isInactive();
+    const canSpeakWaiting = Boolean(
+      waiting?.aim &&
+        this.body?.isExploring &&
+        !isInactive &&
+        this.body?.status === 'listening' &&
+        !this.body?.isUserSpeaking &&
+        !this.body?.interrupted,
+    );
+    if (canSpeakWaiting && waiting) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const patch = this.buildActionWaitingPatch(waiting);
+      this.updateDisposition({ ...cleared, ...patch });
+    }
+  }
+
+  private handleActionProgress(signal: Signal): void {
+    const progress = signal.value as BrainActionProgressResult | undefined;
+    const now = Date.now();
+    const lastProgressAt = this.body?.lastActionProgressAt ?? 0;
+    const isActiveExplore = Boolean(this.body?.isExploring) && !this.isInactive();
+    const isIdleListening =
+      this.body?.status === 'listening' &&
+      !this.body?.isUserSpeaking &&
+      !this.body?.interrupted;
+    const isOutsideCooldown = now - lastProgressAt >= ACTION_PROGRESS_COOLDOWN_MS;
+    if (
+      progress?.observedSummary &&
+      isActiveExplore &&
+      isIdleListening &&
+      isOutsideCooldown
+    ) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const patch = this.buildActionProgressPatch(progress, now);
+      this.updateDisposition({ ...cleared, ...patch });
+    }
+  }
+
+  private handleActionPending(signal: Signal): void {
+    const pending = signal.value as BrainActionPendingResult | undefined;
+    if (pending?.aim && this.body?.isExploring && !this.isInactive()) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const patch = this.buildActionPendingPatch(pending);
       this.updateDisposition({ ...cleared, ...patch });
     }
   }
@@ -532,43 +591,14 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     }
   }
 
-  private handleNavigationSyncUpdated(signal: Signal): void {
-    const updated = signal.value as BrainSyncUpdatedResult | undefined;
-    const activeFlag = Boolean(
-      updated?.sync &&
-        this.body?.isExploring &&
-        !this.isInactive() &&
-        updated.sync.pendingAssistantInference,
-    );
-    const nextReason = activeFlag ? (updated?.sync?.reason ?? null) : null;
-    const changed =
-      Boolean(updated?.sync) &&
-      (activeFlag !== Boolean(this.body?.pendingNavigationInference) ||
-        nextReason !== (this.body?.pendingNavigationSyncReason ?? null));
-    if (changed) {
-      const cleared = this.buildClearedPendingSlotsPatch();
-      this.updateDisposition({
-        ...cleared,
-        pendingNavigationInference: activeFlag,
-        pendingNavigationSyncReason: nextReason,
-      });
-    }
-  }
-
   private handleBrainCancelled(signal: Signal): void {
     const payload = signal.value as { pausedGoal?: string; reason?: string } | undefined;
     const pausedGoal = typeof payload?.pausedGoal === 'string' ? payload.pausedGoal.trim() : '';
-    const hasPendingToClear = Boolean(
-      this.body?.pendingNavigationInference || this.body?.pendingNavigationSyncReason,
-    );
-    if (hasPendingToClear || pausedGoal) {
+    if (pausedGoal) {
       const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
         ...cleared,
-        ...(hasPendingToClear
-          ? { pendingNavigationInference: false, pendingNavigationSyncReason: null }
-          : {}),
-        ...(pausedGoal ? { pausedFlowGoal: pausedGoal } : {}),
+        pausedFlowGoal: pausedGoal,
       });
     }
   }
@@ -639,13 +669,12 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       status: 'waiting',
       interrupted: false,
       isUserSpeaking: false,
+      isAmbientNarrationInFlight: false,
       stagedBrainTurnPayload: null,
       activeTaskAim: null,
       pausedFlowGoal: null,
       pendingBrainQueue: [],
       pendingBargeInAppendContent: null,
-      pendingNavigationInference: false,
-      pendingNavigationSyncReason: null,
       pendingLlmControlCommand: {
         signal: LlmSignalType.CANCEL,
         payload: { reason: 'assistant-muted', timestamp: Date.now() },
@@ -655,12 +684,10 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
 
   private handleUnmuted(_signal: Signal): void {
     const cleared = this.buildClearedPendingSlotsPatch();
-    const clearNavPatch = this.buildClearNavSyncPatch('assistant-unmuted');
     this.updateDisposition({
       ...cleared,
       isMuted: false,
       status: 'listening',
-      ...clearNavPatch,
     });
   }
 
@@ -673,14 +700,13 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
         ? `${BARGE_IN_INTERRUPTION_DIRECTIVE}\n##\n${queuedBrainContent}`
         : BARGE_IN_INTERRUPTION_DIRECTIVE
       : undefined;
-    const shouldClearNav = Boolean(this.body?.pendingNavigationInference);
-    const clearNavPatch = shouldClearNav ? this.buildClearNavSyncPatch('consumed-by-barge-in') : {};
     const nextReset = (this.body?.hearingTurnResetToken ?? 0) + 1;
     const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
       ...cleared,
       status: 'listening',
       interrupted: true,
+      isAmbientNarrationInFlight: false,
       pendingBrainQueue: [],
       pendingBargeInAppendContent: queuedBrainContent || null,
       stagedBrainTurnPayload: null,
@@ -693,7 +719,6 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
           timestamp: Date.now(),
         },
       },
-      ...clearNavPatch,
     });
   }
 
@@ -732,15 +757,18 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
         ...thinkPatch,
       };
     }
+    const resolvedStatus = payload?.status ?? 'unknown';
+    const isLocalFeasible = payload?.suitability?.isLocalFeasible;
+    const availablePatch = this.buildAvailableResultPatch(
+      resolvedStatus,
+      isAvailable,
+      isLocalFeasible,
+      now,
+    );
     const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
       ...cleared,
-      availableResult: {
-        available: isAvailable,
-        status: payload?.status ?? 'unknown',
-        isLocalFeasible: payload?.suitability?.isLocalFeasible,
-        timestamp: now,
-      },
+      ...availablePatch,
       ...readyPatch,
       ...deferredPatch,
     });
@@ -810,7 +838,18 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
 
   private handleLlmStreamed(signal: Signal): void {
     const payload = this.extractPayload<LlmStreamedResult>(signal.value);
-    if (payload?.stream) {
+    const shouldDropAmbient = Boolean(
+      this.body?.isUserSpeaking && this.body?.isAmbientNarrationInFlight,
+    );
+    let patch: Partial<PrefrontalBody> | null = null;
+    if (payload?.stream && shouldDropAmbient) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      patch = {
+        ...cleared,
+        status: 'listening',
+        isAmbientNarrationInFlight: false,
+      };
+    } else if (payload?.stream) {
       const cleared = this.buildClearedPendingSlotsPatch();
       const [rawSpeech] =
         payload.speechStream && payload.chatStream ? [payload.speechStream] : payload.stream.tee();
@@ -822,7 +861,10 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       });
       const recordedSpeech = rawSpeech.pipeThrough(recorder);
       const token = `speech_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      this.updateDisposition({ ...cleared, pendingSpeechStream: { stream: recordedSpeech, token } });
+      patch = { ...cleared, pendingSpeechStream: { stream: recordedSpeech, token } };
+    }
+    if (patch) {
+      this.updateDisposition(patch);
     }
   }
 
@@ -837,8 +879,9 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
         : typeof rawState?.brain === 'boolean'
           ? rawState.brain
           : false;
+    const isInactive = this.isInactive();
     const shouldDispatch = Boolean(
-      !this.body?.interrupted && this.body?.isExploring && !this.isInactive(),
+      !this.body?.interrupted && this.body?.isExploring && !isInactive,
     );
     if (shouldDispatch) {
       const now = Date.now();
@@ -943,7 +986,7 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       };
     }
     const cleared = this.buildClearedPendingSlotsPatch();
-    this.updateDisposition({ ...cleared, ...patch });
+    this.updateDisposition({ ...cleared, isAmbientNarrationInFlight: false, ...patch });
   }
 
   private handleSessionMemoryHydrated(signal: Signal): void {
@@ -1028,6 +1071,55 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     return session;
   }
 
+  private buildClearedPendingSlotsPatch(): Partial<PrefrontalBody> {
+    return {
+      pendingLlmControlCommand: null,
+      pendingLlmSessionPayload: null,
+      pendingSessionMemoryCommand: null,
+      pendingThinkPromptPayload: null,
+      pendingSpeakPayload: null,
+      pendingPipModePayload: null,
+      pendingReadyPayload: null,
+      pendingAppendPayload: null,
+      pendingLlmStream: null,
+      pendingSpeechStream: null,
+      pendingBrainTurnPayload: null,
+      availableResult: null,
+      progressResult: null,
+      lastError: null,
+    };
+  }
+
+  private buildAvailableSignature(
+    status: string,
+    available: boolean,
+    isLocalFeasible: boolean | undefined,
+  ): string {
+    return `${status}|${available}|${String(isLocalFeasible)}`;
+  }
+
+  private buildAvailableResultPatch(
+    status: string,
+    available: boolean,
+    isLocalFeasible: boolean | undefined,
+    now: number,
+  ): Partial<PrefrontalBody> {
+    const signature = this.buildAvailableSignature(status, available, isLocalFeasible);
+    let patch: Partial<PrefrontalBody> = {};
+    if (signature !== this.body?.lastAvailableSignature) {
+      patch = {
+        lastAvailableSignature: signature,
+        availableResult: {
+          available,
+          status,
+          isLocalFeasible,
+          timestamp: now,
+        },
+      };
+    }
+    return patch;
+  }
+
   private buildRecordedTurnPatch(
     role: 'user' | 'assistant',
     rawText: string,
@@ -1039,9 +1131,10 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       const nextDialogs = appendConversationTurn(currentDialogs, role, trimmed);
       const isOpenQuestion = role === 'assistant' && trimmed.endsWith('?');
       const nextGoal = role === 'user' && !this.body?.assistantSession?.goal ? trimmed : undefined;
+      const openQuestion = isOpenQuestion ? trimmed.slice(0, 240) : undefined;
       const nextSession = this.resolveUpdatedSession({
         ...(nextGoal ? { goal: nextGoal } : {}),
-        ...(isOpenQuestion ? { activeContext: { openQuestion: trimmed.slice(0, 240) } } : {}),
+        ...(openQuestion ? { activeContext: { openQuestion } } : {}),
         dialogs: nextDialogs,
       });
       patch = {
@@ -1072,16 +1165,81 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     }
   }
 
-  private buildClearNavSyncPatch(reason: string): Partial<PrefrontalBody> {
+  private buildActionWaitingPatch(waiting: BrainActionWaitingResult): Partial<PrefrontalBody> {
+    const turnCtx = this.buildCurrentTurnContext();
+    const waitingBlock = `[WAITING_ACTION_CONTEXT]\nGoal: ${waiting.aim}\nWindow: ${waiting.windowIndex}`;
+    const prompt = `${turnCtx}\n##\n${waitingBlock}\n##\n<directive>\n${ACTION_WAITING_DIRECTIVE}\n</directive>`;
     return {
-      pendingNavigationInference: false,
-      pendingNavigationSyncReason: null,
-      pendingBrainSetSyncPayload: {
-        pendingAssistantInference: false,
-        reason,
-        timestamp: Date.now(),
+      status: 'thinking',
+      isAmbientNarrationInFlight: true,
+      activeExpectIntent: false,
+      thoughtPrompt: prompt,
+      pendingThinkPromptPayload: {
+        prompt,
+        expectIntent: false,
+        timestamp: waiting.timestamp,
       },
     };
+  }
+
+  private buildActionProgressContextBlock(progress: BrainActionProgressResult): string {
+    const lines = ['[ACTION_PROGRESS_CONTEXT]', `Goal: ${progress.aim}`];
+    if (progress.stepAim) {
+      lines.push(`Step: ${progress.stepAim}`);
+    }
+    lines.push(`Observed: ${progress.observedSummary}`);
+    if (progress.nextStepAim) {
+      lines.push(`NextStep: ${progress.nextStepAim}`);
+    }
+    lines.push(`Attempt: ${progress.attempt}/${progress.maxAttempts}`);
+    return lines.join('\n');
+  }
+
+  private buildActionProgressPatch(
+    progress: BrainActionProgressResult,
+    now: number,
+  ): Partial<PrefrontalBody> {
+    const turnCtx = this.buildCurrentTurnContext();
+    const progressBlock = this.buildActionProgressContextBlock(progress);
+    const directiveBlock = `<directive>\n${ACTION_PROGRESS_DIRECTIVE}\n</directive>`;
+    const prompt = [turnCtx, '##', progressBlock, '##', directiveBlock].join('\n');
+    return {
+      status: 'thinking',
+      isAmbientNarrationInFlight: true,
+      activeExpectIntent: false,
+      lastActionProgressAt: now,
+      thoughtPrompt: prompt,
+      pendingThinkPromptPayload: {
+        prompt,
+        expectIntent: false,
+        timestamp: progress.timestamp,
+      },
+    };
+  }
+
+  private buildActionPendingPatch(pending: BrainActionPendingResult): Partial<PrefrontalBody> {
+    const currentCount = this.body?.brainPendingCount ?? 0;
+    const nextPendingCount = Math.max(0, currentCount - 1);
+    const shouldClearTaskAim = Boolean(
+      this.body?.activeTaskAim && this.body.activeTaskAim.description === pending.aim,
+    );
+    const item: PendingBrainReactionItem = {
+      kind: 'tool_result',
+      source: 'action_pending',
+      content: `[PENDING_ACTION_CONTEXT]\nGoal: ${pending.aim}`,
+      ...(this.body?.activePageTitle ? { pageTitle: this.body.activePageTitle } : {}),
+      timestamp: pending.timestamp,
+    };
+    const isBusy = this.isBusy() || Boolean(this.body?.isUserSpeaking);
+    return this.buildBrainReactionDeliveryPatch({
+      item,
+      appendOnly: false,
+      isBusy,
+      basePatch: {
+        brainPendingCount: nextPendingCount,
+        ...(shouldClearTaskAim ? { activeTaskAim: null } : {}),
+      },
+    });
   }
 
   private buildCurrentTurnContext(
@@ -1089,8 +1247,9 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     justCompletedSetup = false,
     includeEpisodicMemory = true,
   ): string {
+    const hasNavigated = Boolean(this.body?.hasNavigated);
     return this.formatTurnContext(
-      Boolean(this.body?.hasNavigated),
+      hasNavigated,
       this.body?.requirements,
       this.body?.activePageTitle,
       this.body?.userName,
@@ -1133,7 +1292,8 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     let patch: Partial<PrefrontalBody> | null = null;
     if (trimmed) {
       const now = Date.now();
-      shouldSkip = Boolean(isExploring && this.isTrailingSttEcho(trimmed, now));
+      const isTrailingEcho = this.isTrailingSttEcho(trimmed, now);
+      shouldSkip = Boolean(isExploring && isTrailingEcho);
       patch = shouldSkip
         ? { isUserSpeaking: false }
         : this.buildActiveFinalizeTurnPatch(trimmed, isExploring, now);
@@ -1149,11 +1309,15 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
 
   private buildEmptyFinalizeTurnPatch(): Partial<PrefrontalBody> {
     const queued = this.body?.pendingBrainQueue ?? [];
-    let patch: Partial<PrefrontalBody> = { isUserSpeaking: false };
+    let patch: Partial<PrefrontalBody> = {
+      isUserSpeaking: false,
+      isAmbientNarrationInFlight: false,
+    };
     if (queued.length > 0 && !this.isBusy()) {
       const thoughtPrompt = this.buildReactionPrompt(queued, false);
       patch = {
         isUserSpeaking: false,
+        isAmbientNarrationInFlight: false,
         pendingBrainQueue: [],
         status: 'thinking',
         activeExpectIntent: false,
@@ -1225,21 +1389,19 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     now: number;
   }): Partial<PrefrontalBody> {
     let patch: Partial<PrefrontalBody> = { stagedBrainTurnPayload: null };
-    if (params.shouldWakeBrain && params.stagedTurn) {
+    const trimmedAim = params.taskAim?.description?.trim();
+    const hasExplicitAim = Boolean(trimmedAim);
+    if (params.shouldWakeBrain && params.stagedTurn && hasExplicitAim && params.taskAim) {
       const nextCount = (this.body?.brainPendingCount ?? 0) + 1;
-      const aimFields = params.taskAim
-        ? {
-            aim: params.taskAim,
-            limits: params.taskAim.limits ?? PREFRONTAL_DEFAULT_TASK_LIMITS,
-          }
-        : {};
       patch = {
         stagedBrainTurnPayload: null,
+        pendingBrainQueue: [],
         pendingBrainTurnPayload: {
           ...params.stagedTurn,
           turnId: `turn_${params.now}_${nextCount}`,
           ...(params.currentTurnSpeech ? { assistantSpeech: params.currentTurnSpeech } : {}),
-          ...aimFields,
+          aim: params.taskAim,
+          limits: params.taskAim.limits ?? PREFRONTAL_DEFAULT_TASK_LIMITS,
           reasoning: params.reasoning,
         },
         brainPendingCount: nextCount,
@@ -1265,6 +1427,7 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     return {
       status: 'thinking',
       isUserSpeaking: false,
+      isAmbientNarrationInFlight: false,
       interrupted: false,
       activeExpectIntent: isExploring,
       pendingBrainQueue: [],
@@ -1287,6 +1450,7 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       typeof expectIntent === 'boolean' ? expectIntent : Boolean(this.body?.isExploring);
     return {
       status: 'thinking',
+      isAmbientNarrationInFlight: false,
       activeExpectIntent: resolvedExpectIntent,
       pendingPriorSpokenText: undefined,
       thoughtPriorSpokenText: priorSpoken || undefined,
@@ -1339,7 +1503,8 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
 
   private sanitizeUserName(raw?: string): string | undefined {
     const trimmed = typeof raw === 'string' ? raw.trim() : '';
-    const isValid = Boolean(trimmed.length > 0 && /\p{L}/u.test(trimmed));
+    const hasLetters = /\p{L}/u.test(trimmed);
+    const isValid = Boolean(trimmed.length > 0 && hasLetters);
     return isValid ? trimmed : undefined;
   }
 
@@ -1398,8 +1563,6 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       pendingBargeInAppendContent: null,
       pendingQuotaRotation: null,
       pendingQuotaRotationOverflow: false,
-      pendingNavigationInference: false,
-      pendingNavigationSyncReason: null,
       lastAppendedNavigationSignature: null,
       systemInstruction,
       initialPrompts: [],
@@ -1417,6 +1580,7 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
         timestamp: now,
       },
       status: 'thinking',
+      isAmbientNarrationInFlight: false,
       activeExpectIntent: false,
       speechText: undefined,
       pendingPriorSpokenText: undefined,
@@ -1432,10 +1596,11 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
   private buildPipClosedPatch(lang: string): Partial<PrefrontalBody> {
     const now = Date.now();
     const closedSession = this.resolveUpdatedSession({ status: 'active' });
+    const hasIntroduced = Boolean(this.body?.hasIntroduced);
     const systemInstruction = this.resolveSystemInstruction(
       lang,
       false,
-      Boolean(this.body?.hasIntroduced),
+      hasIntroduced,
     );
     return {
       isExploring: false,
@@ -1443,6 +1608,7 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       isMuted: false,
       interrupted: false,
       isUserSpeaking: false,
+      isAmbientNarrationInFlight: false,
       activeExpectIntent: false,
       lastSessionAt: now,
       assistantSession: closedSession,
@@ -1474,8 +1640,6 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       pausedFlowGoal: null,
       pendingBrainQueue: [],
       pendingBargeInAppendContent: null,
-      pendingNavigationInference: false,
-      pendingNavigationSyncReason: null,
       pendingQuotaRotation: null,
       pendingQuotaRotationOverflow: false,
       pendingSessionMemoryCommand: {
@@ -1489,17 +1653,13 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
 
   private buildPostSpeechBrainQueuePatch(
     queuedBrainItems: PendingBrainReactionItem[],
-    shouldClearStaleNavSync: boolean,
   ): { status: 'thinking' | 'listening'; patch: Partial<PrefrontalBody> } {
-    const clearNavPatch = shouldClearStaleNavSync
-      ? this.buildClearNavSyncPatch('drained-with-brain-queue')
-      : {};
     const thoughtPrompt = this.buildReactionPrompt(queuedBrainItems, true);
     return {
       status: 'thinking',
       patch: {
         pendingBrainQueue: [],
-        ...clearNavPatch,
+        isAmbientNarrationInFlight: false,
         activeExpectIntent: false,
         thoughtPrompt,
         pendingThinkPromptPayload: {
@@ -1523,44 +1683,14 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     if (!canDrain) {
       continuation = { status: this.isInactive() ? 'waiting' : 'listening', patch: {} };
     } else if (queuedBrainItems.length > 0) {
-      continuation = this.buildPostSpeechBrainQueuePatch(
-        queuedBrainItems,
-        Boolean(this.body?.pendingNavigationInference),
-      );
+      continuation = this.buildPostSpeechBrainQueuePatch(queuedBrainItems);
     } else {
-      continuation = this.buildPostSpeechNavOrRotationPatch(pendingRotation);
+      const rotationPatch = pendingRotation
+        ? this.buildApplyQuotaRotationPatch(pendingRotation)
+        : {};
+      continuation = { status: 'listening', patch: rotationPatch };
     }
     return continuation;
-  }
-
-  private buildPostSpeechNavOrRotationPatch(
-    pendingRotation: SessionMemoryRotationReadyResult | null | undefined,
-  ): { status: 'thinking' | 'listening'; patch: Partial<PrefrontalBody> } {
-    let result: { status: 'thinking' | 'listening'; patch: Partial<PrefrontalBody> };
-    if (this.body?.pendingNavigationInference) {
-      const turnCtx = this.buildCurrentTurnContext();
-      const prompt = `${turnCtx}\n##\n<directive>\n${POST_SPEECH_NAVIGATION_DIRECTIVE}\n</directive>`;
-      const clearNavPatch = this.buildClearNavSyncPatch('drained-after-speech');
-      result = {
-        status: 'thinking',
-        patch: {
-          ...clearNavPatch,
-          activeExpectIntent: false,
-          thoughtPrompt: prompt,
-          pendingThinkPromptPayload: {
-            prompt,
-            expectIntent: false,
-            timestamp: Date.now(),
-          },
-        },
-      };
-    } else if (pendingRotation) {
-      const rotationPatch = this.buildApplyQuotaRotationPatch(pendingRotation);
-      result = { status: 'listening', patch: rotationPatch };
-    } else {
-      result = { status: 'listening', patch: {} };
-    }
-    return result;
   }
 
   private buildBrainReactionDeliveryPatch(params: {
@@ -1568,11 +1698,9 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     appendOnly: boolean;
     isBusy: boolean;
     basePatch?: Partial<PrefrontalBody>;
-    nonSpeakingExtraPatch?: Partial<PrefrontalBody>;
     nonDirectSessionPatch?: Partial<PrefrontalBody>;
   }): Partial<PrefrontalBody> {
     const base = params.basePatch ?? {};
-    const nonSpeaking = params.nonSpeakingExtraPatch ?? {};
     const nonDirect = params.nonDirectSessionPatch ?? {};
     const existingQueue = this.body?.pendingBrainQueue ?? [];
     let patch: Partial<PrefrontalBody>;
@@ -1584,16 +1712,16 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       };
     } else if (params.isBusy) {
       const nextQueue = this.enqueueReaction(existingQueue, params.item);
-      patch = { ...base, ...nonDirect, ...nonSpeaking, pendingBrainQueue: nextQueue };
+      patch = { ...base, ...nonDirect, pendingBrainQueue: nextQueue };
     } else {
       const nextQueue = this.enqueueReaction(existingQueue, params.item);
       const thoughtPrompt = this.buildReactionPrompt(nextQueue, false);
       patch = {
         ...base,
         ...nonDirect,
-        ...nonSpeaking,
         pendingBrainQueue: [],
         status: 'thinking',
+        isAmbientNarrationInFlight: false,
         activeExpectIntent: false,
         thoughtPrompt,
         pendingThinkPromptPayload: {
@@ -1610,10 +1738,11 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     completed: BrainCompletedResult,
     summary: string,
     isPassivePerception: boolean,
-    isPageSummary: boolean,
     nextPendingCount: number,
   ): Partial<PrefrontalBody> {
-    const isReadAnalysis = isPassivePerception || Boolean(completed.isReadAnalysis);
+    const isPageSummary = completed.purpose === BRAIN_PAGE_LOAD_SUMMARY_PURPOSE;
+    const isVisualEvent = completed.purpose === BRAIN_VISUAL_EVENT_PURPOSE;
+    const isReadAnalysis = isPageSummary || isVisualEvent || Boolean(completed.isReadAnalysis);
     const pageTitle =
       typeof completed.result?.title === 'string'
         ? completed.result.title.trim()
@@ -1626,35 +1755,45 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       ...(pageTitle ? { pageTitle } : {}),
       timestamp: Date.now(),
     };
+    const pageFacts = summary.slice(0, 480);
     const nextSession = isReadAnalysis
       ? this.resolveUpdatedSession({
           activeContext: {
             ...(pageTitle ? { pageTitle } : {}),
-            pageFacts: summary.slice(0, 480),
+            pageFacts,
           },
         })
       : undefined;
+    const isPendingRes = Boolean(completed.result?.isPendingResolution);
+    const resultGoal =
+      typeof completed.result?.goal === 'string' ? completed.result.goal.trim() : '';
+    const activeAimDesc = this.body?.activeTaskAim?.description?.trim() ?? '';
+    const matchesCurrentAim = isPendingRes
+      ? resultGoal.length > 0 && resultGoal === activeAimDesc
+      : !resultGoal || resultGoal === activeAimDesc;
+    const goalStatus =
+      typeof completed.result?.goalStatus === 'string' ? completed.result.goalStatus : '';
+    const isTerminalGoalStatus = goalStatus === 'achieved' || goalStatus === 'blocked';
     const shouldCloseTaskAim = Boolean(
-      completed.result?.goalStatus === 'achieved' && this.body?.activeTaskAim,
+      isTerminalGoalStatus && this.body?.activeTaskAim && matchesCurrentAim,
     );
+    const hasHttpResultUrl =
+      typeof completed.result?.url === 'string' && /^https?:\/\//i.test(completed.result.url);
+    const didNavigate = Boolean(
+      completed.isNavigationAction || isPageSummary || (isVisualEvent && hasHttpResultUrl),
+    );
+    const shouldUpdatePageTitle = Boolean((isPassivePerception || isVisualEvent) && pageTitle);
+    const isBusy = this.isBusy() || Boolean(this.body?.isUserSpeaking);
     return this.buildBrainReactionDeliveryPatch({
       item,
       appendOnly: false,
-      isBusy: this.isBusy() || Boolean(this.body?.isUserSpeaking),
+      isBusy,
       basePatch: {
         ...(!isPassivePerception ? { brainPendingCount: nextPendingCount } : {}),
-        ...(isPassivePerception || completed.isNavigationAction ? { hasNavigated: true } : {}),
-        ...(isPassivePerception && pageTitle ? { activePageTitle: pageTitle } : {}),
+        ...(didNavigate ? { hasNavigated: true } : {}),
+        ...(shouldUpdatePageTitle ? { activePageTitle: pageTitle } : {}),
         ...(shouldCloseTaskAim ? { activeTaskAim: null } : {}),
       },
-      ...(isPageSummary
-        ? {
-            nonSpeakingExtraPatch: {
-              pendingNavigationInference: false,
-              pendingNavigationSyncReason: null,
-            },
-          }
-        : {}),
       ...(nextSession ? { nonDirectSessionPatch: { assistantSession: nextSession } } : {}),
     });
   }
@@ -1662,7 +1801,14 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
   private buildBrainCompletedPatch(completed: BrainCompletedResult): Partial<PrefrontalBody> {
     const isPageSummary = completed.purpose === BRAIN_PAGE_LOAD_SUMMARY_PURPOSE;
     const isVisualEvent = completed.purpose === BRAIN_VISUAL_EVENT_PURPOSE;
-    const isPassivePerception = isPageSummary || isVisualEvent;
+    const hasAssistedGoal = Boolean(
+      isVisualEvent &&
+        (completed.result?.origin === 'assisted' ||
+          (typeof completed.result?.goal === 'string' &&
+            completed.result.goal.trim().length > 0 &&
+            completed.result?.origin !== 'user')),
+    );
+    const isPassivePerception = isPageSummary || (isVisualEvent && !hasAssistedGoal);
     const isSkipped = Boolean(completed.result?.skipped);
     const currentPendingCount = this.body?.brainPendingCount ?? 0;
     const nextPendingCount = isPassivePerception
@@ -1679,37 +1825,29 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     let patch: Partial<PrefrontalBody> = isPassivePerception
       ? {}
       : { brainPendingCount: nextPendingCount };
-    if (isPageSummary) {
-      patch = {
-        ...patch,
-        pendingNavigationInference: false,
-        pendingNavigationSyncReason: null,
-      };
-    }
 
     if (shouldReactActive) {
       patch = this.buildCompletedReactionPatch(
         completed,
         summary,
         isPassivePerception,
-        isPageSummary,
         nextPendingCount,
       );
     } else if (shouldReactSkippedAction) {
       const skippedSummary =
         summary || 'Action was skipped; check active context and respond naturally to the user.';
+      const now = Date.now();
+      const isBusy = this.isBusy() || Boolean(this.body?.isUserSpeaking);
       patch = this.buildBrainReactionDeliveryPatch({
         item: {
           kind: 'tool_result',
           content: `[TOOL_EXECUTION_RESULT]:\n${skippedSummary}`,
-          timestamp: Date.now(),
+          timestamp: now,
         },
         appendOnly: false,
-        isBusy: this.isBusy() || Boolean(this.body?.isUserSpeaking),
+        isBusy,
         basePatch: {
           brainPendingCount: nextPendingCount,
-          pendingNavigationInference: false,
-          pendingNavigationSyncReason: null,
         },
       });
     }
@@ -1725,9 +1863,20 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     const isSilent = Boolean(
       this.body?.isUserSpeaking || failed.purpose === BRAIN_PAGE_LOAD_SUMMARY_PURPOSE,
     );
+    const activeAimDesc = this.body?.activeTaskAim?.description?.trim() ?? '';
+    const failedAim = failed.aim?.trim() ?? '';
+    const shouldCloseTaskAim = Boolean(
+      this.body?.activeTaskAim && (!failedAim || failedAim === activeAimDesc),
+    );
+    const basePatch: Partial<PrefrontalBody> = {
+      brainPendingCount: nextPendingCount,
+      ...(shouldCloseTaskAim ? { activeTaskAim: null } : {}),
+    };
+    const now = Date.now();
+    const isBusy = this.isBusy();
     const patch = isSilent
       ? {
-          brainPendingCount: nextPendingCount,
+          ...basePatch,
           pendingAppendPayload: { content: errorContent, role: 'user' as const },
         }
       : this.buildBrainReactionDeliveryPatch({
@@ -1735,11 +1884,11 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
             kind: 'tool_result',
             source: 'error',
             content: errorContent,
-            timestamp: Date.now(),
+            timestamp: now,
           },
           appendOnly: false,
-          isBusy: this.isBusy(),
-          basePatch: { brainPendingCount: nextPendingCount },
+          isBusy,
+          basePatch,
         });
     return patch;
   }
@@ -1753,8 +1902,6 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     if (isInactive) {
       patch = {
         navigationSession: params.session,
-        pendingNavigationInference: false,
-        pendingNavigationSyncReason: null,
       };
     } else {
       const nextPageTitle =
@@ -1765,8 +1912,6 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
         navigationSession: params.session,
         hasNavigated: true,
         activePageTitle: nextPageTitle,
-        pendingNavigationInference: false,
-        pendingNavigationSyncReason: null,
       };
     }
     return patch;
@@ -1783,7 +1928,11 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       ...(openQuestion ? { openQuestion } : {}),
     };
     const goal = this.body?.assistantSession?.goal?.trim();
-    const hasReqs = Boolean(this.body?.requirements && Object.keys(this.body.requirements).length > 0);
+    const reqs = this.body?.requirements;
+    const reqKeysCount = reqs ? Object.keys(reqs).length : 0;
+    const hasReqs = reqKeysCount > 0;
+    const hasActiveContext = Object.keys(activeContext).length > 0;
+    const now = Date.now();
     return {
       pendingQuotaRotationOverflow: Boolean(payload.overflow),
       pendingSessionMemoryCommand: {
@@ -1794,10 +1943,10 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
           language: this.body?.listenLanguage ?? DEFAULT_PREFRONTAL_LANGUAGE,
           ...(goal ? { goal } : {}),
           ...(hasReqs ? { requirements: this.body?.requirements } : {}),
-          ...(Object.keys(activeContext).length > 0 ? { activeContext } : {}),
+          ...(hasActiveContext ? { activeContext } : {}),
           ...(this.body?.sessionSummary ? { priorSummary: this.body.sessionSummary } : {}),
           dialogs: this.getSessionDialogs(),
-          timestamp: Date.now(),
+          timestamp: now,
         },
       },
     };
@@ -2091,10 +2240,14 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
 
   private resolveReactionVariant(
     hasToolError: boolean,
+    hasActionPending: boolean,
     hasVisualEvent: boolean,
     hasPageSummary: boolean,
   ): keyof typeof PREFRONTAL_REACTION_DIRECTIVES {
     let variant: keyof typeof PREFRONTAL_REACTION_DIRECTIVES = 'tool';
+    if (hasActionPending) {
+      variant = 'action_pending';
+    }
     if (hasPageSummary) {
       variant = 'page_load';
     }
@@ -2114,21 +2267,28 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     const blocks = this.formatQueuedContent(items);
     const hasVisualEvent = items.some((entry) => entry.kind === 'visual_event');
     const hasPageSummary = items.some((entry) => entry.kind === 'page_loaded_summary');
+    const hasActionPending = items.some((entry) => entry.source === 'action_pending');
     const hasToolError = items.some(
       (entry) => entry.source === 'error' || entry.content.startsWith('[TOOL_EXECUTION_ERROR]'),
     );
-    const variant = this.resolveReactionVariant(hasToolError, hasVisualEvent, hasPageSummary);
+    const variant = this.resolveReactionVariant(
+      hasToolError,
+      hasActionPending,
+      hasVisualEvent,
+      hasPageSummary,
+    );
     const baseDirective = PREFRONTAL_REACTION_DIRECTIVES[variant];
     const continuationPrefix = isPostSpeechContinuation
       ? 'Connect smoothly from what you just said without repeating it. '
       : '';
     const directive =
-      variant === 'error'
+      variant === 'error' || variant === 'action_pending'
         ? baseDirective
         : `${continuationPrefix}${baseDirective} ${PREFRONTAL_REACTION_GROUND_RULE}`;
     const latestPageTitle = [...items].reverse().find((entry) => Boolean(entry.pageTitle))?.pageTitle;
+    const hasNavigated = Boolean(this.body?.hasNavigated);
     const ctx = this.formatTurnContext(
-      Boolean(this.body?.hasNavigated),
+      hasNavigated,
       this.body?.requirements,
       latestPageTitle ?? this.body?.activePageTitle,
       this.body?.userName,
@@ -2194,12 +2354,15 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
         this.body?.isExploring
           ? PREFRONTAL_TURN_RESPONSE_JSON_SCHEMA
           : PREFRONTAL_SETUP_RESPONSE_JSON_SCHEMA,
-      resolveContextualSystemInstruction: () =>
-        this.resolveSystemInstruction(
+      resolveContextualSystemInstruction: () => {
+        const isExploring = Boolean(this.body?.isExploring);
+        const hasIntroduced = Boolean(this.body?.hasIntroduced);
+        return this.resolveSystemInstruction(
           this.body?.listenLanguage,
-          Boolean(this.body?.isExploring),
-          Boolean(this.body?.hasIntroduced),
-        ),
+          isExploring,
+          hasIntroduced,
+        );
+      },
     });
     return transform;
   }
@@ -2285,10 +2448,12 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
       const constraint = this.body?.isExploring
         ? PREFRONTAL_TURN_RESPONSE_JSON_SCHEMA
         : PREFRONTAL_SETUP_RESPONSE_JSON_SCHEMA;
+      const isExploring = Boolean(this.body?.isExploring);
+      const hasIntroduced = Boolean(this.body?.hasIntroduced);
       const systemInstruction = this.resolveSystemInstruction(
         this.body?.listenLanguage,
-        Boolean(this.body?.isExploring),
-        Boolean(this.body?.hasIntroduced),
+        isExploring,
+        hasIntroduced,
       );
       this.pulse(LlmSignalType.STREAM, {
         stream,
@@ -2312,10 +2477,12 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
 
   @onDispositionPresent<{ stream: unknown; token: string }>('pendingLlmStream')
   private onUserStreamPresent(envelope: { stream: unknown; token: string }): void {
+    const isExploring = Boolean(this.body?.isExploring);
+    const hasIntroduced = Boolean(this.body?.hasIntroduced);
     const systemInstruction = this.resolveSystemInstruction(
       this.body?.listenLanguage,
-      Boolean(this.body?.isExploring),
-      Boolean(this.body?.hasIntroduced),
+      isExploring,
+      hasIntroduced,
     );
     const constraint = this.body?.isExploring
       ? PREFRONTAL_TURN_RESPONSE_JSON_SCHEMA
@@ -2364,11 +2531,6 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
   @onDispositionPresent<BrainTurnPayload>('pendingBrainTurnPayload')
   private onBrainTurnRequested(payload: BrainTurnPayload): void {
     this.pulse(SignalType.BRAIN_TURN, payload);
-  }
-
-  @onDispositionPresent<unknown>('pendingBrainSetSyncPayload')
-  private onBrainSetSyncRequested(payload: unknown): void {
-    this.pulse(SignalType.BRAIN_SET_SYNC, payload);
   }
 
   @onDispositionPresent<PrefrontalPipModeResult>('pendingPipModePayload')

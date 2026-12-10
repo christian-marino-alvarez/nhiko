@@ -4,6 +4,7 @@ import {
   type Signal,
   onDispositionChanged,
   onDispositionEqual,
+  onDispositionPresent,
 } from '@christian-marino-alvarez/uca-core';
 import {
   DEFAULT_LANG,
@@ -33,6 +34,7 @@ import type {
   VoiceSetupCompletedPayload,
   VoiceSetupPayload,
   VoiceSpeakPayload,
+  VoiceSpeakingPayload,
   VoiceSpokenPayload,
   VoiceStoppedPayload,
   VoiceStreamPayload,
@@ -156,25 +158,6 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
     ];
   }
 
-  private get activeDriver(): VoiceDriver {
-    return this.body?.driver ?? DEFAULT_VOICE_DRIVER;
-  }
-
-  private get usesPiper(): boolean {
-    return this.activeDriver === VoiceDriver.PIPER;
-  }
-
-  private webSpeechConfig(payload: VoiceSetupPayload = {}) {
-    return {
-      preferredVoice: payload.preferredVoice,
-      lang: payload.lang ?? this.body?.lang ?? DEFAULT_LANG,
-      rate: payload.rate ?? this.body?.rate ?? DEFAULT_RATE,
-      pitch: payload.pitch ?? this.body?.pitch ?? DEFAULT_PITCH,
-      volume: payload.volume ?? this.body?.volume ?? DEFAULT_VOLUME,
-      localOnly: true,
-    };
-  }
-
   // --------------------------------------------------
   // Comandos desde Assistant (1 Handler = 1 Pulso hacia el driver activo)
   // --------------------------------------------------
@@ -265,7 +248,9 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
       durationMs: payload?.durationMs ?? 0,
       timestamp: payload?.timestamp ?? Date.now(),
     };
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       speaking: false,
       paused: false,
       lastSpoken: response,
@@ -275,7 +260,9 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
   public handleDriverStopped(signal: Signal): void {
     const payload = this.extractPayload<any>(signal.value) ?? {};
     const response: VoiceStoppedPayload = { timestamp: payload.timestamp ?? Date.now() };
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       speaking: false,
       paused: false,
       lastStopped: response,
@@ -308,7 +295,9 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
 
   public handleDriverError(signal: Signal): void {
     const payload = this.extractPayload<VoiceErrorPayload>(signal.value);
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       speaking: false,
       paused: false,
       lastDriverError: {
@@ -349,7 +338,9 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
   public handlePiperSuitability(signal: Signal): void {
     const piperPayload = this.extractPayload<any>(signal.value) ?? {};
     if (!piperPayload.supported) {
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         driver: VoiceDriver.WEB_SPEECH,
         lastDriverError: {
           error: piperPayload.recommendation ?? 'Piper no soportado',
@@ -360,6 +351,80 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
     } else {
       this.emitPiperSuitabilitySuccess(piperPayload);
     }
+  }
+
+  public handlePiperSpeaking(_signal: Signal): void {
+    const cleared = this.buildClearedPendingSlotsPatch();
+    this.updateDisposition({
+      ...cleared,
+      speaking: true,
+      paused: false,
+      pendingSpeakingPayload: { timestamp: Date.now() },
+    });
+  }
+
+  public handlePiperSpoken(signal: Signal): void {
+    const piperPayload = this.extractPayload<any>(signal.value) ?? {};
+    const response: VoiceSpokenPayload = {
+      text: piperPayload.text ?? '',
+      voice: PIPER_VOICE_LABEL,
+      lang: piperPayload.lang ?? this.body?.lang ?? DEFAULT_LANG,
+      durationMs: piperPayload.durationMs ?? 0,
+      timestamp: piperPayload.timestamp ?? Date.now(),
+    };
+    const cleared = this.buildClearedPendingSlotsPatch();
+    this.updateDisposition({
+      ...cleared,
+      speaking: false,
+      paused: false,
+      lastSpoken: response,
+    });
+  }
+
+  /** Fallo de Piper: conmuta al respaldo Web Speech (sin pulso; lo emiten los reactores de disposición). */
+  public handlePiperError(signal: Signal): void {
+    const piperPayload = this.extractPayload<any>(signal.value) ?? {};
+    const cleared = this.buildClearedPendingSlotsPatch();
+    this.updateDisposition({
+      ...cleared,
+      speaking: false,
+      paused: false,
+      driver: VoiceDriver.WEB_SPEECH,
+      lastDriverError: {
+        error: piperPayload.error ?? 'Error desconocido en Piper',
+        code: piperPayload.operation ?? 'piper.error',
+        timestamp: Date.now(),
+      },
+    });
+  }
+
+  // --------------------------------------------------
+  // Helpers privados
+  // --------------------------------------------------
+
+  private get activeDriver(): VoiceDriver {
+    return this.body?.driver ?? DEFAULT_VOICE_DRIVER;
+  }
+
+  private get usesPiper(): boolean {
+    return this.activeDriver === VoiceDriver.PIPER;
+  }
+
+  private buildClearedPendingSlotsPatch(): Partial<VoiceBody> {
+    return {
+      pendingSpeakingPayload: null,
+    };
+  }
+
+  private webSpeechConfig(payload: VoiceSetupPayload = {}) {
+    return {
+      preferredVoice: payload.preferredVoice,
+      lang: payload.lang ?? this.body?.lang ?? DEFAULT_LANG,
+      rate: payload.rate ?? this.body?.rate ?? DEFAULT_RATE,
+      pitch: payload.pitch ?? this.body?.pitch ?? DEFAULT_PITCH,
+      volume: payload.volume ?? this.body?.volume ?? DEFAULT_VOLUME,
+      localOnly: true,
+    };
   }
 
   private emitPiperSuitabilitySuccess(piperPayload: any): void {
@@ -378,55 +443,14 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
     this.pulse(SignalType.SUITABILITY, response);
   }
 
-  public handlePiperSpeaking(_signal: Signal): void {
-    this.updateDisposition({
-      speaking: true,
-      paused: false,
-      speakingEventId: (this.body?.speakingEventId ?? 0) + 1,
-    });
-  }
-
-  @onDispositionChanged<number>('speakingEventId')
-  private onSpeakingStarted(eventId?: number): void {
-    if (eventId) {
-      this.pulse(SignalType.SPEAKING, { timestamp: Date.now() });
-    }
-  }
-
-  public handlePiperSpoken(signal: Signal): void {
-    const piperPayload = this.extractPayload<any>(signal.value) ?? {};
-    const response: VoiceSpokenPayload = {
-      text: piperPayload.text ?? '',
-      voice: PIPER_VOICE_LABEL,
-      lang: piperPayload.lang ?? this.body?.lang ?? DEFAULT_LANG,
-      durationMs: piperPayload.durationMs ?? 0,
-      timestamp: piperPayload.timestamp ?? Date.now(),
-    };
-    this.updateDisposition({
-      speaking: false,
-      paused: false,
-      lastSpoken: response,
-    });
-  }
-
-  /** Fallo de Piper: conmuta al respaldo Web Speech (sin pulso; lo emiten los reactores de disposición). */
-  public handlePiperError(signal: Signal): void {
-    const piperPayload = this.extractPayload<any>(signal.value) ?? {};
-    this.updateDisposition({
-      speaking: false,
-      paused: false,
-      driver: VoiceDriver.WEB_SPEECH,
-      lastDriverError: {
-        error: piperPayload.error ?? 'Error desconocido en Piper',
-        code: piperPayload.operation ?? 'piper.error',
-        timestamp: Date.now(),
-      },
-    });
-  }
-
   // --------------------------------------------------
   // Reactores de disposición (1 Pulso cada uno)
   // --------------------------------------------------
+
+  @onDispositionPresent<VoiceSpeakingPayload>('pendingSpeakingPayload')
+  private onSpeakingStarted(payload: VoiceSpeakingPayload): void {
+    this.pulse(SignalType.SPEAKING, payload);
+  }
 
   /** Emite voice.spoken tras restablecer speaking: false para habilitar el siguiente voice.speaking. */
   @onDispositionChanged<VoiceSpokenPayload | undefined>('lastSpoken')
@@ -447,7 +471,8 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
   /** Al activarse el respaldo se configura Web Speech, que responderá con voice.setup-completed. */
   @onDispositionEqual('driver', VoiceDriver.WEB_SPEECH)
   private onFallbackToWebSpeech(): void {
-    this.pulse(WebSpeechSignalType.SETUP, this.webSpeechConfig());
+    const config = this.webSpeechConfig();
+    this.pulse(WebSpeechSignalType.SETUP, config);
   }
 
   /** Notifica a Assistant el fallo del driver para que no quede esperando voice.spoken. */

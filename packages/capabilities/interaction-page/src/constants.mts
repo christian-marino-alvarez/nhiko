@@ -10,10 +10,21 @@ export const INTERACTION_PAGE_CLICK_SNAP_RADIUS_PX = 36;
 export const INTERACTION_PAGE_DRAG_DEFAULT_STEPS = 6;
 export const INTERACTION_PAGE_ASSISTED_ACTION_TTL_MS = 1500;
 export const INTERACTION_PAGE_SCROLL_DEBOUNCE_MS = 250;
+export const INTERACTION_PAGE_USER_SCROLL_DEBOUNCE_MS = 500;
+export const INTERACTION_PAGE_USER_SCROLL_MIN_INTERVAL_MS = 800;
+export const INTERACTION_PAGE_USER_SCROLL_MIN_DELTA_PX = 80;
 export const INTERACTION_PAGE_DRAG_THROTTLE_MS = 400;
 export const INTERACTION_PAGE_FOCUS_THROTTLE_MS = 200;
+export const INTERACTION_PAGE_USER_FOCUS_THROTTLE_MS = 2000;
+export const INTERACTION_PAGE_USER_FOCUS_DEDUPE_MS = 10_000;
+export const INTERACTION_PAGE_USER_FOCUS_BAND_PX = 400;
 export const INTERACTION_PAGE_SHARD_SCRIPT_PATH = 'app/shards/page-events.js';
 export const INTERACTION_PAGE_RUNTIME_EVENT_CHANNEL = 'nhiko.interaction.page.event';
+export const INTERACTION_PAGE_OUTLINE_MAX_SECTIONS = 16;
+export const INTERACTION_PAGE_OUTLINE_MAX_HEADING_CHARS = 80;
+export const INTERACTION_PAGE_OUTLINE_MIN_DOC_Y_GAP = 40;
+export const INTERACTION_PAGE_OUTLINE_SELECTOR =
+  'h1,h2,h3,header,nav,main,aside,section,article,form,footer,[role="main"],[role="navigation"],[role="search"],[role="dialog"]';
 
 export const SignalType = {
   CLICK_AT: 'interaction.page.click-at',
@@ -62,7 +73,7 @@ export const INTERACTION_PAGE_EVENT_ORIGINS = ['assisted', 'user'] as const;
 
 export const INTERACTION_PAGE_GROUP_KINDS = ['list', 'form'] as const;
 
-export const INTERACTION_PAGE_SCROLL_DIRECTIONS = ['up', 'down', 'top', 'bottom'] as const;
+export const INTERACTION_PAGE_SCROLL_DIRECTIONS = ['up', 'down', 'top', 'bottom', 'to'] as const;
 export const INTERACTION_PAGE_SCROLL_BEHAVIORS = ['smooth', 'instant', 'auto'] as const;
 
 export const InteractionPageTool = {

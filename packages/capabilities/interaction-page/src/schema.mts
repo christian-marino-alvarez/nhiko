@@ -89,7 +89,14 @@ export const scrollPayloadSchema = z.object({
     .enum(INTERACTION_PAGE_SCROLL_DIRECTIONS)
     .optional()
     .default('down')
-    .describe('Scroll direction: down, up, top, or bottom.'),
+    .describe('Scroll direction: down, up, top, bottom, or to (jumps directly to targetY).'),
+  targetY: z
+    .number()
+    .int()
+    .min(0)
+    .max(500000)
+    .optional()
+    .describe('Target vertical document offset in pixels when direction is "to".'),
   amount: z
     .number()
     .int()
@@ -209,6 +216,18 @@ export const pageEventViewportSchema = z.object({
   scrollY: z.number(),
 });
 
+export const pageOutlineSectionSchema = z.object({
+  heading: z.string(),
+  docY: z.number().int().nonnegative(),
+  yPct: z.number().int().min(0).max(100),
+});
+
+export const pageOutlineSchema = z.object({
+  scrollHeight: z.number().int().nonnegative(),
+  viewportHeight: z.number().int().nonnegative(),
+  sections: z.array(pageOutlineSectionSchema),
+});
+
 export const pageEventSchema = z.object({
   eventId: z.string(),
   eventType: pageEventTypeSchema,
@@ -220,6 +239,7 @@ export const pageEventSchema = z.object({
   viewport: pageEventViewportSchema,
   target: pageEventTargetSchema,
   detail: z.record(z.string(), z.unknown()).optional(),
+  outline: pageOutlineSchema.optional(),
   timestamp: z.number(),
 });
 

@@ -38,9 +38,10 @@
 - `selectedDeviceId`: `z.string().optional()`
 - `isMounted`: `z.boolean().optional()`
 - `lastError`: `z.string().optional()`
+- `pendingRendered`, `pendingUpdated`, `pendingRemoved`, `pendingChange`: slots semánticos nullable de salida (con `timestamp?: number` en `renderedResultSchema`, `updatedResultSchema`, `removedResultSchema`, `changePayloadSchema`).
 
 ## Mandatory Invariants
-- **1 Handler = 1 Pulse**: Cada método handler emite estrictamente a lo sumo una señal `pulse` o actualiza su disposición.
+- **1 Handler = 1 Pulse y Causalidad Reactiva (`NO_MIX_UPDATE_AND_PULSE`)**: Cada método handler actualiza `disposition.aim.body` limpiando los slots `pending*` hermanos vía `buildClearedOutputSlotsPatch()` con `timestamp` único (`WeakMap`), y todas las emisiones salen por `@onDispositionPresent` al final de la clase (`cero *EventId`, `cero as any`).
 - **Single Return**: Cada función contiene a lo sumo una sentencia `return`.
 - **Material Design 3**: Encapsula el contenedor tonal `#FAF8F5`, selector sin bordes nativos bruscos, icono vectorial SVG de micrófono y flecha chevron, borde hover/focus `#C89B5E`, liberando a los orquestadores de manipulación directa del DOM.
 

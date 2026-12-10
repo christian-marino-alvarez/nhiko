@@ -1,6 +1,7 @@
 import {
   Capability,
   onDispositionChanged,
+  onDispositionPresent,
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
@@ -14,7 +15,6 @@ import {
   SignalType,
   DataType,
   PROMPT_API_BRIDGE_EVENTS,
-  DEFAULT_PROMPT_API_BODY,
 } from '../constants.mjs';
 import {
   promptApiCheckAvailabilityPayloadSchema,
@@ -49,10 +49,10 @@ import type {
 } from '../types.mjs';
 
 /**
- * Prompt API UCA para Engine (Service Worker).
- * Como UCA, cataloga Communication y orquesta peticiones y respuestas con Offscreen
- * íntegramente a través de disposition (`updateDisposition` + `@onDispositionChanged`
- * + `@onStorageChanged`), respetando Cero Variables de Clase y 1 Handler = 1 Pulso.
+ * Prompt API Capability for Engine (Service Worker).
+ * Routes requests and responses with Offscreen exclusively through disposition
+ * (`updateDisposition` + `@onDispositionPresent`/`@onDispositionChanged` + `@onStorageChanged`),
+ * enforcing zero instance fields and `1 Handler = 1 Pulso`.
  */
 export class EnginePromptApi extends Capability<PromptApiBody> {
   static readonly __ID__: string = __ID__;
@@ -80,62 +80,62 @@ export class EnginePromptApi extends Capability<PromptApiBody> {
         signal: SignalType.CHECK_AVAILABILITY,
         type: DataType.CHECK_AVAILABILITY_PAYLOAD,
         schema: promptApiCheckAvailabilityPayloadSchema,
-        description: 'Verificar disponibilidad de Prompt API vía Offscreen',
+        description: 'Check Prompt API availability via Offscreen',
         handler: EnginePromptApi.prototype.handleCheckAvailability,
       },
       {
         signal: SignalType.DOWNLOAD,
         type: DataType.DOWNLOAD_PAYLOAD,
         schema: promptApiDownloadPayloadSchema,
-        description: 'Solicitar descarga/warmup del modelo a Offscreen',
+        description: 'Request model download/warmup from Offscreen',
         handler: EnginePromptApi.prototype.handleDownload,
       },
       {
         signal: SignalType.CREATE_SESSION,
         type: DataType.CREATE_SESSION_PAYLOAD,
         schema: promptApiCreateSessionPayloadSchema,
-        description: 'Despachar creación explícita de sesión de LanguageModel a Offscreen',
+        description: 'Dispatch explicit LanguageModel session creation to Offscreen',
         handler: EnginePromptApi.prototype.handleCreateSession,
       },
       {
         signal: SignalType.INFER,
         type: DataType.INFER_PAYLOAD,
         schema: promptApiInferPayloadSchema,
-        description: 'Despachar inferencia puntual a Offscreen',
+        description: 'Dispatch one-shot inference to Offscreen',
         handler: EnginePromptApi.prototype.handleInfer,
       },
       {
         signal: SignalType.STREAM,
         type: DataType.STREAM_PAYLOAD,
         schema: promptApiStreamPayloadSchema,
-        description: 'Despachar inferencia con streaming a Offscreen',
+        description: 'Dispatch streaming inference to Offscreen',
         handler: EnginePromptApi.prototype.handleStream,
       },
       {
         signal: SignalType.APPEND,
         type: DataType.APPEND_PAYLOAD,
         schema: promptApiAppendPayloadSchema,
-        description: 'Añadir delta o contexto a la sesión de LanguageModel vía Offscreen',
+        description: 'Append context delta to LanguageModel session via Offscreen',
         handler: EnginePromptApi.prototype.handleAppend,
       },
       {
         signal: SignalType.ABORT,
         type: DataType.ABORT_PAYLOAD,
         schema: promptApiAbortPayloadSchema,
-        description: 'Abortar inferencia en curso',
+        description: 'Abort active inference',
         handler: EnginePromptApi.prototype.handleAbort,
       },
       {
         signal: SignalType.DESTROY,
         type: DataType.DESTROY_PAYLOAD,
         schema: promptApiDestroyPayloadSchema,
-        description: 'Destruir sesión en Offscreen',
+        description: 'Destroy active session in Offscreen',
         handler: EnginePromptApi.prototype.handleDestroy,
       },
       {
         signal: CommunicationSignalType.CHANGED,
         type: CommunicationDataType.CHANGED_PAYLOAD,
-        description: 'Reaccionar a resultados de Prompt API sincronizados desde Offscreen vía Session Storage',
+        description: 'React to Prompt API results synced from Offscreen via Session Storage',
         handler: EnginePromptApi.prototype.handleCommunicationChanged,
       },
     ],
@@ -144,147 +144,54 @@ export class EnginePromptApi extends Capability<PromptApiBody> {
         signal: SignalType.AVAILABILITY,
         type: DataType.AVAILABILITY_RESULT,
         schema: promptApiAvailabilityResultSchema,
-        description: 'Resultado de disponibilidad reportado por Offscreen',
+        description: 'Availability result reported by Offscreen',
       },
       {
         signal: SignalType.PROGRESS,
         type: DataType.PROGRESS_RESULT,
         schema: promptApiProgressResultSchema,
-        description: 'Progreso de descarga reportado por Offscreen',
+        description: 'Download progress reported by Offscreen',
       },
       {
         signal: SignalType.SESSION_CREATED,
         type: DataType.SESSION_CREATED_RESULT,
         schema: promptApiSessionCreatedResultSchema,
-        description: 'Confirmación de sesión creada en Offscreen',
+        description: 'Session creation confirmation from Offscreen',
       },
       {
         signal: SignalType.INFERRED,
         type: DataType.INFERRED_RESULT,
         schema: promptApiInferredResultSchema,
-        description: 'Texto inferido completado desde Offscreen',
+        description: 'Completed inferred text from Offscreen',
       },
       {
         signal: SignalType.STREAMED,
         type: DataType.STREAMED_RESULT,
         schema: promptApiStreamedResultSchema,
-        description: 'ReadableStream emitido desde Offscreen',
+        description: 'ReadableStream emitted from Offscreen',
       },
       {
         signal: SignalType.QUOTA,
         type: DataType.QUOTA_RESULT,
         schema: promptApiQuotaResultSchema,
-        description: 'Estado de cuota de contexto de LanguageModel reportado por Offscreen',
+        description: 'LanguageModel context quota status reported by Offscreen',
       },
       {
         signal: SignalType.ERROR,
         type: DataType.ERROR_RESULT,
         schema: promptApiErrorResultSchema,
-        description: 'Error reportado por Prompt API',
+        description: 'Error reported by Prompt API',
       },
       {
         signal: CommunicationSignalType.SET,
         type: CommunicationDataType.SET_PAYLOAD,
-        description: 'Persistir peticiones en Session Storage',
+        description: 'Persist requests in Session Storage',
       },
     ],
   };
 
-  constructor(id: string = EnginePromptApi.__ID__) {
+  public constructor(id: string = EnginePromptApi.__ID__) {
     super(id);
-  }
-
-  // --- Recepción Reactiva desde Session Storage (Communication UCA) ---
-
-  private handleCommunicationChanged(signal: Signal): void {
-    this.handleStorageAvailability(signal as any);
-    this.handleStorageProgress(signal as any);
-    this.handleStorageSessionCreated(signal as any);
-    this.handleStorageInferred(signal as any);
-    this.handleStorageStreamed(signal as any);
-    this.handleStorageQuota(signal as any);
-    this.handleStorageError(signal as any);
-  }
-
-  @onStorageChanged<PromptApiAvailabilityResult>(SignalType.AVAILABILITY)
-  private handleStorageAvailability(signal: Signal<PromptApiAvailabilityResult>): void {
-    if (signal.value) {
-      this.updateDisposition({
-        availability: signal.value.availability,
-        lastAvailabilityResult: signal.value,
-        availabilityEventId: (this.body?.availabilityEventId ?? 0) + 1,
-      });
-    }
-  }
-
-  @onStorageChanged<PromptApiProgressResult>(SignalType.PROGRESS)
-  private handleStorageProgress(signal: Signal<PromptApiProgressResult>): void {
-    if (signal.value) {
-      this.updateDisposition({
-        downloadProgress: signal.value.percentage,
-        lastProgressResult: signal.value,
-        progressEventId: (this.body?.progressEventId ?? 0) + 1,
-      });
-    }
-  }
-
-  @onStorageChanged<PromptApiSessionCreatedResult>(SignalType.SESSION_CREATED)
-  private handleStorageSessionCreated(signal: Signal<PromptApiSessionCreatedResult>): void {
-    if (signal.value) {
-      this.updateDisposition({
-        lastSessionCreatedResult: signal.value,
-        sessionCreatedEventId: (this.body?.sessionCreatedEventId ?? 0) + 1,
-      });
-    }
-  }
-
-  @onStorageChanged<PromptApiInferredResult>(SignalType.INFERRED)
-  private handleStorageInferred(signal: Signal<PromptApiInferredResult>): void {
-    if (signal.value) {
-      this.updateDisposition({
-        lastInferredResult: signal.value,
-        inferredEventId: (this.body?.inferredEventId ?? 0) + 1,
-      });
-    }
-  }
-
-  @onStorageChanged<PromptApiStreamedResult>(SignalType.STREAMED)
-  private handleStorageStreamed(signal: Signal<PromptApiStreamedResult>): void {
-    if (signal.value) {
-      this.updateDisposition({
-        pendingStreamedResult: signal.value,
-        streamedEventId: (this.body?.streamedEventId ?? 0) + 1,
-      });
-    }
-  }
-
-  @onStorageChanged<PromptApiQuotaResult>(SignalType.QUOTA)
-  private handleStorageQuota(signal: Signal<PromptApiQuotaResult>): void {
-    if (signal.value) {
-      this.updateDisposition({
-        lastQuotaResult: signal.value,
-        quotaEventId: (this.body?.quotaEventId ?? 0) + 1,
-      });
-    }
-  }
-
-  @onStorageChanged<PromptApiErrorResult>(SignalType.ERROR)
-  private handleStorageError(signal: Signal<PromptApiErrorResult>): void {
-    if (signal.value) {
-      this.updateDisposition({
-        lastError: signal.value,
-        errorEventId: (this.body?.errorEventId ?? 0) + 1,
-      });
-    }
-  }
-
-  // --- Handlers de entrada (1 Handler = mutación única de disposition; 0 pulsos directos) ---
-
-  private dispatchBridgeRequest(event: string, value: unknown): void {
-    this.updateDisposition({
-      pendingBridgeRequest: { event, value },
-      bridgeRequestId: (this.body?.bridgeRequestId ?? 0) + 1,
-    });
   }
 
   private handleCheckAvailability(_signal: Signal): void {
@@ -331,7 +238,139 @@ export class EnginePromptApi extends Capability<PromptApiBody> {
     });
   }
 
-  // --- Encadenamiento Causal Reactivo (1 Decorador = 1 Pulso) ---
+  private handleCommunicationChanged(signal: Signal): void {
+    this.handleStorageAvailability(signal as any);
+    this.handleStorageProgress(signal as any);
+    this.handleStorageSessionCreated(signal as any);
+    this.handleStorageInferred(signal as any);
+    this.handleStorageStreamed(signal as any);
+    this.handleStorageQuota(signal as any);
+    this.handleStorageError(signal as any);
+  }
+
+  private buildClearedOutputSlotsPatch(): Partial<PromptApiBody> {
+    return {
+      pendingAvailabilityResult: null,
+      pendingProgressResult: null,
+      pendingSessionCreatedResult: null,
+      pendingInferredResult: null,
+      pendingQuotaResult: null,
+      pendingStreamedResult: null,
+      pendingErrorResult: null,
+      pendingBridgeRequest: null,
+    };
+  }
+
+  private dispatchBridgeRequest(event: string, value: unknown): void {
+    const cleared = this.buildClearedOutputSlotsPatch();
+    this.updateDisposition({
+      ...cleared,
+      pendingBridgeRequest: { event, value },
+      bridgeRequestId: (this.body?.bridgeRequestId ?? 0) + 1,
+    });
+  }
+
+  @onStorageChanged<PromptApiAvailabilityResult>(SignalType.AVAILABILITY)
+  private handleStorageAvailability(signal: Signal<PromptApiAvailabilityResult>): void {
+    if (signal.value) {
+      const cleared = this.buildClearedOutputSlotsPatch();
+      this.updateDisposition({
+        ...cleared,
+        availability: signal.value.availability,
+        pendingAvailabilityResult: {
+          ...signal.value,
+          timestamp: signal.value.timestamp ?? Date.now(),
+        },
+      });
+    }
+  }
+
+  @onStorageChanged<PromptApiProgressResult>(SignalType.PROGRESS)
+  private handleStorageProgress(signal: Signal<PromptApiProgressResult>): void {
+    if (signal.value) {
+      const cleared = this.buildClearedOutputSlotsPatch();
+      this.updateDisposition({
+        ...cleared,
+        downloadProgress: signal.value.percentage,
+        pendingProgressResult: {
+          ...signal.value,
+          timestamp: signal.value.timestamp ?? Date.now(),
+        },
+      });
+    }
+  }
+
+  @onStorageChanged<PromptApiSessionCreatedResult>(SignalType.SESSION_CREATED)
+  private handleStorageSessionCreated(signal: Signal<PromptApiSessionCreatedResult>): void {
+    if (signal.value) {
+      const cleared = this.buildClearedOutputSlotsPatch();
+      this.updateDisposition({
+        ...cleared,
+        pendingSessionCreatedResult: {
+          ...signal.value,
+          timestamp: signal.value.timestamp ?? Date.now(),
+        },
+      });
+    }
+  }
+
+  @onStorageChanged<PromptApiInferredResult>(SignalType.INFERRED)
+  private handleStorageInferred(signal: Signal<PromptApiInferredResult>): void {
+    if (signal.value) {
+      const cleared = this.buildClearedOutputSlotsPatch();
+      this.updateDisposition({
+        ...cleared,
+        pendingInferredResult: {
+          ...signal.value,
+          timestamp: signal.value.timestamp ?? Date.now(),
+        },
+      });
+    }
+  }
+
+  @onStorageChanged<PromptApiStreamedResult>(SignalType.STREAMED)
+  private handleStorageStreamed(signal: Signal<PromptApiStreamedResult>): void {
+    if (signal.value) {
+      const cleared = this.buildClearedOutputSlotsPatch();
+      this.updateDisposition({
+        ...cleared,
+        pendingStreamedResult: {
+          ...signal.value,
+          timestamp: signal.value.timestamp ?? Date.now(),
+        },
+      });
+    }
+  }
+
+  @onStorageChanged<PromptApiQuotaResult>(SignalType.QUOTA)
+  private handleStorageQuota(signal: Signal<PromptApiQuotaResult>): void {
+    if (signal.value) {
+      const cleared = this.buildClearedOutputSlotsPatch();
+      const quotaResult: PromptApiQuotaResult = {
+        ...signal.value,
+        timestamp: signal.value.timestamp ?? Date.now(),
+      };
+      this.updateDisposition({
+        ...cleared,
+        lastQuotaResult: quotaResult,
+        pendingQuotaResult: quotaResult,
+      });
+    }
+  }
+
+  @onStorageChanged<PromptApiErrorResult>(SignalType.ERROR)
+  private handleStorageError(signal: Signal<PromptApiErrorResult>): void {
+    if (signal.value) {
+      const cleared = this.buildClearedOutputSlotsPatch();
+      this.updateDisposition({
+        ...cleared,
+        pendingErrorResult: {
+          ...signal.value,
+          timestamp: signal.value.timestamp ?? Date.now(),
+        },
+      });
+    }
+  }
 
   @onDispositionChanged<number>('bridgeRequestId')
   private onBridgeRequestIdChanged(requestId?: number): void {
@@ -340,52 +379,52 @@ export class EnginePromptApi extends Capability<PromptApiBody> {
     }
   }
 
-  @onDispositionChanged<number>('availabilityEventId')
-  private onAvailabilityEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.lastAvailabilityResult) {
-      this.pulse(SignalType.AVAILABILITY, this.body.lastAvailabilityResult);
+  @onDispositionPresent<PromptApiAvailabilityResult | null>('pendingAvailabilityResult')
+  private onPendingAvailabilityResultPresent(result?: PromptApiAvailabilityResult | null): void {
+    if (result) {
+      this.pulse(SignalType.AVAILABILITY, result);
     }
   }
 
-  @onDispositionChanged<number>('progressEventId')
-  private onProgressEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.lastProgressResult) {
-      this.pulse(SignalType.PROGRESS, this.body.lastProgressResult);
+  @onDispositionPresent<PromptApiProgressResult | null>('pendingProgressResult')
+  private onPendingProgressResultPresent(result?: PromptApiProgressResult | null): void {
+    if (result) {
+      this.pulse(SignalType.PROGRESS, result);
     }
   }
 
-  @onDispositionChanged<number>('sessionCreatedEventId')
-  private onSessionCreatedEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.lastSessionCreatedResult) {
-      this.pulse(SignalType.SESSION_CREATED, this.body.lastSessionCreatedResult);
+  @onDispositionPresent<PromptApiSessionCreatedResult | null>('pendingSessionCreatedResult')
+  private onPendingSessionCreatedResultPresent(result?: PromptApiSessionCreatedResult | null): void {
+    if (result) {
+      this.pulse(SignalType.SESSION_CREATED, result);
     }
   }
 
-  @onDispositionChanged<number>('inferredEventId')
-  private onInferredEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.lastInferredResult) {
-      this.pulse(SignalType.INFERRED, this.body.lastInferredResult);
+  @onDispositionPresent<PromptApiInferredResult | null>('pendingInferredResult')
+  private onPendingInferredResultPresent(result?: PromptApiInferredResult | null): void {
+    if (result) {
+      this.pulse(SignalType.INFERRED, result);
     }
   }
 
-  @onDispositionChanged<number>('streamedEventId')
-  private onStreamedEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.pendingStreamedResult) {
-      this.pulse(SignalType.STREAMED, this.body.pendingStreamedResult);
+  @onDispositionPresent<PromptApiStreamedResult | null>('pendingStreamedResult')
+  private onPendingStreamedResultPresent(result?: PromptApiStreamedResult | null): void {
+    if (result) {
+      this.pulse(SignalType.STREAMED, result);
     }
   }
 
-  @onDispositionChanged<number>('quotaEventId')
-  private onQuotaEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.lastQuotaResult) {
-      this.pulse(SignalType.QUOTA, this.body.lastQuotaResult);
+  @onDispositionPresent<PromptApiQuotaResult | null>('pendingQuotaResult')
+  private onPendingQuotaResultPresent(result?: PromptApiQuotaResult | null): void {
+    if (result) {
+      this.pulse(SignalType.QUOTA, result);
     }
   }
 
-  @onDispositionChanged<number>('errorEventId')
-  private onErrorEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.lastError) {
-      this.pulse(SignalType.ERROR, this.body.lastError);
+  @onDispositionPresent<PromptApiErrorResult | null>('pendingErrorResult')
+  private onPendingErrorResultPresent(result?: PromptApiErrorResult | null): void {
+    if (result) {
+      this.pulse(SignalType.ERROR, result);
     }
   }
 }

@@ -17,34 +17,51 @@ import {
 import type {
   LlmErrorDetail,
   LlmResponseResult,
+  LlmSessionCreatedResult,
   LlmStatusResult,
 } from '@nhiko/uca-llm/types';
 import {
   CINGULATE_AIM,
+  CINGULATE_ALLOWED_TOPICS_BY_EVENT,
+  CINGULATE_ANALYST_SYSTEM_PROMPT,
+  CINGULATE_ANALYST_TEMPERATURE,
+  CINGULATE_ANALYST_TOP_K,
+  CINGULATE_AUDIT_JSON_SCHEMA,
   CINGULATE_COOLDOWN_MS,
   CINGULATE_DEFAULT_TOPIC_BY_EVENT,
   CINGULATE_EVAL_STALE_MS,
   CINGULATE_EVALUATOR_JSON_SCHEMA,
-  CINGULATE_EVALUATOR_SYSTEM_PROMPT,
+  CINGULATE_IMPROVE_ALLOWED_TOPICS,
+  CINGULATE_IMPROVER_SYSTEM_PROMPT,
+  CINGULATE_IMPROVER_TEMPERATURE,
+  CINGULATE_IMPROVER_TOP_K,
   CINGULATE_MAX_ITEMS_PER_EVAL,
+  CINGULATE_MAX_TRACE_ENTRIES,
+  CINGULATE_MAX_TRACE_LINE_CHARS,
+  CINGULATE_MIN_CONFIDENCE,
   CINGULATE_UCA_ID,
   DEFAULT_CINGULATE_BODY,
   DataType,
   SignalType,
 } from '../constants.mjs';
 import {
+  cingulateAuditOutputSchema,
   cingulateCancelPayloadSchema,
   cingulateConfigurePayloadSchema,
   cingulateEvaluatePayloadSchema,
   cingulateNanoItemSchema,
+  cingulateTraceAppendPayloadSchema,
 } from '../schema.mjs';
 import type {
+  CingulateAuditOutput,
   CingulateBody,
   CingulateConfigurePayload,
   CingulateError,
   CingulateEvaluatePayload,
   CingulateFeedbackResult,
+  CingulateNanoItem,
   CingulateReadyResult,
+  CingulateTraceAppendPayload,
 } from '../types.mjs';
 
 export class OffscreenCingulateUca extends Uca<CingulateBody> {
@@ -58,6 +75,7 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     },
     reactTo: [
       SignalType.CONFIGURE,
+      SignalType.TRACE_APPEND,
       SignalType.EVALUATE,
       SignalType.CANCEL,
       LlmSignalType.STATUS,
@@ -72,6 +90,13 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
         schema: cingulateConfigurePayloadSchema,
         description: 'Configure dedicated local-only Gemini Nano evaluator',
         handler: OffscreenCingulateUca.prototype.handleConfigure,
+      },
+      {
+        signal: SignalType.TRACE_APPEND,
+        type: DataType.TRACE_APPEND_PAYLOAD,
+        schema: cingulateTraceAppendPayloadSchema,
+        description: 'Accumulate bounded brain aim-trace steps in disposition before evaluation',
+        handler: OffscreenCingulateUca.prototype.handleTraceAppend,
       },
       {
         signal: SignalType.EVALUATE,
@@ -102,7 +127,7 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
       {
         signal: LlmSignalType.RESPONSE,
         type: LlmDataType.RESPONSE_RESULT,
-        description: 'Validate Nano evaluation JSON, filter low confidence, and emit feedback actions',
+        description: 'Route Phase 1 factual audit and Phase 2 Tier-2 improvement synthesis responses',
         handler: OffscreenCingulateUca.prototype.handleLlmResponse,
       },
       {
@@ -160,33 +185,56 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
 
   private handleConfigure(signal: Signal): void {
     const parsed = cingulateConfigurePayloadSchema.safeParse(signal?.value ?? {});
-    const data: CingulateConfigurePayload = parsed.success ? parsed.data : { minConfidence: 0.65 };
+    const data: CingulateConfigurePayload = parsed.success
+      ? parsed.data
+      : { minConfidence: CINGULATE_MIN_CONFIDENCE };
     const current = this.readBody();
     const language = data.language ?? current.language;
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
       ...current,
+      ...cleared,
       sessionId: data.sessionId ?? current.sessionId,
       language,
       minConfidence: data.minConfidence ?? current.minConfidence,
-      lastFeedback: null,
       pendingLlmCreateSessionPayload: {
         policy: LlmRoutingPolicy.LOCAL_ONLY,
-        systemInstruction: CINGULATE_EVALUATOR_SYSTEM_PROMPT,
+        temperature: CINGULATE_ANALYST_TEMPERATURE,
+        topK: CINGULATE_ANALYST_TOP_K,
+        systemInstruction: CINGULATE_ANALYST_SYSTEM_PROMPT,
         language,
         isolatedBridge: true,
       },
     });
   }
 
+  private handleTraceAppend(signal: Signal): void {
+    const parsed = cingulateTraceAppendPayloadSchema.safeParse(signal?.value ?? {});
+    const current = this.readBody();
+    const patch = parsed.success ? this.buildTraceAppendPatch(current, parsed.data) : null;
+    if (patch) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({
+        ...cleared,
+        ...patch,
+      });
+    }
+  }
+
   private handleEvaluate(signal: Signal): void {
     const parsed = cingulateEvaluatePayloadSchema.safeParse(signal?.value ?? {});
     const current = this.readBody();
-    const patch = parsed.success
-      ? this.buildEvaluateDispatchPatch(current, parsed.data)
-      : { lastError: this.buildError('evaluate', parsed.error.message) };
+    let patch: Partial<CingulateBody> | null = null;
+    if (parsed.success) {
+      patch = this.buildEvaluateDispatchPatch(current, parsed.data);
+    } else {
+      const errorPayload = this.buildError('evaluate', parsed.error.message);
+      patch = { lastError: errorPayload };
+    }
     if (patch) {
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
-        lastFeedback: null,
+        ...cleared,
         ...patch,
       });
     }
@@ -195,12 +243,17 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
   private handleCancel(signal: Signal): void {
     const parsed = cingulateCancelPayloadSchema.safeParse(signal?.value ?? {});
     const reason = parsed.success ? (parsed.data.reason ?? 'cancelled') : 'cancelled';
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       isEvaluating: false,
+      evalPhase: 'idle',
       activeEvalEvent: null,
+      activeAuditDiagnosis: null,
+      activeTraceRootHash: null,
+      activeTraceAim: null,
+      traceDigestLines: [],
       pendingEvalPayload: null,
-      pendingInferPayload: null,
-      lastFeedback: null,
       pendingCancelPayload: { reason: `${reason}:${Date.now()}` },
     });
   }
@@ -212,18 +265,26 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
       ? this.buildLlmAvailabilityPatch(current, statusPayload)
       : {};
     if (Object.keys(patch).length > 0) {
-      this.updateDisposition(patch);
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({
+        ...cleared,
+        ...patch,
+      });
     }
   }
 
-  private handleLlmSessionCreated(_signal: Signal): void {
+  private handleLlmSessionCreated(signal: Signal): void {
+    const sessionCreated = this.extractPayload<LlmSessionCreatedResult>(signal?.value);
     const current = this.readBody();
-    if (!current.llmAvailable) {
+    const isCreated = sessionCreated ? sessionCreated.created !== false : true;
+    if (isCreated && !current.llmAvailable) {
       const readyResult: CingulateReadyResult = {
         llmAvailable: true,
         timestamp: Date.now(),
       };
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         llmAvailable: true,
         lastReady: readyResult,
       });
@@ -234,25 +295,11 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     const response = this.extractPayload<LlmResponseResult>(signal?.value);
     const current = this.readBody();
     if (response && current.isEvaluating && current.activeEvalEvent) {
-      const items = this.parseNanoFeedbackItems(
-        response.text,
-        current.minConfidence,
-        current.activeEvalEvent,
-      );
-      const feedbackPatch = this.buildFeedbackOutputPatch(
-        current,
-        current.activeEvalEvent,
-        items,
-        'nano',
-      );
-      const nextQueuePatch = this.buildNextPendingEvalPatch(current);
+      const patch = this.buildLlmResponsePatch(current, current.activeEvalEvent, response.text);
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
-        isEvaluating: Boolean(nextQueuePatch.isEvaluating),
-        activeEvalEvent: nextQueuePatch.activeEvalEvent ?? null,
-        pendingEvalPayload: null,
-        pendingInferPayload: null,
-        ...nextQueuePatch,
-        ...feedbackPatch,
+        ...cleared,
+        ...patch,
       });
     }
   }
@@ -263,11 +310,14 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     if (err && current.isEvaluating && current.activeEvalEvent) {
       const nextQueuePatch = this.buildNextPendingEvalPatch(current);
       const errorPayload = this.buildError('evaluate', err.message || 'Local Nano evaluation failed');
+      const traceResetPatch = this.buildCompletedEvalTraceResetPatch(current);
+      const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
+        ...cleared,
+        ...traceResetPatch,
         isEvaluating: Boolean(nextQueuePatch.isEvaluating),
         activeEvalEvent: nextQueuePatch.activeEvalEvent ?? null,
         pendingEvalPayload: null,
-        pendingInferPayload: null,
         lastError: errorPayload,
         ...nextQueuePatch,
       });
@@ -281,14 +331,45 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     };
   }
 
+  private buildClearedPendingSlotsPatch(): Partial<CingulateBody> {
+    return {
+      pendingLlmCreateSessionPayload: null,
+      pendingInferPayload: null,
+      pendingCancelPayload: null,
+      lastReady: null,
+      lastFeedback: null,
+      lastError: null,
+    };
+  }
+
+  private isBrainEvalEvent(event: CingulateEvaluatePayload['event']): boolean {
+    return (
+      event === 'brain_completed' ||
+      event === 'brain_failed' ||
+      event === 'brain_preempted'
+    );
+  }
+
+  private resolveLlmUsable(
+    current: CingulateBody,
+    statusPayload: LlmStatusResult,
+  ): boolean {
+    const promptApiStatus = statusPayload.suitability?.promptApiStatus;
+    const status = statusPayload.status;
+    let usable = current.llmAvailable;
+    if (status === 'ready' || promptApiStatus === 'readily') {
+      usable = true;
+    } else if (status === 'not-available' || promptApiStatus === 'no') {
+      usable = false;
+    }
+    return usable;
+  }
+
   private buildLlmAvailabilityPatch(
     current: CingulateBody,
     statusPayload: LlmStatusResult,
   ): Partial<CingulateBody> {
-    const promptApiStatus = statusPayload.suitability?.promptApiStatus;
-    const isUsable =
-      statusPayload.status === 'ready' ||
-      promptApiStatus === 'readily';
+    const isUsable = this.resolveLlmUsable(current, statusPayload);
     let patch: Partial<CingulateBody> = {};
     if (isUsable !== current.llmAvailable) {
       const readyResult: CingulateReadyResult = {
@@ -303,20 +384,75 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     return patch;
   }
 
+  private formatTraceAppendLine(payload: CingulateTraceAppendPayload): string {
+    const header = `[TRACE #${payload.attempt}/${payload.maxAttempts} ${payload.stage}]`;
+    const parts: string[] = [`aim=${payload.aim}`];
+    if (payload.hostname) {
+      parts.push(`host=${payload.hostname}`);
+    }
+    if (payload.stepAim) {
+      parts.push(`stepAim=${payload.stepAim}`);
+    }
+    if (payload.actionsSummary) {
+      parts.push(`actions=${payload.actionsSummary}`);
+    }
+    if (payload.stepSummary) {
+      parts.push(`step=${payload.stepSummary}`);
+    }
+    if (payload.goalStatus) {
+      parts.push(`status=${payload.goalStatus}`);
+    }
+    if (payload.visualSummary) {
+      parts.push(`visual=${payload.visualSummary}`);
+    }
+    if (payload.nextActionsSummary) {
+      parts.push(`next=${payload.nextActionsSummary}`);
+    }
+    const rawLine = `${header} ${parts.join(' | ')}`;
+    return rawLine.replace(/\s+/g, ' ').trim().slice(0, CINGULATE_MAX_TRACE_LINE_CHARS);
+  }
+
+  private buildTraceAppendPatch(
+    current: CingulateBody,
+    payload: CingulateTraceAppendPayload,
+  ): Partial<CingulateBody> | null {
+    const line = this.formatTraceAppendLine(payload);
+    const isNewTrace = Boolean(
+      payload.reset || payload.rootActionHash !== current.activeTraceRootHash,
+    );
+    const canAppendLine =
+      isNewTrace || current.traceDigestLines.length < CINGULATE_MAX_TRACE_ENTRIES;
+    let patch: Partial<CingulateBody> | null = null;
+    if (canAppendLine) {
+      const nextLines = isNewTrace ? [line] : [...current.traceDigestLines, line];
+      patch = {
+        activeTraceRootHash: payload.rootActionHash,
+        activeTraceAim: payload.aim,
+        traceDigestLines: nextLines,
+      };
+    }
+    return patch;
+  }
+
   private buildEvaluateDispatchPatch(
     current: CingulateBody,
     payload: CingulateEvaluatePayload,
   ): Partial<CingulateBody> | null {
     const now = Date.now();
+    const skipMidFlowTurn =
+      payload.event === 'turn_completed' && Boolean(current.activeTraceRootHash);
     const isStaleEval = Boolean(
       current.isEvaluating && now - current.lastEvaluateAt >= CINGULATE_EVAL_STALE_MS,
     );
-    const inCooldown = now - current.lastEvaluateAt < CINGULATE_COOLDOWN_MS;
+    const bypassCooldown = this.isBrainEvalEvent(payload.event);
+    const inCooldown = !bypassCooldown && now - current.lastEvaluateAt < CINGULATE_COOLDOWN_MS;
+    const shouldQueueWhileBusy = !skipMidFlowTurn && current.isEvaluating && !isStaleEval;
+    const shouldDispatchIdle = !skipMidFlowTurn && !shouldQueueWhileBusy && !inCooldown;
     let patch: Partial<CingulateBody> | null = null;
-    if (current.isEvaluating && !isStaleEval) {
+    if (shouldQueueWhileBusy) {
       patch = current.llmAvailable ? { pendingEvalPayload: payload } : null;
-    } else if (!inCooldown) {
-      patch = this.routeIdleEvaluation(current, payload, now);
+    } else if (shouldDispatchIdle) {
+      patch = this.routeIdleEvaluation(current, payload, now, isStaleEval);
     }
     return patch;
   }
@@ -325,10 +461,11 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     current: CingulateBody,
     payload: CingulateEvaluatePayload,
     now: number,
+    isStaleEval: boolean,
   ): Partial<CingulateBody> | null {
     let patch: Partial<CingulateBody> | null = null;
     if (current.llmAvailable) {
-      patch = this.buildNanoInferPatch(current, payload, now);
+      patch = this.buildNanoInferPatch(current, payload, now, isStaleEval);
     }
     return patch;
   }
@@ -337,16 +474,74 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     current: CingulateBody,
     payload: CingulateEvaluatePayload,
     now: number,
+    cancelStale: boolean = false,
   ): Partial<CingulateBody> {
     const language = payload.language ?? current.language;
-    const prompt = this.formatTrustedEvaluationPrompt(payload, language, now);
+    const hasMismatchedTrace = Boolean(
+      payload.rootActionHash &&
+        current.activeTraceRootHash &&
+        current.activeTraceRootHash !== payload.rootActionHash,
+    );
+    const hasMatchingTrace = Boolean(
+      payload.rootActionHash &&
+        current.activeTraceRootHash === payload.rootActionHash &&
+        current.traceDigestLines.length > 0,
+    );
+    const isBrainEvent = this.isBrainEvalEvent(payload.event);
+    const shouldConsumeTrace = hasMatchingTrace || (isBrainEvent && !hasMismatchedTrace);
+    const inlineTraceLines = shouldConsumeTrace ? current.traceDigestLines : [];
+    const prompt = this.formatTrustedEvaluationPrompt(payload, language, now, inlineTraceLines);
+    const traceStatePatch: Partial<CingulateBody> = shouldConsumeTrace
+      ? {
+          activeTraceRootHash: null,
+          activeTraceAim: null,
+          traceDigestLines: hasMatchingTrace ? current.traceDigestLines : [],
+        }
+      : {};
+    const cancelPatch: Partial<CingulateBody> = cancelStale
+      ? { pendingCancelPayload: { reason: `stale_eval:${now}` } }
+      : {};
     return {
+      ...traceStatePatch,
+      ...cancelPatch,
       isEvaluating: true,
+      evalPhase: 'audit',
+      activeAuditDiagnosis: null,
       lastEvaluateAt: now,
       activeEvalEvent: payload,
       pendingInferPayload: {
         prompt,
-        intent: LlmIntent.FAST,
+        intent: LlmIntent.TOOLING,
+        temperature: CINGULATE_ANALYST_TEMPERATURE,
+        topK: CINGULATE_ANALYST_TOP_K,
+        systemInstruction: CINGULATE_ANALYST_SYSTEM_PROMPT,
+        language,
+        responseConstraint: CINGULATE_AUDIT_JSON_SCHEMA,
+        useFreshClone: true,
+        isolatedBridge: true,
+      },
+    };
+  }
+
+  private buildImproverInferPatch(
+    current: CingulateBody,
+    payload: CingulateEvaluatePayload,
+    audit: CingulateAuditOutput,
+  ): Partial<CingulateBody> {
+    const language = payload.language ?? current.language;
+    const prompt = this.formatImproverPrompt(current, payload, audit, language);
+    return {
+      isEvaluating: true,
+      evalPhase: 'improve',
+      activeEvalEvent: payload,
+      activeAuditDiagnosis: audit,
+      traceDigestLines: current.traceDigestLines,
+      pendingInferPayload: {
+        prompt,
+        intent: LlmIntent.CONVERSATIONAL,
+        temperature: CINGULATE_IMPROVER_TEMPERATURE,
+        topK: CINGULATE_IMPROVER_TOP_K,
+        systemInstruction: CINGULATE_IMPROVER_SYSTEM_PROMPT,
         language,
         responseConstraint: CINGULATE_EVALUATOR_JSON_SCHEMA,
         useFreshClone: true,
@@ -365,16 +560,131 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     return patch;
   }
 
+  private buildCompletedEvalTraceResetPatch(current: CingulateBody): Partial<CingulateBody> {
+    const shouldClearTrace = !current.activeTraceRootHash;
+    return {
+      evalPhase: 'idle',
+      activeAuditDiagnosis: null,
+      traceDigestLines: shouldClearTrace ? [] : current.traceDigestLines,
+    };
+  }
+
+  private buildLlmResponsePatch(
+    current: CingulateBody,
+    activeEvent: CingulateEvaluatePayload,
+    rawText: string,
+  ): Partial<CingulateBody> {
+    let patch: Partial<CingulateBody> = {};
+    switch (current.evalPhase) {
+      case 'audit':
+        patch = this.buildAuditResponsePatch(current, activeEvent, rawText);
+        break;
+      case 'improve':
+        patch = this.buildImproveResponsePatch(current, activeEvent, rawText);
+        break;
+      default:
+        patch = this.buildIdleResponseFallbackPatch(current);
+        break;
+    }
+    return patch;
+  }
+
+  private buildAuditResponsePatch(
+    current: CingulateBody,
+    activeEvent: CingulateEvaluatePayload,
+    rawText: string,
+  ): Partial<CingulateBody> {
+    const activeIds = new Set(activeEvent.recalledMemoryIds ?? []);
+    const audit = this.parseAuditOutput(rawText, activeEvent.event, activeIds);
+    const shouldImprove = Boolean(audit && audit.hadError && audit.shouldProposeImprovement);
+    let patch: Partial<CingulateBody> = {};
+    if (shouldImprove && audit) {
+      patch = this.buildImproverInferPatch(current, activeEvent, audit);
+    } else {
+      patch = this.buildAuditShortCircuitPatch(current, activeEvent, audit);
+    }
+    return patch;
+  }
+
+  private buildAuditShortCircuitPatch(
+    current: CingulateBody,
+    activeEvent: CingulateEvaluatePayload,
+    audit: CingulateAuditOutput | null,
+  ): Partial<CingulateBody> {
+    const rawDirectItems = audit?.directItems ?? [];
+    const items = this.filterAuditDirectItems(
+      rawDirectItems,
+      current.minConfidence,
+      activeEvent.event,
+    );
+    const feedbackPatch = this.buildFeedbackOutputPatch(current, activeEvent, items, 'nano');
+    const traceResetPatch = this.buildCompletedEvalTraceResetPatch(current);
+    const nextQueuePatch = this.buildNextPendingEvalPatch(current);
+    return {
+      ...traceResetPatch,
+      isEvaluating: Boolean(nextQueuePatch.isEvaluating),
+      activeEvalEvent: nextQueuePatch.activeEvalEvent ?? null,
+      pendingEvalPayload: null,
+      ...nextQueuePatch,
+      ...feedbackPatch,
+    };
+  }
+
+  private buildImproveResponsePatch(
+    current: CingulateBody,
+    activeEvent: CingulateEvaluatePayload,
+    rawText: string,
+  ): Partial<CingulateBody> {
+    const items = this.parseImproveFeedbackItems(rawText, current.minConfidence, activeEvent);
+    const feedbackPatch = this.buildFeedbackOutputPatch(current, activeEvent, items, 'nano');
+    const traceResetPatch = this.buildCompletedEvalTraceResetPatch(current);
+    const nextQueuePatch = this.buildNextPendingEvalPatch(current);
+    return {
+      ...traceResetPatch,
+      isEvaluating: Boolean(nextQueuePatch.isEvaluating),
+      activeEvalEvent: nextQueuePatch.activeEvalEvent ?? null,
+      pendingEvalPayload: null,
+      ...nextQueuePatch,
+      ...feedbackPatch,
+    };
+  }
+
+  private buildIdleResponseFallbackPatch(current: CingulateBody): Partial<CingulateBody> {
+    const traceResetPatch = this.buildCompletedEvalTraceResetPatch(current);
+    const nextQueuePatch = this.buildNextPendingEvalPatch(current);
+    return {
+      ...traceResetPatch,
+      isEvaluating: Boolean(nextQueuePatch.isEvaluating),
+      activeEvalEvent: nextQueuePatch.activeEvalEvent ?? null,
+      pendingEvalPayload: null,
+      ...nextQueuePatch,
+    };
+  }
+
   private formatTrustedEvaluationPrompt(
     payload: CingulateEvaluatePayload,
     language: string,
     timestamp: number,
+    inlineTraceLines: string[],
   ): string {
     const lines: string[] = [
       `Event: ${payload.event}`,
       `EventTimestamp: ${timestamp}`,
       `SessionLanguage: ${language}`,
     ];
+    if (inlineTraceLines.length > 0) {
+      lines.push(`TraceDigest:\n${inlineTraceLines.join('\n')}`);
+    }
+    if (payload.aim) {
+      lines.push(`Aim: ${payload.aim.slice(0, 220)}`);
+    }
+    if (payload.goalStatus) {
+      lines.push(`GoalStatus: ${payload.goalStatus}`);
+    }
+    if (payload.attempts !== undefined) {
+      const maxAttempts = payload.maxAttempts ?? payload.attempts;
+      lines.push(`Attempts: ${payload.attempts}/${maxAttempts}`);
+    }
     if (payload.hostname) {
       lines.push(`Hostname: ${payload.hostname.slice(0, 120)}`);
     }
@@ -401,13 +711,74 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     return lines.join('\n');
   }
 
-  private isValidFeedbackCandidate(item: MemoryFeedbackItem, minConfidence: number): boolean {
+  private formatImproverPrompt(
+    current: CingulateBody,
+    payload: CingulateEvaluatePayload,
+    audit: CingulateAuditOutput,
+    language: string,
+  ): string {
+    const resolvedAim = payload.aim ?? current.activeTraceAim ?? '';
+    const lines: string[] = [
+      `SessionLanguage: ${language}`,
+      `Event: ${payload.event}`,
+    ];
+    if (resolvedAim) {
+      lines.push(`Aim: ${resolvedAim.slice(0, 220)}`);
+    }
+    if (payload.hostname) {
+      lines.push(`Hostname: ${payload.hostname.slice(0, 120)}`);
+    }
+    if (current.traceDigestLines.length > 0) {
+      lines.push(`TraceDigest:\n${current.traceDigestLines.join('\n')}`);
+    }
+    lines.push(
+      `FactualDiagnosis: severity=${audit.severity} | rootCause=${audit.rootCause} | evidenceFromTrace=${audit.evidenceFromTrace}`,
+    );
+    if (payload.recalledMemoryIds && payload.recalledMemoryIds.length > 0) {
+      lines.push(`ActiveMemoryIds: ${payload.recalledMemoryIds.join(', ')}`);
+    } else {
+      lines.push('ActiveMemoryIds: none (use CREATE_MEMORY only)');
+    }
+    return lines.join('\n');
+  }
+
+  private isTopicAllowedForEvent(
+    topic: string | undefined,
+    event: CingulateEvaluatePayload['event'],
+  ): boolean {
+    return Boolean(topic && CINGULATE_ALLOWED_TOPICS_BY_EVENT[event].includes(topic));
+  }
+
+  private isTopicAllowedForImprove(topic: string | undefined): boolean {
+    const allowed: readonly string[] = CINGULATE_IMPROVE_ALLOWED_TOPICS;
+    return Boolean(topic && allowed.includes(topic));
+  }
+
+  private isValidFeedbackCandidate(
+    item: MemoryFeedbackItem,
+    minConfidence: number,
+    event: CingulateEvaluatePayload['event'],
+  ): boolean {
     const confidenceOk = (item.confidence ?? 0) >= minConfidence;
     const isCreate = item.action === 'CREATE_MEMORY';
     const hasCreateFields = Boolean(item.content && item.topic);
     const hasTarget = Boolean(item.targetId);
     const structureOk = isCreate ? hasCreateFields : hasTarget;
-    return confidenceOk && structureOk;
+    const topicAllowed = isCreate ? this.isTopicAllowedForEvent(item.topic, event) : true;
+    return confidenceOk && structureOk && topicAllowed;
+  }
+
+  private isValidImproveCandidate(
+    item: MemoryFeedbackItem,
+    minConfidence: number,
+  ): boolean {
+    const confidenceOk = (item.confidence ?? 0) >= minConfidence;
+    const isCreate = item.action === 'CREATE_MEMORY';
+    const hasCreateFields = Boolean(item.content && item.topic);
+    const hasTarget = Boolean(item.targetId);
+    const structureOk = isCreate ? hasCreateFields : hasTarget;
+    const topicAllowed = isCreate ? this.isTopicAllowedForImprove(item.topic) : true;
+    return confidenceOk && structureOk && topicAllowed;
   }
 
   private stripNullFields(raw: Record<string, unknown>): Record<string, unknown> {
@@ -423,7 +794,7 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
   private resolveNormalizedTopic(
     action: unknown,
     rawTopic: unknown,
-    event: CingulateEvaluatePayload['event'],
+    defaultTopic: string,
   ): string | undefined {
     const topicCheck = memoryDomainSchema.safeParse(rawTopic);
     let resolved: string | undefined;
@@ -431,54 +802,136 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
       resolved = topicCheck.data;
     }
     if (!resolved && action === 'CREATE_MEMORY') {
-      resolved = CINGULATE_DEFAULT_TOPIC_BY_EVENT[event];
+      resolved = defaultTopic;
     }
     return resolved;
   }
 
   private buildNormalizedNanoCandidate(
     cleaned: Record<string, unknown>,
-    event: CingulateEvaluatePayload['event'],
+    defaultTopic: string,
     activeIds: ReadonlySet<string>,
+    stripNorm: boolean,
   ): Record<string, unknown> {
     const rawAction = cleaned.action;
     const rawTargetId = typeof cleaned.targetId === 'string' ? cleaned.targetId.trim() : '';
     const rawContent = typeof cleaned.content === 'string' ? cleaned.content.trim() : '';
+    const rawReason = typeof cleaned.reason === 'string' ? cleaned.reason.trim() : '';
     const hasValidTarget = Boolean(rawTargetId && activeIds.has(rawTargetId));
     const shouldCoerceCreate =
       rawAction === 'UPDATE_MEMORY' && !hasValidTarget && rawContent.length > 0;
     const action = shouldCoerceCreate ? 'CREATE_MEMORY' : rawAction;
-    const resolvedTopic = this.resolveNormalizedTopic(action, cleaned.topic, event);
+    const resolvedContent = rawContent || (action === 'CREATE_MEMORY' ? rawReason : '');
+    const resolvedTopic = this.resolveNormalizedTopic(action, cleaned.topic, defaultTopic);
     const base = { ...cleaned };
     if (action === 'CREATE_MEMORY') {
       delete base.targetId;
       delete base.mergeWithId;
     }
+    if (stripNorm) {
+      delete base.isNorm;
+    }
     return {
       ...base,
       action,
-      ...(rawContent ? { content: rawContent } : {}),
+      ...(resolvedContent ? { content: resolvedContent } : {}),
       ...(resolvedTopic ? { topic: resolvedTopic } : {}),
     };
   }
 
   private normalizeNanoItem(
     rawItem: unknown,
-    event: CingulateEvaluatePayload['event'],
+    defaultTopic: string,
     activeIds: ReadonlySet<string>,
-  ): MemoryFeedbackItem | null {
+    stripNorm: boolean,
+  ): CingulateNanoItem | null {
     const isObj = Boolean(rawItem && typeof rawItem === 'object' && !Array.isArray(rawItem));
-    let result: MemoryFeedbackItem | null = null;
+    let result: CingulateNanoItem | null = null;
     if (isObj) {
       const cleaned = this.stripNullFields(rawItem as Record<string, unknown>);
-      const candidate = this.buildNormalizedNanoCandidate(cleaned, event, activeIds);
+      const candidate = this.buildNormalizedNanoCandidate(cleaned, defaultTopic, activeIds, stripNorm);
       const parsed = cingulateNanoItemSchema.safeParse(candidate);
       result = parsed.success ? parsed.data : null;
     }
     return result;
   }
 
-  private validateNanoJsonItems(
+  private normalizeDirectItemsArray(
+    rawItems: unknown[],
+    event: CingulateEvaluatePayload['event'],
+    activeIds: ReadonlySet<string>,
+  ): CingulateNanoItem[] {
+    const defaultTopic = CINGULATE_DEFAULT_TOPIC_BY_EVENT[event];
+    const stripNorm = event !== 'user_preference';
+    const normalizedList: CingulateNanoItem[] = [];
+    for (const rawItem of rawItems) {
+      const normalized = this.normalizeNanoItem(rawItem, defaultTopic, activeIds, stripNorm);
+      if (normalized) {
+        normalizedList.push(normalized);
+      }
+    }
+    return normalizedList;
+  }
+
+  private filterAuditDirectItems(
+    rawDirectItems: CingulateNanoItem[],
+    minConfidence: number,
+    event: CingulateEvaluatePayload['event'],
+  ): MemoryFeedbackItem[] {
+    const accepted: MemoryFeedbackItem[] = [];
+    for (const item of rawDirectItems) {
+      const valid = this.isValidFeedbackCandidate(item, minConfidence, event);
+      if (valid) {
+        accepted.push(item);
+      }
+    }
+    return accepted.slice(0, CINGULATE_MAX_ITEMS_PER_EVAL);
+  }
+
+  private parseAuditOutput(
+    rawText: string,
+    event: CingulateEvaluatePayload['event'],
+    activeIds: ReadonlySet<string>,
+  ): CingulateAuditOutput | null {
+    let audit: CingulateAuditOutput | null = null;
+    try {
+      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+      audit = jsonMatch
+        ? this.validateAuditJson(jsonMatch[0], event, activeIds)
+        : null;
+    } catch {
+      audit = null;
+    }
+    return audit;
+  }
+
+  private validateAuditJson(
+    rawJsonText: string,
+    event: CingulateEvaluatePayload['event'],
+    activeIds: ReadonlySet<string>,
+  ): CingulateAuditOutput | null {
+    const parsedJson: unknown = JSON.parse(rawJsonText);
+    const isObj = Boolean(
+      parsedJson && typeof parsedJson === 'object' && !Array.isArray(parsedJson),
+    );
+    let result: CingulateAuditOutput | null = null;
+    if (isObj) {
+      const cleaned = this.stripNullFields(parsedJson as Record<string, unknown>);
+      const rawDirect = Array.isArray(cleaned.directItems) ? cleaned.directItems : null;
+      const directItems = rawDirect
+        ? this.normalizeDirectItemsArray(rawDirect, event, activeIds)
+        : undefined;
+      const candidate = {
+        ...cleaned,
+        ...(directItems ? { directItems } : {}),
+      };
+      const parsed = cingulateAuditOutputSchema.safeParse(candidate);
+      result = parsed.success ? parsed.data : null;
+    }
+    return result;
+  }
+
+  private validateImproveJsonItems(
     rawJsonText: string,
     minConfidence: number,
     payload: CingulateEvaluatePayload,
@@ -492,17 +945,21 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
         ? (parsedJson as { items: unknown[] }).items
         : [];
     const activeIds = new Set(payload.recalledMemoryIds ?? []);
+    const defaultTopic = payload.event === 'brain_failed' ? 'error' : 'learning';
     const accepted: MemoryFeedbackItem[] = [];
     for (const rawItem of rawItems) {
-      const normalized = this.normalizeNanoItem(rawItem, payload.event, activeIds);
-      if (normalized && this.isValidFeedbackCandidate(normalized, minConfidence)) {
+      const normalized = this.normalizeNanoItem(rawItem, defaultTopic, activeIds, true);
+      const isValid = normalized
+        ? this.isValidImproveCandidate(normalized, minConfidence)
+        : false;
+      if (normalized && isValid) {
         accepted.push(normalized);
       }
     }
     return accepted.slice(0, CINGULATE_MAX_ITEMS_PER_EVAL);
   }
 
-  private parseNanoFeedbackItems(
+  private parseImproveFeedbackItems(
     rawText: string,
     minConfidence: number,
     fallbackPayload: CingulateEvaluatePayload,
@@ -511,7 +968,7 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     try {
       const jsonMatch = rawText.match(/\{[\s\S]*\}/);
       items = jsonMatch
-        ? this.validateNanoJsonItems(jsonMatch[0], minConfidence, fallbackPayload)
+        ? this.validateImproveJsonItems(jsonMatch[0], minConfidence, fallbackPayload)
         : null;
     } catch {
       items = null;
@@ -558,14 +1015,14 @@ export class OffscreenCingulateUca extends Uca<CingulateBody> {
     this.pulse(LlmSignalType.CREATE_SESSION, payload);
   }
 
-  @onDispositionPresent<CingulateBody['pendingInferPayload']>('pendingInferPayload')
-  private onInferPresent(payload: NonNullable<CingulateBody['pendingInferPayload']>): void {
-    this.pulse(LlmSignalType.INFER, payload);
-  }
-
   @onDispositionPresent<CingulateBody['pendingCancelPayload']>('pendingCancelPayload')
   private onCancelLlmPresent(payload: NonNullable<CingulateBody['pendingCancelPayload']>): void {
     this.pulse(LlmSignalType.CANCEL, payload);
+  }
+
+  @onDispositionPresent<CingulateBody['pendingInferPayload']>('pendingInferPayload')
+  private onInferPresent(payload: NonNullable<CingulateBody['pendingInferPayload']>): void {
+    this.pulse(LlmSignalType.INFER, payload);
   }
 
   @onDispositionPresent<CingulateReadyResult>('lastReady')

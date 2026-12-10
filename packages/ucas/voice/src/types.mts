@@ -7,6 +7,7 @@ import type {
   voiceSetupCompletedPayloadSchema,
   voiceSetupPayloadSchema,
   voiceSpeakPayloadSchema,
+  voiceSpeakingPayloadSchema,
   voiceSpokenPayloadSchema,
   voiceStoppedPayloadSchema,
   voiceStreamPayloadSchema,
@@ -17,6 +18,7 @@ export type VoiceSetupPayload = z.infer<typeof voiceSetupPayloadSchema>;
 export type VoiceSetupCompletedPayload = z.infer<typeof voiceSetupCompletedPayloadSchema>;
 export type VoiceStreamPayload = z.infer<typeof voiceStreamPayloadSchema>;
 export type VoiceSpeakPayload = z.infer<typeof voiceSpeakPayloadSchema>;
+export type VoiceSpeakingPayload = z.infer<typeof voiceSpeakingPayloadSchema>;
 export type VoiceSpokenPayload = z.infer<typeof voiceSpokenPayloadSchema>;
 export type VoiceStoppedPayload = z.infer<typeof voiceStoppedPayloadSchema>;
 export type VoicePausedPayload = z.infer<typeof voicePausedPayloadSchema>;

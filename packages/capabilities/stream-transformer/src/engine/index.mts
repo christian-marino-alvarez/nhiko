@@ -1,6 +1,6 @@
 import {
   Capability,
-  onDispositionChanged,
+  onDispositionPresent,
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
@@ -8,6 +8,7 @@ import {
   __ID__,
   AIM,
   DataType,
+  DEFAULT_STREAM_TRANSFORMER_BODY,
   SignalType,
 } from '../constants.mjs';
 import {
@@ -23,7 +24,9 @@ import {
 } from '../schema.mjs';
 import type {
   StreamTransformerBody,
+  StreamTransformerIntentResult,
   StreamTransformerPayload,
+  StreamTransformerTransformedResult,
 } from '../types.mjs';
 
 export class StreamTransformer extends Capability<StreamTransformerBody> {
@@ -33,10 +36,7 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
   static override disposition: Disposition<StreamTransformerBody> = {
     aim: {
       description: StreamTransformer.AIM,
-      body: {
-        transformedEventId: 0,
-        intentEventId: 0,
-      },
+      body: { ...DEFAULT_STREAM_TRANSFORMER_BODY },
     },
     reactTo: [SignalType.TRANSFORM],
     inputs: [
@@ -72,6 +72,55 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
 
   constructor(id: string = StreamTransformer.__ID__) {
     super(id);
+  }
+
+  private handleTransform(signal: Signal): void {
+    const payload = this.extractPayload<StreamTransformerPayload>(signal.value);
+    if (payload?.stream) {
+      const streamId = payload.streamId ?? this.body?.activeStreamId ?? 'default';
+      const completionController = new AbortController();
+      let cancelReason: JsonDemuxCancelReason = 'JSON_COMPLETE';
+      const transformedStream = this.createTransformedStream(
+        payload.stream,
+        completionController.signal,
+        () => cancelReason,
+      );
+
+      const [streamForDemux, streamForPassthrough] = transformedStream.tee();
+      const demux = createJsonStreamDemux(
+        streamForDemux,
+        undefined,
+        (reason) => {
+          cancelReason = reason;
+          completionController.abort();
+        },
+        { expectIntent: payload.expectIntent },
+      );
+
+      this.observeDemuxCompletion(demux);
+      const cleared = this.buildClearedOutputSlotsPatch();
+      const timestamp = Date.now();
+      const patch: Partial<StreamTransformerBody> = {
+        ...cleared,
+        activeStreamId: streamId,
+        pendingTransformedResult: {
+          stream: streamForPassthrough,
+          speechStream: demux.speechStream,
+          chatStream: demux.chatStream,
+          streamId,
+          timestamp,
+        },
+      };
+      this.updateDisposition(patch);
+    }
+  }
+
+  private buildClearedOutputSlotsPatch(): Partial<StreamTransformerBody> {
+    return {
+      lastError: null,
+      pendingTransformedResult: null,
+      pendingIntentResult: null,
+    };
   }
 
   private createTransformedStream(
@@ -155,66 +204,29 @@ export class StreamTransformer extends Capability<StreamTransformerBody> {
     void demux.intentPromise
       .then((intent) => {
         if (intent && typeof intent === 'object') {
-          this.updateDisposition({
-            pendingIntentResult: intent,
-            intentEventId: (this.body?.intentEventId ?? 0) + 1,
-          });
+          const cleared = this.buildClearedOutputSlotsPatch();
+          const timestamp = Date.now();
+          const patch: Partial<StreamTransformerBody> = {
+            ...cleared,
+            pendingIntentResult: {
+              ...intent,
+              timestamp,
+            },
+          };
+          this.updateDisposition(patch);
         }
       })
       .catch(() => {});
   }
 
-  private handleTransform(signal: Signal): void {
-    const payload = this.extractPayload<StreamTransformerPayload>(signal.value);
-    if (payload?.stream) {
-      const streamId = payload.streamId ?? this.body?.activeStreamId ?? 'default';
-      const completionController = new AbortController();
-      let cancelReason: JsonDemuxCancelReason = 'JSON_COMPLETE';
-      const transformedStream = this.createTransformedStream(
-        payload.stream,
-        completionController.signal,
-        () => cancelReason,
-      );
-
-      const [streamForDemux, streamForPassthrough] = transformedStream.tee();
-      const demux = createJsonStreamDemux(
-        streamForDemux,
-        undefined,
-        (reason) => {
-          cancelReason = reason;
-          completionController.abort();
-        },
-        { expectIntent: payload.expectIntent },
-      );
-
-      this.observeDemuxCompletion(demux);
-      this.updateDisposition({
-        activeStreamId: streamId,
-        pendingTransformedResult: {
-          stream: streamForPassthrough,
-          speechStream: demux.speechStream,
-          chatStream: demux.chatStream,
-          streamId,
-        },
-        transformedEventId: (this.body?.transformedEventId ?? 0) + 1,
-      });
-    }
+  @onDispositionPresent<StreamTransformerTransformedResult>('pendingTransformedResult')
+  private onTransformedPresent(result: StreamTransformerTransformedResult): void {
+    this.pulse(SignalType.TRANSFORMED, result);
   }
 
-  @onDispositionChanged<number>('transformedEventId')
-  private onTransformedEventIdChanged(eventId?: number): void {
-    const result = this.body?.pendingTransformedResult;
-    if (eventId && result) {
-      this.pulse(SignalType.TRANSFORMED, result);
-    }
-  }
-
-  @onDispositionChanged<number>('intentEventId')
-  private onIntentEventIdChanged(eventId?: number): void {
-    const intent = this.body?.pendingIntentResult;
-    if (eventId && intent) {
-      this.pulse(SignalType.INTENT, intent);
-    }
+  @onDispositionPresent<StreamTransformerIntentResult>('pendingIntentResult')
+  private onIntentPresent(intent: StreamTransformerIntentResult): void {
+    this.pulse(SignalType.INTENT, intent);
   }
 }
 

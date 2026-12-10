@@ -60,12 +60,16 @@ export const semanticTurnResumeReadyResultSchema = z.object({
 export const semanticTurnWatchdogResumeResultSchema = z.object({
   force: z.literal(true),
   reason: z.string(),
+  timestamp: z.number().optional(),
+});
+
+export const semanticTurnStreamMetadataSchema = z.object({
+  lang: z.string(),
+  timestamp: z.number(),
 });
 
 export const semanticTurnBodySchema = z.object({
-  streamEventId: z.number().int().optional(),
-  lastStreamLang: z.string().optional(),
-  resumeEventId: z.number().int().optional(),
-  watchdogEventId: z.number().int().optional(),
-  lastWatchdogReason: z.string().optional(),
+  pendingStream: semanticTurnStreamMetadataSchema.nullable(),
+  pendingResumeReady: semanticTurnResumeReadyResultSchema.nullable(),
+  pendingWatchdogResume: semanticTurnWatchdogResumeResultSchema.nullable(),
 });

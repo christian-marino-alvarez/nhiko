@@ -70,7 +70,7 @@ export const QUESTION_VITS_SCALES: readonly [number, number, number] = [0.5, 0.9
 export const NUMERIC_VITS_SCALES: readonly [number, number, number] = [0.5, 1.07, 0.58];
 
 /** Pausas respiratorias prosódicas entre segmentos programados en AudioContext (segundos). */
-export const PROSODY_PAUSE_CLAUSE_SEC = 0.095;
+export const PROSODY_PAUSE_CLAUSE_SEC = 0.04;
 export const PROSODY_PAUSE_SENTENCE_SEC = 0.21;
 export const PROSODY_PAUSE_BEFORE_QUESTION_SEC = 0.25;
 

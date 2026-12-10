@@ -4,8 +4,11 @@ import {
 } from '@christian-marino-alvarez/uca-core';
 import { Tabs } from '../base.mts';
 import {
+  TABS_CAPTURE_RETRY_DELAYS_MS,
+  TABS_CAPTURE_TRANSIENT_ERRORS,
   TABS_CAPTURE_VISIBLE_DOWNSCALE_QUALITY,
   TABS_CAPTURE_VISIBLE_MAX_DIMENSION,
+  TABS_CAPTURE_VISIBLE_TIMEOUT_MS,
 } from '../constants.mts';
 import {
   SignalType,
@@ -915,29 +918,72 @@ export class EngineTabs extends Tabs {
     return resolvedId;
   }
 
+  private isTransientCaptureError(err: unknown): boolean {
+    const msg = err instanceof Error ? err.message : String(err);
+    const matches = TABS_CAPTURE_TRANSIENT_ERRORS.some((fragment) => msg.includes(fragment));
+    return matches;
+  }
+
+  private async invokeCaptureVisibleTab(
+    api: typeof chrome,
+    windowId: number | undefined,
+    captureOptions: { format: 'jpeg' | 'png'; quality?: number },
+    timeoutMs: number,
+  ): Promise<string> {
+    const hasWindowId = typeof windowId === 'number' && windowId > 0;
+    const capturePromise = hasWindowId
+      ? api.tabs.captureVisibleTab(windowId, captureOptions)
+      : api.tabs.captureVisibleTab(captureOptions);
+    capturePromise.catch(() => undefined);
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timerId = setTimeout(() => {
+        const timeoutError = new Error(`captureVisibleTab timed out after ${timeoutMs}ms`);
+        reject(timeoutError);
+      }, timeoutMs);
+    });
+    let rawDataUrl = '';
+    try {
+      rawDataUrl = await Promise.race([capturePromise, timeoutPromise]);
+    } finally {
+      if (timerId !== undefined) {
+        clearTimeout(timerId);
+      }
+    }
+    return rawDataUrl;
+  }
+
+  private async waitBeforeCaptureRetry(
+    api: typeof chrome,
+    windowId: number | undefined,
+    delayMs: number,
+  ): Promise<void> {
+    await this.focusWindowIfPresent(api, windowId);
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, delayMs);
+    });
+  }
+
   private async captureVisibleRaw(
     api: typeof chrome,
     windowId: number | undefined,
     captureOptions: { format: 'jpeg' | 'png'; quality?: number },
+    timeoutMs: number,
   ): Promise<string> {
-    let rawDataUrl: string;
-    try {
-      rawDataUrl =
-        typeof windowId === 'number' && windowId > 0
-          ? await api.tabs.captureVisibleTab(windowId, captureOptions)
-          : await api.tabs.captureVisibleTab(captureOptions);
-    } catch (firstErr) {
-      const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
-      if (msg.includes('Tabs cannot be edited right now')) {
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, 250);
-        });
-        rawDataUrl =
-          typeof windowId === 'number' && windowId > 0
-            ? await api.tabs.captureVisibleTab(windowId, captureOptions)
-            : await api.tabs.captureVisibleTab(captureOptions);
-      } else {
-        throw firstErr;
+    let rawDataUrl = '';
+    const maxRetries = TABS_CAPTURE_RETRY_DELAYS_MS.length;
+    for (let attemptIndex = 0; attemptIndex <= maxRetries; attemptIndex += 1) {
+      try {
+        rawDataUrl = await this.invokeCaptureVisibleTab(api, windowId, captureOptions, timeoutMs);
+        break;
+      } catch (err) {
+        const canRetry = attemptIndex < maxRetries && this.isTransientCaptureError(err);
+        if (canRetry) {
+          const delayMs = TABS_CAPTURE_RETRY_DELAYS_MS[attemptIndex];
+          await this.waitBeforeCaptureRetry(api, windowId, delayMs);
+        } else {
+          throw err;
+        }
       }
     }
     return rawDataUrl;
@@ -948,6 +994,7 @@ export class EngineTabs extends Tabs {
     try {
       const api = extensionApi();
       const format = payload.format ?? ('jpeg' as const);
+      const timeoutMs = payload.timeoutMs ?? TABS_CAPTURE_VISIBLE_TIMEOUT_MS;
       const captureOptions = {
         format,
         ...(typeof payload.quality === 'number' ? { quality: payload.quality } : {}),
@@ -957,7 +1004,12 @@ export class EngineTabs extends Tabs {
         payload.windowId,
         payload.tabId,
       );
-      const rawDataUrl = await this.captureVisibleRaw(api, resolvedWindowId, captureOptions);
+      const rawDataUrl = await this.captureVisibleRaw(
+        api,
+        resolvedWindowId,
+        captureOptions,
+        timeoutMs,
+      );
       const dataUrl = await this.downscaleCapturedImage(rawDataUrl, format, payload.quality);
       this.pulse(SignalType.CAPTURED_VISIBLE, {
         dataUrl,

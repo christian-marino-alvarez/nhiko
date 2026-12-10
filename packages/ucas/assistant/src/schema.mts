@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { brainTaskAimSchema, brainTaskLimitsSchema } from '@nhiko/uca-brain/schema';
+import {
+  brainTaskAimSchema,
+  brainTaskLimitsSchema,
+} from '@nhiko/uca-brain/schema';
+import { cingulateEvaluatePayloadSchema } from '@nhiko/uca-cingulate/schema';
 import { ALL_ASSISTANT_STATUSES } from './constants.mjs';
 
 export const assistantStatusSchema = z.enum(
@@ -151,6 +155,7 @@ export const offscreenAssistantBodySchema = z.object({
   isPipClosed: z.boolean(),
   isMuted: z.boolean(),
   isUserSpeaking: z.boolean(),
+  isVoiceSpeaking: z.boolean().default(false),
   interrupted: z.boolean(),
   hearingPrepared: z.boolean().optional(),
   hasActiveBrainTurn: z.boolean().optional(),
@@ -215,19 +220,11 @@ export const offscreenAssistantBodySchema = z.object({
   pendingBrainTurnPayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingBrainCancelPayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingBrainSetSyncPayload: z.record(z.string(), z.unknown()).nullable().optional(),
-  pendingPipCompactPrompt: z
-    .object({
-      mode: z.enum(['compact', 'expand']),
-      reason: z.enum(['voice', 'navigation']),
-      timestamp: z.number(),
-    })
-    .nullable()
-    .optional(),
   pendingBrainCompletedPayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingBrainFailedPayload: z.record(z.string(), z.unknown()).nullable().optional(),
+  pendingBrainActionPendingPayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingPageChangedPayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingNavSessionPayload: z.record(z.string(), z.unknown()).nullable().optional(),
-  pendingNavSyncPayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingBrainCancelledPayload: z
     .object({
       pausedGoal: z.string().optional(),
@@ -238,18 +235,21 @@ export const offscreenAssistantBodySchema = z.object({
     .optional(),
   lastUserTurnText: z.string().optional(),
   lastPrepareSignature: z.string().nullable().optional(),
+  lastAvailableSignature: z.string().nullable().default(null),
   hasPendingUserTurnEvaluation: z.boolean().optional(),
   lastActiveHostname: z.string().optional(),
   cognitiveWarmupStarted: z.boolean().optional(),
   activeRecalledMemoryIds: z.array(z.string()).optional(),
   hippocampusReady: z.boolean().optional(),
+  cingulateReady: z.boolean().optional(),
+  deferredCingulateEval: cingulateEvaluatePayloadSchema.nullable().default(null),
   stagedBrainTurnPayload: z.record(z.string(), z.unknown()).nullable().optional(),
   lastForwardedNavSessionKey: z.string().optional(),
   pendingHippocampusHydratePayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingHippocampusRecallPayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingHippocampusConsolidatePayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingCingulateConfigurePayload: z.record(z.string(), z.unknown()).nullable().optional(),
-  pendingCingulateEvaluatePayload: z.record(z.string(), z.unknown()).nullable().optional(),
+  pendingCingulateEvaluatePayload: cingulateEvaluatePayloadSchema.nullable().optional(),
   pendingPersonalitySyncPayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingEpisodicMemorySyncPayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingBrainMemorySyncPayload: z.record(z.string(), z.unknown()).nullable().optional(),

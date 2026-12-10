@@ -137,6 +137,7 @@ export const llmInferPayloadSchema = z.object({
   responseConstraint: z.record(z.string(), z.unknown()).optional(),
   omitResponseConstraintInput: z.boolean().optional(),
   useFreshClone: z.boolean().optional(),
+  adoptDraftClone: z.boolean().optional(),
   isolatedBridge: z.boolean().optional(),
   imageDataUrl: z.string().optional(),
 });
@@ -282,6 +283,13 @@ export const llmPendingIntentSchema = llmIntentResultSchema.extend({
 });
 
 export const llmPendingErrorSchema = llmErrorDetailSchema.extend({
+  timestamp: z.number(),
+});
+
+export const llmPendingPublishedStatusSchema = z.object({
+  status: llmStatusSchema,
+  driver: llmDriverSchema.optional(),
+  provider: llmProviderSchema.optional(),
   timestamp: z.number(),
 });
 

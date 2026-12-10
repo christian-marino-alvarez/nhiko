@@ -157,7 +157,11 @@ function restoreSpanishOpeningQuestionMarks(text: string): string {
 }
 
 /** Limpia emojis, Markdown y notas entre paréntesis para que el TTS solo pronuncie texto natural. */
-export function sanitizeForSpeech(text: string, lang?: string): string {
+export function sanitizeForSpeech(
+  text: string,
+  lang?: string,
+  isContinuation: boolean = false,
+): string {
   const rules = resolveLocaleTextRules(lang);
   let cleaned = text
     .replace(/```[\s\S]*?```/g, ' ')
@@ -193,15 +197,19 @@ export function sanitizeForSpeech(text: string, lang?: string): string {
     .replace(/[\u0302\u030c\u030a\u030b\u0327\u0328]/g, '') // circunflejo, carón, anillo, etc.
     .normalize('NFC')
     .replace(/\s+/g, ' ')
-    .trim()
+    .trim();
+
+  if (!isContinuation) {
     // Re-capitalize leading letter when artifactRules strips a leading interjection
-    .replace(/^\p{Ll}/u, (ch) => ch.toUpperCase());
+    cleaned = cleaned.replace(/^\p{Ll}/u, (ch) => ch.toUpperCase());
+  }
 
   if (rules.lang === 'es') {
     cleaned = restoreSpanishOpeningQuestionMarks(cleaned);
   }
 
-  return bridgeLeadingMicroSentences(cleaned);
+  const finalOutput = isContinuation ? cleaned : bridgeLeadingMicroSentences(cleaned);
+  return finalOutput;
 }
 
 function firstMatchEnd(text: string, pattern: RegExp, from: number): number {
@@ -364,6 +372,7 @@ export function createPhraseTransformStream(
   let buffer = '';
   let emittedCount = 0;
   let receivedFirstChunk = false;
+  let previousEndedSentence = true;
   const emit = (raw: string, controller: TransformStreamDefaultController<string>, isWatchdog = false) => {
     let textToProcess = raw;
     // Si el fragmento fue forzado por el mecanismo de seguridad y no termina en signo de puntuación,
@@ -374,12 +383,14 @@ export function createPhraseTransformStream(
         textToProcess = `${trimmed}, `;
       }
     }
-    const phrase = sanitizeForSpeech(textToProcess, lang);
+    const isContinuation = !previousEndedSentence;
+    const phrase = sanitizeForSpeech(textToProcess, lang, isContinuation);
     if (/[\p{L}\p{N}]/u.test(phrase)) {
       if (emittedCount === 0) {
         callbacks?.onFirstPhrase?.();
       }
       emittedCount += 1;
+      previousEndedSentence = TERMINAL_SENTENCE_END.test(phrase);
       controller.enqueue(phrase);
     }
   };

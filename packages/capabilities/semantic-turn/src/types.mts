@@ -7,6 +7,7 @@ import {
   semanticTurnFeedStreamPayloadSchema,
   semanticTurnResumeReadyResultSchema,
   semanticTurnScheduleResumePayloadSchema,
+  semanticTurnStreamMetadataSchema,
   semanticTurnStreamResultSchema,
   semanticTurnTranscriptDeltaSchema,
   semanticTurnVadSpeechEventPayloadSchema,
@@ -20,6 +21,7 @@ export type SemanticTurnFeedStreamPayload = z.infer<typeof semanticTurnFeedStrea
 export type SemanticTurnFeedSpokenPayload = z.infer<typeof semanticTurnFeedSpokenPayloadSchema>;
 export type SemanticTurnVadSpeechEventPayload = z.infer<typeof semanticTurnVadSpeechEventPayloadSchema>;
 export type SemanticTurnScheduleResumePayload = z.infer<typeof semanticTurnScheduleResumePayloadSchema>;
+export type SemanticTurnStreamMetadata = z.infer<typeof semanticTurnStreamMetadataSchema>;
 export type SemanticTurnStreamResult = z.infer<typeof semanticTurnStreamResultSchema>;
 export type SemanticTurnResumeReadyResult = z.infer<typeof semanticTurnResumeReadyResultSchema>;
 export type SemanticTurnWatchdogResumeResult = z.infer<typeof semanticTurnWatchdogResumeResultSchema>;

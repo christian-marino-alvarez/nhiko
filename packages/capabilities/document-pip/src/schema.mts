@@ -50,15 +50,18 @@ export const closePayloadSchema = z.object({
 export const openedResultSchema = z.object({
   width: z.number(),
   height: z.number(),
+  timestamp: z.number().optional(),
 });
 
 export const updatedResultSchema = z.object({
   lines: z.array(z.string()),
   activeText: z.string().optional(),
+  timestamp: z.number().optional(),
 });
 
 export const closedResultSchema = z.object({
   reason: z.string().optional(),
+  timestamp: z.number().optional(),
 });
 
 export const eventResultSchema = z.object({
@@ -67,10 +70,12 @@ export const eventResultSchema = z.object({
   taskId: z.string().optional(),
   confirmationId: z.string().optional(),
   approved: z.boolean().optional(),
+  timestamp: z.number().optional(),
 });
 
 export const errorSchema = z.object({
   error: z.string(),
+  timestamp: z.number().optional(),
 });
 
 export const documentPipBodySchema = z.object({
@@ -89,8 +94,11 @@ export const documentPipBodySchema = z.object({
   pendingConfirmation: pendingConfirmationSchema.nullable().optional(),
   pendingCompactPrompt: compactPromptSchema.nullable().optional(),
   language: z.string().optional(),
-  muteEventId: z.number().optional(),
-  lastEventPayload: eventResultSchema.optional(),
+  pendingOpened: openedResultSchema.nullable().optional(),
+  pendingUpdated: updatedResultSchema.nullable().optional(),
+  pendingClosed: closedResultSchema.nullable().optional(),
+  pendingEvent: eventResultSchema.nullable().optional(),
+  pendingError: errorSchema.nullable().optional(),
   transcriptInputController: z.custom<ReadableStreamDefaultController<any> | null>().nullable().optional(),
   transcriptInputStream: z.custom<ReadableStream<any> | null>().nullable().optional(),
   pipelineAbortController: z.custom<AbortController | null>().nullable().optional(),

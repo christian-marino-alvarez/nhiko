@@ -15,10 +15,10 @@ export const remoteFlagsSchema = z.object({
   launchCtaUrl: z.string().optional(),
   configured: z.boolean(),
   fetchedAt: z.number(),
+  timestamp: z.number().optional(),
   fallbackReason: z.string().optional(),
 });
 
 export const bodySchema = z.object({
-  loadedEventId: z.number().optional(),
-  lastFlags: remoteFlagsSchema.optional(),
+  pendingLoaded: remoteFlagsSchema.nullable().optional(),
 });

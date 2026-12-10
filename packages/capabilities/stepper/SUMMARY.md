@@ -37,6 +37,7 @@
 - `steps`: `z.array(stepDefinitionSchema).optional()` (`id`, `label`, `index`, `state`, `icon`)
 - `isMounted`: `z.boolean().optional()`
 - `lastError`: `z.string().optional()`
+- `pendingRendered`, `pendingUpdated`, `pendingRemoved`: slots semánticos nullable de salida (con `timestamp?: number` en `renderedResultSchema`, `updatedResultSchema`, `removedResultSchema`).
 
 ## 3 Pasos Canónicos e Iconografía Material Design 3
 1. **Paso 1 - Nhiko (`model`)**: Icono Material `person`. Inicialización y configuración de Nhiko como compañero de IA local.
@@ -44,7 +45,7 @@
 3. **Paso 3 - Voz (`voice-check`)**: Icono Material `record_voice_over`. Prueba y comprobación de vocalización y transcripción en tiempo real antes de abrir la exploración.
 
 ## Mandatory Invariants
-- **1 Handler = 1 Pulse**: Cada método handler emite estrictamente a lo sumo una señal `pulse` o actualiza su disposición.
+- **1 Handler = 1 Pulse y Causalidad Reactiva (`NO_MIX_UPDATE_AND_PULSE`)**: Cada método handler actualiza `disposition.aim.body` limpiando los slots `pending*` hermanos vía `buildClearedOutputSlotsPatch()` con `timestamp` único (`WeakMap`), y todas las emisiones salen por `@onDispositionPresent` al final de la clase (`cero *EventId`, `cero as any`).
 - **Single Return**: Cada función contiene a lo sumo una sentencia `return`.
 - **Material Design 3**: Aplica tokens y clases M3 de forma reactiva y encapsulada (estados `pending`, `active`, `loading`, `completed` con spinner dinámico, checkmark e iconografía Material vectorial SVG integrada), liberando a los orquestadores de manipulación imperativa del DOM.
 - **Preservación Invariante de Estados Previos**: En `handleUpdate`, cuando se actualiza `activeStep`, todos los pasos con `index < activeStep` quedan preservados de forma determinista e inmutable en estado `completed` (checkmark `✓`), evitando que pasos anteriores (como el paso 1) pierdan su marca de verificación al actualizar o seleccionar pasos posteriores.

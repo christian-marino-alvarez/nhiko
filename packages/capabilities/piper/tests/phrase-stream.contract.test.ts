@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createPhraseTransformStream } from '../src/phrase-stream.mjs';
+import {
+  PROSODY_PAUSE_CLAUSE_SEC,
+  PROSODY_PAUSE_SENTENCE_SEC,
+} from '../src/constants.mjs';
+import {
+  createPhraseTransformStream,
+  resolveInterPhrasePauseSec,
+} from '../src/phrase-stream.mjs';
 
 async function streamTokens(
   tokens: readonly string[],
@@ -131,4 +138,75 @@ test('short micro-opener bridges cleanly when followed by another sentence', asy
 
   assert.equal(allPhrases.length, 1);
   assert.equal(allPhrases[0], 'Hola, Ya tengo varias opciones listas para ti.');
+});
+
+test('comma-split continuation preserves lowercase leading letter on second chunk', async () => {
+  const tokens = [
+    'Te busco pisos luminosos en Madrid',
+    ', ',
+    'dos habitaciones y dos baños.',
+  ];
+  const { duringTransform, allPhrases } = await streamTokens(tokens, 'es');
+
+  assert.equal(duringTransform.length >= 1, true);
+  assert.equal(allPhrases.length, 2);
+  assert.equal(allPhrases[0], 'Te busco pisos luminosos en Madrid,');
+  assert.equal(allPhrases[1], 'dos habitaciones y dos baños.');
+});
+
+test('watchdog-split continuation preserves lowercase leading letter on second chunk', async () => {
+  const tokens = [
+    'Estoy ',
+    'revisando ',
+    'ahora ',
+    'mismo ',
+    'todos ',
+    'los ',
+    'pisos ',
+    'luminosos ',
+    'disponibles ',
+    'con ',
+    'terraza ',
+    'amplia ',
+    'en ',
+    'el ',
+    'barrio ',
+    'de ',
+    'Chamberí ',
+    'que ',
+    'encajan ',
+    'contigo ',
+    'hoy',
+  ];
+  const { duringTransform, allPhrases } = await streamTokens(tokens, 'es');
+
+  assert.equal(duringTransform.length >= 1, true);
+  assert.equal(allPhrases.length, 2);
+  assert.equal(allPhrases[0].endsWith(','), true);
+  assert.equal(/^\p{Ll}/u.test(allPhrases[1]), true);
+});
+
+test('sentence-end resets continuation state so subsequent lowercase sentence capitalizes', async () => {
+  const tokens = [
+    'Ya encontré varias opciones en Madrid. ',
+    'quieres que abra la primera ahora mismo.',
+  ];
+  const { allPhrases } = await streamTokens(tokens, 'es');
+
+  assert.equal(allPhrases.length, 2);
+  assert.equal(allPhrases[0], 'Ya encontré varias opciones en Madrid.');
+  assert.equal(allPhrases[1], 'Quieres que abra la primera ahora mismo.');
+});
+
+test('resolveInterPhrasePauseSec uses PROSODY_PAUSE_CLAUSE_SEC (0.04) for commas and PROSODY_PAUSE_SENTENCE_SEC (0.21) for periods', () => {
+  assert.equal(PROSODY_PAUSE_CLAUSE_SEC, 0.04);
+  assert.equal(PROSODY_PAUSE_SENTENCE_SEC, 0.21);
+  assert.equal(
+    resolveInterPhrasePauseSec('Te busco pisos en Madrid,', 'dos habitaciones y dos baños.'),
+    PROSODY_PAUSE_CLAUSE_SEC,
+  );
+  assert.equal(
+    resolveInterPhrasePauseSec('Te busco pisos en Madrid.', 'Quiero verlos ahora.'),
+    PROSODY_PAUSE_SENTENCE_SEC,
+  );
 });

@@ -15,8 +15,9 @@
 ### Outputs:
 - `semantic-turn.stream`: `{ stream: ReadableStream<TranscriptDelta>, lang }`
 - `semantic-turn.resume-ready`: `{ timestamp }`
-- `semantic-turn.watchdog-resume`: `{ force: true, reason }`
+- `semantic-turn.watchdog-resume`: `{ force: true, reason, timestamp? }`
 
 ## Invariants
-- Fallback lexical barge-in in `EchoCancelTransformer` and `PURE_HESITATION_FILLER_PATTERN` / `normalizeWord` in `TurnAccumulatorTransformer` are 100% language-agnostic (triggers on `>= 2` non-TTS residual words outside `ttsWords`, Unicode-safe word normalization, and non-lexical hesitation vocalizations only; zero hardcoded language words per `LANGUAGE_AGNOSTIC_ABSTRACT_RULES`).
+- Fallback lexical barge-in (`hasFallbackBargeInTokens`) in `EchoCancelTransformer` and `PURE_HESITATION_FILLER_PATTERN` / `normalizeWord` in `TurnAccumulatorTransformer` are 100% language-agnostic (triggers on `>= 4` non-TTS words with `length > 1`, zero TTS overlap `overlapCount === 0`, and non-stale `lastFinalized`; `isPostTtsResidualEcho` keeps `words.length >= 4` for short-reply protection; Unicode-safe word normalization and non-lexical hesitation vocalizations only; zero hardcoded language words per `LANGUAGE_AGNOSTIC_ABSTRACT_RULES`).
+- Semantic `@onDispositionPresent` output slots (`pendingStream`, `pendingResumeReady`, `pendingWatchdogResume`, nullable with `null` defaults in `DEFAULT_SEMANTIC_TURN_BODY`), zero synthetic `*EventId` counters, `WeakMap`-backed monotonic `timestamp` (`nextUniqueTimestamp`) on emitted slots, and atomic `buildClearedOutputSlotsPatch()` cleanup on every `this.updateDisposition(...)`.
 - Zero class fields on `OffscreenSemanticTurn` (`WeakMap` runtime), `Single Return`, `MAX_BRANCH_DEPTH <= 1`, and `1 Handler = 1 Pulso`.

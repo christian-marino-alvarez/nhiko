@@ -24,6 +24,7 @@ export const streamTransformerTransformedResultSchema = z.object({
   speechStream: z.custom<ReadableStream<string>>().optional(),
   chatStream: z.custom<ReadableStream<string>>().optional(),
   streamId: z.string().optional(),
+  timestamp: z.number().optional(),
 });
 
 export const streamTransformerIntentResultSchema = z.object({
@@ -36,6 +37,7 @@ export const streamTransformerIntentResultSchema = z.object({
   navigationAim: z.string().nullable().optional(),
   dispatcherAim: z.string().nullable().optional(),
   stateUpdate: streamStateUpdateSchema,
+  timestamp: z.number().optional(),
 });
 
 export const streamTransformerErrorResultSchema = z.object({
@@ -47,9 +49,7 @@ export const streamTransformerErrorResultSchema = z.object({
 
 export const streamTransformerBodySchema = z.object({
   activeStreamId: z.string().optional(),
-  lastError: streamTransformerErrorResultSchema.optional(),
-  transformedEventId: z.number().optional(),
-  pendingTransformedResult: streamTransformerTransformedResultSchema.optional(),
-  intentEventId: z.number().optional(),
-  pendingIntentResult: streamTransformerIntentResultSchema.optional(),
+  lastError: streamTransformerErrorResultSchema.nullable(),
+  pendingTransformedResult: streamTransformerTransformedResultSchema.nullable(),
+  pendingIntentResult: streamTransformerIntentResultSchema.nullable(),
 });

@@ -46,6 +46,10 @@ export const voiceSpeakPayloadSchema = z.object({
   enqueue: z.boolean().optional(),
 });
 
+export const voiceSpeakingPayloadSchema = z.object({
+  timestamp: z.number(),
+});
+
 export const voiceSpokenPayloadSchema = z.object({
   text: z.string(),
   voice: z.string().optional(),
@@ -97,7 +101,7 @@ export const voiceBodySchema = z.object({
   volume: z.number(),
   speaking: z.boolean(),
   paused: z.boolean(),
-  speakingEventId: z.number().optional(),
+  pendingSpeakingPayload: voiceSpeakingPayloadSchema.nullable().optional(),
   lastSpoken: voiceSpokenPayloadSchema.optional(),
   lastStopped: voiceStoppedPayloadSchema.optional(),
   lastDriverError: voiceErrorPayloadSchema.extend({ timestamp: z.number() }).optional(),

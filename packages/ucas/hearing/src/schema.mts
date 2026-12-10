@@ -95,7 +95,7 @@ export const hearingBodySchema = z.object({
   feedSpokenId: z.number().int().optional(),
   pendingBargeIn: z.record(z.string(), z.unknown()).nullable().optional(),
   bargeInId: z.number().int().optional(),
-  scheduleResumeId: z.number().int().optional(),
+  pendingScheduleResume: z.object({ timestamp: z.number() }).nullable().optional(),
   cancelResumeId: z.number().int().optional(),
   semanticStopId: z.number().int().optional(),
   pendingError: z

@@ -12,8 +12,8 @@
 ### Inputs
 - `firebase-remote-config.fetch` (`handleFetch`): `{ forceRefresh?: boolean }` — Fuerza refresco (`minimumFetchIntervalMillis = 0`) o usa caché normal (`60_000 ms` por defecto).
 
-### Outputs (via `@onDispositionChanged('loadedEventId')`)
-- `firebase-remote-config.loaded`: `{ siteEnabled, betaGateEnabled, source: 'remote' | 'default' | 'static' | 'preview', launchBadge?, launchDate?, launchCtaUrl?, configured, fetchedAt, fallbackReason? }`
+### Outputs (via `@onDispositionPresent('pendingLoaded')`)
+- `firebase-remote-config.loaded`: `{ siteEnabled, betaGateEnabled, source: 'remote' | 'default' | 'static' | 'preview', launchBadge?, launchDate?, launchCtaUrl?, configured, fetchedAt, timestamp?, fallbackReason? }`
 
 ## Remote Config Parameters
 - `site_enabled` (boolean): `false` muestra la landing de lanzamiento; `true` activa la web completa sin redeploy.
@@ -23,6 +23,6 @@
 - `site_launch_cta_url` (string `https://`, opcional): enlace de acceso anticipado / lista de espera validado estrictamente con `new URL(...)` (`protocol === 'https:'`).
 
 ## Mandatory Invariants
-- **Cero variables de instancia en clase (`CAPABILITY_NO_INSTANCE_FIELDS`)**: `RemoteConfig` e `inFlight` residen en `REMOTE_CONFIG_RUNTIME` (`WeakMap`).
-- **Causalidad reactiva (`NO_MIX_UPDATE_AND_PULSE`)**: los handlers/runners solo actualizan `disposition.aim.body`; la emisión `firebase-remote-config.loaded` ocurre únicamente en `@onDispositionChanged('loadedEventId')`.
+- **Cero variables de instancia en clase (`CAPABILITY_NO_INSTANCE_FIELDS`)**: `RemoteConfig`, `inFlight` y `lastEventTimestamp` residen en `REMOTE_CONFIG_RUNTIME` (`WeakMap`).
+- **Causalidad reactiva (`NO_MIX_UPDATE_AND_PULSE`, cero `*EventId`)**: los handlers/runners solo actualizan `disposition.aim.body` limpiando slots `pending*` vía `buildClearedOutputSlotsPatch()` con `timestamp` único; la emisión `firebase-remote-config.loaded` ocurre únicamente en `@onDispositionPresent('pendingLoaded')`.
 - **Resolución segura por defecto**: si Firebase no está configurado, falla la red o no soporta Remote Config, devuelve `siteEnabled: defaults.siteEnabled` (`false` por defecto) con `source: 'default'`. En `localhost`/`127.0.0.1` o con `NHIKO_SITE_ALLOW_PREVIEW_PARAM=true` acepta `?site=live` / `?site=launch`.

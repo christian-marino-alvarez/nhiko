@@ -135,6 +135,7 @@ export class EchoCancelTransformer
       this.consumedPrefixWords = [];
     }
 
+    const rawInterim = interim;
     const cleanFinal = this.cancelEcho(final, false);
     const cleanInterim = this.cancelEcho(interim, true);
     if (this.isEchoActive() && interim.length > 0) {
@@ -145,7 +146,13 @@ export class EchoCancelTransformer
       }
     }
     this.inFlightRawText = interim;
-    const bargeIn = this.detectFallbackBargeIn(cleanFinal || cleanInterim);
+    let bargeInCandidate = '';
+    if (cleanFinal) {
+      bargeInCandidate = final;
+    } else if (cleanInterim) {
+      bargeInCandidate = rawInterim;
+    }
+    const bargeIn = this.detectFallbackBargeIn(bargeInCandidate);
 
     const suppressResidual = this.isAssistantSpeaking && !bargeIn;
     const effectiveFinal = suppressResidual ? '' : cleanFinal;
@@ -230,10 +237,12 @@ export class EchoCancelTransformer
         (this.lastFinalized === normalized || this.lastFinalized.includes(normalized)),
     );
     const ttsWords = this.getTtsWords();
-    const nonTtsWords = splitWords(userText)
+    const allWords = splitWords(userText)
       .map(normalizeWord)
-      .filter((w) => w.length > 1 && !ttsWords.has(w));
-    return !isStaleFinal && nonTtsWords.length >= 2;
+      .filter((w) => w.length > 1);
+    const nonTtsWords = allWords.filter((w) => !ttsWords.has(w));
+    const overlapCount = allWords.length - nonTtsWords.length;
+    return !isStaleFinal && overlapCount === 0 && nonTtsWords.length >= 4;
   }
 
   private detectFallbackBargeIn(userText: string): boolean {

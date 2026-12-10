@@ -40,6 +40,7 @@ export const promptApiInferPayloadSchema = z.object({
   responseConstraint: z.record(z.string(), z.unknown()).optional(),
   omitResponseConstraintInput: z.boolean().optional(),
   useFreshClone: z.boolean().optional(),
+  adoptDraftClone: z.boolean().optional(),
   isolatedBridge: z.boolean().optional(),
   imageDataUrl: z.string().optional(),
   requestId: z.string().optional(),
@@ -87,6 +88,7 @@ export const promptApiProgressResultSchema = z.object({
   loaded: z.number(),
   total: z.number(),
   percentage: z.number().min(0).max(100),
+  timestamp: z.number().optional(),
 });
 
 export const promptApiSessionCreatedResultSchema = z.object({
@@ -100,11 +102,13 @@ export const promptApiInferredResultSchema = z.object({
   requestId: z.string().optional(),
   promptTokens: z.number().optional(),
   completionTokens: z.number().optional(),
+  timestamp: z.number().optional(),
 });
 
 export const promptApiStreamedResultSchema = z.object({
   stream: z.custom<ReadableStream<string> | AsyncIterable<string>>(),
   requestId: z.string().optional(),
+  timestamp: z.number().optional(),
 });
 
 export const promptApiQuotaResultSchema = z.object({
@@ -120,6 +124,7 @@ export const promptApiErrorResultSchema = z.object({
   message: z.string(),
   code: z.string().optional(),
   requestId: z.string().optional(),
+  timestamp: z.number().optional(),
 });
 
 export const promptApiBridgeRequestSchema = z.object({
@@ -130,29 +135,26 @@ export const promptApiBridgeRequestSchema = z.object({
 export const promptApiBodySchema = z.object({
   availability: promptApiAvailabilitySchema.optional(),
   downloadProgress: z.number().optional(),
-  availabilityEventId: z.number().optional(),
-  lastAvailabilityResult: promptApiAvailabilityResultSchema.optional(),
-  progressEventId: z.number().optional(),
-  lastProgressResult: promptApiProgressResultSchema.optional(),
+  pendingAvailabilityResult: promptApiAvailabilityResultSchema.nullable().optional(),
+  pendingProgressResult: promptApiProgressResultSchema.nullable().optional(),
   activeSession: z.any().optional(),
   baseSession: z.any().optional(),
   draftCloneSession: z.any().optional(),
   draftCloneEpoch: z.number().optional(),
   systemInstruction: z.string().optional(),
+  baseTemperature: z.number().optional(),
+  baseTopK: z.number().optional(),
   initialPromptsSignature: z.string().optional(),
   lastSeedPrompts: z.array(promptApiInitialMessageSchema).optional(),
   sessionLanguage: z.string().optional(),
-  sessionCreatedEventId: z.number().optional(),
-  lastSessionCreatedResult: promptApiSessionCreatedResultSchema.optional(),
-  inferredEventId: z.number().optional(),
-  lastInferredResult: promptApiInferredResultSchema.optional(),
-  quotaEventId: z.number().optional(),
-  lastQuotaResult: promptApiQuotaResultSchema.optional(),
-  streamedEventId: z.number().optional(),
-  pendingStreamedResult: promptApiStreamedResultSchema.optional(),
-  errorEventId: z.number().optional(),
+  hasEmittedSessionCreated: z.boolean().optional(),
+  pendingSessionCreatedResult: promptApiSessionCreatedResultSchema.nullable().optional(),
+  pendingInferredResult: promptApiInferredResultSchema.nullable().optional(),
+  lastQuotaResult: promptApiQuotaResultSchema.nullable().optional(),
+  pendingQuotaResult: promptApiQuotaResultSchema.nullable().optional(),
+  pendingStreamedResult: promptApiStreamedResultSchema.nullable().optional(),
   bridgeRequestId: z.number().optional(),
-  pendingBridgeRequest: promptApiBridgeRequestSchema.optional(),
+  pendingBridgeRequest: promptApiBridgeRequestSchema.nullable().optional(),
   activeAbortController: z.custom<AbortController | null>().nullable().optional(),
   lastAppendKey: z.string().nullable().optional(),
   isStreamingActive: z.boolean().optional(),
@@ -163,5 +165,5 @@ export const promptApiBodySchema = z.object({
   pendingStreamPayload: promptApiStreamPayloadSchema.nullable().optional(),
   pendingInferPayload: promptApiInferPayloadSchema.nullable().optional(),
   isolatedBridge: z.boolean().optional(),
-  lastError: promptApiErrorResultSchema.optional(),
+  pendingErrorResult: promptApiErrorResultSchema.nullable().optional(),
 });

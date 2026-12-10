@@ -1,6 +1,6 @@
 import {
   Capability,
-  onDispositionChanged,
+  onDispositionPresent,
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
@@ -29,7 +29,7 @@ import type {
   ChangePayload,
   DeviceOption,
   DeviceSelectorBody,
-  RemovePayload,
+  RemovedResult,
   RenderPayload,
   RenderedResult,
   UpdatePayload,
@@ -37,6 +37,7 @@ import type {
 } from '../types.mts';
 
 const ABORT_CONTROLLERS = new WeakMap<DeviceSelector, AbortController>();
+const DEVICE_SELECTOR_TIMESTAMPS = new WeakMap<DeviceSelector, number>();
 
 export class DeviceSelector extends Capability<DeviceSelectorBody> {
   public static readonly __ID__ = __ID__;
@@ -54,6 +55,10 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
         devices: [],
         selectedDeviceId: undefined,
         isMounted: false,
+        pendingRendered: null,
+        pendingUpdated: null,
+        pendingRemoved: null,
+        pendingChange: null,
       },
     },
     inputs: [
@@ -111,6 +116,12 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
     super(id);
   }
 
+  protected override onDenervated(): void {
+    ABORT_CONTROLLERS.get(this)?.abort();
+    ABORT_CONTROLLERS.delete(this);
+    DEVICE_SELECTOR_TIMESTAMPS.delete(this);
+  }
+
   public handleRender(signal: Signal): void {
     const payload = signal.value as RenderPayload;
     const containerId = payload?.containerId ?? 'app';
@@ -121,25 +132,21 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
     this.ensureStylesMounted();
     this.mountDom(containerId, afterElementId, devices, selectedDeviceId);
 
+    const cleared = this.buildClearedOutputSlotsPatch();
+    const timestamp = this.nextUniqueTimestamp();
     this.updateDisposition({
+      ...cleared,
       containerId,
       devices,
       selectedDeviceId,
       isMounted: true,
-      renderEventId: ((this.body as any)?.renderEventId ?? 0) + 1,
-    } as any);
-  }
-
-  @onDispositionChanged<number>('renderEventId' as any)
-  private onDeviceSelectorMounted(eventId?: number): void {
-    if (eventId) {
-      const result: RenderedResult = {
-        containerId: this.body?.containerId ?? 'app',
-        deviceCount: this.body?.devices?.length ?? 0,
-        selectedDeviceId: this.body?.selectedDeviceId,
-      };
-      this.pulse(SignalType.RENDERED, result);
-    }
+      pendingRendered: {
+        containerId,
+        deviceCount: devices.length,
+        selectedDeviceId,
+        timestamp,
+      },
+    });
   }
 
   public handleUpdate(signal: Signal): void {
@@ -150,22 +157,18 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
 
     this.updateOptionsInDom(nextDevices, nextSelected);
 
+    const cleared = this.buildClearedOutputSlotsPatch();
+    const timestamp = this.nextUniqueTimestamp();
     this.updateDisposition({
+      ...cleared,
       devices: nextDevices,
       selectedDeviceId: nextSelected,
-      updateEventId: ((this.body as any)?.updateEventId ?? 0) + 1,
-    } as any);
-  }
-
-  @onDispositionChanged<number>('updateEventId' as any)
-  private onDeviceSelectorUpdated(eventId: number): void {
-    if (eventId) {
-      const result: UpdatedResult = {
-        deviceCount: this.body?.devices?.length ?? 0,
-        selectedDeviceId: this.body?.selectedDeviceId,
-      };
-      this.pulse(SignalType.UPDATED, result);
-    }
+      pendingUpdated: {
+        deviceCount: nextDevices.length,
+        selectedDeviceId: nextSelected,
+        timestamp,
+      },
+    });
   }
 
   public handleRemove(_signal: Signal): void {
@@ -177,26 +180,31 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
       el?.remove();
     }
 
+    const cleared = this.buildClearedOutputSlotsPatch();
+    const timestamp = this.nextUniqueTimestamp();
+    const containerId = this.body?.containerId ?? '';
     this.updateDisposition({
+      ...cleared,
       isMounted: false,
-      removeEventId: ((this.body as any)?.removeEventId ?? 0) + 1,
-    } as any);
+      pendingRemoved: { containerId, timestamp },
+    });
   }
 
-  @onDispositionChanged<number>('removeEventId' as any)
-  private onDeviceSelectorRemoved(eventId?: number): void {
-    if (eventId) {
-      const containerId = this.body?.containerId ?? '';
-      this.pulse(SignalType.REMOVED, { containerId });
-    }
+  private nextUniqueTimestamp(): number {
+    const now = Date.now();
+    const prev = DEVICE_SELECTOR_TIMESTAMPS.get(this) ?? 0;
+    const next = now > prev ? now : prev + 1;
+    DEVICE_SELECTOR_TIMESTAMPS.set(this, next);
+    return next;
   }
 
-  @onDispositionChanged<number>('changeEventId' as any)
-  private onDeviceSelectionChanged(): void {
-    const payload = (this.body as any)?.lastChangePayload as ChangePayload | undefined;
-    if (payload) {
-      this.pulse(SignalType.CHANGE, payload);
-    }
+  private buildClearedOutputSlotsPatch(): Partial<DeviceSelectorBody> {
+    return {
+      pendingRendered: null,
+      pendingUpdated: null,
+      pendingRemoved: null,
+      pendingChange: null,
+    };
   }
 
   private ensureStylesMounted(): void {
@@ -292,8 +300,17 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
     devices: DeviceOption[] = [],
     selectedDeviceId?: string,
   ): void {
-    if (typeof document === 'undefined') return;
+    if (typeof document !== 'undefined') {
+      this.renderDeviceSelectorInDom(containerId, afterElementId, devices, selectedDeviceId);
+    }
+  }
 
+  private renderDeviceSelectorInDom(
+    containerId: string,
+    afterElementId?: string,
+    devices: DeviceOption[] = [],
+    selectedDeviceId?: string,
+  ): void {
     const existing = document.getElementById(DEVICE_SELECTOR_CONTAINER_ID);
     if (existing) {
       existing.remove();
@@ -327,11 +344,13 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
       () => {
         const value = select.value;
         const text = select.options[select.selectedIndex]?.text;
+        const cleared = this.buildClearedOutputSlotsPatch();
+        const timestamp = this.nextUniqueTimestamp();
         this.updateDisposition({
+          ...cleared,
           selectedDeviceId: value,
-          lastChangePayload: { deviceId: value, label: text },
-          changeEventId: ((this.body as any)?.changeEventId ?? 0) + 1,
-        } as any);
+          pendingChange: { deviceId: value, label: text, timestamp },
+        });
       },
       { signal: controller.signal },
     );
@@ -372,21 +391,40 @@ export class DeviceSelector extends Capability<DeviceSelectorBody> {
       opt.value = '';
       opt.textContent = 'Ningún micrófono detectado';
       select.appendChild(opt);
-      return;
+    } else {
+      devices.forEach((device, index) => {
+        const opt = document.createElement('option');
+        opt.value = device.deviceId;
+        opt.textContent = device.label || `Micrófono ${index + 1}`;
+        if (
+          (selectedDeviceId && device.deviceId === selectedDeviceId) ||
+          (!selectedDeviceId && (device.isDefault || index === 0))
+        ) {
+          opt.selected = true;
+        }
+        select.appendChild(opt);
+      });
     }
+  }
 
-    devices.forEach((device, index) => {
-      const opt = document.createElement('option');
-      opt.value = device.deviceId;
-      opt.textContent = device.label || `Micrófono ${index + 1}`;
-      if (
-        (selectedDeviceId && device.deviceId === selectedDeviceId) ||
-        (!selectedDeviceId && (device.isDefault || index === 0))
-      ) {
-        opt.selected = true;
-      }
-      select.appendChild(opt);
-    });
+  @onDispositionPresent<RenderedResult>('pendingRendered')
+  private onDeviceSelectorMounted(result: RenderedResult): void {
+    this.pulse(SignalType.RENDERED, result);
+  }
+
+  @onDispositionPresent<UpdatedResult>('pendingUpdated')
+  private onDeviceSelectorUpdated(result: UpdatedResult): void {
+    this.pulse(SignalType.UPDATED, result);
+  }
+
+  @onDispositionPresent<RemovedResult>('pendingRemoved')
+  private onDeviceSelectorRemoved(result: RemovedResult): void {
+    this.pulse(SignalType.REMOVED, result);
+  }
+
+  @onDispositionPresent<ChangePayload>('pendingChange')
+  private onDeviceSelectionChanged(payload: ChangePayload): void {
+    this.pulse(SignalType.CHANGE, payload);
   }
 }
 

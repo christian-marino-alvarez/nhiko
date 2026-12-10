@@ -1,6 +1,6 @@
 import {
   Capability,
-  onDispositionChanged,
+  onDispositionPresent,
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
@@ -10,6 +10,7 @@ import {
   AIM,
   DataType,
   DEFAULT_LANGUAGE,
+  DEFAULT_SEMANTIC_TURN_BODY,
   OFFSCREEN_ID,
   REVERB_TAIL_SETTLE_MS,
   SignalType,
@@ -41,9 +42,12 @@ import type {
   SemanticTurnConfigurePayload,
   SemanticTurnFeedSpokenPayload,
   SemanticTurnFeedStreamPayload,
+  SemanticTurnResumeReadyResult,
   SemanticTurnScheduleResumePayload,
+  SemanticTurnStreamMetadata,
   SemanticTurnTranscriptDelta,
   SemanticTurnVadSpeechEventPayload,
+  SemanticTurnWatchdogResumeResult,
 } from '../types.mts';
 
 interface SemanticTurnRuntime {
@@ -56,6 +60,7 @@ interface SemanticTurnRuntime {
   vadSpeechStartedAt: number;
   lastSegmentAt: number;
   lastSttWatchdogAt: number;
+  lastTimestamp: number;
   isListening: boolean;
   isWebSpeechSuspended: boolean;
   lang: string;
@@ -77,6 +82,7 @@ function getRuntime(instance: OffscreenSemanticTurn): SemanticTurnRuntime {
       vadSpeechStartedAt: 0,
       lastSegmentAt: 0,
       lastSttWatchdogAt: 0,
+      lastTimestamp: 0,
       isListening: false,
       isWebSpeechSuspended: false,
       lang: DEFAULT_LANGUAGE,
@@ -108,7 +114,7 @@ export class OffscreenSemanticTurn extends Capability<SemanticTurnBody> {
   static override disposition: Disposition<SemanticTurnBody> = {
     aim: {
       description: OffscreenSemanticTurn.AIM,
-      body: {} as SemanticTurnBody,
+      body: { ...DEFAULT_SEMANTIC_TURN_BODY },
     },
     reactTo: [
       SignalType.CONFIGURE,
@@ -252,25 +258,6 @@ export class OffscreenSemanticTurn extends Capability<SemanticTurnBody> {
     super.onDenervated();
   }
 
-  private triggerWatchdogIfStale(rt: SemanticTurnRuntime, reason: string): void {
-    const now = Date.now();
-    const hasStaleSpeech =
-      rt.isListening &&
-      !rt.isWebSpeechSuspended &&
-      !rt.echoCancel.isSpeaking() &&
-      rt.vadSpeechStartedAt > 0 &&
-      rt.lastSegmentAt < rt.vadSpeechStartedAt &&
-      now - rt.lastSttWatchdogAt >= STT_WATCHDOG_COOLDOWN_MS;
-
-    if (hasStaleSpeech) {
-      rt.lastSttWatchdogAt = now;
-      this.updateDisposition({
-        lastWatchdogReason: reason,
-        watchdogEventId: (this.body?.watchdogEventId ?? 0) + 1,
-      });
-    }
-  }
-
   private handleConfigure(signal: Signal): void {
     const payload = (signal.value ?? {}) as SemanticTurnConfigurePayload;
     const rt = getRuntime(this);
@@ -326,10 +313,16 @@ export class OffscreenSemanticTurn extends Capability<SemanticTurnBody> {
         .pipeThrough(new TransformStream<CleanSegmentEvent, SemanticTurnTranscriptDelta>(accumulator));
 
       rt.pendingCleanStream = cleanStream;
-      this.updateDisposition({
-        lastStreamLang: lang,
-        streamEventId: (this.body?.streamEventId ?? 0) + 1,
-      });
+      const cleared = this.buildClearedOutputSlotsPatch();
+      const timestamp = this.nextUniqueTimestamp(rt);
+      const patch: Partial<SemanticTurnBody> = {
+        ...cleared,
+        pendingStream: {
+          lang,
+          timestamp,
+        },
+      };
+      this.updateDisposition(patch);
     }
   }
 
@@ -360,45 +353,12 @@ export class OffscreenSemanticTurn extends Capability<SemanticTurnBody> {
     }
   }
 
-  private applySpokenPayload(rt: ReturnType<typeof getRuntime>, payload: SemanticTurnFeedSpokenPayload): void {
-    if (payload.text) {
-      rt.echoCancel.recordSpokenPhrase(payload.text);
-    }
-    if (payload.durationMs && payload.durationMs > 0) {
-      rt.echoCancel.extendSpeechEnd(payload.durationMs);
-    }
-    if (payload.isSpeaking !== undefined) {
-      rt.echoCancel.setAssistantSpeaking(payload.isSpeaking);
-    }
-    if (payload.isSpeaking === true) {
-      clearResumeTimer(rt);
-      clearVadWatchdogTimer(rt);
-      rt.vadSpeechStartedAt = 0;
-      rt.turnAccumulator?.resetAccumulated();
-    }
-  }
-
   private handleFeedSpoken(signal: Signal): void {
     const payload = signal.value as SemanticTurnFeedSpokenPayload | undefined;
     if (payload) {
-      this.applySpokenPayload(getRuntime(this), payload);
+      const rt = getRuntime(this);
+      this.applySpokenPayload(rt, payload);
     }
-  }
-
-  private acceleratePendingResumeIfNeeded(rt: SemanticTurnRuntime): boolean {
-    const canAccelerate =
-      !rt.echoCancel.isSpeaking() &&
-      rt.isListening &&
-      rt.isWebSpeechSuspended &&
-      Boolean(rt.resumeTimer);
-    if (canAccelerate) {
-      clearResumeTimer(rt);
-      rt.isWebSpeechSuspended = false;
-      this.updateDisposition({
-        resumeEventId: (this.body?.resumeEventId ?? 0) + 1,
-      });
-    }
-    return canAccelerate;
   }
 
   private handleVadSpeechStart(_signal: Signal): void {
@@ -431,8 +391,7 @@ export class OffscreenSemanticTurn extends Capability<SemanticTurnBody> {
     }
   }
 
-  private handleVadBargeIn(signal: Signal): void {
-    const payload = signal.value as SemanticTurnVadSpeechEventPayload;
+  private handleVadBargeIn(_signal: Signal): void {
     const rt = getRuntime(this);
     if (rt.isListening && rt.echoCancel.isSpeaking()) {
       clearResumeTimer(rt);
@@ -453,9 +412,13 @@ export class OffscreenSemanticTurn extends Capability<SemanticTurnBody> {
       rt.resumeTimer = null;
       if (rt.isListening && !rt.echoCancel.isSpeaking() && rt.isWebSpeechSuspended) {
         rt.isWebSpeechSuspended = false;
-        this.updateDisposition({
-          resumeEventId: (this.body?.resumeEventId ?? 0) + 1,
-        });
+        const cleared = this.buildClearedOutputSlotsPatch();
+        const timestamp = this.nextUniqueTimestamp(rt);
+        const patch: Partial<SemanticTurnBody> = {
+          ...cleared,
+          pendingResumeReady: { timestamp },
+        };
+        this.updateDisposition(patch);
       }
     }, delayMs);
   }
@@ -477,35 +440,106 @@ export class OffscreenSemanticTurn extends Capability<SemanticTurnBody> {
     rt.turnAccumulator = null;
   }
 
-  @onDispositionChanged<number>('streamEventId')
-  private onStreamReady(eventId?: number): void {
+  private nextUniqueTimestamp(rt: SemanticTurnRuntime): number {
+    const now = Date.now();
+    const nextTimestamp = Math.max(now, rt.lastTimestamp + 1);
+    rt.lastTimestamp = nextTimestamp;
+    return nextTimestamp;
+  }
+
+  private buildClearedOutputSlotsPatch(): Partial<SemanticTurnBody> {
+    return {
+      pendingStream: null,
+      pendingResumeReady: null,
+      pendingWatchdogResume: null,
+    };
+  }
+
+  private triggerWatchdogIfStale(rt: SemanticTurnRuntime, reason: string): void {
+    const now = Date.now();
+    const hasStaleSpeech =
+      rt.isListening &&
+      !rt.isWebSpeechSuspended &&
+      !rt.echoCancel.isSpeaking() &&
+      rt.vadSpeechStartedAt > 0 &&
+      rt.lastSegmentAt < rt.vadSpeechStartedAt &&
+      now - rt.lastSttWatchdogAt >= STT_WATCHDOG_COOLDOWN_MS;
+
+    if (hasStaleSpeech) {
+      rt.lastSttWatchdogAt = now;
+      const cleared = this.buildClearedOutputSlotsPatch();
+      const timestamp = this.nextUniqueTimestamp(rt);
+      const patch: Partial<SemanticTurnBody> = {
+        ...cleared,
+        pendingWatchdogResume: {
+          force: true,
+          reason,
+          timestamp,
+        },
+      };
+      this.updateDisposition(patch);
+    }
+  }
+
+  private applySpokenPayload(rt: ReturnType<typeof getRuntime>, payload: SemanticTurnFeedSpokenPayload): void {
+    if (payload.text) {
+      rt.echoCancel.recordSpokenPhrase(payload.text);
+    }
+    if (payload.durationMs && payload.durationMs > 0) {
+      rt.echoCancel.extendSpeechEnd(payload.durationMs);
+    }
+    if (payload.isSpeaking !== undefined) {
+      rt.echoCancel.setAssistantSpeaking(payload.isSpeaking);
+    }
+    if (payload.isSpeaking === true) {
+      clearResumeTimer(rt);
+      clearVadWatchdogTimer(rt);
+      rt.vadSpeechStartedAt = 0;
+      rt.turnAccumulator?.resetAccumulated();
+    }
+  }
+
+  private acceleratePendingResumeIfNeeded(rt: SemanticTurnRuntime): boolean {
+    const canAccelerate =
+      !rt.echoCancel.isSpeaking() &&
+      rt.isListening &&
+      rt.isWebSpeechSuspended &&
+      Boolean(rt.resumeTimer);
+    if (canAccelerate) {
+      clearResumeTimer(rt);
+      rt.isWebSpeechSuspended = false;
+      const cleared = this.buildClearedOutputSlotsPatch();
+      const timestamp = this.nextUniqueTimestamp(rt);
+      const patch: Partial<SemanticTurnBody> = {
+        ...cleared,
+        pendingResumeReady: { timestamp },
+      };
+      this.updateDisposition(patch);
+    }
+    return canAccelerate;
+  }
+
+  @onDispositionPresent<SemanticTurnStreamMetadata>('pendingStream')
+  private onStreamPresent(meta: SemanticTurnStreamMetadata): void {
     const rt = RUNTIME_MAP.get(this);
     const stream = rt?.pendingCleanStream;
-    if (eventId && stream) {
+    if (stream) {
       rt.pendingCleanStream = null;
       this.pulse(SignalType.STREAM, {
         stream,
-        lang: this.body?.lastStreamLang ?? DEFAULT_LANGUAGE,
+        lang: meta.lang,
       });
     }
   }
 
-  @onDispositionChanged<number>('resumeEventId')
-  private onResumeReady(eventId?: number): void {
-    if (eventId) {
-      this.pulse(SignalType.RESUME_READY, { timestamp: Date.now() });
-    }
+  @onDispositionPresent<SemanticTurnResumeReadyResult>('pendingResumeReady')
+  private onResumeReadyPresent(payload: SemanticTurnResumeReadyResult): void {
+    this.pulse(SignalType.RESUME_READY, payload);
   }
 
-  @onDispositionChanged<number>('watchdogEventId')
-  private onWatchdogResume(eventId?: number): void {
-    const reason = this.body?.lastWatchdogReason;
-    if (eventId && reason) {
-      this.pulse(SignalType.WATCHDOG_RESUME, {
-        force: true,
-        reason,
-      });
-    }
+  @onDispositionPresent<SemanticTurnWatchdogResumeResult>('pendingWatchdogResume')
+  private onWatchdogResumePresent(payload: SemanticTurnWatchdogResumeResult): void {
+    this.pulse(SignalType.WATCHDOG_RESUME, payload);
   }
 }
 

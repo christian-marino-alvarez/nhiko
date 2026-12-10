@@ -10,14 +10,6 @@ export const stepDefinitionSchema = z.object({
   icon: z.string().optional(),
 });
 
-export const stepperBodySchema = z.object({
-  containerId: z.string().optional(),
-  activeStep: z.number().int().min(1).optional(),
-  steps: z.array(stepDefinitionSchema).optional(),
-  isMounted: z.boolean().optional(),
-  lastError: z.string().optional(),
-});
-
 export const renderPayloadSchema = z.object({
   containerId: z.string(),
   afterElementId: z.string().optional(),
@@ -41,18 +33,32 @@ export const removePayloadSchema = z.object({
 export const renderedResultSchema = z.object({
   containerId: z.string(),
   activeStep: z.number().int().min(1),
+  timestamp: z.number().optional(),
 });
 
 export const updatedResultSchema = z.object({
   activeStep: z.number().int().min(1),
   steps: z.array(stepDefinitionSchema),
+  timestamp: z.number().optional(),
 });
 
 export const removedResultSchema = z.object({
   containerId: z.string(),
+  timestamp: z.number().optional(),
 });
 
 export const errorPayloadSchema = z.object({
   message: z.string(),
+});
+
+export const stepperBodySchema = z.object({
+  containerId: z.string().optional(),
+  activeStep: z.number().int().min(1).optional(),
+  steps: z.array(stepDefinitionSchema).optional(),
+  isMounted: z.boolean().optional(),
+  lastError: z.string().optional(),
+  pendingRendered: renderedResultSchema.nullable().optional(),
+  pendingUpdated: updatedResultSchema.nullable().optional(),
+  pendingRemoved: removedResultSchema.nullable().optional(),
 });
 

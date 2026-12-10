@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { z } from 'zod';
-import { SignalType as LlmSignalType } from '@nhiko/uca-llm/constants';
+import { LlmIntent, SignalType as LlmSignalType } from '@nhiko/uca-llm/constants';
 import { SignalType as FrameWindowSignalType } from '@nhiko/capability-frame-window/constants';
 import { SignalType as PrefrontalSignalType } from '@nhiko/uca-prefrontal/constants';
 import { SignalType as TaskPlannerSignalType } from '@nhiko/capability-task-planner/constants';
@@ -11,12 +11,25 @@ import { OffscreenAssistantUca } from '../../assistant/src/engine/offscreen.mjs'
 import { userDataDeleteInputSchema } from '../../user-data/src/schema.mjs';
 import {
   BRAIN_MAX_GOAL_ATTEMPTS,
+  BRAIN_MAX_PAGE_KNOWLEDGE_SUMMARY_CHARS,
+  BRAIN_MAX_PROGRESS_SUMMARY_CHARS,
+  BRAIN_MAX_TRACE_SUMMARY_CHARS,
+  BRAIN_MAX_VISUAL_LEARNED_MEMORIES_CHARS,
+  BRAIN_PLAN_RULES,
   BRAIN_VISUAL_EVENT_PURPOSE,
   BRAIN_VISUAL_EVENT_RULES,
   SignalType as BrainSignalType,
 } from '../src/constants.mjs';
 import { OffscreenBrainUca } from '../src/engine/offscreen.mjs';
-import { brainVisualEventResponseSchema } from '../src/schema.mjs';
+import {
+  brainActiveGoalSchema,
+  brainVisualEventResponseSchema,
+} from '../src/schema.mjs';
+import type {
+  BrainActionProgressResult,
+  BrainAimTraceEvent,
+  BrainPageKnowledgeEvent,
+} from '../src/types.mjs';
 
 function emitSignal(
   uca: { target?: EventTarget },
@@ -43,6 +56,28 @@ function listenSignal<T = unknown>(
       handler(detail.value as T);
     }
   });
+}
+
+function settlePrePlanCapture(
+  brain: OffscreenBrainUca,
+  imageDataUrl = 'data:image/jpeg;base64,PREPLAN',
+): string | null {
+  const callId = brain.body?.activePrePlanCaptureCallId ?? null;
+  if (callId) {
+    emitSignal(
+      brain,
+      ToolDispatcherSignalType.VISUAL_CAPTURED,
+      {
+        callId,
+        imageDataUrl,
+        url: brain.body?.navigationSession?.currentUrl ?? '',
+        title: brain.body?.navigationSession?.currentTitle ?? '',
+        timestamp: Date.now(),
+      },
+      'offscreen-brain:offscreen-tool-dispatcher',
+    );
+  }
+  return callId;
 }
 
 test('OffscreenBrainUca validates one-shot actionHash and never leaks it into LLM prompt', () => {
@@ -986,18 +1021,29 @@ test('OffscreenBrainUca forwards openTabs in prompt and cancels FrameWindow when
   brain.denervate();
 });
 
-test('OffscreenBrainUca runs uniform FrameWindow activeGoal validation on pure user-data plan without open http tab', () => {
+test('OffscreenBrainUca fast-paths pure user-data plan in 0-LLM on TaskPlanner.COMPLETED and drops stray assisted storage events', () => {
   const brain = new OffscreenBrainUca();
   brain.innervate();
 
   const registerActions: Array<{ actionHash: string; origin: string }> = [];
+  const frameCancels: Array<{ actionHash?: string; reason?: string }> = [];
+  const frameIngests: unknown[] = [];
   const captures: Array<{ callId: string }> = [];
   const llmInfers: Array<{ prompt?: string; imageDataUrl?: string; systemInstruction?: string }> = [];
-  const completed: Array<{ purpose: string; summary: string; result: Record<string, unknown> }> = [];
+  const completed: Array<{
+    purpose: string;
+    summary: string;
+    isReadAnalysis?: boolean;
+    result: Record<string, unknown>;
+  }> = [];
 
   listenSignal<(typeof registerActions)[number]>(brain, FrameWindowSignalType.REGISTER_ACTION, (v) =>
     registerActions.push(v),
   );
+  listenSignal<(typeof frameCancels)[number]>(brain, FrameWindowSignalType.CANCEL, (v) =>
+    frameCancels.push(v),
+  );
+  listenSignal(brain, FrameWindowSignalType.INGEST, (v) => frameIngests.push(v));
   listenSignal<(typeof captures)[number]>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) =>
     captures.push(v),
   );
@@ -1071,7 +1117,7 @@ test('OffscreenBrainUca runs uniform FrameWindow activeGoal validation on pure u
       readOnly: false,
       isNavigationAction: false,
       summary: 'Saved to requirements.',
-      data: { ok: true, collection: 'requirements', actionHash: hash },
+      data: { ok: true, collection: 'requirements' },
       timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-tool-dispatcher',
@@ -1098,10 +1144,28 @@ test('OffscreenBrainUca runs uniform FrameWindow activeGoal validation on pure u
     'offscreen-brain:offscreen-task-planner',
   );
 
-  assert.equal(completed.length, 0);
+  // Completed immediately in 0-LLM without waiting for FrameWindow or invoking a 2nd LLM inference
+  assert.equal(completed.length, 1);
+  assert.equal(captures.length, 0);
+  assert.equal(llmInfers.length, 1);
+  assert.equal(completed[0].result.ok, true);
+  assert.equal(completed[0].result.domain, 'user-data');
+  assert.equal(completed[0].result.deterministicFastPath, true);
+  assert.equal(completed[0].result.goalStatus, 'achieved');
+  assert.equal(completed[0].result.attempts, 1);
+  assert.equal(completed[0].result.rootActionHash, hash);
+  assert.equal(completed[0].isReadAnalysis, false);
+  assert.equal(completed[0].summary, 'Saved to requirements.');
+  assert.equal(
+    frameCancels.some((c) => c.actionHash === hash && c.reason === 'deterministic_completed'),
+    true,
+  );
+  assert.equal(brain.body?.activeGoal, null);
+  assert.equal(brain.body?.taskPhase, 'idle');
 
-  const storageEvt = {
-    eventId: 'evt_ud_saved_1',
+  // Stray late assisted storage event after fast-path completion MUST NOT ingest into FrameWindow or spawn a 2nd LLM call
+  const strayStorageEvt = {
+    eventId: 'evt_ud_saved_stray',
     eventType: 'storage',
     actionHash: hash,
     origin: 'assisted',
@@ -1121,51 +1185,13 @@ test('OffscreenBrainUca runs uniform FrameWindow activeGoal validation on pure u
 
   emitSignal(
     brain,
-    FrameWindowSignalType.FRAME_READY,
-    {
-      frameId: 'frame_ud_1',
-      actionHash: hash,
-      origin: 'assisted',
-      frameIndex: 1,
-      maxFrames: 2,
-      tabId: 0,
-      url: '',
-      title: 'requirements',
-      viewport: storageEvt.viewport,
-      primaryEvent: storageEvt,
-      events: [storageEvt],
-      timestamp: Date.now(),
-    },
-    'offscreen-brain:offscreen-frame-window',
+    ToolDispatcherSignalType.PAGE_EVENT,
+    strayStorageEvt,
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
-  assert.equal(captures.length, 0);
-  assert.equal(llmInfers.length, 2);
-  assert.equal('imageDataUrl' in llmInfers[1], false);
-  assert.ok(llmInfers[1].prompt?.includes('lastStepResult'));
-  assert.ok(llmInfers[1].prompt?.includes('save_user_data'));
-  assert.equal(llmInfers[1].prompt?.includes(hash), false);
-  assert.ok(llmInfers[1].systemInstruction?.includes('save_user_data'));
-
-  emitSignal(
-    brain,
-    LlmSignalType.RESPONSE,
-    {
-      text: JSON.stringify({
-        targetDescription: 'Requirements saved for Madrid up to 400k',
-        visualContext: 'Guardados los requisitos de búsqueda en Madrid hasta 400.000 euros.',
-        goalStatus: 'achieved',
-        nextActions: [],
-        elements: [],
-      }),
-    },
-    'offscreen-brain:offscreen-llm',
-  );
-
-  assert.equal(completed.length, 1);
-  assert.equal(completed[0].purpose, BRAIN_VISUAL_EVENT_PURPOSE);
-  assert.equal(completed[0].result.goalStatus, 'achieved');
-  assert.equal(completed[0].result.eventType, 'storage');
+  assert.equal(frameIngests.length, 0);
+  assert.equal(llmInfers.length, 1);
 
   brain.denervate();
 });
@@ -1349,6 +1375,7 @@ test('OffscreenBrainUca ingests FrameWindow load PageEvent on tool-dispatcher.pa
     actionHashExpiresAt: Date.now() + 30_000,
     timestamp: Date.now(),
   });
+  settlePrePlanCapture(brain);
   emitSignal(
     brain,
     LlmSignalType.RESPONSE,
@@ -1552,7 +1579,7 @@ test('OffscreenBrainUca evaluates projected taskAim on origin user frames with s
 });
 
 test('OffscreenBrainUca honors turn.limits.maxAttempts override and injects scrollProgress.atBottom guard', () => {
-  assert.equal(BRAIN_MAX_GOAL_ATTEMPTS, 6);
+  assert.equal(BRAIN_MAX_GOAL_ATTEMPTS, 10);
   const serializedVisualRules = JSON.stringify(BRAIN_VISUAL_EVENT_RULES);
   assert.ok(serializedVisualRules.includes('scrollProgress.atBottom === true'));
   assert.ok(serializedVisualRules.includes('blocked'));
@@ -1633,6 +1660,7 @@ test('OffscreenBrainUca honors turn.limits.maxAttempts override and injects scro
     actionHashExpiresAt: Date.now() + 30_000,
     timestamp: Date.now(),
   });
+  settlePrePlanCapture(brain);
 
   assert.equal(llmInfers.length, 1);
   assert.ok(llmInfers[0].prompt?.includes('"maxAttempts": 2'));
@@ -1695,7 +1723,7 @@ test('OffscreenBrainUca honors turn.limits.maxAttempts override and injects scro
     brain,
     ToolDispatcherSignalType.VISUAL_CAPTURED,
     {
-      callId: captures[0].callId,
+      callId: captures[captures.length - 1].callId,
       imageDataUrl: 'data:image/jpeg;base64,LIM1',
       url: 'https://listings.example/p/44',
       title: 'Listing 44',
@@ -1772,7 +1800,7 @@ test('OffscreenBrainUca honors turn.limits.maxAttempts override and injects scro
     brain,
     ToolDispatcherSignalType.VISUAL_CAPTURED,
     {
-      callId: captures[1].callId,
+      callId: captures[captures.length - 1].callId,
       imageDataUrl: 'data:image/jpeg;base64,LIM2',
       url: 'https://listings.example/p/44',
       title: 'Listing 44',
@@ -1937,11 +1965,17 @@ test('OffscreenBrainUca drives capture-visible via @onDispositionPresent(activeV
     reason: 'pip-opened',
   });
 
-  // 1) Open HTTP tab: FRAME_READY sets activeVisualFrame -> @onDispositionPresent emits capture-visible with pendingToolCommand === null
+  // 1) Open assisted HTTP tab: FRAME_READY sets activeVisualFrame -> @onDispositionPresent emits capture-visible with pendingToolCommand === null
   emitSignal(
     brain,
-    ToolDispatcherSignalType.SESSION_UPDATED,
+    ToolDispatcherSignalType.PAGE_CHANGED,
     {
+      tabId: 88,
+      windowId: 1,
+      url: 'https://listings.example/p/88',
+      title: 'Listing 88',
+      source: 'assisted',
+      summary: 'Loaded Listing 88.',
       session: {
         currentWindowId: 1,
         currentTabId: 88,
@@ -2162,6 +2196,7 @@ test('OffscreenBrainUca orders FrameWindow.REGISTER_ACTION before TaskPlanner.CO
     actionHashExpiresAt: Date.now() + 30_000,
     timestamp: Date.now(),
   });
+  settlePrePlanCapture(brain);
   emitSignal(
     brain,
     LlmSignalType.RESPONSE,
@@ -2171,7 +2206,7 @@ test('OffscreenBrainUca orders FrameWindow.REGISTER_ACTION before TaskPlanner.CO
 
   assert.deepEqual(orderedSignals, [FrameWindowSignalType.REGISTER_ACTION, TaskPlannerSignalType.COMMIT]);
   assert.equal(registerActions[0].actionHash, hashA);
-  assert.equal(registerActions[0].tabId, 55);
+  assert.equal(registerActions[0].tabId, undefined);
   assert.equal(brain.body?.pendingFrameWindowCommand, null);
 
   emitSignal(
@@ -2205,6 +2240,7 @@ test('OffscreenBrainUca orders FrameWindow.REGISTER_ACTION before TaskPlanner.CO
     actionHashExpiresAt: Date.now() + 30_000,
     timestamp: Date.now(),
   });
+  settlePrePlanCapture(brain);
   emitSignal(
     brain,
     LlmSignalType.RESPONSE,
@@ -2402,6 +2438,8 @@ test('OffscreenBrainUca silently drains stale pre-navigation frame without brain
     actionHashExpiresAt: Date.now() + 45_000,
     timestamp: t1,
   });
+  settlePrePlanCapture(brain);
+  captures.length = 0;
   emitSignal(
     brain,
     LlmSignalType.RESPONSE,
@@ -2595,6 +2633,4806 @@ test('OffscreenBrainUca silently drains stale pre-navigation frame without brain
   assert.equal(completed[0].purpose, BRAIN_VISUAL_EVENT_PURPOSE);
   assert.equal(completed[0].result.goalStatus, 'achieved');
   assert.equal(completed[0].result.url, postUrl);
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca immediately triggers refresh_* capture on postUrl with zero brain.failed when pre-navigation frame is superseded on same tab without queuedVisualFrame', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const captures: Array<{ callId: string }> = [];
+  const registerActions: Array<{ actionHash: string }> = [];
+  const failedEvents: Array<{ operation?: string; message?: string }> = [];
+  const completed: Array<{ purpose: string; result: Record<string, unknown> }> = [];
+
+  listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) => captures.push(v));
+  listenSignal<{ actionHash: string }>(brain, FrameWindowSignalType.REGISTER_ACTION, (v) =>
+    registerActions.push(v),
+  );
+  listenSignal<(typeof failedEvents)[number]>(brain, BrainSignalType.FAILED, (v) => failedEvents.push(v));
+  listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (v) => completed.push(v));
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.click_at': {
+          name: 'page.click_at',
+          description: 'Click element on page',
+          inputSchema: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const t1 = Date.now() - 2_000;
+  const preUrl = 'https://listings.example/search';
+  const postUrl = 'https://listings.example/p/888';
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 77,
+        currentUrl: preUrl,
+        currentTitle: 'Search Results',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: t1,
+      },
+      timestamp: t1,
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const hash = 'ah_same_tab_await_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_same_tab_1',
+    language: 'es',
+    userMessage: 'Abre el primer piso de la lista',
+    actionHash: hash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: t1,
+  });
+  settlePrePlanCapture(brain);
+  captures.length = 0;
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'page.click_at', args: { x: 300, y: 400 } }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_same_tab_1',
+      goal: 'Abre el primer piso de la lista',
+      status: 'completed',
+      results: [{ stepId: 's1', action: 'page.click_at', ok: true, summary: 'Clicked link', hasPresentableOutput: false }],
+      timestamp: t1 + 100,
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  const registerCountBeforeFrame = registerActions.length;
+  const preEvent = {
+    eventId: 'evt_same_tab_pre',
+    eventType: 'click',
+    actionHash: hash,
+    origin: 'assisted',
+    tabId: 77,
+    url: preUrl,
+    title: 'Search Results',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+    target: {
+      eid: 'link_1',
+      tag: 'a',
+      elementType: 'link',
+      rect: { x: 300, y: 400, left: 200, top: 380, width: 200, height: 40 },
+    },
+    timestamp: t1 + 200,
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_same_tab_pre',
+      actionHash: hash,
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 77,
+      url: preUrl,
+      title: 'Search Results',
+      viewport: preEvent.viewport,
+      primaryEvent: preEvent,
+      events: [preEvent],
+      timestamp: t1 + 200,
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: 'frame_same_tab_pre',
+      imageDataUrl: 'data:image/jpeg;base64,PREWAIT',
+      url: preUrl,
+      title: 'Search Results',
+      timestamp: t1 + 250,
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  // Navigation completes on same tab WITHOUT a queuedVisualFrame ready yet
+  const tNav = t1 + 500;
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.PAGE_CHANGED,
+    {
+      tabId: 77,
+      windowId: 1,
+      url: postUrl,
+      title: 'Listing 888',
+      source: 'assisted',
+      summary: 'Loaded Listing 888.',
+      session: {
+        currentWindowId: 1,
+        currentTabId: 77,
+        currentUrl: postUrl,
+        currentTitle: 'Listing 888',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: tNav,
+      },
+      timestamp: tNav,
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  assert.equal(brain.body?.queuedVisualFrame ?? null, null);
+
+  // Pre-navigation LLM finishes after navigation: immediately triggers refresh_* capture on postUrl with ZERO brain.failed and NO redundant REGISTER_ACTION
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Search result link',
+        visualContext: 'Clic en el enlace del piso.',
+        goalStatus: 'in_progress',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(failedEvents.length, 0);
+  assert.equal(completed.length, 0);
+  assert.equal(brain.body?.activeGoal?.actionHash, hash);
+  assert.equal(brain.body?.taskPhase, 'validating');
+  assert.ok(brain.body?.activeVisualFrame?.frameId.startsWith(`refresh_${hash}_`));
+  assert.equal(brain.body?.activeVisualFrame?.url, postUrl);
+  assert.equal(brain.body?.llmMode, 'idle');
+  assert.equal(registerActions.length, registerCountBeforeFrame);
+  assert.equal(captures.length, 2);
+  assert.ok(captures[1].callId.startsWith(`refresh_${hash}_`));
+
+  const tPost = tNav + 400;
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: captures[1].callId,
+      imageDataUrl: 'data:image/jpeg;base64,POST888',
+      url: postUrl,
+      title: 'Listing 888',
+      timestamp: tPost + 50,
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Listing 888 loaded',
+        visualContext: 'Ficha del piso 888 cargada correctamente.',
+        goalStatus: 'achieved',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(failedEvents.length, 0);
+  assert.equal(completed.length, 1);
+  assert.equal(completed[0].result.goalStatus, 'achieved');
+  assert.equal(completed[0].result.url, postUrl);
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca re-validates live tab without false brain.failed when tab changes while activeGoal is alive, and emits brain.failed when activeGoal is expired', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const captures: Array<{ callId: string }> = [];
+  const failedEvents: Array<{ operation?: string; message?: string }> = [];
+  listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) => captures.push(v));
+  listenSignal<(typeof failedEvents)[number]>(brain, BrainSignalType.FAILED, (v) => failedEvents.push(v));
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.click_at': {
+          name: 'page.click_at',
+          description: 'Click element on page',
+          inputSchema: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const t1 = Date.now() - 1_000;
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 101,
+        currentUrl: 'https://listings.example/p/101',
+        currentTitle: 'Tab 101',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: t1,
+      },
+      timestamp: t1,
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const hash = 'ah_diff_tab_fail_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_diff_tab_1',
+    language: 'es',
+    userMessage: 'Pulsa el botón de contacto',
+    actionHash: hash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: t1,
+  });
+  settlePrePlanCapture(brain);
+  captures.length = 0;
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'page.click_at', args: { x: 100, y: 120 } }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_diff_tab_1',
+      goal: 'Pulsa el botón de contacto',
+      status: 'completed',
+      results: [{ stepId: 's1', action: 'page.click_at', ok: true, summary: 'Clicked', hasPresentableOutput: false }],
+      timestamp: t1 + 50,
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  const evt = {
+    eventId: 'evt_diff_tab',
+    eventType: 'click',
+    actionHash: hash,
+    origin: 'assisted',
+    tabId: 101,
+    url: 'https://listings.example/p/101',
+    title: 'Tab 101',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+    target: { eid: 'btn', tag: 'button', elementType: 'button', rect: { x: 100, y: 120, left: 80, top: 100, width: 80, height: 40 } },
+    timestamp: t1 + 100,
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_diff_tab',
+      actionHash: hash,
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 101,
+      url: 'https://listings.example/p/101',
+      title: 'Tab 101',
+      viewport: evt.viewport,
+      primaryEvent: evt,
+      events: [evt],
+      timestamp: t1 + 100,
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+
+  // Switch to a DIFFERENT tab (202 !== 101) while activeGoal is alive
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 202,
+        currentUrl: 'https://other.example/home',
+        currentTitle: 'Other Tab 202',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: captures[0].callId,
+      imageDataUrl: 'data:image/jpeg;base64,STALETAB',
+      url: 'https://listings.example/p/101',
+      title: 'Tab 101',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  assert.equal(failedEvents.length, 0);
+  assert.equal(captures.length, 2);
+  assert.ok(captures[1].callId.startsWith(`refresh_${hash}_`));
+  assert.equal(brain.body?.activeGoal?.actionHash, hash);
+  assert.equal(brain.body?.activeVisualFrame?.tabId, 202);
+
+  // Now switch again AFTER activeGoal expires -> emits brain.failed
+  const realDateNow = Date.now;
+  try {
+    const expiredNow = realDateNow() + 60_000;
+    Date.now = () => expiredNow;
+    emitSignal(
+      brain,
+      ToolDispatcherSignalType.SESSION_UPDATED,
+      {
+        session: {
+          currentWindowId: 1,
+          currentTabId: 303,
+          currentUrl: 'https://third.example/home',
+          currentTitle: 'Other Tab 303',
+          isCurrentTabVisible: true,
+          openTabs: [],
+          history: [],
+          updatedAt: expiredNow,
+        },
+        timestamp: expiredNow,
+      },
+      'offscreen-brain:offscreen-tool-dispatcher',
+    );
+    emitSignal(
+      brain,
+      ToolDispatcherSignalType.VISUAL_CAPTURED,
+      {
+        callId: captures[1].callId,
+        imageDataUrl: 'data:image/jpeg;base64,EXPIREDTAB',
+        url: 'https://other.example/home',
+        title: 'Other Tab 202',
+        timestamp: expiredNow,
+      },
+      'offscreen-brain:offscreen-tool-dispatcher',
+    );
+  } finally {
+    Date.now = realDateNow;
+  }
+
+  assert.equal(failedEvents.length, 1);
+  assert.equal(failedEvents[0].operation, 'visual_capture_stale');
+  assert.equal(brain.body?.activeGoal, null);
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca accumulates visualFindings across retry attempts, injects previousFindings, and synthesizes final summary', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const captures: Array<{ callId: string }> = [];
+  const llmInfers: Array<{ prompt?: string }> = [];
+  const completed: Array<{ purpose: string; summary: string; result: Record<string, unknown> }> = [];
+
+  listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) => captures.push(v));
+  listenSignal<{ prompt?: string }>(brain, LlmSignalType.INFER, (v) => llmInfers.push(v));
+  listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (v) => completed.push(v));
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll page viewport',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 303,
+        currentUrl: 'https://listings.example/p/303',
+        currentTitle: 'Listing 303',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const hash = 'ah_findings_chain_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_findings_1',
+    language: 'es',
+    userMessage: 'Lee precio y superficie del piso',
+    aim: {
+      description: 'Extraer precio y metros cuadrados del anuncio',
+      updatedAt: Date.now(),
+    },
+    actionHash: hash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+  captures.length = 0;
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down' } }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_findings_1',
+      goal: 'Extraer precio y metros cuadrados del anuncio',
+      status: 'completed',
+      results: [{ stepId: 's1', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  const evt1 = {
+    eventId: 'evt_find_1',
+    eventType: 'scroll',
+    actionHash: hash,
+    origin: 'assisted',
+    tabId: 303,
+    url: 'https://listings.example/p/303',
+    title: 'Listing 303',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 400 },
+    target: { eid: 'body', tag: 'body', elementType: 'scroll', rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 } },
+    detail: { scrollY: 400, maxScrollY: 1600, atBottom: false },
+    timestamp: Date.now(),
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_find_1',
+      actionHash: hash,
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 303,
+      url: 'https://listings.example/p/303',
+      title: 'Listing 303',
+      viewport: evt1.viewport,
+      primaryEvent: evt1,
+      events: [evt1],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: captures[0].callId,
+      imageDataUrl: 'data:image/jpeg;base64,FIND1',
+      url: 'https://listings.example/p/303',
+      title: 'Listing 303',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  // Attempt 1 finds price but still needs area -> triggers :try_2
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Price banner',
+        visualContext: 'Precio visible: 350.000 euros.',
+        goalStatus: 'in_progress',
+        nextActions: [{ tool: 'page.scroll', argsJson: JSON.stringify({ direction: 'down' }) }],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.deepEqual(brain.body?.activeGoal?.visualFindings, ['Precio visible: 350.000 euros.']);
+
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_findings_1_try_2',
+      goal: 'Extraer precio y metros cuadrados del anuncio',
+      status: 'completed',
+      results: [{ stepId: 's2', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  const evt2 = {
+    eventId: 'evt_find_2',
+    eventType: 'scroll',
+    actionHash: `${hash}:try_2`,
+    origin: 'assisted',
+    tabId: 303,
+    url: 'https://listings.example/p/303',
+    title: 'Listing 303',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 900 },
+    target: { eid: 'body', tag: 'body', elementType: 'scroll', rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 } },
+    detail: { scrollY: 900, maxScrollY: 1600, atBottom: false },
+    timestamp: Date.now(),
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_find_2',
+      actionHash: `${hash}:try_2`,
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 303,
+      url: 'https://listings.example/p/303',
+      title: 'Listing 303',
+      viewport: evt2.viewport,
+      primaryEvent: evt2,
+      events: [evt2],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: captures[1].callId,
+      imageDataUrl: 'data:image/jpeg;base64,FIND2',
+      url: 'https://listings.example/p/303',
+      title: 'Listing 303',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  assert.ok(llmInfers[2].prompt?.includes('previousFindings'));
+  assert.ok(llmInfers[2].prompt?.includes('Precio visible: 350.000 euros.'));
+
+  // Attempt 2 completes with surface area without repeating price -> summary merges both
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Details grid',
+        visualContext: 'Superficie: 95 m² construidos.',
+        goalStatus: 'achieved',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(completed.length, 1);
+  assert.ok(completed[0].summary.includes('Precio visible: 350.000 euros.'));
+  assert.ok(completed[0].summary.includes('Superficie: 95 m² construidos.'));
+  assert.equal(completed[0].result.visualContext, completed[0].summary);
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca discards same-URL queuedVisualFrame on achieved goal and drains queuedVisualFrame for a different URL', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const captures: Array<{ callId: string }> = [];
+  const completed: Array<{ purpose: string; result: Record<string, unknown> }> = [];
+  listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) => captures.push(v));
+  listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (v) => completed.push(v));
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll viewport',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const sameUrl = 'https://listings.example/p/501';
+  const differentUrl = 'https://listings.example/p/502';
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 501,
+        currentUrl: sameUrl,
+        currentTitle: 'Listing 501',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  // Part A: Same URL queued passive scroll frame is discarded when assisted goal completes as 'achieved'
+  const hashA = 'ah_drop_same_url_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_drop_same_1',
+    language: 'es',
+    userMessage: 'Comprueba la foto principal',
+    actionHash: hashA,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+  captures.length = 0;
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down' } }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_drop_same_1',
+      goal: 'Comprueba la foto principal',
+      status: 'completed',
+      results: [{ stepId: 's1', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  const assistedEvt = {
+    eventId: 'evt_drop_1',
+    eventType: 'scroll',
+    actionHash: hashA,
+    origin: 'assisted',
+    tabId: 501,
+    url: sameUrl,
+    title: 'Listing 501',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 300 },
+    target: { eid: 'body', tag: 'body', elementType: 'scroll', rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 } },
+    timestamp: Date.now(),
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_drop_assisted_1',
+      actionHash: hashA,
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 501,
+      url: sameUrl,
+      title: 'Listing 501',
+      viewport: assistedEvt.viewport,
+      primaryEvent: assistedEvt,
+      events: [assistedEvt],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: captures[0].callId,
+      imageDataUrl: 'data:image/jpeg;base64,ACH1',
+      url: sameUrl,
+      title: 'Listing 501',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  // Queue a passive scroll frame on the SAME URL while visual inference is in flight
+  const sameUrlPassiveEvt = {
+    ...assistedEvt,
+    eventId: 'evt_drop_same_passive',
+    actionHash: 'user_scroll_same',
+    origin: 'user',
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_drop_same_passive',
+      actionHash: 'user_scroll_same',
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 501,
+      url: sameUrl,
+      title: 'Listing 501',
+      viewport: sameUrlPassiveEvt.viewport,
+      primaryEvent: sameUrlPassiveEvt,
+      events: [sameUrlPassiveEvt],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  assert.equal(brain.body?.queuedVisualFrame?.frameId, 'frame_drop_same_passive');
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Hero photo visible',
+        visualContext: 'Se ve la foto principal del anuncio.',
+        goalStatus: 'achieved',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(completed.length, 1);
+  assert.equal(completed[0].result.goalStatus, 'achieved');
+  assert.equal(brain.body?.queuedVisualFrame, null);
+  assert.equal(captures.length, 1);
+
+  // Part B: Queued frame on a DIFFERENT URL is still drained normally after achieved
+  const hashB = 'ah_keep_diff_url_2';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_diff_url_2',
+    language: 'es',
+    userMessage: 'Comprueba la foto otra vez',
+    actionHash: hashB,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down' } }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_diff_url_2',
+      goal: 'Comprueba la foto otra vez',
+      status: 'completed',
+      results: [{ stepId: 's2', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_assisted_2',
+      actionHash: hashB,
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 501,
+      url: sameUrl,
+      title: 'Listing 501',
+      viewport: assistedEvt.viewport,
+      primaryEvent: { ...assistedEvt, actionHash: hashB },
+      events: [{ ...assistedEvt, actionHash: hashB }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: captures[1].callId,
+      imageDataUrl: 'data:image/jpeg;base64,ACH2',
+      url: sameUrl,
+      title: 'Listing 501',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const diffUrlEvt = {
+    ...assistedEvt,
+    eventId: 'evt_diff_url_queued',
+    actionHash: 'user_diff_url',
+    origin: 'user',
+    url: differentUrl,
+    title: 'Listing 502',
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_diff_url_queued',
+      actionHash: 'user_diff_url',
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 501,
+      url: differentUrl,
+      title: 'Listing 502',
+      viewport: diffUrlEvt.viewport,
+      primaryEvent: diffUrlEvt,
+      events: [diffUrlEvt],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Hero photo verified',
+        visualContext: 'Foto confirmada.',
+        goalStatus: 'achieved',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(brain.body?.activeVisualFrame?.frameId, 'frame_diff_url_queued');
+  assert.equal(captures.length, 3);
+  assert.equal(captures[2].callId, 'frame_diff_url_queued');
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca dedupes passive user focus frames on the same URL within BRAIN_FOCUS_DEDUPE_MS', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const captures: Array<{ callId: string }> = [];
+  const completed: unknown[] = [];
+  listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) => captures.push(v));
+  listenSignal(brain, BrainSignalType.COMPLETED, (v) => completed.push(v));
+
+  const targetUrl = 'https://listings.example/p/601';
+  emitSignal(brain, BrainSignalType.SET_SYNC, {
+    pendingAssistantInference: false,
+    reason: 'pip-opened',
+  });
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.PAGE_CHANGED,
+    {
+      tabId: 601,
+      windowId: 1,
+      url: targetUrl,
+      title: 'Listing 601',
+      source: 'assisted',
+      summary: 'Loaded Listing 601.',
+      session: {
+        currentWindowId: 1,
+        currentTabId: 601,
+        currentUrl: targetUrl,
+        currentTitle: 'Listing 601',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  // Seed fresh lastVisualContext on targetUrl via a real user click validation
+  const firstClickEvt = {
+    eventId: 'evt_focus_seed',
+    eventType: 'click',
+    actionHash: 'user_seed_1',
+    origin: 'user',
+    tabId: 601,
+    url: targetUrl,
+    title: 'Listing 601',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+    target: { eid: 'btn', tag: 'button', elementType: 'button', rect: { x: 100, y: 100, left: 80, top: 80, width: 80, height: 32 } },
+    timestamp: Date.now(),
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_seed_1',
+      actionHash: 'user_seed_1',
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 601,
+      url: targetUrl,
+      title: 'Listing 601',
+      viewport: firstClickEvt.viewport,
+      primaryEvent: firstClickEvt,
+      events: [firstClickEvt],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: captures[0].callId,
+      imageDataUrl: 'data:image/jpeg;base64,SEED601',
+      url: targetUrl,
+      title: 'Listing 601',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Seed click',
+        visualContext: 'Pantalla inicial analizada.',
+        goalStatus: 'none',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+  assert.equal(completed.length, 1);
+  assert.equal(captures.length, 1);
+
+  // Passive user focus frame on the exact same URL within 30s must be ignored cleanly
+  const passiveFocusEvt = {
+    ...firstClickEvt,
+    eventId: 'evt_passive_focus_dup',
+    eventType: 'focus',
+    actionHash: 'user_focus_dup',
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_passive_focus_dup',
+      actionHash: 'user_focus_dup',
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 601,
+      url: targetUrl,
+      title: 'Listing 601',
+      viewport: passiveFocusEvt.viewport,
+      primaryEvent: passiveFocusEvt,
+      events: [passiveFocusEvt],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+
+  assert.equal(captures.length, 1);
+  assert.equal(completed.length, 1);
+  assert.equal(brain.body?.activeVisualFrame, null);
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca dispatches direct multimodal llm.infer + FrameWindow.CANCEL when TaskPlanner step already returned imageDataUrl', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const captures: Array<{ callId: string }> = [];
+  const llmInfers: Array<{ prompt?: string; imageDataUrl?: string }> = [];
+  const frameCancels: Array<{ reason?: string }> = [];
+  const completed: Array<{ purpose: string; summary: string; result: Record<string, unknown> }> = [];
+
+  listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) => captures.push(v));
+  listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.INFER, (v) => llmInfers.push(v));
+  listenSignal<{ reason?: string }>(brain, FrameWindowSignalType.CANCEL, (v) => frameCancels.push(v));
+  listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (v) => completed.push(v));
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        capture_visible: {
+          name: 'capture_visible',
+          description: 'Capture visible browser viewport',
+          inputSchema: { type: 'object', properties: {} },
+          domain: 'navigation',
+          executor: 'navigation',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 707,
+        currentUrl: 'https://listings.example/p/707',
+        currentTitle: 'Listing 707',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const hash = 'ah_precaptured_step_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_precaptured_1',
+    language: 'es',
+    userMessage: '¿Qué aparece ahora en pantalla?',
+    aim: { description: 'Inspeccionar qué aparece en la pantalla actual', updatedAt: Date.now() },
+    actionHash: hash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+  captures.length = 0;
+  assert.equal(llmInfers.length, 1);
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'capture_visible', args: {} }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  const preCapturedDataUrl = 'data:image/png;base64,PRECAPTURED_PNG_DATA';
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.STEP_COMPLETED,
+    {
+      taskId: 'turn_precaptured_1',
+      stepId: 'turn_precaptured_1_step_1_capture_visible',
+      callId: 'turn_precaptured_1_step_1_capture_visible',
+      tool: 'capture_visible',
+      args: {},
+      ok: true,
+      readOnly: false,
+      isNavigationAction: false,
+      summary: 'Viewport captured.',
+      data: { ok: true, imageDataUrl: preCapturedDataUrl },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_precaptured_1',
+      goal: 'Inspeccionar qué aparece en la pantalla actual',
+      status: 'completed',
+      results: [
+        {
+          stepId: 'turn_precaptured_1_step_1_capture_visible',
+          action: 'capture_visible',
+          ok: true,
+          summary: 'Viewport captured.',
+          hasPresentableOutput: false,
+        },
+      ],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  assert.equal(captures.length, 0);
+  assert.equal(llmInfers.length, 2);
+  assert.equal(llmInfers[1].imageDataUrl, preCapturedDataUrl);
+  assert.equal(frameCancels.length, 1);
+  assert.equal(frameCancels[0].reason, 'pre_captured_visual_ready');
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Viewport capture inspection',
+        visualContext: 'Se muestran 3 pisos destacados en el listado.',
+        goalStatus: 'achieved',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(completed.length, 1);
+  assert.equal(completed[0].purpose, BRAIN_VISUAL_EVENT_PURPOSE);
+  assert.equal(completed[0].result.goalStatus, 'achieved');
+  assert.equal(completed[0].summary, 'Se muestran 3 pisos destacados en el listado.');
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca forwards slot-waiting -> brain.action-waiting, holds Window 2, moves unresolved Window 2 -> pendingGoals + unlocks new turn, and resolves late event across tabs', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const waitingEvents: Array<{ actionHash: string; aim: string; windowIndex: number }> = [];
+  const pendingEvents: Array<{ actionHash: string; aim: string; reason?: string }> = [];
+  const completed: Array<{ purpose: string; summary: string; result: Record<string, unknown> }> = [];
+  const captures: Array<{ callId: string }> = [];
+  const markPendingCmds: Array<{ actionHash: string; aim: string }> = [];
+  const registeredActions: Array<{ actionHash: string; aim: string }> = [];
+  const commits: Array<{ taskId: string }> = [];
+
+  listenSignal<(typeof waitingEvents)[number]>(brain, BrainSignalType.ACTION_WAITING, (v) =>
+    waitingEvents.push(v),
+  );
+  listenSignal<(typeof pendingEvents)[number]>(brain, BrainSignalType.ACTION_PENDING, (v) =>
+    pendingEvents.push(v),
+  );
+  listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (v) => completed.push(v));
+  listenSignal<(typeof captures)[number]>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) =>
+    captures.push(v),
+  );
+  listenSignal<{ actionHash: string; aim: string }>(brain, FrameWindowSignalType.MARK_PENDING, (v) =>
+    markPendingCmds.push(v),
+  );
+  listenSignal<{ actionHash: string; aim: string }>(brain, FrameWindowSignalType.REGISTER_ACTION, (v) =>
+    registeredActions.push(v),
+  );
+  listenSignal<{ taskId: string }>(brain, TaskPlannerSignalType.COMMIT, (v) => commits.push(v));
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.click_at': {
+          name: 'page.click_at',
+          description: 'Click element',
+          inputSchema: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } },
+          domain: 'interaction-page',
+        },
+        open_tab: {
+          name: 'open_tab',
+          description: 'Open new tab',
+          inputSchema: { type: 'object', properties: { url: { type: 'string' } } },
+          domain: 'navigation',
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 77,
+        currentUrl: 'https://listings.example/search',
+        currentTitle: 'Listings',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const hash1 = 'ah_wait_pending_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_wait_1',
+    language: 'es',
+    userMessage: 'Abre los detalles del primer piso',
+    aim: { description: 'Abrir y mostrar detalles del primer piso' },
+    actionHash: hash1,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+  captures.length = 0;
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'page.click_at', args: { x: 250, y: 300 } }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+  assert.equal(registeredActions.length, 1);
+  assert.equal(registeredActions[0].aim, 'Abrir y mostrar detalles del primer piso');
+
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_wait_1',
+      goal: 'Abrir y mostrar detalles del primer piso',
+      status: 'completed',
+      results: [{ stepId: 's1', action: 'page.click_at', ok: true, summary: 'Clicked', hasPresentableOutput: false }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  // Window 1 empty -> slot-waiting emits brain.action-waiting without clearing activeGoal
+  emitSignal(
+    brain,
+    FrameWindowSignalType.SLOT_WAITING,
+    {
+      actionHash: hash1,
+      origin: 'assisted',
+      aim: 'Abrir y mostrar detalles del primer piso',
+      windowIndex: 2,
+      tabId: 77,
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  assert.equal(waitingEvents.length, 1);
+  assert.equal(waitingEvents[0].actionHash, hash1);
+  assert.equal(waitingEvents[0].windowIndex, 2);
+  assert.equal(brain.body?.activeGoal?.actionHash, hash1);
+
+  // Window 1 had a partial click (or Window 2 frame) -> in_progress with nextActions=[] on Window 1 stays awaiting Window 2
+  const baseEvt = {
+    eventId: 'evt_w1',
+    eventType: 'click' as const,
+    actionHash: hash1,
+    origin: 'assisted' as const,
+    tabId: 77,
+    url: 'https://listings.example/search',
+    title: 'Listings',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+    target: { eid: 'e1', tag: 'a', elementType: 'link', rect: { x: 250, y: 300, left: 200, top: 280, width: 100, height: 24 } },
+    timestamp: Date.now(),
+  };
+
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_w1',
+      actionHash: hash1,
+      origin: 'assisted',
+      aim: 'Abrir y mostrar detalles del primer piso',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 77,
+      url: 'https://listings.example/search',
+      title: 'Listings',
+      viewport: baseEvt.viewport,
+      primaryEvent: baseEvt,
+      events: [baseEvt],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: 'frame_w1',
+      imageDataUrl: 'data:image/jpeg;base64,W1',
+      url: 'https://listings.example/search',
+      title: 'Listings',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Clicked listing link',
+        visualContext: 'Se pulsó el enlace del primer piso; aún cargando la vista.',
+        goalStatus: 'in_progress',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  // Still awaiting Window 2: no premature completion, activeGoal kept with Window 1 findings
+  assert.equal(completed.length, 0);
+  assert.equal(pendingEvents.length, 0);
+  assert.equal(brain.body?.activeGoal?.actionHash, hash1);
+  assert.equal(brain.body?.taskPhase, 'validating');
+
+  // Window 2 also still in_progress with nextActions=[] -> moves to pending & unlocks taskPhase='idle'
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_w2',
+      actionHash: hash1,
+      origin: 'assisted',
+      aim: 'Abrir y mostrar detalles del primer piso',
+      frameIndex: 2,
+      maxFrames: 2,
+      tabId: 77,
+      url: 'https://listings.example/search',
+      title: 'Listings',
+      viewport: baseEvt.viewport,
+      primaryEvent: { ...baseEvt, eventId: 'evt_w2' },
+      events: [{ ...baseEvt, eventId: 'evt_w2' }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: 'frame_w2',
+      imageDataUrl: 'data:image/jpeg;base64,W2',
+      url: 'https://listings.example/search',
+      title: 'Listings',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Still loading listing details',
+        visualContext: 'Sigue cargando la ficha del piso sin mostrar el detalle aún.',
+        goalStatus: 'in_progress',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(pendingEvents.length, 1);
+  assert.equal(pendingEvents[0].actionHash, hash1);
+  assert.equal(markPendingCmds.length, 1);
+  assert.equal(markPendingCmds[0].actionHash, hash1);
+  assert.equal(brain.body?.activeGoal, null);
+  assert.equal(brain.body?.taskPhase, 'idle');
+  assert.equal(brain.body?.pendingGoals?.length, 1);
+
+  // User switches to tab 99 and launches a second action while hash1 stays pending on tab 77
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 99,
+        currentUrl: 'https://other.example/map',
+        currentTitle: 'Map',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  // Late load event resolves pending hash1 on background tab 77 without capturing foreground tab 99!
+  const capturesBeforePendingResolution = captures.length;
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_late_77',
+      actionHash: hash1,
+      origin: 'assisted',
+      aim: 'Abrir y mostrar detalles del primer piso',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 77,
+      url: 'https://listings.example/flat/999',
+      title: 'Piso en Salamanca',
+      viewport: baseEvt.viewport,
+      primaryEvent: {
+        ...baseEvt,
+        eventId: 'evt_late_load',
+        eventType: 'load',
+        url: 'https://listings.example/flat/999',
+        title: 'Piso en Salamanca',
+      },
+      events: [
+        {
+          ...baseEvt,
+          eventId: 'evt_late_load',
+          eventType: 'load',
+          url: 'https://listings.example/flat/999',
+          title: 'Piso en Salamanca',
+        },
+      ],
+      isPendingResolution: true,
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+
+  assert.equal(captures.length, capturesBeforePendingResolution);
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Piso en Salamanca cargado en segundo plano',
+        visualContext: 'La ficha del piso en Salamanca ya terminó de cargar con los detalles completos.',
+        goalStatus: 'achieved',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(completed.length, 1);
+  assert.equal(completed[0].result.isPendingResolution, true);
+  assert.equal(completed[0].result.goalStatus, 'achieved');
+  assert.equal(brain.body?.pendingGoals?.length, 0);
+
+  // User can still commit a new action cleanly after pending resolution
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_after_pending',
+    language: 'es',
+    userMessage: 'Abre otra pestaña en el portal',
+    aim: { description: 'Abrir otra pestaña en el portal' },
+    actionHash: 'ah_next_2',
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'open_tab', args: { url: 'https://example.com' } }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+  assert.equal(commits.length, 2);
+  assert.equal(commits[1].taskId, 'turn_after_pending');
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca emits bounded brain.aim-trace lifecycle events with reset: true on attempt 1 without leaking actionHash into prompts', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const prompts: string[] = [];
+  const traces: BrainAimTraceEvent[] = [];
+  const completed: Array<{ result: Record<string, unknown> }> = [];
+  const eventOrder: string[] = [];
+
+  listenSignal<{ prompt?: string }>(brain, LlmSignalType.INFER, (val) => {
+    if (val?.prompt) {
+      prompts.push(val.prompt);
+    }
+  });
+  listenSignal<BrainAimTraceEvent>(brain, BrainSignalType.AIM_TRACE, (val) => {
+    traces.push(val);
+    eventOrder.push(`aim-trace:${val.stage}`);
+  });
+  listenSignal(brain, TaskPlannerSignalType.COMMIT, () => {
+    eventOrder.push('task-planner.commit');
+  });
+  listenSignal(brain, BrainSignalType.ACTION_WAITING, () => {
+    eventOrder.push('brain.action-waiting');
+  });
+  listenSignal<{ result: Record<string, unknown> }>(brain, BrainSignalType.COMPLETED, (val) => {
+    completed.push(val);
+    eventOrder.push('brain.completed');
+  });
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll page',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' }, amount: { type: 'number' } } },
+          domain: 'interaction-page',
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 88,
+        currentUrl: 'https://trace-portal.example/search?token=secret',
+        currentTitle: 'Trace Portal',
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const rootHash = 'ah_trace_secret_98765';
+  const longGoal = `Find the detailed listing price and terrace dimensions ${'x'.repeat(300)}`;
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_trace_1',
+    language: 'es',
+    userMessage: longGoal,
+    aim: { description: longGoal },
+    actionHash: rootHash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+
+  // Attempt 1 commit -> stage: 'started', reset: true
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down', amount: 400 } }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(traces.length, 1);
+  assert.equal(traces[0].stage, 'started');
+  assert.equal(traces[0].reset, true);
+  assert.equal(traces[0].attempt, 1);
+  assert.equal(traces[0].rootActionHash, rootHash);
+  assert.equal(traces[0].actionHash, rootHash);
+  assert.equal(traces[0].hostname, 'trace-portal.example');
+  assert.ok(traces[0].aim.length <= BRAIN_MAX_TRACE_SUMMARY_CHARS);
+  assert.ok((traces[0].actionsSummary?.length ?? 0) <= BRAIN_MAX_TRACE_SUMMARY_CHARS);
+  assert.equal(traces[0].actionsSummary?.includes(rootHash), false);
+
+  // TaskPlanner completes step -> stage: 'step_result'
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_trace_1',
+      status: 'completed',
+      results: [
+        {
+          stepId: 's1',
+          action: 'page.scroll',
+          ok: true,
+          summary: `Scrolled down cleanly ${'y'.repeat(280)}`,
+          hasPresentableOutput: false,
+        },
+      ],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  assert.equal(traces.length, 2);
+  assert.equal(traces[1].stage, 'step_result');
+  assert.ok(traces[1].stepSummary?.startsWith('page.scroll (ok)'));
+  assert.ok((traces[1].stepSummary?.length ?? 0) <= BRAIN_MAX_TRACE_SUMMARY_CHARS);
+
+  // Window 1 empty waiting -> stage: 'waiting'
+  emitSignal(
+    brain,
+    FrameWindowSignalType.SLOT_WAITING,
+    {
+      actionHash: rootHash,
+      origin: 'assisted',
+      windowIndex: 2,
+      tabId: 88,
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+
+  assert.equal(traces.length, 3);
+  assert.equal(traces[2].stage, 'waiting');
+  assert.equal(traces[2].actionHash, rootHash);
+
+  // Window 2 frame arrives -> visual capture -> LLM triggers immediate retry (frame_evaluated + nextActionsSummary)
+  const evt = {
+    eventId: 'evt_trace_1',
+    eventType: 'scroll' as const,
+    actionHash: rootHash,
+    origin: 'assisted' as const,
+    tabId: 88,
+    url: 'https://trace-portal.example/search?token=secret',
+    title: 'Trace Portal',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 400 },
+    target: {
+      eid: 'eid_body',
+      tag: 'body',
+      elementType: 'viewport',
+      rect: { x: 500, y: 500, left: 0, top: 0, width: 1280, height: 800 },
+    },
+    timestamp: Date.now(),
+  };
+
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_trace_1',
+      actionHash: rootHash,
+      origin: 'assisted',
+      frameIndex: 2,
+      maxFrames: 2,
+      tabId: 88,
+      url: 'https://trace-portal.example/search?token=secret',
+      title: 'Trace Portal',
+      viewport: evt.viewport,
+      primaryEvent: evt,
+      events: [evt],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: 'frame_trace_1',
+      imageDataUrl: 'data:image/jpeg;base64,TRACE1',
+      url: 'https://trace-portal.example/search?token=secret',
+      title: 'Trace Portal',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Listing cards below header',
+        visualContext: `Price section still below fold ${'z'.repeat(280)}`,
+        goalStatus: 'in_progress',
+        nextActions: [{ tool: 'page.scroll', argsJson: JSON.stringify({ direction: 'down', amount: 500 }) }],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(traces.length, 4);
+  assert.equal(traces[3].stage, 'frame_evaluated');
+  assert.equal(traces[3].goalStatus, 'in_progress');
+  assert.ok((traces[3].visualSummary?.length ?? 0) <= BRAIN_MAX_TRACE_SUMMARY_CHARS);
+  assert.ok(traces[3].nextActionsSummary?.includes('page.scroll'));
+  assert.ok((traces[3].nextActionsSummary?.length ?? 0) <= BRAIN_MAX_TRACE_SUMMARY_CHARS);
+
+  // Attempt 2 completes -> final frame_evaluated + brain.completed includes attempts/maxAttempts/rootActionHash
+  const try2Hash = `${rootHash}:try_2`;
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_trace_1_try_2',
+      status: 'completed',
+      results: [{ stepId: 's2', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_trace_2',
+      actionHash: try2Hash,
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 88,
+      url: 'https://trace-portal.example/search?token=secret',
+      title: 'Trace Portal',
+      viewport: evt.viewport,
+      primaryEvent: { ...evt, actionHash: try2Hash },
+      events: [{ ...evt, actionHash: try2Hash }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: 'frame_trace_2',
+      imageDataUrl: 'data:image/jpeg;base64,TRACE2',
+      url: 'https://trace-portal.example/search?token=secret',
+      title: 'Trace Portal',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Price and terrace details visible',
+        visualContext: 'Price is 340,000 EUR and terrace is 18 m2.',
+        goalStatus: 'achieved',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(traces.length, 6);
+  assert.equal(traces[4].stage, 'step_result');
+  assert.equal(traces[4].attempt, 2);
+  assert.equal(traces[5].stage, 'frame_evaluated');
+  assert.equal(traces[5].goalStatus, 'achieved');
+  assert.equal(completed.length, 1);
+  assert.equal(completed[0].result.attempts, 2);
+  assert.equal(completed[0].result.maxAttempts, BRAIN_MAX_GOAL_ATTEMPTS);
+  assert.equal(completed[0].result.rootActionHash, rootHash);
+
+  assert.ok(eventOrder.indexOf('aim-trace:started') < eventOrder.indexOf('task-planner.commit'));
+  assert.ok(eventOrder.indexOf('aim-trace:waiting') < eventOrder.indexOf('brain.action-waiting'));
+  assert.ok(eventOrder.lastIndexOf('aim-trace:frame_evaluated') < eventOrder.indexOf('brain.completed'));
+
+  for (const prompt of prompts) {
+    assert.equal(prompt.includes(rootHash), false);
+    assert.equal(prompt.includes(try2Hash), false);
+    assert.equal(prompt.includes('actionHash'), false);
+  }
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca orders aim-trace before action-pending/failed and includes rootActionHash on retried pending and failed results', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const eventOrder: string[] = [];
+  const pendingEvents: Array<{ rootActionHash?: string; actionHash: string; aim: string }> = [];
+  const failedEvents: Array<{
+    rootActionHash?: string;
+    aim?: string;
+    attempts?: number;
+    maxAttempts?: number;
+    operation: string;
+  }> = [];
+
+  listenSignal<BrainAimTraceEvent>(brain, BrainSignalType.AIM_TRACE, (val) => {
+    eventOrder.push(`aim-trace:${val.stage}`);
+  });
+  listenSignal<(typeof pendingEvents)[number]>(brain, BrainSignalType.ACTION_PENDING, (val) => {
+    pendingEvents.push(val);
+    eventOrder.push('brain.action-pending');
+  });
+  listenSignal<(typeof failedEvents)[number]>(brain, BrainSignalType.FAILED, (val) => {
+    failedEvents.push(val);
+    eventOrder.push('brain.failed');
+  });
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll page',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' }, amount: { type: 'number' } } },
+          domain: 'interaction-page',
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 89,
+        currentUrl: 'https://trace-order.example/listings',
+        currentTitle: 'Listings',
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  // Flow 1: Attempt 1 -> immediate retry -> Attempt 2 moves to pending -> action-pending carries rootActionHash after aim-trace:pending
+  const rootHash1 = 'ah_root_pending_1';
+  const aim1 = 'Scroll and verify listings';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_order_1',
+    language: 'es',
+    userMessage: aim1,
+    aim: { description: aim1 },
+    actionHash: rootHash1,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down', amount: 300 } }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_order_1',
+      status: 'completed',
+      results: [{ stepId: 's1', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+  const evt1 = {
+    eventId: 'evt_order_1',
+    eventType: 'scroll' as const,
+    actionHash: rootHash1,
+    origin: 'assisted' as const,
+    tabId: 89,
+    url: 'https://trace-order.example/listings',
+    title: 'Listings',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 300 },
+    target: {
+      eid: 'eid_body',
+      tag: 'body',
+      elementType: 'viewport',
+      rect: { x: 500, y: 500, left: 0, top: 0, width: 1280, height: 800 },
+    },
+    timestamp: Date.now(),
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_order_1',
+      actionHash: rootHash1,
+      origin: 'assisted',
+      frameIndex: 2,
+      maxFrames: 2,
+      tabId: 89,
+      url: evt1.url,
+      title: evt1.title,
+      viewport: evt1.viewport,
+      primaryEvent: evt1,
+      events: [evt1],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: 'frame_order_1',
+      imageDataUrl: 'data:image/jpeg;base64,ORD1',
+      url: evt1.url,
+      title: evt1.title,
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Upper cards',
+        visualContext: 'Need one more scroll down.',
+        goalStatus: 'in_progress',
+        nextActions: [{ tool: 'page.scroll', argsJson: JSON.stringify({ direction: 'down', amount: 400 }) }],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  // Attempt 2 completes and its Window 2 remains in_progress -> moves to pending
+  const try2Hash1 = `${rootHash1}:try_2`;
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_order_1_try_2',
+      status: 'completed',
+      results: [{ stepId: 's2', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_order_2',
+      actionHash: try2Hash1,
+      origin: 'assisted',
+      frameIndex: 2,
+      maxFrames: 2,
+      tabId: 89,
+      url: evt1.url,
+      title: evt1.title,
+      viewport: evt1.viewport,
+      primaryEvent: { ...evt1, actionHash: try2Hash1 },
+      events: [{ ...evt1, actionHash: try2Hash1 }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: 'frame_order_2',
+      imageDataUrl: 'data:image/jpeg;base64,ORD2',
+      url: evt1.url,
+      title: evt1.title,
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Loading spinner',
+        visualContext: 'Still loading results.',
+        goalStatus: 'in_progress',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(pendingEvents.length, 1);
+  assert.equal(pendingEvents[0].rootActionHash, rootHash1);
+  assert.equal(pendingEvents[0].actionHash, try2Hash1);
+  assert.ok(eventOrder.indexOf('aim-trace:pending') < eventOrder.indexOf('brain.action-pending'));
+
+  // Flow 2: Invalid visual JSON -> aim-trace:frame_evaluated precedes brain.failed with rootActionHash/aim/attempts/maxAttempts
+  const rootHash2 = 'ah_root_fail_2';
+  const aim2 = 'Inspect terrace details';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_order_2',
+    language: 'es',
+    userMessage: aim2,
+    aim: { description: aim2 },
+    limits: { maxAttempts: 4 },
+    actionHash: rootHash2,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down', amount: 250 } }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_order_2',
+      status: 'completed',
+      results: [{ stepId: 's3', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_order_3',
+      actionHash: rootHash2,
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 89,
+      url: evt1.url,
+      title: evt1.title,
+      viewport: evt1.viewport,
+      primaryEvent: { ...evt1, actionHash: rootHash2 },
+      events: [{ ...evt1, actionHash: rootHash2 }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: 'frame_order_3',
+      imageDataUrl: 'data:image/jpeg;base64,ORD3',
+      url: evt1.url,
+      title: evt1.title,
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: 'not-valid-json' },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(failedEvents.length, 1);
+  assert.equal(failedEvents[0].rootActionHash, rootHash2);
+  assert.equal(failedEvents[0].aim, aim2);
+  assert.equal(failedEvents[0].attempts, 1);
+  assert.equal(failedEvents[0].maxAttempts, 4);
+  assert.ok(eventOrder.lastIndexOf('aim-trace:frame_evaluated') < eventOrder.indexOf('brain.failed'));
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca propagates nextActions[0].aim to stepAim, FrameWindow, aim-trace, action-progress, and [PAGE_EVENT_FRAME] strictly after aim-trace', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const eventOrder: string[] = [];
+  const registerActions: Array<{ actionHash: string; aim: string }> = [];
+  const traces: BrainAimTraceEvent[] = [];
+  const progressEvents: BrainActionProgressResult[] = [];
+  const commits: Array<{ taskId: string; goal: string }> = [];
+  const llmPrompts: string[] = [];
+  const completed: Array<{ result: Record<string, unknown> }> = [];
+
+  listenSignal<(typeof registerActions)[number]>(
+    brain,
+    FrameWindowSignalType.REGISTER_ACTION,
+    (val) => registerActions.push(val),
+  );
+  listenSignal<BrainAimTraceEvent>(brain, BrainSignalType.AIM_TRACE, (val) => {
+    traces.push(val);
+    eventOrder.push(`aim-trace:${val.stage}:${val.attempt}`);
+  });
+  listenSignal<(typeof commits)[number]>(brain, TaskPlannerSignalType.COMMIT, (val) => {
+    commits.push(val);
+    eventOrder.push(`task-planner.commit:${val.taskId}`);
+  });
+  listenSignal<BrainActionProgressResult>(brain, BrainSignalType.ACTION_PROGRESS, (val) => {
+    progressEvents.push(val);
+    eventOrder.push(`brain.action-progress:${val.attempt}`);
+  });
+  listenSignal<{ prompt?: string }>(brain, LlmSignalType.INFER, (val) => {
+    if (val?.prompt) {
+      llmPrompts.push(val.prompt);
+    }
+  });
+  listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (val) => {
+    completed.push(val);
+  });
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.click_at': {
+          name: 'page.click_at',
+          description: 'Click element',
+          inputSchema: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } },
+          domain: 'interaction-page',
+        },
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll page',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' }, amount: { type: 'number' } } },
+          domain: 'interaction-page',
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 91,
+        currentUrl: 'https://portal.example/search',
+        currentTitle: 'Search Portal',
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const rootHash = 'ah_step_aim_1';
+  const parentAim = 'Aplica filtros de 3 habitaciones y terraza';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_step_aim_1',
+    language: 'es',
+    userMessage: parentAim,
+    aim: { description: parentAim },
+    actionHash: rootHash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+
+  // Attempt 1 commits initial scroll
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down', amount: 300 } }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+  assert.equal(registerActions[0].aim, parentAim);
+
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_step_aim_1',
+      status: 'completed',
+      results: [{ stepId: 's1', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  const baseEvent = {
+    eventId: 'evt_step_aim_1',
+    eventType: 'scroll' as const,
+    actionHash: rootHash,
+    origin: 'assisted' as const,
+    tabId: 91,
+    url: 'https://portal.example/search',
+    title: 'Search Portal',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 300 },
+    target: {
+      eid: 'eid_body',
+      tag: 'body',
+      elementType: 'viewport',
+      rect: { x: 500, y: 500, left: 0, top: 0, width: 1280, height: 800 },
+    },
+    timestamp: Date.now(),
+  };
+
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_step_aim_1',
+      actionHash: rootHash,
+      origin: 'assisted',
+      frameIndex: 2,
+      maxFrames: 2,
+      tabId: 91,
+      url: baseEvent.url,
+      title: baseEvent.title,
+      viewport: baseEvent.viewport,
+      primaryEvent: baseEvent,
+      events: [baseEvent],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: 'frame_step_aim_1',
+      imageDataUrl: 'data:image/jpeg;base64,STEP1',
+      url: baseEvent.url,
+      title: baseEvent.title,
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  // Attempt 1 visual response returns in_progress with concrete nextActions[0].aim -> propagates to attempt 2
+  const stepAim2 = 'Pulsar el filtro de 3 habitaciones';
+  const longVisualContext1 = `Se muestran los controles de filtros pero aún no está marcado ningún filtro. ${'a'.repeat(260)}`;
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Filter panel',
+        visualContext: longVisualContext1,
+        goalStatus: 'in_progress',
+        nextActions: [
+          {
+            tool: 'page.click_at',
+            argsJson: JSON.stringify({ x: 240, y: 310 }),
+            aim: stepAim2,
+          },
+        ],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(brain.body?.activeGoal?.stepAim, stepAim2);
+  assert.equal(commits.length, 2);
+  // registerActions[0] = attempt 1 commit, registerActions[1] = attempt 1 rearm, registerActions[2] = attempt 2 commit
+  assert.equal(registerActions[2].actionHash, `${rootHash}:try_2`);
+  assert.equal(registerActions[2].aim, stepAim2);
+
+  assert.equal(progressEvents.length, 1);
+  assert.equal(progressEvents[0].turnId, 'turn_step_aim_1');
+  assert.equal(progressEvents[0].rootActionHash, rootHash);
+  assert.equal(progressEvents[0].actionHash, rootHash);
+  assert.equal(progressEvents[0].aim, parentAim);
+  assert.equal(progressEvents[0].stepAim, undefined);
+  assert.equal(progressEvents[0].nextStepAim, stepAim2);
+  assert.equal(progressEvents[0].attempt, 1);
+  assert.ok(progressEvents[0].observedSummary.length <= BRAIN_MAX_PROGRESS_SUMMARY_CHARS);
+
+  const traceIdx1 = eventOrder.indexOf('aim-trace:frame_evaluated:1');
+  const commitIdx2 = eventOrder.indexOf('task-planner.commit:turn_step_aim_1_try_2');
+  const progressIdx1 = eventOrder.indexOf('brain.action-progress:1');
+  assert.ok(traceIdx1 >= 0);
+  assert.ok(traceIdx1 < commitIdx2);
+  assert.ok(traceIdx1 < progressIdx1);
+
+  // Attempt 2 executes & triggers Window 1 -> verifies currentStepAim in prompt, aim-trace.stepAim, and Window 1 action-progress
+  const try2Hash = `${rootHash}:try_2`;
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_step_aim_1_try_2',
+      status: 'completed',
+      results: [{ stepId: 's2', action: 'page.click_at', ok: true, summary: 'Clicked 3 rooms', hasPresentableOutput: false }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  const stepResultTrace2 = traces.find((t) => t.stage === 'step_result' && t.attempt === 2);
+  assert.equal(stepResultTrace2?.stepAim, stepAim2);
+
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_step_aim_2_w1',
+      actionHash: try2Hash,
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 91,
+      url: baseEvent.url,
+      title: baseEvent.title,
+      viewport: baseEvent.viewport,
+      primaryEvent: { ...baseEvent, actionHash: try2Hash, eventType: 'click' },
+      events: [{ ...baseEvent, actionHash: try2Hash, eventType: 'click' }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: 'frame_step_aim_2_w1',
+      imageDataUrl: 'data:image/jpeg;base64,STEP2_W1',
+      url: baseEvent.url,
+      title: baseEvent.title,
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const promptTry2 = llmPrompts[llmPrompts.length - 1];
+  assert.ok(promptTry2.includes(`"currentStepAim": "${stepAim2}"`));
+
+  // Window 1 in_progress without nextActions -> awaits Window 2 and emits action-progress with stepAim
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: '3 rooms filter loading',
+        visualContext: 'El filtro de 3 habitaciones está aplicándose; la página aún actualiza.',
+        goalStatus: 'in_progress',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(progressEvents.length, 2);
+  assert.equal(progressEvents[1].attempt, 2);
+  assert.equal(progressEvents[1].stepAim, stepAim2);
+  assert.equal(progressEvents[1].nextStepAim, undefined);
+  assert.equal(
+    progressEvents[1].observedSummary,
+    'El filtro de 3 habitaciones está aplicándose; la página aún actualiza.',
+  );
+
+  const w1TraceIdx2 = eventOrder.indexOf('aim-trace:frame_evaluated:2');
+  const w1ProgressIdx2 = eventOrder.indexOf('brain.action-progress:2');
+  assert.ok(w1TraceIdx2 >= 0);
+  assert.ok(w1TraceIdx2 < w1ProgressIdx2);
+
+  // Window 2 returns in_progress with nextActions[0].aim for the remaining criterion (Terraza)
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_step_aim_2_w2',
+      actionHash: try2Hash,
+      origin: 'assisted',
+      frameIndex: 2,
+      maxFrames: 2,
+      tabId: 91,
+      url: baseEvent.url,
+      title: baseEvent.title,
+      viewport: baseEvent.viewport,
+      primaryEvent: { ...baseEvent, actionHash: try2Hash, eventType: 'click' },
+      events: [{ ...baseEvent, actionHash: try2Hash, eventType: 'click' }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: 'frame_step_aim_2_w2',
+      imageDataUrl: 'data:image/jpeg;base64,STEP2_W2',
+      url: baseEvent.url,
+      title: baseEvent.title,
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const stepAim3 = 'Marcar el filtro de Terraza';
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: '3 rooms active, Terrace unchecked',
+        visualContext: 'Ya está activo 3 habitaciones, falta marcar el filtro de Terraza.',
+        goalStatus: 'in_progress',
+        nextActions: [
+          {
+            tool: 'page.click_at',
+            argsJson: JSON.stringify({ x: 240, y: 390 }),
+            aim: stepAim3,
+          },
+        ],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(progressEvents.length, 3);
+  assert.equal(progressEvents[2].stepAim, stepAim2);
+  assert.equal(progressEvents[2].nextStepAim, stepAim3);
+  assert.equal(
+    progressEvents[2].observedSummary,
+    'Ya está activo 3 habitaciones, falta marcar el filtro de Terraza.',
+  );
+  assert.equal(traces[traces.length - 1].stepAim, stepAim2);
+  assert.equal(registerActions[registerActions.length - 1].aim, stepAim3);
+
+  // Rules contract assertions
+  assert.ok(BRAIN_VISUAL_EVENT_RULES.VALIDATION.includes('currentStepAim'));
+  assert.ok(BRAIN_VISUAL_EVENT_RULES.VALIDATION.includes('nextActions[]'));
+
+  const parsedWithAim = brainVisualEventResponseSchema.parse({
+    targetDescription: 'Filter button',
+    visualContext: 'Visible filter',
+    goalStatus: 'in_progress',
+    nextActions: [{ tool: 'page.click_at', argsJson: '{}', aim: 'Click Terrace' }],
+    elements: [],
+  });
+  assert.equal(parsedWithAim.nextActions[0].aim, 'Click Terrace');
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca accumulates multi-scroll pageMemoryByUrl, injects pageMemory and learnedMemories into prompts, and emits brain.page-knowledge on goal completion', () => {
+  assert.ok(BRAIN_PLAN_RULES.INPUTS.includes('pageMemory'));
+  assert.ok(BRAIN_PLAN_RULES.EXECUTION_MODEL.includes('verifiedAbsent'));
+  assert.ok(BRAIN_VISUAL_EVENT_RULES.OBJECTIVE.includes('observedControls[]'));
+  assert.ok(BRAIN_VISUAL_EVENT_RULES.VALIDATION.includes('pageMemory'));
+
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const llmInfers: Array<{ prompt?: string; imageDataUrl?: string }> = [];
+  const captures: Array<{ callId: string }> = [];
+  const pageKnowledgeEvents: BrainPageKnowledgeEvent[] = [];
+  const eventOrder: string[] = [];
+
+  listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.INFER, (v) =>
+    llmInfers.push(v),
+  );
+  listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) =>
+    captures.push(v),
+  );
+  listenSignal<BrainAimTraceEvent>(brain, BrainSignalType.AIM_TRACE, (v) =>
+    eventOrder.push(`aim-trace:${v.stage}:${v.attempt}`),
+  );
+  listenSignal<BrainPageKnowledgeEvent>(brain, BrainSignalType.PAGE_KNOWLEDGE, (v) => {
+    pageKnowledgeEvents.push(v);
+    eventOrder.push('page-knowledge');
+  });
+  listenSignal(brain, BrainSignalType.COMPLETED, () => eventOrder.push('completed'));
+
+  emitSignal(brain, BrainSignalType.SET_SYNC, {
+    pendingAssistantInference: false,
+    reason: 'pip-opened',
+  });
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll viewport',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const pageUrl = 'https://Catalog.Example.com/items/view/?sort=price#details';
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 77,
+        currentUrl: pageUrl,
+        currentTitle: 'Item Catalog View',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const longLearnedMemories = `[TIER2_LEARNINGS] Filter panel usually sits near top y=0; ${'x'.repeat(700)}`;
+  emitSignal(brain, BrainSignalType.MEMORY_SYNCED, {
+    tier2Formatted: longLearnedMemories,
+    recalledIds: ['mem_1'],
+    timestamp: Date.now(),
+  });
+
+  const rootHash = 'ah_page_mem_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_page_mem_1',
+    language: 'en',
+    userMessage: 'Check if warranty filter exists on this page',
+    aim: { description: 'Verify warranty filter availability across the page' },
+    actionHash: rootHash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+  captures.length = 0;
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down' } }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_page_mem_1',
+      status: 'completed',
+      results: [{ stepId: 's1', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  // Viewport band 1: scrollY = 0 (top)
+  const eventBand1 = {
+    eventId: 'evt_pm_1',
+    eventType: 'scroll' as const,
+    actionHash: rootHash,
+    origin: 'assisted' as const,
+    tabId: 77,
+    url: pageUrl,
+    title: 'Item Catalog View',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 20 },
+    target: {
+      eid: 'body',
+      tag: 'body',
+      elementType: 'scroll',
+      rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 },
+    },
+    detail: { scrollY: 20, maxScrollY: 1600, atBottom: false },
+    timestamp: Date.now(),
+  };
+
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_pm_1',
+      actionHash: rootHash,
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 77,
+      url: pageUrl,
+      title: 'Item Catalog View',
+      viewport: eventBand1.viewport,
+      primaryEvent: eventBand1,
+      events: [eventBand1],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: captures[0].callId,
+      imageDataUrl: 'data:image/jpeg;base64,PM_BAND1',
+      url: pageUrl,
+      title: 'Item Catalog View',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  // Verify [PAGE_EVENT_FRAME] contains bounded learnedMemories
+  const framePrompt1 = llmInfers[llmInfers.length - 1].prompt ?? '';
+  assert.ok(framePrompt1.includes('[PAGE_EVENT_FRAME]'));
+  assert.ok(framePrompt1.includes('learnedMemories'));
+  const parsedPrompt1 = JSON.parse(framePrompt1.replace('[PAGE_EVENT_FRAME]\n', '')) as {
+    learnedMemories?: string;
+  };
+  assert.ok(
+    (parsedPrompt1.learnedMemories?.length ?? 0) <= BRAIN_MAX_VISUAL_LEARNED_MEMORIES_CHARS,
+  );
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Top filter sidebar',
+        visualContext: 'Top filter panel displays Category and Price Range controls.',
+        goalStatus: 'in_progress',
+        observedControls: ['Category', 'Price Range'],
+        verifiedAbsent: ['Brand filter'],
+        nextActions: [
+          {
+            tool: 'page.scroll',
+            argsJson: JSON.stringify({ direction: 'down' }),
+            aim: 'Inspect lower section for warranty filter',
+          },
+        ],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  const canonicalKey = 'https://catalog.example.com/items/view';
+  const memoryKey = 'https://catalog.example.com/items/view?sort=price';
+  const entryAfterBand1 = brain.body?.pageMemoryByUrl?.[memoryKey];
+  assert.ok(entryAfterBand1);
+  assert.equal(entryAfterBand1.reachedTop, true);
+  assert.equal(entryAfterBand1.reachedBottom, false);
+  assert.deepEqual(entryAfterBand1.observedControls, ['Category', 'Price Range']);
+  assert.deepEqual(entryAfterBand1.verifiedAbsent, ['Brand filter']);
+  assert.equal(entryAfterBand1.viewportObservations.length, 1);
+  assert.equal(entryAfterBand1.viewportObservations[0].scrollY, 0);
+
+  // Attempt 2: scrollY = 1250 -> band 1200, atBottom = true
+  const try2Hash = `${rootHash}:try_2`;
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_page_mem_1_try_2',
+      status: 'completed',
+      results: [{ stepId: 's2', action: 'page.scroll', ok: true, summary: 'Scrolled down', hasPresentableOutput: false }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  const eventBand2 = {
+    ...eventBand1,
+    eventId: 'evt_pm_2',
+    actionHash: try2Hash,
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 1250 },
+    detail: { scrollY: 1250, maxScrollY: 1250, atBottom: true },
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_pm_2',
+      actionHash: try2Hash,
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 77,
+      url: pageUrl,
+      title: 'Item Catalog View',
+      viewport: eventBand2.viewport,
+      primaryEvent: eventBand2,
+      events: [eventBand2],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: captures[1].callId,
+      imageDataUrl: 'data:image/jpeg;base64,PM_BAND2',
+      url: pageUrl,
+      title: 'Item Catalog View',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  // Verify [PAGE_EVENT_FRAME] on attempt 2 includes pageMemory from band 1
+  const framePrompt2 = llmInfers[llmInfers.length - 1].prompt ?? '';
+  assert.ok(framePrompt2.includes('"pageMemory"'));
+  assert.ok(framePrompt2.includes('Top filter panel displays Category and Price Range controls.'));
+  assert.ok(framePrompt2.includes('Brand filter'));
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Bottom footer section',
+        visualContext: 'Footer with Help and Contact links reached; no warranty filter exists.',
+        goalStatus: 'achieved',
+        observedControls: ['Help', 'category'],
+        verifiedAbsent: ['Warranty filter'],
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  // Both scrollY bands accumulated without overwriting band 1
+  const entryAfterBand2 = brain.body?.pageMemoryByUrl?.[memoryKey];
+  assert.ok(entryAfterBand2);
+  assert.equal(entryAfterBand2.reachedTop, true);
+  assert.equal(entryAfterBand2.reachedBottom, true);
+  assert.equal(entryAfterBand2.viewportObservations.length, 2);
+  assert.equal(entryAfterBand2.viewportObservations[0].scrollY, 0);
+  assert.equal(entryAfterBand2.viewportObservations[1].scrollY, 1200);
+  assert.deepEqual(entryAfterBand2.observedControls, ['Category', 'Price Range', 'Help']);
+  assert.deepEqual(entryAfterBand2.verifiedAbsent, ['Brand filter', 'Warranty filter']);
+
+  // Verify brain.page-knowledge emitted with compact summary, observedControls, verifiedAbsent, ordered after aim-trace
+  assert.equal(pageKnowledgeEvents.length, 1);
+  assert.equal(pageKnowledgeEvents[0].canonicalUrl, canonicalKey);
+  assert.equal(pageKnowledgeEvents[0].hostname, 'catalog.example.com');
+  assert.equal(pageKnowledgeEvents[0].reachedTop, true);
+  assert.equal(pageKnowledgeEvents[0].reachedBottom, true);
+  assert.deepEqual(pageKnowledgeEvents[0].observedControls, ['Category', 'Price Range', 'Help']);
+  assert.deepEqual(pageKnowledgeEvents[0].verifiedAbsent, ['Brand filter', 'Warranty filter']);
+  assert.ok(pageKnowledgeEvents[0].summary.length <= BRAIN_MAX_PAGE_KNOWLEDGE_SUMMARY_CHARS);
+  assert.ok(pageKnowledgeEvents[0].summary.includes('catalog.example.com/items/view'));
+
+  const evalTraceIdx = eventOrder.indexOf('aim-trace:frame_evaluated:2');
+  const knowledgeIdx = eventOrder.indexOf('page-knowledge');
+  const completedIdx = eventOrder.indexOf('completed');
+  assert.ok(evalTraceIdx >= 0);
+  assert.ok(evalTraceIdx < knowledgeIdx);
+  assert.ok(knowledgeIdx < completedIdx);
+
+  // Subsequent [BRAIN_REQUEST] on same URL includes pageMemory
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_page_mem_2',
+    language: 'en',
+    userMessage: 'Filter by warranty now',
+    actionHash: 'ah_page_mem_2',
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+
+  const planPrompt2 = llmInfers[llmInfers.length - 1].prompt ?? '';
+  assert.ok(planPrompt2.includes('[BRAIN_REQUEST]'));
+  assert.ok(planPrompt2.includes('"pageMemory"'));
+  assert.ok(planPrompt2.includes('"scrollY": 1200'));
+  assert.ok(planPrompt2.includes('Warranty filter'));
+  assert.ok(planPrompt2.includes('Price Range'));
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca terminates Window 1 in_progress cleanly as blocked when goal budget is exhausted', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const eventOrder: string[] = [];
+  const commits: Array<{ taskId: string }> = [];
+  const captures: Array<{ callId: string }> = [];
+  const actionProgressEvents: BrainActionProgressResult[] = [];
+  const actionPendingEvents: Array<{ actionHash: string; reason?: string }> = [];
+  const frameWindowCancels: Array<{ actionHash: string; reason?: string }> = [];
+  const aimTraces: BrainAimTraceEvent[] = [];
+  const pageKnowledgeEvents: BrainPageKnowledgeEvent[] = [];
+  const completed: Array<{ purpose: string; summary: string; result: Record<string, unknown> }> = [];
+
+  listenSignal<{ taskId: string }>(brain, TaskPlannerSignalType.COMMIT, (v) => commits.push(v));
+  listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) => captures.push(v));
+  listenSignal<BrainActionProgressResult>(brain, BrainSignalType.ACTION_PROGRESS, (v) =>
+    actionProgressEvents.push(v),
+  );
+  listenSignal<(typeof actionPendingEvents)[number]>(brain, BrainSignalType.ACTION_PENDING, (v) =>
+    actionPendingEvents.push(v),
+  );
+  listenSignal<(typeof frameWindowCancels)[number]>(brain, FrameWindowSignalType.CANCEL, (v) =>
+    frameWindowCancels.push(v),
+  );
+  listenSignal<BrainAimTraceEvent>(brain, BrainSignalType.AIM_TRACE, (v) => {
+    aimTraces.push(v);
+    eventOrder.push(`aim-trace:${v.stage}:${v.attempt}:${v.goalStatus ?? ''}`);
+  });
+  listenSignal<BrainPageKnowledgeEvent>(brain, BrainSignalType.PAGE_KNOWLEDGE, (v) => {
+    pageKnowledgeEvents.push(v);
+  });
+  listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (v) => {
+    completed.push(v);
+    eventOrder.push('brain.completed');
+  });
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll viewport',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+        'page.click_at': {
+          name: 'page.click_at',
+          description: 'Click element at viewport coordinates',
+          inputSchema: {
+            type: 'object',
+            properties: { x: { type: 'number' }, y: { type: 'number' } },
+          },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const pageUrl = 'https://budget-exhausted.example/listings/99';
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 99,
+        currentUrl: pageUrl,
+        currentTitle: 'Listings 99',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const rootHash = 'ah_budget_exhausted_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_budget_1',
+    language: 'en',
+    userMessage: 'Find balcony photos and price details',
+    aim: {
+      description: 'Find balcony photos and price details',
+      updatedAt: Date.now(),
+    },
+    limits: {
+      maxAttempts: 2,
+      ttlMs: 60_000,
+    },
+    actionHash: rootHash,
+    actionHashExpiresAt: Date.now() + 60_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+  captures.length = 0;
+
+  // Attempt 1: scroll and observe partial findings, then retry with page.click_at
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down' } }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+  assert.equal(commits.length, 1);
+
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_budget_1',
+      goal: 'Find balcony photos and price details',
+      status: 'completed',
+      results: [{ stepId: 's1', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  const evt1 = {
+    eventId: 'evt_budget_1',
+    eventType: 'scroll' as const,
+    actionHash: rootHash,
+    origin: 'assisted' as const,
+    tabId: 99,
+    url: pageUrl,
+    title: 'Listings 99',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 400 },
+    target: {
+      eid: 'body',
+      tag: 'body',
+      elementType: 'scroll',
+      rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 },
+    },
+    detail: { scrollY: 400, maxScrollY: 1600, atBottom: false },
+    timestamp: Date.now(),
+  };
+
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_budget_1',
+      actionHash: rootHash,
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 99,
+      url: pageUrl,
+      title: 'Listings 99',
+      viewport: evt1.viewport,
+      primaryEvent: evt1,
+      events: [evt1],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: captures[0].callId,
+      imageDataUrl: 'data:image/jpeg;base64,BUDGET1',
+      url: pageUrl,
+      title: 'Listings 99',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Price summary card',
+        visualContext: 'Attempt 1 confirmed asking price is 295,000 EUR.',
+        goalStatus: 'in_progress',
+        observedControls: ['Gallery tab'],
+        nextActions: [
+          {
+            tool: 'page.click_at',
+            argsJson: JSON.stringify({ x: 320, y: 240 }),
+            aim: 'Open gallery tab for balcony photos',
+          },
+        ],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(commits.length, 2);
+  assert.equal(actionProgressEvents.length, 1);
+  // Reset progress tracking before attempt 2 evaluation to assert zero fake progress on budget exhaustion
+  actionProgressEvents.length = 0;
+
+  const try2Hash = `${rootHash}:try_2`;
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_budget_1_try_2',
+      goal: 'Find balcony photos and price details',
+      status: 'completed',
+      results: [{ stepId: 's2', action: 'page.click_at', ok: true, summary: 'Clicked', hasPresentableOutput: false }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  // Attempt 2 === maxAttempts (2), Window 1 (frameIndex: 1, maxFrames: 2), Gemini still returns in_progress + nextActions
+  const evt2 = {
+    ...evt1,
+    eventId: 'evt_budget_2',
+    eventType: 'click' as const,
+    actionHash: try2Hash,
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_budget_2',
+      actionHash: try2Hash,
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 99,
+      url: pageUrl,
+      title: 'Listings 99',
+      viewport: evt2.viewport,
+      primaryEvent: evt2,
+      events: [evt2],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: captures[1].callId,
+      imageDataUrl: 'data:image/jpeg;base64,BUDGET2',
+      url: pageUrl,
+      title: 'Listings 99',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Gallery modal',
+        visualContext: 'Attempt 2 opened gallery modal, balcony image still not shown.',
+        goalStatus: 'in_progress',
+        observedControls: ['Next photo'],
+        nextActions: [
+          {
+            tool: 'page.click_at',
+            argsJson: JSON.stringify({ x: 960, y: 400 }),
+            aim: 'Advance to next photo',
+          },
+        ],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(commits.length, 2);
+  assert.equal(actionProgressEvents.length, 0);
+  assert.equal(actionPendingEvents.length, 0);
+  assert.equal(
+    frameWindowCancels.some((c) => c.actionHash === try2Hash && c.reason === 'goal_blocked'),
+    true,
+  );
+  assert.equal(completed.length, 1);
+  assert.equal(completed[0].purpose, BRAIN_VISUAL_EVENT_PURPOSE);
+  assert.equal(completed[0].result.goalStatus, 'blocked');
+  assert.equal(completed[0].result.attempts, 2);
+  assert.equal(completed[0].result.maxAttempts, 2);
+  assert.ok(completed[0].summary.includes('Attempt 1 confirmed asking price is 295,000 EUR.'));
+  assert.ok(completed[0].summary.includes('Attempt 2 opened gallery modal, balcony image still not shown.'));
+  assert.equal(pageKnowledgeEvents.length, 1);
+  assert.ok(
+    aimTraces.some((t) => t.stage === 'frame_evaluated' && t.attempt === 2 && t.goalStatus === 'blocked'),
+  );
+  const blockedTraceIdx = eventOrder.indexOf('aim-trace:frame_evaluated:2:blocked');
+  const completedIdx = eventOrder.indexOf('brain.completed');
+  assert.ok(blockedTraceIdx >= 0);
+  assert.ok(blockedTraceIdx < completedIdx);
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca reproduces pre-captured deadlock recovery: rebinds queued user frame after manual page-changed and runs subsequent turn cleanly', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const ingests: Array<{ event: { origin: string; actionHash: string; url: string } }> = [];
+  const captures: Array<{ callId: string }> = [];
+  const llmInfers: Array<{ prompt?: string }> = [];
+  const failedEvents: Array<{ operation?: string; message?: string }> = [];
+  const completed: Array<{ purpose: string; result: Record<string, unknown> }> = [];
+
+  listenSignal<{ event: { origin: string; actionHash: string; url: string } }>(
+    brain,
+    FrameWindowSignalType.INGEST,
+    (v) => ingests.push(v),
+  );
+  listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) =>
+    captures.push(v),
+  );
+  listenSignal<{ prompt?: string }>(brain, LlmSignalType.INFER, (v) => llmInfers.push(v));
+  listenSignal<(typeof failedEvents)[number]>(brain, BrainSignalType.FAILED, (v) =>
+    failedEvents.push(v),
+  );
+  listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (v) =>
+    completed.push(v),
+  );
+
+  emitSignal(brain, BrainSignalType.SET_SYNC, {
+    pendingAssistantInference: false,
+    reason: 'pip-opened',
+  });
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'navigation.capture_visible': {
+          name: 'navigation.capture_visible',
+          description: 'Capture visible tab',
+          inputSchema: { type: 'object', properties: {} },
+          domain: 'navigation',
+          executor: 'navigation',
+          resource: 'navigation',
+          readOnly: true,
+        },
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll viewport',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const t0 = Date.now() - 2_000;
+  const searchUrl = 'https://portal.example/search';
+  const resultsUrl = 'https://portal.example/results?city=madrid';
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 88,
+        currentUrl: searchUrl,
+        currentTitle: 'Search Home',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: t0,
+      },
+      timestamp: t0,
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const hash = 'ah_deadlock_repro_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_deadlock_1',
+    language: 'es',
+    userMessage: 'Comprueba los resultados cargados',
+    aim: { description: 'Leer los resultados de búsqueda en Madrid' },
+    actionHash: hash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: t0,
+  });
+  settlePrePlanCapture(brain);
+  captures.length = 0;
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'navigation.capture_visible', args: {} }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_deadlock_1',
+      goal: 'Leer los resultados de búsqueda en Madrid',
+      status: 'completed',
+      results: [
+        {
+          stepId: 's1',
+          action: 'navigation.capture_visible',
+          ok: true,
+          summary: 'Captured screen',
+          hasPresentableOutput: true,
+        },
+      ],
+      timestamp: t0 + 100,
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  // Simulate pre-captured visual infer in flight
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.STEP_COMPLETED,
+    {
+      taskId: 'turn_deadlock_1',
+      stepId: 's1',
+      tool: 'navigation.capture_visible',
+      args: {},
+      ok: true,
+      summary: 'Captured pre-nav screen',
+      data: { imageDataUrl: 'data:image/jpeg;base64,PRECAP' },
+      readOnly: true,
+      isNavigationAction: false,
+      timestamp: t0 + 110,
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  // Trigger a second pre-captured turn scenario cleanly where lastStepResult has imageDataUrl at TaskPlanner.COMPLETED
+  const hash2 = 'ah_deadlock_repro_2';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_deadlock_2',
+    language: 'es',
+    userMessage: 'Analiza la página de resultados',
+    aim: { description: 'Leer listado de pisos en Madrid' },
+    actionHash: hash2,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: t0 + 120,
+  });
+  settlePrePlanCapture(brain);
+  captures.length = 0;
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'navigation.capture_visible', args: {} }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.STEP_COMPLETED,
+    {
+      taskId: 'turn_deadlock_2',
+      stepId: 's2',
+      tool: 'navigation.capture_visible',
+      args: {},
+      ok: true,
+      summary: 'Captured screen',
+      data: { imageDataUrl: 'data:image/jpeg;base64,PRECAP2' },
+      readOnly: true,
+      isNavigationAction: false,
+      timestamp: t0 + 130,
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_deadlock_2',
+      goal: 'Leer listado de pisos en Madrid',
+      status: 'completed',
+      results: [
+        {
+          stepId: 's2',
+          action: 'navigation.capture_visible',
+          ok: true,
+          summary: 'Captured screen',
+          hasPresentableOutput: true,
+        },
+      ],
+      timestamp: t0 + 140,
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+  assert.equal(brain.body?.llmMode, 'visual_event');
+
+  // Navigation completes with source: 'manual' while activeGoal is active
+  const tNav = Date.now();
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.PAGE_CHANGED,
+    {
+      tabId: 88,
+      windowId: 1,
+      url: resultsUrl,
+      title: 'Madrid Results',
+      source: 'manual',
+      summary: 'Loaded results',
+      session: {
+        currentWindowId: 1,
+        currentTabId: 88,
+        currentUrl: resultsUrl,
+        currentTitle: 'Madrid Results',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: tNav,
+      },
+      timestamp: tNav,
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  // buildPageChangedLoadEvent binds origin: 'assisted' and activeGoal.actionHash even on source: 'manual'
+  assert.equal(ingests.length, 1);
+  assert.equal(ingests[0].event.origin, 'assisted');
+  assert.equal(ingests[0].event.actionHash, hash2);
+
+  // Queued passive user frame arrives for new resultsUrl while pre-captured visual_event is still in flight
+  const userFrameEvent = {
+    eventId: 'evt_user_queued',
+    eventType: 'focus' as const,
+    actionHash: 'nav_user_88',
+    origin: 'user' as const,
+    tabId: 88,
+    url: resultsUrl,
+    title: 'Madrid Results',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+    target: {
+      eid: 'body',
+      tag: 'body',
+      elementType: 'focus',
+      rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 },
+    },
+    timestamp: tNav + 50,
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_queued_user_1',
+      actionHash: 'nav_user_88',
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 88,
+      url: resultsUrl,
+      title: 'Madrid Results',
+      viewport: userFrameEvent.viewport,
+      primaryEvent: userFrameEvent,
+      events: [userFrameEvent],
+      timestamp: tNav + 50,
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  assert.equal(brain.body?.queuedVisualFrame?.frameId, 'frame_queued_user_1');
+
+  // Pre-captured LLM response finishes late (stale vs resultsUrl) -> rebinds queued frame & captures live resultsUrl
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Old search page',
+        visualContext: 'Página inicial antes de navegar.',
+        goalStatus: 'in_progress',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(failedEvents.length, 0);
+  assert.equal(brain.body?.activeGoal?.actionHash, hash2);
+  assert.equal(brain.body?.activeVisualFrame?.frameId, 'frame_queued_user_1');
+  assert.equal(brain.body?.activeVisualFrame?.actionHash, hash2);
+  assert.equal(brain.body?.activeVisualFrame?.origin, 'assisted');
+  assert.equal(captures.length, 1);
+  assert.equal(captures[0].callId, 'frame_queued_user_1');
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: 'frame_queued_user_1',
+      imageDataUrl: 'data:image/jpeg;base64,RESULTS_LIVE',
+      url: resultsUrl,
+      title: 'Madrid Results',
+      timestamp: tNav + 100,
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Madrid property list',
+        visualContext: 'Se muestran 24 pisos disponibles en Madrid.',
+        goalStatus: 'achieved',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(failedEvents.length, 0);
+  assert.equal(completed.length, 1);
+  assert.equal(completed[0].result.goalStatus, 'achieved');
+  assert.equal(brain.body?.taskPhase, 'idle');
+  assert.equal(brain.body?.activeGoal, null);
+
+  // Subsequent brain.turn runs cleanly without deadlock
+  const inferCountBeforeNextTurn = llmInfers.length;
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_after_deadlock_recovery',
+    language: 'es',
+    userMessage: 'Haz scroll para ver más pisos',
+    actionHash: 'ah_next_clean',
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  assert.equal(llmInfers.length, inferCountBeforeNextTurn + 1);
+  assert.equal(brain.body?.activeTurn?.turnId, 'turn_after_deadlock_recovery');
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca immediately preempts validating activeGoal on incoming brain.turn when llmMode is idle', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const llmInfers: Array<{ prompt?: string; intent?: string; imageDataUrl?: string }> = [];
+  const frameWindowCancels: Array<{ reason?: string }> = [];
+  const aimTraces: BrainAimTraceEvent[] = [];
+  const cancelledEvents: Array<{
+    reason?: string;
+    preemptedGoal?: {
+      aim: string;
+      rootActionHash: string;
+      attempts: number;
+      maxAttempts: number;
+      hostname?: string;
+    };
+  }> = [];
+  const order: string[] = [];
+  listenSignal<{ prompt?: string; intent?: string; imageDataUrl?: string }>(
+    brain,
+    LlmSignalType.INFER,
+    (v) => llmInfers.push(v),
+  );
+  listenSignal<{ reason?: string }>(brain, FrameWindowSignalType.CANCEL, (v) =>
+    frameWindowCancels.push(v),
+  );
+  listenSignal<BrainAimTraceEvent>(brain, BrainSignalType.AIM_TRACE, (v) => {
+    aimTraces.push(v);
+    order.push(`aim-trace:${v.stage}`);
+  });
+  listenSignal<(typeof cancelledEvents)[number]>(brain, BrainSignalType.CANCELLED, (v) => {
+    cancelledEvents.push(v);
+    order.push(`cancelled:${v.reason ?? ''}`);
+  });
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll viewport',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 55,
+        currentUrl: 'https://listings.example/search',
+        currentTitle: 'Search',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_old_validating',
+    language: 'es',
+    userMessage: 'Baja un poco',
+    actionHash: 'ah_old_validating',
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down' } }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_old_validating',
+      goal: 'Baja un poco',
+      status: 'completed',
+      results: [{ stepId: 's1', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  assert.equal(brain.body?.taskPhase, 'validating');
+  assert.equal(brain.body?.llmMode, 'idle');
+  assert.equal(llmInfers.length, 1);
+
+  // Incoming turn preempts validating activeGoal immediately and emits preempted aim-trace before brain.cancelled
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_new_preempt',
+    language: 'es',
+    userMessage: 'Mejor busca pisos en Valencia',
+    actionHash: 'ah_new_preempt',
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+
+  assert.equal(llmInfers.length, 2);
+  assert.equal(brain.body?.taskPhase, 'planning');
+  assert.equal(brain.body?.activeTurn?.turnId, 'turn_new_preempt');
+  assert.equal(brain.body?.activeGoal, null);
+  assert.equal(brain.body?.pendingTurnQueue?.length, 0);
+  assert.equal(
+    frameWindowCancels.some((c) => c.reason === 'superseded_by_turn'),
+    true,
+  );
+  assert.equal(
+    aimTraces.some(
+      (t) =>
+        t.stage === 'preempted' &&
+        t.goalStatus === 'preempted' &&
+        t.stepSummary === 'superseded_by_turn' &&
+        t.rootActionHash === 'ah_old_validating',
+    ),
+    true,
+  );
+  assert.equal(cancelledEvents.length, 1);
+  assert.equal(cancelledEvents[0].reason, 'superseded_by_turn');
+  assert.equal(cancelledEvents[0].preemptedGoal?.rootActionHash, 'ah_old_validating');
+  assert.equal(cancelledEvents[0].preemptedGoal?.aim, 'Baja un poco');
+  assert.equal(cancelledEvents[0].preemptedGoal?.attempts, 1);
+  assert.equal(cancelledEvents[0].preemptedGoal?.hostname, 'listings.example');
+  const preemptTraceIdx = order.indexOf('aim-trace:preempted');
+  const preemptCancelIdx = order.indexOf('cancelled:superseded_by_turn');
+  assert.ok(preemptTraceIdx >= 0 && preemptCancelIdx > preemptTraceIdx);
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca immediately preempts in-flight visual_event on incoming brain.turn with friction telemetry, while queueing during hasActivePersistentWrite', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const commits: Array<{ taskId: string }> = [];
+  const captures: Array<{ callId: string }> = [];
+  const llmInfers: Array<{ prompt?: string; intent?: string }> = [];
+  const llmCancels: Array<{ reason?: string }> = [];
+  const completed: Array<{ purpose: string }> = [];
+  const aimTraces: BrainAimTraceEvent[] = [];
+  const cancelledEvents: Array<{
+    reason?: string;
+    preemptedGoal?: {
+      aim: string;
+      rootActionHash: string;
+      attempts: number;
+      maxAttempts: number;
+      hostname?: string;
+    };
+  }> = [];
+  const frameWindowCancels: Array<{ actionHash?: string; reason?: string }> = [];
+  const order: string[] = [];
+
+  listenSignal<{ taskId: string }>(brain, TaskPlannerSignalType.COMMIT, (v) => commits.push(v));
+  listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) =>
+    captures.push(v),
+  );
+  listenSignal<{ prompt?: string; intent?: string }>(brain, LlmSignalType.INFER, (v) =>
+    llmInfers.push(v),
+  );
+  listenSignal<{ reason?: string }>(brain, LlmSignalType.CANCEL, (v) => llmCancels.push(v));
+  listenSignal<{ purpose: string }>(brain, BrainSignalType.COMPLETED, (v) => completed.push(v));
+  listenSignal<BrainAimTraceEvent>(brain, BrainSignalType.AIM_TRACE, (v) => {
+    aimTraces.push(v);
+    order.push(`aim-trace:${v.stage}`);
+  });
+  listenSignal<(typeof cancelledEvents)[number]>(brain, BrainSignalType.CANCELLED, (v) => {
+    cancelledEvents.push(v);
+    order.push(`cancelled:${v.reason ?? ''}`);
+  });
+  listenSignal<{ actionHash?: string; reason?: string }>(brain, FrameWindowSignalType.CANCEL, (v) =>
+    frameWindowCancels.push(v),
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll viewport',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+        save_user_data: {
+          name: 'save_user_data',
+          description: 'Save user data',
+          inputSchema: { type: 'object', properties: { collection: { type: 'string' } } },
+          domain: 'user-data',
+          executor: 'dispatcher',
+          resource: 'user-data',
+          readOnly: false,
+          persistOnCancel: true,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const pageUrl = 'https://listings.example/madrid';
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 66,
+        currentUrl: pageUrl,
+        currentTitle: 'Madrid Listings',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const hash = 'ah_visual_flight_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_visual_1',
+    language: 'es',
+    userMessage: 'Busca terraza en el anuncio',
+    aim: { description: 'Comprobar si tiene terraza' },
+    actionHash: hash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+  captures.length = 0;
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down' } }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_visual_1',
+      goal: 'Comprobar si tiene terraza',
+      status: 'completed',
+      results: [{ stepId: 's1', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  const evt = {
+    eventId: 'evt_vf_1',
+    eventType: 'scroll' as const,
+    actionHash: hash,
+    origin: 'assisted' as const,
+    tabId: 66,
+    url: pageUrl,
+    title: 'Madrid Listings',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 400 },
+    target: {
+      eid: 'body',
+      tag: 'body',
+      elementType: 'scroll',
+      rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 },
+    },
+    timestamp: Date.now(),
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_vf_1',
+      actionHash: hash,
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 66,
+      url: pageUrl,
+      title: 'Madrid Listings',
+      viewport: evt.viewport,
+      primaryEvent: evt,
+      events: [evt],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: captures[0].callId,
+      imageDataUrl: 'data:image/jpeg;base64,VF1',
+      url: pageUrl,
+      title: 'Madrid Listings',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  assert.equal(brain.body?.llmMode, 'visual_event');
+  assert.equal(llmInfers.length, 2);
+
+  // Part A: New turn arrives while llmMode === 'visual_event' -> PREEMPTS IMMEDIATELY (queue stays empty)
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_preempt_during_visual',
+    language: 'es',
+    userMessage: 'Cambia la búsqueda a Barcelona',
+    actionHash: 'ah_preempt_during_visual',
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  assert.equal(brain.body?.pendingTurnQueue?.length, 0);
+  assert.equal(brain.body?.activeTurn?.turnId, 'turn_preempt_during_visual');
+  assert.equal(brain.body?.taskPhase, 'planning');
+  assert.equal(brain.body?.activeGoal, null);
+  assert.equal(brain.body?.activeVisualFrame, null);
+  assert.equal(brain.body?.queuedVisualFrame, null);
+  assert.equal(
+    frameWindowCancels.some((c) => c.reason === 'superseded_by_turn'),
+    true,
+  );
+  assert.equal(
+    aimTraces.some(
+      (t) =>
+        t.stage === 'preempted' &&
+        t.goalStatus === 'preempted' &&
+        t.stepSummary === 'superseded_by_turn' &&
+        t.rootActionHash === hash,
+    ),
+    true,
+  );
+  assert.equal(cancelledEvents.length, 1);
+  assert.equal(cancelledEvents[0].preemptedGoal?.aim, 'Comprobar si tiene terraza');
+  assert.equal(cancelledEvents[0].preemptedGoal?.rootActionHash, hash);
+  assert.equal(cancelledEvents[0].preemptedGoal?.attempts, 1);
+  assert.equal(cancelledEvents[0].preemptedGoal?.hostname, 'listings.example');
+  assert.ok(order.indexOf('aim-trace:preempted') < order.indexOf('cancelled:superseded_by_turn'));
+  assert.equal(llmCancels.length, 1);
+
+  settlePrePlanCapture(brain);
+  assert.equal(llmInfers.length, 3);
+  assert.equal(brain.body?.llmMode, 'turn_plan');
+
+  // Part B: Commit a persistent write (persistOnCancel: true) and verify an incoming turn QUEUES instead of preempting
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        actions: [{ tool: 'save_user_data', args: { collection: 'requirements' } }],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.NEXT_BATCH,
+    {
+      taskId: 'turn_preempt_during_visual',
+      steps: [
+        {
+          id: 'step_persist_1',
+          action: 'save_user_data',
+          args: { collection: 'requirements' },
+          mutex: 'user-data',
+          resource: 'user-data',
+          mutates: true,
+          persistOnCancel: true,
+        },
+      ],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+  assert.equal(brain.body?.activePersistentStepIds?.includes('step_persist_1'), true);
+
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_queued_by_persist',
+    language: 'es',
+    userMessage: 'Ahora busca pisos en Sevilla',
+    actionHash: 'ah_queued_persist',
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  assert.equal(brain.body?.activeTurn?.turnId, 'turn_preempt_during_visual');
+  assert.equal(brain.body?.pendingTurnQueue?.length, 1);
+  assert.equal(brain.body?.pendingTurnQueue?.[0].turnId, 'turn_queued_by_persist');
+  assert.equal(commits.length, 2);
+  assert.equal(completed.length, 0);
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca separates pageMemoryByUrl across query filters while ignoring tracking params/hashes, and validates visualFindings up to BRAIN_MAX_GOAL_ATTEMPTS', () => {
+  assert.equal(BRAIN_MAX_GOAL_ATTEMPTS, 10);
+  const validGoal = brainActiveGoalSchema.safeParse({
+    turnId: 'turn_schema_1',
+    goal: 'Check all filters',
+    language: 'en',
+    rootActionHash: 'root_1',
+    actionHash: 'root_1',
+    expiresAt: Date.now() + 60_000,
+    attempt: 10,
+    maxAttempts: BRAIN_MAX_GOAL_ATTEMPTS,
+    lastActionsSummary: 'page.scroll({})',
+    awaitingValidation: false,
+    visualFindings: Array.from({ length: BRAIN_MAX_GOAL_ATTEMPTS }, (_, idx) => `Finding ${idx + 1}`),
+  });
+  assert.equal(validGoal.success, true);
+
+  const tooManyFindings = brainActiveGoalSchema.safeParse({
+    turnId: 'turn_schema_2',
+    goal: 'Check all filters',
+    language: 'en',
+    rootActionHash: 'root_2',
+    actionHash: 'root_2',
+    expiresAt: Date.now() + 60_000,
+    attempt: 10,
+    maxAttempts: BRAIN_MAX_GOAL_ATTEMPTS,
+    lastActionsSummary: 'page.scroll({})',
+    awaitingValidation: false,
+    visualFindings: Array.from(
+      { length: BRAIN_MAX_GOAL_ATTEMPTS + 1 },
+      (_, idx) => `Finding ${idx + 1}`,
+    ),
+  });
+  assert.equal(tooManyFindings.success, false);
+
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const llmInfers: Array<{ prompt?: string }> = [];
+  listenSignal<{ prompt?: string }>(brain, LlmSignalType.INFER, (v) => llmInfers.push(v));
+
+  emitSignal(brain, BrainSignalType.SET_SYNC, {
+    pendingAssistantInference: false,
+    reason: 'pip-opened',
+  });
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll viewport',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  // Seed assisted hostname context for portal.example so passive frames on its query variants pass the Vision gate
+  const urlRooms2 = 'https://portal.example/list?rooms=2&utm_source=ads#top';
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.PAGE_CHANGED,
+    {
+      tabId: 0,
+      windowId: 1,
+      url: urlRooms2,
+      title: 'Rooms 2',
+      source: 'assisted',
+      summary: 'Loaded Rooms 2.',
+      session: {
+        currentWindowId: 1,
+        currentTabId: null,
+        currentUrl: urlRooms2,
+        currentTitle: 'Rooms 2',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_q_2',
+      actionHash: 'nav_q_2',
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 0,
+      url: urlRooms2,
+      title: 'Rooms 2',
+      viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+      primaryEvent: {
+        eventId: 'evt_q_2',
+        eventType: 'focus',
+        actionHash: 'nav_q_2',
+        origin: 'user',
+        tabId: 0,
+        url: urlRooms2,
+        title: 'Rooms 2',
+        viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+        target: {
+          eid: 'body',
+          tag: 'body',
+          elementType: 'focus',
+          rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 },
+        },
+        timestamp: Date.now(),
+      },
+      events: [],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: '2-room listings',
+        visualContext: 'Showing 12 apartments with 2 bedrooms.',
+        goalStatus: 'none',
+        observedControls: ['2 bedrooms active'],
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  // Passive frame on ?rooms=3#bottom -> separate key
+  const urlRooms3 = 'https://portal.example/list?rooms=3&fbclid=xyz#bottom';
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: null,
+        currentUrl: urlRooms3,
+        currentTitle: 'Rooms 3',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_q_3',
+      actionHash: 'nav_q_3',
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 0,
+      url: urlRooms3,
+      title: 'Rooms 3',
+      viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+      primaryEvent: {
+        eventId: 'evt_q_3',
+        eventType: 'focus',
+        actionHash: 'nav_q_3',
+        origin: 'user',
+        tabId: 0,
+        url: urlRooms3,
+        title: 'Rooms 3',
+        viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+        target: {
+          eid: 'body',
+          tag: 'body',
+          elementType: 'focus',
+          rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 },
+        },
+        timestamp: Date.now(),
+      },
+      events: [],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: '3-room listings',
+        visualContext: 'Showing 5 apartments with 3 bedrooms.',
+        goalStatus: 'none',
+        observedControls: ['3 bedrooms active'],
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  const key2 = 'https://portal.example/list?rooms=2';
+  const key3 = 'https://portal.example/list?rooms=3';
+  assert.ok(brain.body?.pageMemoryByUrl?.[key2]);
+  assert.ok(brain.body?.pageMemoryByUrl?.[key3]);
+  assert.ok(
+    brain.body?.pageMemoryByUrl?.[key2]?.viewportObservations[0].summary.includes('2 bedrooms'),
+  );
+  assert.ok(
+    brain.body?.pageMemoryByUrl?.[key3]?.viewportObservations[0].summary.includes('3 bedrooms'),
+  );
+
+  // Hash-only difference on ?rooms=3 reuses pageMemory for ?rooms=3 and preserves lastVisualContext
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: null,
+        currentUrl: 'https://portal.example/list?rooms=3#filters',
+        currentTitle: 'Rooms 3',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_hash_check',
+    language: 'en',
+    userMessage: 'How many 3-bedroom apartments are shown?',
+    actionHash: 'ah_hash_check',
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  const planPrompt = llmInfers[llmInfers.length - 1].prompt ?? '';
+  assert.ok(planPrompt.includes('Showing 5 apartments with 3 bedrooms.'));
+  assert.ok(planPrompt.includes('"visualContext"'));
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca gates passive origin=user frames on unrelated tabs/hosts while allowing assisted tabs, hostnames, taskAim, and storage events', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const captures: Array<{ callId: string }> = [];
+  const llmInfers: Array<{ prompt?: string; intent?: string }> = [];
+  listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) =>
+    captures.push(v),
+  );
+  listenSignal<{ prompt?: string; intent?: string }>(brain, LlmSignalType.INFER, (v) =>
+    llmInfers.push(v),
+  );
+
+  emitSignal(brain, BrainSignalType.SET_SYNC, {
+    pendingAssistantInference: false,
+    reason: 'pip-opened',
+  });
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 901,
+        currentUrl: 'https://mail.unrelated.example/inbox',
+        currentTitle: 'Inbox',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  // 1) Passive user click on unrelated tab/host with no activeGoal and no taskAim -> DROPPED
+  const unrelatedEvt = {
+    eventId: 'evt_unrelated_1',
+    eventType: 'click' as const,
+    actionHash: 'user_unrelated_1',
+    origin: 'user' as const,
+    tabId: 901,
+    url: 'https://mail.unrelated.example/inbox',
+    title: 'Inbox',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+    target: {
+      eid: 'btn_mail',
+      tag: 'button',
+      elementType: 'button',
+      rect: { x: 100, y: 100, left: 80, top: 80, width: 60, height: 30 },
+    },
+    timestamp: Date.now(),
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_unrelated_1',
+      actionHash: 'user_unrelated_1',
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 901,
+      url: unrelatedEvt.url,
+      title: 'Inbox',
+      viewport: unrelatedEvt.viewport,
+      primaryEvent: unrelatedEvt,
+      events: [unrelatedEvt],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  assert.equal(captures.length, 0);
+  assert.equal(llmInfers.length, 0);
+  assert.equal(brain.body?.activeVisualFrame ?? null, null);
+
+  // 2) Assisted navigation records tab 902 + hostname portal.assisted.example -> passive user frame on same host passes
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.PAGE_CHANGED,
+    {
+      tabId: 902,
+      windowId: 1,
+      url: 'https://portal.assisted.example/list',
+      title: 'Portal List',
+      source: 'assisted',
+      summary: 'Loaded Portal List.',
+      session: {
+        currentWindowId: 1,
+        currentTabId: 902,
+        currentUrl: 'https://portal.assisted.example/list',
+        currentTitle: 'Portal List',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  assert.equal(brain.body?.assistedTabIds?.includes(902), true);
+  assert.equal(brain.body?.assistedHostnames?.includes('portal.assisted.example'), true);
+
+  const assistedHostEvt = {
+    ...unrelatedEvt,
+    eventId: 'evt_assisted_host_1',
+    actionHash: 'user_assisted_host_1',
+    tabId: 999,
+    url: 'https://portal.assisted.example/detail/42',
+    title: 'Detail 42',
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_assisted_host_1',
+      actionHash: 'user_assisted_host_1',
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 999,
+      url: assistedHostEvt.url,
+      title: 'Detail 42',
+      viewport: assistedHostEvt.viewport,
+      primaryEvent: assistedHostEvt,
+      events: [assistedHostEvt],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  assert.equal(captures.length, 1);
+  assert.equal(captures[0].callId, 'frame_assisted_host_1');
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca runs pre-plan CAPTURE_VISIBLE attaching imageDataUrl to [BRAIN_REQUEST], falls back to text-only on failure, and includes aim on tool=none', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const captures: Array<{ callId: string }> = [];
+  const llmInfers: Array<{ prompt?: string; intent?: string; imageDataUrl?: string }> = [];
+  const completed: Array<{ tool: string; result: Record<string, unknown> }> = [];
+
+  listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) =>
+    captures.push(v),
+  );
+  listenSignal<{ prompt?: string; intent?: string; imageDataUrl?: string }>(
+    brain,
+    LlmSignalType.INFER,
+    (v) => llmInfers.push(v),
+  );
+  listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (v) =>
+    completed.push(v),
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll viewport',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 404,
+        currentUrl: 'https://listings.example/p/404',
+        currentTitle: 'Listing 404',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  // 1) Visible HTTP page with no fresh visual -> emits CAPTURE_VISIBLE before llm.infer
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_preplan_ok',
+    language: 'es',
+    userMessage: '¿Cuántas habitaciones tiene este piso?',
+    aim: { description: 'Leer el número de habitaciones del anuncio actual' },
+    actionHash: 'ah_preplan_ok',
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  assert.equal(captures.length, 1);
+  assert.ok(captures[0].callId.startsWith('preplan_turn_preplan_ok_'));
+  assert.equal(llmInfers.length, 0);
+  assert.equal(brain.body?.taskPhase, 'planning');
+  assert.equal(brain.body?.llmMode, 'idle');
+
+  // Concurrent assisted FRAME_READY while activePrePlanCaptureCallId is active queues instead of colliding
+  const concurrentEvt = {
+    eventId: 'evt_concurrent_1',
+    eventType: 'focus' as const,
+    actionHash: 'ah_other',
+    origin: 'assisted' as const,
+    tabId: 404,
+    url: 'https://listings.example/p/404',
+    title: 'Listing 404',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+    target: { eid: 'body', tag: 'body', elementType: 'focus', rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 } },
+    timestamp: Date.now(),
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_concurrent_1',
+      actionHash: 'ah_other',
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 404,
+      url: concurrentEvt.url,
+      title: 'Listing 404',
+      viewport: concurrentEvt.viewport,
+      primaryEvent: concurrentEvt,
+      events: [concurrentEvt],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  assert.equal(captures.length, 1);
+  assert.equal(brain.body?.queuedVisualFrame?.frameId, 'frame_concurrent_1');
+
+  // Pre-plan VISUAL_CAPTURED attaches imageDataUrl onto [BRAIN_REQUEST] llm.infer
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: captures[0].callId,
+      imageDataUrl: 'data:image/jpeg;base64,PREPLAN_MULTIMODAL',
+      url: 'https://listings.example/p/404',
+      title: 'Listing 404',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  assert.equal(llmInfers.length, 1);
+  assert.equal(llmInfers[0].imageDataUrl, 'data:image/jpeg;base64,PREPLAN_MULTIMODAL');
+  assert.equal(llmInfers[0].intent, LlmIntent.TOOLING);
+  assert.equal(brain.body?.activePrePlanCaptureCallId, null);
+
+  // Returning tool='none' with explicit aim surfaces aim inside result alongside skipped: true
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ tool: 'none', args: {} }) },
+    'offscreen-brain:offscreen-llm',
+  );
+  assert.equal(completed.length, 1);
+  assert.equal(completed[0].tool, 'none');
+  assert.equal(completed[0].result.skipped, true);
+  assert.equal(completed[0].result.aim, 'Leer el número de habitaciones del anuncio actual');
+
+  // Clear queued frame before testing fallback
+  emitSignal(brain, BrainSignalType.CANCEL, { reason: 'reset' });
+
+  // 2) VISUAL_CAPTURE_FAILED falls back cleanly to text-only [BRAIN_REQUEST] llm.infer
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_preplan_fail',
+    language: 'es',
+    userMessage: 'Baja un poco en el anuncio',
+    actionHash: 'ah_preplan_fail',
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  const failCallId = brain.body?.activePrePlanCaptureCallId ?? '';
+  assert.ok(failCallId.startsWith('preplan_turn_preplan_fail_'));
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURE_FAILED,
+    {
+      callId: failCallId,
+      message: 'Capture timed out',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  assert.equal(llmInfers.length, 2);
+  assert.equal('imageDataUrl' in llmInfers[1], false);
+  assert.equal(brain.body?.activePrePlanCaptureCallId, null);
+  assert.equal(brain.body?.llmMode, 'turn_plan');
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca applies tiered Vision intent: FAST on Window 1 / passive frames and REASONING on Window 2, attempt>=2, validate_, refresh_, and isPendingResolution', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const captures: Array<{ callId: string }> = [];
+  const llmInfers: Array<{ prompt?: string; intent?: string }> = [];
+  listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) =>
+    captures.push(v),
+  );
+  listenSignal<{ prompt?: string; intent?: string }>(brain, LlmSignalType.INFER, (v) =>
+    llmInfers.push(v),
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll viewport',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  const pageUrl = 'https://tiered.example/flat/1';
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.PAGE_CHANGED,
+    {
+      tabId: 505,
+      windowId: 1,
+      url: pageUrl,
+      title: 'Tiered Flat 1',
+      source: 'assisted',
+      summary: 'Loaded Tiered Flat 1.',
+      session: {
+        currentWindowId: 1,
+        currentTabId: 505,
+        currentUrl: pageUrl,
+        currentTitle: 'Tiered Flat 1',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const hash = 'ah_tiered_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_tiered_1',
+    language: 'es',
+    userMessage: 'Comprueba si tiene piscina',
+    aim: { description: 'Verificar si tiene piscina' },
+    actionHash: hash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+  captures.length = 0;
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down' } }] }) },
+    'offscreen-brain:offscreen-llm',
+  );
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_tiered_1',
+      goal: 'Verificar si tiene piscina',
+      status: 'completed',
+      results: [{ stepId: 's1', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  const baseEvt = {
+    eventId: 'evt_t1',
+    eventType: 'scroll' as const,
+    actionHash: hash,
+    origin: 'assisted' as const,
+    tabId: 505,
+    url: pageUrl,
+    title: 'Tiered Flat 1',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 300 },
+    target: { eid: 'body', tag: 'body', elementType: 'scroll', rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 } },
+    timestamp: Date.now(),
+  };
+
+  // 1) Attempt 1, Window 1 (frameIndex: 1 < maxFrames: 2) -> LlmIntent.FAST
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_tiered_w1',
+      actionHash: hash,
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 505,
+      url: pageUrl,
+      title: 'Tiered Flat 1',
+      viewport: baseEvt.viewport,
+      primaryEvent: baseEvt,
+      events: [baseEvt],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    { callId: 'frame_tiered_w1', imageDataUrl: 'data:image/jpeg;base64,T1', url: pageUrl, title: 'Tiered Flat 1', timestamp: Date.now() },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  assert.equal(llmInfers[llmInfers.length - 1].intent, LlmIntent.FAST);
+
+  // Return in_progress without nextActions -> waits for Window 2
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Upper section',
+        visualContext: 'Cargando detalles.',
+        goalStatus: 'in_progress',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  // 2) Window 2 (frameIndex: 2 >= maxFrames: 2) -> escalates to LlmIntent.REASONING
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_tiered_w2',
+      actionHash: hash,
+      origin: 'assisted',
+      frameIndex: 2,
+      maxFrames: 2,
+      tabId: 505,
+      url: pageUrl,
+      title: 'Tiered Flat 1',
+      viewport: baseEvt.viewport,
+      primaryEvent: baseEvt,
+      events: [baseEvt],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    { callId: 'frame_tiered_w2', imageDataUrl: 'data:image/jpeg;base64,T2', url: pageUrl, title: 'Tiered Flat 1', timestamp: Date.now() },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  assert.equal(llmInfers[llmInfers.length - 1].intent, LlmIntent.REASONING);
+
+  // Trigger retry -> Attempt 2
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Mid section',
+        visualContext: 'Aún no aparece la piscina.',
+        goalStatus: 'in_progress',
+        nextActions: [{ tool: 'page.scroll', argsJson: JSON.stringify({ direction: 'down' }), aim: 'Seguir bajando' }],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_tiered_1_try_2',
+      goal: 'Verificar si tiene piscina',
+      status: 'completed',
+      results: [{ stepId: 's2', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  // 3) Attempt 2, Window 1 -> escalates to LlmIntent.REASONING because attempt >= 2
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_tiered_try2_w1',
+      actionHash: `${hash}:try_2`,
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 505,
+      url: pageUrl,
+      title: 'Tiered Flat 1',
+      viewport: baseEvt.viewport,
+      primaryEvent: { ...baseEvt, actionHash: `${hash}:try_2` },
+      events: [{ ...baseEvt, actionHash: `${hash}:try_2` }],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    { callId: 'frame_tiered_try2_w1', imageDataUrl: 'data:image/jpeg;base64,T3', url: pageUrl, title: 'Tiered Flat 1', timestamp: Date.now() },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  assert.equal(llmInfers[llmInfers.length - 1].intent, LlmIntent.REASONING);
+
+  // Settle goal as achieved
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Amenities section',
+        visualContext: 'Tiene piscina comunitaria.',
+        goalStatus: 'achieved',
+        nextActions: [],
+        elements: [],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  // 4) Passive user frame on assisted tab -> LlmIntent.FAST
+  const passiveEvt = { ...baseEvt, eventId: 'evt_passive_t4', actionHash: 'user_t4', origin: 'user' as const };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_passive_t4',
+      actionHash: 'user_t4',
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 505,
+      url: pageUrl,
+      title: 'Tiered Flat 1',
+      viewport: passiveEvt.viewport,
+      primaryEvent: passiveEvt,
+      events: [passiveEvt],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    { callId: 'frame_passive_t4', imageDataUrl: 'data:image/jpeg;base64,T4', url: pageUrl, title: 'Tiered Flat 1', timestamp: Date.now() },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  assert.equal(llmInfers[llmInfers.length - 1].intent, LlmIntent.FAST);
 
   brain.denervate();
 });

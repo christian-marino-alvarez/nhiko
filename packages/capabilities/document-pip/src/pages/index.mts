@@ -1,6 +1,6 @@
 import {
   Capability,
-  onDispositionChanged,
+  onDispositionPresent,
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
@@ -37,7 +37,12 @@ import {
 } from '../schema.mts';
 import type {
   DocumentPipBody,
+  DocumentPipClosedResult,
+  DocumentPipErrorResult,
+  DocumentPipEventResult,
+  DocumentPipOpenedResult,
   DocumentPipOpenPayload,
+  DocumentPipUpdatedResult,
   DocumentPipUpdatePayload,
   PipCompactPrompt,
   PipViewModel,
@@ -53,6 +58,42 @@ interface PipOrbRuntime {
 }
 
 const pipOrbRuntimes = new WeakMap<DocumentPip, PipOrbRuntime>();
+const pipEventTimestamps = new WeakMap<DocumentPip, number>();
+
+interface DocumentPictureInPictureApi {
+  window?: Window | null;
+  requestWindow(options: { width: number; height: number }): Promise<Window>;
+}
+
+type WindowWithDocumentPip = Window & {
+  documentPictureInPicture?: DocumentPictureInPictureApi;
+};
+
+function resolveDocumentPipApi(): DocumentPictureInPictureApi | null {
+  const candidate =
+    typeof window !== 'undefined'
+      ? (window as WindowWithDocumentPip).documentPictureInPicture
+      : undefined;
+  return candidate ?? null;
+}
+
+function extractErrorInfo(err: unknown): { name: string; message: string } {
+  let name = 'Error';
+  let message = String(err);
+  if (err instanceof Error) {
+    name = err.name || 'Error';
+    message = err.message || String(err);
+  } else if (err && typeof err === 'object') {
+    const record = err as { name?: unknown; message?: unknown };
+    if (typeof record.name === 'string' && record.name.length > 0) {
+      name = record.name;
+    }
+    if (typeof record.message === 'string' && record.message.length > 0) {
+      message = record.message;
+    }
+  }
+  return { name, message };
+}
 
 interface LiquidOrbConfig {
   speed: number;
@@ -276,6 +317,61 @@ export class TranscriptSlidingWindowTransform extends TransformStream<
   }
 }
 
+function renderNonEmptyTranscriptBubble(
+  pip: Window,
+  bubble: HTMLElement,
+  model: PipViewModel,
+  escapeFn: (str: string) => string,
+): void {
+  const activeHtml = model.activeLine.length > 0 ? escapeFn(model.activeLine) : '';
+  const previewHtml =
+    model.preview.length > 0
+      ? `<span class="transcript-preview">${escapeFn(model.preview)}</span>`
+      : '';
+  const fullActiveHtml = [activeHtml, previewHtml].filter(Boolean).join(' ');
+  const pastHtml = model.pastLine
+    ? `<div class="transcript-row past">${escapeFn(model.pastLine)}</div>`
+    : '';
+  const currentHtml =
+    fullActiveHtml.length > 0
+      ? `<div class="transcript-row active">${fullActiveHtml}</div>`
+      : '';
+  bubble.innerHTML = `<div class="transcript-viewport" id="transcript-viewport"><div class="transcript-content">${pastHtml}${currentHtml}</div></div>`;
+
+  const viewport = bubble.querySelector('#transcript-viewport') as HTMLElement | null;
+  if (viewport) {
+    viewport.scrollTop = viewport.scrollHeight;
+  }
+
+  const compactUserText =
+    [model.activeLine, model.preview]
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .join(' ') || (model.pastLine ?? '').trim();
+  const lineEl = pip.document.getElementById('compact-conversation-line') as HTMLElement | null;
+  const speakerEl = pip.document.getElementById('compact-line-speaker');
+  const textEl = pip.document.getElementById('compact-line-text');
+  if (compactUserText && lineEl && speakerEl && textEl) {
+    lineEl.dataset.speaker = 'user';
+    speakerEl.textContent = lineEl.dataset.userLabel || 'Tú';
+    textEl.textContent = compactUserText;
+  }
+}
+
+function renderPipViewModelToDom(
+  pip: Window | null,
+  model: PipViewModel,
+  escapeFn: (str: string) => string,
+): void {
+  const bubble =
+    pip && !pip.closed ? pip.document.getElementById('user-transcript-bubble') : null;
+  if (pip && bubble && model.isEmpty) {
+    bubble.innerHTML = '<div class="transcript-empty">Esperando voz...</div>';
+  } else if (pip && bubble) {
+    renderNonEmptyTranscriptBubble(pip, bubble, model, escapeFn);
+  }
+}
+
 export function createPipRenderSink(
   getPipWindow: () => Window | null,
   escapeFn: (str: string) => string = escapeHtml
@@ -285,65 +381,7 @@ export function createPipRenderSink(
       return new Promise<void>((resolve) => {
         const render = () => {
           try {
-            const pip = getPipWindow();
-            if (!pip || pip.closed) {
-              resolve();
-              return;
-            }
-
-            const bubble = pip.document.getElementById('user-transcript-bubble');
-            if (!bubble) {
-              resolve();
-              return;
-            }
-
-            if (model.isEmpty) {
-              bubble.innerHTML = '<div class="transcript-empty">Esperando voz...</div>';
-              resolve();
-              return;
-            }
-
-            let fullActiveHtml = '';
-            if (model.activeLine.length > 0) {
-              fullActiveHtml += escapeFn(model.activeLine);
-            }
-            if (model.preview.length > 0) {
-              if (fullActiveHtml.length > 0) {
-                fullActiveHtml += ' ';
-              }
-              fullActiveHtml += `<span class="transcript-preview">${escapeFn(model.preview)}</span>`;
-            }
-
-            let html =
-              '<div class="transcript-viewport" id="transcript-viewport"><div class="transcript-content">';
-            if (model.pastLine) {
-              html += `<div class="transcript-row past">${escapeFn(model.pastLine)}</div>`;
-            }
-            if (fullActiveHtml.length > 0) {
-              html += `<div class="transcript-row active">${fullActiveHtml}</div>`;
-            }
-            html += '</div></div>';
-
-            bubble.innerHTML = html;
-
-            const viewport = bubble.querySelector(
-              '#transcript-viewport'
-            ) as HTMLElement | null;
-            if (viewport) {
-              viewport.scrollTop = viewport.scrollHeight;
-            }
-            const compactUserText = [model.activeLine, model.preview]
-              .map((part) => part.trim())
-              .filter(Boolean)
-              .join(' ') || (model.pastLine ?? '').trim();
-            const lineEl = pip.document.getElementById('compact-conversation-line') as HTMLElement | null;
-            const speakerEl = pip.document.getElementById('compact-line-speaker');
-            const textEl = pip.document.getElementById('compact-line-text');
-            if (compactUserText && lineEl && speakerEl && textEl) {
-              lineEl.dataset.speaker = 'user';
-              speakerEl.textContent = lineEl.dataset.userLabel || 'Tú';
-              textEl.textContent = compactUserText;
-            }
+            renderPipViewModelToDom(getPipWindow(), model, escapeFn);
           } catch {
             // Ventana o documento en cierre/desacoplado concurrente
           } finally {
@@ -383,6 +421,11 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         pipAssistantText: '',
         pipRequirements: null,
         language: DEFAULT_PIP_LANGUAGE,
+        pendingOpened: null,
+        pendingUpdated: null,
+        pendingClosed: null,
+        pendingEvent: null,
+        pendingError: null,
         transcriptInputController: null,
         transcriptInputStream: null,
         pipelineAbortController: null,
@@ -459,106 +502,23 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     }
   }
 
-  private hydrateCompactPreference(result: Record<string, unknown> | undefined): void {
-    const stored = result?.[PIP_COMPACT_PREF_STORAGE_KEY];
-    if (typeof stored === 'boolean') {
-      this.updateDisposition({ isCompact: stored });
-    }
-  }
-
-  private resolveActivePipWindow(): Window | null {
-    const bodyWindow = this.body?.activePipWindow ?? null;
-    const browserWindow =
-      typeof window !== 'undefined' && 'documentPictureInPicture' in window
-        ? ((window as any).documentPictureInPicture?.window as Window | null)
-        : null;
-    const candidate = bodyWindow && !bodyWindow.closed ? bodyWindow : browserWindow;
-    return candidate && !candidate.closed ? candidate : null;
-  }
-
-  public isOpen(): boolean {
-    return Boolean(this.resolveActivePipWindow());
-  }
-
-  private createTranscriptPipelineState(pipWindow: Window): {
-    pipelineAbortController: AbortController;
-    transcriptInputStream: ReadableStream<TranscriptDelta>;
-    transcriptInputController: ReadableStreamDefaultController<TranscriptDelta> | null;
-  } {
+  protected override onDenervated(): void {
+    this.stopOrbLoop();
     this.teardownTranscriptPipeline();
-
-    const abortController = new AbortController();
-    let capturedController: ReadableStreamDefaultController<TranscriptDelta> | null = null;
-    const transform = new TranscriptSlidingWindowTransform();
-    const sink = createPipRenderSink(() => this.resolveActivePipWindow() ?? pipWindow, escapeHtml);
-
-    const inputStream = new ReadableStream<TranscriptDelta>({
-      start: (controller) => {
-        capturedController = controller;
-      },
-      cancel: (reason) => {
-      },
+    pipEventTimestamps.delete(this);
+    const cleared = this.buildClearedOutputSlotsPatch();
+    this.updateDisposition({
+      ...cleared,
+      activePipWindow: null,
+      pipelineAbortController: null,
+      transcriptInputController: null,
+      transcriptInputStream: null,
     });
-
-    inputStream
-      .pipeThrough(transform)
-      .pipeTo(sink, { signal: abortController.signal })
-      .catch((err) => {
-        const isAbort =
-          abortController.signal.aborted ||
-          (err instanceof DOMException && err.name === 'AbortError') ||
-          (err as any)?.name === 'AbortError';
-        if (!isAbort) {
-          const errorName = (err as any)?.name || 'Error';
-          const errorMessage = (err as any)?.message || String(err);
-        }
-      });
-
-    return {
-      pipelineAbortController: abortController,
-      transcriptInputStream: inputStream,
-      transcriptInputController: capturedController,
-    };
-  }
-
-  private teardownTranscriptPipeline(): void {
-    const abortCtrl = this.body?.pipelineAbortController;
-    if (abortCtrl) {
-      abortCtrl.abort();
-    }
-    const inputCtrl = this.body?.transcriptInputController;
-    if (inputCtrl) {
-      try {
-        inputCtrl.close();
-      } catch {
-        // Ignorar si ya estaba cerrado
-      }
-    }
-  }
-
-  public bindTranscriptStream(stream: ReadableStream<TranscriptDelta>): void {
-    const transform = new TranscriptSlidingWindowTransform();
-    const sink = createPipRenderSink(() => this.resolveActivePipWindow(), escapeHtml);
-    const abortSignal = this.body?.pipelineAbortController?.signal;
-    stream
-      .pipeThrough(transform)
-      .pipeTo(sink, abortSignal ? { signal: abortSignal } : {})
-      .catch((err) => {
-        const isAbort =
-          abortSignal?.aborted ||
-          (err instanceof DOMException && err.name === 'AbortError') ||
-          (err as any)?.name === 'AbortError';
-        if (!isAbort) {
-          const errorName = (err as any)?.name || 'Error';
-          const errorMessage = (err as any)?.message || String(err);
-        }
-      });
   }
 
   private handleOpen(signal: Signal): void {
-    const hasPipApi =
-      typeof window !== 'undefined' && 'documentPictureInPicture' in window;
-    const existingWindow = hasPipApi ? this.resolveActivePipWindow() : null;
+    const pipApi = resolveDocumentPipApi();
+    const existingWindow = pipApi ? this.resolveActivePipWindow() : null;
     const payload = Capability.extractPayload<DocumentPipOpenPayload>(signal.value);
     const nextLanguage =
       payload?.language ?? this.body?.language ?? DEFAULT_PIP_LANGUAGE;
@@ -569,13 +529,16 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       (this.body?.pipAssistantText || labels.greetingFallback);
     const nextRequirements = payload?.requirements ?? this.body?.pipRequirements ?? null;
 
-    if (!hasPipApi) {
+    if (!pipApi) {
+      const cleared = this.buildClearedOutputSlotsPatch();
+      const timestamp = this.nextUniqueTimestamp();
       this.updateDisposition({
-        lastErrorPayload: {
+        ...cleared,
+        pendingError: {
           error: 'Document Picture-in-Picture API no está soportada en este entorno.',
+          timestamp,
         },
-        errorEventId: ((this.body as any)?.errorEventId ?? 0) + 1,
-      } as any);
+      });
     } else if (existingWindow) {
       existingWindow.focus();
       const isCompact = this.resolveInitialCompactMode(payload?.compact, nextRequirements);
@@ -587,7 +550,10 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         nextLanguage,
         isCompact,
       );
+      const cleared = this.buildClearedOutputSlotsPatch();
+      const timestamp = this.nextUniqueTimestamp();
       this.updateDisposition({
+        ...cleared,
         activePipWindow: existingWindow,
         pipRequirements: nextRequirements,
         language: nextLanguage,
@@ -595,12 +561,12 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         ...pipelineState,
         isOpen: true,
         isMuted: false,
-        lastOpenedPayload: {
+        pendingOpened: {
           width: existingWindow.innerWidth,
           height: existingWindow.innerHeight,
+          timestamp,
         },
-        openedEventId: ((this.body as any)?.openedEventId ?? 0) + 1,
-      } as any);
+      });
     } else {
       const shouldOpenCompact = this.resolveInitialCompactMode(payload?.compact, nextRequirements);
       const expandedWidth = Math.round(Number(payload?.width ?? PIP_EXPANDED_WIDTH));
@@ -608,7 +574,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       const width = shouldOpenCompact ? PIP_COMPACT_WIDTH : expandedWidth;
       const height = shouldOpenCompact ? PIP_COMPACT_HEIGHT : expandedHeight;
       try {
-        const pipPromise = (window as any).documentPictureInPicture.requestWindow({
+        const pipPromise = pipApi.requestWindow({
           width,
           height,
         });
@@ -635,19 +601,24 @@ export class DocumentPip extends Capability<DocumentPipBody> {
             pip.addEventListener('pagehide', () => {
               this.stopOrbLoop();
               this.teardownTranscriptPipeline();
+              const pagehideCleared = this.buildClearedOutputSlotsPatch();
+              const pagehideTimestamp = this.nextUniqueTimestamp();
               this.updateDisposition({
+                ...pagehideCleared,
                 activePipWindow: null,
                 pipelineAbortController: null,
                 transcriptInputController: null,
                 transcriptInputStream: null,
                 isOpen: false,
                 isMuted: false,
-                lastClosedPayload: { reason: 'pagehide' },
-                closedEventId: ((this.body as any)?.closedEventId ?? 0) + 1,
-              } as any);
+                pendingClosed: { reason: 'pagehide', timestamp: pagehideTimestamp },
+              });
             });
 
+            const openedCleared = this.buildClearedOutputSlotsPatch();
+            const openedTimestamp = this.nextUniqueTimestamp();
             this.updateDisposition({
+              ...openedCleared,
               activePipWindow: pip,
               pipPreview: '',
               pipCurrentInterim: '',
@@ -658,40 +629,29 @@ export class DocumentPip extends Capability<DocumentPipBody> {
               ...pipelineState,
               isOpen: true,
               isMuted: false,
-              lastOpenedPayload: { width, height },
-              openedEventId: ((this.body as any)?.openedEventId ?? 0) + 1,
-            } as any);
+              pendingOpened: { width, height, timestamp: openedTimestamp },
+            });
           })
           .catch((err: unknown) => {
-            const domError = err as
-              | (DOMException & { message?: string; name?: string })
-              | undefined;
-            const errorName = domError?.name || 'DOMException';
-            const errorMessage = domError?.message || String(err);
-            const userActivationState =
-              typeof navigator !== 'undefined' &&
-              (navigator as any)?.userActivation
-                ? {
-                    isActive: (navigator as any).userActivation.isActive,
-                    hasBeenActive: (navigator as any).userActivation.hasBeenActive,
-                  }
-                : 'not supported';
+            const info = extractErrorInfo(err);
+            const errorName = info.name === 'Error' ? 'DOMException' : info.name;
+            const cleared = this.buildClearedOutputSlotsPatch();
+            const timestamp = this.nextUniqueTimestamp();
 
             this.updateDisposition({
-              lastErrorPayload: { error: `${errorName}: ${errorMessage}` },
-              errorEventId: ((this.body as any)?.errorEventId ?? 0) + 1,
-            } as any);
+              ...cleared,
+              pendingError: { error: `${errorName}: ${info.message}`, timestamp },
+            });
           });
       } catch (err: unknown) {
-        const domError = err as
-          | (DOMException & { message?: string; name?: string })
-          | undefined;
-        const errorName = domError?.name || 'DOMException';
-        const errorMessage = domError?.message || String(err);
+        const info = extractErrorInfo(err);
+        const errorName = info.name === 'Error' ? 'DOMException' : info.name;
+        const cleared = this.buildClearedOutputSlotsPatch();
+        const timestamp = this.nextUniqueTimestamp();
         this.updateDisposition({
-          lastErrorPayload: { error: `${errorName}: ${errorMessage}` },
-          errorEventId: ((this.body as any)?.errorEventId ?? 0) + 1,
-        } as any);
+          ...cleared,
+          pendingError: { error: `${errorName}: ${info.message}`, timestamp },
+        });
       }
     }
   }
@@ -769,7 +729,10 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       this.renderCompactPromptBanner(pipWindow, nextCompactPrompt, nextLanguage);
     }
 
+    const cleared = this.buildClearedOutputSlotsPatch();
+    const timestamp = this.nextUniqueTimestamp();
     this.updateDisposition({
+      ...cleared,
       lines: nextPipLines,
       pipLines: nextPipLines,
       currentInterim: nextInterim,
@@ -781,12 +744,12 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       pendingCompactPrompt: nextCompactPrompt,
       language: nextLanguage,
       isMuted: nextMuted,
-      lastUpdatedPayload: {
+      pendingUpdated: {
         lines: nextPipLines,
         activeText: nextInterim.trim(),
+        timestamp,
       },
-      updatedEventId: ((this.body as any)?.updatedEventId ?? 0) + 1,
-    } as any);
+    });
   }
 
   private handleClose(): void {
@@ -796,7 +759,10 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     if (pipWindow && !pipWindow.closed) {
       pipWindow.close();
     }
+    const cleared = this.buildClearedOutputSlotsPatch();
+    const timestamp = this.nextUniqueTimestamp();
     this.updateDisposition({
+      ...cleared,
       activePipWindow: null,
       pipelineAbortController: null,
       transcriptInputController: null,
@@ -806,49 +772,121 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       currentInterim: '',
       pipAssistantText: '',
       isOpen: false,
-      lastClosedPayload: { reason: 'manual-close' },
-      closedEventId: ((this.body as any)?.closedEventId ?? 0) + 1,
-    } as any);
+      pendingClosed: { reason: 'manual-close', timestamp },
+    });
   }
 
-  @onDispositionChanged<number>('openedEventId' as any)
-  private onPipOpenedEvent(): void {
-    const payload = (this.body as any)?.lastOpenedPayload;
-    if (payload) {
-      this.pulse(SignalType.OPENED, payload);
+  private hydrateCompactPreference(result: Record<string, unknown> | undefined): void {
+    const stored = result?.[PIP_COMPACT_PREF_STORAGE_KEY];
+    if (typeof stored === 'boolean') {
+      const cleared = this.buildClearedOutputSlotsPatch();
+      this.updateDisposition({ ...cleared, isCompact: stored });
     }
   }
 
-  @onDispositionChanged<number>('closedEventId' as any)
-  private onPipClosedEvent(): void {
-    const payload = (this.body as any)?.lastClosedPayload;
-    if (payload) {
-      this.pulse(SignalType.CLOSED, payload);
+  private resolveActivePipWindow(): Window | null {
+    const bodyWindow = this.body?.activePipWindow ?? null;
+    const pipApi = resolveDocumentPipApi();
+    const browserWindow = pipApi?.window ?? null;
+    const candidate = bodyWindow && !bodyWindow.closed ? bodyWindow : browserWindow;
+    return candidate && !candidate.closed ? candidate : null;
+  }
+
+  public isOpen(): boolean {
+    return Boolean(this.resolveActivePipWindow());
+  }
+
+  private createTranscriptPipelineState(pipWindow: Window): {
+    pipelineAbortController: AbortController;
+    transcriptInputStream: ReadableStream<TranscriptDelta>;
+    transcriptInputController: ReadableStreamDefaultController<TranscriptDelta> | null;
+  } {
+    this.teardownTranscriptPipeline();
+
+    const abortController = new AbortController();
+    let capturedController: ReadableStreamDefaultController<TranscriptDelta> | null = null;
+    const transform = new TranscriptSlidingWindowTransform();
+    const sink = createPipRenderSink(() => this.resolveActivePipWindow() ?? pipWindow, escapeHtml);
+
+    const inputStream = new ReadableStream<TranscriptDelta>({
+      start: (controller) => {
+        capturedController = controller;
+      },
+      cancel: (reason) => {
+      },
+    });
+
+    inputStream
+      .pipeThrough(transform)
+      .pipeTo(sink, { signal: abortController.signal })
+      .catch((err) => {
+        const info = extractErrorInfo(err);
+        const isAbort =
+          abortController.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError') ||
+          info.name === 'AbortError';
+        if (!isAbort) {
+          void info.message;
+        }
+      });
+
+    return {
+      pipelineAbortController: abortController,
+      transcriptInputStream: inputStream,
+      transcriptInputController: capturedController,
+    };
+  }
+
+  private teardownTranscriptPipeline(): void {
+    const abortCtrl = this.body?.pipelineAbortController;
+    if (abortCtrl) {
+      abortCtrl.abort();
+    }
+    const inputCtrl = this.body?.transcriptInputController;
+    if (inputCtrl) {
+      try {
+        inputCtrl.close();
+      } catch {
+        // Ignorar si ya estaba cerrado
+      }
     }
   }
 
-  @onDispositionChanged<number>('updatedEventId' as any)
-  private onPipUpdatedEvent(): void {
-    const payload = (this.body as any)?.lastUpdatedPayload;
-    if (payload) {
-      this.pulse(SignalType.UPDATED, payload);
-    }
+  public bindTranscriptStream(stream: ReadableStream<TranscriptDelta>): void {
+    const transform = new TranscriptSlidingWindowTransform();
+    const sink = createPipRenderSink(() => this.resolveActivePipWindow(), escapeHtml);
+    const abortSignal = this.body?.pipelineAbortController?.signal;
+    stream
+      .pipeThrough(transform)
+      .pipeTo(sink, abortSignal ? { signal: abortSignal } : {})
+      .catch((err) => {
+        const info = extractErrorInfo(err);
+        const isAbort =
+          abortSignal?.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError') ||
+          info.name === 'AbortError';
+        if (!isAbort) {
+          void info.message;
+        }
+      });
   }
 
-  @onDispositionChanged<number>('errorEventId' as any)
-  private onPipErrorEvent(): void {
-    const payload = (this.body as any)?.lastErrorPayload;
-    if (payload) {
-      this.pulse(SignalType.ERROR, payload);
-    }
+  private nextUniqueTimestamp(): number {
+    const now = Date.now();
+    const prev = pipEventTimestamps.get(this) ?? 0;
+    const next = now > prev ? now : prev + 1;
+    pipEventTimestamps.set(this, next);
+    return next;
   }
 
-  @onDispositionChanged<number>('muteEventId' as any)
-  private onMuteEventIdChanged(): void {
-    const payload = (this.body as any)?.lastEventPayload;
-    if (payload) {
-      this.pulse(SignalType.EVENT, payload);
-    }
+  private buildClearedOutputSlotsPatch(): Partial<DocumentPipBody> {
+    return {
+      pendingOpened: null,
+      pendingUpdated: null,
+      pendingClosed: null,
+      pendingEvent: null,
+      pendingError: null,
+    };
   }
 
   private setupPipDom(
@@ -1606,15 +1644,18 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       const dispatchDecision = (approved: boolean): void => {
         banner.hidden = true;
         banner.innerHTML = '';
+        const cleared = this.buildClearedOutputSlotsPatch();
+        const timestamp = this.nextUniqueTimestamp();
         this.updateDisposition({
+          ...cleared,
           pendingConfirmation: null,
-          lastEventPayload: {
+          pendingEvent: {
             type: 'confirm-action',
             taskId: confirmation.taskId,
             confirmationId: confirmation.confirmationId,
             approved,
+            timestamp,
           },
-          muteEventId: (this.body?.muteEventId ?? 0) + 1,
         });
       };
       approveBtn?.addEventListener('click', () => dispatchDecision(true), { once: true });
@@ -1818,11 +1859,13 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         const labels = this.resolveLabels(activeLang);
         this.applyMuteStateToDom(pip, nextMuted, activeLang);
         this.updateStatusPillInDom(pip, nextMuted ? labels.pausedStatus : labels.listeningStatus);
+        const cleared = this.buildClearedOutputSlotsPatch();
+        const timestamp = this.nextUniqueTimestamp();
         this.updateDisposition({
+          ...cleared,
           isMuted: nextMuted,
-          lastEventPayload: { type: 'toggle-mute', muted: nextMuted },
-          muteEventId: ((this.body as any)?.muteEventId ?? 0) + 1,
-        } as any);
+          pendingEvent: { type: 'toggle-mute', muted: nextMuted, timestamp },
+        });
       });
     }
   }
@@ -1919,7 +1962,9 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       promptBanner.hidden = true;
       promptBanner.innerHTML = '';
     }
+    const cleared = this.buildClearedOutputSlotsPatch();
     this.updateDisposition({
+      ...cleared,
       isCompact: nextCompact,
       expandedDimensions: savedExpanded,
       pendingCompactPrompt: null,
@@ -1970,7 +2015,8 @@ export class DocumentPip extends Capability<DocumentPipBody> {
         () => {
           banner.hidden = true;
           banner.innerHTML = '';
-          this.updateDisposition({ pendingCompactPrompt: null });
+          const cleared = this.buildClearedOutputSlotsPatch();
+          this.updateDisposition({ ...cleared, pendingCompactPrompt: null });
         },
         { once: true },
       );
@@ -2160,11 +2206,12 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       }
     )?.sidePanel;
     const emitSidePanelEvent = (): void => {
-      const eventPatch = {
-        lastEventPayload: { type: 'open-side-panel' },
-        muteEventId: ((this.body as any)?.muteEventId ?? 0) + 1,
-      };
-      this.updateDisposition(eventPatch as any);
+      const cleared = this.buildClearedOutputSlotsPatch();
+      const timestamp = this.nextUniqueTimestamp();
+      this.updateDisposition({
+        ...cleared,
+        pendingEvent: { type: 'open-side-panel', timestamp },
+      });
     };
     if (sidePanelApi?.open && targetWindowId !== null) {
       void sidePanelApi.open({ windowId: targetWindowId }).catch(() => {
@@ -2439,25 +2486,28 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     ];
     const fullActiveHtml = activeParts.join(' ');
 
+    const pipWindow = this.resolveActivePipWindow();
+    const language = this.body?.language ?? DEFAULT_PIP_LANGUAGE;
     if (hasActiveContent) {
       const pastLine = pipLines.length > 0 ? pipLines[pipLines.length - 1] : null;
       this.renderViewportTranscriptHtml(bubble, pastLine, fullActiveHtml);
       const compactUserText = [activeText, previewText].filter(Boolean).join(' ');
       this.updateCompactConversationLine(
-        this.resolveActivePipWindow(),
+        pipWindow,
         'user',
         compactUserText,
-        this.body?.language ?? DEFAULT_PIP_LANGUAGE,
+        language,
       );
     } else if (pipLines.length > 0) {
       const pastLine = pipLines.length > 1 ? pipLines[pipLines.length - 2] : null;
       const latestLine = pipLines[pipLines.length - 1];
-      this.renderViewportTranscriptHtml(bubble, pastLine, this.escapeHtml(latestLine));
+      const escapedLatest = this.escapeHtml(latestLine);
+      this.renderViewportTranscriptHtml(bubble, pastLine, escapedLatest);
       this.updateCompactConversationLine(
-        this.resolveActivePipWindow(),
+        pipWindow,
         'user',
         latestLine,
-        this.body?.language ?? DEFAULT_PIP_LANGUAGE,
+        language,
       );
     } else {
       bubble.innerHTML = `<div class="transcript-empty">Esperando voz...</div>`;
@@ -2492,15 +2542,29 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       .replace(/'/g, '&#039;');
   }
 
-  protected override onDenervated(): void {
-    this.stopOrbLoop();
-    this.teardownTranscriptPipeline();
-    this.updateDisposition({
-      activePipWindow: null,
-      pipelineAbortController: null,
-      transcriptInputController: null,
-      transcriptInputStream: null,
-    });
+  @onDispositionPresent<DocumentPipOpenedResult>('pendingOpened')
+  private onPipOpenedPresent(payload: DocumentPipOpenedResult): void {
+    this.pulse(SignalType.OPENED, payload);
+  }
+
+  @onDispositionPresent<DocumentPipClosedResult>('pendingClosed')
+  private onPipClosedPresent(payload: DocumentPipClosedResult): void {
+    this.pulse(SignalType.CLOSED, payload);
+  }
+
+  @onDispositionPresent<DocumentPipUpdatedResult>('pendingUpdated')
+  private onPipUpdatedPresent(payload: DocumentPipUpdatedResult): void {
+    this.pulse(SignalType.UPDATED, payload);
+  }
+
+  @onDispositionPresent<DocumentPipErrorResult>('pendingError')
+  private onPipErrorPresent(payload: DocumentPipErrorResult): void {
+    this.pulse(SignalType.ERROR, payload);
+  }
+
+  @onDispositionPresent<DocumentPipEventResult>('pendingEvent')
+  private onPipEventPresent(payload: DocumentPipEventResult): void {
+    this.pulse(SignalType.EVENT, payload);
   }
 }
 

@@ -31,7 +31,8 @@ export interface PageFillAtScriptArgs {
 }
 
 export interface PageScrollScriptArgs {
-  direction: 'up' | 'down' | 'top' | 'bottom';
+  direction: 'up' | 'down' | 'top' | 'bottom' | 'to';
+  targetY?: number;
   amount?: number;
   defaultAmount?: number;
   viewportRatio?: number;
@@ -586,15 +587,22 @@ export async function pageScrollScript(args: PageScrollScriptArgs): Promise<Reco
     case 'up':
       targetY = Math.max(0, currentY - effectiveAmount);
       break;
+    case 'to': {
+      const clampedRawY = Math.round(args.targetY ?? currentY);
+      const boundedY = Math.min(maxScrollY, clampedRawY);
+      targetY = Math.max(0, boundedY);
+      break;
+    }
     default:
       targetY = Math.min(maxScrollY, currentY + effectiveAmount);
       break;
   }
 
+  const effectiveBehavior: ScrollBehavior = args.direction === 'to' ? 'instant' : args.behavior;
   if (targetContainer) {
-    targetContainer.scrollTo({ top: targetY, behavior: args.behavior });
+    targetContainer.scrollTo({ top: targetY, behavior: effectiveBehavior });
   } else {
-    window.scrollTo({ top: targetY, behavior: args.behavior });
+    window.scrollTo({ top: targetY, behavior: effectiveBehavior });
   }
   await new Promise<void>((resolve) => {
     setTimeout(resolve, args.settleMs);
@@ -606,6 +614,11 @@ export async function pageScrollScript(args: PageScrollScriptArgs): Promise<Reco
   const scrollX = Math.round(targetContainer ? targetContainer.scrollLeft : window.scrollX || 0);
   const scrollY = Math.round(targetContainer ? targetContainer.scrollTop : window.scrollY || 0);
   const atBottom = maxScrollY <= 0 || scrollY >= maxScrollY - 4;
+  if (args.direction === 'to' && scrollY === currentY) {
+    const scrollTarget = targetContainer ?? document;
+    const scrollEvent = new Event('scroll');
+    scrollTarget.dispatchEvent(scrollEvent);
+  }
 
   return {
     scrolled: true,

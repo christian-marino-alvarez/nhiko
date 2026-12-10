@@ -25,3 +25,9 @@ export const NULL_LIKE_NAVIGATION_VALUES: readonly string[] = [
   'none',
   '',
 ];
+
+export const DEFAULT_STREAM_TRANSFORMER_BODY = {
+  lastError: null,
+  pendingTransformedResult: null,
+  pendingIntentResult: null,
+} as const;

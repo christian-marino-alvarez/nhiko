@@ -1140,6 +1140,7 @@ export class Piper extends Capability<PiperBody> {
     generation: number,
     applyPostProcess: boolean,
     scalesOverride?: readonly [number, number, number],
+    isContinuation: boolean = false,
   ): Promise<Float32Array | null> {
     const baseNoiseScale =
       descriptor.noiseScale ?? voice.config.inference?.noise_scale ?? DEFAULT_VITS_NOISE_SCALE;
@@ -1152,7 +1153,9 @@ export class Piper extends Capability<PiperBody> {
       descriptor.shortLengthScale ?? DEFAULT_SHORT_VITS_LENGTH_SCALE,
       descriptor.shortNoiseW ?? DEFAULT_SHORT_VITS_NOISE_W,
     ] as const;
-    const shortThreshold = descriptor.shortPhonemeThreshold ?? SHORT_SENTENCE_PHONEME_THRESHOLD;
+    const configuredShortThreshold =
+      descriptor.shortPhonemeThreshold ?? SHORT_SENTENCE_PHONEME_THRESHOLD;
+    const shortThreshold = isContinuation ? 0 : configuredShortThreshold;
     const sampleRate = voice.config.audio?.sample_rate ?? descriptor.sampleRate;
     const isMultiSpeaker = (voice.config.num_speakers ?? 1) > 1;
     const effectiveSpeakerId = speakerId ?? descriptor.speakerId;
@@ -1310,6 +1313,7 @@ export class Piper extends Capability<PiperBody> {
     text: string,
     generation: number,
     speakerId?: number,
+    isContinuation: boolean = false,
   ): Promise<Float32Array | null> {
     let resultPcm: Float32Array | null = null;
     const ids = await Piper.phonemizeTextToIds(
@@ -1341,6 +1345,7 @@ export class Piper extends Capability<PiperBody> {
         generation,
         true,
         phraseScales,
+        isContinuation,
       );
     }
 
@@ -1560,6 +1565,7 @@ export class Piper extends Capability<PiperBody> {
       },
     });
 
+    let prevEnqueuedEndedSentence = true;
     const prefetchTransform = new TransformStream<string, PrefetchedPhrase>(
       {
         transform: (phrase, controller) => {
@@ -1570,7 +1576,16 @@ export class Piper extends Capability<PiperBody> {
             if (isFirstPhrase) {
               timing.firstPhraseSynthStartAt = performance.now();
             }
-            const pcmPromise = this.synthesize(voice, descriptor, text, streamGeneration)
+            const isContinuation = !prevEnqueuedEndedSentence;
+            prevEnqueuedEndedSentence = /[.!?]+["»)]?\s*$/.test(text);
+            const pcmPromise = this.synthesize(
+              voice,
+              descriptor,
+              text,
+              streamGeneration,
+              undefined,
+              isContinuation,
+            )
               .then((pcm) => {
                 if (isFirstPhrase && timing.firstPhraseSynthFinishAt === null) {
                   timing.firstPhraseSynthFinishAt = performance.now();

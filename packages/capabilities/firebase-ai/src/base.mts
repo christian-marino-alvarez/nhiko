@@ -1,4 +1,4 @@
-import { Capability, onDispositionChanged, type Signal } from '@christian-marino-alvarez/uca-core';
+import { Capability, onDispositionPresent, type Signal } from '@christian-marino-alvarez/uca-core';
 import {
   DEFAULT_FIREBASE_AI_BODY,
   DataType,
@@ -38,11 +38,17 @@ import {
   streamedResultSchema,
 } from './schema.mts';
 import type {
+  FirebaseAiAbortedResult,
+  FirebaseAiAvailabilityResult,
   FirebaseAiBody,
   FirebaseAiCheckAvailabilityPayload,
   FirebaseAiConfigurePayload,
+  FirebaseAiErrorResult,
   FirebaseAiInferPayload,
+  FirebaseAiInferredResult,
+  FirebaseAiReadyResult,
   FirebaseAiStreamPayload,
+  FirebaseAiStreamedMetadata,
 } from './types.mts';
 
 /**
@@ -158,39 +164,20 @@ export abstract class BaseFirebaseAi extends Capability<FirebaseAiBody> {
     void destroyFirebaseRuntime(this);
   }
 
-  private applyConfigureIfChanged(data: (typeof configurePayloadSchema)['_output']): void {
-    const isDuplicateConfigure = Boolean(
-      !data.requestId &&
-        (this.body?.status === FirebaseAiStatus.CONFIGURING ||
-          (this.body?.configured && this.body?.status === FirebaseAiStatus.READY)) &&
-        this.body?.backend === data.backend &&
-        this.body?.defaultModel === data.defaultModel &&
-        this.body?.fastModel === data.fastModel,
-    );
-    if (!isDuplicateConfigure) {
-      this.updateDisposition({
-        status: FirebaseAiStatus.CONFIGURING,
-        backend: data.backend,
-        defaultModel: data.defaultModel,
-        fastModel: data.fastModel,
-        defaultMode: data.defaultMode,
-        language: data.language,
-        appCheckMode: data.appCheck?.mode ?? FirebaseAiAppCheckMode.NONE,
-      });
-      void this.runConfigure(data);
-    }
-  }
-
   protected handleConfigure(signal: Signal): void {
     const raw = this.extractPayload<unknown>(signal.value);
     const parsed = configurePayloadSchema.safeParse(raw);
 
     if (!parsed.success) {
-      this.updateDisposition({
+      const requestId = extractRequestId(raw);
+      const pendingError = formatFirebaseAiError(parsed.error, SignalType.CONFIGURE, requestId);
+      const cleared = this.buildClearedOutputSlotsPatch();
+      const patch: Partial<FirebaseAiBody> = {
+        ...cleared,
         status: FirebaseAiStatus.ERROR,
-        lastError: formatFirebaseAiError(parsed.error, SignalType.CONFIGURE, extractRequestId(raw)),
-        errorEventId: (this.body?.errorEventId ?? 0) + 1,
-      });
+        pendingError,
+      };
+      this.updateDisposition(patch);
     } else {
       this.applyConfigureIfChanged(parsed.data);
     }
@@ -201,15 +188,19 @@ export abstract class BaseFirebaseAi extends Capability<FirebaseAiBody> {
     const parsed = checkAvailabilityPayloadSchema.safeParse(raw);
 
     if (!parsed.success) {
-      this.updateDisposition({
+      const requestId = extractRequestId(raw);
+      const pendingError = formatFirebaseAiError(
+        parsed.error,
+        SignalType.CHECK_AVAILABILITY,
+        requestId,
+      );
+      const cleared = this.buildClearedOutputSlotsPatch();
+      const patch: Partial<FirebaseAiBody> = {
+        ...cleared,
         status: FirebaseAiStatus.ERROR,
-        lastError: formatFirebaseAiError(
-          parsed.error,
-          SignalType.CHECK_AVAILABILITY,
-          extractRequestId(raw),
-        ),
-        errorEventId: (this.body?.errorEventId ?? 0) + 1,
-      });
+        pendingError,
+      };
+      this.updateDisposition(patch);
     } else {
       void this.runCheckAvailability(parsed.data);
     }
@@ -218,17 +209,26 @@ export abstract class BaseFirebaseAi extends Capability<FirebaseAiBody> {
   protected handleInfer(signal: Signal): void {
     const raw = this.extractPayload<unknown>(signal.value);
     const parsed = inferPayloadSchema.safeParse(raw);
+    const cleared = this.buildClearedOutputSlotsPatch();
+    let patch: Partial<FirebaseAiBody>;
 
     if (!parsed.success) {
-      this.updateDisposition({
+      const requestId = extractRequestId(raw);
+      const pendingError = formatFirebaseAiError(parsed.error, SignalType.INFER, requestId);
+      patch = {
+        ...cleared,
         status: FirebaseAiStatus.ERROR,
-        lastError: formatFirebaseAiError(parsed.error, SignalType.INFER, extractRequestId(raw)),
-        errorEventId: (this.body?.errorEventId ?? 0) + 1,
-      });
+        pendingError,
+      };
     } else {
-      this.updateDisposition({
+      patch = {
+        ...cleared,
         status: FirebaseAiStatus.INFERRING,
-      });
+      };
+    }
+
+    this.updateDisposition(patch);
+    if (parsed.success) {
       void this.runInfer(parsed.data);
     }
   }
@@ -236,17 +236,26 @@ export abstract class BaseFirebaseAi extends Capability<FirebaseAiBody> {
   protected handleStream(signal: Signal): void {
     const raw = this.extractPayload<unknown>(signal.value);
     const parsed = streamPayloadSchema.safeParse(raw);
+    const cleared = this.buildClearedOutputSlotsPatch();
+    let patch: Partial<FirebaseAiBody>;
 
     if (!parsed.success) {
-      this.updateDisposition({
+      const requestId = extractRequestId(raw);
+      const pendingError = formatFirebaseAiError(parsed.error, SignalType.STREAM, requestId);
+      patch = {
+        ...cleared,
         status: FirebaseAiStatus.ERROR,
-        lastError: formatFirebaseAiError(parsed.error, SignalType.STREAM, extractRequestId(raw)),
-        errorEventId: (this.body?.errorEventId ?? 0) + 1,
-      });
+        pendingError,
+      };
     } else {
-      this.updateDisposition({
+      patch = {
+        ...cleared,
         status: FirebaseAiStatus.STREAMING,
-      });
+      };
+    }
+
+    this.updateDisposition(patch);
+    if (parsed.success) {
       void this.runStream(parsed.data);
     }
   }
@@ -254,188 +263,274 @@ export abstract class BaseFirebaseAi extends Capability<FirebaseAiBody> {
   protected handleAbort(signal: Signal): void {
     const raw = this.extractPayload<unknown>(signal.value) ?? {};
     const parsed = abortPayloadSchema.safeParse(raw);
+    const cleared = this.buildClearedOutputSlotsPatch();
+    let patch: Partial<FirebaseAiBody>;
 
     if (!parsed.success) {
-      this.updateDisposition({
+      const pendingError = formatFirebaseAiError(parsed.error, SignalType.ABORT);
+      patch = {
+        ...cleared,
         status: FirebaseAiStatus.ERROR,
-        lastError: formatFirebaseAiError(parsed.error, SignalType.ABORT),
-        errorEventId: (this.body?.errorEventId ?? 0) + 1,
-      });
+        pendingError,
+      };
     } else {
       const abortedRequestIds = abortFirebaseRequests(this, parsed.data.requestId);
-      this.updateDisposition({
-        status: this.body?.configured ? FirebaseAiStatus.READY : FirebaseAiStatus.UNCONFIGURED,
-        lastAborted: {
+      const status = this.body?.configured ? FirebaseAiStatus.READY : FirebaseAiStatus.UNCONFIGURED;
+      patch = {
+        ...cleared,
+        status,
+        pendingAborted: {
           abortedRequestIds,
           ...(parsed.data.requestId ? { requestId: parsed.data.requestId } : {}),
           ...(parsed.data.reason ? { reason: parsed.data.reason } : {}),
           timestamp: Date.now(),
         },
-        abortedEventId: (this.body?.abortedEventId ?? 0) + 1,
-      });
+      };
     }
+
+    this.updateDisposition(patch);
   }
 
   protected handleDestroy(_signal: Signal): void {
     void this.runDestroy();
   }
 
+  private buildClearedOutputSlotsPatch(): Partial<FirebaseAiBody> {
+    return {
+      pendingAvailability: null,
+      pendingReady: null,
+      pendingInferred: null,
+      pendingStreamed: null,
+      pendingAborted: null,
+      pendingError: null,
+    };
+  }
+
+  private applyConfigureIfChanged(data: (typeof configurePayloadSchema)['_output']): void {
+    const isDuplicateConfigure = Boolean(
+      !data.requestId &&
+        (this.body?.status === FirebaseAiStatus.CONFIGURING ||
+          (this.body?.configured && this.body?.status === FirebaseAiStatus.READY)) &&
+        this.body?.backend === data.backend &&
+        this.body?.defaultModel === data.defaultModel &&
+        this.body?.fastModel === data.fastModel,
+    );
+    if (!isDuplicateConfigure) {
+      const cleared = this.buildClearedOutputSlotsPatch();
+      const patch: Partial<FirebaseAiBody> = {
+        ...cleared,
+        status: FirebaseAiStatus.CONFIGURING,
+        backend: data.backend,
+        defaultModel: data.defaultModel,
+        fastModel: data.fastModel,
+        defaultMode: data.defaultMode,
+        language: data.language,
+        appCheckMode: data.appCheck?.mode ?? FirebaseAiAppCheckMode.NONE,
+      };
+      this.updateDisposition(patch);
+      void this.runConfigure(data);
+    }
+  }
+
   private async runConfigure(payload: FirebaseAiConfigurePayload): Promise<void> {
+    const cleared = this.buildClearedOutputSlotsPatch();
+    let patch: Partial<FirebaseAiBody>;
+
     try {
       const ready = await ensureFirebaseInitialized(this, payload);
-      this.updateDisposition({
+      const online = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+      patch = {
+        ...cleared,
         status: FirebaseAiStatus.READY,
         configured: true,
-        online: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+        online,
         uid: ready.uid,
-        lastReady: ready,
-        lastError: null,
-        readyEventId: (this.body?.readyEventId ?? 0) + 1,
-      });
+        pendingReady: ready,
+      };
     } catch (error) {
-      this.updateDisposition({
+      const pendingError = formatFirebaseAiError(error, SignalType.CONFIGURE, payload.requestId);
+      patch = {
+        ...cleared,
         status: FirebaseAiStatus.ERROR,
         configured: false,
-        lastError: formatFirebaseAiError(error, SignalType.CONFIGURE, payload.requestId),
-        errorEventId: (this.body?.errorEventId ?? 0) + 1,
-      });
+        pendingError,
+      };
     }
+
+    this.updateDisposition(patch);
   }
 
   private async runCheckAvailability(payload: FirebaseAiCheckAvailabilityPayload): Promise<void> {
+    const cleared = this.buildClearedOutputSlotsPatch();
+    let patch: Partial<FirebaseAiBody>;
+
     try {
       const availability = await checkFirebaseAvailability(this, payload);
-      this.updateDisposition({
+      patch = {
+        ...cleared,
         online: availability.online,
-        availabilityResult: availability,
-        availabilityEventId: (this.body?.availabilityEventId ?? 0) + 1,
-      });
+        pendingAvailability: availability,
+      };
     } catch (error) {
-      this.updateDisposition({
+      const pendingError = formatFirebaseAiError(
+        error,
+        SignalType.CHECK_AVAILABILITY,
+        payload.requestId,
+      );
+      patch = {
+        ...cleared,
         status: FirebaseAiStatus.ERROR,
-        lastError: formatFirebaseAiError(error, SignalType.CHECK_AVAILABILITY, payload.requestId),
-        errorEventId: (this.body?.errorEventId ?? 0) + 1,
-      });
+        pendingError,
+      };
     }
+
+    this.updateDisposition(patch);
   }
 
   private async runInfer(payload: FirebaseAiInferPayload): Promise<void> {
+    const cleared = this.buildClearedOutputSlotsPatch();
+    let patch: Partial<FirebaseAiBody>;
+
     try {
       const inferred = await executeFirebaseInfer(this, payload);
-      this.updateDisposition({
+      patch = {
+        ...cleared,
         status: FirebaseAiStatus.READY,
-        lastInferred: inferred,
-        lastError: null,
-        inferredEventId: (this.body?.inferredEventId ?? 0) + 1,
-      });
+        pendingInferred: inferred,
+      };
     } catch (error) {
       if (isFirebaseCallerAbortError(error)) {
-        this.updateDisposition({
-          status: this.body?.configured ? FirebaseAiStatus.READY : FirebaseAiStatus.UNCONFIGURED,
-        });
+        const status = this.body?.configured ? FirebaseAiStatus.READY : FirebaseAiStatus.UNCONFIGURED;
+        patch = {
+          ...cleared,
+          status,
+        };
       } else {
-        const formatted = formatFirebaseAiError(error, SignalType.INFER, payload.requestId);
-        this.updateDisposition({
-          status: this.body?.configured ? FirebaseAiStatus.READY : FirebaseAiStatus.ERROR,
-          lastError: formatted,
-          errorEventId: (this.body?.errorEventId ?? 0) + 1,
-        });
+        const pendingError = formatFirebaseAiError(error, SignalType.INFER, payload.requestId);
+        const status = this.body?.configured ? FirebaseAiStatus.READY : FirebaseAiStatus.ERROR;
+        patch = {
+          ...cleared,
+          status,
+          pendingError,
+        };
       }
     }
+
+    this.updateDisposition(patch);
   }
 
   private async runStream(payload: FirebaseAiStreamPayload): Promise<void> {
+    const cleared = this.buildClearedOutputSlotsPatch();
+    let patch: Partial<FirebaseAiBody>;
+
     try {
       const started = await executeFirebaseStream(
         this,
         payload,
         () => {
+          const completeCleared = this.buildClearedOutputSlotsPatch();
+          const completeStatus = this.body?.configured
+            ? FirebaseAiStatus.READY
+            : FirebaseAiStatus.UNCONFIGURED;
           this.updateDisposition({
-            status: this.body?.configured ? FirebaseAiStatus.READY : FirebaseAiStatus.UNCONFIGURED,
+            ...completeCleared,
+            status: completeStatus,
           });
         },
         (streamError) => {
+          const errorCleared = this.buildClearedOutputSlotsPatch();
+          let streamPatch: Partial<FirebaseAiBody>;
           if (isFirebaseCallerAbortError(streamError)) {
-            this.updateDisposition({
-              status: this.body?.configured ? FirebaseAiStatus.READY : FirebaseAiStatus.UNCONFIGURED,
-            });
+            const abortStatus = this.body?.configured
+              ? FirebaseAiStatus.READY
+              : FirebaseAiStatus.UNCONFIGURED;
+            streamPatch = {
+              ...errorCleared,
+              status: abortStatus,
+            };
           } else {
-            const formatted = formatFirebaseAiError(streamError, SignalType.STREAM, payload.requestId);
-            this.updateDisposition({
-              status: this.body?.configured ? FirebaseAiStatus.READY : FirebaseAiStatus.ERROR,
-              lastError: formatted,
-              errorEventId: (this.body?.errorEventId ?? 0) + 1,
-            });
+            const pendingError = formatFirebaseAiError(
+              streamError,
+              SignalType.STREAM,
+              payload.requestId,
+            );
+            const errorStatus = this.body?.configured
+              ? FirebaseAiStatus.READY
+              : FirebaseAiStatus.ERROR;
+            streamPatch = {
+              ...errorCleared,
+              status: errorStatus,
+              pendingError,
+            };
           }
+          this.updateDisposition(streamPatch);
         },
       );
 
       storePendingStream(this, started.streamId, started.stream);
 
-      this.updateDisposition({
-        lastStreamed: {
+      patch = {
+        ...cleared,
+        pendingStreamed: {
           streamId: started.streamId,
           model: started.model,
           mode: started.mode,
           ...(started.requestId ? { requestId: started.requestId } : {}),
           timestamp: Date.now(),
         },
-        lastError: null,
-        streamedEventId: (this.body?.streamedEventId ?? 0) + 1,
-      });
+      };
     } catch (error) {
       if (isFirebaseCallerAbortError(error)) {
-        this.updateDisposition({
-          status: this.body?.configured ? FirebaseAiStatus.READY : FirebaseAiStatus.UNCONFIGURED,
-        });
+        const abortStatus = this.body?.configured
+          ? FirebaseAiStatus.READY
+          : FirebaseAiStatus.UNCONFIGURED;
+        patch = {
+          ...cleared,
+          status: abortStatus,
+        };
       } else {
-        const formatted = formatFirebaseAiError(error, SignalType.STREAM, payload.requestId);
-        this.updateDisposition({
-          status: this.body?.configured ? FirebaseAiStatus.READY : FirebaseAiStatus.ERROR,
-          lastError: formatted,
-          errorEventId: (this.body?.errorEventId ?? 0) + 1,
-        });
+        const pendingError = formatFirebaseAiError(error, SignalType.STREAM, payload.requestId);
+        const errorStatus = this.body?.configured ? FirebaseAiStatus.READY : FirebaseAiStatus.ERROR;
+        patch = {
+          ...cleared,
+          status: errorStatus,
+          pendingError,
+        };
       }
     }
+
+    this.updateDisposition(patch);
   }
 
   private async runDestroy(): Promise<void> {
     await destroyFirebaseRuntime(this);
-    this.updateDisposition({
+    const online = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+    const patch: Partial<FirebaseAiBody> = {
       ...DEFAULT_FIREBASE_AI_BODY,
-      online: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
-    });
+      online,
+    };
+    this.updateDisposition(patch);
   }
 
-  @onDispositionChanged('readyEventId')
-  protected onReadyEventChanged(): void {
-    const ready = this.body?.lastReady;
-    if (ready) {
-      this.pulse(SignalType.READY, ready);
-    }
+  @onDispositionPresent<FirebaseAiReadyResult>('pendingReady')
+  protected onReadyPresent(ready: FirebaseAiReadyResult): void {
+    this.pulse(SignalType.READY, ready);
   }
 
-  @onDispositionChanged('availabilityEventId')
-  protected onAvailabilityEventChanged(): void {
-    const availability = this.body?.availabilityResult;
-    if (availability) {
-      this.pulse(SignalType.AVAILABILITY, availability);
-    }
+  @onDispositionPresent<FirebaseAiAvailabilityResult>('pendingAvailability')
+  protected onAvailabilityPresent(availability: FirebaseAiAvailabilityResult): void {
+    this.pulse(SignalType.AVAILABILITY, availability);
   }
 
-  @onDispositionChanged('inferredEventId')
-  protected onInferredEventChanged(): void {
-    const inferred = this.body?.lastInferred;
-    if (inferred) {
-      this.pulse(SignalType.INFERRED, inferred);
-    }
+  @onDispositionPresent<FirebaseAiInferredResult>('pendingInferred')
+  protected onInferredPresent(inferred: FirebaseAiInferredResult): void {
+    this.pulse(SignalType.INFERRED, inferred);
   }
 
-  @onDispositionChanged('streamedEventId')
-  protected onStreamedEventChanged(): void {
-    const meta = this.body?.lastStreamed;
-    const stream = meta ? consumePendingStream(this, meta.streamId) : undefined;
-    if (meta && stream) {
+  @onDispositionPresent<FirebaseAiStreamedMetadata>('pendingStreamed')
+  protected onStreamedPresent(meta: FirebaseAiStreamedMetadata): void {
+    const stream = consumePendingStream(this, meta.streamId);
+    if (stream) {
       this.pulse(SignalType.STREAMED, {
         ...meta,
         stream,
@@ -443,19 +538,13 @@ export abstract class BaseFirebaseAi extends Capability<FirebaseAiBody> {
     }
   }
 
-  @onDispositionChanged('abortedEventId')
-  protected onAbortedEventChanged(): void {
-    const aborted = this.body?.lastAborted;
-    if (aborted) {
-      this.pulse(SignalType.ABORTED, aborted);
-    }
+  @onDispositionPresent<FirebaseAiAbortedResult>('pendingAborted')
+  protected onAbortedPresent(aborted: FirebaseAiAbortedResult): void {
+    this.pulse(SignalType.ABORTED, aborted);
   }
 
-  @onDispositionChanged('errorEventId')
-  protected onErrorEventChanged(): void {
-    const error = this.body?.lastError;
-    if (error) {
-      this.pulse(SignalType.ERROR, error);
-    }
+  @onDispositionPresent<FirebaseAiErrorResult>('pendingError')
+  protected onErrorPresent(error: FirebaseAiErrorResult): void {
+    this.pulse(SignalType.ERROR, error);
   }
 }

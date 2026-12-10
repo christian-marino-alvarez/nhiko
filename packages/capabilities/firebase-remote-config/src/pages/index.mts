@@ -1,6 +1,6 @@
 import {
   Capability,
-  onDispositionChanged,
+  onDispositionPresent,
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
@@ -12,6 +12,7 @@ import { DataType, SignalType, type Body, type RemoteFlags } from '../types.mts'
 interface RemoteConfigRuntime {
   remoteConfig?: RemoteConfig;
   inFlight?: Promise<void>;
+  lastEventTimestamp?: number;
 }
 
 const REMOTE_CONFIG_RUNTIME = new WeakMap<FirebaseRemoteConfig, RemoteConfigRuntime>();
@@ -23,7 +24,10 @@ export class FirebaseRemoteConfig extends Capability<Body> {
     'Consultar y activar feature flags de Firebase Remote Config para habilitar o mantener en lanzamiento la web oficial de Nhiko';
 
   static override disposition: Disposition<Body> = {
-    aim: { description: FirebaseRemoteConfig.AIM, body: {} },
+    aim: {
+      description: FirebaseRemoteConfig.AIM,
+      body: { pendingLoaded: null },
+    },
     reactTo: [SignalType.FETCH],
     inputs: [
       {
@@ -93,26 +97,38 @@ export class FirebaseRemoteConfig extends Capability<Body> {
         cachedRc: rt.remoteConfig,
       });
       rt.remoteConfig = resolution.remoteConfig;
-      this.commitLoadedFlags(resolution.flags);
+      this.commitLoadedFlags(rt, resolution.flags);
     } finally {
       rt.inFlight = undefined;
     }
   }
 
-  private commitLoadedFlags(flags: RemoteFlags): void {
-    const nextEventId = (this.body?.loadedEventId ?? 0) + 1;
+  private nextUniqueTimestamp(rt: RemoteConfigRuntime): number {
+    const now = Date.now();
+    const prev = rt.lastEventTimestamp ?? 0;
+    const next = now > prev ? now : prev + 1;
+    rt.lastEventTimestamp = next;
+    return next;
+  }
+
+  private buildClearedOutputSlotsPatch(): Partial<Body> {
+    return {
+      pendingLoaded: null,
+    };
+  }
+
+  private commitLoadedFlags(rt: RemoteConfigRuntime, flags: RemoteFlags): void {
+    const cleared = this.buildClearedOutputSlotsPatch();
+    const timestamp = this.nextUniqueTimestamp(rt);
     this.updateDisposition({
-      lastFlags: flags,
-      loadedEventId: nextEventId,
+      ...cleared,
+      pendingLoaded: { ...flags, timestamp },
     });
   }
 
-  @onDispositionChanged<number>('loadedEventId')
-  private onFlagsLoaded(eventId: number): void {
-    const flags = this.body?.lastFlags;
-    if (eventId > 0 && flags) {
-      this.pulse(SignalType.LOADED, flags);
-    }
+  @onDispositionPresent<RemoteFlags>('pendingLoaded')
+  private onFlagsLoaded(flags: RemoteFlags): void {
+    this.pulse(SignalType.LOADED, flags);
   }
 }
 

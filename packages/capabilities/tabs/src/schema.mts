@@ -183,6 +183,7 @@ export const captureVisibleTabSchema = z.object({
   requestId: z.string().optional(),
   format: z.enum(['jpeg', 'png']).optional(),
   quality: z.number().min(0).max(100).optional(),
+  timeoutMs: z.number().int().positive().max(30000).optional(),
 });
 export type CaptureVisibleTab = z.infer<typeof captureVisibleTabSchema>;
 

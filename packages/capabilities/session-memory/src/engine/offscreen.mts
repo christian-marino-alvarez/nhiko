@@ -11,6 +11,7 @@ import {
   DataType,
   DEFAULT_EXPLORE_RETAINED_TURNS,
   DEFAULT_MAX_PERSISTED_TURNS,
+  DEFAULT_PERSIST_DEBOUNCE_MS,
   DEFAULT_QUOTA_ROTATION_COOLDOWN_MS,
   DEFAULT_QUOTA_ROTATION_RATIO,
   DEFAULT_SESSION_MEMORY_BODY,
@@ -49,11 +50,19 @@ interface NativeSummarizerFactory {
   create(options?: Record<string, unknown>): Promise<NativeSummarizerInstance>;
 }
 
+interface PendingPersistEntry {
+  key: string;
+  session: Record<string, unknown>;
+}
+
 interface SessionMemoryRuntime {
   summarizer?: NativeSummarizerInstance;
   summarizerLanguage?: string;
   isRotating: boolean;
   lastRotationAt: number;
+  persistTimer: ReturnType<typeof setTimeout> | null;
+  pendingPersist: PendingPersistEntry | null;
+  persistInFlight: Promise<void> | null;
 }
 
 const runtimeRegistry = new WeakMap<OffscreenSessionMemory, SessionMemoryRuntime>();
@@ -61,7 +70,13 @@ const runtimeRegistry = new WeakMap<OffscreenSessionMemory, SessionMemoryRuntime
 function getRuntime(instance: OffscreenSessionMemory): SessionMemoryRuntime {
   let runtime = runtimeRegistry.get(instance);
   if (!runtime) {
-    runtime = { isRotating: false, lastRotationAt: 0 };
+    runtime = {
+      isRotating: false,
+      lastRotationAt: 0,
+      persistTimer: null,
+      pendingPersist: null,
+      persistInFlight: null,
+    };
     runtimeRegistry.set(instance, runtime);
   }
   return runtime;
@@ -151,6 +166,225 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
     super(id);
   }
 
+  public override denervate(): void {
+    void this.flushPendingPersist(false);
+    super.denervate();
+  }
+
+  private handleHydrate(signal: Signal): void {
+    const parsed = sessionMemoryHydratePayloadSchema.safeParse(signal.value ?? {});
+    const storageKey = parsed.success
+      ? (parsed.data.key ?? ASSISTANT_SESSION_STORAGE_KEY)
+      : ASSISTANT_SESSION_STORAGE_KEY;
+    void this.executeHydrate(storageKey);
+  }
+
+  private handlePersist(signal: Signal): void {
+    const parsed = sessionMemoryPersistPayloadSchema.safeParse(signal.value);
+    if (parsed.success) {
+      const key = parsed.data.key ?? ASSISTANT_SESSION_STORAGE_KEY;
+      this.scheduleDebouncedPersist({
+        key,
+        session: parsed.data.session,
+      });
+    } else {
+      const patch = this.buildErrorPatch('persist', parsed.error.message);
+      this.updateDisposition(patch);
+    }
+  }
+
+  private handleRotateQuota(signal: Signal): void {
+    const parsed = sessionMemoryRotateQuotaPayloadSchema.safeParse(signal.value);
+    const data = parsed.success ? parsed.data : null;
+    const now = Date.now();
+    const runtime = getRuntime(this);
+    const isCoolingDown =
+      runtime.isRotating ||
+      (runtime.lastRotationAt > 0 &&
+        now - runtime.lastRotationAt < DEFAULT_QUOTA_ROTATION_COOLDOWN_MS);
+    const shouldRotate =
+      data !== null &&
+      !isCoolingDown &&
+      (Boolean(data.overflow) || data.ratio >= DEFAULT_QUOTA_ROTATION_RATIO);
+
+    if (shouldRotate && data) {
+      this.executeQuotaRotation(data, now, runtime);
+    }
+  }
+
+  private handleConfirmRotated(_signal: Signal): void {
+    const runtime = getRuntime(this);
+    runtime.isRotating = false;
+    runtime.lastRotationAt = 0;
+  }
+
+  private handleResetRotation(_signal: Signal): void {
+    const runtime = getRuntime(this);
+    runtime.isRotating = false;
+    runtime.lastRotationAt = 0;
+  }
+
+  private buildClearedOutputSlotsPatch(): SessionMemoryBody {
+    return {
+      pendingHydratedResult: null,
+      pendingPersistedResult: null,
+      pendingRotationResult: null,
+      pendingError: null,
+    };
+  }
+
+  private buildErrorPatch(operation: string, err: unknown): SessionMemoryBody {
+    const cleared = this.buildClearedOutputSlotsPatch();
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      ...cleared,
+      pendingError: {
+        operation,
+        message,
+      },
+    };
+  }
+
+  private buildHydratedResult(rawValue: unknown): SessionMemoryHydratedResult {
+    const normalized =
+      rawValue !== undefined ? normalizeLegacySessionMemoryPayload(rawValue) : undefined;
+    const validated =
+      normalized !== undefined ? persistedSessionMemorySchema.safeParse(normalized) : null;
+    let result: SessionMemoryHydratedResult = {
+      id: '',
+      goal: '',
+      status: 'active',
+      timestamp: Date.now(),
+      dialogs: [],
+      initialPrompts: [],
+    };
+    if (validated?.success) {
+      const data = validated.data;
+      const dialogs = data.dialogs.slice(-DEFAULT_MAX_PERSISTED_TURNS);
+      const summary = data.summary ?? undefined;
+      const workflow = data.workflow ?? undefined;
+      const activeContext = data.activeContext ?? undefined;
+      const initialPrompts = dialogs.slice(-DEFAULT_EXPLORE_RETAINED_TURNS).map((d) => ({
+        role: d.role,
+        content: d.text,
+      }));
+      result = {
+        id: data.id,
+        goal: data.goal,
+        status: data.status,
+        ...(workflow ? { workflow } : {}),
+        timestamp: data.timestamp,
+        ...(summary ? { summary } : {}),
+        ...(activeContext ? { activeContext } : {}),
+        dialogs,
+        initialPrompts,
+      };
+    }
+    return result;
+  }
+
+  private clearPersistTimer(runtime: SessionMemoryRuntime): void {
+    if (runtime.persistTimer !== null) {
+      clearTimeout(runtime.persistTimer);
+      runtime.persistTimer = null;
+    }
+  }
+
+  private clearInFlightIfCurrent(
+    runtime: SessionMemoryRuntime,
+    currentWrite: Promise<void>,
+  ): void {
+    if (runtime.persistInFlight === currentWrite) {
+      runtime.persistInFlight = null;
+    }
+  }
+
+  private scheduleDebouncedPersist(entry: PendingPersistEntry): void {
+    const runtime = getRuntime(this);
+    const hasDifferentPendingKey =
+      runtime.pendingPersist !== null && runtime.pendingPersist.key !== entry.key;
+    if (hasDifferentPendingKey) {
+      void this.flushPendingPersist(true);
+    }
+    runtime.pendingPersist = entry;
+    this.clearPersistTimer(runtime);
+    runtime.persistTimer = setTimeout(() => {
+      runtime.persistTimer = null;
+      void this.flushPendingPersist(true);
+    }, DEFAULT_PERSIST_DEBOUNCE_MS);
+  }
+
+  private async flushPendingPersist(emitResult: boolean): Promise<void> {
+    const runtime = getRuntime(this);
+    this.clearPersistTimer(runtime);
+    const entry = runtime.pendingPersist;
+    runtime.pendingPersist = null;
+    const previousWrite = runtime.persistInFlight;
+    let writePromise: Promise<void> | null = previousWrite;
+
+    if (entry !== null) {
+      const chainedWrite = this.runChainedPersistWrite(previousWrite, entry, emitResult);
+      runtime.persistInFlight = chainedWrite;
+      writePromise = chainedWrite;
+      void chainedWrite.finally(() => {
+        this.clearInFlightIfCurrent(runtime, chainedWrite);
+      });
+    }
+
+    if (writePromise !== null) {
+      await writePromise;
+    }
+  }
+
+  private async runChainedPersistWrite(
+    previousWrite: Promise<void> | null,
+    entry: PendingPersistEntry,
+    emitResult: boolean,
+  ): Promise<void> {
+    if (previousWrite !== null) {
+      await previousWrite;
+    }
+    let patch: SessionMemoryBody | null = null;
+    try {
+      await this.writeStorageKey(entry.key, entry.session);
+      if (emitResult) {
+        const cleared = this.buildClearedOutputSlotsPatch();
+        const timestamp = Date.now();
+        patch = {
+          ...cleared,
+          pendingPersistedResult: {
+            key: entry.key,
+            timestamp,
+          },
+        };
+      }
+    } catch (err: unknown) {
+      if (emitResult) {
+        patch = this.buildErrorPatch('persist', err);
+      }
+    }
+    if (patch !== null) {
+      this.updateDisposition(patch);
+    }
+  }
+
+  private async executeHydrate(storageKey: string): Promise<void> {
+    await this.flushPendingPersist(true);
+    let patch: SessionMemoryBody;
+    try {
+      const rawValue = await this.readStorageKey(storageKey);
+      const hydrated = this.buildHydratedResult(rawValue);
+      const cleared = this.buildClearedOutputSlotsPatch();
+      patch = {
+        ...cleared,
+        pendingHydratedResult: hydrated,
+      };
+    } catch (err: unknown) {
+      patch = this.buildErrorPatch('hydrate', err);
+    }
+    this.updateDisposition(patch);
+  }
+
   private async readStorageKey(key: string): Promise<unknown> {
     let storedValue: unknown;
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
@@ -167,7 +401,8 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
       await chrome.storage.local.set({ [key]: value });
     } else if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(key, JSON.stringify(value));
+      const serialized = JSON.stringify(value);
+      localStorage.setItem(key, serialized);
     }
   }
 
@@ -233,137 +468,10 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
     const generated =
       factory && transcript ? await this.tryNativeSummarize(factory, transcript, outputLang) : '';
     const usedFallback = !generated;
-    const summary =
-      generated ||
-      buildExtractiveFallbackSummary(turns, priorSummary || resolveSetupCompletionSummary(language));
+    const fallbackBase = priorSummary || resolveSetupCompletionSummary(language);
+    const summary = generated || buildExtractiveFallbackSummary(turns, fallbackBase);
 
     return { summary, usedFallback };
-  }
-
-  private buildHydratedResult(rawValue: unknown): SessionMemoryHydratedResult {
-    const normalized =
-      rawValue !== undefined ? normalizeLegacySessionMemoryPayload(rawValue) : undefined;
-    const validated =
-      normalized !== undefined ? persistedSessionMemorySchema.safeParse(normalized) : null;
-    let result: SessionMemoryHydratedResult = {
-      id: '',
-      goal: '',
-      status: 'active',
-      timestamp: Date.now(),
-      dialogs: [],
-      initialPrompts: [],
-    };
-    if (validated?.success) {
-      const data = validated.data;
-      const dialogs = data.dialogs.slice(-DEFAULT_MAX_PERSISTED_TURNS);
-      const summary = data.summary ?? undefined;
-      const workflow = data.workflow ?? undefined;
-      const activeContext = data.activeContext ?? undefined;
-      const initialPrompts = dialogs.slice(-DEFAULT_EXPLORE_RETAINED_TURNS).map((d) => ({
-        role: d.role,
-        content: d.text,
-      }));
-      result = {
-        id: data.id,
-        goal: data.goal,
-        status: data.status,
-        ...(workflow ? { workflow } : {}),
-        timestamp: data.timestamp,
-        ...(summary ? { summary } : {}),
-        ...(activeContext ? { activeContext } : {}),
-        dialogs,
-        initialPrompts,
-      };
-    }
-    return result;
-  }
-
-  private handleHydrate(signal: Signal): void {
-    const parsed = sessionMemoryHydratePayloadSchema.safeParse(signal.value ?? {});
-    const storageKey = parsed.success
-      ? (parsed.data.key ?? ASSISTANT_SESSION_STORAGE_KEY)
-      : ASSISTANT_SESSION_STORAGE_KEY;
-
-    void this.readStorageKey(storageKey)
-      .then((rawValue) => {
-        const hydrated = this.buildHydratedResult(rawValue);
-        this.updateDisposition({
-          pendingHydratedResult: hydrated,
-          pendingPersistedResult: null,
-          pendingRotationResult: null,
-          pendingError: null,
-        });
-      })
-      .catch((err: unknown) => {
-        this.updateDisposition({
-          pendingHydratedResult: null,
-          pendingPersistedResult: null,
-          pendingRotationResult: null,
-          pendingError: {
-            operation: 'hydrate',
-            message: err instanceof Error ? err.message : String(err),
-          },
-        });
-      });
-  }
-
-  private handlePersist(signal: Signal): void {
-    const parsed = sessionMemoryPersistPayloadSchema.safeParse(signal.value);
-    if (parsed.success) {
-      const storageKey = parsed.data.key ?? ASSISTANT_SESSION_STORAGE_KEY;
-      void this.writeStorageKey(storageKey, parsed.data.session)
-        .then(() => {
-          this.updateDisposition({
-            pendingHydratedResult: null,
-            pendingPersistedResult: {
-              key: storageKey,
-              timestamp: Date.now(),
-            },
-            pendingRotationResult: null,
-            pendingError: null,
-          });
-        })
-        .catch((err: unknown) => {
-          this.updateDisposition({
-            pendingHydratedResult: null,
-            pendingPersistedResult: null,
-            pendingRotationResult: null,
-            pendingError: {
-              operation: 'persist',
-              message: err instanceof Error ? err.message : String(err),
-            },
-          });
-        });
-    } else {
-      this.updateDisposition({
-        pendingHydratedResult: null,
-        pendingPersistedResult: null,
-        pendingRotationResult: null,
-        pendingError: {
-          operation: 'persist',
-          message: parsed.error.message,
-        },
-      });
-    }
-  }
-
-  private handleRotateQuota(signal: Signal): void {
-    const parsed = sessionMemoryRotateQuotaPayloadSchema.safeParse(signal.value);
-    const data = parsed.success ? parsed.data : null;
-    const now = Date.now();
-    const runtime = getRuntime(this);
-    const isCoolingDown =
-      runtime.isRotating ||
-      (runtime.lastRotationAt > 0 &&
-        now - runtime.lastRotationAt < DEFAULT_QUOTA_ROTATION_COOLDOWN_MS);
-    const shouldRotate =
-      data !== null &&
-      !isCoolingDown &&
-      (Boolean(data.overflow) || data.ratio >= DEFAULT_QUOTA_ROTATION_RATIO);
-
-    if (shouldRotate && data) {
-      this.executeQuotaRotation(data, now, runtime);
-    }
   }
 
   private executeQuotaRotation(
@@ -415,9 +523,9 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
           language,
           seedOptions,
         );
-        this.updateDisposition({
-          pendingHydratedResult: null,
-          pendingPersistedResult: null,
+        const cleared = this.buildClearedOutputSlotsPatch();
+        const patch: SessionMemoryBody = {
+          ...cleared,
           pendingRotationResult: {
             mode: 'clone',
             summary,
@@ -425,25 +533,23 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
             seedPrompts,
             usedFallback,
           },
-          pendingError: null,
-        });
+        };
+        this.updateDisposition(patch);
       })
       .catch(() => {
         runtime.isRotating = false;
         const retainedTurns = turns.slice(-DEFAULT_EXPLORE_RETAINED_TURNS);
-        const fallbackSummary = buildExtractiveFallbackSummary(
-          turns,
-          priorSummary || resolveSetupCompletionSummary(language),
-        );
+        const fallbackBase = priorSummary || resolveSetupCompletionSummary(language);
+        const fallbackSummary = buildExtractiveFallbackSummary(turns, fallbackBase);
         const seedPrompts = buildExploreRotationSeedPrompts(
           fallbackSummary,
           retainedTurns,
           language,
           seedOptions,
         );
-        this.updateDisposition({
-          pendingHydratedResult: null,
-          pendingPersistedResult: null,
+        const cleared = this.buildClearedOutputSlotsPatch();
+        const patch: SessionMemoryBody = {
+          ...cleared,
           pendingRotationResult: {
             mode: 'clone',
             summary: fallbackSummary,
@@ -451,8 +557,8 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
             seedPrompts,
             usedFallback: true,
           },
-          pendingError: null,
-        });
+        };
+        this.updateDisposition(patch);
       });
   }
 
@@ -471,9 +577,9 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
       language,
       seedOptions,
     );
-    this.updateDisposition({
-      pendingHydratedResult: null,
-      pendingPersistedResult: null,
+    const cleared = this.buildClearedOutputSlotsPatch();
+    const patch: SessionMemoryBody = {
+      ...cleared,
       pendingRotationResult: {
         mode: 'clone',
         summary: fallbackSummary,
@@ -481,20 +587,8 @@ export class OffscreenSessionMemory extends Capability<SessionMemoryBody> {
         seedPrompts,
         usedFallback: true,
       },
-      pendingError: null,
-    });
-  }
-
-  private handleConfirmRotated(_signal: Signal): void {
-    const runtime = getRuntime(this);
-    runtime.isRotating = false;
-    runtime.lastRotationAt = 0;
-  }
-
-  private handleResetRotation(_signal: Signal): void {
-    const runtime = getRuntime(this);
-    runtime.isRotating = false;
-    runtime.lastRotationAt = 0;
+    };
+    this.updateDisposition(patch);
   }
 
   @onDispositionPresent<SessionMemoryHydratedResult>('pendingHydratedResult')

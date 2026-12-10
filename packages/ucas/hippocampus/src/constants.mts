@@ -20,10 +20,12 @@ export const HIPPOCAMPUS_SYNTHESIZER_SYSTEM_PROMPT = `You synthesize a concise a
 Rules:
 - Read ONLY the provided memory lines.
 - Produce JSON matching the schema strictly.
-- overridePersonality: brief description of persona traits or null when absent.
-- overrideTone: brief communication tone preference or null when absent.
-- overrideBehavior: brief behavioral rule summary or null when absent.
-- activeDirectives: up to 5 concrete short behavioral directives in the requested session language.
+- overridePersonality, overrideTone, overrideBehavior, and activeDirectives describe ONLY the assistant's own communication style, tone, and behavioral rules.
+- NEVER place user descriptions, user search criteria (location, budget, rooms, property traits), or listing-search directives (e.g., asking for location/budget or filtering listings) into overridePersonality or activeDirectives; return null / [] when no assistant-style or behavioral rule is present in the memory lines.
+- overridePersonality: brief description of assistant persona traits or null when absent.
+- overrideTone: brief assistant communication tone preference or null when absent.
+- overrideBehavior: brief assistant behavioral rule summary or null when absent.
+- activeDirectives: up to 5 concrete short assistant-style/behavioral directives in the requested session language (or [] when absent).
 - Write values concisely in the requested session language.`;
 
 export const HIPPOCAMPUS_SYNTHESIZER_JSON_SCHEMA: Record<string, unknown> = {

@@ -570,12 +570,16 @@ export class HearingUca extends Uca<HearingBody> {
         payload.isSpeaking !== undefined &&
         payload.isSpeaking !== currentVadTtsMode;
       const cleared = this.buildClearedPendingSlotsPatch();
+      const fallbackHalfDuplexPatch = this.resolveFallbackHalfDuplexPatch(
+        payload.isSpeaking,
+      );
 
       this.updateDisposition({
         ...cleared,
         ...(payload.isSpeaking !== undefined ? { isAssistantSpeaking: payload.isSpeaking } : {}),
         pendingFeedSpoken: payload as Record<string, unknown>,
         feedSpokenId: (this.body?.feedSpokenId ?? 0) + 1,
+        ...fallbackHalfDuplexPatch,
         ...(shouldUpdateVadMode
           ? {
               currentVadTtsMode: payload.isSpeaking,
@@ -662,6 +666,7 @@ export class HearingUca extends Uca<HearingBody> {
       pendingAttachStream: null,
       pendingFeedSpoken: null,
       pendingBargeIn: null,
+      pendingScheduleResume: null,
       pendingError: null,
     };
   }
@@ -681,10 +686,42 @@ export class HearingUca extends Uca<HearingBody> {
       };
     } else if (!ttsActive) {
       patch = {
-        scheduleResumeId: (this.body?.scheduleResumeId ?? 0) + 1,
+        pendingScheduleResume: { timestamp: Date.now() },
       };
     }
     return patch;
+  }
+
+  private resolveFallbackHalfDuplexPatch(
+    isSpeaking: boolean | undefined,
+  ): Partial<HearingBody> {
+    const isListening = Boolean(this.body?.isListening);
+    const vadActive = Boolean(this.body?.vadActive);
+    const isWebSpeechSuspended = Boolean(this.body?.isWebSpeechSuspended);
+    const wasAssistantSpeaking = Boolean(this.body?.isAssistantSpeaking);
+    let result: Partial<HearingBody> = {};
+    let targetTtsActive: boolean | null = null;
+
+    if (!vadActive && isListening && isSpeaking === true) {
+      targetTtsActive = true;
+    } else if (
+      !vadActive &&
+      isListening &&
+      isSpeaking === false &&
+      (wasAssistantSpeaking || isWebSpeechSuspended)
+    ) {
+      targetTtsActive = false;
+    }
+
+    if (targetTtsActive !== null) {
+      const resolved = this.resolveVadModeChangedPatch(
+        targetTtsActive,
+        isWebSpeechSuspended,
+      );
+      result = resolved ?? {};
+    }
+
+    return result;
   }
 
   // --------------------------------------------------
@@ -785,11 +822,9 @@ export class HearingUca extends Uca<HearingBody> {
     }
   }
 
-  @onDispositionChanged<number>('scheduleResumeId')
-  private onScheduleResumeRequested(eventId?: number): void {
-    if (eventId) {
-      this.pulse(SemanticTurnSignalType.SCHEDULE_RESUME, {});
-    }
+  @onDispositionPresent<{ timestamp: number }>('pendingScheduleResume')
+  private onScheduleResumeRequested(): void {
+    this.pulse(SemanticTurnSignalType.SCHEDULE_RESUME, {});
   }
 
   @onDispositionChanged<number>('cancelResumeId')

@@ -117,7 +117,7 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         type: DataType.SCROLL_PAYLOAD,
         schema: scrollPayloadSchema,
         description:
-          'Scroll the active page or a scrollable modal/drawer container (using optional x, y in 0..1000) by direction (down, up, top, bottom) and optional pixel amount',
+          'Scroll the active page or a scrollable modal/drawer container (using optional x, y in 0..1000) by direction (down, up, top, bottom, or to with targetY) and optional pixel amount',
         handler: EngineInteractionPage.prototype.handleScroll,
       },
       {
@@ -275,9 +275,15 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
 
   private handleScroll(signal: Signal): void {
     const parsed = scrollPayloadSchema.safeParse(signal?.value ?? {});
-    if (parsed.success) {
+    const missingTargetY = Boolean(
+      parsed.success &&
+        parsed.data.direction === 'to' &&
+        typeof parsed.data.targetY !== 'number',
+    );
+    if (parsed.success && !missingTargetY) {
       const args = {
         direction: parsed.data.direction,
+        ...(typeof parsed.data.targetY === 'number' ? { targetY: parsed.data.targetY } : {}),
         ...(typeof parsed.data.amount === 'number' ? { amount: parsed.data.amount } : {}),
         defaultAmount: INTERACTION_PAGE_DEFAULT_SCROLL_AMOUNT,
         viewportRatio: INTERACTION_PAGE_VIEWPORT_SCROLL_RATIO,
@@ -296,10 +302,13 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         args,
       );
     } else {
+      const errorMessage = !parsed.success
+        ? parsed.error.message
+        : 'targetY is required when direction is "to".';
       const patch = this.buildValidationErrorPatch(
         InteractionPageTool.SCROLL,
         signal?.value,
-        parsed.error.message,
+        errorMessage,
       );
       this.updateDisposition(patch);
     }

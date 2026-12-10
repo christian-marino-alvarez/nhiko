@@ -4,6 +4,7 @@ import {
   sessionMemoryRotationReadyResultSchema,
   sessionTurnSchema,
 } from '@nhiko/capability-session-memory/schema';
+import { brainActionProgressResultSchema } from '@nhiko/uca-brain/schema';
 import { LlmIntent, LlmRoutingPolicy } from '@nhiko/uca-llm/constants';
 
 export const prefrontalStatusSchema = z.enum([
@@ -81,7 +82,7 @@ export const conversationSessionSchema = z.object({
 
 export const pendingBrainReactionItemSchema = z.object({
   kind: z.enum(['page_loaded_summary', 'tool_result', 'reasoning_analysis', 'visual_event']),
-  source: z.enum(['page_load', 'visual_event', 'error']).optional(),
+  source: z.enum(['page_load', 'visual_event', 'error', 'action_pending']).optional(),
   content: z.string(),
   pageTitle: z.string().optional(),
   timestamp: z.number(),
@@ -212,6 +213,8 @@ export const prefrontalCreateSessionCommandSchema = z.object({
   timestamp: z.number(),
 });
 
+export const prefrontalActionProgressPayloadSchema = brainActionProgressResultSchema;
+
 export const prefrontalBodySchema = z.object({
   status: prefrontalStatusSchema.optional(),
   listenLanguage: z.string().optional(),
@@ -223,6 +226,7 @@ export const prefrontalBodySchema = z.object({
   isPipClosed: z.boolean().optional(),
   isMuted: z.boolean().optional(),
   isUserSpeaking: z.boolean().optional(),
+  isAmbientNarrationInFlight: z.boolean().optional(),
   interrupted: z.boolean().optional(),
   hasIntroduced: z.boolean().optional(),
   hasInitializedExploreSession: z.boolean().optional(),
@@ -249,12 +253,11 @@ export const prefrontalBodySchema = z.object({
   lastAssistantSpeech: z.string().optional(),
   lastAssistantQuestion: z.string().optional(),
   lastSessionAt: z.number().nullable().optional(),
+  lastActionProgressAt: z.number().nonnegative().optional(),
   lastUserVoiceAt: z.number().optional(),
   lastFinalizedUserText: z.string().optional(),
   lastFinalizedUserAt: z.number().optional(),
   lastAppendedNavigationSignature: z.string().nullable().optional(),
-  pendingNavigationInference: z.boolean().optional(),
-  pendingNavigationSyncReason: z.string().nullable().optional(),
   pendingBrainQueue: z.array(pendingBrainReactionItemSchema).optional(),
   pendingBargeInAppendContent: z.string().nullable().optional(),
   pendingThinkAfterSession: z
@@ -273,12 +276,12 @@ export const prefrontalBodySchema = z.object({
   pendingSpeechStream: z.object({ stream: z.unknown(), token: z.string() }).nullable().optional(),
   pendingBrainTurnPayload: z.unknown().nullable().optional(),
   stagedBrainTurnPayload: z.unknown().nullable().optional(),
-  pendingBrainSetSyncPayload: z.unknown().nullable().optional(),
   sessionRequested: z.boolean().optional(),
   sessionRecreateMode: z.enum(['reset', 'clone']).optional(),
   hearingTurnResetToken: z.number().optional(),
   brainPendingCount: z.number().optional(),
   availableResult: z.unknown().nullable().optional(),
+  lastAvailableSignature: z.string().nullable().default(null).optional(),
   progressResult: z.unknown().nullable().optional(),
   lastError: z.object({ operation: z.string(), message: z.string() }).nullable().optional(),
   ready: z.boolean().optional(),

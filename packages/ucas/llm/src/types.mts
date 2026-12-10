@@ -35,6 +35,7 @@ import type {
   llmIntentResultSchema,
   llmPendingErrorSchema,
   llmPendingIntentSchema,
+  llmPendingPublishedStatusSchema,
   llmPendingResponseSchema,
   llmPendingSessionCreatedSchema,
   llmPendingStreamedSchema,
@@ -107,6 +108,7 @@ export type LlmPendingResponse = z.infer<typeof llmPendingResponseSchema>;
 export type LlmPendingStreamed = z.infer<typeof llmPendingStreamedSchema>;
 export type LlmPendingIntent = z.infer<typeof llmPendingIntentSchema>;
 export type LlmPendingError = z.infer<typeof llmPendingErrorSchema>;
+export type LlmPendingPublishedStatus = z.infer<typeof llmPendingPublishedStatusSchema>;
 
 export interface LlmBody {
   status: LlmStatusValue;
@@ -182,4 +184,6 @@ export interface LlmBody {
   cloudHistory?: LlmInitialMessage[];
   lastFirebaseTurnPrompt?: string;
   pendingSessionCreated?: LlmPendingSessionCreated | null;
+  lastPublishedStatusKey?: string | null;
+  pendingPublishedStatus?: LlmPendingPublishedStatus | null;
 }

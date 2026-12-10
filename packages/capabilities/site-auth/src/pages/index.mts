@@ -1,6 +1,6 @@
 import {
   Capability,
-  onDispositionChanged,
+  onDispositionPresent,
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
@@ -32,6 +32,7 @@ interface SiteAuthRuntime {
   linkInviteCode?: string;
   inFlight?: Promise<void>;
   waitlistInFlight?: Promise<void>;
+  lastEventTimestamp?: number;
 }
 
 const SITE_AUTH_RUNTIME = new WeakMap<SiteAuth, SiteAuthRuntime>();
@@ -43,7 +44,13 @@ export class SiteAuth extends Capability<Body> {
     'Gestionar acceso OAuth con Google y validación de enlace o código de invitación beta contra el Worker de Cloudflare';
 
   static override disposition: Disposition<Body> = {
-    aim: { description: SiteAuth.AIM, body: {} },
+    aim: {
+      description: SiteAuth.AIM,
+      body: {
+        pendingStatus: null,
+        pendingWaitlistResult: null,
+      },
+    },
     reactTo: [SignalType.SIGN_IN, SignalType.SIGN_OUT, SignalType.JOIN_WAITLIST],
     inputs: [
       {
@@ -158,7 +165,7 @@ export class SiteAuth extends Capability<Body> {
       if (status.authorized) {
         rt.linkInviteCode = undefined;
       }
-      this.commitStatus(status);
+      this.commitStatus(rt, status);
     } finally {
       rt.inFlight = undefined;
     }
@@ -171,7 +178,7 @@ export class SiteAuth extends Capability<Body> {
       if (status.authorized) {
         rt.linkInviteCode = undefined;
       }
-      this.commitStatus(status);
+      this.commitStatus(rt, status);
     } finally {
       rt.inFlight = undefined;
     }
@@ -181,7 +188,7 @@ export class SiteAuth extends Capability<Body> {
     try {
       const hasLink = Boolean(rt.linkInviteCode);
       const status = await performBetaSignOutAsync(hasLink);
-      this.commitStatus(status);
+      this.commitStatus(rt, status);
     } finally {
       rt.inFlight = undefined;
     }
@@ -197,42 +204,53 @@ export class SiteAuth extends Capability<Body> {
         request.language ?? 'es',
         request.source ?? 'launch',
       );
-      this.commitWaitlistResult(result);
+      this.commitWaitlistResult(rt, result);
     } finally {
       rt.waitlistInFlight = undefined;
     }
   }
 
-  private commitStatus(status: SiteAuthStatus): void {
-    const nextEventId = (this.body?.statusEventId ?? 0) + 1;
+  private nextUniqueTimestamp(rt: SiteAuthRuntime): number {
+    const now = Date.now();
+    const prev = rt.lastEventTimestamp ?? 0;
+    const next = now > prev ? now : prev + 1;
+    rt.lastEventTimestamp = next;
+    return next;
+  }
+
+  private buildClearedOutputSlotsPatch(): Partial<Body> {
+    return {
+      pendingStatus: null,
+      pendingWaitlistResult: null,
+    };
+  }
+
+  private commitStatus(rt: SiteAuthRuntime, status: SiteAuthStatus): void {
+    const cleared = this.buildClearedOutputSlotsPatch();
+    const timestamp = this.nextUniqueTimestamp(rt);
     this.updateDisposition({
-      lastStatus: status,
-      statusEventId: nextEventId,
+      ...cleared,
+      pendingStatus: { ...status, timestamp },
     });
   }
 
-  private commitWaitlistResult(result: WaitlistResult): void {
-    const nextEventId = (this.body?.waitlistEventId ?? 0) + 1;
+  private commitWaitlistResult(rt: SiteAuthRuntime, result: WaitlistResult): void {
+    const cleared = this.buildClearedOutputSlotsPatch();
+    const timestamp = this.nextUniqueTimestamp(rt);
     this.updateDisposition({
-      lastWaitlistResult: result,
-      waitlistEventId: nextEventId,
+      ...cleared,
+      pendingWaitlistResult: { ...result, timestamp },
     });
   }
 
-  @onDispositionChanged<number>('statusEventId')
-  private onStatusChanged(eventId: number): void {
-    const status = this.body?.lastStatus;
-    if (eventId > 0 && status) {
-      this.pulse(SignalType.STATUS, status);
-    }
+  @onDispositionPresent<SiteAuthStatus>('pendingStatus')
+  private onStatusPresent(status: SiteAuthStatus): void {
+    this.pulse(SignalType.STATUS, status);
   }
 
-  @onDispositionChanged<number>('waitlistEventId')
-  private onWaitlistResultChanged(eventId: number): void {
-    const result = this.body?.lastWaitlistResult;
-    if (eventId > 0 && result) {
-      this.pulse(SignalType.WAITLIST_RESULT, result);
-    }
+  @onDispositionPresent<WaitlistResult>('pendingWaitlistResult')
+  private onWaitlistResultPresent(result: WaitlistResult): void {
+    this.pulse(SignalType.WAITLIST_RESULT, result);
   }
 }
 

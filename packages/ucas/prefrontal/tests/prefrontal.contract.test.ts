@@ -1,15 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  Capability,
+  onDispositionPresent,
+  type Disposition,
+} from '@christian-marino-alvarez/uca-core';
+import {
   BRAIN_EVALUATE_TURN_PURPOSE,
   BRAIN_PAGE_LOAD_SUMMARY_PURPOSE,
+  BRAIN_VISUAL_EVENT_PURPOSE,
   SignalType as BrainSignalType,
 } from '@nhiko/uca-brain/constants';
 import { SignalType as LlmSignalType } from '@nhiko/uca-llm/constants';
 import { SignalType as SessionMemorySignalType } from '@nhiko/capability-session-memory/constants';
 import {
+  ACTION_PROGRESS_COOLDOWN_MS,
+  ACTION_PROGRESS_DIRECTIVE,
   PIP_OPEN_GREETING_DIRECTIVE,
   PREFRONTAL_EXPLORE_RULES,
+  PREFRONTAL_REACTION_DIRECTIVES,
   SignalType as PrefrontalSignalType,
 } from '../src/constants.mjs';
 import { SignalType as AssistantSignalType } from '../../assistant/src/constants.mjs';
@@ -634,7 +643,7 @@ test('handleLlmIntent updates activeTaskAim, emits aim-updated before brain-turn
   assert.equal(emittedAimValue?.aim?.description, 'Abrir la ficha del primer anuncio visible');
   assert.equal(emittedAimValue?.aim?.context, 'Idealista Madrid');
   assert.equal(emittedTurnValue?.aim?.description, 'Abrir la ficha del primer anuncio visible');
-  assert.equal(emittedTurnValue?.limits?.maxAttempts, 6);
+  assert.equal(emittedTurnValue?.limits?.maxAttempts, 10);
 
   emitBusSignal(bus, LlmSignalType.INTENT, {
     speech: 'Perfecto, lo dejamos.',
@@ -1696,4 +1705,936 @@ test('OffscreenAssistantUca + OffscreenHearingUca resume SpeechRecognition uncon
       g.window = previousWindow;
     }
   }
+});
+
+test('handleLlmIntent drops stale pendingBrainQueue only when brain=true wakes Brain, and preserves queue on brain=false', () => {
+  const { uca, getBody } = createTestPrefrontal({
+    isExploring: true,
+    isPipClosed: false,
+    isMuted: false,
+    status: 'thinking',
+    stagedBrainTurnPayload: {
+      turnId: 'staged_fresh',
+      language: 'es',
+      userMessage: 'Busca pisos en Málaga centro',
+      timestamp: 100,
+    },
+  });
+
+  (uca as unknown as { handleBrainFailed: (sig: { value: unknown }) => void }).handleBrainFailed({
+    value: {
+      purpose: BRAIN_EVALUATE_TURN_PURPOSE,
+      operation: 'visual-validation',
+      message: 'Stale error from prior turn',
+      timestamp: 110,
+    },
+  });
+  assert.equal(getBody().pendingBrainQueue?.length, 1);
+
+  (uca as unknown as { handleLlmIntent: (sig: { value: unknown }) => void }).handleLlmIntent({
+    value: {
+      brain: true,
+      speech: 'Claro, busco pisos en Málaga centro.',
+      brainAim: 'Buscar pisos en Málaga centro',
+    },
+  });
+  assert.equal(getBody().pendingBrainQueue?.length, 0);
+  assert.ok(getBody().pendingBrainTurnPayload);
+
+  (uca as unknown as { handleSpeechFinished: (sig: { value: unknown }) => void }).handleSpeechFinished({
+    value: { text: 'Claro, busco pisos en Málaga centro.', timestamp: 120 },
+  });
+  assert.equal(getBody().pendingThinkPromptPayload, null);
+
+  const { uca: chatUca, getBody: getChatBody } = createTestPrefrontal({
+    isExploring: true,
+    isPipClosed: false,
+    isMuted: false,
+    status: 'thinking',
+    pendingBrainQueue: [
+      {
+        kind: 'page_loaded_summary',
+        content: '[PAGE_LOADED_SUMMARY]\nFacts: Idealista listo.',
+        timestamp: 200,
+      },
+    ],
+    stagedBrainTurnPayload: {
+      turnId: 'staged_chat',
+      language: 'es',
+      userMessage: 'Gracias',
+      timestamp: 205,
+    },
+  });
+
+  (chatUca as unknown as { handleLlmIntent: (sig: { value: unknown }) => void }).handleLlmIntent({
+    value: {
+      brain: false,
+      speech: 'De nada, dime qué necesitas.',
+    },
+  });
+  assert.equal(getChatBody().pendingBrainQueue?.length, 1);
+  assert.equal(getChatBody().pendingBrainTurnPayload, null);
+});
+
+test('PREFRONTAL_EXPLORE_RULES.style and PREFRONTAL_REACTION_DIRECTIVES allow rich jargon-free property exposition without clipping page/visual reactions', () => {
+  assert.ok(PREFRONTAL_EXPLORE_RULES.style.includes('1 to 2 natural spoken sentences'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.style.includes('3 to 5 natural, breathable spoken sentences'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.style.includes('plain everyday user language'));
+
+  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.page_load.includes('2 to 4 warm, clear spoken sentences'));
+  assert.equal(PREFRONTAL_REACTION_DIRECTIVES.page_load.includes('1 to 2'), false);
+
+  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('2 to 4 warm, clear spoken sentences'));
+  assert.equal(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('1 to 2'), false);
+
+  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.tool.includes('1 to 2 crisp spoken sentences'));
+  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.error.includes('ONE short spoken sentence'));
+
+  assert.ok(PREFRONTAL_EXPLORE_RULES.persona.includes('fulfills their requirements'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.continuity.includes('requirementsSaved'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.continuity.includes('one or two high-impact clarifying questions'));
+  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.page_load.includes('requirementsSaved'));
+  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.page_load.includes('exploring a missing requirement'));
+  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('requirementsSaved'));
+  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('highlighting what fits and what clashes'));
+});
+
+test('OffscreenPrefrontalUca emits abstract action-waiting anti-silence speech only when idle listening, and handles action-pending non-blockingly via Assistant', async () => {
+  const { uca: p, getBody } = createTestPrefrontal({
+    isExploring: true,
+    isPipClosed: false,
+    isMuted: false,
+    listenLanguage: 'es',
+    status: 'listening',
+    isUserSpeaking: false,
+    interrupted: false,
+    activeTaskAim: {
+      description: 'Abrir el primer piso del listado',
+      updatedAt: Date.now(),
+    },
+  });
+
+  const handleActionWaiting = (
+    p as unknown as { handleActionWaiting: (s: { value: unknown }) => void }
+  ).handleActionWaiting.bind(p);
+  const handleActionPending = (
+    p as unknown as { handleActionPending: (s: { value: unknown }) => void }
+  ).handleActionPending.bind(p);
+
+  // 1) action-waiting while listening -> generates abstract [WAITING_ACTION_CONTEXT] prompt and preserves activeTaskAim
+  handleActionWaiting({
+    value: {
+      turnId: 't_wait',
+      actionHash: 'ah_wait_1',
+      aim: 'Abrir el primer piso del listado',
+      windowIndex: 2,
+      tabId: 12,
+      timestamp: Date.now(),
+    },
+  });
+  const firstPrompt = getBody().pendingThinkPromptPayload?.prompt ?? '';
+  assert.ok(firstPrompt.includes('[WAITING_ACTION_CONTEXT]'));
+  assert.ok(firstPrompt.includes('Abrir el primer piso del listado'));
+  assert.equal(getBody().status, 'thinking');
+  assert.equal(getBody().pendingThinkPromptPayload?.expectIntent, false);
+  assert.equal(getBody().activeTaskAim?.description, 'Abrir el primer piso del listado');
+
+  // 2) action-waiting while speaking/thinking -> suppressed cleanly without overriding active speech
+  handleActionWaiting({
+    value: {
+      turnId: 't_wait_2',
+      actionHash: 'ah_wait_2',
+      aim: 'Otra acción',
+      windowIndex: 2,
+      timestamp: Date.now(),
+    },
+  });
+  assert.equal(getBody().pendingThinkPromptPayload?.prompt, firstPrompt);
+
+  // 3) Return to listening, emit action-pending -> emits [PENDING_ACTION_CONTEXT] prompt and frees activeTaskAim
+  p.updateDisposition({ status: 'listening', isUserSpeaking: false, interrupted: false });
+  handleActionPending({
+    value: {
+      turnId: 't_wait',
+      actionHash: 'ah_wait_1',
+      aim: 'Abrir el primer piso del listado',
+      tabId: 12,
+      reason: 'window_elapsed',
+      timestamp: Date.now(),
+    },
+  });
+  const pendingPrompt = getBody().pendingThinkPromptPayload?.prompt ?? '';
+  assert.ok(pendingPrompt.includes('[PENDING_ACTION_CONTEXT]'));
+  assert.ok(pendingPrompt.includes('Abrir el primer piso del listado'));
+  assert.equal(getBody().activeTaskAim, null);
+  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.action_pending.includes('[PENDING_ACTION_CONTEXT]'));
+
+  // 4) Assistant routes brain.action-waiting and brain.action-pending -> Prefrontal
+  const assistant = new OffscreenAssistantUca();
+  const bus = new EventTarget();
+  const forwardedWaiting: unknown[] = [];
+  const forwardedPending: unknown[] = [];
+  listenBusSignal(bus, PrefrontalSignalType.ACTION_WAITING, (v) =>
+    forwardedWaiting.push(v),
+  );
+  listenBusSignal(bus, PrefrontalSignalType.ACTION_PENDING, (v) =>
+    forwardedPending.push(v),
+  );
+  assistant.innervate(bus);
+  emitBusSignal(
+    bus,
+    AssistantSignalType.PREPARE,
+    { language: 'es', isExploring: true },
+    'test',
+  );
+  emitBusSignal(
+    bus,
+    BrainSignalType.ACTION_WAITING,
+    {
+      turnId: 't_a_1',
+      actionHash: 'ah_a_1',
+      aim: 'Buscar pisos en Retiro',
+      windowIndex: 2,
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+  emitBusSignal(
+    bus,
+    BrainSignalType.ACTION_PENDING,
+    {
+      turnId: 't_a_1',
+      actionHash: 'ah_a_1',
+      aim: 'Buscar pisos en Retiro',
+      reason: 'window_elapsed',
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+  assert.equal(forwardedWaiting.length, 1);
+  assert.equal(forwardedPending.length, 1);
+  assistant.denervate();
+});
+
+test('OffscreenPrefrontalUca narrates prefrontal.action-progress only when idle listening and outside ACTION_PROGRESS_COOLDOWN_MS', async () => {
+  const { uca: p, getBody } = createTestPrefrontal({
+    isExploring: true,
+    isPipClosed: false,
+    isMuted: false,
+    listenLanguage: 'es',
+    status: 'listening',
+    isUserSpeaking: false,
+    interrupted: false,
+    lastActionProgressAt: 0,
+    activeTaskAim: {
+      description: 'Aplicar filtro de dos habitaciones y leer resultados',
+      updatedAt: Date.now(),
+    },
+  });
+
+  const handleActionProgress = (
+    p as unknown as { handleActionProgress: (s: { value: unknown }) => void }
+  ).handleActionProgress.bind(p);
+
+  // 1) Idle listening outside cooldown -> emits [ACTION_PROGRESS_CONTEXT] prompt with expectIntent: false and preserves activeTaskAim
+  const ts1 = Date.now();
+  handleActionProgress({
+    value: {
+      turnId: 't_prog_1',
+      rootActionHash: 'ah_prog_root',
+      actionHash: 'ah_prog_root:try_1',
+      aim: 'Aplicar filtro de dos habitaciones y leer resultados',
+      stepAim: 'Abrir desplegable de habitaciones',
+      observedSummary: 'Se abrió el menú de filtros con opciones de 1, 2 y 3 habitaciones.',
+      nextStepAim: 'Seleccionar 2 habitaciones',
+      attempt: 1,
+      maxAttempts: 6,
+      timestamp: ts1,
+    },
+  });
+
+  const firstPrompt = getBody().pendingThinkPromptPayload?.prompt ?? '';
+  assert.ok(firstPrompt.includes('[ACTION_PROGRESS_CONTEXT]'));
+  assert.ok(firstPrompt.includes('Goal: Aplicar filtro de dos habitaciones y leer resultados'));
+  assert.ok(firstPrompt.includes('Step: Abrir desplegable de habitaciones'));
+  assert.ok(
+    firstPrompt.includes(
+      'Observed: Se abrió el menú de filtros con opciones de 1, 2 y 3 habitaciones.',
+    ),
+  );
+  assert.ok(firstPrompt.includes('NextStep: Seleccionar 2 habitaciones'));
+  assert.ok(firstPrompt.includes('Attempt: 1/6'));
+  assert.ok(firstPrompt.includes(ACTION_PROGRESS_DIRECTIVE));
+  assert.equal(getBody().status, 'thinking');
+  assert.equal(getBody().activeExpectIntent, false);
+  assert.equal(getBody().pendingThinkPromptPayload?.expectIntent, false);
+  assert.equal(getBody().pendingThinkPromptPayload?.timestamp, ts1);
+  assert.equal(
+    getBody().activeTaskAim?.description,
+    'Aplicar filtro de dos habitaciones y leer resultados',
+  );
+  assert.ok((getBody().lastActionProgressAt ?? 0) > 0);
+  const recordedAt = getBody().lastActionProgressAt ?? 0;
+
+  // 2) Silently drops when thinking or speaking
+  handleActionProgress({
+    value: {
+      turnId: 't_prog_2',
+      rootActionHash: 'ah_prog_root',
+      actionHash: 'ah_prog_root:try_2',
+      aim: 'Aplicar filtro de dos habitaciones y leer resultados',
+      observedSummary: 'Ignorado mientras piensa',
+      attempt: 2,
+      maxAttempts: 6,
+      timestamp: Date.now(),
+    },
+  });
+  assert.equal(getBody().pendingThinkPromptPayload?.prompt, firstPrompt);
+  assert.equal((getBody().pendingBrainQueue ?? []).length, 0);
+
+  p.updateDisposition({ status: 'speaking', isUserSpeaking: false, interrupted: false });
+  handleActionProgress({
+    value: {
+      turnId: 't_prog_3',
+      rootActionHash: 'ah_prog_root',
+      actionHash: 'ah_prog_root:try_2',
+      aim: 'Aplicar filtro de dos habitaciones y leer resultados',
+      observedSummary: 'Ignorado mientras habla',
+      attempt: 2,
+      maxAttempts: 6,
+      timestamp: Date.now(),
+    },
+  });
+  assert.equal(getBody().pendingThinkPromptPayload?.prompt, firstPrompt);
+  assert.equal((getBody().pendingBrainQueue ?? []).length, 0);
+
+  // 3) Silently drops when user is speaking even outside cooldown
+  p.updateDisposition({
+    status: 'listening',
+    isUserSpeaking: true,
+    interrupted: false,
+    lastActionProgressAt: Date.now() - ACTION_PROGRESS_COOLDOWN_MS - 1000,
+  });
+  handleActionProgress({
+    value: {
+      turnId: 't_prog_4',
+      rootActionHash: 'ah_prog_root',
+      actionHash: 'ah_prog_root:try_2',
+      aim: 'Aplicar filtro de dos habitaciones y leer resultados',
+      observedSummary: 'Ignorado mientras habla el usuario',
+      attempt: 2,
+      maxAttempts: 6,
+      timestamp: Date.now(),
+    },
+  });
+  assert.equal(getBody().pendingThinkPromptPayload?.prompt, firstPrompt);
+  assert.equal((getBody().pendingBrainQueue ?? []).length, 0);
+
+  // 4) Silently drops when idle listening within ACTION_PROGRESS_COOLDOWN_MS
+  p.updateDisposition({
+    status: 'listening',
+    isUserSpeaking: false,
+    interrupted: false,
+    lastActionProgressAt: recordedAt,
+  });
+  handleActionProgress({
+    value: {
+      turnId: 't_prog_5',
+      rootActionHash: 'ah_prog_root',
+      actionHash: 'ah_prog_root:try_2',
+      aim: 'Aplicar filtro de dos habitaciones y leer resultados',
+      observedSummary: 'Ignorado dentro de cooldown',
+      attempt: 2,
+      maxAttempts: 6,
+      timestamp: Date.now(),
+    },
+  });
+  assert.equal(getBody().pendingThinkPromptPayload?.prompt, firstPrompt);
+  assert.equal((getBody().pendingBrainQueue ?? []).length, 0);
+
+  // 5) Emits again once cooldown has elapsed (also verifying optional stepAim / nextStepAim omission)
+  p.updateDisposition({
+    status: 'listening',
+    isUserSpeaking: false,
+    interrupted: false,
+    lastActionProgressAt: Date.now() - ACTION_PROGRESS_COOLDOWN_MS - 50,
+  });
+  const ts2 = Date.now();
+  handleActionProgress({
+    value: {
+      turnId: 't_prog_6',
+      rootActionHash: 'ah_prog_root',
+      actionHash: 'ah_prog_root:try_3',
+      aim: 'Aplicar filtro de dos habitaciones y leer resultados',
+      observedSummary: 'Listado actualizado con 14 pisos.',
+      attempt: 3,
+      maxAttempts: 6,
+      timestamp: ts2,
+    },
+  });
+  const secondPrompt = getBody().pendingThinkPromptPayload?.prompt ?? '';
+  assert.ok(secondPrompt.includes('Observed: Listado actualizado con 14 pisos.'));
+  assert.ok(secondPrompt.includes('Attempt: 3/6'));
+  assert.ok(!secondPrompt.includes('Step:'));
+  assert.ok(!secondPrompt.includes('NextStep:'));
+  assert.equal(getBody().pendingThinkPromptPayload?.expectIntent, false);
+  assert.equal(
+    getBody().activeTaskAim?.description,
+    'Aplicar filtro de dos habitaciones y leer resultados',
+  );
+});
+
+test('OffscreenAssistantUca synchronous prefrontal burst (aim-updated + brain-turn + pip-mode) emits pip.compact-prompt, preserves taskAim, recalls Hippocampus, and emits brain.turn', () => {
+  const g = globalThis as unknown as { chrome?: unknown };
+  const hadChrome = 'chrome' in g;
+  const previousChrome = g.chrome;
+  if (!hadChrome || !g.chrome) {
+    g.chrome = {
+      storage: {
+        local: {
+          get: async () => ({}),
+          set: async () => {},
+          onChanged: { addListener: () => {}, removeListener: () => {} },
+        },
+        session: {
+          get: async () => ({}),
+          set: async () => {},
+          onChanged: { addListener: () => {}, removeListener: () => {} },
+        },
+        onChanged: { addListener: () => {}, removeListener: () => {} },
+      },
+      runtime: {
+        sendMessage: async () => undefined,
+        onMessage: { addListener: () => {}, removeListener: () => {} },
+      },
+      tabs: { query: async () => [] },
+    };
+  }
+
+  try {
+    const bus = new EventTarget();
+    const assistant = new OffscreenAssistantUca();
+    const commSets: Array<{ event?: string; value?: unknown }> = [];
+    const recallPayloads: Array<{ requestId?: string; query?: string }> = [];
+    const brainTurnPayloads: Array<Record<string, unknown>> = [];
+    let brainMemorySyncedCount = 0;
+
+    // Intercept hippocampus.recall before innervated OffscreenHippocampusUca runs in Node (no Worker/IndexedDB)
+    bus.addEventListener(HippocampusSignalType.RECALL, (event) => {
+      const detail = (event as CustomEvent<{ value?: { requestId?: string; query?: string } }>).detail;
+      if (detail?.value) {
+        recallPayloads.push(detail.value);
+      }
+      event.stopImmediatePropagation();
+    });
+
+    listenBusSignal<{ event?: string; value?: unknown }>(bus, 'communication.set', (value) => {
+      commSets.push(value);
+    });
+    listenBusSignal<Record<string, unknown>>(bus, BrainSignalType.TURN, (value) => {
+      brainTurnPayloads.push(value);
+    });
+    listenBusSignal(bus, BrainSignalType.MEMORY_SYNCED, () => {
+      brainMemorySyncedCount += 1;
+    });
+
+    type BurstBody = {
+      burst?: {
+        aim: unknown;
+        turn: unknown;
+        pipMode: unknown;
+      };
+    };
+
+    class PrefrontalBurstStub extends Capability<BurstBody> {
+      static readonly __ID__ = 'prefrontal-burst-stub';
+      static readonly AIM = 'Emit synchronous Prefrontal burst in single dispatchQueue cycle';
+      static override disposition: Disposition<BurstBody> = {
+        aim: { description: PrefrontalBurstStub.AIM, body: {} },
+        reactTo: [],
+        inputs: [],
+        outputs: [
+          { signal: PrefrontalSignalType.AIM_UPDATED, type: 'aim', description: 'aim' },
+          { signal: PrefrontalSignalType.BRAIN_TURN, type: 'turn', description: 'turn' },
+          { signal: PrefrontalSignalType.PIP_MODE, type: 'pip', description: 'pip' },
+        ],
+      };
+
+      public fireBurst(burst: NonNullable<BurstBody['burst']>): void {
+        this.updateDisposition({ burst });
+      }
+
+      @onDispositionPresent<NonNullable<BurstBody['burst']>>('burst')
+      private onBurstAim(burst: NonNullable<BurstBody['burst']>): void {
+        this.pulse(PrefrontalSignalType.AIM_UPDATED, burst.aim);
+      }
+
+      @onDispositionPresent<NonNullable<BurstBody['burst']>>('burst')
+      private onBurstTurn(burst: NonNullable<BurstBody['burst']>): void {
+        this.pulse(PrefrontalSignalType.BRAIN_TURN, burst.turn);
+      }
+
+      @onDispositionPresent<NonNullable<BurstBody['burst']>>('burst')
+      private onBurstPip(burst: NonNullable<BurstBody['burst']>): void {
+        this.pulse(PrefrontalSignalType.PIP_MODE, burst.pipMode);
+      }
+    }
+
+    const burstStub = new PrefrontalBurstStub('offscreen-assistant:offscreen-prefrontal');
+    assistant.innervate(bus);
+    burstStub.innervate(bus);
+
+    emitBusSignal(
+      bus,
+      'communication.changed',
+      {
+        event: 'assistant.pip-opened',
+        key: 'signal::assistant.pip-opened',
+        value: { language: 'es', timestamp: 1 },
+        timestamp: 1,
+      },
+      'offscreen-assistant:communication',
+    );
+    emitBusSignal(
+      bus,
+      HippocampusSignalType.READY,
+      { embeddingsReady: true },
+      'offscreen-assistant:offscreen-hippocampus',
+    );
+
+    const expectedAim = {
+      description: 'Ampliar ventana y buscar pisos en Madrid',
+      updatedAt: 100,
+    };
+    const expectedLimits = { maxAttempts: 10, ttlMs: 60_000 };
+
+    burstStub.fireBurst({
+      aim: { aim: { ...expectedAim, limits: expectedLimits }, timestamp: 100 },
+      turn: {
+        turnId: 'turn_burst_pip_1',
+        language: 'es',
+        userMessage: 'Hazlo más grande y busca pisos en Madrid',
+        aim: expectedAim,
+        limits: expectedLimits,
+        timestamp: 101,
+      },
+      pipMode: { mode: 'expand', timestamp: 102 },
+    });
+
+    const compactPrompts = commSets.filter((item) => item.event === 'pip.compact-prompt');
+    assert.equal(compactPrompts.length, 1);
+    assert.deepEqual(compactPrompts[0]?.value, {
+      mode: 'expand',
+      reason: 'voice',
+      timestamp: 102,
+    });
+    assert.equal(recallPayloads.length, 1);
+    assert.equal(recallPayloads[0]?.requestId, 'turn_burst_pip_1');
+    assert.equal(brainTurnPayloads.length, 0);
+
+    emitBusSignal(
+      bus,
+      HippocampusSignalType.RECALLED,
+      {
+        purpose: 'turn',
+        requestId: 'turn_burst_pip_1',
+        tier1: [],
+        tier2: [{ id: 'mem_1', text: 'Preferencia por pisos luminosos', score: 0.9 }],
+        tier3: [],
+        tier2Formatted: 'Preferencia por pisos luminosos',
+        tier3Formatted: '',
+        query: 'Hazlo más grande y busca pisos en Madrid',
+        timestamp: 103,
+      },
+      'offscreen-assistant:offscreen-hippocampus',
+    );
+
+    assert.equal(brainTurnPayloads.length, 1);
+    assert.equal(brainTurnPayloads[0]?.turnId, 'turn_burst_pip_1');
+    assert.equal(brainMemorySyncedCount, 0);
+
+    const body = (
+      assistant as unknown as {
+        body?: {
+          taskAim?: { description?: string } | null;
+          taskLimits?: { maxAttempts?: number; ttlMs?: number } | null;
+        };
+      }
+    ).body;
+    assert.equal(body?.taskAim?.description, expectedAim.description);
+    assert.equal(body?.taskLimits?.maxAttempts, 10);
+
+    burstStub.denervate();
+    assistant.denervate();
+  } finally {
+    if (!hadChrome) {
+      delete g.chrome;
+    } else {
+      g.chrome = previousChrome;
+    }
+  }
+});
+
+test('handleUserSpeechStart aborts in-flight action-waiting/action-progress narration and handleLlmStreamed drops racing ambient streams while user is speaking', () => {
+  const bus = new EventTarget();
+  const uca = new OffscreenPrefrontalUca();
+  const llmCancelCalls: Array<Record<string, unknown>> = [];
+  let speechStreamCount = 0;
+
+  listenBusSignal<Record<string, unknown>>(bus, LlmSignalType.CANCEL, (value) => {
+    llmCancelCalls.push(value);
+  });
+  listenBusSignal(bus, PrefrontalSignalType.SPEECH_STREAM, () => {
+    speechStreamCount += 1;
+  });
+
+  uca.innervate(bus);
+
+  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+    isExploring: true,
+    isPipClosed: false,
+    isMuted: false,
+    listenLanguage: 'es',
+    status: 'listening',
+    isUserSpeaking: false,
+    interrupted: false,
+    lastActionProgressAt: 0,
+  });
+
+  emitBusSignal(
+    bus,
+    PrefrontalSignalType.ACTION_WAITING,
+    {
+      turnId: 't_amb_wait',
+      actionHash: 'ah_amb_wait',
+      aim: 'Buscar pisos en Retiro',
+      windowIndex: 2,
+      timestamp: 100,
+    },
+    'offscreen-assistant',
+  );
+  let body = (uca as unknown as { body?: PrefrontalBody }).body;
+  assert.equal(body?.isAmbientNarrationInFlight, true);
+  assert.equal(body?.status, 'thinking');
+
+  emitBusSignal(bus, PrefrontalSignalType.USER_SPEECH_START, { timestamp: 110 }, 'offscreen-assistant');
+  body = (uca as unknown as { body?: PrefrontalBody }).body;
+  assert.equal(body?.isUserSpeaking, true);
+  assert.equal(body?.isAmbientNarrationInFlight, false);
+  assert.equal(body?.status, 'listening');
+  assert.equal(llmCancelCalls.length, 1);
+  assert.equal(llmCancelCalls[0]?.reason, 'user-speech-started');
+
+  emitBusSignal(
+    bus,
+    PrefrontalSignalType.USER_SPEECH_END,
+    { timestamp: 120 },
+    'offscreen-assistant',
+  );
+  emitBusSignal(
+    bus,
+    PrefrontalSignalType.ACTION_PROGRESS,
+    {
+      turnId: 't_amb_prog',
+      rootActionHash: 'ah_amb_prog',
+      actionHash: 'ah_amb_prog:try_1',
+      aim: 'Filtrar por 2 habitaciones',
+      observedSummary: 'Se abrió el filtro de habitaciones.',
+      attempt: 1,
+      maxAttempts: 6,
+      timestamp: 5000,
+    },
+    'offscreen-assistant',
+  );
+  body = (uca as unknown as { body?: PrefrontalBody }).body;
+  assert.equal(body?.isAmbientNarrationInFlight, true);
+  assert.equal(body?.status, 'thinking');
+
+  emitBusSignal(bus, PrefrontalSignalType.USER_SPEECH_START, { timestamp: 5010 }, 'offscreen-assistant');
+  assert.equal(llmCancelCalls.length, 2);
+  assert.equal(llmCancelCalls[1]?.reason, 'user-speech-started');
+
+  // Simulate a racing ambient stream arriving while user is still marked speaking & ambient in-flight
+  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+    isUserSpeaking: true,
+    isAmbientNarrationInFlight: true,
+    status: 'thinking',
+  });
+  emitBusSignal(bus, LlmSignalType.STREAMED, {
+    stream: new ReadableStream<string>({
+      start(c) {
+        c.enqueue('Estoy mirando el filtro.');
+        c.close();
+      },
+    }),
+  });
+  body = (uca as unknown as { body?: PrefrontalBody }).body;
+  assert.equal(speechStreamCount, 0);
+  assert.equal(body?.pendingSpeechStream, null);
+  assert.equal(body?.status, 'listening');
+  assert.equal(body?.isAmbientNarrationInFlight, false);
+
+  uca.denervate();
+});
+
+test('brain.completed with goalStatus=blocked and brain.failed clear matching activeTaskAim without wiping newer aims', () => {
+  // 1) goalStatus: 'blocked' clears matching activeTaskAim
+  const { uca: blockedUca, getBody: getBlockedBody } = createTestPrefrontal({
+    status: 'listening',
+    isExploring: true,
+    brainPendingCount: 1,
+    activeTaskAim: { description: 'Aplicar filtro de terraza', updatedAt: 100 },
+  });
+  (
+    blockedUca as unknown as { handleBrainCompleted: (sig: { value: unknown }) => void }
+  ).handleBrainCompleted({
+    value: {
+      purpose: BRAIN_VISUAL_EVENT_PURPOSE,
+      tool: 'interaction-page',
+      args: {},
+      result: {
+        origin: 'assisted',
+        goal: 'Aplicar filtro de terraza',
+        goalStatus: 'blocked',
+        url: 'https://listings.example/madrid',
+      },
+      summary: 'No existe filtro de terraza en esta página.',
+      isReadAnalysis: true,
+      timestamp: 200,
+    },
+  });
+  assert.equal(getBlockedBody().activeTaskAim, null);
+  assert.equal(getBlockedBody().brainPendingCount, 0);
+
+  // 2) Mismatched older result.goal does NOT wipe a newer activeTaskAim
+  const { uca: mismatchUca, getBody: getMismatchBody } = createTestPrefrontal({
+    status: 'listening',
+    isExploring: true,
+    brainPendingCount: 2,
+    activeTaskAim: { description: 'Ordenar por precio más bajo', updatedAt: 300 },
+  });
+  (
+    mismatchUca as unknown as { handleBrainCompleted: (sig: { value: unknown }) => void }
+  ).handleBrainCompleted({
+    value: {
+      purpose: BRAIN_VISUAL_EVENT_PURPOSE,
+      tool: 'interaction-page',
+      args: {},
+      result: {
+        origin: 'assisted',
+        goal: 'Aplicar filtro de terraza',
+        goalStatus: 'achieved',
+        url: 'https://listings.example/madrid',
+      },
+      summary: 'Resultado antiguo resuelto.',
+      isReadAnalysis: true,
+      timestamp: 350,
+    },
+  });
+  assert.equal(getMismatchBody().activeTaskAim?.description, 'Ordenar por precio más bajo');
+
+  // 3) brain.failed clears matching activeTaskAim (and empty failed.aim), while preserving mismatched newer aim
+  const { uca: failedMatchUca, getBody: getFailedMatchBody } = createTestPrefrontal({
+    status: 'listening',
+    isExploring: true,
+    brainPendingCount: 1,
+    activeTaskAim: { description: 'Abrir primer anuncio', updatedAt: 400 },
+  });
+  (failedMatchUca as unknown as { handleBrainFailed: (sig: { value: unknown }) => void }).handleBrainFailed({
+    value: {
+      purpose: BRAIN_EVALUATE_TURN_PURPOSE,
+      operation: 'visual-validation',
+      message: 'No se pudo validar el clic.',
+      aim: 'Abrir primer anuncio',
+      timestamp: 410,
+    },
+  });
+  assert.equal(getFailedMatchBody().activeTaskAim, null);
+  assert.equal(getFailedMatchBody().brainPendingCount, 0);
+
+  const { uca: failedMismatchUca, getBody: getFailedMismatchBody } = createTestPrefrontal({
+    status: 'listening',
+    isExploring: true,
+    brainPendingCount: 1,
+    activeTaskAim: { description: 'Nuevo objetivo vigente', updatedAt: 500 },
+  });
+  (
+    failedMismatchUca as unknown as { handleBrainFailed: (sig: { value: unknown }) => void }
+  ).handleBrainFailed({
+    value: {
+      purpose: BRAIN_EVALUATE_TURN_PURPOSE,
+      operation: 'visual-validation',
+      message: 'Fallo de objetivo anterior.',
+      aim: 'Objetivo antiguo expirado',
+      timestamp: 510,
+    },
+  });
+  assert.equal(getFailedMismatchBody().activeTaskAim?.description, 'Nuevo objetivo vigente');
+});
+
+test('assisted BRAIN_VISUAL_EVENT_PURPOSE decrements brainPendingCount and keeps hasNavigated=false when result.url is empty', () => {
+  const { uca, getBody } = createTestPrefrontal({
+    status: 'listening',
+    isExploring: true,
+    hasNavigated: false,
+    brainPendingCount: 1,
+    activeTaskAim: { description: 'Guardar preferencia de tres habitaciones', updatedAt: 100 },
+  });
+  (uca as unknown as { handleBrainCompleted: (sig: { value: unknown }) => void }).handleBrainCompleted({
+    value: {
+      purpose: BRAIN_VISUAL_EVENT_PURPOSE,
+      tool: 'save_user_data',
+      args: {},
+      result: {
+        origin: 'assisted',
+        goal: 'Guardar preferencia de tres habitaciones',
+        goalStatus: 'achieved',
+        url: '',
+      },
+      summary: 'Preferencia de tres habitaciones guardada.',
+      isReadAnalysis: true,
+      timestamp: 200,
+    },
+  });
+  assert.equal(getBody().brainPendingCount, 0);
+  assert.equal(getBody().hasNavigated, false);
+  assert.equal(getBody().activeTaskAim, null);
+  assert.equal(getBody().status, 'thinking');
+
+  // Passive user visual event still leaves brainPendingCount untouched and sets hasNavigated when http(s) url is present
+  const { uca: passiveUca, getBody: getPassiveBody } = createTestPrefrontal({
+    status: 'listening',
+    isExploring: true,
+    hasNavigated: false,
+    brainPendingCount: 1,
+  });
+  (
+    passiveUca as unknown as { handleBrainCompleted: (sig: { value: unknown }) => void }
+  ).handleBrainCompleted({
+    value: {
+      purpose: BRAIN_VISUAL_EVENT_PURPOSE,
+      tool: 'interaction-page',
+      args: {},
+      result: {
+        origin: 'user',
+        title: 'Idealista Chamberí',
+        url: 'https://listings.example/chamberi',
+      },
+      summary: 'Listado visible en Chamberí.',
+      isReadAnalysis: true,
+      timestamp: 300,
+    },
+  });
+  assert.equal(getPassiveBody().brainPendingCount, 1);
+  assert.equal(getPassiveBody().hasNavigated, true);
+  assert.equal(getPassiveBody().activePageTitle, 'Idealista Chamberí');
+});
+
+test('handleLlmStatus deduplicates identical prefrontal.available signatures across turns and resets on explicit check-suitability', () => {
+  const bus = new EventTarget();
+  const uca = new OffscreenPrefrontalUca();
+  const availablePayloads: Array<{
+    status?: string;
+    available?: boolean;
+    isLocalFeasible?: boolean;
+  }> = [];
+
+  listenBusSignal<{ status?: string; available?: boolean; isLocalFeasible?: boolean }>(
+    bus,
+    PrefrontalSignalType.AVAILABLE,
+    (val) => {
+      availablePayloads.push(val);
+    },
+  );
+
+  uca.innervate(bus);
+  const startupCount = availablePayloads.length;
+  assert.ok(startupCount >= 1);
+
+  // First 'ready' status emits once and records lastAvailableSignature
+  emitBusSignal(bus, LlmSignalType.STATUS, {
+    status: 'ready',
+    suitability: { isLocalFeasible: true },
+  });
+  assert.equal(availablePayloads.length, startupCount + 1);
+  assert.equal(availablePayloads[availablePayloads.length - 1]?.status, 'ready');
+  const bodyAfterFirstReady = (uca as unknown as { body?: PrefrontalBody }).body;
+  assert.equal(bodyAfterFirstReady?.lastAvailableSignature, 'ready|true|true');
+
+  // Intervening turn handler calling buildClearedPendingSlotsPatch preserves lastAvailableSignature
+  emitBusSignal(
+    bus,
+    PrefrontalSignalType.APPEND,
+    { content: 'Contexto de turno', role: 'user' },
+    'offscreen-assistant',
+  );
+  assert.equal(
+    (uca as unknown as { body?: PrefrontalBody }).body?.lastAvailableSignature,
+    'ready|true|true',
+  );
+
+  // Repeated identical llm.status('ready', isLocalFeasible: true) is suppressed
+  emitBusSignal(bus, LlmSignalType.STATUS, {
+    status: 'ready',
+    suitability: { isLocalFeasible: true },
+  });
+  assert.equal(availablePayloads.length, startupCount + 1);
+
+  // Changed isLocalFeasible signature emits
+  emitBusSignal(bus, LlmSignalType.STATUS, {
+    status: 'ready',
+    suitability: { isLocalFeasible: false },
+  });
+  assert.equal(availablePayloads.length, startupCount + 2);
+  assert.equal(
+    (uca as unknown as { body?: PrefrontalBody }).body?.lastAvailableSignature,
+    'ready|true|false',
+  );
+
+  // Explicit check-suitability resets lastAvailableSignature so the same status re-emits
+  const countBeforeProbe = availablePayloads.length;
+  emitBusSignal(
+    bus,
+    PrefrontalSignalType.CHECK_SUITABILITY,
+    { language: 'es' },
+    'offscreen-assistant',
+  );
+  assert.equal((uca as unknown as { body?: PrefrontalBody }).body?.lastAvailableSignature, null);
+
+  // Re-sending identical status after probe re-emits once and deduplicates subsequent duplicates
+  emitBusSignal(bus, LlmSignalType.STATUS, {
+    status: 'ready',
+    suitability: { isLocalFeasible: false },
+  });
+  assert.equal(availablePayloads.length, countBeforeProbe + 1);
+  assert.equal(
+    (uca as unknown as { body?: PrefrontalBody }).body?.lastAvailableSignature,
+    'ready|true|false',
+  );
+  emitBusSignal(bus, LlmSignalType.STATUS, {
+    status: 'ready',
+    suitability: { isLocalFeasible: false },
+  });
+  assert.equal(availablePayloads.length, countBeforeProbe + 1);
+
+  // Explicit configure emits available and deduplicates identical immediate available echo
+  const countBeforeConfigure = availablePayloads.length;
+  emitBusSignal(
+    bus,
+    PrefrontalSignalType.CONFIGURE,
+    { language: 'es' },
+    'offscreen-assistant',
+  );
+  assert.equal(availablePayloads.length, countBeforeConfigure + 1);
+  assert.equal(
+    (uca as unknown as { body?: PrefrontalBody }).body?.lastAvailableSignature,
+    'available|true|true',
+  );
+  emitBusSignal(bus, LlmSignalType.STATUS, {
+    status: 'available',
+    suitability: { isLocalFeasible: true },
+  });
+  assert.equal(availablePayloads.length, countBeforeConfigure + 1);
+
+  uca.denervate();
 });

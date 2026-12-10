@@ -12,6 +12,9 @@
 - `stream-transformer.transform`: `{ stream, streamId?, expectIntent? }`
 
 ### Outputs:
-- `stream-transformer.transformed`: `{ stream, speechStream, chatStream, streamId }`
-- `stream-transformer.intent`: `{ speech?, brain?: boolean, navigation?: boolean, reasoning?: boolean, pipMode?: 'compact' | 'expand', brainAim?: string | null, navigationAim?: string | null, dispatcherAim?: string | null, stateUpdate: { brain?, navigation?, reasoning?, pipMode?, brainAim?, navigationAim?, dispatcherAim? } }`
+- `stream-transformer.transformed`: `{ stream, speechStream, chatStream, streamId, timestamp? }`
+- `stream-transformer.intent`: `{ speech?, brain?: boolean, navigation?: boolean, reasoning?: boolean, pipMode?: 'compact' | 'expand', brainAim?: string | null, navigationAim?: string | null, dispatcherAim?: string | null, stateUpdate: { brain?, navigation?, reasoning?, pipMode?, brainAim?, navigationAim?, dispatcherAim? }, timestamp? }`
 - `stream-transformer.error`: `{ operation, message, code?, streamId? }`
+
+## Invariants
+- Semantic `@onDispositionPresent` output slots (`pendingTransformedResult`, `pendingIntentResult`, nullable with `null` defaults in `DEFAULT_STREAM_TRANSFORMER_BODY`), zero synthetic `*EventId` counters, `timestamp: Date.now()` on emitted payloads, and atomic `buildClearedOutputSlotsPatch()` cleanup on every `this.updateDisposition(...)`.

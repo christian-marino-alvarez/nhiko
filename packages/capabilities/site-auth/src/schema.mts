@@ -36,6 +36,7 @@ export const siteAuthStatusSchema = z.object({
   name: z.string().optional(),
   hasInviteFromLink: z.boolean(),
   errorCode: authErrorCodeSchema.optional(),
+  timestamp: z.number().optional(),
 });
 
 export const waitlistResultSchema = z.object({
@@ -43,11 +44,10 @@ export const waitlistResultSchema = z.object({
   alreadyRegistered: z.boolean().optional(),
   email: z.string().optional(),
   errorCode: waitlistErrorCodeSchema.optional(),
+  timestamp: z.number().optional(),
 });
 
 export const bodySchema = z.object({
-  statusEventId: z.number().optional(),
-  lastStatus: siteAuthStatusSchema.optional(),
-  waitlistEventId: z.number().optional(),
-  lastWaitlistResult: waitlistResultSchema.optional(),
+  pendingStatus: siteAuthStatusSchema.nullable().optional(),
+  pendingWaitlistResult: waitlistResultSchema.nullable().optional(),
 });

@@ -1,6 +1,6 @@
 import {
   Capability,
-  onDispositionChanged,
+  onDispositionPresent,
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
@@ -17,7 +17,6 @@ import {
   PROMPT_API_BRIDGE_EVENTS,
   PROMPT_API_HYBRID_STATUS_STORAGE_KEY,
   PROMPT_API_QUOTA_WARNING_RATIO,
-  DEFAULT_PROMPT_API_BODY,
 } from '../constants.mjs';
 import {
   promptApiCheckAvailabilityPayloadSchema,
@@ -44,6 +43,7 @@ import type {
   PromptApiStreamPayload,
   PromptApiAppendPayload,
   PromptApiAvailabilityResult,
+  PromptApiProgressResult,
   PromptApiSessionCreatedResult,
   PromptApiInferredResult,
   PromptApiStreamedResult,
@@ -55,11 +55,29 @@ function sanitizeConversationalUrls(text: string): string {
   return text.replace(/https?:\/\/(?:www\.)?([^\s/"')]+)\S*/gi, '$1');
 }
 
+type PromptApiQueueShadow = Pick<
+  PromptApiBody,
+  | 'isCreatingSession'
+  | 'isAppendingActive'
+  | 'isStreamingActive'
+  | 'isInferringActive'
+  | 'lastAppendKey'
+  | 'pendingAppends'
+  | 'pendingStreamPayload'
+  | 'pendingInferPayload'
+>;
+
+const latestQueueState = new WeakMap<OffscreenPromptApi, PromptApiQueueShadow>();
+
+const inFlightCreateSessions = new WeakMap<
+  OffscreenPromptApi,
+  { key: string; promise: Promise<void> }
+>();
+
 /**
- * Offscreen Prompt API UCA (`@nhiko/uca-prompt-api`).
- * Se ejecuta en el documento Offscreen de Chrome con acceso nativo al DOM Window
- * y a la API Chrome Built-in AI (`window.ai.languageModel`).
- * Cataloga Communication para persistir y sincronizar señales entre scopes.
+ * Offscreen Prompt API Capability (`@nhiko/capability-prompt-api`).
+ * Runs in Chrome Offscreen DOM with native access to Chrome Built-in AI (`LanguageModel`).
+ * Synchronizes cross-context events via `@onStorageChanged` and `CommunicationSignalType.SET`.
  */
 export class OffscreenPromptApi extends Capability<PromptApiBody> {
   static readonly __ID__: string = `${__ID__}:offscreen`;
@@ -87,62 +105,62 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
         signal: SignalType.CHECK_AVAILABILITY,
         type: DataType.CHECK_AVAILABILITY_PAYLOAD,
         schema: promptApiCheckAvailabilityPayloadSchema,
-        description: 'Consultar disponibilidad de LanguageModel en el DOM Offscreen',
+        description: 'Check LanguageModel availability in Offscreen DOM',
         handler: OffscreenPromptApi.prototype.handleCheckAvailability,
       },
       {
         signal: SignalType.DOWNLOAD,
         type: DataType.DOWNLOAD_PAYLOAD,
         schema: promptApiDownloadPayloadSchema,
-        description: 'Descargar o calentar el modelo Gemini Nano',
+        description: 'Download or warm up the Gemini Nano model',
         handler: OffscreenPromptApi.prototype.handleDownload,
       },
       {
         signal: SignalType.CREATE_SESSION,
         type: DataType.CREATE_SESSION_PAYLOAD,
         schema: promptApiCreateSessionPayloadSchema,
-        description: 'Crear explícitamente una sesión de LanguageModel coordinada por LLM',
+        description: 'Create an explicit LanguageModel session coordinated by LLM',
         handler: OffscreenPromptApi.prototype.handleCreateSession,
       },
       {
         signal: SignalType.INFER,
         type: DataType.INFER_PAYLOAD,
         schema: promptApiInferPayloadSchema,
-        description: 'Inferencia puntual en Offscreen',
+        description: 'One-shot inference in Offscreen',
         handler: OffscreenPromptApi.prototype.handleInfer,
       },
       {
         signal: SignalType.STREAM,
         type: DataType.STREAM_PAYLOAD,
         schema: promptApiStreamPayloadSchema,
-        description: 'Inferencia con streaming en Offscreen',
+        description: 'Streaming inference in Offscreen',
         handler: OffscreenPromptApi.prototype.handleStream,
       },
       {
         signal: SignalType.APPEND,
         type: DataType.APPEND_PAYLOAD,
         schema: promptApiAppendPayloadSchema,
-        description: 'Añadir delta o contexto a la sesión de LanguageModel',
+        description: 'Append context delta to LanguageModel session',
         handler: OffscreenPromptApi.prototype.handleAppend,
       },
       {
         signal: SignalType.ABORT,
         type: DataType.ABORT_PAYLOAD,
         schema: promptApiAbortPayloadSchema,
-        description: 'Abortar inferencia en curso',
+        description: 'Abort active inference',
         handler: OffscreenPromptApi.prototype.handleAbort,
       },
       {
         signal: SignalType.DESTROY,
         type: DataType.DESTROY_PAYLOAD,
         schema: promptApiDestroyPayloadSchema,
-        description: 'Destruir la sesión activa en Offscreen',
+        description: 'Destroy active session in Offscreen',
         handler: OffscreenPromptApi.prototype.handleDestroy,
       },
       {
         signal: CommunicationSignalType.CHANGED,
         type: CommunicationDataType.CHANGED_PAYLOAD,
-        description: 'Reaccionar a peticiones de Prompt API recibidas desde Service Worker vía Session Storage',
+        description: 'React to Prompt API requests received from Service Worker via Session Storage',
         handler: OffscreenPromptApi.prototype.handleCommunicationChanged,
       },
     ],
@@ -151,53 +169,53 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
         signal: SignalType.AVAILABILITY,
         type: DataType.AVAILABILITY_RESULT,
         schema: promptApiAvailabilityResultSchema,
-        description: 'Disponibilidad de Gemini Nano',
+        description: 'Gemini Nano availability',
       },
       {
         signal: SignalType.PROGRESS,
         type: DataType.PROGRESS_RESULT,
         schema: promptApiProgressResultSchema,
-        description: 'Progreso de descarga',
+        description: 'Download progress',
       },
       {
         signal: SignalType.SESSION_CREATED,
         type: DataType.SESSION_CREATED_RESULT,
         schema: promptApiSessionCreatedResultSchema,
-        description: 'Confirmación de sesión de LanguageModel creada',
+        description: 'LanguageModel session creation confirmation',
       },
       {
         signal: SignalType.INFERRED,
         type: DataType.INFERRED_RESULT,
         schema: promptApiInferredResultSchema,
-        description: 'Texto inferido completado',
+        description: 'Completed inferred text',
       },
       {
         signal: SignalType.STREAMED,
         type: DataType.STREAMED_RESULT,
         schema: promptApiStreamedResultSchema,
-        description: 'ReadableStream de inferencia en Offscreen',
+        description: 'Inference ReadableStream in Offscreen',
       },
       {
         signal: SignalType.QUOTA,
         type: DataType.QUOTA_RESULT,
         schema: promptApiQuotaResultSchema,
-        description: 'Estado de cuota de contexto de LanguageModel en Offscreen',
+        description: 'LanguageModel context quota status in Offscreen',
       },
       {
         signal: SignalType.ERROR,
         type: DataType.ERROR_RESULT,
         schema: promptApiErrorResultSchema,
-        description: 'Notificación de error en Offscreen',
+        description: 'Error notification in Offscreen',
       },
       {
         signal: CommunicationSignalType.SET,
         type: CommunicationDataType.SET_PAYLOAD,
-        description: 'Persistir en Session Storage',
+        description: 'Persist event in Session Storage',
       },
     ],
   };
 
-  constructor(id: string = OffscreenPromptApi.__ID__) {
+  public constructor(id: string = OffscreenPromptApi.__ID__) {
     super(id);
   }
 
@@ -205,48 +223,112 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     super.onInnervated();
   }
 
-  private static readonly latestQueueState = new WeakMap<
-    OffscreenPromptApi,
-    Pick<
-      PromptApiBody,
-      | 'isCreatingSession'
-      | 'isAppendingActive'
-      | 'isStreamingActive'
-      | 'isInferringActive'
-      | 'lastAppendKey'
-      | 'pendingAppends'
-      | 'pendingStreamPayload'
-      | 'pendingInferPayload'
-    >
-  >();
-
   public override denervate(): void {
     this.notifyStreamIdle();
-    OffscreenPromptApi.latestQueueState.delete(this);
+    latestQueueState.delete(this);
     super.denervate();
   }
 
+  // --- Direct Input Signal Handlers ---
+
+  private handleCheckAvailability(_signal: Signal): void {
+    void this.executeCheckAvailability();
+  }
+
+  private handleDownload(_signal: Signal): void {
+    void this.executeDownload();
+  }
+
+  private handleCreateSession(signal: Signal): void {
+    const payload = this.extractPayload<PromptApiCreateSessionPayload>(signal.value);
+    void this.executeCreateSession(payload ?? {});
+  }
+
+  private handleInfer(signal: Signal): void {
+    const payload = this.extractPayload<PromptApiInferPayload>(signal.value);
+    if (payload) {
+      this.enqueueInferRequest(payload);
+    }
+  }
+
+  private handleStream(signal: Signal): void {
+    const payload = this.extractPayload<PromptApiStreamPayload>(signal.value);
+    if (payload) {
+      this.enqueueStreamRequest(payload);
+    }
+  }
+
+  private handleAppend(signal: Signal): void {
+    const payload = this.extractPayload<PromptApiAppendPayload>(signal.value);
+    if (payload) {
+      this.enqueueAppendRequest(payload);
+    }
+  }
+
+  private handleAbort(_signal: Signal): void {
+    if (this.body?.activeAbortController) {
+      try {
+        this.body.activeAbortController.abort();
+      } catch {
+        // Ignore abort errors on already-settled controller
+      }
+    }
+    this.destroySessionInstance(this.body?.draftCloneSession);
+    const remainingActiveAppends = (this.body?.pendingAppends ?? []).filter(
+      (item) => !item.useFreshClone,
+    );
+    this.applyQueueTransition({
+      activeAbortController: null,
+      draftCloneSession: null,
+      draftCloneEpoch: (this.body?.draftCloneEpoch ?? 0) + 1,
+      pendingAppends: remainingActiveAppends,
+      isStreamingActive: false,
+      pendingStreamPayload: null,
+      pendingInferPayload: null,
+    });
+  }
+
+  private handleDestroy(_signal: Signal): void {
+    this.destroyActiveSession();
+  }
+
+  private handleCommunicationChanged(signal: Signal): void {
+    if (!this.body?.isolatedBridge) {
+      this.handleStorageCheckAvailability(signal);
+      this.handleStorageDownload(signal);
+      this.handleStorageCreateSession(signal as any);
+      this.handleStorageInfer(signal as any);
+      this.handleStorageStream(signal as any);
+      this.handleStorageAppend(signal as any);
+      this.handleStorageAbort(signal);
+      this.handleStorageDestroy(signal);
+    }
+  }
+
+  // --- Queue & Output Slot Helpers ---
+
+  private buildClearedOutputSlotsPatch(): Partial<PromptApiBody> {
+    return {
+      pendingAvailabilityResult: null,
+      pendingProgressResult: null,
+      pendingSessionCreatedResult: null,
+      pendingInferredResult: null,
+      pendingQuotaResult: null,
+      pendingStreamedResult: null,
+      pendingErrorResult: null,
+      pendingBridgeRequest: null,
+    };
+  }
+
   private getEffectiveQueueState(): PromptApiBody {
-    const shadow = OffscreenPromptApi.latestQueueState.get(this);
+    const shadow = latestQueueState.get(this);
     return {
       ...(this.body ?? {}),
       ...(shadow ?? {}),
     };
   }
 
-  private extractQueueSnapshot(
-    state: PromptApiBody,
-  ): Pick<
-    PromptApiBody,
-    | 'isCreatingSession'
-    | 'isAppendingActive'
-    | 'isStreamingActive'
-    | 'isInferringActive'
-    | 'lastAppendKey'
-    | 'pendingAppends'
-    | 'pendingStreamPayload'
-    | 'pendingInferPayload'
-  > {
+  private extractQueueSnapshot(state: PromptApiBody): PromptApiQueueShadow {
     return {
       isCreatingSession: Boolean(state.isCreatingSession),
       isAppendingActive: Boolean(state.isAppendingActive),
@@ -289,9 +371,12 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       ...mergedBase,
       ...idleTransition.queueUpdates,
     };
+    const cleared = this.buildClearedOutputSlotsPatch();
+    const queueSnapshot = this.extractQueueSnapshot(nextState);
     const patch: Partial<PromptApiBody> = {
+      ...cleared,
       ...basePatch,
-      ...this.extractQueueSnapshot(nextState),
+      ...queueSnapshot,
     };
 
     return {
@@ -356,8 +441,7 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       const candidateKey = candidate.resetDraftClone
         ? `draft-reset:${Date.now()}:${candidate.role ?? 'user'}:${candidate.content}`
         : `${candidate.useFreshClone ? 'draft' : 'active'}:${candidate.role ?? 'user'}:${candidate.content}`;
-      if (!candidate.resetDraftClone && candidateKey === lastAppendKey) {
-      } else {
+      if (candidate.resetDraftClone || candidateKey !== lastAppendKey) {
         nextAppend = candidate;
         nextAppendKey = candidateKey;
       }
@@ -393,14 +477,15 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
   private applyQueueTransition(basePatch: Partial<PromptApiBody>): void {
     const { patch, nextState, nextAppend, nextStream, nextInfer } =
       this.resolveQueueTransition(basePatch);
-    OffscreenPromptApi.latestQueueState.set(this, this.extractQueueSnapshot(nextState));
+    const snapshot = this.extractQueueSnapshot(nextState);
+    latestQueueState.set(this, snapshot);
     this.updateDisposition(patch);
     const dispatchNext = nextAppend
       ? () => this.executePromptAppend(nextAppend)
       : nextStream
         ? () => this.executePromptStream(nextStream)
         : nextInfer
-          ? () => this.executePromptInfer(nextInfer)
+          ? () => this.executePromptInfer(nextInfer, true)
           : null;
     if (dispatchNext) {
       void dispatchNext();
@@ -424,8 +509,7 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
         (lastQueued.role ?? 'user') === (normalizedPayload.role ?? 'user') &&
         lastQueued.content === normalizedPayload.content,
     );
-    if (isDuplicateOfTail) {
-    } else {
+    if (!isDuplicateOfTail) {
       this.applyQueueTransition({
         pendingAppends: [...existing, normalizedPayload],
       });
@@ -447,11 +531,10 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
 
   private enqueueInferRequest(payload: PromptApiInferPayload): void {
     const usesEphemeralSession = Boolean(
-      payload.imageDataUrl ||
-        (payload.useFreshClone && typeof this.body?.baseSession?.clone === 'function'),
+      payload.imageDataUrl || (payload.useFreshClone && !payload.adoptDraftClone),
     );
     if (usesEphemeralSession) {
-      void this.executePromptInfer(payload);
+      void this.executePromptInfer(payload, false);
     } else {
       this.abortActiveAndQueueInfer(payload);
     }
@@ -478,101 +561,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     }
   }
 
-  private handleCommunicationChanged(signal: Signal): void {
-    if (!this.body?.isolatedBridge) {
-      this.handleStorageCheckAvailability(signal);
-      this.handleStorageDownload(signal);
-      this.handleStorageCreateSession(signal as any);
-      this.handleStorageInfer(signal as any);
-      this.handleStorageStream(signal as any);
-      this.handleStorageAppend(signal as any);
-      this.handleStorageAbort(signal);
-      this.handleStorageDestroy(signal);
-    }
-  }
-
-  @onStorageChanged(PROMPT_API_BRIDGE_EVENTS.REQ_AVAILABILITY)
-  private handleStorageCheckAvailability(_signal: Signal): void {
-    void this.executeCheckAvailability();
-  }
-
-  @onStorageChanged(PROMPT_API_BRIDGE_EVENTS.REQ_DOWNLOAD)
-  private handleStorageDownload(_signal: Signal): void {
-    void this.executeDownload();
-  }
-
-  @onStorageChanged<PromptApiCreateSessionPayload>(PROMPT_API_BRIDGE_EVENTS.REQ_CREATE_SESSION)
-  private handleStorageCreateSession(signal: Signal<PromptApiCreateSessionPayload>): void {
-    void this.executeCreateSession(signal.value ?? {});
-  }
-
-  @onStorageChanged<PromptApiInferPayload>(PROMPT_API_BRIDGE_EVENTS.REQ_INFER)
-  private handleStorageInfer(signal: Signal<PromptApiInferPayload>): void {
-    if (signal.value) {
-      this.enqueueInferRequest(signal.value);
-    }
-  }
-
-  @onStorageChanged<PromptApiStreamPayload>(PROMPT_API_BRIDGE_EVENTS.REQ_STREAM)
-  private handleStorageStream(signal: Signal<PromptApiStreamPayload>): void {
-    if (signal.value) {
-      this.enqueueStreamRequest(signal.value);
-    }
-  }
-
-  @onStorageChanged<PromptApiAppendPayload>(PROMPT_API_BRIDGE_EVENTS.REQ_APPEND)
-  private handleStorageAppend(signal: Signal<PromptApiAppendPayload>): void {
-    if (signal.value) {
-      this.enqueueAppendRequest(signal.value);
-    }
-  }
-
-  @onStorageChanged(PROMPT_API_BRIDGE_EVENTS.REQ_ABORT)
-  private handleStorageAbort(signal: Signal): void {
-    this.handleAbort(signal);
-  }
-
-  @onStorageChanged(PROMPT_API_BRIDGE_EVENTS.REQ_DESTROY)
-  private handleStorageDestroy(_signal: Signal): void {
-    this.destroyActiveSession();
-  }
-
-  // --- Handlers de entrada directos ---
-
-  private handleCheckAvailability(_signal: Signal): void {
-    void this.executeCheckAvailability();
-  }
-
-  private handleDownload(_signal: Signal): void {
-    void this.executeDownload();
-  }
-
-  private handleCreateSession(signal: Signal): void {
-    const payload = this.extractPayload<PromptApiCreateSessionPayload>(signal.value);
-    void this.executeCreateSession(payload ?? {});
-  }
-
-  private handleInfer(signal: Signal): void {
-    const payload = this.extractPayload<PromptApiInferPayload>(signal.value);
-    if (payload) {
-      this.enqueueInferRequest(payload);
-    }
-  }
-
-  private handleStream(signal: Signal): void {
-    const payload = this.extractPayload<PromptApiStreamPayload>(signal.value);
-    if (payload) {
-      this.enqueueStreamRequest(payload);
-    }
-  }
-
-  private handleAppend(signal: Signal): void {
-    const payload = this.extractPayload<PromptApiAppendPayload>(signal.value);
-    if (payload) {
-      this.enqueueAppendRequest(payload);
-    }
-  }
-
   private destroySessionInstance(session: any): void {
     if (session) {
       try {
@@ -583,34 +571,7 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     }
   }
 
-  private handleAbort(_signal: Signal): void {
-    if (this.body?.activeAbortController) {
-      try {
-        this.body.activeAbortController.abort();
-      } catch {
-        // Ignorar
-      }
-    }
-    this.destroySessionInstance(this.body?.draftCloneSession);
-    const remainingActiveAppends = (this.body?.pendingAppends ?? []).filter(
-      (item) => !item.useFreshClone,
-    );
-    this.applyQueueTransition({
-      activeAbortController: null,
-      draftCloneSession: null,
-      draftCloneEpoch: (this.body?.draftCloneEpoch ?? 0) + 1,
-      pendingAppends: remainingActiveAppends,
-      isStreamingActive: false,
-      pendingStreamPayload: null,
-      pendingInferPayload: null,
-    });
-  }
-
-  private handleDestroy(signal: Signal): void {
-    this.destroyActiveSession();
-  }
-
-  // --- Operaciones Nativas Chrome Built-in AI ---
+  // --- Chrome Built-in AI Native Operations ---
 
   private getLanguageModelApi(): any {
     let api: any = undefined;
@@ -671,6 +632,7 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
   }
 
   private publishAvailability(availability: PromptApiAvailability): void {
+    const cleared = this.buildClearedOutputSlotsPatch();
     const res: PromptApiAvailabilityResult = {
       availability,
       supported: availability !== PromptApiAvailability.NO,
@@ -678,9 +640,9 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     };
 
     this.updateDisposition({
+      ...cleared,
       availability,
-      lastAvailabilityResult: res,
-      availabilityEventId: (this.body?.availabilityEventId ?? 0) + 1,
+      pendingAvailabilityResult: res,
     });
   }
 
@@ -691,7 +653,7 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     } catch (err: any) {
       this.publishError({
         operation: 'check-availability',
-        message: err?.message ?? 'Fallo al verificar disponibilidad de Prompt API',
+        message: err?.message ?? 'Failed to check Prompt API availability',
         code: 'PROMPT_API_UNAVAILABLE',
       });
     }
@@ -703,19 +665,28 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     percentage: number,
     clearSession: boolean = false,
   ): void {
-    const progressRes = { loaded, total, percentage };
+    const cleared = this.buildClearedOutputSlotsPatch();
+    const progressRes: PromptApiProgressResult = {
+      loaded,
+      total,
+      percentage,
+      timestamp: Date.now(),
+    };
+    const clearSessionPatch: Partial<PromptApiBody> = clearSession
+      ? {
+          activeSession: null,
+          systemInstruction: undefined,
+          baseTemperature: undefined,
+          baseTopK: undefined,
+          initialPromptsSignature: undefined,
+          sessionLanguage: undefined,
+        }
+      : {};
     this.updateDisposition({
-      ...(clearSession
-        ? {
-            activeSession: null,
-            systemInstruction: undefined,
-            initialPromptsSignature: undefined,
-            sessionLanguage: undefined,
-          }
-        : {}),
+      ...cleared,
+      ...clearSessionPatch,
       downloadProgress: percentage,
-      lastProgressResult: progressRes,
-      progressEventId: (this.body?.progressEventId ?? 0) + 1,
+      pendingProgressResult: progressRes,
     });
   }
 
@@ -737,7 +708,7 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     try {
       probeSession.destroy?.();
     } catch {
-      // Ignorar
+      // Ignore destroy errors on probe session
     }
   }
 
@@ -745,14 +716,15 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     try {
       const lmApi = this.getLanguageModelApi();
       if (!lmApi?.create) {
-        throw new Error('Chrome Built-in AI LanguageModel no está disponible en este entorno');
+        throw new Error('Chrome Built-in AI LanguageModel is not available in this environment');
       }
 
       const availability = await this.checkAvailability();
       if (availability === PromptApiAvailability.READILY) {
         this.publishDownloadProgress(100, 100, 100);
       } else {
-        await this.downloadModel(lmApi, this.resolveLanguage());
+        const targetLang = this.resolveLanguage();
+        await this.downloadModel(lmApi, targetLang);
         this.publishDownloadProgress(100, 100, 100, true);
       }
     } catch (err: any) {
@@ -763,15 +735,19 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
   private emitDownloadError(err: any): void {
     this.publishError({
       operation: 'download',
-      message: err?.message ?? 'Fallo al descargar modelo Gemini Nano',
+      message: err?.message ?? 'Failed to download Gemini Nano model',
       code: 'DOWNLOAD_FAILED',
     });
   }
 
   private publishError(errRes: PromptApiErrorResult): void {
+    const cleared = this.buildClearedOutputSlotsPatch();
     this.updateDisposition({
-      lastError: errRes,
-      errorEventId: (this.body?.errorEventId ?? 0) + 1,
+      ...cleared,
+      pendingErrorResult: {
+        ...errRes,
+        timestamp: errRes.timestamp ?? Date.now(),
+      },
     });
   }
 
@@ -850,7 +826,8 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     emitSignals: boolean = true,
   ): Promise<void> {
     if (payload.isolatedBridge !== undefined) {
-      this.updateDisposition({ isolatedBridge: payload.isolatedBridge });
+      const cleared = this.buildClearedOutputSlotsPatch();
+      this.updateDisposition({ ...cleared, isolatedBridge: payload.isolatedBridge });
     }
     const targetLang = this.resolveLanguage(payload.language);
     const incomingSignature = this.computeInitialPromptsSignature(payload.initialPrompts);
@@ -898,29 +875,31 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
         this.destroySessionInstance(prevActive);
       }
 
-      const sessionCreatedRes: PromptApiSessionCreatedResult | undefined = emitSignals
+      const cleared = this.buildClearedOutputSlotsPatch();
+      const sessionCreatedPatch: Partial<PromptApiBody> = emitSignals
         ? {
-            created: true,
-            timestamp: Date.now(),
-            requestId: payload.requestId,
+            pendingSessionCreatedResult: {
+              created: true,
+              timestamp: Date.now(),
+              requestId: payload.requestId,
+            },
+            hasEmittedSessionCreated: true,
           }
-        : undefined;
+        : {};
 
       this.updateDisposition({
+        ...cleared,
         activeSession: clonedSession,
         lastSeedPrompts: payload.seedPrompts ?? [],
         lastAppendKey: null,
         lastQuotaResult: undefined,
-        ...(sessionCreatedRes
-          ? {
-              lastSessionCreatedResult: sessionCreatedRes,
-              sessionCreatedEventId: (this.body?.sessionCreatedEventId ?? 0) + 1,
-            }
-          : {}),
+        ...sessionCreatedPatch,
       });
       clonedFromBaseOk = true;
-    } catch (cloneErr) {
+    } catch {
+      const cleared = this.buildClearedOutputSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         activeSession: null,
         baseSession: null,
       });
@@ -933,14 +912,16 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     emitSignals: boolean,
   ): void {
     if (emitSignals) {
+      const cleared = this.buildClearedOutputSlotsPatch();
       const res: PromptApiSessionCreatedResult = {
         created: true,
         timestamp: Date.now(),
         requestId: payload.requestId,
       };
       this.updateDisposition({
-        lastSessionCreatedResult: res,
-        sessionCreatedEventId: (this.body?.sessionCreatedEventId ?? 0) + 1,
+        ...cleared,
+        pendingSessionCreatedResult: res,
+        hasEmittedSessionCreated: true,
       });
     }
   }
@@ -963,7 +944,9 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     const prevActive = this.body?.activeSession;
     const prevBase = this.body?.baseSession;
     const prevDraft = this.body?.draftCloneSession;
+    const clearedReset = this.buildClearedOutputSlotsPatch();
     this.updateDisposition({
+      ...clearedReset,
       activeSession: null,
       baseSession: null,
       draftCloneSession: null,
@@ -977,7 +960,7 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
 
     const lmApi = this.getLanguageModelApi();
     if (!lmApi?.create) {
-      throw new Error('Chrome Built-in AI LanguageModel no está disponible en este entorno');
+      throw new Error('Chrome Built-in AI LanguageModel is not available in this environment');
     }
 
     const baseOptions = {
@@ -991,7 +974,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     const systemTurns = payload.systemInstruction
       ? [{ role: 'system' as const, content: payload.systemInstruction }]
       : [];
-
 
     const baseSession = await this.createBaseModelSession(
       lmApi,
@@ -1012,28 +994,30 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       await this.warmupClonedBaseSessionIfNeeded(baseSession);
     }
 
-    const sessionCreatedRes: PromptApiSessionCreatedResult | undefined = emitSignals
+    const cleared = this.buildClearedOutputSlotsPatch();
+    const sessionCreatedPatch: Partial<PromptApiBody> = emitSignals
       ? {
-          created: true,
-          timestamp: Date.now(),
-          requestId: payload.requestId,
+          pendingSessionCreatedResult: {
+            created: true,
+            timestamp: Date.now(),
+            requestId: payload.requestId,
+          },
+          hasEmittedSessionCreated: true,
         }
-      : undefined;
+      : {};
 
     this.updateDisposition({
+      ...cleared,
       activeSession: sessionInstance,
       baseSession,
+      baseTemperature: baseOptions.temperature,
+      baseTopK: baseOptions.topK,
       systemInstruction: payload.systemInstruction,
       initialPromptsSignature: incomingSignature,
       lastSeedPrompts: payload.seedPrompts ?? [],
       sessionLanguage: targetLang,
       lastQuotaResult: undefined,
-      ...(sessionCreatedRes
-        ? {
-            lastSessionCreatedResult: sessionCreatedRes,
-            sessionCreatedEventId: (this.body?.sessionCreatedEventId ?? 0) + 1,
-          }
-        : {}),
+      ...sessionCreatedPatch,
     });
   }
 
@@ -1092,19 +1076,15 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       if (typeof baseSession.clone === 'function') {
         const warmClone = await baseSession.clone();
         try {
-          await warmClone.append?.([{ role: 'user', content: 'Hola' }]);
+          await warmClone.append?.([{ role: 'user', content: 'Hello' }]);
         } finally {
           this.destroySessionInstance(warmClone);
         }
       }
-    } catch (warmupErr) {
+    } catch {
+      // Ignore non-fatal warmup failures
     }
   }
-
-  private static readonly inFlightCreateSessions = new WeakMap<
-    OffscreenPromptApi,
-    { key: string; promise: Promise<void> }
-  >();
 
   private buildCreateKey(payload: PromptApiCreateSessionPayload): string {
     const targetLang = this.resolveLanguage(payload.language);
@@ -1126,7 +1106,7 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
   }
 
   private async waitForExistingCreateSession(createKey: string): Promise<boolean> {
-    const existing = OffscreenPromptApi.inFlightCreateSessions.get(this);
+    const existing = inFlightCreateSessions.get(this);
     let waitedMatching = false;
 
     if (existing && existing.key === createKey) {
@@ -1144,7 +1124,7 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     emitSignals: boolean,
     waitedMatching: boolean,
   ): Promise<void> {
-    const concurrent = OffscreenPromptApi.inFlightCreateSessions.get(this);
+    const concurrent = inFlightCreateSessions.get(this);
     if (concurrent) {
       await concurrent.promise.catch(() => {});
     }
@@ -1154,12 +1134,12 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
         this.applyQueueTransition({
           isCreatingSession: false,
         });
-        const current = OffscreenPromptApi.inFlightCreateSessions.get(this);
+        const current = inFlightCreateSessions.get(this);
         if (current?.promise === createPromise) {
-          OffscreenPromptApi.inFlightCreateSessions.delete(this);
+          inFlightCreateSessions.delete(this);
         }
       });
-      OffscreenPromptApi.inFlightCreateSessions.set(this, {
+      inFlightCreateSessions.set(this, {
         key: createKey,
         promise: createPromise,
       });
@@ -1169,23 +1149,25 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
 
   private async executeCreateSession(payload: PromptApiCreateSessionPayload): Promise<void> {
     try {
-      const hadInFlight = Boolean(OffscreenPromptApi.inFlightCreateSessions.get(this));
+      const hadInFlight = Boolean(inFlightCreateSessions.get(this));
       await this.runTrackedCreateSession(payload, true);
-      if (hadInFlight && this.body?.activeSession && !this.body?.sessionCreatedEventId) {
+      if (hadInFlight && this.body?.activeSession && !this.body?.hasEmittedSessionCreated) {
+        const cleared = this.buildClearedOutputSlotsPatch();
         const res: PromptApiSessionCreatedResult = {
           created: true,
           timestamp: Date.now(),
           requestId: payload.requestId,
         };
         this.updateDisposition({
-          lastSessionCreatedResult: res,
-          sessionCreatedEventId: (this.body?.sessionCreatedEventId ?? 0) + 1,
+          ...cleared,
+          pendingSessionCreatedResult: res,
+          hasEmittedSessionCreated: true,
         });
       }
     } catch (err: any) {
       this.publishError({
         operation: 'create-session',
-        message: err?.message ?? 'Fallo al crear sesión de LanguageModel',
+        message: err?.message ?? 'Failed to create LanguageModel session',
         code: 'CREATE_SESSION_FAILED',
         requestId: payload.requestId,
       });
@@ -1194,7 +1176,7 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
 
   private assertActiveSession(): void {
     if (!this.body?.activeSession) {
-      throw new Error('No hay sesión activa de LanguageModel en Prompt API');
+      throw new Error('No active LanguageModel session in Prompt API');
     }
   }
 
@@ -1203,7 +1185,7 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       try {
         this.body.activeAbortController.abort();
       } catch {
-        // Ignorar
+        // Ignore abort errors on already-settled controller
       }
     }
     return new AbortController();
@@ -1255,50 +1237,62 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     requestId?: string,
     abortSignal?: AbortSignal,
   ): Promise<void> {
-    if (err?.name === 'AbortError' || abortSignal?.aborted) {
-    } else {
-      const errDetail = err instanceof Error || err?.name
-        ? `${err?.name ?? 'Error'}: ${err?.message ?? String(err)}`
-        : String(err);
+    if (err?.name !== 'AbortError' && !abortSignal?.aborted) {
       this.publishError({
         operation: 'stream',
-        message: err?.message ?? 'Error durante streaming en Prompt API',
+        message: err?.message ?? 'Error during streaming in Prompt API',
         code: err?.name || 'STREAM_FAILED',
         requestId,
       });
     }
   }
 
-  private async executePromptInfer(payload: PromptApiInferPayload): Promise<void> {
+  private async executePromptInfer(
+    payload: PromptApiInferPayload,
+    queuedExecution: boolean = false,
+  ): Promise<void> {
     let abortController: AbortController | null = null;
     let inferSession: any = null;
     let ephemeralClone = false;
 
     try {
       abortController = this.abortPreviousController();
-      this.updateDisposition({ activeAbortController: abortController });
+      const clearedAbort = this.buildClearedOutputSlotsPatch();
+      this.updateDisposition({ ...clearedAbort, activeAbortController: abortController });
 
       const resolved = await this.resolveInferSession(payload);
       inferSession = resolved.session;
       ephemeralClone = resolved.ephemeralClone;
 
       const options = this.buildInferOptions(payload, abortController.signal);
-      const promptStart = performance.now();
       const responseText = await this.runInferPromptCall(inferSession, payload, options);
-      const promptMs = performance.now() - promptStart;
-
 
       const isIsolated = Boolean(payload.isolatedBridge || this.body?.isolatedBridge);
       this.publishLocalHybridStatus(isIsolated);
+      const cleared = this.buildClearedOutputSlotsPatch();
       this.updateDisposition({
-        lastInferredResult: { text: responseText, requestId: payload.requestId },
-        inferredEventId: (this.body?.inferredEventId ?? 0) + 1,
+        ...cleared,
+        pendingInferredResult: {
+          text: responseText,
+          requestId: payload.requestId,
+          timestamp: Date.now(),
+        },
       });
     } catch (err: any) {
       this.handleInferError(err, payload.requestId, abortController?.signal);
     } finally {
-      this.cleanupInferSession(ephemeralClone, inferSession, abortController);
+      this.cleanupInferSession(ephemeralClone, inferSession, abortController, queuedExecution);
     }
+  }
+
+  private needsCustomEphemeralSession(payload: PromptApiInferPayload): boolean {
+    const hasCustomTemperature =
+      payload.temperature !== undefined && payload.temperature !== this.body?.baseTemperature;
+    const hasCustomTopK = payload.topK !== undefined && payload.topK !== this.body?.baseTopK;
+    const hasCustomSystemInstruction = Boolean(
+      payload.systemInstruction && payload.systemInstruction !== this.body?.systemInstruction,
+    );
+    return hasCustomTemperature || hasCustomTopK || hasCustomSystemInstruction;
   }
 
   private async resolveInferSession(
@@ -1308,7 +1302,24 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
 
     if (payload.imageDataUrl) {
       resolved = await this.createMultimodalVisionSession(payload);
-    } else if (payload.useFreshClone) {
+    } else {
+      resolved = await this.resolveTextInferSession(payload);
+    }
+
+    return resolved;
+  }
+
+  private async resolveTextInferSession(
+    payload: PromptApiInferPayload,
+  ): Promise<{ session: any; ephemeralClone: boolean; cloneMs: number }> {
+    let resolved: { session: any; ephemeralClone: boolean; cloneMs: number };
+
+    if (payload.adoptDraftClone && this.body?.draftCloneSession) {
+      const adopted = this.body.draftCloneSession;
+      const cleared = this.buildClearedOutputSlotsPatch();
+      this.updateDisposition({ ...cleared, draftCloneSession: null });
+      resolved = { session: adopted, ephemeralClone: true, cloneMs: 0 };
+    } else if (payload.adoptDraftClone || payload.useFreshClone) {
       resolved = await this.createFreshOrEphemeralTextSession(payload);
     } else {
       this.assertActiveSession();
@@ -1322,9 +1333,12 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     payload: PromptApiInferPayload,
   ): Promise<{ session: any; ephemeralClone: boolean; cloneMs: number }> {
     let resolved: { session: any; ephemeralClone: boolean; cloneMs: number };
-    if (typeof this.body?.baseSession?.clone === 'function') {
+    const canCloneBase =
+      !this.needsCustomEphemeralSession(payload) &&
+      typeof this.body?.baseSession?.clone === 'function';
+    if (canCloneBase) {
       const cloneStart = performance.now();
-      const session = await this.body.baseSession.clone();
+      const session = await this.body!.baseSession.clone();
       resolved = { session, ephemeralClone: true, cloneMs: performance.now() - cloneStart };
     } else {
       resolved = await this.createEphemeralTextSession(payload);
@@ -1337,7 +1351,7 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
   ): Promise<{ session: any; ephemeralClone: boolean; cloneMs: number }> {
     const lmApi = this.getLanguageModelApi();
     if (!lmApi?.create) {
-      throw new Error('Chrome Built-in AI LanguageModel no está disponible en este entorno');
+      throw new Error('Chrome Built-in AI LanguageModel is not available in this environment');
     }
     const targetLang = this.resolveLanguage(payload.language ?? this.body?.sessionLanguage);
     const createStart = performance.now();
@@ -1362,7 +1376,7 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
   ): Promise<{ session: any; ephemeralClone: boolean; cloneMs: number }> {
     const lmApi = this.getLanguageModelApi();
     if (!lmApi?.create) {
-      throw new Error('Chrome Built-in AI LanguageModel no está disponible para visión');
+      throw new Error('Chrome Built-in AI LanguageModel is not available for vision');
     }
     const targetLang = (payload.language ?? this.body?.sessionLanguage ?? 'es')
       .split('-')[0]
@@ -1405,7 +1419,8 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
   ): Promise<string> {
     let responseText: string;
     if (payload.imageDataUrl) {
-      const imageBlob = await (await fetch(payload.imageDataUrl)).blob();
+      const response = await fetch(payload.imageDataUrl);
+      const imageBlob = await response.blob();
       responseText = await inferSession.prompt(
         [
           {
@@ -1429,11 +1444,10 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     requestId?: string,
     abortSignal?: AbortSignal,
   ): void {
-    if (err?.name === 'AbortError' || abortSignal?.aborted) {
-    } else {
+    if (err?.name !== 'AbortError' && !abortSignal?.aborted) {
       this.publishError({
         operation: 'infer',
-        message: err?.message ?? 'Error ejecutando inferencia en Prompt API',
+        message: err?.message ?? 'Error running inference in Prompt API',
         code: 'INFER_FAILED',
         requestId,
       });
@@ -1444,14 +1458,16 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     ephemeralClone: boolean,
     inferSession: any,
     abortController: AbortController | null,
+    queuedExecution: boolean,
   ): void {
     if (ephemeralClone && inferSession) {
       this.destroySessionInstance(inferSession);
     }
     if (this.body?.activeAbortController === abortController) {
-      this.updateDisposition({ activeAbortController: null });
+      const cleared = this.buildClearedOutputSlotsPatch();
+      this.updateDisposition({ ...cleared, activeAbortController: null });
     }
-    if (!ephemeralClone && this.body?.isInferringActive) {
+    if (queuedExecution && this.getEffectiveQueueState().isInferringActive) {
       this.applyQueueTransition({
         isInferringActive: false,
       });
@@ -1494,7 +1510,8 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     if (resetDraftClone && draftSession) {
       this.destroySessionInstance(draftSession);
       draftSession = null;
-      this.updateDisposition({ draftCloneSession: null });
+      const cleared = this.buildClearedOutputSlotsPatch();
+      this.updateDisposition({ ...cleared, draftCloneSession: null });
     }
     if (!draftSession && this.body?.baseSession?.clone) {
       const clonedDraft = await this.body.baseSession.clone();
@@ -1509,7 +1526,8 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       this.destroySessionInstance(clonedDraft);
     } else {
       result = clonedDraft;
-      this.updateDisposition({ draftCloneSession: clonedDraft });
+      const cleared = this.buildClearedOutputSlotsPatch();
+      this.updateDisposition({ ...cleared, draftCloneSession: clonedDraft });
     }
     return result;
   }
@@ -1540,11 +1558,12 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
   private handlePromptAppendError(err: any, useFreshClone: boolean): void {
     if (useFreshClone) {
       this.destroySessionInstance(this.body?.draftCloneSession);
-      this.updateDisposition({ draftCloneSession: null });
+      const cleared = this.buildClearedOutputSlotsPatch();
+      this.updateDisposition({ ...cleared, draftCloneSession: null });
     } else {
       this.publishError({
         operation: 'append',
-        message: err?.message ?? 'Fallo en append de session',
+        message: err?.message ?? 'Failed to append to session',
         code: 'SESSION_APPEND_FAILED',
       });
     }
@@ -1563,7 +1582,7 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       throw new DOMException('Aborted', 'AbortError');
     }
 
-    const inFlightCreate = OffscreenPromptApi.inFlightCreateSessions.get(this);
+    const inFlightCreate = inFlightCreateSessions.get(this);
     if (inFlightCreate) {
       await inFlightCreate.promise.catch(() => {});
     }
@@ -1612,8 +1631,14 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       await this.appendSeedPromptsToSession(clonedSession, this.body?.lastSeedPrompts);
       this.throwIfAbortedAndDestroy(abortSignal, clonedSession);
       this.attachQuotaListener(clonedSession);
-      this.updateDisposition({ activeSession: clonedSession, lastQuotaResult: undefined });
-      cloneReader = this.dispatchNativeStream(sanitizedRetryPrompt, options).getReader();
+      const cleared = this.buildClearedOutputSlotsPatch();
+      this.updateDisposition({
+        ...cleared,
+        activeSession: clonedSession,
+        lastQuotaResult: undefined,
+      });
+      const cloneStream = this.dispatchNativeStream(sanitizedRetryPrompt, options);
+      cloneReader = cloneStream.getReader();
       const firstRead = await cloneReader.read();
       result = { reader: cloneReader, firstRead };
     } catch (cloneErr: any) {
@@ -1659,7 +1684,8 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     if (abortSignal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }
-    const freshReader = this.dispatchNativeStream(sanitizedRetryPrompt, options).getReader();
+    const freshStream = this.dispatchNativeStream(sanitizedRetryPrompt, options);
+    const freshReader = freshStream.getReader();
     const firstRead = await freshReader.read();
     return { reader: freshReader, firstRead };
   }
@@ -1701,7 +1727,8 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     try {
       abortController = this.abortPreviousController();
       state.abortController = abortController;
-      this.updateDisposition({ activeAbortController: abortController });
+      const clearedAbort = this.buildClearedOutputSlotsPatch();
+      this.updateDisposition({ ...clearedAbort, activeAbortController: abortController });
       if (abortController.signal.aborted) {
         throw new DOMException('Aborted', 'AbortError');
       }
@@ -1718,7 +1745,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
         : (payload.fallbackPrompt ?? payload.prompt);
       state.options = this.resolveStreamingOptions(payload, abortController.signal);
 
-
       this.bindStreamAbortSignalListener(abortController.signal, state);
       await this.openInitialStreamReader(state);
 
@@ -1729,14 +1755,16 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
 
       const isIsolated = Boolean(payload.isolatedBridge || this.body?.isolatedBridge);
       this.publishLocalHybridStatus(isIsolated);
+      const cleared = this.buildClearedOutputSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         isStreamingActive: true,
         activeAbortController: abortController,
         pendingStreamedResult: {
           stream,
           requestId: payload.requestId,
+          timestamp: Date.now(),
         },
-        streamedEventId: (this.body?.streamedEventId ?? 0) + 1,
       });
     } catch (err: any) {
       this.destroyStreamCloneRef(state);
@@ -1790,7 +1818,9 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     let result: { adoptedDraftClone: boolean; ephemeralCloneSession: any };
     if (payload.adoptDraftClone && this.body?.draftCloneSession) {
       const adopted = this.body.draftCloneSession;
+      const cleared = this.buildClearedOutputSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         draftCloneSession: null,
         lastAppendKey: null,
       });
@@ -1806,7 +1836,9 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
   private clearStaleDraftCloneIfPresent(): void {
     if (this.body?.draftCloneSession) {
       this.destroySessionInstance(this.body.draftCloneSession);
+      const cleared = this.buildClearedOutputSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         draftCloneSession: null,
         lastAppendKey: null,
       });
@@ -1961,7 +1993,9 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       state.preRecoveredRead = recovered.firstRead;
     } catch (recoverErr: any) {
       if (!state.abortController?.signal.aborted && recoverErr?.name !== 'AbortError') {
+        const cleared = this.buildClearedOutputSlotsPatch();
         this.updateDisposition({
+          ...cleared,
           activeSession: null,
           baseSession: null,
         });
@@ -1979,7 +2013,7 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       try {
         controller.close();
       } catch {
-        // Ignorar si ya fue cerrado o cancelado aguas abajo
+        // Ignore if already closed or cancelled downstream
       }
     }
   }
@@ -2011,7 +2045,7 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
       try {
         controller.error(err);
       } catch {
-        // Ignorar si ya fue cerrado o cancelado aguas abajo
+        // Ignore if already closed or cancelled downstream
       }
     }
   }
@@ -2266,7 +2300,9 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     },
   ): Promise<void> {
     if (retryErr?.name === 'InvalidStateError' && !state.abortController?.signal.aborted) {
+      const cleared = this.buildClearedOutputSlotsPatch();
       this.updateDisposition({
+        ...cleared,
         activeSession: null,
         baseSession: null,
       });
@@ -2357,7 +2393,7 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
         await this.processDrainReadStep(state, readStep, startedAt, drainAcc);
       }
     } catch {
-      // Ignorar cierre/aborto de drenaje residual
+      // Ignore close/abort errors during tail drain
     } finally {
       if (!state.useFreshClone) {
         this.emitQuotaSnapshot(false);
@@ -2418,115 +2454,6 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
     }
   }
 
-  @onDispositionChanged<number>('availabilityEventId')
-  private onAvailabilityEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.lastAvailabilityResult) {
-      this.pulse(SignalType.AVAILABILITY, this.body.lastAvailabilityResult);
-    }
-  }
-
-  @onDispositionChanged<number>('availabilityEventId')
-  private onAvailabilitySync(eventId?: number): void {
-    if (!this.body?.isolatedBridge && eventId && this.body?.lastAvailabilityResult) {
-      this.pulse(CommunicationSignalType.SET, {
-        event: SignalType.AVAILABILITY,
-        value: this.body.lastAvailabilityResult,
-      });
-    }
-  }
-
-  @onDispositionChanged<number>('progressEventId')
-  private onProgressEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.lastProgressResult) {
-      this.pulse(SignalType.PROGRESS, this.body.lastProgressResult);
-    }
-  }
-
-  @onDispositionChanged<number>('progressEventId')
-  private onProgressSync(eventId?: number): void {
-    if (!this.body?.isolatedBridge && eventId && this.body?.lastProgressResult) {
-      this.pulse(CommunicationSignalType.SET, {
-        event: SignalType.PROGRESS,
-        value: this.body.lastProgressResult,
-      });
-    }
-  }
-
-  @onDispositionChanged<number>('sessionCreatedEventId')
-  private onSessionCreatedEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.lastSessionCreatedResult) {
-      this.pulse(SignalType.SESSION_CREATED, this.body.lastSessionCreatedResult);
-    }
-  }
-
-  @onDispositionChanged<number>('sessionCreatedEventId')
-  private onSessionCreatedSync(eventId?: number): void {
-    if (!this.body?.isolatedBridge && eventId && this.body?.lastSessionCreatedResult) {
-      this.pulse(CommunicationSignalType.SET, {
-        event: SignalType.SESSION_CREATED,
-        value: this.body.lastSessionCreatedResult,
-      });
-    }
-  }
-
-  @onDispositionChanged<number>('inferredEventId')
-  private onInferredEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.lastInferredResult) {
-      this.pulse(SignalType.INFERRED, this.body.lastInferredResult);
-    }
-  }
-
-  @onDispositionChanged<number>('inferredEventId')
-  private onInferredSync(eventId?: number): void {
-    if (!this.body?.isolatedBridge && eventId && this.body?.lastInferredResult) {
-      this.pulse(CommunicationSignalType.SET, {
-        event: SignalType.INFERRED,
-        value: this.body.lastInferredResult,
-      });
-    }
-  }
-
-  @onDispositionChanged<number>('streamedEventId')
-  private onStreamedEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.pendingStreamedResult) {
-      this.pulse(SignalType.STREAMED, this.body.pendingStreamedResult);
-    }
-  }
-
-  @onDispositionChanged<number>('quotaEventId')
-  private onQuotaEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.lastQuotaResult) {
-      this.pulse(SignalType.QUOTA, this.body.lastQuotaResult);
-    }
-  }
-
-  @onDispositionChanged<number>('quotaEventId')
-  private onQuotaSync(eventId?: number): void {
-    if (!this.body?.isolatedBridge && eventId && this.body?.lastQuotaResult) {
-      this.pulse(CommunicationSignalType.SET, {
-        event: SignalType.QUOTA,
-        value: this.body.lastQuotaResult,
-      });
-    }
-  }
-
-  @onDispositionChanged<number>('errorEventId')
-  private onErrorEventIdChanged(eventId?: number): void {
-    if (eventId && this.body?.lastError) {
-      this.pulse(SignalType.ERROR, this.body.lastError);
-    }
-  }
-
-  @onDispositionChanged<number>('errorEventId')
-  private onErrorSync(eventId?: number): void {
-    if (!this.body?.isolatedBridge && eventId && this.body?.lastError) {
-      this.pulse(CommunicationSignalType.SET, {
-        event: SignalType.ERROR,
-        value: this.body.lastError,
-      });
-    }
-  }
-
   private attachQuotaListener(session: any): void {
     if (typeof session?.addEventListener === 'function') {
       const onOverflow = () => {
@@ -2564,78 +2491,221 @@ export class OffscreenPromptApi extends Capability<PromptApiBody> {
         now - prevQuota.timestamp < 5000,
     );
 
-    if (overflow && !isDuplicateOverflow) {
-    }
-    if (inputQuota > 0 && !isDuplicateOverflow && !isDuplicateRatio) {
-    }
-
     if (
       !isDuplicateOverflow &&
       !isDuplicateRatio &&
       (overflow || (inputQuota > 0 && ratio >= PROMPT_API_QUOTA_WARNING_RATIO))
     ) {
+      const cleared = this.buildClearedOutputSlotsPatch();
+      const quotaResult: PromptApiQuotaResult = {
+        inputUsage,
+        inputQuota,
+        ratio,
+        overflow,
+        timestamp: now,
+      };
       this.updateDisposition({
-        lastQuotaResult: {
-          inputUsage,
-          inputQuota,
-          ratio,
-          overflow,
-          timestamp: now,
-        },
-        quotaEventId: (this.body?.quotaEventId ?? 0) + 1,
+        ...cleared,
+        lastQuotaResult: quotaResult,
+        pendingQuotaResult: quotaResult,
       });
     }
   }
 
   private destroyActiveSession(): void {
-    OffscreenPromptApi.latestQueueState.delete(this);
+    latestQueueState.delete(this);
     const prevActive = this.body?.activeSession;
     const prevBase = this.body?.baseSession;
     const prevDraft = this.body?.draftCloneSession;
     this.destroySessionInstance(prevDraft);
-    if (prevActive) {
-      try {
-        prevActive.destroy?.();
-      } catch {
-        // Ignorar error al destruir
-      }
-    }
+    this.destroySessionInstance(prevActive);
     if (prevBase && prevBase !== prevActive) {
-      try {
-        prevBase.destroy?.();
-      } catch {
-        // Ignorar error al destruir baseSession
-      }
+      this.destroySessionInstance(prevBase);
     }
+    const cleared = this.buildClearedOutputSlotsPatch();
     const nextEpoch = (this.body?.draftCloneEpoch ?? 0) + 1;
-    if (prevActive || prevBase || prevDraft) {
-      this.updateDisposition({
-        activeSession: null,
-        baseSession: null,
-        draftCloneSession: null,
-        draftCloneEpoch: nextEpoch,
-        systemInstruction: undefined,
-        initialPromptsSignature: undefined,
-        sessionLanguage: undefined,
-        lastAppendKey: null,
-        isStreamingActive: false,
-        isAppendingActive: false,
-        isInferringActive: false,
-        pendingAppends: [],
-        pendingStreamPayload: null,
-        pendingInferPayload: null,
+    const sessionResetPatch: Partial<PromptApiBody> =
+      prevActive || prevBase || prevDraft
+        ? {
+            activeSession: null,
+            baseSession: null,
+            systemInstruction: undefined,
+            baseTemperature: undefined,
+            baseTopK: undefined,
+            initialPromptsSignature: undefined,
+            sessionLanguage: undefined,
+            lastQuotaResult: undefined,
+            hasEmittedSessionCreated: false,
+          }
+        : {};
+    this.updateDisposition({
+      ...cleared,
+      ...sessionResetPatch,
+      draftCloneSession: null,
+      draftCloneEpoch: nextEpoch,
+      lastAppendKey: null,
+      isStreamingActive: false,
+      isAppendingActive: false,
+      isInferringActive: false,
+      pendingAppends: [],
+      pendingStreamPayload: null,
+      pendingInferPayload: null,
+    });
+  }
+
+  // --- Reactive Storage & Disposition Decorators ---
+
+  @onStorageChanged(PROMPT_API_BRIDGE_EVENTS.REQ_AVAILABILITY)
+  private handleStorageCheckAvailability(_signal: Signal): void {
+    void this.executeCheckAvailability();
+  }
+
+  @onStorageChanged(PROMPT_API_BRIDGE_EVENTS.REQ_DOWNLOAD)
+  private handleStorageDownload(_signal: Signal): void {
+    void this.executeDownload();
+  }
+
+  @onStorageChanged<PromptApiCreateSessionPayload>(PROMPT_API_BRIDGE_EVENTS.REQ_CREATE_SESSION)
+  private handleStorageCreateSession(signal: Signal<PromptApiCreateSessionPayload>): void {
+    void this.executeCreateSession(signal.value ?? {});
+  }
+
+  @onStorageChanged<PromptApiInferPayload>(PROMPT_API_BRIDGE_EVENTS.REQ_INFER)
+  private handleStorageInfer(signal: Signal<PromptApiInferPayload>): void {
+    if (signal.value) {
+      this.enqueueInferRequest(signal.value);
+    }
+  }
+
+  @onStorageChanged<PromptApiStreamPayload>(PROMPT_API_BRIDGE_EVENTS.REQ_STREAM)
+  private handleStorageStream(signal: Signal<PromptApiStreamPayload>): void {
+    if (signal.value) {
+      this.enqueueStreamRequest(signal.value);
+    }
+  }
+
+  @onStorageChanged<PromptApiAppendPayload>(PROMPT_API_BRIDGE_EVENTS.REQ_APPEND)
+  private handleStorageAppend(signal: Signal<PromptApiAppendPayload>): void {
+    if (signal.value) {
+      this.enqueueAppendRequest(signal.value);
+    }
+  }
+
+  @onStorageChanged(PROMPT_API_BRIDGE_EVENTS.REQ_ABORT)
+  private handleStorageAbort(signal: Signal): void {
+    this.handleAbort(signal);
+  }
+
+  @onStorageChanged(PROMPT_API_BRIDGE_EVENTS.REQ_DESTROY)
+  private handleStorageDestroy(_signal: Signal): void {
+    this.destroyActiveSession();
+  }
+
+  @onDispositionPresent<PromptApiAvailabilityResult | null>('pendingAvailabilityResult')
+  private onPendingAvailabilityResultPresent(result?: PromptApiAvailabilityResult | null): void {
+    if (result) {
+      this.pulse(SignalType.AVAILABILITY, result);
+    }
+  }
+
+  @onDispositionPresent<PromptApiAvailabilityResult | null>('pendingAvailabilityResult')
+  private onAvailabilitySync(result?: PromptApiAvailabilityResult | null): void {
+    if (!this.body?.isolatedBridge && result) {
+      this.pulse(CommunicationSignalType.SET, {
+        event: SignalType.AVAILABILITY,
+        value: result,
       });
-    } else {
-      this.updateDisposition({
-        draftCloneSession: null,
-        draftCloneEpoch: nextEpoch,
-        lastAppendKey: null,
-        isStreamingActive: false,
-        isAppendingActive: false,
-        isInferringActive: false,
-        pendingAppends: [],
-        pendingStreamPayload: null,
-        pendingInferPayload: null,
+    }
+  }
+
+  @onDispositionPresent<PromptApiProgressResult | null>('pendingProgressResult')
+  private onPendingProgressResultPresent(result?: PromptApiProgressResult | null): void {
+    if (result) {
+      this.pulse(SignalType.PROGRESS, result);
+    }
+  }
+
+  @onDispositionPresent<PromptApiProgressResult | null>('pendingProgressResult')
+  private onProgressSync(result?: PromptApiProgressResult | null): void {
+    if (!this.body?.isolatedBridge && result) {
+      this.pulse(CommunicationSignalType.SET, {
+        event: SignalType.PROGRESS,
+        value: result,
+      });
+    }
+  }
+
+  @onDispositionPresent<PromptApiSessionCreatedResult | null>('pendingSessionCreatedResult')
+  private onPendingSessionCreatedResultPresent(result?: PromptApiSessionCreatedResult | null): void {
+    if (result) {
+      this.pulse(SignalType.SESSION_CREATED, result);
+    }
+  }
+
+  @onDispositionPresent<PromptApiSessionCreatedResult | null>('pendingSessionCreatedResult')
+  private onSessionCreatedSync(result?: PromptApiSessionCreatedResult | null): void {
+    if (!this.body?.isolatedBridge && result) {
+      this.pulse(CommunicationSignalType.SET, {
+        event: SignalType.SESSION_CREATED,
+        value: result,
+      });
+    }
+  }
+
+  @onDispositionPresent<PromptApiInferredResult | null>('pendingInferredResult')
+  private onPendingInferredResultPresent(result?: PromptApiInferredResult | null): void {
+    if (result) {
+      this.pulse(SignalType.INFERRED, result);
+    }
+  }
+
+  @onDispositionPresent<PromptApiInferredResult | null>('pendingInferredResult')
+  private onInferredSync(result?: PromptApiInferredResult | null): void {
+    if (!this.body?.isolatedBridge && result) {
+      this.pulse(CommunicationSignalType.SET, {
+        event: SignalType.INFERRED,
+        value: result,
+      });
+    }
+  }
+
+  @onDispositionPresent<PromptApiStreamedResult | null>('pendingStreamedResult')
+  private onPendingStreamedResultPresent(result?: PromptApiStreamedResult | null): void {
+    if (result) {
+      this.pulse(SignalType.STREAMED, result);
+    }
+  }
+
+  @onDispositionPresent<PromptApiQuotaResult | null>('pendingQuotaResult')
+  private onPendingQuotaResultPresent(result?: PromptApiQuotaResult | null): void {
+    if (result) {
+      this.pulse(SignalType.QUOTA, result);
+    }
+  }
+
+  @onDispositionPresent<PromptApiQuotaResult | null>('pendingQuotaResult')
+  private onQuotaSync(result?: PromptApiQuotaResult | null): void {
+    if (!this.body?.isolatedBridge && result) {
+      this.pulse(CommunicationSignalType.SET, {
+        event: SignalType.QUOTA,
+        value: result,
+      });
+    }
+  }
+
+  @onDispositionPresent<PromptApiErrorResult | null>('pendingErrorResult')
+  private onPendingErrorResultPresent(result?: PromptApiErrorResult | null): void {
+    if (result) {
+      this.pulse(SignalType.ERROR, result);
+    }
+  }
+
+  @onDispositionPresent<PromptApiErrorResult | null>('pendingErrorResult')
+  private onErrorSync(result?: PromptApiErrorResult | null): void {
+    if (!this.body?.isolatedBridge && result) {
+      this.pulse(CommunicationSignalType.SET, {
+        event: SignalType.ERROR,
+        value: result,
       });
     }
   }
