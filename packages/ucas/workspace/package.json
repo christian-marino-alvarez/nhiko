@@ -1,0 +1,43 @@
+{
+  "name": "@nhiko/uca-workspace",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./pages": {
+      "types": "./src/pages/index.mts",
+      "default": "./src/pages/index.mts"
+    },
+    "./constants": "./src/constants.mts",
+    "./schema": "./src/schema.mts",
+    "./types": "./src/types.mts",
+    "./helpers": "./src/helpers.mts",
+    "./renderer": "./src/renderer.mts",
+    "./styles": "./src/styles.mts"
+  },
+  "peerDependencies": {
+    "@christian-marino-alvarez/uca-core": "^0.1.5",
+    "@nhiko/capability-css": "*",
+    "@nhiko/capability-material": "*",
+    "@nhiko/capability-side-panel": "*",
+    "@nhiko/capability-web-component": "*",
+    "@nhiko/uca-heading": "*",
+    "@nhiko/uca-paragraph": "*",
+    "@nhiko/uca-picture": "*",
+    "zod": "*"
+  },
+  "devDependencies": {
+    "@types/chrome": "*"
+  },
+  "dependencies": {
+    "@christian-marino-alvarez/uca-core": "^0.1.5",
+    "@nhiko/capability-css": "*",
+    "@nhiko/capability-material": "*",
+    "@nhiko/capability-side-panel": "*",
+    "@nhiko/capability-web-component": "*",
+    "@nhiko/uca-heading": "*",
+    "@nhiko/uca-paragraph": "*",
+    "@nhiko/uca-picture": "*",
+    "zod": "^4.0.0"
+  }
+}

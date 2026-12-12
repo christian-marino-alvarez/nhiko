@@ -121,15 +121,22 @@ export class PagesSidePanelView extends Capability<SidePanelViewBody> {
     const propertyId = el?.getAttribute('data-id')?.trim() ?? '';
     let resolved: SidePanelViewAction | null = null;
 
-    switch (propertyId ? rawAction : '') {
+    switch (rawAction) {
+      case 'open-workspace':
+        resolved = {
+          action: 'open-workspace',
+          ...(propertyId ? { propertyId } : {}),
+          tab: 'properties',
+        };
+        break;
       case 'rate':
-        resolved = this.buildRateAction(el, propertyId);
+        resolved = propertyId ? this.buildRateAction(el, propertyId) : null;
         break;
       case 'reset-rate':
-        resolved = { action: 'rate', propertyId, rating: null };
+        resolved = propertyId ? { action: 'rate', propertyId, rating: null } : null;
         break;
       case 'remove':
-        resolved = { action: 'remove', propertyId };
+        resolved = propertyId ? { action: 'remove', propertyId } : null;
         break;
       default:
         break;

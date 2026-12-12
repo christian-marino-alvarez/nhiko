@@ -191,17 +191,51 @@ export abstract class BaseStorage extends Capability<StorageBody> {
     super.denervate();
   }
 
+  private resolveGetMode(payload: StorageGetPayload): 'all' | 'key' | 'keys' | 'none' {
+    let mode: 'all' | 'key' | 'keys' | 'none' = 'none';
+    if ('all' in payload && payload.all === true) {
+      mode = 'all';
+    }
+    if (mode === 'none' && 'key' in payload && Boolean(payload.key)) {
+      mode = 'key';
+    }
+    if (mode === 'none' && 'keys' in payload && Array.isArray(payload.keys)) {
+      mode = 'keys';
+    }
+    return mode;
+  }
+
   private async resolveGetSignalOutcome(
     payload: StorageGetPayload,
   ): Promise<{ signal: string; value: StorageGotPayload | StorageErrorPayload } | null> {
     let outcome: { signal: string; value: StorageGotPayload | StorageErrorPayload } | null = null;
+    const mode = this.resolveGetMode(payload);
+    const area = payload.area ?? 'local';
     try {
-      if ('key' in payload && payload.key) {
-        const val = await storage.get(payload.key);
-        outcome = { signal: SignalType.GOT, value: { key: payload.key, value: val } };
-      } else if ('keys' in payload && Array.isArray(payload.keys)) {
-        const entries = await storage.getMultiple(payload.keys);
-        outcome = { signal: SignalType.GOT, value: { entries } };
+      switch (mode) {
+        case 'all': {
+          const entries = await storage.getAll(area);
+          outcome = {
+            signal: SignalType.GOT,
+            value: { entries, all: true, area, timestamp: Date.now() },
+          };
+          break;
+        }
+        case 'key': {
+          const key = (payload as { key: string }).key;
+          const val = await storage.get(key);
+          outcome = { signal: SignalType.GOT, value: { key, value: val } };
+          break;
+        }
+        case 'keys': {
+          const keys = (payload as { keys: readonly string[] }).keys;
+          const entries = await storage.getMultiple(keys);
+          outcome = { signal: SignalType.GOT, value: { entries } };
+          break;
+        }
+        default: {
+          break;
+        }
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);

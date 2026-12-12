@@ -7,14 +7,17 @@ import type {
   gotPayloadSchema,
   removedPayloadSchema,
   setCompletedPayloadSchema,
+  storageAreaSchema,
   storageChangeItemSchema,
 } from './schema.mts';
 
 export type StorageBody = Record<string, never>;
+export type StorageArea = z.infer<typeof storageAreaSchema>;
 
 export type StorageGetPayload =
-  | { key: string; keys?: never }
-  | { keys: readonly string[]; key?: never };
+  | { key: string; keys?: never; all?: never; area?: StorageArea }
+  | { keys: readonly string[]; key?: never; all?: never; area?: StorageArea }
+  | { all: true; key?: never; keys?: never; area?: StorageArea };
 
 export type StorageGotPayload = z.infer<typeof gotPayloadSchema>;
 
@@ -45,6 +48,7 @@ export type StorageErrorPayload = z.infer<typeof errorPayloadSchema>;
 export interface IStorageFacade {
   get<T = unknown>(key: string, defaultValue?: T): Promise<T | undefined>;
   getMultiple<T = Record<string, unknown>>(keys: readonly string[]): Promise<Partial<T>>;
+  getAll<T = Record<string, unknown>>(area?: StorageArea): Promise<T>;
   set<T = unknown>(key: string, value: T): Promise<void>;
   setMultiple(entries: Record<string, unknown>): Promise<void>;
   remove(keyOrKeys: string | readonly string[]): Promise<void>;

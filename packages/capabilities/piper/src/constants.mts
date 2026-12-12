@@ -62,17 +62,18 @@ export const DEFAULT_PITCH = 1.0;
 export const DEFAULT_VOLUME = 1.0;
 
 export const DEFAULT_VITS_NOISE_SCALE = 0.52;
-export const DEFAULT_VITS_LENGTH_SCALE = 1.03;
+export const DEFAULT_VITS_LENGTH_SCALE = 1.11;
 export const DEFAULT_VITS_NOISE_W = 0.62;
 
 /** Perfiles prosódicos adaptativos VITS [noiseScale, lengthScale, noiseW] por intención entonativa. */
-export const QUESTION_VITS_SCALES: readonly [number, number, number] = [0.5, 0.99, 0.68];
-export const NUMERIC_VITS_SCALES: readonly [number, number, number] = [0.5, 1.07, 0.58];
+export const QUESTION_VITS_SCALES: readonly [number, number, number] = [0.5, 1.08, 0.68];
+export const NUMERIC_VITS_SCALES: readonly [number, number, number] = [0.5, 1.15, 0.58];
 
 /** Pausas respiratorias prosódicas entre segmentos programados en AudioContext (segundos). */
-export const PROSODY_PAUSE_CLAUSE_SEC = 0.04;
-export const PROSODY_PAUSE_SENTENCE_SEC = 0.21;
-export const PROSODY_PAUSE_BEFORE_QUESTION_SEC = 0.25;
+export const PROSODY_PAUSE_CLAUSE_SEC = 0.1;
+export const PROSODY_PAUSE_SENTENCE_SEC = 0.26;
+export const PROSODY_PAUSE_BEFORE_QUESTION_SEC = 0.3;
+export const PROSODY_PAUSE_INTERNAL_SENTENCE_SEC = 0.14;
 
 /**
  * Umbral de IDs fonéticos por debajo del cual un tensor oracional cae fuera de la distribución
@@ -287,11 +288,11 @@ export const NEURAL_VOICE_BY_SUBTAG: Readonly<
     sampleRate: 22050,
     applyAllophoneMap: true,
     noiseScale: 0.52,
-    lengthScale: 1.03,
+    lengthScale: 1.11,
     noiseW: 0.62,
     shortPhonemeThreshold: 42,
     shortNoiseScale: 0.52,
-    shortLengthScale: 1.05,
+    shortLengthScale: 1.16,
     shortNoiseW: 0.60,
   },
 } as const;

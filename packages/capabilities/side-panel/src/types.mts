@@ -1,5 +1,8 @@
 import type { z } from 'zod';
 import type {
+  propertyNoteItemSchema,
+  propertyNoteOriginSchema,
+  propertyNoteTagSchema,
   sidePanelBodySchema,
   sidePanelCallDispatchSchema,
   sidePanelCallNameSchema,
@@ -10,6 +13,7 @@ import type {
   sidePanelErrorSchema,
   sidePanelOpenedResultSchema,
   sidePanelOpenPayloadSchema,
+  sidePanelOpenWorkspacePayloadSchema,
   sidePanelPropertyItemSchema,
   sidePanelRatedResultSchema,
   sidePanelRatePayloadSchema,
@@ -25,8 +29,13 @@ import type {
   sidePanelViewActionSchema,
   sidePanelViewBodySchema,
   sidePanelViewRenderPayloadSchema,
+  sidePanelWorkspaceOpenSchema,
+  sidePanelWorkspaceTabSchema,
 } from './schema.mts';
 
+export type PropertyNoteTag = z.infer<typeof propertyNoteTagSchema>;
+export type PropertyNoteOrigin = z.infer<typeof propertyNoteOriginSchema>;
+export type PropertyNoteItem = z.infer<typeof propertyNoteItemSchema>;
 export type SidePanelToolName = z.infer<typeof sidePanelToolNameSchema>;
 export type SidePanelCallName = z.infer<typeof sidePanelCallNameSchema>;
 export type SidePanelCriterion = z.infer<typeof sidePanelCriterionSchema>;
@@ -52,3 +61,6 @@ export type SidePanelBody = z.infer<typeof sidePanelBodySchema>;
 export type SidePanelViewRenderPayload = z.infer<typeof sidePanelViewRenderPayloadSchema>;
 export type SidePanelViewAction = z.infer<typeof sidePanelViewActionSchema>;
 export type SidePanelViewBody = z.infer<typeof sidePanelViewBodySchema>;
+export type SidePanelWorkspaceTab = z.infer<typeof sidePanelWorkspaceTabSchema>;
+export type SidePanelOpenWorkspacePayload = z.infer<typeof sidePanelOpenWorkspacePayloadSchema>;
+export type SidePanelWorkspaceOpen = z.infer<typeof sidePanelWorkspaceOpenSchema>;

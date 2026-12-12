@@ -29,7 +29,7 @@ Always consult the live project rules as the single source of truth before modif
 ## Domain Ownership
 
 - **Voice & Conversational Layer**: `packages/ucas/assistant`, `packages/ucas/prefrontal`, `packages/ucas/hearing`, `packages/ucas/voice`, plus voice/turn leaf Capabilities (`semantic-turn`, `silero-vad`, `speech-recognition`, `piper`, `web-speech`).
-- **UI, Pages, PiP, SidePanel & Web Layer**: `packages/ucas/onboarding`, `packages/ucas/setup`, `packages/ucas/explore`, `packages/ucas/site`, Material 3 UI UCAs (`card`, `picture`, `heading`, `paragraph`, `action`), UI Capabilities (`document-pip`, `side-panel`, `css`, `material`, `stepper`, `device-selector`, `web-component`, `site-view`, `site-auth`), and `app/pages` / `app/sidepanel`.
+- **UI, Pages, PiP, SidePanel & Web Layer**: `packages/ucas/onboarding`, `packages/ucas/setup`, `packages/ucas/explore`, `packages/ucas/workspace`, `packages/ucas/site`, Material 3 UI UCAs (`card`, `picture`, `heading`, `paragraph`, `action`), UI Capabilities (`document-pip`, `side-panel`, `css`, `material`, `stepper`, `device-selector`, `web-component`, `site-view`, `site-auth`), and `app/pages` / `app/sidepanel` / `app/workspace`.
 - **Turn & Audio Diagnostics**: debugging missing turns, Web Speech blind windows, Half-Duplex barge-in races, and `logs.txt` traces (consult `.agents/skills/nhiko-log-diagnostics/SKILL.md` when inspecting `logs.txt`).
 
 ---
@@ -50,7 +50,11 @@ Always consult the live project rules as the single source of truth before modif
    - **NEVER** hardcode conversational assistant speech (greetings, `runtime.updated`/reload recovery, PiP opening, navigation commentary, continuity prompts). Always generate speech via abstract, language-agnostic prompts fed with live state (`requirements`, `navigationSession.history`, `sessionSummary`), except minimal emergency fallbacks when no LLM is available.
    - Follow `PROMPT_KEY_VALUE_REFERENCES` (`key:value` contracts, finite lists declared once in `ENUMS`).
 
-3. **Architecture, `SUMMARY-FIRST` & Clean Code**:
+3. **Native Pages UI Stack (`PAGES_UI_MUST_USE_MATERIAL_CSS_WEBCOMPONENT`)**:
+   - All Extension Pages UI views (`app/pages`, `app/workspace`) **MUST** be implemented as UCAs composing `@nhiko/capability-css` (`style.mount`, `style.apply`), `@nhiko/capability-material` (`material.query`, `material.resolve`), `@nhiko/capability-web-component` (`component.render`, `component.update`, `component.event`), and existing M3 UI UCAs (`Card`, `Picture`, `Heading`, `Paragraph`, `Action`) — never monolithic `innerHTML` + duplicate `:root` CSS Capabilities.
+   - Only valid scoped exceptions: injected third-party content-script Shadow DOM drawers (`EngineSidePanel`'s `drawer-script.mts`), isolated `DocumentPip`, and pure non-DOM browser I/O leaf Capabilities (`LocalEngines`, `Bookmarks`, `Storage`, `Media`).
+
+4. **Architecture, `SUMMARY-FIRST` & Clean Code**:
    - Read `SUMMARIES.md` and relevant `<package>/SUMMARY.md` files before opening any `.mts` file; update `<package>/SUMMARY.md` and `SUMMARIES.md` when contracts change.
    - Respect all UCA vs Capability rules (`UCA_NO_ASYNC_OR_TIMER`, `UCA_NO_INSTANCE_FIELDS`, `CAPABILITY_NO_INSTANCE_FIELDS`, `1 Handler = 1 Pulso`, `NO_MIX_UPDATE_AND_PULSE`, `ON_DISPOSITION_UPDATE`, `UCA_CHILD_NON_EMPTY_BODY`, `CONSTANTS_NO_LOGIC`, `SCHEMA_NO_LOGIC`, `TYPES_NO_LOGIC`, `SINGLE_RETURN`, `MAX_BRANCH_DEPTH <= 1`, `NO_NESTED_CALL_AS_ARG`, `SINGLE_CALL_SITE_AFTER_BRANCH`).
    - Coordinate cross-context PiP/SidePanel/Assistant bridging with `communication-specialist`.

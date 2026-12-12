@@ -35,6 +35,7 @@ import {
   SetupStatus,
   DEFAULT_SETUP_STEPS,
   STEP3_TEST_PHRASE,
+  STEP3_VOICE_CHECK_INTRO_HTML,
 } from '@nhiko/uca-setup/constants';
 import { setupUpdatePayloadSchema } from '@nhiko/uca-setup/schema';
 import { ExploreUca } from '@nhiko/uca-explore/pages';
@@ -505,6 +506,7 @@ export class PageAppUca extends Uca<PageBody> {
       pendingPipLifecycleEvent: null,
       pendingMuteSync: null,
       pendingSidePanelOpen: null,
+      pendingWorkspaceOpen: null,
       pendingMicRequest: null,
       pendingVoiceStop: null,
       pendingExploreUpdate: null,
@@ -958,6 +960,7 @@ export class PageAppUca extends Uca<PageBody> {
       | {
           type?: string;
           muted?: boolean;
+          tab?: string;
           taskId?: string;
           confirmationId?: string;
           approved?: boolean;
@@ -982,6 +985,19 @@ export class PageAppUca extends Uca<PageBody> {
           },
         };
         break;
+      case 'open-workspace': {
+        const requestedTab =
+          typeof payload.tab === 'string' && payload.tab.trim().length > 0
+            ? payload.tab.trim()
+            : 'properties';
+        patch = {
+          pendingWorkspaceOpen: {
+            tab: requestedTab,
+            timestamp: now,
+          },
+        };
+        break;
+      }
       case 'confirm-action':
         if (payload.taskId && payload.confirmationId) {
           patch = {
@@ -1645,9 +1661,7 @@ export class PageAppUca extends Uca<PageBody> {
         : `🎙️ Esperando que comiences a hablar...`;
 
       html =
-        `<div style="color: var(--md-sys-color-on-surface-variant, #49454F); margin-bottom: 12px; font-size: 0.95rem; text-align: center;">` +
-        `Lee en voz alta la siguiente frase para comprobar tu pronunciación:` +
-        `</div>` +
+        `${STEP3_VOICE_CHECK_INTRO_HTML}` +
         `<div style="background: rgba(20, 33, 61, 0.04); border: 1.5px solid rgba(20, 33, 61, 0.15); border-radius: 14px; padding: 16px 20px; font-size: 1.15rem; line-height: 1.5; text-align: center; letter-spacing: 0.2px;">` +
         `«${illuminatedPart}${pendingPart}»` +
         `<div style="margin-top: 12px; font-size: 0.88rem; color: #14213D; font-weight: 500; display: flex; align-items: center; justify-content: center; gap: 6px;">` +
@@ -1919,6 +1933,17 @@ export class PageAppUca extends Uca<PageBody> {
       },
     };
     this.pulse(CommunicationSignalType.SET, callPayload);
+  }
+
+  @onDispositionPresent<{ tab: string; timestamp: number }>('pendingWorkspaceOpen')
+  private onWorkspaceOpenRequested(payload: { tab: string; timestamp: number }): void {
+    this.pulse(CommunicationSignalType.SET, {
+      event: 'workspace.open',
+      value: {
+        tab: payload.tab,
+        timestamp: payload.timestamp,
+      },
+    });
   }
 
   @onStorageChanged<{ requirements?: Record<string, unknown> }>('user-data.snapshot')

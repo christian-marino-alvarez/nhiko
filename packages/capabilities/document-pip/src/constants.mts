@@ -79,6 +79,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     readonly resumeTooltip: string;
     readonly savedPropertiesLabel: string;
     readonly savedPropertiesTooltip: string;
+    readonly workspaceLabel: string;
+    readonly workspaceTooltip: string;
     readonly compactTooltip: string;
     readonly expandTooltip: string;
     readonly userSpeakerLabel: string;
@@ -128,6 +130,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     resumeTooltip: 'Reanudar micrófono y voz de Nhiko',
     savedPropertiesLabel: 'Pisos',
     savedPropertiesTooltip: 'Abrir panel lateral de pisos guardados',
+    workspaceLabel: 'App',
+    workspaceTooltip: 'Abrir aplicación completa (Mis pisos, Citas, Historial y Datos)',
     compactTooltip: 'Modo compacto',
     expandTooltip: 'Expandir ventana',
     userSpeakerLabel: 'Tú',
@@ -193,6 +197,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     resumeTooltip: 'Resume Nhiko microphone and voice',
     savedPropertiesLabel: 'Saved',
     savedPropertiesTooltip: 'Open saved properties side panel',
+    workspaceLabel: 'App',
+    workspaceTooltip: 'Open full workspace (Saved homes, Appointments, History & Data)',
     compactTooltip: 'Compact mode',
     expandTooltip: 'Expand window',
     userSpeakerLabel: 'You',
@@ -258,6 +264,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     resumeTooltip: 'Mikrofon und Stimme von Nhiko fortsetzen',
     savedPropertiesLabel: 'Merkliste',
     savedPropertiesTooltip: 'Gespeicherte Immobilien im Seitenpanel öffnen',
+    workspaceLabel: 'App',
+    workspaceTooltip: 'Vollansicht öffnen (Merkliste, Termine, Verlauf & Daten)',
     compactTooltip: 'Kompaktmodus',
     expandTooltip: 'Fenster vergrößern',
     userSpeakerLabel: 'Du',
@@ -323,6 +331,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     resumeTooltip: 'Réactiver le micro et la voix de Nhiko',
     savedPropertiesLabel: 'Favoris',
     savedPropertiesTooltip: 'Ouvrir le panneau des biens enregistrés',
+    workspaceLabel: 'App',
+    workspaceTooltip: 'Ouvrir l’espace complet (Logements, Rendez-vous, Historique & Données)',
     compactTooltip: 'Mode compact',
     expandTooltip: 'Agrandir la fenêtre',
     userSpeakerLabel: 'Toi',
@@ -388,6 +398,8 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     resumeTooltip: 'Nhikoのマイクと音声を再開',
     savedPropertiesLabel: '保存済み',
     savedPropertiesTooltip: '保存した物件パネルを開く',
+    workspaceLabel: 'アプリ',
+    workspaceTooltip: 'フルワークスペースを開く（物件・予定・履歴・データ）',
     compactTooltip: 'コンパクト表示',
     expandTooltip: 'ウィンドウを拡大',
     userSpeakerLabel: 'あなた',
@@ -588,6 +600,34 @@ export const PIP_STYLES = `
       .saved-panel-btn[data-has-items="true"] .saved-count {
         background: #14213d;
         color: #faf8f5;
+      }
+      .workspace-open-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 3px 8px;
+        border-radius: 9999px;
+        border: 1px solid rgba(20, 33, 61, 0.14);
+        background: #faf8f5;
+        color: #14213d;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.12s ease;
+      }
+      .workspace-open-btn:hover {
+        background: #f4ece0;
+        border-color: rgba(200, 155, 94, 0.55);
+      }
+      .workspace-open-btn:active {
+        transform: scale(0.97);
+      }
+      .workspace-open-btn .material-symbols-outlined {
+        font-family: "Material Symbols Outlined", sans-serif;
+        font-variation-settings: "FILL" 0, "wght" 500, "GRAD" 0, "opsz" 20;
+        font-size: 13px;
+        line-height: 1;
+        color: #c89b5e;
       }
       .status-pill {
         display: flex;
@@ -1050,7 +1090,8 @@ export const PIP_STYLES = `
       body[data-compact="true"] .requirements-bar,
       body[data-compact="true"] .dialog-container,
       body[data-compact="true"] #toggle-mute-label,
-      body[data-compact="true"] .saved-label {
+      body[data-compact="true"] .saved-label,
+      body[data-compact="true"] .workspace-label {
         display: none;
       }
       body[data-compact="true"] .header-actions {
@@ -1065,7 +1106,8 @@ export const PIP_STYLES = `
         gap: 4px;
       }
       body[data-compact="true"] .mute-toggle-btn,
-      body[data-compact="true"] .saved-panel-btn {
+      body[data-compact="true"] .saved-panel-btn,
+      body[data-compact="true"] .workspace-open-btn {
         padding: 3px 6px;
       }
       body[data-compact="true"][data-confirming="true"] header {

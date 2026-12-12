@@ -1826,6 +1826,35 @@ test('PREFRONTAL_EXPLORE_RULES.style and PREFRONTAL_REACTION_DIRECTIVES allow ri
   assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('VisualContext'));
 });
 
+test('PREFRONTAL_EXPLORE_RULES.limits and PREFRONTAL_REACTION_DIRECTIVES enforce explicit MUST user confirmation before entering search engine results', () => {
+  assert.ok(PREFRONTAL_EXPLORE_RULES.limits.includes('default search engine results'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.limits.includes('MUST always require explicit user confirmation first'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.limits.includes('scope brainAim strictly to searching in the default search engine'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.limits.includes('without commanding autonomous entry into a result'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.limits.includes('returning brain=false'));
+  assert.ok(
+    PREFRONTAL_EXPLORE_RULES.limits.includes(
+      'ONLY set brain=true to enter or open a page once the user explicitly chooses or confirms it',
+    ),
+  );
+
+  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.page_load.includes('[PAGE_LOADED_SUMMARY] shows search engine results'));
+  assert.ok(
+    PREFRONTAL_REACTION_DIRECTIVES.page_load.includes(
+      'MUST explicitly ask the user which page or site they want to enter before opening any result',
+    ),
+  );
+  assert.equal(PREFRONTAL_REACTION_DIRECTIVES.page_load.includes('1 to 2'), false);
+
+  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('[VISUAL_EVENT_CONTEXT] shows search engine results'));
+  assert.ok(
+    PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes(
+      'MUST explicitly ask the user which page or site they want to enter before opening any result',
+    ),
+  );
+  assert.equal(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('1 to 2'), false);
+});
+
 test('OffscreenPrefrontalUca emits abstract action-waiting anti-silence speech only when idle listening, and handles action-pending non-blockingly via Assistant', async () => {
   const { uca: p, getBody } = createTestPrefrontal({
     isExploring: true,
@@ -3127,4 +3156,212 @@ test('Workstream 2: prefrontal.confirmation-resolved cleans up silently on appro
     },
   });
   assert.equal(getStaleBody().activePendingConfirmation?.confirmationId, 'conf_res_1');
+});
+
+test('PREFRONTAL_EXPLORE_RULES.appGuide and PIP_OPEN_GREETING_DIRECTIVE support Workspace discoverability and Help Mode', () => {
+  assert.ok(PREFRONTAL_EXPLORE_RULES.limits.includes('Nhiko app help/workspace guidance scope'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('floating voice window'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('saved-homes side panel'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('properties'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('appointments'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('history'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('personal-data'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('sensitive-data'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('HELP MODE'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('brain=false'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('brain=true'));
+
+  assert.ok(PIP_OPEN_GREETING_DIRECTIVE.includes('2 to 3 warm spoken sentences'));
+  assert.ok(PIP_OPEN_GREETING_DIRECTIVE.includes('MUST explicitly include BOTH'));
+  assert.ok(PIP_OPEN_GREETING_DIRECTIVE.includes('full app workspace'));
+  assert.ok(PIP_OPEN_GREETING_DIRECTIVE.includes('ask for help at any time'));
+  assert.ok(PIP_OPEN_GREETING_DIRECTIVE.includes('1 to 2 short spoken sentences'));
+
+  const { uca } = createTestPrefrontal({
+    isExploring: true,
+    listenLanguage: 'es',
+  });
+  const sysInstruction = (
+    uca as unknown as {
+      resolveSystemInstruction: (lang?: string, isExploring?: boolean, hasIntroduced?: boolean) => string;
+    }
+  ).resolveSystemInstruction('es', true, true);
+
+  assert.ok(sysInstruction.includes('- app_guide: '));
+  assert.ok(sysInstruction.includes('Spanish'));
+  assert.ok(sysInstruction.includes('HELP MODE'));
+  assert.ok(sysInstruction.includes('sensitive-data'));
+});
+
+test('handleBrainCompleted uses silent appendOnly for deterministic non-read writes while keeping pendingThinkPromptPayload for read analyses', () => {
+  const existingQueueItem = {
+    kind: 'tool_result' as const,
+    source: 'tool',
+    content: '[TOOL_EXECUTION_SUCCESS]\nPrior queued item',
+    timestamp: 50,
+  };
+  const { uca: writeUca, getBody: getWriteBody } = createTestPrefrontal({
+    status: 'listening',
+    isExploring: true,
+    brainPendingCount: 1,
+    pendingBrainQueue: [existingQueueItem],
+    activeTaskAim: { description: 'Guardar criterio de zona Centro', updatedAt: 100 },
+  });
+  (
+    writeUca as unknown as { handleBrainCompleted: (sig: { value: unknown }) => void }
+  ).handleBrainCompleted({
+    value: {
+      purpose: 'brain_turn',
+      tool: 'save_user_data',
+      args: {},
+      result: {
+        ok: true,
+        domain: 'user-data',
+        deterministicFastPath: true,
+        goal: 'Guardar criterio de zona Centro',
+        goalStatus: 'achieved',
+      },
+      summary: 'Saved requirements with zone Centro.',
+      isReadAnalysis: false,
+      timestamp: 200,
+    },
+  });
+
+  const writeBody = getWriteBody();
+  assert.ok(writeBody.pendingAppendPayload);
+  assert.ok(writeBody.pendingAppendPayload?.content.includes('Saved requirements with zone Centro.'));
+  assert.equal(writeBody.pendingThinkPromptPayload, null);
+  assert.deepEqual(writeBody.pendingBrainQueue, [existingQueueItem]);
+  assert.equal(writeBody.brainPendingCount, 0);
+  assert.equal(writeBody.activeTaskAim, null);
+
+  const { uca: readUca, getBody: getReadBody } = createTestPrefrontal({
+    status: 'listening',
+    isExploring: true,
+    brainPendingCount: 1,
+    activeTaskAim: { description: 'Consultar pisos guardados', updatedAt: 100 },
+  });
+  (
+    readUca as unknown as { handleBrainCompleted: (sig: { value: unknown }) => void }
+  ).handleBrainCompleted({
+    value: {
+      purpose: 'brain_turn',
+      tool: 'query_user_data',
+      args: {},
+      result: {
+        ok: true,
+        domain: 'user-data',
+        deterministicFastPath: true,
+        goal: 'Consultar pisos guardados',
+        goalStatus: 'achieved',
+      },
+      summary: '3 saved properties found.',
+      isReadAnalysis: true,
+      timestamp: 300,
+    },
+  });
+
+  const readBody = getReadBody();
+  assert.equal(readBody.pendingAppendPayload, null);
+  assert.ok(readBody.pendingThinkPromptPayload);
+  assert.ok(readBody.pendingThinkPromptPayload?.prompt.includes('3 saved properties found.'));
+  assert.equal(readBody.brainPendingCount, 0);
+  assert.equal(readBody.activeTaskAim, null);
+});
+
+test('handleUserSpeechStart aborts in-flight background reactions (activeExpectIntent=false) and handleLlmStreamed drops racing streams without aborting active user turns or confirmations', () => {
+  const bus = new EventTarget();
+  const uca = new OffscreenPrefrontalUca();
+  const llmCancelCalls: Array<{ reason?: string }> = [];
+  let speechStreamCount = 0;
+
+  const origPulse = (uca as unknown as { pulse: (s: string, v: unknown) => void }).pulse.bind(uca);
+  (uca as unknown as { pulse: (s: string, v: unknown) => void }).pulse = (signal, value) => {
+    if (signal === LlmSignalType.CANCEL) {
+      llmCancelCalls.push(value as { reason?: string });
+    } else if (signal === PrefrontalSignalType.SPEECH_STREAM) {
+      speechStreamCount += 1;
+    } else if (signal !== LlmSignalType.CREATE_SESSION && signal !== LlmSignalType.CONFIGURE) {
+      origPulse(signal, value);
+    }
+  };
+
+  uca.innervate(bus);
+  emitBusSignal(
+    bus,
+    PrefrontalSignalType.PIP_OPENED,
+    { language: 'es', timestamp: 10 },
+    'offscreen-assistant',
+  );
+
+  // 1) In-flight background reaction (activeExpectIntent: false) -> aborted on user speech start
+  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+    isExploring: true,
+    status: 'thinking',
+    activeExpectIntent: false,
+    isAmbientNarrationInFlight: false,
+    activePendingConfirmation: null,
+  });
+  emitBusSignal(bus, PrefrontalSignalType.USER_SPEECH_START, { timestamp: 20 }, 'offscreen-assistant');
+  let body = (uca as unknown as { body?: PrefrontalBody }).body;
+  assert.equal(llmCancelCalls.length, 1);
+  assert.equal(llmCancelCalls[0]?.reason, 'user-speech-started');
+  assert.equal(body?.status, 'listening');
+  assert.equal(body?.isUserSpeaking, true);
+
+  // Racing background stream while user is speaking is dropped silently
+  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+    status: 'thinking',
+    activeExpectIntent: false,
+    isUserSpeaking: true,
+  });
+  emitBusSignal(bus, LlmSignalType.STREAMED, {
+    stream: new ReadableStream<string>({
+      start(c) {
+        c.enqueue('Reacción en segundo plano.');
+        c.close();
+      },
+    }),
+  });
+  body = (uca as unknown as { body?: PrefrontalBody }).body;
+  assert.equal(speechStreamCount, 0);
+  assert.equal(body?.pendingSpeechStream, null);
+  assert.equal(body?.status, 'listening');
+
+  // 2) Active user turn (activeExpectIntent: true) -> NOT aborted on user speech start
+  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+    isExploring: true,
+    status: 'thinking',
+    activeExpectIntent: true,
+    isUserSpeaking: false,
+    isAmbientNarrationInFlight: false,
+    activePendingConfirmation: null,
+  });
+  emitBusSignal(bus, PrefrontalSignalType.USER_SPEECH_START, { timestamp: 30 }, 'offscreen-assistant');
+  body = (uca as unknown as { body?: PrefrontalBody }).body;
+  assert.equal(llmCancelCalls.length, 1);
+  assert.equal(body?.status, 'thinking');
+
+  // 3) Pending confirmation announcement -> NOT aborted on user speech start
+  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+    isExploring: true,
+    status: 'thinking',
+    activeExpectIntent: false,
+    isUserSpeaking: false,
+    isAmbientNarrationInFlight: false,
+    activePendingConfirmation: {
+      taskId: 't_conf',
+      confirmationId: 'c_conf',
+      title: 'Enviar contacto',
+      summary: 'Enviar formulario',
+      voiceCommand: 'Confirmo enviar contacto',
+      expiresAt: Date.now() + 60_000,
+    },
+  });
+  emitBusSignal(bus, PrefrontalSignalType.USER_SPEECH_START, { timestamp: 40 }, 'offscreen-assistant');
+  body = (uca as unknown as { body?: PrefrontalBody }).body;
+  assert.equal(llmCancelCalls.length, 1);
+  assert.equal(body?.status, 'thinking');
+
+  uca.denervate();
 });

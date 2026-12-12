@@ -101,6 +101,7 @@ const app = {
   pages: entry('app/pages/index.mts'),
   offscreen: entry('app/offscreen/index.mts'),
   sidepanel: entry('app/sidepanel/index.mts'),
+  workspace: entry('app/workspace/index.mts'),
 };
 
 // --------------------------------------------------
@@ -168,6 +169,7 @@ const pkg = JSON.parse(
 const hasAppOffscreen = existsSync(app.offscreen);
 const hasOffscreen = hasAppOffscreen || hasOffscreenReasons;
 const hasSidePanel = existsSync(app.sidepanel);
+const hasWorkspace = existsSync(app.workspace);
 
 const extensionKey = getEnv('NHIKO_EXTENSION_KEY').trim();
 
@@ -207,6 +209,8 @@ const manifest = {
     ...(hasSidePanel ? ['sidePanel'] : []),
     ...(hasOffscreen ? ['offscreen'] : []),
   ],
+
+  optional_permissions: ['bookmarks'],
 
   ...(hasSidePanel
     ? {
@@ -317,6 +321,10 @@ const modular = {
 
     ...(hasSidePanel
       ? { 'app/sidepanel/index': app.sidepanel }
+      : {}),
+
+    ...(hasWorkspace
+      ? { 'app/workspace/index': app.workspace }
       : {}),
 
     'app/offscreen/workers/semantic-turn.worker': entry('app/offscreen/workers/semantic-turn.worker.mts'),
@@ -574,9 +582,30 @@ async function assets() {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 10px;
       padding: 14px 16px;
       background: #ffffff;
       border-bottom: 1px solid rgba(20, 33, 61, 0.08);
+    }
+    .open-workspace-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      border: 1px solid rgba(20, 33, 61, 0.16);
+      background: #faf8f5;
+      color: #14213d;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+    }
+    .open-workspace-btn:hover {
+      background: #14213d;
+      border-color: #14213d;
+      color: #faf8f5;
     }
     .brand {
       display: flex;
@@ -725,6 +754,18 @@ async function assets() {
       font-size: 10px;
       font-weight: 700;
     }
+    .bookmark-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(200, 155, 94, 0.14);
+      border: 1px solid rgba(200, 155, 94, 0.34);
+      color: #8a6227;
+      font-size: 10px;
+      font-weight: 700;
+    }
     .price-pill {
       font-size: 14px;
       font-weight: 800;
@@ -745,8 +786,29 @@ async function assets() {
       text-decoration: underline;
     }
     .meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
       font-size: 11px;
       color: rgba(20, 33, 61, 0.62);
+    }
+    .origin-link {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: #faf8f5;
+      border: 1px solid rgba(20, 33, 61, 0.12);
+      color: #14213d;
+      font-size: 10.5px;
+      font-weight: 600;
+      text-decoration: none;
+      transition: border-color 0.15s ease, color 0.15s ease;
+    }
+    .origin-link:hover {
+      border-color: #c89b5e;
+      color: #8a6227;
     }
     .specs {
       display: flex;
@@ -880,8 +942,25 @@ async function assets() {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px;
       padding-top: 4px;
       border-top: 1px solid rgba(20, 33, 61, 0.06);
+    }
+    .notes-btn {
+      border: 1px solid rgba(20, 33, 61, 0.14);
+      background: #faf8f5;
+      color: #14213d;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 3px 8px;
+      border-radius: 999px;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+    .notes-btn:hover {
+      border-color: #c89b5e;
+      background: rgba(200, 155, 94, 0.12);
     }
     .link-btn {
       font-size: 12px;
@@ -911,6 +990,46 @@ async function assets() {
 </head>
 <body>
   <div id="sidepanel-root"></div>
+  <script type="module" src="./index.js"></script>
+</body>
+</html>
+`
+    );
+  }
+
+  if (hasWorkspace) {
+    await mkdir(join(outdir, 'app/workspace'), {
+      recursive: true,
+    });
+
+    await writeFile(
+      join(outdir, 'app/workspace/index.html'),
+      `<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nhiko — Workspace</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      min-height: 100%;
+      background: #FAF8F5;
+      color: #14213D;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    #workspace-root {
+      flex: 1;
+      min-height: 0;
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+    }
+  </style>
+</head>
+<body>
+  <div id="workspace-root"></div>
   <script type="module" src="./index.js"></script>
 </body>
 </html>
@@ -973,6 +1092,13 @@ function validateBuild() {
     required.push(
       'app/sidepanel/index.js',
       'app/sidepanel/index.html',
+    );
+  }
+
+  if (hasWorkspace) {
+    required.push(
+      'app/workspace/index.js',
+      'app/workspace/index.html',
     );
   }
 

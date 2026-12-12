@@ -51,6 +51,13 @@ Estas reglas definen la taxonomía ontológica, los dominios de ejecución, la c
 - **Recuperación tras actualización o recarga**: Ante `runtime.updated` o reinstalación/recarga en desarrollo con configuración previa completada, el asistente **no debe volver a presentarse** ni disparar locuciones hardcodeadas de carga; debe saludar brevemente, revisar los datos guardados y el histórico de navegación (`navigationSession.history`) y preguntar de forma natural si el usuario desea retomar la búsqueda/sesión anterior o empezar una nueva.
 - **Única excepción permitida**: Fallbacks mínimos de emergencia cuando no exista ningún modelo LLM disponible (p. ej. pérdida total de conexión o fallo irrecuperable de inferencia).
 
+### 1.7 Interfaz Nativa de Extension Pages (`PAGES_UI_MUST_USE_MATERIAL_CSS_WEBCOMPONENT`)
+- **Stack obligatorio de UI en Extension Pages**: Toda vista de interfaz dentro de Extension Pages (`app/pages`, `app/workspace`) **DEBE** implementarse como una **UCA** bajo la autoría de `interaction-specialist`, componiendo `@nhiko/capability-css` (`style.mount`, `style.apply`), `@nhiko/capability-material` (`material.query`, `material.resolve`), `@nhiko/capability-web-component` (`component.render`, `component.update`, `component.event`) y las UCAs UI Material 3 existentes (`Card`, `Picture`, `Heading`, `Paragraph`, `Action`). Queda estrictamente prohibido construir vistas de Extension Pages como Capabilities monolíticas con `innerHTML` directo o CSS `:root` duplicado.
+- **Excepciones acotadas válidas**:
+  - Drawers Shadow DOM inyectados en pestañas web de terceros (`EngineSidePanel` / `drawer-script.mts`).
+  - La ventana flotante aislada `DocumentPip` (`@nhiko/capability-document-pip`).
+  - Capabilities hoja puras de I/O de navegador sin renderizado DOM (`LocalEngines`, `Bookmarks`, `Storage`, `Media`).
+
 ---
 
 ## 2. Dominios de Ejecución (Scopes MV3)

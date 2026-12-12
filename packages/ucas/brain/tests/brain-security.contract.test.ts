@@ -9625,3 +9625,489 @@ test('OffscreenBrainUca emits brain.page-knowledge on substantive passive user f
 
   brain.denervate();
 });
+
+test('OffscreenBrainUca resolves newest enriched outline from non-load/post-click frame.events over older or empty primaryEvent, persists in pageMemoryByUrl, and exposes opaquely in [PAGE_EVENT_FRAME] and [BRAIN_REQUEST]', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const llmInfers: Array<{ prompt?: string; imageDataUrl?: string }> = [];
+  listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.INFER, (v) =>
+    llmInfers.push(v),
+  );
+
+  const pageUrl = 'https://portal.example/listing/spa-42';
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll page or jump to eid/targetY',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              direction: { type: 'string' },
+              eid: { type: 'string' },
+              targetY: { type: 'number' },
+            },
+          },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(brain, BrainSignalType.SET_SYNC, {
+    pendingAssistantInference: false,
+    reason: 'pip-opened',
+  });
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 61,
+        currentUrl: pageUrl,
+        currentTitle: 'SPA Listing 42',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.PAGE_CHANGED,
+    {
+      source: 'assisted',
+      tabId: 61,
+      url: pageUrl,
+      title: 'SPA Listing 42',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const olderOutline = {
+    scrollHeight: 2400,
+    viewportHeight: 800,
+    sections: [
+      {
+        eid: 'sec_old_summary',
+        heading: 'Resumen inicial',
+        docY: 180,
+        yPct: 8,
+        height: 220,
+        scrollTargetY: 120,
+        snippet: 'Contenido previo al clic en pestaña de características.',
+      },
+    ],
+  };
+
+  const newestOutline = {
+    scrollHeight: 3600,
+    viewportHeight: 800,
+    sections: [
+      {
+        eid: 'sec_energy_cert',
+        heading: 'Certificado energético',
+        docY: 1420,
+        yPct: 39,
+        height: 310,
+        scrollTargetY: 1175,
+        snippet: 'Consumo energético B (48 kWh/m2 año) y emisiones B (9 kg CO2/m2 año).',
+      },
+      {
+        eid: 'sec_amenities',
+        heading: 'Equipamiento',
+        docY: 1890,
+        yPct: 53,
+        height: 280,
+        scrollTargetY: 1630,
+        snippet: 'Aire acondicionado por conductos, aerotermia y plaza de garaje incluida.',
+      },
+    ],
+  };
+
+  const sharedViewportMap = {
+    controls: [{ tag: 'button', text: 'Características', x: 320, y: 180 }],
+    textExcerpt: 'Ficha actualizada tras abrir pestaña de detalles técnicos',
+    hasMedia: false,
+  };
+
+  // Case A: primaryEvent is a click event without outline, while later focus event in frame.events carries newestOutline
+  const clickPrimaryEvt = {
+    eventId: 'evt_click_primary',
+    eventType: 'click' as const,
+    actionHash: 'ah_post_click_outline_1',
+    origin: 'user' as const,
+    tabId: 61,
+    url: pageUrl,
+    title: 'SPA Listing 42',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+    target: {
+      eid: 'tab_features',
+      tag: 'button',
+      elementType: 'button',
+      rect: { x: 320, y: 180, left: 260, top: 164, width: 120, height: 32 },
+    },
+    timestamp: Date.now(),
+  };
+
+  const earlierOutlineEvt = {
+    eventId: 'evt_older_focus',
+    eventType: 'focus' as const,
+    actionHash: 'ah_post_click_outline_1',
+    origin: 'user' as const,
+    tabId: 61,
+    url: pageUrl,
+    title: 'SPA Listing 42',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+    target: {
+      eid: 'document',
+      tag: 'document',
+      elementType: 'focus',
+      rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 },
+    },
+    outline: olderOutline,
+    viewportMap: sharedViewportMap,
+    timestamp: Date.now() + 10,
+  };
+
+  const latestFocusEvt = {
+    eventId: 'evt_latest_focus',
+    eventType: 'focus' as const,
+    actionHash: 'ah_post_click_outline_1',
+    origin: 'user' as const,
+    tabId: 61,
+    url: pageUrl,
+    title: 'SPA Listing 42',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+    target: {
+      eid: 'document',
+      tag: 'document',
+      elementType: 'focus',
+      rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 },
+    },
+    outline: newestOutline,
+    viewportMap: sharedViewportMap,
+    timestamp: Date.now() + 260,
+  };
+
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_post_click_outline_1',
+      actionHash: 'ah_post_click_outline_1',
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 61,
+      url: pageUrl,
+      title: 'SPA Listing 42',
+      viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+      primaryEvent: clickPrimaryEvt,
+      events: [clickPrimaryEvt, earlierOutlineEvt, latestFocusEvt],
+      timestamp: Date.now() + 260,
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+
+  assert.equal(llmInfers.length, 1);
+  const framePrompt1 = JSON.parse((llmInfers[0].prompt ?? '').replace('[PAGE_EVENT_FRAME]\n', ''));
+  assert.deepEqual(framePrompt1.pageMemory?.outline, newestOutline);
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Tab features opened',
+        visualContext: 'Pestaña de características abierta en la ficha.',
+        goalStatus: 'none',
+        nextActions: [],
+        elements: [],
+        observedControls: ['Características'],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.deepEqual(brain.body?.pageMemoryByUrl?.[pageUrl]?.outline, newestOutline);
+
+  // Case B: primaryEvent itself carries an older outline, while a later focus event in frame.events carries a newer outline
+  const updatedOutline = {
+    scrollHeight: 3900,
+    viewportHeight: 800,
+    sections: [
+      {
+        eid: 'sec_price_history',
+        heading: 'Histórico de precios',
+        docY: 2350,
+        yPct: 60,
+        height: 290,
+        scrollTargetY: 2105,
+        snippet: 'Bajó 15.000 EUR el 12 de noviembre.',
+      },
+    ],
+  };
+
+  const olderLoadPrimaryEvt = {
+    eventId: 'evt_older_load_primary',
+    eventType: 'load' as const,
+    actionHash: 'ah_post_click_outline_2',
+    origin: 'user' as const,
+    tabId: 61,
+    url: pageUrl,
+    title: 'SPA Listing 42',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+    target: {
+      eid: 'document',
+      tag: 'document',
+      elementType: 'load',
+      rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 },
+    },
+    outline: olderOutline,
+    viewportMap: sharedViewportMap,
+    timestamp: Date.now() + 400,
+  };
+
+  const supersededFocusEvt = {
+    eventId: 'evt_superseded_focus',
+    eventType: 'focus' as const,
+    actionHash: 'ah_post_click_outline_2',
+    origin: 'user' as const,
+    tabId: 61,
+    url: pageUrl,
+    title: 'SPA Listing 42',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+    target: {
+      eid: 'document',
+      tag: 'document',
+      elementType: 'focus',
+      rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 },
+    },
+    outline: updatedOutline,
+    viewportMap: sharedViewportMap,
+    timestamp: Date.now() + 500,
+  };
+
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_post_click_outline_2',
+      actionHash: 'ah_post_click_outline_2',
+      origin: 'user',
+      frameIndex: 1,
+      maxFrames: 1,
+      tabId: 61,
+      url: pageUrl,
+      title: 'SPA Listing 42',
+      viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+      primaryEvent: olderLoadPrimaryEvt,
+      events: [olderLoadPrimaryEvt, supersededFocusEvt],
+      timestamp: Date.now() + 500,
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+
+  assert.equal(llmInfers.length, 2);
+  const framePrompt2 = JSON.parse((llmInfers[1].prompt ?? '').replace('[PAGE_EVENT_FRAME]\n', ''));
+  assert.deepEqual(framePrompt2.pageMemory?.outline, updatedOutline);
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        targetDescription: 'Price history loaded',
+        visualContext: 'Histórico de precios visible tras la actualización SPA.',
+        goalStatus: 'none',
+        nextActions: [],
+        elements: [],
+        observedControls: ['Histórico de precios'],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.deepEqual(brain.body?.pageMemoryByUrl?.[pageUrl]?.outline, updatedOutline);
+
+  // Incoming brain.turn exposes the persisted enriched outline opaquely in [BRAIN_REQUEST]
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_enriched_outline_1',
+    language: 'es',
+    userMessage: 'Muéstrame el histórico de precios',
+    aim: { description: 'Desplazar a la sección de histórico de precios' },
+    actionHash: 'ah_turn_enriched_outline_1',
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now() + 600,
+  });
+
+  assert.equal(llmInfers.length, 3);
+  const planRequest = JSON.parse((llmInfers[2].prompt ?? '').replace('[BRAIN_REQUEST]\n', ''));
+  assert.deepEqual(planRequest.pageMemory?.outline, updatedOutline);
+
+  // Verify updated prompt guidance for enriched outline & direct centered scroll
+  assert.match(BRAIN_PLAN_RULES.INPUTS, /eid\?, heading, docY, yPct, height\?, scrollTargetY\?, snippet\?/i);
+  assert.match(BRAIN_PLAN_RULES.EXECUTION_MODEL, /scrollTargetY.*fallback docY/i);
+  assert.match(BRAIN_VISUAL_EVENT_RULES.OBJECTIVE, /scrollTargetY.*snippet/i);
+  assert.match(BRAIN_VISUAL_EVENT_RULES.VALIDATION, /direction: "to", passing eid when present and targetY: scrollTargetY/i);
+  assert.match(BRAIN_VISUAL_EVENT_RULES.LIMITS, /docY, scrollTargetY, and eid.*strictly for scroll direction: "to"/i);
+
+  brain.denervate();
+});
+
+test('BRAIN_PLAN_RULES and BRAIN_VISUAL_EVENT_RULES enforce explicit user confirmation MUST before entering SERP results', () => {
+  assert.match(
+    BRAIN_PLAN_RULES.LIMITS,
+    /entering or clicking into any website or result from a search engine results page \(SERP\) MUST ONLY occur when userMessage \(and activeAim\) explicitly chooses or confirms that destination — NEVER autonomously after a search; for a general search without an explicitly chosen site, invoke search ONLY and stop on the search results so the user can choose where to enter/i,
+  );
+  assert.match(
+    BRAIN_VISUAL_EVENT_RULES.VALIDATION,
+    /when \[PAGE_EVENT_FRAME\] displays a search engine results page \(SERP\) and activeAim \/ userMessage has NOT explicitly chosen or confirmed a specific site or result to enter, Brain MUST list the relevant visible options in visualContext and return goalStatus="achieved" with nextActions=\[\] — NEVER autonomously clicking a search result link or invoking navigate\/open_tab to enter a page without explicit user confirmation/i,
+  );
+  assert.match(
+    BRAIN_VISUAL_EVENT_RULES.LIMITS,
+    /when \[PAGE_EVENT_FRAME\] displays a search engine results page \(SERP\) without explicit user confirmation in activeAim \/ userMessage choosing a specific site or result to enter, Brain MUST list the visible options in visualContext and return goalStatus="achieved" with nextActions=\[\] — NEVER autonomously clicking a search result link or invoking navigate\/open_tab to enter a page/i,
+  );
+});
+
+test('OffscreenBrainUca fast-paths side-panel UI actions like open_workspace in 0-LLM with domain side-panel and goalStatus achieved', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const frameCancels: Array<{ actionHash?: string; reason?: string }> = [];
+  const captures: Array<{ callId: string }> = [];
+  const llmInfers: Array<{ prompt?: string }> = [];
+  const completed: Array<{
+    purpose: string;
+    tool: string;
+    summary: string;
+    result: Record<string, unknown>;
+  }> = [];
+
+  listenSignal<(typeof frameCancels)[number]>(brain, FrameWindowSignalType.CANCEL, (v) =>
+    frameCancels.push(v),
+  );
+  listenSignal<(typeof captures)[number]>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) =>
+    captures.push(v),
+  );
+  listenSignal<(typeof llmInfers)[number]>(brain, LlmSignalType.INFER, (v) => llmInfers.push(v));
+  listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (v) =>
+    completed.push(v),
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        open_workspace: {
+          name: 'open_workspace',
+          description: 'Open full-tab Workspace app on a specific tab',
+          inputSchema: { type: 'object', properties: { tab: { type: 'string' } } },
+          domain: 'side-panel',
+          executor: 'dispatcher',
+          resource: 'side-panel',
+          readOnly: false,
+          persistOnCancel: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const hash = 'ah_workspace_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_ws_1',
+    language: 'es',
+    userMessage: 'Abre los datos sensibles de la app',
+    aim: { description: 'Abrir la sección sensitive-data del Workspace' },
+    actionHash: hash,
+    actionHashExpiresAt: Date.now() + 30_000,
+    timestamp: Date.now(),
+  });
+
+  emitSignal(
+    brain,
+    LlmSignalType.RESPONSE,
+    {
+      text: JSON.stringify({
+        actions: [{ tool: 'open_workspace', args: { tab: 'sensitive-data' } }],
+      }),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.STEP_COMPLETED,
+    {
+      taskId: 'turn_ws_1',
+      stepId: 'turn_ws_1_step_1_open_workspace',
+      callId: 'turn_ws_1_step_1_open_workspace',
+      tool: 'open_workspace',
+      args: { tab: 'sensitive-data' },
+      ok: true,
+      readOnly: false,
+      isNavigationAction: false,
+      summary: 'Opened workspace on sensitive-data.',
+      data: { ok: true, tab: 'sensitive-data' },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(
+    brain,
+    TaskPlannerSignalType.COMPLETED,
+    {
+      taskId: 'turn_ws_1',
+      goal: 'Abrir la sección sensitive-data del Workspace',
+      status: 'completed',
+      results: [
+        {
+          stepId: 'turn_ws_1_step_1_open_workspace',
+          action: 'open_workspace',
+          ok: true,
+          summary: 'Opened workspace on sensitive-data.',
+          hasPresentableOutput: false,
+        },
+      ],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-task-planner',
+  );
+
+  assert.equal(completed.length, 1);
+  assert.equal(captures.length, 0);
+  assert.equal(llmInfers.length, 1);
+  assert.equal(completed[0].tool, 'open_workspace');
+  assert.equal(completed[0].result.ok, true);
+  assert.equal(completed[0].result.domain, 'side-panel');
+  assert.equal(completed[0].result.deterministicFastPath, true);
+  assert.equal(completed[0].result.goalStatus, 'achieved');
+  assert.equal(
+    frameCancels.some((c) => c.actionHash === hash && c.reason === 'deterministic_completed'),
+    true,
+  );
+  assert.equal(brain.body?.activeGoal, null);
+  assert.equal(brain.body?.taskPhase, 'idle');
+
+  brain.denervate();
+});

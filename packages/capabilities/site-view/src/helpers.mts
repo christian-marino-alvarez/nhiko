@@ -2,6 +2,7 @@ import {
   NHIKO_LOGO_SVG,
   SIDE_PANEL_SAMPLE_PROPERTIES,
   SITE_COPY_BY_LANGUAGE,
+  SITE_SUPPORT_EMAIL,
 } from './constants.mts';
 import type { OrbState, SiteViewModel } from './types.mts';
 
@@ -490,16 +491,27 @@ function resolveMainBodyHtml(model: SiteViewModel): string {
     : resolveNonPrivacyBodyHtml(model);
 }
 
-export function buildFullSiteHtml(model: SiteViewModel): string {
+function buildFooterHtml(model: SiteViewModel): string {
   const copy = SITE_COPY_BY_LANGUAGE[model.language];
+  const label = escapeHtml(copy.footerContactLabel);
+  const email = escapeHtml(SITE_SUPPORT_EMAIL);
+  const footerLine = escapeHtml(copy.footerLine);
+  return `<footer class="nhiko-footer">
+    <div class="nhiko-footer-contact">${label} <a class="nhiko-footer-link" href="mailto:${email}">${email}</a></div>
+    <div>${footerLine}</div>
+  </footer>`;
+}
+
+export function buildFullSiteHtml(model: SiteViewModel): string {
   const navbar = buildNavbarHtml(model);
   const toast = buildToastHtml(model);
   const mainBody = resolveMainBodyHtml(model);
+  const footer = buildFooterHtml(model);
 
   return `<main class="nhiko-shell">
     ${navbar}
     ${toast}
     ${mainBody}
-    <footer class="nhiko-footer">${escapeHtml(copy.footerLine)}</footer>
+    ${footer}
   </main>`;
 }

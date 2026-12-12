@@ -104,9 +104,50 @@ export const browserSuitabilityResultSchema = z.object({
   timestamp: z.number(),
 });
 
+export const readHashPayloadSchema = z.object({
+  reason: z.string().optional(),
+});
+
+export const replaceHashPayloadSchema = z.object({
+  hash: z.string(),
+});
+
+export const copyTextPayloadSchema = z.object({
+  text: z.string(),
+  requestId: z.string().optional(),
+});
+
+export const downloadFilePayloadSchema = z.object({
+  filename: z.string().min(1),
+  content: z.string(),
+  mimeType: z.string().optional(),
+  requestId: z.string().optional(),
+});
+
+export const hashChangedPayloadSchema = z.object({
+  hash: z.string(),
+  timestamp: z.number(),
+});
+
+export const textCopiedPayloadSchema = z.object({
+  copied: z.boolean(),
+  requestId: z.string().optional(),
+  timestamp: z.number(),
+});
+
+export const fileDownloadedPayloadSchema = z.object({
+  downloaded: z.boolean(),
+  filename: z.string(),
+  requestId: z.string().optional(),
+  timestamp: z.number(),
+});
+
 export const bodySchema = z.object({
   context: browserContextSchema.optional(),
   lastSuitability: browserSuitabilityResultSchema.optional(),
+  pendingHashChanged: hashChangedPayloadSchema.nullable().optional(),
+  pendingTextCopied: textCopiedPayloadSchema.nullable().optional(),
+  pendingFileDownloaded: fileDownloadedPayloadSchema.nullable().optional(),
 });
 
 export type Body = z.infer<typeof bodySchema>;
@@ -115,3 +156,10 @@ export type BrowserContext = z.infer<typeof browserContextSchema>;
 export type CheckSuitabilityPayload = z.infer<typeof checkSuitabilityPayloadSchema>;
 export type BrowserSuitabilityTier = z.infer<typeof browserSuitabilityTierSchema>;
 export type BrowserSuitabilityResult = z.infer<typeof browserSuitabilityResultSchema>;
+export type ReadHashPayload = z.infer<typeof readHashPayloadSchema>;
+export type ReplaceHashPayload = z.infer<typeof replaceHashPayloadSchema>;
+export type CopyTextPayload = z.infer<typeof copyTextPayloadSchema>;
+export type DownloadFilePayload = z.infer<typeof downloadFilePayloadSchema>;
+export type HashChangedPayload = z.infer<typeof hashChangedPayloadSchema>;
+export type TextCopiedPayload = z.infer<typeof textCopiedPayloadSchema>;
+export type FileDownloadedPayload = z.infer<typeof fileDownloadedPayloadSchema>;

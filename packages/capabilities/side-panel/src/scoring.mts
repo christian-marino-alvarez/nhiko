@@ -3,13 +3,16 @@ import {
   SIDE_PANEL_LABELS_BY_LANGUAGE,
   type SidePanelLocaleLabels,
 } from './constants.mts';
-import type { SidePanelCriterion, SidePanelPropertyItem } from './types.mts';
+import { normalizePropertyNoteItems, resolvePortalMetadata } from './helpers.mts';
+import type { PropertyNoteItem, SidePanelCriterion, SidePanelPropertyItem } from './types.mts';
 
 export interface RawStoredPropertyRecord {
   id: string;
   title: string;
   url?: string;
   portal?: string;
+  portalHomeUrl?: string;
+  bookmarkId?: string;
   zone?: string;
   price?: number;
   rawPriceText?: string;
@@ -26,6 +29,7 @@ export interface RawStoredPropertyRecord {
   matchScore?: number;
   matchStars?: number;
   notes?: string;
+  noteItems?: PropertyNoteItem[];
   description?: string;
   pros?: string[];
   cons?: string[];
@@ -416,7 +420,18 @@ export function buildSidePanelPropertyItems(
   rawProperties: RawStoredPropertyRecord[],
   requirements?: RawStoredRequirements | null,
   language?: string,
-  detailsById?: Record<string, { notes?: string; description?: string; pros?: string[]; cons?: string[] }>,
+  detailsById?: Record<
+    string,
+    {
+      notes?: string;
+      noteItems?: PropertyNoteItem[];
+      portalHomeUrl?: string;
+      bookmarkId?: string;
+      description?: string;
+      pros?: string[];
+      cons?: string[];
+    }
+  >,
   includeAllStatuses: boolean = false,
 ): SidePanelPropertyItem[] {
   const now = Date.now();
@@ -429,9 +444,26 @@ export function buildSidePanelPropertyItems(
   );
   const items: SidePanelPropertyItem[] = visibleProperties.map((prop) => {
     const detail = detailsById?.[prop.id];
+    const rawNotes = prop.notes ?? detail?.notes;
+    const rawNoteItems = prop.noteItems ?? detail?.noteItems;
+    const noteItems = normalizePropertyNoteItems(rawNotes, rawNoteItems);
+    const latestNoteText =
+      typeof rawNotes === 'string' && rawNotes.trim().length > 0
+        ? rawNotes.trim()
+        : noteItems.length > 0
+          ? noteItems[noteItems.length - 1].text
+          : undefined;
+    const portalMeta = resolvePortalMetadata(prop.url, prop.portal);
+    const resolvedPortal = portalMeta.portalLabel ?? prop.portal;
+    const resolvedPortalHomeUrl = prop.portalHomeUrl ?? detail?.portalHomeUrl ?? portalMeta.portalHomeUrl;
+    const resolvedBookmarkId = prop.bookmarkId ?? detail?.bookmarkId;
     const enriched: RawStoredPropertyRecord = {
       ...prop,
-      notes: prop.notes ?? detail?.notes,
+      ...(resolvedPortal ? { portal: resolvedPortal } : {}),
+      ...(resolvedPortalHomeUrl ? { portalHomeUrl: resolvedPortalHomeUrl } : {}),
+      ...(resolvedBookmarkId ? { bookmarkId: resolvedBookmarkId } : {}),
+      ...(latestNoteText ? { notes: latestNoteText } : {}),
+      noteItems,
       description: prop.description ?? detail?.description,
       pros: prop.pros ?? detail?.pros,
       cons: prop.cons ?? detail?.cons,
@@ -442,6 +474,8 @@ export function buildSidePanelPropertyItems(
       title: enriched.title,
       ...(enriched.url ? { url: enriched.url } : {}),
       ...(enriched.portal ? { portal: enriched.portal } : {}),
+      ...(enriched.portalHomeUrl ? { portalHomeUrl: enriched.portalHomeUrl } : {}),
+      ...(enriched.bookmarkId ? { bookmarkId: enriched.bookmarkId } : {}),
       ...(enriched.zone ? { zone: enriched.zone } : {}),
       ...(typeof enriched.price === 'number' ? { price: enriched.price } : {}),
       ...(enriched.rawPriceText ? { rawPriceText: enriched.rawPriceText } : {}),
@@ -455,6 +489,7 @@ export function buildSidePanelPropertyItems(
       ...(typeof enriched.isExterior === 'boolean' ? { isExterior: enriched.isExterior } : {}),
       status: enriched.status ?? 'favorite',
       ...(enriched.notes ? { notes: enriched.notes } : {}),
+      noteItems,
       pros: enriched.pros ?? [],
       cons: enriched.cons ?? [],
       ...(evaluation.isManualRating && typeof enriched.rating === 'number'

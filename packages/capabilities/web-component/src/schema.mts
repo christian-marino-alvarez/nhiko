@@ -17,6 +17,8 @@ export const renderPayloadSchema = z.object({
   attributes: attributesSchema.optional(),
   content: z.string().optional(),
   events: z.array(z.string()).readonly().optional(),
+  delegate: z.boolean().optional(),
+  preserveFocus: z.boolean().optional(),
   context: z.unknown().optional(),
 });
 
@@ -25,6 +27,8 @@ export const updatePayloadSchema = z.object({
   attributes: attributesSchema.optional(),
   content: z.string().optional(),
   events: z.array(z.string()).readonly().optional(),
+  delegate: z.boolean().optional(),
+  preserveFocus: z.boolean().optional(),
   context: z.unknown().optional(),
 });
 
@@ -58,6 +62,9 @@ export const eventContextSchema = z.object({
   action: z.string().optional(),
   value: z.unknown().optional(),
   checked: z.boolean().optional(),
+  dataset: z.record(z.string(), z.string()).optional(),
+  isSelfTarget: z.boolean().optional(),
+  formValues: z.record(z.string(), z.string()).optional(),
   detail: z.unknown().optional(),
   context: z.unknown().optional(),
 });

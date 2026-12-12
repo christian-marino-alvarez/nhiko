@@ -11,6 +11,7 @@ import {
   sidePanelErrorSchema,
   sidePanelOpenedResultSchema,
   sidePanelOpenPayloadSchema,
+  sidePanelOpenWorkspacePayloadSchema,
   sidePanelRatedResultSchema,
   sidePanelRatePayloadSchema,
   sidePanelRemovedResultSchema,
@@ -36,6 +37,7 @@ export abstract class SidePanel extends Capability<SidePanelBody> {
       SignalType.SYNC,
       SignalType.RATE,
       SignalType.REMOVE,
+      SignalType.OPEN_WORKSPACE,
     ],
     inputs: [
       {
@@ -72,6 +74,13 @@ export abstract class SidePanel extends Capability<SidePanelBody> {
         schema: sidePanelRemovePayloadSchema,
         description: 'Remove a saved property from the lateral side panel list',
         handler: SidePanel.prototype.handleRemove,
+      },
+      {
+        signal: SignalType.OPEN_WORKSPACE,
+        type: DataType.OPEN_WORKSPACE_PAYLOAD,
+        schema: sidePanelOpenWorkspacePayloadSchema,
+        description: 'Open or focus the Nhiko full-tab Workspace app at a specific section tab',
+        handler: SidePanel.prototype.handleOpenWorkspace,
       },
     ],
     outputs: [
@@ -144,9 +153,14 @@ export abstract class SidePanel extends Capability<SidePanelBody> {
     void this.onRemove(signal);
   }
 
+  protected handleOpenWorkspace(signal: Signal): void {
+    void this.onOpenWorkspace(signal);
+  }
+
   protected abstract onOpen(signal: Signal): Promise<void> | void;
   protected abstract onClose(signal: Signal): Promise<void> | void;
   protected abstract onSync(signal: Signal): Promise<void> | void;
   protected abstract onRate(signal: Signal): Promise<void> | void;
   protected abstract onRemove(signal: Signal): Promise<void> | void;
+  protected abstract onOpenWorkspace(signal: Signal): Promise<void> | void;
 }

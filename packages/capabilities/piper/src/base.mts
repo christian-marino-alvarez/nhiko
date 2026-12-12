@@ -12,6 +12,7 @@ import {
   DEFAULT_VITS_NOISE_SCALE,
   DEFAULT_VITS_LENGTH_SCALE,
   DEFAULT_VITS_NOISE_W,
+  PROSODY_PAUSE_INTERNAL_SENTENCE_SEC,
   SHORT_SENTENCE_PHONEME_THRESHOLD,
   DEFAULT_SHORT_VITS_NOISE_SCALE,
   DEFAULT_SHORT_VITS_LENGTH_SCALE,
@@ -1258,7 +1259,7 @@ export class Piper extends Capability<PiperBody> {
       throw new Error('Inline Piper ONNX session not initialized');
     }
     const ort = await Piper.loadInlineOrt();
-    const interSentencePauseSamples = Math.floor(sampleRate * 0.075);
+    const interSentencePauseSamples = Math.floor(sampleRate * PROSODY_PAUSE_INTERNAL_SENTENCE_SEC);
     const pcmChunks: Float32Array[] = [];
 
     for (const rawSentenceIds of sentenceBlocks) {

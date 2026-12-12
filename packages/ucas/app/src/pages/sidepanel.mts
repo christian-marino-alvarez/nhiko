@@ -21,6 +21,7 @@ import {
   SIDE_PANEL_USER_PROPERTIES_KEY,
   SIDE_PANEL_USER_PROPERTY_DETAIL_PREFIX,
   SIDE_PANEL_USER_REQUIREMENTS_KEY,
+  SIDE_PANEL_WORKSPACE_OPEN_EVENT,
   SignalType as SidePanelSignalType,
 } from '@nhiko/capability-side-panel/constants';
 import { PagesSidePanelView } from '@nhiko/capability-side-panel/pages';
@@ -197,15 +198,11 @@ export class SidePanelAppUca extends Uca<SidePanelAppBody> {
   private handleViewAction(signal: Signal): void {
     const parsed = sidePanelViewActionSchema.safeParse(signal?.value);
     if (parsed.success) {
-      const callEnvelope = this.buildViewActionCall(parsed.data);
+      const pendingCall = this.buildPendingSidePanelCall(parsed.data);
       const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
         ...cleared,
-        pendingSidePanelCall: {
-          event: SIDE_PANEL_STORAGE_EVENTS.CALL,
-          value: callEnvelope,
-          timestamp: Date.now(),
-        },
+        pendingSidePanelCall: pendingCall,
       });
     }
   }
@@ -346,6 +343,30 @@ export class SidePanelAppUca extends Uca<SidePanelAppBody> {
         timestamp: Date.now(),
       },
     };
+  }
+
+  private buildPendingSidePanelCall(payload: SidePanelViewAction): SidePanelPendingCall {
+    const now = Date.now();
+    let pendingCall: SidePanelPendingCall;
+    if (payload.action === 'open-workspace') {
+      pendingCall = {
+        event: SIDE_PANEL_WORKSPACE_OPEN_EVENT,
+        value: {
+          ...(payload.propertyId ? { propertyId: payload.propertyId } : {}),
+          tab: payload.tab ?? 'properties',
+          timestamp: now,
+        },
+        timestamp: now,
+      };
+    } else {
+      const callEnvelope = this.buildViewActionCall(payload);
+      pendingCall = {
+        event: SIDE_PANEL_STORAGE_EVENTS.CALL,
+        value: callEnvelope,
+        timestamp: now,
+      };
+    }
+    return pendingCall;
   }
 
   private buildViewActionCall(payload: SidePanelViewAction): Record<string, unknown> {

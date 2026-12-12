@@ -2263,12 +2263,9 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
   }
 
   private resolveFrameOutline(frame: FrameWindowFrameReady): PageOutline | undefined {
-    let resolved = frame.primaryEvent.outline;
-    if (!resolved) {
-      const reversedEvents = [...frame.events].reverse();
-      const match = reversedEvents.find((evt) => evt.outline !== undefined);
-      resolved = match?.outline;
-    }
+    const reversedEvents = [...frame.events].reverse();
+    const match = reversedEvents.find((evt) => evt.outline !== undefined);
+    const resolved = match?.outline ?? frame.primaryEvent.outline;
     return resolved;
   }
 
@@ -4019,12 +4016,12 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
     const toolsByName = this.body?.toolsByName ?? {};
     return (
       payload.results.length > 0 &&
-      payload.results.every(
-        (item) =>
-          item.ok &&
-          toolsByName[item.action]?.domain === 'user-data' &&
-          toolsByName[item.action]?.resource === 'user-data',
-      )
+      payload.results.every((item) => {
+        const meta = toolsByName[item.action];
+        const isUserData = meta?.domain === 'user-data' && meta?.resource === 'user-data';
+        const isSidePanel = meta?.domain === 'side-panel' && meta?.resource === 'side-panel';
+        return item.ok && (isUserData || isSidePanel);
+      })
     );
   }
 
@@ -4045,6 +4042,8 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
       .join('\n');
     const summaryText = joinedSummaries || last?.summary?.trim() || 'Completed';
     const fallbackAction = payload.results[payload.results.length - 1]?.action ?? 'user-data';
+    const domainTool = last?.tool ?? fallbackAction;
+    const resolvedDomain = this.body?.toolsByName?.[domainTool]?.domain ?? 'user-data';
     const baseResult =
       last?.result && typeof last.result === 'object' && !Array.isArray(last.result)
         ? last.result
@@ -4066,7 +4065,7 @@ export class OffscreenBrainUca extends Uca<BrainBody> {
         result: {
           ...baseResult,
           ok: true,
-          domain: 'user-data',
+          domain: resolvedDomain,
           deterministicFastPath: true,
           goal: activeGoal.goal,
           goalStatus: 'achieved',

@@ -35,7 +35,7 @@
 ## Disposition Inputs (`inputs`)
 | Signal | Handler | DataType | Schema | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `SignalType.GET` | `handleGet` | `DataType.GET` | `getPayloadSchema` | Obtener un valor o múltiples valores de almacenamiento local |
+| `SignalType.GET` | `handleGet` | `DataType.GET` | `getPayloadSchema` | Obtener un valor, múltiples valores o todas las entradas (`{ all: true, area?: 'local' | 'session' }`) de almacenamiento (`local` por defecto, o lectura completa de `session` para inspección) |
 | `SignalType.SET` | `handleSet` | `DataType.SET` | `setPayloadSchema` | Guardar un valor o múltiples entradas en almacenamiento local |
 | `SignalType.REMOVE` | `handleRemove` | `DataType.REMOVE` | `removePayloadSchema` | Eliminar una clave o conjunto de claves de almacenamiento local |
 | `SignalType.CLEAR` | `handleClear` | `DataType.CLEAR` | `clearPayloadSchema` | Limpiar todo el contenido de almacenamiento local |
@@ -43,7 +43,7 @@
 ## Disposition Outputs (`outputs`)
 | Signal | DataType | Schema | Description |
 | :--- | :--- | :--- | :--- |
-| `SignalType.GOT` | `DataType.GOT` | `gotPayloadSchema` | Resultado de la lectura de almacenamiento local (`key`, `value` o `entries`) |
+| `SignalType.GOT` | `DataType.GOT` | `gotPayloadSchema` | Resultado de la lectura de almacenamiento (`key`/`value`, `entries`, o `entries` + `all: true` + `area?: 'local' | 'session'` + `timestamp` cuando se solicita `all: true`) |
 | `SignalType.SET_COMPLETED` | `DataType.SET_COMPLETED` | `setCompletedPayloadSchema` | Confirmación de persistencia completada en almacenamiento local con timestamp |
 | `SignalType.REMOVED` | `DataType.REMOVED` | `removedPayloadSchema` | Confirmación de eliminación de claves en almacenamiento local |
 | `SignalType.CLEARED` | `DataType.CLEARED` | `clearedPayloadSchema` | Confirmación de vaciado total de almacenamiento local |
@@ -63,6 +63,7 @@
 Provee acceso directo asíncrono tipado sin necesidad de emitir señales:
 - `storage.get<T>(key, defaultValue?)`: Obtiene un valor tipado.
 - `storage.getMultiple<T>(keys)`: Obtiene múltiples valores en un diccionario parcial.
+- `storage.getAll<T>(area?: 'local' | 'session')`: Obtiene todas las entradas de almacenamiento (`local` por defecto vía `chrome.storage.local.get(null)` con fallback a `window.localStorage` y memoria; `session` vía `chrome.storage.session.get(null)` con fallback seguro a `{}`).
 - `storage.set<T>(key, value)`: Persiste una clave/valor.
 - `storage.setMultiple(entries)`: Persiste múltiples pares clave/valor atómicamente.
 - `storage.remove(keyOrKeys)`: Elimina una o más claves.

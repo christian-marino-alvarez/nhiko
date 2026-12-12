@@ -1,10 +1,17 @@
 import {
   INTERACTION_PAGE_DRAG_THROTTLE_MS,
   INTERACTION_PAGE_FOCUS_THROTTLE_MS,
+  INTERACTION_PAGE_OUTLINE_EVENT_TYPES,
+  INTERACTION_PAGE_OUTLINE_HEADING_MARGIN_PX,
   INTERACTION_PAGE_OUTLINE_MAX_HEADING_CHARS,
   INTERACTION_PAGE_OUTLINE_MAX_SECTIONS,
+  INTERACTION_PAGE_OUTLINE_MAX_SNIPPET_CHARS,
+  INTERACTION_PAGE_OUTLINE_MAX_SNIPPET_TEXT_NODES,
   INTERACTION_PAGE_OUTLINE_MIN_DOC_Y_GAP,
   INTERACTION_PAGE_OUTLINE_SELECTOR,
+  INTERACTION_PAGE_OUTLINE_STICKY_HEADER_MAX_PX,
+  INTERACTION_PAGE_OUTLINE_STICKY_HEADER_TOP_PX,
+  INTERACTION_PAGE_POST_CLICK_SETTLE_MS,
   INTERACTION_PAGE_RUNTIME_EVENT_CHANNEL,
   INTERACTION_PAGE_SCROLL_DEBOUNCE_MS,
   INTERACTION_PAGE_USER_FOCUS_BAND_PX,
@@ -55,6 +62,7 @@ interface ShardGlobalState {
   __nhikoEidCounter?: number;
   __nhikoActiveAction?: AssistedStamp;
   __nhikoUserDragAction?: AssistedStamp;
+  __nhikoLastOutlineSignature?: string;
 }
 
 interface ScrollEventDetail {
@@ -110,6 +118,9 @@ const EXCLUDED_TEXT_PARENT_TAGS = new Set([
 ]);
 const VIEWPORT_MAP_EVENT_TYPE_SET: ReadonlySet<string> = new Set(
   INTERACTION_PAGE_VIEWPORT_EVENT_TYPES,
+);
+const OUTLINE_EVENT_TYPE_SET: ReadonlySet<string> = new Set(
+  INTERACTION_PAGE_OUTLINE_EVENT_TYPES,
 );
 
 function getShardGlobal(): ShardGlobalState {
@@ -416,21 +427,204 @@ function readOutlineHeading(el: Element): string {
   return normalizeOutlineHeadingText(rawHeading);
 }
 
+function readStickyHeaderBottom(el: Element, maxAllowedHeight: number): number {
+  let bottom = 0;
+  const hasStyleFn = typeof window.getComputedStyle === 'function';
+  const style = hasStyleFn ? (window.getComputedStyle(el) as CSSStyleDeclaration | null) : null;
+  const pos = style?.position ?? '';
+  const isFixedOrSticky = pos === 'fixed' || pos === 'sticky';
+  const isVisible = Boolean(
+    style &&
+      style.display !== 'none' &&
+      style.visibility !== 'hidden' &&
+      style.opacity !== '0' &&
+      isFixedOrSticky,
+  );
+  if (isVisible && typeof el.getBoundingClientRect === 'function') {
+    const rect = el.getBoundingClientRect();
+    const nearTop =
+      rect.top <= INTERACTION_PAGE_OUTLINE_STICKY_HEADER_TOP_PX &&
+      rect.bottom > 0 &&
+      rect.height <= maxAllowedHeight;
+    bottom = nearTop ? Math.round(rect.bottom) : 0;
+  }
+  return bottom;
+}
+
+function detectStickyHeaderHeight(viewportHeight: number): number {
+  let maxBottom = 0;
+  const maxAllowedHeight = Math.min(
+    INTERACTION_PAGE_OUTLINE_STICKY_HEADER_MAX_PX,
+    viewportHeight * 0.25,
+  );
+  const candidates =
+    typeof document.querySelectorAll === 'function'
+      ? document.querySelectorAll('header,nav,[role="banner"]')
+      : [];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const bottom = readStickyHeaderBottom(candidates[i], maxAllowedHeight);
+    maxBottom = Math.max(maxBottom, bottom);
+  }
+  const boundedBottom = Math.max(0, maxBottom);
+  return Math.min(INTERACTION_PAGE_OUTLINE_STICKY_HEADER_MAX_PX, boundedBottom);
+}
+
+function canUseParentAsContentRoot(parent: Element | null): parent is Element {
+  let usable = false;
+  if (parent && parent !== document.body && parent !== document.documentElement) {
+    const headingCount =
+      typeof parent.querySelectorAll === 'function'
+        ? parent.querySelectorAll('h1,h2,h3').length
+        : 1;
+    usable = headingCount <= 1;
+  }
+  return usable;
+}
+
+function resolveOutlineContentRoot(el: Element): Element {
+  const tag = el.tagName.toLowerCase();
+  const isHeading = tag === 'h1' || tag === 'h2' || tag === 'h3';
+  let root: Element = el;
+  if (isHeading) {
+    const parent = el.parentElement ?? null;
+    const sibling = (el as { nextElementSibling?: Element | null }).nextElementSibling ?? null;
+    const useParent = canUseParentAsContentRoot(parent);
+    root = useParent && parent ? parent : (sibling ?? el);
+  }
+  return root;
+}
+
+function isOutlineSnippetParentValid(parent: Element | null): boolean {
+  let valid = false;
+  if (parent) {
+    const tagUpper = parent.tagName.toUpperCase();
+    const isAllowedTag = !EXCLUDED_TEXT_PARENT_TAGS.has(tagUpper);
+    const isNotSensitive = !isSensitiveInput(parent);
+    const isVisible = isElementVisibleStyle(parent);
+    valid = isAllowedTag && isNotSensitive && isVisible;
+  }
+  return valid;
+}
+
+function walkOutlineSnippetText(walker: TreeWalker, maxCollectChars: number): string {
+  const parts: string[] = [];
+  let totalChars = 0;
+  let visited = 0;
+  let current = walker.nextNode();
+
+  while (
+    current !== null &&
+    visited < INTERACTION_PAGE_OUTLINE_MAX_SNIPPET_TEXT_NODES &&
+    totalChars < maxCollectChars
+  ) {
+    visited += 1;
+    const rawPart = (current.nodeValue ?? '').replace(/\s+/g, ' ').trim();
+    const parentValid = rawPart.length > 0 && isOutlineSnippetParentValid(current.parentElement);
+    if (parentValid) {
+      parts.push(rawPart);
+      totalChars += rawPart.length + 1;
+    }
+    current = walker.nextNode();
+  }
+
+  return parts.join(' ');
+}
+
+function stripLeadingHeadingPrefix(text: string, heading: string): string {
+  let result = text;
+  const cleanHeading = heading.trim();
+  const hasPrefix =
+    cleanHeading.length > 0 && text.toLowerCase().startsWith(cleanHeading.toLowerCase());
+  if (hasPrefix) {
+    result = text.slice(cleanHeading.length).replace(/^[\s:|\-–—·]+/, '').trim();
+  }
+  return result;
+}
+
+function collectOutlineSectionSnippet(contentRoot: Element, heading: string): string | undefined {
+  const maxCollectChars = INTERACTION_PAGE_OUTLINE_MAX_SNIPPET_CHARS + heading.length + 16;
+  let rawText = '';
+  if (typeof document.createTreeWalker === 'function') {
+    const showText = typeof NodeFilter !== 'undefined' ? NodeFilter.SHOW_TEXT : 4;
+    const walker = document.createTreeWalker(contentRoot, showText);
+    rawText = walkOutlineSnippetText(walker, maxCollectChars);
+  } else if (!isSensitiveInput(contentRoot) && isElementVisibleStyle(contentRoot)) {
+    rawText = contentRoot.textContent ?? '';
+  }
+  const normalized = rawText.replace(/\s+/g, ' ').trim();
+  const stripped = stripLeadingHeadingPrefix(normalized, heading);
+  const clipped = stripped.slice(0, INTERACTION_PAGE_OUTLINE_MAX_SNIPPET_CHARS).trim();
+  return clipped || undefined;
+}
+
+function computeOutlineScrollTargetY(
+  docY: number,
+  blockTop: number,
+  height: number,
+  scrollHeight: number,
+  viewportHeight: number,
+  stickyHeaderHeight: number,
+): number {
+  const maxScrollY = Math.max(0, scrollHeight - viewportHeight);
+  const usableHeight = Math.max(0, viewportHeight - stickyHeaderHeight);
+  const fitsInUsableViewport = height > 0 && height <= usableHeight - 32;
+  const rawTarget = fitsInUsableViewport
+    ? blockTop + height / 2 - (stickyHeaderHeight + viewportHeight) / 2
+    : docY - stickyHeaderHeight - INTERACTION_PAGE_OUTLINE_HEADING_MARGIN_PX;
+  const rounded = Math.round(rawTarget);
+  const boundedLow = Math.max(0, rounded);
+  return Math.min(maxScrollY, boundedLow);
+}
+
+function isFixedElement(el: Element): boolean {
+  const hasStyleFn = typeof window.getComputedStyle === 'function';
+  const style = hasStyleFn ? (window.getComputedStyle(el) as CSSStyleDeclaration | null) : null;
+  return style?.position === 'fixed';
+}
+
 function toOutlineSectionCandidate(
   el: Element,
   scrollY: number,
   scrollHeight: number,
+  viewportHeight: number,
+  stickyHeaderHeight: number,
 ): PageOutlineSection | null {
   const visible = isOutlineElementVisible(el);
   const heading = visible ? readOutlineHeading(el) : '';
   let section: PageOutlineSection | null = null;
   if (visible && heading) {
+    const eid = ensureElementEid(el);
     const rect = el.getBoundingClientRect();
-    const rawDocY = Math.round(rect.top + scrollY);
+    const effectiveScrollY = isFixedElement(el) ? 0 : scrollY;
+    const rawDocY = Math.round(rect.top + effectiveScrollY);
     const docY = Math.max(0, rawDocY);
     const rawPct = scrollHeight > 0 ? Math.round((docY / scrollHeight) * 100) : 0;
     const yPct = Math.min(100, rawPct);
-    section = { heading, docY, yPct };
+    const contentRoot = resolveOutlineContentRoot(el);
+    const contentRect =
+      typeof contentRoot.getBoundingClientRect === 'function'
+        ? contentRoot.getBoundingClientRect()
+        : rect;
+    const blockTop = Math.max(0, Math.round(contentRect.top + effectiveScrollY));
+    const height = Math.max(0, Math.round(contentRect.height));
+    const scrollTargetY = computeOutlineScrollTargetY(
+      docY,
+      blockTop,
+      height,
+      scrollHeight,
+      viewportHeight,
+      stickyHeaderHeight,
+    );
+    const snippet = collectOutlineSectionSnippet(contentRoot, heading);
+    section = {
+      eid,
+      heading,
+      docY,
+      yPct,
+      height,
+      scrollTargetY,
+      ...(snippet ? { snippet } : {}),
+    };
   }
   return section;
 }
@@ -451,17 +645,20 @@ function tryAppendOutlineSection(
   }
 }
 
-function buildPageOutline(): PageOutline {
+export function buildPageOutline(): PageOutline {
   const docEl = document.documentElement;
   const rawScrollHeight = Math.round(docEl?.scrollHeight || 0);
   const scrollHeight = Math.max(0, rawScrollHeight);
   const rawViewportHeight = Math.round(window.innerHeight || 0);
   const viewportHeight = Math.max(0, rawViewportHeight);
   const scrollY = window.scrollY || 0;
+  const stickyHeaderHeight = detectStickyHeaderHeight(viewportHeight);
   const nodeList = document.querySelectorAll(INTERACTION_PAGE_OUTLINE_SELECTOR);
   const elements = Array.from(nodeList);
   const candidates = elements
-    .map((el) => toOutlineSectionCandidate(el, scrollY, scrollHeight))
+    .map((el) =>
+      toOutlineSectionCandidate(el, scrollY, scrollHeight, viewportHeight, stickyHeaderHeight),
+    )
     .filter((item): item is PageOutlineSection => item !== null);
   candidates.sort((a, b) => a.docY - b.docY);
   const acc = {
@@ -1008,13 +1205,40 @@ export function buildPageViewportMap(): PageViewportMap | null {
   return map;
 }
 
+function buildOutlineSignature(url: string, outline: PageOutline): string {
+  const sectionKeys = outline.sections.map(
+    (section) =>
+      `${section.eid ?? ''}:${section.heading}:${section.docY}:${section.height ?? 0}:${section.snippet?.length ?? 0}`,
+  );
+  const joined = sectionKeys.join('|');
+  return `${url}::${outline.scrollHeight}::${joined}`;
+}
+
+function resolveOutlineForEvent(eventType: PageEventType, url: string): PageOutline | null {
+  let result: PageOutline | null = null;
+  const candidate = OUTLINE_EVENT_TYPE_SET.has(eventType) ? buildPageOutline() : null;
+  const hasSections = Boolean(candidate && candidate.sections.length > 0);
+  if (hasSections && candidate) {
+    const globalRef = getShardGlobal();
+    const signature = buildOutlineSignature(url, candidate);
+    const shouldEmit =
+      eventType === 'load' || signature !== globalRef.__nhikoLastOutlineSignature;
+    globalRef.__nhikoLastOutlineSignature = shouldEmit
+      ? signature
+      : globalRef.__nhikoLastOutlineSignature;
+    result = shouldEmit ? candidate : null;
+  }
+  return result;
+}
+
 function emitPageEvent(
   eventType: PageEventType,
   rawTarget: EventTarget | null,
   detail?: Record<string, unknown>,
 ): void {
   const stamp = resolveEventActionStamp(eventType);
-  const outline = eventType === 'load' ? buildPageOutline() : null;
+  const url = window.location.href;
+  const outline = resolveOutlineForEvent(eventType, url);
   const shouldIncludeViewportMap = VIEWPORT_MAP_EVENT_TYPE_SET.has(eventType);
   const viewportMap = shouldIncludeViewportMap ? buildPageViewportMap() : null;
   const payload: RawShardPageEvent = {
@@ -1022,7 +1246,7 @@ function emitPageEvent(
     eventType,
     actionHash: stamp.actionHash,
     origin: stamp.origin,
-    url: window.location.href,
+    url,
     title: document.title || '',
     viewport: {
       width: Math.round(window.innerWidth || 0),
@@ -1032,7 +1256,7 @@ function emitPageEvent(
     },
     target: buildTargetDescriptor(rawTarget),
     ...(detail && Object.keys(detail).length > 0 ? { detail } : {}),
-    ...(outline && outline.sections.length > 0 ? { outline } : {}),
+    ...(outline ? { outline } : {}),
     ...(viewportMap ? { viewportMap } : {}),
     timestamp: Date.now(),
   };
@@ -1210,8 +1434,48 @@ function handleVisibleFocusEvent(state: UserInteractionCoalesceState): void {
   }
 }
 
+function isVisibleModalElement(el: Element): boolean {
+  let visible = false;
+  if (isElementVisibleStyle(el) && typeof el.getBoundingClientRect === 'function') {
+    const rect = el.getBoundingClientRect();
+    visible =
+      rect.width >= INTERACTION_PAGE_VIEWPORT_OVERLAY_MIN_SIZE_PX &&
+      rect.height >= INTERACTION_PAGE_VIEWPORT_OVERLAY_MIN_SIZE_PX;
+  }
+  return visible;
+}
+
+function countVisibleModalOverlays(): number {
+  let count = 0;
+  const modals =
+    typeof document.querySelectorAll === 'function'
+      ? document.querySelectorAll(INTERACTION_PAGE_VIEWPORT_MODAL_SELECTOR)
+      : [];
+  for (let i = 0; i < modals.length; i += 1) {
+    count += isVisibleModalElement(modals[i]) ? 1 : 0;
+  }
+  return count;
+}
+
+function emitPostClickSettleEvent(clickUrl: string, clickModalCount: number): void {
+  const isVisible =
+    typeof window !== 'undefined' &&
+    typeof document !== 'undefined' &&
+    document.visibilityState === 'visible';
+  const routeChanged = isVisible && window.location.href !== clickUrl;
+  const modalChanged =
+    isVisible && !routeChanged && countVisibleModalOverlays() !== clickModalCount;
+  if (routeChanged) {
+    emitPageEvent('load', document.documentElement);
+  } else if (modalChanged) {
+    emitPageEvent('focus', document.activeElement ?? document.documentElement);
+  }
+}
+
 function registerInteractionListeners(): void {
   let scrollTimer: ReturnType<typeof setTimeout> | null = null;
+  let postClickTimer: ReturnType<typeof setTimeout> | null = null;
+  let routeChangeTimer: ReturnType<typeof setTimeout> | null = null;
   let lastScrollTarget: EventTarget | null = null;
   let lastDragEmitAt = 0;
   const initialScrollY = Math.round(window.scrollY || 0);
@@ -1237,10 +1501,42 @@ function registerInteractionListeners(): void {
   window.addEventListener('focus', emitFocusIfReady);
   document.addEventListener('visibilitychange', emitFocusIfReady);
 
+  const schedulePostClickSettle = (clickUrl: string, clickModalCount: number): void => {
+    if (postClickTimer) {
+      clearTimeout(postClickTimer);
+    }
+    postClickTimer = setTimeout(() => {
+      postClickTimer = null;
+      emitPostClickSettleEvent(clickUrl, clickModalCount);
+    }, INTERACTION_PAGE_POST_CLICK_SETTLE_MS);
+  };
+
+  const scheduleRouteChangeLoad = (): void => {
+    if (postClickTimer) {
+      clearTimeout(postClickTimer);
+      postClickTimer = null;
+    }
+    if (routeChangeTimer) {
+      clearTimeout(routeChangeTimer);
+    }
+    routeChangeTimer = setTimeout(() => {
+      routeChangeTimer = null;
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        emitPageEvent('load', document.documentElement);
+      }
+    }, INTERACTION_PAGE_POST_CLICK_SETTLE_MS);
+  };
+
+  window.addEventListener('popstate', scheduleRouteChangeLoad);
+  window.addEventListener('hashchange', scheduleRouteChangeLoad);
+
   document.addEventListener(
     'click',
     (event) => {
+      const clickUrl = window.location.href;
+      const clickModalCount = countVisibleModalOverlays();
       emitPageEvent('click', event.target);
+      schedulePostClickSettle(clickUrl, clickModalCount);
     },
     { capture: true, passive: true },
   );

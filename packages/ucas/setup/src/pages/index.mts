@@ -44,6 +44,7 @@ import {
   STEP1_MESSAGE,
   STEP1_READY_MESSAGE,
   STEP2_MIC_MESSAGE,
+  STEP2_MIC_DENIED_MESSAGE,
   STEP2_MIC_GRANTED_MESSAGE,
   STEP3_READY_MESSAGE,
   STEP3_VALIDATED_MESSAGE,
@@ -1080,7 +1081,7 @@ export class SetupUca extends Uca<SetupBody> {
   private onMicDeniedParagraph(): void {
     this.pulse(ParagraphSignalType.UPDATE, {
       elementId: PARAGRAPH_ELEMENT_ID,
-      content: 'No se concedió acceso al micrófono. Puedes reintentar para interactuar por voz.',
+      content: STEP2_MIC_DENIED_MESSAGE,
     });
   }
 

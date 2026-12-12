@@ -1,0 +1,21 @@
+{
+  "name": "@nhiko/capability-cache",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/base.mts",
+    "./pages": "./src/pages/index.mts",
+    "./constants": "./src/constants.mts",
+    "./schema": "./src/schema.mts",
+    "./types": "./src/types.mts"
+  },
+  "peerDependencies": {
+    "@christian-marino-alvarez/uca-core": "^0.1.5",
+    "zod": "*"
+  },
+  "dependencies": {
+    "@christian-marino-alvarez/uca-core": "^0.1.5",
+    "zod": "^4.0.0"
+  }
+}

@@ -13,6 +13,7 @@ export const SIDE_PANEL_USER_REQUIREMENTS_KEY = 'nhiko:user-data:requirements';
 export const SIDE_PANEL_HOST_ELEMENT_ID = 'nhiko-saved-properties-drawer-host';
 export const SIDE_PANEL_RUNTIME_MESSAGE_TYPE = 'nhiko:side-panel:action';
 export const SIDE_PANEL_OPEN_NATIVE_MESSAGE_TYPE = 'nhiko:side-panel:open-native';
+export const SIDE_PANEL_WORKSPACE_OPEN_EVENT = 'workspace.open';
 export const SIDE_PANEL_HTML_PATH = 'app/sidepanel/index.html';
 export const SIDE_PANEL_CALL_DEDUPE_MS = 2000;
 export const SIDE_PANEL_OPEN_DEDUPE_MS = 2000;
@@ -25,6 +26,7 @@ export const SignalType = {
   SYNC: 'side-panel.sync',
   RATE: 'side-panel.rate',
   REMOVE: 'side-panel.remove',
+  OPEN_WORKSPACE: 'side-panel.open-workspace',
   VIEW_RENDER: 'side-panel.view.render',
   VIEW_ACTION: 'side-panel.view.action',
 
@@ -43,6 +45,7 @@ export const DataType = {
   SYNC_PAYLOAD: 'side-panel.sync.payload',
   RATE_PAYLOAD: 'side-panel.rate.payload',
   REMOVE_PAYLOAD: 'side-panel.remove.payload',
+  OPEN_WORKSPACE_PAYLOAD: 'side-panel.open-workspace.payload',
   VIEW_RENDER_PAYLOAD: 'side-panel.view.render.payload',
   VIEW_ACTION_RESULT: 'side-panel.view.action.result',
   OPENED_RESULT: 'side-panel.opened.result',
@@ -64,14 +67,24 @@ export const SIDE_PANEL_STORAGE_EVENTS = {
   USER_DATA_SNAPSHOT: 'user-data.snapshot',
 } as const;
 
+export const SIDE_PANEL_WORKSPACE_TABS = [
+  'properties',
+  'appointments',
+  'history',
+  'personal-data',
+  'sensitive-data',
+] as const;
+
 export const SIDE_PANEL_TOOL_NAMES = [
   'open_saved_properties',
   'close_saved_properties',
+  'open_workspace',
 ] as const;
 
 export const SIDE_PANEL_TOOL_TO_SIGNAL = {
   open_saved_properties: SignalType.OPEN,
   close_saved_properties: SignalType.CLOSE,
+  open_workspace: SignalType.OPEN_WORKSPACE,
 } as const;
 
 export const SIDE_PANEL_INTERNAL_CALL_NAMES = {
@@ -121,6 +134,31 @@ export const SIDE_PANEL_DEFAULT_TOOL_DESCRIPTORS_ES = [
     },
     annotations: { readOnlyHint: false, consequentialHint: false },
   },
+  {
+    name: 'open_workspace',
+    description:
+      'Open or focus Nhiko full-tab Workspace app at a specific section: properties (saved homes, personal notes, portal links, and browser bookmarks sync), appointments (scheduled property visits), history (browsing history), personal-data (saved name and search requirements), or sensitive-data (local storage transparency, JSON inspection/export, and selective or full deletion). Call whenever the user asks to open the full app or any of these sections.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tab: {
+          type: 'string',
+          enum: ['properties', 'appointments', 'history', 'personal-data', 'sensitive-data'],
+          description: 'Workspace section tab to open (defaults to properties)',
+        },
+        propertyId: {
+          type: 'string',
+          description: 'Optional saved property id to focus inside the properties tab',
+        },
+        reason: {
+          type: 'string',
+          description: 'Short reason why the workspace is being opened',
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, consequentialHint: false },
+  },
 ] as const;
 
 export const SIDE_PANEL_DEFAULT_TOOL_DESCRIPTORS_EN = [
@@ -159,6 +197,31 @@ export const SIDE_PANEL_DEFAULT_TOOL_DESCRIPTORS_EN = [
     },
     annotations: { readOnlyHint: false, consequentialHint: false },
   },
+  {
+    name: 'open_workspace',
+    description:
+      'Open or focus Nhiko full-tab Workspace app at a specific section: properties (saved homes, personal notes, portal links, and browser bookmarks sync), appointments (scheduled property visits), history (browsing history), personal-data (saved name and search requirements), or sensitive-data (local storage transparency, JSON inspection/export, and selective or full deletion). Call whenever the user asks to open the full app or any of these sections.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tab: {
+          type: 'string',
+          enum: ['properties', 'appointments', 'history', 'personal-data', 'sensitive-data'],
+          description: 'Workspace section tab to open (defaults to properties)',
+        },
+        propertyId: {
+          type: 'string',
+          description: 'Optional saved property id to focus inside the properties tab',
+        },
+        reason: {
+          type: 'string',
+          description: 'Short reason why the workspace is being opened',
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, consequentialHint: false },
+  },
 ] as const;
 
 export const DEFAULT_SIDE_PANEL_TOOLS: Record<
@@ -185,7 +248,12 @@ export interface SidePanelLocaleLabels {
   autoBadge: string;
   manualBadge: string;
   resetRatingTitle: string;
+  openWorkspace: string;
   openListing: string;
+  originPrefix: string;
+  notesUnitSingular: string;
+  notesUnitPlural: string;
+  bookmarkBadge: string;
   removeProperty: string;
   closePanel: string;
   newBadge: string;
@@ -218,7 +286,12 @@ export const SIDE_PANEL_LABELS_BY_LANGUAGE: Record<string, SidePanelLocaleLabels
     autoBadge: 'Auto',
     manualBadge: 'Tu nota',
     resetRatingTitle: 'Restaurar estrellas automáticas',
-    openListing: 'Abrir anuncio',
+    openWorkspace: 'Abrir aplicación completa',
+    openListing: 'Ver ficha',
+    originPrefix: 'Origen',
+    notesUnitSingular: 'nota',
+    notesUnitPlural: 'notas',
+    bookmarkBadge: 'Favorito',
     removeProperty: 'Quitar',
     closePanel: 'Cerrar panel',
     newBadge: 'Recién guardado',
@@ -255,7 +328,12 @@ export const SIDE_PANEL_LABELS_BY_LANGUAGE: Record<string, SidePanelLocaleLabels
     autoBadge: 'Auto',
     manualBadge: 'Your rating',
     resetRatingTitle: 'Reset to automatic stars',
-    openListing: 'Open listing',
+    openWorkspace: 'Open full workspace',
+    openListing: 'View listing',
+    originPrefix: 'Source',
+    notesUnitSingular: 'note',
+    notesUnitPlural: 'notes',
+    bookmarkBadge: 'Bookmark',
     removeProperty: 'Remove',
     closePanel: 'Close panel',
     newBadge: 'Just saved',
@@ -292,7 +370,12 @@ export const SIDE_PANEL_LABELS_BY_LANGUAGE: Record<string, SidePanelLocaleLabels
     autoBadge: 'Auto',
     manualBadge: 'Votre note',
     resetRatingTitle: 'Rétablir les étoiles automatiques',
-    openListing: 'Ouvrir',
+    openWorkspace: 'Ouvrir l’espace complet',
+    openListing: 'Voir la fiche',
+    originPrefix: 'Source',
+    notesUnitSingular: 'note',
+    notesUnitPlural: 'notes',
+    bookmarkBadge: 'Favori',
     removeProperty: 'Retirer',
     closePanel: 'Fermer',
     newBadge: 'Nouveau',
@@ -329,7 +412,12 @@ export const SIDE_PANEL_LABELS_BY_LANGUAGE: Record<string, SidePanelLocaleLabels
     autoBadge: 'Auto',
     manualBadge: 'Deine Note',
     resetRatingTitle: 'Automatische Sterne wiederherstellen',
-    openListing: 'Inserat öffnen',
+    openWorkspace: 'Vollansicht öffnen',
+    openListing: 'Exposé ansehen',
+    originPrefix: 'Quelle',
+    notesUnitSingular: 'Notiz',
+    notesUnitPlural: 'Notizen',
+    bookmarkBadge: 'Lesezeichen',
     removeProperty: 'Entfernen',
     closePanel: 'Schließen',
     newBadge: 'Neu gespeichert',
@@ -366,7 +454,12 @@ export const SIDE_PANEL_LABELS_BY_LANGUAGE: Record<string, SidePanelLocaleLabels
     autoBadge: '自動',
     manualBadge: '手動評価',
     resetRatingTitle: '自動評価に戻す',
-    openListing: '物件を開く',
+    openWorkspace: 'フルワークスペースを開く',
+    openListing: '物件詳細を見る',
+    originPrefix: '掲載元',
+    notesUnitSingular: '件のメモ',
+    notesUnitPlural: '件のメモ',
+    bookmarkBadge: 'ブックマーク',
     removeProperty: '削除',
     closePanel: '閉じる',
     newBadge: '新着保存',
@@ -412,6 +505,7 @@ export const DEFAULT_SIDE_PANEL_BODY = {
   pendingStorePublish: null,
   pendingCallDispatch: null,
   pendingToolsPublish: null,
+  pendingWorkspaceOpen: null,
 } as const;
 
 export const DEFAULT_SIDE_PANEL_VIEW_BODY = {

@@ -70,15 +70,15 @@ export const SETUP_STEP_DIRECTIVES: Record<
   },
   [AppAssistantAction.CONTINUE_STEP_2]: {
     step: 'mic',
-    goal: 'Guide the user into step 2 (microphone access) in the active session language: reference the preselected default device from <context> if present, mention they can change it in the selector, and invite them to click Allow Microphone without mentioning recording.',
+    goal: 'Guide the user into step 2 (microphone access) in the active session language: explain concisely why microphone access is required (so they can talk naturally in real time to search, filter, and navigate portals hands-free while browsing, with private local audio processing and without mentioning recording), reference the preselected default device from <context> if present, mention they can switch it in the selector, and invite them to click Allow Microphone.',
   },
   [AppAssistantAction.MIC_GRANTED]: {
     step: 'mic',
-    goal: 'Confirm warmly in the active session language that microphone permission is ready and invite the user to click Continue for a quick voice check.',
+    goal: 'Confirm warmly in the active session language that microphone permission is ready and invite the user to click Continue for a quick voice check that confirms the chosen microphone captures and transcribes their voice accurately.',
   },
   [AppAssistantAction.CONTINUE_STEP_3]: {
     step: 'voice-check',
-    goal: 'Guide the user into step 3 (voice check) in the active session language and ask them to read aloud the test phrase shown in <context>.',
+    goal: 'Guide the user into step 3 (voice check) in the active session language: briefly explain why they are asked to pronounce the exact test phrase verbatim (to confirm in real time that the chosen microphone captures their voice clearly and that speech recognition transcribes their words accurately before starting), and ask them to read aloud the test phrase shown in <context> literally.',
   },
   [AppAssistantAction.VOICE_VALIDATED]: {
     step: 'voice-check',
@@ -86,10 +86,59 @@ export const SETUP_STEP_DIRECTIVES: Record<
   },
   [AppAssistantAction.MIC_ERROR]: {
     step: 'mic',
-    goal: 'Calmly ask the user in the active session language to grant microphone permission and click Retry Permission to enable voice interaction.',
+    goal: 'Calmly remind the user in the active session language that microphone access is required so you can hear their voice instructions while browsing, and invite them to grant permission and click Retry Permission.',
   },
   [AppAssistantAction.MIC_CHANGED]: {
     step: 'mic',
     goal: 'Confirm naturally in the active session language the selected microphone device from <context>; when micGranted is false, invite them to click Allow Microphone without mentioning recording.',
+  },
+} as const;
+
+export const WORKSPACE_EMBEDDINGS_DB_NAME = 'nhiko_page_embeddings_v1';
+
+export const WORKSPACE_EMBEDDINGS_STORES = ['pages', 'memories'] as const;
+
+export const WORKSPACE_MODELS_CACHE_NAME = 'nhiko-models-v1';
+
+export const WORKSPACE_VALID_TABS = [
+  'properties',
+  'appointments',
+  'history',
+  'personal-data',
+  'sensitive-data',
+] as const;
+
+export const WORKSPACE_ENGINE_TOAST_BY_LANGUAGE: Record<
+  SupportedLanguage,
+  {
+    readonly indexedDbDeleted: string;
+    readonly indexedDbBlocked: string;
+    readonly cacheDeleted: string;
+  }
+> = {
+  es: {
+    indexedDbDeleted: 'Índice vectorial de páginas eliminado',
+    indexedDbBlocked: 'No se pudo eliminar IndexedDB porque hay conexiones abiertas',
+    cacheDeleted: 'Caché de modelos locales eliminada',
+  },
+  en: {
+    indexedDbDeleted: 'Vector page index deleted',
+    indexedDbBlocked: 'Could not delete IndexedDB because connections are open',
+    cacheDeleted: 'Local models cache deleted',
+  },
+  fr: {
+    indexedDbDeleted: 'Index vectoriel des pages supprimé',
+    indexedDbBlocked: 'Impossible de supprimer IndexedDB car des connexions sont ouvertes',
+    cacheDeleted: 'Cache des modèles locaux supprimé',
+  },
+  de: {
+    indexedDbDeleted: 'Vektor-Seitenindex gelöscht',
+    indexedDbBlocked: 'IndexedDB konnte nicht gelöscht werden, da Verbindungen geöffnet sind',
+    cacheDeleted: 'Lokaler Modell-Cache gelöscht',
+  },
+  ja: {
+    indexedDbDeleted: 'ページベクトルインデックスを削除しました',
+    indexedDbBlocked: '接続が開いているためIndexedDBを削除できませんでした',
+    cacheDeleted: 'ローカルモデルキャッシュを削除しました',
   },
 } as const;

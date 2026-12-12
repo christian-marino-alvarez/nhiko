@@ -404,11 +404,15 @@ export class EngineRuntime extends Runtime {
     api: ReturnType<typeof extensionApi>,
     url: string,
   ): Promise<number | undefined> {
-    const existingTabs = await api.tabs.query({ url });
+    const baseUrl = url.split(/[?#]/)[0];
+    const queryPattern = `${baseUrl}*`;
+    const existingTabs = await api.tabs.query({ url: queryPattern });
     const existingTab = existingTabs?.[0];
     let openedTabId: number | undefined;
     if (existingTab?.id !== undefined) {
-      await api.tabs.update(existingTab.id, { active: true });
+      const updateProps: chrome.tabs.UpdateProperties =
+        existingTab.url !== url ? { active: true, url } : { active: true };
+      await api.tabs.update(existingTab.id, updateProps);
       await this.focusWindowIfPresent(api, existingTab.windowId);
       openedTabId = existingTab.id;
     } else {

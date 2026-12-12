@@ -1,4 +1,4 @@
-import type { IStorageFacade, StorageChanges } from './types.mts';
+import type { IStorageFacade, StorageArea, StorageChanges } from './types.mts';
 
 const inMemoryStore = new Map<string, unknown>();
 const memoryListeners = new Set<(changes: StorageChanges) => void>();
@@ -28,6 +28,59 @@ export class StorageFacade implements IStorageFacade {
 
   private hasLocalStorage(): boolean {
     return typeof window !== 'undefined' && Boolean(window.localStorage);
+  }
+
+  private resolveBackend(): 'chrome' | 'localStorage' | 'memory' {
+    let backend: 'chrome' | 'localStorage' | 'memory' = 'memory';
+    if (this.hasChromeStorage()) {
+      backend = 'chrome';
+    } else if (this.hasLocalStorage()) {
+      backend = 'localStorage';
+    }
+    return backend;
+  }
+
+  private parseLocalStorageEntry(raw: string): unknown {
+    let parsed: unknown = raw;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = raw;
+    }
+    return parsed;
+  }
+
+  private readAllFromLocalStorage(): Record<string, unknown> {
+    const output: Record<string, unknown> = {};
+    for (let index = 0; index < window.localStorage.length; index += 1) {
+      const entryKey = window.localStorage.key(index);
+      const raw = entryKey !== null ? window.localStorage.getItem(entryKey) : null;
+      if (entryKey !== null && raw !== null) {
+        output[entryKey] = this.parseLocalStorageEntry(raw);
+      }
+    }
+    return output;
+  }
+
+  private readAllFromMemory(): Record<string, unknown> {
+    const output: Record<string, unknown> = {};
+    for (const [entryKey, entryValue] of inMemoryStore.entries()) {
+      output[entryKey] = entryValue;
+    }
+    return output;
+  }
+
+  private async readAllFromSession(): Promise<Record<string, unknown>> {
+    let output: Record<string, unknown> = {};
+    if (typeof chrome !== 'undefined' && chrome.storage?.session?.get) {
+      try {
+        const entries = await chrome.storage.session.get(null);
+        output = entries ?? {};
+      } catch {
+        output = {};
+      }
+    }
+    return output;
   }
 
   public async get<T = unknown>(key: string, defaultValue?: T): Promise<T | undefined> {
@@ -84,6 +137,29 @@ export class StorageFacade implements IStorageFacade {
     }
 
     return output as Partial<T>;
+  }
+
+  public async getAll<T = Record<string, unknown>>(area: StorageArea = 'local'): Promise<T> {
+    let output: Record<string, unknown> = {};
+    if (area === 'session') {
+      output = await this.readAllFromSession();
+    } else {
+      switch (this.resolveBackend()) {
+        case 'chrome': {
+          output = await chrome.storage.local.get(null);
+          break;
+        }
+        case 'localStorage': {
+          output = this.readAllFromLocalStorage();
+          break;
+        }
+        default: {
+          output = this.readAllFromMemory();
+          break;
+        }
+      }
+    }
+    return output as T;
   }
 
   public async set<T = unknown>(key: string, value: T): Promise<void> {

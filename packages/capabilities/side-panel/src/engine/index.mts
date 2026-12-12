@@ -29,6 +29,7 @@ import {
   SIDE_PANEL_USER_PROPERTIES_KEY,
   SIDE_PANEL_USER_PROPERTY_DETAIL_PREFIX,
   SIDE_PANEL_USER_REQUIREMENTS_KEY,
+  SIDE_PANEL_WORKSPACE_OPEN_EVENT,
   SignalType,
 } from '../constants.mts';
 import {
@@ -44,6 +45,7 @@ import {
 import {
   sidePanelClosePayloadSchema,
   sidePanelOpenPayloadSchema,
+  sidePanelOpenWorkspacePayloadSchema,
   sidePanelRatePayloadSchema,
   sidePanelRemovePayloadSchema,
   sidePanelSyncPayloadSchema,
@@ -62,6 +64,7 @@ import type {
   SidePanelClosedResult,
   SidePanelError,
   SidePanelOpenedResult,
+  SidePanelOpenWorkspacePayload,
   SidePanelPropertyItem,
   SidePanelRatedResult,
   SidePanelRemovedResult,
@@ -71,6 +74,7 @@ import type {
   SidePanelSyncPayload,
   SidePanelSyncedResult,
   SidePanelToolsPublish,
+  SidePanelWorkspaceOpen,
 } from '../types.mts';
 
 interface SidePanelListeners {
@@ -303,6 +307,19 @@ export class EngineSidePanel extends SidePanel {
     }
   }
 
+  protected override onOpenWorkspace(signal: Signal): void {
+    const parsed = sidePanelOpenWorkspacePayloadSchema.safeParse(signal?.value ?? {});
+    let patch: Partial<SidePanelBody>;
+    if (!parsed.success) {
+      const rawValue = signal?.value as { callId?: unknown } | undefined;
+      const rawCallId = typeof rawValue?.callId === 'string' ? rawValue.callId : undefined;
+      patch = this.buildErrorPatch('open_workspace', parsed.error.message, rawCallId);
+    } else {
+      patch = this.buildOpenWorkspacePatch(parsed.data);
+    }
+    this.updateDisposition(patch);
+  }
+
   private handleCommunicationChanged(signal: Signal): void {
     this.onSidePanelCall(signal);
     this.onUserDataResult(signal);
@@ -381,6 +398,21 @@ export class EngineSidePanel extends SidePanel {
           ok = true;
         }
         break;
+      case 'open-workspace': {
+        const now = Date.now();
+        const cleared = this.buildClearedPendingSlotsPatch();
+        const workspacePatch: Partial<SidePanelBody> = {
+          ...cleared,
+          pendingWorkspaceOpen: {
+            tab: 'properties',
+            ...(propertyId ? { propertyId } : {}),
+            timestamp: now,
+          },
+        };
+        this.updateDisposition(workspacePatch);
+        ok = true;
+        break;
+      }
       default:
         break;
     }
@@ -595,6 +627,36 @@ export class EngineSidePanel extends SidePanel {
       pendingStorePublish: null,
       pendingCallDispatch: null,
       pendingToolsPublish: null,
+      pendingWorkspaceOpen: null,
+    };
+  }
+
+  private buildOpenWorkspacePatch(data: SidePanelOpenWorkspacePayload): Partial<SidePanelBody> {
+    const tab = data.tab ?? 'properties';
+    const propertyId = data.propertyId?.trim() || undefined;
+    const now = Date.now();
+    const resultData = {
+      opened: true,
+      tab,
+      ...(propertyId ? { propertyId } : {}),
+    };
+    const resultPatch = this.buildUnifiedResultPatch(
+      'open_workspace',
+      true,
+      resultData,
+      data.callId,
+    );
+    const cleared = this.buildClearedPendingSlotsPatch();
+    return {
+      ...cleared,
+      ...resultPatch,
+      lastAction: 'open_workspace',
+      lastCallId: data.callId ?? null,
+      pendingWorkspaceOpen: {
+        tab,
+        ...(propertyId ? { propertyId } : {}),
+        timestamp: now,
+      },
     };
   }
 
@@ -1465,6 +1527,14 @@ export class EngineSidePanel extends SidePanel {
   @onDispositionPresent<SidePanelError>('pendingError')
   private onPendingErrorPresent(payload: SidePanelError): void {
     this.pulse(SignalType.ERROR, payload);
+  }
+
+  @onDispositionPresent<SidePanelWorkspaceOpen>('pendingWorkspaceOpen')
+  private onPendingWorkspaceOpenPresent(payload: SidePanelWorkspaceOpen): void {
+    this.pulse(CommunicationSignalType.SET, {
+      event: SIDE_PANEL_WORKSPACE_OPEN_EVENT,
+      value: payload,
+    });
   }
 
   @onDispositionPresent<SidePanelStorePublish>('pendingStorePublish')

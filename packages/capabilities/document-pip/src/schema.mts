@@ -68,8 +68,9 @@ export const closedResultSchema = z.object({
 });
 
 export const eventResultSchema = z.object({
-  type: z.enum(['toggle-mute', 'open-side-panel', 'confirm-action']),
+  type: z.enum(['toggle-mute', 'open-side-panel', 'open-workspace', 'confirm-action']),
   muted: z.boolean().optional(),
+  tab: z.string().optional(),
   taskId: z.string().optional(),
   confirmationId: z.string().optional(),
   approved: z.boolean().optional(),

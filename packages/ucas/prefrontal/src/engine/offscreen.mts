@@ -410,11 +410,12 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
   }
 
   private handleUserSpeechStart(_signal: Signal): void {
-    if (!this.isInactive()) {
+    const isInactive = this.isInactive();
+    if (!isInactive) {
       const cleared = this.buildClearedPendingSlotsPatch();
       const now = Date.now();
-      const isAmbientInFlight = Boolean(this.body?.isAmbientNarrationInFlight);
-      const ambientAbortPatch: Partial<PrefrontalBody> = isAmbientInFlight
+      const shouldAbortReaction = this.isInterruptibleReactionInFlight();
+      const reactionAbortPatch: Partial<PrefrontalBody> = shouldAbortReaction
         ? {
             isAmbientNarrationInFlight: false,
             status: 'listening',
@@ -426,7 +427,7 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
         : {};
       this.updateDisposition({
         ...cleared,
-        ...ambientAbortPatch,
+        ...reactionAbortPatch,
         isUserSpeaking: true,
         lastUserVoiceAt: now,
       });
@@ -876,10 +877,9 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
   private handleLlmStreamed(signal: Signal): void {
     const payload = this.extractPayload<LlmStreamedResult>(signal.value);
     const isInactive = this.isInactive();
-    const isAmbientDrop = Boolean(
-      this.body?.isUserSpeaking && this.body?.isAmbientNarrationInFlight,
-    );
-    const shouldDrop = isInactive || isAmbientDrop;
+    const isInterruptible = this.isInterruptibleReactionInFlight();
+    const isReactionDrop = Boolean(this.body?.isUserSpeaking) && isInterruptible;
+    const shouldDrop = isInactive || isReactionDrop;
     let patch: Partial<PrefrontalBody> | null = null;
     if (payload?.stream && shouldDrop) {
       const cleared = this.buildClearedPendingSlotsPatch();
@@ -1077,6 +1077,17 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
 
   private isBusy(): boolean {
     return this.body?.status === 'speaking' || this.body?.status === 'thinking';
+  }
+
+  private isInterruptibleReactionInFlight(): boolean {
+    const isAmbient = Boolean(this.body?.isAmbientNarrationInFlight);
+    const isBackgroundReaction = Boolean(
+      this.body?.isExploring &&
+        this.body?.status === 'thinking' &&
+        this.body?.activeExpectIntent === false &&
+        !this.body?.activePendingConfirmation,
+    );
+    return isAmbient || isBackgroundReaction;
   }
 
   private getSessionDialogs(): SessionTurn[] {
@@ -2087,9 +2098,14 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
     );
     const shouldUpdatePageTitle = Boolean((isPassivePerception || isVisualEvent) && pageTitle);
     const isBusy = this.isBusy() || Boolean(this.body?.isUserSpeaking);
+    const isSilentDeterministicWrite = Boolean(
+      completed.result?.deterministicFastPath === true &&
+        completed.result?.ok !== false &&
+        !isReadAnalysis,
+    );
     return this.buildBrainReactionDeliveryPatch({
       item,
-      appendOnly: false,
+      appendOnly: isSilentDeterministicWrite,
       isBusy,
       basePatch: {
         ...(!isPassivePerception ? { brainPendingCount: nextPendingCount } : {}),
@@ -2309,6 +2325,7 @@ export class OffscreenPrefrontalUca extends Uca<PrefrontalBody> {
           `- context: ${PREFRONTAL_EXPLORE_RULES.context}`,
           `- continuity: ${PREFRONTAL_EXPLORE_RULES.continuity}`,
           `- style: ${PREFRONTAL_EXPLORE_RULES.style}`,
+          `- app_guide: ${PREFRONTAL_EXPLORE_RULES.appGuide.replace('{LANGUAGE}', spokenLabel)}`,
           `- limits: ${PREFRONTAL_EXPLORE_RULES.limits}`,
         ]
       : [

@@ -23,6 +23,19 @@ export const INTERACTION_PAGE_RUNTIME_EVENT_CHANNEL = 'nhiko.interaction.page.ev
 export const INTERACTION_PAGE_OUTLINE_MAX_SECTIONS = 16;
 export const INTERACTION_PAGE_OUTLINE_MAX_HEADING_CHARS = 80;
 export const INTERACTION_PAGE_OUTLINE_MIN_DOC_Y_GAP = 40;
+export const INTERACTION_PAGE_OUTLINE_MAX_SNIPPET_CHARS = 220;
+export const INTERACTION_PAGE_OUTLINE_MAX_SNIPPET_TEXT_NODES = 60;
+export const INTERACTION_PAGE_OUTLINE_STICKY_HEADER_MAX_PX = 160;
+export const INTERACTION_PAGE_OUTLINE_STICKY_HEADER_TOP_PX = 16;
+export const INTERACTION_PAGE_OUTLINE_HEADING_MARGIN_PX = 24;
+export const INTERACTION_PAGE_OUTLINE_EVENT_TYPES = [
+  'DOMContentLoaded',
+  'load',
+  'scroll',
+  'focus',
+] as const;
+export const INTERACTION_PAGE_POST_CLICK_SETTLE_MS = 250;
+export const INTERACTION_PAGE_SCROLL_RECENTER_THRESHOLD_PX = 40;
 export const INTERACTION_PAGE_OUTLINE_SELECTOR =
   'h1,h2,h3,header,nav,main,aside,section,article,form,footer,[role="main"],[role="navigation"],[role="search"],[role="dialog"]';
 export const INTERACTION_PAGE_VIEWPORT_MAX_CONTROLS = 32;

@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  NUMERIC_VITS_SCALES,
+  PROSODY_PAUSE_BEFORE_QUESTION_SEC,
   PROSODY_PAUSE_CLAUSE_SEC,
   PROSODY_PAUSE_SENTENCE_SEC,
+  QUESTION_VITS_SCALES,
 } from '../src/constants.mjs';
 import {
   createPhraseTransformStream,
   resolveInterPhrasePauseSec,
+  resolvePhraseVitsScales,
 } from '../src/phrase-stream.mjs';
 
 async function streamTokens(
@@ -198,9 +202,10 @@ test('sentence-end resets continuation state so subsequent lowercase sentence ca
   assert.equal(allPhrases[1], 'Quieres que abra la primera ahora mismo.');
 });
 
-test('resolveInterPhrasePauseSec uses PROSODY_PAUSE_CLAUSE_SEC (0.04) for commas and PROSODY_PAUSE_SENTENCE_SEC (0.21) for periods', () => {
-  assert.equal(PROSODY_PAUSE_CLAUSE_SEC, 0.04);
-  assert.equal(PROSODY_PAUSE_SENTENCE_SEC, 0.21);
+test('resolveInterPhrasePauseSec uses calibrated v3 clause, sentence, and before-question pauses', () => {
+  assert.equal(PROSODY_PAUSE_CLAUSE_SEC, 0.1);
+  assert.equal(PROSODY_PAUSE_SENTENCE_SEC, 0.26);
+  assert.equal(PROSODY_PAUSE_BEFORE_QUESTION_SEC, 0.3);
   assert.equal(
     resolveInterPhrasePauseSec('Te busco pisos en Madrid,', 'dos habitaciones y dos baños.'),
     PROSODY_PAUSE_CLAUSE_SEC,
@@ -209,4 +214,29 @@ test('resolveInterPhrasePauseSec uses PROSODY_PAUSE_CLAUSE_SEC (0.04) for commas
     resolveInterPhrasePauseSec('Te busco pisos en Madrid.', 'Quiero verlos ahora.'),
     PROSODY_PAUSE_SENTENCE_SEC,
   );
+  assert.equal(
+    resolveInterPhrasePauseSec('Te busco pisos en Madrid.', '¿Qué zona prefieres?'),
+    PROSODY_PAUSE_BEFORE_QUESTION_SEC,
+  );
+});
+
+test('resolvePhraseVitsScales applies calibrated v3 lengthScales for questions, numeric phrases, and declarative text', () => {
+  const baseScales: readonly [number, number, number] = [0.52, 1.11, 0.62];
+
+  const questionScales = resolvePhraseVitsScales('¿Qué zona prefieres para buscar?', baseScales);
+  assert.deepEqual(questionScales, QUESTION_VITS_SCALES);
+  assert.equal(questionScales[1], 1.08);
+
+  const numericScales = resolvePhraseVitsScales(
+    'El alquiler es de 1.250 euros al mes con 85 metros cuadrados.',
+    baseScales,
+  );
+  assert.deepEqual(numericScales, NUMERIC_VITS_SCALES);
+  assert.equal(numericScales[1], 1.15);
+
+  const declarativeScales = resolvePhraseVitsScales(
+    'Estoy revisando opciones luminosas con terraza en el centro.',
+    baseScales,
+  );
+  assert.deepEqual(declarativeScales, baseScales);
 });

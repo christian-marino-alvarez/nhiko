@@ -1,4 +1,5 @@
 import * as ort from 'onnxruntime-web/wasm';
+import { PROSODY_PAUSE_INTERNAL_SENTENCE_SEC } from '@nhiko/capability-piper/constants';
 import {
   applyEdgeMicroFade,
   ensureLeadingPreRoll,
@@ -193,7 +194,9 @@ async function runSynthesizeRequest(
 
   let pcm: Float32Array;
   if (req.applyPostProcess) {
-    const interSentencePauseSamples = Math.floor(req.sampleRate * 0.075);
+    const interSentencePauseSamples = Math.floor(
+      req.sampleRate * PROSODY_PAUSE_INTERNAL_SENTENCE_SEC,
+    );
     const joined = joinPcmChunks(pcmChunks, interSentencePauseSamples);
     pcm = ensureLeadingPreRoll(joined, req.sampleRate);
     applyEdgeMicroFade(pcm, req.sampleRate);

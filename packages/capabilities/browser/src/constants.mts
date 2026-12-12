@@ -47,6 +47,37 @@ export const BROWSER_WASM_SIMD_PROBE_BYTES = [
   253, 98, 11,
 ] as const;
 
+export enum SignalType {
+  DETECT = 'browser.detect',
+  DETECTED = 'browser.detected',
+  CHECK_SUITABILITY = 'browser.check-suitability',
+  SUITABILITY = 'browser.suitability',
+  ONLINE = 'browser.online',
+  OFFLINE = 'browser.offline',
+  READ_HASH = 'browser.read-hash',
+  REPLACE_HASH = 'browser.replace-hash',
+  COPY_TEXT = 'browser.copy-text',
+  DOWNLOAD_FILE = 'browser.download-file',
+  HASH_CHANGED = 'browser.hash-changed',
+  TEXT_COPIED = 'browser.text-copied',
+  FILE_DOWNLOADED = 'browser.file-downloaded',
+}
+
+export enum DataType {
+  DETECT_PAYLOAD = 'browser.detect.payload',
+  CHECK_SUITABILITY_PAYLOAD = 'browser.check-suitability.payload',
+  CONTEXT = 'browser.context',
+  SUITABILITY_RESULT = 'browser.suitability.result',
+  CONNECTIVITY = 'browser.connectivity',
+  READ_HASH_PAYLOAD = 'browser.read-hash.payload',
+  REPLACE_HASH_PAYLOAD = 'browser.replace-hash.payload',
+  COPY_TEXT_PAYLOAD = 'browser.copy-text.payload',
+  DOWNLOAD_FILE_PAYLOAD = 'browser.download-file.payload',
+  HASH_CHANGED_PAYLOAD = 'browser.hash-changed.payload',
+  TEXT_COPIED_PAYLOAD = 'browser.text-copied.payload',
+  FILE_DOWNLOADED_PAYLOAD = 'browser.file-downloaded.payload',
+}
+
 export const __OFFSCREEN_REASONS__: readonly OffscreenReason[] = [
   OffscreenReason.DOM_SCRAPING,
 ];

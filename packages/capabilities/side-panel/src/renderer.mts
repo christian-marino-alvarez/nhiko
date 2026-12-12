@@ -77,6 +77,24 @@ export function renderNativeSidePanelHtml(params: {
             );
             const statusText = labels.statusLabels[item.status] ?? item.status;
             const safeUrl = item.url && /^https?:\/\//i.test(item.url) ? item.url : '';
+            const safePortalHomeUrl =
+              item.portalHomeUrl && /^https?:\/\//i.test(item.portalHomeUrl)
+                ? item.portalHomeUrl
+                : '';
+            const portalLabel = item.portal?.trim() ?? '';
+            const notesCount =
+              Array.isArray(item.noteItems) && item.noteItems.length > 0
+                ? item.noteItems.length
+                : item.notes?.trim()
+                  ? 1
+                  : 0;
+            const notesUnit = notesCount === 1 ? labels.notesUnitSingular : labels.notesUnitPlural;
+            const originHtml =
+              portalLabel && safePortalHomeUrl
+                ? `<a class="origin-pill" href="${escapeHtml(safePortalHomeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(labels.originPrefix)}: ${escapeHtml(portalLabel)} ↗</a>`
+                : portalLabel
+                  ? `<span class="origin-pill">${escapeHtml(labels.originPrefix)}: ${escapeHtml(portalLabel)}</span>`
+                  : '';
             const priceLabel =
               typeof item.price === 'number' && item.price > 0
                 ? `${Math.round(item.price).toLocaleString(labels.numberLocale)} €`
@@ -116,6 +134,7 @@ export function renderNativeSidePanelHtml(params: {
               <div class="card-top">
                 <div class="badges">
                   <span class="status-badge">${escapeHtml(statusText)}</span>
+                  ${item.bookmarkId ? `<span class="bookmark-badge">★ ${escapeHtml(labels.bookmarkBadge)}</span>` : ''}
                   ${isHighlighted ? `<span class="new-badge">${escapeHtml(labels.newBadge)}</span>` : ''}
                 </div>
                 <span class="price-pill">${escapeHtml(priceLabel)}</span>
@@ -126,8 +145,8 @@ export function renderNativeSidePanelHtml(params: {
                   : escapeHtml(item.title)
               }</h3>
               ${
-                item.zone || item.portal
-                  ? `<div class="meta">${escapeHtml([item.zone, item.portal].filter(Boolean).join(' · '))}</div>`
+                item.zone || originHtml
+                  ? `<div class="meta-row">${item.zone ? `<span class="meta">${escapeHtml(item.zone)}</span>` : ''}${originHtml}</div>`
                   : ''
               }
               ${
@@ -152,11 +171,14 @@ export function renderNativeSidePanelHtml(params: {
               ${criteriaHtml}
               ${item.notes ? `<p class="notes">${escapeHtml(item.notes.slice(0, 180))}</p>` : ''}
               <div class="card-actions">
-                ${
-                  safeUrl
-                    ? `<a class="link-btn" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(labels.openListing)} ↗</a>`
-                    : '<span></span>'
-                }
+                <div class="card-actions-left">
+                  ${
+                    safeUrl
+                      ? `<a class="link-btn" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(labels.openListing)} ↗</a>`
+                      : ''
+                  }
+                  <button type="button" class="notes-btn" data-action="open-workspace" data-id="${escapeHtml(item.id)}">💬 ${notesCount} ${escapeHtml(notesUnit)}</button>
+                </div>
                 <button type="button" class="remove-btn" data-action="remove" data-id="${escapeHtml(item.id)}">${escapeHtml(labels.removeProperty)}</button>
               </div>
             </article>`;
@@ -175,6 +197,7 @@ export function renderNativeSidePanelHtml(params: {
           <div class="subtitle">${escapeHtml(labels.panelSubtitle)}</div>
         </div>
       </div>
+      <button type="button" class="workspace-btn" data-action="open-workspace">${escapeHtml(labels.openWorkspace)} ↗</button>
     </header>
     ${reqStrip}
     <main class="list">${listBody}</main>

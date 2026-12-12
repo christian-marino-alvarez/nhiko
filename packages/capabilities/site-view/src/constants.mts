@@ -2,6 +2,8 @@ export const SITE_STYLE_ELEMENT_ID = 'nhiko-site-styles';
 
 export const SITE_DOMAINS = ['nhiko.com', 'nhiko.app', 'nhiko.uk'] as const;
 
+export const SITE_SUPPORT_EMAIL = 'soporte@nhiko.com';
+
 export const NHIKO_LOGO_SVG = `<svg viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
   <rect x="4" y="4" width="112" height="112" rx="26" fill="#FAF8F5" />
   <rect x="4.75" y="4.75" width="110.5" height="110.5" rx="25.25" stroke="#14213D" stroke-width="1.5" stroke-opacity="0.10" />
@@ -587,11 +589,29 @@ export const SITE_CSS = `
     border-color: #14213D;
   }
   .nhiko-footer {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
     text-align: center;
     font-size: 12px;
     color: rgba(20, 33, 61, 0.65);
-    padding-top: 8px;
+    padding-top: 12px;
     border-top: 1px solid rgba(20, 33, 61, 0.10);
+  }
+  .nhiko-footer-contact {
+    font-size: 13px;
+    color: rgba(20, 33, 61, 0.80);
+  }
+  .nhiko-footer-link {
+    color: #14213D;
+    font-weight: 700;
+    text-decoration: underline;
+    text-decoration-color: rgba(200, 155, 94, 0.70);
+    text-underline-offset: 3px;
+  }
+  .nhiko-footer-link:hover {
+    color: #B5823B;
   }
 `;
 
@@ -842,6 +862,7 @@ export const SITE_COPY_BY_LANGUAGE = {
       ctaSubmit: 'Quiero probarla',
       ctaSubmitting: 'Apuntando...',
     },
+    footerContactLabel: 'Contacto y soporte:',
     footerLine: 'Dominios oficiales: nhiko.com · nhiko.app · nhiko.uk · Tus datos siempre en tu dispositivo',
   },
   en: {
@@ -1010,6 +1031,7 @@ export const SITE_COPY_BY_LANGUAGE = {
       ctaSubmit: 'Request access',
       ctaSubmitting: 'Signing up...',
     },
+    footerContactLabel: 'Contact & support:',
     footerLine: 'Official domains: nhiko.com · nhiko.app · nhiko.uk · Your data stays on your device',
   },
 } as const;

@@ -90,6 +90,27 @@ export function renderDockedSidePanelScript(args: DockedSidePanelScriptArgs): {
             const statusText = args.labels.statusLabels[item.status] ?? item.status;
             const safeUrl =
               item.url && /^https?:\/\//i.test(item.url) ? item.url : '';
+            const safePortalHomeUrl =
+              item.portalHomeUrl && /^https?:\/\//i.test(item.portalHomeUrl)
+                ? item.portalHomeUrl
+                : '';
+            const portalLabel = item.portal?.trim() ?? '';
+            const notesCount =
+              Array.isArray(item.noteItems) && item.noteItems.length > 0
+                ? item.noteItems.length
+                : item.notes?.trim()
+                  ? 1
+                  : 0;
+            const notesUnit =
+              notesCount === 1
+                ? args.labels.notesUnitSingular
+                : args.labels.notesUnitPlural;
+            const originHtml =
+              portalLabel && safePortalHomeUrl
+                ? `<a class="origin-pill" href="${esc(safePortalHomeUrl)}" target="_blank" rel="noopener noreferrer">${esc(args.labels.originPrefix)}: ${esc(portalLabel)} ↗</a>`
+                : portalLabel
+                  ? `<span class="origin-pill">${esc(args.labels.originPrefix)}: ${esc(portalLabel)}</span>`
+                  : '';
             const specs: string[] = [];
             if (typeof item.rooms === 'number') {
               specs.push(`${item.rooms} ${args.labels.roomsUnit}`);
@@ -129,6 +150,7 @@ export function renderDockedSidePanelScript(args: DockedSidePanelScriptArgs): {
               <div class="card-top">
                 <div class="badges">
                   <span class="status-badge">${esc(statusText)}</span>
+                  ${item.bookmarkId ? `<span class="bookmark-badge">★ ${esc(args.labels.bookmarkBadge)}</span>` : ''}
                   ${isHighlighted ? `<span class="new-badge">${esc(args.labels.newBadge)}</span>` : ''}
                 </div>
                 <span class="price-pill">${esc(formatPrice(item))}</span>
@@ -139,8 +161,8 @@ export function renderDockedSidePanelScript(args: DockedSidePanelScriptArgs): {
                   : esc(item.title)
               }</h3>
               ${
-                item.zone || item.portal
-                  ? `<div class="meta">${esc([item.zone, item.portal].filter(Boolean).join(' · '))}</div>`
+                item.zone || originHtml
+                  ? `<div class="meta-row">${item.zone ? `<span class="meta">${esc(item.zone)}</span>` : ''}${originHtml}</div>`
                   : ''
               }
               ${
@@ -165,11 +187,14 @@ export function renderDockedSidePanelScript(args: DockedSidePanelScriptArgs): {
               ${criteriaHtml}
               ${item.notes ? `<p class="notes">${esc(item.notes.slice(0, 180))}</p>` : ''}
               <div class="card-actions">
-                ${
-                  safeUrl
-                    ? `<a class="link-btn" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(args.labels.openListing)} ↗</a>`
-                    : '<span></span>'
-                }
+                <div class="card-actions-left">
+                  ${
+                    safeUrl
+                      ? `<a class="link-btn" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(args.labels.openListing)} ↗</a>`
+                      : ''
+                  }
+                  <button type="button" class="notes-btn" data-action="open-workspace" data-id="${esc(item.id)}">💬 ${notesCount} ${esc(notesUnit)}</button>
+                </div>
                 <button type="button" class="remove-btn" data-action="remove" data-id="${esc(item.id)}">${esc(args.labels.removeProperty)}</button>
               </div>
             </article>`;
@@ -259,6 +284,27 @@ export function renderDockedSidePanelScript(args: DockedSidePanelScriptArgs): {
         font-size: 11px;
         color: rgba(250, 248, 245, 0.78);
         margin-top: 2px;
+      }
+      .header-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+      .workspace-btn {
+        background: #FBF3E4;
+        color: #14213D;
+        border: 1px solid rgba(200, 155, 94, 0.5);
+        border-radius: 999px;
+        padding: 5px 10px;
+        font-size: 11px;
+        font-weight: 700;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .workspace-btn:hover {
+        background: #C89B5E;
+        color: #14213D;
       }
       .close-btn {
         background: rgba(250, 248, 245, 0.12);
@@ -380,6 +426,15 @@ export function renderDockedSidePanelScript(args: DockedSidePanelScriptArgs): {
         background: #C89B5E;
         color: #14213D;
       }
+      .bookmark-badge {
+        font-size: 10px;
+        font-weight: 700;
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: #FBF3E4;
+        color: #7C5217;
+        border: 1px solid rgba(200, 155, 94, 0.45);
+      }
       .price-pill {
         font-size: 14px;
         font-weight: 800;
@@ -399,9 +454,30 @@ export function renderDockedSidePanelScript(args: DockedSidePanelScriptArgs): {
       .card-title a:hover {
         text-decoration: underline;
       }
+      .meta-row {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
       .meta {
         font-size: 12px;
         color: rgba(20, 33, 61, 0.68);
+      }
+      .origin-pill {
+        font-size: 11px;
+        font-weight: 600;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: #FBF3E4;
+        color: #14213D;
+        border: 1px solid rgba(200, 155, 94, 0.4);
+        text-decoration: none;
+        display: inline-flex;
+        align-items: center;
+      }
+      a.origin-pill:hover {
+        background: #F3E5CA;
       }
       .specs {
         display: flex;
@@ -528,8 +604,29 @@ export function renderDockedSidePanelScript(args: DockedSidePanelScriptArgs): {
         display: flex;
         align-items: center;
         justify-content: space-between;
+        gap: 8px;
         padding-top: 4px;
         border-top: 1px solid rgba(20, 33, 61, 0.07);
+      }
+      .card-actions-left {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      .notes-btn {
+        background: #F4F1EA;
+        border: 1px solid rgba(20, 33, 61, 0.12);
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 600;
+        color: #14213D;
+        cursor: pointer;
+        padding: 3px 9px;
+      }
+      .notes-btn:hover {
+        background: #FBF3E4;
+        border-color: rgba(200, 155, 94, 0.6);
       }
       .link-btn {
         font-size: 12px;
@@ -568,7 +665,10 @@ export function renderDockedSidePanelScript(args: DockedSidePanelScriptArgs): {
             <div class="subtitle">${esc(args.labels.panelSubtitle)}</div>
           </div>
         </div>
-        <button type="button" class="close-btn" data-action="close" title="${esc(args.labels.closePanel)}" aria-label="${esc(args.labels.closePanel)}">✕</button>
+        <div class="header-actions">
+          <button type="button" class="workspace-btn" data-action="open-workspace" title="${esc(args.labels.openWorkspace)}">${esc(args.labels.openWorkspace)} ↗</button>
+          <button type="button" class="close-btn" data-action="close" title="${esc(args.labels.closePanel)}" aria-label="${esc(args.labels.closePanel)}">✕</button>
+        </div>
       </header>
       ${reqChipsHtml}
       <div class="list">${cardsHtml}</div>
@@ -606,6 +706,13 @@ export function renderDockedSidePanelScript(args: DockedSidePanelScriptArgs): {
             if (propertyId) {
               sendAction({ action: 'remove', propertyId });
             }
+            break;
+          case 'open-workspace':
+            sendAction({
+              action: 'open-workspace',
+              ...(propertyId ? { propertyId } : {}),
+              tab: 'properties',
+            });
             break;
           default:
             break;

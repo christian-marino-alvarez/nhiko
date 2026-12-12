@@ -989,6 +989,15 @@ export class DocumentPip extends Capability<DocumentPipBody> {
             </button>
             <button
               type="button"
+              class="workspace-open-btn"
+              id="open-workspace-btn"
+              title="${this.escapeHtml(pipLabels.workspaceTooltip)}"
+            >
+              <span class="material-symbols-outlined" aria-hidden="true">space_dashboard</span>
+              <span class="workspace-label">${this.escapeHtml(pipLabels.workspaceLabel)}</span>
+            </button>
+            <button
+              type="button"
               class="compact-toggle-btn"
               id="toggle-compact-btn"
               data-compact="${isCompact ? 'true' : 'false'}"
@@ -1036,6 +1045,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     this.renderConfirmationBanner(pip, this.body?.pendingConfirmation ?? null, language);
     this.renderCompactPromptBanner(pip, this.body?.pendingCompactPrompt ?? null, language);
     this.setupSavedPropertiesButton(pip);
+    this.setupWorkspaceButton(pip);
     this.setupMuteToggleButton(pip, language);
     this.setupCompactToggleButton(pip, language);
     this.setupHybridStatusBadge(pip, language);
@@ -1597,6 +1607,20 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     const countEl = pip.document.getElementById('saved-panel-count');
     if (button && countEl) {
       this.attachSavedPropertiesPanelTrigger(pip, button, countEl);
+    }
+  }
+
+  private setupWorkspaceButton(pip: Window): void {
+    const button = pip.document.getElementById('open-workspace-btn');
+    if (button) {
+      button.addEventListener('click', () => {
+        const cleared = this.buildClearedOutputSlotsPatch();
+        const timestamp = this.nextUniqueTimestamp();
+        this.updateDisposition({
+          ...cleared,
+          pendingEvent: { type: 'open-workspace', tab: 'properties', timestamp },
+        });
+      });
     }
   }
 

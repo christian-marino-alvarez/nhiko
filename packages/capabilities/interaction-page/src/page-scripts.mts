@@ -33,6 +33,8 @@ export interface PageFillAtScriptArgs {
 export interface PageScrollScriptArgs {
   direction: 'up' | 'down' | 'top' | 'bottom' | 'to';
   targetY?: number;
+  eid?: string;
+  recenterThresholdPx?: number;
   amount?: number;
   defaultAmount?: number;
   viewportRatio?: number;
@@ -558,6 +560,110 @@ export async function pageScrollScript(args: PageScrollScriptArgs): Promise<Reco
     return best;
   };
 
+  const findElementByEid = (eid?: string): HTMLElement | null => {
+    const cleanEid = (eid ?? '').trim();
+    const candidates =
+      cleanEid && typeof document.querySelectorAll === 'function'
+        ? document.querySelectorAll('[data-nhiko-eid]')
+        : [];
+    let matched: HTMLElement | null = null;
+    for (let i = 0; i < candidates.length && !matched; i += 1) {
+      const node = candidates[i];
+      const attrValue = node.getAttribute('data-nhiko-eid');
+      matched = attrValue === cleanEid ? (node as HTMLElement) : null;
+    }
+    return matched;
+  };
+
+  const detectStickyHeaderPx = (vh: number): number => {
+    let maxBottom = 0;
+    const maxAllowed = Math.min(160, vh * 0.25);
+    const hasStyleFn = typeof window.getComputedStyle === 'function';
+    const candidates =
+      hasStyleFn && typeof document.querySelectorAll === 'function'
+        ? document.querySelectorAll('header,nav,[role="banner"]')
+        : [];
+    for (let i = 0; i < candidates.length; i += 1) {
+      const node = candidates[i];
+      const style = window.getComputedStyle(node);
+      const isSticky = style.position === 'fixed' || style.position === 'sticky';
+      const isVisible =
+        isSticky && style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
+      if (isVisible && typeof node.getBoundingClientRect === 'function') {
+        const rect = node.getBoundingClientRect();
+        const nearTop = rect.top <= 16 && rect.bottom > 0 && rect.height <= maxAllowed;
+        const bottom = Math.round(rect.bottom);
+        maxBottom = nearTop ? Math.max(maxBottom, bottom) : maxBottom;
+      }
+    }
+    const bounded = Math.max(0, maxBottom);
+    return Math.min(160, bounded);
+  };
+
+  const resolveScrollContentRoot = (el: HTMLElement): HTMLElement => {
+    const tag = el.tagName.toLowerCase();
+    const isHeading = tag === 'h1' || tag === 'h2' || tag === 'h3';
+    let root = el;
+    if (isHeading) {
+      const parent = el.parentElement;
+      const isValidParent = Boolean(
+        parent && parent !== document.body && parent !== document.documentElement,
+      );
+      const headingCount =
+        isValidParent && parent && typeof parent.querySelectorAll === 'function'
+          ? parent.querySelectorAll('h1,h2,h3').length
+          : 2;
+      const sibling = el.nextElementSibling as HTMLElement | null;
+      root = isValidParent && parent && headingCount <= 1 ? parent : (sibling ?? el);
+    }
+    return root;
+  };
+
+  const computeCenteredTargetY = (
+    el: HTMLElement,
+    container: HTMLElement | null,
+    curY: number,
+    maxY: number,
+    vh: number,
+    stickyH: number,
+  ): number => {
+    const containerTop = container ? container.getBoundingClientRect().top : 0;
+    const elRect = el.getBoundingClientRect();
+    const headingDocY = Math.round(elRect.top - containerTop + curY);
+    const contentRoot = resolveScrollContentRoot(el);
+    const contentRect = contentRoot.getBoundingClientRect();
+    const blockTop = Math.round(contentRect.top - containerTop + curY);
+    const blockHeight = Math.round(contentRect.height);
+    const usableHeight = Math.max(0, vh - stickyH);
+    const fitsInUsable = blockHeight > 0 && blockHeight <= usableHeight - 32;
+    const rawTarget = fitsInUsable
+      ? blockTop + blockHeight / 2 - (stickyH + vh) / 2
+      : headingDocY - stickyH - 24;
+    const rounded = Math.round(rawTarget);
+    const boundedLow = Math.max(0, rounded);
+    return Math.min(maxY, boundedLow);
+  };
+
+  const performScrollTo = (
+    container: HTMLElement | null,
+    topY: number,
+    behavior: ScrollBehavior,
+  ): void => {
+    if (container) {
+      container.scrollTo({ top: topY, behavior });
+    } else {
+      window.scrollTo({ top: topY, behavior });
+    }
+  };
+
+  const readMaxScrollY = (container: HTMLElement | null): number => {
+    const rawMax = container
+      ? container.scrollHeight - container.clientHeight
+      : (document.documentElement?.scrollHeight || 0) - window.innerHeight;
+    const roundedMax = Math.round(rawMax);
+    return Math.max(0, roundedMax);
+  };
+
   const targetContainer =
     typeof args.x === 'number' && typeof args.y === 'number'
       ? findScrollableAncestorFromPoint(args.x, args.y)
@@ -571,10 +677,10 @@ export async function pageScrollScript(args: PageScrollScriptArgs): Promise<Reco
         ? Math.max(200, Math.round(viewportHeight * (args.viewportRatio ?? 0.85)))
         : (args.defaultAmount ?? 850);
 
-  const maxScrollY = targetContainer
-    ? Math.max(0, Math.round(targetContainer.scrollHeight - targetContainer.clientHeight))
-    : Math.max(0, Math.round((document.documentElement?.scrollHeight || 0) - window.innerHeight));
+  const maxScrollY = readMaxScrollY(targetContainer);
   const currentY = Math.round(targetContainer ? targetContainer.scrollTop : window.scrollY || 0);
+  const eidEl = args.direction === 'to' ? findElementByEid(args.eid) : null;
+  const stickyHeaderPx = targetContainer ? 0 : detectStickyHeaderPx(viewportHeight);
 
   let targetY = currentY + effectiveAmount;
   switch (args.direction) {
@@ -590,7 +696,17 @@ export async function pageScrollScript(args: PageScrollScriptArgs): Promise<Reco
     case 'to': {
       const clampedRawY = Math.round(args.targetY ?? currentY);
       const boundedY = Math.min(maxScrollY, clampedRawY);
-      targetY = Math.max(0, boundedY);
+      const fallbackY = Math.max(0, boundedY);
+      targetY = eidEl
+        ? computeCenteredTargetY(
+            eidEl,
+            targetContainer,
+            currentY,
+            maxScrollY,
+            viewportHeight,
+            stickyHeaderPx,
+          )
+        : fallbackY;
       break;
     }
     default:
@@ -599,21 +715,37 @@ export async function pageScrollScript(args: PageScrollScriptArgs): Promise<Reco
   }
 
   const effectiveBehavior: ScrollBehavior = args.direction === 'to' ? 'instant' : args.behavior;
-  if (targetContainer) {
-    targetContainer.scrollTo({ top: targetY, behavior: effectiveBehavior });
-  } else {
-    window.scrollTo({ top: targetY, behavior: effectiveBehavior });
-  }
+  performScrollTo(targetContainer, targetY, effectiveBehavior);
   await new Promise<void>((resolve) => {
     setTimeout(resolve, args.settleMs);
   });
 
+  const settledMaxScrollY = readMaxScrollY(targetContainer);
+  const settledCurrentY = Math.round(targetContainer ? targetContainer.scrollTop : window.scrollY || 0);
+  const canRecenter = Boolean(args.direction === 'to' && eidEl && eidEl.isConnected);
+  const correctedTargetY =
+    canRecenter && eidEl
+      ? computeCenteredTargetY(
+          eidEl,
+          targetContainer,
+          settledCurrentY,
+          settledMaxScrollY,
+          viewportHeight,
+          stickyHeaderPx,
+        )
+      : settledCurrentY;
+  const recenterThreshold = args.recenterThresholdPx ?? 40;
+  if (canRecenter && Math.abs(correctedTargetY - settledCurrentY) > recenterThreshold) {
+    performScrollTo(targetContainer, correctedTargetY, 'instant');
+  }
+
   const maxScrollX = targetContainer
     ? Math.max(0, Math.round(targetContainer.scrollWidth - targetContainer.clientWidth))
     : Math.max(0, Math.round((document.documentElement?.scrollWidth || 0) - window.innerWidth));
+  const finalMaxScrollY = readMaxScrollY(targetContainer);
   const scrollX = Math.round(targetContainer ? targetContainer.scrollLeft : window.scrollX || 0);
   const scrollY = Math.round(targetContainer ? targetContainer.scrollTop : window.scrollY || 0);
-  const atBottom = maxScrollY <= 0 || scrollY >= maxScrollY - 4;
+  const atBottom = finalMaxScrollY <= 0 || scrollY >= finalMaxScrollY - 4;
   if (args.direction === 'to' && scrollY === currentY) {
     const scrollTarget = targetContainer ?? document;
     const scrollEvent = new Event('scroll');
@@ -623,6 +755,7 @@ export async function pageScrollScript(args: PageScrollScriptArgs): Promise<Reco
   return {
     scrolled: true,
     scrolledContainer: Boolean(targetContainer),
+    centeredEid: Boolean(eidEl),
     direction: args.direction,
     viewport: {
       width: Math.round(window.innerWidth || 0),
@@ -631,7 +764,7 @@ export async function pageScrollScript(args: PageScrollScriptArgs): Promise<Reco
     scrollX,
     scrollY,
     maxScrollX,
-    maxScrollY,
+    maxScrollY: finalMaxScrollY,
     atBottom,
     url: window.location.href,
     title: document.title || '',

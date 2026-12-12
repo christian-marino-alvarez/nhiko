@@ -31,15 +31,23 @@ export const STEP1_READY_MESSAGE =
 export const INCOMPATIBLE_DEFAULT_MESSAGE =
   'Tu navegador o equipo no cumple alguno de los requisitos mínimos para ejecutar Nhiko (Chrome 116+, 4 GB RAM, 350 MB libres, micrófono, Document PiP e IndexedDB).';
 export const STEP2_MIC_MESSAGE =
-  'Estamos en el paso 2: acceso al micrófono. Como tu asistente inmobiliario personal, necesito acceso a tu micrófono para que podamos conversar en tiempo real con privacidad 100% local.';
+  'Estamos en el paso 2: acceso al micrófono. Nhiko funciona por voz en tiempo real para que puedas pedir búsquedas, aplicar filtros y navegar por portales sin usar las manos; por eso necesitamos acceso al micrófono (el audio se procesa con privacidad local y nunca se graba ni comparte).';
+export const STEP2_MIC_DENIED_MESSAGE =
+  'No se concedió acceso al micrófono. Nhiko necesita escucharte para recibir tus indicaciones por voz mientras navegas; pulsa en "Reintentar permiso" para activarlo.';
 export const STEP2_MIC_GRANTED_MESSAGE =
-  '¡Micrófono configurado correctamente! Pulsa en "Continuar" para realizar una breve prueba de voz.';
+  '¡Micrófono configurado correctamente! Pulsa en "Continuar" para hacer una breve prueba con una frase exacta y confirmar que el micrófono elegido capta y transcribe tu voz con claridad.';
 export const STEP3_TEST_PHRASE = 'Hola Nhiko, busca un piso luminoso en el centro';
 
-export const STEP3_VOICE_CHECK_MESSAGE =
-  `<div style="color: var(--md-sys-color-on-surface-variant, #49454F); margin-bottom: 12px; font-size: 0.95rem; text-align: center;">` +
-  `Lee en voz alta la siguiente frase para comprobar tu pronunciación:` +
+export const STEP3_VOICE_CHECK_INTRO_HTML =
+  `<div style="color: var(--md-sys-color-on-surface-variant, #49454F); margin-bottom: 6px; font-size: 0.95rem; font-weight: 600; text-align: center;">` +
+  `Pronuncia literalmente la siguiente frase en voz alta:` +
   `</div>` +
+  `<div style="color: var(--md-sys-color-on-surface-variant, #49454F); margin-bottom: 12px; font-size: 0.86rem; line-height: 1.45; text-align: center;">` +
+  `Te pedimos esta frase exacta para comprobar en directo que el micrófono elegido capta bien tu voz y que el reconocimiento la transcribe palabra por palabra antes de empezar (se irá iluminando en verde al reconocerla).` +
+  `</div>`;
+
+export const STEP3_VOICE_CHECK_MESSAGE =
+  `${STEP3_VOICE_CHECK_INTRO_HTML}` +
   `<div style="background: rgba(20, 33, 61, 0.04); border: 1.5px solid rgba(20, 33, 61, 0.15); border-radius: 14px; padding: 16px 20px; font-size: 1.15rem; line-height: 1.5; text-align: center; letter-spacing: 0.2px;">` +
   `«<span style="color: rgba(20, 33, 61, 0.35); font-weight: 400;">${STEP3_TEST_PHRASE}</span>»` +
   `<div style="margin-top: 12px; font-size: 0.88rem; color: #14213D; font-weight: 500; display: flex; align-items: center; justify-content: center; gap: 6px;">` +
@@ -80,16 +88,18 @@ export const DEFAULT_SETUP_STEPS: ReadonlyArray<SetupStep> = [
   {
     id: 'mic',
     titulo: 'Presentación y acceso al micrófono',
-    description: 'Presentación de Nhiko y concesión de permisos de audio para seleccionar el micrófono de entrada.',
-    goal: 'Obtener autorización de micrófono y seleccionar el dispositivo de hardware para permitir interacción por voz en tiempo real.',
+    description:
+      'Explicar por qué Nhiko necesita el micrófono para funcionar por voz sin manos y conceder el permiso para elegir el dispositivo de entrada.',
+    goal: 'Explicar al usuario por qué es necesario el micrófono con privacidad local, obtener autorización y seleccionar el dispositivo de entrada para interactuar por voz en tiempo real.',
     done: false,
     status: 'waiting',
   },
   {
     id: 'voice-check',
     titulo: 'Prueba de voz',
-    description: 'Comprobar la captación y transcripción de voz para asegurar que Nhiko comprende correctamente.',
-    goal: 'Verificar la correcta vocalización del usuario y transcripción antes de abrir el modo exploración.',
+    description:
+      'Comprobar en directo con una frase exacta que el micrófono elegido capta la voz y la transcribe palabra por palabra.',
+    goal: 'Verificar mediante una frase exacta que el micrófono elegido capta la voz con claridad y que el reconocimiento la transcribe palabra por palabra antes de abrir el modo exploración.',
     done: false,
     status: 'waiting',
   },

@@ -31,8 +31,9 @@ Always consult the live project rules as the single source of truth before desig
    - A Capability is an atomic leaf node (`extends Capability<Body>`) and must **NEVER** implement `catalog()` or catalog another Capability (including `@nhiko/capability-communication`) or UCA.
    - If a requirement needs `catalog()` or cross-component orchestration, **stop and report** that it must be authored or promoted as a UCA via `uca-specialist`.
 
-2. **Thin Facade (`CAPABILITY_PURE_API_EXECUTOR`) & N-Step Planning (§1.4)**:
+2. **Thin Facade (`CAPABILITY_PURE_API_EXECUTOR`), `PAGES_UI_MUST_USE_MATERIAL_CSS_WEBCOMPONENT` & N-Step Planning (§1.4)**:
    - Encapsulate **only** the mechanics of a native browser/extension API (`chrome.tabs`, `chrome.windows`, `chrome.storage`, `chrome.scripting`, DOM, Web Audio, AudioWorklet, Web Speech, Document PiP, `LanguageModel`, Firebase AI, Web Workers, ONNX/WASM) or a deterministic 0-LLM algorithm (`TaskPlanner`, `FrameWindow`, `SemanticTurn`, `SessionMemory`, `StreamTransformer`, `Embeddings`, `EmbeddingSearch`).
+   - **Never** author monolithic `innerHTML` + duplicate `:root` CSS Capabilities for Extension Pages (`app/pages`, `app/workspace`); under `PAGES_UI_MUST_USE_MATERIAL_CSS_WEBCOMPONENT`, Extension Pages UI must be built as UCAs by `interaction-specialist` composing `Css`, `Material`, `WebComponent`, and M3 UI UCAs (`Card`, `Picture`, `Heading`, `Paragraph`, `Action`). Only valid scoped exceptions: injected third-party Shadow DOM drawers (`drawer-script.mts`), isolated `DocumentPip`, and pure non-DOM browser I/O leaf Capabilities (`LocalEngines`, `Bookmarks`, `Storage`, `Media`).
    - Zero high-level conversational orchestration, scoring heuristics belonging to other domains, or LLM decision-making inside primitive Capabilities.
    - In `TaskPlanner`, never depend on UI-specific special cases or language-specific commands; deduplicate only declared idempotent calls (`save_*`, `navigate`, `search`), preserving exact order and repeatability of sequential visual DOM steps (`delayMs` / `BRAIN_SEQUENTIAL_VISUAL_STEP_DELAY_MS`).
 

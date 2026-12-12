@@ -37,8 +37,13 @@
 - `content`: `z.string().optional()`
 - `events`: `z.array(z.string()).readonly().optional()`
 - `defaultTag`: `z.string().optional()`
+- **`renderPayloadSchema` / `updatePayloadSchema` optional behavior flags** (both default `false` to preserve direct-target behavior):
+  - `delegate`: `z.boolean().optional()` — enables descendant `[data-action]` delegation (`eventTarget.closest('[data-action]')` contained inside root element), extracting `dataset`, `isSelfTarget`, `formValues` (from closest `[data-form-scope]`), and input/select/textarea `value`/`checked`.
+  - `preserveFocus`: `z.boolean().optional()` — preserves `document.activeElement` focus and `selectionStart`/`selectionEnd` across `innerHTML` updates for `HTMLInputElement`/`HTMLTextAreaElement` controls with `id`.
+- **`eventContextSchema`**: `{ elementId, rootElementId?, event, action?, value?, checked?, dataset?, isSelfTarget?, formValues?, detail?, context? }`
 - **Additional Schemas**: `attributesSchema`, `renderPayloadSchema`, `updatePayloadSchema`, `removePayloadSchema`, `renderedResultSchema`, `updatedResultSchema`, `removedResultSchema`, `eventContextSchema`, `errorSchema`
 
 ## Mandatory Invariants
+- **Zero Class Instance Fields (`CAPABILITY_NO_INSTANCE_FIELDS`)**: Per-element `{ delegate, preserveFocus }` flags reside in a module-level `WeakMap<Element, ElementOptions>`.
 - **1 Handler = 1 Pulse**: Every `handle*` method must emit at most one `this.pulse(...)` (or `this.updateDispositionBody(...)`, chaining the next pulse in `handleUpdated`).
 - **Single Return**: Every method/function must have at most one `return` statement at the end.

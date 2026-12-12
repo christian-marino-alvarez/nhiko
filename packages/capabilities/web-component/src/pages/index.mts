@@ -32,6 +32,149 @@ import {
   type UpdatePayload,
 } from '../types.mts';
 
+interface ElementOptions {
+  delegate: boolean;
+  preserveFocus: boolean;
+}
+
+interface FocusSnapshot {
+  activeId: string;
+  selStart: number | null;
+  selEnd: number | null;
+}
+
+const ELEMENT_OPTIONS = new WeakMap<Element, ElementOptions>();
+
+function extractElementDataset(
+  element: Element,
+): Record<string, string> | undefined {
+  const result: Record<string, string> = {};
+  const entries =
+    element instanceof HTMLElement ? Object.entries(element.dataset) : [];
+  let hasEntries = false;
+  for (const [key, val] of entries) {
+    if (val !== undefined) {
+      result[key] = val;
+      hasEntries = true;
+    }
+  }
+  return hasEntries ? result : undefined;
+}
+
+function readFormControlValue(control: Element): string {
+  let value = '';
+  if (control instanceof HTMLInputElement && control.type === 'checkbox') {
+    value = String(control.checked);
+  } else if (
+    control instanceof HTMLInputElement ||
+    control instanceof HTMLSelectElement ||
+    control instanceof HTMLTextAreaElement
+  ) {
+    value = control.value;
+  }
+  return value;
+}
+
+function collectFormScopeValues(
+  matched: Element,
+): Record<string, string> | undefined {
+  const formScope = matched.closest('[data-form-scope]');
+  const nodeList = formScope
+    ? formScope.querySelectorAll('input, textarea, select')
+    : null;
+  const controls = nodeList ? Array.from(nodeList) : [];
+  const values: Record<string, string> = {};
+  let hasValues = false;
+  for (const control of controls) {
+    const fieldKey = control.getAttribute('name') || control.id;
+    if (fieldKey) {
+      values[fieldKey] = readFormControlValue(control);
+      hasValues = true;
+    }
+  }
+  return hasValues ? values : undefined;
+}
+
+function extractControlState(matched: Element): {
+  value?: unknown;
+  checked?: boolean;
+} {
+  let result: { value?: unknown; checked?: boolean } = {};
+  if (matched instanceof HTMLInputElement) {
+    result = {
+      checked: matched.checked,
+      value: matched.value,
+    };
+  } else if (
+    matched instanceof HTMLSelectElement ||
+    matched instanceof HTMLTextAreaElement
+  ) {
+    result = {
+      value: matched.value,
+    };
+  }
+  return result;
+}
+
+function captureActiveControlState(
+  element: HTMLElement,
+  preserveFocus: boolean,
+): FocusSnapshot | null {
+  let result: FocusSnapshot | null = null;
+  const active = document.activeElement;
+  const isTextControl =
+    active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement;
+  if (preserveFocus && isTextControl && active.id && element.contains(active)) {
+    result = {
+      activeId: active.id,
+      selEnd: active.selectionEnd,
+      selStart: active.selectionStart,
+    };
+  }
+  return result;
+}
+
+function applySelectionRange(
+  input: HTMLInputElement | HTMLTextAreaElement,
+  selStart: number | null,
+  selEnd: number | null,
+): void {
+  if (selStart !== null && selEnd !== null) {
+    try {
+      input.setSelectionRange(selStart, selEnd);
+    } catch {
+      // Input types such as date, time, or checkbox do not support setSelectionRange
+    }
+  }
+}
+
+function restoreActiveControlState(
+  element: HTMLElement,
+  snapshot: FocusSnapshot | null,
+): void {
+  const candidate = snapshot ? document.getElementById(snapshot.activeId) : null;
+  const isValidTarget =
+    candidate instanceof HTMLInputElement ||
+    candidate instanceof HTMLTextAreaElement;
+  if (snapshot && isValidTarget && element.contains(candidate)) {
+    candidate.focus();
+    applySelectionRange(candidate, snapshot.selStart, snapshot.selEnd);
+  }
+}
+
+function resolveDelegatedActionElement(
+  element: HTMLElement,
+  event: Event,
+): Element | null {
+  let result: Element | null = null;
+  const rawTarget = event.target instanceof Element ? event.target : null;
+  const matched = rawTarget ? rawTarget.closest('[data-action]') : null;
+  if (matched && element.contains(matched)) {
+    result = matched;
+  }
+  return result;
+}
+
 export class WebComponent extends Capability<Body> {
   public static readonly __ID__: string = __ID__;
   public static readonly AIM: string = AIM;
@@ -120,6 +263,7 @@ export class WebComponent extends Capability<Body> {
     const payload = this.extractPayload<RenderPayload>(value);
     const tagName = this.registerCustomTag(payload, source);
     const element = this.mountElement(payload, tagName);
+    this.saveElementOptions(element, payload, false);
     this.applyElementState(element, payload);
     this.bindElementEvents(element, payload, DEFAULT_EVENTS);
     this.emitRenderOutcome(element, payload);
@@ -135,37 +279,55 @@ export class WebComponent extends Capability<Body> {
       elementId = this.id,
     } = payload ?? {};
     const element = this.findElement(elementId);
-    if (!element) {
-      return;
+    if (element) {
+      this.saveElementOptions(element, payload, true);
+      this.applyElementState(element, payload);
+      this.bindElementEvents(element, payload);
+      this.pulse(SignalType.UPDATED, {
+        context,
+        elementId,
+        updated: true,
+      });
     }
-    this.applyElementState(element, payload);
-    this.bindElementEvents(element, payload);
-    this.pulse(SignalType.UPDATED, {
-      context,
-      elementId,
-      updated: true,
-    });
   }
 
   private handleRemove(signal: Signal): void {
     const {
       value,
     } = signal;
+    const payload = this.extractPayload<RemovePayload>(value);
     const {
       context,
       elementId = this.id,
-    } = this.extractPayload<RemovePayload>(value) ?? {};
+    } = payload ?? {};
     const element = this.findElement(elementId);
-    if (!element) {
-      return;
+    if (element) {
+      element.abortController?.abort();
+      ELEMENT_OPTIONS.delete(element);
+      element.remove();
+      this.pulse(SignalType.REMOVED, {
+        context,
+        elementId,
+        removed: true,
+      });
     }
-    element.abortController?.abort();
-    element.remove();
-    this.pulse(SignalType.REMOVED, {
-      context,
-      elementId,
-      removed: true,
-    });
+  }
+
+  private saveElementOptions(
+    element: HTMLElement | null,
+    payload: RenderPayload | UpdatePayload | undefined,
+    preserveExisting: boolean,
+  ): void {
+    if (element) {
+      const prev = preserveExisting ? ELEMENT_OPTIONS.get(element) : undefined;
+      const delegate = payload?.delegate ?? prev?.delegate ?? false;
+      const preserveFocus =
+        payload?.preserveFocus ?? prev?.preserveFocus ?? false;
+      ELEMENT_OPTIONS.set(element, {
+        delegate,
+        preserveFocus,
+      });
+    }
   }
 
   private registerCustomTag(payload?: RenderPayload, source?: string): string {
@@ -222,21 +384,30 @@ export class WebComponent extends Capability<Body> {
     element: HTMLElement | null,
     payload?: RenderPayload | UpdatePayload,
   ): void {
-    const {
-      attributes,
-      content,
-    } = payload ?? {};
+    if (element) {
+      const {
+        attributes,
+        content,
+      } = payload ?? {};
+      this.applyElementAttributes(element, attributes);
+      this.applyContentIfPresent(element, content);
+    }
+  }
+
+  private applyElementAttributes(
+    element: HTMLElement,
+    attributes?: Record<string, string>,
+  ): void {
     const {
       disabled,
+      max,
       value,
     } = attributes ?? {};
-    if (!element) {
-      return;
-    }
     if (disabled === undefined && element.hasAttribute('disabled')) {
       element.removeAttribute('disabled');
     }
-    Object.entries(attributes ?? {}).forEach(([name, attribute]) => {
+    const entries = Object.entries(attributes ?? {});
+    entries.forEach(([name, attribute]) => {
       element.setAttribute(name, attribute);
     });
     if (value === undefined && element.tagName === 'PROGRESS') {
@@ -245,14 +416,21 @@ export class WebComponent extends Capability<Body> {
     if (value !== undefined && element.tagName === 'PROGRESS') {
       (element as HTMLProgressElement).value = Number(value);
     }
-    if (attributes?.max !== undefined && element.tagName === 'PROGRESS') {
-      (element as HTMLProgressElement).max = Number(attributes.max);
+    if (max !== undefined && element.tagName === 'PROGRESS') {
+      (element as HTMLProgressElement).max = Number(max);
     }
     if (value !== undefined && element.tagName === INPUT_TAG) {
       (element as HTMLInputElement).value = value;
     }
+  }
+
+  private applyContentIfPresent(element: HTMLElement, content?: string): void {
     if (content !== undefined) {
+      const options = ELEMENT_OPTIONS.get(element);
+      const preserveFocus = Boolean(options?.preserveFocus);
+      const snapshot = captureActiveControlState(element, preserveFocus);
       element.innerHTML = content;
+      restoreActiveControlState(element, snapshot);
     }
   }
 
@@ -266,25 +444,69 @@ export class WebComponent extends Capability<Body> {
       elementId = this.id,
       events = fallbackEvents,
     } = payload ?? {};
-    if (!element || !events) {
-      return;
+    if (element && events) {
+      element.abortController?.abort();
+      const controller = new AbortController();
+      element.abortController = controller;
+      events.forEach((eventName) => {
+        element.addEventListener(
+          eventName,
+          (event: Event) => {
+            this.dispatchDomEvent(element, elementId, eventName, event, context);
+          },
+          {
+            signal: controller.signal,
+          },
+        );
+      });
     }
-    element.abortController?.abort();
-    const controller = new AbortController();
-    element.abortController = controller;
-    events.forEach((eventName) => {
-      element.addEventListener(
+  }
+
+  private dispatchDomEvent(
+    element: HTMLElement,
+    rootElementId: string,
+    eventName: string,
+    event: Event,
+    context?: unknown,
+  ): void {
+    const options = ELEMENT_OPTIONS.get(element);
+    const isDelegated = Boolean(options?.delegate);
+    if (isDelegated) {
+      this.handleDelegatedEvent(element, rootElementId, eventName, event, context);
+    } else {
+      this.handleDirectEvent(element, rootElementId, eventName, event, context);
+    }
+  }
+
+  private handleDelegatedEvent(
+    element: HTMLElement,
+    rootElementId: string,
+    eventName: string,
+    event: Event,
+    context?: unknown,
+  ): void {
+    const matched = resolveDelegatedActionElement(element, event);
+    if (matched) {
+      this.emitDelegatedDomEvent(
+        rootElementId,
         eventName,
-        (event: Event) => {
-          if (this.isDirectEventTarget(element, event)) {
-            this.emitDomEvent(elementId, eventName, event, context);
-          }
-        },
-        {
-          signal: controller.signal,
-        },
+        event,
+        matched,
+        context,
       );
-    });
+    }
+  }
+
+  private handleDirectEvent(
+    element: HTMLElement,
+    rootElementId: string,
+    eventName: string,
+    event: Event,
+    context?: unknown,
+  ): void {
+    if (this.isDirectEventTarget(element, event)) {
+      this.emitDomEvent(rootElementId, eventName, event, context);
+    }
   }
 
   private isDirectEventTarget(element: HTMLElement, event: Event): boolean {
@@ -351,6 +573,38 @@ export class WebComponent extends Capability<Body> {
       elementId: resolved?.id || rootElementId,
       event: eventName,
       value,
+    });
+  }
+
+  private emitDelegatedDomEvent(
+    rootElementId: string,
+    eventName: string,
+    event: Event,
+    matched: Element,
+    context?: unknown,
+  ): void {
+    const {
+      detail,
+    } = event as CustomEvent;
+    const attrAction = matched.getAttribute('data-action');
+    const action = attrAction || eventName;
+    const dataset = extractElementDataset(matched);
+    const isSelfTarget = event.target === matched;
+    const formValues = collectFormScopeValues(matched);
+    const controlState = extractControlState(matched);
+    const elementId = matched.id || rootElementId;
+    this.pulse(SignalType.EVENT, {
+      action,
+      checked: controlState.checked,
+      context,
+      dataset,
+      detail,
+      elementId,
+      event: eventName,
+      formValues,
+      isSelfTarget,
+      rootElementId,
+      value: controlState.value,
     });
   }
 }

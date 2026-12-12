@@ -23,8 +23,14 @@ import {
   changedPayloadSchema,
 } from '@nhiko/capability-communication/schema';
 
+import {
+  DataType as BookmarksDataType,
+  SignalType as BookmarksSignalType,
+} from '@nhiko/capability-bookmarks/constants';
+import { EngineBookmarks } from '@nhiko/capability-bookmarks/engine';
 import { EngineInteractionPage } from '@nhiko/capability-interaction-page/engine';
 import { EngineRuntime } from '@nhiko/capability-runtime/engine';
+import { SIDE_PANEL_WORKSPACE_OPEN_EVENT } from '@nhiko/capability-side-panel/constants';
 import { EngineSidePanel } from '@nhiko/capability-side-panel/engine';
 import {
   SignalType as NavigationSignalType,
@@ -147,6 +153,11 @@ export class AppUca extends Uca<EngineBody> {
         type: CommunicationDataType.SET_PAYLOAD,
         description: 'Persistir estado de conectividad detectado por el Service Worker',
       },
+      {
+        signal: BookmarksSignalType.SYNC_PROPERTIES,
+        type: BookmarksDataType.SYNC_PROPERTIES,
+        description: 'Synchronize saved properties with Chrome Bookmarks on user-data changes',
+      },
     ],
   };
 
@@ -161,6 +172,7 @@ export class AppUca extends Uca<EngineBody> {
       this.addToCatalog(EngineRuntime),
       this.addToCatalog(EngineInteractionPage),
       this.addToCatalog(EngineSidePanel),
+      this.addToCatalog(EngineBookmarks),
       this.addToCatalog(EngineNavigationUca),
       this.addToCatalog(EngineUserDataUca),
     ];
@@ -174,6 +186,7 @@ export class AppUca extends Uca<EngineBody> {
     return {
       pendingLifecycleSync: null,
       pendingOpenPage: null,
+      pendingBookmarksSync: null,
     };
   }
 
@@ -245,6 +258,24 @@ export class AppUca extends Uca<EngineBody> {
   private handleCommunicationChanged(signal: Signal<any>): void {
     this.handleBrowserOnlineStorageChanged(signal);
     this.handleSetupCompletedChanged(signal);
+    this.handleWorkspaceOpenChanged(signal);
+    this.handleUserDataEventChanged(signal);
+  }
+
+  private buildWorkspacePath(tab?: string, propertyId?: string): string {
+    const params = new URLSearchParams();
+    if (tab) {
+      params.set('tab', tab);
+    }
+    if (propertyId) {
+      params.set('property', propertyId);
+    }
+    const hash = params.toString();
+    let path = 'app/workspace/index.html';
+    if (hash) {
+      path = `${path}#${hash}`;
+    }
+    return path;
   }
 
   private resolveSupportedLanguage(rawLanguage?: string): SupportedLanguage {
@@ -278,6 +309,11 @@ export class AppUca extends Uca<EngineBody> {
     });
   }
 
+  @onDispositionPresent<{ timestamp: number }>('pendingBookmarksSync')
+  private onBookmarksSyncRequested(_payload: { timestamp: number }): void {
+    this.pulse(BookmarksSignalType.SYNC_PROPERTIES, {});
+  }
+
   @onStorageChanged<{ online?: boolean }>(BrowserSignalType.ONLINE)
   private handleBrowserOnlineStorageChanged(signal: Signal<any>): void {
     const value = signal?.value as { online?: boolean } | undefined;
@@ -298,6 +334,40 @@ export class AppUca extends Uca<EngineBody> {
       this.updateDisposition({
         ...cleared,
         setupCompleted: true,
+      });
+    }
+  }
+
+  @onStorageChanged<{ tab?: string; propertyId?: string; timestamp?: number }>(
+    SIDE_PANEL_WORKSPACE_OPEN_EVENT,
+  )
+  private handleWorkspaceOpenChanged(signal: Signal<any>): void {
+    const value = signal?.value as
+      | { tab?: string; propertyId?: string; timestamp?: number }
+      | undefined;
+    if (value && typeof value === 'object') {
+      const path = this.buildWorkspacePath(value.tab, value.propertyId);
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({
+        ...cleared,
+        pendingOpenPage: {
+          path,
+          timestamp: Date.now(),
+        },
+      });
+    }
+  }
+
+  @onStorageChanged<{ collection?: string; timestamp?: number }>('user-data.event')
+  private handleUserDataEventChanged(signal: Signal<any>): void {
+    const value = signal?.value as { collection?: string; timestamp?: number } | undefined;
+    if (value?.collection === 'properties') {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({
+        ...cleared,
+        pendingBookmarksSync: {
+          timestamp: Date.now(),
+        },
       });
     }
   }
